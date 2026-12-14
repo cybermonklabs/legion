@@ -671,9 +671,9 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name: "a stale entry owes the current entry's task once and answers the refusal",
-			control: "the stale-entry branch emits the refusal alone; and, at the second event, owe_entry is emitted while " +
-				"Owed still holds that claim's task of the entry",
+			name: "a stale entry owes the current entry's task at every refusal, as the engine re-sends it, and opens its wait once",
+			control: "the stale-entry branch emits the refusal alone; or, at the second event, owe_entry is not sent again " +
+				"while Owed still holds that claim's task of the entry; or it opens a second wait",
 			start: staleTester(),
 			steps: []step{
 				{NewReport(200, stale), with(staleTester(), func(s *State) {
@@ -682,13 +682,13 @@ func sequences() []sequence {
 				}), []Effect{oweStale(1), openStep(2, staleSubject, 1), refuse(3, 409, "HANDOFF_STALE_ENTRY", staleWords)}},
 				{NewReport(300, stale), with(staleTester(), func(s *State) {
 					s.Owed = []Owed{{Effect: 1, Claim: cTester, Task: "a", Place: 3, Role: Tester, Entry: 2}}
-					s.LastEffect = 4
-				}), []Effect{refuse(4, 409, "HANDOFF_STALE_ENTRY", staleWords)}},
-				{NewDelivered(350, 1), refused(staleTester(), 5), []Effect{closeStep(5, staleSubject, 1, OutcomeDelivered)}},
+					s.LastEffect = 5
+				}), []Effect{oweStale(4), refuse(5, 409, "HANDOFF_STALE_ENTRY", staleWords)}},
+				{NewDelivered(350, 1), refused(staleTester(), 6), []Effect{closeStep(6, staleSubject, 1, OutcomeDelivered)}},
 				{NewReport(400, stale), with(staleTester(), func(s *State) {
-					s.Owed = []Owed{{Effect: 6, Claim: cTester, Task: "a", Place: 3, Role: Tester, Entry: 2}}
-					s.LastEffect = 8
-				}), []Effect{oweStale(6), openStep(7, staleSubject, 6), refuse(8, 409, "HANDOFF_STALE_ENTRY", staleWords)}},
+					s.Owed = []Owed{{Effect: 7, Claim: cTester, Task: "a", Place: 3, Role: Tester, Entry: 2}}
+					s.LastEffect = 9
+				}), []Effect{oweStale(7), openStep(8, staleSubject, 7), refuse(9, 409, "HANDOFF_STALE_ENTRY", staleWords)}},
 			},
 		},
 		{
@@ -832,6 +832,25 @@ func sequences() []sequence {
 			},
 		},
 		{
+			name:    "a report of a step held for another cause than its stop stands at no phase: it is refused as of no current phase and moves nothing",
+			control: "a held task reads as a stopped one; or a held task stands at no phase the words name",
+			start:   with(atTesting(), func(s *State) { s.Tasks[0].State = TaskHeld }),
+			steps: []step{
+				{NewReport(200, testerPass()), spent(with(atTesting(), func(s *State) { s.Tasks[0].State = TaskHeld }), 1, testerPass()), []Effect{
+					refuse(1, 409, "HANDOFF_NOT_CURRENT_PHASE", "the tester does not run phase held of LEG-7; this completion changed nothing"),
+				}},
+			},
+		},
+		{
+			name:    "a report naming no task from a claim that runs none is read on the held task whose step is its role's",
+			control: "the scope reads no held task",
+			start:   with(atTesting(), func(s *State) { s.Tasks[0].State = TaskHeld }),
+			steps: []step{
+				{NewReport(200, runsNone("tester-3", false)), refused(with(atTesting(), func(s *State) { s.Tasks[0].State = TaskHeld }), 1), []Effect{refuse(1, 409, "HANDOFF_NOT_THE_STEPS_WORKER",
+					"LEG-7/tester-3 is a claim of the tester of LEG-7, and LEG-7/tester works its step: only that claim's completion reports the step; this completion changed nothing")}},
+			},
+		},
+		{
 			name:    "a restart between events keeps every record and owed task",
 			control: "Restart drops Owed",
 			start:   atTesting(),
@@ -929,7 +948,7 @@ func sequences() []sequence {
 		},
 		{
 			name: "a fail of a run whose step a later plan took off its task's line is read at the phase its start recorded: " +
-				"a returnTo names no step to return from, and the fail without one is recorded on the role's row of no step and moves nothing",
+				"a returnTo names no step to return from, and the fail without one is recorded on the role's row of the step it ran and moves nothing",
 			control: "rule 9 reads a run off its task's line at the phase the task stands in; or a role its task gives no place reads no entry; " +
 				"or the step record of a report of an ended run names the place of the role's row",
 			start: offLine,
@@ -938,7 +957,7 @@ func sequences() []sequence {
 					"returnTo is 1, and task a of LEG-7 has no step that runs as testing now (its steps are implementer reviewer), so this fail names no step of the task to return to; send the fail again without returnTo; this report moved nothing")}},
 				{NewReport(300, offLineFail(0)), with(spent(offLine, 1, offLineFail(1)), func(s *State) {
 					s.Applied = []Applied{{Key: "tester-off-line-0", Report: failBody}, {Key: "tester-off-line-1", Report: failBody}}
-					s.Rows = []Row{{Task: "a", Role: Tester, Claim: cTester, Commit: "h2", Verdict: VerdictFail, Summary: "tests fail",
+					s.Rows = []Row{{Task: "a", Place: 3, Role: Tester, Claim: cTester, Commit: "h2", Verdict: VerdictFail, Summary: "tests fail",
 						Record: "rec-test", Version: 1, Report: failBody, Session: "s-tester", Completed: 300}}
 					s.MovedAt = 300
 					s.LastEffect = 2
@@ -975,6 +994,15 @@ func sequences() []sequence {
 				}), []Effect{{ID: 2, Kind: EffectOweTask, Owe: Owe{Claim: cPlanner, Role: Planner, Task: "a", Place: 1, Phase: Planning,
 					Entry: 2, MovedBack: true, Report: testHandoff(VerdictFail, "tests fail", failBody)}}, openStep(3, "LEG-7/a/1/planner/2", 2),
 					finished(4, "a", 3, Tester, Testing, "tests fail", VerdictFail), testerEnd(5, 1, ResultFailed, 1)}},
+			},
+		},
+		{
+			name:    "a fail naming a returnTo on an issue with no plan rows is refused: it has no step to name",
+			control: "rule 13 reads the steps of the default line of an issue with no plan rows",
+			start:   noPlan(atTesting()),
+			steps: []step{
+				{NewReport(200, withTask(returnAt(1), "")), spent(noPlan(atTesting()), 1, withTask(returnAt(1), "")), []Effect{refuse(1, 409, "RETURN_REFUSED",
+					"returnTo is 1, and LEG-7 has no plan of tasks in Legion's record, so it has no step to name; send the fail again without returnTo; this report moved nothing")}},
 			},
 		},
 		{
@@ -1286,11 +1314,22 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name:    "a move into merging over a merge into another issue's branch owes the merger",
-			control: "a merge into another issue's branch is taken as the issue's own",
+			name:    "a move into merging over a merge into another issue's branch starts no merger and takes nothing: the task stands at its merge",
+			control: "a merge into another issue's branch is taken as the issue's own; or a move into merging over a merge into another issue's branch owes the merger",
 			start:   with(mergedAtRetro(), func(s *State) { s.PullRequest.MergedIntoIssueBase = true }),
 			steps: []step{
-				{NewReport(300, retroReport(4, "fit")), retroOwesMerger(with(mergedAtRetro(), func(s *State) { s.PullRequest.MergedIntoIssueBase = true })), retroOwesMergerEffects()},
+				{NewReport(300, retroReport(4, "fit")), with(mergedAtRetro(), func(s *State) {
+					s.PullRequest.MergedIntoIssueBase = true
+					s.Applied = []Applied{{Key: "retro"}}
+					s.Rows = append(s.Rows, Row{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Commit: "h2", Summary: "retro",
+						Completed: 300, Rating: 4, Reason: "fit"})
+					s.MovedAt = 300
+					s.Tasks[0].At = 6
+					s.LastEffect = 3
+				}), []Effect{finished(1, "a", 5, Implementer, Retro, "retro", ""),
+					stepEnd(2, StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2, Result: ResultPassed, Commit: "h2"}),
+					{ID: 3, Kind: EffectRateRetro, Step: StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2,
+						Rating: 4, Reason: "fit"}}}},
 			},
 		},
 		{
