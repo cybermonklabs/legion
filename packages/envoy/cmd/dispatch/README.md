@@ -273,12 +273,13 @@ No other credential holds it: a personal token cannot (`400 TOKEN_SCOPES_INPUT`)
 Dispatch reads it as the proof of the daemon's own token: on that token the daemon of an issue's project writes the issue's step records, their ratings and experiments, its plans and its role holders (`isIssueDaemon`, `internal/dispatch/api/issue_role_holders.go`), and a broker token that proves the daemon's session and holds no `legion-status` writes none of them.
 A Legion issue's status, its `legion` label and its parent are written by every credential that may write the project, as any other issue's are.
 
-A credential that names one project writes every project's objects that a credential naming no project may write.
-The one exception is a private project that the credential does not name.
+A credential that names one project writes every project's objects that a credential naming no project may write, with two exceptions.
+The first is a private project that the credential does not name.
 One function holds that test: `access.CredentialCovers` (`internal/dispatch/access/credential.go`).
 Each caller passes it the visibility of the target's project (`projects.visibility`), which it reads in the statement or the transaction that reads that project, before the route writes anything.
 A write to a private project that the credential does not name writes nothing.
 The caller gets exactly the answer, in status, code and message, that it gets at the same check for a target that does not exist, so it cannot tell the two apart.
+The second is a file or an image of another project, public or not: its delete, of the whole file or of one version, refuses such a credential `403 PROJECT_SCOPE` once the handler reads the file (`fileOfAnotherProjectError` in `project_scope.go`), while a document of a public project stays the handler's to answer.
 Every mutating route declares what its write belongs to (the `WriteClass` of its declaration, in its file under `internal/dispatch/api`;
 a `GET` route declares nothing), in four classes:
 *a project's* — the issue-key rows, the project-key rows, the artifact-id rows, the ask-id rows, the comment-id rows, and the message rows that carry an issue;
