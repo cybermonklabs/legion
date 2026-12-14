@@ -765,20 +765,20 @@ func TestTwoRoleDeliveriesStartTheSameRealWorkingCopy(t *testing.T) {
 			run.Run(seed, "git", "push", "origin", "main")
 			run.Run(root, "git", "--git-dir", origin, "update-ref", "refs/heads/legion/LEGION-209", merged)
 
-			operation := strings.TrimSpace(run.Out(ws, "jj", "op", "log", "--no-graph", "--limit", "1", "-T", "id", "--ignore-working-copy"))
-
+			beforeParent := strings.TrimSpace(run.Out(ws, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id", "--ignore-working-copy"))
 			mark := &branchMark{}
 			first := markedHarness(t, queuedClaim(), mark)
 			second := markedHarness(t, testerClaim(), mark)
 			at := runtime.StartAt{Bookmark: "legion/LEGION-209", Base: "main", MergedHead: head}
 			first.must(RequestDeliver{Claim: testToken, Task: "implement", Phase: phase.Implementing, Generation: 6, StartAt: at})
 			second.must(RequestDeliver{Claim: testerToken, Task: "test", Phase: phase.Testing, Generation: 6, StartAt: at})
-			prompts := []string{first.wantPrompts(1)[0].Message, second.wantPrompts(1)[0].Message}
+			firstPrompt, secondPrompt := first.wantPrompts(1)[0], second.wantPrompts(1)[0]
+			prompts := []string{firstPrompt.Message, secondPrompt.Message}
 			if len(mark.writes) != 0 {
 				t.Fatalf("mark writes before either turn: %v", mark.writes)
 			}
-			if after := strings.TrimSpace(run.Out(ws, "jj", "op", "log", "--no-graph", "--limit", "1", "-T", "id", "--ignore-working-copy")); after != operation {
-				t.Fatalf("delivering tasks changed the working copy's jj operation from %s to %s", operation, after)
+			if after := strings.TrimSpace(run.Out(ws, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id", "--ignore-working-copy")); after != beforeParent {
+				t.Fatalf("delivering tasks changed the working copy's parent from %s to %s", beforeParent, after)
 			}
 			args := make([][]string, 2)
 			for i, prompt := range prompts {
@@ -791,6 +791,10 @@ func TestTwoRoleDeliveriesStartTheSameRealWorkingCopy(t *testing.T) {
 				if !found || len(args[i]) < 3 || args[i][0] != "legion" || args[i][1] != "working-copy" {
 					t.Fatalf("role %d received invalid command %q", i, command)
 				}
+			}
+			first.must(StreamTurnStart{Claim: testToken})
+			if len(mark.writes) != 0 {
+				t.Fatalf("mark writes while the first turn has no result: %v", mark.writes)
 			}
 			role := run.With("LEGION_WORKSPACE=" + ws)
 			if output, err := role.Try(ws, append([]string{binary}, args[0][1:]...)...); err != nil {
@@ -806,28 +810,59 @@ func TestTwoRoleDeliveriesStartTheSameRealWorkingCopy(t *testing.T) {
 			if committed {
 				run.Run(ws, "jj", "commit", "-m", "role work")
 			}
+			second.must(StreamTurnStart{Claim: testerToken})
+			if len(mark.writes) != 0 {
+				t.Fatalf("mark writes before either turn's result: %v", mark.writes)
+			}
+			change := strings.TrimSpace(run.Out(ws, "jj", "log", "-r", "@", "--no-graph", "-T", "change_id", "--ignore-working-copy"))
 			parent := strings.TrimSpace(run.Out(ws, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id"))
 			output, err := role.Try(ws, append([]string{binary}, args[1][1:]...)...)
+			if after := strings.TrimSpace(run.Out(ws, "jj", "log", "-r", "@", "--no-graph", "-T", "change_id", "--ignore-working-copy")); after != change {
+				t.Errorf("second role changed working-copy change id from %s to %s", change, after)
+			}
+			if after := strings.TrimSpace(run.Out(ws, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id")); after != parent {
+				t.Errorf("second role changed parent from %s to %s", parent, after)
+			}
+			if data, err := os.ReadFile(work); err != nil || string(data) != "work to preserve\n" {
+				t.Errorf("second role changed work: %q, %v", data, err)
+			}
 			if committed {
-				if err == nil || !strings.Contains(output, "working copy did not move") {
-					t.Fatalf("second role over committed work: %v\n%s; want refusal", err, output)
+				if err == nil || !strings.Contains(output, "working copy did not move") ||
+					!strings.Contains(output, "owning architect") ||
+					!strings.Contains(output, "before moving or retrying") ||
+					strings.Contains(output, "then start again") {
+					t.Fatalf("second role over committed work: %v\n%s; want refusal requiring coordination before moving or retrying", err, output)
 				}
+				first.wantState(StateWorking)
+				if len(mark.writes) != 0 {
+					t.Fatalf("mark raised before the first role's result: %v", mark.writes)
+				}
+				run.Run(ws, "jj", "bookmark", "create", "saved-role-work", "-r", "@")
+				if contents := run.Out(ws, "jj", "file", "show", "-r", "saved-role-work", "role-work"); contents != "work to preserve\n" {
+					t.Errorf("the saved bookmark does not hold the first role's work: %q", contents)
+				}
+				if data, err := os.ReadFile(work); err != nil || string(data) != "work to preserve\n" {
+					t.Fatalf("preserving work changed the first role's working directory: %q, %v", data, err)
+				}
+				if after := strings.TrimSpace(run.Out(ws, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id")); after != parent {
+					t.Fatalf("preserving work changed the shared working copy's parent from %s to %s", parent, after)
+				}
+				first.wantState(StateWorking)
+				t.Log("the bookmark retains the committed work; the first role's working directory is unchanged while its turn remains active")
 			} else if err != nil || !strings.Contains(output, "already on") {
 				t.Fatalf("second role over uncommitted work: %v\n%s; want already on branch", err, output)
 			}
-			if after := strings.TrimSpace(run.Out(ws, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id")); after != parent {
-				t.Fatalf("second role changed parent from %s to %s", parent, after)
-			}
-			if data, err := os.ReadFile(work); err != nil || string(data) != "work to preserve\n" {
-				t.Fatalf("second role changed work: %q, %v", data, err)
+			first.must(StreamPromptResult{Claim: testToken, DeliveryID: firstPrompt.DeliveryID, AgentInvoked: true, Status: "completed"})
+			if mark.generation != 6 {
+				t.Fatalf("mark generation after first role's result = %d, want 6", mark.generation)
 			}
 		})
 	}
 }
 
-// A clean result can retire a task before the send's acknowledgement records its carried start.
-// With no task left to hold that mark, the next role must still receive the command.
-func TestNextRoleGetsStartWhenResultRetiresTaskBeforeAcknowledgement(t *testing.T) {
+// A result can retire a task before the send's acknowledgement records its carried start.
+// The next role must still receive the command whenever that start remains unmarked.
+func TestNextRoleRespectsMarkWhenResultRetiresTaskBeforeAcknowledgement(t *testing.T) {
 	mark := &branchMark{}
 	first := markedHarness(t, queuedClaim(), mark)
 	gated := newGatedConn()
@@ -850,13 +885,11 @@ func TestNextRoleGetsStartWhenResultRetiresTaskBeforeAcknowledgement(t *testing.
 	if prompts := gated.Prompts(); len(prompts) != 1 || !opensWith(prompts[0].Message, startCommand) {
 		t.Fatalf("first role's prompt = %+v; want one carrying the command", prompts)
 	}
-	if len(mark.writes) != 0 {
-		t.Fatalf("mark writes = %v; no delivery remained at acknowledgement", mark.writes)
-	}
+	raised := mark.generation >= 6
 	second := markedHarness(t, testerClaim(), mark)
 	second.must(RequestDeliver{Claim: testerToken, Task: "test the next change",
 		Phase: phase.Testing, Generation: 6, StartAt: nextChangeAt})
-	if prompt := second.wantPrompts(1)[0].Message; !opensWith(prompt, startCommand) {
-		t.Fatalf("second role's prompt = %q; want the start command", prompt)
+	if prompt := second.wantPrompts(1)[0].Message; opensWith(prompt, startCommand) == raised {
+		t.Fatalf("second role's prompt = %q, mark raised = %t; want command exactly when unmarked", prompt, raised)
 	}
 }

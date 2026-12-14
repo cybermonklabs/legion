@@ -103,8 +103,8 @@ func TestWorkingCopyStartsTheIssueCopyAtItsBranchAfterAMerge(t *testing.T) {
 }
 
 // Work in the issue's working copy that no bookmark holds would be lost to the idle release once
-// a move left it behind, so the start refuses: it names that work and the jj command that keeps
-// it, and the working copy stays on the old head with the work in it.
+// a move left it behind, so the start refuses: it names that work, the jj command that saves it,
+// and requires coordination with the owning architect before the role moves or retries.
 func TestWorkingCopyRefusesToLeaveWorkBehind(t *testing.T) {
 	t.Parallel()
 	v, ws, head := mergedIssue(t)
@@ -115,8 +115,11 @@ func TestWorkingCopyRefusesToLeaveWorkBehind(t *testing.T) {
 
 	code, stdout, stderr := v.workingCopy("--branch", "legion/"+workingCopyIssue, "--base", "main", "--merged-head", head)
 	work := v.commitAt(t, ws, "@")
-	if code != 1 || stdout != "" || !strings.HasPrefix(stderr, "legion working-copy: ") || !strings.Contains(stderr, work) || !strings.Contains(stderr, "bookmark create") {
-		t.Fatalf("legion working-copy over work left behind = exit %d, stdout %q, stderr %q; want exit 1 and a refusal naming the work %s and the jj command that keeps it", code, stdout, stderr, work)
+	if code != 1 || stdout != "" || !strings.HasPrefix(stderr, "legion working-copy: ") ||
+		!strings.Contains(stderr, work) || !strings.Contains(stderr, "bookmark create") ||
+		!strings.Contains(stderr, "owning architect") || !strings.Contains(stderr, "before moving or retrying") ||
+		strings.Contains(stderr, "then start again") {
+		t.Fatalf("legion working-copy over work left behind = exit %d, stdout %q, stderr %q; want exit 1 and a refusal naming the work %s, the jj command that saves it, and coordination with the architect", code, stdout, stderr, work)
 	}
 	if parent := v.commitAt(t, ws, "@-"); parent != head {
 		t.Fatalf("the refused start moved the working copy onto %s, want it left on %s", parent, head)

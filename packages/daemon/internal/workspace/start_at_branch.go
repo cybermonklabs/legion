@@ -159,7 +159,8 @@ func StartAtBranch(run func(args ...string) (string, error), jj, workspace, book
 	}
 	if work := OutputLines(left); len(work) > 0 {
 		return StartedAt{}, fmt.Errorf("The working copy of %s reaches work that no bookmark and no tag holds: %s. The working copy did not move. "+
-			"Push that work, or put a bookmark on it with %s, then start again.",
+			"Save that work with %s, then tell the owning architect what you saved and wait for it to decide before moving or retrying this command. "+
+			"Another role may be working in this copy.",
 			workspace, fewCommits(work), wayOut(workspace, "bookmark", "create", "<name>", "-r", "@"))
 	}
 	if _, err := run(jj, "new", byCommitID(at), "--color=never", "-R", workspace); err != nil {
