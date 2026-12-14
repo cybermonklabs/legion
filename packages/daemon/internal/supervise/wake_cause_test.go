@@ -165,7 +165,7 @@ func (h *harness) wantJoinLine(m *Machine, queue string, turnsAhead, passes, mes
 //     cause: the pause's stop by its event's kind (kindOf), and the recheck by the refusal it met.
 //
 // The negative control is the join line removed (wakeQueued), or the pass or leave count dropped
-// from the wake ran line (WakeRanFields): the test fails on the missing line or field. A drop
+// from the wake ran line (wakeRanFields): the test fails on the missing line or field. A drop
 // line's cause named by the Go type of its event (fmt's %T) fails on the pause's stop, which then
 // names supervise.RequestSuspend rather than request_suspend.
 func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {

@@ -32,7 +32,7 @@ const firstRun = 3
 // String is the queue's name in a log line: "message" for First and "other" for Second. "message"
 // is the first queue's name in the log, whichever wake waits there — the merger's start after the
 // owner's sign-off and the relaunch after a charged death as well as a message wake — and the
-// line a first-queue wake writes names that wake's reason beside it (supervise's WakeRanFields).
+// line a first-queue wake writes names that wake's reason beside it (supervise's wakeRanFields).
 func (q Queue) String() string {
 	switch q {
 	case First:

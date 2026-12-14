@@ -1938,6 +1938,9 @@ func (d Deps) check() error {
 			return fmt.Errorf("supervise: %s must be at least 1, got %d", bound.name, bound.value)
 		}
 	}
+	if d.PluginFloor > d.PluginContract {
+		return fmt.Errorf("supervise: PluginFloor %d is above PluginContract %d, which would serve no plugin", d.PluginFloor, d.PluginContract)
+	}
 	for _, wait := range []struct {
 		name  string
 		value time.Duration

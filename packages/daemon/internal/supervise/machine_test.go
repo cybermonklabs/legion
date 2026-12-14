@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -47,6 +48,17 @@ func TestNewMachineRefusesADepsWithAnUnsetBound(t *testing.T) {
 				t.Fatalf("new machine over a zero %s = %v, want a refusal naming it", field, err)
 			}
 		})
+	}
+}
+
+// NewMachine refuses a floor above the daemon's own contract: under it no contract is served, so
+// every registration would be refused and relaunched until its charge failed the claim.
+func TestNewMachineRefusesAFloorAboveTheDaemonsContract(t *testing.T) {
+	deps := newBareHarness(t).deps
+	deps.PluginFloor = deps.PluginContract + 1
+	_, err := NewMachine(context.Background(), deps, fixture(StateQueued))
+	if err == nil || !strings.Contains(err.Error(), strconv.Itoa(deps.PluginFloor)) || !strings.Contains(err.Error(), strconv.Itoa(deps.PluginContract)) {
+		t.Fatalf("new machine over floor %d and contract %d = %v, want a refusal naming both", deps.PluginFloor, deps.PluginContract, err)
 	}
 }
 

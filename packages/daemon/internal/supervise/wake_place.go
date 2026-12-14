@@ -99,7 +99,7 @@ func WakeQueue(c *Claim) wakepace.Queue {
 }
 
 // WakeReason is why a paced wake of a claim goes ahead in the pacing's first queue (wakeReason),
-// which the line of a wake the first queue lets out names (WakeRanFields); the empty WakeReason is
+// which the line of a wake the first queue lets out names (wakeRanFields); the empty WakeReason is
 // none.
 type WakeReason string
 

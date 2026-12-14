@@ -105,7 +105,7 @@ Use the `main` commit that the tested head last merged, with only the new driver
 Keep the same genuine old plugin checkout at `f7705423a455c87742034d80b5b62f0f02a56b96` and install the control checkout's dependencies separately.
 Run the same script with the same old-root input.
 
-The old plugin source declares contract 337, below both daemons' contracts.
+The old plugin source declares contract 337, below both daemons' contracts and below this build's plugin floor (`api.PluginFloor`), which the driver requires (`genuine-older-contract`): a plugin at or above the floor is served as it is, so none of the staleness steps would hold.
 Read each daemon's contract and the loaded plugin versions from the run, and keep the control commit in the evidence.
 The pre-change configuration's omitted rate remains its valid default of 8; the driver does not reject that configuration before observing the real wave.
 The explicit-rate-zero case must reach the pause API and record `409 PAUSE_UNAVAILABLE`.

@@ -7,7 +7,7 @@ package supervise
 // waited in before, and the pacing lets the two queues out at the rate and in the share it did
 // before. The machines here run over the package's harness, on the real pacer (internal/wakepace)
 // and the harness's own clock, so the queue a launch is read from is the queue it actually joined:
-// the line its wake writes names the queue its place came out of (wakeRan, WakeRanFields).
+// the line its wake writes names the queue its place came out of (wakeRan, wakeRanFields).
 
 import (
 	"errors"

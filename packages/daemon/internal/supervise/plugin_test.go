@@ -72,8 +72,8 @@ func TestAStalePluginAlreadyCurrentDoesNothing(t *testing.T) {
 
 // The project controller found stale in a turn keeps that turn, as every working session does:
 // its relaunch waits for the turn's end and runs there, charged nothing. Its agent registered on
-// contract 23, below the harness's floor of 24, and is accepted on a daemon that can relaunch onto
-// no plugin, so the registration itself raises no relaunch.
+// the harness's floor, on a daemon that can relaunch onto a plugin, and is served; then a release
+// raises the floor and the daemon's contract one above it, and the daemon's pass posts it.
 func TestAStaleControllerInATurnIsRelaunchedAtItsTurnsEnd(t *testing.T) {
 	h := newBareHarness(t)
 	c := controllerClaim()
@@ -82,15 +82,17 @@ func TestAStaleControllerInATurnIsRelaunchedAtItsTurnsEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.start(c)
+	h.m.deps.PluginRelaunchable = true
 	h.launch()
 	h.connect()
+	registered := h.m.deps.PluginFloor
 	h.must(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-		CapabilityHash: []byte("capability"), PluginContract: 23})
+		CapabilityHash: []byte("capability"), PluginContract: registered})
 	h.ready()
 	h.must(RequestDeliver{Claim: h.token, Task: "Legion controller start"})
 	h.must(StreamTurnStart{Claim: h.token})
 	sent := h.wantPrompts(1)[0].DeliveryID
-
+	h.m.deps.PluginContract, h.m.deps.PluginFloor = registered+1, registered+1
 	if err := h.handle(StalePlugin{Claim: h.token, Trigger: "sweep"}); err != nil {
 		t.Fatalf("StalePlugin in a turn = %v, want nil", err)
 	}

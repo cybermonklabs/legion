@@ -271,8 +271,8 @@ func wakePluginCutover(t *testing.T, v wakePluginVariant) {
 	}
 	wakePluginCommand(r, oldRoot, "git", "diff", "--exit-code", "HEAD", "--", "packages", "scripts", "skills", "bun.lock", "package.json")
 	oldContract, err := strconv.Atoi(wakePluginCommand(r, oldRoot, "bash", "scripts/daemon-contract.sh"))
-	if err != nil || oldContract >= api.DaemonAPIVersion() {
-		r.fails("genuine-older-contract", "old tree contract %d (%v), daemon %d", oldContract, err, api.DaemonAPIVersion())
+	if err != nil || oldContract >= api.PluginFloor() {
+		r.fails("genuine-older-contract", "old tree contract %d (%v), want below the daemon's plugin floor %d (daemon %d)", oldContract, err, api.PluginFloor(), api.DaemonAPIVersion())
 	}
 	work := t.TempDir()
 	oldHome, oldProfile := filepath.Join(work, "old-home"), "older-plugin"
