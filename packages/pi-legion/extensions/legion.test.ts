@@ -3482,9 +3482,16 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       async () => {
         const owed = answersNever();
         const activity = answersNever();
-        const worker = await bootStalling({ owed: owed.route, activity: activity.route });
+        // The boot's own read, for the resume reminder, is answered, so the failure this row
+        // measures is the settle's alone: a failed read of one claim is logged once per
+        // `FAILURE_LOG_INTERVAL_MS` (pi-shared's phase-reminder.ts), so a boot read failing first
+        // would take this settle's line.
+        let reads = 0;
+        const worker = await bootStalling({
+          owed: (init) => (reads++ === 0 ? owesWork() : owed.route(init)),
+          activity: activity.route,
+        });
         await worker.arrives(assignment);
-        // The boot's own read, for the resume reminder, ended at its bound before this turn.
         const read = owed.signals.length;
 
         const ended: {
