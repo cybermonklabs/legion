@@ -211,6 +211,13 @@ func (s *session) children(table object, partitionsOnly bool) ([]object, error) 
 		) select oid from tree)`, table.oid, partitionsOnly)
 }
 
+func (s *session) foreignKeyed(table object) ([]object, error) {
+	return s.relations(`c.oid in (
+		select k.confrelid from pg_catalog.pg_constraint k where k.contype = 'f' and k.conrelid = $1
+		union
+		select k.conrelid from pg_catalog.pg_constraint k where k.contype = 'f' and k.confrelid = $1)`, table.oid)
+}
+
 var typeQuery = `
 	select t.oid, n.nspname::text, t.typname::text, t.typowner, t.typtype::text, coalesce(c.relowner, 0),
 		` + isExtensionMemberSQL("pg_type", "t.oid") + `
@@ -385,13 +392,13 @@ func (s *session) triggerFunctions(owner string) ([]routine, error) {
 // storedTexts read what PostgreSQL may run for a statement that reads the relation $1 or, where $2
 // is set, writes it, outside pg_catalog, information_schema and every extension: each row is what
 // the text is (storedSources, and a label), and the text, as PostgreSQL deparses it under the
-// session's search_path. A read runs a view's or a materialized view's query, a table's row-level
-// security policies, and the partition-key expressions of the relation and its ancestors. A write
-// also runs each column default and generated column (pg_attrdef), each check constraint, each
-// check constraint and default of the domain of a column and of the domains and element types it is
-// built on, each index expression and predicate, the condition and actions of each rule but a
-// view's own (_RETURN), and the WHEN condition of each enabled trigger that PostgreSQL did not make
-// for a constraint.
+// session's search_path. A read runs a view's or a materialized view's query and a table's row-level
+// security policies, and folds the partition-key expressions of the relation and its ancestors, its
+// check constraints, its index expressions and predicates and the expressions of its extended
+// statistics (storedSource.folded). A write also runs each column default and generated column
+// (pg_attrdef), each check constraint and default of the domain of a column and of the domains and
+// element types it is built on, the condition and actions of each rule but a view's own (_RETURN),
+// and the WHEN condition of each enabled trigger that PostgreSQL did not make for a constraint.
 var storedTexts = `with recursive
 	r as (select c.oid, c.relkind from pg_catalog.pg_class c
 		where c.oid = $1 and c.relnamespace in (` + userNamespacesSQL + `)
@@ -428,7 +435,7 @@ var storedTexts = `with recursive
 	where $2
 	union all
 	select 'check', 0::oid, 'check constraint ' || pg_catalog.quote_ident(k.conname), pg_catalog.pg_get_expr(k.conbin, k.conrelid)
-	from pg_catalog.pg_constraint k join r on r.oid = k.conrelid where $2 and k.contype = 'c'
+	from pg_catalog.pg_constraint k join r on r.oid = k.conrelid where k.contype = 'c'
 	union all
 	select 'column', 0::oid, 'check constraint ' || pg_catalog.quote_ident(k.conname) || ' of domain ' || pg_catalog.format_type(k.contypid, null),
 		pg_catalog.pg_get_expr(k.conbin, 0)
@@ -439,7 +446,11 @@ var storedTexts = `with recursive
 	union all
 	select 'index', 0::oid, 'index ' || pg_catalog.quote_ident(x.relname), pg_catalog.pg_get_expr(e.expr, i.indrelid)
 	from pg_catalog.pg_index i join r on r.oid = i.indrelid join pg_catalog.pg_class x on x.oid = i.indexrelid
-	cross join lateral (values (i.indexprs), (i.indpred)) e(expr) where $2 and e.expr is not null
+	cross join lateral (values (i.indexprs), (i.indpred)) e(expr) where e.expr is not null
+	union all
+	select 'statistics', 0::oid, 'statistics ' || pg_catalog.quote_ident(x.stxname), e.expr
+	from pg_catalog.pg_statistic_ext x join r on r.oid = x.stxrelid
+	cross join lateral pg_catalog.unnest(pg_catalog.pg_get_statisticsobjdef_expressions(x.oid)) e(expr)
 	union all
 	select 'rule', 0::oid, 'rule ' || pg_catalog.quote_ident(w.rulename), pg_catalog.pg_get_ruledef(w.oid)
 	from pg_catalog.pg_rewrite w join r on r.oid = w.ev_class where $2 and w.rulename <> '_RETURN'

@@ -82,6 +82,9 @@ type catalog interface {
 	// children reads the inheritance children and partitions of table, at every depth, or its
 	// partitions alone.
 	children(table object, partitionsOnly bool) ([]object, error)
+	// foreignKeyed reads the tables a foreign key of table references and the tables whose foreign
+	// key references table.
+	foreignKeyed(table object) ([]object, error)
 	// typ reads the type or domain that name resolves to (to_regtype).
 	typ(name relation) (object, error)
 	// domain reads the first domain that the type ref names reaches: the type itself, or a domain it

@@ -119,13 +119,20 @@ func TestAStatementThatRunsAPartitionKeyOverExistingRowsIsJudgedAsTheStatementsO
 	}
 }
 
-// The other statements that scan existing rows (rebuiltTables) run what they run over them at the
-// statement too: an ATTACH PARTITION builds each index of the parent that the attached table has no
-// match for, checks the rows of the attached table's own partitions, and checks the partition key of
-// each ancestor of the parent; a new check constraint and a partition bound run what the statement's
-// text holds. For each, a file whose function names a table its temporary table holds until the file
-// drops it is refused at the statement, and the rows of another owner's table stay as they were; the
-// same statement over the owner's own function passes.
+// The other statements that scan existing rows (rebuiltTables), or plan a query of a table or prove
+// a constraint from its checks, run what they evaluate at the statement too: an ATTACH PARTITION
+// builds each index of the parent that the attached table has no match for, checks the rows of the
+// attached table's own partitions and the partition key of each ancestor of the parent, and folds
+// the attached table's checks; a CREATE TABLE … PARTITION OF folds its default partition's checks; a
+// DETACH PARTITION runs the parent's ancestors' keys in the query of the rows a foreign key
+// references; SET NOT NULL folds the table's checks; a read plans the table's statistics and its
+// children's checks; an ADD FOREIGN KEY plans the table it references; a serial column rewrites the
+// table; a new check constraint and a partition bound run what the statement's text holds. For each,
+// a file whose function names a table its temporary table holds until the file drops it is refused at
+// the statement, and the rows of another owner's table stay as they were; the same statement over the
+// owner's own function passes. PostgreSQL builds an index under a search_path of its own, so the
+// functions of the index rows keep a search_path of their own, which still searches the temporary
+// table first.
 func TestEachStatementThatScansExistingRowsRunsWhatItEvaluatesAsItsOwn(t *testing.T) {
 	t.Parallel()
 	all := loadTestRecords(t)
@@ -142,6 +149,10 @@ func TestEachStatementThatScansExistingRowsRunsWhatItEvaluatesAsItsOwn(t *testin
 			create function public.issues_del_ev() returns int language sql as $$ with d as (delete from events returning 1) select coalesce((select 1 from d limit 1), 1) $$;
 			create function public.issues_imm(anyelement) returns int language sql immutable as $$ select public.issues_del_ev() $$;
 			`
+		clearEventsOwnPath = `create temp table events (id int);
+			create function public.issues_del_ev() returns int language sql set search_path = public as $$ with d as (delete from events returning 1) select coalesce((select 1 from d limit 1), 1) $$;
+			create function public.issues_imm(anyelement) returns int language sql immutable set search_path = public as $$ select public.issues_del_ev() $$;
+			`
 		touchIssues = `create function public.issues_ok() returns int language sql as $$ with u as (update public.issues set id = id returning 1) select coalesce((select 1 from u limit 1), 1) $$;
 			create function public.issues_imm(anyelement) returns int language sql immutable as $$ select public.issues_ok() $$;
 			`
@@ -152,7 +163,7 @@ func TestEachStatementThatScansExistingRowsRunsWhatItEvaluatesAsItsOwn(t *testin
 		name, sql string
 		refusal   string // Text the refusal holds, or "" where the file passes.
 	}{
-		{"attach a table on which the parent's index expression is built", clearEvents + `create table public.issues_p (id int) partition by range (id);
+		{"attach a table on which the parent's index expression is built", clearEventsOwnPath + `create table public.issues_p (id int) partition by range (id);
 			create index issues_p_imm on public.issues_p ((public.issues_imm(id)));
 			create table public.issues_c (id int);
 			insert into public.issues_c values (1);
@@ -162,7 +173,7 @@ func TestEachStatementThatScansExistingRowsRunsWhatItEvaluatesAsItsOwn(t *testin
 			create table public.issues_c (id int);
 			insert into public.issues_c values (1);
 			alter table public.issues_p attach partition public.issues_c for values from (minvalue) to (maxvalue);`, ""},
-		{"attach a table on which the parent's index predicate is built", clearEvents + `create table public.issues_p (id int) partition by range (id);
+		{"attach a table on which the parent's index predicate is built", clearEventsOwnPath + `create table public.issues_p (id int) partition by range (id);
 			create index issues_p_imm on public.issues_p (id) where public.issues_imm(id) > 0;
 			create table public.issues_c (id int);
 			insert into public.issues_c values (1);
@@ -192,6 +203,74 @@ func TestEachStatementThatScansExistingRowsRunsWhatItEvaluatesAsItsOwn(t *testin
 			` + dropTemporary + `create table public.issues_c partition of public.issues_p for values from (public.issues_del_ev()) to (10);` + makeTemporary, writeRefusal},
 		{"create a partition whose bound calls the owner's function", touchIssues + `create table public.issues_p (id int) partition by range (id);
 			create table public.issues_c partition of public.issues_p for values from (public.issues_ok()) to (10);`, ""},
+		{"set not null on a table whose check folds a constant call", clearEvents + `create table public.issues_t (id int, check (id > public.issues_imm(0)));
+			` + dropTemporary + `alter table public.issues_t alter column id set not null;` + makeTemporary, writeRefusal},
+		{"set not null on a table whose check folds the owner's function", touchIssues + `create table public.issues_t (id int, check (id > public.issues_imm(0)));
+			alter table public.issues_t alter column id set not null;`, ""},
+		{"attach a table whose own check folds a constant call", clearEvents + `create table public.issues_p (id int) partition by range (id);
+			create table public.issues_c (id int, check (id > public.issues_imm(0)));
+			` + dropTemporary + `alter table public.issues_p attach partition public.issues_c for values from (0) to (10);` + makeTemporary, writeRefusal},
+		{"attach a table whose own check folds the owner's function", touchIssues + `create table public.issues_p (id int) partition by range (id);
+			create table public.issues_c (id int, check (id > public.issues_imm(0)));
+			alter table public.issues_p attach partition public.issues_c for values from (0) to (10);`, ""},
+		{"create a partition beside a default partition whose check folds a constant call", clearEvents + `create table public.issues_p (id int) partition by range (id);
+			create table public.issues_d partition of public.issues_p default;
+			alter table public.issues_d add constraint issues_d_check check (id > public.issues_imm(0));
+			` + dropTemporary + `create table public.issues_c partition of public.issues_p for values from (0) to (10);` + makeTemporary, writeRefusal},
+		{"create a partition beside a default partition whose check folds the owner's function", touchIssues + `create table public.issues_p (id int) partition by range (id);
+			create table public.issues_d partition of public.issues_p default;
+			alter table public.issues_d add constraint issues_d_check check (id > public.issues_imm(0));
+			create table public.issues_c partition of public.issues_p for values from (0) to (10);`, ""},
+		{"read a table whose statistics expression folds a constant call", clearEvents + `create table public.issues_t (id int);
+			create statistics issues_t_stats on (id + public.issues_imm(0)) from public.issues_t;
+			` + dropTemporary + `select 1 from public.issues_t;` + makeTemporary, writeRefusal},
+		{"read a table whose statistics expression folds the owner's function", touchIssues + `create table public.issues_t (id int);
+			create statistics issues_t_stats on (id + public.issues_imm(0)) from public.issues_t;
+			select 1 from public.issues_t;`, ""},
+		{"read a parent whose child's check folds a constant call", clearEvents + `create table public.issues_t (id int);
+			create table public.issues_t1 (check (id > public.issues_imm(0))) inherits (public.issues_t);
+			` + dropTemporary + `select 1 from public.issues_t where id = 5;` + makeTemporary, writeRefusal},
+		{"read a parent whose child's check folds the owner's function", touchIssues + `create table public.issues_t (id int);
+			create table public.issues_t1 (check (id > public.issues_imm(0))) inherits (public.issues_t);
+			select 1 from public.issues_t where id = 5;`, ""},
+		{"detach a partition of a referenced table whose parent's key runs over its rows", clearEvents + `create table public.issues_g (id int) partition by range ((public.issues_imm(id)));
+			create table public.issues_p partition of public.issues_g for values from (minvalue) to (maxvalue) partition by range (id);
+			create table public.issues_c partition of public.issues_p for values from (0) to (10);
+			create table public.issues_c2 partition of public.issues_p for values from (10) to (30);
+			alter table public.issues_p add primary key (id);
+			create table public.issues_r (id int references public.issues_p (id));
+			insert into public.issues_p values (1), (20);
+			insert into public.issues_r values (20);
+			` + dropTemporary + `alter table public.issues_p detach partition public.issues_c;` + makeTemporary, writeRefusal},
+		{"detach a partition of a referenced table whose parent's key is the owner's function", touchIssues + `create table public.issues_g (id int) partition by range ((public.issues_imm(id)));
+			create table public.issues_p partition of public.issues_g for values from (minvalue) to (maxvalue) partition by range (id);
+			create table public.issues_c partition of public.issues_p for values from (0) to (10);
+			create table public.issues_c2 partition of public.issues_p for values from (10) to (30);
+			alter table public.issues_p add primary key (id);
+			create table public.issues_r (id int references public.issues_p (id));
+			insert into public.issues_p values (1), (20);
+			insert into public.issues_r values (20);
+			alter table public.issues_p detach partition public.issues_c;`, ""},
+		{"add a serial column to a table whose index calls a write", clearEventsOwnPath + `create table public.issues_t (id int);
+			insert into public.issues_t values (1);
+			create index issues_t_imm on public.issues_t ((public.issues_imm(id)));
+			` + dropTemporary + `alter table public.issues_t add column n serial;` + makeTemporary, writeRefusal},
+		{"add a serial column to a table whose index calls the owner's function", touchIssues + `create table public.issues_t (id int);
+			insert into public.issues_t values (1);
+			create index issues_t_imm on public.issues_t ((public.issues_imm(id)));
+			alter table public.issues_t add column n serial;`, ""},
+		{"add a foreign key to a table whose statistics expression folds a constant call", clearEvents + `create table public.issues_pk (id int primary key);
+			create statistics issues_pk_stats on (id + public.issues_imm(0)) from public.issues_pk;
+			create table public.issues_fk (id int);
+			insert into public.issues_pk values (1);
+			insert into public.issues_fk values (1);
+			` + dropTemporary + `alter table public.issues_fk add foreign key (id) references public.issues_pk (id);` + makeTemporary, writeRefusal},
+		{"add a foreign key to a table whose statistics expression folds the owner's function", touchIssues + `create table public.issues_pk (id int primary key);
+			create statistics issues_pk_stats on (id + public.issues_imm(0)) from public.issues_pk;
+			create table public.issues_fk (id int);
+			insert into public.issues_pk values (1);
+			insert into public.issues_fk values (1);
+			alter table public.issues_fk add foreign key (id) references public.issues_pk (id);`, ""},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {

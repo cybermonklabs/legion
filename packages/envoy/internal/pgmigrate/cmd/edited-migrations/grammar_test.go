@@ -154,6 +154,8 @@ func (grammarCatalog) inSchema(string, string) (object, error) { return object{}
 
 func (grammarCatalog) children(object, bool) ([]object, error) { return nil, nil }
 
+func (grammarCatalog) foreignKeyed(object) ([]object, error) { return nil, nil }
+
 func (grammarCatalog) typ(name relation) (object, error) {
 	return object{kind: pg.ObjectType_OBJECT_TYPE, name: name, owner: grammarOwner}, nil
 }
