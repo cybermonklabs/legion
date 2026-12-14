@@ -600,7 +600,7 @@ func (r *childAdoptionLive) queuedRootLeavesTheLine() {
 	r.consumed("dispatch")
 	r.settlement.effects(t, r.st, time.Now().Add(liveSettle), c, r.tree)
 	if got := r.issue(c); got.Slot == nil || got.Architect == nil || r.waiting(c) {
-		t.Fatalf("within %s of starting, %s lost its slot or its own architect's claim, or went back to the line: %+v", liveSettle, c, got)
+		t.Fatalf("after the reparent's effects finished, %s lost its slot or its own architect's claim, or went back to the line: %+v", c, got)
 	}
 	r.inTree(c, r.tree)
 	r.note("read back after the reparent's effects finished: %s kept its slot and its own architect's claim, stayed out of the line, and is still recorded in the tree of %s", c, r.tree)

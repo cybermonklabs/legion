@@ -1,15 +1,18 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -142,11 +145,13 @@ func (p *handoffPeer) seen() (types []string, prompts []shimwire.Prompt, shorten
 // handoffRow is one row's daemon and the claim it compacts: the project's root architect, spawned
 // owing handoffRowTask, connected through a handoffPeer, registered as session and ready, and
 // prompted with that task once (first). record is what the daemon handed its runtime, the
-// connection directory among it (streamBarrier).
+// connection directory among it (streamBarrier), and sup the supervisor its boot handed over
+// (settled).
 type handoffRow struct {
 	t       *testing.T
 	d       *daemon
 	record  *built
+	sup     *atomic.Pointer[supervisor]
 	token   claim.Token
 	issue   string
 	session string
@@ -161,7 +166,12 @@ func newHandoffRow(t *testing.T, answer func(id string) shimwire.Response) *hand
 	cfg := testConfig(t)
 	rt := fake.NewRuntime()
 	var record built
-	d := startDaemon(t, cfg, fakeRuntime(rt, &record))
+	var sup atomic.Pointer[supervisor]
+	o := fakeRuntime(rt, &record)
+	o.supervising = func(s *supervisor, _ func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+		sup.Store(s)
+	}
+	d := startDaemon(t, cfg, o)
 	spawn := architect()
 	spawn.Task = handoffRowTask
 	token := d.spawn(spawn)
@@ -191,7 +201,7 @@ func newHandoffRow(t *testing.T, answer func(id string) shimwire.Response) *hand
 	}, false); status != http.StatusNoContent {
 		t.Fatalf("ready = %d; body %s", status, body)
 	}
-	r := &handoffRow{t: t, d: d, record: &record, token: token, issue: spawn.Issue, session: session, peer: peer}
+	r := &handoffRow{t: t, d: d, record: &record, sup: &sup, token: token, issue: spawn.Issue, session: session, peer: peer}
 	r.first = r.awaitPrompts("the first prompt of the task the claim owes", 1)[0]
 	if r.first.DeliveryID == "" {
 		t.Fatalf("the claim was prompted %+v, want its task under a delivery id", r.first)
@@ -330,10 +340,12 @@ func (r *handoffRow) wantOneHandoff() {
 
 // wantTheOwedTaskSentOnceAfter holds that the claim kept its session and was prompted with the
 // task it owes exactly once after the compaction: the second prompt the peer saw, under the
-// delivery the claim holds now. A second send would come before the compaction's answer reached
-// the caller (supervise's compactEnded), and the rig's machines run on stillClock, so no resend
-// timer fires: once a line written after the answer has crossed the stream (streamBarrier), any
-// second prompt is already recorded.
+// delivery the claim holds now. Each send runs on a goroutine the claim's machine counts, and that
+// goroutine handles its own outcome before it ends (supervise's startSend), so a resend the
+// outcome starts (fenceOutcome's sendPending) is counted before the send that started it ends. The
+// rig's machines run on stillClock, so no timer resends. Once the machine has handled every event
+// posted to it and ended that work (settled), every prompt it sends has been written, and once a
+// line written after them has crossed the stream (streamBarrier), the peer has recorded each.
 func (r *handoffRow) wantTheOwedTaskSentOnceAfter() {
 	r.t.Helper()
 	prompts := r.awaitPrompts("the owed task to be sent again after the compaction", 2)
@@ -344,10 +356,22 @@ func (r *handoffRow) wantTheOwedTaskSentOnceAfter() {
 	if c.Pending == nil || prompts[1].DeliveryID != c.Pending.ID || !strings.Contains(prompts[1].Message, handoffRowTask) {
 		r.t.Fatalf("the prompt after the compaction is %+v and the claim holds %+v, want the task it owes", prompts[1], c.Pending)
 	}
+	r.settled()
 	r.streamBarrier()
 	if _, prompts, _ := r.peer.seen(); len(prompts) != 2 {
 		r.t.Fatalf("the claim was prompted %d times, %+v, want twice: the first send and the one after the compaction", len(prompts), prompts)
 	}
+}
+
+// settled waits until the claim's machine has handled every event posted to it so far and ended
+// the work those started (claimSettled).
+func (r *handoffRow) settled() {
+	r.t.Helper()
+	sup := r.sup.Load()
+	if sup == nil {
+		r.t.Fatal("the daemon's boot handed the row no supervisor (overrides.supervising)")
+	}
+	claimSettled(r.t, sup, r.token)
 }
 
 // streamBarrier makes a round trip on the claim's worker stream behind every line the daemon has
@@ -416,6 +440,7 @@ func TestATaskWhosePromptIsAcceptedWhenTheHandoffIsAskedForIsSentOnce(t *testing
 			if answer.Compacted || answer.Reason != handoffRefusedInATurn {
 				t.Errorf("the compaction answered %+v, want it not shortened because %q", answer, handoffRefusedInATurn)
 			}
+			r.settled()
 			r.streamBarrier()
 			if _, prompts, _ := r.peer.seen(); len(prompts) != 1 {
 				t.Errorf("the task was prompted %d times, %+v, want once: the handoff aborts no turn, and the turn of its first prompt still runs", len(prompts), prompts)

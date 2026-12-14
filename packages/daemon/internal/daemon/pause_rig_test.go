@@ -817,20 +817,32 @@ func (r *pauseDaemonRig) pauseProject() api.PauseView {
 }
 
 // settled waits, to the test binary's deadline, until token's machine has handled every event
-// posted to it so far (supervisor.drained) and ended the work those started (Machine.Wait): a
-// launch its own decisions raise has then reached the runtime.
+// posted to it so far and ended the work those started (claimSettled): a launch its own decisions
+// raise has then reached the runtime.
 func (r *pauseDaemonRig) settled(token claim.Token) {
 	r.t.Helper()
+	claimSettled(r.t, r.supervisor(), token)
+}
+
+// claimSettled waits, to the test binary's deadline, until token's machine under sup has handled
+// every event posted to it so far (supervisor.drained) and ended the work those started
+// (Machine.Wait). A goroutine of the machine counts the work it starts before it ends, so work
+// started by work is inside the wait too.
+func claimSettled(t *testing.T, sup *supervisor, token claim.Token) {
+	t.Helper()
 	handled := make(chan struct{})
-	r.supervisor().drained(token, handled)
-	testwait.Receive(r.t, "the events posted to "+string(token)+" handled", handled)
+	sup.drained(token, handled)
+	testwait.Receive(t, "the events posted to "+string(token)+" handled", handled)
+	machine, ok := sup.Machine(token)
+	if !ok {
+		t.Fatalf("the daemon supervises no machine of %s", token)
+	}
 	waited := make(chan struct{})
-	machine := r.machine(token)
 	go func() {
 		machine.Wait()
 		close(waited)
 	}()
-	testwait.Receive(r.t, "the work of "+string(token)+"'s machine ended", waited)
+	testwait.Receive(t, "the work of "+string(token)+"'s machine ended", waited)
 }
 
 // resumeProject resumes the project through the operator's route and answers the resume.

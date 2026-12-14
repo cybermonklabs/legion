@@ -385,7 +385,7 @@ start() {
 		# is already up read this same file, from the launch that started it. A server of a DSN
 		# with no host listens on no address, so the file also trusts the DSN's own user on the
 		# socket, the one route that server has: ensure's serving() and every client of that DSN
-		# arrive there as that user. The socket directory is this user's own, mode 0700.
+		# arrive there as that user.
 		{
 			printf '%s\n' "local all  $superuser  trust"
 			[ -z "$socket_only" ] || printf '%s\n' "local all  $user  trust"

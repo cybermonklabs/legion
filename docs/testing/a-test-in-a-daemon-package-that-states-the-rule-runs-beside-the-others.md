@@ -1,7 +1,7 @@
 # A test in a daemon package that states the rule runs beside the others
 
 Daemon packages that state [the rule above](a-test-in-a-package-whose-tests-run-beside-each-other.md#a-test-in-a-package-whose-tests-run-beside-each-other) keep it in every build, the live drivers behind `//go:build e2e` of `internal/daemon` included.
-Each package's `TestMain`, where present, sets its parallelism; otherwise it keeps go test's default `-parallel`, `GOMAXPROCS`: 4 on CI's runner.
+A package whose `TestMain` sets `test.parallel` names its limit below; every other keeps go test's default `-parallel`, `GOMAXPROCS`: 4 on CI's runner.
 The existing explicit limits are `daemonTestParallelism`, `workflowTestParallelism`, `storeTestParallelism` and `admitTestParallelism` 4, and `sandboxTestParallelism`, `workspaceTestParallelism`, `cmdTestParallelism` and `ghrouteTestParallelism` 8.
 Each test of `internal/daemon` already has a database of its own (a clone of the package's template, `testDSN` and `isolatedOutboxPool`), its own ports and state directory, and a NATS server of the package's pool (`internal/testnats`);
 each test of `internal/workflow` drives its engine over a clone of its own (`migratedPool`) or renders text from values of its own, and each of `internal/admit` drives admission over a clone of its own (`migratedPool`) or judges values of its own, its one NATS test holding a server of `internal/testnats`' pool alone;

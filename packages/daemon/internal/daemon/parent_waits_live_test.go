@@ -359,10 +359,10 @@ func (r *parentWaitsLive) releaseMovesTheRoot() {
 	// Nothing repeats either of them while the root waits, and the implementer keeps its turn.
 	r.settlement.effects(t, r.st, time.Now().Add(liveSettle), r.key)
 	if again := r.notices.acceptedOn(topic); len(again) != 1 {
-		t.Fatalf("%s took %d messages over %s, want the one", topic, len(again), liveSettle)
+		t.Fatalf("%s took %d messages after the release's effects finished, want the one", topic, len(again))
 	}
 	if again := r.architectNotices(r.key, string(workflow.AwaitingChildrenNoticeKind)); len(again) != 1 {
-		t.Fatalf("the architect took %d %s notices over %s, want the one", len(again), workflow.AwaitingChildrenNoticeKind, liveSettle)
+		t.Fatalf("the architect took %d %s notices after the release's effects finished, want the one", len(again), workflow.AwaitingChildrenNoticeKind)
 	}
 	if working := r.d.claim(r.imp.token); working.State != string(supervise.StateWorking) {
 		t.Fatalf("the implementer's claim is %s after the move, want it still working the turn it began", working.State)
@@ -389,7 +389,7 @@ func (r *parentWaitsLive) endedPhaseRefused() {
 	r.note("drove the implementer's agent_end: its claim is idle")
 	r.settlement.effects(t, r.st, time.Now().Add(liveSettle), r.key)
 	if root := r.issue(r.key); root.Phase != phase.AwaitingChildren || root.Slot != nil {
-		t.Fatalf("%s is %s holding slot %s within %s of the refusal, want awaiting_children with no slot", r.key, root.Phase, slotOf(root), liveSettle)
+		t.Fatalf("%s is %s holding slot %s after the refusal's effects finished, want awaiting_children with no slot", r.key, root.Phase, slotOf(root))
 	}
 	r.quoted("after the refusal's effects finished")
 	r.note("read back after the refusal's effects finished: %s stayed in awaiting_children with no slot", r.key)

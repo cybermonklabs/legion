@@ -115,10 +115,16 @@
 #
 # --base-commit <rev> is the negative control, and an empty <rev> is refused with exit 2. The tree
 # of <rev> is taken with `git archive` into a directory of the run's own under TMPDIR (removed on
-# any exit), this checkout's driver file is laid over it, and the same run is made there with
-# PRODUCTION_CHECK_LOOK_ID_BASE=1: the driver is built from that tree. The driver names no Go
-# symbol the base lacks — it reads the store's columns of the base by SQL and the routes as raw
-# JSON — so it builds there; under that variable it sends no lookId, which the base daemon's strict
+# any exit), this checkout's driver file and its isolated settlement helpers
+# (live_settlement_test.go and live_settlement_admission_test.go) are laid over it, and the same
+# run is made there with PRODUCTION_CHECK_LOOK_ID_BASE=1: the driver is built from that tree, and
+# the base's shared live harness is unchanged. Where the base's admission pass runs inside each
+# fact's transaction (it has no owedPasses), lib/live-settlement-control-admission.go.txt replaces
+# the admission helper: it takes the base's real fact turn and transaction serializer and applies
+# no fact. The driver reads the store's columns of the base by SQL and the routes as raw JSON, but
+# the helpers call the base's own Pool.FactTurn, store.Transact, testwait.Context,
+# supervisor.drained, stream.Listener.Drain and overrides.supervising, so the control builds only
+# on a base that holds them; under that variable it sends no lookId, which the base daemon's strict
 # decoder refuses, reads no look id, and runs the parts each check's negative control names. The
 # control passes when that run fails and each step fails at the assertion its check's negative
 # control names, with the refusal that control names: late turn at part 1's report (409

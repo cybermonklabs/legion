@@ -48,8 +48,7 @@ func (r *bootSweepToItsBudget) ReconcileOrphans(ctx context.Context, known []run
 // stays to be read.
 //
 // The reconciliation waits out the boot's budget, so the test takes a little longer than that. The
-// budget here is 2 s in place of production's thirty seconds (overrides.bootTimeout), as
-// TestBootServesAfterAdmissionReconcileTakesMoreThanThirtySeconds shortens it to 500 ms: what the
+// budget here is 2 s in place of production's thirty seconds (overrides.bootTimeout): what the
 // test holds is that the budget's end leaves the restore to run, not how long the budget is.
 func TestABootWhoseOrphanSweepSpendsItsBudgetStillRestoresItsHeldCatchUps(t *testing.T) {
 	t.Parallel()

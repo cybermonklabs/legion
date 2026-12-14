@@ -1425,12 +1425,13 @@ func keptOtherSessions(ctx context.Context, conn *pgx.Conn) ([]string, error) {
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-// keptTemplateTables are the tables of public that the migrations fill, which keptSlotReset leaves
-// as the template holds them: schema_version, where Migrate records each migration it applied, and
-// outbox_kinds, the one table a migration of internal/store/migrations seeds with rows of its own
-// (20261203030347_outbox_kinds.up.sql). Every other insert there copies rows of tables that an
-// empty database holds none of.
-var keptTemplateTables = []string{"schema_version", "outbox_kinds"}
+// keptTemplateTables are the tables of public that keptSlotReset leaves as the template holds them:
+// schema_version alone, where Migrate records each migration it applied, so a database put back
+// still reads as migrated. No migration of internal/store/migrations leaves rows in another table:
+// the inserts that run at migration time seed outbox_kinds, which
+// 20261207062440_drop_outbox_kinds.up.sql drops, and the rest run inside functions a later write
+// calls.
+var keptTemplateTables = []string{"schema_version"}
 
 // keptSlotReset puts the database conn is on back as the template left it, once a seed's run has
 // no session left there (keptPoolSlot.giveBack):
