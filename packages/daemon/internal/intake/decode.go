@@ -969,14 +969,16 @@ var checkStateReasons = []string{"", dispatch.PassStandsReasonFail, dispatch.Pas
 	dispatch.PassStandsReasonPassAndFail, dispatch.PassStandsReasonReadFailed}
 
 // decodeCheckState decodes a check.state_changed of the issue it is appended on (Dispatch's
-// model.CheckStateChangedEventPayload) into the fact the workflow keeps as the newest state of a
-// check at a head and moves a tested issue by. If the payload does not read as JSON, names
+// model.CheckStateChangedEventPayload) into the fact that carries each field of its payload, which
+// the workflow keeps as the newest state of a check at a head and moves a tested issue by; a null
+// check artifact and check version are "" and 0. If the payload does not read as JSON, names
 // another issue or has no serial from 1 up, the live consumer terminates the event as poison:
-// the decoder cannot tie a serial to the issue. If only the rest of the payload is unreadable,
-// the fact holds the issue, event mark, serial and reason, and the reason is named in unread.
-// The serial counts toward the tester's fence, but the event supplies no set or state.
-// An unknown state word returns ErrUnknownCheckStateWord only if the rest reads: when another
-// part is unreadable, no release that learns the word could apply that payload as a state.
+// the decoder cannot tie a serial to the issue. If only the rest of the payload is unreadable, a
+// field of another JSON type among it, the fact holds the issue, event mark, serial and reason,
+// and the reason is named in unread. The serial counts toward the tester's fence, but the event
+// supplies no set or state. An unknown state word returns ErrUnknownCheckStateWord only if the
+// rest reads: when another part is unreadable, no release that learns the word could apply that
+// payload as a state.
 //
 // A reason outside the closed list the event's schema accepts (checkStateReasons) is such an
 // unreadable part, even where it is a word of the contract's form: the list is four of the
@@ -988,7 +990,7 @@ var checkStateReasons = []string{"", dispatch.PassStandsReasonFail, dispatch.Pas
 // state, the check, the head and the serial read whole, and the case marks the check as one a CI
 // job runs, which the testing move reads as a job not known to have ended (workflow's
 // judgeStates), so the unknown case turns no state that names no result into a fail and passes no
-// check that does not read yes. The payload's pull requests and check version are not read.
+// check that does not read yes.
 //
 // A payload with no `checks`, or `checks` null, tells no set of its head, which no event of the
 // contract does: Checks stays nil, apart from the empty set of `[]`, a head with no check, and
@@ -1001,14 +1003,18 @@ func decodeCheckState(event dispatchEvent, unread *[]string) (Fact, error) {
 	}
 	var payload struct {
 		identity
-		Repo   string   `json:"repo"`
-		Head   string   `json:"head"`
-		Checks []string `json:"checks"`
-		Check  *string  `json:"check"`
-		State  *string  `json:"state"`
-		Reason string   `json:"reason"`
-		Roles  []string `json:"roles"`
-		CICase string   `json:"ci_case"`
+		CheckArtifactID *string  `json:"check_artifact_id"`
+		Repo            string   `json:"repo"`
+		Head            string   `json:"head"`
+		PullRequests    []int    `json:"pull_requests"`
+		Checks          []string `json:"checks"`
+		Check           *string  `json:"check"`
+		CheckVersion    *int     `json:"check_version"`
+		State           *string  `json:"state"`
+		Reason          string   `json:"reason"`
+		Roles           []string `json:"roles"`
+		Results         []string `json:"results"`
+		CICase          string   `json:"ci_case"`
 	}
 	decodeErr := json.Unmarshal(event.Payload, &payload)
 	if decodeErr != nil {
@@ -1058,8 +1064,14 @@ func decodeCheckState(event dispatchEvent, unread *[]string) (Fact, error) {
 		}
 		fact.Check, fact.State = *payload.Check, *payload.State
 	}
-	fact.Repo, fact.Head, fact.Checks = payload.Repo, payload.Head, payload.Checks
-	fact.Reason, fact.Roles, fact.CICase = payload.Reason, payload.Roles, payload.CICase
+	fact.Repo, fact.Head, fact.PullRequests, fact.Checks = payload.Repo, payload.Head, payload.PullRequests, payload.Checks
+	fact.Reason, fact.Roles, fact.Results, fact.CICase = payload.Reason, payload.Roles, payload.Results, payload.CICase
+	if payload.CheckArtifactID != nil {
+		fact.CheckArtifactID = *payload.CheckArtifactID
+	}
+	if payload.CheckVersion != nil {
+		fact.CheckVersion = *payload.CheckVersion
+	}
 	if payload.Checks == nil {
 		*unread = append(*unread, "payload has no checks, so it tells no set of the head")
 	}
