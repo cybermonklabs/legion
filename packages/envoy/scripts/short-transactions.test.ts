@@ -72,7 +72,14 @@ import {
   lockWaitSchedule,
   prepareQuietOwners,
   storageGate,
-  commitIoStatements,
+  blockIndexPasses,
+  boundedCase,
+  claimCommitCase,
+  loggedTransactions,
+  observationHealth,
+  pathWitness,
+  statementExecutions,
+  windowRowCase,
   transactionEvidence,
 } from "./short-transactions";
 
@@ -3063,7 +3070,7 @@ st_die() { printf 'short-transactions.sh: %s\\n' "$*" >&2; exit 1; }
 for stub in require_commands st_database_name st_commit st_executable st_positive \\
   baseline_read_listen_limit st_fixture_files st_check_postgres st_postgres_setup_record \\
   st_resources st_arm_cleanup st_create_database st_index_ratio st_start_stub st_server_inputs \\
-  st_check_commit; do
+  st_check_commit st_evidence_boot; do
   eval "$stub() { :; }"
 done
 st_guard_dsns() { st_admin_env=$1 st_app_env=$2; }
@@ -3720,20 +3727,55 @@ test("A0: quiet-owner sites' issues are made and settled before the phase loop, 
   }
 });
 
+/**
+ * A second boot's script for bootServer: it records its arguments, writes the server log a boot of
+ * name writes under dir, the ST_BOOT_WORK withBootWork names (with the evidence threshold line
+ * unless name ends in -untaken), says it listens and waits for its stop.
+ */
+function fakeBootScript(dir: string): string {
+  const script = join(dir, "boot.sh");
+  mkdirSync(join(dir, "logs"), { recursive: true });
+  writeFileSync(
+    script,
+    [
+      `printf '%s\\n' "$@" >"${dir}/$1.args"`,
+      `log="${dir}/logs/$1.log"`,
+      `[[ "$1" == *-untaken ]] || echo 'time=2026-12-14T05:00:00Z level=INFO msg="dispatch: transaction evidence threshold" threshold_ms=2500' >"$log"`,
+      `echo 'time=2026-12-14T05:00:01Z level=INFO msg="dispatch: listening" addr=127.0.0.1:9' >>"$log"`,
+      `echo "listening 127.0.0.1:9 $$"`,
+      "exec sleep 30",
+      "",
+    ].join("\n")
+  );
+  return script;
+}
+
+/** withBootWork runs body with ST_BOOT_WORK naming dir, as the drive sets it for the phase. */
+async function withBootWork<T>(dir: string, body: () => Promise<T>): Promise<T> {
+  const kept = process.env.ST_BOOT_WORK;
+  process.env.ST_BOOT_WORK = dir;
+  try {
+    return await body();
+  } finally {
+    if (kept === undefined) delete process.env.ST_BOOT_WORK;
+    else process.env.ST_BOOT_WORK = kept;
+  }
+}
+
 test("S1: a second boot under the test hooks holds the decisions step and is named in the record; a boot without the hooks keeps it", async () => {
   const dir = join(work, `second-boots-${runs++}`);
-  mkdirSync(dir, { recursive: true });
-  const script = join(dir, "boot.sh");
-  writeFileSync(script, `printf '%s\\n' "$@" >"${dir}/$1.args"\necho "listening 127.0.0.1:9 $$"\nexec sleep 30\n`);
-  const held = bootServer(script, "boot-hooked", { DISPATCH_TEST_HOOKS: "1", PGAPPNAME: "a" }, 10);
-  const kept = bootServer(script, "boot-plain", { PGAPPNAME: "b" }, 10);
-  try {
-    expect((await held.answer).status).toBe(200);
-    expect((await kept.answer).status).toBe(200);
-  } finally {
-    await held.stop();
-    await kept.stop();
-  }
+  const script = fakeBootScript(dir);
+  await withBootWork(dir, async () => {
+    const held = bootServer(script, "boot-hooked", { DISPATCH_TEST_HOOKS: "1", PGAPPNAME: "a" }, 10);
+    const kept = bootServer(script, "boot-plain", { PGAPPNAME: "b" }, 10);
+    try {
+      expect((await held.answer).status).toBe(200);
+      expect((await kept.answer).status).toBe(200);
+    } finally {
+      await held.stop();
+      await kept.stop();
+    }
+  });
   expect(readFileSync(join(dir, "boot-hooked.args"), "utf8").split("\n")).toContain("DISPATCH_TEST_HOLD_DECISIONS_STEP=1");
   expect(readFileSync(join(dir, "boot-plain.args"), "utf8")).not.toContain("DISPATCH_TEST_HOLD_DECISIONS_STEP");
   expect(DECISIONS_STEP_HELD).toContain("boot-hooked");
@@ -3744,6 +3786,26 @@ test("S1: a second boot under the test hooks holds the decisions step and is nam
   const request = backfill.request({ session: "s", login: "l", project: "P", otherProject: "Q", o: {} });
   expect(request.method).toBe("BOOT");
   expect(request.env?.DISPATCH_TEST_HOOKS).toBeUndefined();
+});
+
+test("R6: a second boot that listens without taking the evidence setting is refused before its site's work", async () => {
+  const dir = join(work, `evidence-boots-${runs++}`);
+  const script = fakeBootScript(dir);
+  await withBootWork(dir, async () => {
+    const taken = bootServer(script, "boot-taken", {}, 10);
+    const untaken = bootServer(script, "boot-untaken", {}, 10);
+    try {
+      expect((await taken.answer).status).toBe(200);
+      const refused = await untaken.answer;
+      expect(refused.status).toBe(0);
+      expect(refused.error).toContain("without taking DISPATCH_TRANSACTION_EVIDENCE_AFTER=2500ms");
+    } finally {
+      await taken.stop();
+      await untaken.stop();
+    }
+  });
+  expect(Bun.spawnSync([process.execPath, SCRIPT, "transaction-evidence", "--log", join(dir, "logs", "boot-taken.log")]).exitCode).toBe(0);
+  expect(Bun.spawnSync([process.execPath, SCRIPT, "transaction-evidence", "--log", join(dir, "logs", "boot-untaken.log")]).exitCode).toBe(2);
 });
 
 test("S2: the parent-status-fix drive still empties the fix's record and proves the pair it staged", () => {
@@ -7010,7 +7072,7 @@ st_log() { :; }
 st_refuse() { printf 'short-transactions.sh: %s\\n' "$*" >&2; exit 2; }
 st_die() { printf 'short-transactions.sh: %s\\n' "$*" >&2; exit 1; }
 for stub in st_cache_state st_reboot st_psql st_stop_samplers baseline_stop_server \\
-  st_copy_server_logs st_rollback_rows; do
+  st_copy_server_logs st_rollback_rows st_evidence_boot; do
   eval "$stub() { :; }"
 done
 st_statements() { st_statements_read_us="$(date +%s%6N)"; }
@@ -10159,7 +10221,7 @@ test("v25: an R3 path that names the initiating search ties a meaning transactio
   }
 });
 
-test("v25: an evidence line's initiating path ties by pid, backend start and vxid, and an evidence setting that was off ties nothing", () => {
+test("v25: an evidence line's initiating path ties by pid, backend start and vxid; with the setting off it ties nothing, and only that transaction fails", () => {
   const tx: Tx = { ...MARGIN_TX, query: MEANING.query, queryId: "42", to: MARGIN_TX.from + 2.7 * S };
   const line = `time=${new Date((MARGIN_TX.from + 2.5 * S) / 1000).toISOString()} level=INFO msg="dispatch: transaction open past the evidence threshold" process=p1 tx=${tx.pid}@${BACKEND_START}#${tx.vxid} path="dispatch/api.(*server).beginSearchRead search.go:1312" initiating_path="${V24_FALLBACK_PATH}" pid=${tx.pid} vxid=${tx.vxid} age_ms=2500 threshold_ms=2500`;
   for (const accepted of [true, false]) {
@@ -10168,9 +10230,22 @@ test("v25: an evidence line's initiating path ties by pid, backend start and vxi
     writeFileSync(join(dir, "logs", "measured.log"), `${line}\n`, { flag: "a" });
     const result = analyzeCold(dir, "head");
     expect(result.meaning_search.phases.measured.meaning_search.count).toBe(accepted ? 1 : 0);
-    if (!accepted)
-      expect(result.failures).toContainEqual(expect.stringContaining("the transaction evidence setting was not on and accepted"));
+    expect(result.failures).not.toContainEqual(expect.stringContaining("setting was not on"));
+    if (!accepted) {
+      expect(result.meaning_search.phases.measured.all_other_transactions.transactions).toContainEqual(
+        expect.objectContaining({ excluded: false, reason: "the transaction evidence setting was not on and accepted, so no evidence line can tie it" })
+      );
+      expect(result.exit).toBe(1);
+    }
   }
+});
+
+test("R6: with the evidence setting off, a cold case whose R3 path names the initiating search still excludes it and fails nothing for the setting", () => {
+  const tx: Tx = { ...MARGIN_TX, query: MEANING.query, queryId: "42", to: MARGIN_TX.from + 2.7 * S };
+  const dir = v25Run(tx, { r3: { Transactions: [{ ...meaningR3(tx), Path: V24_FALLBACK_PATH }] } }, [v25Entries(null, "other", true, "savepoint s")], false);
+  const result = analyzeCold(dir, "head");
+  expect(result.meaning_search.phases.measured.meaning_search.count).toBe(1);
+  expect(result.failures).toEqual([]);
 });
 
 test("v25: a catalog query_id ties only where the tested commit proves no path outside the exclusion sends it", () => {
@@ -11131,64 +11206,173 @@ test("transaction evidence is accepted only where every boot logged the 2500 ms 
   expect(transactionEvidence([]).accepted).toBe(false);
 });
 
-test("C: each embedding commit's blocks read and read time, committed or rolled back at its bound", () => {
-  const read = (s: number, pid: number, queryStart: number, state: string, commit: boolean, bytes: number, ms: number) => ({
-    t_us: T0 + s * S, pid, backend_start_us: BACKEND_START, query_start_us: T0 + queryStart * S,
-    state, commit, read_bytes: bytes, read_time: ms,
-  });
-  const statements = commitIoStatements(
-    [
-      // Backend 1: a commit seen from 0.05 s to 0.2 s, then idle: it committed.
-      read(0.05, 1, 0, "active", true, 8192 * 10, 4),
-      read(0.2, 1, 0, "active", true, 8192 * 40, 30),
-      read(0.25, 1, 0, "idle", false, 8192 * 42, 31),
-      // Backend 2: a commit that ran to its bound; the server logged its rollback.
-      read(0.05, 2, 0, "active", true, 0, 0),
-      read(3.5, 2, 0, "active", true, 8192 * 500, 600),
-      read(3.55, 2, 0, "idle", false, 8192 * 500, 600),
-      // Backend 1 again: a second commit, still active at the last read, which no end bounds.
-      read(4, 1, 3.9, "active", true, 8192 * 50, 40),
-    ],
-    [T0 + 3.52 * S]
+/** A statement log line under WITNESS_LOG_PREFIX: its time, backend, transaction and message. */
+function witnessLine(at: string, pid: number, vxid: string, level: string, text: string): string {
+  return `2026-12-14 05:00:${at} UTC [${pid}] dispatch@st_run [unknown] xid=0 vxid=${vxid} session=6b1f90b1.${pid.toString(16)} ${level}:  ${text}`;
+}
+
+const CLAIM_TEXT = "with head as ( select kind, id from embeddings where embedded_hash is distinct from content_hash limit $1 for update skip locked ) select 1";
+const COMMIT_TEXT = "update embeddings e set embedding = v.embedding::vector from unnest($1) v where e.id = v.id";
+
+test("R8-R10: each claim and commit execution's I/O comes from its own plan record, joined by backend and transaction to its end; a cancelled one is counted with its I/O unknown", () => {
+  const plan = (text: string, ms: number, rows: number, read: number, readMs: number) =>
+    `duration: ${ms} ms  plan:\n\tQuery Text: ${text}\n\tUpdate on embeddings  (actual rows=${rows}.00 loops=1)\n\t  Buffers: shared hit=10 read=${read}\n\t  I/O Timings: shared read=${readMs}`;
+  const log = [
+    witnessLine("01.000", 11, "3/7", "LOG", plan(CLAIM_TEXT, 12.5, 4, 3, 1.5)),
+    witnessLine("01.100", 11, "3/7", "LOG", "statement: commit"),
+    witnessLine("02.000", 12, "4/9", "LOG", plan(COMMIT_TEXT, 6100, 1, 900, 5900)),
+    witnessLine("03.000", 13, "5/2", "LOG", "process 13 still waiting for ShareLock on transaction 991 after 1000.05 ms"),
+    witnessLine("03.500", 13, "5/2", "LOG", plan(COMMIT_TEXT, 1500, 2, 0, 0)),
+    witnessLine("03.600", 13, "5/2", "LOG", "statement: rollback"),
+    witnessLine("04.000", 14, "6/1", "ERROR", "canceling statement due to statement timeout"),
+    witnessLine("04.000", 14, "6/1", "STATEMENT", COMMIT_TEXT),
+    witnessLine("05.000", 15, "7/1", "LOG", plan("select 1 from issues", 1, 1, 0, 0)),
+  ].join("\n");
+  const executions = statementExecutions(log);
+  expect(executions.map(({ statement, pid, rows, blocks_read, read_ms, cancelled, outcome, lock_waits }) =>
+    ({ statement, pid, rows, blocks_read, read_ms, cancelled, outcome, waits: lock_waits.length }))).toEqual([
+    { statement: "claim", pid: 11, rows: 4, blocks_read: 3, read_ms: 1.5, cancelled: false, outcome: "committed", waits: 0 },
+    // An implicit transaction logs no COMMIT: its end is unknown, never taken for a commit.
+    { statement: "commit", pid: 12, rows: 1, blocks_read: 900, read_ms: 5900, cancelled: false, outcome: "unknown", waits: 0 },
+    { statement: "commit", pid: 13, rows: 2, blocks_read: 0, read_ms: 0, cancelled: false, outcome: "rolled back", waits: 1 },
+    { statement: "commit", pid: 14, rows: null, blocks_read: null, read_ms: null, cancelled: true, outcome: "rolled back", waits: 0 },
+  ]);
+  const base = { id: "claim-commit", fixture_state: "f", invocation: { what: "w", started_us: 0, ended_us: 0, status: null, detail: "" } };
+  // The wait of pid 13 fails the case; pid 12's one-row commit past 5 s is the owner's one-row case.
+  const judged = claimCommitCase(base, executions, []);
+  expect(judged.verdict).toBe("fail");
+  expect(judged.reasons).toEqual([
+    "1 claim or commit waits on another transaction's lock",
+    "1 one-row executions over 5 s: the owner's one-row case",
+  ]);
+  // Without the wait the one-row failure is its reads alone (I/O only); with no claim there is no witness.
+  expect(claimCommitCase(base, executions.filter((one) => one.pid !== 13), [])).toMatchObject({ verdict: "fail", io_only: true });
+  expect(claimCommitCase(base, executions.filter((one) => one.pid === 11 || one.pid === 14), []).verdict).toBe("pass");
+  expect(claimCommitCase(base, executions.filter((one) => one.statement === "commit" && one.pid === 14), []).reasons).toContain(
+    "no claim execution ran in the case's window (no reach witness)"
   );
-  expect(statements).toEqual([
-    expect.objectContaining({ pid: 1, blocks_read: 32, read_ms: 27, rows: null, outcome: "committed" }),
-    expect.objectContaining({ pid: 2, blocks_read: 500, read_ms: 600, outcome: "rolled back" }),
-    expect.objectContaining({ pid: 1, blocks_read: 0, outcome: "unknown", ended_seen_us: null }),
+  expect(claimCommitCase(base, executions.filter((one) => one.pid === 11 || one.pid === 14), ["pid 9 waiting"]).verdict).toBe("fail");
+});
+
+test("R3: a small case's reach witness is its path's transaction within its invocation, and it fails past its bound", () => {
+  const insert = "insert into artifact_versions (artifact_id, version, content) values ($1, $2, $3)";
+  const log = [
+    witnessLine("10.000", 21, "8/1", "LOG", "statement: begin"),
+    witnessLine("10.200", 21, "8/1", "LOG", `statement: ${insert}`),
+    witnessLine("13.000", 21, "8/1", "LOG", "statement: commit"),
+    witnessLine("20.000", 22, "9/1", "LOG", `statement: ${insert}`),
+    witnessLine("27.500", 22, "9/1", "LOG", `duration: 7300 ms  plan:\n\tQuery Text: ${insert}\n\tInsert on artifact_versions  (actual rows=0.00 loops=1)\n\t  Buffers: shared hit=5 read=4000\n\t  I/O Timings: shared read=6000`),
+  ].join("\n");
+  const at = (s: number) => Date.parse(`2026-12-14T05:00:${s}Z`) * 1000;
+  const transactions = loggedTransactions(log);
+  const quick = pathWitness(transactions, "version-insert", at(10), at(13));
+  expect(quick).toMatchObject({ key: `21@${0x6b1f90b1}#8/1`, length_ms: 3000 });
+  const invocation = (from: number, to: number, status = 200) => ({ what: "edit", started_us: at(from), ended_us: at(to), status, detail: "" });
+  const base = (from: number, to: number, status?: number) => ({ id: "version-insert", fixture_state: "f", invocation: invocation(from, to, status) });
+  expect(boundedCase(base(10, 13), quick, 5000).verdict).toBe("pass");
+  const slow = pathWitness(transactions, "version-insert", at(20), at(28));
+  expect(boundedCase(base(20, 28), slow, 5000)).toMatchObject({ verdict: "fail", io_only: true });
+  // No transaction of the path within the invocation is no reach witness; a refused request fails.
+  expect(boundedCase(base(40, 41), pathWitness(transactions, "version-insert", at(40), at(41)), 5000).reasons).toContain(
+    "no transaction of its path ran within its invocation (no reach witness)"
+  );
+  expect(boundedCase(base(10, 13, 409), quick, 5000).verdict).toBe("fail");
+});
+
+test("R7: the window row's no-wait drive passes only on v25's whole predicate, each part with its control", () => {
+  const rows = [{ id: "d#1", xmin: "100" }, { id: "d#2", xmin: "100" }];
+  const owed = { rows, owed: true, state_xmin: "50" };
+  const written = { rows: [{ id: "d#1", xmin: "120" }, { id: "d#2", xmin: "120" }], owed: false, state_xmin: "121" };
+  const pass = (at: number) => ({ at_us: at, due_us: at - 1, line: `pass ${at}` });
+  const evidence = {
+    held_row: "d#1",
+    before: { ...owed, owed: false },
+    during: owed,
+    after_release: written,
+    after_further: written,
+    passes: { held: pass(10), later: pass(20), further: pass(30) },
+    ungranted: [],
+    sample_gaps_us: [50_000, 51_000],
+    samples: 2,
+  };
+  const base = { id: "window-row", fixture_state: "f", invocation: { what: "w", started_us: 0, ended_us: 0, status: null, detail: "" } };
+  expect(windowRowCase(base, { ...evidence, before: owed })).toMatchObject({ verdict: "pass", reasons: [] });
+  const failing: [string, Partial<typeof evidence>][] = [
+    ["ungranted lock requests waited on the holder", { ungranted: ["pid 7 transactionid ShareLock"] }],
+    ["protected rows were written", { during: { ...owed, rows: [{ id: "d#1", xmin: "111" }, rows[1] as { id: string; xmin: string }] } }],
+    ["no block-index pass that began after the debt ran during the hold", { passes: { held: null, later: pass(20), further: pass(30) } }],
+    ["no pass after the release wrote the windows", { after_release: { ...owed } }],
+    ["the further pass wrote again", { after_further: { ...written, state_xmin: "130" } }],
+    ["sampling was not complete", { sample_gaps_us: [50_000, 150_000] }],
+  ];
+  for (const [reason, change] of failing) {
+    const judged = windowRowCase(base, { ...evidence, before: owed, ...change });
+    expect(judged.verdict).toBe("fail");
+    expect(judged.reasons.join("; ")).toContain(reason);
+  }
+  const log = [
+    'time=2026-12-14T08:44:27.343Z level=INFO msg="dispatch duty: leased pass ran" lease=block-index due=2026-12-14T08:42:37.621826279Z period=2026-12-14T08:42:36Z',
+    'time=2026-12-14T08:44:28.000Z level=INFO msg="dispatch duty: leased pass ran" lease=refs-forms-result due=2026-12-14T08:44:00Z period=2026-12-14T08:44:00Z',
+  ].join("\n");
+  expect(blockIndexPasses(log)).toEqual([
+    expect.objectContaining({ at_us: Date.parse("2026-12-14T08:44:27.343Z") * 1000, due_us: Date.parse("2026-12-14T08:42:37.621Z") * 1000 + 826 }),
   ]);
 });
 
-test("D: the diagnostic summary gathers the preflight checks, the four paths' long transactions and the site times", () => {
+const OBSERVATION_LINES = {
+  sampler_gaps: "activity sampler: coverage gap 341.6 ms ending at 2026-12-14T05:20:00Z is not a node pause proved by every sampler under Verification v21",
+  contention_records_missing: "window-item 1 hold contention sampler: missing or invalid due/woke/sent/answered records",
+  r3_unresolved: "R3 reports 18 coverage records, observation it left incomplete: unresolved (1@2#3/4)",
+};
+
+for (const [kind, line] of Object.entries(OBSERVATION_LINES)) {
+  test(`R2: the diagnostic verdict keeps the analysis's ${kind} and fails on it`, () => {
+    const control = "a embedding-commit transaction (pid 1, vxid 2/3, first seen 2026-12-14T05:00:00Z) was open at least 6000 ms";
+    const health = observationHealth([control, line]);
+    expect(health[kind as keyof typeof OBSERVATION_LINES]).toEqual([line]);
+    expect(health.whole).toBe(false);
+    // The control: a failure of a transaction, not of observation, leaves the observation whole.
+    expect(observationHealth([control]).whole).toBe(true);
+  });
+}
+
+test("D: the diagnostic summary's verdict keeps observation failures, small cases and undriven waits, and makes an I/O-only failure on slower storage unproven", () => {
   const dir = join(work, `diagnostic-${runs++}`);
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "storage-gate.json"), JSON.stringify({ verdict: "pass", ms_per_block_read: 0.9 }));
+  writeFileSync(join(dir, "storage-gate-load-span.json"), JSON.stringify({ verdict: "pass", ms_per_block_read: 0.9 }));
   writeFileSync(join(dir, "lock-wait-budget.json"), JSON.stringify({ pass: false, missing: ["edit-owner"] }));
   writeFileSync(join(dir, "site-times.json"), JSON.stringify({ recipe_sha256: "r", rows: [{ id: "edit-owner", status: "ok", elapsed_s: 11 }] }));
-  writeFileSync(
-    join(dir, "analysis.json"),
-    JSON.stringify({
-      paths: [
-        { id: "embedding-commit", over_5s: 2, r3_confirmed: 1, longest: { open_at_least_ms: 9750, wait_events: ["IO:DataFileRead"] } },
-        { id: "recount", over_5s: 1 },
-      ],
-      census: { paths: [{ path: "search-coverage", sampled_over_5s: 1, longest: { open_at_least_ms: 7550 } }] },
-      embedding_commit_io: { statements: [{ pid: 1, blocks_read: 500, outcome: "rolled back" }] },
-    })
-  );
-  const out = join(dir, "diagnostic-summary.json");
-  const ran = Bun.spawnSync([process.execPath, SCRIPT, "diagnostic-summary", "--run", dir, "--out", out]);
-  expect(ran.exitCode).toBe(0);
-  const summary = JSON.parse(readFileSync(out, "utf8"));
-  expect(summary.preflight).toMatchObject({ storage_gate: { verdict: "pass" }, lock_wait_budget: { pass: false } });
-  expect(summary.paths).toEqual({
-    "window-write": null,
-    "version-insert": null,
-    "embedding-commit": expect.objectContaining({ over_5s: 2, longest: expect.objectContaining({ open_at_least_ms: 9750 }) }),
-    "search-coverage": expect.objectContaining({ sampled_over_5s: 1 }),
+  const smallCase = (verdict: string, ioOnly = false) => ({
+    id: "version-insert", fixture_state: "f", invocation: { what: "w", started_us: 0, ended_us: 0, status: 200, detail: "" },
+    witness: null, verdict, ...(ioOnly ? { io_only: true } : {}), reasons: verdict === "pass" ? [] : ["its transaction ran 7300 ms, over 5000 ms"],
   });
-  expect(summary.embedding_commit_io).toEqual([{ pid: 1, blocks_read: 500, outcome: "rolled back" }]);
-  expect(summary.site_times.rows).toEqual([{ id: "edit-owner", status: "ok", elapsed_s: 11 }]);
-  // A run with no analysis holds nothing to summarize: the summary says so and exits 1.
+  const write = (analysis: Record<string, unknown>, cases: unknown[]) => {
+    writeFileSync(join(dir, "analysis.json"), JSON.stringify({
+      paths: [{ id: "embedding-commit", over_5s: 2 }],
+      census: { paths: [{ path: "search-coverage", sampled_over_5s: 1 }] },
+      failures: [],
+      lock_waits_not_driven: [],
+      pressure: { time_per_block_read: { storage: "same" } },
+      ...analysis,
+    }));
+    writeFileSync(join(dir, "small-cases.json"), JSON.stringify({ cases, sessions: [] }));
+    const out = join(dir, "diagnostic-summary.json");
+    const ran = Bun.spawnSync([process.execPath, SCRIPT, "diagnostic-summary", "--run", dir, "--out", out]);
+    return { exit: ran.exitCode, summary: JSON.parse(readFileSync(out, "utf8")) };
+  };
+  const whole = write({}, [smallCase("pass")]);
+  expect(whole.exit).toBe(0);
+  expect(whole.summary).toMatchObject({ verdict: "pass", reasons: [], preflight: { storage_gates: { load_span: { verdict: "pass" } } } });
+  expect(whole.summary.paths["embedding-commit"]).toMatchObject({ over_5s: 2 });
+  expect(whole.summary.site_times.rows).toEqual([{ id: "edit-owner", status: "ok", elapsed_s: 11 }]);
+  expect(write({ failures: [OBSERVATION_LINES.r3_unresolved] }, [smallCase("pass")])).toMatchObject({ exit: 1, summary: { verdict: "fail" } });
+  expect(write({ lock_waits_not_driven: [{ id: "window-item" }] }, [smallCase("pass")]).summary.reasons).toEqual(["1 moved waits not driven whole (lock_waits_not_driven)"]);
+  // R11: an I/O-only failure on storage slower than production's proves nothing; on storage as fast it fails.
+  const slower = write({ pressure: { time_per_block_read: { storage: "slower" } } }, [smallCase("fail", true)]);
+  expect(slower.summary.small_cases[0]).toMatchObject({ verdict: "unproven" });
+  expect(slower.summary.reasons).toEqual(["small case version-insert: unproven"]);
+  expect(write({}, [smallCase("fail", true)]).summary.small_cases[0].verdict).toBe("fail");
   rmSync(join(dir, "analysis.json"));
-  expect(Bun.spawnSync([process.execPath, SCRIPT, "diagnostic-summary", "--run", dir, "--out", out]).exitCode).toBe(1);
+  expect(Bun.spawnSync([process.execPath, SCRIPT, "diagnostic-summary", "--run", dir, "--out", join(dir, "diagnostic-summary.json")]).exitCode).toBe(1);
+  expect(JSON.parse(readFileSync(join(dir, "diagnostic-summary.json"), "utf8")).reasons).toContain("the run holds no analysis.json");
 });

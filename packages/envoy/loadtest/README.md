@@ -5444,32 +5444,81 @@ watch, staging session and contention sampler; the write capture's watched backe
 kept per holder. `lock-waits.json` records the schedule, each site's lane and the reason, and the
 quiet-owner sites' issues made and settled before the phase loop (`prepared`).
 
-The schedule fits its bound only on measured whole-site times: `inputs --site-times FILE` (the
-drive's `--site-times`) takes rows of `id`, `status` and `elapsed_s` as `site-times.json` writes
-them, and only one `ok` row of at least 5 s, of this recipe's `recipe_sha256`, measures a site.
-Each wave takes as long as its slowest site; a site with no measurement takes 900 s (the longest
-passing site measured, 862 s, rounded up) and is missing. `short-transactions.ts lock-wait-budget`
-refuses a schedule with any site missing, or whose longest lane times 1.25 passes the bound; the
-drive runs it before the fixture is copied, and `lock-waits` again before the phase.
+The schedule fits its bound only on measured times: `inputs --site-times FILE` (the drive's
+`--site-times`) takes rows of `id`, `status` and `elapsed_s` as `site-times.json` writes them, and
+the phase's own `overhead` (`setup_s` from the process's start to the first site, the quiet
+owners' issues among it as `prepare_s`, and `teardown_s` from the last site to the auxiliary and
+intake servers' stops). Only one `ok` row of at least 5 s, of this recipe's `recipe_sha256`,
+measures a site, and only an overhead of that recipe measures the phase's. Each wave takes as long
+as its slowest site; a site with no measurement takes 900 s (the longest passing site measured,
+862 s, rounded up) and is missing, and an unmeasured overhead takes 900 s. `short-transactions.ts
+lock-wait-budget` refuses a schedule with any site or the overhead unmeasured, or whose longest
+lane plus overhead, times 1.25, passes the bound; the margin covers variability only. The drive
+runs it before the fixture is copied, and `lock-waits` again before the phase.
 
-`drive --diagnostic --witness-sites ID,...` counts for no check: it records the budget without
-refusing, drives each named site alone and timed, and writes `diagnostic-summary.json` (the
-storage gate, the budget, each of window-write, version-insert, embedding-commit and
-search-coverage's long transactions with their waits, each embedding commit's per-statement I/O
-and `site-times.json`, the table the next schedule reads).
+`drive --diagnostic [--witness-sites ID,...]` counts for no check. It records the budget without
+refusing, runs the small cases (below), then drives every site of the plan, or each named site,
+alone, one after another, and timed, so `site-times.json` holds this recipe's own time for each
+and the phase's overhead. Its result is `diagnostic-summary.json` and its verdict, which passes
+only when the analysis exists, the observation was whole (no sampler gap a node pause does not
+explain, no hold contention sampler without its records, no unresolved R3 coverage record, each
+kind kept by its lines), every small case passed and every moved wait was driven whole. The
+summary also holds the storage gates, the budget, each of window-write, version-insert,
+embedding-commit and search-coverage's long transactions with their waits, and
+`site-times.json`. The drive exits 0 only on that verdict's pass. The launcher takes
+`--lock-wait-limit-s` up to 86400 for a diagnostic.
 
-The storage gate stops a drive in its first minutes: the embedding commit's time per block read
-over the cold phase, taken from `pg_stat_statements` alone as the analysis takes it, must be no
-faster than `--min-ms-per-block` (0.687) over at least `--min-blocks` (1000) blocks, or the drive
-refuses with the figure (`storage-gate.json`); with too few blocks the load span's first five
-minutes decide.
+The small cases (`short-transactions.ts small-cases`, `small-cases.json`) are each a drive of its
+own on the measured server under the recipe's load, after the load span: an explicit invocation,
+the fixture state it starts from, a reach witness and a verdict. `version-insert` edits one large
+editable document as the load edits it, and passes where the edit answered 2xx and its version
+insert's transaction ran within 5 s. `claim-commit` reads every claim (`with head as ...`) and
+embedding commit in the cases' window, the edit's windows among them: each execution's own
+`auto_explain` plan record (duration, rows, blocks read and read time) joined to its transaction
+by pid, backend start and virtual transaction; a cancelled execution from its error and STATEMENT
+lines, its I/O unknown; its end committed only on a logged COMMIT of that transaction, rolled back
+on a ROLLBACK or an error, else unknown, since an implicit transaction logs neither and `idle in
+transaction` proves no commit. It passes where both statements ran, none waited on another
+transaction's lock (its own `log_lock_waits` lines and a 50 ms `pg_stat_activity` sampler) and no
+one-row execution ran past 5 s, which goes to the owner as the one-row case. `search-coverage`
+records the coverage read for the census under its 10 s bound, and `search-exclusion` passes a
+search by meaning of 2.5 s or more only with its evidence line naming its initiating search. Those
+four run inside one statement log (`log_statement=all`, the witness prefix with `%v` and `%c`, and
+`auto_explain.log_min_duration=0`) for their span only, put back after it; the analysis still
+reads only plans past 5 s. `window-row` holds one of an ordinary editable document's window rows
+`FOR UPDATE`, owes the document's windows at the head of the block-index queue and passes only on
+Verification v25's whole no-wait predicate: during the hold no ungranted lock request waits on the
+holder and the window rows and block-index state keep their row versions while a block-index pass
+that began after the debt runs (its `leased pass ran` line, its own evidence); after the release a
+later pass clears the debt; a further pass changes no row version; and the hold's 50 ms sampling
+holds no gap past 100 ms. A case that failed on its block reads alone (its time past its bound no
+more than its plans' read time) is unproven, never a failure, where the analysis finds the storage
+slower per block read than production's. The small cases' sessions are in `small-cases.json`, and
+the analysis leaves them out of the server's transactions.
 
-`commit-io`, a reader of its own beside the samplers, reads each embedding commit's backend
-relation reads from `pg_stat_get_backend_io` while `pg_stat_activity` shows the statement, so a
-statement cancelled at its bound counts too; the analysis reports each statement's blocks read,
-read time, its end (committed, rolled back, unknown) and no row count, which neither view holds
-(`embedding_commit_io`). The statement-timeout rollback table counts the commit's held-row lines
-in a column of their own (`held`), never as rollbacks.
+The storage gate stops a drive in its first minutes: the embedding commit's time per block read,
+taken from `pg_stat_statements` alone as the analysis takes it, must be no faster than
+`--min-ms-per-block` (0.687) over at least `--min-blocks` (1000) blocks. The cold phase's pair
+(`storage-gate.json`) and, where it proved nothing, the load span's first five minutes
+(`storage-gate-early.json`) refuse faster storage early. Before the lock-wait phase the load
+span's own pair (`storage-gate-load-span.json`) must prove storage no faster than production's: a
+broken pair, or fewer blocks, refuses the drive too, since an unknown speed admits no run. The
+analysis checks the whole window again at the end.
+
+The statement-timeout rollback table counts the embedding commit's held-row lines (`dispatch
+embedqueue: a commit found its row held and left it under its claim`, `path=commit`, `kind`,
+`id`) in a column of their own (`held`), never as rollbacks. The embedding queue's due-time read
+ends at its 2 s bound with a line of its own (`... the read of when the next pending embedding is
+due passed its bound ...`), which is neither.
+
+Each boot of a drive must take `DISPATCH_TRANSACTION_EVIDENCE_AFTER=2500ms` before any work: the
+first boot and the measured boot are checked as they listen (`transaction-evidence --log`), and
+the drive refuses at once; a second boot that listens without its `dispatch: transaction evidence
+threshold` line fails its site. The second boots that run under the test hooks hold the decisions
+step (`DISPATCH_TEST_HOLD_DECISIONS_STEP=1`), whose boot pass read four tables to their end for 70
+to 300 s a boot under the load; `lock-waits.json` names each of them (`decisions_step_held`). The
+measured server, its cold boots and every boot without the hooks (the intake, `backfill-asks`,
+`census-object-batch`) keep the step.
 
 Each attempt at a site also has its own bound, ten times the slowest site measured so far and
 never below the site's own documented hold, reach and completion bounds. When that bound, or
@@ -5658,25 +5707,42 @@ refused by the fixture or the drive, and is made again in a new `--dir`.
    another model. The rows the seed left without a vector stay pending, and the drive's queue
    embeds them through the stub at production's quota of 1,000,000 tokens a minute, which is the
    vector commit the drive measures.
-5. The server boots again and fills its coverage counts (`search_coverage_filled`); the fixture
+5. R25's parent status fix runs as production has run it: the server boots once more with
+   `DISPATCH_PARENT_STATUS_RULE=on`, which runs the fix over the seed before it listens
+   (`api.RunParentStatusFixAtBoot`, within `--settle-timeout`) and records it in
+   `parent_status_fix`. The fix's own rows in the comment queues (`refs_grammar_owed`,
+   `refs_forms_owed` and the others the schema has) go to each queue's head, so the next boot
+   drains them before the seed's backlog, which stays as the seed left it. A drive's
+   `parent-status-fix` site empties that record and stages one pair, so its boot's fix has that
+   pair as its only work; over an unfixed seed the boot's plan locked 3,943 owners in `xbkbt` and
+   wrote no record within its bound. `fixture.json` records the fix's row with the server commit and
+   binary that ran it (`parent_status_fix`), what it left owed once settled
+   (`parent_status_fix_settled`) and its comments' windows (`parent_status_fix_vectors`). A drive
+   whose copy holds no `parent_status_fix` row refuses it: a fixture sealed before this step is
+   built again.
+6. The server boots again and fills its coverage counts (`search_coverage_filled`); the fixture
    waits for that fill, so each drive's boot recounts at once. Through the API, as the agent
    bearer, it creates `--editable-docs` issues in the seed's largest project, each with a spec of
    dispatch-seed's own size bands: 1 to 20 KiB, and 100 to 660 KiB for every `--large-every`th.
    Each spec is deterministic and holds one line `Revision token r0.` that every edit and upload
-   advances. It waits until the block index has windowed every one of them, then stops the
-   server and the stub. No step waits for the object pass to settle anything: the seed's nodes
-   stay as the seed wrote them.
-6. It writes `query-vectors.json`, the stub's `-query-vectors` file (The embedding gate and the
+   advances. It waits until the block index has windowed every one of them, and until the parent
+   status fix's work has settled (no comment of the fix owed in a comment queue, its blocks or its
+   windows, none of its comments or changed issues in a search queue, and no document settlement
+   marked during the fix: `parent-fix-owed.json`), then stops the server and the stub. No step
+   waits for the object pass to settle anything: the seed's nodes stay as the seed wrote them.
+7. It writes `query-vectors.json`, the stub's `-query-vectors` file (The embedding gate and the
    stub embedder, above): every search query of the fixture, answered with the embedding of the
    row the seed's report names as its query vector, read back from the database. That row is one
    of the seed's cluster centres, so a drive's meaning search queries the seeded vectors' space,
    where the stub's own hash of a query is near orthogonal to every seeded vector and finds no row
    above meaning search's floor.
-7. The stub embeds at production's quota behind every row the seed left without a vector, so the
+8. The stub embeds at production's quota behind every row the seed left without a vector, so the
    editable documents' issues and windows could hold no vector all through a drive, and an edit
    of such a document would then rewrite no stored vector. With the server and the stub stopped,
-   each editable document's issue row and every window of its blocks take one of the seed's own
-   vectors: the n-th row of a kind, in id order, takes the vector of the n-th row of that kind
+   each editable document's issue row and every window of its blocks, and every window of a
+   comment the parent status fix wrote, take one of the seed's own vectors (a comment window takes
+   a document window's where the seed embedded no comment window): the n-th row of a kind, in id
+   order, takes the vector of the n-th row of that kind
    that still holds a seeded vector (one carrying the embedding time every seeded vector carries,
    read right after the seed), in id order, wrapping round where the seed embedded fewer. The
    query vector's own row is a source only where no other row of its kind holds a seeded vector,
@@ -5687,17 +5753,17 @@ refused by the fixture or the drive, and is made again in a new `--dir`.
    once every editable document owes no windows and has at least one, every editable issue has
    its row, and each of those rows holds a vector under the stub's identity at its current hash,
    an issue's being the hash of the text its title and latest spec build; `editable-vectors.json`
-   keeps those counts. No `VACUUM` or `ANALYZE` follows step 5 or this step: the seed's own
+   keeps those counts. No `VACUUM` or `ANALYZE` follows step 6 or this step: the seed's own
    `vacuum (analyze)`, its last step, is the fixture's only one.
-8. It counts the fixture's rows (`counts.json`, the vectors of each `embeddings` kind among them),
+9. It counts the fixture's rows (`counts.json`, the vectors of each `embeddings` kind among them),
    writes `fixture.json` and its `fingerprint` (the sha256 of the record's canonical JSON),
    comments the database with that fingerprint, and makes it a template that takes no connection.
    A drive copies it file by file and refuses a database whose comment does not match the record.
 
-`--settle-timeout` bounds each wait of step 5. `--listen-limit` is `BASELINE_LISTEN_LIMIT`, the
-seconds the harness gives a server to log that it listens: a production-sized boot runs its
-migrations and its pre-serving fills before that line. To make a fixture again under the same
-name, drop the old one first:
+`--settle-timeout` bounds the parent status fix's boot (step 5) and each wait of step 6.
+`--listen-limit` is `BASELINE_LISTEN_LIMIT`, the seconds the harness gives a server to log that it
+listens: a production-sized boot runs its migrations and its pre-serving fills before that line.
+To make a fixture again under the same name, drop the old one first:
 `alter database st_fixture with is_template false allow_connections true; drop database st_fixture`.
 
 `fixture.json` holds the server commit and binary's sha256, the tooling commit, the seed's and
@@ -6379,7 +6445,7 @@ caught up and sees no other build has no reason to run catch-up again
 | Drive | Moved symbol | Staged precondition and completion proof |
 | --- | --- | --- |
 | `source-reindex` | `refs.ReindexOwed`, `refs/rebuild.go:799,808`, via `beginUnderSourceOwner:440-449` | Insert a real comment's `refs_store_forms_owed` row; the refs forms drain must clear it after release |
-| `scope-reindex` | `refs.ReindexScopeSource`, `refs/rebuild.go:960,969`, via the same helper | A real comment cites a settled question; remove its edge and owe the document's grammar scope; the scope drain must restore the edge and clear the debt |
+| `scope-reindex` | `refs.ReindexScopeSource`, `refs/rebuild.go:960,969`, via the same helper | A real comment cites a settled question, and its `refs_forms_owed` row has drained before the hold (in `xbkbt` that drain, not the scope drain, reached first); remove its edge and owe the document's grammar scope at the head of `refs_grammar_owed` (a row stamped now waited behind a 42,478-row backlog drained 200 a tick); the scope drain must restore the edge and clear the debt |
 | `item-block-index` | `refs.IndexOwedItemBlocks`, `refs/item_blocks.go:1210,1215` | Set the real comment's `comment_block_state.owed_at`; the block-index drain must clear it, retaining a positive revision |
 | `edit-notice` | `docs.Service.sendEditNotice`, `docs/edit_notices.go:297,302` | Insert a due notice for the real document's latest version and fixture person; the sweep must claim it and append `artifact.human_edited` |
 | `reference-excerpt` | `docs.Service.recordReconciledExcerpts`, `docs/reference_excerpts.go:959,964` | Upload a citing document, then clear its issue mention's excerpt stamp; reconciliation must restore that version's stamp |
@@ -6388,6 +6454,11 @@ caught up and sees no other build has no reason to run catch-up again
 The holder remains past 5 s once the waiter is seen. At the head each sampled waiter transaction
 must remain within 2.25 s, on the hold statement; the persisted completion proof must appear
 after release.
+
+The display tree retention (`texttreefill.retain`) was audited and has no wait: its lease is a
+session lock taken outside its transactions (`duty/exclusive.go`), and each of its statements is
+its own transaction, locking only rows below the two newest versions, which no other session
+writes or locks. It is the census path `text-tree-retention`.
 
 The owner-lock audit at `5e03e96a` found nine more call sites that take an owner lock inside a
 transaction they began. Their fixes are not integrated. Four have drives now, which fail at a
@@ -6408,7 +6479,7 @@ Four more of the audit's call sites have drives at `76b8381d`:
 | `stale-lenses-gone` | `graphcensus.StateStaleLensesGone` (`graphcensus/orphans.go:228`, owners held before `inHeldBatch`'s transaction; at `605c67fb` `:217-219`) | A lens on the spec; under the hold its recorded row (`attributes.artifact_id`) another id, as a build that made a new document at a removed one's address leaves it; a second boot's first tick states it gone |
 | `deploy-fan-out` | `delivery.fanOutBatch` (`fanOutBatchHolding`, the batch's owners held before its transaction; at `605c67fb` `pool.Begin` `:73`, `broker.LockOwners` `:101`) | The issue of `short-transactions/lock-waits` with a production check of the deploy program and a result recorded against it; `POST /api/v1/deploys` wakes the fan-out at its commit; the issue's `deploy.recorded` event after the hold |
 | `pull-request-head-attribution` | `delivery.UpsertPullRequestHead`'s attribution move (`store.TryOwnerLocks`, then `passHeld` outside the transaction; at `605c67fb` `broker.LockOwners` `:460` inside the transaction begun at `:311`) | The claim sites' merged pull request through the intake, which attributes it to the held issue; the head row naming the issue and its `issue.pull_request_attribution_changed` event after the hold |
-| `window-item` | `docs.Service.windowItem`, the running tick's window arm of a comment (`refs.ItemOwnerHold` held before `writeWindowSet`'s transactions; at `605c67fb` `store.LockOwner` inside the window's transaction, `docs/block_index.go:584`) | A comment of the issue, indexed and windowed before the hold; under the hold its `comment_block_state.windows_owed_at` set; the running tick clears it after the release |
+| `window-item` | `docs.Service.windowItem`, the running tick's window arm of a comment (`refs.ItemOwnerHold` held before `writeWindowSet`'s transactions; at `605c67fb` `store.LockOwner` inside the window's transaction, `docs/block_index.go:584`) | A comment of the issue, indexed and windowed before the hold, within a census reach (900 s: a tick carrying the 10-minute object pass ran 434 s in `xbkbt`); under the hold its `comment_block_state.windows_owed_at` set; the running tick clears it after the release |
 | `backfill-anchor-blocks` | `docs.Service.backfillAnchorBlockOnce`, `envoy-dispatch backfill-anchor-blocks`'s anchor pass (`refs.BeginUnderSourceOwner`; at `605c67fb` `refs.LockItemOwner` inside the row's transaction, `docs/anchor_blocks.go:132-138`) | A comment anchored on the spec's revision line; under the hold its anchor without `block_id`, as a build before stable block identities wrote it; the command pins it again |
 | `edit-queue` | `docs.Service.admitConditionalEdit` (`docs/conditional_edit_queue.go:193`, the queue lock held before `BeginHolding`'s transaction; at `605c67fb` taken inside the admission's transaction, `:163-168`), lock `queue` ("QUEU" and the hashtext of the document's id) | The issue's documents settled and the spec's token read (`GET /api/v1/artifacts/{id}/text`); `POST /api/v1/artifacts/{id}/edits` with that token as its document precondition; the edit's event after the hold |
 | `copy-carry` | `api.beginAskClosing`'s copy lock (`api/owner.go:301`, `docs.ProjectCopiesKey` held before the transaction; at `605c67fb` `docs.SettleCopiesOf` takes it inside it), lock `copy` ("COPY" and the hashtext of the project's key) | A document of the fixture's project holding a block ask, settled with the ask open; `POST /api/v1/asks/{id}/resolve`; the ask resolved |
@@ -7047,10 +7118,14 @@ A transaction is excluded where one of these ties it to a search by meaning:
    is null where the run database cannot plan it. A shared or unproven `query_id` never ties.
    The catalog must match the tested commit, server binary digest and run database identity.
 
-Every boot of the run takes `DISPATCH_TRANSACTION_EVIDENCE_AFTER=2500ms` (head and base alike).
-A boot took it where its log holds `dispatch: transaction evidence threshold` with
+Every boot of the run takes `DISPATCH_TRANSACTION_EVIDENCE_AFTER=2500ms` (head and base alike),
+and the drive checks each boot as it listens and refuses one that did not (the lock-wait phase,
+above). A boot took it where its log holds `dispatch: transaction evidence threshold` with
 `threshold_ms=2500`; `run.json`'s `transaction_evidence` records each boot and whether every one
-did (`short-transactions.ts transaction-evidence`), and a cold case fails closed where not.
+did (`short-transactions.ts transaction-evidence`). Evidence lines are needed only where R3 does
+not distinguish the initiator: with the setting off, an R3 path naming the initiating search or a
+proven-exclusive catalog `query_id` still ties, and only a transaction that neither ties stays in
+the check, with the setting named as its reason.
 The result names the rule it applied (`meaning_search.verification`), lists excluded transactions
 and retained candidates per cold phase, failover window and measured window, and records each
 identity, caller, tie and observed age or lifetime bound.
@@ -7065,7 +7140,6 @@ The recorded ratio is the fixture's actual `embeddings_cosine/shared_buffers`, b
   "commit": "<40-hex>",
   "binary_sha256": "<64-hex>",
   "generator": "<generator-name>@<generator-40-hex>",
-  "meaning_statement_bound_ms": 15000,
   "database": {
     "name": "<run-database>",
     "system_identifier": "<decimal-string>",
@@ -7503,7 +7577,10 @@ writes `analysis.json` and `analysis.md`:
   `over 5 s` or `indeterminate`, and R3's measured reading confirms none of them long, subject to
   the storage-speed rule below. That reading ran, its observation is complete and its span holds the measured
   window's load, the lock-wait phase and the tail. A long transaction it confirmed that no sample
-  saw fails, since its path cannot be told apart from the targets. A transaction of the measured
+  saw fails where its opening stack names a function of an R1 group's or a moved wait's path (the
+  path table's `frames`) or names none, since its path cannot be told apart from the targets; one
+  whose stack names only census functions (`texttreefill.retain` at a second server's start, say)
+  goes into the census. A transaction of the measured
   window whose sightings disagree (a sample between them lacked its `vxid`) and an unsettled row
   there fail on any path. Each R1 group is driven in the measured window, and each site of the
   lock-wait phase is driven. A head given `--lock-waits none` fails: its window ended with the load
@@ -7529,8 +7606,10 @@ writes `analysis.json` and `analysis.md`:
   at either arm. If a head adds cache warming in its code, its share also needs 0.521; checking
   that code remains part of the comparison review, not something samples prove.
 - **The census.** `census.transactions` lists every transaction of a census path in the measured
-  window that the samples saw past 5 s or could not judge against 5 s, and every one R3's measured
-  reading confirmed long that is no target. Each entry has its path (or why R2 leaves it out), its
+  window that the samples saw past 5 s or could not judge against 5 s, every one R3's measured
+  reading confirmed long that is no target, and every one R3 confirmed long that no sample saw
+  whose stack names only census functions (`indeterminate_because` "no sample saw it"; never in a
+  cold case, whose window decides on every path). Each entry has its path (or why R2 leaves it out), its
   pid, `backend_start` and `vxid`, its bounds, its first and last sighting, its statements and
   R3's record. `census.paths` counts them by path with the longest. The census fails no
   expectation.

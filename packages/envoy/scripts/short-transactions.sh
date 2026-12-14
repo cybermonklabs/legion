@@ -154,8 +154,6 @@ st_sampler_pid=""
 # Each sampler runs as its own process; a lock-manager stall must not delay activity reads.
 st_clock_pid=""
 st_lock_sampler_pid=""
-# The embedding commit's per-statement I/O reader (short-transactions.ts commit-io).
-st_commit_io_pid=""
 # The lock-wait phase's NATS server and Envoy listener (st_start_listener), and the listener's URL.
 st_natsd_pid=""
 st_listener_pid=""
@@ -713,26 +711,22 @@ st_sampler_failure() {
   printf 'the %s %s: %s' "$1" "$how" "${said:-its log is empty}"
 }
 
-# Stop all four sampler processes, letting each close its stream and write its counts.
+# Stop all three sampler processes, letting each close its stream and write its counts.
 st_stop_samplers() {
-  local sampler_status=0 clock_status=0 lock_status=0 commit_io_status=0
-  kill -TERM "$st_sampler_pid" "$st_clock_pid" "$st_lock_sampler_pid" "$st_commit_io_pid" 2>/dev/null || true
+  local sampler_status=0 clock_status=0 lock_status=0
+  kill -TERM "$st_sampler_pid" "$st_clock_pid" "$st_lock_sampler_pid" 2>/dev/null || true
   wait "$st_sampler_pid" || sampler_status=$?
   wait "$st_clock_pid" || clock_status=$?
   wait "$st_lock_sampler_pid" || lock_status=$?
-  wait "$st_commit_io_pid" || commit_io_status=$?
   st_sampler_pid=""
   st_clock_pid=""
   st_lock_sampler_pid=""
-  st_commit_io_pid=""
   [[ "$sampler_status" -eq 0 ]] ||
     st_die "$(st_sampler_failure sampler "$sampler_status" "$st_out/logs/sampler.log")"
   [[ "$clock_status" -eq 0 ]] ||
     st_die "$(st_sampler_failure "clock sampler" "$clock_status" "$st_out/logs/clock-sampler.log")"
   [[ "$lock_status" -eq 0 ]] ||
     st_die "$(st_sampler_failure "lock sampler" "$lock_status" "$st_out/logs/lock-sampler.log")"
-  [[ "$commit_io_status" -eq 0 ]] ||
-    st_die "$(st_sampler_failure "commit-io reader" "$commit_io_status" "$st_out/logs/commit-io.log")"
 }
 
 st_cleanup() {
@@ -742,7 +736,6 @@ st_cleanup() {
   st_stop_pid "$st_sampler_pid"
   st_stop_pid "$st_clock_pid"
   st_stop_pid "$st_lock_sampler_pid"
-  st_stop_pid "$st_commit_io_pid"
   st_stop_pid "$st_load_pid"
   st_stop_pid "$st_listener_pid"
   st_stop_pid "$st_oidc_pid"
@@ -997,6 +990,15 @@ st_storage_gate() {
     *) st_die "the storage gate could not read $1 and $2 (logs/storage-gate.log)" ;;
   esac
   st_log "$(tail -n 1 "$st_out/logs/storage-gate.log")"
+}
+
+# st_evidence_boot: the server baseline_boot started last (its log, baseline_log) must have taken
+# DISPATCH_TRANSACTION_EVIDENCE_AFTER at 2500 ms (its "dispatch: transaction evidence threshold"
+# line, short-transactions.ts transaction-evidence --log), or the drive stops at once, before any
+# work whose transactions might need its evidence lines.
+st_evidence_boot() {
+  bun "$st_ts" transaction-evidence --log "$baseline_log" >>"$st_out/logs/transaction-evidence.log" 2>&1 ||
+    st_refuse "the server of $baseline_log did not take the transaction evidence setting: $(tail -n 1 "$st_out/logs/transaction-evidence.log")"
 }
 
 # st_index_ratio CONNINFO: as the administrative role, on the run's copy CONNINFO names, refuses
@@ -2191,6 +2193,7 @@ st_drive() {
   st_log_names["baseline-server"]=boot1.log
   baseline_start
   st_check_commit "$commit"
+  st_evidence_boot
   # The first boot serves until every leased fill pass it started has run (short-transactions.ts
   # FILL_LEASES), and until a background build of the search indexes it started has ended
   # (searchIndexBuildState), for at most --fill-limit seconds, so the measured boot owes none of
@@ -2272,20 +2275,6 @@ SQL
     kill -0 "$st_lock_sampler_pid" 2>/dev/null ||
       st_die "the lock sampler exited: $(tail -n 5 "$st_out/logs/lock-sampler.log")"
     [[ "$waited" -lt 300 ]] || st_die "the lock sampler took no sample within 60 s"
-    sleep 0.2
-    waited=$((waited + 1))
-  done
-  # The embedding commit's per-statement I/O, cancelled statements included, on a connection of its
-  # own (short-transactions.ts commit-io): pg_stat_activity and pg_stat_get_backend_io alone.
-  ST_SAMPLE_DATABASE="$st_conninfo" bun "$st_ts" commit-io --database-env ST_SAMPLE_DATABASE \
-    --interval-ms "$interval_ms" --out "$st_out/commit-io.ndjson.gz" --ready "$st_work/commit-io.ready" \
-    --session-out "$st_out/commit-io-session.json" >"$st_out/logs/commit-io.log" 2>&1 &
-  st_commit_io_pid=$!
-  waited=0
-  until [[ -s "$st_work/commit-io.ready" ]]; do
-    kill -0 "$st_commit_io_pid" 2>/dev/null ||
-      st_die "the commit-io reader exited: $(tail -n 5 "$st_out/logs/commit-io.log")"
-    [[ "$waited" -lt 300 ]] || st_die "the commit-io reader did not start within 60 s"
     sleep 0.2
     waited=$((waited + 1))
   done
@@ -2401,11 +2390,15 @@ SQL
   bun "$st_ts" analyze "${analyze_args[@]}" || analysis_status=$?
   st_log "run $st_out: analysis exited $analysis_status (analysis.md, analysis.json)"
   if [[ -n "$diagnostic" ]]; then
-    # A diagnostic counts for no check: its one summary is its result (diagnostic-summary.json).
-    bun "$st_ts" diagnostic-summary --run "$st_out" --out "$st_out/diagnostic-summary.json" ||
+    # A diagnostic counts for no check: its one summary and that summary's verdict are its result
+    # (diagnostic-summary.json), which keeps every failure of observation the analysis found.
+    local verdict=""
+    bun "$st_ts" diagnostic-summary --run "$st_out" --out "$st_out/diagnostic-summary.json" || :
+    verdict="$(bun "$st_ts" get --file "$st_out/diagnostic-summary.json" --key verdict 2>/dev/null)" ||
       st_die "could not write the diagnostic summary"
-    st_log "run $st_out: a diagnostic, counted for no check (diagnostic-summary.json)"
-    return 0
+    st_log "run $st_out: a diagnostic, counted for no check: $verdict (diagnostic-summary.json)"
+    [[ "$verdict" == pass ]] && return 0
+    return 1
   fi
   return "$analysis_status"
 }
@@ -2535,6 +2528,7 @@ st_drive_window() {
   st_log "the window starts: the server boots again, starting its recount and object pass (log measured.log)"
   st_log_names["measured"]=measured.log
   st_reboot measured
+  st_evidence_boot
   st_log "the cold phase: the load runs for ${cold_s} s once the server listens"
   ST_AGENT_TOKEN="$baseline_token" bun "$st_ts" load --url "$baseline_url" --token-env ST_AGENT_TOKEN \
     --inputs "$st_out/inputs.json" --fixture "$fixture_json" --phase cold --out "$st_out/load/cold" ||
@@ -2593,6 +2587,17 @@ st_drive_window() {
     # The load span's own pair, as the analysis judges it, before the lock-wait phase's hours: it
     # must prove storage no faster than production's, or the drive stops (storage-gate-load-span.json).
     st_storage_gate statements-measured-start.json statements-load-span-end.json storage-gate-load-span.json refuse
+    if [[ -n "$diagnostic" ]]; then
+      # A diagnostic's small cases, each its own drive under the same load on the measured server
+      # (short-transactions.ts small-cases, small-cases.json), before the lock-wait phase; the
+      # summary judges them, so a failed case stops nothing here.
+      st_log "the small cases run under the load (logs/small-cases.log, small-cases.json)"
+      ST_AGENT_TOKEN="$baseline_token" ST_SMALL_ADMIN="$admin_conninfo" bun "$st_ts" small-cases \
+        --url "$baseline_url" --token-env ST_AGENT_TOKEN --admin-env ST_SMALL_ADMIN \
+        --fixture "$fixture_json" --server-log "$baseline_log" --out "$st_out/small-cases.json" \
+        >"$st_out/logs/small-cases.log" 2>&1 ||
+        st_log "the small cases ended in an error (logs/small-cases.log); the summary finds no small-cases.json"
+    fi
     # The lock-wait phase runs inside the measured window after the load span, under its load:
     # each lock wait the head moves out of its transaction that a request reaches
     # (short-transactions.ts SITES) is held by a session of the recipe's own while the real
@@ -2762,6 +2767,7 @@ st_cold_window() {
   st_log "the window starts: the server boots again (log measured.log)"
   st_log_names["measured"]=measured.log
   st_reboot measured
+  st_evidence_boot
   st_log "the cold phase: the load runs for ${cold_s} s once the server listens"
   ST_AGENT_TOKEN="$baseline_token" bun "$st_ts" load --url "$baseline_url" --token-env ST_AGENT_TOKEN \
     --inputs "$st_out/inputs.json" --fixture "$fixture_json" --phase cold --out "$st_out/load/cold" ||
