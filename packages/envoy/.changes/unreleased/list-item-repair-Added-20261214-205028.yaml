@@ -6,19 +6,26 @@ body: |-
   the item keeps its Yjs item. It does so for a page's update, a catch-up of another process's
   stored updates, the room's apply of the server's own committed write and a guarded landing, and
   checks only the list items the apply changed. Every page of the room, the sending page
-  included, receives the update with its repair, and the repair is stored with it: in the page's
-  own row, or, for a catch-up and a committed write, as a row the room appends itself before it
-  relays the commit. A repair the room cannot store fails the room, and no page receives it.
+  included, receives the update with its repair only once the repair is stored with its record:
+  in the page's own row, or, for a catch-up and a committed write, as a row the room appends itself
+  within a bound, without the catch-up or the write waiting for it. A repair the room cannot store
+  fails the room, and no page receives it. A room's load repairs and stores each such item its
+  stored history holds before any page reads the document, and a load whose repair cannot be
+  stored fails.
 
   Each repair is recorded by the Yjs IDs of the item and of the paragraph it inserted, in
   `doc_list_item_repairs`, in the transaction that stores the paragraph. A room reads the record
   as it loads and, with the rows a catch-up takes in, through `doc_catch_up_rows_repairs`. A
   page's update that deletes a recorded item, or a type above it, and none of the item's recorded
   paragraphs, as an earlier page that never saw the repair cleans the item up, applies without
-  that deletion, and the page is closed with the schema close `4409` so that it reads the item
-  again. The rest of the update applies. A rebuild, a deletion of stored history and a prune
-  delete the record with the rows it names. Migration `20261214204013` adds the table and the
-  function; the release before this one neither reads nor writes them.
+  that deletion; the page is answered and then closed with the schema close `4409` so that it reads
+  the item again. The rest of the update applies. A record none of whose paragraphs is live guards
+  nothing. A reconnecting page's SyncStep2 that deletes a list item with every leading paragraph it
+  still holds, after another child of the item was deleted, keeps the item the same way once the
+  room has caught up every other process's updates, or within ten seconds without that last
+  condition, and logs the frame with no text of the document. A rebuild, a deletion of stored
+  history and a prune delete the record with the rows it names. Migration `20261214204013` adds
+  the table and the function; the release before this one neither reads nor writes them.
 time: 2026-12-14T20:50:28Z
 custom:
     Issue: list-item-repair

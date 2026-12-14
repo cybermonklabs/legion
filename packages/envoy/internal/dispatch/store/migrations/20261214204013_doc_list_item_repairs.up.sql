@@ -14,8 +14,9 @@
 --                      A room reads the document's rows when it loads and the rows of the
 --                      versions a catch-up takes in (doc_catch_up_rows_repairs), and drops from a
 --                      page's frame its deletion of a recorded item when the frame deletes none
---                      of the item's recorded paragraphs (docs.listItemRepairs.guard). A rebuild and
---                      a deletion of the room's stored history (docs.PgVersioned.Delete) delete
+--                      of the item's recorded paragraphs (docs.listItemRepairs.guard). A room
+--                      lets a record go once none of its paragraphs is live. A rebuild and a
+--                      deletion of the room's stored history (docs.PgVersioned.Delete) delete
 --                      them with that history; a prune deletes those above its ceiling with the
 --                      rows it deletes.
 --                      A document's delete and its restore keep them, as they keep that history.
@@ -32,6 +33,12 @@
 -- The table and the function are new: the release before this one neither reads nor writes the
 -- table and never calls the function, and serves beside this one while the release rolls; its
 -- rooms neither repair an item nor refuse a deletion. Neither holds a credential.
+--
+-- The release before this one rebuilds, deletes and prunes a history without deleting its
+-- records, so while the release rolls a record can outlive the rows that held its paragraph, or
+-- name a version a later append takes again. Such a record is harmless: a room guards an item
+-- only while a paragraph its record names is live, and the IDs of a removed row are never written
+-- again, since a Yjs client never reuses a clock and a room's client is new to each instance.
 --
 -- The way back is an image rollback alone. By hand, with no process of this release serving, the
 -- block below also takes the schema back, and the last statement makes the next boot of this

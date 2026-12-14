@@ -68,9 +68,10 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 - Two processes serve one database, and while a release rolls they are of two builds (`cmd/dispatch/README.md`, "Running more than one process" and "Two builds at once").
   So state that a later request needs lives in Postgres or in a signed cookie, never in one process's memory.
 
-- A document room repairs a list item that an apply leaves with no leading paragraph, in the apply's own transaction, by inserting an empty paragraph at the item's start (`internal/dispatch/docs/list_item_repair.go`).
-  Each repair is recorded by the Yjs IDs of the item and the paragraph, in `doc_list_item_repairs`, with the row that stores it, and every room reads the record at its load and with each catch-up.
-  The record guards the item: a page's update that deletes it and none of its recorded paragraphs applies without that deletion, and the page is closed with the schema close, `4409`.
+- A document room repairs a list item that an apply leaves with no leading paragraph, in the apply's own transaction, by inserting an empty paragraph at the item's start (`internal/dispatch/docs/list_item_repair.go`), and a room's load repairs each such item its stored history holds before any page reads it.
+  Each repair is recorded by the Yjs IDs of the item and the paragraph, in `doc_list_item_repairs`, with the row that stores it, every room reads the record at its load and with each catch-up, and no page receives a repair before its row and record are stored.
+  The record guards the item: a page's update that deletes it and none of its recorded paragraphs applies without that deletion, and the page is answered and then closed with the schema close, `4409`.
+  A reconnecting page's SyncStep2 that cleans up a merged item no repair reached keeps the item the same way (the keep rule).
 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 

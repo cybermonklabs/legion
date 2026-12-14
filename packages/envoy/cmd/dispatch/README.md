@@ -2452,12 +2452,17 @@ Postgres is the only channel between the rooms (`docs/room_sync.go`), so the mes
 
 - **Repairs.**
   An apply that leaves a list item with no leading paragraph - a page's update, a catch-up batch, the room's apply of the server's own committed write, a guarded landing - gets an empty paragraph at the item's start in the same locked apply, and every child keeps its Yjs item (`docs/list_item_repair.go`).
-  Every page of the room, the sending page included, receives the apply with its repair.
-  A page's own row stores the repair with the page's update; a catch-up's or a committed write's repair is cut from the commit and stored as a row the room appends itself, and the catch-up or the write relays its commit only once that row is stored (a catch-up inside a settlement's transaction relays at once, since that transaction stores the row).
+  Every page of the room, the sending page included, receives the apply with its repair, and only once the repair is stored with its record: a page's update and a guarded landing are relayed once their own row is stored (ygo's `RelayRewrittenOnceStored`); a catch-up's or a committed write's repair is cut from the commit and stored as a row the room appends itself, within a bound, on a goroutine of its own, and the commit is relayed once that row is stored.
+  Neither the catch-up nor the write waits for that row, so a catch-up never holds the room's catch-up mutex while the append waits for the document's lock that a settlement holds.
   A repair the room cannot store fails the room, as any of its failed appends does, and no page receives it.
+  A room's load repairs each list item its stored history holds with no leading paragraph - a history an earlier build stored, or one whose repair could not be stored - and stores that repair with its record before ygo hands the room to any page; a load whose repair cannot be stored fails.
+  A socket whose cold read of the history is outside the schema has the room loaded first, and is judged by the verdict of that load.
   Each repair is recorded by Yjs IDs in `doc_list_item_repairs` with the row that stores it, and each process's room reads the record at its load and with the rows a catch-up takes in (`doc_catch_up_rows_repairs`).
   So two processes that each apply the other's half of one merge can each repair it: the item then holds two empty leading paragraphs, both recorded.
-  A page's update that deletes a recorded item, or a type above it, and none of its recorded paragraphs applies without that deletion, and the page is closed with `4409` (reason `DOC_SCHEMA`), on which it reads the document again.
+  A page's update that deletes a recorded item, or a type above it, and none of its recorded paragraphs applies without that deletion; the page is answered, and then closed with `4409` (reason `DOC_SCHEMA`), on which it reads the document again.
+  A record none of whose paragraphs is live guards nothing, and the room lets it go.
+  A reconnecting page's SyncStep2 that deletes a list item with every leading paragraph it still holds, where no record names a paragraph that the frame leaves live and another child of the item was deleted before it, keeps the item: the leading paragraphs' deletion applies, the repair gives the item a new one, and the page is answered and closed with `4409`.
+  The room judges such a frame once every other process holding the room has stored its updates and the room has caught up; one that cannot within ten seconds keeps such an item without the last condition, and never refuses the frame.
   A rebuild, a deletion of stored history and a prune delete the record with the rows it names.
 
 - **Closes.**
