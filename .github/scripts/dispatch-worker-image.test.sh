@@ -799,13 +799,13 @@ RUNS_LIST="runs-list-none.json runs-list-eight-newer-in-progress.hand-made.json"
 check "exits 1" "$(is "$status" 1)"
 check "prints one ::error:: line" "$(is "$(error_count)" 1)"
 check "  naming each run it waited on, in turn, the oldest listed first" \
-  "$(contains "$out" "^::error::.* runs $run_id, 48520149222, 48520251307, 48520315144, 48667102244, 48862454532, 48880490017, 48887453439, 48900000000 of $head_sha")"
+  "$(contains "$out" "^::error::.* runs $run_id, 48520149222, 48520251307, 48520315144, 48667102244, 48862454532, 48880490017, 48887453439, 49166906780 of $head_sha")"
 check "names each of the MOVES_MAX moves" \
   "$(is "$(grep -c "^the build job of worker-image.yaml run .*cancelled.* waiting instead on" <<<"$out" || true)" 8)"
 check "reads the list at first and after each of the first eight cancellations, not after the ninth" \
   "$(is "$(count list-calls)" 9)"
 check "reads each newer run once, and its jobs once" \
-  "$(is "$(calls_of 48900000000 run)$(calls_of 48900000000 jobs)$(calls_of 48887453439 run)$(calls_of 48887453439 jobs)$(calls_of 48880490017 run)$(calls_of 48880490017 jobs)$(calls_of 48862454532 run)$(calls_of 48862454532 jobs)$(calls_of 48667102244 run)$(calls_of 48667102244 jobs)$(calls_of 48520315144 run)$(calls_of 48520315144 jobs)$(calls_of 48520251307 run)$(calls_of 48520251307 jobs)$(calls_of 48520149222 run)$(calls_of 48520149222 jobs)" 1111111111111111)"
+  "$(is "$(calls_of 49166906780 run)$(calls_of 49166906780 jobs)$(calls_of 48887453439 run)$(calls_of 48887453439 jobs)$(calls_of 48880490017 run)$(calls_of 48880490017 jobs)$(calls_of 48862454532 run)$(calls_of 48862454532 jobs)$(calls_of 48667102244 run)$(calls_of 48667102244 jobs)$(calls_of 48520315144 run)$(calls_of 48520315144 jobs)$(calls_of 48520251307 run)$(calls_of 48520251307 jobs)$(calls_of 48520149222 run)$(calls_of 48520149222 jobs)" 1111111111111111)"
 check "dispatches once, and makes no other call" "$(is "$(count dispatch-calls)|$(cat "$work/unexpected")" '1|')"
 
 # The list read again names no run to wait on at the first six reads after the cancellation (none,
