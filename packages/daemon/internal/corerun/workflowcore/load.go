@@ -104,7 +104,7 @@ func (c Core) rows(ctx context.Context, tx pgx.Tx, issue string, lines []line) (
 			Commit: row.HandoffCommit, Verdict: row.Verdict, Summary: row.Summary, Record: row.HandoffRecord,
 			Version: int64(row.HandoffVersion), Report: row.HandoffReport, Session: row.HandoffSession, Completed: timeOf(row.CompletedAt)}
 		if row.Decision != nil {
-			read.Decision, read.DecisionHead = row.Decision.State, row.Decision.Head
+			read.Decision.State, read.Decision.Head = row.Decision.State, row.Decision.Head
 		}
 		if reflect.DeepEqual(read, workflow.Row{Task: read.Task, Place: read.Place, Role: read.Role}) {
 			continue

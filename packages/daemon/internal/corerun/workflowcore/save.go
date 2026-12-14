@@ -100,10 +100,10 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 		written.HandoffRecord, written.HandoffVersion, written.CompletedAt = row.Record, int(row.Version), clockOf(row.Completed)
 		written.HandoffReport, written.HandoffSession = row.Report, row.Session
 		switch {
-		case row.Decision == "" && row.DecisionHead == "":
+		case row.Decision.State == "" && row.Decision.Head == "":
 			written.Decision = nil
-		case written.Decision == nil || written.Decision.State != row.Decision || written.Decision.Head != row.DecisionHead:
-			written.Decision = &record.ReviewDecision{State: row.Decision, Head: row.DecisionHead}
+		case written.Decision == nil || written.Decision.State != row.Decision.State || written.Decision.Head != row.Decision.Head:
+			written.Decision = &record.ReviewDecision{State: row.Decision.State, Head: row.Decision.Head}
 		}
 		if err := c.store.PutPhase(ctx, tx, written); err != nil {
 			return err

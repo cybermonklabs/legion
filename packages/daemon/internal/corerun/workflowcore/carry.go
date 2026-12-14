@@ -173,8 +173,6 @@ func noticeKind(kind string) record.NoticeKind {
 	switch kind {
 	case workflow.NoticeLateReport:
 		return "task-stopped"
-	case workflow.NoticePullRequestAtOther:
-		return "pull-request-missing"
 	}
 	return record.NoticeKind(kind)
 }
