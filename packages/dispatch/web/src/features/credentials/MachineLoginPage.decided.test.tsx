@@ -212,7 +212,7 @@ for (const [state, message] of [
 }
 
 for (const alreadyApproved of [true, false]) {
-  test(`credential-request-reason: the ${alreadyApproved ? "looked-up" : "new"} sign-in decision keeps multiline math as characters`, async () => {
+  test(`credential-request-reason: the ${alreadyApproved ? "looked-up" : "new"} sign-in decision keeps the math text it is given as characters`, async () => {
     const lookup = spyOn(api, "lookupMachineCredential").mockResolvedValue({
       ...machineRecord(
         alreadyApproved

@@ -824,7 +824,7 @@ test("a denial the reader stopped says it may have been made, not that it failed
   }
 });
 
-test("credential-request-reason: a looked-up machine login keeps multiline math as characters", async () => {
+test("credential-request-reason: a looked-up machine login keeps the math text it is given as characters", async () => {
   const reason = READING_MATH_TEXT;
   const lookup = spyOn(api, "lookupMachineCredential").mockResolvedValue(machineRecord({ reason }));
   const logins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });

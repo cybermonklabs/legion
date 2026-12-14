@@ -16,13 +16,13 @@ type nativeOptionRead struct {
 }
 
 // resolveNativeOptions registers the trees of each block ask's options. The document's option
-// lines are a source of math, never of other drawing: an option's label and description each
-// draw from the document's line only where that rendering reads math, and otherwise from the
-// row's text, as on a build that reads no math. Every option draws from its row where the
-// document no longer holds its block - a retracted ask keeps its block pointer - where settlement
-// cannot read the block, and where the document's options are not the row's, since the row
-// follows the document only when settlement writes it. A reader with no sources reads every
-// option from its row.
+// lines are a source of formulas, never of other drawing: an option's label and description each
+// draw from the document's line only where that text holds a formula, and otherwise from the
+// row's text, as main draws it; a build that creates math writes every line in the math grammar,
+// so the grammar decides nothing. Every option draws from its row where the document no longer
+// holds its block - a retracted ask keeps its block pointer - where settlement cannot read the
+// block, and where the document's options are not the row's, since the row follows the document
+// only when settlement writes it. A reader with no sources reads every option from its row.
 func (r *displayTreeReader) resolveNativeOptions() error {
 	if len(r.nativeOptions) == 0 {
 		return nil
@@ -38,13 +38,13 @@ func (r *displayTreeReader) resolveNativeOptions() error {
 		})
 		for index := range read.options {
 			option := &read.options[index]
-			if held && options[index].Label.Read.ReadsMath() {
-				r.rendering(&option.LabelTree, options[index].Label.Markdown, true)
+			if label := options[index].Label; held && label.Formula {
+				r.rendering(&option.LabelTree, label.Markdown, label.Read.ReadsMath())
 			} else {
 				r.text(&option.LabelTree, option.Label)
 			}
-			if held && options[index].Description.Read.ReadsMath() {
-				r.rendering(&option.DescriptionTree, options[index].Description.Markdown, true)
+			if description := options[index].Description; held && description.Formula {
+				r.rendering(&option.DescriptionTree, description.Markdown, description.Read.ReadsMath())
 			} else {
 				r.text(&option.DescriptionTree, option.Description)
 			}

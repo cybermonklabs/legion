@@ -348,11 +348,12 @@ func TestNativeOptionWordingKeepsMarksLinksAndOnlyWholeFormulas(t *testing.T) {
 				"- **Marked:** description\n" +
 				"- $a: b$: Tail\n" +
 				"- $u\n- v$\n" +
-				"- &#x2003;&#13;&#10;**Wide**&#x2003;: &#13;&#10;  trimmed&#x2003;\n:::\n"
+				"- &#x2003;&#13;&#10;**Wide**&#x2003;: &#13;&#10;  trimmed&#x2003;\n" +
+				"- **Bold** choice: costs $y$ now\n:::\n"
 			renderings := AskBlockOptionRenderings(markdown, []string{"price", "missing"}, new(pmdoc.MathRendererVersion))
 			options := renderings["price"]
-			if len(options) != 6 {
-				t.Fatalf("native options = %+v, want six", options)
+			if len(options) != 7 {
+				t.Fatalf("native options = %+v, want seven", options)
 			}
 			if missing, held := renderings["missing"]; held {
 				t.Fatalf("a missing ask block returned native labels %+v", missing)
@@ -363,6 +364,7 @@ func TestNativeOptionWordingKeepsMarksLinksAndOnlyWholeFormulas(t *testing.T) {
 				{Label: "a", Description: "b: Tail"},
 				{Label: "$u"}, {Label: "v$"},
 				{Label: "Wide", Description: "trimmed"},
+				{Label: "Bold choice", Description: "costs y now"},
 			} {
 				if options[index].Option != want {
 					t.Fatalf("option %d = %+v, want %+v", index, options[index].Option, want)
@@ -387,13 +389,24 @@ func TestNativeOptionWordingKeepsMarksLinksAndOnlyWholeFormulas(t *testing.T) {
 				if got := formulasIn(label, ""); got != wantFormulas {
 					t.Fatalf("option %d has %d formulas, want %d", index, got, wantFormulas)
 				}
+				// Only a text holding a formula counts as one, whatever grammar the build writes in.
+				if options[index].Label.Formula != (wantFormulas == 1) {
+					t.Fatalf("option %d label holds a formula = %t, want %t", index, options[index].Label.Formula, wantFormulas == 1)
+				}
 				if want.Description != "" {
 					description, err := options[index].Description.Read.Parse(options[index].Description.Markdown)
 					if err != nil {
 						t.Fatal(err)
 					}
-					if pmdoc.TextContent(description) != want.Description || formulasIn(description, "") != 0 {
+					wantDescriptionFormulas := 0
+					if index == 6 {
+						wantDescriptionFormulas = 1
+					}
+					if pmdoc.TextContent(description) != want.Description || formulasIn(description, "") != wantDescriptionFormulas {
 						t.Fatalf("option %d description changed its boundary or gained a partial formula: %s", index, options[index].Description.Markdown)
+					}
+					if options[index].Description.Formula != (wantDescriptionFormulas == 1) {
+						t.Fatalf("option %d description holds a formula = %t, want %t", index, options[index].Description.Formula, wantDescriptionFormulas == 1)
 					}
 				}
 			}

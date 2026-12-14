@@ -41,7 +41,7 @@ import type { DwellRef } from "../shell/useDwell";
 import type { QuoteRef } from "../threads/quote-reply";
 import { AskApprovalLink } from "./AskApprovalLink";
 import { AskHeader, RECORD_DOT, useNotchRoom } from "./AskHeader";
-import { AskOptionList, answeredOptionRows, recordOptionRows } from "./AskOptionList";
+import { AskOptionList, recordOptionRows } from "./AskOptionList";
 import { AskAgent, AskResolutionActor } from "./ask-agent";
 import { ASK_LINK_WORDS, ASK_RECORD_WORDS } from "./ask-body-words";
 import {
@@ -388,7 +388,7 @@ function AnsweredAsk({
           <AskOptionList
             palette={palette}
             renderText={renderText}
-            rows={answeredOptionRows(ask.options ?? [], answer)}
+            rows={recordOptionRows(ask.options ?? [], chosen)}
             source={textSourceOf("ask", ask.id, ask.issue_key)}
           />
           {otherText !== null && otherText !== "" ? (

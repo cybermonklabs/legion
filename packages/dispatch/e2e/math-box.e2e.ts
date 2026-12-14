@@ -62,6 +62,8 @@ const boxSections = new Map(
 );
 const markdown = boxSections.get("Formula boxes");
 if (markdown === undefined) throw new Error("missing the Formula boxes corpus section");
+const liveMarkdown = boxSections.get("Live formula boxes");
+if (liveMarkdown === undefined) throw new Error("missing the Live formula boxes corpus section");
 
 /** Where a formula may draw: an inline formula's preview is an inline element, so its boxes are
  *  the preview's line fragments and each piece KaTeX lays out (`.base` and `.tag`), which clips;
@@ -614,25 +616,18 @@ for (const surface of ["comment", "version", "editor", "ask", "message", "live"]
     );
     test.setTimeout(300_000);
     const inlineKern = String.raw`\kern{-20em}\text{FAKE}`;
-    const liveKern = String.raw`\kern{-10em}\text{FAKE}`;
-    // The transcript clips a longer kern before its ink reaches any sampled neighbour.
+    // The transcript clips a longer kern before its ink reaches any sampled neighbour, so the live
+    // section holds a shorter one; its display formula sits in native quote indentation, which
+    // leaves room to see escaped ink before the transcript clips it.
     const formulas =
       surface === "live"
         ? FORMULAS.map((formula) =>
-            formula.source === inlineKern ? { ...formula, source: liveKern } : formula
+            formula.source === inlineKern
+              ? { ...formula, source: String.raw`\kern{-10em}\text{FAKE}` }
+              : formula
           )
         : FORMULAS;
-    let body = markdown;
-    if (surface === "live") {
-      const display = boxSections.get("Live display formula box");
-      if (display === undefined)
-        throw new Error("missing the Live display formula box corpus section");
-      // Native quote indentation leaves room to see escaped ink before the transcript clips it.
-      const displayBlock = `$$\n${String.raw`\kern{-30em}\text{FAKE}`}\n$$`;
-      if (!body.includes(inlineKern) || !body.includes(displayBlock))
-        throw new Error("the corpus no longer holds the formulas the live box replaces");
-      body = body.replaceAll(inlineKern, liveKern).replace(displayBlock, () => display);
-    }
+    const body = surface === "live" ? liveMarkdown : markdown;
     await createProject({ key: "CORE", name: "Core" });
     const issue = await createIssue({ project: "CORE", title: "Formula boxes", spec: body });
     const alice = await asUser(browser, "alice", {
@@ -769,14 +764,18 @@ test("hidden MathML on an ask paints nothing and takes no sampled hit points", a
       body: JSON.stringify({ reading, exposed }, null, 2),
       contentType: "application/json",
     });
-    expect(reading.mathML?.painted, "the hidden MathML copy paints nothing").toBe(0);
-    expect(reading.mathML?.read, "sampled hit points over the MathML wrapper").toBe(16);
-    expect(reading.mathML?.hit, "the hidden MathML copy takes no sampled hit points").toBe(0);
     expectInsideItsBoxes([reading], [formula]);
+    expect(reading.mathML?.painted, "the hidden MathML copy paints nothing").toBe(0);
+    expect(reading.mathML?.hit, "the hidden MathML copy takes no sampled hit points").toBe(0);
+    expect(reading.mathML?.read, "sampled hit points over the MathML wrapper").toBe(16);
     expect(
       exposed.visiblePast,
       "removing the MathML clip exposes the wrapper above the formula"
     ).toBeGreaterThan(0.5);
+    expect(
+      exposed.mathML?.hit,
+      "removing the MathML clip lets the wrapper take sampled hit points"
+    ).toBeGreaterThan(0);
   } finally {
     await alice.close();
   }

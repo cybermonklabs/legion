@@ -600,7 +600,7 @@ test("a Dispatch sign-in's row names its reason, and its Revoke asks about the s
   }
 });
 
-test("credential-request-reason: an approved sign-in keeps multiline math as characters", async () => {
+test("credential-request-reason: an approved sign-in keeps the math text it is given as characters", async () => {
   const logins = spyOn(api, "getMachineLogins").mockResolvedValue({
     credentials: [{ ...devbox, dispatch_scopes: ["person"], reason: READING_MATH_TEXT }],
   });

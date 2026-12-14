@@ -627,7 +627,7 @@ test("reads the states of its sessions once for the whole list, not once per pen
   }
 });
 
-test("credential-request-reason: a pending sign-in keeps multiline math as characters", () => {
+test("credential-request-reason: a pending sign-in keeps the math text it is given as characters", () => {
   const view = renderSection({
     requests: [
       pendingSecretRow({

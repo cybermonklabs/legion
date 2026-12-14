@@ -8,10 +8,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// AskTextRendering is renderer-written text with the grammar it reads in.
+// AskTextRendering is renderer-written text with the grammar it reads in. Formula says whether
+// the text holds a formula of its own; a build that creates math writes every text in the math
+// grammar, so the grammar alone does not say so.
 type AskTextRendering struct {
 	Markdown string
 	Read     pmdoc.RenderingRead
+	Formula  bool
 }
 
 type AskOptionRendering struct {
@@ -111,9 +114,14 @@ func optionRangeRendering(line *pmdoc.Node, from, to int) (AskTextRendering, err
 		}
 		at = end
 	}
-	markdown, math, err := renderTreeWritingMath(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{{Type: "paragraph", Children: children}}})
+	text := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{{Type: "paragraph", Children: children}}}
+	markdown, math, err := renderTreeWritingMath(text)
 	if err != nil {
 		return AskTextRendering{}, err
 	}
-	return AskTextRendering{Markdown: strings.TrimRight(markdown, "\n"), Read: pmdoc.RenderingRead{Rendered: true, Math: math}}, nil
+	return AskTextRendering{
+		Markdown: strings.TrimRight(markdown, "\n"),
+		Read:     pmdoc.RenderingRead{Rendered: true, Math: math},
+		Formula:  pmdoc.HoldsFormula(text),
+	}, nil
 }

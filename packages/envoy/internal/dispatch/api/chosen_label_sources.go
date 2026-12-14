@@ -45,11 +45,11 @@ func chosenKey(askID string, answer model.AskAnswer) chosenAnswerKey {
 
 // queueChosenLabelSources stores, in the answer's own transaction, the rendering of each label the
 // answer chose. A block ask's label takes the first option of its document that carries it, and
-// keeps that option's native Markdown only where it reads math; every other block ask label - one
-// whose option reads no math, or that the document no longer carries, or whose block is missing
-// or cannot be read - stores the plain label with no math grammar. The answer is validated
-// against the ask row before this runs, so no state of the document refuses it. Any other ask's
-// label stores its own text.
+// keeps that option's native Markdown only where the label holds a formula; every other block ask
+// label - one that holds no formula, or that the document no longer carries, or whose block is
+// missing or cannot be read - stores the plain label with no math grammar. The answer is
+// validated against the ask row before this runs, so no state of the document refuses it. Any
+// other ask's label stores its own text.
 func (s *server) queueChosenLabelSources(ctx context.Context, ledger *docs.Ledger, ask model.Ask) error {
 	if ask.Answer == nil || len(ask.Answer.Selected) == 0 {
 		return nil
@@ -69,7 +69,7 @@ func (s *server) queueChosenLabelSources(ctx context.Context, ledger *docs.Ledge
 		var math bool
 		if native {
 			at := slices.IndexFunc(options, func(option docs.AskOptionRendering) bool { return option.Option.Label == label })
-			if at >= 0 && options[at].Label.Read.ReadsMath() {
+			if at >= 0 && options[at].Label.Formula {
 				source.Markdown, math = options[at].Label.Markdown, true
 			}
 		} else {

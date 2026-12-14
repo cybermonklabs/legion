@@ -1062,8 +1062,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
       "packages/dispatch/web/src/features/credentials/MachineLoginsSection.tsx",
     ],
     reach: "/credentials/machine, a machine login request's reason",
-    reason:
-      "A credential request's reason is the asking agent's verbatim explanation, including line breaks. It remains literal text so formatting syntax cannot hide or reinterpret the reason a person approves.",
+    reason: `A credential request's reason is what the asking agent typed for it. ${ONE_LINE_FIELD_REASON}`,
     record: false,
     rendered: false,
     surface: "credential-request-reason",
