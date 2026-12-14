@@ -77,13 +77,15 @@ usage: short-transactions.sh postgres-start --pgbin DIR --dir DIR --port N
                                    --loadgen-binary PATH --out DIR
                                    ([--lock-waits drives] --natsd-binary PATH
                                     --listener-binary PATH --oidc-issuer-binary PATH
-                                    [--lock-wait-limit S] | --lock-waits none)
+                                    [--lock-wait-limit S] [--site-times FILE]
+                                    [--diagnostic --witness-sites ID,...] | --lock-waits none)
                                    [--rate kind=r,...] [--concurrency N] [--cold-s N]
                                    [--duration-s N] [--sample-interval-ms N] [--match-run DIR]
                                    [--r3-reader PATH] [--expect baseline|head|none]
                                    [--production-io FILE]
                                    [--historical-fixes GROUP=COMMIT,...] [--listen-limit S]
                                    [--fill-limit S] [--keep-database]
+                                   [--min-ms-per-block MS] [--min-blocks N]
                                    [--meaning-catalog-command PATH | --meaning-catalog-test PATH]
        short-transactions.sh cold-case --case restart|failover --pgbin DIR --dir DIR
                                        [--event-at-s N] [--reconnect-limit S]
@@ -152,6 +154,8 @@ st_sampler_pid=""
 # Each sampler runs as its own process; a lock-manager stall must not delay activity reads.
 st_clock_pid=""
 st_lock_sampler_pid=""
+# The embedding commit's per-statement I/O reader (short-transactions.ts commit-io).
+st_commit_io_pid=""
 # The lock-wait phase's NATS server and Envoy listener (st_start_listener), and the listener's URL.
 st_natsd_pid=""
 st_listener_pid=""
@@ -170,6 +174,10 @@ st_partial=""
 st_keep_databases=""
 # The editable documents' ids, comma-separated, which the fixture waits for the windows of.
 st_doc_ids=""
+# The server's clock before R25's fix boot in a fixture and after its stop: the fix's comments and
+# changed issues are those written between them (st_parent_fix_owed).
+st_parent_fix_from=""
+st_parent_fix_to=""
 st_admin_env=""
 # The api package's test that is also the meaning catalog's generator
 # (internal/dispatch/api/meaning_scan_catalog_test.go), which --meaning-catalog-test runs.
@@ -705,22 +713,26 @@ st_sampler_failure() {
   printf 'the %s %s: %s' "$1" "$how" "${said:-its log is empty}"
 }
 
-# Stop all three sampler processes, letting each close its stream and write its counts.
+# Stop all four sampler processes, letting each close its stream and write its counts.
 st_stop_samplers() {
-  local sampler_status=0 clock_status=0 lock_status=0
-  kill -TERM "$st_sampler_pid" "$st_clock_pid" "$st_lock_sampler_pid" 2>/dev/null || true
+  local sampler_status=0 clock_status=0 lock_status=0 commit_io_status=0
+  kill -TERM "$st_sampler_pid" "$st_clock_pid" "$st_lock_sampler_pid" "$st_commit_io_pid" 2>/dev/null || true
   wait "$st_sampler_pid" || sampler_status=$?
   wait "$st_clock_pid" || clock_status=$?
   wait "$st_lock_sampler_pid" || lock_status=$?
+  wait "$st_commit_io_pid" || commit_io_status=$?
   st_sampler_pid=""
   st_clock_pid=""
   st_lock_sampler_pid=""
+  st_commit_io_pid=""
   [[ "$sampler_status" -eq 0 ]] ||
     st_die "$(st_sampler_failure sampler "$sampler_status" "$st_out/logs/sampler.log")"
   [[ "$clock_status" -eq 0 ]] ||
     st_die "$(st_sampler_failure "clock sampler" "$clock_status" "$st_out/logs/clock-sampler.log")"
   [[ "$lock_status" -eq 0 ]] ||
     st_die "$(st_sampler_failure "lock sampler" "$lock_status" "$st_out/logs/lock-sampler.log")"
+  [[ "$commit_io_status" -eq 0 ]] ||
+    st_die "$(st_sampler_failure "commit-io reader" "$commit_io_status" "$st_out/logs/commit-io.log")"
 }
 
 st_cleanup() {
@@ -730,6 +742,7 @@ st_cleanup() {
   st_stop_pid "$st_sampler_pid"
   st_stop_pid "$st_clock_pid"
   st_stop_pid "$st_lock_sampler_pid"
+  st_stop_pid "$st_commit_io_pid"
   st_stop_pid "$st_load_pid"
   st_stop_pid "$st_listener_pid"
   st_stop_pid "$st_oidc_pid"
@@ -811,7 +824,8 @@ DISPATCH_AZURE_EMBED_ENDPOINT=https://127.0.0.1:$port
 DISPATCH_AZURE_EMBED_KEY_FILE=$st_work/stub-key
 DISPATCH_AZURE_EMBED_DEPLOYMENT=$st_deployment
 DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE=$st_tokens_per_minute
-SSL_CERT_FILE=$st_work/stub-embed.pem"
+SSL_CERT_FILE=$st_work/stub-embed.pem
+DISPATCH_TRANSACTION_EVIDENCE_AFTER=2500ms"
 }
 
 # st_reboot NAME: starts the same server again, on the same database with the same bearer and
@@ -854,6 +868,57 @@ st_docs_windowed() {
   answer="$(st_psql "$st_conninfo" -tA -v ids="$st_doc_ids" <<<"select count(*) filter (where windows_owed_at is null) = cardinality(string_to_array(:'ids', ',')) from document_block_versions where artifact_id = any(string_to_array(:'ids', ',')::uuid[])")" ||
     return 1
   [[ "$answer" == t ]]
+}
+
+# The queues a comment's text owes work in, each keyed (kind, id) and drained oldest enqueued_at
+# first; st_parent_fix_owed counts those of them the fixture's schema has.
+st_comment_queues=(refs_grammar_owed refs_forms_owed refs_result_forms_owed refs_store_forms_owed
+  refs_decisions_forms_owed block_grammar_owed)
+
+# st_parent_fix_owed FROM TO: prints, as JSON, the work R25's fix left owed in the fixture: the
+# comments it wrote (created from FROM to TO), the issues it changed (updated from FROM to TO),
+# their rows still in a comment queue, their comment blocks still owed or owing windows, their rows
+# in search_items_queue and search_term_queue, and the document settlements marked from FROM to TO.
+# settled is true only once every count of owed work is 0.
+st_parent_fix_owed() {
+  local from=$1 to=$2 tables queue owed="0"
+  tables="$(st_psql "$st_conninfo" -tA <<<"select string_agg(t, ' ') from unnest(string_to_array('${st_comment_queues[*]}', ' ')) t where to_regclass(t) is not null")" ||
+    return 1
+  for queue in $tables; do
+    owed+=" + (select count(*) from $queue q join fix on q.kind = 'comment' and q.id = fix.id)"
+  done
+  st_psql "$st_conninfo" -tA -v from="$from" -v to="$to" <<SQL
+with fix as (select id from comments where created_at between :'from'::timestamptz and :'to'::timestamptz),
+changed as (select key from issues where updated_at between :'from'::timestamptz and :'to'::timestamptz),
+counted as (
+  select (select count(*) from fix) as comments,
+         (select count(*) from changed) as issues,
+         $owed as queued,
+         (select count(*) from comment_block_state s join fix on s.comment_id = fix.id
+           where s.owed_at is not null or s.windows_owed_at is not null) as blocks_owed,
+         (select count(*) from search_items_queue q
+           where (q.kind = 'comment' and q.item_id in (select id::text from fix))
+              or (q.kind = 'issue' and q.item_id in (select key from changed))) as search_items_queued,
+         (select count(*) from search_term_queue q
+           where (q.kind = 'comment' and q.item_id in (select id from fix))
+              or (q.kind = 'issue' and q.issue_key in (select key from changed))) as search_terms_queued,
+         (select count(*) from doc_settlements_pending
+           where marked_at between :'from'::timestamptz and :'to'::timestamptz) as settlements
+)
+select json_build_object('comments', comments, 'issues', issues, 'queued', queued,
+  'blocks_owed', blocks_owed, 'search_items_queued', search_items_queued,
+  'search_terms_queued', search_terms_queued, 'settlements', settlements,
+  'settled', queued = 0 and blocks_owed = 0 and search_items_queued = 0
+             and search_terms_queued = 0 and settlements = 0)
+from counted;
+SQL
+}
+
+# st_parent_fix_settled: the fix's work, as st_parent_fix_owed counts it, all done. The last count
+# stays in $st_out/parent-fix-owed.json.
+st_parent_fix_settled() {
+  st_parent_fix_owed "$st_parent_fix_from" "$st_parent_fix_to" >"$st_out/parent-fix-owed.json" || return 1
+  [[ "$(bun "$st_ts" get --file "$st_out/parent-fix-owed.json" --key settled)" == true ]]
 }
 
 # st_recipe_sha256: one digest of the recipe's own three files, which the inputs of every run
@@ -906,6 +971,32 @@ select json_build_object('read_us', :'read_us'::bigint,
   'postmaster_start_us', (extract(epoch from pg_postmaster_start_time()) * 1000000)::bigint)
 from pg_stat_statements_info;
 SQL
+}
+
+# st_storage_gate BEFORE AFTER OUT UNPROVEN: the storage gate over two reads st_statements wrote in
+# st_out (short-transactions.ts storage-gate, written to st_out/OUT): it stops the drive, refusing
+# with the figure, where the embedding commit read faster than min_ms_per_block over at least
+# min_blocks blocks between them. A pair of fewer blocks, or no valid pair, proves nothing: with
+# UNPROVEN refuse it stops the drive too, since an unknown speed admits no run; with UNPROVEN
+# read-again it leaves the decision to the caller's later read.
+st_storage_gate() {
+  local status=0 verdict=""
+  bun "$st_ts" storage-gate --run "$st_out" --before "$1" --after "$2" \
+    --min-ms-per-block "$min_ms_per_block" --min-blocks "$min_blocks" \
+    --out "$st_out/$3" >>"$st_out/logs/storage-gate.log" 2>&1 || status=$?
+  if [[ "$status" -eq 0 || "$status" -eq 2 || "$status" -eq 3 ]]; then
+    verdict="$(bun "$st_ts" get --file "$st_out/$3" --key verdict 2>/dev/null)" || verdict=""
+  fi
+  case "$verdict" in
+    pass) ;;
+    refuse) st_refuse "the storage reads faster than $min_ms_per_block ms a block ($3): $(tail -n 1 "$st_out/logs/storage-gate.log")" ;;
+    unproven)
+      [[ "$4" == read-again ]] ||
+        st_refuse "the storage gate proves no speed between $1 and $2 ($3), and an unknown speed admits no run: $(tail -n 1 "$st_out/logs/storage-gate.log")"
+      ;;
+    *) st_die "the storage gate could not read $1 and $2 (logs/storage-gate.log)" ;;
+  esac
+  st_log "$(tail -n 1 "$st_out/logs/storage-gate.log")"
 }
 
 # st_index_ratio CONNINFO: as the administrative role, on the run's copy CONNINFO names, refuses
@@ -1326,7 +1417,55 @@ SQL
     st_die "could not read the seeded vectors' embedding time"
   [[ -n "$seeded_at" ]] || st_die "the seeded vectors share no one embedding time"
 
-  st_log "the server fills its counts and the editable documents are written (log fixture-settle.log)"
+  # R25's parent status fix, run as production has run it, so the fixture holds its record in
+  # parent_status_fix and the seed's own chains are fixed. It runs in a boot of its own with
+  # DISPATCH_PARENT_STATUS_RULE=on, before the server listens (api.RunParentStatusFixAtBoot),
+  # within --settle-timeout. A drive's parent-status-fix site empties that record and stages one
+  # pair, so its boot's fix has that pair as its only work; over an unfixed seed, that boot's plan
+  # locked 3,943 owners in xbkbt and wrote no record within its bound. The fix's own rows in the
+  # comment queues go to the front of each queue, so the settle boot drains them before the seed's
+  # backlog, which stays as the seed left it, and the fixture is sealed only once the fix's work is
+  # done (st_parent_fix_settled) and its comments' windows hold vectors, as below.
+  st_parent_fix_from="$(st_psql "$st_conninfo" -tAc 'select clock_timestamp()')" ||
+    st_die "could not read the server's clock before the parent status fix"
+  st_log "R25's parent status fix runs over the seed before the server listens, within ${settle} s (log fixture-parent-status-fix.log)"
+  st_log_names["fixture-parent-status-fix"]="fixture-parent-status-fix.log"
+  local -a kept_extra_env=("${baseline_extra_env[@]}")
+  local kept_listen_limit="$baseline_listen_limit"
+  baseline_extra_env+=(DISPATCH_PARENT_STATUS_RULE=on)
+  baseline_listen_limit="$settle"
+  st_reboot fixture-parent-status-fix
+  baseline_extra_env=("${kept_extra_env[@]}")
+  baseline_listen_limit="$kept_listen_limit"
+  baseline_stop_server
+  st_parent_fix_to="$(st_psql "$st_conninfo" -tAc 'select clock_timestamp()')" ||
+    st_die "could not read the server's clock after the parent status fix"
+  st_psql "$st_conninfo" -tA -v commit="$commit" -v binary_sha256="$(st_sha256 "$baseline_binary")" \
+    -v from="$st_parent_fix_from" -v to="$st_parent_fix_to" >"$st_out/parent-status-fix.json" <<'SQL' ||
+select json_build_object('ran_at', f.ran_at, 'unlinked', f.unlinked, 'moved', f.moved,
+  'server_commit', :'commit', 'server_binary_sha256', :'binary_sha256',
+  'boot_log', 'logs/fixture-parent-status-fix.log', 'from', :'from', 'to', :'to')
+from parent_status_fix f
+where f.ran_at between :'from'::timestamptz and :'to'::timestamptz;
+SQL
+    st_die "could not read the parent status fix's record"
+  [[ -s "$st_out/parent-status-fix.json" ]] ||
+    st_die "the parent status fix's boot listened but wrote no record of its own in parent_status_fix (logs/fixture-parent-status-fix.log)"
+  local queue queues
+  queues="$(st_psql "$st_conninfo" -tA <<<"select string_agg(t, ' ') from unnest(string_to_array('${st_comment_queues[*]}', ' ')) t where to_regclass(t) is not null")" ||
+    st_die "could not read which comment queues the schema has"
+  for queue in $queues; do
+    st_psql "$st_conninfo" -v from="$st_parent_fix_from" -v to="$st_parent_fix_to" <<SQL >/dev/null ||
+update $queue q set enqueued_at = (select min(enqueued_at) from $queue) - interval '1 microsecond'
+  from comments c
+ where q.kind = 'comment' and q.id = c.id
+   and c.created_at between :'from'::timestamptz and :'to'::timestamptz;
+SQL
+      st_die "could not put the parent status fix's rows at the front of $queue"
+  done
+  st_log "the parent status fix ran: $(cat "$st_out/parent-status-fix.json")"
+
+  st_log "the server fills its counts, the editable documents are written and the parent status fix's work settles (log fixture-settle.log)"
   st_log_names["fixture-settle"]="fixture-settle.log"
   st_reboot fixture-settle
   local project person
@@ -1344,6 +1483,7 @@ SQL
     st_die "could not read the editable documents' ids"
   st_wait_for "$settle" "the coverage counts' fill" st_counts_filled
   st_wait_for "$settle" "the block index's windows of the editable documents" st_docs_windowed
+  st_wait_for "$settle" "the parent status fix's work (parent-fix-owed.json)" st_parent_fix_settled
   baseline_stop_server
   st_stop_pid "$st_stub_pid"
   st_stub_pid=""
@@ -1385,24 +1525,27 @@ SQL
   bun "$st_ts" query-vectors --queries "$st_work/queries.txt" --vector "$st_work/query-vector.txt" \
     --out "$st_out/query-vectors.json" || st_die "could not write query-vectors.json"
 
-  # The editable documents' vectors. The stub embeds at production's quota behind every row the
-  # seed left without a vector, so the issues and windows the API wrote above can hold no vector
-  # all through a drive, and an edit of such a document then rewrites no stored vector. With the
-  # server and the stub stopped, each editable document's issue row and every window of its blocks
-  # take one of the seed's own vectors: the n-th target row of a kind, in id order, takes the
-  # vector of the n-th row of that kind that still holds a seeded vector (one whose embedding time
-  # is the seed's, read above), in id order, wrapping round where the seed embedded fewer. The
-  # query vector's own row is a source only where no other row of its kind holds a seeded vector,
-  # as at a small enough scale or fraction, and is read, never written. Each target is written as
-  # the server's queue commits a vector: under the stub's identity, at the row's current hash,
-  # with its retries cleared. No other row changes, and the HNSW indexes take these rows one at a
-  # time, as they take the queue's commits; none is built again.
+  # The editable documents' vectors, and those of the windows of the parent status fix's comments.
+  # The stub embeds at production's quota behind every row the seed left without a vector, so the
+  # issues and windows the API and the fix wrote above can hold no vector all through a drive, and
+  # an edit of such a document then rewrites no stored vector. With the server and the stub
+  # stopped, each editable document's issue row and every window of its blocks, and every window
+  # of a comment the fix wrote, take one of the seed's own vectors: the n-th target row of a kind,
+  # in id order, takes the vector of the n-th row of that kind that still holds a seeded vector
+  # (one whose embedding time is the seed's, read above), in id order, wrapping round where the
+  # seed embedded fewer; a comment window takes a document window's where the seed embedded no
+  # comment window. The query vector's own row is a source only where no other row of its kind
+  # holds a seeded vector, as at a small enough scale or fraction, and is read, never written. Each
+  # target is written as the server's queue commits a vector: under the stub's identity, at the
+  # row's current hash, with its retries cleared. No other row changes, and the HNSW indexes take
+  # these rows one at a time, as they take the queue's commits; none is built again.
   local doc_keys
   doc_keys="$(bun "$st_ts" get --file "$st_out/docs.json" --key docs --join key)" ||
     st_die "could not read the editable documents' issue keys"
-  st_log "the editable documents' issues and windows take seeded vectors"
+  st_log "the editable documents' issues and windows, and the parent status fix's comment windows, take seeded vectors"
   st_psql "$st_conninfo" -v ids="$st_doc_ids" -v keys="$doc_keys" -v identity="$identity" \
-    -v seeded_at="$seeded_at" -v query_kind="$vector_kind" -v query_id="$vector_id" <<'SQL' ||
+    -v seeded_at="$seeded_at" -v query_kind="$vector_kind" -v query_id="$vector_id" \
+    -v fix_from="$st_parent_fix_from" -v fix_to="$st_parent_fix_to" <<'SQL' ||
 begin;
 create temporary table st_targets on commit drop as
   select kind, id, row_number() over (partition by kind order by id) - 1 as n
@@ -1411,22 +1554,31 @@ create temporary table st_targets on commit drop as
         union all
         select kind, id from embeddings
          where kind = 'document_block'
-           and split_part(id, '#', 1) = any(string_to_array(:'ids', ',')::uuid[]::text[])) targets;
-create temporary table st_sources on commit drop as
-  select kind, id, row_number() over (partition by kind order by id) - 1 as n
-  from ((select kind, id from embeddings
-          where kind = 'issue' and embedded_at = :'seeded_at'::timestamptz
-            and embedding is not null and model = :'identity' and embedded_hash = content_hash
-            and not (kind = :'query_kind' and id = :'query_id')
-          order by id limit (select count(*) from st_targets where kind = 'issue'))
+           and split_part(id, '#', 1) = any(string_to_array(:'ids', ',')::uuid[]::text[])
         union all
-        (select kind, id from embeddings
-          where kind = 'document_block' and embedded_at = :'seeded_at'::timestamptz
-            and embedding is not null and model = :'identity' and embedded_hash = content_hash
-            and not (kind = :'query_kind' and id = :'query_id')
-          order by id limit (select count(*) from st_targets where kind = 'document_block'))) sources;
-insert into st_sources (kind, id, n)
-  select kind, id, 0 from embeddings
+        select e.kind, e.id from embeddings e
+         where e.kind = 'comment_block'
+           and split_part(e.id, '#', 1) in (
+             select c.id::text from comments c
+              where c.created_at between :'fix_from'::timestamptz and :'fix_to'::timestamptz)) targets;
+create temporary table st_seeded on commit drop as
+  select kind, id from embeddings
+   where kind in ('issue', 'document_block', 'comment_block')
+     and embedded_at = :'seeded_at'::timestamptz
+     and embedding is not null and model = :'identity' and embedded_hash = content_hash
+     and not (kind = :'query_kind' and id = :'query_id');
+create temporary table st_sources on commit drop as
+  select t.kind, s.source_kind, s.id, row_number() over (partition by t.kind order by s.id) - 1 as n
+  from (select distinct kind from st_targets) t
+  cross join lateral (
+    select seeded.kind as source_kind, seeded.id from st_seeded seeded
+     where seeded.kind = case
+             when t.kind = 'comment_block'
+              and not exists (select 1 from st_seeded c where c.kind = 'comment_block')
+             then 'document_block' else t.kind end
+     order by seeded.id limit (select count(*) from st_targets x where x.kind = t.kind)) s;
+insert into st_sources (kind, source_kind, id, n)
+  select kind, kind, id, 0 from embeddings
    where kind = :'query_kind' and id = :'query_id' and embedded_at = :'seeded_at'::timestamptz
      and embedding is not null and model = :'identity' and embedded_hash = content_hash
      and exists (select 1 from st_targets t where t.kind = embeddings.kind)
@@ -1438,11 +1590,30 @@ update embeddings e
   from st_targets t
   join totals on totals.kind = t.kind
   join st_sources s on s.kind = t.kind and s.n = t.n % totals.total
-  join embeddings seeded on seeded.kind = s.kind and seeded.id = s.id
+  join embeddings seeded on seeded.kind = s.source_kind and seeded.id = s.id
  where e.kind = t.kind and e.id = t.id;
 commit;
 SQL
-    st_die "could not give the editable documents' rows seeded vectors"
+    st_die "could not give the editable documents' rows and the parent status fix's comment windows seeded vectors"
+  st_psql "$st_conninfo" -tA -v identity="$identity" -v fix_from="$st_parent_fix_from" \
+    -v fix_to="$st_parent_fix_to" >"$st_out/parent-fix-vectors.json" <<'SQL' ||
+with windows as (
+  select e.embedding is not null and e.model = :'identity' and e.embedded_hash = e.content_hash
+         and not e.dead as is_current
+    from embeddings e
+   where e.kind = 'comment_block'
+     and split_part(e.id, '#', 1) in (
+       select c.id::text from comments c
+        where c.created_at between :'fix_from'::timestamptz and :'fix_to'::timestamptz)
+)
+select json_build_object('window_rows', (select count(*) from windows),
+  'window_rows_current', (select count(*) from windows where is_current),
+  'holds', not exists (select 1 from windows where not is_current))
+from (select 1) one;
+SQL
+    st_die "could not read back the parent status fix's comment windows"
+  [[ "$(bun "$st_ts" get --file "$st_out/parent-fix-vectors.json" --key holds)" == true ]] ||
+    st_die "a window of a parent status fix comment holds no current vector under $identity: $(cat "$st_out/parent-fix-vectors.json")"
 
   # The fixture is sealed only once those rows are read back: every editable document owes no
   # windows and has at least one, every editable issue has its row, and each of those rows holds
@@ -1540,6 +1711,9 @@ SQL
     "docs:json-member=$st_out/docs.json:docs" \
     "counts:json=$st_out/counts.json" \
     "editable_vectors:json=$st_out/editable-vectors.json" \
+    "parent_status_fix:json=$st_out/parent-status-fix.json" \
+    "parent_status_fix_settled:json=$st_out/parent-fix-owed.json" \
+    "parent_status_fix_vectors:json=$st_out/parent-fix-vectors.json" \
     "schema_versions:lines=$st_out/schema-versions.txt" \
     "seed_args:s=${seed_args[*]}" \
     "embedded_rows:s=${embedded_rows#dispatch-seed: embedded rows: }" \
@@ -1785,7 +1959,8 @@ st_drive() {
   local meaning_catalog_command="" meaning_catalog_test="" meaning_catalog_test_sha256=""
   local server_binary_sha256=""
   local listen_limit=3600 fill_limit=3600 lock_wait_limit=14400 keep="" natsd="" listener="" oidc_issuer=""
-  local lock_waits=drives lock_wait_limit_given=""
+  local lock_waits=drives lock_wait_limit_given="" site_times="" diagnostic="" witness_sites=""
+  local min_ms_per_block=0.687 min_blocks=1000
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --admin-dsn-env) admin_env=${2:-}; st_value "$1" "$admin_env"; shift 2 ;;
@@ -1815,6 +1990,11 @@ st_drive() {
       --fill-limit) fill_limit=${2:-}; st_value "$1" "$fill_limit"; shift 2 ;;
       --lock-wait-limit) lock_wait_limit=${2:-}; st_value "$1" "$lock_wait_limit"; lock_wait_limit_given=1; shift 2 ;;
       --lock-waits) lock_waits=${2:-}; st_value "$1" "$lock_waits"; shift 2 ;;
+      --site-times) site_times=${2:-}; st_value "$1" "$site_times"; shift 2 ;;
+      --diagnostic) diagnostic=1; shift ;;
+      --witness-sites) witness_sites=${2:-}; st_value "$1" "$witness_sites"; shift 2 ;;
+      --min-ms-per-block) min_ms_per_block=${2:-}; st_value "$1" "$min_ms_per_block"; shift 2 ;;
+      --min-blocks) min_blocks=${2:-}; st_value "$1" "$min_blocks"; shift 2 ;;
       --keep-database) keep=1; shift ;;
       *) st_refuse "drive does not take $1" ;;
     esac
@@ -1836,6 +2016,9 @@ st_drive() {
     [[ -z "$natsd" && -z "$listener" && -z "$oidc_issuer" && -z "$lock_wait_limit_given" ]] ||
       st_refuse "--lock-waits none runs no lock-wait phase and takes no --natsd-binary, --listener-binary, --oidc-issuer-binary or --lock-wait-limit"
   fi
+  # A diagnostic drive counts for no check: it times the sites it names, each alone, under the load.
+  [[ -z "$witness_sites" || -n "$diagnostic" ]] || st_refuse "--witness-sites needs --diagnostic"
+  [[ -z "$site_times" || -f "$site_times" ]] || st_refuse "--site-times names no file"
   require_commands bun cmp curl diff grep openssl psql python3 sha256sum timeout
   st_database_name --database "$database"
   st_commit --server-commit "$commit"
@@ -1924,6 +2107,7 @@ st_drive() {
   [[ -z "$cold" ]] || inputs_args+=(--cold-s "$cold")
   [[ -z "$duration" ]] || inputs_args+=(--duration-s "$duration")
   [[ -z "$interval" ]] || inputs_args+=(--sample-interval-ms "$interval")
+  [[ -z "$site_times" ]] || inputs_args+=(--site-times "$site_times")
   inputs_args+=(--lock-waits "$lock_waits")
   # A cold-case restart's cache preparation names its admission session, which a drive's and a
   # failover's do not run.
@@ -1952,6 +2136,20 @@ st_drive() {
     cmp -s "$st_out/postgres-settings.json" "$match/postgres-settings.json" ||
       st_refuse "postgres-settings.json differs from --match-run's: $(diff "$match/postgres-settings.json" "$st_out/postgres-settings.json" | tr '\n' ' ')"
   fi
+  # The lock-wait schedule fits its bound with its margin, or the drive stops before the fixture
+  # is copied: every site needs a whole-site time of this recipe's own (short-transactions.ts
+  # lock-wait-budget). A diagnostic records the same check and goes on.
+  if [[ "$lock_waits" == drives ]]; then
+    local budget_args=(--inputs "$st_out/inputs.json" --phase-limit-s "$lock_wait_limit"
+      --out "$st_out/lock-wait-budget.json")
+    if [[ -n "$diagnostic" ]]; then
+      bun "$st_ts" lock-wait-budget "${budget_args[@]}" >"$st_out/logs/lock-wait-budget.log" ||
+        st_log "the full lock-wait schedule does not fit (lock-wait-budget.json); this diagnostic counts for no check and goes on"
+    else
+      bun "$st_ts" lock-wait-budget "${budget_args[@]}" >"$st_out/logs/lock-wait-budget.log" ||
+        st_refuse "the lock-wait schedule lacks whole-site times or does not fit $lock_wait_limit s with its margin (lock-wait-budget.json)"
+    fi
+  fi
   local interval_ms duration_s cold_s input_keys
   input_keys="$(bun "$st_ts" get --file "$st_out/inputs.json" --keys sample_interval_ms,duration_s,cold_s)" ||
     st_die "could not read the inputs"
@@ -1968,6 +2166,11 @@ st_drive() {
     st_refuse "$admin_conninfo"
   st_log "copying the fixture $fixture into $database"
   st_create_database "$database" "$fixture"
+  # A fixture holds R25's fix as production does (st_fixture), so the parent-status-fix site's boot
+  # has the pair it stages as its only work. A fixture sealed before that holds no record, and its
+  # site would run the fix over the whole seed, as in xbkbt: such a fixture is refused.
+  [[ "$(st_psql "$st_conninfo" -tAc 'select count(*) from parent_status_fix')" == 1 ]] ||
+    st_refuse "the fixture $fixture holds no parent_status_fix record: it was sealed before st_fixture ran R25's fix over the seed; build it again"
   st_index_ratio "$admin_conninfo"
   # pg_stat_statements is read from a database of its own, so the run's copy holds nothing the
   # fixture does not.
@@ -2072,6 +2275,20 @@ SQL
     sleep 0.2
     waited=$((waited + 1))
   done
+  # The embedding commit's per-statement I/O, cancelled statements included, on a connection of its
+  # own (short-transactions.ts commit-io): pg_stat_activity and pg_stat_get_backend_io alone.
+  ST_SAMPLE_DATABASE="$st_conninfo" bun "$st_ts" commit-io --database-env ST_SAMPLE_DATABASE \
+    --interval-ms "$interval_ms" --out "$st_out/commit-io.ndjson.gz" --ready "$st_work/commit-io.ready" \
+    --session-out "$st_out/commit-io-session.json" >"$st_out/logs/commit-io.log" 2>&1 &
+  st_commit_io_pid=$!
+  waited=0
+  until [[ -s "$st_work/commit-io.ready" ]]; do
+    kill -0 "$st_commit_io_pid" 2>/dev/null ||
+      st_die "the commit-io reader exited: $(tail -n 5 "$st_out/logs/commit-io.log")"
+    [[ "$waited" -lt 300 ]] || st_die "the commit-io reader did not start within 60 s"
+    sleep 0.2
+    waited=$((waited + 1))
+  done
 
   # The window, from the measured boot to the tail after it: a drive's (st_drive_window) or a cold
   # case's (st_cold_window). Each sets the times below, which run.json records. Nothing resets
@@ -2162,7 +2379,13 @@ SQL
       )
     fi
   fi
+  # Every boot of the run had DISPATCH_TRANSACTION_EVIDENCE_AFTER (st_server_inputs); a boot took it
+  # where its log holds the server's threshold line, and the analysis's v25 exclusion fails closed
+  # unless every boot did (short-transactions.ts transaction-evidence).
+  bun "$st_ts" transaction-evidence --run "$st_out" --out "$st_out/transaction-evidence.json" ||
+    st_die "could not read the boots' transaction evidence lines"
   manifest+=(
+    "transaction_evidence:json=$st_out/transaction-evidence.json"
     "meaning_catalog_generation:json=$st_out/meaning-catalog-generation.json"
     "r3_sources:json=$st_out/r3-sources.json"
   )
@@ -2177,6 +2400,13 @@ SQL
   [[ -z "$match" ]] || analyze_args+=(--compared-run "$match")
   bun "$st_ts" analyze "${analyze_args[@]}" || analysis_status=$?
   st_log "run $st_out: analysis exited $analysis_status (analysis.md, analysis.json)"
+  if [[ -n "$diagnostic" ]]; then
+    # A diagnostic counts for no check: its one summary is its result (diagnostic-summary.json).
+    bun "$st_ts" diagnostic-summary --run "$st_out" --out "$st_out/diagnostic-summary.json" ||
+      st_die "could not write the diagnostic summary"
+    st_log "run $st_out: a diagnostic, counted for no check (diagnostic-summary.json)"
+    return 0
+  fi
   return "$analysis_status"
 }
 
@@ -2311,6 +2541,11 @@ st_drive_window() {
     st_die "the cold phase's load failed"
   st_statements "$stats_conninfo" "$database" "$st_out/statements-measured-start.json"
   st_cache_state "$admin_conninfo" measured-start
+  # The storage gate: the cold phase's embedding commits, read from pg_stat_statements alone, must
+  # read no faster than --min-ms-per-block over at least --min-blocks blocks, as the analysis
+  # judges the load span (short-transactions.ts storage-gate), or the drive stops here. A cold phase
+  # that proves no speed leaves it to the load span's first five minutes below.
+  st_storage_gate statements-cold-start.json statements-measured-start.json storage-gate.json read-again
   # The measured window: the load runs ${duration_s} s, the load span, at the inputs' rates and
   # concurrency, from the start it writes to its --ready file. A drive with its lock-wait phase
   # (--lock-waits drives) then runs the phase under the same load, which goes on at the same rates
@@ -2342,9 +2577,22 @@ st_drive_window() {
   [[ "$load_ready_us" =~ ^[0-9]+$ ]] || st_die "the measured load's ready file holds no start: '$load_ready_us'"
   load_span_end_us=$((load_ready_us + duration_s * 1000000))
   st_log "the load span ends at $(date -u -d "@$((load_span_end_us / 1000000))" +%Y-%m-%dT%H:%M:%SZ), where pg_stat_statements and shared_buffers are read while the load goes on (statements-load-span-end.json, cache-state-load-span-end.json)"
+  if [[ "$(bun "$st_ts" get --file "$st_out/storage-gate.json" --key verdict)" == unproven ]]; then
+    # Too few blocks in the cold phase: the load span's first five minutes may refuse faster
+    # storage early; the load span's own pair decides below.
+    while (($(st_now_us) < load_ready_us + 300000000)); do
+      kill -0 "$st_load_pid" 2>/dev/null || st_die "the measured load exited before the storage gate's read"
+      sleep 1
+    done
+    st_statements "$stats_conninfo" "$database" "$st_out/statements-storage-gate.json"
+    st_storage_gate statements-measured-start.json statements-storage-gate.json storage-gate-early.json read-again
+  fi
   if [[ "$lock_waits" == drives ]]; then
     # The load runs on past the load span until the phase has ended, so it must outlast the span.
     st_load_span_reads "$load_span_end_us" "$stats_conninfo" "$admin_conninfo" "$database" "$st_load_pid"
+    # The load span's own pair, as the analysis judges it, before the lock-wait phase's hours: it
+    # must prove storage no faster than production's, or the drive stops (storage-gate-load-span.json).
+    st_storage_gate statements-measured-start.json statements-load-span-end.json storage-gate-load-span.json refuse
     # The lock-wait phase runs inside the measured window after the load span, under its load:
     # each lock wait the head moves out of its transaction that a request reaches
     # (short-transactions.ts SITES) is held by a session of the recipe's own while the real
@@ -2374,7 +2622,8 @@ st_drive_window() {
       --database-env ST_LOCK_DATABASE --stats-env ST_LOCK_STATS --inputs "$st_out/inputs.json" \
       --fixture "$fixture_json" --capture "$st_out/capture.json" --out "$st_out/lock-waits.json" \
       --boot-script "$st_work/second-boot.sh" --listener-url "$st_listener_url" --nats-url "$st_nats_url" \
-      --listener-token-file "$st_listener_identity" --phase-limit-s "$lock_wait_limit"
+      --listener-token-file "$st_listener_identity" --phase-limit-s "$lock_wait_limit" \
+      ${diagnostic:+--diagnostic true} ${witness_sites:+--witness-sites "$witness_sites"}
     lock_end_us="$(st_now_us)"
     : >"$st_work/lock-waits.done"
   else

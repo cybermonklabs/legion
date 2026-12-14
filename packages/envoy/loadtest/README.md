@@ -5420,15 +5420,56 @@ runs `lock-waits` under a process-group timeout of S from the phase's start:
 TERM to the whole group at the bound, and KILL 30 s later if `lock-waits` is still running.
 `lock-waits`' own `--phase-limit-s` clock starts later, after its sign-in, connections and setup,
 so in a drive the timeout ends the phase. Before each attempt at a site, `lock-waits` writes
-`lock-waits.json` naming that attempt as `in_flight` (the site, the attempt, the attempts of the
-site already ended and the sites not driven whole), beside every finished site's record. A
-timeout (exit 124) or a KILL (exit 137) writes `lock-waits-bound.json`: the exit status, the
-seconds the phase ran, whether it reached its bound (a KILL before the bound is recorded as not
-the timeout's) and `lock-waits.json`'s `in_flight`, or, where `lock-waits` had written no
-`lock-waits.json`, that it was still in its setup. The analysis fails naming that site and
-attempt, even if the saved sites look complete. No unfinished site becomes a pass. The TERM ends
-`lock-waits` at once; each second boot it started gets the same TERM and stops its server within
-its own stop grace, and no site cleanup of the attempt in flight runs.
+`lock-waits.json` naming that attempt in `in_flight` under its lane (the site, the attempt, the
+attempts of the site already ended and the sites not driven whole), beside every finished site's
+record; a lane's write never removes another lane's entry. A timeout (exit 124) or a KILL (exit
+137) writes `lock-waits-bound.json`: the exit status, the seconds the phase ran, whether it reached
+its bound (a KILL before the bound is recorded as not the timeout's) and `lock-waits.json`'s
+`in_flight`, or, where `lock-waits` had written no `lock-waits.json`, that it was still in its
+setup. The analysis fails naming each lane's site and attempt, even if the saved sites look
+complete. No unfinished site becomes a pass. The TERM ends `lock-waits` at once; each second boot
+it started gets the same TERM and stops its server within its own stop grace, and no site cleanup
+of an attempt in flight runs.
+
+The phase drives its sites in waves of up to four lanes at once (`lockWaitSchedule`). Two sites
+share a wave only where they use no phase path in common (`siteResources`): a second boot or
+census, the intake server and its NATS durables, the auxiliary server with its listener gate and
+stand-in model, PostgreSQL's statement log, the measured server's document loops, and each lock
+key another site or the load takes (the fixture's projects, person and session, and the global
+keys). A site whose holder takes a key every other lane's setup takes (the fixture project's owner
+and rank locks, the fixture person's marks, the process registry) or whose setup changes every
+route (`legacy-process`) runs alone. Before a second-boot site the intake and auxiliary servers
+stop unless it uses them, since they run the same duty leases. Each lane has its own holder,
+watch, staging session and contention sampler; the write capture's watched backends and keys are
+kept per holder. `lock-waits.json` records the schedule, each site's lane and the reason, and the
+quiet-owner sites' issues made and settled before the phase loop (`prepared`).
+
+The schedule fits its bound only on measured whole-site times: `inputs --site-times FILE` (the
+drive's `--site-times`) takes rows of `id`, `status` and `elapsed_s` as `site-times.json` writes
+them, and only one `ok` row of at least 5 s, of this recipe's `recipe_sha256`, measures a site.
+Each wave takes as long as its slowest site; a site with no measurement takes 900 s (the longest
+passing site measured, 862 s, rounded up) and is missing. `short-transactions.ts lock-wait-budget`
+refuses a schedule with any site missing, or whose longest lane times 1.25 passes the bound; the
+drive runs it before the fixture is copied, and `lock-waits` again before the phase.
+
+`drive --diagnostic --witness-sites ID,...` counts for no check: it records the budget without
+refusing, drives each named site alone and timed, and writes `diagnostic-summary.json` (the
+storage gate, the budget, each of window-write, version-insert, embedding-commit and
+search-coverage's long transactions with their waits, each embedding commit's per-statement I/O
+and `site-times.json`, the table the next schedule reads).
+
+The storage gate stops a drive in its first minutes: the embedding commit's time per block read
+over the cold phase, taken from `pg_stat_statements` alone as the analysis takes it, must be no
+faster than `--min-ms-per-block` (0.687) over at least `--min-blocks` (1000) blocks, or the drive
+refuses with the figure (`storage-gate.json`); with too few blocks the load span's first five
+minutes decide.
+
+`commit-io`, a reader of its own beside the samplers, reads each embedding commit's backend
+relation reads from `pg_stat_get_backend_io` while `pg_stat_activity` shows the statement, so a
+statement cancelled at its bound counts too; the analysis reports each statement's blocks read,
+read time, its end (committed, rolled back, unknown) and no row count, which neither view holds
+(`embedding_commit_io`). The statement-timeout rollback table counts the commit's held-row lines
+in a column of their own (`held`), never as rollbacks.
 
 Each attempt at a site also has its own bound, ten times the slowest site measured so far and
 never below the site's own documented hold, reach and completion bounds. When that bound, or
@@ -6978,56 +7019,41 @@ Each case needs a fixture whose PostgreSQL the drive may stop. Run restart and f
 restores, at both builds. Give the control's output to the head's `--match-run`, so their inputs,
 resources and settings match.
 
-
-### Meaning-search evidence (Verification v18)
+### Meaning-search evidence (Verification v25)
 
 Only c-cold-index and its failover margin exclude qualified meaning-search transactions.
 The normal drive's R1/moved-wait checks, baseline controls, sampling rules and R3's 5 s contract
 do not change.
 The `<=>` census pattern labels a query but never proves an exclusion.
 
-An exclusion needs all three proofs:
+A transaction is excluded where one of these ties it to a search by meaning:
 
-1. The opening path is `beginSearchScan` called through `beginMeaningScan`, from any caller:
-   `beginSearchScan < beginMeaningScan` at the base, and
-   `beginSearchScan < beginSearchRead < beginMeaningScan` at the head, whose `beginSearchRead`
-   adds the bm25 read's plan settings for a search of the present.
-   The proof is an exact R3 stack.
-   Where R3 has no line for the transaction, a catalogued sampled `query_id` can prove the opening.
-   Keyword scans stay in the check: `beginSearchScan < beginKeywordScan` at the base, and
-   `beginSearchScan < beginSearchRead < runKeywordSearch` at the head.
-2. A `query_id` sampled active in that same backend session and virtualtransaction identifies the
-   meaning statement in a valid catalog.
-   The catalog is required even when R3 proves the opening.
-   It must match the tested commit, server binary digest and run database identity.
-3. The transaction's length or conservative lifetime upper bound, less the meaning statement's
-   least duration, bounds its time outside the statement.
-   That bound must be strictly below 5 s, or 2.5 s in the failover window.
-   Each statement run uses its own `query_start` through its last reliable active sample.
-   Repeated runs never bridge gaps or overlap.
-   `state_change` never shortens this outside-time bound.
-   The excluded search's statement runs under a configured statement bound of at most 15 s:
-   the catalog's `meaning_statement_bound_ms`, which the source-matched generator must read from
-   api's `searchBounds` at the tested commit (checked against `api.SearchStatementBound`); the
-   recipe takes the field from the catalog and does not read the server's source. A catalog
-   without that field, or with a bound above 15000 ms, authorizes no exclusion. As a consistency
-   check, a statement run's least duration may exceed that bound only by the accepted node-pause
-   time that could delay its cancel plus 100 ms of sampling slack (the widest sampling gap the
-   analysis accepts). `statement_timeout` fires at a fixed wall time, the run's `query_start` plus
-   the bound, so only each accepted pause's common late-wake interval from that deadline to the
-   run's last active sighting counts (`accepted_pause_ms`): a pause before the deadline, one after
-   the run and a gap that is no accepted pause count 0 ms, and a pause across the deadline counts
-   its part after it. A longer run is no such statement, and its transaction stays in the check.
+1. Its initiating search path, tied by its own backend session and virtualtransaction (pid,
+   backend start and vxid): `beginMeaningScan` under `runMeaningSearch`, `relatedMeaningSearch` or
+   `relatedOtherProjects`, or the fallback's `runKeywordSearch` under
+   `runMeaningSearchWithFallback` or a `runHedgedMeaningSearch` closure (a new transaction with a
+   new vxid, possibly on the same backend).
+   R3's own four-frame path ties only where it already names one of those initiators; otherwise
+   the evidence line does: `dispatch: transaction open past the evidence threshold`, which every
+   boot of the run logs once for each transaction open 2.5 s, with its `initiating_path`
+   (`DISPATCH_TRANSACTION_EVIDENCE_AFTER=2500ms`, below).
+   `beginSearchScan`, `beginSearchRead` or `Pool.BeginTx` alone never ties, and a keyword-only
+   search (`runKeywordSearch` under `runKeywordsOnly` or `runKeywordFallback`) stays in.
+2. A `query_id` sampled active in that same backend session and virtualtransaction that a valid
+   catalog proves exclusive: one of its entries is a `bm25-read`, `meaning` or `fallback`
+   statement, and every entry of that `query_id` has `outside_exclusion_shared` false with its
+   `sharing_evidence`, established from the tested commit's code.
+   An `other` entry (a setting, a savepoint, a fill's progress read) never ties; its `query_id`
+   is null where the run database cannot plan it. A shared or unproven `query_id` never ties.
+   The catalog must match the tested commit, server binary digest and run database identity.
 
-Interior transaction sightings avoid attributing a neighbouring transaction's statement at a
-sampling boundary.
-R3 integer-millisecond lengths include one millisecond of recording uncertainty before the
-subtraction.
-Missing, inconsistent or unbounded evidence keeps the transaction in the check.
-The result lists excluded transactions and retained candidates per cold phase, failover window
-and measured window.
-It records each identity, caller, tie, observed age, length or lifetime bound, statement runs,
-least statement duration, outside-time bound and commit/rollback/unknown end.
+Every boot of the run takes `DISPATCH_TRANSACTION_EVIDENCE_AFTER=2500ms` (head and base alike).
+A boot took it where its log holds `dispatch: transaction evidence threshold` with
+`threshold_ms=2500`; `run.json`'s `transaction_evidence` records each boot and whether every one
+did (`short-transactions.ts transaction-evidence`), and a cold case fails closed where not.
+The result names the rule it applied (`meaning_search.verification`), lists excluded transactions
+and retained candidates per cold phase, failover window and measured window, and records each
+identity, caller, tie and observed age or lifetime bound.
 The recorded ratio is the fixture's actual `embeddings_cosine/shared_buffers`, beside production's
 2.58.
 
@@ -7048,7 +7074,11 @@ The recorded ratio is the fixture's actual `embeddings_cosine/shared_buffers`, b
   "entries": [{
     "function": "<actual-caller>",
     "opened_by": "beginMeaningScan",
-    "query_id": "<signed-int64-string>",
+    "query_id": "<signed-int64-string, or null for an unplannable other statement>",
+    "statement": "bm25-read | meaning | fallback | other",
+    "keyword_only_shared": false,
+    "outside_exclusion_shared": false,
+    "sharing_evidence": "<how outside_exclusion_shared was established>",
     "text_sha256": "<64-hex>",
     "text": "<actual-statement>"
   }]

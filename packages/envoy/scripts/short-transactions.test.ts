@@ -65,6 +65,16 @@ import {
   watchProtectedRead,
   withinBound,
 } from "./short-transactions";
+import {
+  bootServer,
+  DECISIONS_STEP_HELD,
+  lockWaitBudget,
+  lockWaitSchedule,
+  prepareQuietOwners,
+  storageGate,
+  commitIoStatements,
+  transactionEvidence,
+} from "./short-transactions";
 
 test("the production path table covers every driven moved-wait site", () => {
   expect(productionPathTableProblems()).toEqual([]);
@@ -1331,6 +1341,8 @@ function writeRun(c: Case): string {
       server_binary_sha256: "c".repeat(64),
       database_identity: { name: "st_run", system_identifier: "1234567890123456789", oid: "16385" },
       database: "st_run",
+      // Every boot of the run ran with the transaction evidence setting, which the server took.
+      transaction_evidence: { setting_ms: 2500, accepted: true, boots: [] },
       ...(c.catalogGeneration === null
         ? {}
         : { meaning_catalog_generation: c.catalogGeneration ?? { ran: false } }),
@@ -1694,37 +1706,35 @@ function writeRun(c: Case): string {
     writeFileSync(join(dir, `${name}.status`), pass ? "0\n" : "1\n");
   }
   // A drive's lock-wait phase's record, which a drive with no lock-wait phase does not write.
-  if (!noPhase)
+  if (!noPhase) {
+    const schedule = lockWaitSchedule(runInputs.lock_waits.sites.map(({ id }) => id));
+    const laneOf = new Map(schedule.waves.flatMap((wave) => wave.sites.map((site) => [site.id, site.lane])));
+    const sessions = schedule.lanes.flatMap(({ lane }) =>
+      [
+        ["holder", lane === 1 ? LOCK_HOLD.holder : 920 + lane, "short-transactions-holder"],
+        ["watch", lane === 1 ? LOCK_HOLD.watch : 930 + lane, "short-transactions-watch"],
+        ["stage", lane === 1 ? LOCK_HOLD.stage : 940 + lane, "short-transactions-staging"],
+      ].map(([role, pid, application_name]) => ({
+        lane,
+        role,
+        pid,
+        backend_start_us: BACKEND_START,
+        application_name,
+      }))
+    );
     writeFileSync(
       join(dir, "lock-waits.json"),
       JSON.stringify({
-        version: 3,
+        version: 4,
         plan: runInputs.lock_waits,
         database: "st_run",
         started_us: LOAD_END,
         ended_us: LOCK_END,
-        sessions: [
-          {
-            role: "holder",
-            pid: LOCK_HOLD.holder,
-            backend_start_us: BACKEND_START,
-            application_name: "short-transactions-holder",
-          },
-          {
-            role: "watch",
-            pid: LOCK_HOLD.watch,
-            backend_start_us: BACKEND_START,
-            application_name: "short-transactions-watch",
-          },
-          {
-            role: "stage",
-            pid: LOCK_HOLD.stage,
-            backend_start_us: BACKEND_START,
-            application_name: "short-transactions-staging",
-          },
-        ],
-        waits: c.waits ?? headWaits(),
+        sessions,
+        schedule,
+        waits: (c.waits ?? headWaits()).map((wait) => ({ ...wait, lane: laneOf.get(wait.id) })),
         failures: [],
+        in_flight: {},
         capture: {
           tables: 200,
           missing: [],
@@ -1735,6 +1745,7 @@ function writeRun(c: Case): string {
         },
       })
     );
+  }
   // The clock and lock samplers answer nothing from the stop to their first answer after the start.
   const samplerOutage =
     c.coldCase === undefined
@@ -1860,6 +1871,7 @@ interface Analysis {
   };
   cold_case: Record<string, unknown> | null;
   meaning_search: {
+    verification: string;
     deciding_verdict: string;
     catalog: { usable: boolean; reason: string | null };
     phases: Record<
@@ -3059,7 +3071,7 @@ st_sha256() { printf 'sha\\n'; }
 st_recipe_sha256() { printf 'sha\\n'; }
 st_now_us() { date +%s%6N; }
 st_admin_psql() { printf 'short-transactions fixture fp\\n'; }
-st_psql() { printf '0\\n'; }
+st_psql() { case "$*" in *parent_status_fix*) printf '1\\n' ;; *) printf '0\\n' ;; esac; }
 run_database_url_env() { printf -v "$1" 'dbname=%s' "$3"; }
 baseline_start() {
   baseline_url=http://127.0.0.1:9 baseline_log="$root/boot1.log" baseline_pid=$$ baseline_token=token
@@ -3662,6 +3674,184 @@ test("a proven-sessions retry changes a fresh project's false setting, not the p
   }
 });
 
+test("A0: quiet-owner sites' issues are made and settled before the phase loop, and their first drive takes them", async () => {
+  const created: string[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const body = (await request.json()) as { title: string };
+      created.push(body.title);
+      const key = `LW-${created.length}`;
+      return Response.json({ key, primary_artifact_id: `doc-${key}` }, { status: 201 });
+    },
+  });
+  try {
+    const watch = async () => [{ indexing: false, windowing: false, settling: false }];
+    const phase = {
+      url: server.url.origin,
+      bearer: {},
+      person: {},
+      watch,
+      plan: { poll_ms: 1 },
+      context: { session: "writer", login: "person", project: "SMK", otherProject: "SMKB" },
+    } as unknown as Parameters<typeof setupSite>[0];
+    const file: Parameters<typeof prepareQuietOwners>[2] = {};
+    // edit-owner waits for no quiet owner; source-reindex stages after its hold, so waits for one.
+    phase.prepared = await prepareQuietOwners(phase, ["edit-owner", "source-reindex"], file);
+    expect(created).toEqual(["Lock wait source-reindex"]);
+    expect(file.prepared).toEqual([
+      expect.objectContaining({ id: "source-reindex", key: "LW-1", settled_ms: expect.any(Number) }),
+    ]);
+    const site = SITES.find((candidate) => candidate.id === "source-reindex");
+    if (site === undefined) throw new Error("no source-reindex site");
+    const c = { session: "writer", login: "person", project: "SMK", otherProject: "SMKB", o: {} as Record<string, string> };
+    const record = { setup: [] } as unknown as WaitRecord;
+    await setupSite(phase, { ...site, setup: ["issue"] }, c, record, {} as Parameters<typeof setupSite>[4]);
+    expect(created).toHaveLength(1);
+    expect(c.o).toMatchObject({ key: "LW-1", doc: "doc-LW-1" });
+    // A drive again makes its own issue, as before.
+    const again = { ...c, o: {} as Record<string, string> };
+    await setupSite(phase, { ...site, setup: ["issue"] }, again, record, {} as Parameters<typeof setupSite>[4]);
+    expect(created).toHaveLength(2);
+    expect(again.o.key).toBe("LW-2");
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("S1: a second boot under the test hooks holds the decisions step and is named in the record; a boot without the hooks keeps it", async () => {
+  const dir = join(work, `second-boots-${runs++}`);
+  mkdirSync(dir, { recursive: true });
+  const script = join(dir, "boot.sh");
+  writeFileSync(script, `printf '%s\\n' "$@" >"${dir}/$1.args"\necho "listening 127.0.0.1:9 $$"\nexec sleep 30\n`);
+  const held = bootServer(script, "boot-hooked", { DISPATCH_TEST_HOOKS: "1", PGAPPNAME: "a" }, 10);
+  const kept = bootServer(script, "boot-plain", { PGAPPNAME: "b" }, 10);
+  try {
+    expect((await held.answer).status).toBe(200);
+    expect((await kept.answer).status).toBe(200);
+  } finally {
+    await held.stop();
+    await kept.stop();
+  }
+  expect(readFileSync(join(dir, "boot-hooked.args"), "utf8").split("\n")).toContain("DISPATCH_TEST_HOLD_DECISIONS_STEP=1");
+  expect(readFileSync(join(dir, "boot-plain.args"), "utf8")).not.toContain("DISPATCH_TEST_HOLD_DECISIONS_STEP");
+  expect(DECISIONS_STEP_HELD).toContain("boot-hooked");
+  expect(DECISIONS_STEP_HELD).not.toContain("boot-plain");
+  // backfill-asks' drive is the decisions step itself: its boot runs without the hooks.
+  const backfill = SITES.find((candidate) => candidate.id === "backfill-asks");
+  if (backfill === undefined) throw new Error("no backfill-asks site");
+  const request = backfill.request({ session: "s", login: "l", project: "P", otherProject: "Q", o: {} });
+  expect(request.method).toBe("BOOT");
+  expect(request.env?.DISPATCH_TEST_HOOKS).toBeUndefined();
+});
+
+test("S2: the parent-status-fix drive still empties the fix's record and proves the pair it staged", () => {
+  const site = SITES.find((candidate) => candidate.id === "parent-status-fix");
+  if (site === undefined) throw new Error("no parent-status-fix site");
+  expect(site.setup.slice(0, 3)).toEqual(["parent-fix-unrecorded", "issue", "not-started-parent"]);
+  const c = { session: "s", login: "l", project: "P", otherProject: "Q", o: { key: "P-7" } };
+  expect(site.request(c)).toMatchObject({ method: "BOOT", env: { DISPATCH_PARENT_STATUS_RULE: "on" } });
+  const proof = site.proof(c);
+  expect("sql" in proof && proof.sql).toContain("status = 'in_progress' and exists (select 1 from parent_status_fix)");
+  expect("params" in proof && proof.params).toEqual(["P-7"]);
+  expect(site.readWitness).toBe("issues");
+});
+
+test("S3: the abandoned mention stops the intake and the auxiliary server before it writes the comment", async () => {
+  const order: string[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      order.push(`${request.method} ${new URL(request.url).pathname}`);
+      return new Response("no", { status: 500 });
+    },
+  });
+  try {
+    const phase = {
+      url: server.url.origin,
+      bearer: {},
+      person: {},
+      natsUrl: "nats://127.0.0.1:4222",
+      listenerUrl: "http://127.0.0.1:2",
+      listenerIdentity: "/identity",
+      aux: { booted: { stop: async () => void order.push("aux stopped") } },
+      intake: {
+        booted: { stop: async () => void order.push("intake stopped") },
+        stopGitHub: () => void order.push("intake's GitHub stopped"),
+        restoreSettings: async () => void order.push("intake's settings back"),
+      },
+    } as unknown as Parameters<typeof setupSite>[0];
+    const site = SITES.find((candidate) => candidate.id === "outbox-settle-abandoned");
+    if (site === undefined) throw new Error("no outbox-settle-abandoned site");
+    const c = { session: "s", login: "l", project: "P", otherProject: "Q", o: { key: "P-1" } };
+    await expect(
+      setupSite(phase, { ...site, setup: ["abandoned-mention"] }, c, { setup: [] } as unknown as WaitRecord, {} as Parameters<typeof setupSite>[4])
+    ).rejects.toThrow();
+    expect(order).toEqual([
+      "aux stopped",
+      "intake stopped",
+      "intake's GitHub stopped",
+      "intake's settings back",
+      "POST /api/v1/issues/P-1/comments",
+    ]);
+    expect(phase.intake).toBeNull();
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("S4: scope-reindex's comment has its forms drained before the hold, and its scope row is staged at the queue's head", async () => {
+  const site = SITES.find((candidate) => candidate.id === "scope-reindex");
+  if (site === undefined) throw new Error("no scope-reindex site");
+  expect(site.setup.at(-1)).toBe("forms-settled");
+  const statements: string[] = [];
+  const stage = async (strings: TemplateStringsArray) => {
+    statements.push(strings.join("$"));
+    return strings.join("").includes("insert into refs_grammar_owed") ? [{ ahead: true }] : [];
+  };
+  let reads = 0;
+  const watch = async () => [{ owed: reads++ === 0 }];
+  const phase = { stage, watch, plan: { complete_limit_s: 5, poll_ms: 1 } } as unknown as Parameters<typeof setupSite>[0];
+  const c = { session: "s", login: "l", project: "P", otherProject: "Q", o: { comment: "c1", doc: "d1" } };
+  const record = { setup: [] } as unknown as WaitRecord;
+  await setupSite(phase, { ...site, setup: ["forms-settled", "owed-scope"] }, c, record, {} as Parameters<typeof setupSite>[4]);
+  expect(reads).toBe(2);
+  expect(record.setup.map((step) => step.name)).toEqual(["forms-settled", "owed-scope"]);
+  const insert = statements.find((text) => text.includes("insert into refs_grammar_owed")) ?? "";
+  expect(insert).toContain("least(clock_timestamp(),");
+  expect(insert).toContain("(select min(enqueued_at) from refs_grammar_owed) - interval '1 microsecond'");
+  // A stamp that is not at the head, and a forms drain that never takes the comment, both refuse.
+  const behind = {
+    ...phase,
+    stage: async (strings: TemplateStringsArray) =>
+      strings.join("").includes("insert into refs_grammar_owed") ? [{ ahead: false }] : [],
+  } as unknown as Parameters<typeof setupSite>[0];
+  await expect(
+    setupSite(behind, { ...site, setup: ["owed-scope"] }, c, record, {} as Parameters<typeof setupSite>[4])
+  ).rejects.toThrow("not at the head of refs_grammar_owed");
+  const stuck = { ...phase, watch: async () => [{ owed: true }], plan: { complete_limit_s: 0, poll_ms: 1 } } as unknown as Parameters<typeof setupSite>[0];
+  await expect(
+    setupSite(stuck, { ...site, setup: ["forms-settled"] }, c, record, {} as Parameters<typeof setupSite>[4])
+  ).rejects.toThrow("the forms drain did not take the comment");
+});
+
+test("S5: window-item waits a census reach, not a boot's, for the running tick to window its comment", async () => {
+  const site = SITES.find((candidate) => candidate.id === "window-item");
+  if (site === undefined) throw new Error("no window-item site");
+  let reads = 0;
+  const phase = {
+    watch: async () => [{ ready: reads++ > 0 }],
+    plan: { boot_reach_limit_s: 0, census_reach_limit_s: 5, poll_ms: 1 },
+  } as unknown as Parameters<typeof setupSite>[0];
+  const c = { session: "s", login: "l", project: "P", otherProject: "Q", o: { comment: "c1" } };
+  const record = { setup: [] } as unknown as WaitRecord;
+  await setupSite(phase, { ...site, setup: ["windowed-comment"] }, c, record, {} as Parameters<typeof setupSite>[4]);
+  expect(reads).toBe(2);
+  expect(record.setup.map((step) => step.name)).toEqual(["windowed-comment"]);
+});
+
 test("a baseline accepts only explicit base-absent records", () => {
   const site = SITES.find((candidate) => candidate.baseAbsent !== undefined);
   const other = SITES.find((candidate) => candidate.baseAbsent === undefined);
@@ -3973,22 +4163,44 @@ test("rollback table: lines, rows and rows committed later by phase and path; on
     "window-prewrite",
     "window-final",
   ]);
-  expect(count("cold", "claim")).toEqual({ path: "claim", lines: 1, rows: null, committed: null });
-  expect(count("cold", "commit")).toEqual({ path: "commit", lines: 3, rows: 2, committed: 1 });
-  expect(count("measured", "commit")).toEqual({ path: "commit", lines: 0, rows: 0, committed: 0 });
+  expect(count("cold", "claim")).toEqual({ path: "claim", lines: 1, held: 0, rows: null, committed: null });
+  expect(count("cold", "commit")).toEqual({ path: "commit", lines: 3, held: 0, rows: 2, committed: 1 });
+  expect(count("measured", "commit")).toEqual({ path: "commit", lines: 0, held: 0, rows: 0, committed: 0 });
   expect(count("measured", "window-final")).toEqual({
     path: "window-final",
     lines: 1,
+    held: 0,
     rows: 1,
     committed: 1,
   });
-  expect(count("measured", "retry")).toEqual({ path: "retry", lines: 2, rows: 2, committed: 1 });
+  expect(count("measured", "retry")).toEqual({ path: "retry", lines: 2, held: 0, rows: 2, committed: 1 });
   const unread = rollbackTable(lines, null, phases).cold?.find((entry) => entry.path === "commit");
   expect(unread?.committed).toBeNull();
   // The red control: the table counts each line, so one line fewer is one fewer in its path.
   const fewer = rollbackLines(log.filter((_, n) => n !== 1).join("\n"), "logs/measured.log");
   const dropped = rollbackTable(fewer, rows, phases).cold?.find((entry) => entry.path === "commit");
   expect(dropped?.lines).toBe(2);
+});
+
+test("rollback table: the commit's held-row lines count in their own column, never as rollbacks, and the due-time read's bound line is neither", () => {
+  const at = (s: number) => new Date((T0 + s * S) / 1000).toISOString();
+  const log = [
+    `time=${at(1)} level=WARN msg="dispatch embedqueue: a statement passed its server bound and rolled back" path=commit kind=issue id=ISS-1`,
+    `time=${at(2)} level=WARN msg="dispatch embedqueue: a commit found its row held and left it under its claim" path=commit kind=issue id=ISS-2`,
+    `time=${at(3)} level=WARN msg="dispatch embedqueue: a commit found its row held and left it under its claim" path=commit kind=issue id=ISS-3`,
+    `time=${at(4)} level=WARN msg="dispatch embedqueue: the read of when the next pending embedding is due passed its bound; the scan loop scans again after retryInterval" bound=2s error="context deadline exceeded"`,
+  ].join("\n");
+  const phases = [{ name: "measured", from_us: T0, to_us: T0 + 10 * S }];
+  const table = rollbackTable(rollbackLines(log, "logs/measured.log"), null, phases).measured;
+  expect(table?.find((entry) => entry.path === "commit")).toEqual({ path: "commit", lines: 1, held: 2, rows: 1, committed: null });
+  expect(table?.filter((entry) => entry.lines > 0 || entry.held > 0).map((entry) => entry.path)).toEqual(["commit"]);
+  // The control: another message for a held row is neither counted nor taken for a rollback.
+  const other = rollbackTable(
+    rollbackLines(log.replaceAll("a commit found its row held", "a commit saw its row held"), "logs/measured.log"),
+    null,
+    phases
+  ).measured?.find((entry) => entry.path === "commit");
+  expect(other).toEqual({ path: "commit", lines: 1, held: 0, rows: 1, committed: null });
 });
 
 test("rollback rows: each key list is bound as text cast to json and read by key; one line fewer reads one key fewer", async () => {
@@ -4045,10 +4257,10 @@ test("rollback rows: each key list is bound as text cast to json and read by key
     phases
   ).measured;
   expect(counts?.filter((entry) => entry.lines > 0)).toEqual([
-    { path: "claim", lines: 1, rows: null, committed: null },
-    { path: "commit", lines: 2, rows: 2, committed: 1 },
-    { path: "window-prewrite", lines: 1, rows: 1, committed: 0 },
-    { path: "window-final", lines: 1, rows: 1, committed: 1 },
+    { path: "claim", lines: 1, held: 0, rows: null, committed: null },
+    { path: "commit", lines: 2, held: 0, rows: 2, committed: 1 },
+    { path: "window-prewrite", lines: 1, held: 0, rows: 1, committed: 0 },
+    { path: "window-final", lines: 1, held: 0, rows: 1, committed: 1 },
   ]);
   bound.length = 0;
   const fewer = await read(log.filter((_, n) => n !== 2));
@@ -8889,24 +9101,38 @@ function analyzedWithBound(bound: unknown): Analysis {
   return analyze(dir, "head");
 }
 
-test("the phase's timeout keeps the attempt lock-waits.json named in flight, and the analysis names it", () => {
+test("the phase's timeout keeps each lane's attempt in flight, and the analysis names every one", () => {
   const stOut = join(work, `phase-in-flight-${runs++}`);
-  // The site attempt lock-waits writes before a drive again: its second attempt at a site, the
-  // first attempt, ended and needing a drive again, kept beside it.
+  // Two lanes in one wave: lane 1's second attempt at a site, its first attempt ended and needing a
+  // drive again, and lane 2's first attempt at another site. Neither lane's write removes the other's.
   const inFlight = {
-    site: "issue-create",
-    site_number: 2,
-    sites: 3,
-    attempt: 2,
-    started_us: T0,
-    finished_attempts: [{ id: "issue-create", failures: [] }],
-    not_driven_whole: ["issue-create", "agent-state"],
-    stopped: null,
+    "1": {
+      lane: 1,
+      site: "issue-create",
+      site_number: 2,
+      sites: 3,
+      attempt: 2,
+      started_us: T0,
+      finished_attempts: [{ id: "issue-create", failures: [] }],
+      not_driven_whole: ["issue-create", "agent-state"],
+      stopped: null,
+    },
+    "2": {
+      lane: 2,
+      site: "agent-state",
+      site_number: 3,
+      sites: 3,
+      attempt: 1,
+      started_us: T0,
+      finished_attempts: [],
+      not_driven_whole: ["issue-create", "agent-state"],
+      stopped: null,
+    },
   };
   const phase = join(work, `phase-in-flight-${runs++}.sh`);
   writeFileSync(
     phase,
-    `printf '%s' '${JSON.stringify({ version: 3, waits: [{ id: "edit-owner" }], in_flight: inFlight })}' >"$1/lock-waits.json"\necho "start issue-create (site 2 of 3)"\nexec sleep 30\n`
+    `printf '%s' '${JSON.stringify({ version: 4, waits: [{ id: "edit-owner" }], in_flight: inFlight })}' >"$1/lock-waits.json"\necho "start issue-create (site 2 of 3)"\nexec sleep 30\n`
   );
   const { ran, status, bound } = lockWaitPhase(stOut, 1, ["bash", phase, stOut]);
   expect(ran.exitCode).toBe(0);
@@ -8924,27 +9150,30 @@ test("the phase's timeout keeps the attempt lock-waits.json named in flight, and
     /^the lock-wait phase reached its 1 s bound and ended with exit 124 after \d+ s; unfinished sites cannot count$/
   );
   expect(analyzedWithBound(bound).failures).toContain(
-    `lock-wait phase bound: ${bound.failure}; site issue-create (2 of 3) was in flight at attempt 2, after 1 attempts of it that ended (kept in lock-waits.json), and 2 sites were not driven whole`
+    `lock-wait phase bound: ${bound.failure}; lane 1 site issue-create (2 of 3) was in flight at attempt 2, after 1 attempts of it that ended (kept in lock-waits.json), and 2 sites were not driven whole; lane 2 site agent-state (3 of 3) was in flight at attempt 1, after 0 attempts of it that ended (kept in lock-waits.json), and 2 sites were not driven whole`
   );
 }, 20_000);
 
 test("a KILL before the phase's bound is recorded as a kill, not as its bound, with the attempt in flight", () => {
   const stOut = join(work, `phase-killed-${runs++}`);
   const inFlight = {
-    site: "edit-owner",
-    site_number: 1,
-    sites: 3,
-    attempt: 1,
-    started_us: T0,
-    finished_attempts: [],
-    not_driven_whole: ["edit-owner", "issue-create", "agent-state"],
-    stopped: null,
+    "1": {
+      lane: 1,
+      site: "edit-owner",
+      site_number: 1,
+      sites: 3,
+      attempt: 1,
+      started_us: T0,
+      finished_attempts: [],
+      not_driven_whole: ["edit-owner", "issue-create", "agent-state"],
+      stopped: null,
+    },
   };
   // As the OOM killer ends a process: SIGKILL, long before the phase's 30 s bound.
   const phase = join(work, `phase-killed-${runs++}.sh`);
   writeFileSync(
     phase,
-    `printf '%s' '${JSON.stringify({ version: 3, waits: [], in_flight: inFlight })}' >"$1/lock-waits.json"\nkill -KILL $$\n`
+    `printf '%s' '${JSON.stringify({ version: 4, waits: [], in_flight: inFlight })}' >"$1/lock-waits.json"\nkill -KILL $$\n`
   );
   const { ran, status, bound } = lockWaitPhase(stOut, 30, ["bash", phase, stOut]);
   expect(ran.exitCode).toBe(0);
@@ -8961,7 +9190,7 @@ test("a KILL before the phase's bound is recorded as a kill, not as its bound, w
   const result = analyzedWithBound(bound);
   expect(result.exit).toBe(1);
   expect(result.failures).toContain(
-    `lock-wait phase bound: ${bound.failure}; site edit-owner (1 of 3) was in flight at attempt 1, after 0 attempts of it that ended (kept in lock-waits.json), and 3 sites were not driven whole`
+    `lock-wait phase bound: ${bound.failure}; lane 1 site edit-owner (1 of 3) was in flight at attempt 1, after 0 attempts of it that ended (kept in lock-waits.json), and 3 sites were not driven whole`
   );
 }, 20_000);
 
@@ -8979,6 +9208,13 @@ test("lock-waits that its timeout ends before its first site leaves the marker s
       JSON.stringify({
         ...inputs,
         lock_waits: { ...plan, sites: plan.sites.filter(({ id }) => id === "issue-create") },
+        // A whole-site time of this recipe's own, so its schedule fits and the phase reaches its
+        // setup, where the drive's timeout (2 s, below) ends it.
+        lock_wait_times: {
+          recipe_sha256: inputs.recipe_sha256,
+          rows: [{ id: "issue-create", status: "ok", elapsed_s: 5 }],
+          overhead: { setup_s: 5, prepare_s: 1, teardown_s: 5 },
+        },
       })
     );
     const fixturePath = join(stOut, "fixture.json");
@@ -9020,7 +9256,7 @@ test("lock-waits that its timeout ends before its first site leaves the marker s
         "--out",
         join(stOut, "lock-waits.json"),
         "--phase-limit-s",
-        "2",
+        "60",
       ],
       {
         ST_SETUP_TOKEN: "token",
@@ -9797,7 +10033,9 @@ const KEYWORD_STACKS = {
 /**
  * This catalog is synthetic test evidence, not a catalog for a real server build or run. It is
  * written where a drive's generation leaves it, with the generation recorded as having run and the
- * catalog's sha256 as the drive records it once the generator ends, unless change sets one.
+ * catalog's sha256 as the drive records it once the generator ends, unless change sets one. Its
+ * one entry is a meaning statement no path outside the exclusion sends, so a valid catalog ties its
+ * query_id (Verification v25) and a case's one change is all that can keep it from tying.
  */
 function syntheticMeaningCatalog(
   dir: string,
@@ -9811,12 +10049,15 @@ function syntheticMeaningCatalog(
     binary_sha256: run.server_binary_sha256,
     database: { ...run.database_identity },
     generator: `synthetic-fixture@${"f".repeat(40)}`,
-    meaning_statement_bound_ms: 15000,
     entries: [
       {
         function: "runMeaningSearch",
         opened_by: "beginMeaningScan",
         query_id: tx.statementRuns?.[0]?.queryId ?? tx.queryId ?? "42",
+        statement: "meaning",
+        keyword_only_shared: false,
+        outside_exclusion_shared: false,
+        sharing_evidence: "synthetic: the tested commit sends it only from runMeaningSearch",
         text,
         text_sha256: createHash("sha256").update(text).digest("hex"),
       },
@@ -9860,74 +10101,92 @@ function meaningCase(tx: Tx, kind: "restart" | "failover" = "failover"): Case {
   return { coldCase: { case: kind }, extraTimeUs: 10 * S, transactions: [tx] };
 }
 
-test("v18: a catalogued 2.7 s meaning statement is excluded using a lifetime upper bound, not a fabricated R3 record", () => {
-  const tx: Tx = {
-    ...MARGIN_TX,
-    query: MEANING.query,
-    queryId: "42",
-    to: MARGIN_TX.from + 2.7 * S,
-  };
-  const dir = writeRun(meaningCase(tx));
-  syntheticMeaningCatalog(dir, tx);
-  const result = analyzeCold(dir, "head");
-  expect(result.failures).toEqual([]);
-  expect(result.exit).toBe(0);
-  expect(result.meaning_search.deciding_verdict).toBe("pass");
-  expect(result.meaning_search.phases.measured.meaning_search).toMatchObject({
-    count: 1,
-    transactions: [
-      expect.objectContaining({
-        tie: "catalog query_id",
-        ended: "unknown",
-        opening_proved: true,
-        meaning_statement_proved: true,
-        transaction_bound_source: "sampled lifetime upper bound",
-        excluded: true,
-        outside_statement_limit_ms: 2500,
-      }),
-    ],
-  });
-  expect(result.failures.join("\n")).not.toContain("R3 confirmed");
-});
-
 for (const build of ["base", "head"] as const) {
   for (const caller of ["runMeaningSearch", "relatedMeaningSearch", "relatedOtherProjects"]) {
-    test(`v18: the ${build}'s R3 beginSearchScan/beginMeaningScan stack from ${caller} also needs its catalogued statement and outside bound`, () => {
-      const tx: Tx = {
-        ...MARGIN_TX,
-        query: MEANING.query,
-        queryId: "42",
-        to: MARGIN_TX.from + 7 * S,
-      };
+    test(`v25: the ${build}'s R3 beginMeaningScan path from ${caller} ties by its initiating search alone`, () => {
+      const tx: Tx = { ...MARGIN_TX, query: MEANING.query, queryId: "42", to: MARGIN_TX.from + 7 * S };
       const c = meaningCase(tx);
       c.r3 = { Transactions: [meaningR3(tx, caller, build)] };
-      const dir = writeRun(c);
-      syntheticMeaningCatalog(dir, tx);
-      const result = analyzeCold(dir, "head");
+      const result = analyzeCold(writeRun(c), "head");
       expect(result.exit).toBe(0);
       expect(result.meaning_search.phases.measured.meaning_search.transactions).toContainEqual(
-        expect.objectContaining({ tie: "R3 stack", caller, ended: "rollback", excluded: true })
+        expect.objectContaining({ tie: "R3 opening path", caller, ended: "rollback", excluded: true })
       );
     });
   }
 }
 
-test("v18: a proved R3 meaning opening without a catalog stays in the check", () => {
+/** A v25 catalog entry: the statement's form and whether any path outside the exclusion sends it. */
+function v25Entries(queryId: string | null, statement: string, outside: boolean | undefined, text = MEANING.query) {
+  return {
+    function: statement === "fallback" ? "runKeywordSearch" : "runMeaningSearch",
+    opened_by: statement === "fallback" ? "runKeywordSearch" : "beginMeaningScan",
+    query_id: queryId,
+    statement,
+    keyword_only_shared: outside === true,
+    ...(outside === undefined ? {} : { outside_exclusion_shared: outside, sharing_evidence: "tested-commit source and keyword-only run" }),
+    text,
+    text_sha256: createHash("sha256").update(text).digest("hex"),
+  };
+}
+
+/** A v25 run: the evidence setting recorded as on and accepted unless evidence says otherwise. */
+function v25Run(tx: Tx, c: Partial<Case>, entries: object[], evidence = true) {
+  const dir = writeRun({ ...meaningCase(tx), ...c });
+  syntheticMeaningCatalog(dir, tx, (catalog, run) => {
+    catalog.entries = entries as unknown as MeaningCatalog["entries"];
+    run.transaction_evidence = { setting_ms: 2500, accepted: evidence, boots: [] };
+  });
+  return dir;
+}
+
+const V24_FALLBACK_PATH =
+  "dispatch/api.(*server).beginSearchRead search.go:1312 < dispatch/api.(*server).runKeywordSearch < dispatch/api.(*server).runMeaningSearchWithFallback.func1 < dispatch/api.(*server).searchHandler";
+
+test("v25: an R3 path that names the initiating search ties a meaning transaction and a fallback, and keyword-only or a bare opener stays in", () => {
   const tx: Tx = { ...MARGIN_TX, query: MEANING.query, queryId: "42", to: MARGIN_TX.from + 7 * S };
-  const c = meaningCase(tx);
-  c.r3 = { Transactions: [meaningR3(tx)] };
-  const result = analyzeCold(writeRun(c), "head");
-  expect(result.exit).toBe(1);
-  expect(result.meaning_search.phases.measured.all_other_transactions.transactions).toContainEqual(
-    expect.objectContaining({
-      opening_proved: true,
-      excluded: false,
-      reason: "meaning catalog not supplied",
-    })
-  );
+  for (const [path, excluded] of [
+    [MEANING_STACKS.head("relatedOtherProjects"), true],
+    [V24_FALLBACK_PATH, true],
+    [KEYWORD_STACKS.head, false],
+    ["dispatch/api.(*server).beginSearchScan search.go:1312 < dispatch/api.(*server).beginSearchRead < dispatch/store.(*Pool).BeginTx", false],
+  ] as const) {
+    const dir = v25Run(tx, { r3: { Transactions: [{ ...meaningR3(tx), Path: path }] } }, [v25Entries(null, "other", true, "savepoint s")]);
+    const result = analyzeCold(dir, "head");
+    expect(result.meaning_search.verification).toBe("Verification v25");
+    const all = Object.values(result.meaning_search.phases.measured).flatMap((part) => part.transactions);
+    expect(all).toContainEqual(expect.objectContaining({ excluded, ...(excluded ? { tie: "R3 opening path" } : {}) }));
+  }
 });
 
-test("v18: an untied transaction overlapping an excluded meaning statement still fails the failover margin", () => {
+test("v25: an evidence line's initiating path ties by pid, backend start and vxid, and an evidence setting that was off ties nothing", () => {
+  const tx: Tx = { ...MARGIN_TX, query: MEANING.query, queryId: "42", to: MARGIN_TX.from + 2.7 * S };
+  const line = `time=${new Date((MARGIN_TX.from + 2.5 * S) / 1000).toISOString()} level=INFO msg="dispatch: transaction open past the evidence threshold" process=p1 tx=${tx.pid}@${BACKEND_START}#${tx.vxid} path="dispatch/api.(*server).beginSearchRead search.go:1312" initiating_path="${V24_FALLBACK_PATH}" pid=${tx.pid} vxid=${tx.vxid} age_ms=2500 threshold_ms=2500`;
+  for (const accepted of [true, false]) {
+    const dir = v25Run(tx, {}, [v25Entries(null, "other", true, "savepoint s")], accepted);
+    mkdirSync(join(dir, "logs"), { recursive: true });
+    writeFileSync(join(dir, "logs", "measured.log"), `${line}\n`, { flag: "a" });
+    const result = analyzeCold(dir, "head");
+    expect(result.meaning_search.phases.measured.meaning_search.count).toBe(accepted ? 1 : 0);
+    if (!accepted)
+      expect(result.failures).toContainEqual(expect.stringContaining("the transaction evidence setting was not on and accepted"));
+  }
+});
+
+test("v25: a catalog query_id ties only where the tested commit proves no path outside the exclusion sends it", () => {
+  const tx: Tx = { ...MARGIN_TX, query: MEANING.query, queryId: "42", to: MARGIN_TX.from + 2.7 * S };
+  for (const [entries, excluded] of [
+    [[v25Entries("42", "meaning", false)], true],
+    [[v25Entries("42", "meaning", false), v25Entries("42", "bm25-read", true)], false],
+    [[v25Entries("42", "meaning", undefined)], false],
+    [[v25Entries("42", "other", false, "select done from embeddings_project_key_backfill")], false],
+  ] as const) {
+    const result = analyzeCold(v25Run(tx, {}, [...entries]), "head");
+    expect(result.meaning_search.phases.measured.meaning_search.count).toBe(excluded ? 1 : 0);
+  }
+});
+
+test("v25: an untied transaction overlapping an excluded meaning transaction still fails the failover margin", () => {
   const tx: Tx = {
     ...MARGIN_TX,
     query: MEANING.query,
@@ -9942,8 +10201,8 @@ test("v18: an untied transaction overlapping an excluded meaning statement still
     query: "select 1 from issues",
     queryId: null,
   });
+  c.r3 = { Transactions: [meaningR3(tx)] };
   const dir = writeRun(c);
-  syntheticMeaningCatalog(dir, tx);
   const result = analyzeCold(dir, "head");
   expect(result.exit).toBe(1);
   expect(result.meaning_search.phases.measured.meaning_search.count).toBe(1);
@@ -9995,19 +10254,25 @@ for (const [problem, change] of [
     },
   ],
   [
-    "a keyword opening at the base",
+    "a statement another path also sends",
     (catalog: MeaningCatalog) => {
-      if (catalog.entries[0]) catalog.entries[0].opened_by = "beginKeywordScan";
+      if (catalog.entries[0]) catalog.entries[0].outside_exclusion_shared = true;
     },
   ],
   [
-    "a keyword opening at the head",
+    "a statement whose sharing nothing proves",
     (catalog: MeaningCatalog) => {
-      if (catalog.entries[0]) catalog.entries[0].opened_by = "runKeywordSearch";
+      if (catalog.entries[0]) delete catalog.entries[0].sharing_evidence;
+    },
+  ],
+  [
+    "an other statement",
+    (catalog: MeaningCatalog) => {
+      if (catalog.entries[0]) catalog.entries[0].statement = "other";
     },
   ],
 ] as const) {
-  test(`v18: ${problem} cannot authorize a meaning exclusion`, () => {
+  test(`v25: ${problem} cannot authorize a meaning exclusion`, () => {
     const tx: Tx = {
       ...MARGIN_TX,
       query: MEANING.query,
@@ -10026,7 +10291,7 @@ for (const [problem, change] of [
 }
 
 for (const queryId of [undefined, null, "0", "123"]) {
-  test(`v18: a missing or uncatalogued sampled query_id (${String(queryId)}) stays in`, () => {
+  test(`v25: a missing or uncatalogued sampled query_id (${String(queryId)}) stays in`, () => {
     const tx: Tx = { ...MARGIN_TX, query: MEANING.query, queryId, to: MARGIN_TX.from + 2.7 * S };
     const dir = writeRun(meaningCase(tx));
     syntheticMeaningCatalog(dir, { ...tx, queryId: "42" });
@@ -10037,7 +10302,7 @@ for (const queryId of [undefined, null, "0", "123"]) {
 }
 
 for (const build of ["base", "head"] as const) {
-  test(`v18: the ${build}'s keyword R3 stack is not rescued by a catalog statement match`, () => {
+  test(`v25: the ${build}'s keyword-only R3 stack is not rescued by a statement it shares with the meaning search`, () => {
     const tx: Tx = {
       ...MARGIN_TX,
       query: MEANING.query,
@@ -10049,7 +10314,10 @@ for (const build of ["base", "head"] as const) {
     log.Path = KEYWORD_STACKS[build];
     c.r3 = { Transactions: [log] };
     const dir = writeRun(c);
-    syntheticMeaningCatalog(dir, tx);
+    // The keyword-only search sends the same statement, so the catalog marks it shared.
+    syntheticMeaningCatalog(dir, tx, (catalog) => {
+      if (catalog.entries[0]) catalog.entries[0].outside_exclusion_shared = true;
+    });
     const result = analyzeCold(dir, "head");
     expect(result.exit).toBe(1);
     expect(
@@ -10057,101 +10325,6 @@ for (const build of ["base", "head"] as const) {
     ).toContainEqual(expect.objectContaining({ excluded: false, opening_proved: false }));
   });
 }
-
-for (const [kind, lengthMs, meaningMs, limitMs] of [
-  ["restart", 7200, 2000, 5000],
-  ["failover", 5600, 3000, 2500],
-] as const) {
-  test(`v18: time outside meaning of at least ${lengthMs - meaningMs} ms stays in the ${kind} check`, () => {
-    const tx: Tx = {
-      ...MARGIN_TX,
-      query: MEANING.query,
-      queryId: "42",
-      to: MARGIN_TX.from + lengthMs * 1000,
-      statementRuns: [
-        {
-          from: MARGIN_TX.from,
-          to: MARGIN_TX.from + meaningMs * 1000,
-          queryId: "42",
-          query: MEANING.query,
-        },
-      ],
-    };
-    const c = meaningCase(tx, kind);
-    c.r3 = { Transactions: [meaningR3(tx)] };
-    const dir = writeRun(c);
-    syntheticMeaningCatalog(dir, tx);
-    const result = analyzeCold(dir, "head");
-    expect(result.exit).toBe(1);
-    expect(
-      result.meaning_search.phases.measured.all_other_transactions.transactions
-    ).toContainEqual(
-      expect.objectContaining({
-        excluded: false,
-        outside_statement_limit_ms: limitMs,
-        outside_statement_upper_bound_ms: expect.any(Number),
-        reason: `time outside the meaning statement is not below ${limitMs} ms`,
-      })
-    );
-  });
-}
-
-test("v18: state_change cannot shorten the outside-statement upper bound", () => {
-  const tx: Tx = {
-    ...MARGIN_TX,
-    query: MEANING.query,
-    queryId: "42",
-    to: MARGIN_TX.from + 6 * S,
-    idleStateChangeUs: MARGIN_TX.from + 1.049 * S,
-    statementRuns: [
-      { from: MARGIN_TX.from, to: MARGIN_TX.from + S, queryId: "42", query: MEANING.query },
-    ],
-  };
-  const c = meaningCase(tx, "restart");
-  c.r3 = { Transactions: [meaningR3(tx)] };
-  const dir = writeRun(c);
-  syntheticMeaningCatalog(dir, tx);
-  const result = analyzeCold(dir, "head");
-  expect(result.exit).toBe(1);
-  expect(result.meaning_search.phases.measured.all_other_transactions.transactions).toContainEqual(
-    expect.objectContaining({
-      excluded: false,
-      statement_least_duration_ms: 1000,
-      outside_statement_upper_bound_ms: 5001,
-    })
-  );
-});
-
-test("v18: repeated meaning statements count only their own non-overlapping query_start spans", () => {
-  const tx: Tx = {
-    ...MARGIN_TX,
-    query: MEANING.query,
-    queryId: "42",
-    to: MARGIN_TX.from + 7.2 * S,
-    statementRuns: [
-      { from: MARGIN_TX.from, to: MARGIN_TX.from + S, queryId: "42", query: MEANING.query },
-      {
-        from: MARGIN_TX.from + 6 * S,
-        to: MARGIN_TX.from + 7 * S,
-        queryId: "42",
-        query: MEANING.query,
-      },
-    ],
-  };
-  const c = meaningCase(tx, "restart");
-  c.r3 = { Transactions: [meaningR3(tx)] };
-  const dir = writeRun(c);
-  syntheticMeaningCatalog(dir, tx);
-  const result = analyzeCold(dir, "head");
-  expect(result.exit).toBe(1);
-  expect(result.meaning_search.phases.measured.all_other_transactions.transactions).toContainEqual(
-    expect.objectContaining({
-      excluded: false,
-      statement_least_duration_ms: 2000,
-      outside_statement_upper_bound_ms: 5201,
-    })
-  );
-});
 
 for (const [problem, change] of [
   [
@@ -10190,20 +10363,8 @@ for (const [problem, change] of [
       (run.meaning_catalog_generation as Record<string, unknown>).catalog_sha256 = "";
     },
   ],
-  [
-    "no meaning statement bound in the catalog",
-    (catalog: MeaningCatalog) => {
-      delete catalog.meaning_statement_bound_ms;
-    },
-  ],
-  [
-    "a catalog statement bound over 15 s",
-    (catalog: MeaningCatalog) => {
-      catalog.meaning_statement_bound_ms = 15001;
-    },
-  ],
 ] as const) {
-  test(`v18: ${problem} keeps catalogued transactions in the check`, () => {
+  test(`v25: ${problem} keeps catalogued transactions in the check`, () => {
     const tx: Tx = {
       ...MARGIN_TX,
       query: MEANING.query,
@@ -10395,7 +10556,7 @@ echo "--- PASS: ${GENERATOR_TEST} (fake)"`)
   );
 });
 
-test("a failing generator leaves no catalog and its status, and every transaction stays in the check", () => {
+test("v25: a failing generator leaves no catalog and its status, and ties nothing by query_id", () => {
   const { out, shell, generation } = catalogGeneration(
     listingFake(`echo "--- FAIL: ${GENERATOR_TEST} (fake)"\nexit 3`)
   );
@@ -10403,8 +10564,9 @@ test("a failing generator leaves no catalog and its status, and every transactio
   expect(generation).toMatchObject({ ran: true, status: 3, catalog_sha256: "" });
   expect(existsSync(join(out, "meaning-catalog.json"))).toBe(false);
   expect(readFileSync(join(out, "logs", "meaning-catalog.log"), "utf8")).toContain("--- FAIL");
-  // That generation, in a run whose 2.7 s failover transaction R3 ties to beginMeaningScan, and
-  // whose run.json names the catalog a drive with a generator names: nothing is excluded.
+  // That generation, in a run whose 2.7 s failover transaction only the catalog could tie (R3 wrote
+  // no line of it) and whose run.json names the catalog a drive with a generator names: nothing is
+  // excluded.
   const tx: Tx = {
     ...MARGIN_TX,
     query: MEANING.query,
@@ -10412,7 +10574,6 @@ test("a failing generator leaves no catalog and its status, and every transactio
     to: MARGIN_TX.from + 2.7 * S,
   };
   const c = meaningCase(tx);
-  c.r3 = { Transactions: [meaningR3(tx)] };
   const dir = writeRun(c);
   const run = JSON.parse(readFileSync(join(dir, "run.json"), "utf8"));
   run.meaning_catalog = "meaning-catalog.json";
@@ -10460,11 +10621,11 @@ const GENERATED_CATALOG_SHA256 = "735fa447278d955d513427665ae7eeb835f4cbaf0c0a17
 
 /**
  * generatedCatalogRun is a failover run whose 2.7 s transaction ran the real catalog's
- * runMeaningSearch statement, which R3 ties to beginMeaningScan, with the real catalog where the
- * run's generation leaves it: as generated, or with only what must be the run's changed (the
- * tested commit, the server binary's digest and the database identity).
+ * runMeaningSearch statement, with R3's line naming its initiating search (initiating) or none,
+ * and the real catalog where the run's generation leaves it: as generated, or with only what
+ * must be the run's changed (the tested commit, the server binary's digest and the database).
  */
-function generatedCatalogRun(runIdentity: boolean) {
+function generatedCatalogRun(runIdentity: boolean, initiating = true) {
   const text = readFileSync(GENERATED_CATALOG, "utf8");
   expect(createHash("sha256").update(text).digest("hex")).toBe(GENERATED_CATALOG_SHA256);
   const real = JSON.parse(text) as MeaningCatalog;
@@ -10477,7 +10638,7 @@ function generatedCatalogRun(runIdentity: boolean) {
     to: MARGIN_TX.from + 2.7 * S,
   };
   const c = meaningCase(tx);
-  c.r3 = { Transactions: [meaningR3(tx)] };
+  if (initiating) c.r3 = { Transactions: [meaningR3(tx)] };
   const dir = writeRun(c);
   const path = syntheticMeaningCatalog(dir, tx, (catalog) => {
     const { commit, binary_sha256, database } = catalog;
@@ -10486,8 +10647,8 @@ function generatedCatalogRun(runIdentity: boolean) {
   return { real, search, written: JSON.parse(readFileSync(path, "utf8")), dir };
 }
 
-test("the generator's real catalog is usable where only its commit, server digest and database identity are the run's", () => {
-  const { real, search, written, dir } = generatedCatalogRun(true);
+test("v25: the generator's real catalog is usable where only its commit, server digest and database identity are the run's", () => {
+  const { real, written, dir } = generatedCatalogRun(true);
   expect(Object.keys(real)).toEqual([
     "commit",
     "binary_sha256",
@@ -10496,7 +10657,7 @@ test("the generator's real catalog is usable where only its commit, server diges
     "meaning_statement_bound_ms",
     "entries",
   ]);
-  expect(real.meaning_statement_bound_ms).toBe(15000);
+  // The generator's real output still carries its older header field; no rule reads it.
   expect({
     ...written,
     commit: real.commit,
@@ -10506,19 +10667,17 @@ test("the generator's real catalog is usable where only its commit, server diges
   const result = analyzeCold(dir, "head");
   expect(result.meaning_search.catalog).toMatchObject({ usable: true, reason: null });
   expect(result.meaning_search.phases.measured.meaning_search.transactions).toContainEqual(
-    expect.objectContaining({
-      excluded: true,
-      tie: "R3 stack",
-      caller: "runMeaningSearch",
-      statement_runs: [expect.objectContaining({ text_sha256s: [search.text_sha256] })],
-    })
+    expect.objectContaining({ excluded: true, tie: "R3 opening path", caller: "runMeaningSearch" })
   );
   expect(result.failures).toEqual([]);
   expect(result.exit).toBe(0);
+  // Its entries prove no sharing, so the same query_id with no initiating path ties nothing.
+  const unproved = analyzeCold(generatedCatalogRun(true, false).dir, "head");
+  expect(unproved.meaning_search.phases.measured.meaning_search.count).toBe(0);
 });
 
-test("the generator's real catalog as generated, for another run's commit and database, excludes nothing", () => {
-  const { dir } = generatedCatalogRun(false);
+test("v25: the generator's real catalog as generated, for another run's commit and database, ties nothing by query_id", () => {
+  const { dir } = generatedCatalogRun(false, false);
   const result = analyzeCold(dir, "head");
   expect(result.meaning_search.catalog).toMatchObject({
     usable: false,
@@ -10526,186 +10685,6 @@ test("the generator's real catalog as generated, for another run's commit and da
   });
   expect(result.meaning_search.phases.measured.meaning_search.count).toBe(0);
   expect(result.exit).toBe(1);
-});
-
-test("review finding 6 (v18 review): a meaning statement seen active past the 15 s bound plus slack is not excluded", () => {
-  // Seen active for 20 s in a transaction R3 measured at 21 s: only about 1 s lies outside the
-  // statement, under the 2.5 s failover margin, but no statement under a 15 s bound runs 20 s.
-  const tx: Tx = {
-    ...MARGIN_TX,
-    query: MEANING.query,
-    queryId: "42",
-    to: MARGIN_TX.from + 21 * S,
-    statementRuns: [
-      { from: MARGIN_TX.from, to: MARGIN_TX.from + 20 * S, queryId: "42", query: MEANING.query },
-    ],
-  };
-  const c = meaningCase(tx);
-  c.extraTimeUs = 30 * S;
-  c.r3 = { Transactions: [meaningR3(tx)] };
-  const dir = writeRun(c);
-  syntheticMeaningCatalog(dir, tx);
-  const result = analyzeCold(dir, "head");
-  expect(result.exit).toBe(1);
-  expect(result.meaning_search.phases.measured.all_other_transactions.transactions).toContainEqual(
-    expect.objectContaining({
-      excluded: false,
-      reason: expect.stringContaining(
-        "exceeds the 15000 ms statement bound plus 0 ms of accepted node pause inside it and 100 ms of sampling slack"
-      ),
-    })
-  );
-});
-
-test("a meaning statement within the 15 s bound plus slack stays excludable", () => {
-  const tx: Tx = {
-    ...MARGIN_TX,
-    query: MEANING.query,
-    queryId: "42",
-    to: MARGIN_TX.from + 15.5 * S,
-    statementRuns: [
-      { from: MARGIN_TX.from, to: MARGIN_TX.from + 15.05 * S, queryId: "42", query: MEANING.query },
-    ],
-  };
-  const c = meaningCase(tx);
-  c.extraTimeUs = 30 * S;
-  c.r3 = { Transactions: [meaningR3(tx)] };
-  const dir = writeRun(c);
-  syntheticMeaningCatalog(dir, tx);
-  const result = analyzeCold(dir, "head");
-  expect(result.meaning_search.phases.measured.meaning_search.transactions).toContainEqual(
-    expect.objectContaining({ excluded: true, tie: "R3 stack" })
-  );
-});
-
-/**
- * pausedMeaningStatement analyzes a failover run whose one catalogued meaning statement runs from
- * MARGIN_TX.from for statementS seconds, in a 15.5 s transaction R3 confirms, with an omitted span
- * of samples from pause.from to pause.to seconds after the statement's start: in every sampler,
- * an accepted node pause, or in the clock sampler's alone, a gap no node pause explains. It
- * returns the analysis and that transaction's attribution, excluded or not.
- */
-function pausedMeaningStatement(
-  statementS: number,
-  pause: { from: number; to: number },
-  missed: "every sampler" | "clock sampler" = "every sampler"
-) {
-  const tx: Tx = {
-    ...MARGIN_TX,
-    query: MEANING.query,
-    queryId: "42",
-    to: MARGIN_TX.from + 15.5 * S,
-    statementRuns: [
-      {
-        from: MARGIN_TX.from,
-        to: MARGIN_TX.from + statementS * S,
-        queryId: "42",
-        query: MEANING.query,
-      },
-    ],
-  };
-  const gap = { from: MARGIN_TX.from + pause.from * S, to: MARGIN_TX.from + pause.to * S };
-  const c = meaningCase(tx);
-  c.extraTimeUs = 30 * S;
-  if (missed === "every sampler") c.missedSamples = gap;
-  c.clock = { gaps: [gap] };
-  c.r3 = { Transactions: [meaningR3(tx)] };
-  const dir = writeRun(c);
-  syntheticMeaningCatalog(dir, tx);
-  const result = analyzeCold(dir, "head");
-  const { measured } = result.meaning_search.phases;
-  const attribution = [
-    ...measured.meaning_search.transactions,
-    ...measured.all_other_transactions.transactions,
-  ].find((entry) => Array.isArray(entry.statement_runs)) as
-    | {
-        excluded: boolean;
-        tie: string | null;
-        reason: string;
-        statement_runs: { least_duration_ms: number; accepted_pause_ms: number }[];
-      }
-    | undefined;
-  return { result, attribution, run: attribution?.statement_runs[0] };
-}
-
-test("review finding 3 (second v18 review): a bounded statement whose cancel an accepted node pause delayed stays excludable", () => {
-  // Moved for the P3 rule: the pause now starts at the 15 s deadline (it was 14.8 s to 15.1 s), so
-  // all of its common late-wake interval, 15.05 s to 15.2 s, counts. The statement is seen active
-  // for 15.2 s; R3 measured 15.5 s, so about 301 ms lies outside it, under the 2.5 s margin.
-  const { result, attribution, run } = pausedMeaningStatement(15.2, { from: 15, to: 15.2 });
-  expect(result.v12?.node_pauses).toHaveLength(1);
-  expect(attribution).toMatchObject({ excluded: true, tie: "R3 stack" });
-  expect(run?.least_duration_ms).toBeGreaterThan(15100);
-  expect(run?.accepted_pause_ms).toBe(150);
-});
-
-test("P3 (v18 approval): an accepted pause 1 s into a 15.35 s statement cannot delay its cancel, so counts 0 ms", () => {
-  const { result, attribution, run } = pausedMeaningStatement(15.35, { from: 1, to: 1.3 });
-  expect(result.v12?.node_pauses).toHaveLength(1);
-  expect(run?.accepted_pause_ms).toBe(0);
-  expect(attribution?.excluded).toBe(false);
-  expect(attribution?.reason).toContain(
-    "exceeds the 15000 ms statement bound plus 0 ms of accepted node pause inside it"
-  );
-  expect(result.exit).toBe(1);
-});
-
-test("P3 (v18 approval): an accepted pause straddling the 15 s deadline counts only its part after it", () => {
-  // The common late-wake interval runs 14.85 s to 15.1 s; only 15.0 s to 15.1 s is after the deadline.
-  const { result, attribution, run } = pausedMeaningStatement(15.35, { from: 14.8, to: 15.1 });
-  expect(result.v12?.node_pauses).toHaveLength(1);
-  expect(run?.accepted_pause_ms).toBe(100);
-  expect(attribution?.excluded).toBe(false);
-  expect(attribution?.reason).toContain("plus 100 ms of accepted node pause inside it");
-});
-
-test("P3 (v18 approval): an accepted pause after the statement's last sighting counts 0 ms", () => {
-  const { result, attribution, run } = pausedMeaningStatement(15.35, { from: 15.4, to: 15.7 });
-  expect(result.v12?.node_pauses).toHaveLength(1);
-  expect(run?.accepted_pause_ms).toBe(0);
-  expect(attribution?.excluded).toBe(false);
-});
-
-test("P3 (v18 approval): a sampler gap that is no accepted node pause counts 0 ms", () => {
-  // Only the clock sampler misses 15.0 s to 15.3 s: no node pause, so nothing past the bound is allowed.
-  const { result, attribution, run } = pausedMeaningStatement(
-    15.35,
-    { from: 15, to: 15.3 },
-    "clock sampler"
-  );
-  expect(result.v12?.node_pauses).toEqual([]);
-  expect(run?.accepted_pause_ms).toBe(0);
-  expect(attribution?.excluded).toBe(false);
-  expect(result.exit).toBe(1);
-});
-
-test("v18: overlapping statement intervals cannot authorize an exclusion", () => {
-  const tx: Tx = {
-    ...MARGIN_TX,
-    query: MEANING.query,
-    queryId: "42",
-    to: MARGIN_TX.from + 4 * S,
-    statementRuns: [
-      { from: MARGIN_TX.from, to: MARGIN_TX.from + S, queryId: "42", query: MEANING.query },
-      {
-        from: MARGIN_TX.from + 2 * S,
-        to: MARGIN_TX.from + 3 * S,
-        queryStartUs: MARGIN_TX.from + 0.5 * S,
-        queryId: "42",
-        query: MEANING.query,
-      },
-    ],
-  };
-  const dir = writeRun(meaningCase(tx));
-  syntheticMeaningCatalog(dir, tx);
-  const result = analyzeCold(dir, "head");
-  expect(result.exit).toBe(1);
-  expect(result.meaning_search.phases.measured.all_other_transactions.transactions).toContainEqual(
-    expect.objectContaining({
-      excluded: false,
-      reason: "meaning statement intervals overlap or have invalid timestamps",
-    })
-  );
 });
 
 for (const ratio of [3, 5.2]) {
@@ -10948,4 +10927,268 @@ test("lock split: the lock reader must identify its own complete process", () =>
     expect(result.failures.join("\n")).toMatch(/lock sampler.*(record|process|counts)/);
     expect(result.verdict).toBe("fail");
   }
+});
+
+test("R3 distinguishes the search coverage route from the recount group", () => {
+  const route: Tx = {
+    pid: 760, vxid: "17/1", from: LOAD_START, to: LOAD_START + 7.55 * S,
+    query: "select kind, model, matched, dead, items from search_coverage_counts",
+  };
+  const recount: Tx = { ...route, pid: 761, vxid: "17/2" };
+  const result = analyze(writeRun({
+    transactions: [route, recount],
+    r3: { Transactions: [
+      { ...r3Of(route, 7550), Path: "dispatch/embedqueue.Coverage coverage.go:1251 < dispatch/api.(*server).searchCoverage" },
+      { ...r3Of(recount, 7550), Path: "dispatch/embedqueue.CountsDeps.recountGroups counts.go:790 < dispatch/embedqueue.CountsDeps.recount" },
+    ] },
+  }), "head");
+  expect(result.paths.find((path) => path.id === "recount")?.phases.measured.over_5s).toBe(1);
+  expect(result.census.transactions.filter((tx) => tx.path === "search-coverage")).toHaveLength(1);
+  expect(result.failures).toContainEqual(expect.stringContaining("a recount transaction (pid 761"));
+  expect(result.failures).not.toContainEqual(expect.stringContaining("(pid 760"));
+});
+
+const RETAIN_STACK = "dispatch/texttreefill.retain texttreefill.go:746 < dispatch/texttreefill.pass < dispatch/texttreefill.Run.func1 < dispatch/duty.exclusiveOn.func2";
+const REPARENT_STACK = "dispatch/api.(*server).writeIssue issue_patch.go:551 < dispatch/api.(*server).writeIssuePrepared.func1 < dispatch/docs.(*Service).withPreparedOnce";
+
+test("A7: a re-parent and a display-tree retention open past 5 s in the measured window are the census's; the re-parent waiting on the owner lock fails", () => {
+  const reparent: Tx = {
+    pid: 811,
+    vxid: "12/1",
+    from: LOAD_END + 2 * S,
+    to: LOAD_END + 12 * S,
+    query: "update issues set parent_key = $2, updated_at = greatest(updated_at, clock_timestamp()) where key = $1",
+  };
+  const retain: Tx = { ...reparent, pid: 812, vxid: "12/2", query: "delete from text_trees t where t.version < $1" };
+  const census = analyze(
+    writeRun({
+      transactions: [...headTries(), reparent, retain],
+      r3: { Transactions: [
+        { ...r3Of(reparent, 10000), Path: REPARENT_STACK },
+        { ...r3Of(retain, 9000), Path: RETAIN_STACK },
+      ] },
+    }),
+    "head"
+  );
+  expect(census.failures).toEqual([]);
+  expect(census.exit).toBe(0);
+  expect(census.census.transactions.filter((tx) => tx.pid === 811 || tx.pid === 812).map((tx) => [tx.pid, tx.path]).sort()).toEqual([[811, "other"], [812, "other"]]);
+  const waiting = analyze(
+    writeRun({
+      transactions: [
+        ...headTries(),
+        { ...reparent, query: "select locked_key, legacy_fleet from public.owner_lock('exclusive', $1::text[], $2, $3)", waitType: "Lock" },
+      ],
+    }),
+    "head"
+  );
+  expect(waiting.exit).toBe(1);
+  expect(waiting.failures).toEqual([
+    expect.stringMatching(/^an? owner-lock transaction \(pid 811, vxid 12\/1,.*was open at least/),
+  ]);
+});
+
+test("A7: a long transaction no sample saw is the census's where R3's stack names no R1 or moved-wait function, and fails the head where it names one", () => {
+  const unseen = (pid: number, Path: string): R3Record => ({
+    ...r3Of({ pid, vxid: `13/${pid}`, from: LOAD_END, to: LOAD_END, query: "" }, 9000),
+    Path,
+  });
+  const census = analyze(writeRun({ transactions: headTries(), r3: { Transactions: [unseen(901, RETAIN_STACK)] } }), "head");
+  expect(census.failures).toEqual([]);
+  expect(census.census.transactions).toContainEqual(
+    expect.objectContaining({ pid: 901, path: "other", indeterminate_because: "no sample saw it" })
+  );
+  for (const [pid, stack] of [
+    [902, "dispatch/embedqueue.commitEmbeddings commit.go:212 < dispatch/embedqueue.scanPending"],
+    [903, REPARENT_STACK],
+    [904, ""],
+  ] as const) {
+    const result = analyze(writeRun({ transactions: headTries(), r3: { Transactions: [unseen(pid, stack)] } }), "head");
+    expect(result.exit).toBe(1);
+    expect(result.failures).toContainEqual(
+      expect.stringContaining(`R3 confirmed ${pid}@${BACKEND_START}#13/${pid} long (9000 ms), a transaction no sample saw`)
+    );
+    expect(result.census.transactions.filter((tx) => tx.pid === pid)).toEqual([]);
+  }
+});
+
+test("lock wait lanes serialize shared resources and cover each object-local site once", () => {
+  const ids = ["edit-owner", "edit-room", "counts-fold", "counts-reconcile", "registry-heartbeat", "session-group-create", "session-group-delete"];
+  const schedule = lockWaitSchedule(ids, { rows: ids.map((id) => ({ id, status: "ok", elapsed_s: 30 })) });
+  expect(schedule.lanes).toHaveLength(4);
+  expect(schedule.waves.flatMap((wave) => wave.sites.map((site) => site.id)).sort()).toEqual([...ids].sort());
+  expect(schedule.waves.some((wave) => ["edit-owner", "edit-room"].every((id) => wave.sites.some((site) => site.id === id)))).toBe(true);
+  for (const wave of schedule.waves) {
+    const resources = wave.sites.flatMap((site) => site.resources);
+    expect(new Set(resources).size).toBe(resources.length);
+    if (resources.includes("*")) expect(wave.sites).toHaveLength(1);
+  }
+});
+
+test("lock wait budget refuses missing whole-site measurements and applies its margin", () => {
+  const table = {
+    recipe_sha256: "r".repeat(64),
+    rows: [{ id: "edit-owner", status: "ok", elapsed_s: 90 }],
+    overhead: { setup_s: 8, prepare_s: 3, teardown_s: 2 },
+  };
+  const schedule = lockWaitSchedule(["edit-owner"], table, table.recipe_sha256);
+  // R5: the phase's setup and teardown count beside the site, and the margin covers all of it.
+  expect(schedule.overhead_s).toBe(10);
+  expect(lockWaitBudget(schedule, 125).pass).toBe(true);
+  expect(lockWaitBudget(schedule, 124).pass).toBe(false);
+  const unmeasured = lockWaitSchedule(["edit-owner"], { ...table, overhead: undefined }, table.recipe_sha256);
+  expect(unmeasured.overhead_measured).toBe(false);
+  expect(lockWaitBudget(unmeasured, 14400).pass).toBe(false);
+  expect(lockWaitBudget(unmeasured, 14400, true).pass).toBe(true);
+  expect(schedule.margin).toBe(1.25);
+  for (const row of [{ status: "ok", elapsed_s: 0 }, { status: "FAIL", elapsed_s: 300 }]) {
+    const invalid = lockWaitSchedule(["edit-owner"], { ...table, rows: [{ id: "edit-owner", ...row }] }, table.recipe_sha256);
+    expect(invalid.missing).toEqual(["edit-owner"]);
+    expect(invalid.waves[0]?.sites[0]?.raw_span_s).toBe(row.elapsed_s);
+    expect(lockWaitBudget(invalid, 14400).pass).toBe(false);
+    expect(lockWaitBudget(invalid, 14400, true).pass).toBe(true);
+  }
+  // A measurement of another recipe proves nothing about this schedule's fit.
+  expect(lockWaitSchedule(["edit-owner"], table, "s".repeat(64)).missing).toEqual(["edit-owner"]);
+});
+
+test("storage gate refuses storage faster than production's, passes slower, and leaves too few blocks or a broken pair unproven", () => {
+  const commit = (calls: number, rows: number, read: number, readMs: number) => ({
+    queryid: "42", userid: "10", dbid: "5", toplevel: true,
+    stats_since: "2026-12-14 05:00:00+00", calls, rows,
+    total_exec_time: readMs * 2, max_exec_time: readMs,
+    shared_blks_hit: 10, shared_blks_read: read, shared_blk_read_time: readMs,
+    query: "update embeddings e set embedding = v.embedding::vector from unnest($1) v where e.id = v.id",
+  });
+  const state = { pg_stat_statements_max: 10000, pg_stat_statements_save: true, dealloc: 0,
+    stats_reset_us: 1, postmaster_start_us: 2, read_us: 3 };
+  const before = { rows: [commit(1, 2, 100, 50)], state, startBound: undefined };
+  // 2,000 blocks in 400 ms: 0.2 ms a block, faster than production's 0.687.
+  const fast = storageGate(before, { rows: [commit(9, 20, 2100, 450)], state, startBound: undefined }, 0.687, 1000);
+  expect(fast).toMatchObject({ verdict: "refuse", shared_blks_read: 2000, ms_per_block_read: 0.2 });
+  // 2,000 blocks in 2 s: 1 ms a block, no faster than production's.
+  const slow = storageGate(before, { rows: [commit(9, 20, 2100, 2050)], state, startBound: undefined }, 0.687, 1000);
+  expect(slow).toMatchObject({ verdict: "pass", ms_per_block_read: 1 });
+  // Too few blocks prove nothing either way.
+  const few = storageGate(before, { rows: [commit(2, 3, 200, 60)], state, startBound: undefined }, 0.687, 1000);
+  expect(few).toMatchObject({ verdict: "unproven", shared_blks_read: 100 });
+  // A pair whose entry was evicted between the reads is no pair, so it proves nothing either.
+  const reset = storageGate(before, { rows: [commit(9, 20, 2100, 450)], state: { ...state, dealloc: 1 }, startBound: undefined }, 0.687, 1000);
+  expect(reset.verdict).toBe("unproven");
+});
+
+test("R1: the storage gate admits only a proven pair: it passes slower storage, refuses faster and stops on an unproven pair", () => {
+  const dir = join(work, `storage-gate-${runs++}`);
+  mkdirSync(dir, { recursive: true });
+  const commit = (calls: number, read: number, readMs: number) => ({
+    queryid: "42", userid: "10", dbid: "5", toplevel: true,
+    stats_since: "2026-12-14 05:00:00+00", calls, rows: calls * 2,
+    total_exec_time: readMs * 2, max_exec_time: readMs,
+    shared_blks_hit: 10, shared_blks_read: read, shared_blk_read_time: readMs,
+    query: "update embeddings e set embedding = v.embedding::vector from unnest($1) v where e.id = v.id",
+  });
+  const state = { pg_stat_statements_max: 10000, pg_stat_statements_save: true, dealloc: 0,
+    stats_reset_us: 1, postmaster_start_us: 2, read_us: 3 };
+  const write = (name: string, row: ReturnType<typeof commit>, dealloc = 0) => {
+    writeFileSync(join(dir, `${name}.json`), JSON.stringify([row]));
+    writeFileSync(join(dir, `${name}-info.json`), JSON.stringify({ ...state, dealloc }));
+  };
+  write("before", commit(1, 100, 50));
+  write("slow", commit(9, 2100, 2050));
+  write("fast", commit(9, 2100, 450));
+  write("few", commit(2, 200, 60));
+  write("evicted", commit(9, 2100, 2050), 1);
+  const gate = (after: string) =>
+    Bun.spawnSync([process.execPath, SCRIPT, "storage-gate", "--run", dir, "--before", "before.json",
+      "--after", `${after}.json`, "--out", join(dir, `${after}-gate.json`)]).exitCode;
+  expect(gate("slow")).toBe(0);
+  expect(gate("fast")).toBe(2);
+  expect(gate("few")).toBe(3);
+  expect(gate("evicted")).toBe(3);
+  expect(JSON.parse(readFileSync(join(dir, "evicted-gate.json"), "utf8")).verdict).toBe("unproven");
+});
+
+test("transaction evidence is accepted only where every boot logged the 2500 ms threshold", () => {
+  const listening = 'time=2026-12-14T05:00:00Z level=INFO msg="dispatch: listening" addr=127.0.0.1:1';
+  const threshold = (ms: number) =>
+    `time=2026-12-14T05:00:00Z level=INFO msg="dispatch: transaction evidence threshold" threshold_ms=${ms}`;
+  const on = transactionEvidence([
+    { name: "logs/measured.log", text: `${threshold(2500)}\n${listening}` },
+    { name: "logs/boot-aux-plain-0.log", text: `${threshold(2500)}\n${listening}` },
+    { name: "logs/command-x.log", text: "no boot here" },
+  ]);
+  expect(on).toEqual({
+    setting_ms: 2500,
+    accepted: true,
+    boots: [
+      { log: "logs/measured.log", threshold_ms: 2500 },
+      { log: "logs/boot-aux-plain-0.log", threshold_ms: 2500 },
+    ],
+  });
+  // A base binary without the setting logs no line; another threshold is not the setting either.
+  for (const text of [listening, `${threshold(1000)}\n${listening}`])
+    expect(transactionEvidence([{ name: "logs/measured.log", text }]).accepted).toBe(false);
+  expect(transactionEvidence([]).accepted).toBe(false);
+});
+
+test("C: each embedding commit's blocks read and read time, committed or rolled back at its bound", () => {
+  const read = (s: number, pid: number, queryStart: number, state: string, commit: boolean, bytes: number, ms: number) => ({
+    t_us: T0 + s * S, pid, backend_start_us: BACKEND_START, query_start_us: T0 + queryStart * S,
+    state, commit, read_bytes: bytes, read_time: ms,
+  });
+  const statements = commitIoStatements(
+    [
+      // Backend 1: a commit seen from 0.05 s to 0.2 s, then idle: it committed.
+      read(0.05, 1, 0, "active", true, 8192 * 10, 4),
+      read(0.2, 1, 0, "active", true, 8192 * 40, 30),
+      read(0.25, 1, 0, "idle", false, 8192 * 42, 31),
+      // Backend 2: a commit that ran to its bound; the server logged its rollback.
+      read(0.05, 2, 0, "active", true, 0, 0),
+      read(3.5, 2, 0, "active", true, 8192 * 500, 600),
+      read(3.55, 2, 0, "idle", false, 8192 * 500, 600),
+      // Backend 1 again: a second commit, still active at the last read, which no end bounds.
+      read(4, 1, 3.9, "active", true, 8192 * 50, 40),
+    ],
+    [T0 + 3.52 * S]
+  );
+  expect(statements).toEqual([
+    expect.objectContaining({ pid: 1, blocks_read: 32, read_ms: 27, rows: null, outcome: "committed" }),
+    expect.objectContaining({ pid: 2, blocks_read: 500, read_ms: 600, outcome: "rolled back" }),
+    expect.objectContaining({ pid: 1, blocks_read: 0, outcome: "unknown", ended_seen_us: null }),
+  ]);
+});
+
+test("D: the diagnostic summary gathers the preflight checks, the four paths' long transactions and the site times", () => {
+  const dir = join(work, `diagnostic-${runs++}`);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "storage-gate.json"), JSON.stringify({ verdict: "pass", ms_per_block_read: 0.9 }));
+  writeFileSync(join(dir, "lock-wait-budget.json"), JSON.stringify({ pass: false, missing: ["edit-owner"] }));
+  writeFileSync(join(dir, "site-times.json"), JSON.stringify({ recipe_sha256: "r", rows: [{ id: "edit-owner", status: "ok", elapsed_s: 11 }] }));
+  writeFileSync(
+    join(dir, "analysis.json"),
+    JSON.stringify({
+      paths: [
+        { id: "embedding-commit", over_5s: 2, r3_confirmed: 1, longest: { open_at_least_ms: 9750, wait_events: ["IO:DataFileRead"] } },
+        { id: "recount", over_5s: 1 },
+      ],
+      census: { paths: [{ path: "search-coverage", sampled_over_5s: 1, longest: { open_at_least_ms: 7550 } }] },
+      embedding_commit_io: { statements: [{ pid: 1, blocks_read: 500, outcome: "rolled back" }] },
+    })
+  );
+  const out = join(dir, "diagnostic-summary.json");
+  const ran = Bun.spawnSync([process.execPath, SCRIPT, "diagnostic-summary", "--run", dir, "--out", out]);
+  expect(ran.exitCode).toBe(0);
+  const summary = JSON.parse(readFileSync(out, "utf8"));
+  expect(summary.preflight).toMatchObject({ storage_gate: { verdict: "pass" }, lock_wait_budget: { pass: false } });
+  expect(summary.paths).toEqual({
+    "window-write": null,
+    "version-insert": null,
+    "embedding-commit": expect.objectContaining({ over_5s: 2, longest: expect.objectContaining({ open_at_least_ms: 9750 }) }),
+    "search-coverage": expect.objectContaining({ sampled_over_5s: 1 }),
+  });
+  expect(summary.embedding_commit_io).toEqual([{ pid: 1, blocks_read: 500, outcome: "rolled back" }]);
+  expect(summary.site_times.rows).toEqual([{ id: "edit-owner", status: "ok", elapsed_s: 11 }]);
+  // A run with no analysis holds nothing to summarize: the summary says so and exits 1.
+  rmSync(join(dir, "analysis.json"));
+  expect(Bun.spawnSync([process.execPath, SCRIPT, "diagnostic-summary", "--run", dir, "--out", out]).exitCode).toBe(1);
 });

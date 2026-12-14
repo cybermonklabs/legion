@@ -148,14 +148,19 @@ function main(argv: string[]): Promise<number> {
     sample: runSample,
     "clock-sample": runClockSample,
     "lock-sample": runLockSample,
+    "commit-io": runCommitIo,
     load: runLoad,
     prime: runPrime,
     "commit-drain": runCommitDrain,
     "lock-waits": runLockWaits,
+    "lock-wait-budget": runLockWaitBudget,
     capture: runCapture,
     "rollback-rows": runRollbackRows,
     analyze: runAnalyze,
     "window-summary": runWindowSummary,
+    "storage-gate": runStorageGate,
+    "transaction-evidence": runTransactionEvidence,
+    "diagnostic-summary": runDiagnosticSummary,
     "page-cache": runPageCache,
     "postgres-record": runPostgresRecord,
     "recovery-barrier": runRecoveryBarrier,
@@ -376,6 +381,8 @@ interface Inputs {
   sample_interval_ms: number;
   /** The lock-wait phase a drive runs inside the measured load, after the load span (LockPlan). */
   lock_waits: LockPlan;
+  /** Whole-site lock-wait timings (SiteTimeRows): only ok rows of this recipe prove a counted fit. */
+  lock_wait_times?: SiteTimeRows;
   /**
    * Whether the drive runs that phase: "drives", where the load goes on past the load span until
    * the last drive has ended, or "none", where the measured window ends with the load span, as a
@@ -477,22 +484,6 @@ const DEFAULT_SAMPLE_INTERVAL_MS = MAX_SAMPLE_INTERVAL_MS;
 /** The widest gap between two samples the analysis accepts, in microseconds. */
 const MAX_GAP_US = 100_000;
 
-/**
- * Verification v18's bound on the excluded search's meaning statement: it runs under a statement
- * bound of at most 15 s. The bound itself comes from the catalog (meaning_statement_bound_ms, which
- * its generator reads from api's searchBounds at the tested commit); a catalog whose bound is
- * missing or above this one excludes nothing.
- */
-const MEANING_STATEMENT_BOUND_LIMIT_MS = 15_000;
-
-/**
- * The slack over the catalog's statement bound a statement run's least duration may show, beside
- * the accepted node-pause time inside that run's span: one widest accepted sampling gap
- * (MAX_GAP_US), for the sampler's time beside the server's query_start and for the statement
- * timeout's cancel reaching the statement.
- */
-const MEANING_STATEMENT_SLACK_US = MAX_GAP_US;
-
 /** R2's bound: a transaction seen open longer than this is a long transaction. */
 const LONG_US = 5_000_000;
 
@@ -526,6 +517,7 @@ type LockWaitPhase = "drives" | "none";
 const LOCK_WAIT_INPUTS: Record<string, true> = {
   lock_wait_phase: true,
   lock_waits: true,
+  lock_wait_times: true,
   natsd_sha256: true,
   listener_sha256: true,
   oidc_issuer_sha256: true,
@@ -648,6 +640,7 @@ async function runInputs(flags: Flags): Promise<number> {
     "--duration-s",
     "--sample-interval-ms",
     "--lock-waits",
+    "--site-times",
     "--case",
     "--fixture-fingerprint",
     "--loadgen-sha256",
@@ -698,6 +691,9 @@ async function runInputs(flags: Flags): Promise<number> {
         : integer(interval, "--sample-interval-ms", 10, MAX_SAMPLE_INTERVAL_MS),
     lock_waits: LOCK_PLAN,
     lock_wait_phase: lockWaits,
+    ...(optional(flags, "--site-times") === undefined ? {} : {
+      lock_wait_times: readJSON<SiteTimeRows>(required(flags, "--site-times")),
+    }),
     fixture_fingerprint: hex(required(flags, "--fixture-fingerprint"), "--fixture-fingerprint", 64),
     loadgen_sha256: hex(required(flags, "--loadgen-sha256"), "--loadgen-sha256", 64),
     stub_port: integer(required(flags, "--stub-port"), "--stub-port", 1024, 65535),
@@ -2149,6 +2145,158 @@ async function runClockSample(flags: Flags): Promise<number> {
   await sql.close();
   unlinkSync(live);
   return samples > 0 ? 0 : 1;
+}
+
+/** One commit-io read of one backend: its statement, state and per-backend relation reads so far. */
+export interface CommitIoRead {
+  t_us: number;
+  pid: number;
+  backend_start_us: number;
+  query_start_us: number;
+  state: string;
+  /** Whether the backend's statement is the embedding commit (EMBEDDING_COMMIT_STATEMENT). */
+  commit: boolean;
+  read_bytes: number;
+  read_time: number;
+}
+
+/** One embedding commit statement as commit-io saw it, with what it read. */
+export interface CommitIoStatement {
+  pid: number;
+  backend_start_us: number;
+  query_start_us: number;
+  first_seen_us: number;
+  last_seen_us: number;
+  /** The first read that no longer saw the statement, or null where the reads ended first. */
+  ended_seen_us: number | null;
+  /** Blocks (8 kB) and read time from the first sighting to the end read, or the last sighting. */
+  blocks_read: number;
+  read_ms: number;
+  /** pg_stat_activity and the per-backend counters hold no row count of one statement. */
+  rows: null;
+  outcome: "committed" | "rolled back" | "unknown";
+}
+
+/**
+ * commitIoStatements folds commit-io's reads, in time order, into one record per embedding commit
+ * statement (a backend's commit with one query_start): its relation reads from its first sighting
+ * to the first read that no longer saw it (which can add that read's last 50 ms of the backend's
+ * next work). It rolled back where the server logged a commit rollback line (rollbackUs, the
+ * statement past its bound) between its last sighting and a second after its end read, or where
+ * the backend was then idle in an aborted transaction; it committed where the backend was then idle
+ * or idle in its transaction; anything else, a read cut short among them, is unknown.
+ */
+export function commitIoStatements(reads: CommitIoRead[], rollbackUs: number[]): CommitIoStatement[] {
+  const done: CommitIoStatement[] = [];
+  const open = new Map<string, { first: CommitIoRead; last: CommitIoRead }>();
+  const close = (current: { first: CommitIoRead; last: CommitIoRead }, end: CommitIoRead | null) => {
+    const to = end ?? current.last;
+    const rolledBack =
+      end !== null &&
+      (end.state === "idle in transaction (aborted)" ||
+        rollbackUs.some((at) => at >= current.last.t_us && at <= end.t_us + 1_000_000));
+    done.push({
+      pid: current.first.pid,
+      backend_start_us: current.first.backend_start_us,
+      query_start_us: current.first.query_start_us,
+      first_seen_us: current.first.t_us,
+      last_seen_us: current.last.t_us,
+      ended_seen_us: end?.t_us ?? null,
+      blocks_read: (to.read_bytes - current.first.read_bytes) / 8192,
+      read_ms: to.read_time - current.first.read_time,
+      rows: null,
+      outcome: end === null
+        ? "unknown"
+        : rolledBack
+          ? "rolled back"
+          : end.state === "idle" || end.state === "idle in transaction"
+            ? "committed"
+            : "unknown",
+    });
+  };
+  for (const read of [...reads].sort((a, b) => a.t_us - b.t_us)) {
+    const key = `${read.pid}:${read.backend_start_us}`;
+    const current = open.get(key);
+    if (read.commit && read.state === "active") {
+      if (current !== undefined && current.first.query_start_us === read.query_start_us) {
+        current.last = read;
+        continue;
+      }
+      if (current !== undefined) close(current, null);
+      open.set(key, { first: read, last: read });
+    } else if (current !== undefined) {
+      close(current, read);
+      open.delete(key);
+    }
+  }
+  for (const current of open.values()) close(current, null);
+  return done.sort((a, b) => a.first_seen_us - b.first_seen_us || a.pid - b.pid);
+}
+
+/**
+ * runCommitIo is the embedding commit's per-statement I/O reader, a process and a connection of its
+ * own beside the samplers: every --interval-ms it reads pg_stat_activity's client backends whose
+ * statement is the embedding commit, and each backend it saw so at its previous read, each with its
+ * relation reads so far from pg_stat_get_backend_io (PostgreSQL 18), and writes one CommitIoRead a
+ * line to --out. It counts a statement that ends at its statement timeout as much as one that
+ * commits, which pg_stat_statements and auto_explain do not; the analysis folds the reads
+ * (commitIoStatements). It reads nothing but those views.
+ */
+async function runCommitIo(flags: Flags): Promise<number> {
+  refuseUnknown(flags, ["--database-env", "--interval-ms", "--out", "--ready", "--session-out"]);
+  const conninfo = parseConninfo(secretFrom(flags, "--database-env"));
+  const intervalMs = integer(required(flags, "--interval-ms"), "--interval-ms", 10, MAX_SAMPLE_INTERVAL_MS);
+  const out = new GzipLines(required(flags, "--out"));
+  const sql = connect(conninfo);
+  await sql`select set_config('application_name', 'short-transactions-commit-io', false)`;
+  // Its own backend, which the analysis leaves out of the server's transactions.
+  writeFileSync(required(flags, "--session-out"), canonical(await sessionOf(sql)));
+  let stopping = false;
+  process.on("SIGTERM", () => {
+    stopping = true;
+  });
+  process.on("SIGINT", () => {
+    stopping = true;
+  });
+  const pattern = EMBEDDING_COMMIT_STATEMENT?.source ?? "$^";
+  let tracked: number[] = [];
+  let reads = 0;
+  let errors = 0;
+  writeFileSync(required(flags, "--ready"), `${nowMicros()}\n`);
+  let next = performance.now();
+  while (!stopping) {
+    try {
+      const rows: CommitIoRead[] = await sql`
+        select (extract(epoch from clock_timestamp()) * 1000000)::float8 as t_us, a.pid,
+               (extract(epoch from a.backend_start) * 1000000)::float8 as backend_start_us,
+               coalesce((extract(epoch from a.query_start) * 1000000)::float8, 0) as query_start_us,
+               coalesce(a.state, '') as state, coalesce(a.query ~* ${pattern}, false) as commit,
+               io.read_bytes, io.read_time
+        from pg_stat_activity a
+        cross join lateral (
+          select coalesce(sum(read_bytes), 0)::float8 as read_bytes,
+                 coalesce(sum(read_time), 0)::float8 as read_time
+          from pg_stat_get_backend_io(a.pid) where object = 'relation') io
+        where a.datname = current_database() and a.backend_type = 'client backend'
+          and a.pid <> pg_backend_pid()
+          and ((a.state = 'active' and a.query ~* ${pattern})
+               or a.pid = any(${`{${tracked.join(",")}}`}::int[]))`;
+      for (const row of rows) await out.write(row);
+      tracked = rows.filter((row) => row.commit && row.state === "active").map((row) => row.pid);
+      reads++;
+    } catch (error) {
+      errors++;
+      await out.write({ type: "error", t_us: nowMicros(), message: messageOf(error) });
+    }
+    next += intervalMs;
+    const wait = next - performance.now();
+    if (wait > 0) await Bun.sleep(wait);
+    else next = performance.now();
+  }
+  await out.write({ type: "end", reads, errors });
+  await out.close();
+  await sql.close();
+  return reads > 0 ? 0 : 1;
 }
 
 /** The lock process reads no activity; the migration key is scoped to this database. */
@@ -4337,6 +4485,7 @@ type SetupName =
   | "owed-scope"
   | "owed-item-blocks"
   | "windowed-comment"
+  | "forms-settled"
   | "owed-comment-windows"
   | "due-edit-notice"
   | "excerpt-document"
@@ -6840,7 +6989,9 @@ export const SITES: Site[] = [
     site: "refs.ReindexScopeSource (refs/rebuild.go:960, 969), the running grammar scope drain",
     lock: "owner",
     key: issueKey,
-    setup: ["issue", "block-ask", "comment"],
+    // The comment's forms drained before the hold (forms-settled): in xbkbt the refs-forms drain of
+    // the fresh comment was the first waiter the drive saw, not the scope drain.
+    setup: ["issue", "block-ask", "comment", "forms-settled"],
     afterHold: ["owed-scope"],
     reach: "boot",
     eventual: true,
@@ -9334,6 +9485,203 @@ const LOCK_PLAN: LockPlan = {
   poll_ms: 100,
 };
 
+interface LaneSite {
+  id: string;
+  lane: number;
+  resources: string[];
+  reason: string;
+  estimated_s: number;
+  raw_span_s: number | null;
+  measured: boolean;
+}
+
+interface LockWaitSchedule {
+  lanes: { lane: number; work_s: number; estimated_s: number }[];
+  waves: { sites: LaneSite[]; estimated_s: number }[];
+  margin: number;
+  longest_s: number;
+  default_s: number;
+  missing: string[];
+  /** The phase's setup and teardown beside its sites (site-times.json overhead), or the default. */
+  overhead_s: number;
+  overhead_measured: boolean;
+}
+
+/**
+ * siteResources names each phase path a site's drive uses that another site's drive could use at
+ * the same time, from its setup, request and lock as Site declares them: a second boot or census,
+ * the intake server and its NATS durables, the auxiliary server with its listener gate and
+ * stand-in model, PostgreSQL's statement log, and each lock key another site or the load also takes
+ * (the fixture's projects, person and session, and the global keys). "*" is a site that must run
+ * alone: its holder takes a key every other lane's setup takes (the fixture project's owner and
+ * rank locks, the fixture person's marks, the process registry), or its setup changes how every
+ * route behaves (legacy-process). A site of none takes only its own issue's or document's locks.
+ */
+function siteResources(site: Site): string[] {
+  const steps = [...site.setup, ...(site.beforeHold ?? []), ...(site.afterHold ?? [])];
+  const resources = new Set<string>();
+  const own = new Proxy<Record<string, string>>({}, {
+    get: (_target, key) => `own:${String(key)}`,
+  });
+  const context = { session: "fixture-session", login: "fixture-person",
+    project: "fixture-project", otherProject: "fixture-other-project", o: own };
+  // A request this context cannot build boots nothing by its method; reach and the setup steps
+  // below still say whether it needs a second boot.
+  let method = "";
+  try { method = site.request(context).method; } catch { method = ""; }
+  const key = site.key(context);
+  if (site.lock === "registry" || steps.includes("legacy-process") ||
+      key === "project:fixture-project" || site.lock === "rank" ||
+      (site.lock === "marks" && key === "fixture-person")) return ["*"];
+  if (["BOOT", "COMMAND", "STOP"].includes(method) || site.reach === "census" ||
+      steps.some((step) => ["backfill-document", "last-actor-room", "compaction-sweep-room",
+        "replaced-history-room", "project-owner-target"].includes(step))) {
+    // The intake and auxiliary servers run the same duty leases as a second boot, so neither may
+    // stand while one runs (runLockWaits stops them first); undeliverable-mention's maintenance
+    // sweep was taken by the intake server's process in its place.
+    resources.add("second-boot/census");
+    resources.add("intake/durables");
+    resources.add("aux/listener-gate/model");
+  }
+  if (site.on === "intake" || site.on === "window-intake" || site.lock === "claim" ||
+      site.nats === true || steps.some((step) => ["legion-state-event", "legion-read-in-flight",
+        "window-approved-pull", "window-link-read", "window-facts-row", "window-checks-row",
+        "window-group-row", "window-queued-row", "intake-pull-request", "intake-run",
+        "change-log-free-write"].includes(step))) resources.add("intake/durables");
+  if (site.on === "aux" || site.on === "spec" || site.gate !== undefined ||
+      steps.some((step) => ["block-ask", "rebuild-issue", "rebuild-room-idle", "spec-tree",
+        "approved-spec", "closed-browser-spec", "mention", "session-message",
+        "undeliverable-mention", "changed-spec", "suggestion-comment", "approval-request"].includes(step)))
+    resources.add("aux/listener-gate/model");
+  if (site.readWitness !== undefined || site.id === "counts-reconcile")
+    resources.add("postgres-statement-log");
+  if (site.lock === "counts" || site.lock === "counts-part") resources.add("coverage-counts");
+  if (site.lock === "search-items") resources.add("search-items");
+  if (site.lock === "session-groups") resources.add("session-groups");
+  if (site.lock === "deployment-dependencies") resources.add("deployment-dependencies");
+  if (site.lock === "project-dependencies") resources.add("fixture-project-dependencies");
+  if (site.lock === "priority-rank") resources.add("priority-rank");
+  if (site.lock === "change-log") resources.add("change-log");
+  if (site.lock === "observations") resources.add("observations");
+  if (site.lock === "deploy-program") resources.add(`deploy-program:${key}`);
+  if (key.includes("fixture-other-project")) resources.add("fixture-other-project");
+  if (site.lock === "copy" || site.lock === "project-documents" ||
+      steps.some((step) => ["project-block-ask", "project-document", "project-browser"].includes(step)))
+    resources.add("fixture-project-documents/copies");
+  if (site.lock === "agent-documents") resources.add("fixture-session-documents");
+  if (site.lock === "cursor") resources.add("suggestion-cursor");
+  if (["source-reindex", "scope-reindex", "window-item", "item-block-index", "edit-notice",
+    "reference-excerpt", "document-window", "block-index-comment-nodes", "block-index",
+    "room-history-replaced"].includes(site.id)) resources.add("running-document-loops");
+  return [...resources].sort();
+}
+
+interface SiteTimeRows {
+  source?: string;
+  recipe_sha256?: string;
+  rows: { id: string; status: string; elapsed_s: number | null }[];
+  /** The phase's own setup (prepare_s among it) and teardown, which its bound pays beside its sites. */
+  overhead?: { setup_s: number; prepare_s: number; teardown_s: number };
+}
+
+/**
+ * lockWaitSchedule assigns ids to waves of at most `lanes` sites, each wave free of any shared
+ * resource two of its sites would both use (siteResources; "*" runs alone), and estimates each
+ * wave by its slowest site. A site is measured only by one ok whole-site row of this recipe
+ * (recipeSha256, where given); any other takes the named conservative default and is missing.
+ */
+export function lockWaitSchedule(
+  ids: string[],
+  table?: SiteTimeRows,
+  recipeSha256?: string,
+  laneCount = 4
+): LockWaitSchedule {
+  const lanes = Array.from({ length: laneCount }, (_, index) => ({
+    lane: index + 1,
+    work_s: 0,
+    estimated_s: 0,
+  }));
+  const seen = new Set<string>();
+  const defaultS = 900;
+  const missing: string[] = [];
+  const pending = ids.map((id): LaneSite => {
+    const site = SITES.find((site) => site.id === id);
+    if (site === undefined || seen.has(id)) throw new InputError(`unknown or duplicate site ${id}`);
+    seen.add(id);
+    const rows = table?.rows.filter((row) => row.id === id) ?? [];
+    const row = rows[0];
+    const raw = row?.elapsed_s ?? null;
+    const measured = rows.length === 1 && row?.status === "ok" && typeof raw === "number" &&
+      Number.isFinite(raw) && raw >= 5 &&
+      (recipeSha256 === undefined || table?.recipe_sha256 === recipeSha256);
+    if (!measured) missing.push(id);
+    const resources = siteResources(site);
+    return { id, lane: 0, resources, reason: resources.length === 0
+      ? "holder and setup use this site's own issue/document"
+      : `serialized phase paths: ${resources.join(", ")}`,
+      estimated_s: measured ? raw as number : defaultS, raw_span_s: raw, measured };
+  });
+  // Longest first, so a wave's sites take similar times and a short site never waits out a long one.
+  pending.sort((a, b) => b.estimated_s - a.estimated_s);
+  const waves: LockWaitSchedule["waves"] = [];
+  let elapsed = 0;
+  while (pending.length > 0) {
+    const sites: LaneSite[] = [];
+    const used = new Set<string>();
+    for (let index = 0; index < pending.length && sites.length < lanes.length;) {
+      const site = pending[index] as LaneSite;
+      if (used.has("*") || (sites.length > 0 && site.resources.includes("*")) ||
+          site.resources.some((resource) => used.has(resource))) { index++; continue; }
+      pending.splice(index, 1);
+      site.lane = sites.length + 1;
+      sites.push(site);
+      for (const resource of site.resources) used.add(resource);
+    }
+    const duration = Math.max(...sites.map((site) => site.estimated_s));
+    elapsed += duration;
+    for (const site of sites) {
+      const lane = lanes[site.lane - 1];
+      if (lane !== undefined) { lane.work_s += site.estimated_s; lane.estimated_s = elapsed; }
+    }
+    waves.push({ sites, estimated_s: duration });
+  }
+  const overhead = table?.overhead;
+  const overheadMeasured = overhead !== undefined && Number.isFinite(overhead.setup_s) &&
+    Number.isFinite(overhead.teardown_s) &&
+    (recipeSha256 === undefined || table?.recipe_sha256 === recipeSha256);
+  return { lanes, waves, margin: 1.25, longest_s: elapsed, default_s: defaultS, missing,
+    overhead_s: overheadMeasured && overhead !== undefined ? overhead.setup_s + overhead.teardown_s : defaultS,
+    overhead_measured: overheadMeasured };
+}
+
+/**
+ * lockWaitBudget is the phase's bound against its schedule: the longest lane and the phase's own
+ * setup and teardown, both measured, times the margin, which covers their variability only. A
+ * counted run refuses any site or overhead this recipe has not measured.
+ */
+export function lockWaitBudget(schedule: LockWaitSchedule, limitS: number, diagnostic = false) {
+  const requiredS = (schedule.longest_s + schedule.overhead_s) * schedule.margin;
+  return { pass: (diagnostic || (schedule.missing.length === 0 && schedule.overhead_measured)) &&
+      requiredS <= limitS,
+    required_s: requiredS, limit_s: limitS, margin: schedule.margin,
+    missing: schedule.missing, overhead_measured: schedule.overhead_measured, diagnostic };
+}
+
+async function runLockWaitBudget(flags: Flags): Promise<number> {
+  refuseUnknown(flags, ["--inputs", "--phase-limit-s", "--diagnostic", "--out"]);
+  const inputs = readJSON<Inputs>(required(flags, "--inputs"));
+  const schedule = lockWaitSchedule(inputs.lock_waits.sites.map(({ id }) => id), inputs.lock_wait_times,
+    optional(flags, "--diagnostic") === "true" ? undefined : inputs.recipe_sha256);
+  const budget = lockWaitBudget(schedule,
+    integer(optional(flags, "--phase-limit-s") ?? "14400", "--phase-limit-s", 1, 86400),
+    optional(flags, "--diagnostic") === "true");
+  const record = { ...budget, schedule };
+  const out = optional(flags, "--out");
+  if (out !== undefined) writeFileSync(out, canonical(record));
+  console.log(canonical(record));
+  return budget.pass ? 0 : 2;
+}
+
 /** The application names of the lock-wait phase's own sessions. */
 const HOLDER_APPLICATION = "short-transactions-holder";
 const WATCH_APPLICATION = "short-transactions-watch";
@@ -9412,6 +9760,7 @@ const LOCK_WAIT_PREMORTEM = [
 
 /** RecipeSession is a backend of the recipe's own, whose transactions are none of the server's. */
 interface RecipeSession {
+  lane?: number;
   role: "holder" | "watch" | "stage" | "contention";
   pid: number;
   backend_start_us: number;
@@ -9569,6 +9918,8 @@ export interface WaitRecord {
   /** The counts reconcile's statement-log evidence (reconcileEvidence). */
   reconcile?: ReconcileEvidence;
   id: string;
+  lane?: number;
+  span_s?: number;
   site: string;
   /**
    * "hold": the holder holds past 5 s once the work is seen waiting. "contention": the holder
@@ -9698,12 +10049,19 @@ interface LockWaitsFile {
   ended_us: number;
   sessions: RecipeSession[];
   waits: WaitRecord[];
+  schedule?: LockWaitSchedule;
   failures: string[];
   /** Base-absent sites a base phase recorded and did not drive (Site.baseAbsent). */
   not_applicable?: { id: string; reason: string }[];
   capture: CaptureRecord;
-  /** The site attempt the phase had started and not ended when it last wrote the file. */
-  in_flight: InFlight | null;
+  /** Active attempts by lane; writing one lane never removes another lane's evidence. */
+  in_flight: Record<string, InFlight>;
+  /** The quiet-owner sites' issues prepareQuietOwners made before the phase loop. */
+  prepared?: { id: string; key: string | null; created_us: number; settled_ms: number | null; failure?: string }[];
+  /** The second boots, by log name, that held the decisions step (secondBootEnv). */
+  decisions_step_held?: string[];
+  /** When the phase's process, its quiet-owner preparation, its sites and its whole run began and ended. */
+  overhead?: { process_start_us: number; preparing_us: number; sites_start_us: number; sites_end_us: number; ended_us: number };
 }
 
 /**
@@ -9712,9 +10070,10 @@ interface LockWaitsFile {
  * leaves the site, the attempt and the attempts of that site already ended (each needing a drive
  * again, so the site holds no record of a whole drive). stopped is the attempt's own record where
  * the phase's own bound stopped its drive (runLockWaits' stopDrive). A site that ends goes into
- * waits, and the phase writes in_flight null once no attempt is left unended.
+ * waits, and removes only that lane's in_flight entry once the attempt ends.
  */
 interface InFlight {
+  lane: number;
   site: string;
   /** The site's place in the plan, from 1, and the plan's number of sites. */
   site_number: number;
@@ -9728,7 +10087,10 @@ interface InFlight {
   stopped: WaitRecord | null;
 }
 
-const LOCK_WAITS_VERSION = 3;
+const LOCK_WAITS_VERSION = 4;
+
+/** When this process started, in microseconds since the epoch: the phase's setup begins here. */
+const PROCESS_START_US = Math.round(performance.timeOrigin * 1000);
 
 /**
  * writeLockWaits writes the phase's record whole or leaves the last whole one: a kill during the
@@ -9852,14 +10214,17 @@ async function installWriteCapture(stage: SQL): Promise<CaptureRecord> {
         advisory jsonb not null)`);
     await stage.unsafe(`
       create unlogged table if not exists public.${CAPTURE_WATCHED} (
-        pid int primary key,
-        backend_start timestamptz not null)`);
+        pid int not null,
+        holder int not null default 0,
+        backend_start timestamptz not null,
+        primary key (pid, holder))`);
     await stage.unsafe(`
       create unlogged table if not exists public.${CAPTURE_WATCHED_KEYS} (
         classid int8 not null,
         objid int8 not null,
         objsubid int not null,
-        primary key (classid, objid, objsubid))`);
+        holder int not null default 0,
+        primary key (classid, objid, objsubid, holder))`);
     // A backend the sampler saw wait is recorded at each write; so is any other backend that
     // writes holding an advisory key a watched request asked for, while one is watched: a call
     // that waited on one connection can write on another (a retry the pool hands another one).
@@ -9868,7 +10233,7 @@ async function installWriteCapture(stage: SQL): Promise<CaptureRecord> {
       language plpgsql security definer set search_path = pg_catalog, pg_temp as $capture$
       declare watched timestamptz;
       begin
-        select w.backend_start into watched from public.${CAPTURE_WATCHED} w where w.pid = pg_backend_pid();
+        select w.backend_start into watched from public.${CAPTURE_WATCHED} w where w.pid = pg_backend_pid() limit 1;
         if watched is null
            or watched is distinct from (select a.backend_start from pg_stat_activity a where a.pid = pg_backend_pid()) then
           if not exists (select 1 from public.${CAPTURE_WATCHED_KEYS})
@@ -9995,7 +10360,7 @@ async function calibrateCapture(stage: SQL): Promise<CaptureOverhead> {
     await stage.unsafe(`
       insert into public.${CAPTURE_WATCHED} (pid, backend_start)
       select pid, backend_start from pg_stat_activity where pid = pg_backend_pid()
-      on conflict (pid) do update set backend_start = excluded.backend_start`);
+      on conflict (pid, holder) do update set backend_start = excluded.backend_start`);
     const watched = await mean();
     return {
       statements: CAPTURE_PROBE_STATEMENTS,
@@ -10076,8 +10441,19 @@ async function runCapture(flags: Flags, items: string[]): Promise<number> {
   }
 }
 
-/** The end of the message of the server's Warn line for a statement past its server bound. */
+/**
+ * The end of the message of the server's Warn line for a statement past its server bound. The
+ * embedding queue's due-time read ends at its own bound with another message ("...the read of when
+ * the next pending embedding is due passed its bound..."), which is neither a rollback nor held.
+ */
 export const ROLLBACK_MESSAGE = "a statement passed its server bound and rolled back";
+
+/**
+ * The end of the message of the embedding commit's Warn line for a row it found held by another
+ * transaction and left under its claim (embedqueue heldRowMessage, with path=commit, kind and id).
+ * Such a line is held, never a rollback.
+ */
+export const HELD_MESSAGE = "a commit found its row held and left it under its claim";
 
 /** The paths a rollback line names, in the order the analysis lists them. */
 export const ROLLBACK_PATHS = [
@@ -10094,9 +10470,11 @@ export const ROLLBACK_PATHS = [
 /** embedding_window_states' kinds: a window-final line's id is the owner key of one of them. */
 const WINDOW_STATE_KINDS = ["document_block", "comment_block", "message_block", "ask_part"];
 
-/** One of the server's rollback lines: its time, its path, kind and id, and the log it is in. */
+/** One of the server's rollback or held lines: its time, its path, kind and id, and its log. */
 export interface RollbackLine {
   at_us: number;
+  /** Which message the line ends with: ROLLBACK_MESSAGE or the held message. */
+  message: "rollback" | "held";
   path: string;
   kind: string;
   id: string;
@@ -10105,12 +10483,13 @@ export interface RollbackLine {
 
 /**
  * rollbackLines reads a server log, in slog's text form or its JSON form, for the Warn lines whose
- * message ends with ROLLBACK_MESSAGE, each with its time and its path, kind and id attributes.
+ * message ends with ROLLBACK_MESSAGE or with held (HELD_MESSAGE), each with
+ * its time and its path, kind and id attributes.
  */
-export function rollbackLines(text: string, log: string): RollbackLine[] {
+export function rollbackLines(text: string, log: string, held = HELD_MESSAGE): RollbackLine[] {
   const lines: RollbackLine[] = [];
   for (const line of text.split("\n")) {
-    if (!line.includes(ROLLBACK_MESSAGE)) continue;
+    if (!line.includes(ROLLBACK_MESSAGE) && !line.includes(held)) continue;
     // slog's text form: key=value, a value with a space or a quote quoted as Go quotes it.
     const pairs: Record<string, unknown> = {};
     for (const [, key, value] of line.matchAll(/(\w+)=("(?:[^"\\]|\\.)*"|\S*)/g)) {
@@ -10118,15 +10497,14 @@ export function rollbackLines(text: string, log: string): RollbackLine[] {
     }
     const fields: unknown = line.startsWith("{") ? parseJSON(line) : pairs;
     const at = rfc3339Micros(stringMember(fields, "time") ?? "");
-    if (
-      stringMember(fields, "level") !== "WARN" ||
-      !(stringMember(fields, "msg") ?? "").endsWith(ROLLBACK_MESSAGE) ||
-      Number.isNaN(at)
-    )
-      continue;
+    const msg = stringMember(fields, "msg") ?? "";
+    const path = stringMember(fields, "path") ?? "";
+    const message = msg.endsWith(ROLLBACK_MESSAGE) ? "rollback" : msg.endsWith(held) ? "held" : null;
+    if (stringMember(fields, "level") !== "WARN" || message === null || Number.isNaN(at)) continue;
     lines.push({
       at_us: at,
-      path: stringMember(fields, "path") ?? "",
+      message,
+      path,
       kind: stringMember(fields, "kind") ?? "",
       id: stringMember(fields, "id") ?? "",
       log,
@@ -10234,6 +10612,8 @@ async function runRollbackRows(flags: Flags): Promise<number> {
 export interface RollbackPathCount {
   path: string;
   lines: number;
+  /** Its held lines (HELD_MESSAGE): rows left under their claim, never counted as rollbacks. */
+  held: number;
   /** Distinct rows its lines name; null for claim, whose lines name none. */
   rows: number | null;
   /**
@@ -10267,8 +10647,9 @@ export function rollbackTable(
   for (const phase of phases) {
     const inPhase = lines.filter((line) => line.at_us >= phase.from_us && line.at_us < phase.to_us);
     table[phase.name] = paths.map((path) => {
-      const ofPath = inPhase.filter((line) => line.path === path);
-      if (path === "claim") return { path, lines: ofPath.length, rows: null, committed: null };
+      const ofPath = inPhase.filter((line) => line.path === path && line.message === "rollback");
+      const held = inPhase.filter((line) => line.path === path && line.message === "held").length;
+      if (path === "claim") return { path, lines: ofPath.length, held, rows: null, committed: null };
       const last = new Map<string, RollbackLine>();
       for (const line of ofPath) {
         const key = JSON.stringify([line.kind, line.id]);
@@ -10293,6 +10674,7 @@ export function rollbackTable(
       return {
         path,
         lines: ofPath.length,
+        held,
         rows: last.size,
         committed: rows === null ? null : committed.length,
       };
@@ -10354,14 +10736,14 @@ async function startContention(sql: SQL, holderPid: number): Promise<ContentionS
             where not l.granted and a.datname = current_database()
               and ${holderPid}::int = any(pg_blocking_pids(l.pid))),
           watched as (
-            insert into public.short_transactions_watched (pid, backend_start)
-            select distinct on (pid) pid, backend_start from waiting order by pid
-            on conflict (pid) do update set backend_start = excluded.backend_start
+            insert into public.short_transactions_watched (pid, backend_start, holder)
+            select distinct on (pid) pid, backend_start, ${holderPid}::int from waiting order by pid
+            on conflict (pid, holder) do update set backend_start = excluded.backend_start
             where short_transactions_watched.backend_start is distinct from excluded.backend_start
             returning pid),
           keyed as (
-            insert into public.short_transactions_watched_keys (classid, objid, objsubid)
-            select distinct classid::int8, objid::int8, objsubid::int from waiting
+            insert into public.short_transactions_watched_keys (classid, objid, objsubid, holder)
+            select distinct classid::int8, objid::int8, objsubid::int, ${holderPid}::int from waiting
             where locktype = 'advisory'
             on conflict do nothing
             returning 1)
@@ -10483,8 +10865,8 @@ async function startContention(sql: SQL, holderPid: number): Promise<ContentionS
         }
       }
       try {
-        await sql`delete from public.short_transactions_watched`;
-        await sql`delete from public.short_transactions_watched_keys`;
+        await sql`delete from public.short_transactions_watched where holder = ${holderPid}`;
+        await sql`delete from public.short_transactions_watched_keys where holder = ${holderPid}`;
       } catch (error) {
         record.problems.push(`the watched backends could not be unwatched: ${messageOf(error)}`);
       }
@@ -11290,6 +11672,11 @@ interface Phase {
   /** The intake server, once a claim site booted it (intakeServer). */
   intake: IntakeServer | null;
   intakeStarts: number;
+  /**
+   * Each quiet-owner site's issue, made and settled before the phase loop (prepareQuietOwners),
+   * which the site's first drive's "issue" step takes in place of making one under the load.
+   */
+  prepared?: Map<string, { key: string; doc: string }>;
 }
 
 /**
@@ -11393,6 +11780,8 @@ async function runLockWaits(flags: Flags): Promise<number> {
     "--listener-token-file",
     "--capture",
     "--phase-limit-s",
+    "--diagnostic",
+    "--witness-sites",
   ]);
   const url = required(flags, "--url").replace(/\/+$/, "");
   const bearer = { bearer: secretFrom(flags, "--token-env") };
@@ -11432,6 +11821,17 @@ async function runLockWaits(flags: Flags): Promise<number> {
       `the inputs' plan names sites this recipe has none of: ${unknown.join(", ")}`
     );
   }
+  const selected = optional(flags, "--witness-sites")?.split(",") ?? plan.sites.map(({ id }) => id);
+  if (optional(flags, "--witness-sites") !== undefined && optional(flags, "--diagnostic") !== "true")
+    throw new InputError("--witness-sites requires --diagnostic true; it counts for no check");
+  const diagnostic = optional(flags, "--diagnostic") === "true";
+  // A diagnostic drives each selected site alone, timed, and counts for no check.
+  const schedule = lockWaitSchedule(selected, inputs.lock_wait_times,
+    diagnostic ? undefined : inputs.recipe_sha256, diagnostic ? 1 : 4);
+  const budget = lockWaitBudget(schedule, phaseLimitS, diagnostic);
+  console.log(canonical({ budget, schedule }));
+  if (!diagnostic && !budget.pass)
+    throw new InputError("the resource-constrained lock-wait schedule lacks whole-site timings or exceeds its bound with margin");
   const booted = plan.sites.filter(({ id }) => {
     const reach = SITES.find((site) => site.id === id)?.reach;
     return reach === "boot" || reach === "census";
@@ -11466,8 +11866,9 @@ async function runLockWaits(flags: Flags): Promise<number> {
   // The contention sampler writes the capture's watched backends (CAPTURE_WATCHED), a table the
   // administrative login made (installWriteCapture), so it runs on that login, on the run's copy.
   const contention = new ContentionWorker({ ...statistics, dbname: database.dbname });
+  const extraLanes: Phase[] = [];
   try {
-    const sessions = [
+    const sessions: RecipeSession[] = [
       await nameSession(holder, "holder", HOLDER_APPLICATION),
       await nameSession(watch, "watch", WATCH_APPLICATION),
       await nameSession(stage, "stage", "short-transactions-staging"),
@@ -11481,11 +11882,13 @@ async function runLockWaits(flags: Flags): Promise<number> {
       database: named[0]?.name ?? "",
       started_us: nowMicros(),
       ended_us: 0,
-      sessions,
+      sessions: [...sessions],
       waits: [],
       failures: [],
       capture: installed,
-      in_flight: null,
+      in_flight: {},
+      schedule,
+      decisions_step_held: DECISIONS_STEP_HELD,
     };
     const phase: Phase = {
       url,
@@ -11531,10 +11934,38 @@ async function runLockWaits(flags: Flags): Promise<number> {
         `the write capture's triggers stand on ${standing[0]?.statement ?? 0} tables and ${standing[0]?.row ?? 0} row tables, not the ${installed.tables} and ${installed.row_tables.length} its install made`
       );
     }
-    const runDir = out.includes("/") ? out.slice(0, out.lastIndexOf("/")) : ".";
-    const activityLive = new LiveSamplerReader(`${runDir}/samples.ndjson.gz.live.ndjson`);
-    const clockLive = new LiveSamplerReader(`${runDir}/clock-samples.ndjson.gz.live.ndjson`);
-    const lockLive = new LiveSamplerReader(`${runDir}/lock-samples.ndjson.gz.live.ndjson`);
+    const lanes: Phase[] = [phase];
+    for (let lane = 2; lane <= schedule.lanes.length; lane++) {
+      const next = { ...phase, holder: connect(database), watch: connect(database),
+        stage: connect({ ...statistics, dbname: database.dbname }),
+        contention: new ContentionWorker({ ...statistics, dbname: database.dbname }) };
+      extraLanes.push(next);
+      next.sessions = [
+        await nameSession(next.holder, "holder", HOLDER_APPLICATION),
+        await nameSession(next.watch, "watch", WATCH_APPLICATION),
+        await nameSession(next.stage, "stage", "short-transactions-staging"),
+        { ...(await next.contention.session()), role: "contention" as const },
+      ].map((session) => ({ ...session, lane }));
+      for (const key of ["aux", "auxStarts", "intake", "intakeStarts"] as const) {
+        Object.defineProperty(next, key, {
+          get: () => phase[key], set: (value) => { Reflect.set(phase, key, value); },
+        });
+      }
+      file.sessions.push(...next.sessions);
+      lanes.push(next);
+    }
+    for (const session of sessions) session.lane ??= 1;
+    const phaseStarted = performance.now();
+    const phaseLeftMs = () => phaseStarted + phaseLimitS * 1000 - performance.now();
+    let phaseStopped = false;
+    const readers = lanes.map(() => {
+      const dir = out.includes("/") ? out.slice(0, out.lastIndexOf("/")) : ".";
+      return ["samples", "clock-samples", "lock-samples"].map((name) =>
+        new LiveSamplerReader(`${dir}/${name}.ndjson.gz.live.ndjson`));
+    });
+    const runLane = async (phase: Phase, lane: number, laneSites: LaneSite[]) => {
+    const { holder, watch, stage, contention, sessions } = phase;
+    const [activityLive, clockLive, lockLive] = readers[lane - 1] as [LiveSamplerReader, LiveSamplerReader, LiveSamplerReader];
     // The site whose drive a bound stopped (stopDrive), whose holder and watch sessions it ended.
     // Typed by assertion: stopDrive assigns it from a closure, which narrowing does not follow.
     let stoppedSite = null as string | null;
@@ -11547,6 +11978,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
     // stopDrive answers once the drive has ended, or null where the drive itself failed.
     const stopDrive = async (siteId: string, work: Promise<WaitRecord>) => {
       stoppedSite = siteId;
+      phaseStopped = true;
       await Promise.all([holder.close({ timeout: 0 }), watch.close({ timeout: 0 })]);
       const control = connect(statistics);
       try {
@@ -11581,15 +12013,14 @@ async function runLockWaits(flags: Flags): Promise<number> {
         return null;
       }
     };
-    try {
-      const phaseStarted = performance.now();
-      const phaseLeftMs = () => phaseStarted + phaseLimitS * 1000 - performance.now();
+    {
       // A site's own record, or a bound reached while the site ran (its own attempt bound, or
       // the phase's backstop): the drive is then stopped, and the phase ends naming it.
-      for (const [index, { id }] of plan.sites.entries()) {
+      for (const { id } of laneSites) {
+        const index = plan.sites.findIndex((site) => site.id === id);
         const siteStarted = performance.now();
         const elapsedS = () => Math.round((performance.now() - siteStarted) / 1000);
-        const notDriven = plan.sites.slice(index).map((planned) => planned.id);
+        const notDriven = selected.filter((id) => !file.waits.some((wait) => wait.id === id));
         if (phaseLeftMs() <= 0) {
           file.failures.push(
             `the lock-wait phase reached its ${phaseLimitS} s bound before site ${id}; ${notDriven.length} sites were not driven: ${notDriven.join(", ")}`
@@ -11605,6 +12036,14 @@ async function runLockWaits(flags: Flags): Promise<number> {
           console.log(`${isoOf(nowMicros())} not applicable ${id}: ${site.baseAbsent}`);
           continue;
         }
+        const resources = siteResources(site);
+        if (resources.includes("second-boot/census")) {
+          if (!(site.on === "intake" || site.on === "window-intake")) await stopIntake(phase);
+          if (!(site.on === "aux" || site.on === "spec" || site.gate !== undefined)) {
+            await phase.aux?.booted.stop();
+            phase.aux = null;
+          }
+        }
         const siteLimitS = siteBoundS(plan, site);
         console.log(
           `${isoOf(nowMicros())} start ${id} (site ${index + 1} of ${plan.sites.length}; attempt bound ${siteLimitS} s, phase bound ${Math.round(phaseLeftMs() / 1000)} s left)`
@@ -11615,6 +12054,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
         // and which attempt it was driving.
         const attempt = (): InFlight => {
           const inFlight: InFlight = {
+            lane,
             site: id,
             site_number: index + 1,
             sites: plan.sites.length,
@@ -11624,7 +12064,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
             not_driven_whole: notDriven,
             stopped: null,
           };
-          file.in_flight = inFlight;
+          file.in_flight[String(lane)] = inFlight;
           writeLockWaits(out, file);
           return inFlight;
         };
@@ -11771,8 +12211,10 @@ async function runLockWaits(flags: Flags): Promise<number> {
           break;
         }
         if (paused.length > 0) record.paused_attempts = paused;
+        record.lane = lane;
+        record.span_s = (performance.now() - siteStarted) / 1000;
         file.waits.push(record);
-        file.in_flight = null;
+        delete file.in_flight[String(lane)];
         // A later site can wait for a natural claim lapse or compaction. Preserve completed-site
         // evidence if the enclosing process is interrupted before the final record is written.
         writeLockWaits(out, file);
@@ -11781,23 +12223,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
           `${isoOf(nowMicros())} ${problems.length === 0 ? "ok  " : "FAIL"} ${id} after ${elapsedS()} s: reached ${record.reached?.how ?? "never"}, held ${Math.round(record.held_ms ?? 0)} ms, ${record.waiters.length} waiting transactions, answered ${record.answer?.status ?? "nothing"}${problems.length === 0 ? "" : `: ${problems.join("; ")}`}`
         );
       }
-    } finally {
-      // The auxiliary server goes with the phase, as each second boot goes with its site.
-      try {
-        await phase.aux?.booted.stop();
-      } catch (error) {
-        file.failures.push(`the auxiliary server's stop: ${messageOf(error)}`);
-      }
-      phase.aux = null;
-      // So does the intake server, its loopback GitHub, and the delivery settings it staged.
-      try {
-        await stopIntake(phase);
-      } catch (error) {
-        file.failures.push(`the intake server's stop: ${messageOf(error)}`);
-      }
     }
-    file.failures.push(...installed.failures);
-    for (const { id, reason } of plan.not_driven) console.log(`not driven ${id}: ${reason}`);
     // The analysis leaves these backends' transactions out of the server's, so they must still be
     // the backends they were named as. A bound that stopped a drive ended the holder and watch
     // sessions itself (stopDrive), which is said rather than read.
@@ -11825,14 +12251,76 @@ async function runLockWaits(flags: Flags): Promise<number> {
         file.failures.push(`the ${named.role} session's backend changed during the phase`);
       }
     }
-    file.ended_us = nowMicros();
+    };
+    const preparingUs = nowMicros();
+    phase.prepared = await prepareQuietOwners(
+      phase,
+      schedule.waves.flatMap((wave) => wave.sites.map((site) => site.id)),
+      file
+    );
+    for (const lane of lanes) lane.prepared = phase.prepared;
     writeLockWaits(out, file);
+    const sitesStartUs = nowMicros();
+    let sitesEndUs = sitesStartUs;
+    try {
+      for (const wave of schedule.waves) {
+        if (phaseStopped || phaseLeftMs() <= 0) break;
+        await Promise.all(wave.sites.map((site) =>
+          runLane(lanes[site.lane - 1] as Phase, site.lane, [site])));
+      }
+    } finally {
+      sitesEndUs = nowMicros();
+      try { await phase.aux?.booted.stop(); }
+      catch (error) { file.failures.push(`the auxiliary server's stop: ${messageOf(error)}`); }
+      phase.aux = null;
+      try { await stopIntake(phase); }
+      catch (error) { file.failures.push(`the intake server's stop: ${messageOf(error)}`); }
+    }
+    file.failures.push(...installed.failures);
+    if (file.waits.length + (file.not_applicable?.length ?? 0) !== selected.length)
+      file.failures.push("the phase did not drive every selected site whole");
+    for (const { id, reason } of plan.not_driven) console.log(`not driven ${id}: ${reason}`);
+    file.ended_us = nowMicros();
+    // The phase's own work beside its sites, which its bound pays as well: from the process's
+    // start to the first site (sign-in, connections, sessions, the quiet owners' issues), and from
+    // the last site's end to the auxiliary and intake servers' stops.
+    file.overhead = {
+      process_start_us: PROCESS_START_US,
+      preparing_us: preparingUs,
+      sites_start_us: sitesStartUs,
+      sites_end_us: sitesEndUs,
+      ended_us: file.ended_us,
+    };
+    writeLockWaits(out, file);
+    // Each site's whole time, setup through cleanup, and the phase's setup and teardown, as the
+    // next schedule's table reads them: only a site driven whole counts ok, and only for this
+    // recipe's bytes.
+    writeFileSync(
+      `${out.includes("/") ? out.slice(0, out.lastIndexOf("/")) : "."}/site-times.json`,
+      canonical({
+        source: out,
+        recipe_sha256: inputs.recipe_sha256,
+        rows: file.waits.map((record) => ({
+          id: record.id,
+          status: waitProblems(record, plan).length === 0 ? "ok" : "FAIL",
+          elapsed_s: record.span_s ?? null,
+        })),
+        overhead: {
+          setup_s: (sitesStartUs - PROCESS_START_US) / 1e6,
+          prepare_s: (sitesStartUs - preparingUs) / 1e6,
+          teardown_s: (file.ended_us - sitesEndUs) / 1e6,
+        },
+      })
+    );
     return file.failures.length === 0 &&
       file.waits.every((record) => waitProblems(record, plan).length === 0) &&
       plan.not_driven.length === 0
       ? 0
       : 1;
   } finally {
+    for (const lane of extraLanes) await Promise.all([
+      lane.holder.close(), lane.watch.close(), lane.stage.close(), lane.contention.close(),
+    ]);
     gate?.stop();
     model?.stop();
     await Promise.all([
@@ -11908,6 +12396,70 @@ async function awaitQuietOwner(
     status: 200,
     detail: `the owner's document creation, settlement and windowing finished before its hold, ${Math.round(performance.now() - started)} ms after the wait began`,
   });
+}
+
+/**
+ * prepareQuietOwners makes, before the phase loop, the issue of each planned site that waits for
+ * its owner to go quiet before its hold (an afterHold stage, or a quiet-owner step): the "issue"
+ * step's own request, one after another, then waits for all of their settlement, indexing and
+ * windowing at once rather than once per site under the load. The site's drive still checks its
+ * owner quiet before its hold (awaitQuietOwner), takes the lock under the load and drives the same
+ * request; only when its issue was made moves. An issue that fails or does not settle is dropped,
+ * and its site makes its own as before. Each is recorded in lock-waits.json (prepared).
+ */
+export async function prepareQuietOwners(
+  phase: Phase,
+  ids: string[],
+  file: Pick<LockWaitsFile, "prepared">
+): Promise<Map<string, { key: string; doc: string }>> {
+  const prepared = new Map<string, { key: string; doc: string }>();
+  file.prepared = [];
+  for (const id of ids) {
+    const site = SITES.find((candidate) => candidate.id === id);
+    if (
+      site === undefined ||
+      !site.setup.includes("issue") ||
+      (site.afterHold === undefined && !site.setup.includes("quiet-owner"))
+    )
+      continue;
+    const c: SiteContext = { ...phase.context, o: {} };
+    const answer = await call(
+      phase.url,
+      "POST",
+      "/api/v1/issues",
+      phase.bearer,
+      withActor(c, {
+        project: c.project,
+        title: `Lock wait ${site.id}`,
+        spec: lockWaitMarkdown(site.id),
+        force: true,
+      })
+    );
+    const body = parseJSON(answer.text);
+    const key = stringMember(body, "key");
+    const doc = stringMember(body, "primary_artifact_id");
+    if (answer.status < 200 || answer.status >= 300 || key === undefined || doc === undefined) {
+      file.prepared.push({ id, key: null, created_us: answer.endUs, settled_ms: null, failure: `answered ${answer.status}` });
+      continue;
+    }
+    prepared.set(id, { key, doc });
+    file.prepared.push({ id, key, created_us: answer.endUs, settled_ms: null });
+  }
+  const started = performance.now();
+  await Promise.all(
+    (file.prepared ?? [])
+      .filter((entry) => entry.key !== null)
+      .map(async (entry) => {
+        try {
+          await awaitQuietOwner(phase, entry.key ?? "", { setup: [] });
+          entry.settled_ms = Math.round(performance.now() - started);
+        } catch (error) {
+          entry.failure = messageOf(error);
+          prepared.delete(entry.id);
+        }
+      })
+  );
+  return prepared;
 }
 
 /**
@@ -11989,6 +12541,17 @@ export async function setupSite(
         name,
         status: 200,
         detail: `staged protocol-0 process ${instance} before the route chooses its owner mode; the owner row models that process's writer`,
+      });
+    } else if (name === "issue" && phase.prepared?.has(site.id)) {
+      // Made and settled before the phase loop (prepareQuietOwners): the same request, earlier.
+      const ready = phase.prepared.get(site.id) as { key: string; doc: string };
+      phase.prepared.delete(site.id);
+      c.o.key = ready.key;
+      c.o.doc = ready.doc;
+      record.setup.push({
+        name,
+        status: 201,
+        detail: `issue ${ready.key}, made and settled before the phase loop`,
       });
     } else if (name === "issue" || name === "second-issue" || name === "rebuild-issue") {
       const created = await send(
@@ -12338,9 +12901,12 @@ export async function setupSite(
           "the abandoned mention needs the real NATS server and authenticated listener"
         );
       }
-      // No publisher may consume the comment before its delayed-outbox precondition is staged.
+      // No publisher may consume the comment before its delayed-outbox precondition is staged:
+      // the auxiliary server and the intake server both publish the outbox over NATS (xbkbt's
+      // intake published this comment's event before the update below staged it).
       await phase.aux?.booted.stop();
       phase.aux = null;
+      await stopIntake(phase);
       // A person's comment notifies its route; an ordinary agent comment need not notify it.
       const written = await send(name, "POST", `/api/v1/issues/${c.o.key}/comments`, "person", {
         body: "A comment left to its abandoned mention's own outbox copy.",
@@ -12762,19 +13328,49 @@ export async function setupSite(
         detail: `staged refs_store_forms_owed(comment, ${c.o.comment}) under the holder, as a preceding writer can leave it`,
       });
     } else if (name === "owed-scope") {
+      // Stamped ahead of the queue's head: the block-index tick drains refs_grammar_owed 200 rows
+      // a tick, oldest first, and a row stamped now waited behind xbkbt's 42,478-row backlog past
+      // the site's bound. Where the row is staged in the queue is all this changes of the drive.
       await phase.stage`delete from refs where from_kind='comment' and from_id=${c.o.comment}`;
-      await phase.stage`insert into refs_grammar_owed(kind,id,enqueued_at)
-        values('scope',${c.o.doc}::uuid,clock_timestamp())
-        on conflict(kind,id) do update set enqueued_at=excluded.enqueued_at`;
+      const staged: { ahead: boolean }[] = await phase.stage`
+        insert into refs_grammar_owed(kind,id,enqueued_at)
+        values('scope',${c.o.doc}::uuid,
+               least(clock_timestamp(),
+                     (select min(enqueued_at) from refs_grammar_owed) - interval '1 microsecond'))
+        on conflict(kind,id) do update set enqueued_at=excluded.enqueued_at
+        returning not exists(select 1 from refs_grammar_owed q
+                             where q.enqueued_at <= refs_grammar_owed.enqueued_at
+                               and (q.kind, q.id) <> ('scope', ${c.o.doc}::uuid)) as ahead`;
+      if (staged[0]?.ahead !== true)
+        throw new Error("the scope's row is not at the head of refs_grammar_owed");
       record.setup.push({
         name,
         status: 200,
-        detail: `staged refs_grammar_owed(scope, ${c.o.doc}) and removed comment ${c.o.comment}'s question edge under the holder, as a moved question's preceding index can leave them`,
+        detail: `staged refs_grammar_owed(scope, ${c.o.doc}) at the queue's head and removed comment ${c.o.comment}'s question edge under the holder, as a moved question's preceding index can leave them`,
+      });
+    } else if (name === "forms-settled") {
+      // The comment's refs_forms_owed row drained by the running forms drain before the hold, as
+      // a comment's forms are drained within seconds of its write, so that drain does not take the
+      // owner first.
+      const by = performance.now() + phase.plan.complete_limit_s * 1000;
+      while (true) {
+        const rows: { owed: boolean }[] = await phase.watch`
+          select exists(select 1 from refs_forms_owed where kind='comment' and id=${c.o.comment}::uuid) as owed`;
+        if (rows[0]?.owed === false) break;
+        if (performance.now() >= by)
+          throw new Error(`the forms drain did not take the comment within ${phase.plan.complete_limit_s} s`);
+        await Bun.sleep(phase.plan.poll_ms);
+      }
+      record.setup.push({
+        name,
+        status: 200,
+        detail: "the comment's refs_forms_owed row drained before the hold",
       });
     } else if (name === "windowed-comment") {
       // The comment indexed and windowed by the running tick before the hold, so only the debt
-      // the hold stages brings the window arm to it.
-      const by = performance.now() + phase.plan.boot_reach_limit_s * 1000;
+      // the hold stages brings the window arm to it. A tick that carries the 10-minute object pass
+      // ran 434 s in xbkbt, so the wait is a census reach's.
+      const by = performance.now() + phase.plan.census_reach_limit_s * 1000;
       while (true) {
         const rows: { ready: boolean }[] = await phase.watch`
           select exists(select 1 from comment_block_state
@@ -14514,22 +15110,42 @@ interface BootedServer {
 }
 
 /**
+ * The second boots, by the log name the recipe gives each, that held the decisions step
+ * (secondBootEnv); lock-waits.json records them (decisions_step_held).
+ */
+export const DECISIONS_STEP_HELD: string[] = [];
+
+/**
+ * secondBootEnv is the environment a second boot runs with: env, and, where env runs the test
+ * hooks, the decisions step held (DISPATCH_TEST_HOLD_DECISIONS_STEP=1). That step's boot pass
+ * (docs.DecisionStep.Boot) reads issues, artifacts, asks and messages to their end before the
+ * server listens, 70 to 300 s a boot under xbkbt's load, and no site booted under the hooks drives
+ * it. A boot without the hooks keeps the step, as the measured server, its cold boots and the sites
+ * whose drive is that step (backfill-asks) do: the hold is a test hook, refused without them.
+ */
+function secondBootEnv(env: Record<string, string>): Record<string, string> {
+  return env.DISPATCH_TEST_HOOKS === "1" ? { ...env, DISPATCH_TEST_HOLD_DECISIONS_STEP: "1" } : env;
+}
+
+/**
  * bootServer boots the server under test a second time on the run's database: `bash script
  * name NAME=VALUE...`, the program short-transactions.sh writes (st_write_boot_script), which
  * boots the drive's own binary through lib-baseline.sh's baseline_boot, with the harness's
- * settings, bearer and sign-in key and each pair of env added, logs it as `<name>.log` among the
- * harness's logs, prints `listening <address>` once it listens, and on SIGTERM stops it. Its
- * answer gives the boot limitS seconds to listen.
+ * settings, bearer and sign-in key and each pair of secondBootEnv(env) added, logs it as
+ * `<name>.log` among the harness's logs, prints `listening <address>` once it listens, and on
+ * SIGTERM stops it. Its answer gives the boot limitS seconds to listen.
  */
-function bootServer(
+export function bootServer(
   script: string,
   name: string,
   env: Record<string, string>,
   limitS: number
 ): BootedServer {
   const startUs = nowMicros();
+  const boot = secondBootEnv(env);
+  if (boot !== env) DECISIONS_STEP_HELD.push(name);
   const child = Bun.spawn(
-    ["bash", script, name, ...Object.entries(env).map(([key, value]) => `${key}=${value}`)],
+    ["bash", script, name, ...Object.entries(boot).map(([key, value]) => `${key}=${value}`)],
     { stdout: "pipe", stderr: "pipe" }
   );
   const failed = async (why: string): Promise<Answer> => ({
@@ -16420,9 +17036,9 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
       record.holder.args = values;
       if (site.lock === "owner-row") {
         const keys: { classid: number; objid: number; objsubid: number }[] = await phase.stage`
-          insert into short_transactions_watched_keys (classid, objid, objsubid)
-          values (${OWNER_LOCK_NAMESPACE}, (hashtext(${`issue:${key}`})::bigint & 4294967295), 2)
-          on conflict (classid, objid, objsubid) do update set objsubid = excluded.objsubid
+          insert into short_transactions_watched_keys (classid, objid, objsubid, holder)
+          values (${OWNER_LOCK_NAMESPACE}, (hashtext(${`issue:${key}`})::bigint & 4294967295), 2, ${holderPid})
+          on conflict (classid, objid, objsubid, holder) do update set objsubid = excluded.objsubid
           returning classid::float8, objid::float8, objsubid`;
         const heldKey = keys[0];
         if (heldKey === undefined) throw new Error("the legacy row has no watched owner key");
@@ -16948,6 +17564,50 @@ function classify(text: string): number {
   return found < 0 ? OTHER_PATH : found;
 }
 
+/** r3Functions is each frame's function of an R3 opening stack, in the form PathDef.frames names. */
+function r3Functions(path: string): string[] {
+  return path.split(/\s*<\s*/).map((frame) =>
+    (frame.trim().split(" ")[0] ?? "")
+      .replace(/^.*\//, "")
+      .replace(/\(\*?(\w+)\)\./, "$1.")
+      .replace(/(?:\.(?:func|gowrap|deferwrap)?\d+)+$/, "")
+      .replace(/-fm$/, "")
+  );
+}
+
+/** framesName is whether path's frames (PathDef.frames) name one of functions. */
+function framesName(path: PathDef | undefined, functions: string[]): boolean {
+  return (path?.frames ?? []).some((pattern) =>
+    functions.some((fn) => {
+      const parts = fn.split(".");
+      return fn === pattern || (pattern.split(".").length === 2 && `${parts[0]}.${parts.at(-1)}` === pattern);
+    })
+  );
+}
+
+function coverageOpening(path: string): number | null {
+  const functions = r3Functions(path);
+  for (const id of ["recount", "search-coverage"]) {
+    const index = PATHS.findIndex((path) => path.id === id);
+    if (framesName(PATHS[index], functions)) return index;
+  }
+  return null;
+}
+
+/**
+ * r3CensusPath is the census path of a long transaction R3 confirmed that no sample saw, told by
+ * its opening stack alone: the first census path whose frames that stack names, else other. It is
+ * null, no census path, where the stack is empty or names a function of an R1 group's or a moved
+ * wait's path, since without a sample nothing tells such a transaction apart from those paths.
+ */
+function r3CensusPath(path: string): number | null {
+  if (path.trim() === "") return null;
+  const functions = r3Functions(path);
+  const named = PATHS.flatMap((def, index) => (framesName(def, functions) ? [index] : []));
+  if (named.some((index) => PATHS[index]?.role !== "census")) return null;
+  return named[0] ?? OTHER_PATH;
+}
+
 /** lockWaitPath is the moved wait whose lock a statement waits on, given its wait event type. */
 function lockWaitPath(text: string, waitType: string): number | null {
   if (waitType !== "Lock") return null;
@@ -17157,19 +17817,21 @@ export interface MeaningCatalog {
   commit: string;
   binary_sha256: string;
   generator: string;
-  /**
-   * The meaning statement's configured bound in milliseconds, which the source-matched generator
-   * must read from api's searchBounds at the tested commit (checked against
-   * api.SearchStatementBound); the recipe takes it from the catalog, never from the server's source.
-   */
-  meaning_statement_bound_ms?: number;
   database: DatabaseIdentity;
   entries: {
     function: string;
     opened_by: string;
-    query_id: string;
+    /** The run database's query_id; null only for an "other" statement it cannot EXPLAIN. */
+    query_id: string | null;
     text_sha256: string;
     text: string;
+    /** The statement's form (Verification v25): only bm25-read, meaning and fallback can tie. */
+    statement?: "bm25-read" | "meaning" | "fallback" | "other";
+    keyword_only_shared?: boolean;
+    /** Whether any path outside the exclusion sends this statement; only false can tie. */
+    outside_exclusion_shared?: boolean;
+    /** How outside_exclusion_shared was established; an entry without it cannot tie. */
+    sharing_evidence?: string;
   }[];
 }
 
@@ -17182,7 +17844,7 @@ interface MeaningCatalogReading {
 
 interface MeaningAttribution {
   excluded: boolean;
-  tie: "R3 stack" | "catalog query_id" | null;
+  tie: "R3 stack" | "catalog query_id" | "R3 opening path" | "evidence opening path" | null;
   reason: string;
   caller: string | null;
   ended: "commit" | "rollback" | "unknown";
@@ -17254,6 +17916,8 @@ interface MeaningCatalogGeneration {
 interface Run {
   server_commit: string;
   server_binary_sha256?: string;
+  /** DISPATCH_TRANSACTION_EVIDENCE_AFTER on every boot, and whether each boot took it. */
+  transaction_evidence?: TransactionEvidence;
   database_identity?: DatabaseIdentity;
   meaning_catalog?: string;
   meaning_catalog_generation?: MeaningCatalogGeneration;
@@ -18242,12 +18906,19 @@ function readLockWaits(dir: string, plan: LockPlan, failures: string[]): LockWai
   if (canonical(file.plan) !== canonical(plan)) {
     failures.push("lock-waits.json ran another plan than the run's inputs name");
   }
-  for (const [role, application] of [
-    ["holder", HOLDER_APPLICATION],
-    ["watch", WATCH_APPLICATION],
-  ] as const) {
-    if (!file.sessions.some((s) => s.role === role && s.application_name === application)) {
-      failures.push(`lock-waits.json names no ${role} session named ${application}`);
+  const lanes = new Map(file.schedule?.waves.flatMap((wave) => wave.sites.map((site) => [site.id, site.lane])) ?? []);
+  if (file.schedule === undefined) failures.push("lock-waits.json holds no lane schedule");
+  for (const wait of file.waits) {
+    if (wait.lane === undefined || lanes.get(wait.id) !== wait.lane)
+      failures.push(`lock-waits.json drove ${wait.id} in lane ${wait.lane ?? "none"}, not its scheduled lane ${lanes.get(wait.id) ?? "none"}`);
+  }
+  for (const lane of new Set(file.waits.map((wait) => wait.lane))) {
+    for (const [role, application] of [
+      ["holder", HOLDER_APPLICATION],
+      ["watch", WATCH_APPLICATION],
+    ] as const) {
+      if (!file.sessions.some((s) => s.lane === lane && s.role === role && s.application_name === application))
+        failures.push(`lock-waits.json names no lane ${lane ?? "none"} ${role} session named ${application}`);
     }
   }
   failures.push(...file.failures.map((failure) => `the lock-wait phase: ${failure}`));
@@ -18728,6 +19399,110 @@ function embeddingCommitPair(
     after: after.state,
     startBound: before.startBound,
   });
+}
+
+/**
+ * storageGate judges the storage from two reads of pg_stat_statements as the analysis judges
+ * pressure.time_per_block_read (embeddingCommitPair: the embedding commit's entries, the same
+ * identity and stats_since at both reads, no eviction, reset or restart between them). It passes
+ * only a valid pair of at least minBlocks blocks read no faster than minMsPerBlock, and refuses a
+ * valid pair of that many read faster. A pair that is not valid, or reads fewer blocks, is
+ * unproven: it admits nothing (runStorageGate).
+ */
+export function storageGate(
+  before: StatementsRead,
+  after: StatementsRead,
+  minMsPerBlock: number,
+  minBlocks: number
+): {
+  verdict: "refuse" | "pass" | "unproven";
+  shared_blks_read: number | null;
+  ms_per_block_read: number | null;
+  min_ms_per_block: number;
+  min_blocks: number;
+  problems: string[];
+} {
+  const pair = embeddingCommitPair(before, after, { before: "the gate's first read", after: "the gate's second read" });
+  const blocks = pair.shared_blks_read;
+  const ms = pair.ms_per_block_read;
+  const verdict =
+    !pair.valid || blocks === null || ms === null || blocks < minBlocks
+      ? "unproven"
+      : ms < minMsPerBlock
+        ? "refuse"
+        : "pass";
+  return {
+    verdict,
+    shared_blks_read: blocks,
+    ms_per_block_read: ms,
+    min_ms_per_block: minMsPerBlock,
+    min_blocks: minBlocks,
+    problems: pair.problems,
+  };
+}
+
+/**
+ * runStorageGate is one of the drive's storage gates: storageGate over two reads the drive took
+ * (st_statements, each with its -info.json), written to --out. It exits 2 where the storage reads
+ * faster than --min-ms-per-block over at least --min-blocks blocks, and 3 where the pair proves
+ * nothing (unproven), so the drive stops, or reads further, before any long phase; it reads
+ * nothing but those files.
+ */
+async function runStorageGate(flags: Flags): Promise<number> {
+  refuseUnknown(flags, ["--run", "--before", "--after", "--min-ms-per-block", "--min-blocks", "--out"]);
+  const dir = required(flags, "--run");
+  const minMsPerBlock = Number(optional(flags, "--min-ms-per-block") ?? "0.687");
+  if (!(minMsPerBlock > 0)) throw new InputError("--min-ms-per-block must be a positive number");
+  const minBlocks = integer(optional(flags, "--min-blocks") ?? "1000", "--min-blocks", 1, 10_000_000);
+  const gate = storageGate(
+    readStatementsRead(dir, required(flags, "--before")),
+    readStatementsRead(dir, required(flags, "--after")),
+    minMsPerBlock,
+    minBlocks
+  );
+  writeFileSync(required(flags, "--out"), canonical(gate));
+  console.log(
+    `storage gate: ${gate.verdict}, ${gate.ms_per_block_read ?? "no"} ms a block over ${gate.shared_blks_read ?? "no"} blocks (refuses under ${minMsPerBlock} ms over at least ${minBlocks}; admits nothing on fewer blocks or no valid pair)${gate.problems.length === 0 ? "" : `: ${gate.problems.join("; ")}`}`
+  );
+  return gate.verdict === "refuse" ? 2 : gate.verdict === "unproven" ? 3 : 0;
+}
+
+/** The paths a diagnostic run's summary reports, each by its long transactions and their waits. */
+const DIAGNOSTIC_PATHS = ["window-write", "version-insert", "embedding-commit", "search-coverage"];
+
+/**
+ * runDiagnosticSummary writes a diagnostic drive's one summary, which counts for no check: the
+ * preflight checks it ran (the storage gate, the lock-wait budget), each of DIAGNOSTIC_PATHS's
+ * long transactions with the longest one's waits as the analysis reported them (an R1 group's from
+ * its paths, a census path's from the census), each embedding commit's per-statement I/O, and the
+ * per-site times, in the form a schedule's --site-times reads. It exits 1 where the run holds no
+ * analysis.json.
+ */
+async function runDiagnosticSummary(flags: Flags): Promise<number> {
+  refuseUnknown(flags, ["--run", "--out"]);
+  const dir = required(flags, "--run");
+  const read = (name: string) => parseJSON(readIfPresent(`${dir}/${name}`) ?? "null") ?? null;
+  const analysis = read("analysis.json");
+  const paths = (member(analysis, "paths") as { id: string }[] | undefined) ?? [];
+  const census = (member(member(analysis, "census"), "paths") as { path: string }[] | undefined) ?? [];
+  const summary = {
+    run: dir,
+    counts_for: "no check",
+    preflight: {
+      storage_gate: read("storage-gate.json"),
+      lock_wait_budget: read("lock-wait-budget.json"),
+    },
+    paths: Object.fromEntries(
+      DIAGNOSTIC_PATHS.map((id) => [
+        id,
+        paths.find((path) => path.id === id) ?? census.find((path) => path.path === id) ?? null,
+      ])
+    ),
+    embedding_commit_io: member(member(analysis, "embedding_commit_io"), "statements") ?? null,
+    site_times: read("site-times.json"),
+  };
+  writeFileSync(required(flags, "--out"), canonical(summary));
+  return analysis === null ? 1 : 0;
 }
 
 /**
@@ -19771,15 +20546,6 @@ function readMeaningCatalog(path: string | undefined, run: Run): MeaningCatalogR
     else if (typeof value.generator !== "string" || !/\b[0-9a-f]{40}\b/.test(value.generator))
       result.reason = "meaning catalog generator provenance is missing";
     else if (
-      typeof value.meaning_statement_bound_ms !== "number" ||
-      !Number.isFinite(value.meaning_statement_bound_ms) ||
-      value.meaning_statement_bound_ms <= 0
-    )
-      result.reason =
-        "meaning catalog records no meaning statement bound (meaning_statement_bound_ms)";
-    else if (value.meaning_statement_bound_ms > MEANING_STATEMENT_BOUND_LIMIT_MS)
-      result.reason = `meaning catalog's statement bound of ${value.meaning_statement_bound_ms} ms is above the ${MEANING_STATEMENT_BOUND_LIMIT_MS} ms Verification v18 excludes under`;
-    else if (
       run.database_identity === undefined ||
       run.database_identity === null ||
       typeof value.database?.name !== "string" ||
@@ -19810,11 +20576,12 @@ function readMeaningCatalog(path: string | undefined, run: Run): MeaningCatalogR
           typeof entry.function !== "string" ||
           entry.function.length === 0 ||
           typeof entry.opened_by !== "string" ||
-          typeof entry.query_id !== "string" ||
-          !/^-?\d+$/.test(entry.query_id) ||
-          BigInt(entry.query_id) < -(1n << 63n) ||
-          BigInt(entry.query_id) >= 1n << 63n ||
-          typeof entry.text !== "string" ||
+          (entry.query_id === null
+            ? entry.statement !== "other"
+            : typeof entry.query_id !== "string" ||
+              !/^-?\d+$/.test(entry.query_id) ||
+              BigInt(entry.query_id) < -(1n << 63n) ||
+              BigInt(entry.query_id) >= 1n << 63n) ||
           entry.text.length === 0 ||
           !/^[0-9a-f]{64}$/.test(entry.text_sha256) ||
           sha256(entry.text) !== entry.text_sha256
@@ -19831,26 +20598,113 @@ function readMeaningCatalog(path: string | undefined, run: Run): MeaningCatalogR
   return result;
 }
 
-/**
- * The caller of a meaning transaction's opening, read from its R3 path, whose logger frames run
- * from the opening call outwards: beginSearchScan, then beginMeaningScan, then the caller. The
- * base's beginMeaningScan calls beginSearchScan itself. The head's calls it through
- * beginSearchRead, which adds the bm25 read's plan settings for a search of the present, so its
- * path holds that frame between the two. Every other path is null, a keyword scan's among them:
- * beginKeywordScan's at the base, and at the head runKeywordSearch's, which calls beginSearchRead
- * as beginMeaningScan does.
- */
-function meaningOpening(path: string): { caller: string } | null {
-  const frames = path.split(/\s*<\s*/);
-  const functions = frames.map(
-    (frame) => /^dispatch\/api\.\(\*server\)\.(\w+)(?:\s|$)/.exec(frame)?.[1] ?? ""
+/** The bare function names of an opening path's frames, line numbers and receivers left out. */
+function pathFunctions(path: string): string[] {
+  return path.split(/\s*<\s*/).map((frame) =>
+    (frame.trim().split(" ")[0] ?? "")
+      .replace(/\[[^\]]*\]/g, "")
+      .replace(/(?:\.(?:func|gowrap|deferwrap)?\d+)+$/, "")
+      .replace(/-fm$/, "")
+      .split(".")
+      .at(-1) ?? ""
   );
-  const scan = functions.indexOf("beginSearchScan");
-  if (scan < 0) return null;
-  const opener = functions[scan + 1] === "beginSearchRead" ? scan + 2 : scan + 1;
-  return functions[opener] === "beginMeaningScan"
-    ? { caller: functions[opener + 1] || frames[opener + 1]?.trim() || "unknown" }
+}
+
+/**
+ * initiatingSearch is whether an opening path (an R3 line's, or an evidence line's
+ * initiating_path) names the search that began its transaction as one by meaning (Verification
+ * v25): beginMeaningScan under runMeaningSearch,
+ * relatedMeaningSearch or relatedOtherProjects, or the fallback's runKeywordSearch under
+ * runMeaningSearchWithFallback or a runHedgedMeaningSearch closure. runKeywordSearch under
+ * runKeywordFallback or runKeywordsOnly is a keyword-only search and ties nothing.
+ */
+function initiatingSearch(path: string): { caller: string } | null {
+  const functions = pathFunctions(path);
+  const meaning = functions.indexOf("beginMeaningScan");
+  const meaningCaller = functions
+    .slice(meaning + 1)
+    .find((fn) => ["runMeaningSearch", "relatedMeaningSearch", "relatedOtherProjects"].includes(fn));
+  if (meaning >= 0 && meaningCaller !== undefined) return { caller: meaningCaller };
+  const keyword = functions.indexOf("runKeywordSearch");
+  if (keyword < 0) return null;
+  const caller = functions
+    .slice(keyword + 1)
+    .find((fn) => ["runMeaningSearchWithFallback", "runHedgedMeaningSearch", "runKeywordFallback", "runKeywordsOnly"].includes(fn));
+  return caller === "runMeaningSearchWithFallback" || caller === "runHedgedMeaningSearch"
+    ? { caller }
     : null;
+}
+
+/** The setting every boot of a run gets: DISPATCH_TRANSACTION_EVIDENCE_AFTER, in milliseconds. */
+const EVIDENCE_AFTER_MS = 2500;
+
+/** The server's one boot line while the evidence setting is in force, with its threshold_ms. */
+const EVIDENCE_THRESHOLD_MESSAGE = "dispatch: transaction evidence threshold";
+
+/** TransactionEvidence is run.json's record of the evidence setting: each boot and its line. */
+export interface TransactionEvidence {
+  setting_ms: number;
+  /** Every boot logged the threshold line with setting_ms, and at least one boot ran. */
+  accepted: boolean;
+  boots: { log: string; threshold_ms: number | null }[];
+}
+
+/**
+ * transactionEvidence reads each server log that holds a boot (its `dispatch: listening` line) for
+ * the threshold line the evidence setting makes the server log. A binary without the setting
+ * logs none, so its boot is not accepted, and neither is the run.
+ */
+export function transactionEvidence(logs: { name: string; text: string }[]): TransactionEvidence {
+  const boots = logs
+    .filter(({ text }) => text.includes('msg="dispatch: listening"'))
+    .map(({ name, text }) => {
+      const line = text.split("\n").find((entry) => entry.includes(EVIDENCE_THRESHOLD_MESSAGE));
+      const threshold = line === undefined ? null : Number(/threshold_ms=(\d+)/.exec(line)?.[1]);
+      return { log: name, threshold_ms: threshold === null || Number.isNaN(threshold) ? null : threshold };
+    });
+  return {
+    setting_ms: EVIDENCE_AFTER_MS,
+    accepted: boots.length > 0 && boots.every((boot) => boot.threshold_ms === EVIDENCE_AFTER_MS),
+    boots,
+  };
+}
+
+/** runTransactionEvidence writes a run directory's TransactionEvidence, which run.json takes. */
+async function runTransactionEvidence(flags: Flags): Promise<number> {
+  refuseUnknown(flags, ["--run", "--out"]);
+  const evidence = transactionEvidence(serverLogs(required(flags, "--run")));
+  writeFileSync(required(flags, "--out"), canonical(evidence));
+  console.log(
+    `transaction evidence: ${evidence.accepted ? "accepted" : "not accepted"} by ${evidence.boots.filter((boot) => boot.threshold_ms === EVIDENCE_AFTER_MS).length} of ${evidence.boots.length} boots`
+  );
+  return 0;
+}
+
+/** The message of the server's line for a transaction open past the evidence threshold. */
+const EVIDENCE_MESSAGE = "dispatch: transaction open past the evidence threshold";
+
+/**
+ * evidencePaths reads each evidence line's initiating_path (the opener's whole captured stack, as
+ * function names) by its transaction (pid@backend_start#vxid). A line without one ties nothing.
+ */
+function evidencePaths(dir: string): Map<string, string> {
+  const paths = new Map<string, string>();
+  for (const { text } of serverLogs(dir)) {
+    for (const line of text.split("\n")) {
+      if (!line.includes(EVIDENCE_MESSAGE)) continue;
+      const fields: Record<string, unknown> = line.startsWith("{")
+        ? ((parseJSON(line) as Record<string, unknown> | undefined) ?? {})
+        : {};
+      if (!line.startsWith("{"))
+        for (const [, key, value] of line.matchAll(/(\w+)=("(?:[^"\\]|\\.)*"|\S*)/g))
+          if (key !== undefined) fields[key] = value?.startsWith('"') ? parseJSON(value) : value;
+      const tx = stringMember(fields, "tx");
+      const initiating = stringMember(fields, "initiating_path");
+      if (stringMember(fields, "msg") === EVIDENCE_MESSAGE && tx !== undefined && initiating !== undefined)
+        paths.set(tx, initiating);
+    }
+  }
+  return paths;
 }
 
 async function runAnalyze(flags: Flags): Promise<number> {
@@ -19884,10 +20738,13 @@ async function runAnalyze(flags: Flags): Promise<number> {
   const meaningCatalog = readMeaningCatalog(catalogPath, run);
   const catalogByQueryId = new Map<string, MeaningCatalog["entries"]>();
   for (const entry of meaningCatalog.catalog?.entries ?? []) {
+    if (entry.query_id === null) continue;
     const entries = catalogByQueryId.get(entry.query_id) ?? [];
     entries.push(entry);
     catalogByQueryId.set(entry.query_id, entries);
   }
+  const evidence = evidencePaths(dir);
+  const evidenceOn = run.transaction_evidence?.accepted === true;
   const coldCase = run.cold_case ?? null;
   if (coldCase === null ? expect === "control" : expect === "baseline" || expect === "reverted") {
     throw new InputError(
@@ -19929,6 +20786,10 @@ async function runAnalyze(flags: Flags): Promise<number> {
   const evidenceFailures: string[] = [];
   const failures: string[] = [];
   const notes: string[] = [];
+  if (coldCase !== null && !evidenceOn)
+    evidenceFailures.push(
+      "Verification v25: the transaction evidence setting was not on and accepted (run.json transaction_evidence), so no evidence line can tie a transaction"
+    );
   const snapshotText =
     coldCase?.case === "failover" && coldCase.recovery_snapshot !== undefined
       ? readIfPresent(`${dir}/${coldCase.recovery_snapshot}`)
@@ -20131,18 +20992,26 @@ async function runAnalyze(flags: Flags): Promise<number> {
   const phaseBound = parseJSON(readIfPresent(`${dir}/lock-waits-bound.json`) ?? "null");
   if (drivesRan && phaseBound !== null) {
     const failure = member(phaseBound, "failure") ?? "the phase did not finish within its bound";
-    const inFlight = member(phaseBound, "in_flight") as InFlight | null | undefined;
+    const inFlight = member(phaseBound, "in_flight") as Record<string, InFlight> | null | undefined;
+    const active = inFlight === null || inFlight === undefined ? [] : Object.values(inFlight);
     evidenceFailures.push(
       `lock-wait phase bound: ${String(failure)}${
         inFlight === undefined
           ? ""
-          : inFlight === null
+          : active.length === 0
             ? "; lock-waits.json named no site attempt in flight when it was last written"
-            : `; site ${inFlight.site} (${inFlight.site_number} of ${inFlight.sites}) was in flight at attempt ${inFlight.attempt}, after ${inFlight.finished_attempts.length} attempts of it that ended (kept in lock-waits.json), and ${inFlight.not_driven_whole.length} sites were not driven whole`
+            : active.map((attempt) => `; lane ${attempt.lane} site ${attempt.site} (${attempt.site_number} of ${attempt.sites}) was in flight at attempt ${attempt.attempt}, after ${attempt.finished_attempts.length} attempts of it that ended (kept in lock-waits.json), and ${attempt.not_driven_whole.length} sites were not driven whole`).join("")
       }`
     );
   }
-  const recipeSessions = lockWaits?.sessions ?? [];
+  // The lock-wait phase's sessions, and commit-io's own backend (commit-io-session.json).
+  const commitIoSession = parseJSON(readIfPresent(`${dir}/commit-io-session.json`) ?? "null");
+  const recipeSessions = [
+    ...(lockWaits?.sessions ?? []),
+    ...(commitIoSession === null || commitIoSession === undefined
+      ? []
+      : [commitIoSession as Omit<RecipeSession, "role">]),
+  ];
   const waiterPaths = new Map<string, number>();
   for (const record of (lockWaits?.waits ?? []).flatMap(allWaitDrives)) {
     const index = PATHS.findIndex((path) => path.wait === record.holder?.lock);
@@ -20917,8 +21786,10 @@ async function runAnalyze(flags: Flags): Promise<number> {
       activityFrom = "its first and last sightings, which can report a neighbouring transaction";
     }
     const lockWait = activity.lockWaits.size === 0 ? null : Math.min(...activity.lockWaits);
+    const opening = coverageOpening(r3ByKey.get(txKey(tx))?.Path ?? "");
     const path =
       waiterPaths.get(txKey(tx)) ??
+      opening ??
       (PATHS[activity.path]?.role === "r1" ? activity.path : (lockWait ?? activity.path));
     const phase: RunPhase =
       (tx.afterGoneUs ?? Number.POSITIVE_INFINITY) <= measuredStart ? "cold" : "measured";
@@ -21005,115 +21876,57 @@ async function runAnalyze(flags: Flags): Promise<number> {
         coldCase?.case === "failover" && judgement.phase === "measured" ? 2500 : 5000,
       statement_runs: [],
     };
-    if (r3Evidence !== undefined) {
-      for (const path of r3Evidence.paths) {
-        const opening = meaningOpening(path);
-        if (opening !== null) {
-          answer.opening_proved = true;
-          answer.tie = "R3 stack";
-          answer.caller = opening.caller;
-          answer.path = path;
-          break;
-        }
-      }
-    }
-    if (meaningCatalog.catalog === null) {
-      answer.reason = meaningCatalog.reason ?? "meaning catalog is unavailable";
-    } else if (
-      judgement.activity !== tx.interior ||
-      judgement.activity.activeStatements.size === 0
-    ) {
-      answer.reason =
-        "no active statement query_id and query_start in an interior transaction sighting";
-    } else {
-      // The catalog's configured statement bound, which its reader holds at or under 15 s.
-      const statementBoundUs = (meaningCatalog.catalog.meaning_statement_bound_ms ?? 0) * 1000;
-      const runs = [...judgement.activity.activeStatements.values()].sort(
-        (a, b) => a.queryStartUs - b.queryStartUs
+    // Verification v25: the initiating search path tied by the transaction's own backend session
+    // and vxid (R3's line where it already names the initiator, else the evidence line's
+    // initiating_path), or a catalog query_id that the tested commit's code proves no path
+    // outside the exclusion sends.
+    const r3Path = [...(r3Evidence?.paths ?? [])].find((path) => initiatingSearch(path) !== null);
+    const evidencePath = evidenceOn
+      ? evidence.get(`${tx.pid}@${tx.backendStartUs}#${tx.vxid}`)
+      : undefined;
+    const opening =
+      r3Path ??
+      (evidencePath !== undefined && initiatingSearch(evidencePath) !== null
+        ? evidencePath
+        : undefined);
+    const sightings =
+      judgement.activity === tx.interior ? [...judgement.activity.activeStatements.values()] : [];
+    const witnessed = sightings.flatMap((run) => {
+      const entries = catalogByQueryId.get(run.queryId) ?? [];
+      const usable = entries.some(
+        (entry) =>
+          entry.statement !== undefined &&
+          ["bm25-read", "meaning", "fallback"].includes(entry.statement)
       );
-      for (const run of runs) {
-        const entries = catalogByQueryId.get(run.queryId);
-        if (
-          entries === undefined ||
-          entries.length === 0 ||
-          entries.some((entry) => entry.opened_by !== "beginMeaningScan")
+      return usable &&
+        entries.every(
+          (entry) =>
+            entry.outside_exclusion_shared === false &&
+            entry.statement !== "other" &&
+            (entry.sharing_evidence ?? "") !== ""
         )
-          continue;
-        // The accepted node pauses' time between the run's statement deadline (its query_start
-        // plus the catalog's statement bound) and its last active sighting, which the bound check
-        // allows: statement_timeout fires at that fixed wall time, so only a pause from there on
-        // can delay its cancel. A pause before the deadline or after the run counts nothing.
-        const deadlineUs = run.queryStartUs + statementBoundUs;
-        const pausedUs = nodePauses.node_pauses.reduce(
-          (sum, pause) =>
-            sum +
-            Math.max(
-              0,
-              Math.min(pause.ended_us, run.lastActiveUs) - Math.max(pause.started_us, deadlineUs)
-            ),
-          0
-        );
-        answer.statement_runs.push({
-          query_id: run.queryId,
-          query_start_us: run.queryStartUs,
-          last_active_us: run.lastActiveUs,
-          least_duration_ms: Math.floor(run.lastActiveUs - run.queryStartUs) / 1000,
-          accepted_pause_ms: Math.ceil(pausedUs) / 1000,
-          callers: [...new Set(entries.map((entry) => entry.function))],
-          text_sha256s: [...new Set(entries.map((entry) => entry.text_sha256))],
-        });
-      }
-      answer.meaning_statement_proved = answer.statement_runs.length > 0;
-      if (!answer.meaning_statement_proved) {
-        answer.reason =
-          "the sampled query_id is absent from an unambiguous beginMeaningScan catalog entry";
-      } else if (r3Evidence !== undefined && !answer.opening_proved) {
-        answer.reason = "R3 has a line, but its path does not prove the beginMeaningScan opening";
-      } else {
-        if (r3Evidence === undefined) {
-          answer.opening_proved = true;
-          answer.tie = "catalog query_id";
-          const callers = [...new Set(answer.statement_runs.flatMap((run) => run.callers))];
-          answer.caller = callers.length === 1 ? (callers[0] ?? null) : null;
-        }
-        let leastUs = 0;
-        let previousEnd = Number.NEGATIVE_INFINITY;
-        let overlaps = false;
-        for (const run of answer.statement_runs) {
-          if (run.query_start_us < previousEnd || run.last_active_us < run.query_start_us)
-            overlaps = true;
-          previousEnd = run.last_active_us;
-          leastUs += Math.floor(run.last_active_us - run.query_start_us);
-        }
-        answer.statement_least_duration_ms = leastUs / 1000;
-        // A run's least duration may pass the catalog's configured statement bound only by the
-        // accepted node-pause time from its deadline on and the sampling slack: a run longer than
-        // that is no statement under that bound, whatever its timeout reads.
-        const overBound = answer.statement_runs.find(
-          (run) =>
-            run.last_active_us - run.query_start_us >
-            statementBoundUs + run.accepted_pause_ms * 1000 + MEANING_STATEMENT_SLACK_US
-        );
-        if (overlaps)
-          answer.reason = "meaning statement intervals overlap or have invalid timestamps";
-        else if (overBound !== undefined)
-          answer.reason = `a meaning statement run's least duration of ${overBound.least_duration_ms} ms exceeds the ${statementBoundUs / 1000} ms statement bound plus ${overBound.accepted_pause_ms} ms of accepted node pause inside it and ${MEANING_STATEMENT_SLACK_US / 1000} ms of sampling slack, so it is no statement under that bound`;
-        else if (boundUs === null)
-          answer.reason = "the transaction has no known length or lifetime upper bound";
-        else if (leastUs > boundUs)
-          answer.reason = "statement duration exceeds the transaction's upper bound";
-        else {
-          const outsideUs = boundUs - leastUs;
-          answer.outside_statement_upper_bound_ms = outsideUs / 1000;
-          if (outsideUs >= answer.outside_statement_limit_ms * 1000)
-            answer.reason = `time outside the meaning statement is not below ${answer.outside_statement_limit_ms} ms`;
-          else {
-            answer.excluded = true;
-            answer.reason =
-              "opening, catalog statement and outside-statement bound satisfy Verification v18";
-          }
-        }
-      }
+        ? [run.queryId]
+        : [];
+    });
+    if (opening !== undefined) {
+      answer.excluded = true;
+      answer.opening_proved = true;
+      answer.tie = r3Path !== undefined ? "R3 opening path" : "evidence opening path";
+      answer.caller = initiatingSearch(opening)?.caller ?? null;
+      answer.path = opening;
+      answer.reason = "its initiating search path ties it to a search by meaning (Verification v25)";
+    } else if (meaningCatalog.catalog !== null && witnessed.length > 0) {
+      answer.excluded = true;
+      answer.tie = "catalog query_id";
+      answer.meaning_statement_proved = true;
+      answer.reason = `query_id ${witnessed[0]} is sent by no path outside the exclusion (Verification v25)`;
+    } else {
+      answer.reason =
+        !evidenceOn && r3Path === undefined
+          ? "the transaction evidence setting was not on and accepted, so no evidence line can tie it"
+          : meaningCatalog.catalog === null
+            ? (meaningCatalog.reason ?? "meaning catalog is unavailable")
+            : "no initiating search path or exclusive catalog query_id ties it to a search by meaning";
     }
     attributionByKey.set(key, answer);
     return answer;
@@ -21471,6 +22284,40 @@ async function runAnalyze(flags: Flags): Promise<number> {
       inCensus.add(key);
       census.push(censusEntry(tx, judgement, confirmed));
     }
+  }
+  // A long transaction R3 confirmed that no sample saw has only its opening stack to name its path.
+  // Outside a cold case, whose window decides on every path, one whose stack names no function of
+  // an R1 group or a moved wait is the census's (r3CensusPath), listed here and failing nothing.
+  const r3CensusOnly = new Set(
+    coldCase === null ? r3Unmatched.filter((confirmed) => r3CensusPath(confirmed.Path) !== null) : []
+  );
+  for (const confirmed of r3CensusOnly) {
+    const backendStartUs = Number(/@([0-9]+)#/.exec(confirmed.Tx)?.[1]);
+    census.push({
+      path: pathID(r3CensusPath(confirmed.Path) ?? OTHER_PATH),
+      excluded_as: null,
+      pid: confirmed.PID,
+      backend_start: Number.isFinite(backendStartUs) ? isoOf(backendStartUs) : "",
+      vxid: confirmed.VXID,
+      application_name: "",
+      sampled: null,
+      indeterminate_because: "no sample saw it",
+      open_at_least_ms: null,
+      open_at_most_ms: null,
+      node_pause_lifetime_upper_bound: null,
+      first_seen: "",
+      last_seen: "",
+      wait_events: [],
+      statements: [],
+      r3: {
+        tx: confirmed.Tx,
+        age_ms: confirmed.AgeMs,
+        ended: confirmed.Ended,
+        length_ms: confirmed.LengthMs,
+        length_min_ms: confirmed.LengthMinMs,
+        path: confirmed.Path,
+      },
+    });
   }
   const censusPaths: CensusPath[] = [];
   for (const def of PATHS) {
@@ -22582,6 +23429,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
       }
     }
     for (const confirmed of r3Unmatched) {
+      if (r3CensusOnly.has(confirmed)) continue;
       transactionLine(
         r3TargetLines,
         `R3 confirmed ${confirmed.Tx} long (${confirmed.AgeMs} ms), a transaction no sample saw, so its path cannot be told apart from the R1 groups and the moved waits`,
@@ -22938,10 +23786,10 @@ async function runAnalyze(flags: Flags): Promise<number> {
           r3_confirmed: true,
           ended: tx.End === "commit" || tx.End === "rollback" ? tx.End : "unknown",
           tie: null,
-          opening_proved: meaningOpening(tx.Path) !== null,
+          opening_proved: initiatingSearch(tx.Path) !== null,
           meaning_statement_proved: false,
-          caller: meaningOpening(tx.Path)?.caller ?? null,
-          reason: "no sampled catalog statement duration or outside-statement upper bound",
+          caller: initiatingSearch(tx.Path)?.caller ?? null,
+          reason: "R3 alone saw it, so no sampled transaction is tied to it",
         })),
         r3_confirmed_transactions: [...confirmed, ...r3Only].map((tx) => ({
           tx: tx.Tx,
@@ -22968,11 +23816,11 @@ async function runAnalyze(flags: Flags): Promise<number> {
   };
   const meaningSearch = {
     interpretation:
-      "Verification v18: only transactions with all three required proofs are excluded from c-cold-index",
-    verification: "Verification v18",
+      "Verification v25: a transaction tied to a search by meaning by its initiating search path or an exclusive catalog query_id is excluded from c-cold-index",
+    verification: "Verification v25",
     deciding_verdict: verdict,
     identification:
-      "exact opening path, a bound-catalog query_id, and a strict outside-statement upper bound. The cosine-distance census pattern proves no exclusion.",
+      "the initiating search path, from R3's line where it names the initiator or else the evidence line, tied by backend session and vxid; or a catalog query_id the tested commit proves exclusive. The cosine-distance census pattern proves no exclusion.",
     catalog: {
       file: meaningCatalog.file,
       sha256: meaningCatalog.sha256,
@@ -23018,6 +23866,22 @@ async function runAnalyze(flags: Flags): Promise<number> {
       ]
     ),
   };
+  // Each embedding commit statement commit-io saw, cancelled ones included, with what it read
+  // (commitIoStatements): observation only, it fails nothing. A run of an earlier recipe has none.
+  const commitIoReads: CommitIoRead[] = [];
+  if (existsSync(`${dir}/commit-io.ndjson.gz`)) {
+    for await (const line of gzipLines(`${dir}/commit-io.ndjson.gz`)) {
+      const value = parseJSON(line);
+      if (typeof member(value, "pid") === "number") commitIoReads.push(value as CommitIoRead);
+    }
+  }
+  const commitRollbackUs = serverLogs(dir)
+    .flatMap(({ name, text }) => rollbackLines(text, name))
+    .filter((line) => line.message === "rollback" && line.path === "commit")
+    .map((line) => line.at_us);
+  const embeddingCommitIo = existsSync(`${dir}/commit-io.ndjson.gz`)
+    ? { file: "commit-io.ndjson.gz", statements: commitIoStatements(commitIoReads, commitRollbackUs) }
+    : null;
   const analysis = {
     run: dir,
     expect,
@@ -23033,6 +23897,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
       inputs_sha256: sha256(canonical(run.inputs)),
     },
     inputs: run.inputs,
+    embedding_commit_io: embeddingCommitIo,
     historical_fixes: Object.fromEntries(historicalFixes),
     verdict,
     protected_path_verdict: protectedPathVerdict,
@@ -23407,15 +24272,15 @@ function analysisMarkdown(
   const rollbacks = analysis.statement_rollbacks;
   lines.push(
     "",
-    `Statement-timeout rollbacks (the server's Warn lines ending "${rollbacks.message}"; rows read by key at the run's end${rollbacks.rows_read_at === null ? ": not read in this run" : `, ${rollbacks.rows_read_at}`}; fails nothing):`,
+    `Statement-timeout rollbacks (the server's Warn lines ending "${rollbacks.message}"; held counts the commit's held-row lines apart, never as rollbacks; rows read by key at the run's end${rollbacks.rows_read_at === null ? ": not read in this run" : `, ${rollbacks.rows_read_at}`}; fails nothing):`,
     "",
-    "| phase | path | lines | rows | committed later |",
-    "| --- | --- | --- | --- | --- |"
+    "| phase | path | lines | held | rows | committed later |",
+    "| --- | --- | --- | --- | --- | --- |"
   );
   for (const [phase, counts] of Object.entries(rollbacks.phases)) {
     for (const count of counts) {
       lines.push(
-        `| ${phase} | ${count.path} | ${count.lines} | ${count.rows ?? "-"} | ${count.committed ?? "-"} |`
+        `| ${phase} | ${count.path} | ${count.lines} | ${count.held} | ${count.rows ?? "-"} | ${count.committed ?? "-"} |`
       );
     }
   }
