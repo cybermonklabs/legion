@@ -47,13 +47,11 @@ func (l keptLane) cursorSubject() string {
 // keptRoleLanes lists the default lane followed by the existing keep-time lanes in keep-time
 // order. Discovery is bounded by roleKeepDrainWindow on the listener's clock. The default lane
 // is returned even if discovery fails. A lookup lost with its connection is sent again within that
-// window once the connection is back. Under guard, the role's guard its caller holds, the lookup
-// is made under the guard's mark (bus.WithLockHeld), so one made while the connection is down
-// answers at once, and the wait for the connection is made with the guard let go, within the same
-// window; discovery answers the loss once that window ends with the connection still down, with
-// the guard taken again, or with the guard let go where it could not take it again. A caller with
-// no guard (nil) waits in the lookup itself, unless its ctx carries the mark, where the loss is
-// answered at once.
+// window once the connection is back. guard is the role's guard its caller holds, which marks ctx
+// with the guard's mark (bus.WithLockHeld), so a lookup made while the connection is down answers
+// at once, and the wait for the connection is made with the guard let go, within the same window;
+// discovery answers the loss once that window ends with the connection still down, with the guard
+// taken again, or with the guard let go where it could not take it again.
 func keptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, guard *keptRoleGuard) ([]keptLane, error) {
 	readCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepDrainWindow)
 	var subjects map[string]uint64
@@ -62,12 +60,6 @@ func keptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, role 
 		subjects, err = cfg.client.KeptRoleForLaneSubjects(readCtx, role)
 		if !errors.Is(err, bus.ErrRequestLostWithConnection) || readCtx.Err() != nil {
 			break
-		}
-		if guard == nil {
-			if bus.LockHeld(ctx) {
-				break
-			}
-			continue
 		}
 		guard.letGo()
 		back := bus.Reconnected(readCtx, err)
@@ -107,12 +99,11 @@ func keptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, role 
 // exception: it is made on no context of the handover's (cfg.forwardAndWait), so a drop between
 // the cursor claim and the forward can make it wait for reconnect under the guard, but only within
 // roleForwardBound (roleForwardTimeout, 2 s in production). Once sent, the forward's answer wait
-// ends at the drop (bus.PendingForward.Wait), not at the handover's window. A guard of nil, a
-// test's, is let go at no loss.
+// ends at the drop (bus.PendingForward.Wait), not at the handover's window.
 func handOverKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, now func() time.Time, guard *keptRoleGuard) error {
 	ctx = bus.WithLockHeld(ctx)
 	lanes, err := keptRoleLanes(ctx, cfg, role, guard)
-	if guard != nil && !guard.held {
+	if !guard.held {
 		return err
 	}
 	_, walkErr := handOverKeptLanes(ctx, cfg, lanes, now, guard)
@@ -159,7 +150,7 @@ rounds:
 				walk.done = walk.pass(ctx)
 				if walk.done {
 					outcomes = append(outcomes, keptLaneOutcome{lane: walk.lane, handover: walk.outcome})
-					if guard != nil && !guard.held {
+					if !guard.held {
 						break rounds
 					}
 					continue
@@ -357,10 +348,13 @@ func (e *keptRoleDrainError) Unwrap() []error {
 // pass then goes on as after any other failure of that call, a read to retry, a walk to wait out,
 // and a walk whose cursor write that wait settled as stored no longer stands. A cursor write of
 // the walk's that the bus refused unsent, its release of its claim or its confirm, is sent again
-// there with the guard taken again, so the claim holds the lane no longer than the outage; a
-// confirm that then lands no longer stands either, while a walk that released its claim still
-// failed. A pass that could not take the guard again ends with the loss, and so does the handover
-// (handOverKeptLanes).
+// there as soon as the connection is back, before the guard is taken again, so the claim holds the
+// lane no longer than the outage, whoever holds the guard by then; a confirm that then lands no
+// longer stands either, while a walk that released its claim still failed. A wait that ends with
+// the connection still down - ctx ended, the client stopped or its dial of a replacement failed -
+// leaves that write unsent, and the claim then holds the lane until it is older than
+// bus.KeptRoleClaimWindow. A pass that could not take the guard again ends with the loss, and so
+// does the handover (handOverKeptLanes).
 //
 // now is the clock a copy's age is measured against, the listener's own (cfg.now, which main.go
 // sets to time.Now) wherever the claim route, a registration, a keep or the sweep starts the
@@ -442,7 +436,7 @@ func (s *keptLaneHandover) retry(ctx context.Context, line string, bound time.Du
 	for lostConnection(claimErr) != nil && s.guard.awaitReconnect(ctx, *s.cfg, claimErr) {
 		claimed, claimErr = readRoleClaimHolder(context.WithoutCancel(ctx), *s.cfg, role)
 	}
-	if s.guard != nil && !s.guard.held {
+	if !s.guard.held {
 		s.readErr, s.read = claimErr, line
 		return false
 	}
@@ -467,11 +461,10 @@ func (s *keptLaneHandover) retry(ctx context.Context, line string, bound time.Du
 }
 
 // outlasts lets the role's guard go across the wait for the main client's connection that err, a
-// call of this pass, lost (keptRoleGuard.awaitReconnect), where err is that loss and the handover
-// has a guard of its own, and reports whether the pass goes on: false once the handover holds the
-// guard no more.
+// call of this pass, lost (keptRoleGuard.awaitReconnect), where err is that loss, and reports
+// whether the pass goes on: false once the handover holds the guard no more.
 func (s *keptLaneHandover) outlasts(ctx context.Context, err error) bool {
-	if lostConnection(err) == nil || s.guard == nil {
+	if lostConnection(err) == nil {
 		return true
 	}
 	s.guard.awaitReconnect(ctx, *s.cfg, err)
@@ -501,7 +494,7 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 	// A read made while the connection was down sent nothing: once the connection is back it is
 	// made again at once, as a read that waited for the connection would have been sent. A read
 	// whose reply the loss took is retried as any failed read is.
-	for lostConnection(headErr) != nil && s.guard != nil {
+	for lostConnection(headErr) != nil {
 		back := s.guard.awaitReconnect(ctx, *cfg, headErr)
 		if !s.guard.held {
 			s.readErr, s.read = headErr, laneRead

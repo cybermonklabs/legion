@@ -49,7 +49,7 @@ func TestAHandoverEndsAtAForwardTheGrantRefuses(t *testing.T) {
 	defer cancel()
 	ended := make(chan error, 1)
 	go func() {
-		err := handOverKeptRole(ctx, cfg, role, time.Now, nil)
+		err := drainKeptRole(ctx, cfg, role, time.Now)
 		ended <- err
 	}()
 	end := endedOrPaused(t, clk, roleKeepDrainRetryPause, ended)
@@ -111,7 +111,7 @@ func TestAHandoverEndsAtAWalkTheGrantRefusesWhileItsHolderReadFailed(t *testing.
 	pastItsHour := func() time.Time { return time.Now().Add(2 * roleKeepWindow) }
 	ended := make(chan error, 1)
 	go func() {
-		err := handOverKeptRole(ctx, cfg, role, pastItsHour, nil)
+		err := drainKeptRole(ctx, cfg, role, pastItsHour)
 		ended <- err
 	}()
 

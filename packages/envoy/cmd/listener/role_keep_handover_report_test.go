@@ -601,7 +601,7 @@ func TestAHandoverRetryRetainsItsReadFailureAtBothShutdownExits(t *testing.T) {
 				rig := newReportRig(t, "kept-report-retry-shutdown", nil)
 				ctx, shutdown := context.WithCancel(testwait.Context(t))
 				t.Cleanup(shutdown)
-				lane := keptLaneHandover{lane: keptLane{role: rig.role}, cfg: &rig.cfg}
+				lane := keptLaneHandover{lane: keptLane{role: rig.role}, cfg: &rig.cfg, guard: heldKeptRoleGuard(t, rig.cfg.roleKeepDrains, rig.role)}
 				if duringClaimRead {
 					rig.relay.arm("PUB $JS.API.STREAM.MSG.GET.KV_"+bus.RoleClaimBucket+" ", 1)
 				} else {
@@ -660,7 +660,7 @@ func TestAHandoverRetryRetainsItsReadFailureAtBothShutdownExits(t *testing.T) {
 //
 // The control is this row with the relay holding nothing: the confirm lands, the copy is reported
 // and the lane drains, so the handover ends with no pause and nothing to report, and the row fails
-// at its check of the ERROR line.
+// at its check of the pause.
 func TestAHandoverReportsAWalkThatLeftACopyUnconfirmedThoughTheLaneAnswers(t *testing.T) {
 	t.Parallel()
 	held := newPausedForward(t)
@@ -671,10 +671,11 @@ func TestAHandoverReportsAWalkThatLeftACopyUnconfirmedThoughTheLaneAnswers(t *te
 	held.letGo()
 	testwait.Receive(t, "the relay to hold the walk's confirm of the copy", rig.relay.swallowed)
 	rig.relay.drop()
-	if rig.pausedBeforeItEnded(t, ended) {
-		rig.moveCursorPastTheCopy(t)
-		rig.clk.Advance(roleKeepDrainRetryPause)
+	if !rig.pausedBeforeItEnded(t, ended) {
+		t.Fatalf("the handover ended at the walk that left the copy unconfirmed, before a pass read the lane past it:\n%s", rig.harness.logs.String())
 	}
+	rig.moveCursorPastTheCopy(t)
+	rig.clk.Advance(roleKeepDrainRetryPause)
 	testwait.Receive(t, "the handover to end on a lane read past the copy", ended)
 
 	rig.requireErrorLine(t, reportedError{unconfirmed: true, connection: true})

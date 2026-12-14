@@ -627,9 +627,9 @@ type keptLaneWait struct {
 // As drainKeptRole does, it holds the guard across no wait for the main client's connection: a
 // pass, a discovery or a handover call that met the loss of that connection, or found it down, lets
 // the guard go while the wait is made (keptRoleGuard.awaitReconnect), and takes it again without a
-// wait (roleKeepGuards.tryHold) once the connection is back, within the same window: a handover of
-// the role that took the guard meanwhile is the one that hands the lanes over, and this one ends
-// with nothing to report.
+// wait (roleKeepGuards.tryHold) once the connection is back, within the same window, a cursor write
+// its walk left unsent sent again before that: a handover of the role that took the guard meanwhile
+// is the one that hands the lanes over, and this one ends with nothing to report.
 func handOverSweptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, records []bus.StoredTakeoverRecord, lanes []keptLane, release func()) []keptLaneWait {
 	handoverCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHandoverWindow)
 	defer cancel()
