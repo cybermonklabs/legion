@@ -145,10 +145,9 @@ type EndedWork struct {
 	// false death's marks go with it. Where the read puts back an earlier launch's record
 	// (Earlier), it puts SentAgain on that record, and restores that end's marks to its task only
 	// where the take-back saved them (TookBackEarlierTask), so the sent-again sentence follows
-	// that end's words where that end still tells. The mark goes with the task's id wherever a
-	// prompt of the task comes to nothing and the task goes back to waiting under a new id
-	// (takeBackPending), as the telling of a record does (moveTelling), and wherever a send
-	// rewrites the task under a new id for the news it carries (rewritePending), so a provider
+	// that end's words where that end still tells. The mark names the task's id, which the task
+	// keeps wherever a prompt of it comes to nothing and it goes back to waiting (takeBackPending)
+	// and wherever a send rewrites it for the news it carries (rewritePending), so a provider
 	// error's retry, the send after a busy answer and the send of the task as the record reads now
 	// carry the sentence too. A later death keeps it, since that death can be false as well: the
 	// record that death writes carries it (recordEnd), the judgement that types a record leaves it
@@ -159,11 +158,12 @@ type EndedWork struct {
 	// in the claim's JSON with the rest of the record, and an earlier daemon reading the row
 	// passes over the key, so a rollback loses the sentence alone.
 	SentAgain string `json:"sentAgain,omitempty"`
-	// TookBack is the id the take-back of a death died judged gave the task it took back
-	// (interrupted), written on that death's record where it keeps an earlier launch's (Earlier).
+	// TookBack is the id of the task the take-back of a death died judged took back (interrupted),
+	// written on that death's record where it keeps an earlier launch's (Earlier) and only where
+	// that take-back's write landed.
 	// Such a record can say the task's turn was cut off where either end cut it (joined), and the
 	// task can carry the marks of the earlier end's take-back whether that end is told or not, so
-	// neither says which end took the task back; the id does, on the daemon that judged the death
+	// neither says which end took the task back; this does, on the daemon that judged the death
 	// and after a restart, for a verdict that finds the process running (reportedProcess). A
 	// record of a death that keeps no earlier one says it by its turn, the task's mark and the
 	// task's confirmation (TaskTurn, Delivery.Interrupted, Delivery.ConfirmedAt): a take-back that
@@ -176,8 +176,8 @@ type EndedWork struct {
 	// interrupted by Earlier, and the daemon that took it back had taken no clean result of the
 	// prompt the take-back replaced (interrupted, Machine.ranTask): a turn that ran that prompt to
 	// its result was not interrupted. ranTask is memory only, so after a restart between that
-	// result and the take-back the flag is set, as for a result the take-back makes stale, and the
-	// task sent again tells that end again with its interruption. TaskTurn alone does not
+	// result and the take-back the flag is set, and the task sent again tells that end again with
+	// its interruption. TaskTurn alone does not
 	// identify the delivery: a newer task can replace the interrupted task while the earlier
 	// record stands. A running read uses this flag to restore the earlier marks only on the same
 	// task. It is stored in the claim's JSON; an earlier daemon ignores it.
@@ -199,7 +199,7 @@ type EndedWork struct {
 	// (dispatch://INFRA-1117 R9), and nothing of the false death: a task the take-back sent again
 	// goes behind it (Delivery.message). Put back told, it keeps the id of the confirmation that
 	// told it, so where the take-back was refused, that prompt's result that takes the task back,
-	// a provider error or one that ran no turn, takes the telling back too (moveTelling), and the
+	// a provider error or one that ran no turn, takes the telling back too (untellBy), and the
 	// retry tells it again in its own sentence, as with no false death; a task sent again tells
 	// nothing of it. Only a record of the claim's launch is read for it, so the record kept here
 	// keeps no Earlier of its own, and a claim handed out of the machine holds a copy of it (clone,

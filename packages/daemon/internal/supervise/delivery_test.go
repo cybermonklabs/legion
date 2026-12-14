@@ -3,12 +3,16 @@ package supervise
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -782,6 +786,150 @@ func TestAnAckWithNoTurnChargesOneFailureAndRotatesTheDelivery(t *testing.T) {
 				t.Errorf("re-sent %+v at the sweep, want the task under the rotated id", second)
 			}
 		})
+	}
+}
+
+// shimmedConn is a worker connection through the shim's own delivery dedupe (shimwire.Dedupe), as
+// every real worker connection has it, with the embedded fake connection standing for Oh My Pi. A
+// send reaches Oh My Pi only where the dedupe forwards it, and Oh My Pi's acknowledgement advances
+// the dedupe's record, as the shim's pump does. A send the dedupe answers from its record returns
+// that answer and reaches nobody; the turn frames it replays wait for the test to post them.
+type shimmedConn struct {
+	*fake.Conn
+	dedupe   shimwire.Dedupe
+	mu       sync.Mutex
+	sends    int
+	replayed []shimwire.Frame
+}
+
+func (s *shimmedConn) Prompt(ctx context.Context, deliveryID, message string) error {
+	s.mu.Lock()
+	s.sends++
+	request := fmt.Sprintf("request-%d", s.sends)
+	s.mu.Unlock()
+	forward, replies := s.dedupe.DaemonFrame(shimwire.Prompt{ID: request, DeliveryID: deliveryID, Message: message})
+	if forward {
+		err := s.Conn.Prompt(ctx, deliveryID, message)
+		s.dedupe.AgentFrame(shimwire.Response{ID: request, Command: shimwire.TypePrompt, Success: err == nil})
+		return err
+	}
+	if len(replies) == 0 {
+		return errors.New("the shim holds the send until Oh My Pi answers the first one")
+	}
+	s.mu.Lock()
+	s.replayed = append(s.replayed, replies[1:]...)
+	s.mu.Unlock()
+	return nil
+}
+
+// agent is a frame Oh My Pi writes, as the shim's pump shows it to the dedupe on its way to the
+// daemon.
+func (s *shimmedConn) agent(frame shimwire.Frame) { s.dedupe.AgentFrame(frame) }
+
+// daemonSends is how many prompts the daemon sent, whether or not the shim forwarded them.
+func (s *shimmedConn) daemonSends() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sends
+}
+
+// takeReplayed is every turn frame the shim replayed from its record since the last call.
+func (s *shimmedConn) takeReplayed() []shimwire.Frame {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	replayed := s.replayed
+	s.replayed = nil
+	return replayed
+}
+
+// A task keeps one delivery id across every take-back. The wait for the task's turn runs out while
+// Oh My Pi still prepares the turn of the prompt it took, so the task goes back to waiting, and the
+// sweep sends it again as that turn starts, before the turn's start reaches the daemon. The shim
+// holds that id and has seen its turn start, so it answers the send itself, with the start replayed
+// under the task's id: Oh My Pi is prompted once, no second turn runs the task, and the turn that
+// runs is the task's.
+func TestASendAfterTheWaitForTheTurnRanOutStartsNoSecondTurn(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateReady)
+	shim := &shimmedConn{Conn: fake.NewConn()}
+	h.conns.Register(testToken, shim)
+	h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
+	reached := shim.Prompts()
+	if len(reached) != 1 {
+		t.Fatalf("Oh My Pi was prompted with %+v, want the task once", reached)
+	}
+	task := reached[0].DeliveryID
+
+	h.advance(testRPC)
+	if p := h.pending(); !p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending after the wait for the turn ran out = %+v, want the task waiting, unconfirmed", p)
+	}
+	shim.agent(shimwire.AgentStart{})
+	h.observe(runtime.Alive)
+	if sends := shim.daemonSends(); sends != 2 {
+		t.Fatalf("the daemon sent the task %d times, want twice: once, and again at the sweep after the wait ran out", sends)
+	}
+	if reached := shim.Prompts(); len(reached) != 1 {
+		t.Fatalf("Oh My Pi was prompted with %+v, want the task once: the send after the take-back started a second turn of it", reached)
+	}
+
+	h.must(StreamTurnStart{Claim: testToken})
+	for _, frame := range shim.takeReplayed() {
+		if start, ok := frame.(shimwire.AgentStart); ok {
+			h.must(StreamTurnStart{Claim: testToken, DeliveryID: start.DeliveryID})
+		}
+	}
+	if p := h.pending(); p.ID != task || p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending during the turn = %+v, want the task %s confirmed by it", p, task)
+	}
+	if run := h.claim().ServingRun(); run != 7 {
+		t.Fatalf("during the turn the claim serves run %d, want the task's 7", run)
+	}
+	h.must(StreamTurnEnd{Claim: testToken})
+	if c := h.claim(); c.Pending != nil || c.ServingGeneration != 7 {
+		t.Fatalf("after the turn: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
+	}
+	if reached := shim.Prompts(); len(reached) != 1 {
+		t.Fatalf("Oh My Pi was prompted with %+v by the end of the turn, want the task once", reached)
+	}
+}
+
+// Oh My Pi took the task's prompt and is slow to start its turn. The wait for the turn runs out
+// once and charges the prompt; the sweep's send after it is one the shim answers from its record of
+// that prompt, which is the agent's word that it still holds the prompt. The claim is recorded
+// working for that prompt's turn, no second wait is armed, and the waits that would have run out
+// at the sweeps after it charge nothing: the slow start is not walked to the retirement.
+func TestTheShimsAnswerToASendAfterTheWaitRanOutChargesTheSlowStartOnce(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateReady)
+	shim := &shimmedConn{Conn: fake.NewConn()}
+	h.conns.Register(testToken, shim)
+	h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
+	// Oh My Pi counts a session as streaming from a prompt's admission, its pre-turn work included.
+	shim.SetStreaming(true)
+	h.advance(testRPC)
+	h.wantBudgets(Budgets{PromptFailures: 1})
+
+	h.observe(runtime.Alive)
+	if sends := shim.daemonSends(); sends != 2 {
+		t.Fatalf("the daemon sent the task %d times, want twice: once, and again at the sweep after the wait ran out", sends)
+	}
+	h.wantState(StateWorking)
+	if h.armed(TimerTurn) {
+		t.Fatal("a second wait for the turn is armed over the prompt the agent still holds, want none")
+	}
+	for range 3 {
+		h.advance(testRPC)
+		h.observe(runtime.Alive)
+	}
+	h.wantBudgets(Budgets{PromptFailures: 1})
+	if reached := shim.Prompts(); len(reached) != 1 {
+		t.Fatalf("Oh My Pi was prompted with %+v, want the task once", reached)
+	}
+
+	h.must(StreamTurnStart{Claim: testToken})
+	if p := h.pending(); p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending once the slow turn starts = %+v, want the task confirmed by it", p)
 	}
 }
 
