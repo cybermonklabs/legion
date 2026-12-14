@@ -1033,12 +1033,14 @@ A shape that the server refuses under another bound, or finishes within the adap
 The adapter's own named CPU- and heap-limit tests supply the corresponding evidence when no server route can reach the limit.
 
 `-route-samples N` adds the server's CPU per request by route.
-For each size of `-route-sizes` (default 25,600 and 1,048,576 bytes) it creates an issue whose spec is a generated document of that size.
+For each size of `-route-sizes` (default 25,600 and 1,048,576 bytes) it creates an issue with a small spec and uploads a generated document of exactly that size over it.
+Dispatch reads at most 1,048,576 bytes of a JSON body (`contracts.JSONRequestMaxBytes`), so a new issue carrying a document at the document limit is refused `413 REQUEST_TOO_LARGE`; an upload takes more.
 It writes 20 comments on that issue, each holding a code span, a link, a reference and a fenced block.
 A session then asks a question there, and a person answers it.
 The session uploads a verification document of one check to the issue and records a pass of it, and writes a handoff: one JSON object whose note is a generated document of the same size, cut to fit the handoff limit of 262,144 bytes.
-It uploads a project document of the generated text, and a person creates a priority whose description is that text.
-One agent edit and a version snapshot give the spec a second version.
+It uploads a project document of the generated text, and a person creates a priority whose description is the longest generated text whose JSON body fits that limit.
+The new issues the writes below create carry a spec cut the same way.
+One agent edit and a version snapshot give the spec a second version after the uploaded one; "first version" below is the uploaded one.
 It then drives every read of production's busiest hour that the engine-call census saw call the engine, then a Markdown round trip and a new comment, and then every other write of that hour.
 The reads are the question map of the spec and of a comment, with and without the tag of its last answer, the session's answer poll, the issue's comments, summary, events, read, coverage, results, decisions, asks, messages, one message and its latest handoff, the ask, the spec's references, one comment, `whoami`, the spec's text by id and by slug, its first version by id and its second by slug, its blocks and its changes from the first version to the second, the priority list, both searches for `engine`, the handoff, the person's replies and Inbox, one direct message and the session's messages, the project document's blocks and text, and the block schema.
 The answer poll, summary, references and `whoami` read no Markdown in the census, and stay in the drive as the reads production sends most.

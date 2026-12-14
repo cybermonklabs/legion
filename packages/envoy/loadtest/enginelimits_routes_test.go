@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // TestARouteBatchCountsEveryAnswerApartFromItsFirstRequest: the first request is recorded alone,
@@ -171,40 +173,48 @@ func TestARouteBatchReadsEachRequestsEngineCalls(t *testing.T) {
 	}
 }
 
+// elRouteFake answers the route drive's requests as Dispatch does, with the fields the drive reads.
+func elRouteFake(w http.ResponseWriter, req *http.Request, body []byte) {
+	switch {
+	case req.Method == http.MethodPost && req.URL.Path == "/api/v1/issues":
+		_, _ = io.WriteString(w, `{"key":"ELM-1","primary_artifact_id":"spec-id"}`)
+	case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/artifacts"):
+		_, _ = io.WriteString(w, `{"artifact":{"id":"guide-id","slug":"guide"},"version":{"number":2}}`)
+	case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/asks"):
+		_, _ = io.WriteString(w, `{"id":"ask-id","edited_at":null}`)
+	case req.Method == http.MethodPost && strings.Contains(req.URL.Path, "/handoffs/"):
+		// The server takes a handoff body only as one JSON object (handoffs.go).
+		var input struct {
+			Body string `json:"body"`
+		}
+		if json.Unmarshal(body, &input) != nil || !json.Valid([]byte(input.Body)) || !strings.HasPrefix(strings.TrimLeft(input.Body, " \t\r\n"), "{") {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"code":"HANDOFF_INPUT"}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"id":"handoff-id"}`)
+	case req.Method == http.MethodPost && req.URL.Path == "/api/v1/artifacts/spec-id/comments":
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"code":"ARTIFACT_LINKED"}`)
+	case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/comments"):
+		_, _ = io.WriteString(w, `{"id":"comment-id"}`)
+	case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/messages"):
+		_, _ = io.WriteString(w, `{"id":"message-id"}`)
+	case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/versions"):
+		_, _ = io.WriteString(w, `{"number":3}`)
+	case req.URL.Path == "/api/v1/artifacts/spec-id":
+		_, _ = io.WriteString(w, `{"slug":"spec"}`)
+	case req.URL.Path == "/api/v1/artifacts/spec-id/text":
+		_, _ = io.WriteString(w, `{"markdown":"# Engine limits\n\nRevision token r0\n","token":"t-1"}`)
+	default:
+		_, _ = io.WriteString(w, `{}`)
+	}
+}
+
 func TestTheRouteDriveMeasuresTheCensusEngineReads(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		switch {
-		case req.Method == http.MethodPost && req.URL.Path == "/api/v1/issues":
-			_, _ = io.WriteString(w, `{"key":"ELM-1","primary_artifact_id":"spec-id"}`)
-		case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/artifacts"):
-			_, _ = io.WriteString(w, `{"artifact":{"id":"guide-id","slug":"guide"}}`)
-		case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/asks"):
-			_, _ = io.WriteString(w, `{"id":"ask-id","edited_at":null}`)
-		case req.Method == http.MethodPost && strings.Contains(req.URL.Path, "/handoffs/"):
-			// The server takes a handoff body only as one JSON object (handoffs.go).
-			var input struct {
-				Body string `json:"body"`
-			}
-			if json.NewDecoder(req.Body).Decode(&input) != nil || !json.Valid([]byte(input.Body)) || !strings.HasPrefix(strings.TrimLeft(input.Body, " \t\r\n"), "{") {
-				w.WriteHeader(http.StatusBadRequest)
-				_, _ = io.WriteString(w, `{"code":"HANDOFF_INPUT"}`)
-				return
-			}
-			_, _ = io.WriteString(w, `{"id":"handoff-id"}`)
-		case req.Method == http.MethodPost && req.URL.Path == "/api/v1/artifacts/spec-id/comments":
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = io.WriteString(w, `{"code":"ARTIFACT_LINKED"}`)
-		case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/comments"):
-			_, _ = io.WriteString(w, `{"id":"comment-id"}`)
-		case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/messages"):
-			_, _ = io.WriteString(w, `{"id":"message-id"}`)
-		case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/versions"):
-			_, _ = io.WriteString(w, `{"number":2}`)
-		case req.URL.Path == "/api/v1/artifacts/spec-id":
-			_, _ = io.WriteString(w, `{"slug":"spec"}`)
-		default:
-			_, _ = io.WriteString(w, `{}`)
-		}
+		body, _ := io.ReadAll(req.Body)
+		elRouteFake(w, req, body)
 	}))
 	defer server.Close()
 	r := &elRun{base: server.URL, client: server.Client(), project: "ELM", lg: log.New(io.Discard, "", 0)}
@@ -248,6 +258,48 @@ func TestTheRouteDriveMeasuresTheCensusEngineReads(t *testing.T) {
 	} {
 		if !measured[route] {
 			t.Errorf("the census found %s, which the busiest hour sends, but the route drive measured none", route)
+		}
+	}
+}
+
+// TestARouteDocumentAtTheLimitFitsEveryJSONBody: Dispatch reads at most
+// contracts.JSONRequestMaxBytes of a JSON body, so a new issue or a priority carrying a whole
+// mebibyte is refused 413; an upload of a document's file takes more. At the document limit the
+// route drive's spec is still exactly its size, uploaded over an issue created small, and every
+// JSON body it sends fits.
+func TestARouteDocumentAtTheLimitFitsEveryJSONBody(t *testing.T) {
+	var refused []string
+	var specs []int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		body, _ := io.ReadAll(req.Body)
+		upload := req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/artifacts")
+		if !upload && !strings.HasSuffix(req.URL.Path, "/file-round-trip") && len(body) > contracts.JSONRequestMaxBytes {
+			refused = append(refused, req.Method+" "+req.URL.Path+" "+strconv.Itoa(len(body)))
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			_, _ = io.WriteString(w, `{"code":"REQUEST_TOO_LARGE"}`)
+			return
+		}
+		var uploaded struct {
+			Name    string `json:"name"`
+			Content string `json:"content"`
+		}
+		if upload && json.Unmarshal(body, &uploaded) == nil && uploaded.Name == specName {
+			specs = append(specs, len(uploaded.Content))
+		}
+		elRouteFake(w, req, body)
+	}))
+	defer server.Close()
+	r := &elRun{base: server.URL, client: server.Client(), project: "ELM", lg: log.New(io.Discard, "", 0)}
+	err := r.routeDocument(context.Background(), elDocumentLimit, 1, 1, 1)
+	if err != nil || len(refused) != 0 {
+		t.Fatalf("the route drive answered %v, with JSON bodies refused past the limit: %q", err, refused)
+	}
+	if len(specs) != 1 || specs[0] != elDocumentLimit || r.file.Documents[0].Bytes != elDocumentLimit {
+		t.Fatalf("spec uploads %v and document %+v; want one upload of %d bytes", specs, r.file.Documents, elDocumentLimit)
+	}
+	for _, row := range r.file.Routes {
+		if !strings.HasPrefix(row.Route, "GET ") && (row.First.Status != http.StatusOK || row.Statuses["200"] != row.N*row.Repeats) {
+			t.Errorf("%s answered first %d and %v, want every write taken", row.Route, row.First.Status, row.Statuses)
 		}
 	}
 }

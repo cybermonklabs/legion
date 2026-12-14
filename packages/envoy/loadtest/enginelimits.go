@@ -597,13 +597,19 @@ func (r *elRun) rewrite(ctx context.Context, g *elGenerator, doc elDocument, sam
 	return rev + 1, nil
 }
 
-// upload replaces doc's text with content under token, and answers the bytes it sent and those of
-// the version it stored.
-func (r *elRun) upload(ctx context.Context, doc elDocument, content, token string) elAnswer {
-	answer := r.request(ctx, http.MethodPost, "/api/v1/issues/"+doc.Issue+"/artifacts", "", map[string]any{
+// replaceSpec replaces doc's spec with content under token: an upload, whose body Dispatch takes
+// past the JSON body limit, as a document at the document limit needs.
+func (r *elRun) replaceSpec(ctx context.Context, doc elDocument, content, token string) elAnswer {
+	return r.request(ctx, http.MethodPost, "/api/v1/issues/"+doc.Issue+"/artifacts", "", map[string]any{
 		"name": specName, "content": content, "summary": "engine-limits upload",
 		"precondition": map[string]any{"document": token}, "actor": sessionActor("ses-engine-limits"),
 	}, nil)
+}
+
+// upload replaces doc's spec with content under token (replaceSpec), and answers the bytes it sent
+// and those of the version it stored.
+func (r *elRun) upload(ctx context.Context, doc elDocument, content, token string) elAnswer {
+	answer := r.replaceSpec(ctx, doc, content, token)
 	sent := len(content)
 	answer.sentBytes = &sent
 	var uploaded struct {

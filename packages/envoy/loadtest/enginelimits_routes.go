@@ -150,6 +150,32 @@ func (r *elRun) routeUpload(ctx context.Context, owner, name, content string) (s
 	return uploaded.Artifact.ID, uploaded.Artifact.Slug, nil
 }
 
+// elJSONFit is the generated text of at most size bytes, the longest a few tries find, whose JSON
+// request body(text) fits contracts.JSONRequestMaxBytes, the most Dispatch reads of a JSON body
+// with no limit of its own: a new issue's spec and a priority's description among them, where a
+// mebibyte of text with its escapes and the other fields does not fit.
+func elJSONFit(size int, body func(text string) any) (string, error) {
+	want := size
+	for range 4 {
+		text, err := elGenerate(want, 0)
+		if err != nil {
+			return "", err
+		}
+		encoded, err := json.Marshal(body(text))
+		if err != nil {
+			return "", err
+		}
+		if len(encoded) <= contracts.JSONRequestMaxBytes {
+			return text, nil
+		}
+		want -= len(encoded) - contracts.JSONRequestMaxBytes
+	}
+	return "", fmt.Errorf("no generated text of at most %d bytes fits a JSON body of %d bytes", size, contracts.JSONRequestMaxBytes)
+}
+
+// routeDocument seeds one issue whose spec is a generated document of exactly size bytes, uploaded
+// over the issue's small first spec, since a new issue's JSON body cannot carry a document at the
+// document limit; then the issue's fixtures, and it measures each route (routes).
 func (r *elRun) routeDocument(ctx context.Context, size, n, writeN, repeats int) error {
 	text, err := elGenerate(size, 0)
 	if err != nil {
@@ -157,7 +183,7 @@ func (r *elRun) routeDocument(ctx context.Context, size, n, writeN, repeats int)
 	}
 	name := fmt.Sprintf("routes-%d", size)
 	issue := r.request(ctx, http.MethodPost, "/api/v1/issues", "", map[string]any{
-		"project": r.project, "title": "Engine limits " + name, "spec": text,
+		"project": r.project, "title": "Engine limits " + name, "spec": "# Engine limits\n\n" + revisionToken(0) + "\n",
 		"force": true, "actor": sessionActor(elRouteSession),
 	}, nil)
 	var made struct {
@@ -168,8 +194,21 @@ func (r *elRun) routeDocument(ctx context.Context, size, n, writeN, repeats int)
 		return fmt.Errorf("create the issue of %s: %s", name, issue)
 	}
 	doc := elDocument{Name: name, Bytes: len(text), SHA256: sha256Hex([]byte(text)), Issue: made.Key, ID: made.ArtifactID}
+	_, token, err := r.text(ctx, doc.ID)
+	if err != nil {
+		return err
+	}
+	uploaded := r.replaceSpec(ctx, doc, text, token)
+	var first struct {
+		Version struct {
+			Number int `json:"number"`
+		} `json:"version"`
+	}
+	if uploaded.status/100 != 2 || json.Unmarshal(uploaded.body, &first) != nil || first.Version.Number == 0 {
+		return fmt.Errorf("upload the %d-byte spec of %s: %s", len(text), name, uploaded)
+	}
 	r.file.Documents = append(r.file.Documents, doc)
-	r.lg.Printf("%s: %d bytes on %s (%s)", name, len(text), made.Key, made.ArtifactID)
+	r.lg.Printf("%s: %d bytes on %s (%s), version %d", name, len(text), made.Key, made.ArtifactID, first.Version.Number)
 
 	var commentID string
 	for i := range elRouteComments {
@@ -224,8 +263,14 @@ func (r *elRun) routeDocument(ctx context.Context, size, n, writeN, repeats int)
 	if err != nil {
 		return err
 	}
+	description, err := elJSONFit(size, func(text string) any {
+		return map[string]any{"id": "engine-limits-" + name, "title": "Engine limits " + name, "description": text}
+	})
+	if err != nil {
+		return err
+	}
 	priority := r.request(ctx, http.MethodPost, "/api/v1/priorities", "person-0", map[string]any{
-		"id": "engine-limits-" + name, "title": "Engine limits " + name, "description": text,
+		"id": "engine-limits-" + name, "title": "Engine limits " + name, "description": description,
 	}, nil)
 	if priority.status/100 != 2 {
 		return fmt.Errorf("seed the priority of %s: %s", name, priority)
@@ -265,7 +310,7 @@ func (r *elRun) routeDocument(ctx context.Context, size, n, writeN, repeats int)
 	var version struct {
 		Number int `json:"number"`
 	}
-	if snapshot.status/100 != 2 || json.Unmarshal(snapshot.body, &version) != nil || version.Number < 2 {
+	if snapshot.status/100 != 2 || json.Unmarshal(snapshot.body, &version) != nil || version.Number <= first.Version.Number {
 		return fmt.Errorf("seed the second version of %s: %s", name, snapshot)
 	}
 	spec := r.request(ctx, http.MethodGet, "/api/v1/artifacts/"+doc.ID, "", nil, nil)
@@ -313,7 +358,7 @@ func (r *elRun) routeDocument(ctx context.Context, size, n, writeN, repeats int)
 		{"GET /api/v1/whoami", "", get("/api/v1/whoami", "", nil)},
 		{"GET /api/v1/artifacts/{id}/text", "", get("/api/v1/artifacts/"+doc.ID+"/text", "", nil)},
 		{"GET /api/v1/issues/{key}/coverage", "", get(issuePath+"/coverage", "", nil)},
-		{"GET /api/v1/artifacts/{id}/versions/{number}", "Dispatch-Trees", get("/api/v1/artifacts/"+doc.ID+"/versions/1", "person-0", trees)},
+		{"GET /api/v1/artifacts/{id}/versions/{number}", "Dispatch-Trees", get("/api/v1/artifacts/"+doc.ID+"/versions/"+strconv.Itoa(first.Version.Number), "person-0", trees)},
 		{"GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}", "Dispatch-Trees", get(issuePath+"/artifacts/"+artifact.Slug+"/versions/"+strconv.Itoa(version.Number), "person-0", trees)},
 		{"GET /api/v1/priorities", "Dispatch-Trees", get("/api/v1/priorities", "person-0", trees)},
 		{"GET /api/v1/search", "q=engine", get("/api/v1/search?q=engine", "person-0", trees)},
@@ -323,7 +368,7 @@ func (r *elRun) routeDocument(ctx context.Context, size, n, writeN, repeats int)
 		{"GET /api/v1/search/results", "q=engine", get("/api/v1/search/results?q=engine", "person-0", trees)},
 		{"GET /api/v1/projects/{key}/artifacts/{slug}/blocks", "", get("/api/v1/projects/"+r.project+"/artifacts/"+guideSlug+"/blocks", "", nil)},
 		{"GET /api/v1/schema/blocks", "", get("/api/v1/schema/blocks", "", nil)},
-		{"GET /api/v1/artifacts/{id}/changes", "from=1,to=latest", get("/api/v1/artifacts/"+doc.ID+"/changes?from=1&to="+strconv.Itoa(version.Number), "", nil)},
+		{"GET /api/v1/artifacts/{id}/changes", "from the upload to the latest", get("/api/v1/artifacts/"+doc.ID+"/changes?from="+strconv.Itoa(first.Version.Number)+"&to="+strconv.Itoa(version.Number), "", nil)},
 		{"GET /api/v1/me/replies", "Dispatch-Trees", get("/api/v1/me/replies", "person-0", trees)},
 		{"GET /api/v1/inbox", "Dispatch-Trees", get("/api/v1/inbox", "person-0", trees)},
 		{"GET /api/v1/issues/{key}/asks", "Dispatch-Trees", get(issuePath+"/asks", "person-0", trees)},
@@ -359,7 +404,15 @@ func (r *elRun) routeDocument(ctx context.Context, size, n, writeN, repeats int)
 	} else {
 		r.lg.Printf("%s: the question map answered %d with no ETag, so its 304 is not driven", name, tagged.status)
 	}
-	return r.routeWrites(ctx, doc, text, commentID, directSent.ID, guideID, writeN, repeats)
+	// The longest child title the writes send stands in for each, so every child's body fits.
+	childSpec, err := elJSONFit(size, func(text string) any {
+		return map[string]any{"project": r.project, "title": fmt.Sprintf("Engine limits %s child %d", doc.Name, writeN*repeats+1),
+			"spec": text, "force": true, "actor": sessionActor(elRouteSession)}
+	})
+	if err != nil {
+		return err
+	}
+	return r.routeWrites(ctx, doc, text, childSpec, commentID, directSent.ID, guideID, writeN, repeats)
 }
 
 // routeCost measures route's first request alone, then its repeats batches of n.
