@@ -46,11 +46,14 @@ type StoredMisread struct {
 }
 
 // StoredVerdict is the upload-equivalent verdict on an edit's stored text.
-// Block identifies the refused block, and Excused lists differences already present.
+// Block identifies the refused block, and Excused lists differences already present. Read is the
+// whole read the judgement made of the text, where the parser read it and nothing was refused, so
+// the block index of the version that stores those bytes need not read them again.
 type StoredVerdict struct {
 	Refusal error
 	Block   string
 	Excused []StoredMisread
+	Read    *VersionRead
 }
 
 // RefuseMisreadStored judges markdown, the text an edit will store as after, as an upload of it is
@@ -71,7 +74,7 @@ func RefuseMisreadStored(before *Node, previous string, after *Node, markdown st
 	case refused != nil:
 		return refusedStoredVerdict(before, previous, after, refused)
 	case reading.difference == "":
-		return StoredVerdict{}, nil
+		return StoredVerdict{Read: reading.read.Read}, nil
 	}
 	known, err := storedMisreadsOf(before, previous)
 	if err != nil {
@@ -89,6 +92,9 @@ func RefuseMisreadStored(before *Node, previous string, after *Node, markdown st
 	}
 	if len(reading.found) == 0 {
 		verdict.Refusal = refuseMisread(reading.misread(), nil, nil)
+	}
+	if verdict.Refusal == nil {
+		verdict.Read = reading.read.Read
 	}
 	return verdict, nil
 }
@@ -130,7 +136,8 @@ func refusedStoredVerdict(before *Node, previous string, after *Node, refused er
 	if err != nil {
 		return StoredVerdict{}, err
 	}
-	verdict.Excused = append(parts, verdict.Excused...)
+	// The read is of the rest's rendering, not of the stored text, which the parser refuses.
+	verdict.Excused, verdict.Read = append(parts, verdict.Excused...), nil
 	return verdict, nil
 }
 

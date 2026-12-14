@@ -44,7 +44,7 @@ func CarryRows(ctx context.Context, q store.Queryer, index BlockIndex, artifactI
 			}
 			source = &indexedSource{version: version - 1, markdown: stored}
 		}
-		if source.whole() == nil {
+		if read, _ := source.whole(); read == nil {
 			return carried, nil
 		}
 		claims := rowClaims(index.blocks)
@@ -202,7 +202,7 @@ func (c *carriedPlaces) held(id string) (int, bool) {
 // refuses the markdown. A row whose place the read does not list is left out, as not carried.
 func (c *CarriedRows) places() *carriedPlaces {
 	source := &indexedSource{version: c.Version, markdown: c.Markdown}
-	read := source.whole()
+	read, _ := source.whole()
 	if read == nil {
 		return nil
 	}
@@ -236,7 +236,7 @@ func carriedBefore(carried *CarriedRows, index BlockIndex, version int) (*carrie
 func (b *BlockIndexing) carriedReadings(carried *carriedPlaces, source *indexedSource, nodes []model.ArtifactBlock, moved []int, answers []blockReading) {
 	var then, now *pmdoc.VersionRead
 	if carried.source != nil {
-		then, now = carried.source.whole(), source.whole()
+		then, now = b.read(carried.source), b.read(source)
 	}
 	if then == nil || now == nil {
 		b.readings.Unknown += len(moved)
