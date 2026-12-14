@@ -1431,7 +1431,7 @@ func doneNotServed(key string, check *record.ProductionCheck, retro *record.RunR
 
 // finishedTaskCompletion is the 409 HANDOFF_NOT_CURRENT_PHASE refusal of role's completion of
 // task of issue, a task of a plan of several tasks whose state is done or left while its issue runs
-// its other tasks: the code of a completion of no phase that runs (intake.NotCurrentPhase), in
+// its other tasks: the code the workflow core gives a completion of no phase that runs, in
 // words that name the task and why no phase of it is open, as a finished task's refusal of an act
 // names them (intake.FinishedTask).
 func finishedTaskCompletion(role claim.Role, issue, task string, state record.TaskState) *intake.Refusal {

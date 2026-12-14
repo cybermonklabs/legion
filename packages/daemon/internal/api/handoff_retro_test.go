@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -444,7 +445,7 @@ func TestAnUnratedCompletionAfterARetroReportWaitsForTheSameRunsReturnedPhaseTas
 	} else {
 		var failure Failure
 		decodeInto(t, recorder, &failure)
-		if failure.Code != intake.StaleEntryCode || !strings.HasSuffix(failure.Error, intake.StaleEntryInstruction) {
+		if failure.Code != "HANDOFF_STALE_ENTRY" || !strings.HasSuffix(failure.Error, coreworkflow.StaleEntryInstruction) {
 			t.Errorf("the unrated implementing completion's refusal = %+v, want HANDOFF_STALE_ENTRY", failure)
 		}
 	}
