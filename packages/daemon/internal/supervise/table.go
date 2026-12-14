@@ -3144,6 +3144,7 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 	// ended in an error keeps the task owed, under the id it holds now when the take-back's write
 	// did not land, and a send of it still in flight is still the only word on that send.
 	m.ranTask = m.claim.Pending.ID
+	m.raiseBranchStart(ctx)
 	again := m.claim.EndedWork.SentAgain == m.ranTask
 	if again {
 		m.claim.EndedWork.SentAgain = ""

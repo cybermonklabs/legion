@@ -29,7 +29,7 @@ var ErrPromptRefused = errors.New("runtime: the agent refused the prompt")
 // It is a sentinel of its own rather than one more unnamed uncharged failure because the
 // supervisor's log is where an operator diagnoses a send that never lands: reported as a transport
 // loss, it sends the operator to the cluster's wiring while the daemon's store is what failed.
-var ErrBranchStartMarkUnavailable = errors.New("runtime: the issue's mark of its start at the branch could not be read or written")
+var ErrBranchStartMarkUnavailable = errors.New("runtime: the issue's mark of its start at the branch could not be read")
 
 // ErrNoAnswer is a request whose reply did not arrive within that request's reply deadline. The
 // deadline counts from the request's start, so it also covers the wait for the stream's writer and

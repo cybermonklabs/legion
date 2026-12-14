@@ -387,8 +387,9 @@ type Delivery struct {
 // (Delivery.StartAt): the branch and its base (runtime.StartAt). A Bookmark of "" is no start.
 // Carried is whether a prompt of this task that carried the start command was acknowledged
 // (keepCarried). Every later send of the task carries the command again, though the issue's mark
-// may stand by then: a turn of the task that began and ended in a provider's error, or a
-// confirmation a let-go took back, may have left the command unread.
+// may stand by then: a turn of another role's task of the generation may have raised it, while a
+// turn of this task that ended in a provider's error, or a confirmation a let-go took back, may
+// have left the command unread here.
 type StartAt struct {
 	runtime.StartAt
 	Carried bool `json:"carried,omitempty"`
@@ -2505,9 +2506,9 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 // (runtime.OutcomeBranchStartMarkUnavailable), and the next send reads again. The send raises no
 // mark: Oh My Pi can acknowledge a prompt and then run no turn of it, and a task retired or
 // replaced before any turn of it ran would leave a mark standing that no role read, so the mark is
-// raised where a turn of a task whose acknowledged prompt carried the command begins
-// (raiseBranchStart). A task whose acknowledged prompt carried the command carries it at every
-// later send (StartAt.Carried) and reads no mark.
+// raised where a turn of a task whose acknowledged prompt carried the command begins and nothing
+// can take that turn back (raiseBranchStart). A task whose acknowledged prompt carried the
+// command carries it at every later send (StartAt.Carried) and reads no mark.
 //
 // The news of the approved design this prompt carries is the pending delivery's own (d.News, as
 // sendPending's render and currentWorkingCopy left it), and nothing keeps a second copy of it:
@@ -2649,16 +2650,23 @@ func (m *Machine) branchStarted(ctx context.Context, c Claim, d Delivery) (bool,
 }
 
 // raiseBranchStart raises the issue's mark to the pending task's generation
-// (Deps.MarkBranchStarted) where a turn of the task began and an acknowledged prompt of it carried
-// the command that starts the working copy at the branch, whichever of the two came second
-// (confirmCarrying, keepCarried): from then on the role has read the command. It runs in the
-// decision, under the claim-write bound (bounded), as the claim's own writes do. A failure fails
-// nothing, since the turn runs: it is logged with the store's words, and a later task of the
-// generation, which reads no mark, carries the command again, which moves nothing in a working
-// copy already at the branch (workspace.StartAtBranch). Nil writes no mark.
+// (Deps.MarkBranchStarted) where an acknowledged prompt of the task carried the command that starts
+// the working copy at the branch and a turn of the task began that nothing can take back: from then
+// on the role has read the command. A confirmation that rests on a send still unanswered, or on the
+// question a restart left, may be a turn of another input's, which the send's busy answer or the
+// doubt's timer takes back (turnAnswers, confirmByQuestion), and a mark raised on it would stand
+// with no role having read the command. So such a turn raises nothing until the prompt's own result
+// shows the task's turn ran (promptResulted). The confirmation of a turn that starts after the
+// acknowledgement raises it (confirmCarrying), before the claim's write, since the turn began
+// whether or not the row says so. It runs in the decision, under the claim-write bound (bounded),
+// as the claim's own writes do. A failure fails nothing, since the turn runs: it is logged with the
+// store's words, and a later task of the generation, which reads no mark, carries the command
+// again, which moves nothing in a working copy already at the branch (workspace.StartAtBranch). Nil
+// writes no mark.
 func (m *Machine) raiseBranchStart(ctx context.Context) {
 	p := m.claim.Pending
-	if m.deps.MarkBranchStarted == nil || p == nil || !p.StartAt.Carried || p.ConfirmedAt.IsZero() {
+	if m.deps.MarkBranchStarted == nil || p == nil || !p.StartAt.Carried || p.ConfirmedAt.IsZero() ||
+		m.sendUnanswered() || m.restoredDoubtStands() {
 		return
 	}
 	c, d := m.current(), *p
@@ -2751,11 +2759,11 @@ func (m *Machine) confirmCarrying(ctx context.Context, news []byte) error {
 		m.log.Info("supervise: a turn took the prompt that told the agent what its relaunch ended",
 			"delivery", p.ID, "cause", e.Cause, "ended", e.Generation)
 	}
+	m.raiseBranchStart(ctx)
 	method := m.pendingWriteMethod()
 	if err := m.saved(m.claimWriteFailed(method, m.putClaimAndPending(ctx))); err != nil {
 		return err
 	}
-	m.raiseBranchStart(ctx)
 	if m.deps.TaskConfirmed != nil {
 		m.deps.TaskConfirmed(m.current())
 	}

@@ -406,6 +406,105 @@ func TestATaskInThePlaceOfACarriedTaskNoTurnReadCarriesTheStartCommand(t *testin
 	}
 }
 
+// turnDuringCarryingSend sends plan task a, which carries the start command, holds its prompt at
+// the door, and starts a turn while the send is in flight, which the machine takes for a's. Then
+// the prompt is acknowledged. It answers the harness and a's delivery id.
+func turnDuringCarryingSend(t *testing.T, mark *branchMark) (*harness, string) {
+	t.Helper()
+	h := markedHarness(t, queuedClaim(), mark)
+	gated := newGatedConn()
+	h.conns.Register(testToken, gated)
+	if err := h.m.Handle(h.ctx, RequestDeliver{Claim: testToken, Task: "implement plan task a", Phase: phase.Implementing, Generation: 6,
+		Entry: 1, PlanTask: "a", StartAt: nextChangeAt}); err != nil {
+		t.Fatal(err)
+	}
+	id := waitFor(t, "the send of plan task a", gated.entered)
+	if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: testToken}); err != nil {
+		t.Fatal(err)
+	}
+	if p := h.claimOf(h.m).Pending; p == nil || p.ConfirmedAt.IsZero() || p.StartAt.Carried {
+		t.Fatalf("pending after the turn's start = %+v, want a confirmed in flight, not yet carried", p)
+	}
+	h.conns.Register(testToken, h.conn)
+	gated.release <- struct{}{}
+	h.settle(h.m)
+	if sent := gated.Prompts(); len(sent) != 1 || !opensWith(sent[0].Message, startCommand) {
+		t.Fatalf("the first send was %+v, want plan task a with its start command", sent)
+	}
+	if len(mark.writes) != 0 {
+		t.Fatalf("the mark was written %v at the acknowledgement, want no write: the turn may be another input's", mark.writes)
+	}
+	return h, id
+}
+
+// A turn that starts while the carrying send is in flight may be another input's: Oh My Pi can
+// answer the prompt busy, and that answer takes the confirmation back. Such a turn raises no mark,
+// so a task that takes the carrying task's place then carries the command itself.
+func TestATurnOfAnotherInputDuringTheCarryingSendRaisesNoMark(t *testing.T) {
+	mark := &branchMark{}
+	h, id := turnDuringCarryingSend(t, mark)
+
+	h.conn.SetStreaming(true)
+	if err := h.m.Handle(h.ctx, StreamPromptResult{Claim: testToken, DeliveryID: id, AgentInvoked: false,
+		Code: shimwire.CodeSessionBusy, Outcome: runtime.OutcomeAgentBusy}); err != nil {
+		t.Fatal(err)
+	}
+	h.settle(h.m)
+	if p := h.claimOf(h.m).Pending; p == nil || !p.StartAt.Carried || !p.ConfirmedAt.IsZero() || p.PlanTask != "a" {
+		t.Fatalf("pending after the busy result = %+v, want plan task a carried and unconfirmed", p)
+	}
+	h.must(RequestDeliver{Claim: testToken, Task: "implement plan task b", Phase: phase.Implementing, Generation: 6,
+		Entry: 2, PlanTask: "b", StartAt: nextChangeAt})
+	if p := h.pending(); p.PlanTask != "b" {
+		t.Fatalf("pending after the newer start = %+v, want plan task b in a's place", p)
+	}
+	h.conn.SetStreaming(false)
+	h.mustQuiet(StreamTurnEnd{Claim: testToken})
+	h.observe(runtime.Alive)
+
+	prompts := h.prompts()
+	if len(prompts) == 0 {
+		t.Fatal("nothing was sent after the turn's end, want plan task b")
+	}
+	if last := prompts[len(prompts)-1]; !strings.HasSuffix(last.Message, "implement plan task b") || !opensWith(last.Message, startCommand) {
+		t.Fatalf("plan task b went as %q, want it to open with %s: no turn of a ran", last.Message, startCommand)
+	}
+	if len(mark.writes) != 0 {
+		t.Fatalf("the mark was written %v, want no write: no turn of a task that carried the command ran", mark.writes)
+	}
+}
+
+// A turn that started before the carrying prompt's acknowledgement is the task's once the prompt's
+// own result says Oh My Pi ran it, and that result raises the mark.
+func TestATurnThatBeganBeforeTheAcknowledgementRaisesTheMarkAtThePromptsResult(t *testing.T) {
+	mark := &branchMark{}
+	h, id := turnDuringCarryingSend(t, mark)
+
+	h.must(StreamPromptResult{Claim: testToken, DeliveryID: id, AgentInvoked: true, Status: "completed"})
+
+	if !slices.Equal(mark.writes, []int{0}) || mark.generation != 6 {
+		t.Fatalf("the mark was written %v and stands at generation %d, want one write at the prompt's result, at generation 6",
+			mark.writes, mark.generation)
+	}
+}
+
+// A turn of the carrying task raises the mark though the store did not take the confirmation's
+// claim write: the turn began whether or not the row says so.
+func TestAMarkIsRaisedThoughTheConfirmationsWriteFailed(t *testing.T) {
+	mark := &branchMark{}
+	h := markedHarness(t, queuedClaim(), mark)
+	h.must(nextChangeTask())
+	h.store.fail("PutDelivery", brokenConnection())
+	if err := h.handle(StreamTurnStart{Claim: testToken}); err == nil {
+		t.Fatal("the confirmation whose write failed returned no error")
+	}
+	h.store.fail("PutDelivery", nil)
+	if !slices.Equal(mark.writes, []int{1}) || mark.generation != 6 {
+		t.Fatalf("the mark was written %v and stands at generation %d, want one write at the turn's start, at generation 6",
+			mark.writes, mark.generation)
+	}
+}
+
 // A relaunch decided while the prompt that carried the start command is in flight keeps the task,
 // and the task goes to the new process with the command, though a turn of another task of the
 // generation raised the issue's mark meanwhile: no agent ran the prompt that carried it.

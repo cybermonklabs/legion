@@ -709,9 +709,9 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 
 	// Item 5: the change runs to its merge, and the production check of that merge opens. The
 	// change's next worker, the implementer, takes its task with no second start of the working
-	// copy at the branch: the planner's send carried it and raised the issue's mark to generation 2
-	// (supervise's Deps.MarkBranchStarted), so the implementer's start, written after the mark,
-	// names no place, and its task names no `legion working-copy`.
+	// copy at the branch: the planner's send carried it, and the planner's turn raised the issue's
+	// mark to generation 2 (supervise's Deps.MarkBranchStarted), so the implementer's start,
+	// written after the mark, names no place, and its task names no `legion working-copy`.
 	implementer := r.worker(claim.RoleImplementer)
 	if task := r.taskOf(implementer); strings.Contains(task.Message, "legion working-copy") {
 		t.Fatalf("the task of %s names a start of the working copy once %s's send carried it: %q", implementer.token, planner.token, task.Message)

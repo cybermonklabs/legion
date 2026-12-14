@@ -855,8 +855,8 @@ func withChangeReasons(reason string, carried []record.Defect) string {
 // is no head to move the working copy past, and the change's roles start as any start does, on the
 // branch the branch row makes at the default branch where GitHub holds none and leaves where it
 // stands otherwise (record.IssueBranchOf, which names no From then). Every start of a phase worker
-// reads it until a task of the issue's generation was sent carrying the start at the branch
-// (started).
+// reads it until a turn began of a task of the issue's generation whose prompt carried the start
+// at the branch (started).
 func nextChangeStartAt(issue record.Issue) *record.StartAt {
 	if !record.OnNextChange(issue) || !issue.NextChangeStart.Merged() {
 		return nil

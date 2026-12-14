@@ -4036,11 +4036,11 @@ func (w *workflowRuntime) sessionStoreFault(c supervise.Claim, detail string) {
 		intake.SessionStoreFault{Issue: c.Issue, Role: c.Role, Detail: detail}, "apply a session store fault", false)
 }
 
-// branchStarted reads whether the issue's mark that a task of its generation was sent carrying the
-// start of the working copy at its branch stands at d's generation (supervise's Deps.BranchStarted,
-// record.Issue.BranchStartedGeneration): the send of a task of a next change written before that
-// send reads it, and carries no start where it stands, since another task of the generation
-// carried it and a worker may have worked in the working copy since. It reads in its own
+// branchStarted reads whether the issue's mark that a turn began of a task of its generation whose
+// acknowledged prompt carried the start of the working copy at its branch stands at d's generation
+// (supervise's Deps.BranchStarted, record.Issue.BranchStartedGeneration): the send of a task of a
+// next change written before that turn reads it, and carries no start where it stands, since
+// another role read the start and may have worked in the working copy since. It reads in its own
 // transaction under ctx, the machine's claim-write bound.
 // A claim of the controller, which works no checkout, and one of no issue read no mark and answer
 // false; so does an issue with no record.
