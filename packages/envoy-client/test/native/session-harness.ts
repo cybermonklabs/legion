@@ -393,7 +393,6 @@ export interface SessionStart {
   readonly random?: RandomBytes;
 }
 
-
 /** The options `startSession` starts `user`'s session with: the cluster, the driven clock and
  *  `start.token`, TOKEN unless given. The connection options are the ones a host gives: the
  *  servers and the context's credentials, with no inbox prefix, which the library sets itself. */

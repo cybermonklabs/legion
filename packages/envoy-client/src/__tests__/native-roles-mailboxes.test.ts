@@ -67,7 +67,7 @@ function said(decisions: readonly RoleDecision[]): string[] {
       }
       case "drop":
         return `drop ${decision.reason}`;
-      case "read":
+      default:
         return `read after ${decision.request.position}${decision.delayed ? " delayed" : ""}`;
     }
   });

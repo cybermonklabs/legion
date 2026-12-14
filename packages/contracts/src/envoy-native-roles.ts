@@ -3,7 +3,11 @@ import { utf8Bytes } from "./dispatch-text-rules";
 import { CATCHUP_LIMITS } from "./envoy-catchup";
 import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import { ENVOY_PRESENCE_LIMITS } from "./envoy-native-records";
-import { isNativeSessionId, roleMailboxSubject, underSessionContext } from "./envoy-native-subjects";
+import {
+  isNativeSessionId,
+  roleMailboxSubject,
+  underSessionContext,
+} from "./envoy-native-subjects";
 import { isWellFormedText, isWholeNumber, readNativeJson } from "./envoy-native-text";
 
 /**

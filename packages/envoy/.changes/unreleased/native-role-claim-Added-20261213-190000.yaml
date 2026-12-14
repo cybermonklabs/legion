@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  Shared role-claim request and answer readers in listenerwire, generated from the contracts and
-  checked against the TypeScript reader's vectors. A granted claim keeps each project's handled
-  position separate from its expiry floor; integral JSON decimal and exponent spellings decode by
-  value rather than being rejected by their spelling.
-time: 2026-12-13T19:00:00Z
-custom:
-  Issue: pr9105

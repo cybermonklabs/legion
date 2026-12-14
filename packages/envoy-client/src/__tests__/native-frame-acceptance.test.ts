@@ -14,7 +14,6 @@ import {
   activate,
   CTX,
   catchupFrame,
-  envelope,
   IDENTITY_I,
   IDENTITY_N,
   IDENTITY_Y,

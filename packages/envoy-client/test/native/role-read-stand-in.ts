@@ -80,7 +80,9 @@ export async function roleReadStandIn(options: RoleReadStandInOptions): Promise<
       }
       const decoded = decodeFrame(item.headers);
       if (!decoded.ok) {
-        throw new Error(`the role history holds a refused frame: ${JSON.stringify(decoded.refusal)}`);
+        throw new Error(
+          `the role history holds a refused frame: ${JSON.stringify(decoded.refusal)}`
+        );
       }
       const { subject, sequence, stored_at_ns: storedAtNs } = decoded.value;
       const frame = buildServiceFrame({

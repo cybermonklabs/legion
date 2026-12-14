@@ -378,18 +378,19 @@ describe.skipIf(!nativeClusterEnabled)("the native session's role retention case
       "the empty claim refuses the mailbox",
       () => run.session.counters().frames.unreadable_mailbox > dropped
     );
-    expect(
-      run.log.filter((handed) => handed.item === "copy").map((handed) => handed.key)
-    ).toEqual([c20.digest]);
+    expect(run.log.filter((handed) => handed.item === "copy").map((handed) => handed.key)).toEqual([
+      c20.digest,
+    ]);
     hold(run.session, standIn);
     await standIn.sendFrame(c30.sequence);
     await until(
       "the refreshed claim's receipt",
       () => run.session.counters().receipts.completed === 2
     );
-    expect(
-      run.log.filter((handed) => handed.item === "copy").map((handed) => handed.key)
-    ).toEqual([c20.digest, c30.digest]);
+    expect(run.log.filter((handed) => handed.item === "copy").map((handed) => handed.key)).toEqual([
+      c20.digest,
+      c30.digest,
+    ]);
   });
 
   test("(1) copy 30, whose predecessor 20 expired, waits while role catch-up answers an expired gap for 20; the gap reaches the host before 30, and receipt 30 is sent again after its retry, before receipt 40", async () => {
