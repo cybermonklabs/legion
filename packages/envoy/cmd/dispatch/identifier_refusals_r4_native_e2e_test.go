@@ -1001,7 +1001,7 @@ func r4NativeCaseScalarsControls(t *testing.T, h *identifierRefusalsHarness) {
 			"topics":     []string{"notifications.agent." + key},
 			"updated_at": time.Now().UnixMilli(),
 		})
-		ans, obsAns := r4NativeListenerCallObserved(t, s.DirectHTTP, http.MethodGet, s.Listener.url("/v1/interests/"+key), idRefListenerAPIToken, nil)
+		ans, obsAns := r4NativeListenerCallObserved(t, s.Pool, s.DirectHTTP, http.MethodGet, s.Listener.url("/v1/interests/"+key), idRefListenerAPIToken, nil)
 		lines := r4NativeLogInterestLines(key)
 		logs := mark.collect(t, lines[:1], lines...)
 		logs.readRevisions(t, s, key)
@@ -1157,8 +1157,8 @@ func r4NativeCaseDecodedInterest(t *testing.T, h *identifierRefusalsHarness) {
 		start := time.Now().UTC()
 		var out decObs
 		var intObs, regObs, unsubObs identifierObservedAnswer
-		out.intAns, intObs = r4NativeListenerCallObserved(t, s.DirectHTTP, http.MethodGet, s.Listener.url("/v1/interests/"+sid), idRefListenerAPIToken, nil)
-		out.regAns, regObs = r4NativeListenerCallObserved(t, s.DirectHTTP, http.MethodGet, s.Listener.url("/v1/registry/"+sid), idRefListenerAPIToken, nil)
+		out.intAns, intObs = r4NativeListenerCallObserved(t, s.Pool, s.DirectHTTP, http.MethodGet, s.Listener.url("/v1/interests/"+sid), idRefListenerAPIToken, nil)
+		out.regAns, regObs = r4NativeListenerCallObserved(t, s.Pool, s.DirectHTTP, http.MethodGet, s.Listener.url("/v1/registry/"+sid), idRefListenerAPIToken, nil)
 		out.unsubAns, unsubObs, out.unsubLogs = r4NativeSendObserved(t, s, identifierBuiltRequest{
 			Method:     http.MethodDelete,
 			Path:       "/api/v1/issues/" + issueKey + "/subscribers/" + sid,
@@ -1345,8 +1345,8 @@ func r4NativeCaseLayoutGeneration(t *testing.T, h *identifierRefusalsHarness) {
 		var out genObs
 		var intObs, regObs, unsubObs identifierObservedAnswer
 		out.manifestBefore = r4NativeGetKVBytes(t, s.Probes.NATSJetStream, "envoy_interests", sid)
-		out.intAns, intObs = r4NativeListenerCallObserved(t, s.DirectHTTP, http.MethodGet, s.Listener.url("/v1/interests/"+sid), idRefListenerAPIToken, nil)
-		out.regAns, regObs = r4NativeListenerCallObserved(t, s.DirectHTTP, http.MethodGet, s.Listener.url("/v1/registry/"+sid), idRefListenerAPIToken, nil)
+		out.intAns, intObs = r4NativeListenerCallObserved(t, s.Pool, s.DirectHTTP, http.MethodGet, s.Listener.url("/v1/interests/"+sid), idRefListenerAPIToken, nil)
+		out.regAns, regObs = r4NativeListenerCallObserved(t, s.Pool, s.DirectHTTP, http.MethodGet, s.Listener.url("/v1/registry/"+sid), idRefListenerAPIToken, nil)
 		out.unsubAns, unsubObs, out.logs = r4NativeSendObserved(t, s, identifierBuiltRequest{
 			Method:     http.MethodDelete,
 			Path:       "/api/v1/issues/" + issueKey + "/subscribers/" + sid,
@@ -1554,8 +1554,8 @@ func r4NativeCaseLayoutChecksum(t *testing.T, h *identifierRefusalsHarness) {
 		beforeProxyCalls := len(s.Probes.ListenerProxy.calls)
 		s.Probes.ListenerProxy.mu.Unlock()
 
-		intAns, intObs := r4NativeListenerCallObserved(t, s.DirectHTTP, http.MethodGet, s.Listener.url("/v1/interests/"+sid), idRefListenerAPIToken, nil)
-		regAns, regObs := r4NativeListenerCallObserved(t, s.DirectHTTP, http.MethodGet, s.Listener.url("/v1/registry/"+sid), idRefListenerAPIToken, nil)
+		intAns, intObs := r4NativeListenerCallObserved(t, s.Pool, s.DirectHTTP, http.MethodGet, s.Listener.url("/v1/interests/"+sid), idRefListenerAPIToken, nil)
+		regAns, regObs := r4NativeListenerCallObserved(t, s.Pool, s.DirectHTTP, http.MethodGet, s.Listener.url("/v1/registry/"+sid), idRefListenerAPIToken, nil)
 		unsubAns, unsubObs, unsubLogs := r4NativeSendObserved(t, s, identifierBuiltRequest{
 			Method:     http.MethodDelete,
 			Path:       "/api/v1/issues/" + issueKey + "/subscribers/" + sid,
@@ -1765,13 +1765,13 @@ func r4NativeCaseDeliveryModeTitle(t *testing.T, h *identifierRefusalsHarness) {
 		mark := r4NativeLogMarkOf(s)
 		start := time.Now().UTC()
 		var unadvObs, unreadObs identifierObservedAnswer
-		unadv, unadvObs = r4NativeListenerCallObserved(t, s.DirectHTTP, http.MethodPost, s.Listener.url("/v1/messages/send"), dispatchBearer, map[string]any{
+		unadv, unadvObs = r4NativeListenerCallObserved(t, s.Pool, s.DirectHTTP, http.MethodPost, s.Listener.url("/v1/messages/send"), dispatchBearer, map[string]any{
 			"source":         "dispatch",
 			"target_session": sid,
 			"message":        "unadvertised delivery mode probe",
 			"payload":        `{"delivery":{"mode":"steer"}}`,
 		})
-		unread, unreadObs = r4NativeListenerCallObserved(t, s.DirectHTTP, http.MethodPost, s.Listener.url("/v1/messages/send"), dispatchBearer, map[string]any{
+		unread, unreadObs = r4NativeListenerCallObserved(t, s.Pool, s.DirectHTTP, http.MethodPost, s.Listener.url("/v1/messages/send"), dispatchBearer, map[string]any{
 			"source":         "dispatch",
 			"target_session": sid,
 			"message":        "unreadable delivery mode probe",
@@ -1994,7 +1994,7 @@ func r4NativeSlotDReadForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 			"claimed_at":          time.Now().UnixMilli(),
 			"previous_session_id": "",
 		})
-		roleAns, roleObs := r4NativeListenerCallObserved(t, s.DirectHTTP, http.MethodGet, s.Listener.url("/v1/roles/"+roleName+"?include=unresponsive"), idRefListenerAPIToken, nil)
+		roleAns, roleObs := r4NativeListenerCallObserved(t, s.Pool, s.DirectHTTP, http.MethodGet, s.Listener.url("/v1/roles/"+roleName+"?include=unresponsive"), idRefListenerAPIToken, nil)
 		claimRev := r4NativeRoleClaimRevision(t, s.Probes.NATSJetStream, roleName)
 		resolveErr, msgErr, receiptErr, readCopyErr, attempts := r4NativePostMentionAndMessage(
 			t, h, s, issueKey, "role:"+roleName, "aside", "slotd-read")
@@ -2125,14 +2125,14 @@ func r4NativeSlotDPublishForm(t *testing.T, h *identifierRefusalsHarness, form r
 		// Record the empirical native-capture finding: source:"dispatch" with keep:false
 		// (and no dispatch_post / keep_for) is refused 400 first at cmd/listener/api.go:1769.
 		var dispObs, envObs identifierObservedAnswer
-		keepFalseDispatch, dispObs = r4NativeListenerCallObserved(t, s.DirectHTTP, http.MethodPost, s.Listener.url("/v1/messages/publish"), dispatchBearer, map[string]any{
+		keepFalseDispatch, dispObs = r4NativeListenerCallObserved(t, s.Pool, s.DirectHTTP, http.MethodPost, s.Listener.url("/v1/messages/publish"), dispatchBearer, map[string]any{
 			"source":  "dispatch",
 			"topic":   "notifications.role." + roleName,
 			"message": "slot D publish keep:false dispatch",
 			"keep":    &keepFalse,
 		})
 		// source:"envoy" with keep:false passes source validation and reaches refuseRoleHolder -> roleHolderRefusal.
-		keepFalseEnvoy, envObs = r4NativeListenerCallObserved(t, s.DirectHTTP, http.MethodPost, s.Listener.url("/v1/messages/publish"), idRefListenerAPIToken, map[string]any{
+		keepFalseEnvoy, envObs = r4NativeListenerCallObserved(t, s.Pool, s.DirectHTTP, http.MethodPost, s.Listener.url("/v1/messages/publish"), idRefListenerAPIToken, map[string]any{
 			"source":  "envoy",
 			"topic":   "notifications.role." + roleName,
 			"message": "slot D publish keep:false envoy",
@@ -2372,7 +2372,7 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 			"claimed_at":          time.Now().UnixMilli(),
 			"previous_session_id": "",
 		})
-		ans, obsAns := r4NativeListenerCallObserved(t, s.DirectHTTP, http.MethodPost, s.Listener.url("/v1/messages/send"), dispatchBearer, map[string]any{
+		ans, obsAns := r4NativeListenerCallObserved(t, s.Pool, s.DirectHTTP, http.MethodPost, s.Listener.url("/v1/messages/send"), dispatchBearer, map[string]any{
 			"source":         "dispatch",
 			"target_session": "r4-slotd-gone-target",
 			"role":           roleName,
@@ -2497,8 +2497,11 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 						t.Errorf("%s decode role-marked send request: %v", role, err)
 						return false
 					}
-					answer, observed := r4NativeListenerCallObserved(t, eph.Stack.DirectHTTP, r.Method, eph.Stack.Listener.url(r.URL.RequestURI()), dispatchBearer, body)
-					nativeRefusal = observed
+					// Dispatch makes this listener call itself, mid-delivery, on a handler goroutine
+					// that can take no snapshot; the compared request's window is the retry's below.
+					callStart := time.Now().UTC()
+					answer := r4NativeListenerCall(t, eph.Stack.DirectHTTP, r.Method, eph.Stack.Listener.url(r.URL.RequestURI()), dispatchBearer, body)
+					nativeRefusal = r4NativeObservedFromAnswer(r.Method, answer, nil, identifierTimeWindow{Start: callStart, End: time.Now().UTC()}, "")
 					for name, values := range answer.header {
 						w.Header()[name] = values
 					}
@@ -2755,7 +2758,7 @@ func r4NativeTargetReadRegistryForm(t *testing.T, h *identifierRefusalsHarness, 
 		var nativeObs identifierObservedAnswer
 		// A read made while the listener's client still reads as connected answers at once (a 404, or the in-memory refusal of a key the bucket cannot hold) instead of waiting on the reconnect; the listener runs several bus clients, so one disconnect line does not prove the registry's client saw the cut, and such an answer is a lost race to read again.
 		r4NativeWaitUntil(t, 30*time.Second, role+" native registry read on a reconnecting listener", func() bool {
-			nativeAns, nativeObs = r4NativeListenerCallObserved(t, client, http.MethodGet, eph.Stack.Listener.url("/v1/registry/"+url.PathEscape(badID)+"?include=unresponsive"), idRefListenerAPIToken, nil)
+			nativeAns, nativeObs = r4NativeListenerCallObserved(t, eph.Stack.Pool, client, http.MethodGet, eph.Stack.Listener.url("/v1/registry/"+url.PathEscape(badID)+"?include=unresponsive"), idRefListenerAPIToken, nil)
 			return nativeAns.status == http.StatusServiceUnavailable
 		})
 
@@ -2915,7 +2918,7 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 			mark := r4NativeLogMarkOf(eph.Stack)
 			// Cut after the two role-claim reads complete so RefreshFromLeader starts on a reconnecting connection.
 			fired := natsProxy.ArmCutAfter(makeClaimMatcher(roleName), 2)
-			lastAns, lastObs = r4NativeListenerCallObserved(t, client, http.MethodPost, lst.url("/v1/messages/send"), dispatchBearer, map[string]any{
+			lastAns, lastObs = r4NativeListenerCallObserved(t, eph.Stack.Pool, client, http.MethodPost, lst.url("/v1/messages/send"), dispatchBearer, map[string]any{
 				"source":         "dispatch",
 				"target_session": "r4-d06-old-target",
 				"role":           roleName,

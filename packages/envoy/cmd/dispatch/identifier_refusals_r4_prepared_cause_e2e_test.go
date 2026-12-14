@@ -192,8 +192,9 @@ var r4PreparedCauseAtStart = map[githubreads.Read]string{
 // process, and starts the process again so the loop runs one pass as it starts and none after it
 // within the case (r4PreparedCauseEnv's hour-long intervals). A pass records its lease period
 // served, and a pass at start skips a served period without reading GitHub, so the served period
-// is forgotten first.
-func r4PreparedCauseRestart(t *testing.T, obs *r4Observation, prefix string, stack *r4PreparedStack, family githubreads.Read) {
+// is forgotten first. It answers the pass's R4 window, opened once the period is forgotten, for the
+// case to close once it has waited for the pass.
+func r4PreparedCauseRestart(t *testing.T, obs *r4Observation, prefix string, stack *r4PreparedStack, family githubreads.Read) *identifierR4Window {
 	t.Helper()
 	r4PreparedObserveCauseLog(obs, prefix, stack.Process, family)
 	if _, err := stack.Pool.Exec(context.Background(), `delete from duty_passes where lease like $1`, r4PreparedCauseLease[family]+"%"); err != nil {
@@ -203,7 +204,9 @@ func r4PreparedCauseRestart(t *testing.T, obs *r4Observation, prefix string, sta
 	if setting := r4PreparedCauseAtStart[family]; setting != "" {
 		env = map[string]string{setting: "1"}
 	}
+	window := beginR4Window(t, stack.Pool, stack.Role+" "+string(family)+" pass")
 	stack.restart(t, env)
+	return window
 }
 
 // r4PreparedAwaitCauseLine waits until the stack's process has written family's line holding
@@ -522,11 +525,12 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 		// process's lines are taken as the next one starts. The process that boots runs no pass.
 		outgoing := string(runModes[0]) + "|boot|"
 		var observeCursor func(string)
+		var window *identifierR4Window
 		if family == githubreads.WebhookRedelivery {
 			// The cursor's restart, with NATS, is the first mode's process: its sweep runs at
 			// start.
 			r4PreparedObserveCauseLog(obs, outgoing, stack.Process, family)
-			observeCursor = r4PreparedSeedRedeliveryCursor(t, obs, stack, cursorAt)
+			observeCursor, window = r4PreparedSeedRedeliveryCursor(t, obs, stack, cursorAt)
 		}
 		written := map[r4PreparedCauseBodyMode]bool{}
 		var prevAt time.Time
@@ -534,13 +538,14 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 			prior := r4PreparedCauseLastError(t, stack, family)
 			if index > 0 || family != githubreads.WebhookRedelivery {
 				gh.setMode(mode)
-				r4PreparedCauseRestart(t, obs, outgoing, stack, family)
+				window = r4PreparedCauseRestart(t, obs, outgoing, stack, family)
 			}
 			prefix := string(mode) + "|"
 			outgoing = prefix
 			dbCause, healthCause, raw, at := r4PreparedAwaitCause(t, stack, gh, family, prevAt)
 			prevAt = at
 			r4PreparedAwaitCauseLine(t, stack, family, mode)
+			r4ObserveWindow(obs, prefix+"pass", window.end(t))
 			if stored := r4PreparedCauseLastError(t, stack, family); stored != nil && (prior == nil || *stored != *prior) {
 				written[mode] = true
 			}
@@ -709,7 +714,8 @@ func r4PreparedRunCauseRetry(t *testing.T, h *identifierRefusalsHarness, kind st
 		case "shutdown":
 			gh.setOverride("graphql", &r4PreparedReconcileOverride{Block: true})
 		}
-		identifierObservePass(t, obs, "", r4PreparedRestartReconcile(t, stack, gh))
+		pass, window := r4PreparedRestartReconcileWindowed(t, stack, gh)
+		identifierObservePass(t, obs, "", pass)
 		var got outcome
 		if kind == "shutdown" {
 			select {
@@ -732,6 +738,7 @@ func r4PreparedRunCauseRetry(t *testing.T, h *identifierRefusalsHarness, kind st
 			})
 			r4PreparedObserveDeliveryPassLog(t, obs, "", stack)
 		}
+		r4ObserveWindow(obs, "pass", window.end(t))
 		_, got.lastError = r4PreparedReadDeliveryFreshness(t, stack)
 		_, _, got.cause, _ = r4PreparedReadDeliveryCause(t, stack)
 		got.target = gh.targetOf("graphql")
@@ -829,22 +836,24 @@ func r4PreparedRunCauseShutdown(t *testing.T, h *identifierRefusalsHarness, fami
 		// process's lines are taken as the next one starts.
 		outgoing := "boot|"
 		var observeCursor func(string)
+		var failedWindow *identifierR4Window
 		if family == githubreads.WebhookRedelivery {
 			// The cursor's restart, with NATS, runs the sweep that fails before the cut one.
 			r4PreparedObserveCauseLog(obs, outgoing, stack.Process, family)
-			observeCursor = r4PreparedSeedRedeliveryCursor(t, obs, stack, cursorAt)
+			observeCursor, failedWindow = r4PreparedSeedRedeliveryCursor(t, obs, stack, cursorAt)
 			outgoing = "failed|"
 		}
 		if family == githubreads.ArchitectureImport {
-			r4PreparedCauseRestart(t, obs, outgoing, stack, family)
+			failedWindow = r4PreparedCauseRestart(t, obs, outgoing, stack, family)
 			outgoing = "failed|"
 		}
 		if outgoing == "failed|" {
 			r4PreparedAwaitCause(t, stack, gh, family, time.Time{})
 			r4PreparedAwaitCauseLine(t, stack, family, r4PreparedCauseShortLoneCR)
+			r4ObserveWindow(obs, "failed pass", failedWindow.end(t))
 		}
 		gh.setBlock(r4PreparedCauseReadPaths[family])
-		r4PreparedCauseRestart(t, obs, outgoing, stack, family)
+		cutWindow := r4PreparedCauseRestart(t, obs, outgoing, stack, family)
 		select {
 		case <-gh.blocked:
 		case <-time.After(r4PreparedWait):
@@ -857,6 +866,7 @@ func r4PreparedRunCauseShutdown(t *testing.T, h *identifierRefusalsHarness, fami
 		r4PreparedObserveCauseLog(obs, "cut|", stack.Process, family)
 		stack.Process.Terminate(t)
 		stack.Process.WaitExit(t, "stop "+role.Name+" during its "+string(family)+" read")
+		r4ObserveWindow(obs, "cut pass", cutWindow.end(t))
 		at, succeeded, cause, found := r4PreparedReadCause(t, stack, string(family))
 		if found != beforeFound || !at.Equal(beforeAt) || succeeded != beforeSucceeded || cause != beforeCause {
 			t.Errorf("%s cause/%s/shutdown: a pass this process's shutdown cut short recorded an attempt (found %t -> %t, at %s -> %s, succeeded %t -> %t)",
@@ -899,7 +909,10 @@ func r4PreparedRunCauseShutdown(t *testing.T, h *identifierRefusalsHarness, fami
 	r4PreparedCompare(t, "cause/"+string(family)+"/shutdown", wObs, nil, bObs, hObs, wToB, bToH)
 }
 
-func r4PreparedSeedRedeliveryCursor(t *testing.T, obs *r4Observation, stack *r4PreparedStack, at time.Time) func(string) {
+// r4PreparedSeedRedeliveryCursor writes the native redelivery cursor and starts the process again
+// with NATS, whose sweep runs at start. It answers the read of the cursor the case makes after each
+// pass, and the R4 window of that first sweep, opened before the restart.
+func r4PreparedSeedRedeliveryCursor(t *testing.T, obs *r4Observation, stack *r4PreparedStack, at time.Time) (func(string), *identifierR4Window) {
 	t.Helper()
 	if !stack.noNATS {
 		t.Fatal("redelivery cursor must be written before the NATS-enabled process starts")
@@ -935,8 +948,9 @@ func r4PreparedSeedRedeliveryCursor(t *testing.T, obs *r4Observation, stack *r4P
 	}
 	observe("seed|")
 	stack.noNATS = false
+	window := beginR4Window(t, stack.Pool, stack.Role+" redelivery sweep")
 	stack.restart(t, nil)
-	return observe
+	return observe, window
 }
 
 func TestPreparedFamilyLogsRejectChangedLines(t *testing.T) {

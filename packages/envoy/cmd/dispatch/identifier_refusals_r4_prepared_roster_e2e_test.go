@@ -260,7 +260,9 @@ func r4PreparedRosterAdmission(status int, body []byte) map[string]any {
 }
 
 func (r *r4PreparedRosterRun) register(s *r4PreparedStack, label, id string, fields map[string]any) {
+	window := beginR4Window(r.t, s.Pool, r.obs.Role+" native registration")
 	ans := r4PreparedTryRegister(r.t, s, id, fields)
+	r4ObserveWindow(r.obs, "register:"+label, window.end(r.t))
 	r4PreparedObserveRow(r.obs, "admission", "register:"+label, r4PreparedRosterAdmission(ans.status, ans.body))
 	r4PreparedEvidence(r.t, []string{"D24"}, fmt.Sprintf("role=%s native registration %s status=%d code=%s", r.obs.Role, label, ans.status, ans.code()))
 	if ans.status == http.StatusOK {
@@ -269,9 +271,11 @@ func (r *r4PreparedRosterRun) register(s *r4PreparedStack, label, id string, fie
 }
 
 func (r *r4PreparedRosterRun) claim(s *r4PreparedStack, label, sessionID, role string) {
+	window := beginR4Window(r.t, s.Pool, r.obs.Role+" native role claim")
 	ans := doHTTPRequest(r.t, s.DirectHTTP, http.MethodPost, s.Listener.url("/v1/roles/set"), "",
 		http.Header{"Authorization": {"Bearer " + idRefListenerAPIToken}, "Content-Type": {"application/json"}},
 		r4PreparedJSON(r.t, map[string]any{"session_id": sessionID, "role": role}))
+	r4ObserveWindow(r.obs, "role:"+label, window.end(r.t))
 	r4PreparedObserveRow(r.obs, "admission", "role:"+label, r4PreparedRosterAdmission(ans.status, ans.body))
 	r4PreparedEvidence(r.t, []string{"D24"}, fmt.Sprintf("role=%s native role claim %s status=%d code=%s", r.obs.Role, label, ans.status, ans.code()))
 }
@@ -334,8 +338,10 @@ func (r *r4PreparedRosterRun) machineListener(s *r4PreparedStack, binary string)
 		"topics": []string{"notifications.agent." + sessionID}, "capabilities": []string{"aside"},
 		"delivery": map[string]bool{"consumer": true},
 	}
+	window := beginR4Window(r.t, s.Pool, r.obs.Role+" machine-id registration")
 	ans := doHTTPRequest(r.t, s.DirectHTTP, http.MethodPost, proc.url("/v1/interests/subscribe"), "",
 		http.Header{"Authorization": {"Bearer " + idRefListenerAPIToken}}, r4PreparedJSON(r.t, body))
+	r4ObserveWindow(r.obs, "register:"+sessionID, window.end(r.t))
 	r4PreparedObserveRow(r.obs, "admission", "register:"+sessionID, r4PreparedRosterAdmission(ans.status, ans.body))
 	if ans.status == http.StatusOK {
 		r.admitted = append(r.admitted, sessionID)
@@ -346,20 +352,24 @@ func (r *r4PreparedRosterRun) read(step string, s *r4PreparedStack, path string)
 	r.t.Helper()
 	before := r.hook.reads.Load()
 	win := identifierTimeWindow{Start: time.Now()}
-	ans := s.call(r.t, credPersonalPerson, http.MethodGet, path, "", nil)
+	ans, effects := s.windowedCall(r.t, credPersonalPerson, http.MethodGet, path, "", nil)
 	win.End = time.Now()
 	r4PreparedObserveAnswer(r.obs, step, http.MethodGet, ans, win)
+	r4ObserveWindow(r.obs, step, effects)
 	r.obs.Probes[step+"|listener_session_reads"] = r.hook.reads.Load() - before
 	return ans
 }
 
-// async starts one agents read whose answer the case collects once done closes.
-func (r *r4PreparedRosterRun) async(step string, s *r4PreparedStack, path string, ctx context.Context) <-chan struct{} {
-	done := make(chan struct{})
+// async starts one agents read whose answer the case collects once done closes, and opens its R4
+// window; the case closes the window with end once the read and every write the case waits for
+// after it are done, and the window's rows go on the read's answer.
+func (r *r4PreparedRosterRun) async(step string, s *r4PreparedStack, path string, ctx context.Context) (done <-chan struct{}, end func()) {
+	closed := make(chan struct{})
 	req := r4PreparedRequest(r.t, s, http.MethodGet, path).WithContext(ctx)
+	window := beginR4Window(r.t, s.Pool, r.obs.Role+" held agents read")
 	win := identifierTimeWindow{Start: time.Now()}
 	go func() {
-		defer close(done)
+		defer close(closed)
 		resp, err := s.DirectHTTP.Do(req)
 		if err != nil {
 			r4PreparedObserveAnswer(r.obs, step, http.MethodGet, httpAnswer{}, identifierTimeWindow{Start: win.Start, End: time.Now()})
@@ -369,7 +379,7 @@ func (r *r4PreparedRosterRun) async(step string, s *r4PreparedStack, path string
 		body, _ := io.ReadAll(resp.Body)
 		r4PreparedObserveAnswer(r.obs, step, http.MethodGet, httpAnswer{status: resp.StatusCode, header: resp.Header, body: body}, identifierTimeWindow{Start: win.Start, End: time.Now()})
 	}()
-	return done
+	return closed, func() { r4ObserveWindow(r.obs, step, window.end(r.t)) }
 }
 
 func (r *r4PreparedRosterRun) rows(table string, s *r4PreparedStack) {
@@ -756,7 +766,7 @@ func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, w
 	case "drain":
 		held, release := hook.holdAll()
 		defer release()
-		done := run.async("drain|v1", a, "/api/v1/agents", ctx)
+		done, end := run.async("drain|v1", a, "/api/v1/agents", ctx)
 		<-held
 		// The read's shared fetch is held; the drain asks the listener on the read's own request,
 		// which this hook no longer holds.
@@ -765,13 +775,14 @@ func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, w
 		<-done
 		release()
 		a.Process.WaitExit(t, "roster drain stop")
+		end()
 	case "late-loser":
 		second := r4PreparedStart(t, h, role, r4PreparedStackOptions{Peer: a, Label: "roster-winner"})
 		defer second.stop(t)
 		processes["winner"] = second
 		held, release := hook.holdFirstAnswered(a.Probes.ListenerProxy.URL())
 		defer release()
-		done := run.async("late|v1", a, "/api/v1/agents", ctx)
+		done, end := run.async("late|v1", a, "/api/v1/agents", ctx)
 		<-held
 		for _, session := range sessions {
 			if session.late {
@@ -783,11 +794,12 @@ func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, w
 		run.reads("winner", second)
 		release()
 		<-done
+		end()
 		run.rows("late|route_roster", a)
 	case "winner-read-failure":
 		held, release := hook.holdAll()
 		defer release()
-		done := run.async("candidate|v1", a, "/api/v1/agents", ctx)
+		done, end := run.async("candidate|v1", a, "/api/v1/agents", ctx)
 		<-held
 		// A newer row whose one session cannot decode: the held fetch loses the sent_at race, and
 		// its read of that winner fails, so it serves its own candidate.
@@ -800,6 +812,7 @@ func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, w
 		}
 		release()
 		<-done
+		end()
 		run.rows("candidate|route_roster", a)
 	case "store-failure":
 		if _, err := a.Pool.Exec(ctx, `
@@ -854,7 +867,7 @@ func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, w
 	case "cancel":
 		held, release := hook.holdAll()
 		cancelCtx, cancel := context.WithCancel(ctx)
-		done := run.async("cancelled|v1", a, "/api/v1/agents", cancelCtx)
+		done, end := run.async("cancelled|v1", a, "/api/v1/agents", cancelCtx)
 		<-held
 		cancel()
 		<-done
@@ -864,18 +877,20 @@ func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, w
 			_ = a.Pool.QueryRow(ctx, `select exists (select 1 from route_roster)`).Scan(&stored)
 			return "no stored roster", stored
 		})
-		// The cancelled read has no answer of its own to compare.
+		// The cancelled read has no answer of its own to compare; its window's rows are compared.
 		delete(obs.Answers, "cancelled|v1")
+		end()
 		run.rows("cancelled|route_roster", a)
 		run.reads("after", a)
 	case "lifetime":
 		held, release := hook.holdAll()
-		done := run.async("lifetime|v1", a, "/api/v1/agents", ctx)
+		done, end := run.async("lifetime|v1", a, "/api/v1/agents", ctx)
 		<-held
 		a.Process.Terminate(t)
 		release()
 		<-done
 		a.Process.WaitExit(t, "roster lifetime stop")
+		end()
 		run.rows("lifetime|route_roster", a)
 	case "transient-subscriber":
 		run.reads("fetch", a)

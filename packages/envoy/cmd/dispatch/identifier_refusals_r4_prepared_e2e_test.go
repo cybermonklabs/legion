@@ -125,12 +125,13 @@ func r4PreparedObserveLog(obs *r4Observation, name string, lines []string) int {
 }
 
 // r4PreparedOnly is obs with only the entries whose names begin with prefix, so the W run of a
-// case, which takes only the forms a W observation is asked for, meets the same part of B's.
+// case, which takes only the forms a W observation is asked for, meets the same part of B's. A
+// request's window answer (r4ObserveWindow) goes with its request's name.
 func r4PreparedOnly(obs *r4Observation, prefix string) *r4Observation {
 	out := &r4Observation{Role: obs.Role, Answers: map[string]identifierObservedAnswer{}, Tables: map[string][]r4TableRow{},
 		Logs: map[string][]r4LogEntry{}, Probes: map[string]int64{}, Window: obs.Window}
 	for name, answer := range obs.Answers {
-		if strings.HasPrefix(name, prefix) {
+		if strings.HasPrefix(strings.TrimPrefix(name, "window:"), prefix) {
 			out.Answers[name] = answer
 		}
 	}
@@ -718,6 +719,23 @@ func (s *r4PreparedStack) restart(t *testing.T, env map[string]string) {
 func (s *r4PreparedStack) call(t *testing.T, kind identifierCredentialKind, method, path, body string, extra http.Header) httpAnswer {
 	t.Helper()
 	return doHTTPRequest(t, s.DirectHTTP, method, s.Process.url(path), idRefCanonicalHost, s.callHeader(t, kind, method, path, extra), body)
+}
+
+// windowedCall is call inside an R4 request window on the stack's database (identifierR4Window): the
+// answer, and every row the request changed, for the case to observe beside it (r4ObserveWindow).
+func (s *r4PreparedStack) windowedCall(t *testing.T, kind identifierCredentialKind, method, path, body string, extra http.Header) (httpAnswer, *identifierRequestEffectDelta) {
+	t.Helper()
+	window := beginR4Window(t, s.Pool, s.Role+" "+method)
+	answer := s.call(t, kind, method, path, body, extra)
+	return answer, window.end(t)
+}
+
+// windowedCallExchanged is callExchanged inside an R4 request window, as windowedCall is call.
+func (s *r4PreparedStack) windowedCallExchanged(t *testing.T, kind identifierCredentialKind, method, path, body string, extra http.Header) (httpAnswer, *identifierWitnessedExchange, map[string]identifierClockValue, *identifierRequestEffectDelta) {
+	t.Helper()
+	window := beginR4Window(t, s.Pool, s.Role+" "+method)
+	answer, exchange, clocks := s.callExchanged(t, kind, method, path, body, extra)
+	return answer, exchange, clocks, window.end(t)
 }
 
 // callExchanged is call with the witness of each mapped clock value its answer can carry and the

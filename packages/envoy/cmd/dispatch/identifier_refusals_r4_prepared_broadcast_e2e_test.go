@@ -125,9 +125,10 @@ func r4PreparedSendBroadcast(t *testing.T, obs *r4Observation, name string, s *r
 		header.Set("Prefer", prefer)
 	}
 	win := identifierTimeWindow{Start: time.Now()}
-	answer := s.call(t, credPersonalPerson, http.MethodPost, "/api/"+version+"/broadcasts", body, header)
+	answer, effects := s.windowedCall(t, credPersonalPerson, http.MethodPost, "/api/"+version+"/broadcasts", body, header)
 	win.End = time.Now()
 	r4PreparedObserveAnswer(obs, name, http.MethodPost, answer, win)
+	r4ObserveWindow(obs, name, effects)
 	return answer
 }
 

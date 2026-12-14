@@ -13,7 +13,9 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,7 +27,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -107,6 +108,7 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 			failure := &r4PreparedReconcileOverride{Status: http.StatusOK, Body: r4PreparedGraphQLErrorBody(r4PreparedCRAtCutMessage(prefixLen, tag))}
 			var conn *gws.Conn
 			var listen *pgx.Conn
+			var passWindow *identifierR4Window
 			if name == "last-error-notification" {
 				var err error
 				listen, err = pgx.Connect(context.Background(), stack.DatabaseURL)
@@ -118,13 +120,17 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 					t.Fatalf("%s LISTEN delivery_freshness: %v", role.Name, err)
 				}
 				gh.setOverride("graphql", failure)
-				identifierObservePass(t, out.obs, "", r4PreparedRestartReconcile(t, stack, gh))
+				pass, window := r4PreparedRestartReconcileWindowed(t, stack, gh)
+				passWindow = window
+				identifierObservePass(t, out.obs, "", pass)
 			} else {
 				// The pass is held at its search read until the live socket on its process holds
 				// its snapshot, so the hub hears the pass's own write.
 				failure.Block = true
 				gh.setOverride("graphql", failure)
-				identifierObservePass(t, out.obs, "", r4PreparedRestartReconcile(t, stack, gh))
+				pass, window := r4PreparedRestartReconcileWindowed(t, stack, gh)
+				passWindow = window
+				identifierObservePass(t, out.obs, "", pass)
 				select {
 				case <-gh.blocked:
 				case <-time.After(r4PreparedWait):
@@ -135,6 +141,7 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 				gh.release("graphql")
 			}
 			out.stored = r4PreparedAwaitLastErrorContaining(t, stack, tag)
+			r4ObserveWindow(out.obs, "pass", passWindow.end(t))
 			var raw []byte
 			if name == "last-error-notification" {
 				out.transient, raw = r4PreparedAwaitFreshnessNotification(t, listen, tag)
@@ -159,15 +166,17 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 				Status: http.StatusOK,
 				Body:   r4PreparedGraphQLErrorBody(tag + "A\rB"),
 			})
-			identifierObservePass(t, out.obs, "", r4PreparedRestartReconcile(t, stack, gh))
+			pass, window := r4PreparedRestartReconcileWindowed(t, stack, gh)
+			identifierObservePass(t, out.obs, "", pass)
 			out.stored = r4PreparedAwaitLastErrorContaining(t, stack, tag)
+			r4ObserveWindow(out.obs, "pass", window.end(t))
 			r4PreparedAssertFreshnessCopies(t, stack, out.stored)
 			for _, path := range []string{
 				"/api/v2/settings/delivery", "/api/v2/delivery/timeline",
 				"/api/v2/delivery/measures", "/api/v2/delivery/pipeline",
 			} {
 				win := identifierTimeWindow{Start: time.Now()}
-				answer, exchange, clocks := stack.callExchanged(t, credPersonalPerson, http.MethodGet, path, "", nil)
+				answer, exchange, clocks, effects := stack.windowedCallExchanged(t, credPersonalPerson, http.MethodGet, path, "", nil)
 				win.End = time.Now()
 				if answer.status != http.StatusOK {
 					t.Fatalf("%s copies read status=%d", role.Name, answer.status)
@@ -177,6 +186,7 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 				witnessed.Clocks = clocks
 				witnessed.Exchange = exchange
 				out.obs.Answers[path] = witnessed
+				r4ObserveWindow(out.obs, path, effects)
 				if path == "/api/v2/delivery/timeline" || path == "/api/v2/delivery/measures" {
 					windows := []string{"$.window"}
 					computedAt := "$.computed_at"
@@ -199,7 +209,8 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 				Status: http.StatusOK,
 				Body:   r4PreparedGraphQLErrorBody(tag + "A\rB"),
 			})
-			identifierObservePass(t, out.obs, "", r4PreparedRestartReconcile(t, stack, gh))
+			pass, window := r4PreparedRestartReconcileWindowed(t, stack, gh)
+			identifierObservePass(t, out.obs, "", pass)
 			out.stored = r4PreparedAwaitLastErrorContaining(t, stack, tag)
 			r4PreparedPoll(t, role.Name+" delivery_reconcile cause holding "+tag, r4PreparedWait, func() (string, bool) {
 				_, succeeded, cause, found := r4PreparedReadDeliveryCause(t, stack)
@@ -209,6 +220,7 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 				}
 				return fmt.Sprintf("found=%t succeeded=%t", found, succeeded), false
 			})
+			r4ObserveWindow(out.obs, "pass", window.end(t))
 			answer := stack.Process.readHealthz(t, context.Background())
 			if entry, ok := answer.reads["delivery_reconcile"]; ok && entry.Cause != nil {
 				out.health = *entry.Cause
@@ -1261,9 +1273,10 @@ func r4PreparedHistoryReads(t *testing.T, name string, fixture *r4PreparedHistor
 	read := r4PreparedHistoryRead{seqs: map[string]map[string]string{}, etags: map[string]string{}}
 	get := func(answerName, path string) httpAnswer {
 		win := identifierTimeWindow{Start: time.Now()}
-		ans := s.call(t, credPersonalPerson, http.MethodGet, path, "", nil)
+		ans, effects := s.windowedCall(t, credPersonalPerson, http.MethodGet, path, "", nil)
 		win.End = time.Now()
 		r4PreparedObserveAnswer(obs, answerName, http.MethodGet, ans, win)
+		r4ObserveWindow(obs, answerName, effects)
 		return ans
 	}
 	sortedIDs := func(events map[int64]string) []int64 {
@@ -1274,15 +1287,18 @@ func r4PreparedHistoryReads(t *testing.T, name string, fixture *r4PreparedHistor
 	switch name {
 	case "deliveries":
 		// The route's ETag stands on the list's basis as it read it, which the read itself moves
-		// nothing of; a basis that moved during the read is no input to bind.
-		basis := r4PreparedReadCommentListBasis(t, s, fixture.issueKey)
+		// nothing of; a basis that moved during the read is no input to bind. Each reader's tag is
+		// its own build's (r4PreparedCommentListDerivationOf).
+		derivation := r4PreparedCommentListDerivationOf(t, s.Input.DispatchCommit)
+		basis := r4PreparedReadCommentListBasis(t, s, fixture.issueKey, derivation)
 		get("comments", "/api/v1/issues/"+url.PathEscape(fixture.issueKey)+"/comments")
-		if after := r4PreparedReadCommentListBasis(t, s, fixture.issueKey); after != basis {
+		if after := r4PreparedReadCommentListBasis(t, s, fixture.issueKey, derivation); after != basis {
 			t.Errorf("%s historical/deliveries: the comment list's basis moved during its read (%+v, then %+v)", s.Role, basis, after)
 		} else {
-			read.etags["comments"] = r4PreparedCommentListETag(fixture.issueKey, basis, s.Health.Commit)
+			read.etags["comments"] = r4PreparedCommentListETag(fixture.issueKey, basis, s.Health.Commit, derivation)
 		}
 	case "live":
+		window := beginR4Window(t, s.Pool, s.Role+" historical live")
 		conn := r4PreparedOpenEventsLive(t, s)
 		want := map[int64]string{}
 		for _, variant := range fixture.variants {
@@ -1315,6 +1331,7 @@ func r4PreparedHistoryReads(t *testing.T, name string, fixture *r4PreparedHistor
 			seen++
 			r4PreparedObserveAnswer(obs, answerName, "WS", httpAnswer{status: http.StatusOK, body: raw}, identifierTimeWindow{Start: win.Start, End: time.Now()})
 		}
+		r4ObserveWindow(obs, "live", window.end(t))
 		catalog := r4PreparedArchCatalog(t, s, r4PreparedHistoryTables...)
 		for id, answerName := range want {
 			event := catalog.find("events", map[string]any{"id": json.Number(strconv.FormatInt(id, 10))})
@@ -1345,16 +1362,19 @@ func r4PreparedHistoryReads(t *testing.T, name string, fixture *r4PreparedHistor
 			}
 		case "success-replay":
 			win := identifierTimeWindow{Start: time.Now()}
-			ans := s.call(t, credPersonalPerson, http.MethodPost, "/api/v1/agents/"+url.PathEscape(variant.sessionID)+"/messages",
+			ans, effects := s.windowedCall(t, credPersonalPerson, http.MethodPost, "/api/v1/agents/"+url.PathEscape(variant.sessionID)+"/messages",
 				r4PreparedJSON(t, map[string]any{"body": "R4 historical message " + variant.name, "delivery": "steer"}),
 				http.Header{"Idempotency-Key": {variant.idemKey}})
 			win.End = time.Now()
 			r4PreparedObserveAnswer(obs, prefix, http.MethodPost, ans, win)
+			r4ObserveWindow(obs, prefix, effects)
 		case "audit":
 			cmd := exec.Command(s.Input.DispatchBin, "delivery-audit", "trace", "--comment", variant.commentID)
 			cmd.Env = []string{"DATABASE_URL=" + s.DatabaseURL, "HOME=" + t.TempDir()}
 			win := identifierTimeWindow{Start: time.Now()}
+			window := beginR4Window(t, s.Pool, s.Role+" historical audit")
 			output, err := cmd.Output()
+			effects := window.end(t)
 			win.End = time.Now()
 			status := http.StatusOK
 			if err != nil {
@@ -1365,6 +1385,7 @@ func r4PreparedHistoryReads(t *testing.T, name string, fixture *r4PreparedHistor
 			if !parsed {
 				t.Errorf("%s historical/audit %s: delivery-audit wrote no CSV of results (%s)", s.Role, variant.name, r4PreparedShape(string(output)))
 				r4PreparedObserveAnswer(obs, prefix, "CLI", httpAnswer{status: status, body: output}, win)
+				r4ObserveWindow(obs, prefix, effects)
 				continue
 			}
 			body, err := json.Marshal(map[string]any{"results": results})
@@ -1372,6 +1393,7 @@ func r4PreparedHistoryReads(t *testing.T, name string, fixture *r4PreparedHistor
 				t.Fatal(err)
 			}
 			r4PreparedObserveAnswer(obs, prefix, "CLI", httpAnswer{status: status, body: body}, win)
+			r4ObserveWindow(obs, prefix, effects)
 			read.seqs[prefix] = r4PreparedHistoryAuditSources(t, obs, prefix, s, variant, results)
 		}
 	}
@@ -1450,7 +1472,10 @@ const r4PreparedCommentListStorageSQL = `coalesce((
 	) as storage
 ), '')`
 
-func r4PreparedReadCommentListBasis(t *testing.T, s *r4PreparedStack, issueKey string) r4PreparedCommentListBasis {
+// r4PreparedReadCommentListBasis reads issueKey's comment list basis on s as the build of derivation
+// reads its own. An older build's list stands on its watermark, last_seq and created_at alone, so
+// only a build whose tag writes the list's storage needs that storage read.
+func r4PreparedReadCommentListBasis(t *testing.T, s *r4PreparedStack, issueKey string, derivation r4PreparedCommentListDerivation) r4PreparedCommentListBasis {
 	t.Helper()
 	var basis r4PreparedCommentListBasis
 	var created time.Time
@@ -1465,26 +1490,104 @@ func r4PreparedReadCommentListBasis(t *testing.T, s *r4PreparedStack, issueKey s
 	}
 	// An empty storage is a list the server keeps under a random stamp (commentListStamp.settle),
 	// whose tag no reading can derive.
-	if basis.storage == "" {
+	if derivation.raisedBy && basis.storage == "" {
 		t.Fatalf("%s comment list storage of %s reads empty: a comment table, trigger or function is missing or disabled", s.Role, issueKey)
 	}
 	basis.createdMicros = created.UnixMicro()
 	return basis
 }
 
-// r4PreparedCommentListETag is the ETag api answers an issue's whole comment list under when it is
-// read with no display trees and no page: commentListETag's lines over basis
-// (api/comment_queries.go:240), closed by listETag's with the display parser version and the build
-// commit of the process that answered (api/list_answers.go:276). B (main at d4ead431a7e3) and H
-// hold both functions at those lines, byte for byte, and the parser version as the constant
-// pmdoc.DisplayTreeVersion (pmdoc/display_tree_version.go:30), which this test, built from H's
-// tree, reads. Each input comes from the answering side alone, so a tag that side's function did
-// not produce from it fails the comparison.
-func r4PreparedCommentListETag(issueKey string, basis r4PreparedCommentListBasis, commit string) string {
+// The lines of an issue's whole comment list tag, each copied from the build that writes it.
+const (
+	// r4PreparedCommentListLinesOld is commentListETag's lines at W 6cece6d2
+	// (api/comment_queries.go:203) and at the historical base seed b5d25026 (:205).
+	r4PreparedCommentListLinesOld = "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nlast_seq=%d\n"
+	// r4PreparedCommentListLinesRaised is commentListETag's lines at B d4ead431 and H
+	// (api/comment_queries.go:242), which name the transaction that last raised the list and its
+	// storage.
+	r4PreparedCommentListLinesRaised = "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\n"
+	// r4PreparedListETagLines is listETag's closing lines, the same at W, the historical base seed,
+	// B and H (api/list_answers.go:265 at the first two, :277 at the others).
+	r4PreparedListETagLines = "trees=%t\nparser=%d\nbuild=%q\n"
+)
+
+// r4PreparedCommentListDerivation is how one build derives an issue's whole comment list tag: its
+// display parser version (pmdoc.DisplayTreeVersion, which its listETag writes through
+// pmdoc.DisplayTreeVersionNow) and whether its commentListETag writes the raise and storage lines.
+type r4PreparedCommentListDerivation struct {
+	parser   int
+	raisedBy bool
+}
+
+var (
+	r4PreparedCommentListDerivations sync.Map
+	r4PreparedDisplayTreeVersionRe   = regexp.MustCompile(`(?m)^const DisplayTreeVersion = ([0-9]+)$`)
+)
+
+// r4PreparedCommentListDerivationOf reads commit's derivation from that build's own source in the
+// checkout the test runs in, not from the constant this test was compiled with: its parser
+// version, and which of the two copied line formats its commentListETag writes. A source that holds
+// neither format, or a listETag that does not close with r4PreparedListETagLines, is a build whose
+// tag this test cannot derive, and fails the case.
+func r4PreparedCommentListDerivationOf(t *testing.T, commit string) r4PreparedCommentListDerivation {
+	t.Helper()
+	if known, ok := r4PreparedCommentListDerivations.Load(commit); ok {
+		return known.(r4PreparedCommentListDerivation)
+	}
+	here, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("read the test's directory: %v", err)
+	}
+	home := t.TempDir()
+	git := func(args ...string) string {
+		cmd := exec.Command("git", append([]string{"-C", here}, args...)...)
+		cmd.Dir = home
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "XDG_CONFIG_HOME=" + home, "LC_ALL=C",
+			"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ATTR_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0"}
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("read build %s's source: git %s: %v: %s", commit, strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		}
+		return string(out)
+	}
+	source := func(path string) string { return git("show", commit+":packages/envoy/internal/dispatch/"+path) }
+	match := r4PreparedDisplayTreeVersionRe.FindStringSubmatch(source("pmdoc/display_tree_version.go"))
+	if match == nil {
+		t.Fatalf("build %s's pmdoc/display_tree_version.go declares no DisplayTreeVersion constant", commit)
+	}
+	parser, err := strconv.Atoi(match[1])
+	if err != nil {
+		t.Fatalf("build %s's DisplayTreeVersion %q: %v", commit, match[1], err)
+	}
+	queries := source("api/comment_queries.go")
+	old, raised := strings.Contains(queries, strconv.Quote(r4PreparedCommentListLinesOld)), strings.Contains(queries, strconv.Quote(r4PreparedCommentListLinesRaised))
+	if old == raised {
+		t.Fatalf("build %s's commentListETag writes neither copied line format, or both (old=%t raised=%t)", commit, old, raised)
+	}
+	if !strings.Contains(source("api/list_answers.go"), strconv.Quote(r4PreparedListETagLines)) {
+		t.Fatalf("build %s's listETag does not close with the copied lines", commit)
+	}
+	derivation := r4PreparedCommentListDerivation{parser: parser, raisedBy: raised}
+	r4PreparedCommentListDerivations.Store(commit, derivation)
+	return derivation
+}
+
+// r4PreparedCommentListETag is the ETag a build of derivation answers an issue's whole comment list
+// under when it is read with no display trees and no page: its commentListETag's lines over basis,
+// closed by its listETag's with its display parser version and the build commit of the process that
+// answered. Each input comes from the answering side alone, so a tag that side's function did not
+// produce from it fails the comparison.
+func r4PreparedCommentListETag(issueKey string, basis r4PreparedCommentListBasis, commit string, derivation r4PreparedCommentListDerivation) string {
 	hash := sha256.New()
-	_, _ = fmt.Fprintf(hash, "issue=%s\ncreated=%d\nartifact=\nfilter=\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\n",
-		issueKey, basis.createdMicros, basis.watermark, basis.raisedBy, basis.epoch, basis.storage, basis.lastSeq)
-	_, _ = fmt.Fprintf(hash, "trees=false\nparser=%d\nbuild=%q\n", pmdoc.DisplayTreeVersion, commit)
+	if derivation.raisedBy {
+		_, _ = fmt.Fprintf(hash, r4PreparedCommentListLinesRaised,
+			issueKey, basis.createdMicros, "", "", basis.watermark, basis.raisedBy, basis.epoch, basis.storage, basis.lastSeq)
+	} else {
+		_, _ = fmt.Fprintf(hash, r4PreparedCommentListLinesOld, issueKey, basis.createdMicros, "", "", basis.watermark, basis.lastSeq)
+	}
+	_, _ = fmt.Fprintf(hash, r4PreparedListETagLines, false, derivation.parser, commit)
 	return `"` + hex.EncodeToString(hash.Sum(nil)) + `"`
 }
 
@@ -1948,9 +2051,12 @@ func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistor
 	refresh := identifierTimeWindow{Start: time.Now()}
 	since := len(head.Process.Output.String())
 	if name == "anchor-refresh" {
-		if edited := r4PreparedEditDocument(t, head, fixture.artifactID, map[string]any{
+		window := beginR4Window(t, head.Pool, head.Role+" anchor refresh edit")
+		edited := r4PreparedEditDocument(t, head, fixture.artifactID, map[string]any{
 			"op": "replace", "find": "brown", "with": "red",
-		}); edited.status != http.StatusOK {
+		})
+		r4ObserveWindow(obs, "anchor-refresh-edit", window.end(t))
+		if edited.status != http.StatusOK {
 			t.Fatalf("historical/anchor-refresh: edit document status=%d code=%s", edited.status, edited.code())
 		}
 	}

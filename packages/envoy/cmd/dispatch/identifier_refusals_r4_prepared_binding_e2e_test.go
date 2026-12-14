@@ -465,9 +465,15 @@ func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
 		}
 	})
 	t.Run("historical-comment-list-etag-from-its-own-basis", func(t *testing.T) {
-		// Each side's comment list carries the tag its build's commentListETag and listETag
-		// (api/comment_queries.go:240, api/list_answers.go:276) derive from that side's own issue,
-		// list basis and build commit. The bodies are equal, so the tags compare by derivation.
+		// Each side's comment list carries the tag its own build's commentListETag and listETag
+		// derive from that side's own issue, list basis, display parser version and build commit.
+		// B and H write the raise and storage lines at parser version 9; W writes the older lines at
+		// version 8, and the historical base seed the older lines at version 9
+		// (r4PreparedCommentListDerivationOf). The bodies are equal, so the tags compare by
+		// derivation.
+		raised := r4PreparedCommentListDerivation{parser: 9, raisedBy: true}
+		warning := r4PreparedCommentListDerivation{parser: 8}
+		seed := r4PreparedCommentListDerivation{parser: 9}
 		bBasis := r4PreparedCommentListBasis{watermark: 7, lastSeq: 29, createdMicros: leftTime.UnixMicro(), raisedBy: 811, epoch: leftTime.UnixMicro() - 1, storage: "0f1e"}
 		hBasis := r4PreparedCommentListBasis{watermark: 8, lastSeq: 30, createdMicros: rightTime.UnixMicro(), raisedBy: 812, epoch: rightTime.UnixMicro() - 1, storage: "1e2f"}
 		withField := func(change func(*r4PreparedCommentListBasis)) r4PreparedCommentListBasis {
@@ -476,38 +482,75 @@ func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
 			return basis
 		}
 		const bCommit, hCommit = "fd466c8eb29549598b0eaa4e26aba8b8429543ab", "74cb076fd92e74cb076fd92e74cb076fd92e74cb"
-		bTag, hTag := r4PreparedCommentListETag("R4AT-1", bBasis, bCommit), r4PreparedCommentListETag("R4AT-2", hBasis, hCommit)
+		bTag, hTag := r4PreparedCommentListETag("R4AT-1", bBasis, bCommit, raised), r4PreparedCommentListETag("R4AT-2", hBasis, hCommit, raised)
 		list := func(role, etag string) *r4Observation {
 			obs := r4PreparedNewObservation(role)
 			r4PreparedObserveAnswer(obs, "comments", http.MethodGet, httpAnswer{status: http.StatusOK, body: []byte(`[]`),
 				header: http.Header{"Content-Type": {"application/json"}, "Etag": {etag}}}, identifierTimeWindow{Start: leftTime, End: rightTime})
 			return obs
 		}
-		compareTags := func(left, right *r4Observation) identifierComparisonResult {
-			cfg := r4PreparedHistoryReadBindings(r4PreparedHistoryRead{etags: map[string]string{"comments": bTag}}, r4PreparedHistoryRead{etags: map[string]string{"comments": hTag}})
+		compareTags := func(left, right *r4Observation, leftDerived, rightDerived string) identifierComparisonResult {
+			cfg := r4PreparedHistoryReadBindings(r4PreparedHistoryRead{etags: map[string]string{"comments": leftDerived}}, r4PreparedHistoryRead{etags: map[string]string{"comments": rightDerived}})
 			if err := r4PreparedBindObservations(&cfg, left, right); err != nil {
 				return identifierComparisonResult{Differences: []string{err.Error()}}
 			}
 			return compareR4BToH(*left, *right, cfg)
 		}
-		result := compareTags(list("B comment list", bTag), list("H comment list", hTag))
-		if !result.Equal || !slices.ContainsFunc(result.Bindings, func(record identifierBindingRecord) bool { return record.Kind == "derived-etag" }) {
+		derived := func(result identifierComparisonResult) bool {
+			return result.Equal && slices.ContainsFunc(result.Bindings, func(record identifierBindingRecord) bool { return record.Kind == "derived-etag" })
+		}
+		if result := compareTags(list("B comment list", bTag), list("H comment list", hTag), bTag, hTag); !derived(result) {
 			t.Fatalf("each side's derived tag did not compare as derived: equal=%t bindings=%+v differences=%v", result.Equal, result.Bindings, result.Differences)
 		}
 		for name, etag := range map[string]string{
 			"b-tag-on-h":        bTag,
-			"other-side-basis":  r4PreparedCommentListETag("R4AT-2", bBasis, hCommit),
-			"other-raised-by":   r4PreparedCommentListETag("R4AT-2", withField(func(b *r4PreparedCommentListBasis) { b.raisedBy = bBasis.raisedBy }), hCommit),
-			"other-epoch":       r4PreparedCommentListETag("R4AT-2", withField(func(b *r4PreparedCommentListBasis) { b.epoch = bBasis.epoch }), hCommit),
-			"other-storage":     r4PreparedCommentListETag("R4AT-2", withField(func(b *r4PreparedCommentListBasis) { b.storage = bBasis.storage }), hCommit),
-			"other-side-commit": r4PreparedCommentListETag("R4AT-2", hBasis, bCommit),
-			"other-side-issue":  r4PreparedCommentListETag("R4AT-1", hBasis, hCommit),
+			"other-side-basis":  r4PreparedCommentListETag("R4AT-2", bBasis, hCommit, raised),
+			"other-raised-by":   r4PreparedCommentListETag("R4AT-2", withField(func(b *r4PreparedCommentListBasis) { b.raisedBy = bBasis.raisedBy }), hCommit, raised),
+			"other-epoch":       r4PreparedCommentListETag("R4AT-2", withField(func(b *r4PreparedCommentListBasis) { b.epoch = bBasis.epoch }), hCommit, raised),
+			"other-storage":     r4PreparedCommentListETag("R4AT-2", withField(func(b *r4PreparedCommentListBasis) { b.storage = bBasis.storage }), hCommit, raised),
+			"other-side-commit": r4PreparedCommentListETag("R4AT-2", hBasis, bCommit, raised),
+			"other-side-issue":  r4PreparedCommentListETag("R4AT-1", hBasis, hCommit, raised),
 			"weak-tag":          "W/" + hTag,
 			"not-the-function":  `"` + strings.Repeat("0", 64) + `"`,
 		} {
 			t.Run(name, func(t *testing.T) {
-				if compareTags(list("B comment list "+name, bTag), list("H comment list "+name, etag)).Equal {
+				if compareTags(list("B comment list "+name, bTag), list("H comment list "+name, etag), bTag, hTag).Equal {
 					t.Fatalf("H's comment list tag %s compared equal", etag)
+				}
+			})
+		}
+		// An older build's tag is its own derivation's: W's lines at its parser version 8, the
+		// historical base seed's older lines at version 9.
+		for _, older := range []struct {
+			name       string
+			derivation r4PreparedCommentListDerivation
+			wrong      map[string]r4PreparedCommentListDerivation
+		}{
+			{"warning", warning, map[string]r4PreparedCommentListDerivation{
+				"version-9":           {parser: 9},
+				"raised-lines":        {parser: 8, raisedBy: true},
+				"head-raised-lines-9": raised,
+			}},
+			{"historical-base-seed", seed, map[string]r4PreparedCommentListDerivation{
+				"version-8":    {parser: 8},
+				"raised-lines": raised,
+			}},
+		} {
+			t.Run(older.name, func(t *testing.T) {
+				own := r4PreparedCommentListETag("R4AT-1", bBasis, bCommit, older.derivation)
+				if result := compareTags(list(older.name+" comment list", own), list("H comment list", hTag), own, hTag); !derived(result) {
+					t.Fatalf("%s's tag of its own derivation did not compare as derived: equal=%t differences=%v", older.name, result.Equal, result.Differences)
+				}
+				for name, wrong := range older.wrong {
+					t.Run(name, func(t *testing.T) {
+						tag := r4PreparedCommentListETag("R4AT-1", bBasis, bCommit, wrong)
+						if tag == own {
+							t.Fatalf("%s: the wrong derivation answered %s's own tag", name, older.name)
+						}
+						if compareTags(list(older.name+" comment list "+name, tag), list("H comment list", hTag), own, hTag).Equal {
+							t.Fatalf("%s's comment list tag of derivation %+v compared equal", older.name, wrong)
+						}
+					})
 				}
 			})
 		}

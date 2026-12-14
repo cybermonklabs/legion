@@ -135,6 +135,36 @@ func r4NativeRunR4Family(t *testing.T, h *identifierRefusalsHarness) {
 	}
 }
 
+// r4MainControlMayChange is the set of tables a main-control form's request may change on B
+// (identifierOwnWriteProblems). An accepted request and a compat form may change the tables the
+// core declares for it (identifierDeclaredTables), which a compat form's own assertion
+// (assertCompatEffectSnapshot) narrows to its inventory effects. Any other refused request changes
+// nothing but the keyed layer's record of its own Idempotency-Key, which stores a 4xx answer as it
+// stores a 2xx (api/request_keys.go:76).
+func r4MainControlMayChange(req identifierBuiltRequest, spec identifierFormSpec, ans httpAnswer) []string {
+	switch {
+	case spec.Class == formClassCompat, ans.status >= 200 && ans.status <= 299:
+		return identifierDeclaredTables(req)
+	case req.IdempotencyKey != "":
+		return []string{"request_keys", "request_key_steps", "message_send_request_keys"}
+	}
+	return nil
+}
+
+// r4CredentialIdentities is each identity a credential carries into what the server writes: the
+// person's login, and the session a broker or shared agent token acts as.
+func r4CredentialIdentities(kind identifierCredentialKind) []string {
+	switch kind {
+	case credPersonCookie, credPersonalPerson, credPersonalRead:
+		return []string{idRefPersonEmail}
+	case credBrokerPerson:
+		return []string{idRefPersonEmail, idRefBrokerSession}
+	case credSharedAgent:
+		return []string{idRefSharedAgentSess}
+	}
+	return nil
+}
+
 func r4NativeRunMainControlFamily(t *testing.T, h *identifierRefusalsHarness) {
 	base := h.ensureBaseStack(t)
 
@@ -187,12 +217,23 @@ func r4NativeRunMainControlFamily(t *testing.T, h *identifierRefusalsHarness) {
 					if req.UserAgent == "" {
 						req.UserAgent = h.nextUserAgent("b-ctrl-" + id + "-" + form)
 					}
+					// Every table is snapshotted around B's request, which has no other side here:
+					// each changed row is judged on its own against the request and B's answer.
+					stack.quiesce(t, "B before "+id+"/"+form)
 					var before identifierEffectSnapshot
 					if spec.Class == formClassCompat {
-						stack.quiesce(t, "B before "+id+"/"+form)
 						before = captureEffectSnapshot(t, context.Background(), stack.Pool, stack.Probes, req.ExtraTables)
 					}
+					defaults, err := readColumnDefaults(context.Background(), stack.Pool)
+					if err != nil {
+						t.Fatal(err)
+					}
+					window := beginR4Window(t, stack.Pool, "B main-control "+id+"/"+form)
 					ans, _, logLines := stack.sendBuilt(t, req)
+					delta := window.end(t)
+					for _, problem := range identifierOwnWriteProblems(req, r4CredentialIdentities(req.Credential), ans, delta, r4MainControlMayChange(req, spec, ans), defaults) {
+						t.Errorf("B main-control %s/%s: %s", id, form, problem)
+					}
 					logs, err := parseDispatchLogOutput([]byte(strings.Join(logLines, "\n")))
 					if err != nil {
 						t.Fatalf("parse B main-control logs: %v", err)
@@ -331,19 +372,26 @@ func r4NativeObservedFromAnswer(method string, ans httpAnswer, te []string, win 
 	}
 }
 
-func r4NativeListenerCallObserved(t *testing.T, client *http.Client, method, targetURL, bearer string, body any) (httpAnswer, identifierObservedAnswer) {
+// r4NativeListenerCallObserved calls a listener inside an R4 request window on the Dispatch
+// database at pool, so the observed answer carries every row the call made Dispatch write.
+func r4NativeListenerCallObserved(t *testing.T, pool *pgxpool.Pool, client *http.Client, method, targetURL, bearer string, body any) (httpAnswer, identifierObservedAnswer) {
 	t.Helper()
+	window := beginR4Window(t, pool, "listener "+method)
 	start := time.Now().UTC()
 	ans := r4NativeListenerCall(t, client, method, targetURL, bearer, body)
 	end := time.Now().UTC()
-	return ans, r4NativeObservedFromAnswer(method, ans, nil, identifierTimeWindow{Start: start, End: end}, "")
+	observed := r4NativeObservedFromAnswer(method, ans, nil, identifierTimeWindow{Start: start, End: end}, "")
+	observed.RequestEffects = window.end(t)
+	return ans, observed
 }
 
 func r4NativeSendObserved(t *testing.T, s *identifierRoleStack, req identifierBuiltRequest) (httpAnswer, identifierObservedAnswer, []string) {
 	t.Helper()
+	window := beginR4Window(t, s.Pool, s.Role+" "+req.Method)
 	ans, te, win, logs, clocks := s.sendBuiltWitnessed(t, req)
 	observed := r4NativeObservedFromAnswer(req.Method, ans, te, win, s.Health.Commit)
 	observed.Clocks = clocks
+	observed.RequestEffects = window.end(t)
 	return ans, observed, logs
 }
 
