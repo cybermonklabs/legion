@@ -453,14 +453,15 @@ func TestAShutdownRightAfterTheLeaseTookTheTermOverHandsTheTermBack(t *testing.T
 // holding it (joinTerm), bounds its session relays by the joined lease's loss deadline at the
 // take, before the adopt serves the term again (adopt). So the relays stop acting on a session's
 // consumer once the lease may be lost from the join on, not only once the adopt sets the term:
-// currentTerm, which termContext and pullBound read, reports a term bounded by that lease, not
-// math.MaxInt64. The row gives the receiver its own session relays and waits for the term the
-// receive loop gives them as it begins receiving (begin), which comes after the loop stands
-// active, and requires it unbounded. It then holds the receive loop on the join's holder line
-// (leaseJoinedHolderLine), which it logs once it has bounded the relays, reads the relays' current
-// term there, and only then lets the loop go on to the adopt. That term must have the joined
-// lease's loss deadline still ahead: lease.UntilLoss answers 0 for a term the lease does not hold,
-// so a bound read from any other term fails the row as an unbounded one does.
+// currentTerm reports a term bounded by that lease, not math.MaxInt64, and termContext and
+// pullBound read the same bound (sessionRelays.fencedTerm). The row gives the receiver its own
+// session relays and waits for the term the receive loop gives them as it begins receiving
+// (begin), which comes after the loop stands active, and requires it unbounded. It then holds the
+// receive loop on the join's holder line (leaseJoinedHolderLine), which it logs once it has bounded
+// the relays, reads the relays' current term there, and only then lets the loop go on to the adopt.
+// That term must have the joined lease's loss deadline still ahead: lease.UntilLoss answers 0 for a
+// term the lease does not hold, so a bound read from any other term fails the row as an unbounded
+// one does.
 func TestALeaseTakeBoundsTheRelaysBeforeTheAdopt(t *testing.T) {
 	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	uri := testnats.URL(t)

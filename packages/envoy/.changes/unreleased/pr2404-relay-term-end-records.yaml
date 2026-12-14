@@ -43,6 +43,9 @@ body: |-
     The next holder bounds that call. After a release, the next holder waits `relayFormerSettle`
     (1 s) from its acquisition before it restarts a consumer. After a take-over by force, it
     takes the record at least `leaseMargin` (1 s) after the loss deadline of the pod before it.
+    A pod that delivered without a lease and then finds that another pod holds it ends its relays'
+    term at that standby decision, though its own context lives on: a restart that passed its
+    check before the decision sends nothing after it.
     A pod whose receive term ended also no longer forwards a session's messages. Before this
     change, its pull request could still wait at the server after the term ended. The pod then
     forwarded a message the server delivered to it, and the term's end left that message

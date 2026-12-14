@@ -180,17 +180,17 @@ func (m *sessionDelivery) deleteReaped(d *listenerDeps, relays *sessionRelays) f
 // holding the machine's lease alone (holderLoops, main.go): the sweep's and the session
 // reaper's. The deregistration's is nil, since every pod answers one and no term elects it. Just
 // before the delete the term is checked, as a relay's restart checks it just before its
-// RestartAtFloor, and the delete is sent on a context that ends with the term or at the lease's
-// loss deadline, whichever is first (sessionRelays.termContext). The lease ends a term a moment
-// before the receive loop hears it and cancels the context those loops run under, and a delete
-// sent in that moment, or once another pod may hold the lease, races that pod's own calls for
-// the session's consumer: a create its registration made before writing the session's entry,
-// which this delete's read of the bucket cannot see, and its relay's restart and pull. A term
-// that is over deletes nothing and leaves the consumer to the sweep of the pod holding the lease
-// next. A call already sent when the context ends can still land, which termContext's doc
-// bounds. The repair after a delete that went through runs on the delete's own budget and not
-// the term's: it is the registration's act (confirmRegistered), which every pod makes, and it
-// creates a consumer only for a session the bucket holds a record of.
+// RestartAtFloor, and the delete is sent on a context held to the term (sessionRelays.termContext,
+// whose doc has the rule). The lease ends a term a moment before the receive loop hears it and
+// cancels the context those loops run under, and a delete sent in that moment, or once another pod
+// may hold the lease, races that pod's own calls for the session's consumer: a create its
+// registration made before writing the session's entry, which this delete's read of the bucket
+// cannot see, and its relay's restart and pull. A term that is over deletes nothing and leaves the
+// consumer to the sweep of the pod holding the lease next. A call already sent when the context
+// ends can still land, which termContext's doc bounds. The repair after a delete that went through
+// runs on the delete's own budget and not the term's: it is the registration's act
+// (confirmRegistered), which every pod makes, and it creates a consumer only for a session the
+// bucket holds a record of.
 //
 // A listener whose NATS user may not manage session consumers deletes nothing while its refusal
 // episode stands (grantRefused): the delete would be refused, and the episode's one warning has

@@ -191,9 +191,9 @@ type listenerDeliveryHandlerConfig struct {
 	// fault.
 	takeoverFaults *takeoverFaultHooks
 	// takeoverTerm bounds each write of the takeover passes run under this configuration
-	// (takeoverWriteContext) by a receive term: it answers ctx bounded by that term's context and
-	// by the lease's loss deadline for it, and false once either has passed
-	// (sessionRelays.termContext). main.go sets it on the copy the kept lane's sweep runs on, a
+	// (takeoverWriteContext) by a receive term: it answers ctx held to the term the relays serve,
+	// and false once that term is over or its loss deadline has passed (sessionRelays.termContext,
+	// whose doc has the rule). main.go sets it on the copy the kept lane's sweep runs on, a
 	// loop of the lease holder alone (holderLoops), and on no other: the claim route's passes run
 	// on whichever pod serves the claim, with no term to end them.
 	takeoverTerm func(context.Context) (context.Context, context.CancelFunc, bool)

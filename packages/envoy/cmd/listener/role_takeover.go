@@ -1241,13 +1241,14 @@ func keptMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role str
 // pod that takes the lease next may restart that consumer at its ack floor about a second after
 // this term's loss deadline (relayFormerSettle). So a frame reached once the term is over, or once
 // its loss deadline has passed, is taken and nothing of it starts: it is neither sent, copied,
-// acknowledged nor given back. That context ends with the term or at its loss deadline, so a claim
-// read or a copy still running then is cut off there, and a frame whose term no longer allows an
-// act on the consumer by the time its read or its copy is over is left the same way rather than
-// given back or acknowledged; a copy that stored before the cut is stored once, under its message
-// id (takenFrameMsgID), however many relays make it. A frame left so stays delivered and
-// unanswered at the consumer, and the session's next relay, on this pod or on the one that holds
-// the lease next, is handed it again when it restarts the consumer at its ack floor.
+// acknowledged nor given back. That context ends at the term's clear or end, or at its loss
+// deadline (termContext's rule), so a claim read or a copy still running then is cut off there, and
+// a frame whose term no longer allows an act on the consumer by the time its read or its copy is
+// over is left the same way rather than given back or acknowledged; a copy that stored before the
+// cut is stored once, under its message id (takenFrameMsgID), however many relays make it. A frame
+// left so stays delivered and unanswered at the consumer, and the session's next relay, on this pod
+// or on the one that holds the lease next, is handed it again when it restarts the consumer at its
+// ack floor.
 //
 // An edge listener takes no frame (cfg.edge): its grant publishes no kept role lane
 // (natsgrant.Edge), so a copy would never store and the frame would be given back at every

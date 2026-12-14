@@ -904,8 +904,10 @@ func (r *durableReceiver) receive(ctx, termCtx context.Context) bool {
 // first read, and this pod delivers until then, while that pod waits for its binding. From the
 // store on, nothing the handler takes is forwarded or acked, so each such message comes
 // back to the holder at its ack wait and is delivered there once, while the message in hand
-// settles as normal, its ack included (endLost). The relays stop first and are given
-// relayFormerSettle, the settle a former holder's successor waits out (lease.FormerSettleWait),
+// settles as normal, its ack included (endLost). The relays stop first, their term cleared, which
+// ends each act of theirs on a session's consumer at once, a restart in flight among them, while
+// the term's context, the receive loop's own, stays live (sessionRelays.termContext); they are
+// given relayFormerSettle, the settle a former holder's successor waits out (lease.FormerSettleWait),
 // before the durable's subscription goes: that subscription's end is what lets the holder start,
 // and its relays restart each session's consumer at its ack floor (sessionRelays.restart), so the
 // frames this pod's relays forwarded settle, their acks included, before that floor is read and
