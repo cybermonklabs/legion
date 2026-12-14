@@ -1,4 +1,5 @@
 import { dispatchOrigins } from "../../api/origins";
+import type { DisplayTree } from "../../api/types";
 import { statusGlyphElement } from "../../components/status-glyph";
 import type { AgentText } from "../refs/AgentName";
 import type { TextExtent } from "../refs/code-ranges";
@@ -16,6 +17,7 @@ import {
   referenceHref,
 } from "../refs/routes";
 import { readTextReferences, type TextReading } from "../refs/text-references";
+import { wordsOf } from "../refs/tree-fragment";
 import { chipName } from "./first-line";
 import { documentWord } from "./node-row-chip";
 
@@ -301,6 +303,71 @@ export function rowReferences(
         ];
   });
   return read.linked.filter((one) => !ambiguous.has(one.reference));
+}
+
+/** No reference: what a row whose texts cite none reads names for. */
+const NO_CITATIONS: ReadonlySet<string> = new Set();
+
+/**
+ * Every reference a row drawing `tree`, or `markdown` where its body falls back to the stored
+ * text's own characters, can read anything of from the page's names, whatever the names hold:
+ * every reference in its words (`wordsOf`), which it names, and in every text its body paints as
+ * characters, which its pass reads on its own (`linkRowReferences`) - a text run, a raw HTML
+ * node's characters, a typed block's attribute in its header and an array of them as its JSON -
+ * read as `citeIn` says, from any string `tree` holds. A key is cited whether the names name its
+ * issue or not, so a key they come to name is cited before they do.
+ */
+export function rowCitations(tree: DisplayTree, markdown: string): ReadonlySet<string> {
+  const cited = new Set<string>();
+  citeIn(markdown, cited);
+  citeIn(wordsOf(tree), cited);
+  citeInTree(tree, cited);
+  return cited.size === 0 ? NO_CITATIONS : cited;
+}
+
+function citeInTree(node: DisplayTree, cited: Set<string>): void {
+  if (typeof node.text === "string") citeIn(node.text, cited);
+  citeInValue(node.attrs, cited);
+  if (Array.isArray(node.marks)) {
+    for (const mark of node.marks as readonly DisplayTree[]) citeInValue(mark.attrs, cited);
+  }
+  if (Array.isArray(node.content)) {
+    for (const child of node.content as readonly DisplayTree[]) citeInTree(child, cited);
+  }
+}
+
+function citeInValue(value: unknown, cited: Set<string>): void {
+  if (typeof value === "string") {
+    citeIn(value, cited);
+  } else if (Array.isArray(value)) {
+    citeIn(JSON.stringify(value), cited);
+    for (const one of value) citeInValue(one, cited);
+  } else if (typeof value === "object" && value !== null) {
+    for (const one of Object.values(value)) citeInValue(one, cited);
+  }
+}
+
+/**
+ * Adds to `cited` each address `text` writes, a party's too, and each key it writes bare, as
+ * that issue's own reference; and so again for each piece of `text` around them, which the row's
+ * pass reads on its own once it has linked them: a key written right before an address stands
+ * alone in its piece, and reads as a key there.
+ */
+function citeIn(text: string, cited: Set<string>): void {
+  if (text === "") return;
+  let at = 0;
+  const pieces: string[] = [];
+  for (const one of readingOf(text, undefined).reading.references) {
+    if (one.form === "question" || one.start < at) continue;
+    if (one.form === "key") cited.add(`dispatch://${one.text}`);
+    else if (one.reference !== undefined) cited.add(one.reference);
+    else continue;
+    pieces.push(text.slice(at, one.start));
+    at = one.end;
+  }
+  if (pieces.length === 0) return;
+  pieces.push(text.slice(at));
+  for (const piece of pieces) citeIn(piece, cited);
 }
 
 /** What a row draws one reference as (`rowReferenceWords`): the words it draws, or, for an issue

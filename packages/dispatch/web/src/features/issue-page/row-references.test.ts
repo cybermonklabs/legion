@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 
-import type { Actor } from "../../api/types";
+import type { Actor, DisplayTree } from "../../api/types";
 import * as textReferences from "../refs/text-references";
 import { chipWords } from "./node-row-chip";
 import { NODE_TYPE_NAMES } from "./page-words";
@@ -8,6 +8,7 @@ import {
   citedReferences,
   knownIssueKeys,
   linkRowReferences,
+  rowCitations,
   rowReferenceNames,
   rowReferences,
   rowReferenceWords,
@@ -584,4 +585,61 @@ test("the 65th set of keys forgets the first 64, counted from a table the row st
   } finally {
     reads.mockRestore();
   }
+});
+
+// A row hands its own reading only the page's names for the references it can read anything of
+// (`RowText.tsx`'s `DrawnText`). Its pass reads every text the body paints as characters, each
+// on its own - a text run, a raw HTML node's characters, a typed block's attribute in its header,
+// an array as its JSON, the stored text where the body falls back to it - and again each piece of
+// one left between the references it links. So whatever keys the names come to name, each
+// reference read there is among the row's citations.
+test("a row's citations hold every reference its pass can read in a text the body paints", () => {
+  const glued = " CORE-5dispatch://CORE-6/artifact/spec@v2 and #q1";
+  const tree: DisplayTree = {
+    content: [
+      {
+        content: [
+          { text: "See dispatch://CORE-1 and CORE-2, then ", type: "text" },
+          {
+            marks: [{ attrs: { href: "dispatch://CORE-3/artifact/plan#b-t1" }, type: "link" }],
+            text: "the plan",
+            type: "text",
+          },
+          { attrs: { value: "<span>CORE-4</span>" }, type: "html" },
+          { text: glued, type: "text" },
+        ],
+        type: "paragraph",
+      },
+      {
+        attrs: { title: "Blocks CORE-7", verifies: ["dispatch://CORE-8/artifact/spec#b-r1"] },
+        content: [{ content: [{ text: "Words.", type: "text" }], type: "paragraph" }],
+        type: "requirement",
+      },
+    ],
+    type: "doc",
+  };
+  const markdown = "[the plan](dispatch://CORE-9/artifact/plan) and CORE-10";
+  const painted = [
+    "See dispatch://CORE-1 and CORE-2, then ",
+    "<span>CORE-4</span>",
+    glued,
+    " CORE-5",
+    "Blocks CORE-7",
+    JSON.stringify(["dispatch://CORE-8/artifact/spec#b-r1"]),
+    markdown,
+  ];
+  const keys = Array.from({ length: 10 }, (_, index) => `CORE-${index + 1}`);
+  const cited = rowCitations(tree, markdown);
+  expect(
+    painted.flatMap((text) =>
+      rowReferences(text, keys)
+        .map((one) => one.reference)
+        .filter((reference) => !cited.has(reference))
+        .map((reference) => `${reference} in ${JSON.stringify(text)}`)
+    ),
+    "a reference the row's pass can read is no citation of the row"
+  ).toEqual([]);
+  expect(cited.has("dispatch://CORE-5"), "a key left standing alone by a link was not cited").toBe(
+    true
+  );
 });

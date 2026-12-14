@@ -452,9 +452,11 @@ function citedLink(container: HTMLElement, words: string): HTMLAnchorElement | u
 }
 
 /** The accessible name of the link a row drew for `CITED` (`citedLink`), and words that say
- *  there is none. */
+ *  there is none, or that it has none. */
 function citedName(container: HTMLElement, words: string): string {
-  return citedLink(container, words)?.getAttribute("aria-label") ?? "(no link to the issue)";
+  const link = citedLink(container, words);
+  if (link === undefined) return "(no link to the issue)";
+  return link.getAttribute("aria-label") ?? `(a link with no name, drawn as "${link.textContent}")`;
 }
 
 // A row draws its words again, and runs its link pass again, only where something it draws from
@@ -541,6 +543,63 @@ test("a row whose cited issue is renamed draws the new name", async () => {
         citedName(drawn.view.container, "for the plan"),
         "the row kept the issue's old name"
       ).toContain("The renamed issue")
+    );
+  } finally {
+    drawn.unmount();
+  }
+});
+
+// A row's one reference is an address, written whole, and its name lands only after the row was
+// first drawn: the row draws it named then.
+test("a row whose one reference is an address draws it named when its name lands after the row's first draw", async () => {
+  const linked = `The plan is at ${CITED} for now.`;
+  const drawn = renderRowText(rows([linked], CITED_ASKED));
+  try {
+    await waitFor(() => expect(drawn.view.container.textContent).toContain("The plan is at"));
+    expect(citedName(drawn.view.container, "for now")).not.toContain("The cited issue");
+    await act(async () => {
+      drawn.rerender(rows([linked], citedNamed("The cited issue")));
+    });
+    await waitFor(() =>
+      expect(
+        citedName(drawn.view.container, "for now"),
+        "the row did not draw its address by the name that landed after its first draw"
+      ).toContain("The cited issue")
+    );
+  } finally {
+    drawn.unmount();
+  }
+});
+
+// A row's body draws raw HTML as its own characters, and the row's pass links a key written
+// there as it links one anywhere in the row's words, once the names name its issue. Neither its
+// words (`wordsOf`), which hold no character of the HTML, nor its stored text hold the key here:
+// a block's row draws the whole reading while its stored text is a shorter excerpt.
+test("a row whose raw HTML holds a key the names come to name links the key", async () => {
+  const html = "<div>\nBlocked on CORE-7 until the plan lands.\n</div>";
+  const row = (published: PublishedReferences) => (
+    <>
+      <Publisher published={published} />
+      <PublishedReferenceNames published={published}>
+        <RowText markdown="Blocked until the plan lands." tree={readingOf(html)} />
+      </PublishedReferenceNames>
+    </>
+  );
+  const drawn = renderRowText(row(NOTHING_PUBLISHED));
+  try {
+    await waitFor(() => expect(drawn.view.container.textContent).toContain("Blocked on CORE-7"));
+    expect(
+      citedLink(drawn.view.container, "until the plan lands"),
+      "the row linked a key no names answer named"
+    ).toBeUndefined();
+    await act(async () => {
+      drawn.rerender(row(citedNamed("The cited issue")));
+    });
+    await waitFor(() =>
+      expect(
+        citedName(drawn.view.container, "until the plan lands"),
+        "the row did not link the key its raw HTML holds once the names named its issue"
+      ).not.toBe("(no link to the issue)")
     );
   } finally {
     drawn.unmount();

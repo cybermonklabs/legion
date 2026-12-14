@@ -64,7 +64,8 @@ body: |-
   at once, with the names the page already holds. Once the Markdown engine has loaded, the names
   store names every reference in the render that takes the page's names, rather than in a later
   commit for each projection, and a row draws its words again only where something the names
-  hold of a reference in its words changed.
+  hold of a reference it can show changed: one in its words, or in any text its body draws as
+  characters, such as raw HTML or a block's attributes.
 time: 2026-12-09T09:32:54Z
 custom:
     Issue: pr8625

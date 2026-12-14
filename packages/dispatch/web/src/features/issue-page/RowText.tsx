@@ -35,6 +35,7 @@ import {
   knownIssueKeys,
   linkRowReferences,
   type RowReferenceNaming,
+  rowCitations,
   rowReferenceNames,
   rowReferences,
   rowReferenceWords,
@@ -406,29 +407,6 @@ function rowFocusOf(focused: boolean | undefined): RowFocus | undefined {
   return focused ? "held" : "elsewhere";
 }
 
-/** No reference: what a row whose words cite none reads names for. */
-const NO_REFERENCES: ReadonlySet<string> = new Set();
-
-/**
- * Every reference `words` cite that the row reads anything of from the page's names
- * (`useRowNames`): found as the row finds them, by every issue key the names name, and with none
- * of them read as ambiguous, so a key the names come to name and a reference they come to read
- * as ambiguous are among them. The same set while those references are the same.
- */
-function useRowReferences(words: string): ReadonlySet<string> {
-  const { names } = useKnownReferences();
-  const issues = useMemo(() => knownIssueKeys(names), [names]);
-  const kept = useRef(NO_REFERENCES);
-  const references = useMemo(() => {
-    const found = new Set(rowReferences(words, issues, NO_REFERENCES).map((one) => one.reference));
-    const held = kept.current;
-    const same = found.size === held.size && [...found].every((reference) => held.has(reference));
-    return same ? held : found.size === 0 ? NO_REFERENCES : found;
-  }, [issues, words]);
-  kept.current = references;
-  return references;
-}
-
 interface DrawnTextProps {
   focused: boolean | undefined;
   markdown: string;
@@ -438,15 +416,18 @@ interface DrawnTextProps {
   tree: DisplayTree;
 }
 
-/** A text drawn from its reading (`RowWords`), which reads the page's names held to the
- *  references its words cite (`ReferenceNamesFor`): it draws again only where its own props or
- *  something the names hold of one of those references changed, and not for every names answer
- *  that names other references. */
+/** A text drawn from its reading (`RowWords`), which reads the page's names held to every
+ *  reference it can read anything of (`rowCitations`, `ReferenceNamesFor`): it draws again only
+ *  where its own props or something the names hold of one of those references changed, and not
+ *  for every names answer that names other references. */
 function DrawnText(props: DrawnTextProps): ReactNode {
   // What the reading's words cite, read from the reading itself: a block's stored text is an
   // excerpt, or plain words with its link targets left out (`TreeNode.text`).
   const words = useMemo(() => wordsOf(props.tree), [props.tree]);
-  const references = useRowReferences(words);
+  const references = useMemo(
+    () => rowCitations(props.tree, props.markdown),
+    [props.markdown, props.tree]
+  );
   return (
     <ReferenceNamesFor references={references}>
       <RowWords {...props} words={words} />
