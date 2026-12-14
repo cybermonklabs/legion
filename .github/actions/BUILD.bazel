@@ -35,6 +35,7 @@ filegroup(
         "//.github/actions/install-crane:all_files",
         "//.github/actions/install-docker-plugin:all_files",
         "//.github/actions/install-elan:all_files",
+        "//.github/actions/install-golangci-lint:all_files",
         "//.github/actions/install-gotestsum:all_files",
         "//.github/actions/install-helm:all_files",
         "//.github/actions/install-jj:all_files",

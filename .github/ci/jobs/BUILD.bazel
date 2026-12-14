@@ -1480,8 +1480,12 @@ job_steps_test(
 job_steps_test(
     name = "lint_boundary_steps",
     data = [
+        ":ci_tools",
         # The module notes, which check and prove read and prove copies whole.
         "//:dispatch_architecture",
+        "//.github/actions/install-golangci-lint:all_files",
+        "//.github/scripts:dispatch-modules-prove.sh",
+        "//:.github/ci-tools.yaml",
         "//.github/scripts:dispatch-modules-mode.sh",
         # dispatch-modules-mode.sh fetches the first parent of the run's commit through it.
         "//.github/scripts:fetch-depth-if-shallow.sh",

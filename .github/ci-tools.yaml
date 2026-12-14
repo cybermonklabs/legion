@@ -27,6 +27,8 @@
 # .bun-version for the three bun rows,
 # and .bazelversion and `packages/daemon/docker/worker.Dockerfile#ARG BAZEL_VERSION` for the two
 # bazel rows, which .github/actions/setup-bazel hands to bazelisk.
+# The golangci-lint rows match GolangciVersion in tools/quality/internal/tools/golangci.go; the
+# boundary step checks that the installed release agrees with that pin before it runs.
 # A row named `<tool>-aarch64` is the arm64 build of the `<tool>` row beside it, for the jobs that
 # run on ubuntu-24.04-arm: its `version` is that row's, so it answers to the same pin, and the
 # install action picks one of the two from `uname -m`. The bun rows name their builds the way
@@ -256,6 +258,35 @@ tools:
     max_time: 60
     mirror_from: https://github.com/gotestyourself/gotestsum/releases/download/v1.13.0/gotestsum_1.13.0_linux_arm64.tar.gz
     mirror_member: ""
+  # The Dispatch boundary lint uses these release archives on both runner architectures.
+  - name: golangci-lint
+    version: 2.15.0
+    digest: 9b7fe6a6bf6334b98decf8d86b11415ea7889afdabdd1959fdce23af2a9ebcea
+    digest_of: the release tarball golangci-lint-2.15.0-linux-amd64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-linux-amd64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-linux-amd64.tar.gz
+    mirror_member: ""
+
+  - name: golangci-lint-aarch64
+    version: 2.15.0
+    digest: b4d8f17068b35ee6060cc2f69a16fb48740d706fbba81661c318649c114a6998
+    digest_of: the release tarball golangci-lint-2.15.0-linux-arm64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-linux-arm64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-linux-arm64.tar.gz
+    mirror_member: ""
+
 
   # mise, which .github/actions/install-jj installs jj with, and which the worker image's tools
   # stage installs the same way. The version and the digest are the `ARG MISE_VERSION` and
