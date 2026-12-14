@@ -447,7 +447,9 @@ harness_test(
 # push list (/var/run/legion/gh/prepush-repositories.txt, cmd/legion's prepushRepositoriesFile):
 # the harness pushes only to a bare repository under its own TMPDIR, a local path no such list can
 # hold, so that file changes no verdict. The harness makes its fixtures with git under that TMPDIR,
-# so it runs in the sandbox, and an unchanged tree is served from the cache.
+# so it runs in Bazel's sandbox. Bazel serves its result from the cache when its inputs are
+# unchanged, after it has looked up each compile action of the binary's closure there; what that
+# walk costs a run is in .github/workflows/ci-job-private-names-port.yaml.
 harness_test(
     name = "check_private_names_port_test",
     src = "check-private-names-port.test.sh",

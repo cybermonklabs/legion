@@ -18,14 +18,19 @@ name: CI job private-names-port
 #
 # The harness runs the `legion` binary that Bazel builds (//packages/daemon/cmd/legion, in the data
 # of //.github/scripts:check_private_names_port_test, which names it to the harness in
-# PRIVATE_NAMES_PORT_LEGION), so it builds nothing of its own and runs in the sandbox, and a tree
-# whose inputs are unchanged is served from the remote cache.
+# PRIVATE_NAMES_PORT_LEGION), so it builds nothing of its own, runs in Bazel's sandbox and needs no
+# Go on the runner. Bazel serves the test's result from the remote cache when its inputs are
+# unchanged, but the binary's digest is one of those inputs, so Bazel first looks up each of the
+# about 1,400 compile actions of the binary's closure in the cache, four at a time. That walk is
+# most of a run's cost, cached or not: with the result cached, the Bazel step took 154 s (job
+# 151938845001), and with the test executed 134 s (job 151930248721).
 #
 # Everything the job needs, and nothing else:
 #   * the checkout, which Bazel reads the target's inputs from: the harness, the frozen script it
 #     compares against, the rule file it names to the binary, and the daemon sources Bazel builds
 #     the binary from;
-#   * setup-bazel, whose remote cache serves the binary's compile actions and the test's result.
+#   * setup-bazel, whose remote cache holds the binary's compile actions and the test's result,
+#     each one a lookup of the walk above.
 # No Go, no Bun, no Oh My Pi, no uv, no tmux, no database and no container image: Bazel compiles
 # the binary with its own Go SDK, and the harness makes every fixture with git, which the runner
 # image carries.
@@ -62,8 +67,10 @@ on:
 jobs:
   private-names-port:
     runs-on: ubuntu-24.04-arm
-    # The harness's 148 cases take about a minute; a cold remote cache adds Bazel's compile of
-    # ./cmd/legion. 20 minutes is many times both, and still fails a hung case well inside the hour.
+    # The harness's 148 cases take 14 s on this runner (job 151930248721), and the Bazel step around
+    # them 134 to 154 s, most of it the walk of the binary's closure in the remote cache (the header
+    # above); a cold cache adds Bazel's compile of ./cmd/legion. 20 minutes is many times all of it,
+    # and still fails a hung case well inside the hour.
     timeout-minutes: 20
     env:
       JOB_TIMEOUT_MINUTES: 20 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
