@@ -206,10 +206,6 @@ var retainedEventTypes = map[string]string{
 // events_session_failed_message_deliveries holds message.delivery events whose state is failed
 // and whose actor is a session. Their measured figures did not pass the original bounds.
 //
-// The table now has 36 indexes. events_artifact_deleted holds artifact.removed and
-// artifact.restored. events_issue_created_by_session holds issue.created events whose actor is a
-// session; events_session_issue_created holds those with a non-null issue_key. These partial
-// indexes reach no other types. Existing bounds stay stated until a measurement passes them.
 // artifact.restored takes the 28-index allowance and its deletion index, 492 bytes per event; it
 // measured 984 bytes, rounded to 1,024, giving a bound of 1,516. references.published takes the
 // 28-index allowance, 476 bytes per event; it measured 467 bytes, rounded to 512, giving a bound
@@ -306,9 +302,7 @@ var eventBytesBounds = map[string]int64{
 // of that time gain entries over it (eventBytesBounds): 62 pages, (2 × 30 + 2) × 8,192 / 7,099 = 72
 // bytes an event, rounded up. So the bound is 1,536 + 72 = 1,608.
 //
-// With 36 indexes the allowance over the sequence would be 74 pages,
-// (2 × 36 + 2) × 8,192 / 7,099 = 86 bytes an event, rounded up. The original mean bound stays
-// stated until a measurement passes it.
+// Adding indexes does not raise this bound: a new index must fit within the existing margin.
 //
 // Unlike a batch's figure, the sequence's mean moves between runs, by about ten pages or 12 bytes
 // an event: the sequence mixes owners and payloads, and the server draws the ids of the fixture's
