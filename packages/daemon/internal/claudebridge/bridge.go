@@ -133,11 +133,6 @@ type bridge struct {
 	pendingStop     *turnStop
 	interrupts      uint64
 	watches         map[*turnWatch]struct{}
-	// refusal is what the provider said when it failed the newest completed step of the turn
-	// running (providerFailed), and "" when that step had no provider failure. Each step's result
-	// replaces it, and each turn begins with it empty (beginRun); only the value it holds when the
-	// turn ends is reported, as the turn's own outcome (result).
-	refusal string
 	// reports is this backend's producer of turn outcomes, nil for a pane that names no daemon
 	// (turnoutcome.go).
 	reports *turnReports
@@ -147,11 +142,13 @@ type bridge struct {
 	// (shimwire.PromptResult), right behind that turn's agent_end: with background work on it is
 	// the only thing that tells the daemon which of the turns it saw was its task's.
 	promptRun string
-	// turnOwn is the last result that ended one of this turn's own steps (valid when hasTurnOwn).
-	// A prompt of the daemon's is always its turn's first step (prompt refuses one that comes
-	// during a turn), so a turn with a prompt and !hasTurnOwn has not run that prompt. Where a
-	// later step ends on another turn's result, that result was reported already and is not this
-	// turn's: the turn is answered and reported from turnOwn instead.
+	// turnOwn is the last result that ended one of this turn's own steps, with the failure words
+	// and provider refusal shown for it (valid when hasTurnOwn). Each own step's result replaces
+	// it, so a step that ran clears what an earlier failed step left; each turn begins with none
+	// (beginRun). The turn is answered and reported from it when the turn ends, never from another
+	// turn's result that ended a later step, which anotherTurnsResult reported already. A prompt of
+	// the daemon's is always its turn's first step (prompt refuses one that comes during a turn),
+	// so a turn with a prompt and !hasTurnOwn has not run that prompt.
 	turnOwn    ownResult
 	hasTurnOwn bool
 	// command is the command_uuid of the newest `started` row, for a slash command Claude Code runs
@@ -589,7 +586,7 @@ func (b *bridge) sendQueued() {
 func (b *bridge) beginRun(prompt string) {
 	var id [16]byte
 	_, _ = rand.Read(id[:]) // crypto/rand.Read always fills its buffer
-	b.turn, b.promptRun, b.refusal, b.turnOwn, b.hasTurnOwn = hex.EncodeToString(id[:]), prompt, "", ownResult{}, false
+	b.turn, b.promptRun, b.turnOwn, b.hasTurnOwn = hex.EncodeToString(id[:]), prompt, ownResult{}, false
 	b.emit(shimwire.AgentStart{})
 	b.publishTurn()
 }
@@ -927,7 +924,7 @@ func answerAll(deliveries []delivery, err error) {
 // another turn does not end the input's step: anotherTurnsResult reports it and holds it for the
 // step. The seed's result releases startup before turn handling.
 //
-// The turn's outcome is the outcome of its newest step (refusal), reported when the turn ends
+// The turn's outcome is the outcome of its newest own step (turnOwn), reported when the turn ends
 // with the bridge's own sequence (turnoutcome.go): a step the provider failed is the turn
 // refused, and a step that ran clears what an earlier failed one left, since the provider
 // answered after all. A refusal before a queued delivery's step is not yet the turn's outcome.
@@ -944,7 +941,8 @@ func answerAll(deliveries []delivery, err error) {
 // The turn's end also carries a prompt_result when a prompt of the daemon's started it, and that
 // frame says whether the provider failed the turn (providerFailed). A result that ends a step
 // and not the turn says nothing — the turn runs on — so a turn of several steps is answered by
-// the result that ended it. A command's result ends neither, so it carries no prompt_result.
+// the result that ended its newest own step; another turn's result that ended a step was already
+// reported as that turn's. A command's result ends neither, so it carries no prompt_result.
 func (b *bridge) result(res resultLine) {
 	if b.seeding {
 		b.seeding = false
@@ -1015,13 +1013,12 @@ func (b *bridge) showFailure(res resultLine) (failure, refusal string) {
 }
 
 // finishStep ends the step with res. reported says res is another turn's result whose turn
-// anotherTurnsResult already showed and reported, so neither is repeated here; if the turn ends
-// after an earlier step of its own completed, it is answered and reported from turnOwn instead.
+// anotherTurnsResult already showed and reported, so neither is repeated here and res does not
+// replace turnOwn, from which the turn's end is answered.
 func (b *bridge) finishStep(res resultLine, reported bool) {
 	stepped := b.stepping()
 	b.native = nativeStep{}
 	b.foreignTurn = false
-	b.refusal = ""
 	pending := b.pendingStop != nil
 	aborted := pending && res.interrupted()
 	stopOutcome := "nothing"
@@ -1037,17 +1034,17 @@ func (b *bridge) finishStep(res resultLine, reported bool) {
 	}
 	answerAll(b.taking, errNotTaken)
 	b.taking = nil
-	failure := ""
 	if !reported {
+		own := ownResult{res: res}
 		if aborted {
 			b.emitRaw(map[string]any{"type": "message_end", "message": map[string]any{
 				"role": "assistant", "stopReason": "aborted"}})
 		} else if res.isError {
-			failure, b.refusal = b.showFailure(res)
+			own.failure, own.refusal = b.showFailure(res)
 		}
-		b.turnOwn, b.hasTurnOwn = ownResult{res: res, failure: failure, refusal: b.refusal}, true
+		b.turnOwn, b.hasTurnOwn = own, true
 	}
-	if reported && b.promptRun != "" && !b.hasTurnOwn {
+	if b.promptRun != "" && !b.hasTurnOwn {
 		// The prompt ran no step of its own. Refuse it busy before continuing with any queued
 		// Send or emitting agent_end (which clears stream.Conn's acknowledged prompt), so no
 		// later Send completes this task and the daemon sends it again once the turn ends.
@@ -1059,18 +1056,14 @@ func (b *bridge) finishStep(res resultLine, reported bool) {
 		b.sendQueued()
 		return
 	}
-	refusal := b.refusal
-	b.refusal = ""
-	if reported && b.hasTurnOwn {
-		res, failure, refusal, reported = b.turnOwn.res, b.turnOwn.failure, b.turnOwn.refusal, false
-	}
+	own, ran := b.turnOwn, b.hasTurnOwn
 	b.turnOwn, b.hasTurnOwn = ownResult{}, false
 	b.emit(shimwire.AgentEnd{})
 	// The turn is the daemon's prompt's while promptRun names it, which the prompt_result below
 	// says to the daemon; a turn with none ran no prompt of the daemon's, and its report alone is
 	// what the daemon judges it by (turnReports).
-	if !reported {
-		b.reports.turnEnded(refusal, res.httpStatus, b.promptRun != "")
+	if ran {
+		b.reports.turnEnded(own.refusal, own.res.httpStatus, b.promptRun != "")
 	}
 	if prompt := b.promptRun; prompt != "" {
 		b.promptRun = ""
@@ -1091,17 +1084,17 @@ func (b *bridge) finishStep(res resultLine, reported bool) {
 		// api_error_status, zero when it named none — a content filter's refusal names none
 		// (testdata/refusal-turn.jsonl:5). Retryable stays false: the daemon decides from
 		// the status alone (supervise's classifyProviderError).
-		// A Stop that ends the turn on a held interrupted result aborts it whatever its steps
-		// answered (aborted is read from the result that ended the step, before turnOwn).
+		// A Stop that ends the turn on a held interrupted result aborts it whatever its own steps
+		// answered (aborted is read from the result that ended this step).
 		status := shimwire.PromptStatusCompleted
-		if aborted || res.interrupted() {
+		if aborted || own.res.interrupted() {
 			status = "aborted"
-		} else if res.isError {
+		} else if own.res.isError {
 			status = "error"
 		}
 		result := shimwire.PromptResult{ID: prompt, AgentInvoked: true, Status: status}
-		if !aborted && providerFailed(res) {
-			result.Error = &shimwire.PromptError{Message: failure, HTTPStatus: res.httpStatus}
+		if !aborted && providerFailed(own.res) {
+			result.Error = &shimwire.PromptError{Message: own.failure, HTTPStatus: own.res.httpStatus}
 		}
 		b.emit(result)
 	}

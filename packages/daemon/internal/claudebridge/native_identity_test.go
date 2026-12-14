@@ -489,8 +489,8 @@ func TestNativeHeldFailureIsShownAndReportedOnce(t *testing.T) {
 	if report := identityReport(t, reports); report.Outcome != claim.TurnRefused || report.HTTPStatus != 529 || !report.Unprompted || report.Sequence != 1 {
 		t.Fatalf("background outcome: %+v", report)
 	}
-	if got := stopReasons(identityFrames(t, b)); got["error"] != 1 || b.refusal != "" {
-		t.Fatalf("background failure shown %v, refusal %q", got, b.refusal)
+	if got := stopReasons(identityFrames(t, b)); got["error"] != 1 || b.hasTurnOwn {
+		t.Fatalf("background failure shown %v, taken as the turn's own result %v", got, b.hasTurnOwn)
 	}
 	identityRow(b, input, "cancelled")
 	identityAnswer(t, answer, false)
@@ -892,6 +892,73 @@ func TestNativePromptThatRanIsAnsweredByItsOwnResultThroughRun(t *testing.T) {
 			r.quiet()
 		})
 	}
+}
+
+// Through Run: a turn whose last step ends on another turn's result is answered and reported from
+// its newest own result, not its first. The daemon's prompt runs clean, a queued Send fails on the
+// provider, and a second queued Send's step ends on another turn's clean result: the prompt's
+// result and the turn's report carry the Send's 529. A turn no prompt started (a person's Send
+// runs clean, then a queued Send's step ends on another turn's 529) still reports its own clean
+// outcome once, after the other turn's refused report.
+func TestNativeTurnIsAnsweredByItsLastOwnResultThroughRun(t *testing.T) {
+	t.Run("prompt_own_clean_send_own_529_foreign_clean", func(t *testing.T) {
+		r := newReportingRig(t, "-p", "--resume", sessionID)
+		r.prompt("p1", "wait p-own")
+		r.expect("agent_start", nil)
+		d := r.dialInbox()
+		d.person("s1", "dispatch-s1", "api-error-529 s1 fails")
+		r.logged("Envoy delivery s1 waits")
+		d.person("next", "dispatch-next", "background-first success queued cancelled")
+		r.logged("Envoy delivery next waits")
+		r.release("p-own")
+		if frame := r.expect("message_end", nil); frame["message"].(map[string]any)["stopReason"] != "error" {
+			t.Fatalf("the Send's own failure frame: %v", frame)
+		}
+		d.deliveryAnswer("s1", "", "")
+		r.sawInput("background-first")
+		r.release("background")
+		if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnClean || report.Sequence != 1 {
+			t.Fatalf("foreign report: %+v", report)
+		}
+		r.release("own")
+		r.expect("agent_end", nil)
+		result := r.expect("prompt_result", map[string]any{"id": "p1", "status": "error"})
+		if failure, _ := result["error"].(map[string]any); failure == nil || failure["httpStatus"] != float64(529) {
+			t.Fatalf("prompt result error = %v, want the newest own step's 529", result["error"])
+		}
+		if report := r.reported(); report.Unprompted || report.Outcome != claim.TurnRefused || report.HTTPStatus != 529 || report.Sequence != 2 {
+			t.Fatalf("the turn's report: %+v", report)
+		}
+		d.deliveryAnswer("next", errNotTaken.Error(), "")
+		expectNoExtraReport(t, r)
+		r.quiet()
+	})
+	t.Run("send_own_clean_foreign_529", func(t *testing.T) {
+		r := newReportingRig(t, "-p", "--resume", sessionID)
+		d := r.dialInbox()
+		d.person("s1", "dispatch-s1", "wait s1-own")
+		r.expect("agent_start", nil)
+		d.person("next", "dispatch-next", "background-first failure queued cancelled")
+		r.logged("Envoy delivery next waits")
+		r.release("s1-own")
+		d.deliveryAnswer("s1", "", "")
+		r.sawInput("background-first")
+		r.release("background")
+		if frame := r.expect("message_end", nil); frame["message"].(map[string]any)["stopReason"] != "error" {
+			t.Fatalf("foreign failure frame: %v", frame)
+		}
+		if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnRefused || report.HTTPStatus != 529 || report.Sequence != 1 {
+			t.Fatalf("foreign report: %+v", report)
+		}
+		r.release("own")
+		r.expect("agent_end", nil)
+		if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnClean || report.HTTPStatus != 0 || report.Sequence != 2 {
+			t.Fatalf("the Send's turn report: %+v", report)
+		}
+		d.deliveryAnswer("next", errNotTaken.Error(), "")
+		expectNoExtraReport(t, r)
+		r.quiet()
+	})
 }
 
 func expectAbortedFrame(t *testing.T, r *rig) {

@@ -177,6 +177,38 @@ func writeInboxJSON(t *testing.T, conn net.Conn, v any) {
 	}
 }
 
+// watchedTurn opens a turn watch on the bridge's inbox and returns the running turn's id.
+func watchedTurn(t *testing.T, inbox string) string {
+	t.Helper()
+	conn, reader := dialBridgeInbox(t, inbox)
+	writeInboxJSON(t, conn, map[string]string{"id": "watch", "kind": "turns"})
+	line, err := reader.ReadBytes('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state struct {
+		Running bool   `json:"running"`
+		Turn    string `json:"turn"`
+	}
+	if err := json.Unmarshal(line, &state); err != nil || !state.Running || state.Turn == "" {
+		t.Fatalf("watch turn state %q: %v", line, err)
+	}
+	return state.Turn
+}
+
+func readInboxAnswer(t *testing.T, reader *bufio.Reader) claudebridge.InboxAnswer {
+	t.Helper()
+	line, err := reader.ReadBytes('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answer claudebridge.InboxAnswer
+	if err := json.Unmarshal(line, &answer); err != nil {
+		t.Fatal(err)
+	}
+	return answer
+}
+
 // The child stands in only for native Claude Code. Bridge frames go through the real stream
 // connection before reaching Machine.Handle; the harness must not invent a late refusal that the
 // connection would drop.
@@ -329,7 +361,7 @@ func TestClaudeBridgeQueuedSendDoesNotCompleteUnrunPrompt(t *testing.T) {
 			if c := h.claim(); c.Pending == nil || c.ServingGeneration != 0 {
 				t.Fatalf("queued Send completed the unrun prompt: pending=%+v serving=%d, want consumer task still pending", c.Pending, c.ServingGeneration)
 			}
-			if mid.promptResult || end.promptResult {
+			if mid.promptResults != 0 || end.promptResults != 0 {
 				t.Fatalf("queued Send emitted a prompt_result for the unrun prompt (mid=%+v end=%+v)", mid, end)
 			}
 			sendReport := testwait.ReceiveWithin(t, helperWait(t), "queued Send report", "no report for queued Send", r.reports)
@@ -383,24 +415,12 @@ func TestClaudeBridgeCapturedInterruptionPreservesPromptEligibility(t *testing.T
 	if input.UUID == "" || input.Inbox == "" {
 		t.Fatalf("first native input missing uuid or inbox: %+v", input)
 	}
-	watchConn, watchReader := dialBridgeInbox(t, input.Inbox)
-	writeInboxJSON(t, watchConn, map[string]string{"id": "watch", "kind": "turns"})
-	watchLine, err := watchReader.ReadBytes('\n')
-	if err != nil {
-		t.Fatal(err)
-	}
-	var turnState struct {
-		Running bool   `json:"running"`
-		Turn    string `json:"turn"`
-	}
-	if err := json.Unmarshal(watchLine, &turnState); err != nil || !turnState.Running || turnState.Turn == "" {
-		t.Fatalf("watch turn state %q: %v", watchLine, err)
-	}
+	turn := watchedTurn(t, input.Inbox)
 	personConn, personReader := dialBridgeInbox(t, input.Inbox)
 	writeInboxJSON(t, personConn, claudebridge.InboxDelivery{ID: "next", Message: "dispatch-next", Content: "say next"})
 	r.waitLogged(t, "Envoy delivery next waits")
 	stopConn, stopReader := dialBridgeInbox(t, input.Inbox)
-	writeInboxJSON(t, stopConn, map[string]string{"id": "stop", "kind": "stop", "turn": turnState.Turn})
+	writeInboxJSON(t, stopConn, map[string]string{"id": "stop", "kind": "stop", "turn": turn})
 	report := testwait.ReceiveWithin(t, helperWait(t), "interrupted background report", "no report for interrupted background turn", r.reports)
 	if report.Outcome != claim.TurnClean || !report.Unprompted {
 		t.Fatalf("interrupted background report: %+v, want unprompted clean", report)
@@ -410,28 +430,14 @@ func TestClaudeBridgeCapturedInterruptionPreservesPromptEligibility(t *testing.T
 	}
 	r.release(t)
 	seen := consumeBridgeConsumerUntil(t, h, r.listener, "consumer-boundary-1")
-	if !seen.lateRefusal || seen.promptResult {
+	if !seen.lateRefusal || seen.promptResults != 0 {
 		t.Fatalf("unrun prompt turn events: %+v, want lateRefusal and no promptResult", seen)
 	}
-	stopLine, err := stopReader.ReadBytes('\n')
-	if err != nil {
-		t.Fatal(err)
-	}
-	var stopAnswer claudebridge.InboxAnswer
-	if err := json.Unmarshal(stopLine, &stopAnswer); err != nil {
-		t.Fatal(err)
-	}
+	stopAnswer := readInboxAnswer(t, stopReader)
 	if stopAnswer.ID != "stop" || !stopAnswer.OK || stopAnswer.Outcome != "stopped" || stopAnswer.Withdrawn == nil || !slices.Equal(*stopAnswer.Withdrawn, []string{"dispatch-next"}) {
 		t.Fatalf("stop answer: %+v, want stopped withdrawing [dispatch-next]", stopAnswer)
 	}
-	personLine, err := personReader.ReadBytes('\n')
-	if err != nil {
-		t.Fatal(err)
-	}
-	var personAnswer claudebridge.InboxAnswer
-	if err := json.Unmarshal(personLine, &personAnswer); err != nil {
-		t.Fatal(err)
-	}
+	personAnswer := readInboxAnswer(t, personReader)
 	if personAnswer.ID != "next" || personAnswer.OK || personAnswer.Code != "withdrawn" {
 		t.Fatalf("person delivery answer: %+v, want withdrawn", personAnswer)
 	}
@@ -466,9 +472,17 @@ func TestClaudeBridgeCapturedInterruptionPreservesPromptEligibility(t *testing.T
 // result and Machine retires it once; under the Stop the turn ends aborted, as on main, with no
 // error object. The other turn's result is judged once, unprompted.
 func TestClaudeBridgePromptThatRanIsNotRefusedByAQueuedSendsForeignEnd(t *testing.T) {
-	for _, foreign := range []string{"clean", "529", "stop"} {
-		t.Run(foreign, func(t *testing.T) {
-			r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE=prompt-ran-foreign-"+foreign)
+	for _, tc := range []struct {
+		foreign, outcome, prompt string
+		status, run              int
+		stop                     bool
+	}{
+		{"clean", claim.TurnClean, shimwire.PromptStatusCompleted, 0, 0, false},
+		{"529", claim.TurnRefused, shimwire.PromptStatusCompleted, 529, 1, false},
+		{"stop", claim.TurnClean, "aborted", 0, 0, true},
+	} {
+		t.Run(tc.foreign, func(t *testing.T) {
+			r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE=prompt-ran-foreign-"+tc.foreign)
 			h := r.h
 			h.must(RequestDeliver{Claim: h.token, Task: "consumer task", Phase: "testing", Generation: 7,
 				Entry: 4, PhaseAssignment: true, PhaseAssignmentEntry: 4})
@@ -479,19 +493,7 @@ func TestClaudeBridgePromptThatRanIsNotRefusedByAQueuedSendsForeignEnd(t *testin
 			if input.UUID == "" || input.Inbox == "" {
 				t.Fatalf("first native input missing uuid or inbox: %+v", input)
 			}
-			watchConn, watchReader := dialBridgeInbox(t, input.Inbox)
-			writeInboxJSON(t, watchConn, map[string]string{"id": "watch", "kind": "turns"})
-			watchLine, err := watchReader.ReadBytes('\n')
-			if err != nil {
-				t.Fatal(err)
-			}
-			var turnState struct {
-				Running bool   `json:"running"`
-				Turn    string `json:"turn"`
-			}
-			if err := json.Unmarshal(watchLine, &turnState); err != nil || !turnState.Running || turnState.Turn == "" {
-				t.Fatalf("watch turn state %q: %v", watchLine, err)
-			}
+			turn := watchedTurn(t, input.Inbox)
 			personConn, personReader := dialBridgeInbox(t, input.Inbox)
 			writeInboxJSON(t, personConn, claudebridge.InboxDelivery{ID: "next", Message: "dispatch-next", Content: "say next"})
 			r.waitLogged(t, "Envoy delivery next waits")
@@ -504,30 +506,22 @@ func TestClaudeBridgePromptThatRanIsNotRefusedByAQueuedSendsForeignEnd(t *testin
 				t.Fatalf("queued Send native input: %+v", queued)
 			}
 			var stopReader *bufio.Reader
-			if foreign == "stop" {
+			if tc.stop {
 				var stopConn net.Conn
 				stopConn, stopReader = dialBridgeInbox(t, input.Inbox)
-				writeInboxJSON(t, stopConn, map[string]string{"id": "stop", "kind": "stop", "turn": turnState.Turn})
+				writeInboxJSON(t, stopConn, map[string]string{"id": "stop", "kind": "stop", "turn": turn})
 			}
 			report := testwait.ReceiveWithin(t, helperWait(t), "foreign report", "no report for the foreign turn", r.reports)
-			wantOutcome, wantStatus, wantRun := claim.TurnClean, 0, 0
-			if foreign == "529" {
-				wantOutcome, wantStatus, wantRun = claim.TurnRefused, 529, 1
-			}
-			if !report.Unprompted || report.Outcome != wantOutcome || report.HTTPStatus != wantStatus {
+			if !report.Unprompted || report.Outcome != tc.outcome || report.HTTPStatus != tc.status {
 				t.Fatalf("foreign report: %+v", report)
 			}
-			if live, stored := h.claim().ProviderErrorRun, h.store.load(h.token).ProviderErrorRun; live != wantRun || stored != wantRun {
-				t.Fatalf("after the foreign report: provider-error run live=%d stored=%d, want %d", live, stored, wantRun)
+			if live, stored := h.claim().ProviderErrorRun, h.store.load(h.token).ProviderErrorRun; live != tc.run || stored != tc.run {
+				t.Fatalf("after the foreign report: provider-error run live=%d stored=%d, want %d", live, stored, tc.run)
 			}
 			r.release(t)
 			seen := consumeBridgeConsumerUntil(t, h, r.listener, "consumer-boundary-1")
-			wantPrompt := shimwire.PromptStatusCompleted
-			if foreign == "stop" {
-				wantPrompt = "aborted"
-			}
-			if seen.lateRefusal || seen.promptResults != 1 || seen.promptStatus != wantPrompt || seen.promptError != "" {
-				t.Fatalf("the prompt that ran: %+v, want no late refusal and one %s prompt_result with no error", seen, wantPrompt)
+			if seen.lateRefusal || seen.promptResults != 1 || seen.promptStatus != tc.prompt || seen.promptError != "" {
+				t.Fatalf("the prompt that ran: %+v, want no late refusal and one %s prompt_result with no error", seen, tc.prompt)
 			}
 			turnReport := testwait.ReceiveWithin(t, helperWait(t), "the prompt's turn report", "no report for the prompt's turn", r.reports)
 			if turnReport.Unprompted || turnReport.Outcome != claim.TurnClean || turnReport.HTTPStatus != 0 {
@@ -536,23 +530,9 @@ func TestClaudeBridgePromptThatRanIsNotRefusedByAQueuedSendsForeignEnd(t *testin
 			if live, stored := h.claim().ProviderErrorRun, h.store.load(h.token).ProviderErrorRun; live != 0 || stored != 0 {
 				t.Fatalf("after the prompt's clean turn: provider-error run live=%d stored=%d, want 0", live, stored)
 			}
-			personLine, err := personReader.ReadBytes('\n')
-			if err != nil {
-				t.Fatal(err)
-			}
-			var personAnswer claudebridge.InboxAnswer
-			if err := json.Unmarshal(personLine, &personAnswer); err != nil {
-				t.Fatal(err)
-			}
-			if foreign == "stop" {
-				stopLine, err := stopReader.ReadBytes('\n')
-				if err != nil {
-					t.Fatal(err)
-				}
-				var stopAnswer claudebridge.InboxAnswer
-				if err := json.Unmarshal(stopLine, &stopAnswer); err != nil {
-					t.Fatal(err)
-				}
+			personAnswer := readInboxAnswer(t, personReader)
+			if tc.stop {
+				stopAnswer := readInboxAnswer(t, stopReader)
 				if stopAnswer.ID != "stop" || !stopAnswer.OK || stopAnswer.Outcome != "stopped" || stopAnswer.Withdrawn == nil || !slices.Equal(*stopAnswer.Withdrawn, []string{"dispatch-next"}) {
 					t.Fatalf("stop answer: %+v, want stopped withdrawing [dispatch-next]", stopAnswer)
 				}
@@ -591,7 +571,6 @@ func TestClaudeBridgePromptThatRanIsNotRefusedByAQueuedSendsForeignEnd(t *testin
 
 type consumerSeen struct {
 	lateRefusal   bool
-	promptResult  bool
 	promptResults int
 	promptStatus  string
 	promptError   string
@@ -609,7 +588,6 @@ func consumeBridgeConsumerUntil(t *testing.T, h *harness, listener *stream.Liste
 		case stream.TurnEnd:
 			h.mustQuiet(StreamTurnEnd{Claim: ev.Claim})
 		case stream.PromptResult:
-			seen.promptResult = true
 			seen.promptResults++
 			seen.promptStatus, seen.promptError = ev.Status, ev.Error
 			h.mustQuiet(StreamPromptResult{Claim: ev.Claim, DeliveryID: ev.DeliveryID, AgentInvoked: ev.AgentInvoked,
