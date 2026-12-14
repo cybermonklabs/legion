@@ -1645,6 +1645,15 @@ func operatorGet(ctx context.Context, client *http.Client, url string) (*http.Re
 	return client.Do(request)
 }
 
+// operatorStateRequest is a GET of target for a handler, presenting the operator's bearer
+// (testOperatorToken), as every state and record read of this package's servers needs (api's
+// stateReader).
+func operatorStateRequest(target string) *http.Request {
+	request := httptest.NewRequest(http.MethodGet, target, nil)
+	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
+	return request
+}
+
 // read is one GET of path presenting bearer as the Authorization, none where it is empty. It
 // returns the status and the body.
 func (d *daemon) read(path, bearer string) (int, []byte) {
