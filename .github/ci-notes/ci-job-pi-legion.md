@@ -35,7 +35,8 @@ dispatch-browser.yaml's multiprocess job
 (.github/ci-notes/dispatch-browser.md#multiprocess-cache). The x86_64 fill also builds the skill
 scenarios' parser's closure under `-trimpath`, as that parser builds it, so the parser can read
 the entry (.github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-the-parsers-closure-under-trimpath).
-The job sets its Go up from packages/daemon/go.mod and the key carries that Go's version;
+The job's host go is the Go SDK Bazel fetches for go.work's version
+(.github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk), and the key carries that Go's version;
 packages/envoy/go.mod, which the fill's Go comes from, names the same Go 1.27.3, so the key names
 the Go the fill builds with.
 The restore reads an entry that already exists, 941,935,009 bytes on 2026-12-12
