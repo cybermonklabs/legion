@@ -19,6 +19,9 @@ export type Shape = (typeof shapes)[number];
 const isList = (node: DocumentJSON | undefined) =>
   node?.type === "bullet_list" || node?.type === "ordered_list";
 
+const isEmptyParagraph = (node: DocumentJSON | undefined) =>
+  node?.type === "paragraph" && !node.content?.length;
+
 /** `node` holding `content`, and no content at all where that is empty, as Node.toJSON writes a
  *  node with no children. */
 function withContent(node: DocumentJSON, content: readonly DocumentJSON[]): DocumentJSON {
@@ -47,24 +50,39 @@ function endsInParagraph(block: DocumentJSON | undefined): boolean {
   return block?.type === "paragraph" && Boolean(block.content?.length);
 }
 
+/** The list `block` opens with through its first children: the block itself, or the list that the
+ *  first child of a quote, a footnote definition or a typed block opens with. */
+function openingList(block: DocumentJSON | undefined): DocumentJSON | undefined {
+  if (block === undefined || isList(block)) return block;
+  return openingList(block.content?.[0]);
+}
+
 /** Whether `blocks[index]`, a block of a list item, is a container that another block of the item
- *  follows: a table, or a quote or a list that ends in a paragraph holding something. A list that
- *  a list follows, past any empty paragraphs, is none. Go writes a list with its kind's other
- *  marker where the last block before it, empty paragraphs skipped, is a list of that kind
- *  (otherListMarkers in Go's render.go), and a code block put between the two lists
- *  (withoutShapes) would drop that marker, which the copy must keep. So the copy leaves the lines
- *  between two such lists as they stand, and a head that changes them is named. Where no empty
- *  paragraph stands between them, none of the three writers puts the shape's blank line there: a
- *  list opens on the line after a container whatever its first item holds (opensAfterBlock in
- *  Go's render_list_spacing.go, opensAfterContainer in the Proof editor's
- *  empty-list-paragraph.ts, which its headless and live writers share). */
+ *  follows: a table, or a quote or a list that ends in a paragraph holding something. The code
+ *  block withoutShapes puts after a container ends both writer states that cross from one block to
+ *  the next, so a list is none where either state decides the marker of a later list:
+ *  - Go writes a list whose last block before it, empty paragraphs skipped, is a list of its kind
+ *    with the marker that list did not take (otherListMarkers in Go's render.go): here, a list of
+ *    its kind after it, past any empty paragraphs;
+ *  - the Proof editor's writers keep the last marker used until they write a block that is no list
+ *    (`bulletLastUsed` in mdast-util-to-markdown's list and container-flow handlers): here, a list
+ *    of its kind that the next block opens with, through its first children.
+ *  A list right after a list, of any kind, is none too. No writer puts the shape's blank line
+ *  between a list and a list, a quote, a footnote definition or a typed block right after it
+ *  (opensAfterBlock in Go's render_list_spacing.go, opensAfterContainer in the Proof editor's
+ *  empty-list-paragraph.ts, which its headless and live writers share), so these refuse no head.
+ *  Where empty paragraphs stand between two lists of one kind, Go writes the shape's blank line
+ *  after the first list; the copy leaves it as it stands, to keep the second list's marker, so a
+ *  head that changes it is named. */
 function isContainerBeforeBlock(blocks: readonly DocumentJSON[], index: number): boolean {
   const block = blocks[index];
-  if (index === blocks.length - 1) return false;
-  const next = blocks
-    .slice(index + 1)
-    .find((later) => later.type !== "paragraph" || Boolean(later.content?.length));
-  if (isList(block) && isList(next)) return false;
+  const next = blocks[index + 1];
+  if (next === undefined) return false;
+  if (isList(block)) {
+    const pastEmpty = blocks.slice(index + 1).find((later) => !isEmptyParagraph(later));
+    if (isList(next) || pastEmpty?.type === block.type || openingList(next)?.type === block.type)
+      return false;
+  }
   return (
     block.type === "table" ||
     ((block.type === "blockquote" || isList(block)) && endsInParagraph(block))
@@ -81,7 +99,7 @@ const afterContainer: DocumentJSON = {
  *  render_list_spacing.go. */
 function endsInEmptyItem(block: DocumentJSON): boolean {
   const last = isList(block) ? block.content?.at(-1)?.content : undefined;
-  return last?.length === 1 && last[0]?.type === "paragraph" && !last[0].content?.length;
+  return last?.length === 1 && isEmptyParagraph(last[0]);
 }
 
 const trailingLineFeed = /\n\s*$/u;
@@ -166,7 +184,7 @@ function neutralizeSpaces(node: DocumentJSON, found: Set<Shape>, taskWords = fal
  * A document holds the shapes these passes find in the tree the earlier passes left: a first
  * paragraph of hard breaks alone becomes an empty first paragraph, and a list whose empty last item
  * is given words ends in a paragraph holding something, so the block after it is a block after a
- * container, unless a list follows the list past any empty paragraphs.
+ * container, but where a later list's marker rests on that list (isContainerBeforeBlock).
  */
 export function withoutShapes(doc: DocumentJSON): { doc: DocumentJSON; shapes: Shape[] } {
   const held = new Set<Shape>();
@@ -196,13 +214,7 @@ export function withoutShapes(doc: DocumentJSON): { doc: DocumentJSON; shapes: S
   });
   neutral = rewriteTree(neutral, (node) => {
     const [first, ...blocks] = node.content ?? [];
-    if (
-      node.type !== "list_item" ||
-      first?.type !== "paragraph" ||
-      first.content?.length ||
-      blocks.length === 0
-    )
-      return node;
+    if (node.type !== "list_item" || !isEmptyParagraph(first) || blocks.length === 0) return node;
     held.add("empty-first-paragraph");
     const words = { ...first, content: [{ type: "text", text: "neutral" }] };
     return { ...node, content: [words, ...blocks] };

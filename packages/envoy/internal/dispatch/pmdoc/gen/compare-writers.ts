@@ -78,8 +78,8 @@
 //   block-after-a-container  a list item that holds a table, or a quote or a list that ends in a
 //                            paragraph holding something (directly, or in a quote or a list it
 //                            ends in, as Go's blockEndsInParagraph), followed by another block;
-//                            a list that a list follows, past any empty paragraphs, is none
-//                            (isContainerBeforeBlock in shape-copy.ts says why).
+//                            a list is none where a later list's marker rests on it
+//                            (isContainerBeforeBlock in shape-copy.ts says where and why).
 // A document's copy without its shapes is withoutShapes in shape-copy.ts, whose comment lists the
 // passes that take the shapes out everywhere in it.
 // A block whose writing differs between base and head is, for each writer:
