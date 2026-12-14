@@ -193,8 +193,8 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 		pool, _, apply, root := merging(t)
 		mustSpend(t, "the merge of "+linkedPR, apply("merged-6990", deployMerged))
 		stillOpen(t, pool, root.Key, phase.Merging, "the merge of "+linkedPR)
-		if told := noticesOf(t, pool, root.Key, "pr-merged"); len(told) != 1 || !strings.Contains(told[0].Reason, linkedPR) {
-			t.Fatalf("after the merge of %s the pr-merged notices are %+v, want one that names it", linkedPR, told)
+		if told := noticesOf(t, pool, root.Key, "pr-merged"); len(told) != 0 {
+			t.Fatalf("after the merge of %s the pr-merged notices are %+v, want none", linkedPR, told)
 		}
 		mustSpend(t, "the merge of #42", apply("merged-42", ownMergedFact()))
 		closedDone(t, pool, root.Key, "the merge of #42")
@@ -227,8 +227,8 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 		if pr := storedPullRequest(t, pool, "sjawhar/legion", 42); pr == nil || pr.State != record.PullRequestOpen {
 			t.Fatalf("after the merge of %s #42 is %+v, want it open", linkedPR, pr)
 		}
-		if told := noticesOf(t, pool, root.Key, "pr-merged"); len(told) != 1 || !strings.Contains(told[0].Reason, linkedPR) {
-			t.Fatalf("after the merge of %s the pr-merged notices are %+v, want one that names it", linkedPR, told)
+		if told := noticesOf(t, pool, root.Key, "pr-merged"); len(told) != 0 {
+			t.Fatalf("after the merge of %s the pr-merged notices are %+v, want none", linkedPR, told)
 		}
 	})
 

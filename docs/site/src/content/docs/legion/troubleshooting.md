@@ -1495,7 +1495,7 @@ re-admission resumes it as before.
 
 The issue stands in its phase, its worker does nothing, and the daemon's record of it reads like a healthy one.
 The claim is up and the state shows the tree at work.
-The daemon finds such a worker by itself and writes one `worker-silent` notice to the architect that owns the issue.
+The daemon finds such a worker by itself. It tells the architect when a suspension holds the claim.
 The project's controller reads the same issue in the `silent` list of its periodic tick.
 
 The rule is this: the claim's process is up and between turns, it holds no task, and its agent's last recorded step is older than `worker_silence_minutes`.
@@ -1503,7 +1503,7 @@ That bound is 30 minutes by default, and the configuration refuses a value under
 
 An issue the daemon records as waiting on another issue — one that gave its admission slot back for a Dispatch blocker that is not `done`, or for an open child its first phase waits for — is judged against `WaitSilenceBound`, 24 hours, in place of `worker_silence_minutes`.
 While that record stands, the daemon writes no start row for its worker, since the start would wait for the slot and hold the pod meanwhile.
-Past the 24 hours it writes one `worker-silent` notice that names that bound and says it sent nothing, and the controller's tick names the worker silent from then on.
+Past the 24 hours the controller's tick names the worker silent.
 At the first pass after the issue takes a slot again the normal bound applies, so a worker quiet past `worker_silence_minutes` then gets its task at once.
 The idle backstop of that issue's released pod waits the same 24 hours from the release that armed it, in place of `backstop_minutes`.
 
@@ -2276,8 +2276,7 @@ These arrive as messages on the Dispatch issue:
   the daemon logs a warning, `api: read the open pull request on a completing implementer's
   branch; …`; the issue moves on once a pull request is recorded open at the completion's commit,
   by its opened, a reopen or a push of that commit. A merge recorded after such a completion moves
-  nothing: it tells the architect `pr-merged`, and the implementer's next completion moves the
-  issue on it. A pull request recorded open at another head tells the architect, and when the
+  nothing, and the implementer's next completion moves the issue on it. A pull request recorded open at another head tells the architect, and when the
   daemon's next read of the issue finds none open on the branch the architect is told too
   ([An architect is told `pull-request-missing`](#an-architect-is-told-pull-request-missing)).
 - **A worker's completion refused `HANDOFF_STALE_ENTRY`.** The phase the completing turn was
@@ -2809,8 +2808,7 @@ legion/<KEY>, so <KEY> stays in implementing.` The daemon's read of that issue �
 every handoff — found an issue in `implementing` whose implementer recorded its handoff, with no
 open or merged pull request recorded and none GitHub lists open on its branch. That happens
 when the implementer's completion was applied without GitHub's answer (the read failed), or when
-the pull request was closed without merging since. An own pull request merged since tells the architect
-`pr-merged` instead, and the implementer's completion moves the issue on it.
+the pull request was closed without merging since. An own pull request merged since lets the implementer's completion move the issue on it.
 
 For a next change after a retained predecessor merge, with no own pull request and only an external record corrected,
 the architect uses the [independent-result procedure](/legion/legion/concepts/#a-next-change-without-a-pull-request).

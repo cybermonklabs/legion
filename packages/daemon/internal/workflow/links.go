@@ -569,9 +569,9 @@ func (e *Engine) linkReadOf(ctx context.Context, tx pgx.Tx, fact intake.PullRequ
 // mergedNotOwn is the merge of pr, a pull request that is not the issue's own (merged): another
 // pull request on the task's branch, or a pull request the issue links that is not the task's own,
 // in any repository (dispatch://INFRA-5910 decisions 5 and 9). Its issue is the issue column of its
-// row (record.PullRequest.Issue), never a plan task's, and the merge moves no phase of its own. The
-// architect is told (`pr-merged`). In reviewing, the round is asked again (reaskRound, on s, the
-// scope pr's facts are read on), so the merge ends the review of that pull request alone. The links
+// row (record.PullRequest.Issue), never a plan task's, and the merge moves no phase of its own.
+// In reviewing, the round is asked again (reaskRound, on s, the scope pr's facts are read on),
+// so the merge ends the review of that pull request alone. The links
 // that hold the issue's merge lose one where pr is linked (setHolds), so the wait of that merge is
 // judged again (judgeMergeWait), at pr's merge. It opens no production check while the issue is in
 // the workflow (dispatch://INFRA-5910 D6): the move into verifying that the judge makes writes the
@@ -589,11 +589,6 @@ func (e *Engine) mergedNotOwn(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 		return nil
 	}
 	name := prName(pr.Repo, pr.Number)
-	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-merged", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("pull request %s merged while %s was in %s; it is no task's own pull request of %s, so its merge moves no task", name, issue.Key,
-			issue.Phase, issue.Key)}); err != nil {
-		return err
-	}
 	if err := e.reaskRound(ctx, tx, s, pr, prior, byMerge); err != nil {
 		return err
 	}

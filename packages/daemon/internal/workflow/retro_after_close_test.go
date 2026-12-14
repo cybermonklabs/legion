@@ -840,8 +840,8 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			lingering(t, r.pool, "LEGION-208")
 			r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
 			issueStandsIn(t, r.pool, "LEGION-209", phase.Implementing)
-			if notices := noticesOf(t, r.pool, "LEGION-209", "pr-merged"); len(notices) != 1 {
-				t.Fatalf("pr-merged notices of the member = %+v, want the one the early merge sends", notices)
+			if notices := noticesOf(t, r.pool, "LEGION-209", "pr-merged"); len(notices) != 0 {
+				t.Fatalf("pr-merged notices of the member = %+v, want none", notices)
 			}
 			mark := lastOutboxID(t, r.pool)
 			r.person(t, "LEGION-209", "done")

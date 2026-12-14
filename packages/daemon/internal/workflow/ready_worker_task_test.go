@@ -348,7 +348,10 @@ func TestAFailedClaimsNoticesNameTheDeathAndTheFailedStart(t *testing.T) {
 	}
 
 	failures := noticeKindFailures(t, pool, "LEGION-208")
-	for _, kind := range []string{"held", "worker-died"} {
+	if _, told := failures["held"]; told {
+		t.Fatalf("held notice accompanied worker-died: %+v", failures)
+	}
+	for _, kind := range []string{"worker-died"} {
 		failure, told := failures[kind]
 		if !told || failure == nil {
 			t.Fatalf("the %s notice carries no failure record; notices: %+v", kind, failures)

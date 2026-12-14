@@ -410,8 +410,8 @@ func TestAMergeOfTheOpenPullRequestOfAClosedChildClosesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("collect the rows the merge added: %v", err)
 	}
-	if len(got) != 1 || got[0].kind != "notice" || got[0].notice != "pr-merged" || !strings.Contains(got[0].reason, "sjawhar/legion#43") {
-		t.Fatalf("the rows the merge added = %+v, want the pr-merged notice alone, naming sjawhar/legion#43", got)
+	if len(got) != 0 {
+		t.Fatalf("the rows the merge added = %+v, want none", got)
 	}
 	if check := productionCheck(t, pool, "LEGION-209"); check != nil {
 		t.Fatalf("the production check of the child = %+v, want none: its done came before the merge", check)

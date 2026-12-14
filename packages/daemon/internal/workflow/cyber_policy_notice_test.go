@@ -43,6 +43,12 @@ func TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises(t *testing.T) 
 			t.Fatalf("ApplyFact the %s's failed claim: %v", role, err)
 		}
 		notices := noticesOfKind(t, pool, child.Key, "worker-died")
+		if role == claim.RoleReviewer {
+			if len(notices) != 0 {
+				t.Fatalf("finished role's worker-died notices = %+v, want none", notices)
+			}
+			return ""
+		}
 		if len(notices) != 1 {
 			t.Fatalf("worker-died notices = %+v, want one", notices)
 		}
@@ -63,6 +69,15 @@ func TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises(t *testing.T) 
 				seedIssue(t, pool, liveRoot)
 				seedIssue(t, pool, child)
 				reason := apply(t, pool, tc.role, cause)
+				if tc.role == claim.RoleReviewer {
+					if got := storedIssue(t, pool, child.Key); got.Phase != phase.Testing {
+						t.Fatalf("the child stands in %s, want testing", got.Phase)
+					}
+					return
+				}
+				if tc.role == claim.RoleTester && len(noticesOfKind(t, pool, child.Key, "held")) != 0 {
+					t.Fatal("held notice accompanied the worker-died notice")
+				}
 				if strings.Contains(reason, "does not start again by itself") {
 					t.Errorf("the worker-died says %q, which denies the start of the daemon's own that comes", reason)
 				}

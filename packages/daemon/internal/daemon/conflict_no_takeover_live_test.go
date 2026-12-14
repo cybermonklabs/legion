@@ -107,6 +107,7 @@ func TestAConflictKeepsThePhaseAndTakesNoTurnOverLive(t *testing.T) {
 	r.step("step2-the-first-conflicting-read-waits-for-a-second-and-sends-nothing", r.firstReadSendsNothing)
 	r.step("step3-the-second-read-tells-the-tester-once-and-asks-nobody-to-merge", r.secondReadTellsTheTesterOnce)
 	r.step("step4-the-tester-completes-at-the-head-it-tested-and-reviewing-asks-nothing", r.testerCompletesAtTheTestedHead)
+	r.step("step5-the-technical-review-asks-the-merge-and-the-owner-step-reaches-the-architect", r.reviewRequestsMergeAndAcceptance)
 }
 
 // newConflictNoTakeoverLive boots the daemon over the script's broker with the issue already
@@ -318,6 +319,59 @@ func (r *conflictNoTakeoverLive) testerCompletesAtTheTestedHead() {
 		t.Fatalf("the role topics of %s refused %v publishes on the move into reviewing, want %v as before it: nothing was sent to the reviewer", r.key, refused, r.refused)
 	}
 	r.note("read back over %s: the implementer's, the tester's and the reviewer's role topics took nothing on the move into reviewing, none refused a publish, and the architect took no checks-red notice", liveSettle)
+}
+
+// The same run continues through the real technical-review exception. The implementer gets the
+// ask and the reviewer gets its hold; neither makes the removed checks-red. The reviewer's approval
+// then starts acceptance, whose owner-step proves that this same architect topic can receive.
+func (r *conflictNoTakeoverLive) reviewRequestsMergeAndAcceptance() {
+	t := r.t
+	r.github.mu.Lock()
+	r.github.reportEmptyChecks = true
+	r.github.mu.Unlock()
+	reviewer := r.claimant(claim.RoleReviewer, "ses_reviewer")
+	reviewer.takeTask("Phase: reviewing")
+	r.published(r.key)
+	r.heard, r.refused = r.heardOn(r.key), r.refusalsOn(r.key)
+	if status, failure := reviewer.complete("technical review finished; required CI cannot run", conflictTestedHead, "", reviewer.handoff("review")); status != http.StatusOK {
+		t.Fatalf("reviewer's technical completion = %d %+v, want 200", status, failure)
+	}
+	bound := testwait.Bounded(t, time.Minute, time.Second)
+	asked := r.awaitLogged(conflictAskedLine, r.key, bound)
+	if asked.Attrs["phase"] != string(phase.Reviewing) || asked.Attrs["why"] != string(record.ConflictCheckNotGreen) {
+		t.Fatalf("the conflict asked %+v, want reviewing for a required check", asked.Attrs)
+	}
+	implementer := r.awaitHeard(claim.RoleImplementer, 1, bound)
+	reviewerMessages := r.awaitHeard(claim.RoleReviewer, 1, bound)
+	ask := record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: conflictTestedHead,
+		Base: conflictBase, Phase: phase.Reviewing, PullRequest: r.number, Why: record.ConflictCheckNotGreen, Checks: []string{conflictRequiredCheck}}
+	hold := ask
+	hold.Role, hold.Step = claim.RoleReviewer, record.MergeForwardHold
+	if implementer[0].Message != ask.Message(r.key, liveRepo) || reviewerMessages[0].Message != hold.Message(r.key, liveRepo) {
+		t.Fatalf("merge-forward messages = %q / %q, want ask %q and hold %q",
+			implementer[0].Message, reviewerMessages[0].Message, ask.Message(r.key, liveRepo), hold.Message(r.key, liveRepo))
+	}
+	r.published(r.key)
+	for _, notice := range r.architectNoticesSince() {
+		if notice.Kind == "checks-red" {
+			t.Fatalf("the architect received a checks-red in reviewing: %+v", notice)
+		}
+	}
+	r.heard, r.refused = r.heardOn(r.key), r.refusalsOn(r.key)
+	reviewer.endTurn()
+	r.publishReviewAs(r.number, "approved", conflictTestedHead, legionFooter(reviewer.session, conflictTestedHead), 1, 1)
+	r.waitFor("the issue in accepting", func(got api.Issue) bool { return got.Phase == phase.Accepting })
+	r.published(r.key)
+	owners := 0
+	for _, notice := range r.architectNoticesSince() {
+		if notice.Kind == record.OwnerStepNotice {
+			owners++
+		}
+	}
+	if owners != 1 {
+		t.Fatalf("the architect received %d owner-step notices, want exactly one: the kept positive", owners)
+	}
+	r.note("read back: the implementer took its merge ask, the reviewer took its hold, reviewing sent no checks-red, and the architect took one owner-step")
 }
 
 // nothingAsked holds that the daemon asked no merge forward of issue over the whole run: it logged

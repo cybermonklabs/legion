@@ -249,14 +249,8 @@ func TestThePerIssueReadCatchesAHeadThatStartsConflictingWithItsBase(t *testing.
 				t.Fatalf("after the read the record's merge forward is %+v, want one asked of code in merging %t", pr.MergeForward, tc.asked)
 			}
 			reasons := noticeReasons(t, pool, "checks-red")
-			if !tc.asked {
-				if len(reasons) != 0 {
-					t.Fatalf("checks-red notices %q, want none: nothing was acted on", reasons)
-				}
-				return
-			}
-			if want := "the issue stays in merging"; len(reasons) != 1 || !strings.Contains(reasons[0], want) {
-				t.Fatalf("checks-red notices %q, want one saying %q", reasons, want)
+			if len(reasons) != 0 {
+				t.Fatalf("checks-red notices %q, want none in merging", reasons)
 			}
 		})
 	}

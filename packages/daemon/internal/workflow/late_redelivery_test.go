@@ -190,8 +190,8 @@ func TestALateEventOfAMergedPullRequestChangesNothing(t *testing.T) {
 			seedLateIssue(t, pool, phase.Reviewing, "needs_review", redRecord(record.PullRequestOpen, "head-c", merged.Add(-2*time.Hour)))
 			apply := githubFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 			apply("merged-webhook", lateMerged)
-			if got, notices := pullRequestAt(t, pool), architectNotices(t, pool); got.state != record.PullRequestMerged || len(notices) != 1 || notices[0].Kind != "pr-merged" {
-				t.Fatalf("after the merge the pull request is %+v with architect notices %+v, want it merged and one pr-merged", got, notices)
+			if got, notices := pullRequestAt(t, pool), architectNotices(t, pool); got.state != record.PullRequestMerged || len(notices) != 0 {
+				t.Fatalf("after the merge the pull request is %+v with architect notices %+v, want it merged and no notices", got, notices)
 			}
 			return pool, apply
 		}},

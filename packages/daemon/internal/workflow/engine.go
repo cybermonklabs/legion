@@ -1274,7 +1274,7 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	if err := e.enterChild(ctx, tx, *root, fact, next, readmitted, recordedResolution(child)); err != nil {
 		return err
 	}
-	return e.notice(ctx, tx, child.Key, ChildReenteredNotice(child.Key, root.Key))
+	return nil
 }
 
 // enterChild records a todo child under root's live tree, admitted at generation on the
@@ -1708,14 +1708,10 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	return intake.Result{}, nil
 }
 
-// claimFailed holds the task of the step whose phase worker's claim failed — a budget ran out — and
-// tells the architect of the hold and of the worker-died that comes with it. The controller is told
-// neither: the hold is the architect's to retry or escalate, and only the escalation reaches the
-// controller (retryOrEscalate). The hold is of the task whose step the role runs
-// (scopeOfRole, holdTask), and the issue stands where its tasks put it (putScope): an issue whose
-// plan holds several tasks is held only where no other task runs, and the held notice names the
-// task and its step (heldSummary); an issue of one task is held with its task, and its notice names
-// none. The tree's architect failing holds nothing, since a phase is its
+// claimFailed holds the task of the step whose phase worker's claim failed and tells the architect
+// in a worker-died notice. Only an escalation reaches the controller (retryOrEscalate). The hold
+// is of the task whose step the role runs (scopeOfRole, holdTask), and the issue stands where its
+// tasks put it (putScope). The tree's architect failing holds nothing, since a phase is its
 // worker's; it is told as a worker-died of the architect, lingering or not, and while the root is
 // not done the controller hears it from a row of its own, because every notice of the tree that no
 // child's own architect takes reaches that architect and nobody inside the tree is left to act on
@@ -1724,11 +1720,8 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 // lingering tree's guard. The row sent to the architect's own role finishes undelivered once its
 // claim has failed (the daemon's notice executor).
 //
-// The hold and the worker-died beside it name the failure the fact carries: the one word for
-// what failed the claim, the sentence written beside it and the four counts the failure left,
-// each against the limit it ran out at (noticeFailure). The worker-died of a role that does not
-// work the issue's phase names it too, since that role's architect decides whether to start it
-// again on the same evidence. The tree architect's own worker-died names it as well, in the
+// The worker-died names the failure the fact carries: its cause, sentence and four counts against
+// their limits (noticeFailure). The tree architect's own worker-died names it as well, in the
 // controller's copy, which is sent while its root is not done: nobody inside the tree is left to
 // read it, and the controller deciding what to do about that architect is told what killed it,
 // the plain sentence of its last death's cause included (supervise's deathCause,
@@ -1755,18 +1748,13 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 // architect above it through the agent door (api's retryAgent). At the child's acceptance, which
 // is that architect's own step and which no phase start follows while the child waits, the daemon
 // starts it again at once, in this transaction, each time it fails (restartFailedOwner). The
-// worker-died names the failure, as a finished role's does, so the architect above it reads why the
+// worker-died names the failure, so the architect above it reads why the
 // child's architect stopped, and its reason says what the daemon does next; no controller copy goes
 // with it, since an architect inside the tree is left to act on it. A child that left the workflow
 // or a member of a lingering tree tells nobody, as below.
 //
-// A phase role that finished its phase stays live until its issue closes, so its claim can fail
-// while another role works the issue's phase, or while the issue waits on a person: the architect
-// is told in a worker-died of that role, its reason saying the role does not work the issue's phase,
-// and nothing is held, since the phase is not that role's. A later start of the role relaunches its
-// session (the outbox executor's retry of a failed claim). An issue that left the workflow
-// suspended its claims (a parked child) or closed them (a child closed as done), and a lingering
-// tree holds its members where they stood, so neither tells anyone.
+// A phase role can fail while another role works the issue's phase. The failure is logged,
+// nothing is held and nobody is told. A later start relaunches the role's session.
 //
 // The checking role of a closed issue failing inside a look of its production check ends that look
 // as a report of pending would (endFailedLook): a done issue has no phase to hold, and the look's
@@ -1893,16 +1881,15 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		return intake.Result{}, err
 	}
 	if !works {
-		// A merge owed to the role whose claim failed is asked again at the ready of that role's
-		// next launch (askAgainAtLaunch), and the notice its failure sends says so (owedAskClause),
-		// after the role's own clauses.
+		// A merge owed to the failed role is asked again at its next launch (askAgainAtLaunch).
+		// Keep that fact in the log (owedAskClause).
 		owed, err := e.owedAskClause(ctx, tx, s, fact.Role)
 		if err != nil {
 			return intake.Result{}, err
 		}
 		reason := fmt.Sprintf("the %s does not work %s's phase %s; nothing is held", fact.Role, issue.Key, working)
-		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: view.Phase, Failure: failure,
-			Reason: reason + owed})
+		e.logOnCommit(ctx, "workflow: "+reason, "issue", issue.Key, "detail", owed)
+		return intake.Result{}, nil
 	}
 	// Two claims of one issue can hold one role (record.WorkerClaim): only the failure of the claim
 	// of the worker on the role's step of the failure's task (claimWorksOn, ScopeWorker) holds that
@@ -1916,8 +1903,8 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 			return intake.Result{}, err
 		}
 		reason := fmt.Sprintf("%s, a claim of the %s, does not work %s's phase %s, and nothing is held", failed, fact.Role, issue.Key, working)
-		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: view.Phase, Failure: failure,
-			Reason: reason})
+		e.logOnCommit(ctx, "workflow: "+reason, "issue", issue.Key)
+		return intake.Result{}, nil
 	}
 	if view.Phase == phase.Held {
 		return intake.Result{}, nil
@@ -1963,10 +1950,6 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	// carry.
 	e.logOnCommit(ctx, phaseHeldLine, "issue", issue.Key, "tree", issue.Tree, "from", from,
 		"role", fact.Role, "reason", cmp.Or(string(fact.Cause), string(supervise.CauseUnrecorded)))
-	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "held", Role: fact.Role, Phase: from,
-		Failure: failure, Summary: heldSummary(s)}); err != nil {
-		return intake.Result{}, err
-	}
 	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: from,
 		Failure: failure, Reason: deathReason(fact, failure != nil)})
 }
@@ -2971,8 +2954,8 @@ func (e *Engine) escalateHold(ctx context.Context, tx pgx.Tx, s TaskScope, why s
 	// controller must act on this hold, and why the architect escalated it is what it acts on.
 	// They travel in a field of their own, since Reason is the word `escalated` both agents' texts
 	// branch on (record.Notice.Escalation).
-	return e.noticeWithController(ctx, tx, s.issue.Key, record.Notice{Kind: "held", Phase: escalated.From,
-		Reason: string(record.HoldEscalated), Escalation: why, Summary: heldSummary(s)})
+	return e.enqueue(ctx, tx, s.issue.Key, record.ControllerNotice(record.Notice{Kind: "held", Phase: escalated.From,
+		Reason: string(record.HoldEscalated), Escalation: why, Summary: heldSummary(s)}))
 }
 
 // retryHold is the owner's retry of the hold of s's task (fact): it restores the phase the hold is
@@ -4549,9 +4532,7 @@ func (e *Engine) queueMovedNews(ctx context.Context, tx pgx.Tx, issue record.Iss
 // just acted. The second is the merge that closes the issue, whose close tells the architect above
 // a child child-closed itself (leave) and closes the child's own architect with its other claims,
 // and suspends a root's architect with the rest of its tree. The third is a child's gate opening,
-// the move out of admitted that starts the child's first phase (StartFirstPhase). That start tells
-// the architect above the child with a child-status (ChildStartedNotice), and the child's own
-// architect, which the move starts (gateOpened), learns of the child from its catch-up.
+// the move out of admitted that starts its first phase. Its own architect learns of it from its catch-up.
 //
 // The gate's opening is the one move out of admitted (Table). On a tree's own root it tells the
 // root's own architect, and its notice names no role: a phase-finished names the worker whose phase
@@ -4582,10 +4563,7 @@ func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, ha
 }
 
 // StartFirstPhase starts the first phase of one issue the waiting line has just given a slot to.
-// For a child it also starts the child's own architect, which owns the child while it holds its
-// role, and tells the architect above the child that it started (ChildStartedNotice). It is the
-// half of the old gate-opening behaviour that needs a slot, and it is deliberately the only half
-// here.
+// For a child it also starts the child's own architect, which owns the child while it holds its role.
 //
 // It is the one place a child's first phase starts the child's architect (a later phase start
 // starts a failed one again, reviveArchitect), because every door into a child's run — an
@@ -4657,7 +4635,7 @@ func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Is
 		e.logOnCommit(ctx, "workflow: every issue this child waited on is done, so it starts",
 			"issue", issue.Key, "tree", issue.Tree, "blockers", waited)
 	}
-	return e.notice(ctx, tx, issue.Key, ChildStartedNotice(issue.Key, issue.Tree, first, waited))
+	return nil
 }
 
 // gateOpened moves an admitted member of a tree whose gate is open into the first step of its

@@ -160,15 +160,9 @@ func TestTheStepsOfAnyOrderMoveOn(t *testing.T) {
 		firstStep(t, pool, engine, "LEGION-209")
 		firstStep(t, pool, engine, "LEGION-210")
 
-		// The notice goes on to say what the child's own architect owns (ChildStartedNotice); its
-		// first sentence is the one that names the phase.
-		for child, first := range map[string]string{
-			"LEGION-209": "LEGION-209 starts implementing under LEGION-208: it reached the front of the waiting line and took an admission slot. ",
-			"LEGION-210": "LEGION-210 starts planning under LEGION-208: it reached the front of the waiting line and took an admission slot. ",
-		} {
-			got := noticesOf(t, pool, child, "child-status")
-			if len(got) != 1 || got[0].Role != claim.RoleArchitect || !strings.HasPrefix(got[0].Reason, first) {
-				t.Fatalf("the child-status notices of %s = %+v, want one to the architect whose reason starts %q", child, got, first)
+		for _, child := range []string{"LEGION-209", "LEGION-210"} {
+			if got := noticesOf(t, pool, child, "child-status"); len(got) != 0 {
+				t.Fatalf("the child-status notices of %s = %+v, want none", child, got)
 			}
 		}
 	})

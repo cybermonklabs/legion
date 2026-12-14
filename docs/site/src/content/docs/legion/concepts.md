@@ -661,8 +661,8 @@ Legion uses GitHub's own review mechanisms rather than labels:
   merger is asked: the merge is its own, and it resolves the conflict itself. Each launch of the
   merger is told the merge forward it owes one time, a launch that comes up in `merging` and the
   launch that is up when the issue moves back into `merging` after its message ended outside
-  `merging` alike. The architect is told once with a `checks-red` notice naming the phase the
-  issue stays in and the role asked. In `implementing` only the implementer is told. A parent
+  `merging` alike. In `accepting`, the architect is told once with a `checks-red` notice.
+  A parent
   that waits in `awaiting_children` is asked nothing, and once it is back in a phase this rule
   reads it as any other issue.
   When the merge lands, the phase's worker is told both heads and goes on at the new one, and a

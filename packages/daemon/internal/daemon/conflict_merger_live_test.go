@@ -8,8 +8,8 @@
 // sign-off moves the issue to retro, which asks nothing either. Retro's
 // completion moves it to merging: the merger is started, and asked on its own Envoy role topic to
 // merge the base forward and resolve the conflict itself (record.MergeForwardMessage, Role merger,
-// Step ask); the implementer's topic takes no such message, and the architect is told once, in a
-// checks-red notice naming merging and the merger. The merger's push of its merge lands, as a
+// Step ask); the implementer's topic takes no such message, and the architect receives no
+// checks-red notice in merging. The merger's push of its merge lands, as a
 // synchronize to a new head made by the implement App, which the merger merges as: the merger is
 // told the merge landed, with the landed message the daemon composes for it, and the reviewer is
 // asked nothing. A required check that settles red on the new head
@@ -267,9 +267,8 @@ func (r *conflictMergerLive) acceptingRecordsTheConflict() {
 // (record.ConflictMergeNext) and starts the merger, which registers its session; the ask waits for
 // that registration (the daemon's deliverHeld), not for the holder the stand-in already names, and
 // is then published to the merger's own role topic, once, which says the merge and its conflict
-// are the merger's to resolve. The implementer's topic takes nothing, and the architect is told
-// once, in a checks-red notice naming merging and the merger; no role topic refuses a publish. The
-// merger takes its merging task. Nothing repeats.
+// are the merger's to resolve. The architect receives no checks-red notice.
+// The merger takes its merging task. Nothing repeats.
 func (r *conflictMergerLive) mergingAsksTheMerger() {
 	t := r.t
 	r.arch.startTurn("")
@@ -350,30 +349,21 @@ func (r *conflictMergerLive) mergingAsksTheMerger() {
 		}
 		return red, other
 	}
-	var red, other []record.Notice
-	testwait.WithinPolling(t, bound, testwait.Poll, "the architect's checks-red notice of the merge forward", func() bool {
-		red, other = checksRed()
-		return len(red) > 0
-	})
-	if len(red) != 1 || red[0].Phase != phase.Merging || !strings.Contains(red[0].Reason, "the merger is asked to merge "+conflictBase+" forward") {
-		t.Fatalf("the architect was told the checks-red notices %+v on the move into merging, want one naming merging and the merger", red)
-	}
-	r.note("read back: one checks-red notice on the architect's role topic, naming %s — %s", red[0].Phase, red[0].Reason)
 
 	task := r.merger.takeTask("Phase: merging")
 	r.note("read back: the merger took its merging task — %s", task.Message)
 	r.published(r.key)
 	time.Sleep(liveSettle)
-	red, other = checksRed()
-	if len(red) != 1 {
-		t.Fatalf("the architect was told the checks-red notices %+v by merging, want one: nothing repeats", red)
+	red, other := checksRed()
+	if len(red) != 0 {
+		t.Fatalf("the architect was told checks-red notices %+v by merging, want none", red)
 	}
 	for _, notice := range other {
 		r.note("read back: the architect's role topic also took a %s notice of the %s's %s", notice.Kind, notice.Role, notice.Phase)
 	}
 	want := maps.Clone(r.heard)
 	want[claim.RoleMerger]++
-	want[claim.RoleArchitect] += 1 + len(other)
+	want[claim.RoleArchitect] += len(other)
 	if heard := r.heardOn(r.key); !maps.Equal(heard, want) {
 		t.Fatalf("the role topics of %s took %v messages by merging, want %v: the merger's ask once, the architect's notices, and nothing to the implementer", r.key, heard, want)
 	}
@@ -382,6 +372,51 @@ func (r *conflictMergerLive) mergingAsksTheMerger() {
 	}
 	r.note("read back over %s: nothing more reached any role topic of %s, and none refused a publish; the merger's took the ask once and the implementer's took nothing", liveSettle, r.key)
 	r.noMergeForwardTo(claim.RoleImplementer)
+	r.keptChildStatus()
+}
+
+// A child's move out of the workflow tells the same architect that received no checks-red.
+// The notice is the positive control for the topic read in this run.
+func (r *conflictMergerLive) keptChildStatus() {
+	t := r.t
+	child := r.cfg.Project + "-2"
+	parent := r.key
+	r.write("a running child", func(tx pgx.Tx) error {
+		return r.records.PutIssue(context.Background(), tx, record.Issue{
+			Key: child, Repo: liveRepo, DefaultBranch: conflictBase, GitHubRepo: liveRepo,
+			Tree: r.key, Parent: &parent, Project: r.cfg.Project, Title: child, Phase: phase.Planning,
+			Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 1,
+		})
+	})
+	r.board.place(child, "backlog", r.key, false)
+	event := r.publishDispatch("notifications.dispatch.issue."+child+".issue.updated", map[string]any{
+		"issue_key": child, "project": r.cfg.Project, "seq": 2, "type": "issue.updated",
+		"actor": map[string]string{"kind": "user", "id": "operator"}, "notify": true,
+		"created_at": time.Now().UTC().Format(time.RFC3339Nano),
+		"payload": map[string]any{"key": child, "status": "backlog", "title": child, "parent": r.key,
+			"rank": "V", "labels": liveDispatchLabels(false), "last_seq": 2, "project": r.cfg.Project, "resolved_repo": liveRepo},
+	})
+	testwait.Eventually(t, "the child move to be applied", func() bool {
+		var taken bool
+		if err := r.st.Pool().QueryRow(context.Background(), "select exists(select 1 from processed_events where event_id = $1)", event).Scan(&taken); err != nil {
+			t.Fatalf("read the child move: %v", err)
+		}
+		return taken
+	})
+	r.published(child)
+	kept := 0
+	for _, notice := range r.architectNoticesSince() {
+		if notice.Kind == "child-status" && strings.Contains(notice.Reason, child) {
+			kept++
+		}
+		if notice.Kind == "checks-red" {
+			t.Fatalf("the architect received a checks-red in merging: %+v", notice)
+		}
+	}
+	if kept != 1 {
+		t.Fatalf("the architect received %d child-status notices for %s, want one kept notice", kept, child)
+	}
+	r.note("read back: the architect's topic took one child-status of %s and no checks-red", child)
 }
 
 // Step 3. The merger pushes its merge of the base, a new head, and GitHub's synchronize arrives,

@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -421,7 +420,7 @@ func TestAnImplementerHandoffOnAPullRequestClosedWithoutMergingLeavesTheIssueInI
 	}
 }
 
-// A pull request merged while its issue is in implementing tells the architect (pr-merged), and
+// A pull request merged while its issue is in implementing tells nobody, and
 // the workflow runs on: the implementer's completion that follows moves the issue to testing on
 // the merged record, where holding it for an open pull request would stall it on a branch whose
 // pull request can never open again.
@@ -435,8 +434,8 @@ func TestAnImplementerHandoffAfterAMergeInImplementingMovesTheIssueToTesting(t *
 	if _, err := intake.ApplyFact(ctx, pool, "github", "merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact merged: %v", err)
 	}
-	if kinds := noticeKinds(t, pool, "LEGION-208"); !slices.Equal(kinds, []record.NoticeKind{"pr-merged"}) {
-		t.Fatalf("after the merge in implementing the notices are %v, want pr-merged", kinds)
+	if kinds := noticeKinds(t, pool, "LEGION-208"); len(kinds) != 0 {
+		t.Fatalf("after the merge in implementing the notices are %v, want none", kinds)
 	}
 	assertPhase(t, pool, phase.Implementing)
 

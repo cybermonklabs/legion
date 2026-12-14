@@ -223,8 +223,8 @@ func TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt(t *testing.T) {
 			if lifecycleRows(t, pool, key) != 0 {
 				t.Fatalf("%s has a tree lifecycle of its own, want none: the release made a root of none of them", key)
 			}
-			if want := []string{key + " joined the tree of " + liveTree + " from the closed tree of " + closedTree}; !reflect.DeepEqual(joinedNotices(t, pool, key), want) {
-				t.Fatalf("child-status notices of %s = %q, want %q", key, joinedNotices(t, pool, key), want)
+			if notices := joinedNotices(t, pool, key); len(notices) != 0 {
+				t.Fatalf("child-status notices of %s = %q, want none", key, notices)
 			}
 		}
 		if got := issue(t, pool, deep); got.Parent == nil || *got.Parent != liveTreeChild {

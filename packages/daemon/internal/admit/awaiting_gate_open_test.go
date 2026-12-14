@@ -18,9 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// childStarts counts what LEGION-209's first phase queued: its planner's starts, its branch rows
-// and the child-status notices its architect was told, one of which is the notice a child's own
-// start sends (workflow.ChildStartedNotice).
+// childStarts counts the planner starts, branch rows and child-status notices of LEGION-209.
 func childStarts(t *testing.T, pool *pgxpool.Pool) (starts, branches, notices int) {
 	t.Helper()
 	for _, e := range effects(t, pool) {
@@ -83,8 +81,8 @@ func TestAResumeStartsEachReleasedChildOnce(t *testing.T) {
 	if got := issue(t, pool, "LEGION-209").Phase; got != phase.Planning {
 		t.Fatalf("child phase = %s, want planning after its root's resume", got)
 	}
-	if starts, branches, notices := childStarts(t, pool); starts != 1 || branches != 1 || notices != 1 {
-		t.Fatalf("planner starts = %d, branch rows = %d, child-status notices = %d; want 1, 1, and the one notice its start sends", starts, branches, notices)
+	if starts, branches, notices := childStarts(t, pool); starts != 1 || branches != 1 || notices != 0 {
+		t.Fatalf("planner starts = %d, branch rows = %d, child-status notices = %d; want 1, 1, and 0", starts, branches, notices)
 	}
 }
 

@@ -6,9 +6,10 @@
 # informational message, not a merge request. The architect's sign-off moves it to retro,
 # which asks nothing either; retro's completion moves it to merging, where the merger is started
 # and asked on its own Envoy role topic to merge the base forward and resolve the conflict itself,
-# the implementer's topic takes no merge-forward message, and the architect is told once in a
-# checks-red notice naming merging and the merger. The merger's push of its merge lands, and the
-# merger is told so with the landed message the daemon composes for it, while the reviewer is asked
+# the implementer's topic takes no merge-forward message, and the architect is told no checks-red.
+# A running child's move to backlog sends one kept child-status on that same architect topic.
+# The merger's push of its merge lands, and the merger is told so with the landed message the
+# daemon composes for it, while the reviewer is asked
 # nothing. A required check
 # that settles red on the new head is told to the merger and the architect, not to the
 # implementer, and GitHub's merge moves the issue to verifying, from which the read of its checks

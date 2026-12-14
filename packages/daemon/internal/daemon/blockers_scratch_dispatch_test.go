@@ -459,16 +459,9 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	if got := state.Issues[child].Phase; got != phase.Planning {
 		t.Fatalf("the child %s left %s into %s; want its first phase, %s\nstate %s", child, phase.Admitted, got, phase.Planning, body)
 	}
-	// The tree's architect is told the child it held starts, and why: the child-status notice the
-	// daemon queued on the child, in the very transaction that started it, naming the issue it
-	// waited on and saying that the child's own architect owns it while that architect holds its
-	// role.
 	notices := childStatusNotices(t, pool, child)
-	t.Logf("the child-status notices the daemon queued on %s for its tree's architect: %q", child, notices)
-	wantNotice := fmt.Sprintf("%s starts planning under %s: every issue it waited on (%s) is done", child, free, blocked) + childStartedOwnership
-	if !slices.Equal(notices, []string{wantNotice}) {
-		t.Fatalf("Legion started the held child %s once %s closed and queued its tree's architect the child-status notices %q; "+
-			"want the one reading %q\nstate %s", child, blocked, notices, wantNotice, body)
+	if len(notices) != 0 {
+		t.Fatalf("child-status notices of %s = %q, want none", child, notices)
 	}
 
 	// The child released out of backlog was held on that same issue, so its close starts it too.
@@ -676,12 +669,8 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		t.Fatalf("%s started and the state still lists it blocked by %v\nstate %s", unlinked, waits, body)
 	}
 	notices = childStatusNotices(t, pool, unlinked)
-	t.Logf("the child-status notices the daemon queued on %s for its tree's architect: %q", unlinked, notices)
-	wantNotice = fmt.Sprintf("%s starts planning under %s: it reached the front of the waiting line and took an admission slot", unlinked, free) + childStartedOwnership
-	if !slices.Equal(notices, []string{wantNotice}) {
-		t.Fatalf("Legion started the held child %s once a person took its links off and queued its tree's architect the child-status "+
-			"notices %q; want the one reading %q: a start nobody hears of is the silence the hold's report exists to remove\nstate %s",
-			unlinked, notices, wantNotice, body)
+	if len(notices) != 0 {
+		t.Fatalf("child-status notices of %s = %q, want none", unlinked, notices)
 	}
 
 	// 8. A child that ran in its tree's earlier run and comes to Legion as a root of its own once
@@ -911,15 +900,6 @@ func blockedOn(state api.State, issue string) ([]string, bool) {
 	}
 	return nil, false
 }
-
-// childStartedOwnership is how every child-status notice of a child's start ends, after its
-// reason: the child's own architect starts with it and owns it while that architect holds its
-// role, so the architect it tells hears only what goes above that architect
-// (workflow.ChildStartedNotice).
-const childStartedOwnership = ". Its own architect starts with it and owns it while that architect holds its role: its " +
-	"decomposition, its children and its acceptance. You hear its child-status and child-closed notices, a worker-died or " +
-	"worker-stalled of its architect, and its other notices while its architect does not hold its role, which the daemon's " +
-	"holdsRole decides"
 
 // childStatusNotices is the reason of every child-status notice the daemon has queued on issue for
 // the architect above it, oldest first, read off the daemon's own outbox, where a notice stands

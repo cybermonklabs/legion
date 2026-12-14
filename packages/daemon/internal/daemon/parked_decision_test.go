@@ -81,6 +81,12 @@ func TestASpecDecisionNobodyInItsTreeHearsGoesToTheController(t *testing.T) {
 				if _, delivered := publisher.snapshot(); len(delivered) != 0 {
 					t.Fatalf("delivered %+v, want nothing to the architect", delivered)
 				}
+				if decision.Kind == "carried-gate-opened" && tc.absent {
+					if got := parkedDecisions(t, pool); len(got) != 0 {
+						t.Fatalf("parked decisions %#v, want none while the tree did not stop its architect", got)
+					}
+					return
+				}
 				kind, _ := record.SpecDecision(decision.Kind)
 				want := record.ControllerNotice{Kind: record.ParkedDecisionNotice, Decision: kind, Root: "LEGION-1",
 					Ref: decision.Ref, Actor: "user:alice", Version: 3, Reason: decision.Reason,

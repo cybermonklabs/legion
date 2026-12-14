@@ -14,8 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// workerSilentNotice is the notice of a worker that stopped between turns, which the daemon
-// repairs; `worker-stalled` is the one of a worker that stopped stepping inside a turn.
+// workerSilentNotice records a silent worker. Delivery tells its architect only while a
+// suspension holds the claim. `worker-stalled` concerns a worker stopped inside a turn.
 const workerSilentNotice record.NoticeKind = "worker-silent"
 
 // workerSilent applies one intake.WorkerSilent, deciding on the record read inside the fact's own
@@ -40,8 +40,8 @@ const workerSilentNotice record.NoticeKind = "worker-silent"
 // release (IdleHoldDelivery). The mark clears when admission gives the issue a slot again
 // (ClearReleasedForWait), and the first sweep after that applies this same fact under the same id,
 // which then writes the start row and the notice, since SilenceBound reads the configured bound
-// again. Such a worker's architect is told of the silence by the wait notice instead
-// (workerSilentWaiting), once it is past WaitSilenceBound. Every other refusal spends the fact.
+// again. The wait notice is recorded once past WaitSilenceBound (workerSilentWaiting).
+// Every other refusal spends the fact.
 //
 // A silence of an architect's claim is an owner's (ownerSilent): no worker is started for it, and
 // what it can owe is the acceptance of the owner's its issue stands in.
@@ -76,10 +76,9 @@ func (e *Engine) workerSilent(ctx context.Context, tx pgx.Tx, fact intake.Worker
 	return intake.Result{}, e.repairSilence(ctx, tx, read.scope, read.root, read.run, read.row, fact, now)
 }
 
-// workerSilentWaiting writes the wait notice of a silent worker whose issue the daemon records as
-// waiting on another issue: one `worker-silent` notice to its architect that names
-// WaitSilenceBound, and no start row. workerSilent has already judged the worker silent against
-// that bound (SilentPhaseWorker, SilenceBound). The fact is spent once the notice is written, so
+// workerSilentWaiting records a silent worker whose issue the daemon records as waiting on
+// another issue: one `worker-silent` row naming WaitSilenceBound, and no start row.
+// The fact is spent once the notice is written, so
 // the next minute's sweep, which skips an applied id (internal/daemon's applySweepFacts), writes
 // no second notice of the same silence. One fact cannot both wait for the day and tell, because
 // a fact left unspent is applied again at every sweep and Engine.notice writes a notice at every

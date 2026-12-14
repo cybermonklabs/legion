@@ -605,10 +605,16 @@ func (r *childAdoptionLive) queuedRootLeavesTheLine() {
 	r.inTree(c, r.tree)
 	r.note("read back over %s: %s kept its slot and its own architect's claim, stayed out of the line, and is still recorded in the tree of %s", liveSettle, c, r.tree)
 	want := fmt.Sprintf("%s joined the tree of %s from the admission queue", c, r.tree)
-	testwait.Eventually(t, "the child-status notice to the architect of "+r.tree, func() bool {
-		return slices.ContainsFunc(r.architectNotices(r.tree, "child-status"), func(told listenerPublish) bool { return told.Payload == want })
+	testwait.Eventually(t, "the parent's awaiting-children notice", func() bool {
+		return len(r.architectNotices(r.tree, "awaiting-children")) > 0
 	})
-	r.note("read back: a child-status notice on %s's architect topic — %s", r.tree, want)
+	if kept := r.architectNotices(r.tree, "awaiting-children"); len(kept) != 1 {
+		t.Fatalf("the architect received %d awaiting-children notices, want one kept notice", len(kept))
+	}
+	if slices.ContainsFunc(r.architectNotices(r.tree, "child-status"), func(told listenerPublish) bool { return told.Payload == want }) {
+		t.Fatalf("the architect received the queued root's join notice %q", want)
+	}
+	r.note("read back: the same architect topic received one awaiting-children notice and no join notice")
 }
 
 // Step 2 (AC2, todo). D, a labelled todo root, queues while every slot is held. Dispatch shows it

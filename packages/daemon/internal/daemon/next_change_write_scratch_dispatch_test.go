@@ -337,7 +337,7 @@ func (r *nextChangeWriteRig) movedNothing(what string) {
 func (r *nextChangeWriteRig) reentryTold() []string {
 	t := r.t
 	t.Helper()
-	reason := workflow.ChildReenteredNotice(r.child, r.root).Reason
+	reason := fmt.Sprintf("%s is todo; it runs again under %s", r.child, r.root)
 	var told []string
 	for _, key := range []string{r.root, r.child} {
 		for _, published := range r.architectNotices(key, "child-status") {
@@ -470,9 +470,7 @@ func (r *nextChangeWriteRig) awaitPatchedTodo(after int64) doneByChecksEvent {
 	return found
 }
 
-// reenteredAsOnMain fails the test unless the child took main's path for the event of a todo the
-// row wrote on PATCH, which carries no UUID, after the change's promotion: the child re-entered its
-// tree at generation 3 with no change open, and the architect was told of the re-entry.
+// reenteredAsOnMain checks the unmatched todo event re-enters the child without a notice.
 func (r *nextChangeWriteRig) reenteredAsOnMain() {
 	t := r.t
 	t.Helper()
@@ -485,13 +483,13 @@ func (r *nextChangeWriteRig) reenteredAsOnMain() {
 	if row := r.issueRow(r.child); row.NextChange != 0 {
 		t.Fatalf("%s re-entered at generation %d with change %d open, want main's run with no change", r.child, row.Generation, row.NextChange)
 	}
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the architect told of "+r.child+"'s re-entry", func() bool {
-		return len(r.reentryTold()) > 0
-	})
+	if told := r.reentryTold(); len(told) != 0 {
+		t.Fatalf("the architect was told of the re-entry: %v, want none", told)
+	}
 	if id := r.identity(); id == nil || id.MatchedSeq != 0 {
 		t.Fatalf("the identity of %s's change's todo is %+v after main's path, want it kept and never matched: no event carries it", r.child, id)
 	}
-	t.Logf("%s took main's path: it re-entered its tree at generation 3 with no change, and its architect was told: %v", r.child, r.reentryTold())
+	t.Logf("%s re-entered its tree at generation 3 with no change and no re-entry notice", r.child)
 }
 
 // On the real surface: admission's promotion of a child's next change comes before the event of the

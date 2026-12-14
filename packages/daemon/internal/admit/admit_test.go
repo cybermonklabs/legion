@@ -841,10 +841,7 @@ func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testi
 // lingering tree the child is an orphan, and admission admits it as a root of its own, as the
 // shipped daemon does — handed to Legion by its label, as every root is.
 //
-// The tree's architect hears twice about the live-tree re-entry, and the two sentences are
-// different: the re-entry says the child is todo and runs again (workflow.ChildReenteredNotice),
-// and the start says it has begun its first phase (workflow.ChildStartedNotice). They are two
-// events now that a child starts at its slot rather than at its re-entry, and each is told once.
+// Neither the re-entry nor the start sends a child-status notice.
 func TestAReopenedChildReentersALiveTreeAndIsAnOrphanRootOfALingeringOne(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -901,8 +898,8 @@ func TestAReopenedChildReentersALiveTreeAndIsAnOrphanRootOfALingeringOne(t *test
 				}
 			}
 			if !tc.lingering {
-				if reopened.Tree != root || reopened.Generation != 2 || reopened.Phase != phase.Planning || architectStarts != 1 || told != 2 {
-					t.Fatalf("reopened child = %#v with %d architect starts and %d child-status notices, want planning again in tree %s as the child's generation 2, its own architect started with its first phase, and the tree's architect told of the re-entry and of the start", reopened, architectStarts, told, root)
+				if reopened.Tree != root || reopened.Generation != 2 || reopened.Phase != phase.Planning || architectStarts != 1 || told != 0 {
+					t.Fatalf("reopened child = %#v with %d architect starts and %d child-status notices, want planning in tree %s, one architect start and no notice", reopened, architectStarts, told, root)
 				}
 				assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}, {Issue: child, Index: 1, AdmittedAt: fixedNow}})
 				return

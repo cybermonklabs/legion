@@ -426,8 +426,8 @@ func TestEachMergeOpensItsOwnProductionCheck(t *testing.T) {
 			if check := productionCheck(t, pool, root.Key); check != nil {
 				t.Fatalf("the check of %s after %s = %+v, want none while %s runs", root.Key, after, check, root.Key)
 			}
-			if told := noticesOf(t, pool, root.Key, "pr-merged"); len(told) != 1 || !strings.Contains(told[0].Reason, linkedPR) {
-				t.Fatalf("after %s the architect of %s holds %+v, want one pr-merged that names %s", after, root.Key, told, linkedPR)
+			if told := noticesOf(t, pool, root.Key, "pr-merged"); len(told) != 0 {
+				t.Fatalf("after %s the architect of %s holds %+v, want no pr-merged", after, root.Key, told)
 			}
 		}
 		noCheckOneNotice("the first read of the link")

@@ -635,9 +635,8 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 // It then tells the architect of each open pull request that the record holds on the merged pull
 // request's branch, whose issue is the daemon's own on that repository and project (tellBaseMerged,
 // through ownPullRequest), that its base merged (record.BaseMergedNotice; validNoticeKinds says
-// why), before the close or the pr-merged notice and in every phase, merging included. It tells
-// them once for each merge: a redelivered merge finds the pull request recorded merged and tells
-// nobody again.
+// why), before the close and in every phase, merging included. A redelivered merge finds the pull
+// request recorded merged and tells nobody again.
 //
 // A merge during a parent's wait on its children leaves the held start where it stands: the
 // return from that wait reads the merge and keeps the path of a merged pull request, back to the
@@ -793,10 +792,6 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 			return intake.Result{}, err
 		}
 	} else {
-		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-merged", Role: claim.RoleArchitect,
-			Reason: fmt.Sprintf("pull request %s merged while %s was in %s, not merging", prName(pr.Repo, pr.Number), issue.Key, issue.Phase)}); err != nil {
-			return intake.Result{}, err
-		}
 		if err := e.reaskRound(ctx, tx, s, pr, prior, byMerge); err != nil {
 			return intake.Result{}, err
 		}

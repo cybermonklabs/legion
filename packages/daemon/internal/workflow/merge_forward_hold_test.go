@@ -494,8 +494,8 @@ func TestTheDefaultStepsSendWhatTheySentWhenAReviewedHeadConflicts(t *testing.T)
 		if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
 			t.Fatalf("after %s the merge-forward messages are %+v, want %+v", after, got, want)
 		}
-		if told := capNotices(t, pool, "checks-red"); told != 1 {
-			t.Fatalf("after %s the architect has %d checks-red notices, want 1", after, told)
+		if told := capNotices(t, pool, "checks-red"); told != 0 {
+			t.Fatalf("after %s the architect has %d checks-red notices, want none", after, told)
 		}
 		if moves := backwardMoves(t, pool); len(moves) != 0 {
 			t.Fatalf("after %s the moves back counted are %v, want none", after, moves)
@@ -516,8 +516,8 @@ func TestTheDefaultStepsSendWhatTheySentWhenAReviewedHeadConflicts(t *testing.T)
 	if got, held := mergeForwardMessages(t, pool), append(slices.Clone(want), heldIn(claim.RoleMerger, phase.Merging, why)); !reflect.DeepEqual(got, held) {
 		t.Errorf("after the ready of the merger's launch 2 the merge-forward messages are %+v, want %+v: the ready holds the merger again", got, held)
 	}
-	if told := capNotices(t, pool, "checks-red"); told != 1 {
-		t.Errorf("after the ready of the merger's launch 2 the architect has %d checks-red notices, want 1", told)
+	if told := capNotices(t, pool, "checks-red"); told != 0 {
+		t.Errorf("after the ready of the merger's launch 2 the architect has %d checks-red notices, want none", told)
 	}
 	if moves := backwardMoves(t, pool); len(moves) != 0 {
 		t.Errorf("after the ready of the merger's launch 2 the moves back counted are %v, want none", moves)

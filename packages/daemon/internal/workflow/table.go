@@ -45,7 +45,7 @@ const (
 
 // Snapshot is the record state a row guard reads. Guards are pure and contain no side effects.
 // HasOpenOrMergedPR is whether the issue's pull request record is open or merged. A merged record
-// counts: the work landed, the merge told the architect (pr-merged), and the workflow runs on. A
+// counts: the work landed and the workflow runs on. A
 // completion never moves an issue on a pull request closed without merging, nor with none recorded.
 // CloseWaits is whether the close of a merged issue waits for anything (record.CloseWaitOf, read
 // by closeWait at the merge): transition fills it for TriggerPullRequestMerged alone, and it picks

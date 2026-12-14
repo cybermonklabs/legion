@@ -2652,6 +2652,10 @@ func (r *outbox) wakeRan(row record.OutboxRow, notice record.Notice) {
 // attempt whose text withholds it until the key is told (withheldKept, which says why the mark
 // does not wait for the answer).
 func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
+	if payload.Kind == "checks-red" && payload.Phase != phase.Accepting {
+		r.log.Info("outbox notice finished without publishing: checks-red outside acceptance", "row", row.ID, "issue", row.Issue, "phase", payload.Phase)
+		return nil
+	}
 	if r.notices == nil {
 		return errors.New("notice executor has no Envoy publisher")
 	}
@@ -2766,6 +2770,20 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		r.log.Info("outbox notice finished undelivered: its architect stopped with its finished tree",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "state", held.State, "stopping", held.Stopping)
 		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: its architect stopped with its finished tree")
+	}
+	if payload.Kind == "carried-gate-opened" {
+		r.log.Info("outbox notice finished without publishing: carried gate opened", "row", row.ID, "issue", row.Issue)
+		return nil
+	}
+	if payload.Kind == "worker-silent" {
+		worker, err := claim.NewToken(tree.project, row.Issue, payload.Role)
+		if err != nil {
+			return fmt.Errorf("silent worker claim: %w", err)
+		}
+		if !r.supervisedClaim(worker).Claim.RuleHolds() {
+			r.log.Info("outbox notice finished without publishing: worker has no operator suspension", "row", row.ID, "issue", row.Issue, "role", payload.Role)
+			return nil
+		}
 	}
 	// A notice whose owning architect's pod was released is that architect's still (holdsRole),
 	// and this is the wake that brings it back for it: the row waits on its backoff, as it waits

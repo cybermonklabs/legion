@@ -404,13 +404,11 @@ func reentered(readmitted string) changeMoveOutcome {
 	return changeMoveOutcome{generation: 3, phase: phase.Planning, status: "in_progress", shown: "todo", seq: 4, tree: ncwRoot, readmitted: readmitted,
 		queued: []string{
 			ncwChild + " design_gates_publish",
-			noticeRow(ncwChild, workflow.ChildReenteredNotice(ncwChild, ncwRoot)),
 			ncwChild + " issue_branch",
 			superviseRow(ncwChild, "start", claim.RoleArchitect, "", 3, false),
 			statusRow(ncwChild, record.OrdinaryStatusWrite("in_progress", "todo", "")),
 			ncwChild + " plan_record",
 			superviseRow(ncwChild, "start", claim.RolePlanner, phase.Planning, 3, true),
-			noticeRow(ncwChild, workflow.ChildStartedNotice(ncwChild, ncwRoot, phase.Planning, nil)),
 		}}
 }
 

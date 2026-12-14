@@ -427,13 +427,8 @@ func TestAnOwnMergeOfAnEarlierRunMovesNothingIntoVerifying(t *testing.T) {
 			if got := issueAt(t, r.pool, child); got != standing {
 				t.Fatalf("after the merge event of #43 with no merged_at %s stands in %s, want %s, where it stood: it merged outside merging", child, got, standing)
 			}
-			told := false
-			for _, notice := range noticesOf(t, r.pool, child, "pr-merged") {
-				told = told || strings.Contains(notice.Reason, "sjawhar/legion#43 merged while "+child+" was in "+string(standing)+", not merging")
-			}
-			if !told {
-				t.Fatalf("after the merge event of #43 with no merged_at %s's architect was told %+v, want the pr-merged notice of #43 merged outside merging",
-					child, noticesOf(t, r.pool, child, "pr-merged"))
+			if told := noticesOf(t, r.pool, child, "pr-merged"); len(told) != 0 {
+				t.Fatalf("after the merge event of #43 %s's architect was told %+v, want no pr-merged notice", child, told)
 			}
 			return changed
 		}, end: func(t *testing.T, r *retroRig, merge time.Time) {

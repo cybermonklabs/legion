@@ -539,6 +539,7 @@ go_test(
         "news_only_task_retry_test.go",
         "next_change_write_rig_test.go",
         "next_change_write_scratch_dispatch_test.go",
+        "no_act_notices_test.go",
         "no_repository_scratch_dispatch_test.go",
         "notice_exceptions_envelope_test.go",
         "notice_exceptions_forms_test.go",

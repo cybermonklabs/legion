@@ -198,15 +198,14 @@ func TestTheHeldNoticeNamesTheFailure(t *testing.T) {
 		if gotPhase != phase.Held || heldFrom == nil || *heldFrom != string(phase.Planning) {
 			t.Fatalf("root phase = %s held from %v, want held from planning", gotPhase, heldFrom)
 		}
-		held := record.Notice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Failure: named}
 		died := record.Notice{Kind: "worker-died", Role: claim.RolePlanner, Phase: phase.Planning, Failure: named}
 		got := noticeRows(t, pool)
 		// No controller copy of the hold: the architect retries or escalates it, and the
 		// controller's skill does nothing for a hold that is not escalated (#4065).
 		// TestAnEscalationIsRecordedOnTheHoldForAControllerThatStartsLater holds that the
 		// escalation reaches the controller.
-		if want := []record.OutboxPayload{held, died}; !sameNotices(got, want) {
-			t.Fatalf("notice rows = %+v, want %+v: the hold and the worker-died to the architect, each naming the failure, and no copy to the controller", got, want)
+		if want := []record.OutboxPayload{died}; !sameNotices(got, want) {
+			t.Fatalf("notice rows = %+v, want %+v: only worker-died to the architect", got, want)
 		}
 		// Decoded from the stored rows, so each field above crossed the wire; the hold's `reason`
 		// is read off the row's own keys, since a notice that carried one as "" decodes the same.
@@ -217,11 +216,11 @@ func TestTheHeldNoticeNamesTheFailure(t *testing.T) {
 		}
 		var keys []string
 		if err := pool.QueryRow(ctx, `select array(select jsonb_object_keys(payload))
-			from outbox where kind = $1 and payload->>'kind' = 'held'`, string(record.OutboxKindNotice)).Scan(&keys); err != nil {
-			t.Fatalf("read the held notice's keys: %v", err)
+			from outbox where kind = $1 and payload->>'kind' = 'worker-died'`, string(record.OutboxKindNotice)).Scan(&keys); err != nil {
+			t.Fatalf("read the worker-died notice's keys: %v", err)
 		}
-		if slices.Contains(keys, "reason") || !slices.Contains(keys, "failure") {
-			t.Fatalf("the held notice's keys = %v, want the failure and no reason: the reason is the escalation's word alone", keys)
+		if !slices.Contains(keys, "failure") {
+			t.Fatalf("the worker-died notice's keys = %v, want the failure", keys)
 		}
 	})
 
@@ -299,8 +298,8 @@ func TestAnEscalationIsRecordedOnTheHoldForAControllerThatStartsLater(t *testing
 		t.Fatalf("after the escalation the state reads phase %s hold reason %q, want held and escalated", got, reason)
 	}
 	escalated := record.Notice{Kind: "held", Phase: phase.Planning, Reason: "escalated"}
-	if got, want := noticeRows(t, pool), []record.OutboxPayload{escalated, record.ControllerNotice(escalated)}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("notice rows = %+v, want %+v, to the issue and then to the controller", got, want)
+	if got, want := noticeRows(t, pool), []record.OutboxPayload{record.ControllerNotice(escalated)}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("notice rows = %+v, want %+v, to the controller alone", got, want)
 	}
 	if _, err := intake.ApplyFact(ctx, pool, "architect", "retry", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("retry: %v", err)
@@ -335,13 +334,13 @@ func TestAnEscalationCarriesTheArchitectsReason(t *testing.T) {
 				t.Fatalf("escalate: %v", err)
 			}
 			escalated := record.Notice{Kind: "held", Phase: phase.Testing, Reason: "escalated", Escalation: tc.reason}
-			if got, want := noticeRows(t, pool), []record.OutboxPayload{escalated, record.ControllerNotice(escalated)}; !reflect.DeepEqual(got, want) {
-				t.Fatalf("notice rows = %+v, want %+v: the architect's words beside the escalation, to the issue and to the controller", got, want)
+			if got, want := noticeRows(t, pool), []record.OutboxPayload{record.ControllerNotice(escalated)}; !reflect.DeepEqual(got, want) {
+				t.Fatalf("notice rows = %+v, want %+v: the architect's words to the controller", got, want)
 			}
 			// Read off the stored row's own keys, since a notice carrying "" decodes the same.
 			var keys []string
 			if err := pool.QueryRow(t.Context(), `select array(select jsonb_object_keys(payload))
-				from outbox where kind = $1 and payload->>'kind' = 'held'`, string(record.OutboxKindNotice)).Scan(&keys); err != nil {
+				from outbox where kind = $1 and payload->>'kind' = 'held'`, string(record.OutboxKindControllerNotice)).Scan(&keys); err != nil {
 				t.Fatalf("read the held notice's keys: %v", err)
 			}
 			if slices.Contains(keys, "escalation") != (tc.reason != "") {

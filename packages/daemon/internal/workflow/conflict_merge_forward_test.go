@@ -687,7 +687,7 @@ func askedOnce(t *testing.T, pool *pgxpool.Pool, at phase.Phase, status string, 
 		t.Fatalf("merge-forward messages %+v, want %+v", got, want)
 	}
 	notices := noticeKinds(t, pool, "LEGION-208")
-	if at == phase.Implementing {
+	if at != phase.Accepting {
 		if len(notices) != 0 {
 			t.Fatalf("notices %v, want none: a merge forward in implementing tells the implementer alone", notices)
 		}
@@ -864,13 +864,8 @@ func TestAConflictKeepsPhaseAndAsksTheImplementerToMergeForward(t *testing.T) {
 	}
 }
 
-// A conflict confirmed while the issue is held is decided where it stands, the phase its hold came
-// from (record.StandsAt). Held from merging, the merger is asked to merge the base forward, and the
-// architect's checks-red notice names merging and says the issue stays held from it, since it
-// stands in held, not in merging (mergeForward). The issue stays held. The control is the same
-// issue in merging, not held, whose notice says it stays in merging. Held from testing, the
-// conflict asks nothing, as in testing: a hold keeps the tester's round
-// (classify.ConflictDefersForRound).
+// A conflict held from merging still asks the merger; neither it nor a normal merge asks
+// the architect to act. Held from testing retains the testing round.
 func TestAConflictConfirmedWhileHeldTellsTheArchitectTheIssueStaysHeldFromItsPhase(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -904,11 +899,8 @@ func TestAConflictConfirmedWhileHeldTellsTheArchitectTheIssueStaysHeldFromItsPha
 				asked.Phase != phase.Merging || asked.Why != record.ConflictMergeNext {
 				t.Fatalf("the record's merge forward = %+v, want the merger's ask in merging, where the merge comes next", asked)
 			}
-			if told := capNotices(t, pool, "checks-red"); told != 1 {
-				t.Fatalf("%d checks-red notices, want one", told)
-			}
-			if reason, named := checksRedNotice(t, pool); named != phase.Merging || !strings.HasSuffix(reason, tc.stays) {
-				t.Fatalf("the checks-red notice names phase %q with reason %q, want merging and a reason ending %q", named, reason, tc.stays)
+			if told := capNotices(t, pool, "checks-red"); told != 0 {
+				t.Fatalf("%d checks-red notices, want none", told)
 			}
 			if got := issuePhase(t, pool); got != at {
 				t.Fatalf("the issue is in %s, want it still in %s", got, at)
@@ -1084,8 +1076,8 @@ func TestAConflictAfterTheReviewLandsThroughTheMerger(t *testing.T) {
 	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, []record.MergeForwardMessage{ask}) {
 		t.Fatalf("merge-forward messages %+v after the move into merging, want the one ask to the merger %+v", got, ask)
 	}
-	if reason, stays := checksRedNotice(t, pool); stays != phase.Merging || !strings.Contains(reason, "the merger is asked to merge main forward") {
-		t.Fatalf("the checks-red notice names %s with reason %q, want merging and the merger asked", stays, reason)
+	if told := capNotices(t, pool, "checks-red"); told != 0 {
+		t.Fatalf("%d checks-red notices, want none", told)
 	}
 
 	// The merger merges main forward and pushes, as the implement App.

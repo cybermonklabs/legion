@@ -119,10 +119,6 @@ func (r *waitRig) movedNothing(key string, before changeStanding, event intake.D
 	if after := r.standing(key); !reflect.DeepEqual(after, before) {
 		r.t.Fatalf("%s after the event of its change's own todo = %+v, want it as it stood, %+v", key, after, before)
 	}
-	reentry := ChildReenteredNotice(key, waitRoot)
-	if slices.ContainsFunc(noticesOfKind(r.t, r.pool, key, "child-status"), func(n record.Notice) bool { return reflect.DeepEqual(n, reentry) }) {
-		r.t.Fatalf("the child-status notices of %s hold its re-entry, want none: nothing re-entered", key)
-	}
 	if got := r.issue(key); got.DispatchStatus != "todo" || got.LastDispatchSeq != event.Seq {
 		r.t.Fatalf("%s records Dispatch's %s at sequence %d, want the event's todo at %d", key, got.DispatchStatus, got.LastDispatchSeq, event.Seq)
 	}
@@ -509,8 +505,8 @@ func TestAMarkedEventTheDaemonKeepsNoIdentityForTakesMainsPath(t *testing.T) {
 		t.Fatalf("%s after the unmatched event = %+v, want main's re-entry: generation %d at admitted with todo, no change open, readmitted by the event at %d",
 			waitChild, got, changeGeneration+1, event.Seq)
 	}
-	if notices := noticesOfKind(t, rig.pool, waitChild, "child-status"); !reflect.DeepEqual(notices, append(told, ChildReenteredNotice(waitChild, waitRoot))) {
-		t.Fatalf("the child-status notices of %s = %+v, want the start's, then main's one re-entry notice", waitChild, notices)
+	if notices := noticesOfKind(t, rig.pool, waitChild, "child-status"); !reflect.DeepEqual(notices, told) {
+		t.Fatalf("the child-status notices of %s = %+v, want unchanged notices %+v", waitChild, notices, told)
 	}
 	warned := logLines(t, &logged, slog.LevelWarn, "keeps no identity")
 	if len(warned) != 1 || warned[0]["issue"] != waitChild || warned[0]["write"] != lost || warned[0]["seq"] != float64(event.Seq) {

@@ -158,7 +158,7 @@ version. `gatedSteps` in your own issue record (the `legion` tool's `read_record
 step's `status` at its current version: `approved` for a person's approval, and, for a step you
 registered with register_gate's `basis`, `open_on_basis` while it stands open on the ancestor's
 approval or `pending_on_basis` while it waits on the ancestor's open approval request. A
-`design-approved`, `design-changes-requested` or `carried-gate-opened` notice names a version and a
+`design-approved` or `design-changes-requested` notice names a version and a
 reason, never the step it is of, so when more than one step holds your tree (your addressing line
 names more than one, or you registered `criteria`), read `gatedSteps` to see which step the review
 was of before you act on it. An approval is of one version:
@@ -178,8 +178,7 @@ begin planning anew: the daemon has already started the role of its current phas
 root is held, tells you of the hold with a `held` notice to retry or escalate. A carried gate is
 a copy on the old root's document for its step, which belongs to the old tree: nothing done to
 that document after the carry closes your gate, and a gate carried closed opens when a human
-approves the old document at the carried version or a later one; you are told so with
-`carried-gate-opened`, never `design-approved`, and start nothing for it. Do nothing else about
+approves the old document at the carried version or a later one. Do nothing else about
 an old root's document: never revise it, request its approval, or register it. Resume the tree
 from there; a root carried in
 `accepting` is yours to accept with `sign_off`, as above, or to send back with

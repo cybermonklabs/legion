@@ -231,9 +231,8 @@ attempts. Here is what those reads apply and what still needs a webhook or a sep
   architect above a child, or the root's own architect, `pr-merged-into-base`. A merge into
   any other branch moves an issue waiting on it in `merging` to `verifying` once no other pull
   request of the issue holds its close, where its close waits for its checks and for the issues
-  beneath it ([the close](/legion/legion/concepts/#the-close)), and tells the architect
-  `pr-merged` if the issue is not yet waiting on the merge, or `pr-holds-close` for each pull
-  request the issue links that is still open. A close without merging tells the architect
+  beneath it ([the close](/legion/legion/concepts/#the-close)). The architect is told
+  `pr-holds-close` for each pull request the issue links that is still open. A close without merging tells the architect
   `pr-closed-others-open` while another pull request of the issue that holds the close is open:
   one the issue links, or the task's own. Another open pull request on the task's branch that the
   issue does not link holds nothing. The close of the last one that holds the close first reads

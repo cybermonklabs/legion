@@ -6,9 +6,11 @@
 # confirms the conflict on a base that requires ci and a current head, with no ci run on the head.
 # The issue stays in testing, the tester is told once on its own Envoy role topic, nobody is asked
 # to merge or told to hold, the architect takes no checks-red notice, and nothing at all is sent to
-# the tester's connection, whose turn runs on. The tester's completion at the head it tested is
-# taken and moves the issue to reviewing, where nothing is asked and nobody is told of the conflict
-# again. The whole daemon is booted by the function `legion start` calls, over a real PostgreSQL
+# the tester's connection, whose turn runs on. The tester's completion moves the issue to reviewing
+# without asking anyone. The reviewer then completes its technical review: the implementer receives
+# a merge-forward ask, the reviewer receives its hold, and the architect receives no checks-red.
+# The reviewer's approval starts acceptance, whose owner-step reaches that same architect topic.
+# The whole daemon is booted by the function `legion start` calls, over a real PostgreSQL
 # and a real nats-server, and driven only through GitHub envelopes on the ENVOY_NOTIFICATIONS
 # stream, the daemon's own HTTP routes and its worker stream, which the driver speaks as
 # `legion worker-shim` does; every step is read back from GET /legion/v1/state, from the

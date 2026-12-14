@@ -568,7 +568,7 @@ func (r *retroLive) mergedEarly() {
 	number := r.pullRequestOf(c)
 	r.github.merged(number)
 	r.waitProcessed(r.publishMergeOf(number, c, stepRecordsHead, "main"))
-	r.note("%s's pull request #%d merged while the issue stands in accepting: a pr-merged notice, no close", c, number)
+	r.note("%s's pull request #%d merged while the issue stands in accepting: no close", c, number)
 	r.signOff(c)
 	implementer := r.agents[r.token(c, claim.RoleImplementer)]
 	retro := implementer.next()

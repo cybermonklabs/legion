@@ -92,13 +92,6 @@ const (
 	subArchitectClockLag = time.Hour
 	// subArchitectGate is the root's approved design document, which lets its children start.
 	subArchitectGate = "7d2e4f6a-8b1c-4e3d-9a5f-0c2b4d6e8f1a"
-	// subArchitectOwnership is the sentence every child-status notice of a child's start ends
-	// with (workflow.ChildStartedNotice): the child's own architect owns it while that architect
-	// holds its role, so the architect told hears only what goes above that architect.
-	subArchitectOwnership = "Its own architect starts with it and owns it while that architect holds its role: its " +
-		"decomposition, its children and its acceptance. You hear its child-status and child-closed notices, a worker-died or " +
-		"worker-stalled of its architect, and its other notices while its architect does not hold its role, which the daemon's " +
-		"holdsRole decides"
 )
 
 // subArchitectLive is one run of the proof: the booted daemon, the one live tree it runs, the
@@ -246,13 +239,11 @@ func (r *subArchitectLive) releaseStep() {
 	if got := fmt.Sprintf("generation=%v launch=%v issues=%v", line.Attrs["generation"], line.Attrs["launch"], line.Attrs["issues"]); got != want {
 		t.Fatalf("the daemon's line for %s's catch-up names %s, want %s", c, got, want)
 	}
-	started := r.waitTold(r.tree, "the child-status notice that "+c+" started", func(n record.Notice) bool {
-		return n.Kind == "child-status" && strings.HasPrefix(n.Reason, c+" starts planning under "+r.tree)
-	})
-	if !strings.HasSuffix(started.Reason, ". "+subArchitectOwnership) {
-		t.Fatalf("%s's architect was told that %s started as %q, want it to end %q", r.tree, c, started.Reason, subArchitectOwnership)
+	for _, n := range r.told(r.tree) {
+		if n.Kind == "child-status" && strings.HasPrefix(n.Reason, c+" starts ") {
+			t.Fatalf("the root architect was told of %s's start: %+v", c, n)
+		}
 	}
-	r.note("read back: a child-status notice on %s's architect topic — %s", r.tree, started.Reason)
 }
 
 // grandchild: C's architect files G under C and releases it with its own grant. G starts planning
@@ -276,16 +267,13 @@ func (r *subArchitectLive) grandchildStep() {
 		t.Fatalf("the daemon records %s as %+v, want it under %s in the tree of %s", g, recorded, c, r.tree)
 	}
 	r.note("read back: the daemon records %s under %s in the tree of %s", g, c, r.tree)
-	startsG := func(n record.Notice) bool {
-		return n.Kind == "child-status" && strings.HasPrefix(n.Reason, g+" starts planning under "+r.tree)
+	for _, owner := range []string{c, r.tree} {
+		for _, n := range r.told(owner) {
+			if n.Kind == "child-status" && strings.HasPrefix(n.Reason, g+" starts ") {
+				t.Fatalf("%s's architect was told of %s's start: %+v", owner, g, n)
+			}
+		}
 	}
-	told := r.waitTold(c, "the child-status notice that "+g+" started", startsG)
-	r.note("read back: a child-status notice on %s's architect topic — %s", c, told.Reason)
-	if root := slices.IndexFunc(r.told(r.tree), startsG); root >= 0 {
-		t.Fatalf("%s's architect topic was also told that %s started; want it told to %s's architect alone", r.tree, g, c)
-	}
-	r.loggedPublish("child-status", g, r.token(c, claim.RoleArchitect))
-	r.note("read back: %s's architect topic holds no child-status of %s", r.tree, g)
 }
 
 // ownership: C's architect's rerun_child of S, its sibling, and of T, the root, is each answered
@@ -374,13 +362,11 @@ func (r *subArchitectLive) blockerStep() {
 	r.publishIssue(b, "done", "", nil, false)
 	r.note("drove a person's close of %s: an issue.updated envelope, status done", b)
 	r.startsWithItsArchitect(e)
-	told := r.waitTold(r.tree, "the child-status notice that "+e+" started", func(n record.Notice) bool {
-		return n.Kind == "child-status" && strings.HasPrefix(n.Reason, e+" starts planning under "+r.tree)
-	})
-	if want := fmt.Sprintf("%s starts planning under %s: every issue it waited on (%s) is done", e, r.tree, b); !strings.HasPrefix(told.Reason, want) {
-		t.Fatalf("%s's architect was told that %s started as %q, want it to begin %q", r.tree, e, told.Reason, want)
+	for _, n := range r.told(r.tree) {
+		if n.Kind == "child-status" && strings.HasPrefix(n.Reason, e+" starts ") {
+			t.Fatalf("the root architect was told of %s's start: %+v", e, n)
+		}
 	}
-	r.note("read back: a child-status notice on %s's architect topic — %s", r.tree, told.Reason)
 }
 
 // failure: C's architect's process is reported gone and the runtime refuses every relaunch of it,
@@ -418,6 +404,13 @@ func (r *subArchitectLive) failureStep() {
 	died := r.waitTold(r.tree, "the worker-died of "+c+"'s architect", func(n record.Notice) bool {
 		return n.Kind == "worker-died" && n.Role == claim.RoleArchitect && strings.HasPrefix(n.Reason, diedReason)
 	})
+	for _, notice := range r.told(r.tree) {
+		if notice.Kind == "child-status" && (strings.HasPrefix(notice.Reason, c+" starts ") ||
+			strings.HasPrefix(notice.Reason, r.heldChild+" starts ") ||
+			strings.HasPrefix(notice.Reason, r.grandchild+" starts ")) {
+			t.Fatalf("the architect received a deleted start notice beside the kept worker-died: %+v", notice)
+		}
+	}
 	if slices.ContainsFunc(r.told(c), func(n record.Notice) bool { return n.Kind == "worker-died" && n.Role == claim.RoleArchitect }) {
 		t.Fatalf("%s's own topic was told its architect's worker-died, want it told to the architect above", c)
 	}

@@ -444,11 +444,8 @@ func TestAHeldParentReleasedIntoItsRetroLeavesTheMergeToTheMerger(t *testing.T) 
 				mf.Why != record.ConflictMergeNext {
 				t.Fatalf("the record's merge forward = %+v, want the merger's ask in merging for the merge that comes next", mf)
 			}
-			if told := capNotices(t, pool, "checks-red"); told != 1 {
-				t.Fatalf("the architect has %d checks-red notices, want one", told)
-			}
-			if reason, named := checksRedNotice(t, pool); named != phase.Merging || !strings.Contains(reason, "the merger is asked to merge main forward") {
-				t.Fatalf("the checks-red notice names phase %q with reason %q, want merging and the merger asked", named, reason)
+			if told := capNotices(t, pool, "checks-red"); told != 0 {
+				t.Fatalf("the architect has %d checks-red notices, want none", told)
 			}
 		})
 	}
@@ -510,8 +507,8 @@ func TestAPlannerAfterTheImplementerIsReadForAConflictAndAskedTheMerge(t *testin
 		if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
 			t.Fatalf("merge-forward messages %+v, want %+v: the planning after the implementer asks again and holds the planner", got, want)
 		}
-		if _, stays := checksRedNotice(t, pool); stays != phase.Planning {
-			t.Fatalf("the checks-red notice names %s, want planning, the phase the issue stays in", stays)
+		if told := capNotices(t, pool, "checks-red"); told != 0 {
+			t.Fatalf("the architect has %d checks-red notices, want none in planning", told)
 		}
 	})
 }

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    The daemon no longer wakes architects for notice cases that require no action.
+time: 2026-12-11T04:17:50Z
+custom:
+    Issue: INFRA-8378

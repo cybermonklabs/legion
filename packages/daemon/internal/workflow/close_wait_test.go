@@ -347,8 +347,8 @@ func TestAMergeInRetroWaitsWhenTheIssueReachesMerging(t *testing.T) {
 	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: "implementer-claim"})
 	rig.mergeRoot()
 	rig.stands(waitRoot, phase.Retro, "retro")
-	if got := noticesOfKind(t, rig.pool, waitRoot, "pr-merged"); len(got) != 1 {
-		t.Fatalf("pr-merged notices = %+v, want one", got)
+	if got := noticesOfKind(t, rig.pool, waitRoot, "pr-merged"); len(got) != 0 {
+		t.Fatalf("pr-merged notices = %+v, want none", got)
 	}
 
 	if result := rig.fact(intake.HandoffComplete{Issue: waitRoot, Role: claim.RoleImplementer, Claim: "implementer-claim", Generation: waitGeneration,
