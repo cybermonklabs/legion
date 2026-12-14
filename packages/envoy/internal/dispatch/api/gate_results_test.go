@@ -293,3 +293,25 @@ func TestTheGateRequiresABranchCheckThatMatchesNoPullRequest(t *testing.T) {
 		t.Errorf("at #70's head the gate answers %+v and the bot reads %+v; want p1 failing and the pull request not ready", results, readiness)
 	}
 }
+
+// TestTheGateLetsAPartMergeBeforeItsSiblingOpens reads an issue of two parts, p1 and p2, where
+// only p1's pull request, 70, is open, with p1's pass at its head, and the whole issue's pull
+// request 71 is open on the issue's own branch. p2's branch matches no pull request yet, so the
+// read places p2 at no head and answers it no. At the part's head p2 is not required, so p1 can
+// merge before p2's pull request opens; at the issue's own head p2 fails.
+func TestTheGateLetsAPartMergeBeforeItsSiblingOpens(t *testing.T) {
+	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
+	useTheNextReleasesManifest(t)
+	const p1Branch, p2Branch, wholeBranch = "legion/GATE-1-p1", "legion/GATE-1-p2", "legion/GATE-1"
+	r := newGateRig(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\""+p1Branch+"\"}\nThe first part passes at its own head.\n:::\n\n"+
+		":::check{#p2 surface=\"cli\" run=\"go test ./...\" branches=\""+p2Branch+"\"}\nThe second part passes at its own head.\n:::\n")
+	r.head(t, 70, p1Branch, headCommit, nil)
+	r.head(t, 71, wholeBranch, newHeadCommit, nil)
+	r.pass(t, "p1", headCommit)
+	if results, readiness := r.readinessAt(t, headCommit); !readiness.Ready || len(results.Failing) != 0 {
+		t.Errorf("at the first part's head, before the second part's pull request opens, the gate answers %+v and the bot reads %+v; want p1 passing, p2 not required, and the pull request ready", results, readiness)
+	}
+	if results, _ := r.readinessAt(t, newHeadCommit); !slices.Equal(results.Failing, []string{"p2"}) {
+		t.Errorf("at the issue's own head the gate answers %+v; want p2 failing, as its branch matches no pull request, and p1 not required", results)
+	}
+}

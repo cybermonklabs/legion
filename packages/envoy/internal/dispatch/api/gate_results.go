@@ -164,12 +164,13 @@ func (g *GateReader) contentsToken(ctx context.Context, owner, name, repo string
 // it, since R3 is the ordinary read's: a check that names branches is required at head only where
 // head in repo is one of its subjects, a head on its branches, and stands where that subject's
 // pass does; one the read places at no head, as where its branches match no pull request
-// (no_pull_request_on_branches), has its answer stand for every pull request. A check of the whole
-// issue that is not yet due is not required at a part's head, a head some branch check names as a
-// subject, and at any other head no pass of it stands. A due check of the whole issue stands at
-// its subject at head, and is read at head where it has none. A check whose ordinary answer is
-// not known for read_failed fails at every head: the pull request the read missed may be a head
-// of it.
+// (no_pull_request_on_branches), is not required at a part's head, since a sibling part's pull
+// request may open later, and has its answer stand at every other head, the pull request on the
+// issue's own branch included. A check of the whole issue that is not yet due is not required at
+// a part's head, a head some branch check names as a subject, and at any other head no pass of it
+// stands. A due check of the whole issue stands at its subject at head, and is read at head where
+// it has none. A check whose ordinary answer is not known for read_failed fails at every head:
+// the pull request the read missed may be a head of it.
 func gateResultsOf(atHead, live []displaymodel.CheckBlock, head, repo string, issueRepo *string) mergebot.IssueResults {
 	results := mergebot.IssueResults{Read: true}
 	byID := make(map[string]displaymodel.CheckBlock, len(live))
@@ -195,6 +196,9 @@ func gateResultsOf(atHead, live []displaymodel.CheckBlock, head, repo string, is
 			case len(current.Branches) > 0 && len(current.PassStands.Subjects) > 0:
 				continue
 			case len(current.Branches) > 0:
+				if partHead {
+					continue
+				}
 				stands = current.PassStands.Answer == model.PassStandsYes
 			case current.PassStands.Reason == model.ReasonNotYetDue:
 				if partHead {
