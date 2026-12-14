@@ -79,11 +79,9 @@ import (
 // the turn that prompt starts.
 const stepModelsAnswerDelay = 3 * time.Second
 
-// stepModelsWaiting is the text a stand-in answers a turn it makes no call in, the tool's result
-// among them. It is the WAITING line the phase-stall reminder takes as a worker that said it is
-// waiting. So the reminder adds no turn of its own (packages/pi-shared/src/phase-stall.ts,
-// WAITING_REPLY).
-const stepModelsWaiting = "WAITING on the daemon's next task: the legion tool has answered."
+// stepModelsReply is the text a stand-in answers a turn it makes no call in, the tool's result
+// among them.
+const stepModelsReply = "Standing by for the daemon's next task."
 
 // stepModelsSubagentMarker is in the prompt of each Claude Code subagent this chain starts. It is
 // how a Claude pane's stand-in tells a subagent's request from a turn of the role's. Oh My Pi's
@@ -125,16 +123,18 @@ func (s servedResponse) main() bool {
 	return !s.Subagent && !s.Side
 }
 
-// stepModelsStep is what a stand-in answers for one step of its claim. That is four responses where
-// the agent ends the step itself, three where another fact ends it.
+// stepModelsStep is what a stand-in answers for one step of its claim: four responses, whether the
+// agent ends the step itself or another fact ends it.
 //
 //   - ended: a text block and a shell call under one id, then a subagent call. Then the call of the
-//     `legion` tool that completes the handoff. Then the WAITING text that ends the turn after the
-//     tool's result. The end read comes as the third response's call is applied. The fourth waits
-//     three seconds, so it ends after that read. The record answers the three calls of the set
-//     model and none of the subagent's.
-//   - stopped: the first two as above, then the WAITING text, which ends the turn. The architect
-//     ends the step over the daemon's route while the claim sits idle.
+//     `legion` tool that completes the step with its report. Then the text that ends the turn after
+//     the tool's result. The end read comes as the third response's call is applied. The fourth
+//     waits three seconds, so it ends after that read. The record answers the three calls of the
+//     set model and none of the subagent's.
+//   - stopped: the first two as above, then the `legion` tool's declare_wait, the one declaration
+//     of a phase worker that waits, which keeps the phase reminder from starting another turn, and
+//     then the text that ends the turn. The architect ends the step over the daemon's route while
+//     the claim sits idle.
 type stepModelsStep struct {
 	ended bool
 	// verdict rides the handoff completion of an ended step. A tester's `fail` sends the issue back
@@ -143,14 +143,14 @@ type stepModelsStep struct {
 	verdict string
 }
 
-// stepModelsEvent is what a stand-in tells the run's driver (driveTurns). An event says a step its
-// agent ends is about to call the `legion` tool. So the driver writes the step's handoff record as
-// the claim's session and closes written. With written nil, the event says instead that the turn of
-// a step another fact ends has ended. So the driver stops its task.
+// stepModelsEvent is what a stand-in tells the run's driver (driveTurns). An event with a report
+// channel says a step its agent ends is about to call the `legion` tool, so the driver sends the
+// report that call carries on it. With report nil, the event says instead that the turn of a step
+// another fact ends has ended. So the driver stops its task.
 type stepModelsEvent struct {
-	token   claim.Token
-	step    int
-	written chan struct{}
+	token  claim.Token
+	step   int
+	report chan string
 }
 
 // stepModelsStandin is the model endpoint of one driven pane. Its harness decides the names of the
@@ -265,7 +265,7 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	served.Side = !served.Subagent && (turn.side || len(turn.tools) == 0 || (turn.model != "" && turn.model != s.asked))
 
 	var answer stepModelsAnswer
-	var hold, turnEnded bool
+	var turnEnded bool
 	step := -1
 	switch {
 	case served.Subagent:
@@ -285,23 +285,16 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 		if place > 0 {
 			served.Step, served.Place = step+1, place
 		}
-		answer, hold, turnEnded = s.answerAt(turn.tools, script, place)
+		report := ""
+		if place == 3 && script.ended && s.events != nil {
+			var told bool
+			if report, told = s.reportOf(req.Context(), step); !told {
+				return
+			}
+		}
+		answer, turnEnded = s.answerAt(turn.tools, script, place, report)
 	}
 
-	// A step its agent ends has its handoff record written before the call that completes it. A
-	// worker does the same: it writes its record before it calls the tool.
-	if hold && s.events != nil {
-		written := make(chan struct{})
-		if !s.tell(req.Context(), stepModelsEvent{token: s.token, step: step, written: written}) {
-			return
-		}
-		select {
-		case <-written:
-		case <-s.stopped:
-		case <-req.Context().Done():
-			return
-		}
-	}
 	// The same wait before every answer, a model's own latency. So a read made before a prompt is
 	// more than the comparator's two seconds from the response that prompt earns.
 	time.Sleep(stepModelsAnswerDelay)
@@ -328,6 +321,23 @@ func (s *stepModelsStandin) tell(asked context.Context, event stepModelsEvent) b
 	}
 }
 
+// reportOf asks the driver for the report the completion of step carries, and says whether to
+// answer: the run's end answers with no report, and the request's own end not at all.
+func (s *stepModelsStandin) reportOf(asked context.Context, step int) (string, bool) {
+	report := make(chan string, 1)
+	if !s.tell(asked, stepModelsEvent{token: s.token, step: step, report: report}) {
+		return "", asked.Err() == nil
+	}
+	select {
+	case told := <-report:
+		return told, true
+	case <-s.stopped:
+		return "", true
+	case <-asked.Done():
+		return "", false
+	}
+}
+
 // stepModelsAnswer writes one response to w and answers its id.
 type stepModelsAnswer func(w http.ResponseWriter) string
 
@@ -342,27 +352,31 @@ func (s *stepModelsStandin) blocks(stop string, blocks ...anthropicBlock) stepMo
 }
 
 // answerAt is the answer of the agent's own conversation at place in a step of script, place 0 for
-// a turn that is no step's. It also says whether it waits for the step's handoff record first. It
-// says, too, whether it is the text that ends the turn of a step another fact ends.
-func (s *stepModelsStandin) answerAt(offered []string, script stepModelsStep, place int) (answer stepModelsAnswer, hold, stoppedTurnEnded bool) {
+// a turn that is no step's; report is what an ended step's completion carries. It also says
+// whether it is the text that ends the turn of a step another fact ends.
+func (s *stepModelsStandin) answerAt(offered []string, script stepModelsStep, place int, report string) (answer stepModelsAnswer, stoppedTurnEnded bool) {
 	switch {
 	case place == 1:
 		// One response of two content blocks under one id: what the turn is about to do, and the
 		// shell call it makes. A reader that counts blocks rather than responses counts this twice.
 		return s.blocks("tool_use",
 			anthropicText("I will run the scratch check of this step."),
-			stepModelsToolUse(s.name+"-shell", s.toolName(offered, 0), s.input(map[string]any{"command": "true"}))), false, false
+			stepModelsToolUse(s.name+"-shell", s.toolName(offered, 0), s.input(map[string]any{"command": "true"}))), false
 	case place == 2:
 		return s.blocks("tool_use",
-			stepModelsToolUse(s.name+"-subagent", s.toolName(offered, 1), s.input(s.subagentInput()))), false, false
+			stepModelsToolUse(s.name+"-subagent", s.toolName(offered, 1), s.input(s.subagentInput()))), false
 	case place == 3 && script.ended:
-		completion := map[string]any{"op": "handoff_complete", "summary": "The step is done, and this reports it."}
+		completion := map[string]any{"op": "handoff_complete", "summary": "The step is done, and this reports it.", "report": report}
 		if script.verdict != "" {
 			completion["verdict"] = script.verdict
 		}
-		return s.blocks("tool_use", stepModelsToolUse(s.name+"-legion", s.toolName(offered, 2), s.input(completion))), true, false
+		return s.blocks("tool_use", stepModelsToolUse(s.name+"-legion", s.toolName(offered, 2), s.input(completion))), false
+	case place == 3:
+		wait := map[string]any{"op": "declare_wait", "waiting_on": "the architect's stop of this step",
+			"wake_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}
+		return s.blocks("tool_use", stepModelsToolUse(s.name+"-wait", s.toolName(offered, 2), s.input(wait))), false
 	default:
-		return s.text(stepModelsWaiting), false, place == 3
+		return s.text(stepModelsReply), place == 4 && !script.ended
 	}
 }
 
@@ -395,7 +409,7 @@ func (s *stepModelsStandin) subagentInput() map[string]any {
 // place is the step this response of the agent's own conversation belongs to, its script and its
 // place in that step, 1 to 4. It is step -1 and place 0 for a turn that is no step's. A prompt that
 // carries the stand-in's marker starts the next step of the script. Any other prompt, a reminder or
-// a notice among them, is a turn of its own, answered with the WAITING text. A request whose newest
+// a notice among them, is a turn of its own, answered with stepModelsReply. A request whose newest
 // message is a tool's result goes on with the turn it belongs to. A step's turn ends with the text
 // that ends it.
 func (s *stepModelsStandin) place(turn stepModelsTurn) (int, stepModelsStep, int) {
@@ -413,7 +427,7 @@ func (s *stepModelsStandin) place(turn stepModelsTurn) (int, stepModelsStep, int
 	}
 	s.inStep++
 	script := s.steps[s.step]
-	if s.inStep >= 4 || (s.inStep == 3 && !script.ended) {
+	if s.inStep >= 4 {
 		s.inTurn = false
 	}
 	return s.step, script, s.inStep
@@ -1122,8 +1136,8 @@ func (r *stepModelsLive) serveStandins() {
 			"Phase: "+string(phase.Testing)+".", issue.tester, script[1], r.events, r.done)
 	}
 	r.spare = newPaneStandin(t, stepModelsSpareProvider)
-	// Registered after every stand-in's own close, so it runs first. An answer held for a record
-	// the driver will never write is let go, and no server's close waits on it.
+	// Registered after every stand-in's own close, so it runs first. An answer held for a report
+	// the driver will never send is let go, and no server's close waits on it.
 	t.Cleanup(func() { close(r.done) })
 }
 
@@ -1597,8 +1611,8 @@ func (r *stepModelsLive) openGate(issue *stepModelsIssue) {
 }
 
 // driveTurns answers what the stand-ins tell the driver until each issue's task is stopped. A step
-// its agent ends has its handoff record written as its claim's session just before the call that
-// completes it. The turn of a step another fact ends is followed by the stop of the issue's task.
+// its agent ends is given the report its completion carries just before that call. The turn of a
+// step another fact ends is followed by the stop of the issue's task.
 // It fails naming where each stand-in stands once the whole chain's bound runs out, or once no
 // stand-in has told it anything for stepModelsStall.
 func (r *stepModelsLive) driveTurns() {
@@ -1620,9 +1634,8 @@ func (r *stepModelsLive) driveTurns() {
 		case event := <-r.events:
 			stall.Reset(stepModelsStall)
 			issue := r.issueOf(event.token)
-			if event.written != nil {
-				r.writeStepRecord(issue, event)
-				close(event.written)
+			if event.report != nil {
+				event.report <- r.stepReport(issue, event)
 				continue
 			}
 			r.stopTask(issue, event)
@@ -1635,11 +1648,10 @@ func (r *stepModelsLive) driveTurns() {
 	}
 }
 
-// writeStepRecord writes the handoff record of the step event names to Dispatch's own route as its
-// claim's session. That is the session the pane registered. The record has a body naming the pull
-// request's head, as late_completion_live_test.go writes one. Each step has a record of its own,
-// since a completion that names a record an earlier completion named is refused.
-func (r *stepModelsLive) writeStepRecord(issue *stepModelsIssue, event stepModelsEvent) {
+// stepReport is the report the completion of the step event names carries, which the daemon
+// writes as the step's handoff record under the session the pane registered: a body naming the
+// pull request's head, as handoff_records_live_test.go's reports do.
+func (r *stepModelsLive) stepReport(issue *stepModelsIssue, event stepModelsEvent) string {
 	r.t.Helper()
 	held := r.claim(event.token)
 	r.seen[event.token] = held
@@ -1647,14 +1659,9 @@ func (r *stepModelsLive) writeStepRecord(issue *stepModelsIssue, event stepModel
 	if event.token == issue.tester {
 		word = "test"
 	}
-	status, answer := r.dispatch.agentPost("/api/v1/issues/"+issue.key+"/handoffs/"+word, map[string]any{
-		"actor": map[string]string{"kind": "session", "id": held.Session}, "body": string(headBody(issue.key, word, issue.head)),
-	})
-	if status != http.StatusCreated {
-		r.fails("the step's handoff record", "the write of %s's %s record as session %s = %d %s, want 201", issue.key, word, held.Session, status, answer)
-	}
-	r.note("%s's step %d calls handoff_complete next: wrote %s's %s record as its session %s, naming head %s",
-		event.token, event.step+1, issue.key, word, held.Session, issue.head)
+	r.note("%s's step %d calls handoff_complete next, as session %s, with a %s report naming head %s",
+		event.token, event.step+1, held.Session, word, issue.head)
+	return string(headBody(issue.key, word, issue.head))
 }
 
 // stopTask is the architect's stop of issue's task a once the claim whose step another fact ends

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -567,7 +568,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 				return
 			}
 		}
-		s.completionAlreadyRecorded(w, r, role, position.task, stands, pass, received)
+		s.completionAlreadyRecorded(w, r, role, position.task, of, pass, received)
 		return
 	}
 	failedTasks, refusal := intake.AttestationReport(position.plan, position.task, position.at.Position, req.FailedTasks,
@@ -625,7 +626,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		// corrected, applies.
 		var through []intake.Handler
 		if s.completions != nil {
-			through = append(through, runnerCompletion{runner: s.completions, key: eventID})
+			through = append(through, workflowcore.Completion(s.completions, eventID))
 		}
 		result, err = s.apply(r.Context(), "api", eventID, intake.HandoffComplete{Generation: serving, Issue: grant.Issue, Role: role, Claim: grant.Claim, Task: position.task,
 			Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit, GitHubUnread: githubUnread,
@@ -638,7 +639,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		}
 	}
 	if result.Duplicate {
-		s.completionAlreadyRecorded(w, r, role, position.task, stands, pass, received)
+		s.completionAlreadyRecorded(w, r, role, position.task, of, pass, received)
 		return
 	}
 	if result.Refusal != nil {
@@ -764,8 +765,11 @@ func (s *server) sendStaleEntry(w http.ResponseWriter, r *http.Request, fact int
 	return true
 }
 
-func (s *server) completionAlreadyRecorded(w http.ResponseWriter, r *http.Request, role claim.Role, task string, at phase.Phase, pass int, received string) {
-	phaseOf := string(at)
+// completionAlreadyRecorded answers a completion whose key was already applied, naming the phase
+// the completion is of, which its key names, and not the phase its task stands in now: a retry
+// after a lost answer finds its task moved on.
+func (s *server) completionAlreadyRecorded(w http.ResponseWriter, r *http.Request, role claim.Role, task string, of phase.Phase, pass int, received string) {
+	phaseOf := string(of)
 	if task != "" {
 		phaseOf += " of task " + task
 	}

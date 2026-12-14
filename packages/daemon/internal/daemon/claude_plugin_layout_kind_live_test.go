@@ -394,10 +394,9 @@ func (r *layoutCaptureRun) advanceToChecker(implementer claim.Token) claim.Token
 	if err := json.Unmarshal(body, &granted); err != nil {
 		r.t.Fatalf("decode the implementer's completion grant: %v", err)
 	}
-	handoff := r.board.handoff(held.Issue, "implement", held.Session)
 	status, _ = r.d.request(http.MethodPost, "/legion/v1/handoff/complete", api.HandoffCompleteRequest{
 		GrantID: granted.GrantID, Summary: "The capture task is ready for its configured checker.", Commit: repositoriesGitHubHead,
-		HandoffID: handoff, HandoffVersion: 1,
+		Report: handoffReport(held.Issue, held.Session, "implement"),
 	}, false)
 	if status != http.StatusOK {
 		r.t.Fatalf("advance %s from implementer to checker: status %d", held.Issue, status)
@@ -421,7 +420,7 @@ func (r *layoutCaptureRun) advanceToChecker(implementer claim.Token) claim.Token
 	})
 	r.writeJSON(filepath.Join(r.dir, "progression-"+held.Issue+".json"), map[string]any{
 		"at": time.Now().UTC(), "issue": held.Issue, "implementer": implementer, "session": held.Session,
-		"launchGeneration": held.Generation, "handoffID": handoff, "handoffVersion": 1, "commit": repositoriesGitHubHead,
+		"launchGeneration": held.Generation, "commit": repositoriesGitHubHead,
 		"completionStatus": status, "phaseAfter": phase.Step, "checker": checker,
 	})
 	r.suspend(implementer)

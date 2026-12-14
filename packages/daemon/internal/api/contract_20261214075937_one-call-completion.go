@@ -24,6 +24,10 @@ package api
 // refuses, so DaemonAPIFloor moves to this entry and such a pod is updated.
 const oneCallCompletionContract = 20261214075937
 
+// DaemonAPIOneCallCompletion is this entry's number in this build: a plugin whose contract is
+// below it names a record its worker wrote, which the completion route refuses.
+func DaemonAPIOneCallCompletion() int { return entryNumber(oneCallCompletionContract) }
+
 func init() {
 	registerEntry(contractEntry{id: oneCallCompletionContract, slug: "one-call-completion",
 		acceptedByName: []AcceptedField{

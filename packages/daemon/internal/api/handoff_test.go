@@ -493,7 +493,9 @@ func TestOneCallFinishesAStepWithTheReportTheDaemonWrites(t *testing.T) {
 		}
 	}
 
-	refused(t, complete(report), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
+	if message := refused(t, complete(report), http.StatusConflict, "HANDOFF_ALREADY_RECORDED"); !strings.Contains(message, "the implementer completion of phase implementing ") {
+		t.Fatalf("the refusal of the completion sent again = %q, want it to name implementing, the phase the completion is of, not testing, where the issue stands now", message)
+	}
 	refused(t, complete(`{"head":"`+headSHA+`","note":"reworded"}`), http.StatusConflict, "HANDOFF_RETRY_CHANGED")
 	if len(h.handoffs.written) != 1 {
 		t.Fatalf("the completion sent again wrote %d records, want the first alone", len(h.handoffs.written))

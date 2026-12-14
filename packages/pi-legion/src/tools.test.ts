@@ -370,15 +370,9 @@ const OMP_LEGION_TOOL_SCHEMA = {
         additionalProperties: false,
       },
     },
-    pull_request: {
-      type: "object",
-      properties: {
-        repo: { type: "string" },
-        number: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
-      },
-      required: ["repo", "number"],
-      additionalProperties: false,
-    },
+    // Oh My Pi's pi.zod builds no union, so the field submit_review and assign_review share in two
+    // forms states none; each operation holds it to its own.
+    pull_request: {},
     round: { type: "string" },
     defect: { type: "string" },
     head: { type: "string" },
@@ -397,7 +391,6 @@ const OMP_LEGION_TOOL_SCHEMA = {
     confirmed_by: { type: "string" },
     source: { type: "string" },
     repo: { type: "string" },
-    pull_request: { type: "number" },
   },
   required: ["op"],
   additionalProperties: false,
@@ -427,6 +420,7 @@ const DESCRIBED_PROPERTIES: Readonly<Record<string, readonly string[]>> = {
     "rerun_child",
     "issue",
   ],
+  pull_request: ["submit_review", "owner/name", "number", "assign_review", "repo", "head"],
   sequence: [
     "set_status",
     "last_seq",
@@ -443,7 +437,6 @@ const DESCRIBED_PROPERTIES: Readonly<Record<string, readonly string[]>> = {
   confirmed_by: ["confirm_pod_release", "Dispatch"],
   source: ["confirm_pod_release", "dispatch://<KEY>/ask/<id>"],
   repo: ["assign_review", "owner/name"],
-  pull_request: ["assign_review", "repo", "head"],
 };
 
 test("the legion tool exposes the parameter fields and constraints Oh My Pi agents receive in every session", () => {
@@ -475,6 +468,61 @@ test("the schema the Oh My Pi tool exposes carries every field the phase ops tak
   expect(properties).toContain("wake_at");
   expect(properties).toContain("look_id");
   for (const field of Object.keys(phaseOpParameters(z))) expect(properties).toContain(field);
+});
+
+// assign_review's pull_request is the pull request's number and submit_review's an object naming
+// repo and number. The tool's one field takes either form, so the host's check of the parameters
+// passes each operation's own call, and each operation refuses the other's form.
+test("pull_request takes assign_review's number and submit_review's object, each operation holding it to its own form", async () => {
+  const parameters = toolFor(claimSession("architect")).parameters as z.ZodType;
+  const head = "51de000000000000000000000000000000000042";
+  const assignment = {
+    op: "assign_review",
+    issue: "LEGION-209",
+    repo: "acme/widgets",
+    pull_request: 42,
+    head,
+  };
+  const review = {
+    op: "submit_review",
+    event: "approve",
+    pull_request: { repo: "acme/widgets", number: 1247 },
+  };
+  expect(parameters.safeParse(assignment).error).toBeUndefined();
+  expect(parameters.safeParse(review).error).toBeUndefined();
+  const { calls, daemon } = recordingDaemon({});
+  await expect(
+    defectTool(daemon, claimSession("architect")).execute(
+      "",
+      { ...assignment, pull_request: { repo: "acme/widgets", number: 42 } },
+      undefined,
+      undefined,
+      context()
+    )
+  ).resolves.toMatchObject({
+    isError: true,
+    content: [
+      {
+        type: "text",
+        text: expect.stringContaining("assign_review's pull_request is the pull request's number"),
+      },
+    ],
+  });
+  await expect(
+    defectTool(daemon, claimSession("reviewer")).execute(
+      "",
+      { ...review, pull_request: 1247 },
+      undefined,
+      undefined,
+      context()
+    )
+  ).resolves.toMatchObject({
+    isError: true,
+    content: [
+      { type: "text", text: expect.stringContaining("submit_review's pull_request names `repo`") },
+    ],
+  });
+  expect(calls.filter(([name]) => name === "reviewAssign" || name === "reviewSubmit")).toEqual([]);
 });
 
 // A root architect completes nothing but the retro it does as the owner of a task that merges with
