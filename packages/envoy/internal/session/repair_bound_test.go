@@ -28,10 +28,12 @@ func TestTheRetrysAttemptLetsItsLockGoAtItsBound(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			proxy := testnats.StartProxy(t, testnats.URL(t))
-			// A fixture's connection (bustest.Fixture), so the open sends the create a listener
-			// never sends for this bucket.
-			conn := bustest.Fixture(testnats.Connect(t, proxy.URL()))
-			t.Cleanup(conn.Close)
+			// The connection belongs to a client whose clock nothing moves before the test's
+			// give-up (bustest.HeldClient), so no bound of the bus's own, such as the create's
+			// start hang guard, ends the attempt in place of the attempt's deadline. It is a
+			// fixture's (bustest.Fixture), so the open sends the create no listener sends.
+			client := bustest.HeldClient(t, proxy.URL())
+			conn := bustest.Fixture(client.Connection())
 			held := proxy.Withhold(tc.subject, "")
 			t.Cleanup(held.Release)
 
@@ -73,7 +75,7 @@ func TestTheRetrysAttemptLetsItsLockGoAtItsBound(t *testing.T) {
 				known.StopWatch()
 				// Close before releasing the withheld publishes, so abandoned native calls
 				// finish without sending a late create into the account.
-				conn.Close()
+				bustest.Close(t, client)
 				testwait.Eventually(t, "the background repair to stop", func() bool {
 					running, unlocked := repairState()
 					return unlocked && !running
