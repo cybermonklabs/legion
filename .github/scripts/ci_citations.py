@@ -496,8 +496,7 @@ def beside_problems(citing, repo):
 
 def deleted_link_problems(path, citing, kept):
     for start, end, word in citing.unnamed_notes:
-        link = HASH_NAME.match(citing.text, end)
-        anchor = link and ANCHOR.match(link.group(1))
+        anchor = citing.text.startswith("#", end) and ANCHOR.match(citing.text, end + 1)
         if not anchor:
             continue
         if (path, word, anchor.group(1)) in DELETED_LINKS:
