@@ -44,9 +44,12 @@ import (
 // ───── the input file ───────────────────────────────────────────────────────
 
 type writerTransitionFile struct {
-	ChangeMarker string                      `json:"change_marker"`
-	Admitted     []writerTransitionAdmission `json:"admitted"`
-	Inputs       []writerTransitionInput     `json:"inputs"`
+	ChangeMarker   string                      `json:"change_marker"`
+	PMarker        string                      `json:"p_marker"`
+	FallbackMarker string                      `json:"fallback_marker"`
+	OwnCopyMarker  string                      `json:"own_copy_marker"`
+	Admitted       []writerTransitionAdmission `json:"admitted"`
+	Inputs         []writerTransitionInput     `json:"inputs"`
 }
 
 type writerTransitionAdmission struct {
@@ -66,18 +69,55 @@ type writerTransitionWritings struct {
 type writerTransitionInput struct {
 	Name             string                              `json:"name"`
 	Seed             json.RawMessage                     `json:"seed"`
+	Inline           *writerTransitionInline             `json:"inline"`
 	Expected         json.RawMessage                     `json:"expected"`
 	Allowed          []json.RawMessage                   `json:"allowed"`
 	Delete           []int                               `json:"delete"`
+	DeleteCount      int                                 `json:"delete_count"`
 	Deleted          json.RawMessage                     `json:"deleted"`
 	RoomExpected     json.RawMessage                     `json:"room_expected"`
 	RoomDeleted      json.RawMessage                     `json:"room_deleted"`
+	RoomAllowed      []writerTransitionRoomAllowance     `json:"room_allowed"`
 	Approve          bool                                `json:"approve"`
+	PCase            bool                                `json:"p_case"`
+	FallbackCase     bool                                `json:"fallback_case"`
+	RecordedControl  bool                                `json:"recorded_control"`
+	DeletionVersion  map[string]string                   `json:"deletion_version"`
+	FallbackEarlier  map[string]string                   `json:"fallback_earlier"`
+	OwnLoss          map[string][]string                 `json:"own_loss"`
+	OwnCopyLineFeed  string                              `json:"own_copy_line_feed"`
+	POpen            string                              `json:"p_open"`
 	PreviousWritings map[string]writerTransitionWritings `json:"previous_writings"`
 	CurrentWritings  map[string]writerTransitionWritings `json:"current_writings"`
 
 	seed, expected, roomExpected, deleted, roomDeleted *pmdoc.Node
 	allowed                                            []*pmdoc.Node
+	// otherSeed and otherExpected are a task's seed and expected tree with the other checked
+	// state; afterOnly is deleted as a plain item.
+	otherSeed, otherExpected, afterOnly *pmdoc.Node
+	// ownLoss are the readings of the earlier build's copies that its own_loss entry names.
+	ownLoss []*pmdoc.Node
+	// inlineDeletion is whether the deletion control removes inline nodes, which a doc-edit,
+	// deleting blocks, cannot name: such a deletion runs by room update alone.
+	inlineDeletion bool
+}
+
+// writerTransitionInline is one of LINUX-3461's old-client inputs: text, canonical on the
+// predecessor, that only the inline `dispatch artifact` route writes, by client's command.
+type writerTransitionInline struct {
+	Text   string `json:"text"`
+	Client string `json:"client"`
+}
+
+// writerTransitionRoomAllowance is a room tree that a block the writer build wrote through one of
+// routes may hold beside the Markdown readings, for reason.
+type writerTransitionRoomAllowance struct {
+	Routes []string        `json:"routes"`
+	Writer string          `json:"writer"`
+	Tree   json.RawMessage `json:"tree"`
+	Reason string          `json:"reason"`
+
+	tree *pmdoc.Node
 }
 
 // writerTransitionNode is ProseMirror's JSON form of a node.
@@ -149,6 +189,34 @@ func writerTransitionDecode(raw json.RawMessage) (*pmdoc.Node, error) {
 	return tree, err
 }
 
+// writerTransitionTasked reads raw as writerTransitionDecode does, after change has rewritten the
+// attributes of each list item; task answers whether one of them held a checked state.
+func writerTransitionTasked(raw json.RawMessage, change func(attrs map[string]any)) (tree *pmdoc.Node, task bool, err error) {
+	var node writerTransitionNode
+	if err := json.Unmarshal(raw, &node); err != nil {
+		return nil, false, err
+	}
+	var walk func(node *writerTransitionNode)
+	walk = func(node *writerTransitionNode) {
+		if node.Type == "list_item" && node.Attrs != nil {
+			if _, held := node.Attrs["checked"].(bool); held {
+				task = true
+			}
+			change(node.Attrs)
+		}
+		for index := range node.Content {
+			walk(&node.Content[index])
+		}
+	}
+	walk(&node)
+	changed, err := json.Marshal(node)
+	if err != nil {
+		return nil, false, err
+	}
+	tree, err = writerTransitionDecode(changed)
+	return tree, task, err
+}
+
 func writerTransitionLoad(t *testing.T) writerTransitionFile {
 	t.Helper()
 	path := os.Getenv("DISPATCH_WRITER_TRANSITION_INPUTS")
@@ -168,6 +236,11 @@ func writerTransitionLoad(t *testing.T) writerTransitionFile {
 	if file.ChangeMarker == "" || filepath.Base(file.ChangeMarker) != file.ChangeMarker {
 		t.Fatalf("%s: change_marker %q must be the base name of a file of pmdoc/testdata/corpus", path, file.ChangeMarker)
 	}
+	for member, marker := range map[string]string{"p_marker": file.PMarker, "fallback_marker": file.FallbackMarker, "own_copy_marker": file.OwnCopyMarker} {
+		if filepath.Base(marker) != marker && marker != "" {
+			t.Fatalf("%s: %s %q must be empty or the base name of a file of pmdoc/testdata/corpus or text/testdata", path, member, marker)
+		}
+	}
 	if len(file.Inputs) == 0 {
 		t.Fatalf("%s holds no input", path)
 	}
@@ -185,6 +258,41 @@ func writerTransitionLoad(t *testing.T) writerTransitionFile {
 			}
 			return tree
 		}
+		keyed := func(member string, entries map[string]string, values ...string) {
+			for key, value := range entries {
+				validKey := len(key) == 40 || key == "carrying"
+				if commit, route, routed := strings.Cut(key, "/"); member == "deletion_version" && routed {
+					validKey = len(commit) == 40 && slices.Contains([]string{"genuine-deletion-by-room-update", "genuine-deletion-by-doc-edit"}, route)
+				}
+				if !validKey || !slices.Contains(values, value) {
+					t.Fatalf("%s: input %s: %s entry %q: %q; a key is a full commit or carrying (deletion_version also takes a running commit/deletion route), a value one of %v", path, input.Name, member, key, value, values)
+				}
+			}
+		}
+		keyed("deletion_version", input.DeletionVersion, "none", "deleted")
+		keyed("fallback_earlier", input.FallbackEarlier, "keeps", "takes")
+		if !slices.Contains([]string{"", "keeps", "takes"}, input.OwnCopyLineFeed) {
+			t.Fatalf("%s: input %s: own_copy_line_feed %q is neither keeps nor takes", path, input.Name, input.OwnCopyLineFeed)
+		}
+		for commit, copies := range input.OwnLoss {
+			for _, copy := range copies {
+				if len(commit) != 40 || !slices.Contains([]string{"earlier-live-text", "earlier-version-download", "previous-live", "previous-headless"}, copy) {
+					t.Fatalf("%s: input %s: own_loss entry %q names %q; a key is a full commit, a value a copy the earlier build writes", path, input.Name, commit, copy)
+				}
+			}
+		}
+		if input.Inline != nil {
+			if input.Inline.Text == "" || input.Inline.Client == "" || len(input.Seed) > 0 || len(input.Expected) > 0 || len(input.Deleted) > 0 || input.PCase || input.FallbackCase || input.Approve || input.OwnCopyLineFeed != "" {
+				t.Fatalf("%s: input %s: an inline input holds its text and client and no tree, control or approval", path, input.Name)
+			}
+			// The authored tree of an old client's text is the reading of its exact bytes.
+			var err error
+			if input.expected, err = pmdoc.Parse(input.Inline.Text); err != nil {
+				t.Fatalf("%s: input %s: the inline text does not read: %v", path, input.Name, err)
+			}
+			input.roomExpected = input.expected
+			continue
+		}
 		input.seed = decode("seed", input.Seed)
 		input.expected = decode("expected", input.Expected)
 		input.roomExpected = input.expected
@@ -194,17 +302,55 @@ func writerTransitionLoad(t *testing.T) writerTransitionFile {
 		for _, allowed := range input.Allowed {
 			input.allowed = append(input.allowed, decode("allowed", allowed))
 		}
+		for index := range input.RoomAllowed {
+			allowance := &input.RoomAllowed[index]
+			if len(allowance.Routes) == 0 || (allowance.Writer != "earlier" && allowance.Writer != "current") || allowance.Reason == "" {
+				t.Fatalf("%s: input %s: a room_allowed entry names its routes, its writer (earlier or current) and its reason", path, input.Name)
+			}
+			allowance.tree = decode("room_allowed", allowance.Tree)
+		}
+		if input.DeleteCount == 0 {
+			input.DeleteCount = 1
+		}
 		if len(input.Deleted) > 0 {
-			if _, err := writerTransitionAt(input.seed, input.Delete); err != nil {
+			parent, err := writerTransitionAt(input.seed, input.Delete[:max(len(input.Delete)-1, 0)])
+			if err == nil && (len(input.Delete) == 0 || input.DeleteCount < 1 || input.Delete[len(input.Delete)-1] < 0 || input.Delete[len(input.Delete)-1]+input.DeleteCount > len(parent.Children)) {
+				err = fmt.Errorf("the seed holds no %d nodes from %v", input.DeleteCount, input.Delete)
+			}
+			if err != nil {
 				t.Fatalf("%s: input %s: delete: %v", path, input.Name, err)
 			}
 			input.deleted = decode("deleted", input.Deleted)
+			input.inlineDeletion = parent.Type == "paragraph" || parent.Type == "heading"
 			input.roomDeleted = input.deleted
 			if len(input.RoomDeleted) > 0 {
 				input.roomDeleted = decode("room_deleted", input.RoomDeleted)
 			}
-		} else if len(input.Delete) > 0 || len(input.RoomDeleted) > 0 {
-			t.Fatalf("%s: input %s names delete or room_deleted without deleted", path, input.Name)
+			plain, _, err := writerTransitionTasked(input.Deleted, func(attrs map[string]any) { delete(attrs, "checked") })
+			if err != nil {
+				t.Fatalf("%s: input %s: deleted as a plain item: %v", path, input.Name, err)
+			}
+			input.afterOnly = plain
+		} else if len(input.Delete) > 0 || len(input.RoomDeleted) > 0 || input.DeletionVersion != nil {
+			t.Fatalf("%s: input %s names delete, room_deleted or deletion_version without deleted", path, input.Name)
+		}
+		if (input.PCase && input.FallbackCase) || (input.RecordedControl && (input.PCase || input.FallbackCase)) || (input.FallbackEarlier != nil && (input.PCase || input.RecordedControl)) || ((input.PCase || input.FallbackCase) && input.deleted == nil) {
+			t.Fatalf("%s: input %s: p_case, fallback_case and recorded_control exclude each other, p_case and fallback_case need deleted, and fallback_earlier excludes p_case and recorded_control", path, input.Name)
+		}
+		flip := func(attrs map[string]any) {
+			if checked, ok := attrs["checked"].(bool); ok {
+				attrs["checked"] = !checked
+			}
+		}
+		if input.PCase {
+			other, task, err := writerTransitionTasked(input.Seed, flip)
+			if err == nil && task {
+				input.otherSeed = other
+				input.otherExpected, _, err = writerTransitionTasked(input.Expected, flip)
+			}
+			if err != nil {
+				t.Fatalf("%s: input %s: the task with the other checked state: %v", path, input.Name, err)
+			}
 		}
 		for commit := range input.PreviousWritings {
 			if len(commit) != 40 {
@@ -357,20 +503,82 @@ func writerTransitionUntouched(input *writerTransitionInput, after []*pmdoc.Node
 	return want
 }
 
+// writerTransitionWantOf is the want of a document every read of which must give tree, an
+// authored tree other than the input's expected one, with after's blocks behind it.
+func writerTransitionWantOf(tree *pmdoc.Node, after []*pmdoc.Node) writerTransitionWant {
+	with := []*pmdoc.Node{writerTransitionWith(tree, nil, after)}
+	return writerTransitionWant{markdown: with, room: with}
+}
+
+// roomAllowedFor is each room tree the input allows a block that writer wrote through route to
+// hold, with before's blocks ahead of it.
+func (input *writerTransitionInput) roomAllowedFor(route, writer string, before []*pmdoc.Node) []*pmdoc.Node {
+	var trees []*pmdoc.Node
+	for _, allowance := range input.RoomAllowed {
+		if allowance.Writer == writer && slices.Contains(allowance.Routes, route) {
+			trees = append(trees, writerTransitionWith(allowance.tree, before, nil))
+		}
+	}
+	return trees
+}
+
 // ───── cells ────────────────────────────────────────────────────────────────
 
 type writerTransitionCell struct {
-	phase, route, input, group, copy string
-	mode, build, read                string
-	outcome, detail, skip            string
-	evidence                         bool
+	phase, route, input, group, copy   string
+	mode, build, read                  string
+	outcome, detail, skip              string
+	evidence                           bool
+	prerequisite, class1, knownOutcome bool
 }
 
 func (run *writerTransitionRun) add(doc *writerTransitionDocument, mode, build, read, outcome, detail string) {
-	run.mu.Lock()
-	defer run.mu.Unlock()
-	run.cells = append(run.cells, writerTransitionCell{phase: doc.phase, route: doc.route, input: doc.input.Name,
+	cell := doc.mark(writerTransitionCell{phase: doc.phase, route: doc.route, input: doc.input.Name,
 		group: doc.group, copy: doc.copy, mode: mode, build: build, read: read, outcome: outcome, detail: detail})
+	if run.earlierLoss(doc, cell) {
+		cell.evidence = true
+		cell.outcome = "the earlier build's own loss of a shape the R1 ruling adds, recorded as evidence: " + cell.outcome
+	}
+	run.cell(cell)
+}
+
+// earlierLoss answers whether a failing cell of an input the R1 ruling adds is the earlier build's
+// own loss: beside an earlier build that lacks the change, a read of a document whose content is
+// that build's writing, seeded by it or written from its copies, and holds no writing of the
+// current build. Every other cell, and every read of the current build's writing on either build,
+// stays graded.
+func (run *writerTransitionRun) earlierLoss(doc *writerTransitionDocument, cell writerTransitionCell) bool {
+	earlierWriting := doc.writer == "earlier" || strings.HasPrefix(doc.copy, "earlier-") || strings.HasPrefix(doc.copy, "previous-")
+	return doc.input.RecordedControl && len(doc.evidenceTrees) == 0 && !run.self && !run.earlierCarries && !cell.evidence && cell.skip == "" && cell.outcome != "" &&
+		!strings.HasPrefix(cell.outcome, "not observed") && earlierWriting &&
+		!strings.Contains(doc.copy, "current-live") && !strings.Contains(doc.copy, "current-headless")
+}
+
+// writerTransitionVersionReads are the reads of a saved version and of the versions a write made.
+var writerTransitionVersionReads = []string{"version", "version-bytes", "version-json", "version-json-blocks", "version-number", "version-count", "automatic-version"}
+
+// mark applies doc's standing to a cell of it: a named skip of its version reads, or evidence
+// rather than a preservation pass. A read the phase took and could not observe fails as it is.
+func (doc *writerTransitionDocument) mark(cell writerTransitionCell) writerTransitionCell {
+	if doc.versionSkip != "" && slices.Contains(writerTransitionVersionReads, cell.read) {
+		cell.skip = doc.versionSkip
+		return cell
+	}
+	if (doc.prerequisite || len(doc.evidenceTrees) != 0) && cell.outcome != "" && !cell.knownOutcome &&
+		!(cell.read == "approval" && strings.HasPrefix(cell.outcome, "the approval ")) &&
+		!(cell.read == "version-number" && strings.HasPrefix(doc.route, "genuine-deletion") && strings.HasPrefix(cell.outcome, "the deletion wrote")) {
+		return cell
+	}
+	if !strings.HasPrefix(cell.outcome, "not observed") && doc.evidence != "" && (doc.evidenceReads == nil || slices.Contains(doc.evidenceReads, cell.read)) &&
+		(cell.outcome != "" || strings.HasPrefix(doc.route, "own-copy")) {
+		cell.evidence = true
+		cell.prerequisite = doc.prerequisite
+		if cell.outcome == "" {
+			cell.outcome = "the expected outcome was observed"
+		}
+		cell.outcome = doc.evidence + ": " + cell.outcome
+	}
+	return cell
 }
 
 func (run *writerTransitionRun) cell(cell writerTransitionCell) {
@@ -440,11 +648,11 @@ func (run *writerTransitionRun) judge(t *testing.T, cell writerTransitionCell) {
 	if cell.outcome == "" {
 		return
 	}
-	if cell.evidence {
+	if cell.evidence && run.evidenceAllowed(cell) {
 		t.Logf("%s, recorded as evidence: %s", label, cell.outcome)
 		return
 	}
-	if !run.earlierCarries {
+	if !run.self && !run.earlierCarries {
 		for _, admitted := range run.file.Admitted {
 			if admitted.Input == cell.input && admitted.Mode == cell.mode && admitted.Route == cell.route && admitted.Read == cell.read && admitted.Build == cell.build && admitted.Outcome == cell.outcome {
 				t.Logf("%s, admitted: %s", label, cell.outcome)
@@ -453,6 +661,12 @@ func (run *writerTransitionRun) judge(t *testing.T, cell writerTransitionCell) {
 		}
 	}
 	t.Errorf("%s: %s", label, cell.outcome)
+}
+
+// evidenceAllowed keeps predecessor and recorded-control exemptions out of every pairing whose
+// earlier build carries the change, including the same-source pairing.
+func (run *writerTransitionRun) evidenceAllowed(cell writerTransitionCell) bool {
+	return (!run.self && !run.earlierCarries) || cell.prerequisite || cell.class1
 }
 
 // ───── the run ──────────────────────────────────────────────────────────────
@@ -469,6 +683,30 @@ type writerTransitionDocument struct {
 	issue, id, name, writer   string
 	want                      writerTransitionWant
 	superseded                bool
+	// evidence names why a failing cell of the document, or of its evidenceReads where those are
+	// given, is recorded as evidence.
+	evidence      string
+	evidenceReads []string
+	prerequisite  bool
+	evidenceTrees []*pmdoc.Node
+	// versionSkip is the named skip of the document's version reads.
+	versionSkip string
+	// approval, where set, is whether every read must find the approval standing at the latest
+	// version; versions, where set, is the latest version no automatic path may pass.
+	approval *bool
+	versions int
+	deletion *writerTransitionDeletion
+	// kept marks a kept outcome's upload, which the earlier build's own-loss rule never excuses.
+	kept bool
+}
+
+// writerTransitionDeletion is the saved version a deletion control's document held before the
+// deletion on build, and that version's authored tree.
+type writerTransitionDeletion struct {
+	build   string
+	number  int
+	bytes   string
+	version []*pmdoc.Node
 }
 
 type writerTransitionRun struct {
@@ -479,22 +717,31 @@ type writerTransitionRun struct {
 	phase          string
 	pages          map[string]pageParameters
 	earlierCarries bool
-	copies         map[string][]writerTransitionCopy
-	seeded         map[string]*writerTransitionDocument
-	uploaded       map[string][]*writerTransitionDocument
-	mu             sync.Mutex
-	cells          []writerTransitionCell
-	restarts       time.Duration
-	started        time.Time
+	currentCommit  string
+	self           bool
+	// carriesP, carriesFallback and carriesOwnCopy are, by build, whether it holds p_marker,
+	// fallback_marker and own_copy_marker.
+	carriesP, carriesFallback, carriesOwnCopy map[string]bool
+	copies                                    map[string][]writerTransitionCopy
+	seeded                                    map[string]*writerTransitionDocument
+	uploaded                                  map[string][]*writerTransitionDocument
+	mu                                        sync.Mutex
+	cells                                     []writerTransitionCell
+	restarts                                  time.Duration
+	started                                   time.Time
 }
 
 // writerTransitionSettleDelay is the rows' DISPATCH_TEST_SETTLE_DELAY: longer than a room edit's
 // pending reads take, so that they read the document before its settlement writes a version.
 const writerTransitionSettleDelay = 10 * time.Second
 
+// writerTransitionEnv starts each process with the settle delay and with a room cap above the
+// rooms a row opens within a room's idle minute: under production's cap of 1000 a process refuses
+// a row's later room dials with a 503 that is no part of the crossing.
 func writerTransitionEnv() map[string]string {
 	env := referenceEnv()
 	env["DISPATCH_TEST_SETTLE_DELAY"] = writerTransitionSettleDelay.String()
+	env["DISPATCH_MAX_LIVE_ROOMS"] = "100000"
 	return env
 }
 
@@ -512,12 +759,50 @@ func writerTransitionNewRun(t *testing.T, file writerTransitionFile) *writerTran
 		t.Fatalf("read %s in the earlier build's corpus: %v", file.ChangeMarker, err)
 	}
 	t.Logf("the earlier build %s %s the change (%s in its corpus)", builds.build.commit, map[bool]string{true: "carries", false: "lacks"}[run.earlierCarries], file.ChangeMarker)
+	current := func(parts ...string) string {
+		return filepath.Join(append([]string{"..", "..", "internal", "dispatch"}, parts...)...)
+	}
+	run.carriesP = map[string]bool{"earlier": writerTransitionHolds(t, builds.build.path, file.PMarker), "current": writerTransitionHolds(t, current, file.PMarker)}
+	run.carriesFallback = map[string]bool{"earlier": writerTransitionHolds(t, builds.build.path, file.FallbackMarker), "current": writerTransitionHolds(t, current, file.FallbackMarker)}
+	run.carriesOwnCopy = map[string]bool{"earlier": writerTransitionHolds(t, builds.build.path, file.OwnCopyMarker), "current": writerTransitionHolds(t, current, file.OwnCopyMarker)}
+	t.Logf("P (p_marker %q): the earlier build %t, the current build %t; the equal-byte fallback (fallback_marker %q): the earlier build %t, the current build %t; the own-rendering rule (own_copy_marker %q): the earlier build %t, the current build %t; deletion_version and fallback_earlier read the entry %s",
+		file.PMarker, run.carriesP["earlier"], run.carriesP["current"], file.FallbackMarker, run.carriesFallback["earlier"], run.carriesFallback["current"],
+		file.OwnCopyMarker, run.carriesOwnCopy["earlier"], run.carriesOwnCopy["current"], run.pairing())
+	run.currentCommit = defectsCheckoutCommit(t)
+	run.self = run.builds.build.commit == run.currentCommit
 	run.currentWritings()
 	run.start("earlier")
 	run.project = uniqueProjectKey(t, "WTR")
 	builds.previous().createProject(t, run.project, "Writer transition")
 	run.issue, _ = builds.previous().createIssueIn(t, run.project, "The writer transition's documents", "The documents of the writer transition.\n")
 	return run
+}
+
+// writerTransitionHolds answers whether the build whose files path names holds marker under
+// pmdoc/testdata/corpus or text/testdata, the test data an earlier build's directory keeps. No
+// build holds an empty marker.
+func writerTransitionHolds(t *testing.T, path func(parts ...string) string, marker string) bool {
+	if marker == "" {
+		return false
+	}
+	for _, at := range [][]string{{"pmdoc", "testdata", "corpus", marker}, {"text", "testdata", marker}} {
+		switch _, err := os.Stat(path(at...)); {
+		case err == nil:
+			return true
+		case !errors.Is(err, os.ErrNotExist):
+			t.Fatalf("read %s: %v", path(at...), err)
+		}
+	}
+	return false
+}
+
+// pairing is the key of deletion_version and fallback_earlier for this run: carrying beside an
+// earlier build that carries the change, else the earlier build's full commit.
+func (run *writerTransitionRun) pairing() string {
+	if run.earlierCarries {
+		return "carrying"
+	}
+	return run.builds.build.commit
 }
 
 func (run *writerTransitionRun) buildName(build string) string {
@@ -539,7 +824,7 @@ func (run *writerTransitionRun) process(build string) *dispatchProcess {
 // answers of the current tree, asked with the seed's own compact JSON text. A missing answer fails
 // the row, which still runs every cell that needs none.
 func (run *writerTransitionRun) currentWritings() {
-	commit := defectsCheckoutCommit(run.t)
+	commit := run.currentCommit
 	raw, err := os.ReadFile(filepath.Join("..", "..", "internal", "dispatch", "pmdoc", "testdata", "engine-answers.json"))
 	if err != nil {
 		run.t.Fatalf("read the engine's answers: %v", err)
@@ -559,6 +844,10 @@ func (run *writerTransitionRun) currentWritings() {
 		}
 	}
 	for _, input := range run.file.Inputs {
+		if input.Inline != nil {
+			run.copies[input.Name] = []writerTransitionCopy{{names: []string{"old-client"}, text: input.Inline.Text}}
+			continue
+		}
 		live, headless := input.CurrentWritings[commit].Live, input.CurrentWritings[commit].Headless
 		if live == nil || headless == nil {
 			var seed bytes.Buffer
@@ -773,7 +1062,8 @@ func (run *writerTransitionRun) seed(input *writerTransitionInput, build, route 
 
 // settle waits until no document of docs owes a settlement, which a room edit owes once the
 // settle delay has passed since it. A settled document's version then reads as the tree after its
-// edit, so the version tree held while the edit had made none is dropped.
+// edit, so the version tree held while the edit had made none is dropped; a deletion control's
+// version is then held to its deletion_version entry.
 func (run *writerTransitionRun) settle(docs []*writerTransitionDocument) {
 	deadline := time.Now().Add(writerTransitionSettleDelay + 2*time.Minute)
 	for _, doc := range docs {
@@ -785,7 +1075,86 @@ func (run *writerTransitionRun) settle(docs []*writerTransitionDocument) {
 			time.Sleep(50 * time.Millisecond)
 		}
 		doc.want.version = nil
+		if doc.deletion != nil {
+			run.deletionVersion(doc)
+		}
 	}
+}
+
+// deletionExpectation prefers a previously measured running-build/route entry over the pairing's
+// entry: a renderer change can make room settlement and an explicit doc-edit version differently.
+func (input *writerTransitionInput) deletionExpectation(commit, route, pairing string, requireRoute bool) (key, value string, found bool) {
+	key = commit + "/" + route
+	if value, found = input.DeletionVersion[key]; found {
+		return key, value, true
+	}
+	if requireRoute {
+		return key, "", false
+	}
+	value, found = input.DeletionVersion[pairing]
+	return pairing, value, found
+}
+
+// deletionVersion holds the versions a settled deletion control wrote to the input's
+// deletion_version entry for its running build and route, or else for its pairing. With deleted,
+// the deletion writes one version, held to deleted. With none, a build with P, and an earlier build
+// that lacks the change by its own rule, writes none, and the saved version keeps its number and
+// bytes and is held to its own tree; a version that a build carrying the change without P writes
+// there is an observed extra version, the crossing's known failure, recorded as evidence. A
+// carrying build's none for an input whose p_open question LINUX-3832 has not answered rests on
+// that answer, so on a build with P its version reads are recorded as evidence. Without an entry,
+// the version reads are a named skip, which guard 7 counts as a failure.
+func (run *writerTransitionRun) deletionVersion(doc *writerTransitionDocument) {
+	deletion := doc.deletion
+	doc.deletion = nil
+	commit := run.currentCommit
+	if deletion.build == "earlier" {
+		commit = run.builds.build.commit
+	}
+	requireRoute := run.currentCommit == "8d26bf9c73068d797d594ec9899c0e6901d83fb9" && doc.input.Name == "hard-break-first"
+	key, value, found := doc.input.deletionExpectation(commit, doc.route, run.pairing(), requireRoute)
+	if !found {
+		if requireRoute {
+			run.add(doc, "once", deletion.build, "version-number", "deletion_version holds no measured running-build/route entry "+key, "")
+			return
+		}
+		doc.versionSkip = fmt.Sprintf("deletion_version holds no entry %s for %s, so the deletion's versions are not judged", key, doc.input.Name)
+		run.add(doc, "once", deletion.build, "version-number", "", "")
+		return
+	}
+	number, stored, err := run.latestVersion(doc.id)
+	if err != nil {
+		run.add(doc, "once", deletion.build, "version-number", "not observed: "+err.Error(), "")
+		return
+	}
+	detail := fmt.Sprintf("deletion_version %s is %s; version %d (%q) before the deletion, %d (%q) after", key, value, deletion.number, deletion.bytes, number, stored)
+	outcome := ""
+	if value == "none" && key == "carrying" && run.carriesP[deletion.build] && doc.input.POpen != "" {
+		doc.evidence = "the carrying build's none, recorded as evidence until LINUX-3832's checked contract states " + doc.input.POpen
+		doc.evidenceReads = writerTransitionVersionReads
+		doc.prerequisite = true
+		doc.evidenceTrees = []*pmdoc.Node{doc.input.expected, doc.input.deleted}
+	}
+	switch {
+	case value == "deleted":
+		if number != deletion.number+1 {
+			outcome = fmt.Sprintf("the deletion wrote %d versions, want 1", number-deletion.number)
+		}
+	case number == deletion.number:
+		doc.want.version = deletion.version
+		if stored != deletion.bytes {
+			outcome = "the saved version kept its number and changed its bytes"
+		}
+	case run.carriesP[deletion.build] || (deletion.build == "earlier" && !run.earlierCarries):
+		outcome = fmt.Sprintf("the deletion wrote %d versions, want none", number-deletion.number)
+	default:
+		run.cell(writerTransitionCell{phase: doc.phase, route: doc.route, input: doc.input.Name, group: doc.group, copy: doc.copy, mode: "once", build: deletion.build, read: "version-number",
+			outcome:  fmt.Sprintf("an observed extra version, the crossing's known failure named by its prerequisite P (LINUX-3832): the deletion wrote %d versions where deletion_version is none", number-deletion.number),
+			detail:   detail,
+			evidence: true, prerequisite: true})
+		return
+	}
+	run.add(doc, "once", deletion.build, "version-number", outcome, detail)
 }
 
 func (run *writerTransitionRun) latestVersion(id string) (int, string, error) {
@@ -797,7 +1166,9 @@ func (run *writerTransitionRun) latestVersion(id string) (int, string, error) {
 }
 
 // writerTransitionBlocksTree is the document the blocks of a text read stand for: each block that
-// no other block holds, read from its own range of the markdown.
+// no other block holds, read from its own range of the markdown with the document's footnote
+// definitions in scope, as a reader of the whole document reads it, so that a footnote call keeps
+// its definition; only the tree of the block's own range is kept.
 func writerTransitionBlocksTree(markdown string, blocks []model.ArtifactBlock) (*pmdoc.Node, error) {
 	sorted := slices.Clone(blocks)
 	sort.SliceStable(sorted, func(i, j int) bool {
@@ -806,7 +1177,8 @@ func writerTransitionBlocksTree(markdown string, blocks []model.ArtifactBlock) (
 		}
 		return sorted[i].To > sorted[j].To
 	})
-	doc := &pmdoc.Node{Type: "doc"}
+	var kept []model.ArtifactBlock
+	var definitions string
 	end := -1
 	for _, block := range sorted {
 		// A block that starts inside the last block kept, or ends where it ends, is held by it: an
@@ -817,28 +1189,84 @@ func writerTransitionBlocksTree(markdown string, blocks []model.ArtifactBlock) (
 		if block.From < 0 || block.To > len(markdown) || block.To < block.From {
 			return nil, fmt.Errorf("block %s's range %d..%d is outside the markdown's %d bytes", block.ID, block.From, block.To, len(markdown))
 		}
-		tree, err := pmdoc.Parse(markdown[block.From:block.To])
-		if err != nil {
-			return nil, fmt.Errorf("block %s (%s, %q): %w", block.ID, block.Type, markdown[block.From:block.To], err)
+		kept = append(kept, block)
+		if block.Type == "footnote_definition" {
+			definitions += "\n\n" + markdown[block.From:block.To]
 		}
-		if len(tree.Children) != 1 || tree.Children[0].Type != block.Type {
-			return nil, fmt.Errorf("block %s is a %s whose range %q reads as %s", block.ID, block.Type, markdown[block.From:block.To], writerTransitionKinds(tree))
+		end = block.To
+	}
+	doc := &pmdoc.Node{Type: "doc"}
+	for _, block := range kept {
+		text := markdown[block.From:block.To]
+		read := text
+		if block.Type != "footnote_definition" {
+			read += definitions
+		}
+		tree, err := pmdoc.Parse(read)
+		if err != nil {
+			return nil, fmt.Errorf("block %s (%s, %q): %w", block.ID, block.Type, text, err)
+		}
+		if len(tree.Children) == 0 || tree.Children[0].Type != block.Type || (block.Type == "footnote_definition" && len(tree.Children) != 1) {
+			return nil, fmt.Errorf("block %s is a %s whose range %q reads as %s", block.ID, block.Type, text, writerTransitionKinds(tree))
+		}
+		if block.Type != "footnote_definition" {
+			if alone, err := pmdoc.Parse(text); err != nil || len(alone.Children) != 1 {
+				return nil, fmt.Errorf("block %s is a %s whose range %q reads as more than one block", block.ID, block.Type, text)
+			}
 		}
 		doc.Children = append(doc.Children, tree.Children[0])
-		end = block.To
 	}
 	return doc, nil
 }
 
+// writerTransitionFootnoteBlocks holds the blocks read to the footnote calls a stored text holds:
+// a paragraph whose call is defined in another block reads with its call, and a stored paragraph
+// that lost its call still departs from the authored tree that holds one.
+func writerTransitionFootnoteBlocks(t *testing.T) {
+	authored, err := pmdoc.Parse("x[^f]\n\n[^f]: a\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stored := range []struct {
+		name, markdown string
+		lost           bool
+	}{{"a-stored-call", "x[^f]\n\n[^f]: a\n", false}, {"a-stored-text-that-lost-its-call", "x\n\n[^f]: a\n", true}} {
+		t.Run(stored.name, func(t *testing.T) {
+			definition := strings.Index(stored.markdown, "[^f]:")
+			tree, err := writerTransitionBlocksTree(stored.markdown, []model.ArtifactBlock{
+				{ID: "p", Type: "paragraph", From: 0, To: strings.Index(stored.markdown, "\n")},
+				{ID: "d", Type: "footnote_definition", From: definition, To: len(stored.markdown) - 1},
+			})
+			if err != nil {
+				t.Fatalf("read the blocks of %q: %v", stored.markdown, err)
+			}
+			if difference := writerTransitionMatch([]*pmdoc.Node{authored}, tree); (difference != "") != stored.lost {
+				t.Fatalf("the blocks of %q against the authored tree with the call: difference %q, want one only where the call was lost", stored.markdown, difference)
+			}
+		})
+	}
+}
+
 // read takes every read of doc on build in mode: the saved version's bytes (and, with versionJSON,
 // the version's JSON without and with blocks), the live text, the blocks and the room's tree, each
-// against its tree.
+// against its tree, and, where the document asks for them, the approval and the versions no
+// automatic path may write.
 func (run *writerTransitionRun) read(doc *writerTransitionDocument, build, mode string, versionJSON bool) {
 	process := run.process(build)
 	number, stored, err := run.latestVersion(doc.id)
 	if err != nil {
 		run.add(doc, mode, build, "version", "not observed: "+err.Error(), "")
 		return
+	}
+	if doc.versions != 0 {
+		outcome := ""
+		if number != doc.versions {
+			outcome = fmt.Sprintf("an automatic path wrote a version after the requested ones: version %d became %d", doc.versions, number)
+		}
+		run.add(doc, mode, build, "automatic-version", outcome, "")
+	}
+	if doc.approval != nil {
+		run.approval(doc, build, mode, number, *doc.approval)
 	}
 	version := doc.want.markdown
 	if doc.want.version != nil {
@@ -896,7 +1324,7 @@ func (run *writerTransitionRun) read(doc *writerTransitionDocument, build, mode 
 			run.add(doc, mode, build, read.name, "served a text that does not read: "+err.Error(), strconv.Quote(markdown))
 			continue
 		}
-		run.add(doc, mode, build, read.name, writerTransitionMatch(read.want, tree), fmt.Sprintf("version %d, %q", number, markdown))
+		run.tree(doc, mode, build, read.name, read.want, tree, fmt.Sprintf("version %d, %q", number, markdown))
 	}
 	editor, err := run.dial(build, doc.id, run.pages[build], nil)
 	if err != nil {
@@ -909,7 +1337,40 @@ func (run *writerTransitionRun) read(doc *writerTransitionDocument, build, mode 
 		run.add(doc, mode, build, "room", "not observed: "+err.Error(), "")
 		return
 	}
-	run.add(doc, mode, build, "room", writerTransitionMatch(doc.want.room, tree), "")
+	run.tree(doc, mode, build, "room", doc.want.room, tree, "")
+}
+
+// tree records a read of doc against want. Beside an earlier build whose own_loss entry names
+// copies of the input, a read that departs from want only by holding the reading of one of those
+// copies, with want's blocks around it, is that build's own loss: it is recorded as evidence, save
+// in a kept outcome's document.
+func (run *writerTransitionRun) tree(doc *writerTransitionDocument, mode, build, read string, want []*pmdoc.Node, tree *pmdoc.Node, detail string) {
+	outcome := writerTransitionMatch(want, tree)
+	if (doc.prerequisite || len(doc.evidenceTrees) != 0) && outcome != "" {
+		cell := writerTransitionCell{phase: doc.phase, route: doc.route, input: doc.input.Name, group: doc.group, copy: doc.copy,
+			mode: mode, build: build, read: read, outcome: outcome, detail: detail}
+		cell.knownOutcome = tree != nil && len(doc.evidenceTrees) != 0 && writerTransitionMatch(doc.evidenceTrees, tree) == ""
+		run.cell(doc.mark(cell))
+		return
+	}
+	if outcome == "" || tree == nil || doc.kept || strings.HasPrefix(doc.route, "own-copy") {
+		run.add(doc, mode, build, read, outcome, detail)
+		return
+	}
+	around := len(want[0].Children) - len(doc.input.expected.Children)
+	for _, loss := range doc.input.ownLoss {
+		for before := 0; before <= around && around >= 0; before++ {
+			after := want[0].Children[len(want[0].Children)-(around-before):]
+			if writerTransitionDifference(writerTransitionWith(loss, want[0].Children[:before], after), tree) == "" {
+				run.cell(writerTransitionCell{phase: doc.phase, route: doc.route, input: doc.input.Name, group: doc.group, copy: doc.copy, mode: mode, build: build, read: read,
+					outcome:  fmt.Sprintf("the earlier build %s's own loss, held to the reading of its own copy (own_loss): %s", run.builds.build.commit, outcome),
+					detail:   detail,
+					evidence: true})
+				return
+			}
+		}
+	}
+	run.add(doc, mode, build, read, outcome, detail)
 }
 
 // readAll takes each read of docs on each of builds, mode chosen by mode, beside one another.
@@ -1000,6 +1461,9 @@ func (run *writerTransitionRun) previousWritings() {
 	commit := run.builds.build.commit
 	sameSource := commit == defectsCheckoutCommit(run.t)
 	for _, input := range run.file.Inputs {
+		if input.Inline != nil {
+			continue
+		}
 		writing, found := input.PreviousWritings[commit]
 		for _, pair := range []struct {
 			name, current string
@@ -1097,6 +1561,9 @@ func (run *writerTransitionRun) submit(input *writerTransitionInput, copy writer
 	var written []*writerTransitionDocument
 	host := []*pmdoc.Node{writerTransitionParagraph("Host.")}
 	for _, route := range writerTransitionRoutes {
+		if input.Inline != nil && route != "inline-cli" {
+			continue
+		}
 		doc := run.document(input, route, copy.group, label, build)
 		if copy.skip != "" {
 			run.cell(writerTransitionCell{phase: run.phase, route: route, input: input.Name, group: copy.group, copy: label, mode: "once", build: build, read: "response", skip: copy.skip})
@@ -1167,6 +1634,11 @@ func (run *writerTransitionRun) submit(input *writerTransitionInput, copy writer
 			continue
 		}
 		if ok {
+			var before []*pmdoc.Node
+			if route == "insert" || route == "block-replace" || route == "suggestion-accept" {
+				before = host
+			}
+			doc.want.room = slices.Concat(doc.want.room, input.roomAllowedFor(route, build, before))
 			written = append(written, doc)
 			if route == "whole-upload" {
 				run.uploaded[input.Name+"|"+build] = append(run.uploaded[input.Name+"|"+build], doc)
@@ -1182,16 +1654,20 @@ const writerTransitionRespelled = "Dispatch stores this text under another spell
 
 // refusal records a CLI write that exited nonzero. With nothing stored, the existing refusal of a
 // text the store would spell otherwise is recorded and neither passes nor fails, since it is
-// neither a preservation pass nor an effect of either build; any other refusal fails, and so does
-// a refusal that stored the document anyway.
+// neither a preservation pass nor an effect of either build, except for an old client's text,
+// canonical on the predecessor, whose refusal is a compatibility failure (class 2); any other
+// refusal fails, and so does a refusal that stored the document anyway.
 func (run *writerTransitionRun) refusal(doc *writerTransitionDocument, build string, invocation cliRun, stored bool, detail string) {
 	cell := writerTransitionCell{phase: doc.phase, route: doc.route, input: doc.input.Name, group: doc.group, copy: doc.copy, mode: "once", build: build, read: "response",
 		outcome: "refused: " + invocation.String(), detail: detail}
 	switch {
 	case stored:
 		cell.outcome = "refused, and stored the document anyway: " + invocation.String()
+	case strings.Contains(invocation.stdout, writerTransitionRespelled) && doc.input.Inline != nil:
+		cell.outcome = "class 2, a compatibility failure: the " + run.buildName(build) + " refuses LINUX-3461's old-client text, which the predecessor stores unchanged: " + invocation.String()
 	case strings.Contains(invocation.stdout, writerTransitionRespelled):
 		cell.evidence = true
+		cell.class1 = true
 	}
 	run.cell(cell)
 }
@@ -1199,11 +1675,15 @@ func (run *writerTransitionRun) refusal(doc *writerTransitionDocument, build str
 // inline runs `dispatch artifact --content` of copy with cli against build. Its cells are of one
 // of three classes: the existing refusal of a text the store would spell otherwise, with nothing
 // stored, which is recorded and neither passes nor fails; any other refusal, which fails; and an
-// accepted text, recorded with its exact strings and held to the input's tree.
+// accepted text, recorded with its exact strings and held to the input's tree. An old client's
+// accepted text must also be stored byte for byte.
 func (run *writerTransitionRun) inline(doc *writerTransitionDocument, cli cliBuild, build string, copy writerTransitionCopy) []*writerTransitionDocument {
 	invocation := cli.run(run.t, run.process(build), run.t.TempDir(), "artifact", "--issue", run.issue, "--name", doc.name, "--content", copy.text)
 	id, stored := run.artifactNamed(run.issue, doc.name)
 	detail := fmt.Sprintf("client %s, server %s, route inline-cli, text %q, response %s, stored %t", cli.name, run.buildName(build), copy.text, invocation, stored)
+	if doc.input.Inline != nil {
+		detail = fmt.Sprintf("command %q; %s", doc.input.Inline.Client, detail)
+	}
 	if invocation.code != 0 {
 		run.refusal(doc, build, invocation, stored, detail)
 		return nil
@@ -1214,43 +1694,57 @@ func (run *writerTransitionRun) inline(doc *writerTransitionDocument, cli cliBui
 	}
 	doc.id = id
 	run.add(doc, "once", build, "response", "", detail)
+	if doc.input.Inline != nil {
+		_, markdown, err := run.latestVersion(id)
+		outcome := ""
+		switch {
+		case err != nil:
+			outcome = "not observed: " + err.Error()
+		case markdown != copy.text:
+			outcome = fmt.Sprintf("stored %q, not the bytes sent", markdown)
+		}
+		run.add(doc, "once", build, "stored", outcome, "")
+	}
 	return []*writerTransitionDocument{doc}
 }
 
 // ───── the controls ─────────────────────────────────────────────────────────
 
-// writerTransitionControls are the controls that need a document the earlier build seeded.
-var writerTransitionControls = []string{"unchanged-reupload", "byte-identical-replace", "doc-edit", "old-page-append", "genuine-deletion-by-room-update", "genuine-deletion-by-doc-edit", "cli-force", "restore", "unrelated-append"}
+// writerTransitionControls are the controls that need a document the earlier build seeded, the
+// fallback set's control on a room the current build seeds, and the current build's own copies.
+var writerTransitionControls = []string{"unchanged-reupload", "byte-identical-replace", "doc-edit", "old-page-append", "genuine-deletion-by-room-update", "genuine-deletion-by-doc-edit", "cli-force", "restore", "unrelated-append", "other-checked-upload", "fallback-after-edit", "fallback-current-seeded", "own-copy", "own-copy-line-feed", "own-copy-after-edit"}
 
 // pending makes edit through a room on build with page's parameters and takes build's reads while
 // the edit has made no version: the saved version keeps its number and bytes, and the live text,
 // the blocks and the room read as the edit left them. The other build's room learns of the edit
-// only once it is stored, so its reads wait for the settled version.
-func (run *writerTransitionRun) pending(doc *writerTransitionDocument, build string, page pageParameters, edit func(*pmdoc.Node) error) {
+// only once it is stored, so its reads wait for the settled version. It answers whether the edit
+// was sent; a document whose edit was not sent has nothing more to observe.
+func (run *writerTransitionRun) pending(doc *writerTransitionDocument, build string, page pageParameters, edit func(*pmdoc.Node) error) bool {
 	number, stored, err := run.latestVersion(doc.id)
 	if err != nil {
 		run.add(doc, "pending", build, "version", "not observed: "+err.Error(), "")
-		return
+		return false
 	}
 	editor, err := run.dial(build, doc.id, page, nil)
 	if err != nil {
 		run.add(doc, "pending", build, "room", "not observed: "+err.Error(), "")
-		return
+		return false
 	}
 	defer editor.Close()
 	if err := writerTransitionEdit(editor, edit); err != nil {
 		run.add(doc, "pending", build, "room", "not observed: the edit was not sent: "+err.Error(), "")
-		return
-	}
-	if _, err := writerTransitionRoom(editor); err != nil {
-		run.add(doc, "pending", build, "room", "not observed: "+err.Error(), "")
-		return
+		return false
 	}
 	doc.writer = build
+	if _, err := writerTransitionRoom(editor); err != nil {
+		run.add(doc, "pending", build, "room", "not observed: "+err.Error(), "")
+		return true
+	}
 	run.read(doc, build, "pending", false)
 	if after, afterBytes, err := run.latestVersion(doc.id); err != nil || after != number || afterBytes != stored {
 		run.add(doc, "pending", build, "version-number", fmt.Sprintf("the room edit's settlement ran within the pending reads: version %d became %d (%v)", number, after, err), "")
 	}
+	return true
 }
 
 // roomCeiling is the last update the room of id holds: the latest of its stored updates and the
@@ -1308,7 +1802,7 @@ func (run *writerTransitionRun) controls(input *writerTransitionInput, build str
 	other := map[string]string{"earlier": "current", "current": "earlier"}[build]
 	user := asUser(dispatchTestLogin)
 	for _, control := range controls {
-		if strings.HasPrefix(control, "genuine-deletion") && input.deleted == nil {
+		if !writerTransitionApplies(input, control) {
 			continue
 		}
 		doc := run.seededFor(input, control, build)
@@ -1325,6 +1819,18 @@ func (run *writerTransitionRun) controls(input *writerTransitionInput, build str
 			if !found {
 				run.add(doc, "once", build, "response", "not observed: no "+copyName+" copy", "")
 				continue
+			}
+			if input.PCase {
+				if !run.unchangedUnderP(doc, build, text) {
+					continue
+				}
+				break
+			}
+			if (input.FallbackCase || input.RecordedControl || input.FallbackEarlier != nil) && control == "unchanged-reupload" {
+				if !run.matchedUpload(doc, build, text) {
+					continue
+				}
+				break
 			}
 			before, err := run.roomCeiling(doc.id)
 			if err != nil {
@@ -1344,24 +1850,31 @@ func (run *writerTransitionRun) controls(input *writerTransitionInput, build str
 			paragraph := writerTransitionParagraph("Appended by a page of the earlier build.")
 			doc.want = writerTransitionUntouched(input, []*pmdoc.Node{paragraph})
 			doc.want.version = writerTransitionWritten(input, nil, nil).markdown
-			run.pending(doc, build, run.pages["earlier"], func(tree *pmdoc.Node) error {
+			if !run.pending(doc, build, run.pages["earlier"], func(tree *pmdoc.Node) error {
 				tree.Children = append(tree.Children, writerTransitionClone(paragraph))
 				return nil
-			})
+			}) {
+				continue
+			}
 		case "genuine-deletion-by-room-update":
-			doc.want = writerTransitionWant{markdown: []*pmdoc.Node{input.deleted}, room: []*pmdoc.Node{input.roomDeleted}, version: writerTransitionWritten(input, nil, nil).markdown}
-			run.pending(doc, build, run.pages[build], func(tree *pmdoc.Node) error {
+			if !run.deleting(doc, build) {
+				continue
+			}
+			doc.want = writerTransitionWant{markdown: []*pmdoc.Node{input.deleted}, room: []*pmdoc.Node{input.roomDeleted}, version: doc.deletion.version}
+			if !run.pending(doc, build, run.pages[build], func(tree *pmdoc.Node) error {
 				parent, err := writerTransitionAt(tree, input.Delete[:len(input.Delete)-1])
 				if err != nil {
 					return err
 				}
-				last := input.Delete[len(input.Delete)-1]
-				if last >= len(parent.Children) {
-					return fmt.Errorf("the room's tree has no node at %v", input.Delete)
+				first := input.Delete[len(input.Delete)-1]
+				if first+input.DeleteCount > len(parent.Children) {
+					return fmt.Errorf("the room's tree holds no %d nodes from %v", input.DeleteCount, input.Delete)
 				}
-				parent.Children = slices.Delete(parent.Children, last, last+1)
+				parent.Children = slices.Delete(parent.Children, first, first+input.DeleteCount)
 				return nil
-			})
+			}) {
+				continue
+			}
 		case "genuine-deletion-by-doc-edit":
 			editor, err := run.dial(build, doc.id, run.pages[build], nil)
 			if err != nil {
@@ -1370,15 +1883,33 @@ func (run *writerTransitionRun) controls(input *writerTransitionInput, build str
 			}
 			tree, err := writerTransitionRoom(editor)
 			editor.Close()
-			var target *pmdoc.Node
-			if err == nil {
-				target, err = writerTransitionAt(tree, input.Delete)
+			var ops []map[string]string
+			for offset := range input.DeleteCount {
+				var target *pmdoc.Node
+				at := slices.Clone(input.Delete)
+				at[len(at)-1] += offset
+				if err == nil {
+					target, err = writerTransitionAt(tree, at)
+				}
+				if err == nil && target.ID() == "" {
+					err = errors.New("the node has no block id")
+				}
+				if err != nil {
+					break
+				}
+				ops = append(ops, map[string]string{"op": "delete", "block": target.ID()})
 			}
-			if err != nil || target.ID() == "" {
-				run.add(doc, "once", build, "room", fmt.Sprintf("not observed: no block id at %v: %v", input.Delete, err), "")
+			if err != nil {
+				run.add(doc, "once", build, "room", fmt.Sprintf("not observed: no block id for each of the %d nodes from %v: %v", input.DeleteCount, input.Delete, err), "")
 				continue
 			}
-			if _, ok := run.write(doc, build, http.MethodPost, "/api/v1/artifacts/"+doc.id+"/edits", writerTransitionBody(map[string]any{"ops": []map[string]string{{"op": "delete", "block": target.ID()}}}), user); !ok {
+			if !run.deleting(doc, build) {
+				continue
+			}
+			// Without a summary a doc-edit versions only where the latest version does not hold its
+			// rendering (SnapshotVersion); a summary would version it unconditionally.
+			if _, ok := run.write(doc, build, http.MethodPost, "/api/v1/artifacts/"+doc.id+"/edits", writerTransitionBody(map[string]any{"ops": ops}), user); !ok {
+				doc.deletion = nil
 				continue
 			}
 			doc.writer = build
@@ -1474,10 +2005,420 @@ func (run *writerTransitionRun) controls(input *writerTransitionInput, build str
 				markdown: writerTransitionAppended(source.want.markdown, paragraph),
 				room:     writerTransitionAppended(source.want.room, paragraph),
 			}
+		case "other-checked-upload":
+			text, err := pmdoc.Render(input.otherSeed)
+			if err != nil {
+				run.t.Fatalf("render %s with the other checked state: %v", input.Name, err)
+			}
+			if build == "earlier" && !run.earlierCarries {
+				doc.evidence = "option 1's control beside an earlier build that lacks the change, recorded as evidence"
+			}
+			if !run.upload(doc, build, text, user) {
+				continue
+			}
+			doc.want = writerTransitionWantOf(input.otherExpected, nil)
+		case "fallback-after-edit", "own-copy-after-edit":
+			copyName, what, marker := "earlier-version-download", "the fallback set's control", "fallback_marker"
+			if control == "own-copy-after-edit" {
+				copyName, what, marker = build+"-live-text", writerTransitionOwnCopyFailure, "own_copy_marker"
+			}
+			text, found := run.copyText(input, copyName)
+			if control == "own-copy-after-edit" {
+				text, found = run.rendered(input), true
+			}
+			if !found {
+				run.add(doc, "once", build, "response", "not observed: no "+copyName+" copy", "")
+				continue
+			}
+			reading, err := pmdoc.Parse(text)
+			if err != nil {
+				run.add(doc, "once", build, "response", "not observed: the copy does not read: "+err.Error(), strconv.Quote(text))
+				continue
+			}
+			if control == "own-copy-after-edit" {
+				if difference := writerTransitionMatch(writerTransitionWritten(input, nil, nil).markdown, reading); difference != "" {
+					run.add(doc, "once", build, "own-copy", "the own copy departs from its authored reading: "+difference, strconv.Quote(text))
+					continue
+				}
+			}
+			run.settle([]*writerTransitionDocument{doc})
+			run.ungraded(doc, build, what, marker)
+			if !run.upload(doc, build, text, user) {
+				continue
+			}
+			doc.want = writerTransitionWantOf(reading, nil)
+			carried := false
+			doc.approval = &carried
+		case "fallback-current-seeded":
+			text, err := pmdoc.Render(input.deleted)
+			if err != nil {
+				run.t.Fatalf("render %s's deleted tree: %v", input.Name, err)
+			}
+			run.settle([]*writerTransitionDocument{doc})
+			run.ungraded(doc, build, "the fallback set's control", "fallback_marker")
+			if !run.upload(doc, build, text, user) {
+				continue
+			}
+			doc.want = writerTransitionWantOf(input.deleted, nil)
+		case "own-copy", "own-copy-line-feed":
+			text := run.rendered(input)
+			if !run.ownCopy(doc, build, text, control == "own-copy-line-feed") {
+				continue
+			}
 		}
 		written = append(written, doc)
 	}
 	return written
+}
+
+// writerTransitionOwnCopyFailure names why an own copy's failing cell on a build without
+// own_copy_marker is evidence.
+const writerTransitionOwnCopyFailure = "the crossing's known failure named by the root's own-rendering rule (LINUX-3832)"
+
+// ungraded records doc's failing cells as evidence, as what, on a build that does not hold marker:
+// the fallback set's controls are graded only on a build that carries the equal-byte fallback
+// (fallback_marker), and the own copies only on one that carries the root's own-rendering rule
+// (own_copy_marker).
+func (run *writerTransitionRun) ungraded(doc *writerTransitionDocument, build, what, marker string) {
+	carries := run.carriesFallback
+	if marker == "own_copy_marker" {
+		carries = run.carriesOwnCopy
+	}
+	if !carries[build] {
+		doc.evidence = what + ", graded only on a build that holds " + marker + ", recorded as evidence: the " + run.buildName(build) + " holds none"
+		doc.evidenceTrees = append([]*pmdoc.Node{doc.input.expected, doc.input.roomExpected}, doc.input.allowed...)
+		if marker == "own_copy_marker" {
+			doc.prerequisite = true
+		}
+	}
+}
+
+// ownCopy uploads text, build's own copy of doc's unchanged room, into it. Under the root's
+// own-rendering rule the room keeps its tree, the upload makes its one version and no automatic
+// path another, and the approval carries. With lineFeed the copy is one line feed longer, so it
+// goes on to P and the stored-version fallback and is held to the outcome own_copy_line_feed names
+// from LINUX-3832's table: the room kept, or the copy's reading taken and the approval left behind;
+// for an input whose p_open question LINUX-3832 has not answered that cell is evidence.
+func (run *writerTransitionRun) ownCopy(doc *writerTransitionDocument, build, text string, lineFeed bool) bool {
+	// A failure of the current build's own writing is not a predecessor loss.
+	doc.writer = build
+	number, _, err := run.latestVersion(doc.id)
+	if err != nil {
+		run.add(doc, "once", build, "version-count", "not observed: "+err.Error(), "")
+		return false
+	}
+	run.ungraded(doc, build, writerTransitionOwnCopyFailure, "own_copy_marker")
+	doc.want = writerTransitionUntouched(doc.input, nil)
+	reading, err := pmdoc.Parse(text)
+	if err != nil {
+		run.add(doc, "once", build, "own-copy", "the own copy does not read: "+err.Error(), strconv.Quote(text))
+		return false
+	}
+	if difference := writerTransitionMatch(writerTransitionWritten(doc.input, nil, nil).markdown, reading); difference != "" {
+		run.add(doc, "once", build, "own-copy", "the own copy departs from its authored reading: "+difference, strconv.Quote(text))
+		return false
+	}
+	keeps := true
+	if lineFeed {
+		text += "\n"
+		if doc.input.POpen != "" {
+			doc.evidence = "the own copy one line feed longer, recorded as evidence until LINUX-3832's checked contract states " + doc.input.POpen
+			doc.prerequisite = true
+			doc.evidenceTrees = append([]*pmdoc.Node{doc.input.expected, doc.input.roomExpected}, doc.input.allowed...)
+		}
+		if doc.input.OwnCopyLineFeed == "takes" {
+			reading, err := pmdoc.Parse(text)
+			if err != nil {
+				run.add(doc, "once", build, "response", "not observed: the copy does not read: "+err.Error(), strconv.Quote(text))
+				return false
+			}
+			keeps = false
+			doc.want = writerTransitionWantOf(reading, nil)
+		}
+	}
+	run.add(doc, "once", build, "own-copy", "", fmt.Sprintf("the %s's own copy %q", run.buildName(build), text))
+	if !run.upload(doc, build, text, asUser(dispatchTestLogin)) {
+		return false
+	}
+	doc.versions = run.versionCount(doc, build, number)
+	doc.approval = &keeps
+	return true
+}
+
+// writerTransitionApplies answers whether control runs on input: a deletion needs the input's
+// deleted tree, and a doc-edit deletion a deletion of blocks; option 1's control a task of P's
+// named case, the fallback controls an input of the fallback set, the own copies an input that
+// names own_copy_line_feed, and no control an inline input, which only the inline route writes.
+func writerTransitionApplies(input *writerTransitionInput, control string) bool {
+	switch {
+	case input.Inline != nil:
+		return false
+	case control == "genuine-deletion-by-doc-edit":
+		return input.deleted != nil && !input.inlineDeletion
+	case strings.HasPrefix(control, "genuine-deletion"):
+		return input.deleted != nil
+	case control == "other-checked-upload":
+		return input.otherSeed != nil
+	case strings.HasPrefix(control, "fallback-"):
+		return input.FallbackCase
+	case strings.HasPrefix(control, "own-copy"):
+		return input.OwnCopyLineFeed != ""
+	}
+	return true
+}
+
+// writerTransitionApproved answers whether the earlier build approves the document it seeds for
+// control and input, whose reads then require the approval to carry or not: the unchanged
+// re-uploads of P's named case, the matched upload of each input that names fallback_earlier or is
+// a recorded control, the fallback set's upload after an edit, and the own copies.
+func writerTransitionApproved(input *writerTransitionInput, control string) bool {
+	switch control {
+	case "unchanged-reupload":
+		return input.PCase || input.FallbackCase || input.RecordedControl || input.FallbackEarlier != nil
+	case "byte-identical-replace":
+		return input.PCase
+	case "fallback-after-edit":
+		return input.FallbackCase
+	case "own-copy", "own-copy-line-feed", "own-copy-after-edit":
+		return input.OwnCopyLineFeed != ""
+	}
+	return false
+}
+
+// deleting keeps the saved version doc holds before build runs its deletion control.
+func (run *writerTransitionRun) deleting(doc *writerTransitionDocument, build string) bool {
+	number, stored, err := run.latestVersion(doc.id)
+	if err != nil {
+		run.add(doc, "once", build, "version-number", "not observed: "+err.Error(), "")
+		return false
+	}
+	doc.deletion = &writerTransitionDeletion{build: build, number: number, bytes: stored, version: writerTransitionWritten(doc.input, nil, nil).markdown}
+	return true
+}
+
+// versionCount holds a write of doc on build to exactly one version after before, and answers the
+// latest version.
+func (run *writerTransitionRun) versionCount(doc *writerTransitionDocument, build string, before int) int {
+	after, _, err := run.latestVersion(doc.id)
+	outcome := ""
+	switch {
+	case err != nil:
+		outcome = "not observed: " + err.Error()
+	case after != before+1:
+		outcome = fmt.Sprintf("the write made %d versions, want 1: version %d became %d", after-before, before, after)
+	}
+	run.add(doc, "once", build, "version-count", outcome, "")
+	return after
+}
+
+// oldCopy records the earlier build's old copy of doc's input, its bytes and its reading, and
+// names it as evidence where it does not read as the item holding only After (as a plain item for
+// a task), the writing of P's named case that the root's rule rests on.
+func (run *writerTransitionRun) oldCopy(doc *writerTransitionDocument, build, text string) {
+	cell := writerTransitionCell{phase: doc.phase, route: doc.route, input: doc.input.Name, group: doc.group, copy: doc.copy, mode: "once", build: build, read: "old-copy",
+		detail: fmt.Sprintf("the earlier build's old copy %q", text)}
+	difference := ""
+	if tree, err := pmdoc.Parse(text); err != nil {
+		difference = "it does not read: " + err.Error()
+	} else {
+		difference = writerTransitionMatch([]*pmdoc.Node{doc.input.afterOnly}, tree)
+	}
+	if difference != "" {
+		cell.outcome, cell.evidence = "the old copy does not read as the item holding only After: "+difference, true
+	}
+	run.cell(cell)
+}
+
+// unchangedUnderP uploads text, the earlier build's copy, into doc's room, which holds T2 of P's
+// named case. On a build with P the room, the live text and the blocks keep T2, the upload makes
+// its one version, which reads as T2, and the approval carries. Beside an earlier build that lacks
+// the change, the version's bytes and reading and the approval are the predecessor's outcome,
+// recorded as evidence, since it stores ReplaceText's return, L. On a build that carries the
+// change without P, a failing cell of the unchanged re-upload is the crossing's known failure,
+// named by P and recorded as evidence, while the byte-identical replacement's stays a failure
+// until admitted names it.
+func (run *writerTransitionRun) unchangedUnderP(doc *writerTransitionDocument, build, text string) bool {
+	number, _, err := run.latestVersion(doc.id)
+	if err != nil {
+		run.add(doc, "once", build, "version-count", "not observed: "+err.Error(), "")
+		return false
+	}
+	run.oldCopy(doc, build, text)
+	switch {
+	case run.carriesP[build]:
+	case build == "earlier" && !run.earlierCarries:
+		doc.evidence = "the predecessor's outcome, recorded as evidence and not held to T2"
+		doc.evidenceReads = []string{"version", "version-bytes", "version-json", "version-json-blocks", "version-count", "approval"}
+	case doc.route == "unchanged-reupload":
+		doc.evidence = "the crossing's known failure, named by its prerequisite P (LINUX-3832), recorded as evidence: the " + run.buildName(build) + " holds no p_marker"
+	}
+	if doc.evidence != "" {
+		doc.evidenceTrees = append([]*pmdoc.Node{doc.input.expected, doc.input.roomExpected, doc.input.afterOnly}, doc.input.allowed...)
+	}
+	if !run.upload(doc, build, text, asUser(dispatchTestLogin)) {
+		return false
+	}
+	doc.want = writerTransitionUntouched(doc.input, nil)
+	run.versionCount(doc, build, number)
+	carried := true
+	doc.approval = &carried
+	return true
+}
+
+// matchedUpload uploads text, the earlier build's latest stored source, into doc's unchanged room,
+// and the same bytes once more. Where the earlier build's outcome, its fallback_earlier entry for
+// this pairing, keeps the room, the cell is a kept outcome: the earlier build keeps the room's
+// tree, makes each requested version and no other, and carries the approval, and so does a
+// current build carrying the equal-byte fallback, while on one without it a failing cell is the
+// crossing's known failure, recorded as evidence; no read of a kept outcome is excused as the
+// earlier build's own loss. Every other old-copy cell, and each of an input the R1 ruling adds
+// (recorded_control), is a recorded control on both builds: it records the room tree, the versions
+// and the approval, held to no kept outcome, as evidence. Without an entry for the pairing, the
+// cell is a named skip.
+func (run *writerTransitionRun) matchedUpload(doc *writerTransitionDocument, build, text string) bool {
+	outcome, found := doc.input.FallbackEarlier[run.pairing()]
+	switch {
+	case doc.input.RecordedControl:
+		outcome = "takes"
+	case !found:
+		run.cell(writerTransitionCell{phase: doc.phase, route: doc.route, input: doc.input.Name, copy: doc.copy, mode: "once", build: build, read: "response",
+			skip: fmt.Sprintf("fallback_earlier holds no entry %s for %s", run.pairing(), doc.input.Name)})
+		return false
+	}
+	keeps := run.earlierCarries || run.self || outcome == "keeps"
+	switch {
+	case !keeps:
+		doc.evidence = "a recorded control, held to no kept outcome and recorded as evidence"
+	case !run.earlierCarries && !run.self && build == "current" && !run.carriesFallback[build]:
+		doc.evidence = "the crossing's known failure named by the equal-byte fallback (LINUX-3832), recorded as evidence: the current build holds no fallback_marker"
+	}
+	reading, err := pmdoc.Parse(text)
+	if err != nil {
+		run.add(doc, "once", build, "response", "not observed: the old copy does not read: "+err.Error(), strconv.Quote(text))
+		return false
+	}
+	doc.want = writerTransitionUntouched(doc.input, nil)
+	if !keeps {
+		doc.want = writerTransitionWantOf(reading, nil)
+	}
+	if doc.evidence != "" {
+		doc.evidenceTrees = append([]*pmdoc.Node{doc.input.expected, doc.input.roomExpected, reading}, doc.input.allowed...)
+	}
+	doc.approval = &keeps
+	doc.kept = keeps
+	second := *doc
+	second.copy += "-second-upload"
+	for _, upload := range []*writerTransitionDocument{doc, &second} {
+		number, _, err := run.latestVersion(doc.id)
+		if err != nil {
+			run.add(upload, "once", build, "version-count", "not observed: "+err.Error(), "")
+			return false
+		}
+		if !run.upload(upload, build, text, asUser(dispatchTestLogin)) {
+			return false
+		}
+		doc.versions = run.versionCount(upload, build, number)
+	}
+	doc.writer = build
+	return true
+}
+
+// approval reads doc's reviews on build and holds the approval to carried: standing at number,
+// the latest version, where it carries, and not standing there where it does not.
+func (run *writerTransitionRun) approval(doc *writerTransitionDocument, build, mode string, number int, carried bool) {
+	var reviews []servedReview
+	answer, err := writerTransitionRequest(run.process(build), http.MethodGet, "/api/v1/artifacts/"+doc.id+"/reviews", "", asUser(dispatchTestLogin))
+	if err != nil || answer.status != http.StatusOK || json.Unmarshal(answer.body, &reviews) != nil {
+		run.add(doc, mode, build, "approval", fmt.Sprintf("not observed: %v %s", err, answer), "")
+		return
+	}
+	stands := len(reviews) > 0 && reviews[0].State == "approved" && reviews[0].Version == number
+	outcome := ""
+	switch {
+	case carried && !stands:
+		outcome = fmt.Sprintf("the approval does not stand at the latest version %d", number)
+	case !carried && stands:
+		outcome = fmt.Sprintf("the approval carried to the latest version %d", number)
+	}
+	run.add(doc, mode, build, "approval", outcome, fmt.Sprintf("reviews, newest first: %+v", reviews))
+}
+
+// prepare readies the phase's after-edit controls and current-seeded controls on the current build
+// ahead of its writes, so that their settlements run beside the writes: an unrelated paragraph
+// appended through the room of each after-edit document, and a room the current build seeds for
+// each current-seeded control.
+func (run *writerTransitionRun) prepare(targets, controls []string) {
+	if !slices.Contains(targets, "current") {
+		return
+	}
+	paragraph := writerTransitionParagraph("An unrelated paragraph through the room.")
+	for index := range run.file.Inputs {
+		input := &run.file.Inputs[index]
+		for _, control := range []string{"fallback-after-edit", "own-copy-after-edit"} {
+			key := run.phase + "|" + control + "|current|" + input.Name
+			doc := run.seeded[key]
+			if doc == nil || !slices.Contains(controls, control) {
+				continue
+			}
+			editor, err := run.dial("current", doc.id, run.pages["current"], nil)
+			if err == nil {
+				err = writerTransitionEdit(editor, func(tree *pmdoc.Node) error {
+					tree.Children = append(tree.Children, writerTransitionClone(paragraph))
+					return nil
+				})
+				if err == nil {
+					_, err = writerTransitionRoom(editor)
+				}
+				editor.Close()
+			}
+			if err != nil {
+				doc.phase, doc.route, doc.copy = run.phase, control, "through-current"
+				run.add(doc, "once", "current", "room", "not observed: the edit before the upload: "+err.Error(), "")
+				delete(run.seeded, key)
+			}
+			doc.writer = "current"
+		}
+		if input.FallbackCase && slices.Contains(controls, "fallback-current-seeded") {
+			run.seeded[run.phase+"|fallback-current-seeded|current|"+input.Name] = run.seed(input, "current", "fallback-current-seeded", nil)
+		}
+	}
+}
+
+// writerTransitionNotBPrime is the named skip of a cell that runs only where the earlier build is
+// B′.
+const writerTransitionNotBPrime = "the earlier build of this pairing is not B′, LINUX-3832's build before this change; block release's later plan version adds the B′ pairing once B′ is deployed"
+
+// bPrime records the B′ pairing's cells as named skips: of the fallback set, the old copy from
+// B′'s recorded served rendering and the rollback from the current build to B′; and B′'s own copy,
+// uploaded to B′, of the item with two empty paragraphs before After, plain and checked.
+func (run *writerTransitionRun) bPrime() {
+	for _, input := range run.file.Inputs {
+		if writerTransitionBPrimeOwnCopy(input) {
+			run.cell(writerTransitionCell{phase: run.phase, route: "own-copy-b-prime", input: input.Name, copy: "b-prime", mode: "once", build: "earlier", read: "response", skip: writerTransitionNotBPrime})
+		}
+		if !input.FallbackCase {
+			continue
+		}
+		for _, route := range []string{"fallback-b-prime-copy", "fallback-b-prime-rollback"} {
+			run.cell(writerTransitionCell{phase: run.phase, route: route, input: input.Name, copy: "b-prime", mode: "once", build: "current", read: "response", skip: writerTransitionNotBPrime})
+		}
+	}
+}
+
+// writerTransitionBPrimeOwnCopy answers whether input's seed is a list item holding two empty
+// paragraphs before a paragraph of words, as a plain item or a checked task.
+func writerTransitionBPrimeOwnCopy(input writerTransitionInput) bool {
+	var seed writerTransitionNode
+	if input.Inline != nil || json.Unmarshal(input.Seed, &seed) != nil || len(seed.Content) != 1 || len(seed.Content[0].Content) != 1 {
+		return false
+	}
+	item := seed.Content[0].Content[0]
+	if checked, held := item.Attrs["checked"]; held && checked != true {
+		return false
+	}
+	empty := func(node writerTransitionNode) bool { return node.Type == "paragraph" && len(node.Content) == 0 }
+	return item.Type == "list_item" && len(item.Content) == 3 && empty(item.Content[0]) && empty(item.Content[1]) &&
+		item.Content[2].Type == "paragraph" && len(item.Content[2].Content) > 0
 }
 
 func writerTransitionAppended(trees []*pmdoc.Node, paragraph *pmdoc.Node) []*pmdoc.Node {
@@ -1741,18 +2682,25 @@ func (run *writerTransitionRun) returned(pages map[*writerTransitionDocument]*do
 // writerTransitionSlot is a document of the earlier build's seeding that a phase's control takes.
 type writerTransitionSlot struct{ phase, control, build string }
 
-// seedAll seeds each input on the earlier build alone through the room, once for the copies and
-// once for each slot, waits for all of them to settle together, takes their cold reads on a
-// fresh process of the earlier build, and keeps the earlier build's copies.
+// seedAll seeds each input but an inline one on the earlier build alone through the room, once
+// for the copies and once for each slot, waits for all of them to settle together, approves the
+// documents whose reads take the approval, takes the copies' cold reads on a fresh process of the
+// earlier build, and keeps the earlier build's copies.
 func (run *writerTransitionRun) seedAll(slots []writerTransitionSlot) []*writerTransitionDocument {
 	run.phase = "seeded-on-the-earlier-build"
-	var copies, all []*writerTransitionDocument
+	var copies, all, approved []*writerTransitionDocument
 	for index := range run.file.Inputs {
 		input := &run.file.Inputs[index]
+		if input.Inline != nil {
+			continue
+		}
 		doc := run.seed(input, "earlier", "room-seed", nil)
 		copies, all = append(copies, doc), append(all, doc)
+		if input.Approve {
+			approved = append(approved, doc)
+		}
 		for _, slot := range slots {
-			if strings.HasPrefix(slot.control, "genuine-deletion") && input.deleted == nil {
+			if !writerTransitionApplies(input, slot.control) {
 				continue
 			}
 			var after []*pmdoc.Node
@@ -1762,27 +2710,54 @@ func (run *writerTransitionRun) seedAll(slots []writerTransitionSlot) []*writerT
 			seeded := run.seed(input, "earlier", slot.control, after)
 			run.seeded[slot.phase+"|"+slot.control+"|"+slot.build+"|"+input.Name] = seeded
 			all = append(all, seeded)
+			if writerTransitionApproved(input, slot.control) {
+				approved = append(approved, seeded)
+			}
 		}
 		unrelated := run.seed(input, "earlier", "unrelated-append", nil)
 		run.seeded["unrelated-append|"+input.Name] = unrelated
 		all = append(all, unrelated)
 	}
 	run.settle(all)
-	for index, doc := range copies {
-		if !run.file.Inputs[index].Approve {
-			continue
-		}
+	for _, doc := range approved {
 		run.builds.previous().call(run.t, http.MethodPost, "/api/v1/artifacts/"+doc.id+"/reviews", `{"state":"approved"}`, http.StatusCreated)
 	}
 	run.stop("earlier")
 	run.start("earlier")
 	for _, doc := range copies {
-		run.read(doc, "earlier", "cold", false)
 		run.capture(doc, "earlier")
 	}
 	run.previousWritings()
+	run.ownLosses()
+	for _, doc := range copies {
+		run.read(doc, "earlier", "cold", false)
+	}
 	run.t.Logf("writer transition: seeding %d documents and their cold reads took the row to %s", len(all), time.Since(run.started).Round(time.Second))
 	return copies
+}
+
+// ownLosses reads each copy that an input's own_loss entry names for the earlier build's commit:
+// the copies that build writes otherwise than the merge base does, whose reading departs from the
+// input's tree.
+func (run *writerTransitionRun) ownLosses() {
+	if run.self {
+		return
+	}
+	for index := range run.file.Inputs {
+		input := &run.file.Inputs[index]
+		for _, name := range input.OwnLoss[run.builds.build.commit] {
+			text, found := run.copyText(input, name)
+			if !found {
+				continue
+			}
+			tree, err := pmdoc.Parse(text)
+			if err != nil {
+				run.t.Logf("input %s: the earlier build's %s copy %q, which own_loss names, does not read: %v", input.Name, name, text, err)
+				continue
+			}
+			input.ownLoss = append(input.ownLoss, tree)
+		}
+	}
 }
 
 // writes submits every copy of every input through every route to each of targets, runs the
@@ -1790,6 +2765,7 @@ func (run *writerTransitionRun) seedAll(slots []writerTransitionSlot) []*writerT
 func (run *writerTransitionRun) writes(targets, readers, controls []string, oldCLI bool) []*writerTransitionDocument {
 	var written []*writerTransitionDocument
 	started := time.Now()
+	run.prepare(targets, controls)
 	for index := range run.file.Inputs {
 		input := &run.file.Inputs[index]
 		for _, build := range targets {
@@ -1833,6 +2809,22 @@ func (run *writerTransitionRun) writes(targets, readers, controls []string, oldC
 			}
 		}
 	}
+	if run.phase == "overlap" && slices.Contains(targets, "current") {
+		for index := range run.file.Inputs {
+			input := &run.file.Inputs[index]
+			key := input.Name + "|current"
+			if input.Inline != nil || len(run.uploaded[key]) != 0 {
+				continue
+			}
+			// Equal copies collapse to one upload, which overlap's append already consumed;
+			// rollback still needs a document whose latest version the current build stamped.
+			doc := run.document(input, "whole-upload", "", "reserved-for-rollback-append", "current")
+			if run.upload(doc, "current", run.rendered(input), asUser(dispatchTestLogin)) {
+				run.uploaded[key] = append(run.uploaded[key], doc)
+				settling = append(settling, doc)
+			}
+		}
+	}
 	run.settle(settling)
 	run.readAll(settling, readers, writerTransitionServed)
 	run.t.Logf("writer transition: %s's writes to %v took %s; the row has run %s", run.phase, targets, time.Since(started).Round(time.Second), time.Since(run.started).Round(time.Second))
@@ -1843,7 +2835,9 @@ func (run *writerTransitionRun) keys(texts func(input *writerTransitionInput) st
 	var keys []writerTransitionKey
 	for index := range run.file.Inputs {
 		input := &run.file.Inputs[index]
-		keys = append(keys, run.key(input, control, build, texts(input)))
+		if input.Inline == nil {
+			keys = append(keys, run.key(input, control, build, texts(input)))
+		}
 	}
 	return keys
 }
@@ -1859,7 +2853,9 @@ func (run *writerTransitionRun) rendered(input *writerTransitionInput) string {
 func (run *writerTransitionRun) seedPages(build string) []*writerTransitionDocument {
 	var docs []*writerTransitionDocument
 	for index := range run.file.Inputs {
-		docs = append(docs, run.seed(&run.file.Inputs[index], build, "returned-page", nil))
+		if run.file.Inputs[index].Inline == nil {
+			docs = append(docs, run.seed(&run.file.Inputs[index], build, "returned-page", nil))
+		}
 	}
 	run.settle(docs)
 	return docs
@@ -1875,17 +2871,26 @@ func (run *writerTransitionRun) seedPages(build string) []*writerTransitionDocum
 func TestAWriterChangeCrossesWhileBothBuildsServe(t *testing.T) {
 	file := writerTransitionLoad(t)
 	t.Run("comparison-holds-an-empty-first-paragraph", func(t *testing.T) { writerTransitionComparison(t, file) })
+	t.Run("blocks-read-holds-footnote-calls", writerTransitionFootnoteBlocks)
+	t.Run("deletion-version-uses-running-build-and-route", writerTransitionDeletionVersionUsesTheRunningBuildAndRoute)
+	t.Run("prerequisite-evidence-does-not-hide-unrelated-failures", writerTransitionPrerequisiteEvidenceDoesNotHideAnUnrelatedFailure)
 	run := writerTransitionNewRun(t, file)
 	defer run.report()
 	both := []string{"earlier", "current"}
+	rollback := []string{"unchanged-reupload", "byte-identical-replace", "doc-edit", "old-page-append", "genuine-deletion-by-room-update", "genuine-deletion-by-doc-edit", "unrelated-append"}
 	var slots []writerTransitionSlot
 	for _, control := range writerTransitionControls {
 		for _, build := range both {
-			if control != "unrelated-append" {
+			switch {
+			case control == "unrelated-append" || control == "fallback-current-seeded":
+			case build == "earlier" && (control == "fallback-after-edit" || strings.HasPrefix(control, "own-copy")):
+			default:
 				slots = append(slots, writerTransitionSlot{"overlap", control, build})
 			}
 		}
-		if control != "cli-force" && control != "restore" && control != "unrelated-append" {
+	}
+	for _, control := range rollback {
+		if control != "unrelated-append" {
 			slots = append(slots, writerTransitionSlot{"rollback", control, "earlier"})
 		}
 	}
@@ -1894,14 +2899,15 @@ func TestAWriterChangeCrossesWhileBothBuildsServe(t *testing.T) {
 	run.start("current")
 	run.phase = "overlap"
 	var approvals []*writerTransitionApproval
-	for index, doc := range copies {
+	for _, doc := range copies {
 		doc.phase, doc.route, doc.copy = run.phase, "current-reads", "seeded-on-earlier"
 		run.read(doc, "current", "after-other", true)
 		run.capture(doc, "current")
-		if run.file.Inputs[index].Approve {
+		if doc.input.Approve {
 			approvals = append(approvals, run.approvedRoom(doc, "current"))
 		}
 	}
+	run.bPrime()
 	written := run.writes(both, both, writerTransitionControls, true)
 	committed := run.keys(run.rendered, "keyed-committed", "current")
 	refused := run.keys(run.rendered, "keyed-refused", "earlier")
@@ -1924,12 +2930,11 @@ func TestAWriterChangeCrossesWhileBothBuildsServe(t *testing.T) {
 		written = append(written, run.replay(refused[index], "earlier", true)...)
 	}
 	approvals = nil
-	for index, doc := range copies {
-		if run.file.Inputs[index].Approve {
+	for _, doc := range copies {
+		if doc.input.Approve {
 			approvals = append(approvals, run.approvedRoom(doc, "earlier"))
 		}
 	}
-	rollback := []string{"unchanged-reupload", "byte-identical-replace", "doc-edit", "old-page-append", "genuine-deletion-by-room-update", "genuine-deletion-by-doc-edit", "unrelated-append"}
 	written = append(written, run.writes([]string{"earlier"}, []string{"earlier"}, rollback, false)...)
 	for _, approval := range approvals {
 		run.idle(approval)
@@ -1945,15 +2950,17 @@ func TestAWriterChangeCrossesACutover(t *testing.T) {
 	file := writerTransitionLoad(t)
 	run := writerTransitionNewRun(t, file)
 	defer run.report()
-	earlierControls := []string{"unchanged-reupload", "genuine-deletion-by-room-update", "genuine-deletion-by-doc-edit"}
-	cutoverControls := []string{"unchanged-reupload", "old-page-append", "genuine-deletion-by-room-update", "genuine-deletion-by-doc-edit"}
+	earlierControls := []string{"unchanged-reupload", "genuine-deletion-by-room-update", "genuine-deletion-by-doc-edit", "other-checked-upload"}
+	cutoverControls := []string{"unchanged-reupload", "old-page-append", "genuine-deletion-by-room-update", "genuine-deletion-by-doc-edit", "other-checked-upload", "fallback-after-edit", "fallback-current-seeded", "own-copy", "own-copy-line-feed", "own-copy-after-edit"}
 	rollbackControls := []string{"genuine-deletion-by-room-update", "genuine-deletion-by-doc-edit", "unrelated-append"}
 	var slots []writerTransitionSlot
 	for _, control := range earlierControls {
 		slots = append(slots, writerTransitionSlot{"earlier-alone", control, "earlier"})
 	}
 	for _, control := range cutoverControls {
-		slots = append(slots, writerTransitionSlot{"cutover", control, "current"})
+		if control != "fallback-current-seeded" {
+			slots = append(slots, writerTransitionSlot{"cutover", control, "current"})
+		}
 	}
 	for _, control := range rollbackControls {
 		slots = append(slots, writerTransitionSlot{"rollback", control, "earlier"})
@@ -1990,6 +2997,7 @@ func TestAWriterChangeCrossesACutover(t *testing.T) {
 		written = append(written, run.replay(lost[index], "current", false)...)
 		written = append(written, run.replay(refused[index], "current", true)...)
 	}
+	run.bPrime()
 	written = append(written, run.writes(current, current, cutoverControls, true)...)
 	pages = run.seedPages("current")
 	run.cold(written, current)
@@ -2040,4 +3048,130 @@ func writerTransitionFirstEmpty(tree *pmdoc.Node) *pmdoc.Node {
 		}
 	}
 	return nil
+}
+
+func writerTransitionDeletionVersionUsesTheRunningBuildAndRoute(t *testing.T) {
+	const earlier = "497e31d84cba23496552152d7d30d45b53b01400"
+	const current = "8d26bf9c73068d797d594ec9899c0e6901d83fb9"
+	const main = "b5d250267c3126086841c5cf2901874bfeb7a212"
+	input := writerTransitionInput{DeletionVersion: map[string]string{
+		earlier: "deleted", main: "none", "carrying": "deleted",
+		earlier + "/genuine-deletion-by-room-update": "deleted",
+		earlier + "/genuine-deletion-by-doc-edit":    "deleted",
+		current + "/genuine-deletion-by-room-update": "none",
+		current + "/genuine-deletion-by-doc-edit":    "deleted",
+	}}
+	for _, test := range []struct {
+		commit, route, pairing, key, value string
+	}{
+		{earlier, "genuine-deletion-by-room-update", earlier, earlier + "/genuine-deletion-by-room-update", "deleted"},
+		{earlier, "genuine-deletion-by-doc-edit", earlier, earlier + "/genuine-deletion-by-doc-edit", "deleted"},
+		{current, "genuine-deletion-by-room-update", earlier, current + "/genuine-deletion-by-room-update", "none"},
+		{current, "genuine-deletion-by-doc-edit", earlier, current + "/genuine-deletion-by-doc-edit", "deleted"},
+		{main, "genuine-deletion-by-room-update", main, main, "none"},
+		{main, "genuine-deletion-by-doc-edit", "carrying", "carrying", "deleted"},
+	} {
+		t.Run(test.commit+"/"+test.route+"/"+test.pairing, func(t *testing.T) {
+			key, value, found := input.deletionExpectation(test.commit, test.route, test.pairing, test.commit == earlier || test.commit == current)
+			if !found || key != test.key || value != test.value {
+				t.Fatalf("deletion expectation = (%q, %q, %t), want (%q, %q, true)", key, value, found, test.key, test.value)
+			}
+		})
+	}
+	t.Run("missing-routed-entry-is-not-a-pairing-fallback", func(t *testing.T) {
+		delete(input.DeletionVersion, current+"/genuine-deletion-by-room-update")
+		key, _, found := input.deletionExpectation(current, "genuine-deletion-by-room-update", earlier, true)
+		if found || key != current+"/genuine-deletion-by-room-update" {
+			t.Fatalf("missing routed expectation fell back to %q, found %t", key, found)
+		}
+	})
+}
+
+func writerTransitionPrerequisiteEvidenceDoesNotHideAnUnrelatedFailure(t *testing.T) {
+	written, err := pmdoc.Parse("Held.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unrelated, err := pmdoc.Parse("Unrelated content.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := writerTransitionClone(written)
+	held.Children[0].Children = append(held.Children[0].Children, &pmdoc.Node{Type: "hardbreak"})
+	input := &writerTransitionInput{Name: "no-own-copy-marker", expected: written, roomExpected: held}
+	doc := &writerTransitionDocument{input: input, route: "own-copy",
+		evidence: writerTransitionOwnCopyFailure + ": no own_copy_marker", prerequisite: true,
+		evidenceTrees: []*pmdoc.Node{written, held}}
+	run := &writerTransitionRun{self: true}
+	for _, test := range []struct {
+		name     string
+		tree     *pmdoc.Node
+		evidence bool
+	}{
+		{"known-loss", written, true},
+		{"unrelated-tree", unrelated, false},
+		{"missing-tree", nil, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			run.tree(doc, "once", "current", "room", []*pmdoc.Node{held}, test.tree, "")
+			cell := run.cells[len(run.cells)-1]
+			if cell.outcome == "" || cell.evidence != test.evidence {
+				t.Fatalf("outcome %q, evidence %t; want nonempty outcome and evidence %t", cell.outcome, cell.evidence, test.evidence)
+			}
+		})
+	}
+	for _, test := range []struct{ read, outcome string }{
+		{"response", "refused: unrelated write failure"},
+		{"live", "served a text that does not read"},
+		{"room", "not observed: socket failure"},
+		{"automatic-version", "an automatic path wrote an unrelated version"},
+		{"version-bytes", "the saved version changed its bytes"},
+		{"approval", "unrelated review read failure"},
+	} {
+		t.Run(test.read, func(t *testing.T) {
+			cell := doc.mark(writerTransitionCell{read: test.read, outcome: test.outcome})
+			if cell.evidence || cell.outcome != test.outcome {
+				t.Fatalf("unrelated failure was changed or excused: %+v", cell)
+			}
+		})
+	}
+	for _, reason := range []string{"fallback_marker", "recorded_control"} {
+		t.Run(reason+"-does-not-hide-unrelated-failures", func(t *testing.T) {
+			control := *doc
+			control.route, control.evidence, control.prerequisite = "unchanged-reupload", reason, false
+			run.tree(&control, "once", "current", "room", []*pmdoc.Node{held}, unrelated, "")
+			cell := run.cells[len(run.cells)-1]
+			if cell.evidence || cell.outcome == "" {
+				t.Fatalf("unrelated control tree was excused: %+v", cell)
+			}
+			cell = control.mark(writerTransitionCell{read: "response", outcome: "refused: unrelated write failure"})
+			if cell.evidence {
+				t.Fatalf("unrelated control write was excused: %+v", cell)
+			}
+			recorded := *control.input
+			recorded.RecordedControl = true
+			control.input, control.writer = &recorded, "earlier"
+			mixed := &writerTransitionRun{}
+			if mixed.earlierLoss(&control, cell) {
+				t.Fatal("the rejected unrelated write was reclassified as a predecessor loss")
+			}
+		})
+	}
+	for _, test := range []struct {
+		name string
+		cell writerTransitionCell
+		want bool
+	}{
+		{"prerequisite", writerTransitionCell{prerequisite: true}, true},
+		{"class-1", writerTransitionCell{class1: true}, true},
+		{"predecessor-or-recorded-control", writerTransitionCell{evidence: true}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for _, pairing := range []*writerTransitionRun{run, &writerTransitionRun{earlierCarries: true}} {
+				if got := pairing.evidenceAllowed(test.cell); got != test.want {
+					t.Fatalf("self=%t, earlierCarries=%t: evidence allowed %t, want %t", pairing.self, pairing.earlierCarries, got, test.want)
+				}
+			}
+		})
+	}
 }

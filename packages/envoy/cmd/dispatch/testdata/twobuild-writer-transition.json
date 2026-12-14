@@ -1,12 +1,15 @@
 {
   "change_marker": "task-words-then-a-paragraph.md",
+  "p_marker": "",
+  "fallback_marker": "",
+  "own_copy_marker": "",
   "admitted": [],
   "inputs": [
     {
       "name": "words-then-a-paragraph",
       "seed": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":true},"content":[{"type":"paragraph","content":[{"type":"text","text":"Words"}]},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
       "expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":true},"content":[{"type":"paragraph","content":[{"type":"text","text":"Words"}]},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
-      "previous_writings": {"9e78cb990a2efe948a5a6f99921e11fcb0d1f243":{"live":"* Words\n\n  After\n","headless":"* Words\n\n  After\n"},"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"* Words\n\n  After\n","headless":"* Words\n\n  After\n"}}
+      "previous_writings": {"9e78cb990a2efe948a5a6f99921e11fcb0d1f243":{"live":"* Words\n\n  After\n","headless":"* Words\n\n  After\n"},"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"* Words\n\n  After\n","headless":"* Words\n\n  After\n"},"6cece6d2631cdcae657df24b08c873a9acc6e08d":{"live":"* Words\n\n  After\n","headless":"* Words\n\n  After\n"}}
     },
     {
       "name": "class-tight",
@@ -14,88 +17,390 @@
       "expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":true},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
       "approve": true,
       "room_expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
+      "room_allowed": [{"routes":["block-replace","suggestion-accept"],"writer":"earlier","tree":{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},"reason":"the earlier build's block replace and suggestion accept put the written item into the room with spread false; Markdown holds an item's spread only as blank lines (Limits), and the room keeps what that build's edit put there"}],
       "delete": [0,0,0],
       "deleted": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
-      "previous_writings": {"9e78cb990a2efe948a5a6f99921e11fcb0d1f243":{"live":"*\n  After\n","headless":"*\n  After\n"},"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"*\n  After\n","headless":"*\n  After\n"}}
+      "p_case": true,
+      "deletion_version": {"carrying":"none","b5d250267c3126086841c5cf2901874bfeb7a212":"none","6cece6d2631cdcae657df24b08c873a9acc6e08d":"none","497e31d84cba23496552152d7d30d45b53b01400":"none"},
+      "previous_writings": {"9e78cb990a2efe948a5a6f99921e11fcb0d1f243":{"live":"*\n  After\n","headless":"*\n  After\n"},"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"*\n  After\n","headless":"*\n  After\n"},"6cece6d2631cdcae657df24b08c873a9acc6e08d":{"live":"*\n\n  After\n","headless":"*\n\n  After\n"}},
+      "own_copy_line_feed": "keeps",
+      "own_loss": {"6cece6d2631cdcae657df24b08c873a9acc6e08d":["previous-live","previous-headless"]}
     },
     {
       "name": "class-spread",
       "seed": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":true},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
       "expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":true},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
+      "room_allowed": [{"routes":["block-replace","suggestion-accept"],"writer":"earlier","tree":{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},"reason":"the earlier build's block replace and suggestion accept put the written item into the room with spread false; Markdown holds an item's spread only as blank lines (Limits), and the room keeps what that build's edit put there"}],
       "delete": [0,0,0],
       "deleted": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
       "room_deleted": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":true},"content":[{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
-      "previous_writings": {"9e78cb990a2efe948a5a6f99921e11fcb0d1f243":{"live":"*\n  After\n","headless":"*\n  After\n"},"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"*\n  After\n","headless":"*\n  After\n"}}
+      "p_case": true,
+      "deletion_version": {"carrying":"none","b5d250267c3126086841c5cf2901874bfeb7a212":"none","6cece6d2631cdcae657df24b08c873a9acc6e08d":"none","497e31d84cba23496552152d7d30d45b53b01400":"none"},
+      "previous_writings": {"9e78cb990a2efe948a5a6f99921e11fcb0d1f243":{"live":"*\n  After\n","headless":"*\n  After\n"},"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"*\n  After\n","headless":"*\n  After\n"},"6cece6d2631cdcae657df24b08c873a9acc6e08d":{"live":"*\n\n  After\n","headless":"*\n\n  After\n"}},
+      "own_loss": {"6cece6d2631cdcae657df24b08c873a9acc6e08d":["previous-live","previous-headless"]}
     },
     {
       "name": "class-in-a-quote-tight",
       "seed": {"type":"doc","content":[{"type":"blockquote","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]}]},
       "expected": {"type":"doc","content":[{"type":"blockquote","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":true},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]}]},
       "room_expected": {"type":"doc","content":[{"type":"blockquote","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]}]},
+      "room_allowed": [{"routes":["block-replace","suggestion-accept"],"writer":"earlier","tree":{"type":"doc","content":[{"type":"blockquote","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]}]},"reason":"the earlier build's block replace and suggestion accept put the written item into the room with spread false; Markdown holds an item's spread only as blank lines (Limits), and the room keeps what that build's edit put there"}],
       "delete": [0,0,0,0],
       "deleted": {"type":"doc","content":[{"type":"blockquote","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]}]},
-      "previous_writings": {"9e78cb990a2efe948a5a6f99921e11fcb0d1f243":{"live":"> *\n>   After\n","headless":"> *\n>   After\n"},"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"> *\n>   After\n","headless":"> *\n>   After\n"}}
+      "p_case": true,
+      "deletion_version": {"carrying":"none","b5d250267c3126086841c5cf2901874bfeb7a212":"none","6cece6d2631cdcae657df24b08c873a9acc6e08d":"none","497e31d84cba23496552152d7d30d45b53b01400":"none"},
+      "previous_writings": {"9e78cb990a2efe948a5a6f99921e11fcb0d1f243":{"live":"> *\n>   After\n","headless":"> *\n>   After\n"},"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"> *\n>   After\n","headless":"> *\n>   After\n"},"6cece6d2631cdcae657df24b08c873a9acc6e08d":{"live":"> *\n>\n>   After\n","headless":"> *\n>\n>   After\n"}},
+      "own_copy_line_feed": "keeps",
+      "own_loss": {"6cece6d2631cdcae657df24b08c873a9acc6e08d":["previous-live","previous-headless"]}
     },
     {
       "name": "class-in-a-quote-spread",
       "seed": {"type":"doc","content":[{"type":"blockquote","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":true},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]}]},
       "expected": {"type":"doc","content":[{"type":"blockquote","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":true},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]}]},
+      "room_allowed": [{"routes":["block-replace","suggestion-accept"],"writer":"earlier","tree":{"type":"doc","content":[{"type":"blockquote","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]}]},"reason":"the earlier build's block replace and suggestion accept put the written item into the room with spread false; Markdown holds an item's spread only as blank lines (Limits), and the room keeps what that build's edit put there"}],
       "delete": [0,0,0,0],
       "deleted": {"type":"doc","content":[{"type":"blockquote","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]}]},
       "room_deleted": {"type":"doc","content":[{"type":"blockquote","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":true},"content":[{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]}]},
-      "previous_writings": {"9e78cb990a2efe948a5a6f99921e11fcb0d1f243":{"live":"> *\n>   After\n","headless":"> *\n>   After\n"},"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"> *\n>   After\n","headless":"> *\n>   After\n"}}
+      "p_case": true,
+      "deletion_version": {"carrying":"none","b5d250267c3126086841c5cf2901874bfeb7a212":"none","6cece6d2631cdcae657df24b08c873a9acc6e08d":"none","497e31d84cba23496552152d7d30d45b53b01400":"none"},
+      "previous_writings": {"9e78cb990a2efe948a5a6f99921e11fcb0d1f243":{"live":"> *\n>   After\n","headless":"> *\n>   After\n"},"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"> *\n>   After\n","headless":"> *\n>   After\n"},"6cece6d2631cdcae657df24b08c873a9acc6e08d":{"live":"> *\n>\n>   After\n","headless":"> *\n>\n>   After\n"}},
+      "own_loss": {"6cece6d2631cdcae657df24b08c873a9acc6e08d":["previous-live","previous-headless"]}
     },
     {
       "name": "two-empty-paragraphs",
       "seed": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
-      "expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":true},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
+      "expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":true},"content":[{"type":"paragraph"},{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
       "room_expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
-      "previous_writings": {"9e78cb990a2efe948a5a6f99921e11fcb0d1f243":{"live":"*\n\n\n  After\n","headless":"*\n\n\n  After\n"},"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"*\n\n\n  After\n","headless":"*\n\n\n  After\n"}}
+      "room_allowed": [{"routes":["block-replace","suggestion-accept"],"writer":"earlier","tree":{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},"reason":"the earlier build's block replace and suggestion accept put the written item into the room with spread false; Markdown holds an item's spread only as blank lines (Limits), and the room keeps what that build's edit put there"}],
+      "delete": [0,0,0],
+      "delete_count": 2,
+      "deleted": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
+      "fallback_case": true,
+      "deletion_version": {"carrying":"deleted","b5d250267c3126086841c5cf2901874bfeb7a212":"deleted","6cece6d2631cdcae657df24b08c873a9acc6e08d":"deleted","497e31d84cba23496552152d7d30d45b53b01400":"deleted"},
+      "fallback_earlier": {"carrying":"keeps","b5d250267c3126086841c5cf2901874bfeb7a212":"takes","6cece6d2631cdcae657df24b08c873a9acc6e08d":"takes"},
+      "previous_writings": {"9e78cb990a2efe948a5a6f99921e11fcb0d1f243":{"live":"*\n\n\n  After\n","headless":"*\n\n\n  After\n"},"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"*\n\n\n  After\n","headless":"*\n\n\n  After\n"},"6cece6d2631cdcae657df24b08c873a9acc6e08d":{"live":"*\n\n\n\n  After\n","headless":"*\n\n\n\n  After\n"}},
+      "own_copy_line_feed": "keeps",
+      "own_loss": {"6cece6d2631cdcae657df24b08c873a9acc6e08d":["previous-live","previous-headless"]}
+    },
+    {
+      "name": "two-empty-paragraphs-unchecked",
+      "seed": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
+      "expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":true},"content":[{"type":"paragraph"},{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
+      "room_expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
+      "room_allowed": [{"routes":["block-replace","suggestion-accept"],"writer":"earlier","tree":{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},"reason":"the earlier build's block replace and suggestion accept put the written item into the room with spread false; Markdown holds an item's spread only as blank lines (Limits), and the room keeps what that build's edit put there"}],
+      "delete": [0,0,0],
+      "delete_count": 2,
+      "deleted": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
+      "fallback_case": true,
+      "deletion_version": {"carrying":"deleted","b5d250267c3126086841c5cf2901874bfeb7a212":"deleted","6cece6d2631cdcae657df24b08c873a9acc6e08d":"deleted","497e31d84cba23496552152d7d30d45b53b01400":"deleted"},
+      "fallback_earlier": {"carrying":"keeps","b5d250267c3126086841c5cf2901874bfeb7a212":"takes","6cece6d2631cdcae657df24b08c873a9acc6e08d":"takes"},
+      "previous_writings": {"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"*\n\n\n  After\n","headless":"*\n\n\n  After\n"},"6cece6d2631cdcae657df24b08c873a9acc6e08d":{"live":"*\n[ ] \n\n\n  After\n","headless":"*\n[ ] \n\n\n  After\n"}},
+      "own_copy_line_feed": "keeps",
+      "own_loss": {"6cece6d2631cdcae657df24b08c873a9acc6e08d":["previous-live","previous-headless"]}
+    },
+    {
+      "name": "two-empty-paragraphs-checked",
+      "seed": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":true,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
+      "expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":true,"label":"•","listType":"bullet","spread":true},"content":[{"type":"paragraph"},{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
+      "room_expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":true,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
+      "room_allowed": [{"routes":["block-replace","suggestion-accept"],"writer":"earlier","tree":{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":true,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},"reason":"the earlier build's block replace and suggestion accept put the written item into the room with spread false; Markdown holds an item's spread only as blank lines (Limits), and the room keeps what that build's edit put there"}],
+      "delete": [0,0,0],
+      "delete_count": 2,
+      "deleted": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":true,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
+      "fallback_case": true,
+      "deletion_version": {"carrying":"deleted","b5d250267c3126086841c5cf2901874bfeb7a212":"deleted","6cece6d2631cdcae657df24b08c873a9acc6e08d":"deleted","497e31d84cba23496552152d7d30d45b53b01400":"deleted"},
+      "fallback_earlier": {"carrying":"keeps","b5d250267c3126086841c5cf2901874bfeb7a212":"takes","6cece6d2631cdcae657df24b08c873a9acc6e08d":"takes"},
+      "previous_writings": {"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"*\n\n\n  After\n","headless":"*\n\n\n  After\n"},"6cece6d2631cdcae657df24b08c873a9acc6e08d":{"live":"*\n[x] \n\n\n  After\n","headless":"*\n[x] \n\n\n  After\n"}},
+      "own_copy_line_feed": "keeps",
+      "own_loss": {"6cece6d2631cdcae657df24b08c873a9acc6e08d":["previous-live","previous-headless"]}
     },
     {
       "name": "hard-break-first",
       "seed": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"hardbreak","attrs":{"isInline":false}}]},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
       "expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":true},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
       "room_expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"hardbreak","attrs":{"isInline":false}}]},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
+      "room_allowed": [{"routes":["block-replace","suggestion-accept"],"writer":"earlier","tree":{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},"reason":"the earlier build's block replace and suggestion accept put the written item into the room with spread false; Markdown holds an item's spread only as blank lines (Limits), and the room keeps what that build's edit put there"}],
       "delete": [0,0,0],
       "deleted": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
-      "previous_writings": {"9e78cb990a2efe948a5a6f99921e11fcb0d1f243":{"live":"*\n  After\n","headless":"*\n  After\n"},"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"*\n  After\n","headless":"*\n  After\n"}}
+      "fallback_case": true,
+      "deletion_version": {"carrying":"deleted","b5d250267c3126086841c5cf2901874bfeb7a212":"none","6cece6d2631cdcae657df24b08c873a9acc6e08d":"deleted","497e31d84cba23496552152d7d30d45b53b01400":"deleted","497e31d84cba23496552152d7d30d45b53b01400/genuine-deletion-by-room-update":"deleted","497e31d84cba23496552152d7d30d45b53b01400/genuine-deletion-by-doc-edit":"deleted","8d26bf9c73068d797d594ec9899c0e6901d83fb9/genuine-deletion-by-room-update":"none","8d26bf9c73068d797d594ec9899c0e6901d83fb9/genuine-deletion-by-doc-edit":"deleted"},
+      "fallback_earlier": {"carrying":"keeps","b5d250267c3126086841c5cf2901874bfeb7a212":"keeps","6cece6d2631cdcae657df24b08c873a9acc6e08d":"takes"},
+      "previous_writings": {"9e78cb990a2efe948a5a6f99921e11fcb0d1f243":{"live":"*\n  After\n","headless":"*\n  After\n"},"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"*\n  After\n","headless":"*\n  After\n"},"6cece6d2631cdcae657df24b08c873a9acc6e08d":{"live":"*\n\n  After\n","headless":"*\n\n  After\n"}},
+      "own_copy_line_feed": "takes",
+      "own_loss": {"6cece6d2631cdcae657df24b08c873a9acc6e08d":["earlier-live-text","earlier-version-download","previous-live","previous-headless"]}
+    },
+    {
+      "name": "hard-break-first-unchecked",
+      "seed": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"hardbreak","attrs":{"isInline":false}}]},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
+      "expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":true},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
+      "room_expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"hardbreak","attrs":{"isInline":false}}]},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
+      "room_allowed": [{"routes":["block-replace","suggestion-accept"],"writer":"earlier","tree":{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},"reason":"the earlier build's block replace and suggestion accept put the written item into the room with spread false; Markdown holds an item's spread only as blank lines (Limits), and the room keeps what that build's edit put there"}],
+      "delete": [0,0,0],
+      "deleted": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
+      "fallback_case": true,
+      "deletion_version": {"carrying":"deleted","b5d250267c3126086841c5cf2901874bfeb7a212":"deleted","6cece6d2631cdcae657df24b08c873a9acc6e08d":"deleted","497e31d84cba23496552152d7d30d45b53b01400":"deleted"},
+      "fallback_earlier": {"carrying":"keeps","b5d250267c3126086841c5cf2901874bfeb7a212":"keeps","6cece6d2631cdcae657df24b08c873a9acc6e08d":"takes"},
+      "previous_writings": {"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"*\n  After\n","headless":"*\n  After\n"},"6cece6d2631cdcae657df24b08c873a9acc6e08d":{"live":"*\n[ ] \n  After\n","headless":"*\n[ ] \n  After\n"}},
+      "own_copy_line_feed": "takes",
+      "own_loss": {"6cece6d2631cdcae657df24b08c873a9acc6e08d":["earlier-live-text","earlier-version-download","previous-live","previous-headless"]}
+    },
+    {
+      "name": "hard-break-first-checked",
+      "seed": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":true,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"hardbreak","attrs":{"isInline":false}}]},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
+      "expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":true,"label":"•","listType":"bullet","spread":true},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
+      "room_expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":true,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"hardbreak","attrs":{"isInline":false}}]},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
+      "room_allowed": [{"routes":["block-replace","suggestion-accept"],"writer":"earlier","tree":{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":true,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},"reason":"the earlier build's block replace and suggestion accept put the written item into the room with spread false; Markdown holds an item's spread only as blank lines (Limits), and the room keeps what that build's edit put there"}],
+      "delete": [0,0,0],
+      "deleted": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":true,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
+      "fallback_case": true,
+      "deletion_version": {"carrying":"deleted","b5d250267c3126086841c5cf2901874bfeb7a212":"deleted","6cece6d2631cdcae657df24b08c873a9acc6e08d":"deleted","497e31d84cba23496552152d7d30d45b53b01400":"deleted"},
+      "fallback_earlier": {"carrying":"keeps","b5d250267c3126086841c5cf2901874bfeb7a212":"keeps","6cece6d2631cdcae657df24b08c873a9acc6e08d":"takes"},
+      "previous_writings": {"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"*\n  After\n","headless":"*\n  After\n"},"6cece6d2631cdcae657df24b08c873a9acc6e08d":{"live":"*\n[x] \n  After\n","headless":"*\n[x] \n  After\n"}},
+      "own_copy_line_feed": "takes",
+      "own_loss": {"6cece6d2631cdcae657df24b08c873a9acc6e08d":["earlier-live-text","earlier-version-download","previous-live","previous-headless"]}
     },
     {
       "name": "task-words-deleted",
       "seed": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
-      "expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":true},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
+      "expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":true},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
       "room_expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
+      "room_allowed": [{"routes":["block-replace","suggestion-accept"],"writer":"earlier","tree":{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},"reason":"the earlier build's block replace and suggestion accept put the written item into the room with spread false; Markdown holds an item's spread only as blank lines (Limits), and the room keeps what that build's edit put there"}],
       "delete": [0,0,0],
       "deleted": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
-      "previous_writings": {"9e78cb990a2efe948a5a6f99921e11fcb0d1f243":{"live":"*\n  After\n","headless":"*\n  After\n"},"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"*\n  After\n","headless":"*\n  After\n"}}
+      "p_case": true,
+      "deletion_version": {"carrying":"none","b5d250267c3126086841c5cf2901874bfeb7a212":"deleted","6cece6d2631cdcae657df24b08c873a9acc6e08d":"deleted","497e31d84cba23496552152d7d30d45b53b01400":"deleted"},
+      "previous_writings": {"9e78cb990a2efe948a5a6f99921e11fcb0d1f243":{"live":"*\n  After\n","headless":"*\n  After\n"},"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"*\n  After\n","headless":"*\n  After\n"},"6cece6d2631cdcae657df24b08c873a9acc6e08d":{"live":"*\n[ ] \n  After\n","headless":"*\n[ ] \n  After\n"}},
+      "own_copy_line_feed": "keeps",
+      "own_loss": {"6cece6d2631cdcae657df24b08c873a9acc6e08d":["previous-live","previous-headless"]}
+    },
+    {
+      "name": "task-words-deleted-checked",
+      "seed": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":true,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
+      "expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":true,"label":"•","listType":"bullet","spread":true},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
+      "room_expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":true,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
+      "room_allowed": [{"routes":["block-replace","suggestion-accept"],"writer":"earlier","tree":{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":true,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},"reason":"the earlier build's block replace and suggestion accept put the written item into the room with spread false; Markdown holds an item's spread only as blank lines (Limits), and the room keeps what that build's edit put there"}],
+      "delete": [0,0,0],
+      "deleted": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":true,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]},
+      "p_case": true,
+      "deletion_version": {"carrying":"none","b5d250267c3126086841c5cf2901874bfeb7a212":"deleted","6cece6d2631cdcae657df24b08c873a9acc6e08d":"deleted","497e31d84cba23496552152d7d30d45b53b01400":"deleted"},
+      "previous_writings": {"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"*\n  After\n","headless":"*\n  After\n"},"6cece6d2631cdcae657df24b08c873a9acc6e08d":{"live":"*\n[x] \n  After\n","headless":"*\n[x] \n  After\n"}},
+      "own_copy_line_feed": "keeps",
+      "own_loss": {"6cece6d2631cdcae657df24b08c873a9acc6e08d":["previous-live","previous-headless"]}
+    },
+    {
+      "name": "two-empty-paragraphs-only",
+      "seed": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"}]}]}]},
+      "expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":true},"content":[{"type":"paragraph"},{"type":"paragraph"}]}]}]},
+      "room_expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"}]}]}]},
+      "room_allowed": [{"routes":["block-replace","suggestion-accept"],"writer":"earlier","tree":{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"}]}]}]},"reason":"the earlier build's block replace and suggestion accept put the written item into the room with spread false; Markdown holds an item's spread only as blank lines (Limits), and the room keeps what that build's edit put there"}],
+      "delete": [0,0,1],
+      "deleted": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"}]}]}]},
+      "recorded_control": true,
+      "deletion_version": {"carrying":"deleted","b5d250267c3126086841c5cf2901874bfeb7a212":"none","6cece6d2631cdcae657df24b08c873a9acc6e08d":"none","497e31d84cba23496552152d7d30d45b53b01400":"none"},
+      "previous_writings": {"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"*\n","headless":"*\n"},"6cece6d2631cdcae657df24b08c873a9acc6e08d":{"live":"*\n\n","headless":"*\n\n"}},
+      "own_copy_line_feed": "keeps",
+      "own_loss": {"6cece6d2631cdcae657df24b08c873a9acc6e08d":["previous-live","previous-headless"]}
+    },
+    {
+      "name": "two-empty-paragraphs-only-unchecked",
+      "seed": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"}]}]}]},
+      "expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":true},"content":[{"type":"paragraph"},{"type":"paragraph"}]}]}]},
+      "room_expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"}]}]}]},
+      "room_allowed": [{"routes":["block-replace","suggestion-accept"],"writer":"earlier","tree":{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"}]}]}]},"reason":"the earlier build's block replace and suggestion accept put the written item into the room with spread false; Markdown holds an item's spread only as blank lines (Limits), and the room keeps what that build's edit put there"}],
+      "recorded_control": true,
+      "previous_writings": {"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"*\n","headless":"*\n"},"6cece6d2631cdcae657df24b08c873a9acc6e08d":{"live":"*\n[ ] \n","headless":"*\n[ ] \n"}},
+      "own_copy_line_feed": "keeps",
+      "own_loss": {"6cece6d2631cdcae657df24b08c873a9acc6e08d":["previous-live","previous-headless"]}
+    },
+    {
+      "name": "two-empty-paragraphs-only-checked",
+      "seed": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":true,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"}]}]}]},
+      "expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":true,"label":"•","listType":"bullet","spread":true},"content":[{"type":"paragraph"},{"type":"paragraph"}]}]}]},
+      "room_expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":true,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"}]}]}]},
+      "room_allowed": [{"routes":["block-replace","suggestion-accept"],"writer":"earlier","tree":{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":true,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"}]}]}]},"reason":"the earlier build's block replace and suggestion accept put the written item into the room with spread false; Markdown holds an item's spread only as blank lines (Limits), and the room keeps what that build's edit put there"}],
+      "recorded_control": true,
+      "previous_writings": {"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"*\n","headless":"*\n"},"6cece6d2631cdcae657df24b08c873a9acc6e08d":{"live":"*\n[x] \n","headless":"*\n[x] \n"}},
+      "own_copy_line_feed": "keeps",
+      "own_loss": {"6cece6d2631cdcae657df24b08c873a9acc6e08d":["previous-live","previous-headless"]}
+    },
+    {
+      "name": "two-empty-paragraphs-then-code",
+      "seed": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"},{"type":"code_block","content":[{"type":"text","text":"x"}]}]}]}]},
+      "expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":true},"content":[{"type":"paragraph"},{"type":"paragraph"},{"type":"code_block","content":[{"type":"text","text":"x"}]}]}]}]},
+      "room_expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"},{"type":"code_block","content":[{"type":"text","text":"x"}]}]}]}]},
+      "room_allowed": [{"routes":["block-replace","suggestion-accept"],"writer":"earlier","tree":{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"},{"type":"code_block","content":[{"type":"text","text":"x"}]}]}]}]},"reason":"the earlier build's block replace and suggestion accept put the written item into the room with spread false; Markdown holds an item's spread only as blank lines (Limits), and the room keeps what that build's edit put there"}],
+      "delete": [0,0,1],
+      "deleted": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"code_block","content":[{"type":"text","text":"x"}]}]}]}]},
+      "recorded_control": true,
+      "deletion_version": {"carrying":"deleted","b5d250267c3126086841c5cf2901874bfeb7a212":"none","6cece6d2631cdcae657df24b08c873a9acc6e08d":"none","497e31d84cba23496552152d7d30d45b53b01400":"none"},
+      "previous_writings": {"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"*\n\n  ```\n  x\n  ```\n","headless":"*\n\n  ```\n  x\n  ```\n"},"6cece6d2631cdcae657df24b08c873a9acc6e08d":{"live":"*\n\n\n  ```\n  x\n  ```\n","headless":"*\n\n\n  ```\n  x\n  ```\n"}},
+      "own_copy_line_feed": "keeps",
+      "own_loss": {"6cece6d2631cdcae657df24b08c873a9acc6e08d":["previous-live","previous-headless"]}
+    },
+    {
+      "name": "two-empty-paragraphs-then-code-unchecked",
+      "seed": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"},{"type":"code_block","content":[{"type":"text","text":"x"}]}]}]}]},
+      "expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":true},"content":[{"type":"paragraph"},{"type":"paragraph"},{"type":"code_block","content":[{"type":"text","text":"x"}]}]}]}]},
+      "room_expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"},{"type":"code_block","content":[{"type":"text","text":"x"}]}]}]}]},
+      "room_allowed": [{"routes":["block-replace","suggestion-accept"],"writer":"earlier","tree":{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"},{"type":"code_block","content":[{"type":"text","text":"x"}]}]}]}]},"reason":"the earlier build's block replace and suggestion accept put the written item into the room with spread false; Markdown holds an item's spread only as blank lines (Limits), and the room keeps what that build's edit put there"}],
+      "recorded_control": true,
+      "previous_writings": {"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"*\n\n  ```\n  x\n  ```\n","headless":"*\n\n  ```\n  x\n  ```\n"},"6cece6d2631cdcae657df24b08c873a9acc6e08d":{"live":"*\n[ ] \n\n  ```\n  x\n  ```\n","headless":"*\n[ ] \n\n  ```\n  x\n  ```\n"}},
+      "own_copy_line_feed": "keeps",
+      "own_loss": {"6cece6d2631cdcae657df24b08c873a9acc6e08d":["previous-live","previous-headless"]}
+    },
+    {
+      "name": "two-empty-paragraphs-then-code-checked",
+      "seed": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":true,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"},{"type":"code_block","content":[{"type":"text","text":"x"}]}]}]}]},
+      "expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":true,"label":"•","listType":"bullet","spread":true},"content":[{"type":"paragraph"},{"type":"paragraph"},{"type":"code_block","content":[{"type":"text","text":"x"}]}]}]}]},
+      "room_expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":true,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"},{"type":"code_block","content":[{"type":"text","text":"x"}]}]}]}]},
+      "room_allowed": [{"routes":["block-replace","suggestion-accept"],"writer":"earlier","tree":{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":true,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"},{"type":"code_block","content":[{"type":"text","text":"x"}]}]}]}]},"reason":"the earlier build's block replace and suggestion accept put the written item into the room with spread false; Markdown holds an item's spread only as blank lines (Limits), and the room keeps what that build's edit put there"}],
+      "recorded_control": true,
+      "previous_writings": {"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"*\n\n  ```\n  x\n  ```\n","headless":"*\n\n  ```\n  x\n  ```\n"},"6cece6d2631cdcae657df24b08c873a9acc6e08d":{"live":"*\n[x] \n\n  ```\n  x\n  ```\n","headless":"*\n[x] \n\n  ```\n  x\n  ```\n"}},
+      "own_copy_line_feed": "keeps",
+      "own_loss": {"6cece6d2631cdcae657df24b08c873a9acc6e08d":["previous-live","previous-headless"]}
     },
     {
       "name": "seam-after-words",
       "seed": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"Words"}]},{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"X"}]}]}]}]}]}]},
       "expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"Words"}]},{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"X"}]}]}]}]}]}]},
-      "previous_writings": {"9e78cb990a2efe948a5a6f99921e11fcb0d1f243":{"live":"* Words\n  * X\n","headless":"* Words\n  * X\n"},"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"* Words\n  * X\n","headless":"* Words\n  * X\n"}}
+      "previous_writings": {"9e78cb990a2efe948a5a6f99921e11fcb0d1f243":{"live":"* Words\n  * X\n","headless":"* Words\n  * X\n"},"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"* Words\n  * X\n","headless":"* Words\n  * X\n"},"6cece6d2631cdcae657df24b08c873a9acc6e08d":{"live":"* Words\n  * X\n","headless":"* Words\n  * X\n"}}
     },
     {
       "name": "seam-after-words-emptied-task",
       "seed": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"Words"}]},{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"}]}]}]}]}]},
       "expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":true},"content":[{"type":"paragraph","content":[{"type":"text","text":"Words"}]},{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"}]}]}]}]}]},
       "room_expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"Words"}]},{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"}]}]}]}]}]},
-      "previous_writings": {"9e78cb990a2efe948a5a6f99921e11fcb0d1f243":{"live":"* Words\n\n  *\n","headless":"* Words\n\n  *\n"},"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"* Words\n\n  *\n","headless":"* Words\n\n  *\n"}}
+      "previous_writings": {"9e78cb990a2efe948a5a6f99921e11fcb0d1f243":{"live":"* Words\n\n  *\n","headless":"* Words\n\n  *\n"},"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"* Words\n\n  *\n","headless":"* Words\n\n  *\n"},"6cece6d2631cdcae657df24b08c873a9acc6e08d":{"live":"* Words\n\n  *\n","headless":"* Words\n\n  *\n"}}
     },
     {
       "name": "seam-after-a-table",
       "seed": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"Words"}]},{"type":"table","content":[{"type":"table_header_row","content":[{"type":"table_header","attrs":{"colspan":1,"rowspan":1},"content":[{"type":"paragraph","content":[{"type":"text","text":"a"}]}]}]},{"type":"table_row","content":[{"type":"table_cell","attrs":{"colspan":1,"rowspan":1},"content":[{"type":"paragraph","content":[{"type":"text","text":"b"}]}]}]}]},{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"X"}]}]}]}]}]}]},
       "expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"Words"}]},{"type":"table","content":[{"type":"table_header_row","content":[{"type":"table_header","attrs":{"colspan":1,"rowspan":1},"content":[{"type":"paragraph","content":[{"type":"text","text":"a"}]}]}]},{"type":"table_row","content":[{"type":"table_cell","attrs":{"colspan":1,"rowspan":1},"content":[{"type":"paragraph","content":[{"type":"text","text":"b"}]}]}]}]},{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"X"}]}]}]}]}]}]},
       "allowed": [{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":true},"content":[{"type":"paragraph","content":[{"type":"text","text":"Words"}]},{"type":"table","content":[{"type":"table_header_row","content":[{"type":"table_header","attrs":{"colspan":1,"rowspan":1},"content":[{"type":"paragraph","content":[{"type":"text","text":"a"}]}]}]},{"type":"table_row","content":[{"type":"table_cell","attrs":{"colspan":1,"rowspan":1},"content":[{"type":"paragraph","content":[{"type":"text","text":"b"}]}]}]}]},{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"X"}]}]}]}]}]}]}],
-      "previous_writings": {"9e78cb990a2efe948a5a6f99921e11fcb0d1f243":{"live":"* Words\n  | a |\n  | - |\n  | b |\n  * X\n","headless":"* Words\n  | a |\n  | - |\n  | b |\n  * X\n"},"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"* Words\n  | a |\n  | - |\n  | b |\n  * X\n","headless":"* Words\n  | a |\n  | - |\n  | b |\n  * X\n"}}
+      "previous_writings": {"9e78cb990a2efe948a5a6f99921e11fcb0d1f243":{"live":"* Words\n  | a |\n  | - |\n  | b |\n  * X\n","headless":"* Words\n  | a |\n  | - |\n  | b |\n  * X\n"},"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"* Words\n  | a |\n  | - |\n  | b |\n  * X\n","headless":"* Words\n  | a |\n  | - |\n  | b |\n  * X\n"},"6cece6d2631cdcae657df24b08c873a9acc6e08d":{"live":"* Words\n  | a |\n  | - |\n  | b |\n  * X\n","headless":"* Words\n  | a |\n  | - |\n  | b |\n  * X\n"}}
     },
     {
       "name": "seam-after-a-table-emptied-task",
       "seed": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"Words"}]},{"type":"table","content":[{"type":"table_header_row","content":[{"type":"table_header","attrs":{"colspan":1,"rowspan":1},"content":[{"type":"paragraph","content":[{"type":"text","text":"a"}]}]}]},{"type":"table_row","content":[{"type":"table_cell","attrs":{"colspan":1,"rowspan":1},"content":[{"type":"paragraph","content":[{"type":"text","text":"b"}]}]}]}]},{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"}]}]}]}]}]},
       "expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":true},"content":[{"type":"paragraph","content":[{"type":"text","text":"Words"}]},{"type":"table","content":[{"type":"table_header_row","content":[{"type":"table_header","attrs":{"colspan":1,"rowspan":1},"content":[{"type":"paragraph","content":[{"type":"text","text":"a"}]}]}]},{"type":"table_row","content":[{"type":"table_cell","attrs":{"colspan":1,"rowspan":1},"content":[{"type":"paragraph","content":[{"type":"text","text":"b"}]}]}]}]},{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"}]}]}]}]}]},
       "room_expected": {"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"Words"}]},{"type":"table","content":[{"type":"table_header_row","content":[{"type":"table_header","attrs":{"colspan":1,"rowspan":1},"content":[{"type":"paragraph","content":[{"type":"text","text":"a"}]}]}]},{"type":"table_row","content":[{"type":"table_cell","attrs":{"colspan":1,"rowspan":1},"content":[{"type":"paragraph","content":[{"type":"text","text":"b"}]}]}]}]},{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"}]}]}]}]}]},
-      "previous_writings": {"9e78cb990a2efe948a5a6f99921e11fcb0d1f243":{"live":"* Words\n  | a |\n  | - |\n  | b |\n\n  *\n","headless":"* Words\n  | a |\n  | - |\n  | b |\n\n  *\n"},"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"* Words\n  | a |\n  | - |\n  | b |\n\n  *\n","headless":"* Words\n  | a |\n  | - |\n  | b |\n\n  *\n"}}
+      "previous_writings": {"9e78cb990a2efe948a5a6f99921e11fcb0d1f243":{"live":"* Words\n  | a |\n  | - |\n  | b |\n\n  *\n","headless":"* Words\n  | a |\n  | - |\n  | b |\n\n  *\n"},"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"* Words\n  | a |\n  | - |\n  | b |\n\n  *\n","headless":"* Words\n  | a |\n  | - |\n  | b |\n\n  *\n"},"6cece6d2631cdcae657df24b08c873a9acc6e08d":{"live":"* Words\n  | a |\n  | - |\n  | b |\n  *\n","headless":"* Words\n  | a |\n  | - |\n  | b |\n  *\n"}},
+      "own_loss": {"6cece6d2631cdcae657df24b08c873a9acc6e08d":["earlier-live-text","earlier-version-download","previous-live","previous-headless"]}
+    },
+    {
+      "name": "paragraph-ending-in-a-hard-break",
+      "seed": {"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"a"},{"type":"hardbreak","attrs":{"isInline":false}}]}]},
+      "expected": {"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"a"}]}]},
+      "room_expected": {"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"a"},{"type":"hardbreak","attrs":{"isInline":false}}]}]},
+      "delete": [0,1],
+      "deleted": {"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"a"}]}]},
+      "deletion_version": {"carrying":"none","b5d250267c3126086841c5cf2901874bfeb7a212":"none","6cece6d2631cdcae657df24b08c873a9acc6e08d":"deleted","497e31d84cba23496552152d7d30d45b53b01400":"deleted"},
+      "fallback_earlier": {"carrying":"keeps","b5d250267c3126086841c5cf2901874bfeb7a212":"keeps","6cece6d2631cdcae657df24b08c873a9acc6e08d":"takes"},
+      "p_open": "whether P drops final hard breaks after text",
+      "previous_writings": {"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"a\n","headless":"a\n"},"6cece6d2631cdcae657df24b08c873a9acc6e08d":{"live":"a\n","headless":"a\n"}},
+      "own_copy_line_feed": "keeps",
+      "own_loss": {"6cece6d2631cdcae657df24b08c873a9acc6e08d":["earlier-live-text","earlier-version-download"]}
+    },
+    {
+      "name": "paragraph-ending-in-two-hard-breaks",
+      "seed": {"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"a"},{"type":"hardbreak","attrs":{"isInline":false}},{"type":"hardbreak","attrs":{"isInline":false}}]}]},
+      "expected": {"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"a"}]}]},
+      "room_expected": {"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"a"},{"type":"hardbreak","attrs":{"isInline":false}},{"type":"hardbreak","attrs":{"isInline":false}}]}]},
+      "delete": [0,2],
+      "deleted": {"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"a"}]}]},
+      "room_deleted": {"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"a"},{"type":"hardbreak","attrs":{"isInline":false}}]}]},
+      "deletion_version": {"carrying":"none","b5d250267c3126086841c5cf2901874bfeb7a212":"none","6cece6d2631cdcae657df24b08c873a9acc6e08d":"deleted","497e31d84cba23496552152d7d30d45b53b01400":"deleted"},
+      "fallback_earlier": {"carrying":"keeps","b5d250267c3126086841c5cf2901874bfeb7a212":"keeps","6cece6d2631cdcae657df24b08c873a9acc6e08d":"takes"},
+      "p_open": "whether P drops final hard breaks after text",
+      "previous_writings": {"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"a\n","headless":"a\n"},"6cece6d2631cdcae657df24b08c873a9acc6e08d":{"live":"a\\\n","headless":"a\\\n"}},
+      "own_copy_line_feed": "keeps",
+      "own_loss": {"6cece6d2631cdcae657df24b08c873a9acc6e08d":["earlier-live-text","earlier-version-download","previous-live","previous-headless"]}
+    },
+    {
+      "name": "heading-ending-in-a-hard-break",
+      "seed": {"type":"doc","content":[{"type":"heading","attrs":{"id":"","level":1},"content":[{"type":"text","text":"h"},{"type":"hardbreak","attrs":{"isInline":false}}]}]},
+      "expected": {"type":"doc","content":[{"type":"heading","attrs":{"id":"","level":1},"content":[{"type":"text","text":"h"}]}]},
+      "room_expected": {"type":"doc","content":[{"type":"heading","attrs":{"id":"","level":1},"content":[{"type":"text","text":"h"},{"type":"hardbreak","attrs":{"isInline":false}}]}]},
+      "delete": [0,1],
+      "deleted": {"type":"doc","content":[{"type":"heading","attrs":{"id":"","level":1},"content":[{"type":"text","text":"h"}]}]},
+      "deletion_version": {"carrying":"none","b5d250267c3126086841c5cf2901874bfeb7a212":"none","6cece6d2631cdcae657df24b08c873a9acc6e08d":"deleted","497e31d84cba23496552152d7d30d45b53b01400":"deleted"},
+      "fallback_earlier": {"carrying":"keeps","b5d250267c3126086841c5cf2901874bfeb7a212":"keeps","6cece6d2631cdcae657df24b08c873a9acc6e08d":"keeps"},
+      "p_open": "whether P drops final hard breaks after text",
+      "previous_writings": {"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"# h\n","headless":"# h\n"},"6cece6d2631cdcae657df24b08c873a9acc6e08d":{"live":"# h\n","headless":"# h\n"}},
+      "own_copy_line_feed": "keeps",
+      "own_loss": {"6cece6d2631cdcae657df24b08c873a9acc6e08d":["earlier-live-text","earlier-version-download"]}
+    },
+    {
+      "name": "old-client-escaped-caption",
+      "inline": {"text":"![x<y>&z_1.png](https://example.com/shot.png)\n","client":"dispatch artifact --issue <issue> --name <name> --content <text>"}
+    },
+    {
+      "name": "old-client-mention",
+      "inline": {"text":"Ask [@session:abc](dispatch://agent/abc) about \\e.\n","client":"dispatch artifact --issue <issue> --name <name> --content <text>"}
+    },
+    {
+      "name": "old-client-p0-alt-07",
+      "inline": {"text":"![a&amp;amp\\;b](https://x.test/i.png) after\n","client":"dispatch artifact --issue <issue> --name <name> --content <text>"}
+    },
+    {
+      "name": "old-client-p0-alt-08",
+      "inline": {"text":"![<b>](https://x.test/i.png) after\n","client":"dispatch artifact --issue <issue> --name <name> --content <text>"}
+    },
+    {
+      "name": "old-client-p0-alt-09",
+      "inline": {"text":"![a\\[b\\]\\(u\\)](https://x.test/i.png) after\n","client":"dispatch artifact --issue <issue> --name <name> --content <text>"}
+    },
+    {
+      "name": "old-client-p0-alt-10",
+      "inline": {"text":"![a&amp;amp\\;b \\[x\\]\\\\y  z\\.png](https://x.test/i.png) after\n","client":"dispatch artifact --issue <issue> --name <name> --content <text>"}
+    },
+    {
+      "name": "old-client-p0-alt-12",
+      "inline": {"text":"![a*b](https://x.test/i.png) after\n","client":"dispatch artifact --issue <issue> --name <name> --content <text>"}
+    },
+    {
+      "name": "old-client-p0-alt-15",
+      "inline": {"text":"![**a*_](https://x.test/i.png) after\n","client":"dispatch artifact --issue <issue> --name <name> --content <text>"}
+    },
+    {
+      "name": "old-client-p0-alt-16",
+      "inline": {"text":"![*a**_](https://x.test/i.png) after\n","client":"dispatch artifact --issue <issue> --name <name> --content <text>"}
+    },
+    {
+      "name": "old-client-p0-alt-17",
+      "inline": {"text":"![_**a*](https://x.test/i.png) after\n","client":"dispatch artifact --issue <issue> --name <name> --content <text>"}
+    },
+    {
+      "name": "old-client-p0-alt-18",
+      "inline": {"text":"![_*a**](https://x.test/i.png) after\n","client":"dispatch artifact --issue <issue> --name <name> --content <text>"}
+    },
+    {
+      "name": "old-client-p0-alt-19",
+      "inline": {"text":"![x<y>&z_1.png](https://x.test/i.png) after\n","client":"dispatch artifact --issue <issue> --name <name> --content <text>"}
+    },
+    {
+      "name": "old-client-p0-alt-20",
+      "inline": {"text":"![a~b](https://x.test/i.png) after\n","client":"dispatch artifact --issue <issue> --name <name> --content <text>"}
+    },
+    {
+      "name": "old-client-later-close-loss",
+      "inline": {"text":"![<span a=\"](u)\"> after\n","client":"dispatch artifact --issue <issue> --name <name> --content <text>"}
+    },
+    {
+      "name": "old-client-p0-marks-cdata-77",
+      "inline": {"text":"a ![r \\<\\!\\[CDATA\\[x\\]\\]\\> s](i.png) b\n","client":"dispatch artifact --issue <issue> --name <name> --content <text>"}
+    },
+    {
+      "name": "old-client-p0-marks-cdata-79",
+      "inline": {"text":"a ![\\<\\!\\[CDATA\\[x\\]\\]\\>](i.png) b\n","client":"dispatch artifact --issue <issue> --name <name> --content <text>"}
+    },
+    {
+      "name": "old-client-p0-marks-cdata-81",
+      "inline": {"text":"a ![r \\<\\!\\[CDATA\\[x\\]\\]\\> s](i.png \"t\") b\n","client":"dispatch artifact --issue <issue> --name <name> --content <text>"}
+    },
+    {
+      "name": "old-client-marks-on-images",
+      "inline": {"text":"![x](i.png)\n\n![x](i.png)\n\n![x](i.png)\n\n![x](i.png)\n\n![x](i.png)\n\n![x](i.png)\n\n**a&#32;**![x](i.png)**&#32;b**\n\n**a**![x](i.png)**b**\n\n![x](i.png)\n\n![x](i.png)\n\n![x](i.png)\n\n# ![x](i.png)\n\n> ![x](i.png)\n\n- ![x](i.png)\n\n1. ![x](i.png)\n\n| a |\n| --- |\n| ![x](i.png) |\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\n![x](i.png)\n:::\n\nText[^z].\n\n[^z]: ![x](i.png)\n\n> - ![x](i.png)\n\n![x](i.png)\n\na ![r <b> s](i.png) b\n\na ![<b>](i.png) b\n\na ![r <b> s](i.png \"t\") b\n\na ![r <!a> s](i.png) b\n\na ![<!a>](i.png) b\n\na ![r <!a> s](i.png \"t\") b\n\na ![r <!A> s](i.png) b\n\na ![<!A>](i.png) b\n\na ![r <!A> s](i.png \"t\") b\n\na ![r <!-- c --> s](i.png) b\n\na ![<!-- c -->](i.png) b\n\na ![r <!-- c --> s](i.png \"t\") b\n\na ![r <?x?> s](i.png) b\n\na ![<?x?>](i.png) b\n\na ![r <?x?> s](i.png \"t\") b\n\na ![r \\<\\!\\[CDATA\\[x\\]\\]\\> s](i.png) b\n\na ![\\<\\!\\[CDATA\\[x\\]\\]\\>](i.png) b\n\na ![r \\<\\!\\[CDATA\\[x\\]\\]\\> s](i.png \"t\") b\n\na ![r <span data-proof=\"comment\" data-id=\"c1\" data-by=\"user:x\">b</span> s](i.png) b\n","client":"dispatch artifact --issue <issue> --name <name> --content <text>"}
     }
   ]
 }
