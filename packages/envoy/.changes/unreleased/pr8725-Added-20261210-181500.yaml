@@ -7,15 +7,19 @@ body: |-
   17 or 18 reads `size` and creates none: `size` is created from 19, the version that creates
   `check.branches`. An omitted size stays absent.
   A plan an earlier build of 16 stored with a size written as its total minutes and `m`
-  (`size="90m"`), any whole count from 0, still reads with that count until the raise that
-  creates `size` converts it: until then no API or markdown write sets or changes a size,
-  one that removes a size is taken, and every size a document holds is written back as
-  stored. A write that changes a task's size is refused naming the task and the count it
-  holds, which the write may give again, as `90` (in markdown, `90` or `90m`), or remove;
-  one that gives a size to a task holding none is refused as an element this build cannot
-  write yet. The document's room takes a browser's Yjs update unchecked, though, so a page
-  built at `6cece6d2` can set or change a size until it reloads, and that size is stored the
-  same way.
+  (`size="90m"`), any whole count from 0, reads with that count, also after the raise that
+  creates `size`, since numbered versions keep that form. Until that raise no API or markdown
+  write sets or changes a size, one that removes a size is taken, and every size a document
+  holds is written back as stored. A write that changes a task's size is refused naming the
+  task and the count it holds, which the write may give again, as `90` (in markdown, `90` or
+  `90m`), or remove; one that gives a size to a task holding none is refused as an element this
+  build cannot write yet. An accepted suggestion that would leave a size set or changed, such
+  as a heading that splits a sized task in two, is refused `400 INVALID_OP` naming
+  `replace_with`, with the document unchanged. The document's room takes a browser's Yjs
+  update unchecked, though, so a page built at `6cece6d2` can set or change a size until it
+  reloads, and that size is stored the same way. From the version that creates `size`, the
+  editor's paste sets a size only as a whole number from 1 to 10000; a stored `<n>m` value
+  still loads.
   This build serves only once every Legion daemon that reads plans from it runs a release
   that holds the daemon pull request's numeric attribute decode (cybermonklabs/legion#9125):
   it gives a stored `size="90m"` as the JSON number 90, whose plan read an older daemon

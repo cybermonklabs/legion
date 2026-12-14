@@ -393,3 +393,86 @@ test("an editor of this manifest refuses a change of a size a task holds as a bu
     { blockSchema: manifest }
   );
 });
+
+/** The size each task of `doc` holds, by the task's text. */
+function taskSizes(doc: ProseMirrorNode): Record<string, unknown> {
+  const sizes: Record<string, unknown> = {};
+  doc.descendants((node) => {
+    if (node.type.name === "plan_task") sizes[node.textContent] = node.attrs.size;
+  });
+  return sizes;
+}
+
+const sizeCreatableManifest = { ...manifest, version: sizeCreatableSince } as BlockSchema;
+
+test("from the version that creates size, a paste sets a size only as a whole number of minutes from 1 to the bound", async () => {
+  // A paste brings a new block, so it sets every size it carries, and reads it as pmdoc's write
+  // parse reads a value it sets: the stored `<n>m` form and a held count outside the bound refused.
+  const refused = [
+    ...minutesAttributeValues.stored.map(({ written }) => written),
+    ...minutesAttributeValues.held.map(({ written }) => written),
+    "1.5",
+    "-1",
+    "+5",
+  ];
+  const pasted: Record<string, Record<string, unknown>> = {};
+  const kept: string[] = [];
+  await withMarksEditor(
+    "Before",
+    ({ handle, view }) => {
+      const paste = (size: string): void => {
+        handle.setMarkdown("Before");
+        withHTMLElementGlobal(() =>
+          pasteHtml(
+            view,
+            `<section data-proof-block-type="plan_task" data-proof-block-attr-size="${size}"><p>html ${size}</p></section>`
+          )
+        );
+        pasted[`html ${size}`] = taskSizes(view.state.doc);
+        if (view.state.doc.textContent.includes(`html ${size}`)) kept.push(`html ${size}`);
+        handle.setMarkdown("Before");
+        withHTMLElementGlobal(() =>
+          pastePlainText(view, `:::plan_task{size="${size}"}\ntext ${size}\n:::`)
+        );
+        pasted[`text ${size}`] = taskSizes(view.state.doc);
+        if (view.state.doc.textContent.includes(`text ${size}`)) kept.push(`text ${size}`);
+      };
+      for (const size of refused) paste(size);
+      for (const { written } of minutesAttributeValues.valid) paste(written);
+    },
+    { blockSchema: sizeCreatableManifest }
+  );
+  const want: Record<string, Record<string, unknown>> = {};
+  for (const size of refused) {
+    want[`html ${size}`] = {};
+    want[`text ${size}`] = {};
+  }
+  for (const { written, minutes } of minutesAttributeValues.valid) {
+    want[`html ${written}`] = { [`html ${written}`]: minutes };
+    want[`text ${written}`] = { [`text ${written}`]: minutes };
+  }
+  expect(pasted).toEqual(want);
+  expect(kept).toEqual(Object.keys(want));
+});
+
+test("an editor of the version that creates size loads a stored size as its count, in the `<n>m` form and outside the bound", async () => {
+  const stored = [
+    ':::plan_task{#ninety size="90m"}\nninety\n:::',
+    ':::plan_task{#zero size="0m"}\nzero\n:::',
+    `:::plan_task{#above size="${MINUTES_ATTRIBUTE_MAX + 1}m"}\nabove\n:::`,
+  ].join("\n\n");
+  for (const access of ["edit", "read"] as const) {
+    await withMarksEditor(
+      "",
+      ({ handle, view }) => {
+        handle.setMarkdown(stored);
+        expect(taskSizes(view.state.doc)).toEqual({
+          ninety: 90,
+          zero: 0,
+          above: MINUTES_ATTRIBUTE_MAX + 1,
+        });
+      },
+      { blockSchema: sizeCreatableManifest, access }
+    );
+  }
+});

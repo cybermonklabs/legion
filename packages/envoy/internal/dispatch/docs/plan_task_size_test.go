@@ -2,7 +2,9 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -319,4 +321,101 @@ func TestAnUploadBesideASizedTasksCopyGivesTheCopyAnIDOfItsOwn(t *testing.T) {
 		t.Fatalf("the upload of the plan's own text beside the copy = %v, want it taken", err)
 	}
 	waitForDocumentText(t, service, artifactID, uploaded(before))
+}
+
+// splitPlan is a plan of one task, a, holding three paragraphs. A task holds paragraphs alone, so
+// an accept that writes a heading over the middle one splits the task around the heading, and the
+// second half keeps the task's id and attributes.
+const splitPlan = ":::plan_task{#a}\nAlpha.\n\nBeta.\n\nGamma.\n:::\n\nNotes.\n"
+
+// An accepted suggestion is a write, so until the raise that creates size it sets and changes no
+// size: a heading that splits a sized task leaves a second block of the task's id holding the size,
+// at a place where no block of that id held one, and a rewrite of the first of two copies of a task
+// under its id with the copy's size changes the size that first copy holds. Each is refused naming
+// replace_with with the refusal's own words, an INVALID_OP the route answers as 400, and leaves the
+// document as it was. The same split of a task that holds no size is taken, and both are taken in a
+// process that creates what the manifest stages, as the build of the raise does.
+func TestAnAcceptThatSetsOrChangesASizeIsRefusedUntilTheRaise(t *testing.T) {
+	// Not parallel: a case makes the process create what the manifest stages (CreateStagedForTest).
+	splitTask := func(minutes any) func(*testing.T, *Service, string) {
+		return func(t *testing.T, service *Service, artifactID string) {
+			seedServiceText(t, service, artifactID, splitPlan)
+			if minutes != nil {
+				setLiveAttribute(t, service, artifactID, "a", "size", minutes)
+			}
+		}
+	}
+	copiedTask := func(t *testing.T, service *Service, artifactID string) {
+		seedServiceText(t, service, artifactID, sizedTasks)
+		repeatSizedTask(t, service, artifactID, new(float64(90)), 45)
+	}
+	const split, rewrite = "## Heading", ":::plan_task{#a size=\"45\"}\nFirst task.\n:::"
+	splitBlocks, copiedBlocks := []string{"plan_task", "heading", "plan_task", "paragraph"}, []string{"plan_task", "plan_task", "paragraph"}
+	for _, test := range []struct {
+		name        string
+		seed        func(*testing.T, *Service, string)
+		quote, with string
+		staged      bool
+		// says is what the refusal says, or "" when the accept is taken; blocks are then the
+		// types of the document's top-level blocks after it, and sizes the count each task holds,
+		// "" for none. A count is compared as its digits: a value the accept wrote reaches the
+		// room through its Yjs encoding, which narrows a float64 that fits to a float32.
+		says   string
+		blocks []string
+		sizes  []string
+	}{
+		{name: "a heading splitting a sized task", seed: splitTask(float64(90)), quote: "Beta.", with: split,
+			says: `this Dispatch build reads attribute "size" of typed block "plan_task" but cannot write it yet`},
+		{name: "a rewrite giving the first of two copies the other's size", seed: copiedTask, quote: "First task.", with: rewrite,
+			says: fmt.Sprintf(heldSizeRefusal, 90)},
+		{name: "a heading splitting a task with no size", seed: splitTask(nil), quote: "Beta.", with: split,
+			blocks: splitBlocks, sizes: []string{"", ""}},
+		{name: "a heading splitting a sized task where the build creates size", seed: splitTask(float64(90)), quote: "Beta.", with: split, staged: true,
+			blocks: splitBlocks, sizes: []string{"90", "90"}},
+		{name: "a rewrite giving the first of two copies the other's size where the build creates size", seed: copiedTask, quote: "First task.", with: rewrite, staged: true,
+			blocks: copiedBlocks, sizes: []string{"45", "45"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if test.staged {
+				testcleanup.Add(t, pmdoc.CreateStagedForTest())
+			}
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			test.seed(t, service, artifactID)
+			if _, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{Kind: "session", ID: "s1"}}, test.quote, nil); err != nil {
+				t.Fatalf("mark the suggestion over %q: %v", test.quote, err)
+			}
+			before := liveTree(t, service, artifactID)
+			err := joinedAcceptSuggestion(service, artifactID, "s1", test.with, model.Actor{Kind: "user", ID: "alice"})
+			after := liveTree(t, service, artifactID)
+			if test.says != "" {
+				var invalid *ErrInvalidOp
+				if !errors.As(err, &invalid) || invalid.Field != "replace_with" || !strings.Contains(invalid.Reason, test.says) {
+					t.Errorf("the accept = %v, want an invalid op on replace_with saying %q", err, test.says)
+				}
+				if !after.Equal(before) {
+					t.Error("the refused accept changed the document")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("the accept = %v, want it taken", err)
+			}
+			var blocks, sizes []string
+			for _, block := range after.Children {
+				blocks = append(blocks, block.Type)
+				if block.Type != "plan_task" {
+					continue
+				}
+				size := ""
+				if value := block.Attrs.Block["size"]; value != nil {
+					size = fmt.Sprint(value)
+				}
+				sizes = append(sizes, size)
+			}
+			if !slices.Equal(blocks, test.blocks) || !slices.Equal(sizes, test.sizes) {
+				t.Errorf("after the accept the document holds blocks %q with task sizes %q, want %q with %q", blocks, sizes, test.blocks, test.sizes)
+			}
+		})
+	}
 }

@@ -190,8 +190,9 @@ func parseInput(markdown string) (*pmdoc.Node, error) {
 // rather than front matter, except that a closed front-matter block is front matter where the
 // text lands at the document's start (pmdoc.ParseFragmentHolding). The text may hold an element
 // this build reads but cannot create yet where live holds one already, as an upload of the whole
-// document may, and is refused one live holds none of. A block id the text repeats is refused, as
-// parseInput refuses it. Its tables' short rows are padded on budget, which the write's other
+// document may, and is refused one live holds none of; a value this build cannot create, such as
+// a `size`, is refused where the text sets or changes it. A block id the text repeats is refused,
+// as parseInput refuses it. Its tables' short rows are padded on budget, which the write's other
 // markdown shares.
 func parseFragmentInput(markdown string, opensDocument bool, budget *pmdoc.WriteBudget, live *pmdoc.Node) (*pmdoc.Node, error) {
 	return uploadedInput(pmdoc.ParseFragmentHolding(markdown, opensDocument, budget, live))

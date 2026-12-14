@@ -36,9 +36,8 @@ The wrapper owns a native JetStream broker and passes `LEGION_E2E_NATS_URL`; it 
 A direct test invocation must also supply a broker through `LEGION_E2E_NATS_URL`.
 The package test harness's own NATS pool requires both `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL` when those inputs select an existing server.
 
-The daemon's plan read (`dispatch.HTTPClient.PlanDocument`, which decodes Dispatch's answer as `versionBlockAnswer`) decodes a size only where the daemon package holds the decoder of a numeric attribute value, which the daemon's own pull request adds to `main`.
-A daemon package without it fails the driver at its first daemon read of a size, the read of the stored `size="90m"`, and fails `register_plan` of a plan holding a size.
-So build the driver from a tree whose daemon holds that decoder (cybermonklabs/legion#9125): `main` once that pull request merges, or before then a merge of this head with it, as the Job's proof merge is.
+The daemon's plan read (`dispatch.HTTPClient.PlanDocument`, which decodes Dispatch's answer as `versionBlockAnswer`) decodes a numeric attribute value with the decoder of cybermonklabs/legion#9125, which this head holds.
+A daemon package without it would fail the driver at its first daemon read of a size, the read of the stored `size="90m"`, and fail `register_plan` of a plan holding a size.
 
 ## Candidate build
 
@@ -157,7 +156,7 @@ The other control `c-size-document` names, which restores `main`'s two sentences
 - Return size in the API as a string: let `BlockAttributeValue.MarshalJSON` in `packages/envoy/internal/dispatch/model/model.go` write every value as the JSON string `Value` holds, the count its producer gave (`Minutes`) aside.
   The first JSON-number assertion, in the read of `stored-plan.md`, must fail.
 
-- Make size creatable at the size pull request's version, 16: set `creatable_since` of `plan_task.size` to 16 in `packages/envoy/internal/dispatch/pmdoc/schema/blocks.json` and in `packages/envoy/internal/dispatch/store/migrations/20261212000635_graph_supertags_plan_task_size_creatable_19.up.sql`, both the node's attributes and its tuple, since the server installs the schema from the store's nodes.
+- Make size creatable at version 16, below this build's 17: set `creatable_since` of `plan_task.size` to 16 in `packages/envoy/internal/dispatch/pmdoc/schema/blocks.json` and in `packages/envoy/internal/dispatch/store/migrations/20261212000635_graph_supertags_plan_task_size_creatable_19.up.sql`, both the node's attributes and its tuple, since the server installs the schema from the store's nodes.
   The ordinary build's refusal of the edit that adds `size="90"` must fail.
 
 - Put back the request for a size: add to `packages/daemon/internal/prompts/roles/architect.md` the request for a `size` that `6cece6d2631c`'s texts held, with its `size="2h"` example.

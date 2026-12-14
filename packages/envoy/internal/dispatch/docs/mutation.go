@@ -1054,9 +1054,9 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		// target to the room without its anchors and marking them again re-formats every anchored
 		// run twice, stripping each anchor and adding it back: a tombstone per anchor per upload
 		// that the room keeps for the document's life, even where the upload left the anchored text
-		// unchanged. pmdoc.Update leaves the text it finds unchanged as it is, so writing the tree
-		// with its anchors leaves the anchored text the upload did not touch alone. Both writes below
-		// go through writeJudged.
+		// unchanged. pmdoc.UpdateHolding, which writeJudged calls, leaves the text it finds
+		// unchanged as it is, so writing the tree with its anchors leaves the anchored text the
+		// upload did not touch alone.
 		write := target
 		if len(reanchors) > 0 {
 			scratch := newDocumentCopy()
@@ -1113,7 +1113,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		}
 		var updateErr error
 		transact(func(transaction *crdt.Transaction) {
-			// A repair keeps nothing of the unreadable tree, which pmdoc.Update would otherwise
+			// A repair keeps nothing of the unreadable tree, which pmdoc.UpdateHolding would otherwise
 			// diff against node by node, reading text content - an embed a crafted client wrote
 			// into a paragraph, say - that it refuses.
 			if length := fragment.Len(); repairing && length > 0 {

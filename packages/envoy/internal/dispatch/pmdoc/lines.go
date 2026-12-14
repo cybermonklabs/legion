@@ -97,7 +97,6 @@ func (reader markdownReader) readContext(unclosedFrontmatter bool, budget *Write
 	if reader.stored {
 		pc.Set(storedOpeningKey, true)
 	}
-	// A write's parse is marked as one (typedDirective.written).
 	if reader.written {
 		pc.Set(writtenTextKey, true)
 	}

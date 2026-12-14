@@ -313,7 +313,8 @@ func ParseFragment(markdown string, opensDocument bool, budget *WriteBudget) (*N
 // ParseFragmentHolding is ParseFragment of markdown written into live - an insert, a replace's
 // `with`, an accepted suggestion - which carries none of live's block IDs into the fragment. An
 // element live already holds need not be creatable by this build, as an upload of the whole
-// document over live may keep it.
+// document over live may keep it; a value this build cannot create is still refused where the
+// fragment sets or changes it, as a `minutes` value is (refuseUncreatable).
 func ParseFragmentHolding(markdown string, opensDocument bool, budget *WriteBudget, live *Node) (*Node, error) {
 	return parseForWriteHolding(markdown, nil, live, opensDocument, "", keepLeadingMark, budget)
 }
@@ -324,8 +325,10 @@ func ParseFragmentHolding(markdown string, opensDocument bool, budget *WriteBudg
 // name parent - a reading in a decision or an ask (TypedContent) - is read where it is written, as
 // it is nowhere at a document's level. A block's children hold no front matter, so none is read.
 // It carries none of live's block IDs, and an element live already holds need not be creatable by
-// this build. The tree is a document holding those blocks, as ParseFragment's is; whether they may
-// close the block is InsertInto's to judge, against the children the block holds already.
+// this build, though a value this build cannot create is refused where the fragment sets or
+// changes it (refuseUncreatable). The tree is a document holding those blocks, as ParseFragment's
+// is; whether they may close the block is InsertInto's to judge, against the children the block
+// holds already.
 func ParseFragmentInto(markdown, parent string, budget *WriteBudget, live *Node) (*Node, error) {
 	return parseForWriteHolding(markdown, nil, live, false, parent, keepLeadingMark, budget)
 }

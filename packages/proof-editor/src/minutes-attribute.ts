@@ -48,9 +48,21 @@ export function minutesText(typeName: string, name: string, value: unknown): str
  * may hold: a base-10 integer, digits alone, as pmdoc reads it with strconv.ParseUint, or digits
  * followed by exactly one `m`, so a sign, any other unit, a fraction or a space is refused. A stored
  * document may hold `<digits>m`, as pmdoc's parseStoredTypedAttributeValue says. The editor writes
- * the plain count (`minutesText`), never that form.
+ * the plain count (`minutesText`), never that form. A paste reads a value through
+ * `parseWrittenMinutesAttribute` instead.
  */
 export function parseMinutesAttribute(typeName: string, name: string, raw: string): number {
   const match = /^([0-9]+)m?$/.exec(raw);
   return heldMinutesValue(typeName, name, match === null ? Number.NaN : Number(match[1]));
+}
+
+/**
+ * The written value `raw` of a `minutes` attribute as a write may set it: digits alone, as pmdoc's
+ * write parse reads a value of an attribute it creates (parseTypedAttributeValue), and a count from
+ * 1 to `MINUTES_ATTRIBUTE_MAX` (`minutesValue`), as its refuseSetMinutes holds a value a write sets.
+ * A paste brings a new block, so it sets every value it carries: the `<digits>m` form and a count
+ * outside the bound, which a stored document may hold, are refused here.
+ */
+export function parseWrittenMinutesAttribute(typeName: string, name: string, raw: string): number {
+  return minutesValue(typeName, name, /^[0-9]+$/.test(raw) ? Number(raw) : Number.NaN);
 }

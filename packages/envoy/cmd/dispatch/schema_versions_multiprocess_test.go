@@ -395,7 +395,7 @@ func (p *dispatchProcess) openSchemaPage(t *testing.T, artifactID string, page s
 }
 
 // writeTaskMetadata appends a task that names skills and docs, which version 16 reads and creates
-// and version 15 does not read. It names no size, which no build of 16 creates.
+// and version 15 does not read. It names no size, which neither process of this test creates.
 func writeTaskMetadata(t *testing.T, page *docstest.Peer, id string) {
 	t.Helper()
 	appendMarkdown(t, page, ":::plan_task{#"+id+" skills=\"[]\" docs=\"[]\"}\nMetadata the stale process cannot read.\n:::\n")

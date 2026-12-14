@@ -86,7 +86,8 @@ type SoftBreakPolicy = SoftBreaks | "inline";
  *   lines, and a typed block kept typed loses its `server` attributes
  *   (`remarkReadOnlyDirectives`); without a `blockSchema`, every directive is drawn as its lines.
  * - `'live'`, the live editor's: the read-only drawing decision, keeping every attribute
- *   (`remarkLiveTypedBlocks`).
+ *   (`remarkLiveTypedBlocks`); `written` marks the parse of a write (a paste, a suggestion's
+ *   accept), which draws as its lines a typed block holding a value no write may set.
  * - `'none'`: no typed-block step, for a parse with no block schema.
  * `getSchema` answers the ProseMirror schema the parse builds with, which the content-rule check
  * reads; `milkdownRemarkPlugins` takes the policy without it and always sets the editor's schema.
@@ -99,9 +100,15 @@ type TypedBlocksPolicy =
       readonly getSchema: () => Schema;
     }
   | {
-      readonly mode: "strict" | "live";
+      readonly mode: "strict";
       readonly blockSchema: BlockSchema;
       readonly getSchema: () => Schema;
+    }
+  | {
+      readonly mode: "live";
+      readonly blockSchema: BlockSchema;
+      readonly getSchema: () => Schema;
+      readonly written?: boolean;
     };
 
 /** Each member of the union `T` without its `getSchema`. */
@@ -231,7 +238,7 @@ function remarkTypedBlocksPolicy(options: TypedBlocksPolicy) {
     case "readOnly":
       return remarkReadOnlyDirectives(options.blockSchema, options.getSchema());
     case "live":
-      return remarkLiveTypedBlocks(options.blockSchema, options.getSchema);
+      return remarkLiveTypedBlocks(options.blockSchema, options.getSchema, options.written);
     case "none":
       return undefined;
   }
