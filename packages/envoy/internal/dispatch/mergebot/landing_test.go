@@ -341,6 +341,42 @@ func TestMergeBotLandingNeverQueuesOutsideLandMode(t *testing.T) {
 	}
 }
 
+// A passed land staging can have queue entries when its mode changes. Stage mode must remove
+// those entries through journalled dequeues and end the staging; print and off remain write-free.
+func TestLandingModeSwitchRollsBackOnlyInStage(t *testing.T) {
+	for _, mode := range []string{mergebot.ModeStage, mergebot.ModePrint, mergebot.ModeOff} {
+		t.Run(mode, func(t *testing.T) {
+			r, read, writes := queueWholeGroup(t)
+			staging := r.first(t)
+			beforeSends := 0
+			for _, n := range writes.sends {
+				beforeSends += n
+			}
+			r.b.Modes[stagingRepo] = mode
+			r.step(t)
+			got := r.first(t)
+			var dequeued, confirmed int
+			if err := r.p.QueryRow(t.Context(), `select count(*), count(confirmed_at) from merge_bot_queue_actions where repo=$1 and staging=$2 and action='dequeue'`, stagingRepo, staging.ID).Scan(&dequeued, &confirmed); err != nil {
+				t.Fatal(err)
+			}
+			if mode == mergebot.ModeStage {
+				if len(read.queue) != 0 || got.EndedAt.IsZero() || got.Verdict != mergebot.StagingNotReady || dequeued != len(staging.Members) || confirmed != len(staging.Members) {
+					t.Fatalf("stage did not roll back landing: queue=%+v staging=%+v dequeues=%d confirmed=%d logs=%s", read.queue, got, dequeued, confirmed, r.logs.String())
+				}
+			} else if len(read.queue) != len(staging.Members) || !got.EndedAt.IsZero() || dequeued != 0 {
+				t.Fatalf("%s changed a landing: queue=%+v staging=%+v dequeues=%d", mode, read.queue, got, dequeued)
+			}
+			afterSends := 0
+			for _, n := range writes.sends {
+				afterSends += n
+			}
+			if afterSends != beforeSends {
+				t.Fatalf("%s enqueued while leaving land mode: before=%d after=%d", mode, beforeSends, afterSends)
+			}
+		})
+	}
+}
+
 func TestMergeBotJournalsAnObservedNonManualRemoval(t *testing.T) {
 	r, read, _ := newLandingRig(t)
 	r.step(t)

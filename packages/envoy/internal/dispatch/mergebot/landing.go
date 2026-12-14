@@ -42,12 +42,19 @@ func (b *Bot) landStaging(ctx context.Context, s Staging) (bool, error) {
 }
 
 func (b *Bot) landUnderLease(ctx context.Context, store QueueStore, reads QueueReads, writes QueueWrites, s Staging) error {
+	mode := b.Modes.Of(s.Repo)
+	if mode != ModeLand && mode != ModeStage {
+		return nil
+	}
 	failure, err := store.LandingFailure(ctx, s.Repo, s.ID)
 	if err != nil {
 		return err
 	}
 	if failure != "" {
 		return b.rollbackLanding(ctx, store, reads, writes, s, failure)
+	}
+	if mode == ModeStage {
+		return b.failLanding(ctx, store, reads, writes, s, "land mode changed to stage")
 	}
 	actions, err := store.QueueActions(ctx, s.Repo, s.ID)
 	if err != nil {

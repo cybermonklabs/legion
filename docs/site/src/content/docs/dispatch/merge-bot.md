@@ -12,8 +12,9 @@ Its GitHub reads run outside the merge-window evaluator's passes. Each repositor
 - **Print** records changed proposals, queue outcomes and failed-run causes. It creates no branch,
   starts no CI run and enqueues or merges no pull request.
 - **Stage** also builds and pushes staging refs, observes their workflow runs and records results.
-  In dispatch CI mode, it dispatches `ci.yaml` on each staging ref. It writes no queue entry or
-  `merge-bot` check.
+  In dispatch CI mode, it dispatches `ci.yaml` on each staging ref. It creates no queue entry or
+  `merge-bot` check. When switched from land, it first removes the previous in-flight landing's
+  entries through journalled dequeues and discards that staging.
 - **Land** also posts the `merge-bot` check and enters a passed group's tested heads into GitHub's
   merge queue. In staging CI mode it starts CI when the final tree needs its own test. In dispatch
   CI mode it fails a final tree that differs from the tested tree.
