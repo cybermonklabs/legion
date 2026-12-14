@@ -15,6 +15,7 @@ import { foldAnchor } from "@legion/proof-editor/fold-anchor";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import {
   createContext,
+  memo,
   type ReactNode,
   type RefObject,
   useCallback,
@@ -722,16 +723,63 @@ export function DocumentOwner({ children }: { children: ReactNode }): ReactNode 
   );
 }
 
+type Fields = Readonly<Record<string, unknown>>;
+
+/** The props a host hands whose objects it builds afresh at each render, compared one level in. */
+const HANDED_OBJECTS: readonly string[] = ["decision", "thread"];
+
+/** Whether `left` and `right` hold the same values at the same keys, the objects at `deeper` keys
+ *  compared the same way one level down. */
+function sameFields(left: Fields, right: Fields, deeper: readonly string[] = []): boolean {
+  const keys = Object.keys(left);
+  if (keys.length !== Object.keys(right).length) return false;
+  return keys.every((key) => {
+    const was = left[key];
+    const is = right[key];
+    if (Object.is(was, is)) return true;
+    return (
+      deeper.includes(key) &&
+      typeof was === "object" &&
+      was !== null &&
+      typeof is === "object" &&
+      is !== null &&
+      sameFields(was as Fields, is as Fields)
+    );
+  });
+}
+
 /**
  * The body the column draws in a document: the live document opened at one block, under the
  * host's own head, with what it falls back to where the document cannot be opened or the block
  * cannot be placed. Under a `DocumentOwner` it is drawn by that owner; a flow hands its own
  * changes up in the commit it makes them.
+ *
+ * A host is drawn again whenever the Inbox is, and hands a pane only where it differs from the
+ * one it last handed, so the document under the owner is drawn again only for a change of what
+ * it draws, never in a second commit of its own after every render of the host. Its `decision`
+ * and `thread` are built at each render, so they are compared field by field; every field of
+ * theirs is replaced, never written in place, whenever what it says changes: the ask, its thread
+ * and the row's document are cache data, the open is one object per press, and the functions
+ * and elements a host hands are kept while what they draw is (`ReadingPane`, `ThreadPane`).
  */
 export function DocumentPane(pane: DocumentPaneProps): ReactNode {
   const hand = useContext(DocumentOwnerContext);
-  useLayoutEffect(() => hand?.(pane), [hand, pane]);
-  return hand === undefined ? <DocumentPaneBody {...pane} /> : null;
+  // The host's answer callback is new at each render and is called only when an ask is answered,
+  // so the pane hands one callback of its own that calls the host's latest.
+  const answered = useRef(pane.onAskAnswered);
+  answered.current = pane.onAskAnswered;
+  const onAskAnswered = useCallback<AskAnswered>((askId) => answered.current?.(askId), []);
+  const next: DocumentPaneProps = {
+    ...pane,
+    onAskAnswered: pane.onAskAnswered === undefined ? undefined : onAskAnswered,
+  };
+  const handed = useRef(next);
+  if (!sameFields(handed.current as Fields, next as Fields, HANDED_OBJECTS)) {
+    handed.current = next;
+  }
+  const kept = handed.current;
+  useLayoutEffect(() => hand?.(kept), [hand, kept]);
+  return hand === undefined ? <DocumentPaneBody {...kept} /> : null;
 }
 
 /** What the early form of a decision draws from, once every fact it needs has answered; `ended`
@@ -802,8 +850,11 @@ function earlyDecisionOf(
  * the block's slot, so React keeps every instance in it. A decision's footer has an element of
  * its own, so the footer its block received stays in that block, drawn as the block's own, while
  * the reader selects other decisions or threads of the document.
+ *
+ * Memoized: its owner is drawn again with every render of the column above it, and draws it with
+ * the pane last handed, which `DocumentPane` keeps while it draws the same.
  */
-function DocumentPaneBody({
+const DocumentPaneBody = memo(function DocumentPaneBody({
   artifactId,
   blockId,
   decision,
@@ -1354,7 +1405,7 @@ function DocumentPaneBody({
       {body}
     </PaneFrame>
   );
-}
+});
 
 /**
  * A retired document's current text, which no live room opens: drawn read-only by proof-editor's

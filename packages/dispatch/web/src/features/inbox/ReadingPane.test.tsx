@@ -6,7 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a file pasted, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useEffect } from "react";
+import { Profiler, type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
@@ -389,6 +389,8 @@ function renderPane({
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   seed(client);
   const answered: string[] = [];
+  /** The commits that drew anything in the column. */
+  const commits = { count: 0 };
   // Record the sets of pending ask IDs in the order each provider reports them.
   const snoozesOut: string[][] = [];
   const handOnsOut: string[][] = [];
@@ -406,11 +408,13 @@ function renderPane({
     : undefined;
   const tree = (row: InboxRow) => {
     const pane = (
-      <ReadingPane
-        onAnswered={(id) => answered.push(id)}
-        row={{ ask: row, kind: "ask" }}
-        viewer="alice"
-      />
+      <Profiler id="reading-pane" onRender={() => commits.count++}>
+        <ReadingPane
+          onAnswered={(id) => answered.push(id)}
+          row={{ ask: row, kind: "ask" }}
+          viewer="alice"
+        />
+      </Profiler>
     );
     return (
       <MemoryRouter>
@@ -441,6 +445,7 @@ function renderPane({
   return {
     answered,
     client,
+    commits,
     handOnsOut,
     opened,
     rerender: (row: InboxRow) => view.rerender(tree(row)),
@@ -3003,16 +3008,20 @@ function renderThread(
   const client = createQueryClient();
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   seed(client);
+  /** The commits that drew anything in the column. */
+  const commits = { count: 0 };
   const tree = (row: MyReplyRow) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
         <DocumentRuntime.Provider value={runtime}>
           <MarginProvider>
-            <ReadingPane
-              onAnswered={() => {}}
-              row={{ kind: "thread", thread: row }}
-              viewer="alice"
-            />
+            <Profiler id="reading-pane" onRender={() => commits.count++}>
+              <ReadingPane
+                onAnswered={() => {}}
+                row={{ kind: "thread", thread: row }}
+                viewer="alice"
+              />
+            </Profiler>
           </MarginProvider>
         </DocumentRuntime.Provider>
       </QueryClientProvider>
@@ -3021,6 +3030,7 @@ function renderThread(
   const view = render(tree(thread));
   return {
     client,
+    commits,
     /** The column moved to another row, as the Inbox moves it: the same column, drawn again. */
     rerender: (row: MyReplyRow) => view.rerender(tree(row)),
     runtime: fake,
@@ -5078,6 +5088,79 @@ test("a Reply row on a decision draws the same readiness-gated early footer and 
     view.unmount();
     readiness.mockRestore();
     asks.mockRestore();
+  }
+});
+
+// The Inbox draws the column again on every render of its own, with the same row.
+test("a decision's column drawn again with the same row makes no second commit", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const asks = mockAskReads([ask]);
+  const { commits, rerender, view } = renderPane({
+    ask,
+    seed: (client) => seedDocument(client, document()),
+  });
+  try {
+    await earlyDecision(view.container);
+    await act(async () => {});
+    const before = commits.count;
+    act(() => rerender(ask));
+    expect(commits.count - before).toBe(1);
+  } finally {
+    view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+test("a decision's Reply row drawn again with the same row makes no second commit", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const asks = mockAskReads([ask]);
+  const thread = askThread(ask);
+  const { commits, rerender, view } = renderThread(thread, {
+    seed: (client) => seedDocument(client, document()),
+  });
+  try {
+    await earlyDecision(view.container);
+    await act(async () => {});
+    const before = commits.count;
+    act(() => rerender(thread));
+    expect(commits.count - before).toBe(1);
+  } finally {
+    view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+test("a comment thread's column drawn again with the same row makes no second commit, and with a changed row draws the change", async () => {
+  const getComment = mockMissingCommentReads();
+  const thread = threadRow({
+    anchor: anchor(),
+    document: { name: "spec.md", project: "CORE", slug: "spec" },
+    ref: "/projects/CORE/documents/spec?comment=comment-1",
+  });
+  const { commits, rerender, view } = renderThread(thread, {
+    seed: (client) => seedDocument(client, document({ issue_key: null, versions: [version(1)] })),
+  });
+  try {
+    await paneBody();
+    await act(async () => {});
+    const before = commits.count;
+    act(() => rerender(thread));
+    expect(commits.count - before).toBe(1);
+    act(() => rerender({ ...thread, subject: "The subject as it was edited" }));
+    expect(
+      await within(screen.getByTestId("inbox-pane")).findByText("The subject as it was edited")
+    ).toBeTruthy();
+  } finally {
+    view.unmount();
+    getComment.mockRestore();
   }
 });
 
