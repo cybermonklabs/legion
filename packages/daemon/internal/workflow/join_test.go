@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -138,6 +139,33 @@ func runningRoles(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, 
 	return roles
 }
 
+// joinStepStarts is each step_starts row of key's task default at places 3 and 4, the join's
+// tester and reviewer, as the engine wrote it at each start of the place (RaiseStepStarts): its
+// count of starts, its run and the commit its latest start named, keyed by place. A place with no
+// row is absent.
+func joinStepStarts(t *testing.T, pool *pgxpool.Pool, key string) map[int]string {
+	t.Helper()
+	rows, err := pool.Query(t.Context(), `select place, starts || ' ' || run || ' ' || coalesce(start_commit, '')
+		from step_starts where issue = $1 and task = 'default' and kind = 'step' and place in (3, 4)`, key)
+	if err != nil {
+		t.Fatalf("read the starts of %s's join: %v", key, err)
+	}
+	defer rows.Close()
+	starts := map[int]string{}
+	for rows.Next() {
+		var place int
+		var start string
+		if err := rows.Scan(&place, &start); err != nil {
+			t.Fatalf("read a start of %s's join: %v", key, err)
+		}
+		starts[place] = start
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the starts of %s's join: %v", key, err)
+	}
+	return starts
+}
+
 // When the implementer's step passes at a head on the stored joined steps, the tester and the
 // reviewer both start on that head, in the move of the implementer's pass: each start names
 // the join's phase, testing, and each task names the head as the implementer's handoff commit,
@@ -155,7 +183,10 @@ func TestTesterAndReviewerStartOnTheSameHead(t *testing.T) {
 		t.Fatalf("%s after the implementer's pass stands in %s (hold %+v), want testing, the phase of the join's first step", root.Key, got.Phase, got.Hold)
 	}
 	if got := runningRoles(t, pool, engine, root.Key, phase.Testing); !slices.Equal(got, []claim.Role{claim.RoleTester, claim.RoleReviewer}) {
-		t.Fatalf("the running steps of %s at testing = %v, want the tester and the reviewer together", root.Key, got)
+		t.Fatalf("the record reads the running steps of %s at testing = %v, want the tester and the reviewer together, as the stored join says", root.Key, got)
+	}
+	if got, want := joinStepStarts(t, pool, root.Key), (map[int]string{3: "1 open " + headOne, 4: "1 open " + headOne}); !maps.Equal(got, want) {
+		t.Fatalf("the starts of the join's steps = %v, want one open start of the tester's step 3 and of the reviewer's step 4, each at %s: the implementer's pass starts both", got, headOne)
 	}
 	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
 		starts := roleStartsOf(t, pool, root.Key, role)
@@ -566,7 +597,10 @@ func TestAReturnFromChildrenStartsEachStepOfAJoin(t *testing.T) {
 		t.Fatalf("%s after the return stands in %s, want testing", root.Key, got.Phase)
 	}
 	if got := runningRoles(t, pool, engine, root.Key, phase.Testing); !slices.Equal(got, []claim.Role{claim.RoleTester, claim.RoleReviewer}) {
-		t.Fatalf("the running steps of %s after the return = %v, want the tester and the reviewer together", root.Key, got)
+		t.Fatalf("the record reads the running steps of %s after the return = %v, want the tester and the reviewer together, as the stored join says", root.Key, got)
+	}
+	if got, want := joinStepStarts(t, pool, root.Key), (map[int]string{3: "1 open " + headOne, 4: "1 open " + headOne}); !maps.Equal(got, want) {
+		t.Fatalf("the starts of the join's steps after the return = %v, want one open start of the tester's step 3 and of the reviewer's step 4, each at %s: the return starts both", got, headOne)
 	}
 	why := root.Key + " goes back from awaiting_children now that no Dispatch child of it is open, and starts testing, the start it held"
 	for role, step := range map[claim.Role]string{claim.RoleTester: "Step 3 of 5: tester.", claim.RoleReviewer: "Step 4 of 5: reviewer."} {
