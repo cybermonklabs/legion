@@ -138,9 +138,10 @@ type IdleClaim struct {
 	// MergeForwardHeld is whether a merge forward of the issue's pull request holds the claim's
 	// role at the phase the issue stands in (record.MergeForwardHolds).
 	MergeForwardHeld bool
-	// MergedInMerging is whether the issue stands in merging with the claim's pull request merged
-	// (record.MergedInMerging): the pull request its run names, and for a claim that runs no step,
-	// the issue's merge pull request.
+	// MergedInMerging is whether the claim's pull request is merged in merging
+	// (record.MergedInMerging): the pull request its run names, merged while its open run works
+	// merging (WorkPhase), and for a claim with no open run, while the issue stands in merging; for
+	// a claim that runs no step, the issue's merge pull request.
 	//
 	// It, MergeForwardHeld, RowEntry and RowCompleted are the record's, read in the view's own
 	// transaction (record.FillIdleClaims). With ServingGeneration and ServingEntry they are what the

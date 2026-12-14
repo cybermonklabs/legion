@@ -3945,7 +3945,7 @@ type Store interface {
 	// merges as the run of that task's place names it at the issue's generation, open or ended
 	// (PullRequestRowOfLatestRun), and MergePullRequestRow's where that place has no run there or
 	// the issue has no plan rows: the merge a reader of the merging task's work judges
-	// (workflow's PhaseFinished, MergingAt, closeMerged's callers; FillIdleClaimsAt's MergedInMerging).
+	// (workflow's phaseFinishedByRun for a step no task holds, closeMerged's callers; FillIdleClaimsAt's MergedInMerging for a claim that runs no step).
 	// PutPullRequest refuses its record, naming the read.
 	MergeRunPullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
 	TaskPullRequestRows(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequest, error)
@@ -5666,7 +5666,7 @@ func PhaseOwed(serving, generation uint64, entry, rowEntry int64, completed, mer
 }
 
 // MergedInMerging is whether the issue stands in merging (at) with pr, its pull request, merged:
-// the fact that finishes merging, by the rule workflow.PhaseFinished applies, since the merger
+// the fact that finishes merging, by the rule workflow.StepFinished applies, since the merger
 // merges and the merge then moves the issue on to verifying (workflow's closeMerged), where its
 // close waits for its checks and for the issues beneath it; a merge into another issue's branch
 // (PullRequest.MergedIntoIssueBase) moves nothing, and still leaves the merger nothing to merge. A
@@ -5686,19 +5686,21 @@ func MergedInMerging(pr *PullRequest, at phase.Phase) bool {
 // a merge forward of the pull request of the claim's task holds the role, the one the claim's run
 // names, an ended run's too (PullRequestOfRunIn), and for a claim that runs none, the pull request
 // of the issue's task that merges (MergeForwardHolds, whose worker at step is the role of the open
-// run of the pull request's task there); and whether the claim's pull request is merged while the
-// issue stands in merging (MergedInMerging): for a claim that runs a step, the pull request its
-// run names, so the merged pull request of another task, one that merges by itself among them,
-// finishes no merging of it, nor does a pull request of its task's branch its run does not name;
-// for a claim that runs none, the pull request of the issue's task that merges. Those are the
-// facts the idle release's reminder hold reads beside each claim (workflow's IdleRelease, through
-// PhaseOwed), and the ones a backstop's writer reads of the one claim it would arm a backstop for
-// (internal/daemon's getsBackstop). It reads them through tx, the caller's own transaction: the
-// issue's phases rows, its entry runs (Store.EntryRuns), its open runs (Store.OpenRuns), the rows
-// of its tasks' pull requests (Store.TaskPullRequestRows), and the row of the pull request of its
-// task that merges alone, the one that task's run names where its place has one and, before it
-// has, the one the record ranks for the merge (Store.MergeRunPullRequestRow), as workflow's
-// PhaseFinished judges it. Whether a declared wait stands (WaitStanding) it judges with
+// run of the pull request's task there); and whether the claim's pull request is merged in
+// merging (MergedInMerging): for a claim that runs a step, the pull request its run names, so the
+// merged pull request of another task, one that merges by itself among them, finishes no merging
+// of it, nor does a pull request of its task's branch its run does not name; for a claim that runs
+// none, the pull request of the issue's task that merges. Merging is the phase the claim's open
+// run works (WorkPhase), whatever phase the issue's other tasks derive, and where it has no open
+// run, the phase the issue stands at: an ended run says nothing of where the claim works now.
+// Those are the facts the idle release's reminder hold reads beside each claim (workflow's
+// IdleRelease, through PhaseOwed), and the ones a backstop's writer reads of the one claim it would
+// arm a backstop for (internal/daemon's getsBackstop). It reads them through tx, the caller's own
+// transaction: the issue's phases rows, its entry runs (Store.EntryRuns), its open runs
+// (Store.OpenRuns), the rows of its tasks' pull requests (Store.TaskPullRequestRows), and the row
+// of the pull request of its task that merges alone, the one that task's run names where its place
+// has one and, before it has, the one the record ranks for the merge (Store.MergeRunPullRequestRow),
+// for a claim that runs no step. Whether a declared wait stands (WaitStanding) it judges with
 // WaitEndCause on the issue's complete record (Store.Issue), read once and only when a run
 // declares an open wait. The pod view carries neither the issue's tree nor its status, which that
 // rule reads. The store's idle view calls this through the reader the daemon supplies
@@ -5790,7 +5792,11 @@ func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, issue Issue, 
 			pr = PullRequestOfRunIn(prs, run.PullRequest)
 		}
 		claims[i].MergeForwardHeld = MergeForwardHolds(pr, issue, entries, heldAt, claims[i].Role)
-		claims[i].MergedInMerging = MergedInMerging(pr, at)
+		mergedAt := at
+		if claims[i].WorkPhase != "" {
+			mergedAt = claims[i].WorkPhase
+		}
+		claims[i].MergedInMerging = MergedInMerging(pr, mergedAt)
 	}
 	return nil
 }
