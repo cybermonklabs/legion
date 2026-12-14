@@ -1030,11 +1030,11 @@ func HeldTasks(issue Issue, stored *StoredPlan) []HeldTask {
 	if stored == nil {
 		return nil
 	}
-	merging, _ := stored.MergingTask()
+	merging := stored.Merging()
 	var held []HeldTask
 	for _, task := range stored.Tasks {
 		steps := stored.Steps[task.Task]
-		at, hold := StandingOfTask(issue, task, Line(steps, task.Task == merging))
+		at, hold := StandingOfTask(issue, task, Line(steps, merging[task.Task]))
 		if at != phase.Held || hold == nil {
 			continue
 		}
@@ -3910,10 +3910,10 @@ type Store interface {
 	// already. It distinguishes no run (nil, false) from an unnamed run (nil, true), including an
 	// ended run, and reads nothing for an unstarted place. It refuses a zero task identity.
 	LatestRunPullRequest(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (*RunPullRequest, bool, error)
-	// MergePullRequest is the own pull request of the task of issue that merges: the task of the
-	// plan at the issue's generation that merges (StoredPlan.MergingTask), or task "" where the
-	// issue has no plan rows at its generation; nil where that task has none, and where the plan
-	// holds no task that merges.
+	// MergePullRequest is the own pull request of the issue's merge: of the task of the plan at
+	// the issue's generation whose merge an issue-wide read takes (StoredPlan.LastMerge), or of
+	// task "" where the issue has no plan rows at its generation; nil where that task has none,
+	// and where no task of the plan merges.
 	MergePullRequest(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
 	// TaskPullRequests is each pull request of issue that is a task's, own or other, and each in
 	// the issue's repository that no task holds and the issue does not link, as a pull request of

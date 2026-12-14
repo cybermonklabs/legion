@@ -3143,10 +3143,10 @@ func PlanRefused(reasons []plan.Refusal) *Refusal {
 }
 
 // MergeMovedFromRunningTask is the reason a later version of the plan is refused when it moves the
-// merge away from task, the task that merges (the one task no task needs), while task runs or is
-// held: needers, in id order, are the tasks the version makes need it, so it would merge no more.
-// It started as the task that merges, and its line ends at its retro and its merge; its owner stops
-// it first, so it starts again on the plan that version gives.
+// merge away from task, a task whose work merges by itself (no task needs it), while task runs or
+// is held: needers, in id order, are the tasks the version makes need it, so it would merge no
+// more. It started as a task that merges, and its line ends at its retro and its merge; its owner
+// stops it first, so it starts again on the plan that version gives.
 func MergeMovedFromRunningTask(task string, needers []string) plan.Refusal {
 	named := "task " + needers[0]
 	if len(needers) > 1 {
@@ -3157,9 +3157,9 @@ func MergeMovedFromRunningTask(task string, needers []string) plan.Refusal {
 }
 
 // MergeMovedToPassedTask is the reason a later version of the plan is refused when it makes task,
-// a task that does not merge and whose own steps passed, the task that merges: no task of the
-// version needs it. Its line ended at its last step, which it passed, so nothing would take its
-// work to a merge; a task of the version that needs it keeps the merge where it is.
+// a task that does not merge and whose own steps passed, a task that merges by itself: no task of
+// the version needs it. Its line ended at its last step, which it passed, so nothing would take
+// its work to a merge; a task of the version that needs it keeps the merge where it is.
 func MergeMovedToPassedTask(task string) plan.Refusal {
 	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s passed its own steps as a task that does not merge, and this version makes it the task that merges, "+
 		"since no task needs it, so its work would never merge. Keep a task that needs it.", task)}

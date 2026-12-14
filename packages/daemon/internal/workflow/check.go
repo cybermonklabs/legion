@@ -68,12 +68,15 @@ func (e *Engine) checkRole() claim.Role { return e.cfg.ProductionCheckRole }
 // move into verifying wrote (keepMergeOfRun) or another merge of the run, which the read in
 // verifying and the end of a next change hand it (openChecksInVerifying), a merge of the run a
 // leave reads (mergesOfRun, through carriedMerge), or the later merge that carries a stacked merge
-// on (openStackedChecks).
+// on (openStackedChecks). task is the task whose own pull request made that merge, which the check
+// records: each task of a plan that merges by itself opens a check of its own merge, so the caller
+// names it from the pull request it holds. "" names none, and the check records the plan's task
+// whose merge the issue's close takes (mergingTask).
 // Each generation keeps one check per merge: a check that stands for the merge (checkStands) is
 // passed over. Other checks of this generation stay open; earlier runs' open checks close as not
 // run and keep their rows (closeEarlierChecks). The opening is truncated to Postgres's
 // microsecond precision. If that microsecond is occupied, take the next free one.
-func (e *Engine) openCheck(ctx context.Context, tx pgx.Tx, issue record.Issue, merge record.Merge, wake bool) error {
+func (e *Engine) openCheck(ctx context.Context, tx pgx.Tx, issue record.Issue, merge record.Merge, task string, wake bool) error {
 	checks, err := e.store.ProductionChecksOfIssue(ctx, tx, issue.Key)
 	if err != nil {
 		return err
@@ -109,9 +112,10 @@ func (e *Engine) openCheck(ctx context.Context, tx pgx.Tx, issue record.Issue, m
 			now = now.Add(time.Microsecond)
 		}
 	}
-	task, err := e.mergingTask(ctx, tx, issue)
-	if err != nil {
-		return err
+	if task == "" {
+		if task, err = e.mergingTask(ctx, tx, issue); err != nil {
+			return err
+		}
 	}
 	check := record.ProductionCheck{
 		Issue: issue.Key, Project: issue.Project, Tree: issue.Tree, Repo: merge.Repo, Number: merge.Number, MergeSHA: merge.SHA,
@@ -237,15 +241,16 @@ func checkGeneration(check record.ProductionCheck) uint64 {
 	return check.OpenedGeneration
 }
 
-// mergingTask is the task whose merge a production check of issue's run reads, which openCheck
-// records on the check and the leave reads before it opens one: the plan's task that merges
-// (record.StoredPlan.MergingTask), "" for a run with no plan rows, whose one task needs no name.
+// mergingTask is the plan's task whose merge the issue's close takes (record.StoredPlan.LastMerge):
+// the task a production check of issue's run records where its opener holds no pull request of
+// its own merge (openCheck), and the task the leave reads before it opens one. "" for a run with no
+// plan rows, whose one task needs no name.
 func (e *Engine) mergingTask(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
 		return "", err
 	}
-	task, _ := stored.MergingTask()
+	task, _ := stored.LastMerge()
 	return task, nil
 }
 

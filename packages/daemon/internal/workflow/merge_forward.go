@@ -1227,7 +1227,7 @@ func agentRun(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 	if run, ran, err := claimRun(ctx, store, tx, issue, factClaim(issue, role, token)); err != nil || ran {
 		return run.Ref.Task().String(), run, ran, err
 	}
-	merging, _ := stored.MergingTask()
+	merging, _ := stored.LastMerge()
 	return merging, record.Run{}, false, nil
 }
 

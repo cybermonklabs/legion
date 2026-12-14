@@ -926,13 +926,14 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 // stepAgents reserves both the stored claim's name and the plan's logical agent.
 type stepAgents struct{ claim, planned claim.Agent }
 
-// stepAgentsAt reads both names through PlaceAgents. No agent reserves an unstored walk,
-// a merge, or a step of the key owner.
+// stepAgentsAt reads both names through PlaceAgents. No agent reserves an unstored walk or a step
+// of the key owner. A merge reserves the merger's own claim, so where several tasks merge by
+// themselves their merges run one at a time on the issue's one merger.
 func stepAgentsAt(w Walk) (stepAgents, bool) {
 	step, ok := w.stepAt(w.Place)
 	planned, claimAgent := record.PlaceAgents(step, ok, w.endingRole(w.placePhase()))
 	agents := stepAgents{claim: claimAgent, planned: planned}
-	return agents, ok && agents.claim != ""
+	return agents, (ok || w.Stored && w.Place.Kind == record.PlaceMerge) && agents.claim != ""
 }
 
 // holds says whether step reserves either the same claim or the same nonempty plan name.

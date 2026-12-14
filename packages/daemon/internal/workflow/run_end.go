@@ -185,7 +185,7 @@ func (e *Engine) joinAgain(ctx context.Context, tx pgx.Tx, keys []string) error 
 		if stored == nil {
 			continue
 		}
-		merging, _ := stored.MergingTask()
+		merging := stored.Merging()
 		for _, row := range stored.Tasks {
 			if row.State != record.TaskRunning || row.StepWait != record.StepWaitJoin {
 				continue

@@ -810,6 +810,8 @@ func (e *Engine) openCheckAtRead(ctx context.Context, tx pgx.Tx, issue record.Is
 // (record.PullRequest.MergedIntoIssueBase), the snapshot of a task's own merge into the branch of
 // an issue above it among them, opens its check on the later merge that carried it on, or records
 // the branch it waits for, whose merge asks the read again (stackedCheckStep, openStackedChecks).
+// Each check records the task of the pull request whose merge it is (openCheck): the snapshot's
+// row's, each merge's own row's, and for a stacked merge the row that merged into the branch.
 // The read in verifying (openCheckAtRead) and the end of a next change with no
 // pull request (endChange) open the checks of an issue in verifying here. No check opens here while
 // this process's boot has still to take the links of the running issues (awaitsBoot): until then
@@ -822,12 +824,20 @@ func (e *Engine) openChecksInVerifying(ctx context.Context, tx pgx.Tx, issue rec
 	if err != nil {
 		return err
 	}
-	var merges []record.Merge
+	type opening struct {
+		merge record.Merge
+		task  string
+	}
+	var merges []opening
 	var stacked []*record.PullRequest
 	if snapshot != nil && snapshot.MergedIntoIssueBase {
 		stacked = append(stacked, snapshot)
 	} else {
-		merges = append(merges, issue.Merge)
+		var task string
+		if snapshot != nil {
+			task = snapshot.Task
+		}
+		merges = append(merges, opening{issue.Merge, task})
 	}
 	for _, pr := range runs {
 		switch {
@@ -836,7 +846,7 @@ func (e *Engine) openChecksInVerifying(ctx context.Context, tx pgx.Tx, issue rec
 		case pr.MergedIntoIssueBase:
 			stacked = append(stacked, pr)
 		default:
-			merges = append(merges, e.mergeOf(issue, *pr))
+			merges = append(merges, opening{e.mergeOf(issue, *pr), pr.Task})
 		}
 	}
 	for _, pr := range stacked {
@@ -854,11 +864,11 @@ func (e *Engine) openChecksInVerifying(ctx context.Context, tx pgx.Tx, issue rec
 				"issue", issue.Key, "pullRequest", pr.Number, "base", pr.Base, "defaultBranch", issue.DefaultBranch, "mergedAt", pr.MergedAt)
 		}
 		if check.Open {
-			merges = append(merges, e.carriedMerge(issue, *path.carrier))
+			merges = append(merges, opening{e.carriedMerge(issue, *path.carrier), pr.Task})
 		}
 	}
-	merges = slices.DeleteFunc(merges, func(merge record.Merge) bool {
-		return slices.ContainsFunc(checks, func(check record.ProductionCheck) bool { return e.checkStands(issue, check, merge) })
+	merges = slices.DeleteFunc(merges, func(open opening) bool {
+		return slices.ContainsFunc(checks, func(check record.ProductionCheck) bool { return e.checkStands(issue, check, open.merge) })
 	})
 	if len(merges) == 0 {
 		return nil
@@ -876,8 +886,8 @@ func (e *Engine) openChecksInVerifying(ctx context.Context, tx pgx.Tx, issue rec
 	if err != nil {
 		return err
 	}
-	for _, merge := range merges {
-		if err := e.openCheck(ctx, tx, issue, merge, treeLeft); err != nil {
+	for _, open := range merges {
+		if err := e.openCheck(ctx, tx, issue, open.merge, open.task, treeLeft); err != nil {
 			return err
 		}
 	}

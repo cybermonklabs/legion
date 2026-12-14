@@ -786,7 +786,7 @@ func (r *personHandoverRig) moveRecord(key string, to phase.Phase) {
 	}
 }
 
-// recordTaskAt moves the task of issue's run that merges (record.StoredPlan.MergingTask), the one
+// recordTaskAt moves the task of issue's run that merges (record.StoredPlan.SoleMerge), the one
 // task of the plans these proofs give, to the place that stands in issue.Phase, as the
 // workflow's own move does (workflow's moveTask), for a record a test writes in a phase by hand:
 // issues.phase and the task's place are two records of where the issue stands, and every later
@@ -801,7 +801,7 @@ func recordTaskAt(ctx context.Context, tx pgx.Tx, records record.Store, issue re
 	if err != nil || stored == nil {
 		return err
 	}
-	merging, _ := stored.MergingTask()
+	merging, _ := stored.SoleMerge()
 	task, ok := stored.TaskOf(merging)
 	if !ok {
 		return fmt.Errorf("the plan of %s at generation %d holds no one task that merges", issue.Key, issue.Generation)

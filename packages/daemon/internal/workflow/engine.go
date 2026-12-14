@@ -4201,8 +4201,9 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	snapshot := transitionSnapshot(w, at, pr)
 	// The merge's two rows are chosen by whether the close waits (closeWait): the predicate is read
 	// as at an entry into verifying now, so no read made before the merge counts, and a merge alone
-	// closes nothing (D4, "A merge is not sufficient by itself").
-	if trigger == TriggerPullRequestMerged {
+	// closes nothing (D4, "A merge is not sufficient by itself"). A merge that is not the issue's
+	// last (plan.MergeStep) takes the row into done, which ends its task alone.
+	if trigger == TriggerPullRequestMerged && takenMerge(s).Last {
 		view, err := e.closeWaitFrom(ctx, tx, issue, e.now())
 		if err != nil {
 			return err

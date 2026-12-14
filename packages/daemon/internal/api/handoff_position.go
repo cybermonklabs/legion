@@ -298,9 +298,8 @@ func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *recor
 		if task, ok := completingTask(stored, run, ran); !ok {
 			pos.noStep = true
 		} else {
-			merging, merges := stored.MergingTask()
 			pos.task, pos.taskID, pos.taskState, pos.branch, counts = task.Task, task.ID, task.State, task.BranchOf(key), task.Counts
-			pos.at, pos.steps, pos.merges = task.Place, stored.Steps[task.Task], merges && task.Task == merging
+			pos.at, pos.steps, pos.merges = task.Place, stored.Steps[task.Task], stored.Merges(task.Task)
 			// A completion is keyed and judged where its task stands, whatever the plan's
 			// count of tasks, by the rule the workflow reads its task's standing with
 			// (workflow's TaskScope.standing, over record.StandingOfTask), on the line that
@@ -327,13 +326,13 @@ func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *recor
 // completingTask is the task of stored whose step a completion is of. Where ran is true, it is the
 // task of run, the run the caller read for the completing claim (record.Store.RunOfClaim): that
 // claim's open run at the issue's generation, else its latest run there, which a completion reports
-// that arrives after its run ended or its task was stopped. Where ran is false, it is the task that
-// merges (record.StoredPlan.MergingTask). ok is false where that task is not a task of stored: the
-// completion is of no step of the plan.
+// that arrives after its run ended or its task was stopped. Where ran is false, it is the plan's
+// one task that merges (record.StoredPlan.SoleMerge). ok is false where that task is not a task of
+// stored: the completion is of no step of the plan.
 func completingTask(stored *record.StoredPlan, run record.Run, ran bool) (record.PlanTask, bool) {
 	id := run.Ref.Task().String()
 	if !ran {
-		id, _ = stored.MergingTask()
+		id, _ = stored.SoleMerge()
 	}
 	return stored.TaskOf(id)
 }

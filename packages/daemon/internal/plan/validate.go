@@ -97,11 +97,10 @@ const recordForm = "is not of the form [a-z][a-z0-9-]* with at most 32 character
 // reasons bounds each kind apart, so no kind of cause pushes another out of the answer.
 type cause int
 
-// The kinds, in the order the checks find them. Some give one reason in a plan at most (its tasks
-// that no task needs, its tasks that merge, no task block); the others give one for each item.
+// The kinds, in the order the checks find them. One gives one reason in a plan at most (no task
+// block); the others give one for each item.
 const (
-	manySinks cause = iota
-	manyMerges
+	neededMerges cause = iota
 	taskOwner
 	taskPartOf
 	taskIssue
@@ -136,8 +135,7 @@ const (
 
 // causeWords is each kind as the reason that counts the rest of it names it.
 var causeWords = [causes]string{
-	manySinks:              "plans of more than one task that no task needs",
-	manyMerges:             "plans in which more than one task merges",
+	neededMerges:           "tasks another task needs that say merges",
 	taskOwner:              "tasks that name owner",
 	taskPartOf:             "tasks that are a part of another task",
 	taskIssue:              "tasks that bind another issue's workflow",
@@ -806,40 +804,36 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 	panic(fmt.Sprintf("plan: task %d leads back to itself by no need inside its component", task))
 }
 
-// Supported refuses multiple sinks (Sinks), multiple merging tasks (Merging), task owners, parts
-// and bindings to another issue's workflow (Task.IssueRef), invalid owner keys, repeated roles
-// within a task, missing implementers where a step has the type implementation, steps that read a
-// pull request in a task that has none, a task with none that another task needs, and steps that
-// read a pull request before their implementer. It also refuses an implementation-type step after
-// the implementer, whose agent does that task's retro. Types come from RolesOf, including roles
-// the plan defines.
+// Supported refuses a task another task needs whose block says merges, task owners, parts and
+// bindings to another issue's workflow (Task.IssueRef), invalid owner keys, repeated roles within
+// a task, missing implementers where a step has the type implementation, steps that read a pull
+// request in a task that has none, a task with none that another task needs, and steps that read a
+// pull request before their implementer. It also refuses an implementation-type step after the
+// implementer, whose agent does that task's retro. Types come from RolesOf, including roles the
+// plan defines.
 //
 // Several tasks and their needs are supported: independent tasks run concurrently, and dependent
 // tasks start after their inputs pass their own steps, before attestation. A task with no
 // implementation-type step may omit the implementer, and its owner does its retro: Legion opens
 // the pull request of one that needs another, and one that needs none has no pull request, so it
-// pushes nothing a task that needs it could join. The one sink's work merges as the issue's.
+// pushes nothing a task that needs it could join. Each task of the top level that no task needs
+// merges by itself (Merging).
 //
 // Other keys name the agents of their steps (AgentOf). Steps may otherwise appear in any order.
 // A task with no steps uses the project's defaults, which pass these same checks.
 // Each kind of refusal is bounded by reasons.
 func Supported(p Plan, d Deployment) []Refusal {
 	var found reasons
-	if sinks := Sinks(p.Tasks); len(sinks) > 1 {
-		found.yet(manySinks, "", func() string {
-			return fmt.Sprintf("the plan has %d tasks that no task needs (%s), and this release allows only one such task.", len(sinks), listed(sinks))
-		})
-	}
-	if merging := Merging(p.Tasks); len(merging) > 1 {
-		found.yet(manyMerges, "", func() string {
-			return fmt.Sprintf("the plan has %d tasks that merge (%s), and this release merges one task of an issue.", len(merging), listed(merging))
-		})
+	neededBy := map[string][]string{}
+	for _, task := range p.Tasks {
+		for _, need := range task.Needs {
+			neededBy[need] = append(neededBy[need], task.ID)
+		}
 	}
 	roles := RolesOf(p, d)
-	needed := neededIDs(p.Tasks)
 	for _, task := range p.Tasks {
-		taskReasons(task, roles, &found)
-		if needed[task.ID] && task.NamesSteps() && len(task.Needs) == 0 && !slices.ContainsFunc(task.Steps, func(step Step) bool { return step.Role == "implementer" }) {
+		taskReasons(task, neededBy[task.ID], roles, &found)
+		if len(neededBy[task.ID]) > 0 && task.NamesSteps() && len(task.Needs) == 0 && !slices.ContainsFunc(task.Steps, func(step Step) bool { return step.Role == "implementer" }) {
 			found.yet(neededNoPullRequest, task.ID, func() string {
 				return fmt.Sprintf("task %s has no step implementer and needs no task, so it has no pull request, and a task that needs it has no work of it to join.", task.ID)
 			})
@@ -849,8 +843,19 @@ func Supported(p Plan, d Deployment) []Refusal {
 }
 
 // taskReasons adds Supported's causes in one task to found: its attributes first, then its steps
-// (stepReasons), each step's role as roles (RolesOf) answers it.
-func taskReasons(t Task, roles map[string]RoleDef, found *reasons) {
+// (stepReasons), each step's role as roles (RolesOf) answers it. neededBy is each task that needs
+// t. A task another task needs merges with that task in this release, so its own `merges` is
+// refused.
+func taskReasons(t Task, neededBy []string, roles map[string]RoleDef, found *reasons) {
+	if t.Merges && len(neededBy) > 0 {
+		found.yet(neededMerges, t.ID, func() string {
+			needers := slices.Compact(slices.Sorted(slices.Values(neededBy)))
+			if len(needers) == 1 {
+				return fmt.Sprintf("task %s says merges, and task %s needs it.", t.ID, needers[0])
+			}
+			return fmt.Sprintf("task %s says merges, and tasks %s need it.", t.ID, listed(needers))
+		})
+	}
 	if t.Owner != "" {
 		found.yet(taskOwner, t.ID, func() string { return fmt.Sprintf("task %s names owner.", t.ID) })
 	}

@@ -511,29 +511,56 @@ func (p *StoredPlan) TaskOf(id string) (PlanTask, bool) {
 	return p.Tasks[at], true
 }
 
-// MergingTask is the task of p whose work is the issue's that merges: the one task no task needs
-// (plan.Sinks), whatever the plan's count of tasks, and none (false) where the plan holds no task,
-// or more than one task no task needs, which plan.Supported refuses. It is the one rule by which
-// the record reads the task that merges: the read of an issue's merge pull request
-// (MergePullRequest), the task that takes the issue's branch before its start
-// (takesIssueBranch), the merge a clear saves (clearedMerge) and the line of each task (Line),
-// whose retro and merge are that task's alone (Running, and the workflow's walk of each task,
-// Walk.Merges).
-func (p *StoredPlan) MergingTask() (string, bool) {
-	tasks := make([]plan.Task, len(p.Tasks))
+// MergeState is p as the merge rule reads it (plan.MergeStep): each task's id, needs and `merges`,
+// and whether it finished, which PhaseAt reads as done: passed or done at its end, or left.
+func (p *StoredPlan) MergeState() plan.MergeState {
+	tasks := make([]plan.MergeTask, len(p.Tasks))
 	for i, row := range p.Tasks {
-		tasks[i] = plan.Task{ID: row.Task, Needs: row.Needs}
+		tasks[i] = plan.MergeTask{ID: row.Task, Needs: row.Needs, Merges: row.Merges,
+			Finished: row.State.StepsPassed() || row.State == TaskLeft}
 	}
-	if sinks := plan.Sinks(tasks); len(sinks) == 1 {
-		return sinks[0], true
+	return plan.MergeState{Tasks: tasks}
+}
+
+// Merging is the set of p's tasks whose work merges by itself (plan.MergeState.Merging): each
+// walks to its own retro and merge (Line, the workflow's Walk.Merges) and bases its pull request on
+// the default branch (BaseOf).
+func (p *StoredPlan) Merging() map[string]bool {
+	merging := map[string]bool{}
+	for _, id := range p.MergeState().Merging() {
+		merging[id] = true
+	}
+	return merging
+}
+
+// Merges says whether the work of p's task id merges by itself (Merging).
+func (p *StoredPlan) Merges(id string) bool {
+	return p.Merging()[id]
+}
+
+// LastMerge is the task of p whose merge an issue-wide read takes as the issue's
+// (plan.MergeState.LastMerge): the read of an issue's merge pull request (MergePullRequest), the
+// task a fact that names no task acts on (the workflow's mergingScope), and the issue's merge
+// wait. Its merge is the one the issue's close waits for once each other task that merges merged.
+func (p *StoredPlan) LastMerge() (string, bool) {
+	return p.MergeState().LastMerge()
+}
+
+// SoleMerge is p's one task whose work merges by itself, and none where no task or several do:
+// the task of a report of a claim that ran no step (api's completingTask, the daemon's
+// judgedTask), which a plan of several tasks that merge leaves to no task rather than to a guess.
+func (p *StoredPlan) SoleMerge() (string, bool) {
+	if merging := p.MergeState().Merging(); len(merging) == 1 {
+		return merging[0], true
 	}
 	return "", false
 }
 
 // BaseOf returns the base of a task's pull request: the default branch for a task with no needs,
-// the task that merges and a task with no step of the type implementation, the need's branch for a
-// task with one need, and the task's join branch (JoinBranchOf) for any other. A task the plan
-// does not hold, or a need of the task it does not hold, is an error naming it.
+// a task whose work merges by itself (Merges) and a task with no step of the type
+// implementation, the need's branch for a task with one need, and the task's join branch
+// (JoinBranchOf) for any other. A task the plan does not hold, or a need of the task it does not
+// hold, is an error naming it.
 func (p StoredPlan) BaseOf(issue Issue, id string) (string, error) {
 	task, ok := p.TaskOf(id)
 	if !ok {
@@ -549,9 +576,8 @@ func (p StoredPlan) BaseOf(issue Issue, id string) (string, error) {
 			first = need
 		}
 	}
-	merging, _ := p.MergingTask()
 	switch {
-	case len(task.Needs) == 0 || id == merging || !p.Implements(id):
+	case len(task.Needs) == 0 || p.Merges(id) || !p.Implements(id):
 		return issue.DefaultBranch, nil
 	case len(task.Needs) == 1:
 		return first.BranchOf(issue.Key), nil
@@ -607,7 +633,7 @@ func (p StoredPlan) TaskOfBranch(issue Issue, repo, branch string) (string, bool
 	if branch != claim.IssueBranch(issue.Key) {
 		return "", false
 	}
-	merging, merges := p.MergingTask()
+	merging := p.Merging()
 	var started, takes string
 	var starts int
 	for _, task := range p.Tasks {
@@ -616,7 +642,7 @@ func (p StoredPlan) TaskOfBranch(issue Issue, repo, branch string) (string, bool
 		}
 		if !task.unstarted() {
 			started, starts = task.Task, starts+1
-		} else if takesIssueBranch(task, merging, merges) {
+		} else if takesIssueBranch(task, merging) {
 			takes = task.Task
 		}
 	}
@@ -656,14 +682,14 @@ func inIssueRepository(issue Issue, repo string) bool {
 	return of == "" || strings.EqualFold(repo, of)
 }
 
-// takesIssueBranch says whether task, a task of a plan whose task that merges is merging (ok false
-// where it holds none, StoredPlan.MergingTask), takes the issue's own branch at its first start
-// before any other task can start: it is the task that merges and needs none, so it is the whole
-// of the issue's work and its first start is the generation's first, which AssignTaskBranch gives
-// the issue's branch. A plan whose task that merges needs another starts that other first, and
-// which of its tasks starts first is not known before then.
-func takesIssueBranch(task PlanTask, merging string, ok bool) bool {
-	return ok && merging == task.Task && len(task.Needs) == 0
+// takesIssueBranch says whether task, a task of a plan whose tasks that merge are merging
+// (StoredPlan.Merging), takes the issue's own branch at its first start before any other task can
+// start: it is the plan's one task that merges and needs none, so it is the whole of the issue's
+// work and its first start is the generation's first, which AssignTaskBranch gives the issue's
+// branch. Where that task needs another, that other starts first, and where several tasks merge,
+// any of them can; which task starts first is not known before then.
+func takesIssueBranch(task PlanTask, merging map[string]bool) bool {
+	return len(merging) == 1 && merging[task.Task] && len(task.Needs) == 0
 }
 
 // unstarted says whether t has not started its work: it waits, or a stop took it before its first
@@ -701,7 +727,7 @@ func (t *PlanTask) Block() plan.Task {
 
 // Line is the line of phases a task on steps walks (plan.Line): the phase each step's role runs
 // as (plan.RunsAs) in the steps' order, step for a role the deployment defines, then the retro and
-// the merge where the task merges (merges: it is its plan's task that merges, MergingTask). A run
+// the merge where the task merges (merges: its work merges by itself, StoredPlan.Merges). A run
 // whose row of run_retros holds retro_beside_merge false, or that has no such row, walks it to its
 // end. The line of the retro beside the merge, the steps then the merge alone, is the workflow's
 // (Walk.walkLine), its one reader: no reader here reads it otherwise, since PlaceOn answers the

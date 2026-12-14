@@ -765,7 +765,7 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 					t.Fatalf("%s phase after its merge into main = %s, want %s", child, merged.Phase, phase.Verifying)
 				}
 				factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-					return engine.openCheck(ctx, tx, merged, merged.Merge, false)
+					return engine.openCheck(ctx, tx, merged, merged.Merge, "", false)
 				})
 				earlier = productionCheck(t, pool, child)
 				if earlier == nil || !earlier.Open() || earlier.MergeSHA != "merge-41" || earlier.OpenedGeneration != issue.Generation {
@@ -1212,7 +1212,7 @@ func TestTheCheckOfARunThatLeftIsNotReadAsItsStackedMerge(t *testing.T) {
 				t.Fatalf("%s after its merge into main = %s with merge %+v, want verifying on merge-41", child, merged.Phase, merged.Merge)
 			}
 			factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				return engine.openCheck(ctx, tx, merged, merged.Merge, false)
+				return engine.openCheck(ctx, tx, merged, merged.Merge, "", false)
 			})
 			earlier := productionCheck(t, pool, child)
 			if earlier == nil || !earlier.Open() || earlier.MergeSHA != "merge-41" || earlier.OpenedGeneration != 1 {

@@ -1235,11 +1235,11 @@ type issueMergeWait struct {
 // that has stood longest, the smallest `headUpdatedAt`, because the wait an operator must act on
 // is the one a head has sat through, not the one the daemon last read.
 //
-// For an issue with tasks, each wait is paired with its merging task's pull request when that
-// task's MergeWait equals the issue's and its PullRequest is present. The merging task is the one
-// task no task needs (record.StoredPlan.MergingTask, plan.Sinks), chosen by its identity rather
-// than by head: two pull requests can share a head. Otherwise, for an issue with no plan rows or
-// one whose issue-level wait came from an earlier daemon, the wait is paired with the first pull
+// For an issue with tasks, each wait is paired with the pull request of a task whose work merges
+// by itself (plan.Merging) where that task's MergeWait equals the issue's and its PullRequest is
+// present, chosen by its identity rather than by head: two pull requests can share a head.
+// Otherwise, for an issue with no plan rows or one whose issue-level wait came from an earlier
+// daemon, the wait is paired with the first pull
 // request of the issue's set (api.Issue.PullRequests) at its head, then the issue's `pullRequest`
 // where no member matches.
 func mergeWaits(issues map[string]api.Issue) []issueMergeWait {
@@ -1253,13 +1253,11 @@ func mergeWaits(issues map[string]api.Issue) []issueMergeWait {
 					task := &issue.Tasks[i]
 					tasks[i] = plan.Task{ID: task.ID, Needs: task.Needs}
 				}
-				if sinks := plan.Sinks(tasks); len(sinks) == 1 {
-					for i := range issue.Tasks {
-						task := &issue.Tasks[i]
-						if task.ID == sinks[0] && task.PullRequest != nil && reflect.DeepEqual(task.MergeWait, issue.MergeWait) {
-							pull = task.PullRequest
-							break
-						}
+				for _, id := range plan.Merging(tasks) {
+					i := slices.IndexFunc(issue.Tasks, func(task api.TaskView) bool { return task.ID == id })
+					if task := &issue.Tasks[i]; task.PullRequest != nil && reflect.DeepEqual(task.MergeWait, issue.MergeWait) {
+						pull = task.PullRequest
+						break
 					}
 				}
 			}

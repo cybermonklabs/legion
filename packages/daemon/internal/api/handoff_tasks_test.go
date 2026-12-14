@@ -102,7 +102,7 @@ func seedTwoTasks(t *testing.T, h *harness, key string) {
 
 // seedReviewedTasks gives key, at generation 1, an owner's plan of two tasks: task a, `implementer
 // reviewer`, its steps implementer-2's and the reviewer's own claim's; and task m, which needs a and
-// so merges (record.StoredPlan.MergingTask), `implementer tester`, each step its role's own
+// so merges (record.StoredPlan.Merging), `implementer tester`, each step its role's own
 // claim's, and where mReviews `implementer tester reviewer`, its review reviewer-2's. a's review
 // asked for changes, which moved a back to its implementer's step at pass 1, where it runs, and m
 // waits for a.

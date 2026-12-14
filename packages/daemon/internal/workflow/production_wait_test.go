@@ -990,7 +990,7 @@ func TestOpenCheckOpensOneCheckForEachGenerationAndMerge(t *testing.T) {
 	open := func() {
 		t.Helper()
 		factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
-			return rig.engine.openCheck(ctx, tx, root, root.Merge, false)
+			return rig.engine.openCheck(ctx, tx, root, root.Merge, "", false)
 		})
 	}
 	open()

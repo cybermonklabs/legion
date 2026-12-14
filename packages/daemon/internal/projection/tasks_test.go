@@ -395,7 +395,7 @@ func TestAnIssueOfOneTaskServesItsTasksMergeWait(t *testing.T) {
 }
 
 // An issue whose plan holds several tasks serves the merge wait of its merging task, the one task
-// no task needs (record.StoredPlan.MergingTask), found by its id. LEGION-403's task m merges and
+// no task needs (record.StoredPlan.LastMerge), found by its id. LEGION-403's task m merges and
 // stands at its reviewer's step once task a's work is done. Its own pull request and the issue's
 // merge part (seedRunOwnedAndRanked): m's reviewer's run named #41, which is blocked under the
 // approval of its head, and the record ranks #42, which is clean, as the merge. The issue serves

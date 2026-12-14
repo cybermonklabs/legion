@@ -40,7 +40,7 @@ func twoMergeChecks(t *testing.T, phaseAt phase.Phase, status string) (*waitRig,
 	issue := rig.issue(waitRoot)
 	open := func(merge record.Merge) {
 		factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
-			return rig.engine.openCheck(ctx, tx, issue, merge, false)
+			return rig.engine.openCheck(ctx, tx, issue, merge, "", false)
 		})
 	}
 	open(record.Merge{Repo: waitRepo, Number: 41, SHA: waitRootMerge})
@@ -209,7 +209,7 @@ func TestEachRowOfACheckActsOnTheCheckItNames(t *testing.T) {
 				issue := rig.issue(waitRoot)
 				issue.Generation++
 				factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
-					return rig.engine.openCheck(ctx, tx, issue, record.Merge{Number: 43, SHA: "next", Repo: waitRepo}, false)
+					return rig.engine.openCheck(ctx, tx, issue, record.Merge{Number: 43, SHA: "next", Repo: waitRepo}, "", false)
 				})
 			}, closed},
 	} {
@@ -513,7 +513,7 @@ func TestAnOpenCheckWithNoGenerationIsOfNoEarlierRun(t *testing.T) {
 	rig.now = rig.now.Add(time.Hour)
 	issue := rig.issue(waitRoot)
 	factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
-		return rig.engine.openCheck(ctx, tx, issue, record.Merge{Repo: waitRepo, Number: 44, SHA: waitLaterMerge}, false)
+		return rig.engine.openCheck(ctx, tx, issue, record.Merge{Repo: waitRepo, Number: 44, SHA: waitLaterMerge}, "", false)
 	})
 	if got := readNamedCheck(t, rig, unbound); !got.Open() {
 		t.Fatalf("the check with no generation after a later merge's check opened = %+v, want it open: it is of no earlier run", got)

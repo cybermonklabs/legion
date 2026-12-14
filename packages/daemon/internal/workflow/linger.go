@@ -579,11 +579,12 @@ func (e *Engine) checkPathsAtClose(ctx context.Context, tx pgx.Tx, merges []*rec
 // issue's own first and then the set's in its order (pullRequestSet), and the row the issue's merge
 // snapshot names (snapshotRow), nil for none. A merge counts where GitHub made it in the run
 // (madeInRun), and a merge of another pull request of the set only where it is a merge of the
-// issue (record.IssueMerged) and is no other task's. Where none counts,
-// the merge the snapshot names, while the record holds its row merged, is the run's one merge
-// (heldSnapshotMerge), whose reader names the caller in its log line. Each merge it answers opens a
-// production check of its own (the leave, openChecksInVerifying), and the newest of them is the
-// merge snapshot (newestMergeOfRun).
+// issue (record.IssueMerged) and is no pull request of a task another task needs: the own merge of
+// each task whose work merges by itself (record.StoredPlan.Merging) counts as the issue's own does.
+// Where none counts, the merge the snapshot names, while the record holds its row merged, is the
+// run's one merge (heldSnapshotMerge), whose reader names the caller in its log line. Each merge it
+// answers opens a production check of its own (the leave, openChecksInVerifying), and the newest of
+// them is the merge snapshot (newestMergeOfRun).
 func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue, reader string) ([]*record.PullRequest, *record.PullRequest, error) {
 	own, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
 	if err != nil {
@@ -597,6 +598,14 @@ func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if err != nil {
 		return nil, nil, err
 	}
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return nil, nil, err
+	}
+	var merging map[string]bool
+	if stored != nil {
+		merging = stored.Merging()
+	}
 	snapshot := e.snapshotRow(issue, own, set)
 	var merges []*record.PullRequest
 	if own != nil && own.State == record.PullRequestMerged && madeInRun(own, true, issue, run) {
@@ -604,9 +613,10 @@ func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	}
 	for at := range set {
 		pr := &set[at]
-		otherTask := pr.Task != "" && (own == nil || pr.Task != own.Task)
+		ownMerge := merging[pr.Task] && pr.MergedAsOwn
+		otherTask := pr.Task != "" && (own == nil || pr.Task != own.Task) && !ownMerge
 		if !record.IssueMerged(pr) || otherTask || own != nil && e.samePullRequest(*own, *pr) ||
-			!madeInRun(pr, false, issue, run) {
+			!madeInRun(pr, ownMerge, issue, run) {
 			continue
 		}
 		merges = append(merges, pr)
@@ -753,7 +763,7 @@ func (e *Engine) openChecksIfMerged(ctx context.Context, tx pgx.Tx, issue record
 				return err
 			}
 		case path.carrier != nil:
-			if err := e.openCheck(ctx, tx, issue, e.carriedMerge(issue, *path.carrier), wake); err != nil {
+			if err := e.openCheck(ctx, tx, issue, e.carriedMerge(issue, *path.carrier), pr.Task, wake); err != nil {
 				return err
 			}
 		case e.checkRole() != "":
