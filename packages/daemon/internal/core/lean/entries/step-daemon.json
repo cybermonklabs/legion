@@ -19,6 +19,9 @@
   "lean": {
     "modules": [
       "Cores.Daemon.TableProofs",
+      "Cores.Daemon.Faults.NoticeDischarge",
+      "Cores.Daemon.Faults.AcceptInvalidOutcome",
+      "Cores.Core.OutcomeTests",
       "Cores.Daemon.TableWitnesses",
       "Cores.Daemon.TableWire",
       "Cores.Daemon.Faults.DropOnRestart",
@@ -52,6 +55,27 @@
       "Cores.Daemon.Faults.SessionsWaitNoUntil",
       "Cores.Daemon.Faults.SessionsMootByBlocked",
       "Cores.Daemon.SessionsWake",
+      "Cores.Daemon.Faults.SessionsWokenWithoutWake",
+      "Cores.Daemon.Faults.DeliveryReadyNoOpen",
+      "Cores.Daemon.SessionsTrace",
+      "Cores.Daemon.SessionsRequests",
+      "Cores.Daemon.SessionsWakePasses",
+      "Cores.Daemon.SessionsRuns",
+      "Cores.Daemon.SessionsWakeWitness",
+      "Cores.Daemon.Faults.SessionsDropWake",
+      "Cores.Daemon.Faults.SessionsNewestFirst",
+      "Cores.Daemon.Faults.SessionsWakeAsNotice",
+      "Cores.Daemon.Faults.SessionsDoubleWork",
+      "Cores.Daemon.Faults.SessionsPartialCommit",
+      "Cores.Daemon.SessionsRoutes",
+      "Cores.Daemon.Faults.SessionsDropOpen",
+      "Cores.Daemon.Faults.SessionsDoubleClose",
+      "Cores.Daemon.Faults.SessionsMootAsClose",
+      "Cores.Daemon.Faults.SessionsHiddenTableStep",
+      "Cores.Daemon.Faults.WaitPointToDelivery",
+      "Cores.Daemon.Faults.OwnerCheckBeforeDrain",
+      "Cores.Daemon.Faults.ForeignCheckAtPoint",
+      "Cores.Daemon.Faults.DoubleWaitPoint",
       "Cores.Daemon.Link"
     ],
     "archive": "Cores.Daemon.Link"
@@ -115,6 +139,16 @@
       "test": "TestLean_effects_emitted"
     },
     {
+      "name": "Daemon.notice_discharge",
+      "module": "Cores.Daemon.TableProofs",
+      "test": "TestLean_notice_discharge"
+    },
+    {
+      "name": "Daemon.notice_carried_ends",
+      "module": "Cores.Daemon.TableProofs",
+      "test": "TestLean_notice_carried_ends"
+    },
+    {
       "name": "Daemon.Witness.outageWrap_reached",
       "module": "Cores.Daemon.TableWitnesses",
       "test": "TestLean_outageWrap_reached"
@@ -163,9 +197,196 @@
       "name": "Daemon.Wake.ready_opens",
       "module": "Cores.Daemon.SessionsWake",
       "test": "TestLean_ready_opens"
+    },
+    {
+      "name": "Daemon.stepSessionsTraced_eq",
+      "module": "Cores.Daemon.SessionsTrace",
+      "test": "TestLean_stepSessionsTraced_eq"
+    },
+    {
+      "name": "Daemon.routed_requests",
+      "module": "Cores.Daemon.SessionsRequests",
+      "test": "TestLean_routed_requests"
+    },
+    {
+      "name": "Daemon.wake_passes",
+      "module": "Cores.Daemon.SessionsWakePasses",
+      "test": "TestLean_wake_passes"
+    },
+    {
+      "name": "Daemon.SessionsWakeWitness.wakePasses_reached",
+      "module": "Cores.Daemon.SessionsWakeWitness",
+      "test": "TestLean_wakePasses_reached"
+    },
+    {
+      "name": "Daemon.sessions_reach_of_routed",
+      "module": "Cores.Daemon.SessionsRoutes",
+      "test": "TestLean_sessions_reach_of_routed"
+    },
+    {
+      "name": "Daemon.routed_sessions_obligations",
+      "module": "Cores.Daemon.SessionsRoutes",
+      "test": "TestLean_routed_sessions_obligations"
+    },
+    {
+      "name": "Daemon.routed_work_points",
+      "module": "Cores.Daemon.SessionsRoutes",
+      "test": "TestLean_routed_work_points"
     }
   ],
   "faults": [
+    {
+      "id": "accept-invalid-close-outcome",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.AcceptInvalidOutcome",
+      "refutes": "Daemon.obligation_kept",
+      "witness": "Daemon.Faults.accept_invalid_outcome_breaks_kept",
+      "test": "TestLean_accept_invalid_outcome_breaks_kept"
+    },
+    {
+      "id": "notice-close-discharges",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.NoticeDischarge",
+      "refutes": "Daemon.notice_discharge",
+      "witness": "Daemon.Faults.close_breaks_notice_discharge",
+      "test": "TestLean_close_breaks_notice_discharge"
+    },
+    {
+      "id": "notice-publish-discharges",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.NoticeDischarge",
+      "refutes": "Daemon.notice_discharge",
+      "witness": "Daemon.Faults.publish_breaks_notice_discharge",
+      "test": "TestLean_publish_breaks_notice_discharge"
+    },
+    {
+      "id": "sessions-drop-open",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.SessionsDropOpen",
+      "refutes": "Daemon.routed_sessions_obligations",
+      "witness": "Daemon.Faults.SessionsDropOpen.refutes",
+      "test": "TestLean_drop_open_breaks_routed_sessions_obligations"
+    },
+    {
+      "id": "sessions-double-close",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.SessionsDoubleClose",
+      "refutes": "Daemon.routed_sessions_obligations",
+      "witness": "Daemon.Faults.SessionsDoubleClose.refutes",
+      "test": "TestLean_double_close_breaks_routed_sessions_obligations"
+    },
+    {
+      "id": "sessions-moot-as-close",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.SessionsMootAsClose",
+      "refutes": "Daemon.routed_sessions_obligations",
+      "witness": "Daemon.Faults.SessionsMootAsClose.refutes",
+      "test": "TestLean_moot_as_close_breaks_routed_sessions_obligations"
+    },
+    {
+      "id": "sessions-hidden-table-step",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.SessionsHiddenTableStep",
+      "refutes": "Daemon.routed_sessions_obligations",
+      "witness": "Daemon.Faults.SessionsHiddenTableStep.refutes",
+      "test": "TestLean_hidden_table_step_breaks_routed_sessions_obligations"
+    },
+    {
+      "id": "wait-point-to-delivery",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WaitPointToDelivery",
+      "refutes": "Daemon.routed_work_points",
+      "witness": "Daemon.Faults.WaitPointToDelivery.refutes",
+      "test": "TestLean_wait_point_to_delivery_breaks_routed_work_points"
+    },
+    {
+      "id": "owner-check-before-drain",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.OwnerCheckBeforeDrain",
+      "refutes": "Daemon.routed_work_points",
+      "witness": "Daemon.Faults.OwnerCheckBeforeDrain.refutes",
+      "test": "TestLean_owner_check_before_drain_breaks_routed_work_points"
+    },
+    {
+      "id": "foreign-check-at-point",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.ForeignCheckAtPoint",
+      "refutes": "Daemon.routed_work_points",
+      "witness": "Daemon.Faults.ForeignCheckAtPoint.refutes",
+      "test": "TestLean_foreign_check_at_point_breaks_routed_work_points"
+    },
+    {
+      "id": "double-wait-point",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.DoubleWaitPoint",
+      "refutes": "Daemon.routed_work_points",
+      "witness": "Daemon.Faults.DoubleWaitPoint.refutes",
+      "test": "TestLean_double_wait_point_breaks_routed_work_points"
+    },
+    {
+      "id": "sessions-woken-without-wake",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.SessionsWokenWithoutWake",
+      "refutes": "Daemon.Wake.wake_first",
+      "witness": "Daemon.Faults.SessionsWokenWithoutWake.refutes",
+      "test": "TestLean_woken_without_wake_breaks_wake_first"
+    },
+    {
+      "id": "delivery-ready-no-open",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.DeliveryReadyNoOpen",
+      "refutes": "Daemon.Wake.ready_opens",
+      "witness": "Daemon.Faults.DeliveryReadyNoOpen.refutes",
+      "test": "TestLean_ready_no_open_breaks_ready_opens"
+    },
+    {
+      "id": "sessions-drop-wake",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.SessionsDropWake",
+      "refutes": "Daemon.wake_passes",
+      "witness": "Daemon.Faults.SessionsDropWake.refutes",
+      "test": "TestLean_drop_wake_breaks_wake_passes"
+    },
+    {
+      "id": "sessions-drop-wake-routed",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.SessionsDropWake",
+      "refutes": "Daemon.routed_requests",
+      "witness": "Daemon.Faults.SessionsDropWake.refutes_routed",
+      "test": "TestLean_drop_wake_breaks_routed_requests"
+    },
+    {
+      "id": "sessions-newest-first",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.SessionsNewestFirst",
+      "refutes": "Daemon.routed_requests",
+      "witness": "Daemon.Faults.SessionsNewestFirst.refutes",
+      "test": "TestLean_newest_first_breaks_routed_requests"
+    },
+    {
+      "id": "sessions-wake-as-notice",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.SessionsWakeAsNotice",
+      "refutes": "Daemon.routed_requests",
+      "witness": "Daemon.Faults.SessionsWakeAsNotice.refutes",
+      "test": "TestLean_wake_as_notice_breaks_routed_requests"
+    },
+    {
+      "id": "sessions-double-work",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.SessionsDoubleWork",
+      "refutes": "Daemon.routed_requests",
+      "witness": "Daemon.Faults.SessionsDoubleWork.refutes",
+      "test": "TestLean_double_work_breaks_routed_requests"
+    },
+    {
+      "id": "sessions-partial-commit",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.SessionsPartialCommit",
+      "refutes": "Daemon.routed_requests",
+      "witness": "Daemon.Faults.SessionsPartialCommit.refutes",
+      "test": "TestLean_partial_commit_breaks_routed_requests"
+    },
     {
       "id": "sessions-wait-no-until",
       "kind": "lean",
