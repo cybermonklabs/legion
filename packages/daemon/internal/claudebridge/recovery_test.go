@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,22 +44,32 @@ func earlierHandover(t *testing.T, before, after []JournalRecord, change func(*J
 
 // C1 and B3: a restart hands a frame an earlier bridge left undecided over once more only on the
 // journal's positive witness that no model response reached Claude Code after the handover: a
-// capture_start of the capture the handover names, before it, and no response, output or
-// failed_write record after it. Without that witness the frame is undecided and owned, never
-// handed over again: the absence of a record proves nothing.
+// capture_start of the capture the handover names, before it, that names a Claude Code version
+// the coverage runs read and no listed setting, and no response, output or failed_write record
+// after it. Without that witness the frame is undecided and owned, never handed over again: the
+// absence of a record proves nothing.
 func TestARestartReplaysAFrameOnlyOnTheCapturesWitness(t *testing.T) {
-	start := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture"}
+	start := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
 	attempt := []JournalAttempt{{ID: "send", UUID: dispatchUUID}}
 	for _, row := range []struct {
 		name          string
 		before, after []JournalRecord
 		replay        bool
 		legacy        bool
+		logs          string
 	}{
 		{name: "capture started before it and no response after", before: []JournalRecord{start}, replay: true},
 		{name: "released legacy line", before: []JournalRecord{start}, replay: true, legacy: true},
 		{name: "no capture start", replay: false},
-		{name: "another capture's start", before: []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "another"}}},
+		{name: "another capture's start", before: []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "another", ClaudeVersion: fakeClaudeVersion}}},
+		{name: "the capture served a version the coverage runs did not read",
+			before: []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: "2.1.399"}},
+			logs:   "Claude Code 2.1.399 is not a version the coverage runs read"},
+		{name: "the capture served an unknown version", before: []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture"}},
+			logs: "the Claude Code version is unknown"},
+		{name: "the capture started under a listed setting", before: []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture",
+			ClaudeVersion: fakeClaudeVersion, Reason: "the bridge's environment sets CLAUDE_CODE_ENTRYPOINT=remote"}},
+			logs: "CLAUDE_CODE_ENTRYPOINT=remote"},
 		{name: "the capture started after it", after: []JournalRecord{start}},
 		{name: "a response after it", before: []JournalRecord{start},
 			after: []JournalRecord{{Kind: JournalResponse, CaptureID: "capture", Request: 1, Bytes: 2, Data: []byte("{}")}}},
@@ -99,6 +110,9 @@ func TestARestartReplaysAFrameOnlyOnTheCapturesWitness(t *testing.T) {
 			if r.journalHolds(JournalUndecided, dispatchUUID) == nil {
 				t.Fatal("the restart recorded no undecided mark")
 			}
+			if row.logs != "" {
+				r.logged(row.logs)
+			}
 		})
 	}
 }
@@ -111,7 +125,7 @@ func TestARestartReplaysAFrameOnlyOnTheCapturesWitness(t *testing.T) {
 // same holds after a Stop left it undecided. A read of the transcript that fails keeps the
 // delivery owed (B3).
 func TestARestartDecidesFromTheRestoredTranscript(t *testing.T) {
-	start := []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture"}}
+	start := []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}}
 	stopped := []JournalRecord{{Kind: JournalUndecided, ID: "send", UUID: dispatchUUID}}
 	merged := `{"type":"user","uuid":"` + otherUUID + `","promptId":"prompt","mergedSendUuids":["` + dispatchUUID + `"],"message":{"role":"user","content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]}}` + "\n"
 	for _, row := range []struct {
@@ -202,7 +216,7 @@ func (r *rig) journalAll(kind JournalKind, uuid string) []JournalRecord {
 // judges the attempt again. A failed read keeps it owed
 // (TestARestartAfterAFailedReadJudgesTheTakeAgain).
 func TestARestartTakesAnAttemptWhoseTakeTheJournalHolds(t *testing.T) {
-	start := []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture"}}
+	start := []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}}
 	take := JournalRecord{Kind: JournalTake, ID: "send", UUID: dispatchUUID, Evidence: JournalEvidenceEcho}
 	attempt := []JournalAttempt{{ID: "send", UUID: dispatchUUID}}
 	for _, row := range []struct {
@@ -286,7 +300,7 @@ func TestARestartTakesAnAttemptWhoseTakeTheJournalHolds(t *testing.T) {
 // later read could not overturn, so the next restart, whose read succeeds and shows the Send
 // absent under the capture's witness, hands the exact frame over once.
 func TestARestartAfterAFailedReadJudgesTheTakeAgain(t *testing.T) {
-	seed, line := earlierHandover(t, []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture"}},
+	seed, line := earlierHandover(t, []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}},
 		[]JournalRecord{{Kind: JournalTake, ID: "send", UUID: dispatchUUID, Evidence: JournalEvidenceEcho}}, nil)
 	first := restartRig(t, &journalFiles{}, nil, readAhead, seed, func(config string) {
 		// A directory where the transcript file goes fails every read of it.
@@ -377,7 +391,7 @@ func TestARestartJudgesAReplayByItsOwnHandover(t *testing.T) {
 				t.Fatal(err)
 			}
 			first := journalRig(t, &journalFiles{}, nil, append([]string{"ANTHROPIC_BASE_URL=" + upstream.URL}, readAhead...), []JournalRecord{
-				{Kind: JournalCaptureStart, CaptureID: "capture"},
+				{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion},
 				{Kind: JournalHandover, ID: "send", UUID: dispatchUUID, Message: "dispatch-send", Line: line, ReceiptRequired: true, CaptureID: "capture"},
 				{Kind: JournalTake, ID: "send", UUID: dispatchUUID, Evidence: JournalEvidenceEcho},
 			}, "-p", "--resume", sessionID)
@@ -422,23 +436,155 @@ func TestARestartJudgesAReplayByItsOwnHandover(t *testing.T) {
 	}
 }
 
-// A frame a stop cancelled before its interrupt, which Claude Code may have dropped unrun, is never
-// handed over again, though its context is lost whole under the capture's witness: the stop meant
-// it not to run, and it stays undecided and owned.
-func TestARestartNeverHandsAStopsTargetOverAgain(t *testing.T) {
-	seed, _ := earlierHandover(t, []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture"}},
-		[]JournalRecord{{Kind: JournalStopTarget, ID: "send", UUID: dispatchUUID, Message: "dispatch-send", Reason: "the stop's words"}}, nil)
-	r := journalRig(t, &journalFiles{}, nil, readAhead, seed, "-p", "--resume", sessionID)
-	inbox := r.dialInbox()
-	inbox.writeLine(marked("send", dispatchUUID, sendScript))
-	inbox.undecidedAnswer("send")
-	r.logged("a stop cancelled it before its interrupt")
-	r.quiet()
-	if n := r.writes(dispatchUUID); n != 0 {
-		t.Fatalf("a stop's target was handed over %d times; the bridge logged:\n%s", n, r.log)
+// A person's Send a stop targeted meaning to withdraw it (a stop_target that names its message)
+// gets an outcome that ends it and is never handed over again. With no take in the journal, no
+// row in a transcript that reads, and the capture's witness that its turn reached no model (the
+// capture's start before its handover, a version the coverage runs read, no response, output or
+// failed write after it, no subagent row written since), it gets the stop's withdrawal late, with
+// the stop's words: its lines are answered withdrawn, and the current plugin posts the stop's reply
+// itself, so the bridge posts none; for a claude-envoy 7.3.0 line the bridge posts that client's
+// reply. Without that witness, the capture off among such cases, it is undecided and owned. A row
+// with no take is taken. A take is taken with its turn incomplete, its rows kept or lost alike:
+// the head does not hand a stopped instruction over again, though with its rows lost that falls
+// short of recovery by replay until the parent decides. A read that fails keeps it owed. An
+// agent's message in the stop's turn, whose target names no message, is never withdrawn and is
+// decided by its own evidence: with no take, no row and the capture's witness, it is handed over
+// once more, once.
+func TestARestartEndsAFrameAStopTargeted(t *testing.T) {
+	const reason = "withdrawn by a stop of turn turn-1"
+	start := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
+	target := JournalRecord{Kind: JournalStopTarget, ID: "send", UUID: dispatchUUID, Message: "dispatch-send", Reason: reason}
+	take := JournalRecord{Kind: JournalTake, ID: "send", UUID: dispatchUUID, Evidence: JournalEvidenceEcho}
+	response := JournalRecord{Kind: JournalResponse, CaptureID: "capture", Request: 1, Bytes: 2, Data: []byte("{}")}
+	output := JournalRecord{Kind: JournalOutput, Handovers: []JournalAttempt{{ID: "send", UUID: dispatchUUID}}, MessageID: "assistant-one"}
+	kept := func(config string) {
+		writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), nativeRow(dispatchUUID))
 	}
-	if r.journalHolds(JournalUndecided, dispatchUUID) == nil {
-		t.Fatal("the restart recorded no undecided mark")
+	unreadable := func(config string) {
+		// A directory where the transcript file goes fails every read of it.
+		if err := os.MkdirAll(filepath.Join(config, "projects", "unreadable", sessionID+".jsonl"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, row := range []struct {
+		name       string
+		before     []JournalRecord
+		after      []JournalRecord
+		prepare    func(config string)
+		agent      bool
+		captureOff bool
+		outcome    string
+		incomplete bool
+		why        string
+	}{
+		{name: "no take, the transcript without it", before: []JournalRecord{start}, after: []JournalRecord{target}, outcome: recoveredWithdrawn},
+		{name: "no take, the capture off", captureOff: true, after: []JournalRecord{target}, outcome: recoveredUndecided,
+			why: "a stop targeted it, and its absence proves no withdrawal without the capture's witness: its handover names no capture"},
+		{name: "no take and no start of its capture", after: []JournalRecord{target}, outcome: recoveredUndecided,
+			why: "a stop targeted it, and its absence proves no withdrawal without the capture's witness: the journal holds no start of capture capture before its handover"},
+		{name: "no take, a version the coverage runs did not read", outcome: recoveredUndecided, after: []JournalRecord{target},
+			before: []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: "2.1.399"}},
+			why:    "a stop targeted it, and its absence proves no withdrawal without the capture's witness: capture capture served a Claude Code whose every model call it is not known to see"},
+		{name: "no take, a subagent row written after its handover", before: []JournalRecord{start}, after: []JournalRecord{target}, outcome: recoveredUndecided,
+			prepare: func(config string) {
+				writeRestored(t, sidechainFile(config), sidechainRows(time.Now().Add(time.Minute)))
+			},
+			why: "a stop targeted it, and its absence proves no withdrawal without the capture's witness: a sidechain file of the session holds a row written at or after its handover"},
+		{name: "no take, a response of its capture after its handover", before: []JournalRecord{start}, after: []JournalRecord{response, target},
+			outcome: recoveredUndecided, why: "the journal holds output, a failed write or a model response of its capture after its handover"},
+		{name: "no take, output of its turn", after: []JournalRecord{output, target},
+			outcome: recoveredUndecided, why: "the journal holds output, a failed write or a model response of its capture after its handover"},
+		{name: "no take, its row in the transcript", before: []JournalRecord{start}, after: []JournalRecord{target}, prepare: kept, outcome: recoveredTaken},
+		{name: "its take and its rows", before: []JournalRecord{start}, after: []JournalRecord{take, target}, prepare: kept, outcome: recoveredTaken, incomplete: true},
+		{name: "its take, its rows lost", before: []JournalRecord{start}, after: []JournalRecord{take, target}, outcome: recoveredTaken, incomplete: true},
+		{name: "an unreadable transcript", before: []JournalRecord{start}, after: []JournalRecord{target}, prepare: unreadable, outcome: recoveredOwed},
+		{name: "an agent's message", before: []JournalRecord{start}, agent: true, outcome: recoveredReplayed,
+			after: []JournalRecord{{Kind: JournalStopTarget, ID: "send", UUID: dispatchUUID, Reason: reason}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			seed, line := earlierHandover(t, row.before, row.after, func(h *JournalRecord) {
+				if row.agent {
+					h.Message = ""
+				}
+				if row.captureOff {
+					h.CaptureID = ""
+				}
+			})
+			held := &fakeHeld{}
+			r := heldRig(t, held, &journalFiles{}, nil, seed, row.prepare)
+			writes := 0
+			switch row.outcome {
+			case recoveredWithdrawn:
+				inbox := r.dialInbox()
+				inbox.writeLine(marked("send", dispatchUUID, sendScript))
+				inbox.withdrawnAnswer("send")
+				if record := r.journalHolds(JournalWithdrawn, dispatchUUID); record == nil || record.Message != "dispatch-send" || record.Reason != reason {
+					t.Fatalf("the restart recorded no withdrawal of the Send with the stop's words: %+v", record)
+				}
+			case recoveredTaken:
+				inbox := r.dialInbox()
+				inbox.writeLine(marked("send", dispatchUUID, sendScript))
+				if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
+					t.Fatalf("answer = %+v, want taken; the bridge logged:\n%s", got, r.log)
+				}
+				if row.incomplete {
+					r.logged("with its turn incomplete")
+					r.logged("a stop targeted it")
+				}
+				if record := r.journalHolds(JournalDecided, dispatchUUID); record == nil || record.Outcome != JournalOutcomeTaken {
+					t.Fatalf("the restart recorded no taken decision: %+v", record)
+				}
+			case recoveredOwed:
+				inbox := r.dialInbox()
+				inbox.writeLine(marked("send", dispatchUUID, sendScript))
+				inbox.refusedAs("send", codeTranscriptUnread)
+				r.waitFor("the owed mark", func() bool { return r.journalHolds(JournalOwed, dispatchUUID) != nil })
+			case recoveredUndecided:
+				inbox := r.dialInbox()
+				inbox.writeLine(marked("send", dispatchUUID, sendScript))
+				inbox.undecidedAnswer("send")
+				r.logged(row.why)
+				r.waitFor("the undecided mark", func() bool { return r.journalHolds(JournalUndecided, dispatchUUID) != nil })
+			case recoveredReplayed:
+				writes = 1
+				r.waitFor("the agent's message handed over once more", func() bool { return r.writes(dispatchUUID) == 1 })
+				r.stepEnds()
+				if !strings.Contains(r.recorded(), "in "+string(bytes.TrimRight(line, "\n"))) {
+					t.Fatalf("Claude Code did not read the exact recorded line:\n%s", r.recorded())
+				}
+			}
+			r.quiet()
+			if n := r.writes(dispatchUUID); n != writes {
+				t.Fatalf("the frame was handed over %d times, want %d; the bridge logged:\n%s", n, writes, r.log)
+			}
+			if row.outcome != recoveredWithdrawn {
+				if record := r.journalHolds(JournalWithdrawn, dispatchUUID); record != nil {
+					t.Fatalf("the restart withdrew a frame it should not: %+v", record)
+				}
+			}
+			if slices.ContainsFunc(held.taken(), func(c heldCall) bool { return c.method == "WithdrawalReply" }) {
+				t.Fatalf("the bridge posted a withdrawal reply for a line the current plugin answers itself: %+v", held.taken())
+			}
+		})
+	}
+}
+
+// A claude-envoy 7.3.0 line a stop targeted meaning to withdraw it, with no take, no row and
+// nothing after its handover, gets the stop's withdrawal late, and since that client posts no
+// reply of a withdrawal no stop's answer named, the bridge posts its reply with the stop's words.
+func TestARestartWithdrawsAnOlderClientsStoppedLineAndRepliesForIt(t *testing.T) {
+	const reason = "withdrawn by a stop of turn turn-1"
+	handover, _ := legacyHandover(t, releasedCardMessage, sendScript)
+	held := &fakeHeld{}
+	r := heldRig(t, held, &journalFiles{}, nil, []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}, handover,
+		{Kind: JournalStopTarget, ID: handover.ID, UUID: handover.UUID, Message: releasedCardMessage, Reason: reason}}, nil)
+	r.reported(held, heldCall{method: "WithdrawalReply", message: releasedCardMessage, why: reason})
+	if record := r.journalHolds(JournalWithdrawn, handover.UUID); record == nil || record.Message != releasedCardMessage || record.Reason != reason {
+		t.Fatalf("the restart recorded no withdrawal of the Send with the stop's words: %+v", record)
+	}
+	r.quiet()
+	if n := r.writes(releasedCardMessage); n != 0 {
+		t.Fatalf("the stopped 7.3.0 line was handed over %d times", n)
 	}
 }
 
@@ -463,7 +609,7 @@ func TestAStartUpResponseOfTheRestartedCaptureBarsNoReplay(t *testing.T) {
 		}
 		return nil, &fs.PathError{Op: "open", Path: path, Err: fs.ErrPermission}
 	}
-	seed, line := earlierHandover(t, []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture"}},
+	seed, line := earlierHandover(t, []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}},
 		[]JournalRecord{{Kind: JournalTake, ID: "send", UUID: dispatchUUID, Evidence: JournalEvidenceEcho}},
 		func(h *JournalRecord) { h.ClaudePID, h.ClaudeStart = pid, "boot:1" })
 	r := startRigWith(t, append([]string{"ANTHROPIC_BASE_URL=" + upstream.URL}, readAhead...), nil, func(cfg *Config) {
@@ -512,7 +658,7 @@ func TestAStartUpResponseOfTheRestartedCaptureBarsNoReplay(t *testing.T) {
 // one written before the handover bars nothing. A subagent file, or the subagents directory, that
 // cannot be read fails the whole read, which keeps the frame owed.
 func TestARestartReadsTheSessionsSidechainFiles(t *testing.T) {
-	start := []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture"}}
+	start := []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}}
 	earlier := time.Now().Add(-time.Minute).UTC().Format("2006-01-02T15:04:05.000Z")
 	mainFile := func(rows string) func(string) {
 		return func(config string) {
@@ -1784,7 +1930,7 @@ func TestANoticeOfAnUndecidedReleasedSendIsSettledAndTheSendArrivesOnce(t *testi
 // transcript holds it decides it taken and answers the card so. None of the card's refusals counts
 // toward the Send's give-up.
 func TestAReleasedCardOfAnUndecidedOwedOrReplayedSendIsRefused(t *testing.T) {
-	start := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture"}
+	start := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
 	unreadable := func(config string) {
 		if err := os.MkdirAll(filepath.Join(config, "projects", "unreadable", sessionID+".jsonl"), 0o700); err != nil {
 			t.Fatal(err)

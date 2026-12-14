@@ -298,7 +298,7 @@ func TestARestartClearsHeldStatesAndRunClosesTheReporter(t *testing.T) {
 // once more until its take is durable, undecided_input for one the restart leaves undecided or
 // owed, which is itself the input Claude Code has not decided.
 func TestARestartReportsEachUnsettledSendHeld(t *testing.T) {
-	start := []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture"}}
+	start := []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}}
 	unreadable := func(config string) {
 		if err := os.MkdirAll(filepath.Join(config, "projects", "unreadable", sessionID+".jsonl"), 0o700); err != nil {
 			t.Fatal(err)
@@ -648,13 +648,13 @@ func TestARestartCountsUnresolvedAgentFramesWithoutAttemptReports(t *testing.T) 
 		taken   bool
 	}{
 		{name: "undecided", reason: HeldUndecidedInput},
-		{name: "owed", before: []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture"}}, reason: HeldUndecidedInput,
+		{name: "owed", before: []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}}, reason: HeldUndecidedInput,
 			prepare: func(config string) {
 				if err := os.MkdirAll(filepath.Join(config, "projects", "unreadable", sessionID+".jsonl"), 0o700); err != nil {
 					t.Fatal(err)
 				}
 			}},
-		{name: "replayed", before: []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture"}}, reason: HeldRecordUnsaved},
+		{name: "replayed", before: []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}}, reason: HeldRecordUnsaved},
 		{name: "durably taken", taken: true},
 		{name: "transcript taken", reason: HeldRecordUnsaved, prepare: func(config string) {
 			writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), nativeRow(exactUUID)+nativeRow(otherUUID))
