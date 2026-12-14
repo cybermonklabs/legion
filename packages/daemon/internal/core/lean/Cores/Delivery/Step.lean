@@ -969,37 +969,42 @@ def St.relaunchRecord (st : St) (agent : String) : St × Bool :=
   let st := st.addTask u
   (st.openDeliver id, true)
 
-/-- `send`: the next step of the session's lowest queued task, when the session may be sent to. -/
+/-- The first element `p` takes, with its index in the list from `i`. -/
+def firstIdx (p : α → Bool) : List α → Nat → Option (Nat × α)
+  | [], _ => none
+  | y :: ys, i => if p y then some (i, y) else firstIdx p ys (i + 1)
+
+/-- `send`: the next step of the session's lowest queued task, when the session may be sent to. The
+task is the one at the index the Go's loop finds (`ui`), so a task of another agent that carries
+the same id is never the one written. -/
 def St.send (st : St) (agent : String) : St × Bool :=
   let x := st.sess agent
   if !x.facts.sendable || !x.up || x.launch != x.facts.launch || x.activity != ActivityIdle then (st, false) else
   let mine := st.s.tasks.filter (·.agent == agent)
   if mine.any beyondQueued then (st, false) else
-  match mine.find? (fun u => u.withdrawn == "" && (u.sendAt == 0 || u.sendAt <= st.s.now)) with
+  let due := fun (u : Task) => u.agent == agent && u.withdrawn == "" && (u.sendAt == 0 || u.sendAt <= st.s.now)
+  match firstIdx due st.s.tasks 0 with
   | none => (st, false)
-  | some u0 =>
-    let st := if u0.inv.id == 0 then
-        st.onTask u0.id fun v => { v with inv := { (default : Invocation) with
-          id := v.sends + 1, lastSend := v.sends, launch := x.launch } }
-      else st
-    match st.taskOfID u0.id with
-    | none => (st, false)
-    | some u =>
-      if !u.inv.rendered then
-        let (st, id) := st.emitAwaited (renderEffect ⟨u.agent, u.id, u.inv.id⟩)
-        (st.onTask u.id fun v => { v with effect := id, phase := TaskRendering }, true)
-      else if (u.assignment.startAt || u.assignment.adopts) && !u.inv.prepared then
-        let (st, id) := st.emitAwaited (prepareEffect ⟨u.agent, x.launch, u.id, u.inv.id⟩)
-        (st.onTask u.id fun v => { v with effect := id, phase := TaskPreparing }, true)
-      else
-        let sends := u.sends + 1
-        let p : Prompt := ⟨u.agent, x.launch, u.id, u.inv.id, sends, u.inv.digest, u.interrupted, u.note,
-          x.endToTell, x.endOOM, x.abandoned⟩
-        let (st, id) := st.emitAwaited (promptEffect p)
-        let set := fun (v : Task) => { v with
-          sends := sends, inv := { v.inv with lastSend := sends }, effect := id,
-          phase := TaskPrompting, doubt := false }
-        (st.onTask u.id set, true)
+  | some (i, u0) =>
+    let u := if u0.inv.id == 0 then
+        { u0 with inv := { (default : Invocation) with id := u0.sends + 1, lastSend := u0.sends, launch := x.launch } }
+      else u0
+    let write := fun (st : St) (v : Task) => st.setTasks (modifyIdx i (fun _ => v) st.s.tasks)
+    if !u.inv.rendered then
+      let (st, id) := st.emitAwaited (renderEffect ⟨u.agent, u.id, u.inv.id⟩)
+      (write st { u with effect := id, phase := TaskRendering }, true)
+    else if (u.assignment.startAt || u.assignment.adopts) && !u.inv.prepared then
+      let (st, id) := st.emitAwaited (prepareEffect ⟨u.agent, x.launch, u.id, u.inv.id⟩)
+      (write st { u with effect := id, phase := TaskPreparing }, true)
+    else
+      let sends := u.sends + 1
+      let p : Prompt := ⟨u.agent, x.launch, u.id, u.inv.id, sends, u.inv.digest, u.interrupted, u.note,
+        x.endToTell, x.endOOM, x.abandoned⟩
+      let (st, id) := st.emitAwaited (promptEffect p)
+      let v : Task := { u with
+        sends := sends, inv := { u.inv with lastSend := sends }, effect := id,
+        phase := TaskPrompting, doubt := false }
+      (write st v, true)
 
 /-- The attempt of a publishing notice whose recipient no longer takes it. -/
 def St.voidPublishing (st : St) (i : Nat) (n : Notice) : St × Bool :=
