@@ -20,6 +20,7 @@ import {
   pageGuideLineBg,
   pageInkBg,
   pageInkBorder,
+  pageMarkBg,
   pagePaperBg,
   pageWaitingBg,
 } from "../../../theme/classes";
@@ -45,9 +46,9 @@ import type {
 } from "./plan-order";
 
 /**
- * The Gantt chart (dispatch://INFRA-5519 R2 to R5, R7, R8): the one component that draws rows of
- * the chart's own type (`GanttRow`) on one time axis, as `planChart` (`plan-order.ts`) lays them
- * out. The Plan view draws the plan's tasks with it (`PlanFilterBody.tsx`). Its caller hands it
+ * The Gantt chart draws rows of its own type (`GanttRow`) on one time axis, as `planChart`
+ * (`plan-order.ts`) lays them out.
+ * The Plan view draws the plan's tasks with it (`PlanFilterBody.tsx`). Its caller hands it
  * the words of each row (`renderLabel`, `renderFacts`, `renderCycle` and `third`), the handlers
  * of a row's focus and Enter (`onFocusRow`, `onEnterRow`), the landing on the row the address
  * names (`land`, `onLand`), and two hooks: `placeRow`, which each row calls to place itself on
@@ -105,9 +106,9 @@ import type {
  *
  * At 761 px and above each group is a column of the chart (`CHART_COLUMNS`). At 760 px and below
  * the head row and the arrows are not drawn, and each row is one card on which its groups wrap:
- * from the top, the label on a line of its own, the track on the line under it with its shapes,
- * the now line and the due mark, and then one line that holds the facts and the third column,
- * whose entries wrap inside it where they must.
+ * from the top, the label on a line of its own, the track with its shapes and time marks, and then
+ * one line that holds the facts and the third column, whose entries wrap inside it where they
+ * must. Due words have their own band in the track so neither bar can cover them.
  */
 
 /** The most ticks the axis allows on a column `width` px wide: one for each 48 px of it, and
@@ -564,6 +565,17 @@ export function GanttChart({
   ]);
 
   const { axis, due, now } = layout;
+  const dueDate = useMemo(
+    () =>
+      due === undefined
+        ? undefined
+        : new Intl.DateTimeFormat(undefined, {
+            day: "numeric",
+            month: "short",
+            timeZone,
+          }).format(due - 1),
+    [due, timeZone]
+  );
   return (
     <div
       className={`relative min-w-0 rounded-[10px] border pb-2 max-[761px]:rounded-none max-[761px]:border-0 max-[761px]:pb-0 ${pageLineBorder} ${pagePaperBg}`}
@@ -607,6 +619,7 @@ export function GanttChart({
               bars={place.line}
               columns={columns}
               due={due}
+              dueDate={dueDate}
               focused={focused === place.key}
               key={place.key}
               marks={rowMarks(place.stands)}
@@ -705,7 +718,7 @@ const AxisHead = memo(function AxisHead({
       }),
     [timeZone]
   );
-  const words = "absolute pr-1 text-[11px] leading-4 whitespace-nowrap";
+  const words = `absolute z-10 pr-1 text-[11px] leading-4 whitespace-nowrap ${pagePaperBg}`;
   return (
     <span className="absolute inset-0 block">
       <AxisGrid axis={axis} />
@@ -808,16 +821,20 @@ function CycleRow({
   );
 }
 
-/** A row's now line and due mark, across its track at every width. */
+/** A row's now line and due mark across its track; at 760 px and below, where no head row names
+ *  the due mark, its words stand in a band of their own under the bars, so no bar covers them. */
 function TimeMarks({
   axis,
   due,
+  dueDate,
   now,
 }: {
   axis: GanttAxis;
   due: number | undefined;
+  dueDate: string | undefined;
   now: number;
 }): ReactNode {
+  const duePosition = due === undefined ? 0 : placeOn(axis, due);
   return (
     <>
       <i
@@ -828,13 +845,31 @@ function TimeMarks({
         style={lineStyle(axis, now)}
       />
       {due === undefined ? null : (
-        <i
-          aria-hidden="true"
-          className={`absolute inset-y-0 w-0 border-l border-dashed ${pageInkBorder}`}
-          data-at={iso(due)}
-          data-plan-due=""
-          style={lineStyle(axis, due)}
-        />
+        <>
+          <i
+            aria-hidden="true"
+            className={`absolute inset-y-0 w-0 border-l border-dashed ${pageInkBorder}`}
+            data-at={iso(due)}
+            data-plan-due=""
+            style={lineStyle(axis, due)}
+          />
+          <span
+            className={`relative hidden pt-7 pb-0.5 text-[11px] leading-4 ${pageInkText} max-[761px]:grid`}
+            style={{ gridTemplateColumns: `${duePosition}% minmax(0, 1fr)` }}
+          >
+            <span
+              className={`min-w-0 max-w-full font-semibold break-words ${pageMarkBg}`}
+              data-at={iso(due)}
+              data-plan-due-label=""
+              style={{
+                gridColumn: duePosition < 50 ? 2 : 1,
+                justifySelf: duePosition < 50 ? "start" : "end",
+              }}
+            >
+              <span {...pageChrome}>{PLAN_WORDS.due}</span> <span {...authorText}>{dueDate}</span>
+            </span>
+          </span>
+        </>
       )}
     </>
   );
@@ -873,10 +908,9 @@ function Reason({
  * and the third column. Each part is drawn once, in the order the row's name reads them: the card
  * is a wrapping flex box, the columns' own boxes give their parts to it (`display: contents`),
  * and the label and the track each take a line of their own ahead of the rest (`order`), so the
- * track, whose shapes say nothing to a screen reader, is the one part drawn out of the document's
- * order. The track stands 8 px under the label and over the line under it: 3 px of its own
- * margin and the card's 5 px between two lines, which is also what parts the facts' lines where
- * they wrap.
+ * track is the one part drawn out of the document's order. It stands 8 px under the label and over
+ * the line under it: 3 px of its own margin and the card's 5 px between two lines, which also
+ * separates the facts' lines where they wrap.
  *
  * A focus inside the row, on one of its links as well as on the row, takes the focus for it
  * (`GanttChart`). The focused row places itself on screen, clear of the band that stays at the
@@ -887,6 +921,7 @@ function BarRow({
   bars,
   columns,
   due,
+  dueDate,
   focused,
   marks,
   now,
@@ -902,6 +937,7 @@ function BarRow({
   bars: GanttBars;
   columns: string;
   due: number | undefined;
+  dueDate: string | undefined;
   focused: boolean;
   marks: Readonly<Record<string, string>>;
   now: number;
@@ -949,7 +985,7 @@ function BarRow({
         </p>
       </div>
       <div
-        className="relative h-[54px] min-w-0 max-[761px]:-order-1 max-[761px]:my-[3px] max-[761px]:h-7 max-[761px]:basis-full max-[761px]:rounded-[5px] max-[761px]:bg-page-mark"
+        className="relative h-[54px] min-w-0 max-[761px]:-order-1 max-[761px]:my-[3px] max-[761px]:h-auto max-[761px]:min-h-7 max-[761px]:basis-full max-[761px]:rounded-[5px] max-[761px]:bg-page-mark"
         data-plan-track=""
       >
         <AxisGrid axis={axis} />
@@ -986,11 +1022,16 @@ function BarRow({
         {reason === undefined ? null : (
           <span
             className={`absolute top-3 right-0 left-0 block truncate px-1.5 text-xs leading-4 ${pageMutedText} max-[761px]:top-0`}
+            data-plan-track-reason=""
           >
-            <Reason bars={bars} renderLabel={renderLabel} waitsOn={waitsOn} />
+            <span
+              className={`relative z-10 ${focused ? "bg-page-step-tint" : pagePaperBg} max-[761px]:bg-page-mark`}
+            >
+              <Reason bars={bars} renderLabel={renderLabel} waitsOn={waitsOn} />
+            </span>
           </span>
         )}
-        <TimeMarks axis={axis} due={due} now={now} />
+        <TimeMarks axis={axis} due={due} dueDate={dueDate} now={now} />
       </div>
       {third === undefined ? null : (
         <div

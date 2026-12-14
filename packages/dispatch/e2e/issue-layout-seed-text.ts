@@ -387,8 +387,8 @@ export const PLAN_ORDER_MINUTES = 30;
  *  introduces one is refused and a write that keeps one unchanged is not
  *  (`packages/envoy/internal/dispatch/pmdoc/pointers.go`). With `sized`, `t1`, `t2`, `t3` and `t6`
  *  each hold a size of `PLAN_ORDER_MINUTES` minutes, so each has a known end and the Plan view's
- *  chart draws its planned bar and the curves that join two of them (dispatch://INFRA-5519's
- *  v5); without it no task holds a size. */
+ *  chart draws its planned bar and the curves that join two of them; without it no task holds a
+ *  size. */
 export function planOrderDocument(
   issueKey: string,
   holdsGone: boolean,

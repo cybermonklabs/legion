@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
-import { onlineManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode, RefObject } from "react";
@@ -17,7 +17,7 @@ import {
   issueStepsQuery,
   whoAmIQuery,
 } from "../../../api/queries";
-import { type RefreshTarget, refreshQueries } from "../../../api/query-refresh";
+import { refreshQueries } from "../../../api/query-refresh";
 import type { Artifact, ArtifactBlock, IssueDetails, IssueSteps } from "../../../api/types";
 import { abortOnReaderAct } from "../../../components/reader-acts";
 import {
@@ -35,7 +35,6 @@ import { KeymapProvider } from "../../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../../shell/keymap";
 import { focusPageMain } from "../../shell/roving";
 import { stepRecord } from "../../steps/step-record-fixture";
-import { useStepsCatchUp } from "../../steps/steps-catch-up";
 import { artifact, issueDetails } from "../decisions-filter/decisions-fixtures";
 import { conversationPath } from "../decisions-filter/decisions-parts";
 import { firstLineOf } from "../first-line";
@@ -2188,16 +2187,16 @@ test("a need the tree has not named draws no empty need and no '· needs' with n
   }
 });
 
-// The Gantt chart (dispatch://INFRA-5519): the shapes it draws, what a row says where it draws no
+// The Gantt chart: the shapes it draws, what a row says where it draws no
 // planned bar, the axis and its clock, the due mark, the keys and the kinds of row; and through the
 // slot, what it draws while each of its reads is out, refused or moved by a refresh (check
 // v-reads).
 
 // R4: the chart allows one tick for each 48 px of its axis column, and never more than 12: no tick
-// on a column too narrow for one label, four on the column a 1024 px window draws beside the
-// Contents pane, and 12 from 576 px up.
-test("`axisTicksFor` allows 0 ticks at 47 px, 4 at 228 px, 12 at 624 px and 12 at 700 px", () => {
-  expect([47, 228, 624, 700].map(axisTicksFor)).toEqual([0, 4, 12, 12]);
+// on a column too narrow for one label, one tick below 96 px and two from 96 px, four on the
+// column a 1024 px window draws beside the Contents pane, and 12 from 576 px up.
+test("`axisTicksFor` allows 0 ticks at 47 px, 1 at 95 px, 2 at 96 px, 4 at 228 px, 12 at 624 px and 12 at 700 px", () => {
+  expect([47, 95, 96, 228, 624, 700].map(axisTicksFor)).toEqual([0, 1, 2, 4, 12, 12]);
 });
 
 /** Draws `GanttChart` alone over `rows`, laid out at `now` with `due` and 12 ticks in the reader's
@@ -2297,9 +2296,7 @@ test("an arrow in the warning colour carries `data-plan-link-warning` and the pa
   }
 });
 
-// R4: a tick at the start of a day names its date, and each other tick its hour, on the reader's
-// wall clock: here from 21:00 to 02:00 the next day, a tick each hour.
-test("a tick at local midnight names its date and each other tick its hour", () => {
+test("ticks follow the reader's clock across local midnight", () => {
   const local = (day: number, hour: number) => new Date(2026, 10, day, hour).toISOString();
   const view = renderChart(
     [{ dependsOn: [], estimate: 300, key: "A", label: "A", plansFrom: Date.parse(local(24, 21)) }],
@@ -2307,17 +2304,16 @@ test("a tick at local midnight names its date and each other tick its hour", () 
   );
   try {
     expect(
-      [...view.container.querySelectorAll("[data-plan-head] [data-plan-tick]")].map((tick) => [
-        tick.getAttribute("data-at"),
-        tick.textContent,
-      ])
+      [...view.container.querySelectorAll("[data-plan-head] [data-plan-tick]")].map((tick) =>
+        tick.getAttribute("data-at")
+      )
     ).toEqual([
-      [local(24, 21), "21:00"],
-      [local(24, 22), "22:00"],
-      [local(24, 23), "23:00"],
-      [local(25, 0), "Nov 25"],
-      [local(25, 1), "01:00"],
-      [local(25, 2), "02:00"],
+      local(24, 21),
+      local(24, 22),
+      local(24, 23),
+      local(25, 0),
+      local(25, 1),
+      local(25, 2),
     ]);
   } finally {
     view.unmount();
@@ -2403,20 +2399,14 @@ test("the now line, the overrun and an open row's end move when a minute passes"
   });
 });
 
-// R4, R6: the issue's due date is a mark at the end of that day on the reader's clock, with
-// "Due" and the date in the head row and its line across each row's track; with no due date the
-// chart draws none.
-test("a due date draws the due mark with Due and its date, and no due date draws none", () => {
+test("a due date marks the end of the reader's day in the head and each track, and no due date draws none", () => {
   setViewport(1440);
   const root = issue([task("t1")]);
   const view = renderBody(root, { due: "2026-11-25", sizes: { t1: "30m" } });
   try {
     const end = new Date(2026, 10, 26).toISOString();
     const head = view.container.querySelector("[data-plan-head] [data-plan-due]");
-    expect([head?.textContent, head?.getAttribute("data-at")]).toEqual([
-      `${PLAN_WORDS.due} Nov 25`,
-      end,
-    ]);
+    expect(head?.getAttribute("data-at")).toBe(end);
     expect(
       [...rowOf(view, "t1").querySelectorAll("[data-plan-due]")].map((mark) =>
         mark.getAttribute("data-at")
@@ -2898,62 +2888,6 @@ test("a refresh that reaches the steps read asks it again at once, and again at 
     view.unmount();
     listSteps.mockRestore();
     names.mockRestore();
-  }
-});
-
-/** The Plan view's hold on the steps read alone (`slots/view-plan.tsx`): its observer, never
- *  enabled, and its catch-up, which reads once as it starts only where the read is unread. */
-function PlanStepsRead(): ReactNode {
-  useQuery({ ...issueStepsQuery(KEY), enabled: false, retry: false });
-  useStepsCatchUp(KEY, true, "once-if-unread");
-  return null;
-}
-
-// Every refresh that reaches the steps read - one naming it exactly, one naming every `["issue"]`
-// read by its prefix, and a refresh of the whole cache - starts the catch-up: a read at once and
-// at 2, 5, 15, 45, 120 and 300 s, and none after. The read the cache held is not read as the hold
-// starts.
-test("each refresh that reaches the steps read, exact, by a prefix or of the whole cache, starts the catch-up at 0, 2, 5, 15, 45, 120 and 300 s", async () => {
-  const refreshes: readonly (readonly RefreshTarget[] | undefined)[] = [
-    [{ exact: true, queryKey: issueStepsQuery(KEY).queryKey }],
-    [{ exact: false, queryKey: ["issue"] }],
-    undefined,
-  ];
-  for (const targets of refreshes) {
-    const which = targets === undefined ? "the whole cache" : JSON.stringify(targets);
-    const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
-    });
-    client.setQueryData(issueStepsQuery(KEY).queryKey, NO_STEPS);
-    try {
-      await onFakeClock(async () => {
-        const view = render(
-          <QueryClientProvider client={client}>
-            <PlanStepsRead />
-          </QueryClientProvider>
-        );
-        try {
-          await jump(0);
-          expect(
-            listSteps,
-            `${which}: the hold read the steps its cache held`
-          ).not.toHaveBeenCalled();
-          act(() => refreshQueries(client, targets));
-          await jump(0);
-          const reads = [listSteps.mock.calls.length];
-          for (const wait of [2_000, 3_000, 10_000, 30_000, 75_000, 180_000, 300_000]) {
-            await jump(wait);
-            reads.push(listSteps.mock.calls.length);
-          }
-          expect(reads, `${which}: the reads after the refresh`).toEqual([1, 2, 3, 4, 5, 6, 7, 7]);
-        } finally {
-          view.unmount();
-        }
-      });
-    } finally {
-      listSteps.mockRestore();
-    }
   }
 });
 

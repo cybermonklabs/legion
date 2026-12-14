@@ -1156,8 +1156,8 @@ export const pageMenu = `absolute top-full z-30 mt-1 flex min-w-[260px] flex-col
  *  pointer. */
 export const pageMenuItem = `min-h-11 rounded-[7px] px-2 py-[7px] text-left text-sm font-medium md:min-h-0 ${pageInkText} ${pageRowHoverBg}`;
 
-/** The Plan view's Gantt chart (`features/issue-page/plan-filter/GanttChart.tsx`,
- *  dispatch://INFRA-5519 R2 to R4): a row's planned bar, the step's tint inside a solid rule of
+/** The Plan view's Gantt chart (`features/issue-page/plan-filter/GanttChart.tsx`): a row's
+ *  planned bar, the step's tint inside a solid rule of
  *  the step's colour; its actual bar, solid in the step's colour. An arrow between two rows is a
  *  stroke: the quiet grey, the step's colour while one of its rows holds the focus, and the page's
  *  orange where the actual times break its order. The chart draws its other shapes with the

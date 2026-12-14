@@ -28,7 +28,7 @@ import {
 } from "./plan-order";
 
 /**
- * The Gantt chart's rows and layout (dispatch://INFRA-5519, check v-gantt): rows made by the two
+ * The Gantt chart's rows and layout (check v-gantt): rows made by the two
  * adapters (`planTaskRows`, `issueRows`) and laid out by `planOrder` and `planChart`, with a fixed
  * clock and the reader's zone America/Los_Angeles, and 12 ticks allowed unless a case says
  * otherwise.
@@ -624,6 +624,19 @@ test("Y with no estimate and X blocked by Y", () => {
   }
 });
 
+test("a started X with no estimate says No estimate even when Y's end is unknown", () => {
+  for (const layout of bothCharts([
+    { label: "Y" },
+    { blockedBy: ["Y"], label: "X", start: "18:00" },
+  ])) {
+    expect(drawing(layout)).toEqual({
+      X: { actual: [t("18:00"), t("19:00")], reason: "no-estimate" },
+      Y: { reason: "no-estimate" },
+    });
+    expect(layout.arrows).toEqual([]);
+  }
+});
+
 // An issue row with no known end holds up a row blocked by it.
 test("X blocked by an open issue row", () => {
   const layout = chartOf(
@@ -943,6 +956,21 @@ test("a span of ten days with 12 ticks allowed draws no more than 12", () => {
   expect(layout.axis.ticks.length).toBeLessThanOrEqual(12);
 });
 
+// R4: from now to the end of 2027-01-03 in Los Angeles, a day apart takes 41 ticks, more than 12,
+// and a week apart takes 6, at the local midnights from 2026-11-25.
+test("a span of six weeks has ticks 7 days apart, at the local midnights", () => {
+  const layout = chartOf(asIssues([{ estimate: 60, label: "A" }]), { due: "2027-01-03" });
+  expect(layout.axis.step).toBe(7 * DAY);
+  expect(ticksOf(layout)).toEqual([
+    "2026-11-25T08:00:00.000Z day",
+    "2026-12-02T08:00:00.000Z day",
+    "2026-12-09T08:00:00.000Z day",
+    "2026-12-16T08:00:00.000Z day",
+    "2026-12-23T08:00:00.000Z day",
+    "2026-12-30T08:00:00.000Z day",
+  ]);
+});
+
 /** One row from 2025-01-01T12:00Z, 04:00 in Los Angeles, to its close at 18:00 on 2026-11-24:
  *  with now, a span of two years over four clock changes. */
 function twoYears(): readonly GanttRow[] {
@@ -1194,7 +1222,7 @@ test("one with each record ended and no merge record", () => {
   );
 });
 
-test("one whose last record is of kind merge", () => {
+test("one whose last record is a merge that passed", () => {
   const captured = capturedSteps("INFRA-3863");
   expect(capturedTask(captured, "a").steps?.at(-1)?.kind).toBe("merge");
   const [row] = planTaskRows({
@@ -1336,6 +1364,33 @@ test("the task default whose newest record ended with the result stopped, and a 
   ]);
 });
 
+// R6: once its architect replaced `default`, the issue runs an owner's plan, so a plan task with
+// no Legion task of its own has not started: `default` no longer carries it, and it plans from now
+// and stays open, as R2 says of a row blocked by nothing with no start.
+test("a replaced default carries no plan task: a second plan task with no Legion task plans from now and is open", () => {
+  const rows = planTaskRows({
+    issue: theIssue(),
+    blocks: blocks({ chart: "600m", later: "60m" }),
+    steps: capturedSteps("INFRA-5519"),
+    tasks: [task("chart", { text: "Chart" }), task("later", { text: "Later" })],
+  });
+  expect(rows.find((row) => row.key === taskId("later"))).toEqual({
+    dependsOn: [],
+    estimate: 60,
+    key: taskId("later"),
+    label: "Later",
+  });
+  const drawn = drawing(chartOf(rows, { now: CAPTURED_NOW }));
+  expect(drawn.Later).toEqual({
+    actual: undefined,
+    end: "2026-11-30T15:00:00.000Z",
+    overrun: undefined,
+    planned: ["2026-11-30T14:00:00.000Z", "2026-11-30T15:00:00.000Z"],
+    reason: undefined,
+  });
+  expect(drawn[PLAN_WORDS.legion_run]?.end).toBe("2026-11-30T10:17:32.130Z");
+});
+
 test("a stopped last record with no task started after it: the task is open", () => {
   const stopped = capturedTask(capturedSteps("INFRA-5519"), "default");
   expect(stopped.steps?.at(-1)?.result).toBe("stopped");
@@ -1364,10 +1419,11 @@ test("a stopped last record with no task started after it: the task is open", ()
   ]);
 });
 
-// A failed merge, or a record after a merge, means the work goes on. No failed merge record was
-// found among the issues read on 2026-11-30, so the case is built from INFRA-3863's passed merge
-// record with its result set to failed.
-test("a failed merge record, then a step: the task is open (INFRA-3863's merge record with its result set to failed)", () => {
+// A failed merge, or a step after a passed merge, means the work goes on; a retro, before or after
+// a passed merge, changes nothing. No failed merge record was found among the issues read on
+// 2026-11-30, so the case is built from INFRA-3863's passed merge record with its result set to
+// failed, and the retro after the merge from its retro record moved past the merge's end.
+test("a task's merge records: a passed merge ends it, with a retro before or after it; a failed or running merge, or a step after a passed merge, does not", () => {
   const captured = capturedTask(capturedSteps("INFRA-3863"), "a");
   const [step, retro, merge] = captured.steps ?? [];
   if (step === undefined || retro === undefined || merge === undefined) {
@@ -1379,6 +1435,11 @@ test("a failed merge record, then a step: the task is open (INFRA-3863's merge r
     ended_at: null,
     result: "",
     started_at: "2026-11-30T10:40:00Z",
+  };
+  const retroAfter: StepRecord = {
+    ...retro,
+    ended_at: "2026-11-30T10:50:00Z",
+    started_at: "2026-11-30T10:36:00Z",
   };
   const endOf = (records: readonly StepRecord[]) =>
     planTaskRows({
@@ -1394,9 +1455,9 @@ test("a failed merge record, then a step: the task is open (INFRA-3863's merge r
     endOf([step, retro, { ...merge, ended_at: null, result: "" }]),
     "a running merge"
   ).toBeUndefined();
-  expect(endOf([step, retro, merge]), "a passed merge record last").toBe(
-    Date.parse("2026-11-30T10:35:09.068040274Z")
-  );
+  const merged = Date.parse("2026-11-30T10:35:09.068040274Z");
+  expect(endOf([step, retro, merge]), "a retro, then a passed merge").toBe(merged);
+  expect(endOf([step, merge, retroAfter]), "a passed merge, then a retro").toBe(merged);
 });
 
 test("a first record with no start: the actual start is the earliest start", () => {

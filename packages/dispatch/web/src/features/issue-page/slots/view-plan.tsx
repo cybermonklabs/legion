@@ -30,7 +30,7 @@ import type { ViewSlotProps } from "./stage";
  * the outline's: the address's node is the view's only where it is a task, and the view is
  * handed the whole plan beside what the words filter left of it, for the order.
  *
- * The chart is also drawn from a read of the view's own (dispatch://INFRA-5519 R6): the issue's
+ * The chart is also drawn from a read of the view's own: the issue's
  * steps read, whose records give the tasks their actual times. It is read only where an event
  * moved it or the cache holds no answer of it, so the view's reads follow events and never the
  * age of an answer: once as the view mounts or the page is shown again, where the cache holds no

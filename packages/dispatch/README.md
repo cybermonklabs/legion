@@ -42,6 +42,10 @@ The issue page's Plan view uses `plan-filter/GanttChart.tsx` for its time chart.
 `gantt-rows.ts` reads task estimates from the plan blocks and actual times from Legion's step records.
 `plan-order.ts` orders the rows and computes their bars, dependencies and shared time axis.
 The chart marks now and the issue's due date in the reader's time zone, with cards at phone widths.
+The due mark keeps its date label on phone cards.
+A retro runs independently of the merge: it neither ends a task nor reopens it.
+Only a work step started after a passed merge reopens the task.
+Once a stopped default run is replaced by an owner's plan, its old times no longer schedule the new plan's unstarted tasks.
 
 Ticks stand 1, 3, 6 or 12 hours, 1 or 7 days, or a whole multiple of 28 days apart.
 The axis draws at most one tick for each 48 px, and never more than 12.

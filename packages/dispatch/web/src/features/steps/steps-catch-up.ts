@@ -16,7 +16,7 @@ const CATCH_UP_READS_MS = [2_000, 5_000, 15_000, 45_000, 120_000, 300_000] as co
  * What a reader of the steps does as it starts - shown, or the page shown again:
  * - `catch-up`, the Steps tab's and Details' history: the catch-up, a read at once and at each of
  *   `CATCH_UP_READS_MS`.
- * - `once-if-unread`, the Plan view's (dispatch://INFRA-5519 R6): one read with no timer, and only
+ * - `once-if-unread`, the Plan view's: one read with no timer, and only
  *   where the cache holds no answer of the read or an event has marked it stale (`isInvalidated`,
  *   which the event refresh's `owe` sets), so the view's reads follow events and never the age of
  *   an answer.

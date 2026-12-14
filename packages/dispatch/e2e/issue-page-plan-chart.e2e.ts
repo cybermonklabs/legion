@@ -10,12 +10,12 @@ import { DESKTOP, PHONE } from "./issue-page-g";
 import { planChart, stepLayouts } from "./issue-page-k";
 import { withIssuePage } from "./issue-page-option";
 import { type Browser, expect, type Page, test } from "./test";
-import { assertPageFits } from "./unclipped";
+import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
 
 /**
  * The Plan view's Gantt chart (`web/src/features/issue-page/plan-filter/GanttChart.tsx`), read on
- * the real stack: the checks v-plan and v7 of dispatch://INFRA-5519's verification. Each row
+ * the real stack. Each row
  * seeds its issues through `e2e/api.ts` - the issue with its due date, the plan a person uploads,
  * each task's size an attribute of its block, and the step records Legion's daemon writes
  * (`putStep`) - opens a context whose clock reads America/Los_Angeles, fixes the page's clock
@@ -34,8 +34,8 @@ import { asUser } from "./users";
  *   chart measures, holding each tick's words `[data-plan-tick]`, "Due" and its date
  *   `[data-plan-due]` and "Now" `[data-plan-now]`, each with `data-at`.
  *
- * Each time is an instant as `Date.prototype.toISOString` writes it. A task's size is the block
- * attribute INFRA-5518 declares, so the rows run at a head that holds that declaration.
+ * Each time is an instant as `Date.prototype.toISOString` writes it. A task's size is the `size`
+ * attribute of its `plan_task` block, written as the author writes it and read back in minutes.
  */
 
 /** The reader's time zone: each row's context runs in it, and the chart names its times in it. */
@@ -214,7 +214,7 @@ interface RowMarks {
   readonly overrun: Span | null;
   readonly planned: Span | null;
   readonly reason: string | null;
-  /** What its track says, which is why it draws no planned bar where it draws none. */
+  /** Why its track draws no planned bar. */
   readonly says: string;
   /** Its label's words. */
   readonly words: string;
@@ -250,7 +250,7 @@ function marksByKey(page: Page): Promise<Record<string, RowMarks>> {
               overrun: span(row, "data-plan-overrun"),
               planned: span(row, "data-plan-bar"),
               reason: row.getAttribute("data-plan-reason"),
-              says: text(track),
+              says: text(track?.querySelector("[data-plan-track-reason]") ?? null),
               words: text(row.querySelector("[data-node-words]")),
             },
           ];
@@ -368,8 +368,8 @@ function ticksAt1440(axis: HeadAxis): { apart: number[]; hold: string[] } {
   };
 }
 
-/** Each planned bar, actual bar, now line and due mark a row's track draws that draws no box or
- *  stands outside its track, by its row and its mark. */
+/** Each shape or phone due label that draws no box or stands outside its track, by its row and
+ *  its mark. */
 function shapesOutsideTheirTracks(page: Page): Promise<string[]> {
   return page.evaluate(() =>
     [
@@ -381,7 +381,7 @@ function shapesOutsideTheirTracks(page: Page): Promise<string[]> {
       const held = track.getBoundingClientRect();
       return [
         ...track.querySelectorAll(
-          "[data-plan-bar], [data-plan-actual], [data-plan-now], [data-plan-due]"
+          "[data-plan-bar], [data-plan-actual], [data-plan-now], [data-plan-due], [data-plan-due-label]"
         ),
       ].flatMap((shape) => {
         const box = shape.getBoundingClientRect();
@@ -757,8 +757,9 @@ test("the Plan view's chart plans the default plan's tasks from Legion's run, dr
 // v7: the chart of v-plan's first row, its seed and its clock, on the phone and at 320 px. Each
 // row is a card with its 4 px left edge, and the chart draws no head row and no arrow; each card's
 // track draws its row's bars, the now line and the due mark at the wide chart's times
-// (`timedPlanRows`), each inside the track; C's card says "No estimate" and each other card names
-// its estimate; and the page does not scroll sideways at either width (R7).
+// (`timedPlanRows`), each inside the track, with visible Due and date words beside the due mark;
+// C's card says "No estimate" and each other card names its estimate; and the page does not
+// scroll sideways at either width (R7).
 // SLOW(>=2s): one seeded plan read as cards at two phone widths.
 test("on a phone the Plan view's chart draws each task as a card whose track holds its bars, the now line and the due mark at the wide chart's times @phone @phone-only", async ({
   browser,
@@ -784,6 +785,23 @@ test("on a phone the Plan view's chart draws each task as a card whose track hol
         planChart(page).locator("svg[data-plan-links] path:visible"),
         `${where} the chart draws an arrow`
       ).toHaveCount(0);
+      for (const key of Object.keys(drawn)) {
+        const label = planChart(page).locator(`[data-plan-bar-row="${key}"] [data-plan-due-label]`);
+        await expect(label, `${where} ${key}'s due label is not visible`).toBeVisible();
+        await expect(label).toHaveText(`${PLAN_WORDS.due} Nov 25`);
+        await expect(label).toHaveAttribute("data-at", DUE_AT);
+        await assertWhole(label);
+        expect(
+          await label.evaluate((element) => {
+            const mark = element.closest("[data-plan-track]")?.querySelector("[data-plan-due]");
+            if (mark === null || mark === undefined) return null;
+            const line = mark.getBoundingClientRect();
+            const words = element.getBoundingClientRect();
+            return Math.min(Math.abs(words.left - line.left), Math.abs(words.right - line.left));
+          }),
+          `${where} ${key}'s due words do not meet their mark`
+        ).toBeLessThanOrEqual(1.5);
+      }
       expect(
         (await stepLayouts(page)).map((card) => [card.id, card.row.borderLeftWidth]).sort(),
         `${where} a row is no card with its 4 px left edge`
@@ -794,7 +812,7 @@ test("on a phone the Plan view's chart draws each task as a card whose track hol
       );
       expect(
         await shapesOutsideTheirTracks(page),
-        `${where} a card's track does not hold its bars, its now line and its due mark`
+        `${where} a card's track does not hold its bars, its now line, its due mark and its due label`
       ).toEqual([]);
       await assertPageFits(page);
     }

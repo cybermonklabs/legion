@@ -22,8 +22,8 @@ import { type GanttRow, neededId } from "./plan-order";
 
 /**
  * A `size` item's value as `main`'s encoder writes it, its total minutes followed by `m`
- * (`pmdoc/schema.go`'s `encodeTypedAttribute`), as whole minutes from 1 to 10,000, the bound of
- * INFRA-1253 R18. The server also stores 0 and more than 10,000, which give no estimate.
+ * (`pmdoc/schema.go`'s `encodeTypedAttribute`), as whole minutes from 1 to 10,000, the bound of a
+ * written estimate. The server also stores 0 and more than 10,000, which give no estimate.
  */
 export function estimateMinutes(
   value: BlockAttributeValue["value"] | undefined
@@ -113,10 +113,43 @@ function startOf(task: StepTask): string | undefined {
   return earliest;
 }
 
+/** The end of a stopped last record once another task started after it: the task's architect
+ *  replaced it there. Null otherwise. */
+function replacedAt(task: StepTask, read: readonly StepTask[]): string | null {
+  const last = task.steps?.at(-1);
+  const stopped = last?.result === "stopped" ? last.ended_at : null;
+  if (stopped === null) return null;
+  const replaced = read.some((other) => {
+    const started = other.task === task.task ? undefined : startOf(other);
+    return started !== undefined && compareTimestamps(started, stopped) > 0;
+  });
+  return replaced ? stopped : null;
+}
+
+/** The end of the task's newest passed merge, unless a step of the task started after it, which
+ *  puts the task back at work. A retro, before or after the merge, changes neither; a failed,
+ *  stopped or running merge is no end. Null where no merge ends the task. */
+function mergedAt(task: StepTask): string | null {
+  let merged: string | null = null;
+  for (const record of task.steps ?? []) {
+    const ended = record.ended_at;
+    if (record.kind !== "merge" || record.result !== "passed" || ended === null) continue;
+    if (merged === null || compareTimestamps(ended, merged) > 0) merged = ended;
+  }
+  if (merged === null) return null;
+  const end = merged;
+  const again = (task.steps ?? []).some(
+    (record) =>
+      record.kind === "step" &&
+      record.started_at !== null &&
+      compareTimestamps(record.started_at, end) > 0
+  );
+  return again ? null : end;
+}
+
 /**
- * The earliest record starts the task. Only a passed last merge, a stopped last record followed
- * by another task's start, or the issue's close ends it. A failed or running merge ends nothing,
- * and a record after a passed merge means the work goes on.
+ * The earliest record starts the task. Its merge (`mergedAt`), a replacement (`replacedAt`) or the
+ * issue's close ends it.
  */
 function actualTimes(
   task: StepTask,
@@ -124,18 +157,7 @@ function actualTimes(
   closedAt: string | null
 ): Pick<GanttRow, "end" | "start"> {
   const start = startOf(task);
-  const last = task.steps?.at(-1);
-  const stopped = last?.result === "stopped" ? last.ended_at : null;
-  let end: string | null = null;
-  if (last?.kind === "merge" && last.result === "passed") end = last.ended_at;
-  if (end === null && stopped !== null) {
-    const replaced = read.some((other) => {
-      const started = other.task === task.task ? undefined : startOf(other);
-      return started !== undefined && compareTimestamps(started, stopped) > 0;
-    });
-    if (replaced) end = stopped;
-  }
-  end ??= closedAt;
+  const end = mergedAt(task) ?? replacedAt(task, read) ?? closedAt;
   return {
     ...(end === null ? {} : { end: Date.parse(end) }),
     ...(start === undefined ? {} : { start: Date.parse(start) }),
@@ -144,8 +166,11 @@ function actualTimes(
 
 /**
  * One row per plan task, then one per unmatched Legion task. Only a block of this issue's plan
- * document matches an estimate or a Legion task. Tasks without their own Legion task plan from
- * default's start and are marked ended once it ends or the issue closes. They get no actual bar.
+ * document matches an estimate or a Legion task. While the issue runs the default plan, tasks
+ * without their own Legion task plan from default's start and are marked ended once it ends or
+ * the issue closes. A replaced default carries none: the issue then runs an owner's plan, so such
+ * a task has not started, plans as any row with no start does and stays open until the issue
+ * closes. None of them gets an actual bar.
  */
 export function planTaskRows({ issue, blocks, steps, tasks }: PlanTaskReads): readonly GanttRow[] {
   const read = steps?.tasks ?? [];
@@ -153,7 +178,7 @@ export function planTaskRows({ issue, blocks, steps, tasks }: PlanTaskReads): re
   const bySlug = artifactsBySlug(issue);
   const byBlock = new Map((blocks ?? []).map((block) => [block.id, block]));
   const timesOf = (one: StepTask) => actualTimes(one, read, issue.closed_at);
-  const carrier = read.find((one) => one.task === DEFAULT_TASK);
+  const carrier = read.find((one) => one.task === DEFAULT_TASK && replacedAt(one, read) === null);
   const carried = carrier === undefined ? {} : timesOf(carrier);
   const notTasks = new Set(tasks.flatMap((task) => (task.type === "plan_task" ? [] : [task.id])));
   const matched = new Set<StepTask>();

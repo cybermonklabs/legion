@@ -118,7 +118,7 @@ async function primarySlug(key: string): Promise<string> {
 
 /** `seedPlanOrder` with a size of `PLAN_ORDER_MINUTES` (30) minutes on `T.first`, `T.second`,
  *  `T.third` and `T.loose`, so each of those four has a known end and the chart draws its planned
- *  bar and the curves that join them (dispatch://INFRA-5519's v5). */
+ *  bar and the curves that join them. */
 function seedSizedPlanOrder(): Promise<PlanOrderSeed> {
   return seedPlanOrder({ sized: true });
 }

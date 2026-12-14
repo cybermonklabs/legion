@@ -75,8 +75,7 @@ export type PlanReads =
       readonly state: "failed";
       readonly failed: readonly PlanFailedRead[];
       /** Whether the plan's and the spec's blocks reads hold their answers, so the rows are drawn
-       *  under the failed lines: only the steps read stands failed, which hides no row
-       *  (dispatch://INFRA-5519 R6). */
+       *  under the failed lines: only the steps read stands failed, which hides no row. */
       readonly held: boolean;
       /** Whether a read of the view's is still out, waiting for its first answer or running
        *  again: a refused read running again is out, and one that waits for its Retry or for the
@@ -87,7 +86,7 @@ export type PlanReads =
 /**
  * The Plan filter's body (the picture `page-v3-plan-1440.png` and the prototype's `.plan`).
  *
- * It opens on the Gantt chart (`GanttChart.tsx`, dispatch://INFRA-5519): one row for each task
+ * It opens on the Gantt chart (`GanttChart.tsx`): one row for each task
  * of the plan, with its estimate as a planned bar and its actual time from Legion's step records
  * as an actual bar, the arrows between a task and what it needs, the task's words beside its
  * bars and the statements it serves at the end of its row, a now line and the due mark, on one
@@ -158,7 +157,7 @@ export function PlanFilterBody({
   stepsRead,
   ...tree
 }: ComponentProps<typeof IssueTree> & {
-  /** The issue's due date, `YYYY-MM-DD` (INFRA-5517): the chart marks the end of that day in the
+  /** The issue's due date, `YYYY-MM-DD`: the chart marks the end of that day in the
    *  reader's zone, and nothing where none is given. */
   due?: string | undefined;
   /** Whether a words filter is on, under which the chart draws the view's tasks alone and no row

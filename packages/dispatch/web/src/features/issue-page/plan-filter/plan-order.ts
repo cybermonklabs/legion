@@ -343,16 +343,19 @@ export function planChart(entries: readonly GanttEntry[], options: GanttOptions)
         : { from: start, to: plannedEnd };
     let reason: GanttReason | undefined;
     if (planned === undefined) {
-      const waitsOn = dependenciesOf(row)
-        .filter((key) => {
-          const other = rowOf.get(key);
-          return other !== undefined && timesOf(other).end === undefined;
-        })
-        .sort(
-          (one, other) =>
-            (drawnAt.get(one) ?? Number.POSITIVE_INFINITY) -
-            (drawnAt.get(other) ?? Number.POSITIVE_INFINITY)
-        )[0];
+      const waitsOn =
+        start === undefined
+          ? dependenciesOf(row)
+              .filter((key) => {
+                const other = rowOf.get(key);
+                return other !== undefined && timesOf(other).end === undefined;
+              })
+              .sort(
+                (one, other) =>
+                  (drawnAt.get(one) ?? Number.POSITIVE_INFINITY) -
+                  (drawnAt.get(other) ?? Number.POSITIVE_INFINITY)
+              )[0]
+          : undefined;
       reason = waitsOn === undefined ? { kind: "no-estimate" } : { key: waitsOn, kind: "waits" };
     }
     return {
