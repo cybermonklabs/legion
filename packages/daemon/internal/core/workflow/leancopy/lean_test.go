@@ -83,17 +83,23 @@ func TestLean_join_get_put(t *testing.T)        { codec.Check(t, "Workflow.join_
 func TestLean_message_get_put(t *testing.T)     { codec.Check(t, "Workflow.message_get_put") }
 func TestLean_failedInput_get_put(t *testing.T) { codec.Check(t, "Workflow.failedInput_get_put") }
 
-var proofs = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Workflow.Proofs", Names: []string{
+var proofs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Proofs",
 	"Workflow.valid_report_advances",
-	"Workflow.valid_report_advances_coverage_1", "Workflow.valid_report_advances_coverage_2",
-	"Workflow.valid_report_advances_coverage_3", "Workflow.valid_report_advances_coverage_4",
-	"Workflow.valid_report_advances_coverage_5a", "Workflow.valid_report_advances_coverage_5b",
-	"Workflow.valid_report_advances_coverage_6", "Workflow.valid_report_advances_coverage_7",
-	"Workflow.valid_report_advances_coverage_8",
+	"Workflow.valid_report_advances_coverage_0", "Workflow.valid_report_advances_coverage_1",
+	"Workflow.valid_report_advances_coverage_2", "Workflow.valid_report_advances_coverage_3",
+	"Workflow.valid_report_advances_coverage_4", "Workflow.valid_report_advances_coverage_5a",
+	"Workflow.valid_report_advances_coverage_5b", "Workflow.valid_report_advances_coverage_6",
+	"Workflow.valid_report_advances_coverage_6b", "Workflow.valid_report_advances_coverage_7",
+	"Workflow.valid_report_advances_coverage_7_holds", "Workflow.valid_report_advances_coverage_8",
 	"Workflow.n3_failed_report_stops_and_opens_notice", "Workflow.n3_applied_retry_changes_nothing",
-}}
+	"Workflow.valid_report_advances_coverage_9", "Workflow.valid_report_advances_coverage_9b",
+	"Workflow.valid_report_advances_coverage_10", "Workflow.attesting_pass_waits",
+)
 
 func TestLean_valid_report_advances(t *testing.T) { proofs.Check(t, "Workflow.valid_report_advances") }
+func TestLean_valid_report_advances_coverage_0(t *testing.T) {
+	proofs.Check(t, "Workflow.valid_report_advances_coverage_0")
+}
 func TestLean_valid_report_advances_coverage_1(t *testing.T) {
 	proofs.Check(t, "Workflow.valid_report_advances_coverage_1")
 }
@@ -115,8 +121,14 @@ func TestLean_valid_report_advances_coverage_5b(t *testing.T) {
 func TestLean_valid_report_advances_coverage_6(t *testing.T) {
 	proofs.Check(t, "Workflow.valid_report_advances_coverage_6")
 }
+func TestLean_valid_report_advances_coverage_6b(t *testing.T) {
+	proofs.Check(t, "Workflow.valid_report_advances_coverage_6b")
+}
 func TestLean_valid_report_advances_coverage_7(t *testing.T) {
 	proofs.Check(t, "Workflow.valid_report_advances_coverage_7")
+}
+func TestLean_valid_report_advances_coverage_7_holds(t *testing.T) {
+	proofs.Check(t, "Workflow.valid_report_advances_coverage_7_holds")
 }
 func TestLean_valid_report_advances_coverage_8(t *testing.T) {
 	proofs.Check(t, "Workflow.valid_report_advances_coverage_8")
@@ -127,18 +139,27 @@ func TestLean_n3_failed_report_stops_and_opens_notice(t *testing.T) {
 func TestLean_n3_applied_retry_changes_nothing(t *testing.T) {
 	proofs.Check(t, "Workflow.n3_applied_retry_changes_nothing")
 }
+func TestLean_valid_report_advances_coverage_9(t *testing.T) {
+	proofs.Check(t, "Workflow.valid_report_advances_coverage_9")
+}
+func TestLean_valid_report_advances_coverage_9b(t *testing.T) {
+	proofs.Check(t, "Workflow.valid_report_advances_coverage_9b")
+}
+func TestLean_valid_report_advances_coverage_10(t *testing.T) {
+	proofs.Check(t, "Workflow.valid_report_advances_coverage_10")
+}
+func TestLean_attesting_pass_waits(t *testing.T) { proofs.Check(t, "Workflow.attesting_pass_waits") }
 
-var l15 = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Workflow.Faults.L15", Names: []string{
-	"Workflow.Faults.L15.refutes",
-}}
+var l15 = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.L15", "Workflow.Faults.L15.refutes")
 
 func TestLean_Faults_L15_refutes(t *testing.T) { l15.Check(t, "Workflow.Faults.L15.refutes") }
 
 var c5 = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Workflow.C5", Names: []string{
 	"Workflow.open_once", "Workflow.close_only_at_outcome", "Workflow.moot_only_at_withdrawal",
-	"Workflow.work_point_closes_nothing",
+	"Workflow.work_point_closes_nothing", "Workflow.refused_again_opens_nothing",
 	"Workflow.open_once_coverage", "Workflow.close_only_at_outcome_coverage",
 	"Workflow.moot_only_at_withdrawal_coverage", "Workflow.work_point_closes_nothing_coverage",
+	"Workflow.refused_again_opens_nothing_coverage",
 }}
 
 func TestLean_open_once(t *testing.T)               { c5.Check(t, "Workflow.open_once") }
@@ -156,6 +177,12 @@ func TestLean_moot_only_at_withdrawal_coverage(t *testing.T) {
 }
 func TestLean_work_point_closes_nothing_coverage(t *testing.T) {
 	c5.Check(t, "Workflow.work_point_closes_nothing_coverage")
+}
+func TestLean_refused_again_opens_nothing(t *testing.T) {
+	c5.Check(t, "Workflow.refused_again_opens_nothing")
+}
+func TestLean_refused_again_opens_nothing_coverage(t *testing.T) {
+	c5.Check(t, "Workflow.refused_again_opens_nothing_coverage")
 }
 
 var openTwice = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Workflow.Faults.OpenTwice",
@@ -184,4 +211,11 @@ var workPointCloses = &leanlink.Theorems{Project: "../../lean", Module: "Cores.W
 
 func TestLean_Faults_WorkPointCloses_refutes(t *testing.T) {
 	workPointCloses.Check(t, "Workflow.Faults.WorkPointCloses.refutes")
+}
+
+var oweAgain = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Workflow.Faults.OweAgain",
+	Names: []string{"Workflow.Faults.OweAgain.refutes"}}
+
+func TestLean_Faults_OweAgain_refutes(t *testing.T) {
+	oweAgain.Check(t, "Workflow.Faults.OweAgain.refutes")
 }

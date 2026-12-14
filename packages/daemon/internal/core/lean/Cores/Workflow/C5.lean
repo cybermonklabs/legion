@@ -852,13 +852,13 @@ theorem MootOK.strip {l l' : List Effect} (hm : l.map strip = l'.map strip) {f :
         (congrArg (fun x => x.owe.place) he).trans h3, (congrArg (fun x => x.owe.role) he).trans h4⟩
     · exact Or.inr ⟨(congrArg (fun x => x.kind) he).trans h1, (congrArg (fun x => x.join.task) he).trans h2⟩
 
-theorem set_getD_self {α : Type} [Inhabited α] (f : α → α) (hf : ∀ x, f (f x) = f x) :
+theorem map_set_getD_idem {α : Type} [Inhabited α] (f : α → α) (hf : ∀ x, f (f x) = f x) :
     ∀ (l : List α) (i : Nat), (l.map f).set i (f (l.getD i default)) = l.map f
   | [], _ => rfl
   | a :: l, 0 => by simp
   | a :: l, i + 1 => by
     simp only [List.map_cons, List.set_cons_succ, List.getD_cons_succ]
-    rw [set_getD_self f hf l i]
+    rw [map_set_getD_idem f hf l i]
 
 theorem oweFailedFrom_strip (effs : List Effect) («from» : Nat) (id : String) (why : FailedInput) :
     (oweFailedFrom effs «from» id why).map strip = effs.map strip := by
@@ -868,7 +868,7 @@ theorem oweFailedFrom_strip (effs : List Effect) («from» : Nat) (id : String) 
   · rfl
   · simp only [id_pure, id_run]
     rw [List.map_set]
-    exact set_getD_self strip (fun _ => rfl) effs _
+    exact map_set_getD_idem strip (fun _ => rfl) effs _
 
 theorem ok_oweFailedFrom {x : Stepping} {«from» : Nat} {id : String} {why : FailedInput} (h : Ok s e A x) :
     Ok s e A { x with effects := oweFailedFrom x.effects «from» id why } := by
