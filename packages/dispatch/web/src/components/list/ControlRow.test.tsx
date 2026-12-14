@@ -5,24 +5,24 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
-import { controlBar, layOutBar, layOutLine, withCss, wordsOf } from "../__tests__/chips-line";
-import { precedes } from "../__tests__/document-order";
-import { afterFrameAndTasks } from "../__tests__/frames";
-import { expectSameElements } from "../__tests__/same-elements";
+import { controlBar, layOutBar, layOutLine, withCss, wordsOf } from "../../__tests__/chips-line";
+import { precedes } from "../../__tests__/document-order";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { expectSameElements } from "../../__tests__/same-elements";
 import {
   installResizeObserver,
   layOutPanel,
   stacked,
   type WatchedScroll,
   watchScrolls,
-} from "../__tests__/scroll-box";
-import { tableFilterActive } from "../theme/classes";
-import { primaryButtonBg } from "../theme/shell-classes";
-import type { BarActionProps } from "./BarAction";
+} from "../../__tests__/scroll-box";
+import { tableFilterActive } from "../../theme/classes";
+import { primaryButtonBg } from "../../theme/shell-classes";
+import type { BarActionProps } from "../BarAction";
+import { CONTROL, controlIn } from "../control-names";
+import type { DisplayMenuSection } from "../DisplayMenu";
+import type { FilterChip } from "../filter-chips";
 import { ControlRow, type ControlRowProps } from "./ControlRow";
-import { CONTROL, controlIn } from "./control-names";
-import type { DisplayMenuSection } from "./DisplayMenu";
-import type { FilterChip } from "./filter-chips";
 
 /**
  * Tailwind's own definitions of the utilities the bar's height rule is written in. happy-dom

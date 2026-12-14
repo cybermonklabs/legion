@@ -9,25 +9,25 @@ import {
   useState,
 } from "react";
 
-import { focusOnDocument } from "../features/shell/roving";
-import { observeStrip } from "../hooks/observe-strip";
-import { useLeavingWatch } from "../hooks/useFocusHandOff";
-import { borderDefault, borderTransparent, card } from "../theme/shell-classes";
-import { AnchoredPanel } from "./AnchoredPanel";
-import { BarAction, type BarActionProps } from "./BarAction";
-import { barButton, FUNNEL_GLYPH, INFO_GLYPH, SLIDERS_GLYPH } from "./bar-look";
-import { Chip } from "./Chip";
-import { ColumnsMenu, type ColumnsMenuProps } from "./ColumnsMenu";
-import { CONTROL, type ControlSize, controlIn, controlSidePadding } from "./control-names";
-import { DisplayMenu, type DisplayMenuProps } from "./DisplayMenu";
-import { type FilterChip, filterChips } from "./filter-chips";
-import { ARM_ON_PRESS, landWhole, useFocusPlace } from "./focus-place";
-import { MoreMenu } from "./MoreMenu";
-import { useNarrowBar } from "./narrow-bar";
-import { PANEL_FRAME, PanelTrigger } from "./PanelTrigger";
-import { SEARCH_HINT_ROOM, SearchBox, type SearchBoxProps } from "./SearchBox";
-import { SegmentedControl, type SegmentedControlProps } from "./SegmentedControl";
-import { ViewPanel, type ViewPanelProps } from "./ViewPanel";
+import { focusOnDocument } from "../../features/shell/roving";
+import { observeStrip } from "../../hooks/observe-strip";
+import { useLeavingWatch } from "../../hooks/useFocusHandOff";
+import { borderDefault, borderTransparent, card } from "../../theme/shell-classes";
+import { AnchoredPanel } from "../AnchoredPanel";
+import { BarAction, type BarActionProps } from "../BarAction";
+import { barButton, FUNNEL_GLYPH, INFO_GLYPH, SLIDERS_GLYPH } from "../bar-look";
+import { Chip } from "../Chip";
+import { ColumnsMenu, type ColumnsMenuProps } from "../ColumnsMenu";
+import { CONTROL, type ControlSize, controlIn, controlSidePadding } from "../control-names";
+import { DisplayMenu, type DisplayMenuProps } from "../DisplayMenu";
+import { type FilterChip, filterChips } from "../filter-chips";
+import { ARM_ON_PRESS, landWhole, useFocusPlace } from "../focus-place";
+import { MoreMenu } from "../MoreMenu";
+import { useNarrowBar } from "../narrow-bar";
+import { PANEL_FRAME, PanelTrigger } from "../PanelTrigger";
+import { SEARCH_HINT_ROOM, SearchBox, type SearchBoxProps } from "../SearchBox";
+import { SegmentedControl, type SegmentedControlProps } from "../SegmentedControl";
+import { ViewPanel, type ViewPanelProps } from "../ViewPanel";
 
 /** The panel `+N more` opens: a card over the page, as a filter panel is (`PANEL_FRAME`), that
  *  lists the chips the line has no room for one under another, each at its own width. */
@@ -892,6 +892,7 @@ export function ControlRow<TData = unknown>({
     <div
       className={className === undefined ? own : `${own} ${className}`}
       data-control={CONTROL.controlRow}
+      data-list-part="controls"
       {...ARM_ON_PRESS}
       onBlur={onBlur}
       onFocus={onFocus}

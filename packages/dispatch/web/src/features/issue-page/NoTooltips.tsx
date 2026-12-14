@@ -2,17 +2,25 @@ import type { ReactNode } from "react";
 
 import { type PageWords, PageWordsProvider } from "../../components/tooltips";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
-import { ANSWER_LINES, AUTHOR_KIND_WORDS, CONTROL_LABELS, STATE_LINES } from "./page-words";
+import {
+  ANSWER_LINES,
+  AUTHOR_KIND_WORDS,
+  CONTROL_LABELS,
+  issueStatusWord,
+  STATE_LINES,
+} from "./page-words";
 
-/** The words and marks the shared controls draw inside `NoTooltips`, from the page's one list.
- *  `PageWords` names the keys the controls read, so a key this list lacks fails here. */
-const WORDS: PageWords = {
+/** The words and marks shared controls and list marks draw, from the page's one list.
+ *  `NoTooltips` provides them to shared controls. Page-only forms take them explicitly so their
+ *  words and marks stay the same outside that context. `PageWords` checks every entry's type. */
+export const PAGE_WORDS: PageWords = {
   ANSWER_LINES,
   AUTHOR_KIND_WORDS,
   CONTROL_LABELS,
   PROPERTY_LABELS,
   STATE_LINES,
   authorText,
+  issueStatusWord,
   pageChrome,
 };
 
@@ -26,5 +34,5 @@ const WORDS: PageWords = {
  * today's pages load names this module.
  */
 export function NoTooltips({ children }: { children: ReactNode }): ReactNode {
-  return <PageWordsProvider words={WORDS}>{children}</PageWordsProvider>;
+  return <PageWordsProvider words={PAGE_WORDS}>{children}</PageWordsProvider>;
 }

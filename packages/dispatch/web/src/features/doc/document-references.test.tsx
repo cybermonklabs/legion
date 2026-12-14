@@ -19,7 +19,7 @@ import {
 } from "../../__tests__/proof-document";
 import { statesOf } from "../../__tests__/registry-states";
 import type { Agent, Ask, AskRead, IssueReferenceSummary } from "../../api/types";
-import { statusGlyphElement } from "../../components/status-glyph";
+import { statusGlyphElement } from "../../components/list/status-glyph";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { shortForm } from "../refs/routes";
 import { DocumentRuntime } from "./runtime";

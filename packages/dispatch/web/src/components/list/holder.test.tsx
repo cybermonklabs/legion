@@ -13,16 +13,19 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { ClaimHolderLiveness, Issue, IssueDetails, Subscriber } from "../../api/types";
-import { runningAgent } from "../credentials/agent-fixture";
-import { claimIssue as base, sessionClaim as claim } from "../issue-page/issue-fixtures";
-import { MarginProvider } from "../margin/margin-context";
-import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { writesOf } from "../writes/write-store";
-import { claimIsTakeable } from "./ClaimChip";
-import { idlePriorityWrite, mockHeaderReads } from "./header-fixture";
-import { IssueHeader } from "./IssueHeader";
-import { stateForIssue } from "./pins";
+import { runningAgent } from "../../features/credentials/agent-fixture";
+import { idlePriorityWrite, mockHeaderReads } from "../../features/issue/header-fixture";
+import { IssueHeader } from "../../features/issue/IssueHeader";
+import { stateForIssue } from "../../features/issue/pins";
+import {
+  claimIssue as base,
+  sessionClaim as claim,
+} from "../../features/issue-page/issue-fixtures";
+import { MarginProvider } from "../../features/margin/margin-context";
+import { warmMarkdownRenderer } from "../../features/refs/markdown-engine";
+import { SendStoppedError, stoppedWriteNote } from "../../features/writes/keyed-write";
+import { writesOf } from "../../features/writes/write-store";
+import { claimIsTakeable } from "./holder";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
