@@ -45,7 +45,7 @@ theorem everyPoint_reached :
 so the owner check after that tells no one. -/
 def wakeAtWorkPoint : List TableEvent :=
   [openEvent 1000 ⟨wait.kind, wait.subject, wait.episode, architect, "", 50000⟩,
-   pointEvent 50000 wait pointWork, closeEvent 50000 ⟨"wait", "w1", 1, "woke"⟩,
+   pointEvent 50000 wait pointWork, closeEvent 50000 ⟨"wait", "w1", 1, Core.Woken⟩,
    ownerCheckEvent 50000 wait]
 
 theorem wakeAtWorkPoint_tells_no_one :

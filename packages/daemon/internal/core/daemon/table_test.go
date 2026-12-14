@@ -33,7 +33,7 @@ func deliver(id ID) core.Open {
 
 func opening(id ID) TableEvent { return OpenEvent(opened, deliver(id)) }
 
-func closing(at core.Time, id ID, outcome string) TableEvent {
+func closing(at core.Time, id ID, outcome core.Outcome) TableEvent {
 	return CloseEvent(at, core.Close{Kind: id.Kind, Subject: id.Subject, Episode: id.Episode, Outcome: outcome})
 }
 
@@ -202,7 +202,7 @@ func tableCases() []tableCase {
 			steps: []tableStep{
 				{PointEvent(workPoint, task, PointWork), Table{Entries: []Entry{due}, Highest: hi, LastEffect: 4},
 					[]TableEffect{{ID: 4, Kind: AtWorkPoint, Ref: task}}},
-				{closing(workPoint, task, "woke"), Table{Highest: hi, LastEffect: 4}, nil},
+				{closing(workPoint, task, "delivered"), Table{Highest: hi, LastEffect: 4}, nil},
 				{OwnerCheckEvent(workPoint, task), Table{Highest: hi, LastEffect: 4}, nil},
 			},
 		},
@@ -324,6 +324,32 @@ func untilCase() tableCase {
 	}
 }
 
+func TestCloseRequiresKindSpecificOutcome(t *testing.T) {
+	kinds := map[string][]core.Outcome{
+		"start": {"started"}, "deliver": {"started"},
+		"step": {"delivered", "advanced"},
+		"wait": {"woken", "task", "news", "new_wait"},
+		"save": {"saved"}, "notice": {}, "unknown": {},
+	}
+	outcomes := []core.Outcome{"started", "delivered", "advanced", "woken", "task", "news", "new_wait", "saved", "", "published"}
+	for kind, valid := range kinds {
+		for _, outcome := range outcomes {
+			id := ID{Kind: kind, Subject: "issue", Episode: 1}
+			before := Table{Entries: []Entry{entryAt(id)}, Highest: highest(id), LastEffect: 3}
+			got, effects := StepTable(DefaultLimits(), before, closing(2000, id, outcome))
+			want := Table{Highest: highest(id), LastEffect: 3}
+			var wantEffects []TableEffect
+			if !slices.Contains(valid, outcome) {
+				want = Table{Entries: before.Entries, Highest: before.Highest, LastEffect: 4}
+				wantEffects = []TableEffect{{ID: 4, Kind: "refuse_close", Ref: id}}
+			}
+			if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(effects, wantEffects) {
+				t.Errorf("kind %q outcome %q: got %s / %s, want %s / %s", kind, outcome,
+					encoded(got), encoded(effects), encoded(want), encoded(wantEffects))
+			}
+		}
+	}
+}
 func TestEachBoundNamesItsWorkLimit(t *testing.T) {
 	t.Parallel()
 	l := Limits{Runner: 1, Turn: 2, Start: 3, WorkStart: 40, WorkDeliver: 50, WorkNotice: 60}

@@ -78,6 +78,7 @@ var (
 	_ = fault("IgnoreBadMoot", "ignore_bad_moot_breaks_obligation_kept")
 	_ = fault("NoticeDischarge", "close_breaks_notice_discharge")
 	_ = fault("NoticeDischarge", "publish_breaks_notice_discharge")
+	_ = fault("AcceptInvalidOutcome", "accept_invalid_outcome_breaks_kept")
 )
 
 func checkFault(t *testing.T, theorem string) {
@@ -164,4 +165,8 @@ func TestLean_close_breaks_notice_discharge(t *testing.T) {
 
 func TestLean_publish_breaks_notice_discharge(t *testing.T) {
 	checkFault(t, "publish_breaks_notice_discharge")
+}
+
+func TestLean_accept_invalid_outcome_breaks_kept(t *testing.T) {
+	checkFault(t, "accept_invalid_outcome_breaks_kept")
 }
