@@ -287,7 +287,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	var ran []specgraph.TestOutcome
-	var files map[string][]string
+	var files []reportFile
 	var listed []listedOutcome
 	if fromOutcomes {
 		listed, err = loadOutcomes(*outcomesFlag)
@@ -352,11 +352,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 			} else {
 				failed++
 			}
-		} else if held := files[p.Test]; p.Outcome == "two_tests" && len(held) > 1 {
-			code, stored := -1, false
-			l.Exit, l.Stored = &code, &stored
-			l.Why = fmt.Sprintf("the test %s ran in %d reports of this job's leg, %s; Dispatch keys a result by job and leg and not by the target, run, shard or attempt a file holds, so no result is written", p.Test, len(held), strings.Join(held, ", "))
-			twice++
+		} else if p.Outcome == "two_tests" {
+			if held := holders(tree, p.Check, files); len(held) > 1 {
+				code, stored := -1, false
+				l.Exit, l.Stored = &code, &stored
+				l.Why = fmt.Sprintf("the test %s ran in %d reports of this job's leg, %s; Dispatch keys a result by job and leg and not by the target, run, shard or attempt a file holds, so no result is written", p.Test, len(held), strings.Join(held, ", "))
+				twice++
+			}
 		}
 		l.Why = token.redact(l.Why)
 		if err := writeLine(stdout, l); err != nil {
@@ -504,30 +506,51 @@ func readTree(stderr io.Writer, dir, commit string) (specgraph.Tree, bool) {
 	return specgraph.Tree{}, false
 }
 
+// reportFile is one --report file: its base name and its outcomes, as loadReport reads them.
+type reportFile struct {
+	name     string
+	outcomes []specgraph.TestOutcome
+}
+
 // loadReports is the outcomes of the go test -json files at paths, each read on its own by
-// loadReport, joined in the order of paths, and, by each test's package and name as a check's
-// selector writes them (specreport.Planned.Test), the base name of each file that holds a run of
-// it, in the order of paths and each file once. A test that ran in two of the files is two
-// entries, which specreport.PlanReports reads as two runs of one test, as it reads two in one file.
-func loadReports(paths []string) ([]specgraph.TestOutcome, map[string][]string, error) {
+// loadReport, joined in the order of paths, and each file with its own outcomes, in the order of
+// paths and each path once. A test that ran in two of the files is two entries, which
+// specreport.PlanReports reads as two runs of one test, as it reads two in one file.
+func loadReports(paths []string) ([]specgraph.TestOutcome, []reportFile, error) {
 	var ran []specgraph.TestOutcome
-	files := map[string][]string{}
-	seen := map[[2]string]bool{} // a test and a path that holds a run of it
-	for _, path := range paths {
+	var files []reportFile
+	for i, path := range paths {
 		outcomes, err := loadReport(path)
 		if err != nil {
 			return nil, nil, err
 		}
-		for _, o := range outcomes {
-			test := o.Package + " " + o.Test
-			if !seen[[2]string{test, path}] {
-				seen[[2]string{test, path}] = true
-				files[test] = append(files[test], filepath.Base(path))
-			}
-		}
 		ran = append(ran, outcomes...)
+		if !slices.Contains(paths[:i], path) {
+			files = append(files, reportFile{name: filepath.Base(path), outcomes: outcomes})
+		}
 	}
 	return ran, files, nil
+}
+
+// holders is the base name of each of files that holds a run of the test of the check id of
+// tree, in the order of files, as specgraph.MatchTests matches a check's test, the rule
+// specreport.PlanReports reads the joined outcomes by: a go check's test by its package and name,
+// a models check's property by its package models:<model id> and its name.
+func holders(tree specgraph.Tree, id string, files []reportFile) []string {
+	for i := range tree.Checks {
+		check := &tree.Checks[i]
+		if check.ID != id || check.Test == nil {
+			continue
+		}
+		var names []string
+		for _, f := range files {
+			if matched, err := specgraph.MatchTests(*check.Test, f.outcomes); err == nil && len(matched) > 0 {
+				names = append(names, f.name)
+			}
+		}
+		return names
+	}
+	return nil
 }
 
 // loadReport is the go test -json report at path, as specgraph.ReadGoTestJSON reads it. A report
