@@ -410,8 +410,8 @@ go_test(
         "no-sandbox",
         "requires-network",
     ],  # keep
-    # The browser suite's verified GitHub job compiles this package's tests for its signed-IAP
-    # server (go_srcs of //packages/envoy:dispatch_e2e_verified_github_go_srcs).
+    # //packages/envoy:dispatch_e2e_verified_github_binaries builds this package's test binary as
+    # the browser suite's signed-IAP server.
     visibility = ["//packages/envoy:__pkg__"],  # keep
     deps = [
         "//packages/envoy/githubrate",

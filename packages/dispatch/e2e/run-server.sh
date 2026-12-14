@@ -186,12 +186,19 @@ case "$identity" in
       echo "run-server.sh: DISPATCH_E2E_IDENTITY=iap is a pair behind its IAP fixture proxy: it needs DISPATCH_E2E_PROCESSES=2 and no DISPATCH_E2E_SIGNIN" >&2
       exit 2
     fi
-    : "${DISPATCH_E2E_IAP_SERVER_BIN:?DISPATCH_E2E_IAP_SERVER_BIN must name the test-only IAP process entry (go test -c ./cmd/dispatch)}"
+    : "${DISPATCH_E2E_IAP_SERVER_BIN:?DISPATCH_E2E_IAP_SERVER_BIN must name the test-only IAP process entry (the cmd/dispatch test binary: the Bazel-built dispatch-iap-e2e, or go test -c ./cmd/dispatch)}"
     : "${DISPATCH_E2E_IAP_AUDIENCE:?DISPATCH_E2E_IAP_AUDIENCE must name the audience the IAP fixture proxy signs for}"
     : "${DISPATCH_E2E_SIGNING_KEY:?DISPATCH_E2E_SIGNING_KEY must give both processes of the IAP pair one signing key}"
+    # GO_TEST_WRAP=0: a test binary rules_go built (the Bazel-built dispatch-iap-e2e) that finds
+    # XML_OUTPUT_FILE, which `bazel test` gives the browser target and every process it starts,
+    # runs itself again as a child under a reporting wrapper that writes its own report over the
+    # target's, and under CI's GO_TEST_WRAP_TESTV=1 hands that child -test.v=test2json, which the
+    # server refuses as an unknown subcommand. Unwrapped, the server is the process the exec below
+    # starts, as with `go test -c`'s binary.
     iap_env=(
       DISPATCH_E2E_IAP_FIXTURE_SERVE=1
       DISPATCH_E2E_IAP_KEY_SET_URL="http://127.0.0.1:$DISPATCH_E2E_PORT/_iap/keys"
+      GO_TEST_WRAP=0
     )
     ;;
   *)

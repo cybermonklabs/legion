@@ -4,9 +4,10 @@ runs them by.
 A test that runs prebuilt Go programs from one directory (the Dispatch browser suite's harness
 takes the server, the broker's commands and natsd from DISPATCH_E2E_BROKER_BIN_DIR) names this
 target in its data, so a change to any package one of them imports reaches the test, and the
-test's key holds the binaries' bytes. Each go_binary is built in a configuration with
-@rules_go//go/config:pure set, as `CGO_ENABLED=0 go build` builds: the binary links no C library,
-so one built on a runner runs in a job's container too, whichever wrote it to the remote cache.
+test's key holds the binaries' bytes. Each go_binary, or go_test whose binary a test runs as a
+program, is built in a configuration with @rules_go//go/config:pure set, as `CGO_ENABLED=0 go
+build` builds: the binary links no C library, so one built on a runner runs in a job's container
+too, whichever wrote it to the remote cache.
 """
 
 def _pure_impl(_settings, _attr):
@@ -50,7 +51,7 @@ static_binaries = rule(
         "binaries": attr.label_keyed_string_dict(
             cfg = _pure,
             mandatory = True,
-            doc = "Each go_binary, and the file name it takes in the directory.",
+            doc = "Each go_binary or go_test, and the file name its binary takes in the directory.",
         ),
         "_allowlist_function_transition": attr.label(
             default = "@bazel_tools//tools/allowlists/function_transition_allowlist",

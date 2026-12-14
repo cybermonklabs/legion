@@ -3,7 +3,9 @@
  *  on a database of their own, beside the run's OIDC pair and apart from it.
  *
  *  Each process is the test-only IAP process entry `DISPATCH_E2E_IAP_SERVER_BIN` names: the
- *  cmd/dispatch test binary (`go test -c ./cmd/dispatch`, built in a builds-linux Job) run in its
+ *  cmd/dispatch test binary (`dispatch-iap-e2e` of
+ *  `//packages/envoy:dispatch_e2e_verified_github_binaries` in the Bazel target, or
+ *  `go test -c ./cmd/dispatch` in a run outside Bazel) run in its
  *  IAP fixture role (packages/envoy/cmd/dispatch/iap_fixture_entry_test.go), which starts the real
  *  application with the proxy's key set as `bootConfig.IAPKeySetURL`. Production's issuer,
  *  audience, ES256 and expiry checks stay; nothing in a production build can name another key set.

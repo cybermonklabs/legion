@@ -630,8 +630,9 @@ static_build() {
 }
 
 # verified_binaries builds, from packages/envoy, the binaries of the verified GitHub rows. The
-# listener, its fixturebuckets and dispatch-iap-e2e come from the script CI builds them with, where
-# this commit holds it, and from that script's lines where it does not. A commit without the script
+# listener, its fixturebuckets and dispatch-iap-e2e come from
+# .github/scripts/dispatch-browser-verified-github-binaries.sh, where this commit holds it, and from
+# that script's lines where it does not. A commit without the script
 # predates e2e/run-github-listener.sh's provisioning of the stack's bus, so its lines build no
 # fixturebuckets. The script gets every variable one of its versions reads, and an earlier version
 # also builds dispatch, dev-oidc-issuer and natsd into DISPATCH_E2E_BROKER_BIN_DIR with cgo on; so

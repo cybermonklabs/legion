@@ -20,7 +20,8 @@ set -euo pipefail
 # /healthz as degraded, never healthy, and refuses each write that needs it. So before it starts
 # the listener, in that same swept environment, the script provisions the stack's bus with
 # fixturebuckets, which must stand beside the listener
-# (.github/scripts/dispatch-browser-verified-github-binaries.sh builds both into one directory).
+# (//packages/envoy:dispatch_e2e_verified_github_binaries holds both in one directory, as
+# .github/scripts/dispatch-browser-verified-github-binaries.sh builds both for a run outside Bazel).
 : "${DISPATCH_E2E_LISTENER_BIN:?DISPATCH_E2E_LISTENER_BIN must name the envoy-listener built from this head}"
 : "${DISPATCH_E2E_NATS_URLS:?DISPATCH_E2E_NATS_URLS must name the stack bus (e2e/harness-bus.ts) the listener publishes to}"
 : "${DISPATCH_E2E_GITHUB_WEBHOOK_SECRET:?DISPATCH_E2E_GITHUB_WEBHOOK_SECRET must give the throwaway webhook secret of this stack}"

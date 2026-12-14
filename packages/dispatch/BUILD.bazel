@@ -315,11 +315,11 @@ filegroup(
 # The start of each leg's command but ask-card's, after the run identity's reader: it exports
 # what Bazel built for the leg, from its runfiles, as the variables the harness reads
 # (.github/scripts/dispatch-browser-built-inputs.sh lists them), so no leg reads a build of the
-# job's own and no leg builds one, but for what Bazel does not build: :e2e_verified_github also
-# reads, through --test_env, the webhook listener and IAP server its job builds. _FULL_BUILT adds
-# the historical web app the full lane reads.
-# A leg names each in its own data (_BUILT_DATA, _FULL_BUILT_DATA), where $(rlocationpath)
-# finds it.
+# job's own and no leg builds one. _FULL_BUILT adds the historical web app the full lane reads,
+# and _VERIFIED_GITHUB_BUILT the webhook listener, its fixturebuckets and the signed-IAP server
+# that :e2e_verified_github's rows run.
+# A leg names each in its own data (_BUILT_DATA, _FULL_BUILT_DATA, _VERIFIED_GITHUB_BUILT_DATA),
+# where $(rlocationpath) finds it.
 _BUILT_OPTIONS = [
     "../../.github/scripts/dispatch-browser-built-inputs.sh",
     "--web-dist",
@@ -343,6 +343,14 @@ _FULL_BUILT = _BUILT_OPTIONS + [
 ]
 
 _FULL_BUILT_DATA = _BUILT_DATA + [":legacy_web_dist"]
+
+_VERIFIED_GITHUB_BUILT = _BUILT_OPTIONS + [
+    "--verified-github-binaries",
+    "$(rlocationpath //packages/envoy:dispatch_e2e_verified_github_binaries)",
+    "--",
+]
+
+_VERIFIED_GITHUB_BUILT_DATA = _BUILT_DATA + ["//packages/envoy:dispatch_e2e_verified_github_binaries"]
 
 # The browser targets with an early timing preload label CI evidence with five per-run CI
 # identity fields (GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_JOB, RUNNER_NAME, GITHUB_SHA), and
@@ -492,14 +500,13 @@ step_test(
 # The verified GitHub job (the full lane): UI and ACCOUNT in the two-process OIDC profile, then
 # CACHE in the same profile with DISPATCH_E2E_GITHUB_EVENTS=1, which gives both servers the stack's
 # JetStream and the Postgres notification relay. Like every leg here it takes the web app, the
-# server, the issuer and natsd from Bazel (_BUILT); its steps pass, through --test_env, what Bazel
-# does not build: the webhook listener with its fixturebuckets and the test-only IAP server, whose
-# Go sources its data adds.
+# server, the issuer and natsd from Bazel, and with them the webhook listener with its
+# fixturebuckets and the test-only IAP server (_VERIFIED_GITHUB_BUILT).
 # Each run starts its own stack, runs Chromium with one worker and retries no row.
 step_test(
     name = "e2e_verified_github",
     timeout = "long",
-    command = [_RUN_IDENTITY] + _BUILT + [
+    command = [_RUN_IDENTITY] + _VERIFIED_GITHUB_BUILT + [
         "bash",
         "-c",
         "DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc " +
@@ -515,10 +522,9 @@ step_test(
         "bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 " +
         "e2e/github-snippet-cache.multiprocess.e2e.ts",
     ],
-    data = _BUILT_DATA + [
+    data = _VERIFIED_GITHUB_BUILT_DATA + [
         _RUN_IDENTITY_DATA,
         ":e2e_data",
-        "//packages/envoy:dispatch_e2e_verified_github_go_srcs",
     ],
     directory = "packages/dispatch",
     tags = [

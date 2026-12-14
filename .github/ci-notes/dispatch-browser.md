@@ -17,7 +17,6 @@ The nightly workflow calls it with the full lane, under the job id dispatch-brow
 On a pull request the full lane holds only its slow shard job; its reached fast jobs still run.
 Each caller passes its own id as `job`, which GitHub puts before every job name of this file (`dispatch-browser-pr / shard-share (1)`) and which starts every artifact name, so two callers of one run share no artifact.
 The jobs that run rows take the Go programs their stacks run and the dashboard they serve from Bazel, all but ask-card, which builds its own ([what the legs take from Bazel](#what-the-legs-take-from-bazel)).
-The verified GitHub job also builds the webhook listener and the test-only IAP server, which Bazel does not build ([its binaries](#verified-github-binaries)).
 The rows run on the admitted shards, the three `-alone` projects, the `chromium-bus` project, and the two-process, verified GitHub, fake-embedder, ask-card and visual jobs.
 The merge job combines the reports from the admitted shard and alone legs and publishes the run's flake rate.
 
@@ -244,10 +243,10 @@ check.
 ## What the legs take from Bazel
 
 Every job that runs rows takes from Bazel what its stacks run and serve, but ask-card, which runs no Bazel target and builds its own ([its section](#ask-card)).
-The verified GitHub job also builds the webhook listener and the test-only IAP server, which Bazel does not build, and hands them to its target through `--test_env` ([its binaries](#verified-github-binaries)).
-Three targets build it.
+Four targets build it.
 This tree's web app is `//packages/dispatch:web_dist`, `bun run build:web` on the pinned Bun (`bazel/bun/defs.bzl#bun_build`).
 The Go programs are `//packages/envoy:dispatch_e2e_binaries`: the server, the sign-in issuer, the broker, the request seeder, natsd and `connections`, in one directory (`bazel/go/static_binaries.bzl`).
+The verified GitHub job's target also takes `//packages/envoy:dispatch_e2e_verified_github_binaries`: the webhook listener, its fixturebuckets and cmd/dispatch's test binary, the test-only IAP server, built the same way ([its binaries](#verified-github-binaries)).
 The full lane's shards also take the historical web app, `//packages/dispatch:legacy_web_dist`, the build of the commit `packages/dispatch/e2e/legacy-web-dist.ts` pins (`packages/dispatch/web_build.bzl`).
 Each is data of the legs' targets, and each target's command starts with `.github/scripts/dispatch-browser-built-inputs.sh`, which exports them from the target's runfiles under the variables the harness reads, DISPATCH_E2E_PG_CONNECTIONS, what `connections` prints, among them.
 
@@ -1563,9 +1562,9 @@ input is a red row and never a skipped one. Their project retries no row
 The target lists each selection with `--list` before it executes that selection.
 
 What selects the job: its target's data, :e2e_data and
-//packages/envoy:dispatch_e2e_verified_github_go_srcs, which holds the sources of the listener,
-of fixturebuckets and of cmd/dispatch's go_test target (its test files, iap_fixture_entry_test.go
-among them, and every package they import). Only this target names that go_srcs, so a change to
+//packages/envoy:dispatch_e2e_verified_github_binaries, which Bazel builds from the listener,
+fixturebuckets and cmd/dispatch's go_test target (its test files, iap_fixture_entry_test.go
+among them, and every package they import). Only this target names those binaries, so a change to
 cmd/listener, internal/testnats/cmd/fixturebuckets or cmd/dispatch's tests selects verified-github
 without running the shard, alone, multiprocess, embedder or visual legs. On a run that selects
 verified-github alone, merge skips (neither shard nor alone ran) and posts no early ci-ok, and
@@ -1578,12 +1577,11 @@ Every figure below is an estimate, with its basis, except the green runs the bro
 paragraph names. The rule in this file's head replaces each with the measured maximum of the first
 green runs.
 
-The build step: 217 + 38 + 56 = 311 s, x 1.15 = 358 s -> 6 min. `go test -c ./cmd/dispatch`
-compiles every package a build of ./cmd/dispatch compiles, then the package's tests: 217 s is a
-cold build of ./cmd/dispatch alone, which the planner measured at 3m37s, and 38 s is `go test -c`
-of ./cmd/dispatch right after the server's build, measured in a two-CPU build pod on 2026-12-08.
-56 s, the longest of three builds of five of the envoy module's commands on a restored cache
-(jobs 128520516081, 128528093378 and 128528969380), stands for the listener and fixturebuckets.
+The three programs of //packages/envoy:dispatch_e2e_verified_github_binaries build inside the
+browser step's `bazel test`, since its target alone names them, after the data step has built the
+libraries they share with :dispatch_e2e_binaries. After a cold data step of 132 s, the three took
+9 s at `--jobs=4` in a builds-linux Job on 2026-12-14 (run 20261214T231713Z-8daef8607738-70cb), and
+the remote cache serves them to a run of a tree an earlier run built.
 
 The browser step's estimate: (62 x 10 + 7 x 15 + 33 + 10) s = 768 s, x 1.15 = 883 s -> 15 min.
 62 rows: UI's 19, ACCOUNT's 22 with its six signed-IAP rows, CACHE's 21, each marked SLOW (2 s or
@@ -1601,27 +1599,22 @@ newest signed-IAP rows and the cache row's version-2 steps, took 236, 243 and 26
 and its first green run of all 62 rows took 253 s, of which the target took 230.4 s, in a job of
 438 s (job 150787907035 of run 49022360810). A higher bound follows the rule in this file's head
 on runs of all the rows, and changes this step's and the job's `timeout-minutes`, the executor's
-deadline (`.github/ci/configurations.json#deadline_minutes`) and this section together.
+deadline (`.github/ci/configurations.json#deadline_minutes`) and this section together. The build of
+the three programs above runs inside this step's bound.
 
-The steps with a budget: the build at 6, the Chromium install at its 4 ([why](#chromium-install))
-and the browser step at 14: 24 min. The steps without one count as the two-process job counts
-them: 135 s for the checkout, Go, the restore, Bun and contracts, 120 s for the image's pull, and
-the three steps before the browser step at the maxima [the Bazel budgets](#bazel-budgets) read,
-32 + 32 + 296 s: 615 s. 24 min plus 615 s is 34 min 15 s, under the job's 35 minutes.
+The steps with a budget: the Chromium install at its 4 ([why](#chromium-install)) and the browser
+step at 14: 18 min. The steps without one count as the two-process job counts them: 135 s for the
+checkout, Bun and contracts (that job's figure, which also holds its Go set-up and restore), 120 s
+for the image's pull, and the three steps before the browser step at the maxima
+[the Bazel budgets](#bazel-budgets) read, 32 + 32 + 296 s: 615 s. 18 min plus 615 s is 28 min 15 s,
+under the job's 35 minutes, which a change that only lowers the sum leaves as it is.
 
 ## Verified GitHub environment
 
 The job's `env:` names what the browser step hands the target beside what the target takes from
 Bazel (`--test_env`, listed in the job's `dispatch-browser-verified-github` entry of
-`.github/ci/configurations.json`, which `CONFIGURED_GROUP` names), and the build step writes
-there. A job's `env:` cannot read `runner.temp`, so the binaries go under
-`packages/envoy/out/dispatch-verified-github` of the checkout, git's ignored out/, by
-`github.workspace`. Each value is absolute, since each reader resolves a relative one against
-its own directory.
+`.github/ci/configurations.json`, which `CONFIGURED_GROUP` names):
 
-- DISPATCH_E2E_IAP_SERVER_BIN, the signed-IAP pair ACCOUNT's rows start (e2e/iap-pair.ts).
-- DISPATCH_E2E_LISTENER_BIN, the webhook listener CACHE's run starts
-  (e2e/harness-github-events.ts); the harness builds none and refuses an events run without it.
 - DISPATCH_E2E_PG_IMAGE, the stack's Postgres image, which the pull step writes again as a
   literal ([why](#postgres-image)).
 
@@ -1631,30 +1624,37 @@ The rest the target's command takes from its runfiles, as every modelled leg's d
 //packages/envoy:dispatch_e2e_binaries, DISPATCH_E2E_SERVER_BIN for both Dispatch processes
 (e2e/run-server.sh), DISPATCH_E2E_ISSUER_BIN for the dev OIDC issuer (e2e/run-signin-issuer.sh),
 DISPATCH_E2E_BROKER_BIN_DIR, whose natsd is the bus of CACHE's run (e2e/harness-bus.ts), and
-DISPATCH_E2E_PG_CONNECTIONS, what its `connections` prints; and DISPATCH_E2E_WEB_DIST, the
+DISPATCH_E2E_PG_CONNECTIONS, what its `connections` prints; from
+//packages/envoy:dispatch_e2e_verified_github_binaries, DISPATCH_E2E_LISTENER_BIN, the webhook
+listener CACHE's run starts (e2e/harness-github-events.ts), and DISPATCH_E2E_IAP_SERVER_BIN, the
+signed-IAP pair ACCOUNT's rows start (e2e/iap-pair.ts); and DISPATCH_E2E_WEB_DIST, the
 //packages/dispatch:web_dist both processes serve.
 
 The job hands the target DISPATCH_E2E_PG_IMAGE where packages/dispatch/e2e/README.md's command
 ("The verified GitHub profile") hands it DISPATCH_E2E_PG_BIN, a Postgres installation: this runner
 has Docker, and the harness takes the image instead, as the two-process job's does.
 
-## Verified GitHub cache
-
-go-envoy-test, restored only, as the two-process job restores it ([why](#multiprocess-cache)):
-its fill compiles every test package of the envoy module with cgo on, cmd/dispatch's among them,
-and the build step builds with cgo on.
-
 ## Verified GitHub binaries
 
-The build step builds what //packages/envoy:dispatch_e2e_binaries does not hold: the listener at
-DISPATCH_E2E_LISTENER_BIN and fixturebuckets beside it, each with `go build`, and cmd/dispatch's
-test binary at DISPATCH_E2E_IAP_SERVER_BIN with `go test -c`, the test-only signed-IAP server
-(packages/envoy/cmd/dispatch/iap_fixture_entry_test.go). fixturebuckets stands beside the
-listener because no listener creates a key-value bucket it copies: e2e/run-github-listener.sh
-provisions the stack's bus with it before the listener starts. They build on the runner, with cgo
-on, from the restored go-envoy-test entry. .github/scripts/dispatch-browser-verified-github-binaries.sh
-holds these builds, so that scripts/e2e/dispatch-github-verified.sh builds a commit's verified
-binaries with the commit's own copy of them.
+//packages/envoy:dispatch_e2e_verified_github_binaries holds what //packages/envoy:dispatch_e2e_binaries
+does not: the listener with fixturebuckets beside it, and cmd/dispatch's test binary as
+dispatch-iap-e2e, the test-only signed-IAP server (packages/envoy/cmd/dispatch/iap_fixture_entry_test.go),
+each built with cgo off as the other programs are (bazel/go/static_binaries.bzl). fixturebuckets
+stands beside the listener because no listener creates a key-value bucket it copies:
+e2e/run-github-listener.sh provisions the stack's bus with it before the listener starts. The
+target's command names the directory to .github/scripts/dispatch-browser-built-inputs.sh with
+--verified-github-binaries, which exports DISPATCH_E2E_LISTENER_BIN and DISPATCH_E2E_IAP_SERVER_BIN
+from it.
+
+A test binary rules_go builds runs itself again under a reporting wrapper when it finds
+XML_OUTPUT_FILE, which `bazel test` gives the target and so every process the harness starts. The
+wrapper writes its own report over the target's, and under `--config=ci`'s GO_TEST_WRAP_TESTV=1
+it starts the server with `-test.v=test2json`, which the server refuses as an unknown subcommand:
+each signed-IAP row then fails. e2e/run-server.sh starts the IAP server with GO_TEST_WRAP=0, so the
+server is the process it starts, as with `go test -c`'s binary.
+
+A run outside Bazel builds the three with .github/scripts/dispatch-browser-verified-github-binaries.sh,
+which scripts/e2e/dispatch-github-verified.sh runs at each commit that holds it.
 
 ## Embedder
 

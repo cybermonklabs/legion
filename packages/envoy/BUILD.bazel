@@ -1177,22 +1177,22 @@ static_binaries(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# What dispatch-browser.yaml's verified-github job builds beside :dispatch_e2e_binaries' commands:
-# the webhook listener, the fixturebuckets that e2e/run-github-listener.sh provisions the listener's
-# bus with, and cmd/dispatch's test binary (`go test -c`), whose test-only entry is the signed-IAP
-# server. Its go_test target holds the package's test files and every package they import; only
-# //packages/dispatch:e2e_verified_github names it, so a change to those files selects
-# verified-github alone and not the other browser legs.
+# The programs the verified GitHub rows run beside :dispatch_e2e_binaries' commands, built the same
+# way, in one directory: the webhook listener, the fixturebuckets beside it that
+# e2e/run-github-listener.sh provisions the listener's bus with, and cmd/dispatch's test binary,
+# whose test-only entry is the signed-IAP server (cmd/dispatch/iap_fixture_entry_test.go).
+# //packages/dispatch:e2e_verified_github alone names it, so a change to cmd/dispatch's test files,
+# or to a package only they import, selects verified-github and not the other browser legs.
 # keep
-go_srcs(
-    name = "dispatch_e2e_verified_github_go_srcs",
+static_binaries(
+    name = "dispatch_e2e_verified_github_binaries",
     testonly = True,
+    binaries = {
+        "//packages/envoy/cmd/dispatch:dispatch_test": "dispatch-iap-e2e",
+        "//packages/envoy/cmd/listener": "listener",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets": "fixturebuckets",
+    },
     visibility = ["//packages/dispatch:__pkg__"],
-    deps = [
-        "//packages/envoy/cmd/dispatch:dispatch_test",
-        "//packages/envoy/cmd/listener",
-        "//packages/envoy/internal/testnats/cmd/fixturebuckets",
-    ],
 )
 
 # The files of this package the Bun targets of other packages read, one filegroup for each
