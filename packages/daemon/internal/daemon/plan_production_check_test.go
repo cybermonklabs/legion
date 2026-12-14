@@ -205,13 +205,14 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			hold, deferred := &outboxHold{}, &productionEventGate{}
+			hold, deferred, watched := &outboxHold{}, &productionEventGate{}, &watchedKey{}
 			r, checks, tester, oldOpening, oldID := productionRecoveryRig(t, func(r *ownerStepsRig) {
-				deferred.proxy(t, r)
+				deferred.proxy(t, r, watched)
 				r.tune = func(o *overrides) {
 					o.holdOutbox = hold.holds
 				}
 			})
+			watched.watch(r.key)
 			resultEvent := func(result string) doneByChecksEvent {
 				return productionResultEvent(t, checks, result)
 			}
@@ -592,9 +593,19 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 			}
 			if pending := r.d.claim(tester.token).Pending; pending == nil || pending.Phase != "" {
 				t.Fatalf("fresh-session held reassessment: the claim holds no pending look task: %+v", pending)
-			} else if id, err := lookIDOf(pending.Task); err != nil || id != readProductionCheck(t, r.st.Pool(), r.records, r.key).CurrentLookID() {
-				t.Fatalf("fresh-session held reassessment: the claim holds no current look task: %+v", pending)
 			}
+			// The operator's view of the claim withholds the look id (api's withheldTask), so the
+			// claim's stored task is where it is read.
+			current := readProductionCheck(t, r.st.Pool(), r.records, r.key).CurrentLookID()
+			testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the claim's stored task to name the current look", func() bool {
+				var task string
+				if err := r.st.Pool().QueryRow(t.Context(), `select task from pending_task_deliveries where claim_token = $1`,
+					string(tester.token)).Scan(&task); err != nil {
+					return false
+				}
+				id, err := lookIDOf(task)
+				return err == nil && id == current
+			})
 			session := tester.session
 			if status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(tester.token)+"/retry",
 				api.RetryRequest{FreshSession: true}, true); status != http.StatusOK && status != http.StatusAccepted {
@@ -793,16 +804,17 @@ func TestAProductionReportPrefixKeepsConcurrentResults(t *testing.T) {
 			t.Parallel()
 			var afterSnapshot atomic.Pointer[func(*http.Response) error]
 			var pauseOutbox atomic.Bool
-			hold, deferred := &outboxHold{}, &productionEventGate{}
+			hold, deferred, watched := &outboxHold{}, &productionEventGate{}, &watchedKey{}
 			r, checks, tester, originalOpening, originalID := productionRecoveryRig(t, func(r *ownerStepsRig) {
-				productionPrefixProxy(t, r, &afterSnapshot)
-				deferred.proxy(t, r)
+				productionPrefixProxy(t, r, watched, &afterSnapshot)
+				deferred.proxy(t, r, watched)
 				r.tune = func(o *overrides) {
 					o.holdOutbox = func(row record.OutboxRow) bool {
 						return hold.holds(row) || pauseOutbox.Load() && row.Issue == r.key
 					}
 				}
 			})
+			watched.watch(r.key)
 			checks.reportLook(tester, originalOpening, 1, originalID, "fail", nil)
 			tester.endTurn()
 			r.waitPhase(phase.Planning)
@@ -948,7 +960,7 @@ func TestAProductionReportPrefixKeepsConcurrentResults(t *testing.T) {
 
 // The proxy holds only the next explicitly armed issue-row response, after Dispatch produced its
 // snapshot. It changes no bytes and holds no daemon transaction or outbox lease.
-func productionPrefixProxy(t *testing.T, r *ownerStepsRig, hook *atomic.Pointer[func(*http.Response) error]) {
+func productionPrefixProxy(t *testing.T, r *ownerStepsRig, watched *watchedKey, hook *atomic.Pointer[func(*http.Response) error]) {
 	t.Helper()
 	target, err := url.Parse(r.dispatch.base)
 	if err != nil {
@@ -956,7 +968,8 @@ func productionPrefixProxy(t *testing.T, r *ownerStepsRig, hook *atomic.Pointer[
 	}
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	rowRead := func(request *http.Request) bool {
-		return request.Method == http.MethodGet && request.URL.Path == "/api/v2/issues/"+r.key &&
+		key, ok := watched.load()
+		return ok && request.Method == http.MethodGet && request.URL.Path == "/api/v2/issues/"+key &&
 			request.URL.RawQuery == "exclude=artifacts"
 	}
 	director := proxy.Director
@@ -977,6 +990,22 @@ func productionPrefixProxy(t *testing.T, r *ownerStepsRig, hook *atomic.Pointer[
 	server := httptest.NewServer(proxy)
 	t.Cleanup(server.Close)
 	r.cfg.DispatchURL = server.URL
+}
+
+// watchedKey is the issue a proxy of the rig's Dispatch reads requests of, set once the rig's
+// construction has chosen it (watch): the proxy serves Dispatch on goroutines of its own from
+// before then, while the construction writes the rig's issue (stepRecordsRig.on), so a proxy
+// that read the rig's field there raced that write.
+type watchedKey struct{ key atomic.Pointer[string] }
+
+func (w *watchedKey) watch(key string) { w.key.Store(&key) }
+
+// load is the watched issue, and false before the rig names it.
+func (w *watchedKey) load() (string, bool) {
+	if key := w.key.Load(); key != nil {
+		return *key, true
+	}
+	return "", false
 }
 
 // productionEventGate refuses only the read-back of each selected result until release. Unlike
@@ -1061,7 +1090,7 @@ func (g *productionEventGate) blocks(event doneByChecksEvent) bool {
 	return true
 }
 
-func (g *productionEventGate) proxy(t *testing.T, r *ownerStepsRig) {
+func (g *productionEventGate) proxy(t *testing.T, r *ownerStepsRig, watched *watchedKey) {
 	t.Helper()
 	target, err := url.Parse(r.cfg.DispatchURL)
 	if err != nil {
@@ -1069,7 +1098,8 @@ func (g *productionEventGate) proxy(t *testing.T, r *ownerStepsRig) {
 	}
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	eventRead := func(request *http.Request) bool {
-		return request.Method == http.MethodGet && request.URL.Path == "/api/v1/issues/"+r.key+"/events" &&
+		key, ok := watched.load()
+		return ok && request.Method == http.MethodGet && request.URL.Path == "/api/v1/issues/"+key+"/events" &&
 			request.URL.Query().Get("ids") != ""
 	}
 	director := proxy.Director
@@ -1203,13 +1233,14 @@ func replayProductionEvent(t *testing.T, checks *doneByChecksRig, event doneByCh
 // supplies a floor that suppresses both the older result and its own delayed failure.
 func TestALegacyProductionReportGainsAFenceAtItsNextReport(t *testing.T) {
 	t.Parallel()
-	hold, deferred := &outboxHold{}, &productionEventGate{}
+	hold, deferred, watched := &outboxHold{}, &productionEventGate{}, &watchedKey{}
 	r, checks, tester, oldOpening, oldID := productionRecoveryRig(t, func(r *ownerStepsRig) {
-		deferred.proxy(t, r)
+		deferred.proxy(t, r, watched)
 		r.tune = func(o *overrides) {
 			o.holdOutbox = hold.holds
 		}
 	})
+	watched.watch(r.key)
 	hold.hold(r.key, record.OutboxKindCloseRead)
 	legacyResult := deferred.deferResult(t, checks, "c-sibling", "fail")
 	checks.reportLook(tester, oldOpening, 1, oldID, "fail", nil)
