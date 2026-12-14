@@ -694,7 +694,7 @@ func runLongConcurrentBuild(t *testing.T, binary, oldBroker string, oldIdentity 
 		compatibilityLocks = testwait.Receive(t, "the mixed-key monitor to cover the unrelated statement's end", compatibility.done)
 	}
 	if priorBoot.process != nil {
-		priorBoot.after = oldRoutesAfterBuild(t, f, priorBoot.process, priorBoot.login)
+		priorBoot.after = oldRoutesAfterBuild(t, f, priorBoot.process, priorBoot.login, "mixed-predecessor-after-unrelated-build")
 		select {
 		case <-priorBoot.process.Exited:
 		default:
@@ -703,7 +703,7 @@ func runLongConcurrentBuild(t *testing.T, binary, oldBroker string, oldIdentity 
 		priorBoot.process.WaitExit(t, "SIGTERM after the unrelated-build witness")
 	}
 	if old != nil {
-		r.after = oldRoutesAfterBuild(t, f, old, login)
+		r.after = oldRoutesAfterBuild(t, f, old, login, "old-serving-after-build")
 		select {
 		case <-old.Exited:
 		default:
@@ -847,7 +847,10 @@ func routeExchange(ctx context.Context, pods podBroker, path string, auth map[st
 
 // oldRoutesAfterBuild asks the old broker's health and an authenticated route once the build has
 // ended, when it is still running and has logged its address, reusing login when one is given.
-func oldRoutesAfterBuild(t *testing.T, f approvalFixture, old *brokerProcess, login *launcher) oldBootRoutes {
+// runtimeID is the pod it enrolls, one of this boot's own: the predecessor's boot reuses the
+// pinned broker's login, and that login's live enrollment of a pod refuses the same pod under a
+// new key with 409 ALREADY_ENROLLED.
+func oldRoutesAfterBuild(t *testing.T, f approvalFixture, old *brokerProcess, login *launcher, runtimeID string) oldBootRoutes {
 	t.Helper()
 	var got oldBootRoutes
 	select {
@@ -865,7 +868,7 @@ func oldRoutesAfterBuild(t *testing.T, f approvalFixture, old *brokerProcess, lo
 		return got
 	}
 	pods := podBroker{t: t, base: "http://" + old.Addr, issuer: f.issuer, key: f.podKey, audience: approvalPodAudience}
-	got, _ = authenticatedRoute(ctx, pods, login, "old-serving-after-build")
+	got, _ = authenticatedRoute(ctx, pods, login, runtimeID)
 	got.Health = http.StatusOK
 	return got
 }

@@ -268,6 +268,16 @@ func runClosedSetBootLock(t *testing.T, module, binary string, e *auditEvidence,
 	var builders []closedSession
 	for i, index := range indexes {
 		builders = append(builders, awaitClosedProgress(t, db, boot.Exited, app, index.index))
+		// awaitClosedProgress polls faster than the monitor samples, so a writer released on its
+		// answer alone can let the build end between two samples, and no sample judges it.
+		testwait.Until(t, "a monitor sample of the boot's held "+index.index, func() (bool, bool) {
+			select {
+			case <-boot.Exited:
+				return false, true
+			default:
+				return true, monitor.sampledBuild(app, index.index)
+			}
+		})
 		if err := writers[i].Rollback(ctx); err != nil {
 			t.Fatal(err)
 		}
