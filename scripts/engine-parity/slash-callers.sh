@@ -3,18 +3,21 @@
 # callers"): the inputs of slash-inputs.ts (the shared rollout trees at the head and the reader rows) through every server caller
 # (run.sh's stage 2: pmdoc at the base beside pmdoc at the head) and every browser caller
 # (callers/web/browser-callers.ts, run in each revision's own page), each row's answers side by
-# side (slash-rows.ts). It never reads a stored text.
+# side (slash-rows.ts). It never reads a stored text. --inputs runs inputs of your own ({id, source,
+# md} or {id, source, tree} lines, such as the line-ending classes' examples) through the same
+# callers in place of the slash inputs.
 #
-#   bash slash-callers.sh --base <rev> [--head <rev|dir>] [--out <dir>]
+#   bash slash-callers.sh --base <rev> [--head <rev|dir>] [--inputs <file.jsonl>] [--out <dir>]
 set -euo pipefail
 
 tool=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(git -C "$tool" rev-parse --show-toplevel)
-base="" head="" out=""
+base="" head="" inputs="" out=""
 while [ $# -gt 0 ]; do
   case $1 in
     --base) base=$2; shift 2 ;;
     --head) head=$2; shift 2 ;;
+    --inputs) inputs=$2; shift 2 ;;
     --out) out=$2; shift 2 ;;
     *) echo "slash-callers.sh: unknown argument $1" >&2; exit 2 ;;
   esac
@@ -44,8 +47,14 @@ else
 fi
 checkout browser-base "$base"
 
-bun "$tool/collect-inputs.ts" --root "$head_tree" --out "$out/sets" --sets inventories
-jq -c 'select(.source | startswith("probe:html-slash"))' "$out/sets/inventories.jsonl" > "$out/inputs.jsonl"
+own=()
+if [ -n "$inputs" ]; then
+  cp "$inputs" "$out/inputs.jsonl"
+  own=(--own-inputs)
+else
+  bun "$tool/collect-inputs.ts" --root "$head_tree" --out "$out/sets" --sets inventories
+  jq -c 'select(.source | startswith("probe:html-slash"))' "$out/sets/inventories.jsonl" > "$out/inputs.jsonl"
+fi
 echo "slash-callers.sh: $(wc -l < "$out/inputs.jsonl") inputs" >&2
 
 bash "$tool/run.sh" --base "$base" --head "$head_tree" --stage 2 --inputs "$out/inputs.jsonl" \
@@ -69,4 +78,4 @@ browser_dump "$head_tree" "$out/browser-head.jsonl"
 bun "$tool/slash-rows.ts" --root "$head_tree" --inputs "$out/inputs.jsonl" \
   --server-base "$out/server/base.jsonl" --server-head "$out/server/candidate.jsonl" \
   --browser-base "$out/browser-base.jsonl" --browser-head "$out/browser-head.jsonl" \
-  --out "$out/rows.jsonl"
+  --out "$out/rows.jsonl" "${own[@]}"
