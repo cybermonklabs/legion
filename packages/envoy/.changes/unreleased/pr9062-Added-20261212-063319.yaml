@@ -46,22 +46,30 @@ body: |-
   A legacy cursor with no stream position scans retained messages from the stream's start, and
   records each one that something places after its baseline: a message of its run, a message of
   its store above its sequence whatever the run (a boot at its next sequence among them), a message
-  of its store or the snapshot's stored after the stream end the read read before it asked the
-  daemon, the project's first retained message where it is of the snapshot's run serving the
-  cursor's store, or, where its last move came by a delivered message that has left the stream (its newest
-  `legion_reads` row by id, of kind `events` or a good read, is of kind `events` and under a week
-  old), every retained message. A message nothing places is logged with its project, a reason and
-  its stream range, and the snapshot covers it. Stream failures retry without treating retained
-  messages as absent. A good snapshot
+  of the snapshot's store, or of its own above its sequence, stored after the stream end the read
+  read before it asked the daemon, the project's first retained message where it is of the
+  snapshot's run serving the cursor's store, or, where its last move came by a delivered message
+  that has left the stream (its newest `legion_reads` row by id, of kind `events` or a good read,
+  is of kind `events` and under a week old), every retained message. A message of its store at or
+  below its sequence, of another run, is a late publish the baseline holds: it is recorded where a
+  message of the store before it, at or above its sequence, shows the store's sequence went back
+  after the baseline; it is unplaced and named on a WARN line where Dispatch sees a restore it
+  cannot place (a step down of the store's sequence in the stream, or a snapshot of the store below
+  the cursor's sequence); and it otherwise passes with no WARN. A message nothing places is
+  logged with its project, a reason and its stream range, and the snapshot covers it. Stream
+  failures retry without treating retained messages as absent. A good snapshot
   authorizes replay across missing intervals, including a restored run's lower counter or a
   replaced store: the old cursor's retained suffix and the snapshot's verified prefix, including
   fetch-time arrivals, are recorded separately in stored order before snapshot observations.
   The old baseline remains identifiable until the snapshot commits. A message of another run of
   the cursor's store after the cursor's baseline, or of another run of the snapshot's verified
   store, is recorded where the stream holds it, as its own change, without moving the baseline
-  counter, so a replay never moves the stream position past a stored message it neither recorded
-  nor left to a later delivery. The snapshot's store is recorded even where the cursor marked it
-  as no daemon of the project, a mark the good read clears; a store the cursor drops stays
+  counter, so a replay never moves the stream position past a stored message it neither recorded,
+  nor left to a later delivery, nor passed as a late row the snapshot holds. A message of the
+  snapshot's store above the snapshot's sequence, whatever its run, is left to its delivery, and
+  replay scans every state lane where the snapshot is of another store. The snapshot's store is
+  recorded even where the cursor marked it as no daemon of the project, a mark the good read
+  clears; a store the cursor drops stays
   skipped. If a newer message of the snapshot's changed run or store is followed by another
   old-baseline message, the good read is logged with `deferred`, writes no observations and stays
   owed; its next ordinary budgeted read records both sequences in stream order. A good bus answer

@@ -1180,6 +1180,12 @@ func (r *intakeRig) publishOf(project, run string, at time.Time, events ...map[s
 // daemon split, with more of it to come.
 func (r *intakeRig) publishIn(project, run, stateID string, at time.Time, more bool, events ...map[string]any) {
 	r.t.Helper()
+	r.publishInOn(strings.ToLower(project), project, run, stateID, at, more, events...)
+}
+
+// publishInOn publishes as publishIn does, on the state lane of token (publishMessageOn).
+func (r *intakeRig) publishInOn(token, project, run, stateID string, at time.Time, more bool, events ...map[string]any) {
+	r.t.Helper()
 	message := map[string]any{
 		"project": project, "run": run, "stateId": stateID, "firstSeq": events[0]["seq"], "seq": events[len(events)-1]["seq"],
 		"at": at.Format("2006-01-02T15:04:05.000000Z"), "events": events,
@@ -1187,13 +1193,19 @@ func (r *intakeRig) publishIn(project, run, stateID string, at time.Time, more b
 	if more {
 		message["more"] = true
 	}
-	r.publishMessage(project, message)
+	r.publishMessageOn(token, project, message)
 }
 
 // publishMessage publishes message, a state message's payload as given, on project's state lane
 // through the listener's publish route, each with an id and a dedupe key of its own
 // (publishEnvelope).
 func (r *intakeRig) publishMessage(project string, message map[string]any) {
+	r.publishMessageOn(strings.ToLower(project), project, message)
+}
+
+// publishMessageOn publishes message as publishMessage does, on the state lane of token: a daemon
+// whose LEGION_PROJECT token is not its project's key publishes there.
+func (r *intakeRig) publishMessageOn(token, project string, message map[string]any) {
 	r.t.Helper()
 	payload, err := json.Marshal(message)
 	if err != nil {
@@ -1203,7 +1215,7 @@ func (r *intakeRig) publishMessage(project string, message map[string]any) {
 	id := fmt.Sprintf("%s-%d-%d", r.t.Name(), r.published, time.Now().UnixNano())
 	if err := r.publishEnvelope(contracts.Envelope{
 		EventID: id, Source: "agent", SourceEventID: id,
-		Topic:          contracts.LegionStateSubject(strings.ToLower(project)),
+		Topic:          contracts.LegionStateSubject(token),
 		DedupeKey:      "legion-outbox:" + id,
 		IssuedAt:       time.Now().UnixMilli(),
 		PayloadSummary: fmt.Sprintf("%s state %v-%v", project, message["firstSeq"], message["seq"]),

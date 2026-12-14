@@ -18,10 +18,11 @@
 -- - a batch that moves the cursor with a message at stream sequence q sets it to the greater of
 --   its value and q (legion's takeMessage): the daemon publishes its messages in sequence order, so
 --   each message past that batch's sequence is stored after q;
--- - a whole read that moves the cursor to its snapshot sets it to the stream's last sequence on the
---   state lanes, read before the read began (legion's readWhole): every message past the snapshot
---   was committed after the daemon took it, so it was stored after that moment; a read whose stream
---   sequence could not be read sets it null;
+-- - a whole read that moves the cursor to its snapshot sets it to the latest of the stream's last
+--   sequence on the state lanes, read before the read began (legion's readWhole): every message
+--   past the snapshot was committed after the daemon took it, so it was stored after that moment;
+--   the last message its replay recorded or passed as one the snapshot holds; and, where the
+--   snapshot is of the cursor's store, the value it had. Where none of them is known it sets null;
 -- - a read that keeps the cursor, a failed read, a read the intake cut short and its late answer
 --   leave it as it is;
 -- - a write of the project's Legion setting that resets the cursor sets it null.

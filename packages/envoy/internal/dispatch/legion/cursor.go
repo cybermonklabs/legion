@@ -218,9 +218,11 @@ type cursor struct {
 	// cursor's store past lastSeq is stored after it (migration 20261212184321), from which the
 	// intake reads those messages back in their order (Intake.fill), and nil where the cursor names
 	// none: a batch that moves the cursor with a message at stream sequence q moves it to q where it
-	// stands below (takeMessage), and a whole read that moves the cursor sets it to the stream's
-	// last sequence on the state lanes before the read began, or nil where that could not be read
-	// (afterRead, wholeRead.floor). A write of the setting that resets the cursor clears it (reset),
+	// stands below (takeMessage), and a whole read that moves the cursor sets it to the latest of the
+	// stream's last sequence on the state lanes before the read began (wholeRead.floor), the last
+	// message its replay recorded or passed as the snapshot's (wholeRead.replayFloor) and, in the same
+	// store, the position the cursor had, nil where none of them is known (afterRead). A write of the
+	// setting that resets the cursor clears it (reset),
 	// and so does the column's trigger for a write of an earlier build that takes lastSeq back or
 	// changes the store or the daemon followed with no word of streamSeq. streamSubject is the
 	// state lane the cursor's store publishes on, the subject of the message that set streamSeq
@@ -1050,12 +1052,14 @@ func lockCursor(ctx context.Context, tx pgx.Tx, project string) (source ReadSour
 // (stateMessage.unfollowed). Any other read keeps the cursor's run where c follows the same
 // daemon, and sets none where it does not.
 //
-// A good read that moves the cursor to its stateSeq sets the cursor's stream position to the
-// stream's last sequence on the state lanes before the read began (wholeRead.floor), nil where that
-// sequence was not read: every message past the snapshot was committed after the daemon took it,
-// so the stream stores it after that sequence, and the intake reads such messages back from there
-// (Intake.fill). A read that keeps the cursor, and a failed read, keep the stream position where c
-// follows the same daemon, and a failed read where it does not sets none, as it sets no sequence.
+// A good read that moves the cursor to its stateSeq sets the cursor's stream position to the latest
+// of the stream's last sequence on the state lanes before the read began (wholeRead.floor), the
+// last message its replay recorded or passed as the snapshot's (wholeRead.replayFloor) and, where
+// the snapshot is of the cursor's store, the position the cursor had, nil where none is known:
+// every message past the snapshot was committed after the daemon took it, so the stream stores it
+// after the floor, and the intake reads such messages back from there (Intake.fill). A read that
+// keeps the cursor, and a failed read, keep the stream position where c follows the same daemon,
+// and a failed read where it does not sets none, as it sets no sequence.
 // A good read that moves the cursor keeps the state lane the cursor's messages came on
 // (streamSubject) only where it finds the daemon and the store c followed, and sets none otherwise:
 // its store's messages may come on another lane.
@@ -1107,6 +1111,10 @@ func (c cursor) afterRead(owed owedRead, read *wholeRead) cursor {
 		next.lastSeq, next.stateID, next.schemaVersion, next.streamSeq = read.stateSeq, read.stateID, read.schemaVersion, read.floor
 		if read.replayFloor > 0 && (next.streamSeq == nil || read.replayFloor > *next.streamSeq) {
 			next.streamSeq = &read.replayFloor
+		}
+		// A position it had in the same store still bounds it, as after a failed floor read.
+		if c.streamSeq != nil && c.holdsStore(*read.stateID) && (next.streamSeq == nil || *c.streamSeq > *next.streamSeq) {
+			next.streamSeq = c.streamSeq
 		}
 		if !c.holdsStore(*read.stateID) {
 			next.streamSubject = nil

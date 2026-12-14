@@ -1,6 +1,7 @@
 package legion
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -36,11 +37,13 @@ const (
 	uStore = "e2b7c4f9-1a6d-4c38-b5e2-7f9d0a3c6b81"
 )
 
-// lineageRuns is the run and the store of each run letter of the matrix; a move's phase is its
-// letter and its sequence.
-var lineageRuns = map[string]struct{ run, store string }{
-	"a": {rigRun, rigStateID}, "b": {bRun, rigStateID}, "c": {cRun, rigStateID}, "d": {dRun, rigStateID},
-	"t": {otherRun, otherStateID}, "t0": {r0Run, otherStateID}, "u": {uRun, uStore},
+// lineageRuns is the run and the store of each run letter of the matrix, and the lane token it
+// publishes on where that is not the project's (v: the other store's run R1 on another lane); a
+// move's phase is its letter and its sequence.
+var lineageRuns = map[string]struct{ run, store, lane string }{
+	"a": {rigRun, rigStateID, ""}, "b": {bRun, rigStateID, ""}, "c": {cRun, rigStateID, ""}, "d": {dRun, rigStateID, ""},
+	"t": {otherRun, otherStateID, ""}, "t0": {r0Run, otherStateID, ""}, "u": {uRun, uStore, ""},
+	"v": {otherRun, otherStateID, "infra-moved"},
 }
 
 // lineagePoint is a sequence of a run letter's: a retained message, a snapshot or a cursor.
@@ -106,14 +109,19 @@ type lineageRow struct {
 	// rows without that boundary, rather than counting a restart before any work as coverage.
 	noReplayCommit  string
 	noAddressReplay bool
-	// addressWant, addressUnplaced and addressBy are the outcome where an address read that keeps
-	// the cursor comes before the fill: its good read row ends the delivery evidence (row 16's
-	// case), so what the delivery placed is unplaced. The address path always meets it; on path T
-	// the take-over's read and the first delivery's fill race, and the first scan line names which.
-	addressWant     []string
-	addressUnplaced []int
-	addressBy       []string
-	failedFloor     bool
+	// addressWant and addressBy are the outcome where an address read that keeps the cursor comes
+	// before the fill: its good read row ends the delivery evidence (row 16's case), so what the
+	// delivery placed is the baseline's, by the store's sequence. The address path always meets
+	// it; on path T the take-over's read and the first delivery's fill race, and the first scan
+	// line names which.
+	addressWant []string
+	addressBy   []string
+	failedFloor bool
+	// servesAt has the daemon serve the row's final state (at) once it answered the held read, as a
+	// run that booted after the snapshot's does.
+	servesAt bool
+	// noAddressRead is why the row runs no path whose read is an address read.
+	noAddressRead string
 }
 
 func (row lineageRow) open() bool {
@@ -210,10 +218,10 @@ func lineageRows() []lineageRow {
 		{num: 13, name: "L5a' O6", delivered: true, stream: slices.Concat(lineageMoves("c", 45, 45), lineageMoves("a", 51, 52)),
 			snap: lineagePoint{letter: "a", seq: 52}, want: []string{"c 45", "a 51", "a 52"}, at: lineagePoint{letter: "a", seq: 52},
 			onR: true, by: []string{"delivery"}, noAddressReplay: true,
-			addressWant: []string{"a 51", "a 52"}, addressUnplaced: []int{0}, addressBy: []string{"kept"}},
+			addressWant: []string{"a 51", "a 52"}, addressBy: []string{"kept"}},
 		{num: 14, name: "L5a'", stream: slices.Concat(lineageMoves("c", 45, 45), lineageMoves("a", 51, 52)),
 			snap: lineagePoint{letter: "a", seq: 52}, want: []string{"a 51", "a 52"}, at: lineagePoint{letter: "a", seq: 52},
-			unplaced: []int{0}, onR: true, by: []string{"kept", "cursor-run"}, noAddressReplay: true},
+			onR: true, by: []string{"kept", "cursor-run"}, noAddressReplay: true},
 		{num: 15, name: "L5b", stream: r1,
 			snap: lineagePoint{letter: "t", seq: 4}, want: []string{"t 4"}, at: lineagePoint{letter: "t", seq: 4},
 			unplaced: unplacedR1, onR: true, by: []string{"none"},
@@ -236,7 +244,7 @@ func lineageRows() []lineageRow {
 		{num: 18, name: "O5 boundary: snapshot of another store",
 			stream: slices.Concat(lineageBoot("b", 30), lineageMoves("b", 31, 31), lineageBoot("t", 1), lineageMoves("t", 2, 2)),
 			snap:   lineagePoint{letter: "t", seq: 2}, want: []string{"t 2"}, at: lineagePoint{letter: "t", seq: 2},
-			unplaced: []int{0, 1, 2, 3}, onR: true, by: []string{"none"},
+			unplaced: []int{2, 3}, onR: true, by: []string{"none"},
 			noReplayCommit: "neither store has a retained message placed after the baseline"},
 		{num: 19, name: "O5 boundary: another run first",
 			stream: slices.Concat(lineageBoot("b", 30), lineageMoves("b", 31, 31), lineageBoot("c", 32), lineageMoves("c", 33, 33)),
@@ -291,6 +299,45 @@ func lineageRows() []lineageRow {
 			snap: lineagePoint{letter: "t", seq: 4}, want: []string{"t 4"}, at: lineagePoint{letter: "t", seq: 4},
 			unplaced: unplacedR1, by: []string{"none"}, failedFloor: true,
 			noReplayCommit: "the floor failed and every snapshot-store message is unplaced"},
+		{num: 32, name: "an earlier run's late rows of the cursor's store above the pre-request floor", when: liveDuringHeldRead,
+			live: slices.Concat(lineageMoves("b", 48, 49), lineageMoves("a", 50, 51)),
+			snap: lineagePoint{letter: "a", seq: 51}, want: []string{"a 51"}, at: lineagePoint{letter: "a", seq: 51},
+			by: []string{"kept", "cursor-run"}, noAddressReplay: true},
+		{num: 33, name: "an earlier run's late rows of the cursor's store, then a later move of its run", when: liveDuringHeldRead,
+			live: slices.Concat(lineageMoves("b", 48, 49), lineageMoves("a", 51, 51)),
+			snap: lineagePoint{letter: "a", seq: 51}, want: []string{"a 51"}, at: lineagePoint{letter: "a", seq: 51},
+			by: []string{"kept", "stream-end"}, noAddressReplay: true},
+		{num: 34, name: "an earlier run's late rows of the cursor's store before any move of its run", when: liveDuringHeldRead,
+			live: lineageMoves("b", 48, 49),
+			snap: lineagePoint{letter: "a", seq: 50}, snapPhase: "planning", at: lineagePoint{letter: "a", seq: 50},
+			by: []string{"kept", "stream-end"}, noReplayCommit: "the late rows are the snapshot's and record nothing"},
+		{num: 35, name: "the store's sequence goes back after the baseline, retained below the floor", when: liveDuringHeldRead,
+			stream: lineageMoves("a", 50, 50), live: lineageMoves("b", 48, 49),
+			snap: lineagePoint{letter: "b", seq: 49}, want: []string{"b 48", "b 49"}, at: lineagePoint{letter: "b", seq: 49},
+			by: []string{"cursor-run"}},
+		{num: 36, name: "the store's sequence goes back after the baseline, above the floor", when: liveDuringHeldRead,
+			live: slices.Concat(lineageMoves("a", 50, 50), lineageMoves("b", 48, 49)),
+			snap: lineagePoint{letter: "b", seq: 49}, want: []string{"b 48", "b 49"}, at: lineagePoint{letter: "b", seq: 49},
+			by: []string{"cursor-run"}},
+		{num: 37, name: "a restore before the read below the cursor's sequence", when: liveDuringHeldRead,
+			stream: slices.Concat(lineageMoves("c", 48, 49), lineageBoot("d", 41), lineageMoves("d", 42, 47)),
+			live:   slices.Concat(lineageMoves("d", 48, 48), lineageMoves("a", 49, 51)),
+			snap:   lineagePoint{letter: "a", seq: 51}, want: []string{"a 51"}, at: lineagePoint{letter: "a", seq: 51},
+			unplaced: []int{2, 3, 4, 5, 6, 7, 8, 9}, by: []string{"kept", "cursor-run"}, noAddressReplay: true},
+		{num: 38, name: "a run that boots after the snapshot's, before the replay reads the stream's end", when: liveDuringHeldRead,
+			stream: slices.Concat(lineageBoot("b", 51), lineageMoves("b", 52, 52)), live: slices.Concat(lineageBoot("c", 53), lineageMoves("c", 54, 54)),
+			snap: lineagePoint{letter: "b", seq: 52}, want: []string{"b 52", "c 54"}, at: lineagePoint{letter: "c", seq: 54},
+			by: []string{"store-sequence"}, servesAt: true},
+		{num: 39, name: "a run that boots after the snapshot's, past a known position", keepsPosition: true, when: liveDuringHeldRead,
+			stream: slices.Concat(lineageBoot("b", 51), lineageMoves("b", 52, 52)), live: slices.Concat(lineageBoot("c", 53), lineageMoves("c", 54, 54)),
+			snap: lineagePoint{letter: "b", seq: 52}, want: []string{"b 52", "c 54"}, at: lineagePoint{letter: "c", seq: 54}, servesAt: true},
+		{num: 40, name: "another store's messages on another lane, past a known position", delivered: true, keepsPosition: true,
+			stream: slices.Concat(lineageBoot("v", 1), lineageMoves("v", 2, 4)),
+			snap:   lineagePoint{letter: "v", seq: 4}, want: []string{"v 2", "v 3", "v 4"}, at: lineagePoint{letter: "v", seq: 4}},
+		{num: 41, name: "a known position stays when the floor read fails", keepsPosition: true, failedFloor: true,
+			snap: lineagePoint{letter: "a", seq: 52}, want: []string{"a 52"}, at: lineagePoint{letter: "a", seq: 52},
+			noReplayCommit: "nothing is retained to replay",
+			noAddressRead:  "an address read keeps a cursor its snapshot is ahead of in its store (cursor.keeps), so it sets no position"},
 	}
 }
 
@@ -321,6 +368,11 @@ func TestTheLineageMatrix(t *testing.T) {
 			}
 			if row.noAddressReplay {
 				notApplicable[lineageAddressRestart] = "the address read keeps the cursor and replays no message"
+			}
+			if row.noAddressRead != "" {
+				for _, path := range []lineagePath{lineageTakeOver, lineageAddress, lineageAddressRestart} {
+					notApplicable[path] = row.noAddressRead
+				}
 			}
 			for _, path := range []struct {
 				name string
@@ -386,7 +438,7 @@ func runLineageRow(t *testing.T, row lineageRow, path lineagePath) {
 			if point.boot {
 				event = booted(point.seq, stateSchema, 2)
 			}
-			rig.publishIn("INFRA", of.run, of.store, time.Now().UTC(), false, event)
+			rig.publishInOn(cmp.Or(of.lane, "infra"), "INFRA", of.run, of.store, time.Now().UTC(), false, event)
 			seqs = append(seqs, rig.lastStreamSeq())
 		}
 	}
@@ -436,6 +488,12 @@ func runLineageRow(t *testing.T, row lineageRow, path lineagePath) {
 			daemon.awaitServed(t, "the take-over's read of INFRA's daemon, which the daemon holds", 2)
 			publish(row.live)
 			release()
+			if row.servesAt {
+				rig.waitFor(20*time.Second, func() bool { return len(wholeReadsOf(t, rig.database, "INFRA")) >= 2 }, func() string {
+					return fmt.Sprintf("control: the take-over's held read was not recorded: whole reads %v", wholeReadsOf(t, rig.database, "INFRA"))
+				})
+				serveAt(daemon, row)
+			}
 		}
 	}
 
@@ -451,9 +509,9 @@ func runLineageRow(t *testing.T, row lineageRow, path lineagePath) {
 	rig.drained("INFRA")
 
 	first := firstLineagePosition(rig)
-	phases, unplaced, by := row.want, row.unplaced, row.by
+	phases, by := row.want, row.by
 	if row.addressWant != nil && (path.reason() == ReadReasonAddress || path == lineageTakeOver && first["by"] == "kept") {
-		phases, unplaced, by = row.addressWant, row.addressUnplaced, row.addressBy
+		phases, by = row.addressWant, row.addressBy
 	}
 	want = want[:len(want)-len(row.want)]
 	for _, phase := range phases {
@@ -471,7 +529,10 @@ func runLineageRow(t *testing.T, row lineageRow, path lineagePath) {
 		t.Errorf("INFRA's cursor is %s, want it at %d of run %s in store %s", c, row.at.seq, at.run, at.store)
 	}
 	requireCaughtUp(t, rig.database, int64(row.at.seq))
-	requireLineageUnplaced(t, rig, unplaced, seqs)
+	if position, _ := streamPositionOf(t, rig.database, "INFRA"); row.keepsPosition && position == nil {
+		t.Errorf("INFRA's cursor lost the stream position it had: %s", cursorOf(t, rig.database, "INFRA"))
+	}
+	requireLineageUnplaced(t, rig, row.unplaced, seqs)
 	if path != lineageDelivery {
 		requireLineagePosition(t, first, by)
 	}
@@ -537,6 +598,9 @@ func runLineageRead(t *testing.T, rig *intakeRig, daemon *fakeDaemon, row lineag
 		t.Fatalf("the %s read failed: read=%+v error=%v", path.reason(), result.read, result.err)
 	}
 	if !path.restarts() {
+		if row.servesAt {
+			serveAt(daemon, row)
+		}
 		return
 	}
 	reads := len(wholeReadsOf(t, rig.database, "INFRA"))
@@ -559,8 +623,7 @@ func runLineageRead(t *testing.T, rig *intakeRig, daemon *fakeDaemon, row lineag
 	}
 	// The live suffix was committed while the first answer was held. A fresh read sees its state,
 	// rather than serving the first, now stale snapshot above those retained messages.
-	at := lineageRuns[row.at.letter]
-	daemon.serves(daemonStateIn("INFRA", row.at.seq, inPhase(row.want[len(row.want)-1]), at.store, at.run))
+	serveAt(daemon, row)
 	rig.clock.advance(ReadRetryAfter + time.Second)
 	second := makeIntake()
 	var pending *wholeRead
@@ -568,6 +631,13 @@ func runLineageRead(t *testing.T, rig *intakeRig, daemon *fakeDaemon, row lineag
 	if err != nil || read == nil || read.failure != nil {
 		t.Fatalf("the read after the restart failed: read=%+v error=%v", read, err)
 	}
+}
+
+// serveAt has daemon serve the row's final state: the cursor's sequence, run and store, and the
+// phase it ends at.
+func serveAt(daemon *fakeDaemon, row lineageRow) {
+	at := lineageRuns[row.at.letter]
+	daemon.serves(daemonStateIn("INFRA", row.at.seq, inPhase(row.want[len(row.want)-1]), at.store, at.run))
 }
 
 // failLineageFloor makes the intake's first read of the stream's last sequence fail, which is the
