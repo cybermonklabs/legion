@@ -264,7 +264,12 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			case d.Kind == "" && d.LegacyUUID != "" && (d.UUID == "" || d.LegacyUUID == d.UUID):
 				refusal = "an inbox delivery's legacy_uuid needs a uuid of the line's own that differs from it"
 			case d.Kind == "":
-				request = event{delivery: &delivery{id: d.ID, uuid: d.UUID, legacy: d.LegacyUUID, message: d.Message, content: d.Content, blocks: d.Blocks, receipts: d.TakeReceipts, answer: answer}}
+				derived := d.UUID == ""
+				if d.UUID == "" {
+					// A redelivery may change its rendered text, but keeps the same wire id.
+					d.UUID = heldTag(d.ID)
+				}
+				request = event{delivery: &delivery{id: d.ID, uuid: d.UUID, legacy: d.LegacyUUID, derived: derived, message: d.Message, content: d.Content, blocks: d.Blocks, receipts: d.TakeReceipts, answer: answer}}
 			case d.Kind == "turns" && d.ID == "":
 				refusal = "an inbox turns line has no id"
 			case d.Kind == "turns":

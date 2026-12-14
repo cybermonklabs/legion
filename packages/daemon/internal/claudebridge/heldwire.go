@@ -5,8 +5,7 @@ package claudebridge
 // the attempt in its settlement transaction. An undecided answer keeps both holds.
 // Config.Held nil reports nothing.
 
-// heldLine is a person's Send the bridge reports held: the line it reports for, the attempt
-// it names or its message alone (heldAttemptOf), and why.
+// heldLine keeps a held frame's reason and optional Dispatch report target.
 type heldLine struct {
 	attempt   HeldAttempt
 	byAttempt bool
@@ -14,10 +13,9 @@ type heldLine struct {
 	reason    HeldReason
 }
 
-// heldTarget is how d is reported: by its Dispatch attempt where its line names one, else by its
-// message; a line with no message is no person's Send and is not reported.
+// Agent frames count toward the session backlog but have no Dispatch message target.
 func heldTarget(d delivery) (heldLine, bool) {
-	if d.message == "" || d.uuid == "" {
+	if d.uuid == "" {
 		return heldLine{}, false
 	}
 	if a, ok := heldAttemptOf(d.uuid, d.legacy, d.message); ok {
@@ -31,7 +29,9 @@ func (b *bridge) reportHeld(s heldLine, reason HeldReason) {
 		b.cfg.Held.Attempt(s.attempt, reason)
 		return
 	}
-	b.cfg.Held.Message(s.message, reason)
+	if s.message != "" {
+		b.cfg.Held.Message(s.message, reason)
+	}
 }
 
 // hold reports d held for reason, and the session's count where it changes.
@@ -83,8 +83,7 @@ func (b *bridge) retireHeld(d delivery) {
 	b.reportSession()
 }
 
-// holdBehind holds each person's Send in the queue while a frame Claude Code may still hold keeps
-// it from being written (framesHold).
+// holdBehind counts every queued frame, including agents, while Claude Code may still hold one.
 func (b *bridge) holdBehind() {
 	if b.cfg.Held == nil || !b.framesHold() {
 		return
@@ -94,8 +93,7 @@ func (b *bridge) holdBehind() {
 	}
 }
 
-// reportSession reports the session's held count where it changed: with record_unsaved where
-// any Send's take waits for the journal, the graver reason, else behind_undecided.
+// An unsaved record takes precedence over a frame waiting behind an undecided input.
 func (b *bridge) reportSession() {
 	count, reason := len(b.heldSends), HeldNone
 	for _, s := range b.heldSends {
@@ -122,15 +120,8 @@ func (b *bridge) endHeld() {
 	b.cfg.Held.Close()
 }
 
-// reportRecovered sends, once a restart has decided, the held state of each person's Send an
-// earlier bridge handed over, since that bridge may have reported it held for either reason, and
-// then the session's count:
-//
-//   - a take the journal holds: cleared;
-//   - taken by the restart (C2) or handed over once more (C1): record_unsaved, until the decided
-//     record or the replay's take is durable (unhold);
-//   - left undecided (C3, or no C1 witness) or owed (C4): behind_undecided, the undecided input
-//     being its own frame.
+// Recovery restores unresolved frames to the session count even without a Dispatch target.
+// Only a durable positive take clears a person's attempt.
 func (b *bridge) reportRecovered() {
 	if b.cfg.Held == nil {
 		return

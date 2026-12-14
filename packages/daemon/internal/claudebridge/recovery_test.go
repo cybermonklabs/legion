@@ -41,8 +41,10 @@ func TestARestartReplaysAFrameOnlyOnTheCapturesWitness(t *testing.T) {
 		name          string
 		before, after []JournalRecord
 		replay        bool
+		legacy        bool
 	}{
 		{name: "capture started before it and no response after", before: []JournalRecord{start}, replay: true},
+		{name: "released legacy line", before: []JournalRecord{start}, replay: true, legacy: true},
 		{name: "no capture start", replay: false},
 		{name: "another capture's start", before: []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "another"}}},
 		{name: "the capture started after it", after: []JournalRecord{start}},
@@ -54,13 +56,22 @@ func TestARestartReplaysAFrameOnlyOnTheCapturesWitness(t *testing.T) {
 			after: []JournalRecord{{Kind: JournalFailedWrite, Handovers: attempt}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			seed, line := earlierHandover(t, row.before, row.after, nil)
+			id := "send"
+			seed, line := earlierHandover(t, row.before, row.after, func(h *JournalRecord) {
+				if row.legacy {
+					id, h.ID, h.Message, h.ReceiptRequired = dispatchUUID, dispatchUUID, dispatchUUID, false
+				}
+			})
 			r := journalRig(t, &journalFiles{}, nil, readAhead, seed, "-p", "--resume", sessionID)
 			inbox := r.dialInbox()
-			inbox.writeLine(marked("send", dispatchUUID, sendScript))
+			if row.legacy {
+				inbox.writeLine(map[string]any{"id": id, "message": dispatchUUID, "content": "a redelivery's changed rendering"})
+			} else {
+				inbox.writeLine(marked(id, dispatchUUID, sendScript))
+			}
 			if row.replay {
 				r.stepEnds()
-				if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
+				if got := inbox.answer(); got != (InboxAnswer{ID: id, OK: true}) {
 					t.Fatalf("the replayed Send's resubmission got %+v, want taken", got)
 				}
 				if n := r.writes(dispatchUUID); n != 1 || !strings.Contains(r.recorded(), "in "+string(bytes.TrimRight(line, "\n"))) {
@@ -372,5 +383,114 @@ func TestARestartWaitsWhileTheEarlierProcessIsUnknown(t *testing.T) {
 	inbox.undecidedAnswer("send")
 	if n := r.writes(dispatchUUID); n != 0 {
 		t.Fatalf("the restart handed the frame over %d times", n)
+	}
+}
+
+func TestAReleasedLegacyLineStaysPendingWhileItsRecordsCannotSync(t *testing.T) {
+	held, files, clock := &fakeHeld{}, &journalFiles{}, &stopClock{}
+	files.holdSyncs(t)
+	r := heldRig(t, held, files, clock, nil, nil)
+	journalStarts(t, files)
+	blocks := []map[string]any{{"type": "text", "text": sendScript}}
+	line := map[string]any{"id": dispatchUUID, "content": sendScript, "blocks": blocks, "message": dispatchUUID}
+	first := r.dialInbox()
+	first.writeLine(map[string]any{"id": "invalid", "message": dispatchUUID})
+	if got := first.answer(); got != (InboxAnswer{ID: "invalid", Error: malformedDelivery}) {
+		t.Fatalf("an invalid legacy line got %+v, want the existing malformed-delivery answer", got)
+	}
+	first.writeLine(line)
+	handover := heldSync(t, files, "the legacy frame's handover sync")
+	first.noAnswer()
+	if n := r.writes(dispatchUUID); n != 0 {
+		t.Fatalf("the legacy frame was handed over before its record synced: %d writes", n)
+	}
+	files.mu.Lock()
+	files.failSync, files.hold = fmt.Errorf("the handover cannot sync"), false
+	files.mu.Unlock()
+	handover.free()
+	r.reported(held, heldCall{method: "Message", message: dispatchUUID, reason: HeldRecordUnsaved})
+	r.reported(held, heldCall{method: "Session", count: 1, reason: HeldRecordUnsaved})
+	first.noAnswer()
+	_ = first.conn.Close()
+	second := r.dialInbox()
+	second.writeLine(line)
+	second.noAnswer()
+
+	files.holdSyncs(t)
+	clock.raise(rereadDelay)
+	heldSync(t, files, "the retried legacy handover sync").free()
+	take := heldSync(t, files, "the legacy frame's take sync")
+	second.noAnswer()
+	record := r.journalHolds(JournalHandover, dispatchUUID)
+	if record == nil || record.ID != dispatchUUID || record.LegacyUUID != "" || record.ReceiptRequired {
+		t.Fatalf("legacy handover = %+v, want a bridge-derived identity with no receipt negotiation", record)
+	}
+	frame := bytes.Clone(record.Line)
+	if !bytes.Contains(frame, []byte(`"uuid":"`+dispatchUUID+`"`)) || !bytes.Contains(frame, []byte(`"text":"`+sendScript+`"`)) {
+		t.Fatalf("the stored frame lost its identity or original blocks: %s", frame)
+	}
+	files.mu.Lock()
+	files.failSync, files.hold = fmt.Errorf("the take cannot sync"), false
+	files.mu.Unlock()
+	take.free()
+	r.logged("the take of Envoy delivery " + dispatchUUID + " waits for the journal")
+	second.noAnswer()
+	for _, c := range held.taken() {
+		if c.method == "Message" && c.reason == HeldNone {
+			t.Fatalf("the legacy hold cleared before a durable positive take: %+v", c)
+		}
+	}
+
+	files.holdSyncs(t)
+	clock.raise(2 * rereadDelay)
+	retry := heldSync(t, files, "the retried legacy take sync")
+	second.noAnswer()
+	files.mu.Lock()
+	files.hold = false
+	files.mu.Unlock()
+	retry.free()
+	if got := second.answer(); got != (InboxAnswer{ID: dispatchUUID, OK: true}) {
+		t.Fatalf("the legacy request got %+v, want only the old-supported positive answer after sync", got)
+	}
+	r.reported(held, heldCall{method: "Message", message: dispatchUUID, reason: HeldNone})
+	r.reported(held, heldCall{method: "Session", count: 0, reason: HeldNone})
+	r.stepEnds()
+	second.writeLine(map[string]any{"id": dispatchUUID, "content": "a redelivery's changed rendering", "message": dispatchUUID})
+	if got := second.answer(); got != (InboxAnswer{ID: dispatchUUID, OK: true}) {
+		t.Fatalf("the redelivery got %+v, want its original take", got)
+	}
+	if n := r.writes(dispatchUUID); n != 1 {
+		t.Fatalf("the same legacy event was written %d times, want once", n)
+	}
+	r.end()
+	seed := r.journal()
+	restartedHeld := &fakeHeld{}
+	restarted := heldRig(t, restartedHeld, &journalFiles{}, nil, seed, nil)
+	reconnected := restarted.dialInbox()
+	reconnected.writeLine(line)
+	if got := reconnected.answer(); got != (InboxAnswer{ID: dispatchUUID, OK: true}) {
+		t.Fatalf("the restarted legacy delivery got %+v, want its durable take", got)
+	}
+	if n := restarted.writes(dispatchUUID); n != 0 {
+		t.Fatalf("the restart rewrote a taken legacy frame %d times", n)
+	}
+	if got := restarted.journalHolds(JournalHandover, dispatchUUID); got == nil || !bytes.Equal(got.Line, frame) {
+		t.Fatalf("the restart did not preserve the exact original frame: %+v", got)
+	}
+
+	reconnected.writeLine(map[string]any{"id": otherUUID, "content": sendScript, "blocks": blocks})
+	if got := reconnected.answer(); got != (InboxAnswer{ID: otherUUID, OK: true}) {
+		t.Fatalf("a distinct event with identical content got %+v, want its own take", got)
+	}
+	if restarted.writes(otherUUID) != 1 || restarted.writes(dispatchUUID) != 0 {
+		t.Fatalf("distinct legacy events did not keep distinct native identities:\n%s", restarted.recorded())
+	}
+
+	reconnected.writeLine(map[string]any{"id": settledUUID, "content": "say the refused retry's card"})
+	if got := reconnected.answer(); got != (InboxAnswer{ID: settledUUID, OK: true}) {
+		t.Fatalf("the refused retry's card got %+v, want its own event's take", got)
+	}
+	if restarted.writes(settledUUID) != 1 || restarted.writes(dispatchUUID) != 0 {
+		t.Fatalf("a refused retry's card reused the accepted Send's identity:\n%s", restarted.recorded())
 	}
 }
