@@ -182,7 +182,11 @@ func r4NativeRunMainControlFamily(t *testing.T, h *identifierRefusalsHarness) {
 					}
 					var before identifierEffectSnapshot
 					if spec.Class == formClassCompat {
-						stack.quiesce(t, "B before "+id+"/"+form)
+						label := "B before " + id + "/" + form
+						stack.quiesce(t, label)
+						if famMiscAwaitSessionReaps(t, label, stack) {
+							stack.quiesce(t, label)
+						}
 						before = captureEffectSnapshot(t, context.Background(), stack.Pool, stack.Probes, req.ExtraTables)
 					}
 					ans, _, logLines := stack.sendBuilt(t, req)
