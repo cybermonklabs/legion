@@ -1,10 +1,10 @@
 /*
  * `htmlFlowStrict`, the HTML (flow) construct, copied from micromark-core-commonmark 2.0.3
- * (`dev/lib/html-flow.js`), which exports its own `htmlFlow` but gives no way to change this one
- * reading. `./html-blocks` registers it in place of upstream's, under
+ * (`dev/lib/html-flow.js`), which exports its own `htmlFlow` but gives no way to change the two
+ * readings below. `./html-blocks` registers it in place of upstream's, under
  * `codes.lessThan`, with upstream's disabled by name.
  *
- * One line differs, in `tagName`, where a complete tag (an HTML block of kind 7) is found:
+ * A line of `tagName` differs, where a complete tag (an HTML block of kind 7) is found:
  *
  *     // upstream
  *     return self.interrupt && !self.parser.lazy[self.now().line]
@@ -18,6 +18,11 @@
  * a block of HTML there, so it dropped the block, its container and the container's text, and a
  * reader saw neither the quote nor the word `a`. The server reads that body as one quoted
  * paragraph of `a ` and the inline HTML `<b>`, which is what this construct now reads too.
+ *
+ * One more state differs: `completeAttributeValueUnquoted` takes a `/` as a character of the value,
+ * where upstream ends the value there, so `<a href=/b/c>` alone on a line is a complete tag, as
+ * CommonMark 0.31.2 and goldmark have it and as the inline HTML of micromark-core-commonmark's
+ * patch reads it.
  *
  * The rest is a faithful copy: the same states in the same order, the same `resolveTo`,
  * `concrete: true`, and the same `htmlFlow` and `htmlFlowData` token types, so
@@ -595,11 +600,12 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
    * @type {State}
    */
   function completeAttributeValueUnquoted(code: Code): State | undefined {
+    // A `/` is a character of the value, as CommonMark 0.31.2 and Dispatch's Go reader have it,
+    // and as the inline HTML of micromark-core-commonmark's patch reads it (`<a href=/b/c>`).
     if (
       code === codes.eof ||
       code === codes.quotationMark ||
       code === codes.apostrophe ||
-      code === codes.slash ||
       code === codes.lessThan ||
       code === codes.equalsTo ||
       code === codes.greaterThan ||

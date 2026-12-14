@@ -50,11 +50,11 @@ func rawHTMLCloser(line []byte) int {
 
 // inlineRawHTMLParser is the package's inline raw HTML parser: goldmark's own, wrapped and asked
 // for every kind but an inline HTML declaration (opensDeclaration) and a processing instruction,
-// which it reads itself (parseToCloser) as one ast.RawHTML, the node every
-// other inline raw HTML is read as, whose segments are the lines it spans, so the element counter
-// and the weigher charge it as the raw HTML it is (elementWeight) and parse reads its value with
-// segmentsText, the line endings between those lines kept: the engine reads `p <!a\nb> q` as one
-// html node whose value holds the newline.
+// which it reads itself (parseToCloser) as one ast.RawHTML, the node every other inline raw HTML
+// is read as, whose segments are the lines it spans, so the element counter and the weigher charge
+// it as the raw HTML it is (elementWeight) and parse reads its value with segmentsText, the line
+// endings between those lines kept: the engine reads `p <!a\nb> q` as one html node whose value
+// holds the newline.
 //
 // Every reader configuration swaps it in for goldmark's own parser where that parser stands, by
 // its type (inlineParsers), rather than asking a parser of its own at a `<` before it, so every
@@ -85,9 +85,11 @@ func (p inlineRawHTMLParser) Parse(parent ast.Node, block text.Reader, pc parser
 	if kind == htmlNoCloser {
 		// A tag is read by a pattern anchored at this `<` which reads past another only inside a
 		// quoted attribute value, and everything else by nothing at all, so neither walk crosses
-		// the block and neither is worth a record.
+		// the block and neither is worth a record. A tag goldmark declines is one openTagPattern
+		// reads only where it holds a control character (tagControls), so that pattern is asked
+		// only in a parse whose source holds one.
 		html := p.InlineParser.Parse(parent, block, pc)
-		if html == nil && len(line) > 1 && isASCIILetter(line[1]) {
+		if html == nil && len(line) > 1 && isASCIILetter(line[1]) && sourceHoldsTagControl(pc, block) {
 			html = parseOpenTag(block)
 		}
 		return html
@@ -136,9 +138,9 @@ func (p inlineRawHTMLParser) parseWalk(parent ast.Node, walked *walkedLines, pc 
 // (parseToCloser says why), so the html node `<?>` is a tree stored documents hold and older
 // builds write as `<?>`; the browser editor's engine reads the atom by the same rule
 // (packages/proof-editor's micromark-core-commonmark patch, html-text's instruction). Anywhere
-// else `<?>` opens an instruction that runs to the next `?>`, as CommonMark has it, so
-// each writer writes the empty link right after an html node of value `<?>` that its block writes
-// a `?>` after (separateInstructionAtoms in the Go renderer).
+// else `<?>` opens an instruction that runs to the next `?>`, as CommonMark has it, so each writer
+// writes the empty link right after an html node of value `<?>` that its block writes a `?>`
+// after (separateInstructionAtoms in the Go renderer).
 const instructionAtom = "<?>"
 
 // instructionAtomAt reports whether line, read from its `<`, is the instruction atom: right before
@@ -165,6 +167,22 @@ func readInstructionAtom(block text.Reader) ast.Node {
 	node.Segments.Append(segment.WithStop(segment.Start + len(instructionAtom)))
 	block.Advance(len(instructionAtom))
 	return node
+}
+
+// tagControls are the control characters CommonMark 0.31's unquoted attribute value takes and
+// goldmark's pattern refuses: every C0 control but a tab, a line feed and a carriage return.
+const tagControls = "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x0b\x0c\x0e\x0f" +
+	"\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f"
+
+var tagControlKey = parser.NewContextKey()
+
+// sourceHoldsTagControl reports whether the parse's source holds a character of tagControls: one
+// search of the source, made the first time the parse asks, so a run of tags goldmark declines
+// in a source that holds none costs no second read of each.
+func sourceHoldsTagControl(pc parser.Context, block text.Reader) bool {
+	return pc.ComputeIfAbsent(tagControlKey, func() any {
+		return bytes.ContainsAny(block.Source(), tagControls)
+	}).(bool)
 }
 
 // parseOpenTag reads an open tag that goldmark's parser declines and CommonMark 0.31 and the

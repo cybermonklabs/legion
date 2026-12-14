@@ -132,19 +132,26 @@ type htmlFirstLineGoldmarkValue struct {
 // micromark reads as text too. Each stands at the top level alone.
 var htmlFirstLineGoldmarkExclusions = []string{"</ script>", `</kbd a="b">`}
 
-// htmlFirstLineReaderDependent are values the two readers read apart after `[]()`, or that a
-// writer writes as it is where the other reader refuses it: a processing instruction its `?>`
-// ends early, an unquoted attribute value whose later slash or C0 control only one reader takes,
-// among them the slash values of block-level tags, and a tag that white space follows. Each stands
-// at the top level alone.
-var htmlFirstLineReaderDependent = []string{
-	"<?>", "<?>?>", "<?> a ?>", "<kbd a=//b>", "<kbd a=b\x01>", "<div a=\x1b>", "<div> ", "</kbd> ", "</kbd>\t", "<script\f>",
-	"<div class=a/b>", "<DIV CLASS=A/B>", "<link href=/css/a.css>", "<iframe src=//x.test/e>",
+// htmlFirstLineReaderEdges are values at an edge between the two readers, in one list so the grid
+// keeps its rows in order, each standing at the top level alone. Both readers read a processing
+// instruction, `<?>` alone among them, and an unquoted attribute value holding a later slash or a
+// C0 control as one html node after `[]()` (instructionAtom and parseOpenTag in raw_html.go; the
+// engine's html-text patch), so the empty link keeps them. A tag that white space follows, and a
+// raw name before a form feed, which goldmark's type 1 alone opens a block on, a writer writes as
+// it is where the other reader refuses it.
+var htmlFirstLineReaderEdges = []struct {
+	html  string
+	class htmlFirstLineClass
+}{
+	{"<?>", keptHTML}, {"<?>?>", keptHTML}, {"<?> a ?>", keptHTML}, {"<kbd a=//b>", keptHTML},
+	{"<kbd a=b\x01>", keptHTML}, {"<div a=\x1b>", keptHTML}, {"<div> ", readerDependentHTML},
+	{"</kbd> ", readerDependentHTML}, {"</kbd>\t", readerDependentHTML}, {"<script\f>", readerDependentHTML},
+	{"<div class=a/b>", keptHTML}, {"<DIV CLASS=A/B>", keptHTML}, {"<link href=/css/a.css>", keptHTML},
+	{"<iframe src=//x.test/e>", keptHTML},
 }
 
 // htmlFirstLineSlashControls are unquoted attribute values that open with a slash, which both
-// readers keep after `[]()`, beside the reader-dependent later slash. Each stands at the top level
-// alone.
+// readers keep after `[]()`. Each stands at the top level alone.
 var htmlFirstLineSlashControls = []string{"<kbd a=/b>", "<kbd a=/>"}
 
 // htmlFirstLineBlockValues stand, alone, before each following block in every container: a lone
@@ -390,8 +397,8 @@ func htmlFirstLineValues(t testing.TB) []firstLineValue {
 	for _, html := range htmlFirstLineSlashControls {
 		add(html, keptHTML, false)
 	}
-	for _, html := range htmlFirstLineReaderDependent {
-		add(html, readerDependentHTML, false)
+	for _, edge := range htmlFirstLineReaderEdges {
+		add(edge.html, edge.class, false)
 	}
 	return values
 }

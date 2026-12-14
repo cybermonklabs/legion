@@ -123,6 +123,22 @@ const documentLevel: Case[] = [
     `doc[${htmlParagraph("<div>\n  foo\n  </div>")}]`,
     "<div>\n  foo\n  </div>\n",
   ],
+  // An unquoted attribute value holds a `/`, as CommonMark 0.31.2 and Go's reader have it: a
+  // complete tag of such a value opening a paragraph of its own is one block of kind 7 with the
+  // line after it, as `<x>` is, and a block-level name's lone tag reads as that tag after the
+  // empty link, so the writers put it there.
+  [
+    "a complete tag whose unquoted value holds a slash opens a paragraph of its own",
+    "<a href=/docs/x>\nnext\n",
+    `doc[${htmlParagraph("<a href=/docs/x>\nnext")}]`,
+    "<a href=/docs/x>\nnext\n",
+  ],
+  [
+    "a lone block-level tag whose unquoted value holds a slash",
+    "<div class=a/b>\n",
+    `doc[${htmlParagraph("<div class=a/b>")}]`,
+    "[]()<div class=a/b>\n",
+  ],
 ];
 
 /**

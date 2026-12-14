@@ -3,7 +3,7 @@
 # revision: 2.0.3
 --- a/src/html-flow.ts
 +++ b/src/html-flow.ts
-@@ -1,43 +1,91 @@
+@@ -1,43 +1,96 @@
 -/**
 - * @import {
 - *   Code,
@@ -15,11 +15,11 @@
 - * } from 'micromark-util-types'
 +/*
 + * `htmlFlowStrict`, the HTML (flow) construct, copied from micromark-core-commonmark 2.0.3
-+ * (`dev/lib/html-flow.js`), which exports its own `htmlFlow` but gives no way to change this one
-+ * reading. `./html-blocks` registers it in place of upstream's, under
++ * (`dev/lib/html-flow.js`), which exports its own `htmlFlow` but gives no way to change the two
++ * readings below. `./html-blocks` registers it in place of upstream's, under
 + * `codes.lessThan`, with upstream's disabled by name.
 + *
-+ * One line differs, in `tagName`, where a complete tag (an HTML block of kind 7) is found:
++ * A line of `tagName` differs, where a complete tag (an HTML block of kind 7) is found:
 + *
 + *     // upstream
 + *     return self.interrupt && !self.parser.lazy[self.now().line]
@@ -33,6 +33,11 @@
 + * a block of HTML there, so it dropped the block, its container and the container's text, and a
 + * reader saw neither the quote nor the word `a`. The server reads that body as one quoted
 + * paragraph of `a ` and the inline HTML `<b>`, which is what this construct now reads too.
++ *
++ * One more state differs: `completeAttributeValueUnquoted` takes a `/` as a character of the value,
++ * where upstream ends the value there, so `<a href=/b/c>` alone on a line is a complete tag, as
++ * CommonMark 0.31.2 and goldmark have it and as the inline HTML of micromark-core-commonmark's
++ * patch reads it.
 + *
 + * The rest is a faithful copy: the same states in the same order, the same `resolveTo`,
 + * `concrete: true`, and the same `htmlFlow` and `htmlFlowData` token types, so
@@ -112,7 +117,7 @@
    let index = events.length;
  
    while (index--) {
-@@ -63,18 +111,18 @@ function resolveToHtmlFlow(events) {
+@@ -63,18 +116,18 @@ function resolveToHtmlFlow(events) {
   *   Context.
   * @type {Tokenizer}
   */
@@ -137,7 +142,7 @@
  
    return start;
  
-@@ -88,7 +136,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
+@@ -88,7 +141,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
     *
     * @type {State}
     */
@@ -146,7 +151,7 @@
      // To do: parse indent like `markdown-rs`.
      return before(code);
    }
-@@ -103,7 +151,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
+@@ -103,7 +156,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
     *
     * @type {State}
     */
@@ -155,7 +160,7 @@
      assert(code === codes.lessThan, "expected `<`");
      effects.enter(types.htmlFlow);
      effects.enter(types.htmlFlowData);
-@@ -125,7 +173,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
+@@ -125,7 +178,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
     *
     * @type {State}
     */
@@ -164,7 +169,7 @@
      if (code === codes.exclamationMark) {
        effects.consume(code);
        return declarationOpen;
-@@ -173,7 +221,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
+@@ -173,7 +226,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
     *
     * @type {State}
     */
@@ -173,7 +178,7 @@
      if (code === codes.dash) {
        effects.consume(code);
        marker = constants.htmlComment;
-@@ -209,7 +257,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
+@@ -209,7 +262,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
     *
     * @type {State}
     */
@@ -182,7 +187,7 @@
      if (code === codes.dash) {
        effects.consume(code);
        // // Do not form containers.
-@@ -230,7 +278,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
+@@ -230,7 +283,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
     *
     * @type {State}
     */
@@ -191,7 +196,7 @@
      const value = constants.cdataOpeningString;
  
      if (code === value.charCodeAt(index++)) {
-@@ -258,7 +306,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
+@@ -258,7 +311,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
     *
     * @type {State}
     */
@@ -200,7 +205,7 @@
      if (asciiAlpha(code)) {
        assert(code !== null); // Always the case.
        effects.consume(code);
-@@ -281,7 +329,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
+@@ -281,7 +334,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
     *
     * @type {State}
     */
@@ -209,7 +214,7 @@
      if (
        code === codes.eof ||
        code === codes.slash ||
-@@ -312,8 +360,9 @@ function tokenizeHtmlFlow(effects, ok, nok) {
+@@ -312,8 +365,9 @@ function tokenizeHtmlFlow(effects, ok, nok) {
        }
  
        marker = constants.htmlComplete;
@@ -221,7 +226,7 @@
          ? nok(code)
          : closingTag
            ? completeClosingTagAfter(code)
-@@ -340,7 +389,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
+@@ -340,7 +394,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
     *
     * @type {State}
     */
@@ -230,7 +235,7 @@
      if (code === codes.greaterThan) {
        effects.consume(code);
        // // Do not form containers.
-@@ -361,7 +410,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
+@@ -361,7 +415,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
     *
     * @type {State}
     */
@@ -239,7 +244,7 @@
      if (markdownSpace(code)) {
        effects.consume(code);
        return completeClosingTagAfter;
-@@ -393,7 +442,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
+@@ -393,7 +447,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
     *
     * @type {State}
     */
@@ -248,7 +253,7 @@
      if (code === codes.slash) {
        effects.consume(code);
        return completeEnd;
-@@ -427,7 +476,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
+@@ -427,7 +481,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
     *
     * @type {State}
     */
@@ -257,7 +262,7 @@
      // ASCII alphanumerical and `-`, `.`, `:`, and `_`.
      if (
        code === codes.dash ||
-@@ -456,7 +505,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
+@@ -456,7 +510,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
     *
     * @type {State}
     */
@@ -266,7 +271,7 @@
      if (code === codes.equalsTo) {
        effects.consume(code);
        return completeAttributeValueBefore;
-@@ -483,7 +532,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
+@@ -483,7 +537,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
     *
     * @type {State}
     */
@@ -275,7 +280,7 @@
      if (
        code === codes.eof ||
        code === codes.lessThan ||
-@@ -520,7 +569,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
+@@ -520,7 +574,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
     *
     * @type {State}
     */
@@ -284,16 +289,23 @@
      if (code === markerB) {
        effects.consume(code);
        markerB = null;
-@@ -545,7 +594,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
+@@ -545,12 +599,13 @@ function tokenizeHtmlFlow(effects, ok, nok) {
     *
     * @type {State}
     */
 -  function completeAttributeValueUnquoted(code) {
 +  function completeAttributeValueUnquoted(code: Code): State | undefined {
++    // A `/` is a character of the value, as CommonMark 0.31.2 and Dispatch's Go reader have it,
++    // and as the inline HTML of micromark-core-commonmark's patch reads it (`<a href=/b/c>`).
      if (
        code === codes.eof ||
        code === codes.quotationMark ||
-@@ -575,7 +624,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
+       code === codes.apostrophe ||
+-      code === codes.slash ||
+       code === codes.lessThan ||
+       code === codes.equalsTo ||
+       code === codes.greaterThan ||
+@@ -575,7 +630,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
     *
     * @type {State}
     */
@@ -302,7 +314,7 @@
      if (code === codes.slash || code === codes.greaterThan || markdownSpace(code)) {
        return completeAttributeNameBefore(code);
      }
-@@ -593,7 +642,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
+@@ -593,7 +648,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
     *
     * @type {State}
     */
@@ -311,7 +323,7 @@
      if (code === codes.greaterThan) {
        effects.consume(code);
        return completeAfter;
-@@ -612,7 +661,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
+@@ -612,7 +667,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
     *
     * @type {State}
     */
@@ -320,7 +332,7 @@
      if (code === codes.eof || markdownLineEnding(code)) {
        // // Do not form containers.
        // tokenizer.concrete = true
-@@ -637,7 +686,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
+@@ -637,7 +692,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
     *
     * @type {State}
     */
@@ -329,7 +341,7 @@
      if (code === codes.dash && marker === constants.htmlComment) {
        effects.consume(code);
        return continuationCommentInside;
-@@ -691,7 +740,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
+@@ -691,7 +746,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
     *
     * @type {State}
     */
@@ -338,7 +350,7 @@
      return effects.check(
        nonLazyContinuationStart,
        continuationStartNonLazy,
-@@ -710,7 +759,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
+@@ -710,7 +765,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
     *
     * @type {State}
     */
@@ -347,7 +359,7 @@
      assert(markdownLineEnding(code));
      effects.enter(types.lineEnding);
      effects.consume(code);
-@@ -729,7 +778,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
+@@ -729,7 +784,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
     *
     * @type {State}
     */
@@ -356,7 +368,7 @@
      if (code === codes.eof || markdownLineEnding(code)) {
        return continuationStart(code);
      }
-@@ -748,7 +797,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
+@@ -748,7 +803,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
     *
     * @type {State}
     */
@@ -365,7 +377,7 @@
      if (code === codes.dash) {
        effects.consume(code);
        return continuationDeclarationInside;
-@@ -767,7 +816,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
+@@ -767,7 +822,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
     *
     * @type {State}
     */
@@ -374,7 +386,7 @@
      if (code === codes.slash) {
        effects.consume(code);
        buffer = "";
-@@ -787,7 +836,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
+@@ -787,7 +842,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
     *
     * @type {State}
     */
@@ -383,7 +395,7 @@
      if (code === codes.greaterThan) {
        const name = buffer.toLowerCase();
  
-@@ -819,7 +868,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
+@@ -819,7 +874,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
     *
     * @type {State}
     */
@@ -392,7 +404,7 @@
      if (code === codes.rightSquareBracket) {
        effects.consume(code);
        return continuationDeclarationInside;
-@@ -846,7 +895,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
+@@ -846,7 +901,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
     *
     * @type {State}
     */
@@ -401,7 +413,7 @@
      if (code === codes.greaterThan) {
        effects.consume(code);
        return continuationClose;
-@@ -871,7 +920,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
+@@ -871,7 +926,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
     *
     * @type {State}
     */
@@ -410,7 +422,7 @@
      if (code === codes.eof || markdownLineEnding(code)) {
        effects.exit(types.htmlFlowData);
        return continuationAfter(code);
-@@ -891,7 +940,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
+@@ -891,7 +946,7 @@ function tokenizeHtmlFlow(effects, ok, nok) {
     *
     * @type {State}
     */
@@ -419,7 +431,7 @@
      effects.exit(types.htmlFlow);
      // // Feel free to interrupt.
      // tokenizer.interrupt = false
-@@ -906,7 +955,12 @@ function tokenizeHtmlFlow(effects, ok, nok) {
+@@ -906,7 +961,12 @@ function tokenizeHtmlFlow(effects, ok, nok) {
   *   Context.
   * @type {Tokenizer}
   */
@@ -433,7 +445,7 @@
    const self = this;
  
    return start;
-@@ -922,7 +976,7 @@ function tokenizeNonLazyContinuationStart(effects, ok, nok) {
+@@ -922,7 +982,7 @@ function tokenizeNonLazyContinuationStart(effects, ok, nok) {
     *
     * @type {State}
     */
@@ -442,7 +454,7 @@
      if (markdownLineEnding(code)) {
        effects.enter(types.lineEnding);
        effects.consume(code);
-@@ -944,7 +998,7 @@ function tokenizeNonLazyContinuationStart(effects, ok, nok) {
+@@ -944,7 +1004,7 @@ function tokenizeNonLazyContinuationStart(effects, ok, nok) {
     *
     * @type {State}
     */
@@ -451,7 +463,7 @@
      return self.parser.lazy[self.now().line] ? nok(code) : ok(code);
    }
  }
-@@ -954,7 +1008,7 @@ function tokenizeNonLazyContinuationStart(effects, ok, nok) {
+@@ -954,7 +1014,7 @@ function tokenizeNonLazyContinuationStart(effects, ok, nok) {
   *   Context.
   * @type {Tokenizer}
   */
@@ -460,7 +472,7 @@
    return start;
  
    /**
-@@ -968,7 +1022,7 @@ function tokenizeBlankLineBefore(effects, ok, nok) {
+@@ -968,7 +1028,7 @@ function tokenizeBlankLineBefore(effects, ok, nok) {
     *
     * @type {State}
     */

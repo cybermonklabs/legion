@@ -114,8 +114,8 @@ func TestTheHTMLFirstLineGridHoldsEveryValueContainerFollowerAndBlock(t *testing
 		for _, html := range htmlFirstLineSlashControls {
 			holds(t, html, keptHTML, false)
 		}
-		for _, html := range htmlFirstLineReaderDependent {
-			holds(t, html, readerDependentHTML, false)
+		for _, edge := range htmlFirstLineReaderEdges {
+			holds(t, edge.html, edge.class, false)
 		}
 		spans := readHTMLMarkSpans(t)
 		recognizers := make(map[string]bool)
@@ -151,8 +151,13 @@ func TestTheHTMLFirstLineGridHoldsEveryValueContainerFollowerAndBlock(t *testing
 				compositeHTML: slices.Contains(htmlFirstLineComposites, value.html),
 				unclosedHTML: slices.Contains(htmlFirstLineUnclosed, value.html) ||
 					slices.ContainsFunc(htmlFirstLineGoldmarkUnclosed, func(goldmark htmlFirstLineGoldmarkValue) bool { return goldmark.html == value.html }),
-				markSpanHTML:        slices.ContainsFunc(spans, func(span htmlMarkSpanEntry) bool { return span.MarkSpan && span.HTML == value.html }),
-				readerDependentHTML: slices.Contains(htmlFirstLineReaderDependent, value.html),
+				markSpanHTML: slices.ContainsFunc(spans, func(span htmlMarkSpanEntry) bool { return span.MarkSpan && span.HTML == value.html }),
+				readerDependentHTML: slices.ContainsFunc(htmlFirstLineReaderEdges, func(edge struct {
+					html  string
+					class htmlFirstLineClass
+				}) bool {
+					return edge.class == readerDependentHTML && edge.html == value.html
+				}),
 			}
 			if value.class != keptHTML && !listed[value.class] {
 				t.Errorf("%q is in the class %q, and no list of that class holds it", value.html, value.class)

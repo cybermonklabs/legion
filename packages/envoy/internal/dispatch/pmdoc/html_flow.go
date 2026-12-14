@@ -353,12 +353,14 @@ func completeAttributes[T string | []byte](line T, at *int) bool {
 // htmlSpace and htmlValueEnd are micromark's markdownSpace and the characters that end an
 // unquoted attribute value, over the bytes of a line that holds no line ending: a tab stands for
 // the columns it spans, which micromark reads as spaces of its own. Its asciiAlpha is this
-// package's isASCIILetter.
+// package's isASCIILetter. A `/` does not end the value: the engine's copy of the construct
+// (packages/proof-editor/src/html-flow.ts) takes it into the value, as CommonMark 0.31.2 and
+// goldmark do.
 func htmlSpace(char byte) bool { return char == ' ' || char == '\t' }
 
 func htmlValueEnd(char byte) bool {
 	switch char {
-	case '"', '\'', '/', '<', '=', '>', '`':
+	case '"', '\'', '<', '=', '>', '`':
 		return true
 	}
 	return false
