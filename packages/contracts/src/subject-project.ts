@@ -266,6 +266,87 @@ export function canonicalTopic(topic: string): { canonical: string; legacy: bool
   return unchanged;
 }
 
+function familyToken(token: string | undefined, name: string): boolean {
+  return token === name || token === "*";
+}
+
+const issueKeyToken = (token: string) => token.includes("-");
+const issueTypeToken = (token: string) => !token.includes("-");
+
+function issueFilterMatches(tokens: readonly string[], ...lead: ((token: string) => boolean)[]) {
+  const open = tokens.at(-1) === ">";
+  const fixed = open ? tokens.slice(0, -1) : tokens;
+  if (!open && fixed.length < lead.length + 2) return false;
+  return fixed.every((token, i) => token === "*" || (lead[i] ?? issueTypeToken)(token));
+}
+
+// The old-only filter reading must agree with Go's LegacyIssueFilter, not just canonicalTopic.
+function legacyIssueFilter(topic: string): string | undefined {
+  if (topic.startsWith(EXCEPTION_PREFIX)) {
+    const canonical = legacyIssueFilter(topic.slice(EXCEPTION_PREFIX.length));
+    return canonical === undefined ? undefined : EXCEPTION_PREFIX + canonical;
+  }
+  const tokens = topic.split(".");
+  if (
+    tokens.length < 4 ||
+    !familyToken(tokens[0], "notifications") ||
+    !familyToken(tokens[1], "dispatch") ||
+    !familyToken(tokens[2], "issue")
+  ) {
+    return undefined;
+  }
+  const rest = tokens.slice(3);
+  return issueKeyToken(rest[0] ?? "") ||
+    (issueFilterMatches(rest, issueKeyToken) &&
+      !issueFilterMatches(rest, (token) => PROJECT_KEY_PATTERN.test(token), issueKeyToken))
+    ? `${DISPATCH_ISSUE_TOPIC_PREFIX}*.${rest.join(".")}`
+    : undefined;
+}
+
+const ISSUE_FAMILY = DISPATCH_ISSUE_TOPIC_PREFIX.slice(0, -1).split(".");
+
+/** One issue (project and key), one project's issues (project only), or the issues the context's
+ * scope permits (neither). The kind keeps a missing hint distinct from the widest hint. */
+export type IssueReloadHint =
+  | { readonly kind: "issue"; readonly project: string; readonly key: string }
+  | { readonly kind: "project"; readonly project: string }
+  | { readonly kind: "scope" };
+
+/** Applied follows name reloadable Dispatch issue state, not a recovery of lost events. Entries
+ * are distinct, sorted by project then key with empty values first; broader entries keep narrower
+ * ones. */
+export function issueReloadHints(follows: readonly string[]): IssueReloadHint[] {
+  const hints = new Map<string, IssueReloadHint>();
+  for (const follow of follows) {
+    const hint = issueReloadHint(follow);
+    if (hint === undefined) continue;
+    const project = hint.kind === "scope" ? "" : hint.project;
+    const key = hint.kind === "issue" ? hint.key : "";
+    hints.set(`${project}.${key}`, hint);
+  }
+  return [...hints].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, hint]) => hint);
+}
+
+function issueReloadHint(follow: string): IssueReloadHint | undefined {
+  const canonical = canonicalTopic(follow);
+  const form = canonical.legacy ? canonical.canonical : (legacyIssueFilter(follow) ?? follow);
+  const tokens = form.split(".");
+  for (const [i, name] of ISSUE_FAMILY.entries()) {
+    if (i === tokens.length - 1 && tokens[i] === ">") return { kind: "scope" };
+    if (i >= tokens.length || !familyToken(tokens[i], name)) return undefined;
+  }
+  const rest = tokens.slice(ISSUE_FAMILY.length);
+  if (!issueFilterMatches(rest, (token) => PROJECT_KEY_PATTERN.test(token), issueKeyToken)) {
+    return undefined;
+  }
+  if (isLiteral(rest[1])) {
+    const project = issueProject(rest[1]);
+    if (project === undefined || (isLiteral(rest[0]) && rest[0] !== project)) return undefined;
+    return { kind: "issue", project, key: rest[1] };
+  }
+  return isLiteral(rest[0]) ? { kind: "project", project: rest[0] } : { kind: "scope" };
+}
+
 function isProjectPosition(token: string | undefined): boolean {
   return (
     token !== undefined &&

@@ -1,4 +1,5 @@
 {
+  "description": "The every-match rule decides whether a wildcard-project follow names one issue, no issue, or scope-permitted issues.",
   "families": [
     "notifications.dispatch.issue.>",
     "notifications.dispatch.document.>",
@@ -690,5 +691,176 @@
     { "role": "reviewer", "requested": "infra", "error": true },
     { "role": "reviewer", "requested": "INFRA.PRIV", "error": true },
     { "role": "reviewer", "requested": "*", "error": true }
+  ],
+  "issueReloadHints": [
+    { "name": "no follows", "follows": [], "want": [] },
+    {
+      "name": "one issue",
+      "follows": ["notifications.dispatch.issue.INFRA.INFRA-12.>"],
+      "want": [{ "kind": "issue", "project": "INFRA", "key": "INFRA-12" }]
+    },
+    {
+      "name": "one issue under a wildcard project",
+      "follows": ["notifications.dispatch.issue.*.INFRA-12.>"],
+      "want": [{ "kind": "issue", "project": "INFRA", "key": "INFRA-12" }]
+    },
+    {
+      "name": "one issue event type",
+      "follows": ["notifications.dispatch.issue.INFRA.INFRA-12.comment.created"],
+      "want": [{ "kind": "issue", "project": "INFRA", "key": "INFRA-12" }]
+    },
+    {
+      "name": "one project",
+      "follows": ["notifications.dispatch.issue.QA.>"],
+      "want": [{ "kind": "project", "project": "QA" }]
+    },
+    {
+      "name": "event type within one project",
+      "follows": ["notifications.dispatch.issue.QA.*.comment.created"],
+      "want": [{ "kind": "project", "project": "QA" }]
+    },
+    {
+      "name": "old form key alone",
+      "follows": ["notifications.dispatch.issue.INFRA-12.>"],
+      "want": [{ "kind": "issue", "project": "INFRA", "key": "INFRA-12" }]
+    },
+    {
+      "name": "old form issue event type",
+      "follows": ["notifications.dispatch.issue.INFRA-12.comment.created"],
+      "want": [{ "kind": "issue", "project": "INFRA", "key": "INFRA-12" }]
+    },
+    {
+      "name": "old form wildcard filter",
+      "follows": ["notifications.dispatch.issue.*.comment.created"],
+      "want": [{ "kind": "scope" }]
+    },
+    {
+      "name": "new form of the wildcard filter",
+      "follows": ["notifications.dispatch.issue.*.*.comment.created"],
+      "want": [{ "kind": "scope" }]
+    },
+    {
+      "name": "wildcard in project position",
+      "follows": ["notifications.dispatch.issue.*.>"],
+      "want": [{ "kind": "scope" }]
+    },
+    {
+      "name": "open project position",
+      "follows": ["notifications.dispatch.issue.>"],
+      "want": [{ "kind": "scope" }]
+    },
+    {
+      "name": "every Dispatch subject",
+      "follows": ["notifications.dispatch.>"],
+      "want": [{ "kind": "scope" }]
+    },
+    {
+      "name": "document follow",
+      "follows": ["notifications.dispatch.document.QA.>"],
+      "want": []
+    },
+    {
+      "name": "GitHub follow",
+      "follows": ["notifications.github.acme.widgets.>"],
+      "want": []
+    },
+    {
+      "name": "direct mail",
+      "follows": ["notifications.agent.QA.ses_a"],
+      "want": []
+    },
+    {
+      "name": "old form direct mail",
+      "follows": ["notifications.agent.ses_a"],
+      "want": []
+    },
+    {
+      "name": "role mail",
+      "follows": ["notifications.role.QA.lead-reviewer"],
+      "want": []
+    },
+    {
+      "name": "Slack follow",
+      "follows": ["notifications.slack.T1.C1.>"],
+      "want": []
+    },
+    {
+      "name": "all notifications",
+      "follows": ["notifications.>"],
+      "want": [{ "kind": "scope" }]
+    },
+    {
+      "name": "all subjects",
+      "follows": [">"],
+      "want": [{ "kind": "scope" }]
+    },
+    {
+      "name": "family wildcard within one project",
+      "follows": ["notifications.*.*.QA.*.comment.created"],
+      "want": [{ "kind": "project", "project": "QA" }]
+    },
+    {
+      "name": "old form wildcard through a family wildcard",
+      "follows": ["notifications.dispatch.*.*.comment.created"],
+      "want": [{ "kind": "scope" }]
+    },
+    {
+      "name": "old form wildcard with an open event type",
+      "follows": ["notifications.dispatch.issue.*.comment.>"],
+      "want": [{ "kind": "scope" }]
+    },
+    {
+      "name": "issue key under a different project",
+      "follows": ["notifications.dispatch.issue.QA.INFRA-12.>"],
+      "want": []
+    },
+    {
+      "name": "invalid issue key",
+      "follows": ["notifications.dispatch.issue.QA.not-an-issue.>"],
+      "want": []
+    },
+    {
+      "name": "no-project token cannot name Dispatch issues",
+      "follows": ["notifications.dispatch.issue._.>"],
+      "want": []
+    },
+    {
+      "name": "filter ending before an event type",
+      "follows": ["notifications.dispatch.issue.QA.QA-1"],
+      "want": []
+    },
+    {
+      "name": "exception report is not an issue",
+      "follows": ["notifications.envoy.exceptions.notifications.dispatch.issue.*.comment.created"],
+      "want": []
+    },
+    {
+      "name": "Dispatch project events are not issue state",
+      "follows": ["notifications.dispatch.project.QA.>"],
+      "want": []
+    },
+    {
+      "name": "distinct hints in project then key order",
+      "follows": [
+        "notifications.dispatch.issue.QA.QA-9.>",
+        "notifications.dispatch.issue.INFRA-2.>",
+        "notifications.dispatch.issue.QA.*.comment.created",
+        "notifications.dispatch.issue.INFRA.INFRA-12.>",
+        "notifications.dispatch.issue.QA.>",
+        "notifications.dispatch.issue.INFRA.INFRA-2.comment.created",
+        "notifications.dispatch.>",
+        "notifications.dispatch.issue.*.comment.created",
+        "notifications.dispatch.issue.INFRA.>",
+        "notifications.agent.QA.ses_a"
+      ],
+      "want": [
+        { "kind": "scope" },
+        { "kind": "project", "project": "INFRA" },
+        { "kind": "issue", "project": "INFRA", "key": "INFRA-12" },
+        { "kind": "issue", "project": "INFRA", "key": "INFRA-2" },
+        { "kind": "project", "project": "QA" },
+        { "kind": "issue", "project": "QA", "key": "QA-9" }
+      ]
+    }
   ]
 }

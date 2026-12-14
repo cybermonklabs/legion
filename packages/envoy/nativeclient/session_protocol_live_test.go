@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -474,7 +475,7 @@ func TestLibsVProtocolRetiredAndUnknownTailAnswersRegisterAgainWithTheirGaps(t *
 			seq := r.store(1)
 			s := r.start(r.cluster.URLs(), "nativeclient-"+t.Name())
 			r.hostShown(0, "gap "+want.Kind+" "+want.MailboxStreamID, copyLine(seq, 1))
-			if g := r.host.calls.all()[0].gap; *g != want {
+			if g := r.host.calls.all()[0].gap; !reflect.DeepEqual(*g, want) {
 				t.Fatalf("the host was shown the gap %+v, want %+v", *g, want)
 			}
 			v := r.awaitView(s, "the registration again in force", func(v nativeclient.ContextView) bool { return v.Registered && v.MailboxSeq == seq })

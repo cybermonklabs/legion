@@ -3,6 +3,7 @@ package nativeclient
 import (
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -216,6 +217,7 @@ func (m *Machine) replay(c *contextState, i int) {
 }
 
 func (m *Machine) reportGap(c *contextState, g Gap, f *native.Frame) {
+	g.ReloadableIssueState = c.reloadableIssueState()
 	c.tickets++
 	c.item = &item{ticket: c.tickets, frame: f, gap: &g}
 	m.emit(ReportGap{Context: c.id, Ticket: c.tickets, Gap: g})
@@ -234,7 +236,20 @@ func (m *Machine) redeliver(c *contextState) {
 		m.emit(Deliver{Context: c.id, Ticket: it.ticket, Copy: *it.copy})
 		return
 	}
+	it.gap.ReloadableIssueState = c.reloadableIssueState()
 	m.emit(ReportGap{Context: c.id, Ticket: it.ticket, Gap: *it.gap})
+}
+
+func (c *contextState) reloadableIssueState() []IssueState {
+	hints := contracts.IssueReloadHints(c.topics)
+	var state []IssueState
+	if len(hints) > 0 {
+		state = make([]IssueState, len(hints))
+		for i, hint := range hints {
+			state[i] = IssueState{Kind: string(hint.Kind), Project: hint.Project, Key: hint.Key}
+		}
+	}
+	return state
 }
 
 // pass moves the position past frame f: read_seq always, and mailbox_seq for the context's own
@@ -263,22 +278,19 @@ func (m *Machine) advance(c *contextState, f *native.Frame) {
 	}
 }
 
-// activatesAt says frame f, of the context's own mailbox, is the marker its activation waits for
-// (activation): the registration marker whose Envoy-Source-Seq is registration_seq and whose
-// Envoy-Source-Stream-Id hashes to registration_stream through native.RegistrationStream. On the
-// stream_replaced path a rebuild_complete marker activates too, each only when it is stored above
-// restored_through. A marker of another registration passes without activating.
+// A kept marker cannot prove that fan-out has rebuilt the view. An absent boundary instead
+// certifies that no recorded restore kept a copy of this stream.
 func (c *contextState) activatesAt(f *native.Frame) bool {
 	if f.Item.Type != native.ItemTypeMarker {
 		return false
 	}
-	if c.act.replaced && (c.act.through == nil || f.Sequence <= *c.act.through) {
-		// A marker the restore kept activates no context, and with no restored_through the
-		// context cannot tell a kept marker from a new one.
-		return false
-	}
-	if c.act.replaced && f.Item.Marker == native.MarkerRebuildComplete {
-		return true
+	if c.act.replaced && c.act.through != nil {
+		if f.Sequence <= *c.act.through {
+			return false
+		}
+		if f.Item.Marker == native.MarkerRebuildComplete {
+			return true
+		}
 	}
 	src := f.Item.MarkerSource
 	if f.Item.Marker != native.MarkerRegistration || src == nil || src.Seq != c.pos.RegistrationSeq {
