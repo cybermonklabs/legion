@@ -2109,10 +2109,10 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 // No refusal carries a WWW-Authenticate challenge, unlike a missing scope's
 // (refuseMissingScope): RFC 6750 Section 3.1 has the challenge name the scope a request needs,
 // and no scope makes such a route the token's to call. Their codes are the contract a client
-// and the results and approve refusals' messages are the routes each list names, in words
+// reads, and the results and approve refusals' messages are the routes each list names, in words
 // (server.resultsRefusal and server.approveRefusal, which each name both versions' routes),
-// followed by the mounted caller-introspection routes. A GitHub Actions token is told the
-// /api/v1 routes alone (server.actionsTokenRefusal), the only version Dispatch takes it on.
+// followed by the mounted caller-introspection routes. A GitHub Actions token's message names
+// the /api/v1 results writes and the same caller-introspection routes (server.actionsTokenRefusal).
 func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	read := route.Read.Writes == readWritesNothing
 	// The socket passes the zero route (liveSocketHandler); every row states a pattern.
@@ -2189,17 +2189,15 @@ func resultsOnlyRequest(r *http.Request) bool {
 }
 
 // actionsTokenRequest reports whether the limited-token gate resolved r's caller to a CI job's
-// own GitHub Actions token (model.Credential.Actions, resolveLimitableBearer), which Dispatch
-// takes on /api/v1 alone (credentialOf).
+// own GitHub Actions token (model.Credential.Actions, resolveLimitableBearer). credentialOf
+// classifies it on non-/api/v2 requests, including the unversioned GET /ws/live.
 func actionsTokenRequest(r *http.Request) bool {
 	credential := resolvedCredential(r.Context())
 	return credential != nil && credential.Actions != nil
 }
 
-// callerIntrospectionRefusalSuffix is the end of both limited-token messages: the
-// caller-introspection routes the server mounts, which a results-only and an approve-only token
-// may also call. The same message names both sets of routes on every refusal, /api/v1 and
-// GET /ws/live included.
+// callerIntrospectionRefusalSuffix ends the limited-token messages with the mounted
+// caller-introspection routes and the statement that nothing ran.
 func callerIntrospectionRefusalSuffix(routes []apiRoute) string {
 	var names []string
 	for _, route := range routes {

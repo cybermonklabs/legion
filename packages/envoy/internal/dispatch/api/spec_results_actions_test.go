@@ -871,21 +871,32 @@ func TestActionsTokenIsHeldToTheResultsRoute(t *testing.T) {
 	}
 }
 
-// TestTheActionsTokenRefusalNamesOnlyTheAPIV1Routes: the 403 RESULTS_ONLY_TOKEN a GitHub Actions
-// token is answered names the /api/v1 results write it may call and no /api/v2 route, since
-// Dispatch takes such a token on /api/v1 alone, while a broker's results token refused on the
-// same route is told both versions' results writes.
-func TestTheActionsTokenRefusalNamesOnlyTheAPIV1Routes(t *testing.T) {
+// TestTheActionsTokenRefusalNamesItsResultsWriteAndPublicIntrospection holds the distinction
+// between the two results-only credentials: an Actions token's refusal names the /api/v1 write
+// and the public OpenAPI read, but not the /api/v2 write a broker's results token may call.
+func TestTheActionsTokenRefusalNamesItsResultsWriteAndPublicIntrospection(t *testing.T) {
 	t.Parallel()
 	rig := newActionsResultsRig(t)
-	actions := agentRequest(t, rig.handler, http.MethodGet, "/api/v1/whoami", nil,
-		rig.actionsToken(t, actionsProbeOwnClaims, workflowRefs(actionsCIWorkflowPath)))
-	refusal := decodeBody[refusalAnswer](t, actions)
-	if actions.Code != http.StatusForbidden || refusal.Code != "RESULTS_ONLY_TOKEN" {
-		t.Fatalf("GET /api/v1/whoami with a GitHub Actions token: status=%d body=%s, want 403 RESULTS_ONLY_TOKEN", actions.Code, actions.Body.String())
+	token := rig.actionsToken(t, actionsProbeOwnClaims, workflowRefs(actionsCIWorkflowPath))
+	for _, path := range []string{"/api/v1/whoami", "/ws/live"} {
+		actions := agentRequest(t, rig.handler, http.MethodGet, path, nil, token)
+		refusal := decodeBody[refusalAnswer](t, actions)
+		if actions.Code != http.StatusForbidden || refusal.Code != "RESULTS_ONLY_TOKEN" {
+			t.Fatalf("GET %s with a GitHub Actions token: status=%d body=%s, want 403 RESULTS_ONLY_TOKEN", path, actions.Code, actions.Body.String())
+		}
+		if !strings.Contains(refusal.Error, "POST /api/v1/projects/{key}/results") ||
+			!strings.Contains(refusal.Error, "GET /api/v2/openapi") ||
+			strings.Contains(refusal.Error, "POST /api/v2/projects/{key}/spec-check-results") {
+			t.Errorf("GET %s refusal %q must name the /api/v1 results write and public OpenAPI read, but not the /api/v2 results write", path, refusal.Error)
+		}
 	}
-	if !strings.Contains(refusal.Error, "(POST /api/v1/projects/{key}/results)") || strings.Contains(refusal.Error, "/api/v2") {
-		t.Errorf("a GitHub Actions token is refused with %q, want the /api/v1 results write and no /api/v2 route", refusal.Error)
+	public := agentRequest(t, rig.handler, http.MethodGet, "/api/v2/openapi", nil, token)
+	if public.Code != http.StatusOK {
+		t.Fatalf("GET /api/v2/openapi with a GitHub Actions bearer: status=%d body=%s, want 200", public.Code, public.Body.String())
+	}
+	anonymous := agentRequest(t, rig.handler, http.MethodGet, "/api/v2/openapi", nil, "")
+	if anonymous.Code != http.StatusOK || public.Body.String() != anonymous.Body.String() {
+		t.Error("GET /api/v2/openapi with a GitHub Actions bearer must serve the same document as an anonymous request")
 	}
 	broker := rig.serve(rig.caller.presenting(t, http.MethodGet, "/api/v1/whoami", rig.token(nil), nil))
 	brokerRefusal := decodeBody[refusalAnswer](t, broker)

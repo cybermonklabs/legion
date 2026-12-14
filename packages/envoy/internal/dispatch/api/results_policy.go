@@ -91,8 +91,8 @@ func applyResultsPolicy(table []apiRoute, list []string) []string {
 // broker's results token (refuseLimitedToken, server.resultsRefusal): the results list in words,
 // the /api/v1 routes it names and the /api/v2 routes each has as its successor, each version's
 // sorted by name, followed by caller-introspection routes. It reads the stamped rows, so it names
-// exactly the routes the running server serves that token. A CI job's own GitHub Actions token,
-// which Dispatch takes on /api/v1 alone, is answered actionsTokenRefusalFor's message instead.
+// exactly the routes the running server serves that token. A CI job's own GitHub Actions token
+// is answered actionsTokenRefusalFor's message instead.
 func resultsOnlyRefusalFor(routes []apiRoute) string {
 	var v1, v2 []string
 	for _, route := range routes {
@@ -112,33 +112,20 @@ func resultsOnlyRefusalFor(routes []apiRoute) string {
 		strings.Join(v1, ", ") + "; on /api/v2: " + strings.Join(v2, ", ") + ")" + callerIntrospectionRefusalSuffix(routes)
 }
 
-// actionsTokenRefusalFor is the message of a 403 RESULTS_ONLY_TOKEN the route check answers a CI
-// job's own GitHub Actions token (refuseLimitedToken, server.actionsTokenRefusal): the /api/v1
-// routes the results list names, sorted by name, followed by the /api/v1 caller-introspection
-// routes. Dispatch takes such a token only on a /api/v1 request (credentialOf), so a /api/v2 route,
-// a results write's successor or GET /api/v2/openapi, is none it may call, and the message names
-// none.
+// actionsTokenRefusalFor names the /api/v1 results writes and the shared caller-introspection
+// routes in a CI job's GitHub Actions token's 403 RESULTS_ONLY_TOKEN message. The /api/v2 results
+// write does not authenticate this credential (credentialOf), but the public GET /api/v2/openapi
+// serves the document without authenticating its bearer, so that route stays in the shared suffix.
 func actionsTokenRefusalFor(routes []apiRoute) string {
-	var listed, introspection []string
+	var listed []string
 	for _, route := range routes {
-		if route.Version != apiV1 {
-			continue
-		}
-		name := route.Method + " " + route.Pattern
-		switch {
-		case route.ResultsScope:
-			listed = append(listed, name)
-		case route.CallerIntrospection:
-			introspection = append(introspection, name)
+		if route.Version == apiV1 && route.ResultsScope {
+			listed = append(listed, route.Method+" "+route.Pattern)
 		}
 	}
 	slices.Sort(listed)
-	refusal := "this request's credential is a results token, which may call only the routes Dispatch's results list names (" +
-		strings.Join(listed, ", ") + ")"
-	if len(introspection) > 0 {
-		refusal += " and the caller-introspection routes (" + strings.Join(introspection, ", ") + ")"
-	}
-	return refusal + ": nothing ran"
+	return "this request's credential is a results token, which may call only the routes Dispatch's results list names (" +
+		strings.Join(listed, ", ") + ")" + callerIntrospectionRefusalSuffix(routes)
 }
 
 // gateResultsScope is the credential check of a /api/v2 route the results list names
