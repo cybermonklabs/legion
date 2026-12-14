@@ -681,7 +681,7 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 			t.Errorf("architecture-title/%s: W-to-B generated values do not pair: %v", name, err)
 		}
 	}
-	r4PreparedCompare(t, "architecture-title/"+name, wObs, bObs, baseline, hObs, wToB, bToH)
+	r4PreparedCompareWitnessed(t, "architecture-title/"+name, wObs, bObs, baseline, hObs, wToB, bToH)
 }
 
 func r4PreparedArchTitleDeclare(cfg *r4ComparisonConfig, left, right *r4Observation) error {

@@ -280,9 +280,31 @@ func r4PreparedSeedCauseFamily(t *testing.T, s *r4PreparedStack, family githubre
 		}
 	case githubreads.CIReconcile:
 		makeCIStateBucket(t, s.NATSURL)
-		seedCIReconcileHead(t, s.storeOf(t))
+		if s.Input.DispatchCommit == s.harness.Inputs.Warning.DispatchCommit {
+			r4PreparedSeedWarningCIHead(t, s)
+		} else {
+			seedCIReconcileHead(t, s.storeOf(t))
+		}
 	default:
 		t.Fatalf("unknown read family %q", family)
+	}
+}
+
+// r4PreparedSeedWarningCIHead stores seedCIReconcileHead's head row on W's database as W's own
+// delivery.UpsertPullRequestHead writes a first row (6cece6d2, delivery/pull_request_heads.go
+// upsertHeadQuery), since W's pull_request_heads has no attribution_complete column for the
+// helper's write. With no delivery in its context the write claims no effect, an open head records
+// no attribution event and seeds no branch, and its link-read unpark finds no parked read, so the
+// row is its whole effect; attribution_rule is W's AttributionRuleVersion (delivery/attribution.go).
+func r4PreparedSeedWarningCIHead(t *testing.T, s *r4PreparedStack) {
+	t.Helper()
+	eventAt, read := time.Now().Add(-time.Hour), time.Now()
+	if _, err := s.Pool.Exec(context.Background(), `
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
+			title, url, event_at, checked_at, attribution_rule, merge_commit_sha, merged_at)
+		values ($1, 7, $2, 'topic', 'main', 'open', null, 'none', 'the work', $3, $4, $5, 12, '', null)`,
+		ciReconcileRepository, ciReconcileHeadSHA, "https://github.com/"+ciReconcileRepository+"/pull/7", eventAt, read); err != nil {
+		t.Fatalf("%s store the head row of %s#7 as W writes it: %v", s.Role, ciReconcileRepository, err)
 	}
 }
 

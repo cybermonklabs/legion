@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -93,10 +94,7 @@ type r4PreparedReconcileGitHub struct {
 	// unblocked closes when the case releases the requests held so far (release).
 	unblocked chan struct{}
 	unknowns  []string
-	// requests is every request received, by key, read on the harness clock as its handler began,
-	// and marks each harness reading just before a process that reads the stand-in was launched.
-	requests []identifierStandInRequest
-	marks    []identifierClockReading
+	identifierStandInLaunches
 }
 
 func r4PreparedNewReconcileGitHub(t *testing.T) *r4PreparedReconcileGitHub {
@@ -166,8 +164,9 @@ func r4PreparedReconcileOrdinary(key string) (int, any) {
 func (g *r4PreparedReconcileGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	receipt := identifierReadHarnessClock()
 	key := r4PreparedReconcileKey(r)
+	body, _ := io.ReadAll(r.Body)
+	g.receive(identifierPassStepKey(r, body), receipt)
 	g.mu.Lock()
-	g.requests = append(g.requests, identifierStandInRequest{Key: key, Receipt: receipt})
 	g.asked[key]++
 	g.targets[key] = "http://" + r.Host + r.URL.RequestURI()
 	answer := g.overrides[key]
@@ -270,34 +269,6 @@ func (g *r4PreparedReconcileGitHub) release(key string) {
 	g.unblocked = make(chan struct{})
 }
 
-// mark records the harness reading just before a process that reads the stand-in is launched.
-func (g *r4PreparedReconcileGitHub) mark(at identifierClockReading) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.marks = append(g.marks, at)
-}
-
-// passRequests is every reconcile request the stand-in received from the launch marked at started
-// until the next launch it marked: the requests of the process launched at started, since the
-// processes that read one stand-in run one after another.
-func (g *r4PreparedReconcileGitHub) passRequests(started identifierClockReading) []identifierStandInRequest {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	var until *identifierClockReading
-	for index := range g.marks {
-		if mark := &g.marks[index]; mark.Mono > started.Mono && (until == nil || mark.Mono < until.Mono) {
-			until = mark
-		}
-	}
-	var requests []identifierStandInRequest
-	for _, request := range g.requests {
-		if identifierReconcileStandInKeys[request.Key] && request.Receipt.Mono >= started.Mono && (until == nil || request.Receipt.Mono < until.Mono) {
-			requests = append(requests, request)
-		}
-	}
-	return requests
-}
-
 // observeServed adds the answers the stand-in gave each delivery endpoint since the counts were
 // reset to obs's counters under prefix.
 func (g *r4PreparedReconcileGitHub) observeServed(obs *r4Observation, prefix string) {
@@ -376,11 +347,16 @@ func r4PreparedRestartReconcile(t *testing.T, s *r4PreparedStack, gh *r4Prepared
 	if _, err := s.Pool.Exec(context.Background(), `delete from duty_passes where lease like 'delivery-reconcile%'`); err != nil {
 		t.Fatalf("%s forget the served delivery-reconcile period: %v", s.Role, err)
 	}
-	pass := identifierReconcilePassStart(t, s, gh)
+	pass := identifierReconcilePassStart(t, s.identifierRoleStack, r4PreparedPassScopes, gh)
 	s.launch(t)
-	pass.launched(s)
+	pass.launched(s.identifierRoleStack)
 	return pass
 }
+
+// r4PreparedPassScopes names a prepared stack's pass steps: the stand-in's installation covers
+// the deploy repository alone, and every prepared workflow path is clean, so each program names it
+// as it is.
+var r4PreparedPassScopes = identifierPassScopes{SearchRepo: r4PreparedDeployRepo, Shown: func(path string) string { return path }}
 
 func r4PreparedReadDeliveryCause(t *testing.T, s *r4PreparedStack) (at *time.Time, succeeded bool, cause string, found bool) {
 	t.Helper()
@@ -976,9 +952,9 @@ func r4PreparedReconcilePass(t *testing.T, s *r4PreparedStack, gh *r4PreparedRec
 	if _, err := s.Pool.Exec(context.Background(), `delete from duty_passes where lease like 'delivery-reconcile%'`); err != nil {
 		t.Fatalf("%s forget the served delivery-reconcile period: %v", s.Role, err)
 	}
-	pass := identifierReconcilePassStart(t, s, gh)
+	pass := identifierReconcilePassStart(t, s.identifierRoleStack, r4PreparedPassScopes, gh)
 	s.launch(t)
-	pass.launched(s)
+	pass.launched(s.identifierRoleStack)
 	var at time.Time
 	r4PreparedPoll(t, s.Role+" the next delivery reconcile attempt", r4PreparedWait, func() (string, bool) {
 		recorded, _, _, found := r4PreparedReadDeliveryCause(t, s)
@@ -1026,7 +1002,8 @@ func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, labe
 				probes[index] = fmt.Sprintf("R4P10CAL%d%s", index, strings.ToUpper(strings.ReplaceAll(label, "-", "")))
 				gh.setOverride(part.key, &r4PreparedReconcileOverride{Status: part.status, Body: part.body(probes[index])})
 			}
-			previous, _, _ = r4PreparedReconcilePass(t, stack, gh, previous, nil)
+			var calibration *identifierPassRecord
+			previous, _, calibration = r4PreparedReconcilePass(t, stack, gh, previous, nil)
 			_, calibrated := r4PreparedReadDeliveryFreshness(t, stack)
 			if calibrated == nil {
 				t.Fatalf("%s %s/%s: the calibration pass recorded no last_error", role.Name, label, sub.name)
@@ -1083,6 +1060,12 @@ func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, labe
 			})
 			previous = at
 			identifierObservePass(t, obs, prefix, pass)
+			if !prepared && !stores {
+				// The pass's write of last_error is refused, so the stored value and its copies
+				// stay the calibration pass's; its cause, health and log are its own.
+				identifierObservePass(t, obs, prefix+"delivery_settings", calibration)
+				identifierObservePass(t, obs, prefix+"copy|", calibration)
+			}
 			watch.require(t, role.Name+" "+label+"/"+sub.name)
 			rejected := len(process.logLines("dispatch delivery: record reconcile error"))
 			var stepErrors []string

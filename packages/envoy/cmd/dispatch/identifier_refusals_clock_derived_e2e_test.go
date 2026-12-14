@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // identifierLiveSubscriptions is every delivery view the harness subscribed one Dispatch process
@@ -142,20 +144,118 @@ func identifierRequireWitnessed(t *testing.T, label string, body []byte, clocks 
 // launched runs: the harness reading just before the launch, the progress each windowed step had
 // stored then, which nothing writes until the process starts, so it is what the pass reads, and the
 // process. The process's stand-in receipts and its log, both whole once it has exited, give the
-// rest (pass).
+// rest, with the rows the pass left each runs backfill it walks (pass).
 type identifierPassRecord struct {
 	role      string
 	started   identifierClockReading
 	steps     []identifierReconcileStep
 	process   *dispatchProcess
 	alignment *identifierProcessAlignment
-	gh        *r4PreparedReconcileGitHub
+	gh        identifierPassStandIn
+	pool      *pgxpool.Pool
+}
+
+// identifierPassStandIn is a GitHub stand-in that marks each launch of a process that reads it and
+// answers the requests it received from one launch until the next.
+type identifierPassStandIn interface {
+	mark(at identifierClockReading)
+	passRequests(started identifierClockReading) []identifierStandInRequest
+}
+
+// identifierStandInLaunches attributes a GitHub stand-in's requests to the processes that read it,
+// which run one after another: each request's step key (identifierPassStepKey) and receipt, read on
+// the harness clock as its handler began, and the harness reading just before each launch.
+type identifierStandInLaunches struct {
+	launchMu sync.Mutex
+	requests []identifierStandInRequest
+	marks    []identifierClockReading
+}
+
+func (l *identifierStandInLaunches) receive(key string, receipt identifierClockReading) {
+	l.launchMu.Lock()
+	defer l.launchMu.Unlock()
+	l.requests = append(l.requests, identifierStandInRequest{Key: key, Receipt: receipt})
+}
+
+// mark records the harness reading just before a process that reads the stand-in is launched.
+func (l *identifierStandInLaunches) mark(at identifierClockReading) {
+	l.launchMu.Lock()
+	defer l.launchMu.Unlock()
+	l.marks = append(l.marks, at)
+}
+
+// launchedAt reports whether receipt lies from the launch marked at started until the next launch
+// marked, which is when the process launched at started ran.
+func (l *identifierStandInLaunches) launchedAt(started, receipt identifierClockReading) bool {
+	l.launchMu.Lock()
+	defer l.launchMu.Unlock()
+	if receipt.Mono < started.Mono {
+		return false
+	}
+	for _, mark := range l.marks {
+		if mark.Mono > started.Mono && receipt.Mono >= mark.Mono {
+			return false
+		}
+	}
+	return true
+}
+
+// passRequests is every request the stand-in received from the launch marked at started until the
+// next launch it marked: the requests of the process launched at started.
+func (l *identifierStandInLaunches) passRequests(started identifierClockReading) []identifierStandInRequest {
+	l.launchMu.Lock()
+	requests := slices.Clone(l.requests)
+	l.launchMu.Unlock()
+	var out []identifierStandInRequest
+	for _, request := range requests {
+		if l.launchedAt(started, request.Receipt) {
+			out = append(out, request)
+		}
+	}
+	return out
+}
+
+// identifierPassStepKey names a request that a delivery reconcile pass's own steps send after the
+// sample (*Reconcile).runOnce takes (delivery/reconcile.go:236), and that nothing else sends: the
+// merged search's GraphQL query, whose merged qualifier holds a window from that sample
+// (delivery/github_prs.go mergedPullRequestQuery, reached only from reconcileMergedPullRequests),
+// and a workflow runs listing with a created window and no event (fetchWorkflowRunsPage, from
+// reconcileWorkflow and backfillWindow), named by a digest of its workflow path. Any other request
+// names none, since another consumer can send it before the sample: the App group's start read
+// sends GET /app/installations, and the permission check's installation lookup is a read other
+// callers make too.
+func identifierPassStepKey(r *http.Request, body []byte) string {
+	switch {
+	case r.Method == http.MethodPost && r.URL.Path == "/graphql" && bytes.Contains(body, []byte("is:pr is:merged merged:")):
+		return "search"
+	case r.Method == http.MethodGet && !r.URL.Query().Has("event"):
+		if windows, err := identifierTargetWindows(r.URL.RequestURI()); err == nil && len(windows) == 1 {
+			return identifierRunsStepKey(windows[0].WorkflowPath)
+		}
+	}
+	return ""
+}
+
+func identifierRunsStepKey(workflowPath string) string {
+	return "runs " + sha256HexString(workflowPath)[:16]
+}
+
+// identifierPassScopes is how one program names its pass's steps: the repository the merged
+// search names (delivery/github_prs.go searchScopeLabel of the one installation's repositories),
+// how a diagnostic names a workflow path (delivery/github_runs.go shownWorkflowPath), and whether
+// the case observes the runs backfills, whose rows are then read before and after the pass. A
+// case that observes them starts no process on the database after the pass's.
+type identifierPassScopes struct {
+	SearchRepo string
+	Shown      func(workflowPath string) string
+	Backfills  bool
 }
 
 // identifierReconcilePassStart reads, while no process serves s's database, each windowed step's
-// stored progress (delivery/reconcile.go stepSince reads it by step and scope), then the harness
-// clock, and marks the reading on gh, the stand-in the next process reads.
-func identifierReconcilePassStart(t *testing.T, s *r4PreparedStack, gh *r4PreparedReconcileGitHub) *identifierPassRecord {
+// stored progress (delivery/reconcile.go stepSince and delivery/reconcile_backfill.go backfillRuns
+// read it by step and scope), then the harness clock, and marks the reading on gh, the stand-in the
+// next process reads.
+func identifierReconcilePassStart(t *testing.T, s *identifierRoleStack, scopes identifierPassScopes, gh identifierPassStandIn) *identifierPassRecord {
 	t.Helper()
 	ctx := context.Background()
 	var deployRepo, deployPath, prPath string
@@ -164,50 +264,81 @@ func identifierReconcilePassStart(t *testing.T, s *r4PreparedStack, gh *r4Prepar
 		from delivery_settings where singleton`).Scan(&deployRepo, &deployPath, &prPath, &authors, &excluded); err != nil {
 		t.Fatalf("%s read the delivery settings a reconcile pass reads: %v", s.Role, err)
 	}
-	// The stand-in's App has one installation, 1, covering the deploy repository alone
-	// (r4PreparedReconcileOrdinary), which the merged search names by its repositories.
+	runs := func(kind, path string) identifierReconcileStep {
+		return identifierReconcileStep{Scope: scopes.Shown(path) + " workflow runs for " + deployRepo, Step: "runs/" + kind,
+			ProgressScope: deployRepo + " " + path, WorkflowPath: path}
+	}
+	backfill := func(step, kind, path string) identifierReconcileStep {
+		return identifierReconcileStep{Scope: "list " + kind + " workflow runs: " + scopes.Shown(path) + " workflow runs for " + deployRepo, Step: step,
+			ProgressScope: deployRepo + " " + path, WorkflowPath: path, Backfill: &identifierBackfillRows{}}
+	}
+	// The stand-in's App has one installation, 1, covering the deploy repository alone, which the
+	// merged search names by its repositories.
 	steps := []identifierReconcileStep{{
-		Scope: "search merged PRs for " + r4PreparedDeployRepo, Step: "merged_pull_requests/installation/1",
+		Scope: "search merged PRs for " + scopes.SearchRepo, Step: "merged_pull_requests/installation/1",
 		ProgressScope: fmt.Sprintf("authors=%s excluded=%s deploy=%s", strings.Join(authors, ","), strings.Join(excluded, ","), deployRepo),
-	}, {
-		Scope: deployPath + " workflow runs for " + deployRepo, Step: "runs/deploy", ProgressScope: deployRepo + " " + deployPath,
-	}}
+	}, runs("deploy", deployPath)}
 	if prPath != deployPath {
-		steps = append(steps, identifierReconcileStep{Scope: prPath + " workflow runs for " + deployRepo, Step: "runs/pr_checks", ProgressScope: deployRepo + " " + prPath})
+		steps = append(steps, runs("pr_checks", prPath))
+	}
+	if scopes.Backfills {
+		steps = append(steps, backfill("backfill/runs/deploy", "deploy", deployPath))
+		if prPath != deployPath {
+			steps = append(steps, backfill("backfill/runs/pr_checks", "pr_checks", prPath))
+		}
+		steps = append(steps, backfill("backfill/created_at/deploy", "deploy", deployPath))
 	}
 	for index := range steps {
+		step := &steps[index]
+		if step.Backfill != nil {
+			row, err := identifierBackfillRowOf(ctx, s.Pool, step.Step, step.ProgressScope)
+			if err != nil {
+				t.Fatalf("%s read %s progress: %v", s.Role, step.Step, err)
+			}
+			step.Backfill.Before = row
+			continue
+		}
 		var through time.Time
 		err := s.Pool.QueryRow(ctx, `select through from delivery_reconcile_progress where step = $1 and scope = $2`,
-			steps[index].Step, steps[index].ProgressScope).Scan(&through)
+			step.Step, step.ProgressScope).Scan(&through)
 		switch {
 		case err == nil:
-			steps[index].Through = &through
+			step.Through = &through
 		case !errors.Is(err, pgx.ErrNoRows):
-			t.Fatalf("%s read %s progress: %v", s.Role, steps[index].Step, err)
+			t.Fatalf("%s read %s progress: %v", s.Role, step.Step, err)
 		}
 	}
-	record := &identifierPassRecord{role: s.Role, steps: steps, gh: gh}
+	record := &identifierPassRecord{role: s.Role, steps: steps, gh: gh, pool: s.Pool}
 	record.started = identifierReadHarnessClock()
 	gh.mark(record.started)
 	return record
 }
 
-// launched names the process s now runs as the record's.
-func (r *identifierPassRecord) launched(s *r4PreparedStack) {
-	r.process, r.alignment = s.Process, s.ClockAlignment
+// identifierBackfillRowOf is the runs backfill row readBackfillProgress reads (delivery/store.go):
+// step's under scope with a began_at, nil where there is none.
+func identifierBackfillRowOf(ctx context.Context, pool *pgxpool.Pool, step, scope string) (*identifierBackfillRow, error) {
+	var row identifierBackfillRow
+	err := pool.QueryRow(ctx, `select through, began_at from delivery_reconcile_progress where step = $1 and scope = $2 and began_at is not null`,
+		step, scope).Scan(&row.Through, &row.BeganAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &row, nil
 }
 
-// identifierReconcileStandInKeys are the stand-in endpoints a delivery reconcile pass reads; the
-// webhook redelivery loop's deliveries listing is no part of one.
-var identifierReconcileStandInKeys = map[string]bool{
-	"install": true, "app_installations": true, "installation_repositories": true, "access_tokens": true,
-	"graphql": true, "deploy_runs": true, "pr_runs": true,
+// launched names the process s now runs as the record's.
+func (r *identifierPassRecord) launched(s *identifierRoleStack) {
+	r.process, r.alignment = s.Process, s.ClockAlignment
 }
 
 // pass is the record's witness. The process must have exited, so its log is whole, and have run
 // exactly one leased reconcile pass (duty.Exclusive logs each pass that ran or that a shutdown cut
-// short): every reconcile request the stand-in received from the launch until the next process's is
-// then that pass's, the launch bounds its sample below, and its first receipt above.
+// short): the launch bounds that pass's sample below, and above it the first request the stand-in
+// received from the launch until the next process's that the pass's own steps send after the
+// sample (identifierPassStepKey), the merged search or a listing of one of its steps' workflows.
 func (r *identifierPassRecord) pass() *identifierReconcilePass {
 	gap := func(format string, args ...any) *identifierReconcilePass {
 		return &identifierReconcilePass{Gap: r.role + " " + fmt.Sprintf(format, args...)}
@@ -225,9 +356,33 @@ func (r *identifierPassRecord) pass() *identifierReconcilePass {
 	if ran != 1 {
 		return gap("process pid=%d ran %d reconcile passes, so the stand-in's receipts are not one pass's", r.process.Cmd.Process.Pid, ran)
 	}
-	passes := identifierReconcilePassesOf(r.started, [][]identifierStandInRequest{r.gh.passRequests(r.started)})
+	steps := slices.Clone(r.steps)
+	for index := range steps {
+		before := steps[index].Backfill
+		if before == nil {
+			continue
+		}
+		after, err := identifierBackfillRowOf(context.Background(), r.pool, steps[index].Step, steps[index].ProgressScope)
+		if err != nil {
+			return gap("read the %s row its pass left: %v", steps[index].Step, err)
+		}
+		steps[index].Backfill = &identifierBackfillRows{Before: before.Before, After: after}
+	}
+	stepKeys := map[string]bool{"search": true}
+	for _, step := range steps {
+		if step.WorkflowPath != "" {
+			stepKeys[identifierRunsStepKey(step.WorkflowPath)] = true
+		}
+	}
+	var requests []identifierStandInRequest
+	for _, request := range r.gh.passRequests(r.started) {
+		if stepKeys[request.Key] {
+			requests = append(requests, request)
+		}
+	}
+	passes := identifierReconcilePassesOf(r.started, [][]identifierStandInRequest{requests})
 	pass := &passes[0]
-	pass.Steps, pass.DispatchPID, pass.Alignment = r.steps, r.process.Cmd.Process.Pid, r.alignment
+	pass.Steps, pass.DispatchPID, pass.Alignment = steps, r.process.Cmd.Process.Pid, r.alignment
 	return pass
 }
 
@@ -295,11 +450,11 @@ func (f *identifierDerivedFacts) passFor(name string, resolved map[*identifierPa
 }
 
 // identifierFragmentPaths adds to found the path of every string under value that prints a
-// reconcile window.
+// reconcile window or names a runs request's created window.
 func identifierFragmentPaths(path string, value any, found map[string]bool) {
 	switch node := value.(type) {
 	case string:
-		if len(identifierWindowFragments(node)) > 0 {
+		if identifierPrintsWindow(node) {
 			found[path] = true
 		}
 	case map[string]any:
@@ -316,7 +471,8 @@ func identifierFragmentPaths(path string, value any, found map[string]bool) {
 // identifierDerivedConfig adds to cfg, the comparison of left with right, a binding of each value
 // the two sides derive from a witnessed generating operation: the mapped clock values and revisions
 // of every live frame a table row holds, through each side's frame and witness, and every
-// diagnostic that prints a reconcile window, through the pass that wrote it on each side.
+// diagnostic or request target that prints a reconcile or created window, through the pass that
+// wrote it on each side, found by its answer's, table row's or log stream's name.
 func identifierDerivedConfig(t *testing.T, cfg *r4ComparisonConfig, left, right *r4Observation) {
 	t.Helper()
 	lf, rf := identifierDerivedOf(t, left), identifierDerivedOf(t, right)
@@ -398,14 +554,19 @@ func identifierDerivedConfig(t *testing.T, cfg *r4ComparisonConfig, left, right 
 		cfg.AnswerConfigs[name] = answerCfg
 	}
 	for _, table := range sortedMapKeys(left.Tables, right.Tables) {
-		found := map[string]bool{}
+		found := map[string]string{}
 		for _, side := range []*r4Observation{left, right} {
 			for _, row := range side.Tables[table] {
-				identifierFragmentPaths(fmt.Sprintf("table:%s[%s]", table, row.Key), row.Columns, found)
+				name := fmt.Sprintf("%s[%s]", table, row.Key)
+				paths := map[string]bool{}
+				identifierFragmentPaths("table:"+name, row.Columns, paths)
+				for path := range paths {
+					found[path] = name
+				}
 			}
 		}
-		for path := range found {
-			cfg.TableTimestamps[path] = fragment(table)
+		for path, name := range found {
+			cfg.TableTimestamps[path] = fragment(name)
 		}
 	}
 	for _, stream := range sortedMapKeys(left.Logs, right.Logs) {
@@ -413,7 +574,7 @@ func identifierDerivedConfig(t *testing.T, cfg *r4ComparisonConfig, left, right 
 		for _, side := range []*r4Observation{left, right} {
 			for _, entry := range side.Logs[stream] {
 				for attr, value := range entry.Attrs {
-					if text, ok := value.(string); ok && len(identifierWindowFragments(text)) > 0 {
+					if text, ok := value.(string); ok && identifierPrintsWindow(text) {
 						attrs[attr] = true
 					}
 				}
@@ -447,4 +608,16 @@ func r4PreparedCompareWitnessed(t *testing.T, caseID string, w, wBase, b, h *r4O
 		}
 	}
 	r4PreparedCompare(t, caseID, w, wBase, b, h, wToB, bToH)
+}
+
+// r4NativeAssertCompareTripleWitnessed is r4NativeAssertCompareTriple with the values each
+// comparison derives from a witnessed generating operation bound on both sides
+// (identifierDerivedConfig).
+func r4NativeAssertCompareTripleWitnessed(t *testing.T, caseID string, w *r4Observation, b, h r4Observation, wToB, bToH r4ComparisonConfig) {
+	t.Helper()
+	identifierDerivedConfig(t, &bToH, &b, &h)
+	if w != nil {
+		identifierDerivedConfig(t, &wToB, w, &b)
+	}
+	r4NativeAssertCompareTriple(t, caseID, w, b, h, wToB, bToH)
 }

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -527,13 +528,32 @@ type identifierStandInRequest struct {
 
 // identifierReconcileStep is one windowed step of a reconcile pass: the scope walkWindowed writes
 // before the step's window, the delivery_reconcile_progress row stepSince reads (step and scope),
-// and the through the pass read from it, nil where it read none.
+// the through the pass read from it, nil where it read none, and the workflow path a runs step asks
+// GitHub for, empty for the merged-pull-request search. A runs backfill's step carries the rows it
+// walks in place of a through.
 type identifierReconcileStep struct {
 	Scope         string
 	Step          string
 	ProgressScope string
 	Through       *time.Time
+	WorkflowPath  string
+	Backfill      *identifierBackfillRows
 }
+
+// identifierBackfillRows is a runs backfill's delivery_reconcile_progress row (through and
+// began_at) as the pass found it, nil where it found none, and as the pass left it, nil where it
+// left none (delivery/reconcile_backfill.go backfillRuns).
+type identifierBackfillRows struct {
+	Before, After *identifierBackfillRow
+}
+
+type identifierBackfillRow struct{ Through, BeganAt time.Time }
+
+// Delivery/reconcile_backfill.go's backfillWindow and backfillWindowsPerPass.
+const (
+	identifierBackfillWindow         = time.Hour
+	identifierBackfillWindowsPerPass = 24
+)
 
 // identifierReconcilePass is one reconcile pass's witness: the harness readings that bound the
 // sample (*Reconcile).runOnce takes before its first GitHub call, the steps the pass read progress
@@ -661,101 +681,308 @@ func identifierWindowFragments(text string) []identifierWindowFragment {
 	return out
 }
 
-// identifierFragmentSamples is every sample s in within for which step's window, from stepSince's
-// since to s and halved as f.Halves says, prints f's bounds. since is the stored through less
-// reconcileOverlap where that is after s less BackfillWindow, else s less BackfillWindow
-// (stepSince); each halving takes mid = lo + (hi - lo) / 2 in integer nanoseconds, the first half
-// [lo, mid] and the second [mid + 1s, hi], and only a window two seconds wide or more halves
-// (walkWindowed); each bound prints truncated to whole UTC seconds (formatWindowBound). Every
-// bound is non-decreasing in s, so each printed bound's preimage is one interval.
-func identifierFragmentSamples(f identifierWindowFragment, step identifierReconcileStep, within identifierSampleInterval) (identifierSampleSet, error) {
-	bound := func(printed string) (time.Time, error) {
-		at, err := time.Parse(time.RFC3339, printed)
-		if err != nil || at.UTC().Format(time.RFC3339) != printed {
-			return time.Time{}, fmt.Errorf("window bound %q is not formatWindowBound's UTC RFC3339 seconds", printed)
+// identifierStepSince is stepSince's since for sample s (delivery/reconcile.go): the stored through
+// less reconcileOverlap where that is after s less BackfillWindow, else s less BackfillWindow.
+func identifierStepSince(step identifierReconcileStep, s time.Time) time.Time {
+	floor := s.Add(-identifierReconcileBackfill)
+	if step.Through != nil {
+		if since := step.Through.Add(-identifierReconcileOverlap); since.After(floor) {
+			return since
 		}
-		return at, nil
 	}
-	a, err := bound(f.From)
-	if err != nil {
-		return nil, err
-	}
-	b, err := bound(f.To)
-	if err != nil {
-		return nil, err
-	}
-	printedAs := func(at time.Time, shift time.Duration) identifierSampleInterval {
-		return identifierSampleInterval{at.Add(shift), at.Add(shift + time.Second - time.Nanosecond)}
-	}
-	whole := identifierSampleSet{within}
-	// The backfill window's width does not depend on s, so each halving moves both ends by the
-	// same offset from s - BackfillWindow.
-	lo, hi := time.Duration(0), identifierReconcileBackfill
-	halvable := true
-	for _, second := range f.Halves {
-		if hi-lo < 2*time.Second {
-			halvable = false
-			break
+	return floor
+}
+
+// identifierWindowAt is the window walkWindowed (delivery/windowed.go) reaches by halves for sample
+// s, from step's since to s: each halving takes mid = lo + (hi - lo) / 2 in Go's integer duration
+// arithmetic, the first half [lo, mid] and the second [mid + 1s, hi]. made is false where a window
+// along the way is under two seconds wide, which walkWindowed does not halve; the bounds still
+// follow the arithmetic, so each is non-decreasing in s, as since and s are, and so is each
+// window's width, so the samples that make every halving are those from one sample on.
+func identifierWindowAt(step identifierReconcileStep, s time.Time, halves []bool) (lo, hi time.Time, made bool) {
+	lo, hi, made = identifierStepSince(step, s), s, true
+	for _, second := range halves {
+		if hi.Sub(lo) < 2*time.Second {
+			made = false
 		}
-		mid := lo + (hi-lo)/2
+		mid := lo.Add(hi.Sub(lo) / 2)
 		if second {
-			lo = mid + time.Second
+			lo = mid.Add(time.Second)
 		} else {
 			hi = mid
 		}
 	}
-	var feasible identifierSampleSet
-	if halvable {
-		floor := whole.intersect(identifierSampleSet{printedAs(a, identifierReconcileBackfill-lo)}).
-			intersect(identifierSampleSet{printedAs(b, identifierReconcileBackfill-hi)})
-		if step.Through != nil {
-			floor = floor.intersect(identifierSampleSet{{step.Through.Add(identifierReconcileBackfill - identifierReconcileOverlap), within.To}})
-		}
-		feasible = append(feasible, floor...)
+	return lo, hi, made
+}
+
+// identifierFirstSample is the earliest sample in within for which holds is true, where holds turns
+// true once as the sample grows and stays true; within.To plus 1ns where it never holds.
+func identifierFirstSample(within identifierSampleInterval, holds func(time.Time) bool) time.Time {
+	if !holds(within.To) {
+		return within.To.Add(time.Nanosecond)
 	}
-	if step.Through != nil && len(f.Halves) == 0 {
-		since := step.Through.Add(-identifierReconcileOverlap)
-		if since.UTC().Format(time.RFC3339) == f.From {
-			resumed := whole.intersect(identifierSampleSet{printedAs(b, 0)}).
-				intersect(identifierSampleSet{{within.From, since.Add(identifierReconcileBackfill - time.Nanosecond)}})
-			feasible = append(feasible, resumed...)
+	if holds(within.From) {
+		return within.From
+	}
+	low, high := within.From, within.To
+	for high.Sub(low) > time.Nanosecond {
+		mid := low.Add(high.Sub(low) / 2)
+		if holds(mid) {
+			high = mid
+		} else {
+			low = mid
 		}
+	}
+	return high
+}
+
+// identifierFragmentSamples is every sample s in within for which step's window, halved as f.Halves
+// says (identifierWindowAt), prints f's bounds, each truncated to whole UTC seconds
+// (formatWindowBound). Each bound is non-decreasing in s, so each printed bound's preimage is one
+// interval, found exactly by search.
+func identifierFragmentSamples(f identifierWindowFragment, step identifierReconcileStep, within identifierSampleInterval) (identifierSampleSet, error) {
+	a, err := identifierWindowBound(f.From)
+	if err != nil {
+		return nil, err
+	}
+	b, err := identifierWindowBound(f.To)
+	if err != nil {
+		return nil, err
+	}
+	made := identifierFirstSample(within, func(s time.Time) bool {
+		_, _, made := identifierWindowAt(step, s, f.Halves)
+		return made
+	})
+	printed := func(at time.Time, upper bool) identifierSampleInterval {
+		reaches := func(at time.Time) func(time.Time) bool {
+			return func(s time.Time) bool {
+				lo, hi, _ := identifierWindowAt(step, s, f.Halves)
+				if upper {
+					return !hi.Before(at)
+				}
+				return !lo.Before(at)
+			}
+		}
+		return identifierSampleInterval{identifierFirstSample(within, reaches(at)), identifierFirstSample(within, reaches(at.Add(time.Second))).Add(-time.Nanosecond)}
+	}
+	return identifierSampleSet{within}.
+		intersect(identifierSampleSet{{made, within.To}}).
+		intersect(identifierSampleSet{printed(a, false)}).
+		intersect(identifierSampleSet{printed(b, true)}), nil
+}
+
+func identifierWindowBound(printed string) (time.Time, error) {
+	at, err := time.Parse(time.RFC3339, printed)
+	if err != nil || at.UTC().Format(time.RFC3339) != printed {
+		return time.Time{}, fmt.Errorf("window bound %q is not formatWindowBound's UTC RFC3339 seconds", printed)
+	}
+	return at, nil
+}
+
+// identifierFragmentHalvings is every halving of step's window that walkWindowed makes for some
+// sample in within and whose window could print f's bounds. Over the samples that make a window,
+// its bounds run between their values at the first such sample and at within.To, and each later
+// halving's window lies inside it.
+func identifierFragmentHalvings(f identifierWindowFragment, step identifierReconcileStep, within identifierSampleInterval) ([][]bool, error) {
+	a, err := identifierWindowBound(f.From)
+	if err != nil {
+		return nil, err
+	}
+	b, err := identifierWindowBound(f.To)
+	if err != nil {
+		return nil, err
+	}
+	var out [][]bool
+	var walk func(halves []bool)
+	walk = func(halves []bool) {
+		first := identifierFirstSample(within, func(s time.Time) bool {
+			_, _, made := identifierWindowAt(step, s, halves)
+			return made
+		})
+		if first.After(within.To) {
+			return
+		}
+		loFirst, hiFirst, _ := identifierWindowAt(step, first, halves)
+		loLast, hiLast, _ := identifierWindowAt(step, within.To, halves)
+		if loFirst.After(a.Add(time.Second-time.Nanosecond)) || hiLast.Before(b) {
+			return
+		}
+		if len(halves) > 0 && !loLast.Before(a) && !hiFirst.After(b.Add(time.Second-time.Nanosecond)) {
+			out = append(out, halves)
+		}
+		if hiLast.Sub(loLast) < 2*time.Second {
+			return
+		}
+		walk(append(slices.Clone(halves), false))
+		walk(append(slices.Clone(halves), true))
+	}
+	walk(nil)
+	return out, nil
+}
+
+// identifierRegularSamples is identifierFragmentSamples over every halving that could print f's
+// window, where f names none.
+func identifierRegularSamples(f identifierWindowFragment, step identifierReconcileStep, within identifierSampleInterval) (identifierSampleSet, error) {
+	feasible, err := identifierFragmentSamples(f, step, within)
+	if err != nil || f.Halves != nil {
+		return feasible, err
+	}
+	halvings, err := identifierFragmentHalvings(f, step, within)
+	if err != nil {
+		return nil, err
+	}
+	for _, halves := range halvings {
+		halved := f
+		halved.Halves = halves
+		samples, err := identifierFragmentSamples(halved, step, within)
+		if err != nil {
+			return nil, err
+		}
+		feasible = append(feasible, samples...)
 	}
 	return feasible, nil
 }
 
-// identifierPassSamples is every sample of pass that explains each window text prints, by the step
-// whose scope ends the text before the window: one sample must give every bound.
-func identifierPassSamples(text string, pass *identifierReconcilePass) ([]identifierWindowFragment, identifierSampleSet, error) {
-	fragments := identifierWindowFragments(text)
-	if len(fragments) == 0 {
-		return nil, nil, nil
+// identifierBackfillWindows is every window a runs backfill step's pass asked for, oldest first,
+// the one it stopped at, nil where it stopped at none, and every sample in within that leaves the
+// row the pass left (delivery/reconcile_backfill.go backfillRuns). A pass that found a row walks
+// on from its through and keeps its began_at; one that found none starts the row with began_at its
+// sample, which the database keeps to the microsecond, and through that sample less
+// BackfillWindow to the second. Each window runs an hour from the through it starts at, cut at
+// began_at, and the pass walks at most backfillWindowsPerPass of them, moving through to each
+// one's end, so it stopped at the window its through starts unless it walked them all or reached
+// began_at.
+func identifierBackfillWindows(step identifierReconcileStep, within identifierSampleInterval) ([]identifierSampleInterval, *identifierSampleInterval, identifierSampleSet, error) {
+	rows := step.Backfill
+	if rows == nil || rows.After == nil {
+		return nil, nil, nil, fmt.Errorf("its pass left no %s row", step.Step)
 	}
+	after := *rows.After
+	samples := identifierSampleSet{within}
+	from := after.BeganAt.Add(-identifierReconcileBackfill).Truncate(time.Second)
+	if rows.Before != nil {
+		if !after.BeganAt.Equal(rows.Before.BeganAt) {
+			return nil, nil, nil, fmt.Errorf("its pass moved %s's began_at", step.Step)
+		}
+		from = rows.Before.Through
+	} else {
+		samples = samples.intersect(identifierSampleSet{{after.BeganAt, after.BeganAt.Add(time.Microsecond - time.Nanosecond)}})
+		if len(samples) == 0 {
+			return nil, nil, nil, fmt.Errorf("its pass started %s with a began_at no sample of it gives", step.Step)
+		}
+	}
+	finished := after.Through.Equal(after.BeganAt)
+	walked := after.Through.Sub(from)
+	if walked < 0 || walked > identifierBackfillWindowsPerPass*identifierBackfillWindow || !finished && walked%identifierBackfillWindow != 0 {
+		return nil, nil, nil, fmt.Errorf("its pass left %s at through %s, which no walk of whole windows from %s reaches",
+			step.Step, after.Through.UTC().Format(time.RFC3339Nano), from.UTC().Format(time.RFC3339Nano))
+	}
+	var windows []identifierSampleInterval
+	for since := from; since.Before(after.BeganAt) && !since.After(after.Through) && len(windows) < identifierBackfillWindowsPerPass; since = since.Add(identifierBackfillWindow) {
+		until := since.Add(identifierBackfillWindow)
+		if after.BeganAt.Before(until) {
+			until = after.BeganAt
+		}
+		windows = append(windows, identifierSampleInterval{since, until})
+	}
+	var stopped *identifierSampleInterval
+	if !finished && len(windows) > 0 && windows[len(windows)-1].From.Equal(after.Through) {
+		stopped = &windows[len(windows)-1]
+	}
+	return windows, stopped, samples, nil
+}
+
+// identifierStepSamples is every sample in within for which step asks for f's window: for a
+// regular step, the window from stepSince's since to the sample, halved however a window of f's
+// bounds could be; for a runs backfill, the window it stopped at, or, where walked, any window it
+// asked for, which walkWindowed reads as [since, until - 1s] (backfillWindow).
+func identifierStepSamples(f identifierWindowFragment, step identifierReconcileStep, within identifierSampleInterval, walked bool) (identifierSampleSet, error) {
+	if step.Backfill == nil {
+		return identifierRegularSamples(f, step, within)
+	}
+	windows, stopped, samples, err := identifierBackfillWindows(step, within)
+	if err != nil || len(f.Halves) > 0 {
+		return nil, nil
+	}
+	if !walked {
+		windows = nil
+		if stopped != nil {
+			windows = []identifierSampleInterval{*stopped}
+		}
+	}
+	for _, window := range windows {
+		if window.From.UTC().Format(time.RFC3339) == f.From && window.To.Add(-time.Second).UTC().Format(time.RFC3339) == f.To {
+			return samples, nil
+		}
+	}
+	return nil, nil
+}
+
+// identifierPassWithin is the interval pass's witness bounds its sample to, once that witness
+// holds; what names the value that asks for it.
+func identifierPassWithin(pass *identifierReconcilePass, what string) (identifierSampleInterval, error) {
 	if pass == nil {
-		return nil, nil, fmt.Errorf("its window fragment has no pass witness")
+		return identifierSampleInterval{}, fmt.Errorf("its %s has no pass witness", what)
 	}
 	if pass.Gap != "" {
-		return nil, nil, fmt.Errorf("its pass has no witness: %s", pass.Gap)
+		return identifierSampleInterval{}, fmt.Errorf("its pass has no witness: %s", pass.Gap)
 	}
 	witness := &identifierClockWitness{Clock: identifierClockProcess, DispatchPID: pass.DispatchPID, Before: pass.Lower, After: pass.Upper, Alignment: pass.Alignment}
 	if err := witness.check(identifierClockProcess); err != nil {
-		return nil, nil, fmt.Errorf("its pass witness: %w", err)
+		return identifierSampleInterval{}, fmt.Errorf("its pass witness: %w", err)
 	}
-	feasible := identifierSampleSet{{pass.Lower.Wall, pass.Upper.Wall}}
+	return identifierSampleInterval{pass.Lower.Wall, pass.Upper.Wall}, nil
+}
+
+// identifierPassPrints is the windows one text prints: its walkWindowed window fragments and the
+// created windows of the runs requests it names.
+type identifierPassPrints struct {
+	Fragments []identifierWindowFragment
+	Created   []identifierTargetCreated
+}
+
+// identifierPassSamples is every sample of pass that explains each window text prints: a window
+// fragment by the steps whose scope ends the text before it, the longest such scope where several
+// do (a runs backfill's scope holds its regular step's), and a created window by the steps that
+// read its workflow. One sample must give every bound.
+func identifierPassSamples(text string, pass *identifierReconcilePass) (identifierPassPrints, identifierSampleSet, error) {
+	fragments := identifierWindowFragments(text)
+	created, err := identifierTargetWindows(text)
+	if err != nil {
+		return identifierPassPrints{}, nil, err
+	}
+	if len(fragments) == 0 && len(created) == 0 {
+		return identifierPassPrints{}, nil, nil
+	}
+	within, err := identifierPassWithin(pass, "window fragment")
+	if err != nil {
+		return identifierPassPrints{}, nil, err
+	}
+	feasible, err := identifierCreatedSamples(created, pass, within)
+	if err != nil {
+		return identifierPassPrints{}, nil, err
+	}
 	for _, fragment := range fragments {
-		var step *identifierReconcileStep
-		for index := range pass.Steps {
-			candidate := &pass.Steps[index]
-			if strings.HasSuffix(fragment.Before, candidate.Scope) && (step == nil || len(candidate.Scope) > len(step.Scope)) {
-				step = candidate
+		var steps []identifierReconcileStep
+		for _, candidate := range pass.Steps {
+			switch {
+			case !strings.HasSuffix(fragment.Before, candidate.Scope):
+			case len(steps) == 0 || len(candidate.Scope) > len(steps[0].Scope):
+				steps = []identifierReconcileStep{candidate}
+			case len(candidate.Scope) == len(steps[0].Scope):
+				steps = append(steps, candidate)
 			}
 		}
-		if step == nil {
-			return nil, nil, fmt.Errorf("window [%s, %s] names no windowed step of its pass", fragment.From, fragment.To)
+		if len(steps) == 0 {
+			return identifierPassPrints{}, nil, fmt.Errorf("window [%s, %s] names no windowed step of its pass", fragment.From, fragment.To)
 		}
-		samples, err := identifierFragmentSamples(fragment, *step, identifierSampleInterval{pass.Lower.Wall, pass.Upper.Wall})
-		if err != nil {
-			return nil, nil, err
+		var samples identifierSampleSet
+		for _, step := range steps {
+			stepSamples, err := identifierStepSamples(fragment, step, within, false)
+			if err != nil {
+				return identifierPassPrints{}, nil, err
+			}
+			samples = append(samples, stepSamples...)
 		}
 		feasible = feasible.intersect(samples)
 	}
@@ -764,17 +991,146 @@ func identifierPassSamples(text string, pass *identifierReconcilePass) ([]identi
 		for _, fragment := range fragments {
 			printed = append(printed, "["+fragment.From+", "+fragment.To+"]")
 		}
-		return nil, nil, fmt.Errorf("no single sample of its pass in [%s, %s] gives every printed bound %s",
+		for _, window := range created {
+			printed = append(printed, "created "+window.Window.From+".."+window.Window.To)
+		}
+		return identifierPassPrints{}, nil, fmt.Errorf("no single sample of its pass in [%s, %s] gives every printed bound %s",
 			pass.Lower.Wall.Format(time.RFC3339Nano), pass.Upper.Wall.Format(time.RFC3339Nano), strings.Join(printed, " "))
 	}
-	return fragments, feasible, nil
+	return identifierPassPrints{fragments, created}, feasible, nil
+}
+
+// identifierRunsTargetPattern is a workflow runs listing's request target as fetchWorkflowRunsPage
+// (delivery/github_runs.go) writes it, alone or inside a diagnostic's URL: the workflow path
+// PathEscape wrote and the raw created value, which QueryEscape leaves with no colon.
+var identifierRunsTargetPattern = regexp.MustCompile(`/repos/[^/\s?"]+/[^/\s?"]+/actions/workflows/([^/\s?"]+)/runs\?(?:[^\s&"]+&)*created=([^&\s:"]+)`)
+
+// identifierTargetCreated is one created qualifier of a workflow runs request target: the
+// workflow path the target asks for, its window, and where its raw value starts and ends.
+type identifierTargetCreated struct {
+	WorkflowPath string
+	Window       identifierWindowFragment
+	At, End      int
+}
+
+func identifierTargetWindows(text string) ([]identifierTargetCreated, error) {
+	var out []identifierTargetCreated
+	for _, match := range identifierRunsTargetPattern.FindAllStringSubmatchIndex(text, -1) {
+		workflowPath, err := url.PathUnescape(text[match[2]:match[3]])
+		if err != nil {
+			return nil, fmt.Errorf("a runs request's workflow path does not unescape: %w", err)
+		}
+		value, err := url.QueryUnescape(text[match[4]:match[5]])
+		if err != nil {
+			return nil, fmt.Errorf("a created window does not unescape: %w", err)
+		}
+		from, to, cut := strings.Cut(value, "..")
+		if !cut {
+			return nil, fmt.Errorf("created window %q is not from..to", value)
+		}
+		out = append(out, identifierTargetCreated{WorkflowPath: workflowPath, Window: identifierWindowFragment{From: from, To: to}, At: match[4], End: match[5]})
+	}
+	return out, nil
+}
+
+// identifierPrintsWindow reports whether text prints a reconcile window or a created window.
+func identifierPrintsWindow(text string) bool {
+	return len(identifierWindowFragments(text)) > 0 || identifierRunsTargetPattern.MatchString(text)
+}
+
+// identifierCreatedSamples is every sample in within for which, for each created window, a step
+// of pass that reads its workflow asks for it: one sample for them all.
+func identifierCreatedSamples(windows []identifierTargetCreated, pass *identifierReconcilePass, within identifierSampleInterval) (identifierSampleSet, error) {
+	feasible := identifierSampleSet{within}
+	for _, created := range windows {
+		var samples identifierSampleSet
+		read := false
+		for _, step := range pass.Steps {
+			if step.WorkflowPath == "" || step.WorkflowPath != created.WorkflowPath {
+				continue
+			}
+			read = true
+			stepSamples, err := identifierStepSamples(created.Window, step, within, true)
+			if err != nil {
+				return nil, err
+			}
+			samples = append(samples, stepSamples...)
+		}
+		if !read {
+			return nil, fmt.Errorf("created window %s..%s asks for a workflow no windowed step of its pass reads", created.Window.From, created.Window.To)
+		}
+		feasible = feasible.intersect(samples)
+	}
+	return feasible, nil
+}
+
+// identifierBackfillBoundBinding binds a runs backfill warning's window_start, or its window_end
+// where until, on each side to the window step's pass stopped at, from the row it left
+// (identifierBackfillWindows): backfillRuns logs both bounds of that window as formatWindowBound
+// writes them.
+func identifierBackfillBoundBinding(lp, rp *identifierReconcilePass, step string, until bool) identifierTimestampBinding {
+	explain := func(value any, pass *identifierReconcilePass) (string, error) {
+		text, ok := value.(string)
+		if !ok {
+			return "", fmt.Errorf("holds no text")
+		}
+		within, err := identifierPassWithin(pass, "backfill window")
+		if err != nil {
+			return "", err
+		}
+		for _, candidate := range pass.Steps {
+			if candidate.Step != step || candidate.Backfill == nil {
+				continue
+			}
+			_, stopped, samples, err := identifierBackfillWindows(candidate, within)
+			if err != nil {
+				return "", err
+			}
+			if stopped == nil {
+				return "", fmt.Errorf("its pass stopped %s at no window", step)
+			}
+			bound := stopped.From
+			if until {
+				bound = stopped.To
+			}
+			if text != bound.UTC().Format(time.RFC3339) {
+				return "", fmt.Errorf("is not the bound of the window its pass stopped %s at", step)
+			}
+			return pass.summary(samples), nil
+		}
+		return "", fmt.Errorf("its pass walks no %s", step)
+	}
+	return identifierTimestampBinding{Derived: func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+		lsum, err := explain(left, lp)
+		if err != nil {
+			res.differ(path+" left "+err.Error(), identifierGeneratedFact("backfill-window", path, err.Error(), left, right))
+			return
+		}
+		rsum, err := explain(right, rp)
+		if err != nil {
+			res.differ(path+" right "+err.Error(), identifierGeneratedFact("backfill-window", path, err.Error(), left, right))
+			return
+		}
+		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "backfill-window",
+			Source: "delivery/reconcile_backfill.go backfillRuns's window from the delivery_reconcile_progress row its pass left; left " + lsum + "; right " + rsum})
+	}}
 }
 
 // summary is the pass's witness as a binding audit keeps it, with the samples that explain the
-// bound diagnostic where one was bound.
+// bound value where one was bound.
 func (p *identifierReconcilePass) summary(feasible identifierSampleSet) string {
+	row := func(row *identifierBackfillRow) string {
+		if row == nil {
+			return "none"
+		}
+		return row.Through.UTC().Format(time.RFC3339Nano) + "/" + row.BeganAt.UTC().Format(time.RFC3339Nano)
+	}
 	var steps []string
 	for _, step := range p.Steps {
+		if rows := step.Backfill; rows != nil {
+			steps = append(steps, step.Step+" before="+row(rows.Before)+" after="+row(rows.After))
+			continue
+		}
 		through := "none"
 		if step.Through != nil {
 			through = step.Through.UTC().Format(time.RFC3339Nano)
@@ -790,31 +1146,30 @@ func (p *identifierReconcilePass) summary(feasible identifierSampleSet) string {
 	return text
 }
 
-// identifierFragmentBound binds the same diagnostic of two programs, each written by its own pass:
-// every window fragment of each must be explained by one sample of that side's pass, and left is
-// answered with each printed bound replaced by right's, so that every other byte compares exactly.
+// identifierFragmentBound binds the same diagnostic or request target of two programs, each
+// written by its own pass: every window fragment and created window of each must be explained by
+// one sample of that side's pass, and left is answered with each printed bound and created window
+// replaced by right's, so that every other byte compares exactly. A side that names runs requests
+// the other does not keeps its own created windows, for the R4 rule to judge.
 func identifierFragmentBound(left, right string, lp, rp *identifierReconcilePass) (string, string, error) {
-	lf, lset, err := identifierPassSamples(left, lp)
+	lprints, lset, err := identifierPassSamples(left, lp)
 	if err != nil {
 		return "", "", fmt.Errorf("left %w", err)
 	}
-	rf, rset, err := identifierPassSamples(right, rp)
+	rprints, rset, err := identifierPassSamples(right, rp)
 	if err != nil {
 		return "", "", fmt.Errorf("right %w", err)
 	}
+	lf, rf := lprints.Fragments, rprints.Fragments
 	if len(lf) != len(rf) {
 		return "", "", fmt.Errorf("the two sides print %d and %d window fragments", len(lf), len(rf))
 	}
-	if len(lf) == 0 {
+	if len(lf) == 0 && len(lprints.Created) == 0 && len(rprints.Created) == 0 {
 		return left, "", nil
 	}
-	bound := left
-	for index := len(lf) - 1; index >= 0; index-- {
-		bound = bound[:lf[index].ToAt] + rf[index].To + bound[lf[index].ToAt+len(lf[index].To):]
-		bound = bound[:lf[index].FromAt] + rf[index].From + bound[lf[index].FromAt+len(lf[index].From):]
-	}
-	return bound, "delivery/windowed.go walkWindowed's window from delivery/reconcile.go stepSince over the pass sample; left " +
-		lp.summary(lset) + "; right " + rp.summary(rset), nil
+	return identifierWindowsReplaced(left, right, lf, rf, lprints.Created, rprints.Created),
+		"delivery/windowed.go walkWindowed's window from delivery/reconcile.go stepSince over the pass sample, and the created " +
+			"windows delivery/github_runs.go fetchWorkflowRunsPage asked for; left " + lp.summary(lset) + "; right " + rp.summary(rset), nil
 }
 
 // identifierFragmentBinding binds a diagnostic on each side through its own pass's witness, then
@@ -856,6 +1211,20 @@ func identifierFragmentBinding(lp, rp *identifierReconcilePass) identifierTimest
 	}}
 }
 
+// identifierUniquePermissions is permissions with each location permitted once, by its first
+// permission.
+func identifierUniquePermissions(permissions []r4PermittedTransform) []r4PermittedTransform {
+	seen := map[string]bool{}
+	var out []r4PermittedTransform
+	for _, permission := range permissions {
+		if path := permission.Location.canonicalPath(); !seen[path] {
+			seen[path] = true
+			out = append(out, permission)
+		}
+	}
+	return out
+}
+
 // identifierFragmentLogCheck is identifierFragmentBinding for a log attribute, which no R4 rule
 // covers.
 func identifierFragmentLogCheck(lp, rp *identifierReconcilePass) func(left, right string) error {
@@ -871,18 +1240,48 @@ func identifierFragmentLogCheck(lp, rp *identifierReconcilePass) func(left, righ
 	}
 }
 
-// identifierFragmentBoundsReplaced is text with each window bound it prints replaced, in order,
-// by the bound from prints at the same place.
+// identifierFragmentBoundsReplaced is text with each window bound and created window it prints
+// replaced, in order, by the one from prints at the same place.
 func identifierFragmentBoundsReplaced(text, from string) (string, error) {
 	tf, ff := identifierWindowFragments(text), identifierWindowFragments(from)
 	if len(tf) != len(ff) {
 		return "", fmt.Errorf("the two texts print %d and %d window fragments", len(tf), len(ff))
 	}
-	for index := len(tf) - 1; index >= 0; index-- {
-		text = text[:tf[index].ToAt] + ff[index].To + text[tf[index].ToAt+len(tf[index].To):]
-		text = text[:tf[index].FromAt] + ff[index].From + text[tf[index].FromAt+len(tf[index].From):]
+	tc, err := identifierTargetWindows(text)
+	if err != nil {
+		return "", err
 	}
-	return text, nil
+	fc, err := identifierTargetWindows(from)
+	if err != nil {
+		return "", err
+	}
+	return identifierWindowsReplaced(text, from, tf, ff, tc, fc), nil
+}
+
+// identifierWindowsReplaced is text, which prints the window fragments tf and created windows tc,
+// with each replaced by the one from prints at the same place (ff, fc): every fragment, and the
+// created windows where the two print as many.
+func identifierWindowsReplaced(text, from string, tf, ff []identifierWindowFragment, tc, fc []identifierTargetCreated) string {
+	type replacement struct {
+		at, end int
+		with    string
+	}
+	var replacements []replacement
+	for index := range tf {
+		replacements = append(replacements,
+			replacement{tf[index].FromAt, tf[index].FromAt + len(tf[index].From), ff[index].From},
+			replacement{tf[index].ToAt, tf[index].ToAt + len(tf[index].To), ff[index].To})
+	}
+	if len(tc) == len(fc) {
+		for index, created := range tc {
+			replacements = append(replacements, replacement{created.At, created.End, from[fc[index].At:fc[index].End]})
+		}
+	}
+	slices.SortFunc(replacements, func(a, b replacement) int { return b.at - a.at })
+	for _, r := range replacements {
+		text = text[:r.at] + r.with + text[r.end:]
+	}
+	return text
 }
 
 func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
@@ -1196,6 +1595,230 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 		got, err := identifierFragmentBoundsReplaced(text(through.Add(-time.Hour), leftSample, "x"), text(through.Add(-time.Hour), rightSample, "y"))
 		if err != nil || got != text(through.Add(-time.Hour), rightSample, "x") {
 			t.Fatalf("bounds replaced to %q (%v)", got, err)
+		}
+	})
+	// One pass writes last_error and the cause, so a cause with the stored text is copied at the
+	// same places as the stored value: each place takes one R4 permission, which the window
+	// binding then applies outside the windows.
+	t.Run("copies-of-one-pass-two-values-bind-once", func(t *testing.T) {
+		var permitted []r4PermittedTransform
+		for _, rule := range []string{"P10-last-error", "P09-cause"} {
+			for _, key := range []string{"copy=stored", "copy=cause"} {
+				permitted = append(permitted, r4PermittedTransform{RuleID: rule, Location: r4TableLocation("copies", key, "value"), Kind: r4TransformLoneCRToLF})
+			}
+		}
+		observe := func(role, value string) r4Observation {
+			return r4Observation{Role: role, Answers: map[string]identifierObservedAnswer{}, Logs: map[string][]r4LogEntry{}, Probes: map[string]int64{},
+				Tables: map[string][]r4TableRow{"copies": {
+					{Key: "copy=stored", Columns: map[string]any{"value": value}},
+					{Key: "copy=cause", Columns: map[string]any{"value": value}},
+				}}}
+		}
+		compare := func(permitted []r4PermittedTransform) identifierComparisonResult {
+			return compareR4BToH(observe("B", resumedText(leftSample)), observe("H", strings.ReplaceAll(resumedText(rightSample), "\r", "\n")),
+				r4ComparisonConfig{Permitted: permitted, TableTimestamps: map[string]identifierTimestampBinding{
+					"table:copies[copy=stored].value": identifierFragmentBinding(leftPass, rightPass),
+					"table:copies[copy=cause].value":  identifierFragmentBinding(leftPass, rightPass),
+				}})
+		}
+		twice := compare(permitted)
+		if twice.Equal || !strings.Contains(strings.Join(twice.Differences, "\n"), "duplicate permitted R4 location") {
+			t.Fatalf("each place permitted twice compared %v: %v", twice.Equal, twice.Differences)
+		}
+		once := compare(identifierUniquePermissions(permitted))
+		if !once.Equal || count(once, "reconcile-fragment") != 2 {
+			t.Fatalf("each place permitted once did not bind both copies: %v", once.Differences)
+		}
+	})
+
+	// The workflow runs requests and the runs backfill's warning, each bound to its own pass: the
+	// regular step's window from the pass sample, and the backfill's from the row the pass left.
+	const runsPath = ".github/workflows/deploy.yml"
+	runsScope := runsPath + " workflow runs for acme/r4widgets"
+	bound := func(at time.Time) string { return at.UTC().Format(time.RFC3339) }
+	startedRows := func(sample time.Time) *identifierBackfillRows {
+		began := sample.Truncate(time.Microsecond)
+		return &identifierBackfillRows{After: &identifierBackfillRow{Through: began.Add(-28 * 24 * time.Hour).Truncate(time.Second), BeganAt: began}}
+	}
+	runsPass := func(pid int, sample time.Time, rows *identifierBackfillRows) *identifierReconcilePass {
+		return pass(pid, sample.Add(-100*time.Millisecond), firstPass(sample), []identifierReconcileStep{
+			{Scope: runsScope, Step: "runs/deploy", WorkflowPath: runsPath},
+			{Scope: "list deploy workflow runs: " + runsScope, Step: "backfill/runs/deploy", WorkflowPath: runsPath, Backfill: rows},
+		})
+	}
+	target := func(since, until time.Time, page int) string {
+		return "/repos/acme/r4widgets/actions/workflows/" + url.PathEscape(runsPath) + "/runs?created=" +
+			url.QueryEscape(bound(since)+".."+bound(until)) + "&per_page=100&page=" + strconv.Itoa(page)
+	}
+	// diagnostic is the failing page's step error, which names its request's URL beside its window.
+	diagnostic := func(sample, requested time.Time) string {
+		return "reconcile deploy workflow runs: " + runsScope + " in [" + bound(sample.Add(-28*24*time.Hour)) + ", " + bound(sample) +
+			"]: page 1 (after 1 attempts): GET http://github-stand-in" + target(requested.Add(-28*24*time.Hour), requested, 1) + ": status 404: x"
+	}
+	runsObservation := func(role string, sample time.Time, rows *identifierBackfillRows, change func(columns map[string]map[string]any)) r4Observation {
+		since := rows.After.Through
+		until := since.Add(time.Hour)
+		if rows.After.BeganAt.Before(until) {
+			until = rows.After.BeganAt
+		}
+		columns := map[string]map[string]any{
+			"call=1":          {"target": target(sample.Add(-28*24*time.Hour), sample, 1)},
+			"call=2":          {"target": target(since, until.Add(-time.Second), 1)},
+			"copy=last_error": {"text": diagnostic(sample, sample)},
+			"line=window": {
+				"error":        "list deploy workflow runs: " + runsScope + " in [" + bound(since) + ", " + bound(until.Add(-time.Second)) + "]: page 1: status 404",
+				"window_start": bound(since), "window_end": bound(until),
+			},
+		}
+		if change != nil {
+			change(columns)
+		}
+		return r4Observation{Role: role, Answers: map[string]identifierObservedAnswer{}, Logs: map[string][]r4LogEntry{}, Probes: map[string]int64{},
+			Tables: map[string][]r4TableRow{
+				"github_wire":  {{Key: "call=1", Columns: columns["call=1"]}, {Key: "call=2", Columns: columns["call=2"]}},
+				"diagnostics":  {{Key: "copy=last_error", Columns: columns["copy=last_error"]}},
+				"backfill_log": {{Key: "line=window", Columns: columns["line=window"]}},
+			}}
+	}
+	compareRuns := func(left, right r4Observation, lp, rp *identifierReconcilePass) identifierComparisonResult {
+		return compareR4BToH(left, right, r4ComparisonConfig{TableTimestamps: map[string]identifierTimestampBinding{
+			"table:github_wire[call=1].target":             identifierFragmentBinding(lp, rp),
+			"table:github_wire[call=2].target":             identifierFragmentBinding(lp, rp),
+			"table:diagnostics[copy=last_error].text":      identifierFragmentBinding(lp, rp),
+			"table:backfill_log[line=window].error":        identifierFragmentBinding(lp, rp),
+			"table:backfill_log[line=window].window_start": identifierBackfillBoundBinding(lp, rp, "backfill/runs/deploy", false),
+			"table:backfill_log[line=window].window_end":   identifierBackfillBoundBinding(lp, rp, "backfill/runs/deploy", true),
+		}})
+	}
+	leftRows, rightRows := startedRows(leftSample), startedRows(rightSample)
+	rightRuns := runsPass(rightPID, rightSample, rightRows)
+	rightObservation := runsObservation("H", rightSample, rightRows, nil)
+	began := start.Add(-2 * 24 * time.Hour).Truncate(time.Microsecond)
+	walkedFrom := began.Add(-28 * 24 * time.Hour).Truncate(time.Second).Add(5 * time.Hour)
+	resumedRows := &identifierBackfillRows{
+		Before: &identifierBackfillRow{Through: walkedFrom, BeganAt: began},
+		After:  &identifierBackfillRow{Through: walkedFrom.Add(2 * time.Hour), BeganAt: began},
+	}
+	t.Run("requests-and-backfill-windows-of-each-pass-bind", func(t *testing.T) {
+		for _, form := range []struct {
+			name string
+			rows *identifierBackfillRows
+		}{
+			{"backfill-started-by-its-pass", leftRows},
+			{"backfill-resumed-from-its-row", resumedRows},
+		} {
+			t.Run(form.name, func(t *testing.T) {
+				result := compareRuns(runsObservation("B", leftSample, form.rows, nil), rightObservation, runsPass(leftPID, leftSample, form.rows), rightRuns)
+				if !result.Equal {
+					t.Fatalf("witnessed request and backfill windows did not bind: %v", result.Differences)
+				}
+				for kind, want := range map[string]int{"backfill-window": 2, "reconcile-fragment": 4} {
+					if got := count(result, kind); got != want {
+						t.Fatalf("bound %d %s values, want %d", got, kind, want)
+					}
+				}
+			})
+		}
+	})
+	for _, control := range []struct {
+		name    string
+		reasons []string
+		rows    *identifierBackfillRows
+		change  func(columns map[string]map[string]any)
+	}{
+		{"target-bound-off-by-one-second", []string{"no single sample of its pass"}, leftRows, func(columns map[string]map[string]any) {
+			columns["call=1"]["target"] = target(leftSample.Add(-28*24*time.Hour), leftSample.Add(time.Second), 1)
+		}},
+		{"target-from-another-pass", []string{"no single sample of its pass"}, leftRows, func(columns map[string]map[string]any) {
+			columns["call=1"]["target"] = target(leftSample.Add(-3*time.Second-28*24*time.Hour), leftSample.Add(-3*time.Second), 1)
+		}},
+		{"request-in-a-diagnostic-from-another-pass", []string{"no single sample of its pass"}, leftRows, func(columns map[string]map[string]any) {
+			columns["copy=last_error"]["text"] = diagnostic(leftSample, leftSample.Add(-3*time.Second))
+		}},
+		{"target-differs-outside-its-window", []string{"differs outside its window fragments"}, leftRows, func(columns map[string]map[string]any) {
+			columns["call=1"]["target"] = target(leftSample.Add(-28*24*time.Hour), leftSample, 2)
+		}},
+		{"backfill-bound-off-by-one-second", []string{"is not the bound of the window its pass stopped"}, leftRows, func(columns map[string]map[string]any) {
+			columns["line=window"]["window_start"] = bound(leftRows.After.Through.Add(time.Second))
+		}},
+		{"backfill-row-started-outside-its-pass", []string{"no single sample", "began_at no sample of it gives"}, startedRows(leftSample.Add(2 * time.Millisecond)), nil},
+		{"backfill-through-no-walk-reaches", []string{"no single sample", "no walk of whole windows"}, &identifierBackfillRows{After: &identifierBackfillRow{
+			Through: leftRows.After.Through.Add(30 * time.Minute), BeganAt: leftRows.After.BeganAt}}, nil},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			result := compareRuns(runsObservation("B", leftSample, control.rows, control.change), rightObservation, runsPass(leftPID, leftSample, control.rows), rightRuns)
+			if result.Equal {
+				t.Fatalf("an unexplained window compared equal; want it refused because of %q", control.reasons)
+			}
+			seen := map[string]bool{}
+			for _, difference := range result.Differences {
+				matched := false
+				for _, reason := range control.reasons {
+					if strings.Contains(difference, reason) {
+						seen[reason], matched = true, true
+					}
+				}
+				if !matched {
+					t.Fatalf("failed for another reason than %q: %v", control.reasons, result.Differences)
+				}
+			}
+			if len(seen) != len(control.reasons) {
+				t.Fatalf("failed for %v of the reasons %q: %v", seen, control.reasons, result.Differences)
+			}
+		})
+	}
+	// A result cap halves the window to its leftmost second (delivery/windowed.go walkWindowed),
+	// whose bounds name no halving: the walk is found from them.
+	lo, hi := time.Duration(0), 28*24*time.Hour
+	for hi-lo >= 2*time.Second {
+		hi = lo + (hi-lo)/2
+	}
+	capText := func(sample time.Time, shift time.Duration) string {
+		floor := sample.Add(-28 * 24 * time.Hour)
+		return "reconcile deploy workflow runs: " + runsScope + ": 1001 results in the window [" + bound(floor.Add(lo+shift)) + ", " +
+			bound(floor.Add(hi)) + "], which cannot be narrowed further"
+	}
+	t.Run("halved-window-binds", func(t *testing.T) {
+		if _, samples, err := identifierPassSamples(capText(leftSample, 0), runsPass(leftPID, leftSample, leftRows)); err != nil || len(samples) == 0 {
+			t.Fatalf("the leftmost second of a halved window explained no sample: %v %s", err, samples)
+		}
+	})
+	t.Run("halved-window-off-by-one-second", func(t *testing.T) {
+		_, _, err := identifierPassSamples(capText(leftSample, -time.Second), runsPass(leftPID, leftSample, leftRows))
+		if err == nil || !strings.Contains(err.Error(), "no single sample") {
+			t.Fatalf("a halved window one second off gave %v", err)
+		}
+	})
+	// A window resumed from stored progress runs from through less an hour to the sample, so its
+	// halvings' bounds move with the sample (walkWindowed's mid = lo + (hi - lo) / 2).
+	resumedRuns := pass(leftPID, leftSample.Add(-100*time.Millisecond), firstPass(leftSample), []identifierReconcileStep{
+		{Scope: runsScope, Step: "runs/deploy", WorkflowPath: runsPath, Through: &through},
+	})
+	halvedFromProgress := func(secondFirst bool, shift time.Duration) string {
+		lo, hi := through.Add(-time.Hour), leftSample
+		if secondFirst {
+			lo = lo.Add(hi.Sub(lo)/2 + time.Second)
+		}
+		for hi.Sub(lo) >= 2*time.Second {
+			hi = lo.Add(hi.Sub(lo) / 2)
+		}
+		return "reconcile deploy workflow runs: " + runsScope + ": 1001 results in the window [" + bound(lo.Add(shift)) + ", " +
+			bound(hi) + "], which cannot be narrowed further"
+	}
+	for _, form := range []struct {
+		name        string
+		secondFirst bool
+	}{{"halved-from-stored-progress-binds", false}, {"second-half-from-stored-progress-binds", true}} {
+		t.Run(form.name, func(t *testing.T) {
+			if _, samples, err := identifierPassSamples(halvedFromProgress(form.secondFirst, 0), resumedRuns); err != nil || len(samples) == 0 {
+				t.Fatalf("a halved window resumed from stored progress explained no sample: %v %s", err, samples)
+			}
+		})
+	}
+	t.Run("halved-from-stored-progress-off-by-one-second", func(t *testing.T) {
+		_, _, err := identifierPassSamples(halvedFromProgress(true, -time.Second), resumedRuns)
+		if err == nil || !strings.Contains(err.Error(), "no single sample") {
+			t.Fatalf("a halved resumed window one second off gave %v", err)
 		}
 	})
 }
