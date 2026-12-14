@@ -71,23 +71,23 @@ func (d *childrenListing) failLists() {
 // The controller tick reads the children of each issue whose phases have started in every
 // project, so a child of another project, which sends this daemon no event, holds its parent as a
 // child of its own project does (record.ChildOpen): the tick writes its row of the copy with the
-// project and the parent Dispatch shows, and the same tick's admission pass moves the parent into
-// awaiting_children. The child's close, its move under another parent and its move to icebox each
-// reach the daemon at the next tick, which takes the parent back to testing (the start a held
-// accepting returns to). A failed list of the children ends nothing: the row and the wait stand,
-// and the tick logs one warning.
+// project and the parent Dispatch shows, and the parent, waiting in awaiting_children, waits on.
+// The child's close, its move under another parent and its move to icebox each reach the daemon at
+// the next tick, which takes the parent back to testing (the start a held accepting returns to). A
+// failed list of the children ends nothing: the row and the wait stand, and the tick logs one
+// warning.
 func TestControllerTickReadsChildrenOfAnotherProject(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	// opened is a runtime of project LEGION whose one tick has read the child, open under the
-	// parent, and moved the parent into awaiting_children.
+	// waiting parent, which waits on.
 	opened := func(t *testing.T) (*store.Pool, *childrenListing, *workflowRuntime) {
 		t.Helper()
 		pool := isolatedOutboxPool(t)
 		client := &childrenListing{tickDispatch: &tickDispatch{}}
 		client.serveChild("in_progress", acceptingParent, 1)
 		w := tickRuntimeIn(t, pool, client, "LEGION")
-		seedAcceptingParent(t, pool)
+		seedWaitingParent(t, pool)
 
 		w.applyControllerTick(ctx, time.Now())
 
@@ -95,7 +95,7 @@ func TestControllerTickReadsChildrenOfAnotherProject(t *testing.T) {
 			t.Fatalf("the copy holds %s as %+v (held %v), want the tick's reading: project %s, in_progress under %s at 1", otherProjectChild, row, held, otherProject, acceptingParent)
 		}
 		if got := recordOf(t, pool, record.NewStore(), acceptingParent); got.Phase != phase.AwaitingChildren {
-			t.Fatalf("%s after the tick = %s, want awaiting_children: %s, its child of another project, is open", acceptingParent, got.Phase, otherProjectChild)
+			t.Fatalf("%s after the tick = %s, want awaiting_children still: %s, its child of another project, is open", acceptingParent, got.Phase, otherProjectChild)
 		}
 		return pool, client, w
 	}
@@ -188,16 +188,21 @@ func TestControllerTickReadsChildrenOfAnotherProject(t *testing.T) {
 	})
 }
 
-// seedAcceptingParent records acceptingParent as a root of project LEGION in accepting, its
-// reviewed head waiting for its architect's sign-off: its record, its mirror row and its tree
-// lifecycle open under the workflow. It holds no slot, as an issue past its review holds none
-// (record.KeepsSlot), and no child of it is in the copy.
-func seedAcceptingParent(t *testing.T, pool *store.Pool) {
+// seedWaitingParent records acceptingParent as a root of project LEGION waiting in
+// awaiting_children on its open children, holding the start of accepting, as the approval of its
+// reviewed head leaves it while a child is open: its record, its mirror row and its tree lifecycle
+// open under the workflow. It holds no slot, as awaiting_children keeps none, and no child of it is
+// in the copy.
+func seedWaitingParent(t *testing.T, pool *store.Pool) {
 	t.Helper()
+	waited := time.Now().UTC().Add(-time.Hour)
 	seedTickIssue(t, pool, record.Issue{
 		Key: acceptingParent, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
-		Title: acceptingParent, Tree: acceptingParent, Phase: phase.Accepting, Generation: 1, Status: "needs_review",
-		DispatchStatus: "needs_review", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
+		Title: acceptingParent, Tree: acceptingParent, Phase: phase.AwaitingChildren, Generation: 1, Status: "in_progress",
+		DispatchStatus: "needs_review", Rank: "A", HandedOver: true, LastDispatchSeq: 1, ChildrenWaitedAt: &waited,
+		ChildrenWait: &record.ChildrenWait{Start: phase.Accepting, Task: "Continue " + acceptingParent + ". Phase: accepting.",
+			Reason: "a review approved the head, while these Dispatch children of " + acceptingParent + " were open: " + otherProjectChild + " (in_progress)",
+			Since:  waited},
 	})
 	ctx := context.Background()
 	token, err := claim.ProjectToken("LEGION")

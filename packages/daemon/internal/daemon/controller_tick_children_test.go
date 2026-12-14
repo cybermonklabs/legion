@@ -28,9 +28,9 @@ const (
 // The controller tick's re-read reads the children of every issue whose phases have started
 // (dispatch://INFRA-3320 R13), in both branches of the read (readObserved), so a child filed and
 // not released reaches the daemon within one wake interval though it sends no event, and so does
-// its move to icebox. The admission pass of the same tick reads the mirror the re-read wrote:
-// the first tick moves the parent into awaiting_children, and the tick after the child's move to
-// icebox takes it back to the start it held.
+// its move to icebox. The admission pass of the same tick reads the mirror the re-read wrote: the
+// parent, waiting on its open children, waits on through the first tick, and the tick after the
+// child's move to icebox takes it back to the start it held.
 //
 // Below the single-read bound, where an issue has started a phase, the turn lists the project
 // once and takes from that listing the summary of each key of this project it waits on and of
@@ -52,7 +52,7 @@ func TestTheTickRereadReadsTheChildrenOfAnIssueWhosePhasesStarted(t *testing.T) 
 		listedParent := dispatch.IssueSummary{Key: startedParent, Status: "testing", LastSeq: 5}
 		client := &tickDispatch{summaries: []dispatch.IssueSummary{listedParent, filed}}
 		w := tickRuntime(t, pool, client)
-		seedStartedParent(t, pool, startedParent)
+		seedWaitingStartedParent(t, pool, startedParent)
 
 		w.applyControllerTick(context.Background(), time.Now())
 
@@ -67,7 +67,7 @@ func TestTheTickRereadReadsTheChildrenOfAnIssueWhosePhasesStarted(t *testing.T) 
 			t.Fatalf("the mirror holds %s as %+v, want its own row as seeded (in_progress, 1): the listing is taken for the waited-on keys and the children alone", startedParent, row)
 		}
 		if got := recordOf(t, pool, record.NewStore(), startedParent); got.Phase != phase.AwaitingChildren {
-			t.Fatalf("%s after the turn = %s, want awaiting_children: the turn's own pass read its filed child", startedParent, got.Phase)
+			t.Fatalf("%s after the turn = %s, want awaiting_children still: the turn's own pass read its filed child", startedParent, got.Phase)
 		}
 
 		// The child moves to icebox. It still sends no event; the next turn takes it from its one
@@ -97,7 +97,7 @@ func TestTheTickRereadReadsTheChildrenOfAnIssueWhosePhasesStarted(t *testing.T) 
 			client.summaries = append(client.summaries, dispatch.IssueSummary{Key: ownBlocker(i), Status: "in_progress", LastSeq: 1})
 		}
 		w := tickRuntime(t, pool, client)
-		seedStartedParent(t, pool, startedParent)
+		seedWaitingStartedParent(t, pool, startedParent)
 		seedBlockedRoots(t, pool, blockers.ReadFanout+1)
 
 		w.applyControllerTick(context.Background(), time.Now())
@@ -109,7 +109,7 @@ func TestTheTickRereadReadsTheChildrenOfAnIssueWhosePhasesStarted(t *testing.T) 
 			t.Fatalf("the mirror holds %s as %+v, want the listing's reading: triage under %s", filedChild, row, startedParent)
 		}
 		if got := recordOf(t, pool, record.NewStore(), startedParent); got.Phase != phase.AwaitingChildren {
-			t.Fatalf("%s after the turn = %s, want awaiting_children", startedParent, got.Phase)
+			t.Fatalf("%s after the turn = %s, want awaiting_children still: the turn's own pass read its filed child", startedParent, got.Phase)
 		}
 	})
 
@@ -227,12 +227,36 @@ func (d failingListing) ListIssues(ctx context.Context, project string, statuses
 // promotion leaves a root whose first phase it started. No child of it is in the mirror.
 func seedStartedParent(t *testing.T, pool *store.Pool, key string) {
 	t.Helper()
-	seedTickIssue(t, pool, record.Issue{
+	seedTickRoot(t, pool, record.Issue{
 		Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "CAPTURE",
 		Title: key, Tree: key, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A",
 		HandedOver: true, LastDispatchSeq: 1,
-	})
-	seedTickMirror(t, pool, key, "in_progress", 1)
+	}, true)
+}
+
+// seedWaitingStartedParent records key as the implementer's completion leaves a started root
+// while filedChild is open beneath it: in awaiting_children holding the start of implementing,
+// with no slot. No child of it is in the mirror, so only the tick's read of filedChild keeps it
+// waiting.
+func seedWaitingStartedParent(t *testing.T, pool *store.Pool, key string) {
+	t.Helper()
+	waited := time.Now().UTC().Add(-time.Hour)
+	seedTickRoot(t, pool, record.Issue{
+		Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "CAPTURE",
+		Title: key, Tree: key, Phase: phase.AwaitingChildren, Generation: 1, Status: "in_progress", Rank: "A",
+		HandedOver: true, LastDispatchSeq: 1, ChildrenWaitedAt: &waited,
+		ChildrenWait: &record.ChildrenWait{Start: phase.Implementing, Task: "Continue " + key + ". Issue: " + key + ". Phase: implementing.",
+			Reason: "the implementer completed implementing, while these Dispatch children of " + key + " were open: " + filedChild + " (triage)",
+			Since:  waited},
+	}, false)
+}
+
+// seedTickRoot records issue, a root of project CAPTURE, with its mirror row in_progress at 1, its
+// tree lifecycle open under the workflow, and the one admission slot where slotted.
+func seedTickRoot(t *testing.T, pool *store.Pool, issue record.Issue, slotted bool) {
+	t.Helper()
+	seedTickIssue(t, pool, issue)
+	seedTickMirror(t, pool, issue.Key, "in_progress", 1)
 	ctx := context.Background()
 	token, err := claim.ProjectToken("CAPTURE")
 	if err != nil {
@@ -240,11 +264,14 @@ func seedStartedParent(t *testing.T, pool *store.Pool, key string) {
 	}
 	if err := store.Transact(ctx, pool, func(_ context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
-		if _, err := records.OpenTreeLifecycle(ctx, tx, token, key, treelifecycle.AuthorityWorkflow); err != nil {
+		if _, err := records.OpenTreeLifecycle(ctx, tx, token, issue.Key, treelifecycle.AuthorityWorkflow); err != nil {
 			return err
 		}
-		return records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: 0, AdmittedAt: time.Now().UTC()})
+		if !slotted {
+			return nil
+		}
+		return records.PutSlot(ctx, tx, record.Slot{Issue: issue.Key, Index: 0, AdmittedAt: time.Now().UTC()})
 	}); err != nil {
-		t.Fatalf("open the tree of %s and give it its slot: %v", key, err)
+		t.Fatalf("open the tree of %s: %v", issue.Key, err)
 	}
 }

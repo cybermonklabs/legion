@@ -4043,23 +4043,19 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 // merge with no check of it run on its children's work, which is what dispatch://INFRA-980
 // forbids. The acceptance was held this way once before (dispatch://INFRA-229) and the hold was
 // taken off because a parent's approved pull request then waited outside the merge queue and went
-// stale against its base. Now no phase of a parent starts while an open child stands under it, and
-// the admission pass that sees one moves a parent in accepting to awaiting_children, where it holds
-// no slot and from which it comes back as the first step of its walk after the implementer's,
-// testing on today's line, whose round runs on its head merged with the base's tip once that tip
-// carries the children's merges (dispatch://INFRA-3320 R9, R12). So the refusal is the backstop
-// for a sign-off that comes before that pass, and the hold itself for a parent whose pull request
-// has merged, which the wait leaves where it stands.
+// stale against its base. A parent held in accepting this way gives its admission slot back while
+// its open children hold the sign-off (record.LineFacts.AcceptanceWaits), so a child can start.
 //
 // Past that, it is refused while a root whose step rests on the issue's approval is still in the
 // workflow (SIGNOFF_RESTING_ROOT_IN_WORKFLOW), and then while a Dispatch child of the issue is open
 // (SIGNOFF_CHILD_OPEN), each naming what holds it, in that order (acceptanceHeld,
 // dispatch://INFRA-3320 R8): the issue's requirements are proved by the checks of the issues under
-// it together, so it is accepted after them, before the admission pass that would move it. A
-// parent that the wait has already moved stands in awaiting_children, no phase that sign_off acts
-// on, and is refused with the wait's own code, naming its open children (waitingRefusal, R11).
-// The judgement is SignOffRefusal's, which the sign_off route asks first in a read-only
-// transaction of its own, before it writes anything in Dispatch.
+// it together, so it is accepted after them. An open child binds no task, so in a plan of several
+// tasks neither children hold refuses a task's sign-off (signOffHeld). A parent in
+// awaiting_children stands in no phase that sign_off acts on, and is refused with the wait's own
+// code, naming its open children (waitingRefusal, R11). The judgement is SignOffRefusal's, which
+// the sign_off route asks first in a read-only transaction of its own, before it writes anything
+// in Dispatch.
 //
 // The wait is the issue's own and is read first, before any task: a parent in awaiting_children is
 // refused with the wait's code whatever its tasks stand at. Then an issue no task of which stands

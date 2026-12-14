@@ -20,15 +20,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A member held at admitted is handed over whatever becomes, during the linger, of the ancestor
-// that held it. The tree is the spec's own: a root R waiting for its children, a child C whose
-// head the daemon has accepted, and a grandchild G a person moved to todo under C,
-// which the daemon recorded at admitted and held there while C stood in retro or merging
-// (record.HeldUnderAccepted). A person closes R by hand, and the tree lingers.
+// A member waiting at admitted is handed over whatever becomes, during the linger, of the accepted
+// ancestor above it. The tree is the spec's own: a root R waiting for its children, a child C whose
+// head the daemon has accepted, and a grandchild G a person moved to todo under C, which the daemon
+// recorded at admitted. A person closes R by hand, and the tree lingers.
 //
 // An ancestor below the root need not keep its phase through the linger: C's pull request can
 // merge, or a person can move C to done or backlog. The hand-over reads G's own state — in the
-// workflow and never started — rather than whether an accepted ancestor still holds it.
+// workflow and never started — rather than C's.
 //
 // When C merges, its close counts G: C is entering verifying and is no longer accepted. The
 // successful read has no checks and began a second after the engine's fixed now, so it counts at

@@ -310,8 +310,8 @@ func TestTheAcceptedAncestorIsFoundByWalkingThePartlyDoneChain(t *testing.T) {
 
 	var ancestor string
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		ancestor, err = record.AcceptedAncestorOf(context.Background(), record.NewStore(), tx, statusRoot, "LEGION-300", "")
+		members, err := record.NewStore().TreeIssues(ctx, tx, statusRoot)
+		ancestor = record.AcceptedAncestorIn(members, statusRoot, "LEGION-300", "")
 		return err
 	}); err != nil {
 		t.Fatalf("read the accepted ancestor: %v", err)
