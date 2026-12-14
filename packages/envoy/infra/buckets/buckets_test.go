@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // world is what the fake kubectl and ssh answer: the pods the API lists, each node's runtime list
@@ -1060,13 +1061,13 @@ func listenerUsers(t *testing.T) (config, seed string) {
 	return config, seed
 }
 
-// listenerUserServer starts a NATS server with listenerUsers' users, and returns its URL and the
-// listener user's seed.
-func listenerUserServer(t *testing.T) (uri, seed string) {
+// listenerUserServer starts a NATS server with listenerUsers' users, and returns it, its URL and
+// the listener user's seed.
+func listenerUserServer(t *testing.T) (server *testnats.Server, uri, seed string) {
 	t.Helper()
 	config, seed := listenerUsers(t)
-	_, uri = testnats.StartConfig(t, config, []string{"-js"}, true)
-	return uri, seed
+	server, uri = testnats.StartConfig(t, config, []string{"-js"}, true)
+	return server, uri, seed
 }
 
 // jetStream opens the watcher's JetStream on uri (listenerUserServer), or on a server with no users.
@@ -1084,11 +1085,14 @@ func jetStream(t *testing.T, uri string) (*natsgo.Conn, natsgo.JetStreamContext)
 // streamRequests records each request of a stream's JetStream API ($JS.API.STREAM.<verb>.<stream>)
 // as it reaches the server.
 type streamRequests struct {
-	conn *natsgo.Conn
-	sub  *natsgo.Subscription
+	server *testnats.Server
+	conn   *natsgo.Conn
+	sub    *natsgo.Subscription
 }
 
-func watchStreamRequests(t *testing.T, conn *natsgo.Conn) *streamRequests {
+// watchStreamRequests records the stream requests that reach server, through conn, a connection
+// to it.
+func watchStreamRequests(t *testing.T, server *testnats.Server, conn *natsgo.Conn) *streamRequests {
 	t.Helper()
 	sub, err := conn.SubscribeSync("$JS.API.STREAM.>")
 	if err != nil {
@@ -1097,15 +1101,37 @@ func watchStreamRequests(t *testing.T, conn *natsgo.Conn) *streamRequests {
 	if err := conn.Flush(); err != nil {
 		t.Fatalf("watch the stream requests: %v", err)
 	}
-	return &streamRequests{conn: conn, sub: sub}
+	return &streamRequests{server: server, conn: conn, sub: sub}
 }
+
+// runConnection begins the name of each connection the command makes (bus.WithName in buckets.go).
+const runConnection = "envoy-infra-buckets"
 
 // take returns each request since the last take, as <verb>.<stream> in the order they came, but
 // those of the notification stream, whose info every connect reads (bus.Connect), and a racer's own
-// (racerInbox). The flush, a round trip after the run ended, leaves each request that reached the
-// server queued here.
+// (racerInbox).
+//
+// The run's answer does not order its requests here. nats-server v2.15.1 hands a JetStream API
+// request to a pool of workers (apiDispatch, jetstream_api.go 1011-1029) while it matches the
+// request's subscriptions, and only then queues the watch's copy (processMsgResults, client.go
+// 5447), so the run can have its answer, and end, first. The server's read loop of a connection
+// queues every copy of what the connection sent before it reads the connection's end, which it
+// records as "Client Closed". So take waits until the server has so recorded each connection a
+// run made; the flush, a round trip after that, then leaves each of the run's requests queued here.
 func (r *streamRequests) take(t *testing.T) []string {
 	t.Helper()
+	testwait.Until(t, "the server to read the end of each connection a run of the command made", func() (string, bool) {
+		for _, connection := range r.server.Connections(t) {
+			switch {
+			case !strings.HasPrefix(connection.Name, runConnection):
+			case connection.Stop == nil:
+				return fmt.Sprintf("connection %d (%s) is open", connection.Cid, connection.Name), false
+			case connection.Reason != "Client Closed":
+				t.Fatalf("the server closed connection %d (%s) itself (%s), so its read loop may not have handled all it sent", connection.Cid, connection.Name, connection.Reason)
+			}
+		}
+		return "", true
+	})
 	if err := r.conn.Flush(); err != nil {
 		t.Fatalf("flush the stream request watch: %v", err)
 	}
@@ -1297,10 +1323,10 @@ func TestCreateMakesTheCopiedBucketsAtTheDeploymentsCopies(t *testing.T) {
 // first's bucket and refuses the run.
 func TestABucketNamedTwiceIsOneBucket(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
-	uri, seed := listenerUserServer(t)
+	server, uri, seed := listenerUserServer(t)
 	t.Setenv("NATS_NKEY_SEED", seed)
 	watcher, _ := jetStream(t, uri)
-	requests := watchStreamRequests(t, watcher)
+	requests := watchStreamRequests(t, server, watcher)
 	stream := "KV_" + bus.SessionBucket
 	code, stdout, stderr := runCommand(t, &world{}, nil, "create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--bucket", bus.SessionBucket, "--nats", uri)
 	if code != 0 || stdout != "created "+bus.SessionBucket+" (1 copies)\n" || strings.Count(stderr, "break-glass: operator op creates") != 1 {

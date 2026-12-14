@@ -55,10 +55,10 @@ func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
 		t.Fatalf("read the normal path's stream: %v", err)
 	}
 
-	uri, seed := listenerUserServer(t)
+	server, uri, seed := listenerUserServer(t)
 	t.Setenv("NATS_NKEY_SEED", seed)
 	watcher, js := jetStream(t, uri)
-	requests := watchStreamRequests(t, watcher)
+	requests := watchStreamRequests(t, server, watcher)
 
 	// The server's refusal reaches the connection as an async error, which the bus logs (slog).
 	logs := &logtest.Buffer{}
@@ -132,7 +132,7 @@ func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
 // the stream nothing.
 func TestBreakGlassRefusesABucketThatExistsAndChangesNothing(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
-	uri, seed := listenerUserServer(t)
+	server, uri, seed := listenerUserServer(t)
 	watcher, js := jetStream(t, uri)
 	config, _ := bus.CopiedBucketConfig(bus.SessionBucket, 1)
 	kv, err := js.CreateKeyValue(&config)
@@ -148,7 +148,7 @@ func TestBreakGlassRefusesABucketThatExistsAndChangesNothing(t *testing.T) {
 		t.Fatalf("read the bucket: %v", err)
 	}
 	t.Setenv("NATS_NKEY_SEED", seed)
-	requests := watchStreamRequests(t, watcher)
+	requests := watchStreamRequests(t, server, watcher)
 
 	for _, c := range []struct {
 		name string
@@ -497,7 +497,7 @@ func TestBreakGlassLeavesABucketMadeAfterItsReadAsItIs(t *testing.T) {
 	t.Setenv("NATS_NKEY_SEED", seed)
 	t.Setenv(bus.ReplicasEnvVar, "3")
 	watcher, js := jetStream(t, uri)
-	requests := watchStreamRequests(t, watcher)
+	requests := watchStreamRequests(t, cluster.Servers[0], watcher)
 	for _, c := range []struct {
 		name, bucket, trigger string
 		makeBucket            func(natsgo.JetStreamContext) error
