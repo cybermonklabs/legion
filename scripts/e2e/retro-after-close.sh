@@ -11,11 +11,12 @@
 # whose children the steps close, and R2, R3 and R4, which steps 12, 13 and 23 close. The steps
 # run in this order, each with its number (the plan has no steps 15 and 16; steps 19 to 23 are the
 # tester's live probes of the fixes of review rounds 1 to 4):
-#   1. grandchild-closed: C's architect closes started grandchild G -> one retro task to G's
+#   1. grandchild-closed: C's architect sets grandchild G todo, C stays in implementing (an open
+#      child stops no worker mid-phase), and a person closes started G -> one retro task to G's
 #      retro agent holding every R2 clause and naming T's architect (not C's), completed with a
 #      plan rating; G stays done.
-#   2. child-closed: T's architect closes started child C (whose implementer pushed a head) ->
-#      one retro task with R2 clauses naming T's architect (not C's own), backward move refused
+#   2. child-closed: a person closes started child C (whose implementer pushed a head) -> one
+#      retro task with R2 clauses naming T's architect (not C's own), backward move refused
 #      BACKWARD_REFUSED, completed with a plan rating; C stays done.
 #   3. person-closed: a second started child closed by a person's done -> one retro task, left
 #      open for step 10.

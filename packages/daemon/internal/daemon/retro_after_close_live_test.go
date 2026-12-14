@@ -333,13 +333,12 @@ func (r *retroLive) until(what string, bound time.Duration, cond func() bool) {
 
 // grandchild-closed (A1): T's architect sets child C todo and C's first phase starts; C's planner
 // runs C into implementing; C's architect files grandchild G and sets it todo, and G's first phase
-// starts; C's implementer pushes a head; a person closes G, since an architect writes no status on
-// a child and the daemon sets such a write back. A parent starts no phase while a Dispatch child of
-// it is open (main's awaiting_children, #4592): G's filing moves C, its implementer in the middle
-// of its phase, into awaiting_children, and the implementer pushes what it has, as the move tells
-// it to, and stops; G's close brings C back to implementing. G's retro agent gets one task after
-// the close, whose text holds each clause of R2 and names T's architect's role topic, not C's; the
-// retro completes with a plan rating; G's status stays done.
+// starts; C's implementer pushes a head and ends its turn; a person closes G, since an architect
+// writes no status on a child and the daemon sets such a write back. An open child stops no worker
+// in the middle of its phase and holds only the parent's next start, so C stands in implementing
+// through G's run and its close, and its implementer is idle for the close of step 2. G's retro
+// agent gets one task after the close, whose text holds each clause of R2 and names T's
+// architect's role topic, not C's; the retro completes with a plan rating; G's status stays done.
 func (r *retroLive) grandchildClosed() {
 	c, g := r.newKey(), r.newKey()
 	r.child = c
@@ -353,12 +352,11 @@ func (r *retroLive) grandchildClosed() {
 	r.board.place(g, "triage", c, false)
 	r.releaseBy(childArchitect, g)
 	r.startsPlanning(g)
-	r.waitPhase(c, phase.AwaitingChildren)
-	r.note("T's architect released %s, run into implementing, and %s's architect released %s, which started its first phase: %s waits for it in awaiting_children",
-		c, c, g, c)
 	r.openPullRequest(c)
 	implementer.endTurn()
-	r.note("%s's implementer pushed head %s on pull request #%d and stopped", c, stepRecordsHead[:7], r.pullRequestOf(c))
+	r.requirePhaseStays(c, phase.Implementing, "the start of "+g+"'s first phase")
+	r.note("T's architect set %s todo and it ran into implementing; %s's architect set %s todo, which started its first phase; %s's implementer pushed head %s on pull request #%d and ended its turn, and over %s %s stood in implementing",
+		c, c, g, c, stepRecordsHead[:7], r.pullRequestOf(c), liveSettle, c)
 
 	mark := r.markOf(g, claim.RoleImplementer)
 	r.person(g, "done", c, false)
@@ -368,12 +366,10 @@ func (r *retroLive) grandchildClosed() {
 	r.note("read back: one retro task went to %s (the implementer of %s, %s) after the close: %s", agent.token, g, r.launchKind(agent.token), firstLine(task.Message))
 	r.completesRetro(g, agent, mark, 4)
 	r.requireStatusStays(g, "done", mark)
-	// With no open child left, C goes back to implementing, and its implementer takes the task the
-	// return gives it, so the close of step 2 finds it idle.
-	r.waitPhase(c, phase.Implementing)
-	implementer.next()
-	implementer.endTurn()
-	r.note("read back: with %s closed, %s came back to implementing and its implementer took the task of the return", g, c)
+	if got := r.d.state().Issues[c].Phase; got != phase.Implementing {
+		r.fail("%s stands in %s after %s's close, want implementing: its implementer was never stopped, so nothing returns it", c, got, g)
+	}
+	r.note("read back: with %s closed, %s stands in implementing and its implementer is idle", g, c)
 }
 
 // child-closed (A1): a person closes C, whose implementer pushed a head, as step 1's person closes
@@ -866,8 +862,8 @@ func (r *retroLive) todoEndsClosedTreesLastRetro() {
 	token := r.root.token
 	r.root.endTurn()
 	r.waitState(token, supervise.StateIdle)
-	if _, open := r.retrosAfterClose(c); open != 1 {
-		r.fail("%s holds %d open retros after a close before the todo, want 1", c, open)
+	if open := r.openRetrosOfTree(r.tree); !slices.Equal(open, []string{c}) {
+		r.fail("%s's tree holds open retros after a close of %v before the todo, want %s's alone", r.tree, open, c)
 	}
 	before := r.retrosEndedRows(r.tree)
 	time.Sleep(liveSettle)
@@ -1659,6 +1655,18 @@ func (r *retroLive) waitPhase(key string, want phase.Phase) {
 	r.waitIssue(key+" in "+string(want), key, func(i api.Issue) bool { return i.Phase == want })
 }
 
+// requirePhaseStays holds that GET /legion/v1/state shows key in want over liveSettle after what.
+func (r *retroLive) requirePhaseStays(key string, want phase.Phase, what string) {
+	r.t.Helper()
+	var last api.Issue
+	if testwait.Holds(liveSettle, retroPoll, func() bool {
+		last = r.d.state().Issues[key]
+		return last.Phase != want
+	}) {
+		r.fail("%s is %s/%s after %s, want it in %s over %s", key, last.Phase, last.Status, what, want, liveSettle)
+	}
+}
+
 func (r *retroLive) waitStatus(key, want string) {
 	r.t.Helper()
 	r.waitIssue(key+" at "+want, key, func(i api.Issue) bool { return i.Status == want })
@@ -1884,6 +1892,29 @@ func (r *retroLive) retrosAfterClose(issue string) (opened, open int) {
 		r.fail("read the run_retros rows of %s: %v", issue, err)
 	}
 	return opened, open
+}
+
+// openRetrosOfTree is every issue whose retro after a close is open on a run_retros row of tree,
+// read through SQL. A database with no run_retros table, main's, holds none.
+func (r *retroLive) openRetrosOfTree(tree string) []string {
+	r.t.Helper()
+	ctx := context.Background()
+	var table bool
+	if err := r.st.Pool().QueryRow(ctx, "select to_regclass('run_retros') is not null").Scan(&table); err != nil {
+		r.fail("look for the run_retros table: %v", err)
+	}
+	if !table {
+		return nil
+	}
+	rows, err := r.st.Pool().Query(ctx, `select issue from run_retros where tree = $1 and opened_at is not null and ended_at is null order by issue`, tree)
+	if err != nil {
+		r.fail("read the open retros after a close of %s's tree: %v", tree, err)
+	}
+	open, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		r.fail("read the open retros after a close of %s's tree: %v", tree, err)
+	}
+	return open
 }
 
 // retroTasksSince is how many retro tasks role's claim on issue was given after mark: a prompt
