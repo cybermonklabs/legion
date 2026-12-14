@@ -22,12 +22,19 @@ import (
 // A hash also moves when the corpus itself gains or loses a document, which changes nothing a
 // stored rendering holds: that writes the new hash and leaves this number where it is. Only a
 // change to what the renderer writes of a document raises it, whether or not the corpus holds such
-// a document, and a change to the parser can be one: the writer keeps a run's spelling only where
-// the run reads back as written (inlineWithEscapes), so a parser change that moves what a run
-// reads back as moves what the renderer writes of it, and raises this number too.
+// a document or any Markdown parses into it, and a change to the parser can be one: the writer keeps
+// a run's spelling only where the run reads back as written (inlineWithEscapes), so a parser change
+// that moves what a run reads back as moves what the renderer writes of it, and raises this number
+// too.
 //
-// Builds of a writer change that this build does not hold stamped version 11, so the next change
-// to what the renderer writes takes 12 or above, never 11 again.
+// Builds of a writer change that this build does not hold stamped version 11, so no change takes
+// 11 again.
+//
+// Version 12 writes a task item whose first paragraph is empty with its box and an empty inline
+// comment on its marker's line (`- [x] <!-- -->`), and the blocks after that paragraph on the lines
+// after it (withEmptyTaskComments), where earlier versions wrote the plain item, its box dropped.
+// No Markdown parses into such an item, so the corpus's hashes stay where they were, but the
+// stored rendering of a live document that holds one changes.
 //
 // Version 10 writes a U+FEFF a text starts with as the reference `&#xFEFF;` where it would be the
 // rendering's first character, since the parser now drops a U+FEFF a whole text starts with as a
@@ -57,7 +64,7 @@ import (
 // Version 4 writes each blank line between two items of a list once; versions 1 and 3 wrote two
 // lines for each blank line they counted there, the first carrying its containers' prefix with the
 // space after it. Version 2 was that change alone, on a build without version 3's.
-const RendererVersion = 10
+const RendererVersion = 12
 
 type renderer struct {
 	b                bytes.Buffer
@@ -223,9 +230,10 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	// runs, and an escape is decided within one run: rendering the document without them merges
 	// the runs, so a mark never changes the markdown (`snake_case`, never `snake\_case`). The line
 	// breaks the browser editor holds that markdown has no form for are written as it draws them.
+	// A task item's empty first paragraph is written as the empty comment it reads back holding.
 	written := asWritten(doc)
 	breakLineHTML := htmlOnBreakLines(doc, written)
-	doc = written
+	doc = withEmptyTaskComments(written)
 	if holdsOnlyAnEmptyParagraph(doc) {
 		r = &renderer{spanBudget: spanCells}
 		if recordLayout {
@@ -634,12 +642,7 @@ func (r *renderer) list(n *Node, prefix string) {
 		}
 		marker := listItemMarker(n.Type == "ordered_list", orderedListNumber(start, index), other)
 		r.writeSyntax(marker)
-		// A task item whose first paragraph is empty is written as the plain item, checked or not:
-		// the same list with the emptied item's box removed. No form of the marker alone reads back
-		// as a task, `- [ ]` reads back as an item holding the text `[ ]`, and a box before another
-		// block on the marker's line would read back as that block's text. The blocks after it keep
-		// their own boxes.
-		if checked, ok := attrsOf[ListItemAttrs](item.Attrs.Core).Checked.Get(); ok && !opensWithEmptyParagraph(item) {
+		if checked, ok := attrsOf[ListItemAttrs](item.Attrs.Core).Checked.Get(); ok {
 			if checked {
 				r.writeSyntax("[x] ")
 			} else {
@@ -648,11 +651,12 @@ func (r *renderer) list(n *Node, prefix string) {
 			r.checkboxEnd = r.b.Len()
 		}
 		indent := prefix + strings.Repeat(" ", len(marker))
-		// An empty first paragraph is written as nothing, with the next block on the marker's line:
-		// a blank line after an empty marker line would end the item, and both parsers read an item
-		// that opens with another block as holding an empty paragraph first (`- # h`). A rule there
-		// is written with the other character from the marker's, since `- ---` and `* ***` are
-		// thematic breaks at the list's level: `***`, and `---` after `* `.
+		// An empty first paragraph, which only a plain item holds here (withEmptyTaskComments), is
+		// written as nothing, with the next block on the marker's line: a blank line after an empty
+		// marker line would end the item, and both parsers read an item that opens with another
+		// block as holding an empty paragraph first (`- # h`). A rule there is written with the
+		// other character from the marker's, since `- ---` and `* ***` are thematic breaks at the
+		// list's level: `***`, and `---` after `* `.
 		children := item.Children
 		skipped := opensWithUnwrittenParagraph(item)
 		if skipped {
@@ -695,11 +699,53 @@ func opensWithUnwrittenParagraph(item *Node) bool {
 }
 
 // opensWithEmptyParagraph reports whether list item item's first paragraph is empty, alone or
-// before other blocks: a task item that does is written as a plain item (list), so it counts as
-// no task (CountTasks).
+// before other blocks.
 func opensWithEmptyParagraph(item *Node) bool {
 	children := item.Children
 	return len(children) > 0 && children[0].Type == "paragraph" && len(children[0].Children) == 0
+}
+
+// emptyTaskComment is what a task item's empty first paragraph is written as: an empty inline
+// comment on the box's line, `- [x] <!-- -->`. No Markdown reads a box before a line break or
+// before another block's first line as a task, while every reader reads the box before this
+// comment as the task, its first paragraph holding the comment.
+const emptyTaskComment = "<!-- -->"
+
+// withEmptyTaskComments is written, a tree as a render writes it (asWritten), with the empty first
+// paragraph of each task item holding emptyTaskComment as its one inline node: the tree the item's
+// markdown reads back as, so the list writes the item's box and the comment on its marker's line,
+// and each block after the paragraph is spaced as it is after a paragraph of words
+// (itemBlocks, opensAfterParagraphAlone), the paragraph's block id kept. It shares written's nodes
+// wherever they are written as they are, and is written itself where no task item opens with an
+// empty paragraph.
+func withEmptyTaskComments(written *Node) *Node {
+	if isTextblock(written.Type) {
+		return written
+	}
+	var children []*Node
+	if written.Type == "list_item" && opensWithEmptyParagraph(written) {
+		if _, task := attrsOf[ListItemAttrs](written.Attrs.Core).Checked.Get(); task {
+			children = slices.Clone(written.Children)
+			empty := children[0]
+			comment := &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(emptyTaskComment)}}}
+			children[0] = &Node{Type: empty.Type, Attrs: empty.Attrs, Marks: empty.Marks, Children: []*Node{comment}}
+		}
+	}
+	for index, child := range written.Children {
+		if isInlineNodeType(child.Type) {
+			continue
+		}
+		if next := withEmptyTaskComments(child); next != child {
+			if children == nil {
+				children = slices.Clone(written.Children)
+			}
+			children[index] = next
+		}
+	}
+	if children == nil {
+		return written
+	}
+	return &Node{Type: written.Type, Attrs: written.Attrs, Text: written.Text, Marks: written.Marks, Children: children}
 }
 
 // itemBlocks writes blocks the browser editor's parser reads as a list item's lines - the item's

@@ -579,8 +579,8 @@ func TestDocumentEditsEmptyingAListItemsFirstParagraphKeepsTheItem(t *testing.T)
 
 // A task item a browser emptied above a list of its own keeps the box the browser left on it when
 // an edit changes another item of its list. The edit changes the list's document-level block but
-// not that item, whose plain read-back its stored text already had, so the edit is taken and the
-// room's live tree keeps the item as the browser holds it.
+// not that item, whose read-back its stored text already had, its box and an empty comment, so the
+// edit is taken and the room's live tree keeps the item as the browser holds it.
 func TestDocumentEditsOfAnItemBesideAnEmptiedTaskKeepItsBox(t *testing.T) {
 	t.Parallel()
 	documentService, handler, _ := browserDocumentService(t)
@@ -595,7 +595,7 @@ func TestDocumentEditsOfAnItemBesideAnEmptiedTaskKeepItsBox(t *testing.T) {
 		return nil
 	})
 	peer.barrier(t)
-	const emptied = "- - sub\n"
+	const emptied = "- [ ] <!-- -->\n  - sub\n"
 	if stored, want := documentMarkdown(t, handler, issue.PrimaryArtifactID), emptied+"- [x] Body.\n"; stored != want {
 		t.Fatalf("after the browser emptied the task the document reads %q, want %q", stored, want)
 	}
@@ -620,8 +620,8 @@ func TestDocumentEditsOfAnItemBesideAnEmptiedTaskKeepItsBox(t *testing.T) {
 
 // A document whose stored tree already holds a task item emptied above a list of its own, as the
 // test hook writes one with no editor, takes an edit of a paragraph outside that list: the list is
-// stored as it was, the plain item over the task under it, and the room's live tree keeps both
-// items' boxes, the emptied item's included.
+// stored as it was, the emptied item's box and empty comment over the task under it, and the room's
+// live tree keeps both items' boxes, the emptied item's included.
 func TestDocumentEditsBesideAStoredEmptiedTaskAreTaken(t *testing.T) {
 	t.Parallel()
 	handler, _, deps := newTestServer(t, testServerOptions{testHooks: true, browserPeers: true})
@@ -631,7 +631,7 @@ func TestDocumentEditsBesideAStoredEmptiedTaskAreTaken(t *testing.T) {
 	if injected := dispatchRequest(t, handler, http.MethodPost, hook, nil, "alice"); injected.Code != http.StatusNoContent {
 		t.Fatalf("the emptied-task hook: status=%d body=%s, want 204", injected.Code, injected.Body.String())
 	}
-	const list = "- - [ ] B\n"
+	const list = "- [ ] <!-- -->\n  - [ ] B\n"
 	if stored, want := documentMarkdown(t, handler, issue.PrimaryArtifactID), "Intro.\n\n"+list; stored != want {
 		t.Fatalf("after the hook the document is stored as %q, want %q", stored, want)
 	}

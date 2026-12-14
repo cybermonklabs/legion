@@ -17,10 +17,10 @@ import (
 
 // A document whose stored tree holds a task item whose first paragraph is empty and that holds a
 // block after it loads, the tree written straight into its stored history with no editor, as a
-// document already stored holds it: every read answers its text, the item written as the plain
-// item, the same list with the emptied item's box removed, and the blocks under it and its sibling
-// keep their text and their own boxes, before the room loads and after. A tree the store still
-// refuses, as a crafted client writes it, is still refused.
+// document already stored holds it: every read answers its text, the item written with its box and
+// an empty comment on its marker's line, and the blocks under it and its sibling keep their text
+// and their own boxes, before the room loads and after. A tree the store still refuses, as a
+// crafted client writes it, is still refused.
 func TestAStoredEmptiedTaskHoldingABlockLoads(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -70,7 +70,7 @@ func TestAStoredEmptiedTaskHoldingABlockLoads(t *testing.T) {
 		if _, err := NewPgVersioned(database).AppendUpdate(ctx, artifactID, crdt.EncodeStateAsUpdateV1(doc, nil)); err != nil {
 			t.Fatalf("store the emptied task: %v", err)
 		}
-		const want = "Intro.\n\n- - [x] C\n  - [ ] D\n- [ ] S\n"
+		const want = "Intro.\n\n- [x] <!-- -->\n  - [x] C\n  - [ ] D\n- [ ] S\n"
 		read := func(when string) {
 			t.Helper()
 			if text, err := service.Text(ctx, artifactID); err != nil || text != want {
@@ -82,7 +82,7 @@ func TestAStoredEmptiedTaskHoldingABlockLoads(t *testing.T) {
 			}
 			// The first list of the blocks, in document order, is the outer list.
 			index := slices.IndexFunc(blocks, func(block model.ArtifactBlock) bool { return block.Type == "bullet_list" })
-			if index < 0 || text[blocks[index].From:blocks[index].To] != "- - [x] C\n  - [ ] D\n- [ ] S" {
+			if index < 0 || text[blocks[index].From:blocks[index].To] != "- [x] <!-- -->\n  - [x] C\n  - [ ] D\n- [ ] S" {
 				t.Fatalf("%s: TextWithBlocks blocks = %+v, want the whole list among them", when, blocks)
 			}
 		}

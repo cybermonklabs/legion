@@ -5,13 +5,15 @@ import "slices"
 // SettleDerived gives changed lists their read-back spreads and changed table cells
 // their column's alignment before an edit's stored text is judged. It also clears the checkbox
 // of each task item the edit changed that holds another block after its empty first paragraph
-// (emptiedTask): the renderer writes that item as the plain item, the same list with its box
-// removed (renderer.list), so the tree returned holds the item its stored text reads back as.
-// The items under that item and beside it keep their boxes. A task item emptied of its only
-// paragraph keeps its box, and the stored text's judgement (RefuseMisreadStored) still refuses it.
+// (emptiedTask), so the tree returned holds the item its stored text reads back as: the plain
+// item, the same list with its box removed. With its box, the item would be written with the empty
+// comment the renderer writes for that paragraph (withEmptyTaskComments), which reads back as a
+// paragraph holding the comment, and the stored text's judgement (RefuseMisreadStored) would refuse
+// the edit. The items under that item and beside it keep their boxes. A task item emptied of its
+// only paragraph keeps its box, and the stored text's judgement still refuses it.
 // An unchanged identified block keeps a derived value its prior text already misread, and so does
 // an unchanged item (heldDerived.unchanged): an emptied task item the edit left as it was keeps its
-// box, whose plain read-back its prior text already had, so an ask holding that item keeps the
+// box, whose read-back its prior text already had, so an ask holding that item keeps the
 // fingerprint it had before the edit (docs' refuseChangedAsks).
 // Both input trees remain unchanged. readBack is the read-back of a document-level block
 // that the batch's checks already made (docs' blockReadBacks), taken rather than rendering
@@ -70,7 +72,7 @@ func SettleDerived(before, doc *Node, readBack func(*Node) BlockReadBack) *Node 
 }
 
 // emptiedTask reports whether node is a task item that holds another block after its empty first
-// paragraph (opensWithUnwrittenParagraph), which the renderer writes as the plain item.
+// paragraph.
 func emptiedTask(node *Node) bool {
 	if node.Type != "list_item" || !opensWithUnwrittenParagraph(node) {
 		return false

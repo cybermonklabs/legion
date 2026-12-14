@@ -143,7 +143,11 @@ import {
   setActiveHighlights,
 } from "./editor-highlights";
 import { menuKeyDown } from "./editor-menu";
-import { nonInterruptingSublistJoin, sublistOnMarkerLineSchema } from "./empty-list-paragraph";
+import {
+  liveItemOpeningText,
+  nonInterruptingSublistJoin,
+  sublistOnMarkerLineSchema,
+} from "./empty-list-paragraph";
 import {
   type EditorInsertHost,
   fileIntakePlugin,
@@ -965,6 +969,9 @@ async function theConstruction(
           ...hardBreakHandlers,
           // An autolink's address is written without escapes (./autolink-address.ts).
           ...autolinkHandlers,
+          // The text that opens a list item is written with its box or its leading space escaped
+          // (./empty-list-paragraph.ts).
+          text: liveItemOpeningText(prev.handlers?.text),
         },
         // A blank line goes between an item's paragraph holding text and a sublist right after it
         // that cannot interrupt it (./empty-list-paragraph.ts).

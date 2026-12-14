@@ -37,7 +37,7 @@
  * cells it selected alone, keeps both columns, and repairs the table. The next holds that the
  * wrapped `tableEditing` keeps a whole table node-selected as the preset's own did. The next holds
  * the writer: what the live editor writes is what the engine writes, so a document it saves and
- * loads again reads as the engine reads it. The last holds the same of two items whose first
+ * loads again reads as the engine reads it. The last two hold the same of two items whose first
  * paragraph opens with what a reader would take for a task's box, or for the space after the box,
  * before inline HTML: each writer writes the item so that it reads back as the same tree.
  */
@@ -1334,12 +1334,24 @@ function itemReading(doc: ProseMirrorNode) {
 // task, and the second's space before the box, which moves the box and leaves the heading outside
 // the item. Each writer writes them as the engine does, and its writing reads back as the tree the
 // Markdown read as.
-test("the live editor writes an item opening with a literal box or a space before inline HTML as the headless engine writes it, and reads it back as the same tree", async () => {
-  const engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
-  for (const [markdown, checked, opening, written] of [
-    ["- \\[x] <!-- -->\n  # h\n", null, "[x] ", "* \\[x] <!-- -->\n  # h\n"],
-    ["- [x]  <!-- -->\n  # h\n", true, " ", "* [x] &#x20;<!-- -->\n  # h\n"],
-  ] as const) {
+for (const [name, markdown, checked, opening, written] of [
+  [
+    "a plain item whose text opens with an escaped box",
+    "- \\[x] <!-- -->\n  # h\n",
+    null,
+    "[x] ",
+    "* \\[x] <!-- -->\n  # h\n",
+  ],
+  [
+    "a task whose first paragraph opens with a space",
+    "- [x]  <!-- -->\n  # h\n",
+    true,
+    " ",
+    "* [x] &#x20;<!-- -->\n  # h\n",
+  ],
+] as const) {
+  test(`the live editor writes ${name} before inline HTML as the headless engine writes it, and reads it back as the same tree`, async () => {
+    const engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
     const tree = {
       blocks: 1,
       items: 1,
@@ -1352,25 +1364,31 @@ test("the live editor writes an item opening with a literal box or a space befor
     };
     const read = engine.parseMarkdown(markdown);
     expect(itemReading(read), `the engine's reading of ${JSON.stringify(markdown)}`).toEqual(tree);
-    expect(engine.serializeMarkdown(read), `the engine's writing of ${JSON.stringify(markdown)}`).toBe(
-      written
-    );
+    expect(
+      engine.serializeMarkdown(read),
+      `the engine's writing of ${JSON.stringify(markdown)}`
+    ).toBe(written);
     await withMarksEditor(
       markdown,
       ({ handle, view }) => {
-        expect(itemReading(view.state.doc), `the live reading of ${JSON.stringify(markdown)}`).toEqual(
-          tree
-        );
+        expect(
+          itemReading(view.state.doc),
+          `the live reading of ${JSON.stringify(markdown)}`
+        ).toEqual(tree);
         const live = handle.getMarkdown();
         expect(live, `the live writing of ${JSON.stringify(markdown)}`).toBe(written);
         const reopened = engine.parseMarkdown(live);
-        expect(itemReading(reopened), `the engine's reading of ${JSON.stringify(live)}`).toEqual(tree);
+        expect(itemReading(reopened), `the engine's reading of ${JSON.stringify(live)}`).toEqual(
+          tree
+        );
         expect(withoutBlockIds(reopened)).toEqual(withoutBlockIds(read));
         handle.setMarkdown(live);
-        expect(itemReading(view.state.doc), `the live reading of ${JSON.stringify(live)}`).toEqual(tree);
+        expect(itemReading(view.state.doc), `the live reading of ${JSON.stringify(live)}`).toEqual(
+          tree
+        );
         expect(handle.getMarkdown(), `the live writing of ${JSON.stringify(live)}`).toBe(live);
       },
       { blockSchema: serverBlockSchema }
     );
-  }
-});
+  });
+}

@@ -603,23 +603,43 @@ const blockAfter =
 // `written` writes the task's box mark as {box}, and the nested task's as {other}.
 const commentRows: readonly (readonly [name: string, blocks: CommentRowBlocks, written: string])[] =
   [
-    ["a heading", blockAfter("# Heading **CHARLIE**\n"), "* [{box}] <!-- -->\n  # Heading **CHARLIE**\n"],
+    [
+      "a heading",
+      blockAfter("# Heading **CHARLIE**\n"),
+      "* [{box}] <!-- -->\n  # Heading **CHARLIE**\n",
+    ],
     ["a bullet list", blockAfter("- nested CHARLIE\n"), "* [{box}] <!-- -->\n  * nested CHARLIE\n"],
-    ["an ordered list", blockAfter("1. nested CHARLIE\n"), "* [{box}] <!-- -->\n  1. nested CHARLIE\n"],
-    ["a quote", blockAfter("> quoted **CHARLIE**\n"), "* [{box}] <!-- -->\n  > quoted **CHARLIE**\n"],
+    [
+      "an ordered list",
+      blockAfter("1. nested CHARLIE\n"),
+      "* [{box}] <!-- -->\n  1. nested CHARLIE\n",
+    ],
+    [
+      "a quote",
+      blockAfter("> quoted **CHARLIE**\n"),
+      "* [{box}] <!-- -->\n  > quoted **CHARLIE**\n",
+    ],
     [
       "a table",
       blockAfter("| a | b |\n| --- | --- |\n| CHARLIE | d |\n"),
       "* [{box}] <!-- -->\n  | a       | b |\n  | ------- | - |\n  | CHARLIE | d |\n",
     ],
-    ["a code block", blockAfter("```\ncode CHARLIE\n```\n"), "* [{box}] <!-- -->\n  ```\n  code CHARLIE\n  ```\n"],
+    [
+      "a code block",
+      blockAfter("```\ncode CHARLIE\n```\n"),
+      "* [{box}] <!-- -->\n  ```\n  code CHARLIE\n  ```\n",
+    ],
     ["a rule", blockAfter("***\n"), "* [{box}] <!-- -->\n  ***\n"],
     [
       "a callout",
       blockAfter(':::callout{#c1 kind="note" title="T"}\nCHARLIE\n:::\n'),
       '* [{box}] <!-- -->\n  :::callout{#c1 kind="note" title="T"}\n  CHARLIE\n  :::\n',
     ],
-    ["a footnote definition", blockAfter("[^1]: note CHARLIE\n"), "* [{box}] <!-- -->\n  [^1]: note CHARLIE\n"],
+    [
+      "a footnote definition",
+      blockAfter("[^1]: note CHARLIE\n"),
+      "* [{box}] <!-- -->\n  [^1]: note CHARLIE\n",
+    ],
     ["no block", () => [], "* [{box}] <!-- -->\n"],
     [
       "an ordered list starting at 2",
@@ -653,9 +673,10 @@ for (const [name, blocks, written] of commentRows) {
       const expectWriting = (writer: string, markdown: string) => {
         expect(markdown, `${writer}'s writing`).toBe(want);
         const reopened = engine.parseMarkdown(markdown);
-        expect(exactTree(reopened.toJSON() as Json, false), `${writer}'s writing read back`).toEqual(
-          read
-        );
+        expect(
+          exactTree(reopened.toJSON() as Json, false),
+          `${writer}'s writing read back`
+        ).toEqual(read);
         return reopened;
       };
       const reopened = expectWriting("the headless writer", engine.serializeMarkdown(doc));

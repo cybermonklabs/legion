@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A task whose words were deleted, a checked one included, keeps its box in the Markdown Dispatch
+  stores and serves. A version, the text route and the document editor's Markdown write it as its
+  box and an empty comment on the item's line, `- [x] <!-- -->`, with the blocks it holds on the
+  lines after it, where they wrote a plain item and dropped the box. Every reader reads that line
+  as the task with its blocks. A stored rendering made before this release is written again.
+  The document editor also writes a list item whose text opens with a literal box, and a task
+  whose first paragraph opens with a space, so that each reads back as it was.
+time: 2026-12-14T20:33:00Z
+custom:
+  Issue: emptied-task-form

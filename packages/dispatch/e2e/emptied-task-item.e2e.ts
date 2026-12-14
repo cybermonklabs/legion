@@ -10,9 +10,12 @@ import { asUser, withAlice } from "./users";
 // own: the default one first sees a fact true at 120 ms at 350 ms.
 const PROBE = { intervals: [50, 50, 100, 200, 500] };
 
-/** The list the document's stored text holds once the emptied item is stored: the plain item, the
- *  same list with the emptied item's box removed, with `B` under it keeping its box. */
-const STORED_LIST = "- - [ ] B\n";
+/** The list the document's stored text holds once the emptied item is stored: the emptied item's
+ *  box, `[ ]` or `[x]` as `box` says, and an empty comment on its marker's line, with `B` under it
+ *  keeping its box. */
+function storedList(box: " " | "x"): string {
+  return `- [${box}] <!-- -->\n  - [ ] B\n`;
+}
 
 /** The document's text as its text route answers it, or the route's refusal: a refused read is
  *  this check's failure, and its status and code are what the failure must show. */
@@ -70,7 +73,7 @@ async function expectSecondReaderLoads(browser: Browser, issueKey: string): Prom
 
 // SLOW(>=2s): a live document edited with two keys, its stored text read back from Node, and a
 // second reader's page opened on it.
-test("Backspace over a task's words, then Tab, stores the plain item and the document loads", async ({
+test("Backspace over a task's words, then Tab, stores the task with its box and the document loads", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -94,14 +97,14 @@ test("Backspace over a task's words, then Tab, stores the plain item and the doc
     await expectEmptiedItemOverB(page);
     await expect(emptiedItem(page)).toHaveAttribute("data-item-type", "task");
 
-    await expect.poll(() => storedText(issue.primary_artifact_id), PROBE).toBe(STORED_LIST);
+    await expect.poll(() => storedText(issue.primary_artifact_id), PROBE).toBe(storedList(" "));
     await expectSecondReaderLoads(browser, issue.key);
   });
 });
 
 // SLOW(>=2s): a live document edited with one key, its stored text read back from Node, and a
 // second reader's page opened on it.
-test("Backspace over a checked task's words above its sublist stores the plain item and the document loads", async ({
+test("Backspace over a checked task's words above its sublist stores the task with its box and the document loads", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -119,7 +122,7 @@ test("Backspace over a checked task's words above its sublist stores the plain i
     await expectEmptiedItemOverB(page);
     await expect(emptiedItem(page)).toHaveAttribute("data-checked", "true");
 
-    await expect.poll(() => storedText(issue.primary_artifact_id), PROBE).toBe(STORED_LIST);
+    await expect.poll(() => storedText(issue.primary_artifact_id), PROBE).toBe(storedList("x"));
     await expectSecondReaderLoads(browser, issue.key);
   });
 });
@@ -136,7 +139,7 @@ test("a document whose stored tree already holds an emptied task over a list loa
     title: "Stored emptied task",
   });
   await injectEmptiedTask(issue.primary_artifact_id);
-  const stored = `Intro.\n\n${STORED_LIST}`;
+  const stored = `Intro.\n\n${storedList(" ")}`;
   expect(await storedText(issue.primary_artifact_id)).toBe(stored);
 
   await withAlice(browser, async (page) => {
