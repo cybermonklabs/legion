@@ -299,6 +299,33 @@ func testerEnd(id core.EffectID, entry int64, result string, returnedTo int64) E
 		ReturnedTo: returnedTo, Record: "rec-test", Commit: "h2"})
 }
 
+// lostWhy is why task a's step 4 can no longer start: its role is one the deployment lost.
+const lostWhy = "step 4 names the role reviewer, which the deployment no longer defines"
+
+// lostAtReview is atTesting with the reviewer's step 4 lost to the deployment.
+func lostAtReview() State {
+	return with(atTesting(), func(s *State) { s.Tasks[0].Line[3].Lost = lostWhy })
+}
+
+// lostStopped is lostAtReview once the tester's report at 200 met the lost step: the task stopped
+// where it stood, at step 3.
+func lostStopped() State {
+	return with(lostAtReview(), func(s *State) {
+		s.Applied = []Applied{{Key: "tester-pass", Report: testBody}}
+		s.Rows = append(s.Rows, testedRow(200))
+		s.MovedAt = 200
+		s.Tasks[0].State, s.Tasks[0].StoppedReason = TaskStopped, lostWhy
+		s.LastEffect = 3
+	})
+}
+
+// lostStop is the stop of task a at step 3 on its lost step 4, from effect id: the owner told, the
+// notice's wait opened, and the tester's run ended as the move would have ended it.
+func lostStop(id core.EffectID, result string, returnedTo int64) []Effect {
+	return []Effect{{ID: id, Kind: EffectStop, Notice: Notice{To: owner, Kind: NoticeTaskStopped, Task: "a", Place: 3, Role: Reviewer, Phase: Testing,
+		Why: "task a of LEG-7 was stopped: " + lostWhy}}, openNotice(id+1, "LEG-7/a", int64(id)), testerEnd(id+2, 1, result, returnedTo)}
+}
+
 // reviewerEnd is the end, with result, of task a's reviewer run of entry 1, its completion's record
 // rec-review, at the head its decision names (h2), the work returning to returnedTo (0 for none).
 func reviewerEnd(id core.EffectID, result string, returnedTo int64) Effect {
@@ -849,6 +876,30 @@ func sequences() []sequence {
 				{NewReport(200, runsNone("tester-3", false)), refused(with(atTesting(), func(s *State) { s.Tasks[0].State = TaskHeld }), 1), []Effect{refuse(1, 409, "HANDOFF_NOT_THE_STEPS_WORKER",
 					"LEG-7/tester-3 is a claim of the tester of LEG-7, and LEG-7/tester works its step: only that claim's completion reports the step; this completion changed nothing")}},
 			},
+		},
+		{
+			name:    "a move into a step whose role the deployment lost stops the task where it stands, telling the owner, and ends the step it left as the move would",
+			control: "a move into a lost step owes its role; or the lost stop moves the task to the lost step; or it names no lost role",
+			start:   lostAtReview(),
+			steps:   []step{{NewReport(200, testerPass()), lostStopped(), lostStop(1, ResultPassed, 0)}},
+		},
+		{
+			name:    "a return into a step whose role the deployment lost stops the task where it stands",
+			control: "a return into a lost step owes its role",
+			start: with(atTesting(), func(s *State) {
+				s.Tasks[0].Line[1].Lost = "step 2 names the role implementer, which the deployment no longer defines"
+			}),
+			steps: []step{{NewReport(200, returnAt(2)), with(atTesting(), func(s *State) {
+				why := "step 2 names the role implementer, which the deployment no longer defines"
+				s.Tasks[0].Line[1].Lost = why
+				s.Applied = []Applied{{Key: "tester-fail-to", Report: failBody}}
+				s.Rows = append(s.Rows, failedRow(200))
+				s.MovedAt = 200
+				s.Tasks[0].State, s.Tasks[0].StoppedReason = TaskStopped, why
+				s.LastEffect = 3
+			}), []Effect{{ID: 1, Kind: EffectStop, Notice: Notice{To: owner, Kind: NoticeTaskStopped, Task: "a", Place: 3, Role: Implementer, Phase: Testing,
+				Why: "task a of LEG-7 was stopped: step 2 names the role implementer, which the deployment no longer defines"}},
+				openNotice(2, "LEG-7/a", 1), testerEnd(3, 1, ResultFailed, 2)}}},
 		},
 		{
 			name:    "a restart between events keeps every record and owed task",

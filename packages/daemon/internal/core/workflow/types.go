@@ -168,6 +168,10 @@ type LineStep struct {
 	Attests    bool
 	Type       string
 	Owner      bool
+	// Lost is why no role may start the step, in the engine's words (Walk.lostWork): its role
+	// is one the deployment and the plan no longer define, or the plan defines it on a model the
+	// deployment does not list; "" for a step a role may start.
+	Lost string
 }
 
 type Run struct {
