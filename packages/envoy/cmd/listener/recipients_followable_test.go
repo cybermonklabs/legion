@@ -225,6 +225,72 @@ func retireStreamSubject(t *testing.T, js natsgo.JetStreamContext, subject strin
 	}
 }
 
+// transportRowClient is the listener's client of a row that judges a topic on the deployed
+// stream's subjects as they change under it: it owns the stream on dial, holds off its own
+// periodic reads of the subjects (bus.WithKeepInterval, bus.WithStreamSubjectsRefresh), so the
+// row's reads are the only ones, and its requests wait to the shared give-up with its own bounds
+// held (heldClient). A read of the subjects a row's premise waits for then ends when the server
+// answers it, not at the 2 s a client with no request wait gives it (bus's
+// firstStreamSubjectsRead), which a loaded runner outlasts
+// (TestATransportRowsReadOfTheSubjectsOutlastsTheDeployedWait).
+func transportRowClient(t *testing.T, dial string) *bus.Client {
+	t.Helper()
+	client, err := bus.ConnectOwningStream([]string{dial}, heldClient(t, bus.WithReplicas(1),
+		bus.WithKeepInterval(backgroundReadsHeld), bus.WithStreamSubjectsRefresh(backgroundReadsHeld))...)
+	if err != nil {
+		t.Fatalf("connect the listener: %v", err)
+	}
+	t.Cleanup(client.Close)
+	return client
+}
+
+// slowSubjectsRead is how long the control holds a read of the deployed subjects: past the 2 s a
+// client with no request wait waits for one (bus's firstStreamSubjectsRead).
+const slowSubjectsRead = 2500 * time.Millisecond
+
+// A transport row's client (transportRowClient) judges a topic captured once a subject that
+// captures it was added, though the server answers the read of the subjects that judgement waits
+// for only past the 2 s a deployed client waits. The read is held at a relay in front of the
+// server (HoldNext) for slowSubjectsRead. A client that waited 2 s would end the read with no
+// answer, keep the subjects it held, and judge the topic uncaptured, as
+// TestAPublishCountsItsRecipientsByTheTransportItsSendTakes's premise did on a loaded runner.
+func TestATransportRowsReadOfTheSubjectsOutlastsTheDeployedWait(t *testing.T) {
+	t.Parallel()
+	const topic = "notifications.x.slow-read"
+	if bus.StreamCaptures(topic) {
+		t.Fatalf("UNKNOWN: this build compiles a subject capturing %s; the row needs a topic only %s captures", topic, rollNewerSubject)
+	}
+	url := testnats.URL(t)
+	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+bus.Stream)
+	client := transportRowClient(t, relay.URL())
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatalf("open the row's JetStream: %v", err)
+	}
+	if client.DeployedStreamCaptures(topic) {
+		t.Fatalf("UNKNOWN: the client judges %s captured before %s is added; the row needs subjects that leave it uncaptured", topic, rollNewerSubject)
+	}
+	addStreamSubject(t, js, rollNewerSubject)
+	release := make(chan struct{})
+	released := make(chan struct{})
+	relay.HoldNext(release)
+	go func() {
+		defer close(released)
+		time.Sleep(slowSubjectsRead)
+		close(release)
+	}()
+	captured := !client.AskDeployedSubjects().Uncaptured(t.Context(), topic) && !client.UsesCoreTransport(topic)
+	<-released
+	if relay.Sent() == 0 {
+		t.Fatal("the judgement sent no read of the subjects, so this row held nothing past the deployed wait")
+	}
+	if !captured {
+		t.Fatalf("a read of the subjects after %s was added, answered after %s, left %s uncaptured", rollNewerSubject, slowSubjectsRead, topic)
+	}
+}
+
 // A publish counts its recipients by the transport its send takes, which the publish route decides
 // once (bus.Client.PublishTakesJetStream) and hands to both the count (recipientCounts) and the
 // send (bus.Client.PublishAckOn), even where the subjects the client holds change between that
@@ -236,8 +302,8 @@ func retireStreamSubject(t *testing.T, js natsgo.JetStreamContext, subject strin
 // and the stream holds nothing on the topic. The row pins the helpers only: it drives them in the
 // route's order with one decision handed to both, so a route that decided twice would pass it;
 // TestThePublishRouteCountsAndSendsOnItsOneDecisionOfTheTransport drives the route itself. The
-// client holds off its periodic reads of the subjects (bus.WithStreamSubjectsRefresh,
-// bus.WithKeepInterval), so the row's own reads are the only ones.
+// client (transportRowClient) holds off its periodic reads of the subjects, so the row's own reads
+// are the only ones, and waits for each of them to be answered.
 //
 // A count that judged the transport again on the subjects the client last held
 // (bus.Client.UsesCoreTransport) counted the session that follows the topic, recipients 1 for a
@@ -253,12 +319,7 @@ func TestAPublishCountsItsRecipientsByTheTransportItsSendTakes(t *testing.T) {
 		t.Fatalf("UNKNOWN: this build compiles a subject capturing %s; the row needs a topic only %s captures", topic, rollNewerSubject)
 	}
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1),
-		bus.WithKeepInterval(backgroundReadsHeld), bus.WithStreamSubjectsRefresh(backgroundReadsHeld))
-	if err != nil {
-		t.Fatalf("connect the listener: %v", err)
-	}
-	t.Cleanup(client.Close)
+	client := transportRowClient(t, url)
 	rig := newKnownSessionRigOn(t, client, url)
 	waitForRegistry(t, rig.harness.registry)
 	conn := testnats.Connect(t, url)
