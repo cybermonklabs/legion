@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+    The daemon has a runner of its pure cores (`internal/corerun`): it applies each event once under
+    its key and answers a repeat with the first result, commits the next state, the carried effects
+    and the kept effects in one transaction, keeps effect ids across a restart, and delivers each
+    deadline that fell due while the daemon was down at the next sweep, with its due time. Store
+    migration 20261214084206_core_runner adds its tables `core_subjects`, `core_events` and
+    `core_effects`; its way back drops them. Nothing applies an event through the runner yet.
+time: 2026-12-14T09:10:16Z
+custom:
+    Issue: INFRA-3570
