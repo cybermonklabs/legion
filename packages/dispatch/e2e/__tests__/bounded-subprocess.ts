@@ -109,6 +109,9 @@ export const bounds = Object.freeze({
   harnessChild: 10_000,
   /** One Playwright run or listing of a small fixture config. */
   fixturePlaywright: 15_000,
+  /** One Playwright run of a fixture under `e2e/tools/module-timing-preload.cjs`, whose runner and
+   *  each worker transform a source of 5,000 lines cold. */
+  moduleTimingRun: 54_000,
   /** One `playwright test --list` run. */
   listing: 54_100,
   /** `bun e2e/tools/row-map.ts`, which starts two listings of its own. */

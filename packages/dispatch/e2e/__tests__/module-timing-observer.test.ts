@@ -11,6 +11,8 @@ import { block, type FixtureRun, fixtureRuns, reportedRows } from "./module-timi
 import { framedLines, readWire } from "./module-timing-wire";
 
 const root = temporaryDirectory("module-timing-observer");
+// One run a hook: the `moduleTimingRun` bounds of two runs one after another would pass the
+// command's guard (bounded-subprocess.ts).
 const runs = fixtureRuns({ group: "observer", root, from: import.meta.url });
 
 /** What the application did: each row's status and errors, the run's own errors, every witnessed
@@ -39,11 +41,13 @@ describe("a passing run", () => {
   let noDirectory: FixtureRun;
   let unreadableLedger: FixtureRun;
   let workerCompletion: FixtureRun;
-  // Three runs in one hook and two in the next: the bounds of five in one would pass the
-  // command's guard (bounded-subprocess.ts). Bun runs the hooks in this order.
   beforeAll(async () => {
     unobserved = await runs.run("pass-unobserved", { env: { DISPATCH_E2E_MODULE_TIMING: "0" } });
+  });
+  beforeAll(async () => {
     observed = await runs.run("pass-observed");
+  });
+  beforeAll(async () => {
     noDirectory = await runs.run("pass-directory-fault", {
       env: { MODULE_TIMING_OBSERVER_FAULT: "directory" },
     });
@@ -52,6 +56,8 @@ describe("a passing run", () => {
     unreadableLedger = await runs.run("pass-ledger-entry-fault", {
       env: { MODULE_TIMING_OBSERVER_FAULT: "ledger-entry" },
     });
+  });
+  beforeAll(async () => {
     workerCompletion = await runs.run("pass-worker-completion-fault", {
       env: { MODULE_TIMING_OBSERVER_FAULT: "worker-completion" },
     });
@@ -95,6 +101,8 @@ describe("a run whose worker cannot import its test file", () => {
     unobserved = await runs.run("broken-unobserved", {
       env: { DISPATCH_E2E_MODULE_TIMING: "0", MODULE_TIMING_BROKEN: "1" },
     });
+  });
+  beforeAll(async () => {
     noDirectory = await runs.run("broken-directory-fault", {
       env: { MODULE_TIMING_BROKEN: "1", MODULE_TIMING_OBSERVER_FAULT: "directory" },
     });
@@ -115,6 +123,8 @@ describe("a run whose global setup throws synchronously", () => {
     unobserved = await runs.run("setup-throw-unobserved", {
       env: { DISPATCH_E2E_MODULE_TIMING: "0", MODULE_TIMING_SETUP_THROW: "1" },
     });
+  });
+  beforeAll(async () => {
     unreadableLedger = await runs.run("setup-throw-ledger-entry-fault", {
       env: { MODULE_TIMING_SETUP_THROW: "1", MODULE_TIMING_OBSERVER_FAULT: "ledger-entry" },
     });

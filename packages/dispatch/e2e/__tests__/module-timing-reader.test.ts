@@ -28,6 +28,8 @@ import {
 
 const reader = fileURLToPath(new URL("../tools/module-timing-records.ts", import.meta.url));
 const root = temporaryDirectory("module-timing-reader");
+// One run a hook: the `moduleTimingRun` bounds of two runs one after another would pass the
+// command's guard (bounded-subprocess.ts).
 const runs = fixtureRuns({ group: "reader", root, from: import.meta.url });
 let standardRun: Promise<FixtureRun> | undefined;
 function standard(): Promise<FixtureRun> {
@@ -483,6 +485,8 @@ describe("a job log of two invocations", () => {
   let second: FixtureRun;
   beforeAll(async () => {
     first = await standard();
+  });
+  beforeAll(async () => {
     second = await runs.run("second");
   });
 
@@ -496,7 +500,7 @@ describe("a job log of two invocations", () => {
     const timestamped = stamp([first.stderr, second.stderr].join("\n"));
     writeFileSync(log, timestamped);
     runs.retain("job.log", timestamped);
-    const cli = await runs.probe("cli", ["bun", reader, log], process.env);
+    const cli = await runs.probe("cli", ["bun", reader, log], process.env, "harnessChild");
     expect(cli.code).toBe(0);
     expect(JSON.parse(cli.stdout)).toEqual([block(first), block(second)]);
     const invalid = join(root, "invalid-job.log");
@@ -504,7 +508,12 @@ describe("a job log of two invocations", () => {
       invalid,
       `${timestamped}\n${stamp(second.stderr.replace('"settled"', '"failed"'))}`
     );
-    const refused = await runs.probe("cli-invalid", ["bun", reader, invalid], process.env);
+    const refused = await runs.probe(
+      "cli-invalid",
+      ["bun", reader, invalid],
+      process.env,
+      "harnessChild"
+    );
     expect(refused.code).not.toBe(0);
     expect(refused.stderr).toContain("sha256 mismatch");
   });

@@ -37,6 +37,8 @@ import {
 import { framedLines, readWire, type WireItem, writeBlock } from "./module-timing-wire";
 
 const root = temporaryDirectory("module-timing-collector");
+// One run a hook: the `moduleTimingRun` bounds of two runs one after another would pass the
+// command's guard (bounded-subprocess.ts).
 const runs = fixtureRuns({ group: "collector", root, from: import.meta.url });
 const hostGit = hostTool("git") as string;
 const withoutGit = skipWithout("git");
@@ -232,11 +234,13 @@ describe("runs over one transform cache: fresh, primed, warm and corrupted", () 
   let warmCache: Record<string, string>;
   const sourceRoot = join(root, "transform");
   const cache = join(sourceRoot, "transform-cache");
-  // Two runs a hook: the bounds of four in one would pass the command's guard
-  // (bounded-subprocess.ts). Bun runs the hooks in this order.
+  // The four runs share one transform cache, each reading what the one before left, and Bun runs
+  // the hooks in this order.
   beforeAll(async () => {
     fresh = await runs.run("fresh", { sourceRoot });
     coldCache = cacheEvidence(cache);
+  });
+  beforeAll(async () => {
     // Prime the worker's distinct path through a REAL runner import; the observer never warms caches.
     await runs.run("primed", {
       sourceRoot,
@@ -251,6 +255,8 @@ describe("runs over one transform cache: fresh, primed, warm and corrupted", () 
     if (!entry) throw new Error("No real transform entry to corrupt");
     // A fixture fault, not collector behavior: keep the valid header but corrupt its payload.
     writeFileSync(entry, `${readFileSync(entry, "utf8")}\n// deliberately corrupted payload\n`);
+  });
+  beforeAll(async () => {
     corrupt = await runs.run("corrupt", { sourceRoot });
   });
 
@@ -312,6 +318,8 @@ describe("worker replacement and worker reuse", () => {
   let grouped: FixtureRun;
   beforeAll(async () => {
     replacement = await runs.run("replacement", { env: { MODULE_TIMING_FAIL: "1" } });
+  });
+  beforeAll(async () => {
     grouped = await runs.run("grouped", { env: { MODULE_TIMING_GROUPS: "1" } });
   });
 
@@ -431,12 +439,13 @@ describe("disabled, listing and JSON-reporter runs", () => {
   let unset: FixtureRun;
   let listing: FixtureRun;
   let jsonStdout: FixtureRun;
-  // Two runs a hook, as in the transform cache's runs above.
   beforeAll(async () => {
     off = await runs.run("off", {
       env: { DISPATCH_E2E_MODULE_TIMING: "0" },
       args: ["--reporter=json"],
     });
+  });
+  beforeAll(async () => {
     unset = await runs.run("unset", {
       env: { DISPATCH_E2E_MODULE_TIMING: undefined },
       args: ["--reporter=json"],
@@ -447,6 +456,8 @@ describe("disabled, listing and JSON-reporter runs", () => {
       env: { GITHUB_ACTIONS: "true" },
       args: ["--list", "--reporter=json"],
     });
+  });
+  beforeAll(async () => {
     jsonStdout = await runs.run("json-stdout", {
       env: { GITHUB_ACTIONS: "true" },
       args: ["--reporter=json"],
@@ -547,6 +558,8 @@ describe("activation by GitHub Actions and by the config import alone", () => {
     actions = await runs.run("actions", {
       env: { GITHUB_ACTIONS: "true", DISPATCH_E2E_MODULE_TIMING: undefined },
     });
+  });
+  beforeAll(async () => {
     late = await runs.run("late", { env: { GITHUB_ACTIONS: "true" }, early: false });
   });
 
@@ -571,6 +584,8 @@ describe("--list as an option value and after --", () => {
   let afterSeparator: FixtureRun;
   beforeAll(async () => {
     grepList = await runs.run("grep-list", { args: ["--grep", "--list"] });
+  });
+  beforeAll(async () => {
     afterSeparator = await runs.run("after-separator", {
       args: ["--", "first.fixture.ts", "--list"],
     });
@@ -605,7 +620,8 @@ describe("processes that are no Playwright run", () => {
         TEST_WORKER_INDEX: undefined,
         DISPATCH_E2E_MODULE_TIMING_HANDOFF: undefined,
         TMPDIR: configOnly,
-      }
+      },
+      "harnessChild"
     );
     unrelated = await runs.probe(
       "unrelated",
@@ -620,7 +636,8 @@ describe("processes that are no Playwright run", () => {
         DISPATCH_E2E_MODULE_TIMING_HANDOFF: undefined,
         NODE_OPTIONS: `--no-warnings --require ${JSON.stringify(preload)}`,
         TMPDIR: configOnly,
-      }
+      },
+      "harnessChild"
     );
   });
 
@@ -664,7 +681,8 @@ describe("the worker-exit fixture of the browser-free Playwright suite", () => {
         TMPDIR: workerExitRoot,
         PWTEST_CACHE_DIR: join(workerExitRoot, "cache"),
         WORKER_EXIT_OUTPUT: join(workerExitRoot, "output"),
-      }
+      },
+      "moduleTimingRun"
     );
   });
 
