@@ -517,7 +517,7 @@ func fieldRowEnsureInterruptResponder(t *testing.T, stack *identifierRoleStack, 
 	c.interruptResponders[sessionID] = true
 }
 
-func fieldRowAwaitBroadcastDeliveries(t *testing.T, stack *identifierRoleStack, broadcastID string) {
+func fieldRowAwaitBroadcastDeliveries(t testing.TB, stack *identifierRoleStack, broadcastID string) {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
@@ -533,7 +533,7 @@ func fieldRowAwaitBroadcastDeliveries(t *testing.T, stack *identifierRoleStack, 
 	}
 }
 
-func fieldRowAwaitStopLog(t *testing.T, stack *identifierRoleStack, beforeLen int) {
+func fieldRowAwaitStopLog(t testing.TB, stack *identifierRoleStack, beforeLen int) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
@@ -591,7 +591,7 @@ func fieldRowPathEscape(s string) string {
 	return url.PathEscape(s)
 }
 
-func fieldRowBindDynamicResponse(t *testing.T, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
+func fieldRowBindDynamicResponse(t testing.TB, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
 	t.Helper()
 	fieldRowBindRequestPath(t, built, leftStack, rightStack, binder)
 	if len(leftAns.body) == 0 || len(rightAns.body) == 0 {
@@ -640,7 +640,7 @@ func fieldRowObjectResource(obj map[string]any, parent fieldRowBindingResource) 
 	return parent
 }
 
-func fieldRowTimestampSource(t *testing.T, stack *identifierRoleStack, built *identifierBuiltRequest, obj map[string]any, res fieldRowBindingResource, key string) (time.Time, string, bool) {
+func fieldRowTimestampSource(t testing.TB, stack *identifierRoleStack, built *identifierBuiltRequest, obj map[string]any, res fieldRowBindingResource, key string) (time.Time, string, bool) {
 	t.Helper()
 	ctx := context.Background()
 	var actual time.Time
@@ -688,7 +688,7 @@ func fieldRowTimestampSource(t *testing.T, stack *identifierRoleStack, built *id
 	return actual, table + "." + column, true
 }
 
-func fieldRowConfirmID(t *testing.T, stack *identifierRoleStack, table, id string) {
+func fieldRowConfirmID(t testing.TB, stack *identifierRoleStack, table, id string) {
 	t.Helper()
 	var exists bool
 	if err := stack.Pool.QueryRow(context.Background(), `SELECT EXISTS (SELECT 1 FROM `+table+` WHERE id::text = $1)`, id).Scan(&exists); err != nil || !exists {
@@ -696,12 +696,12 @@ func fieldRowConfirmID(t *testing.T, stack *identifierRoleStack, table, id strin
 	}
 }
 
-func fieldRowWalkAndBind(t *testing.T, path, key string, lVal, rVal any, leftStack, rightStack *identifierRoleStack, built *identifierBuiltRequest, binder *identifierIDBinder) {
+func fieldRowWalkAndBind(t testing.TB, path, key string, lVal, rVal any, leftStack, rightStack *identifierRoleStack, built *identifierBuiltRequest, binder *identifierIDBinder) {
 	t.Helper()
 	fieldRowBindValues(t, path, key, lVal, rVal, nil, nil, fieldRowBindingResource{}, fieldRowBindingResource{}, leftStack, rightStack, built, binder)
 }
 
-func fieldRowBindValues(t *testing.T, path, key string, lVal, rVal any, lObj, rObj map[string]any, lRes, rRes fieldRowBindingResource, leftStack, rightStack *identifierRoleStack, built *identifierBuiltRequest, binder *identifierIDBinder) {
+func fieldRowBindValues(t testing.TB, path, key string, lVal, rVal any, lObj, rObj map[string]any, lRes, rRes fieldRowBindingResource, leftStack, rightStack *identifierRoleStack, built *identifierBuiltRequest, binder *identifierIDBinder) {
 	t.Helper()
 	switch lv := lVal.(type) {
 	case map[string]any:
@@ -822,7 +822,7 @@ func fieldRowIsPreexistingTimestamp(method, source string) bool {
 	return false
 }
 
-func fieldRowBindRequestPath(t *testing.T, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, binder *identifierIDBinder) {
+func fieldRowBindRequestPath(t testing.TB, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, binder *identifierIDBinder) {
 	t.Helper()
 	path := strings.Split(strings.SplitN(built.Path, "?", 2)[0], "/")
 	if len(path) < 5 {
@@ -883,7 +883,7 @@ func fieldRowBindRequestPath(t *testing.T, built *identifierBuiltRequest, leftSt
 	}
 }
 
-func fieldRowBindIssueAfterComparison(t *testing.T, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
+func fieldRowBindIssueAfterComparison(t testing.TB, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
 	t.Helper()
 	fieldRowBindDynamicResponse(t, built, leftStack, rightStack, leftAns, rightAns, binder)
 	var l, r struct {
@@ -911,7 +911,7 @@ func fieldRowBindIssueAfterComparison(t *testing.T, built *identifierBuiltReques
 	}
 }
 
-func fieldRowBindExternalLinksIssueAfterComparison(t *testing.T, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
+func fieldRowBindExternalLinksIssueAfterComparison(t testing.TB, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
 	t.Helper()
 	fieldRowBindIssueAfterComparison(t, built, leftStack, rightStack, leftAns, rightAns, binder)
 	// An external_links-only PATCH reads the returned issue before events.Append bumps
@@ -930,7 +930,7 @@ func fieldRowBindExternalLinksIssueAfterComparison(t *testing.T, built *identifi
 // design_gates-only PATCH, which answers the issue's updated_at as the request found it: the value
 // binds to each side's stored issues.updated_at as preexisting, so a request that moved it answers
 // a value its own row no longer holds and fails.
-func fieldRowBindDesignGatesIssueAfterComparison(t *testing.T, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
+func fieldRowBindDesignGatesIssueAfterComparison(t testing.TB, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
 	t.Helper()
 	fieldRowBindIssueAfterComparison(t, built, leftStack, rightStack, leftAns, rightAns, binder)
 	if updated, ok := built.TimestampPaths["$.updated_at"]; ok {
@@ -950,7 +950,7 @@ func fieldRowAssertWarningRowExists(t *testing.T, stack *identifierRoleStack, qu
 	}
 }
 
-func fieldRowRequireCode(t *testing.T, ans httpAnswer, wantCode string) {
+func fieldRowRequireCode(t testing.TB, ans httpAnswer, wantCode string) {
 	t.Helper()
 	rb, err := parseRefusalBody(ans.body)
 	if err != nil {

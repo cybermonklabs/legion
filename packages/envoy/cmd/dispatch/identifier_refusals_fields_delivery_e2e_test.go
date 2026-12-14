@@ -426,7 +426,7 @@ func fieldRowBuildBroadcast(t *testing.T, env *identifierCaseEnv, entry identifi
 		ExpectWarning:        fieldRowIsLoneCRForm(form),
 		ExpectedWarningRoute: "POST " + entry.Pattern,
 		ExpectedWarningField: "session_ids",
-		AfterComparison: func(t *testing.T, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
+		AfterComparison: func(t testing.TB, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
 			t.Helper()
 			var l, r struct {
 				ID string `json:"id"`
@@ -567,7 +567,7 @@ func fieldRowBuildInterrupt(t *testing.T, env *identifierCaseEnv, entry identifi
 		ExpectWarning:        fieldRowIsLoneCRForm(form),
 		ExpectedWarningRoute: "POST " + entry.Pattern,
 		ExpectedWarningField: "turn_id",
-		AfterComparison: func(t *testing.T, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
+		AfterComparison: func(t testing.TB, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
 			t.Helper()
 			fieldRowAwaitStopLog(t, rightStack, beforeLen)
 			fieldRowBindDynamicResponse(t, built, leftStack, rightStack, leftAns, rightAns, binder)

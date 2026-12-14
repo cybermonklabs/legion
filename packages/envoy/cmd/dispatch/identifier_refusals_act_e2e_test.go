@@ -741,7 +741,7 @@ func actRowExpectWarning(entry identifierInventoryEntry, form string) (bool, str
 	return true, "actor.id"
 }
 
-func actRowAssertAccessLogNote(t *testing.T, stack *identifierRoleStack, userAgent string, status int, credKind actRowCredKind, ownSess, sentSession string) {
+func actRowAssertAccessLogNote(t testing.TB, stack *identifierRoleStack, userAgent string, status int, credKind actRowCredKind, ownSess, sentSession string) {
 	t.Helper()
 	if status < 200 || status >= 300 || userAgent == "" {
 		return
@@ -830,7 +830,7 @@ func actRowRegisterDefs(defs []actRowEntryDef, routeFn actRowRouteBuilder) {
 				}
 				if req.AfterComparison == nil {
 					bindFn := actRowBindRouteComparison(entry, env.Seq)
-					req.AfterComparison = func(t *testing.T, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
+					req.AfterComparison = func(t testing.TB, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
 						bindFn(t, built, leftStack, rightStack, leftAns, rightAns, binder)
 						if hasAccessLogNote {
 							actRowAssertAccessLogNote(t, rightStack, built.UserAgent, rightAns.status, credKind, ownSess, val)
