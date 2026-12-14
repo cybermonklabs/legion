@@ -1254,13 +1254,14 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 	} else {
 		class.roomCredit = s.unchangedCredit(room, logged.Origin, &instance.hold)
 	}
-	// A published write's update was stored by the transaction that wrote it, before the room
-	// took it, and a catch-up's is the stored row itself. Every other update only the room holds,
-	// so it names its instance and is listed there until its append has returned.
 	var repairs []listItemRepair
 	if note, noted := logged.Note.(*commitNote); noted {
 		repairs = note.repairs
 	}
+	// A published write's update was stored by the transaction that wrote it, before the room
+	// took it, and a catch-up's is the stored row itself. Every other update only the room holds,
+	// so it names its instance and is listed there until its append has returned, and records the
+	// repairs it holds with its row.
 	if !published && !remote {
 		class.instance = instance
 		class.repairs = repairs

@@ -102,10 +102,14 @@ func (r *repairRoom) merge(t *testing.T, checked any) (merged []byte) {
 	return mergedWithout(t, r.base, first, second)
 }
 
-// sendAnswered sends update in an Update frame and reads until the room answers it, failing
-// unless the room took it.
+// sendAnswered has p make update, an edit of its own, as a page's editor does - its copy of the
+// document holds the edit before the page sends it - sends it in an Update frame, and reads until
+// the room answers it, failing unless the room took it.
 func sendAnswered(t *testing.T, p *statusFramePage, update []byte) {
 	t.Helper()
+	if err := crdt.ApplyUpdateV1(p.doc, update, nil); err != nil {
+		t.Fatalf("make the page's edit in its own copy: %v", err)
+	}
 	answered := len(p.statuses)
 	p.sendSync(ygsync.EncodeUpdate(update))
 	p.readUntil("the room's answer to the page's frame", func() bool { return len(p.statuses) > answered })
