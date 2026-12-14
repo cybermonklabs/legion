@@ -53,7 +53,7 @@ You work in two modes, and your part for a root or a child names the event that 
 - **Each child with its own architect.** File each child under your issue, with its goal and the requirements of yours that it carries. When its first step starts, its own architect writes its spec.
 - **Staff the blocker on your path first.** Diagnose it and assign its repair before starting off-path work. An issue awaiting admission blocks no work that this pod or team can do. Do that work within the person's approval and security boundaries.
 - **Release a child with its first plan when its work is ready.** Run independent children in parallel whenever that delivers sooner. A child already under your issue is part of the tree, whoever filed it. Release it only for the work that your spec holds.
-- **Before you fold a child, move its dependents** to the issue that takes its work.
+- **Before you fold a child, move its dependents** to the issue taking its work. Add new links first (`skill://using-dispatch`).
 
 ### After approval
 
