@@ -72,9 +72,10 @@ const (
 // the relays' list of every session consumer when this listener gains the durable binding
 // (sessionRelays.listConsumers), the sweep's list (sessionConsumerSweep.pass), and the delete a
 // reaped session's record, a deregistration or the sweep asks for, with the bucket read before it
-// and the repair after it, timed from when it holds the session's lock (deleteConsumer). It also
-// bounds the loop of a fenced filter write (storedFilterWrite), inside any earlier deadline of its
-// ctx.
+// and the repair after it, timed from when it holds the session's lock (deleteConsumer), and the
+// create a registration left running past its grace, with the read after an answer that did not
+// come back and the repair once it lands (sendCreate, landCreate). It also bounds the loop of a
+// fenced filter write (storedFilterWrite), inside any earlier deadline of its ctx.
 //
 // It does not end a registration's consumer calls. The registration's budget bounds each of them
 // and ends first: sendRequestBudget, 3.5 s from the request's arrival, which subscribeHandler takes
@@ -266,8 +267,10 @@ type sessionDelivery struct {
 	// build of the listener's binary sets it from storeRequestWaitBuild.
 	registrationCallBudget time.Duration
 	// locks keeps the consumer calls made for one session one at a time: a registration's create or
-	// filter update, an unsubscribe's filter update, the relay's restart at the ack floor, which
-	// deletes the consumer and creates it again when a message awaits an ack, and the one delete
+	// filter update (a create that outlasts its grace runs on without it, and the calls that could
+	// meet it stand aside or wait for its answer: sendCreate), an unsubscribe's filter update, the
+	// relay's restart at the ack floor, which deletes the consumer and creates it again when a
+	// message awaits an ack, and the one delete
 	// a reaped session's record, a deregistration, the sweep or the retry of a failed delete by
 	// name asks for, which reads the bucket
 	// under the lock, removes the consumer only where it holds no record of the session, and
@@ -872,7 +875,13 @@ func versionPart(version string, i int) (int, bool) {
 }
 
 // consumerFor creates the session's consumer when the stream holds none and otherwise updates it
-// to the current filter, before the registration answers; it refuses a registration that asks for
+// to the current filter, before the registration answers, but for a create still running after
+// sessionCreateGrace (sendCreate): the registration is then answered at the start and gap the
+// create is made at, the create lands on a bound of its own, and its landing steps make the
+// registration's repair and start the relay (landCreate). A registration of the session while that
+// create runs is answered at the same start and gap, and sends no consumer call. A create that did
+// not land is made at the start its registration was answered by the session's next registration,
+// whose answer warns of it (failedCreateWarning). It refuses a registration that asks for
 // none, unless its client reads its relay subject unasked (readsUnaskedRelay), and one that this
 // listener can give none. The consumer is created at the sequence after its
 // resume point's seq when that point carries a seq, 0 included (which gives sequence 1), and names
@@ -897,8 +906,10 @@ func versionPart(version string, i int) (int, bool) {
 // (confirmRegistered), and the settle of one that is not (registerSession).
 //
 // It returns the session's lock held over that filter, which the caller releases (register); a
-// refusal decided before the lock was taken returns noUnlock. A refusal decided after the call
-// was sent says the filter may be on the consumer (deliveryRefusal.filtered).
+// refusal decided before the lock was taken returns noUnlock. A create running past its grace
+// holds no lock: the lock guards the steps that fix its start and mark it running. A refusal
+// decided after the call was sent says the filter may be on the consumer
+// (deliveryRefusal.filtered).
 //
 // In the fixed naming mode a registration that finds the session consumers' marker gate shut, after
 // a reconnect whose hook has not yet read the cutover marker or while the client's recovery waits

@@ -839,9 +839,9 @@ func deliveryModeVerdictFor(sessionID, title string, capabilities []string, adve
 // exception is subscribe's last write, the session's known-session record, which has a bound of
 // its own after this budget (knownRecordWriteTimeout). Three of those routes also make consumer
 // calls their client waits for, under the same context, so their store work and their consumer
-// calls share the budget: subscribe (the read of the stream's
-// identity and the consumer's create or update on each pass, consumerFor, and the repair after
-// the session's entry is written, confirmRegistered), and unsubscribe and DELETE
+// calls share the budget: subscribe (the read of the stream's identity and the consumer's update
+// on each pass, or its create for at most sessionCreateGrace of it, consumerFor, and the repair
+// after the session's entry is written, confirmRegistered), and unsubscribe and DELETE
 // /v1/interests/<session_id> (the consumer's filter update, refollow). DELETE
 // /v1/sessions/<session_id> makes its consumer call after it answers (deleteAfterAnswer).
 //
@@ -4068,7 +4068,8 @@ func (d *listenerDeps) registerPass(
 // sendRequestBudget of the request's own context, so a bus that does not answer is the
 // bus-unavailable 503 with Retry-After: 1 inside the caller's attempt (writeStoreError); a
 // refused key is still its 413 or 400. Its consumer calls run on the same context, within the
-// same budget, and one that brought no answer because NATS is reconnecting or its request was
+// same budget, but for a create that outlasts its grace (consumerFor), which runs on a bound of
+// its own; and one that brought no answer because NATS is reconnecting or its request was
 // lost with the connection is answered that same 503, naming the reconnect or the loss. The
 // budget has two gaps: each read of the connection's state made once it has ended can add up to
 // 100 ms (bus.ConnLockWait), and a send or subscribe that meets a handshake begun just after its
@@ -4494,15 +4495,16 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 	}
 }
 
-// knownRecordWriteTimeout bounds the one write of a session's known-session record a registration
-// makes before it answers (answerRegistration). The bound is the write's own, armed as the write
-// starts, so the store work before it cannot spend it: that work shares sendRequestBudget, which on
-// a loaded box it can take whole. One second is what the send route gives its one read of a target
-// (sendSessionReadTimeout); after the budget it keeps a registration's answer inside 4.5 s, within
-// the 5 s envoy-client gives each attempt (packages/envoy-client/src/transport.ts) and this
-// listener's 10 s write timeout (main.go), but for the two gaps subscribeHandler names: a read of
-// the connection's state once a bound has ended, and a handshake begun just after a send's or
-// subscribe's read.
+// knownRecordWriteTimeout bounds the first write of a session's known-session record a registration
+// makes before it answers (answerRegistration), and the time after sendRequestBudget that the
+// writes after it and their leader read may take (recordRegistration). The bound is the write's
+// own, armed as the write starts, so the store work before it cannot spend it: that work shares
+// sendRequestBudget, which on a loaded box it can take whole. One second is what the send route
+// gives its one read of a target (sendSessionReadTimeout); after the budget it keeps a
+// registration's answer inside 4.5 s, within the 5 s envoy-client gives each attempt
+// (packages/envoy-client/src/transport.ts) and this listener's 10 s write timeout (main.go), but
+// for the two gaps subscribeHandler names: a read of the connection's state once a bound has
+// ended, and a handshake begun just after a send's or subscribe's read.
 const knownRecordWriteTimeout = 1 * time.Second
 
 // knownRecordWriteBound is knownRecordWriteTimeout, scaled up with the route budget in a test build
@@ -4621,8 +4623,8 @@ func recordUnsettled(err error, retried bool) bool {
 //     the write's WARN beside the 200. The session is recorded as the principal it registers as,
 //     the failure cost the record only its topics and last_seen, and a retry would meet the same
 //     refusal. So is ErrRecordStands after a retry, whatever its write's own failure was: the
-//     write before it, whose answer never came, can be what moved the record, and a compare-and-swap
-//     that the record moved under is read against the leader too
+//     write before it, whose answer never came, can be what moved the record, and a
+//     compare-and-swap that the record moved under is read against the leader too
 //     (session.KnownSessions.RecordRegistrationAgainWithin).
 //   - A write that nothing answered, and a leader read after a failed write that nothing
 //     answered, are written again while the time allows (recordRegistration); after the last of

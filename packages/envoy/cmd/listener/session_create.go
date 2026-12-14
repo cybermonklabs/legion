@@ -16,9 +16,10 @@ import (
 // sessionCreateGrace is how long a registration waits for the create of its session's consumer
 // (consumerFor) before it answers without it, inside what is left of the registration's budget. A
 // create the hub serves at once lands well inside it and is answered as one that landed. One that
-// walks the stream for a start far back takes the hub seconds (nats-server v2.15.3's
-// NumPendingMulti and LoadNextMsgMulti hold the store's lock across their block loads): that one
-// lands in the background, and the registration is answered at the start it will land at.
+// walks the stream for a start far back can take the hub seconds (nats-server v2.15.1's
+// NumPendingMulti and LoadNextMsgMulti, server/filestore.go, hold the store's read lock across
+// their block loads): that one lands in the background, and the registration is answered at the
+// start it will land at.
 const sessionCreateGrace = 500 * time.Millisecond
 
 // repairAfterCreate names, for the log, the repair a create that landed after its registration

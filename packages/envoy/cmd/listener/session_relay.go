@@ -1304,8 +1304,9 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 
 // restart restarts the session's consumer at its ack floor with its current filter and starts
 // pulling it. A pull of nil comes with the outcome to return: relayEnded when the relay was stopped
-// or pauses (the session has no consumer, which its next registration creates, or the grant does
-// not carry session consumers), relayRetry otherwise.
+// or pauses (the session has no consumer, which its next registration creates, its consumer's
+// create still runs and starts the relay once it lands, or the grant does not carry session
+// consumers), relayRetry otherwise.
 //
 // The restart that follows a pull of the run that itself ended (relayRun.lost) keeps the consumer
 // only when nothing awaits an ack and the server reports no waiting pull request for it
