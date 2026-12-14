@@ -654,8 +654,7 @@ export function AgentRuntimeThread({
         .join("\n");
       // A message sends as written, except one that opens with `/` or `!` after whitespace: the
       // session's host runs it as a command or a shell command only from the start of the body.
-      const lead = text.trimStart();
-      const body = lead.startsWith("/") || lead.startsWith("!") ? text.trim() : text;
+      const body = text;
       const press = submittedAt.current;
       submittedAt.current = undefined;
       onSend(body, undefined, press);
