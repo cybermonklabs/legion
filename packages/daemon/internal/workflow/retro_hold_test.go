@@ -3,6 +3,7 @@ package workflow
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -584,7 +585,8 @@ func TestAReviewersReportAfterItsApprovalHeldAParentForItsChildrenIsTaken(t *tes
 
 	again := report
 	again.HandoffRecord = "review-again"
-	want := intake.NotCurrentPhase(claim.RoleReviewer, phase.Held, root.Key)
+	want := &intake.Refusal{Status: 409, Code: "HANDOFF_NOT_CURRENT_PHASE",
+		Message: fmt.Sprintf("the reviewer does not run phase held of %s; this completion changed nothing", root.Key)}
 	if result := complete(t, pool, engine, "the reviewer's second report", again); !reflect.DeepEqual(result.Refusal, want) {
 		t.Fatalf("the reviewer's second report = %+v, want %+v", result.Refusal, want)
 	}
