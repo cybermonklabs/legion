@@ -5090,6 +5090,92 @@ want("an ordinary two-marker line with real words still splits as O3", [
   newlineIntentAt(ordinaryTwoMarkers, parse, adHoc(ordinaryTwoMarkers).items, enterAt(ordinaryTwoMarkers, 4)),
   plainNewlineAt(ordinaryTwoMarkers, parse, adHoc(ordinaryTwoMarkers).items, enterAt(ordinaryTwoMarkers, 4)),
 ], [{ operation: "O3", form: 1 }, { text: "- - \n  - Bravo", caret: 9 }]);
+// One witness of each case of the key sweep (33,835 Enter keys, tools 49e2032f) that the analysts
+// decided against the model, with the result intent tables v32 and v33 require.
+for (const [name, text, caret, operation, form, after, afterCaret] of [
+  ["B-C a tab after a moved line's marker is written as spaces", "9. a\n   -\tb\n\n\t\t```\n\t\tcode\n\t\t```", 0, "O3", 1, "9. \n10. a\n    -    b\n\n         ```\n         code\n         ```", 8],
+  ["B-D a moved empty item's tab after its marker becomes one space", "9. a\n\n   -\t\n     kid", 0, "O3", 1, "9. \n10. a\n\n    - \n      kid", 8],
+  ["B-E a tab after a moved quote's > is written as spaces", "9. a\n   >\tb\n   >\n   >\tkid", 0, "O3", 1, "9. \n10. a\n    >    b\n    >\n    >    kid", 8],
+  ["B-F the caret, not the place's item, picks the item of a tab-indented two-marker line", "- A\n\t1. -", 9, "O5", 3, "- A\n\n\t1.\n    - ", 15],
+  ["C-1 a split before strong words puts the caret past the opener", "- Alpha **Bold text**\n  - Bravo\n- Charlie", 8, "O2", 1, "- Alpha \n- **Bold text**\n  - Bravo\n- Charlie", 13],
+  ["C-2 a split before an inline link puts the caret past its bracket", "- Alpha [link text](https://example.com)\n  - Bravo\n- Charlie", 8, "O2", 1, "- Alpha \n- [link text](https://example.com)\n  - Bravo\n- Charlie", 12],
+  ["C-3 a split before a full reference puts the caret past its bracket", "- Alpha [ref text][r]\n  - Bravo\n- Charlie\n\n[r]: https://example.com", 8, "O2", 1, "- Alpha \n- [ref text][r]\n  - Bravo\n- Charlie\n\n[r]: https://example.com", 12],
+  ["C-4 a no-break space at a split inside strong words stays a word", "- Alpha **Bold\u00a0text**\n  - Bravo\n- Charlie", 14, "O2", 1, "- Alpha **Bold**\n- \u00a0**text**\n  - Bravo\n- Charlie", 19],
+  ["C-5 a caret at the end of an empty marker line before a collapsed reference", "- Alpha\n- [Bold\n  text][]\n- Charlie\n\n[Bold text]: https://x.y", 15, "O3", 1, "- Alpha\n- \n- [Bold\n  text][]\n- Charlie\n\n[Bold text]: https://x.y", 13],
+  ["C-6 a split inside a code span inside a link", "1. Alpha\n2. [`co\n   de`](https://x.y)\n3. Charlie", 21, "O2", 1, "1. Alpha\n2. [`co\n   d`](https://x.y)\n3. [`e`](https://x.y)\n3. Charlie", 41],
+  ["C-7 a caret right after the outer marker lifts the outer item", "- A\n  - -\n    2. C", 4, "O4", 1, "- A\n- - \n  2. C", 6],
+  ["D-2 O7 writes the emptied quote line with its space", "- Alpha\n> - ", 12, "O7", 1, "- Alpha\n>\n> ", 12],
+  ["D-3 a moved empty marker gets one space where the number gains a digit", "9. a\n\n   -   \n     kid", 0, "O3", 1, "9. \n10. a\n\n    - \n      kid", 8],
+  ["D-4a a lazy line in a moved sublist keeps its bytes", "- Alpha\n  - Bravo\n  - Charlie\nLazy\n- Delta", 7, "O1", 1, "- Alpha\n- \n  - Bravo\n  - Charlie\nLazy\n- Delta", 10],
+  ["D-4b a lazy line after a moved line keeps its bytes", "- Alpha\n- Bravo\n  Indented\nLazy\n- Charlie", 15, "O2", 1, "- Alpha\n- Bravo\n- \n  Indented\nLazy\n- Charlie", 18],
+  ["D-4c a lazy line under a number that gains a digit keeps its bytes", "9. Alpha\nLazy\n10. Bravo\n    Indented\n11. Charlie", 0, "O3", 1, "9. \n10. Alpha\nLazy\n10. Bravo\n    Indented\n11. Charlie", 8],
+  ["E words that open under an empty marker line join the new item's marker", "- Zero\n  - Alpha\n  - \n    more\n    even\n- Bravo", 21, "O3", 1, "- Zero\n  - Alpha\n  - \n  - more\n    even\n- Bravo", 26],
+  ["E1 a task whose box ends its marker line keeps its box under a new empty task", "- z\n- [ ]\n  more", 9, "O3", 1, "- z\n- [ ] \n- [ ]\n  more", 19],
+  ["F-1 an HTML tag that opens the new item's words takes an empty link before it", "- Alpha <kbd>Ctrl</kbd>\n  - Bravo\n- Charlie", 17, "O2", 1, "- Alpha <kbd>Ctrl\n- []()</kbd>\n  - Bravo\n- Charlie", 20],
+  ["F-2 a trailing no-break space is a word, so the key splits before it", "- Alpha Alpha\u00a0\n  - Bravo\n- Charlie", 13, "O2", 1, "- Alpha Alpha\n- \u00a0\n  - Bravo\n- Charlie", 16],
+  ["F-3 a hard break inside a link stays inside it", "- Alpha\n- [Bold\\\n  text](https://x.y)\n- Charlie", 19, "O2", 1, "- Alpha\n- [Bold\\\n  ](https://x.y)\n- [text](https://x.y)\n- Charlie", 37],
+  ["F-5 a directive start that opens the new item's words is escaped", "- Alpha :::note Bravo\n- Charlie", 7, "O2", 1, "- Alpha\n-  \\:::note Bravo\n- Charlie", 10],
+  ["F-6 a code span after a new task's box keeps its backticks", "- [ ] Alpha ```js\n  Bravo```\n- [x] Charlie", 17, "O2", 1, "- [ ] Alpha \n- [ ] ```js\n  Bravo```\n- [x] Charlie", 19],
+  ["F-7 a split at a line start inside a linked code span", "1. Alpha\n2. [`co\n   de`](https://x.y)\n3. Charlie", 20, "O2", 1, "1. Alpha\n2. [`co\n   `](https://x.y)\n3. [`de`](https://x.y)\n3. Charlie", 40],
+  ["F-8 words under an empty marker line join the new item's marker", "- Zero\n- \n  more\n  even\n- Bravo", 9, "O3", 1, "- Zero\n- \n- more\n  even\n- Bravo", 12],
+  ["F-9 the outer item of an indented two-marker line", "- Alpha\n  - - \n      - Bravo", 14, "O4", 3, "- Alpha\n\n  -\n  - \n    - Bravo", 17],
+  ["G-A a quote whose first line is empty moves under the new item", "9. a\n\n   > \n   > kid", 4, "O1", 1, "9. a\n\n10. \n    > \n    > kid", 10],
+  ["G-B a moved tab after a marker before indented code", "9. a\n   -\tb\n\n\t\t    code", 0, "O3", 1, "9. \n10. a\n    -    b\n\n             code", 8],
+  ["G-C1 code spans read as CommonMark reads them", "- Alpha ```js\n  `b` ``c`` Bravo```\n- Charlie", 7, "O2", 1, "- Alpha\n-  ```js `b` ``c`` Bravo```\n- Charlie", 10],
+  ["G-C2 a split at a code span's nearer edge moves the whole span", "- Alpha ```js\n  `b` ``c`` Bravo```\n- Charlie", 13, "O2", 1, "- Alpha \n- ```js `b` ``c`` Bravo```\n- Charlie", 11],
+  ["G-C3 a short code span closes on the caret's line", "- a ```x\n   y``` z", 12, "O2", 1, "- a ```x  ```\n- ```y``` z", 16],
+  ["G-D1 marks close at the line end and open on the line after", "- Alpha\n- [Bold\n  text](https://x.y)\n- Charlie", 15, "O2", 1, "- Alpha\n- [Bold](https://x.y)\n- \n  [text](https://x.y)\n- Charlie", 32],
+  ["G-D2 a line of link closing syntax after the caret", "- Alpha\n- [Bold\n](https://x.y)\n- Charlie", 16, "O1", 1, "- Alpha\n- [Bold\n](https://x.y)\n- \n- Charlie", 33],
+  ["G-D3 a link destination's title line after the caret", "- Alpha\n- [Docs](https://x.y\n  \"Guide\")\n- Charlie", 28, "O1", 1, "- Alpha\n- [Docs](https://x.y\n  \"Guide\")\n- \n- Charlie", 42],
+  ["G-D4 the line break at a split inside a link stays in its brackets", "- Alpha\n- [Bold\n](https://x.y)\n- Charlie", 15, "O2", 1, "- Alpha\n- [Bold](https://x.y)\n- [ ](https://x.y)\n- Charlie", 33],
+  ["G-D4 an ordinary space at a split inside a link goes with the right part", "- Alpha [link text](https://x.y)\n- Charlie", 13, "O2", 1, "- Alpha [link](https://x.y)\n- [ text](https://x.y)\n- Charlie", 31],
+  ["G-D4 an ordinary space at a split inside a link stays with the left part", "- Alpha [link text](https://x.y)\n- Charlie", 14, "O2", 1, "- Alpha [link ](https://x.y)\n- [text](https://x.y)\n- Charlie", 32],
+  ["G-D4 the table's no-break spaces stay in the link's brackets", "- Alpha\n- [Bold\u00a0\n  \u00a0more](https://x.y)\n- Charlie", 16, "O2", 1, "- Alpha\n- [Bold\u00a0](https://x.y)\n- \n  [\u00a0more](https://x.y)\n- Charlie", 33],
+  ["G-D5 a caret after a hard break takes the break's later edge", "- Alpha\n- [Bold\\\n  text](https://x.y)\n- Charlie", 16, "O2", 1, "- Alpha\n- [Bold\\\n  ](https://x.y)\n- [text](https://x.y)\n- Charlie", 37],
+  ["G-E1 a task's box line with words on the lines under it", "- [ ] Zero\n  - [ ] Alpha\n  - [x] \n    more\n    even\n- [x] Bravo", 33, "O3", 1, "- [ ] Zero\n  - [ ] Alpha\n  - [ ] \n  - [x] \n    more\n    even\n- [x] Bravo", 47],
+  ["G-E2 a split inside the words under a task's box line", "- [ ] Zero\n  - [ ] Alpha\n  - [x] \n    more\n    even\n- [x] Bravo", 40, "O2", 1, "- [ ] Zero\n  - [ ] Alpha\n  - [x] \n    mo\n  - [ ] re\n    even\n- [x] Bravo", 49],
+  ["G-F1 a lazy + under a task's words follows the new empty task", "- [ ] Alpha\n  +\n- [x] Charlie", 11, "O1", 1, "- [ ] Alpha\n- [ ] \n  +\n- [x] Charlie", 18],
+  ["G-F1 a lazy 2. under a task's words follows the new empty task", "- [ ] Alpha\n  2.\n- [x] Charlie", 11, "O1", 1, "- [ ] Alpha\n- [ ] \n  2.\n- [x] Charlie", 18],
+  ["G-F2 a lone - stays the new empty task's underline", "- [ ] Alpha\n  -\n- [x] Charlie", 11, "O1", 1, "- [ ] Alpha\n- [ ] \n  -\n- [x] Charlie", 18],
+  ["G-F3 form 3 after a task whose own dash underlines it", "- [ ] Alpha\n  -\n- [x] Charlie", 29, "O1", 3, "- [ ] Alpha\n\n  -\n- [x] Charlie\n- [ ] ", 37],
+  ["G-G a lazy > that the split leaves opening a line is escaped", "-    ab\n    > kid", 7, "O2", 1, "-    ab\n- \n  \\> kid", 10],
+  ["H-1 a caret at the line start of a two-marker line splits the outer item", "- Alpha\n- - Bravo\n- Charlie", 8, "O3", 1, "- Alpha\n- \n- - Bravo\n- Charlie", 13],
+  ["H-4 a lifted bare box gets its space", "- [ ] Alpha\n  - [x] Bravo\n  - [ ]\n- [x] Charlie", 33, "O5", 1, "- [ ] Alpha\n  - [x] Bravo\n- [ ] \n- [x] Charlie", 32],
+  ["H-5 a caret right after the outer marker lifts the outer item over indented code", "- A\n  - -\n\n        code\n    - C", 4, "O4", 1, "- A\n- - \n\n      code\n  - C", 6],
+  ["gap 3: an O1 before a difference-(2) run that is not its own", "- a\n\n  b\n  - - \n  c\n  2. d", 3, "O1", 3, "- a\n\n- \n  b\n\n  - - \n  c\n  2. d", 7],
+  ["gap 3: a split before a lazy 2. escapes it", "- a\n\n  b\n  - - \n  c\n  2. d", 21, "O2", 1, "- a\n\n  b\n  - - \n  c\n- 2\\. d", 22],
+  ["gap 3: a split after a lazy 2. escapes it", "- a\n\n  b\n  - - \n  c\n  2. d", 25, "O2", 1, "- a\n\n  b\n  - - \n  c\n  2\\. \n- d", 29],
+  ["v33 a bullet's line keeps its tab under the new empty item", "-\tAlpha", 0, "O3", 1, "- \n-\tAlpha", 5],
+  ["v33 a number's line keeps its tab and counts on", "1.\tAlpha", 0, "O3", 1, "1. \n2.\tAlpha", 7],
+  ["v33 a task's line keeps its tab under the new empty task", "-\t[ ] b\n\n\t    code", 0, "O3", 1, "- [ ] \n-\t[ ] b\n\n\t    code", 13],
+  ["v33 a quoted item's line keeps the tab after its >", ">\t- z\n>\t- b", 0, "O3", 1, ">   - \n>\t- z\n>\t- b", 11],
+  ["v33 a tab-indented item's line keeps its indent", "- a\n- b\n  \t- c", 8, "O3", 2, "- a\n- b\n\n    - \n  \t- c", 21],
+  ["v33 control: an inner item's words leave the outer marker's line, written with spaces", "- -\tBravo", 4, "O3", 1, "- - \n  - Bravo", 9],
+  ["v33 the new empty inner item after an outer marker gets one space, not the inner marker's tab", "- z\n- a\n  - -\tb\n\n\t\t    code", 13, "O3", 2, "- z\n- a\n\n  - - \n    -   b\n\n\t\t    code", 24],
+  ["control: a quote between two markers ends the two markers, so a line start is the inner item's", "para\n- > - b", 5, "O3", 2, "para\n\n- > - \n  > - b", 19],
+] as const) {
+  const plan = adHoc(text);
+  const spec = enterAt(text, caret);
+  want(`sweep ${name}`, [
+    newlineIntentAt(text, parse, plan.items, spec),
+    plainNewlineAt(text, parse, plan.items, spec),
+    readBackRefusalAt(text, parse, plan.items, spec),
+  ], [{ operation, form }, { text: after, caret: afterCaret }, undefined]);
+}
+for (const [name, text, caret, operation] of [
+  ["H-2 removing a lone + item would join the lists around it (X1)", "- Alpha\n+ \n- Charlie", 10, "O7"],
+  ["H-3 lifting dash-chain's inner item would change a later block (X2)", "- A\n  - -\n    2. C", 9, "O5"],
+] as const) {
+  const plan = adHoc(text);
+  const spec = enterAt(text, caret);
+  want(`sweep ${name}`, [newlineIntentAt(text, parse, plan.items, spec)?.operation, readBackRefusalAt(text, parse, plan.items, spec)?.reason], [operation, "outside-block-changed"]);
+}
+const definitionLine = "- [r]: /u\n  - b";
+want("sweep H-6 a marker line that holds a link reference definition takes no newline key", [0, 9].map((caret) => {
+  const spec = enterAt(definitionLine, caret);
+  const items = adHoc(definitionLine).items;
+  return [newlineIntentAt(definitionLine, parse, items, spec), plainNewlineAt(definitionLine, parse, items, spec), readBackRefusalAt(definitionLine, parse, items, spec)];
+}), [[undefined, undefined, undefined], [undefined, undefined, undefined]]);
 const quotedPipe = "> - [Bold|\n> ](https://x.y)";
 const quotedPipeAfter = "> - [B](https://x.y)\n> - [old|\n> ](https://x.y)";
 const quotedPipePlan = adHoc(quotedPipe);

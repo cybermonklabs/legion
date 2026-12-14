@@ -382,8 +382,12 @@ export function boxMarkerLines(text: string, parse: (text: string) => MdNode): R
       const start = node.position?.start.offset;
       const end = node.position?.end?.offset;
       if (node.type === "listItem" && start !== undefined) items.push(start);
-      if ((node.type === "paragraph" || node.type === "heading") && parent?.type === "listItem" && start !== undefined && end !== undefined)
-        words.push([start, end, node.type === "heading"]);
+      if ((node.type === "paragraph" || node.type === "heading") && parent?.type === "listItem" && start !== undefined && end !== undefined) {
+        // GFM starts a task's words that open on the line under its box there; the box, which the
+        // box reads as the task's own, stands where those words start.
+        const box = typeof parent.checked === "boolean" && parent.children?.[0] === node ? parent.position?.start.offset ?? start : start;
+        words.push([Math.min(start, box), end, node.type === "heading"]);
+      }
       for (const child of node.children ?? []) visit(child, node);
     };
     visit(parse(box.join("\n")), undefined);

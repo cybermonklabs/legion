@@ -371,7 +371,7 @@ const e3: [string, string, number, string][] = [
   ["dash", "- Alpha - Bravo\n- Charlie", 7, "- Alpha\n-  \\- Bravo\n- Charlie"],
   ["number", "- Alpha 1. Bravo\n- Charlie", 7, "- Alpha\n-  1\\. Bravo\n- Charlie"],
   ["strong", "- **a # b**", 5, "- **a**\n-  **# b**"],
-  ["link", "- [a # b](https://x.y)", 4, "- [a](https://x.y)\n-  [# b](https://x.y)"],
+  ["link", "- [a # b](https://x.y)", 4, "- [a](https://x.y)\n- [ # b](https://x.y)"],
   ["code", "- `a # b`", 4, "- `a`\n- ` # b`"],
   ["emphasis", "- *a > b*", 4, "- *a*\n-  *> b*"],
 ];
