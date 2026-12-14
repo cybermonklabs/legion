@@ -74,7 +74,7 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:6e383185baa532af15fbb15864460f4fad3d990e41f52c1f9c247ce1ac0accd5
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -183,7 +183,7 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:6e383185baa532af15fbb15864460f4fad3d990e41f52c1f9c247ce1ac0accd5
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -280,7 +280,7 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:6e383185baa532af15fbb15864460f4fad3d990e41f52c1f9c247ce1ac0accd5
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -385,7 +385,7 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:6e383185baa532af15fbb15864460f4fad3d990e41f52c1f9c247ce1ac0accd5
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
