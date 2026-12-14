@@ -5,10 +5,12 @@
  *  the reads that drew it; those values are made by the row, not read. This tool reads the run's
  *  output, where the server's `log/slog` lines go, and writes, for each owed event, every line the
  *  server logged of that event for one of those nodes, and for each absent event every line it
- *  logged of it for a node that no read of the report owes that event for. It exits 1 when an owed
- *  event has no line whose fields agree with it (the event, the node, the comments the cut holds,
- *  the ones it hides, and a miss's cause), or when an absent event has a line. With
- *  `--require-events`, a report whose rows owe no event fails too, as a whole run's must owe some. */
+ *  logged of it for a node that no read of the report owes that event for. Body reads marked
+ *  `per_read` require exactly one agreeing event per distinct observed read, counted per row
+ *  and node from its first observed request onward; repeated evidence references count once.
+ *  Other owed events require at least one agreeing line. It exits 1 for a missing event, a body
+ *  count or attribute mismatch, or an absent event with a line. With `--require-events`, a report
+ *  whose rows owe no event fails too. */
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
@@ -37,6 +39,15 @@ interface OwedEvent {
   readonly attrs: Readonly<Record<string, unknown>>;
 }
 
+interface OwedRead {
+  readonly node: string;
+  readonly node_kind?: string;
+  readonly kind?: string | null;
+  readonly to?: string;
+  readonly startedAt?: string;
+  readonly startedAtMs?: number;
+}
+
 /** An `owed_log` a row's evidence holds: the excerpt, the nodes of its reads, the events it owes
  *  and the messages it must not log. */
 interface Owed {
@@ -44,6 +55,8 @@ interface Owed {
   readonly nodes: readonly string[];
   readonly events: readonly OwedEvent[];
   readonly absent: readonly string[];
+  readonly reads: readonly OwedRead[];
+  readonly perRead: boolean;
 }
 
 /** Every `owed_log` under `value`. One whose events are a sentence ("none: ...") owes no line. */
@@ -55,18 +68,29 @@ function owedLogs(value: unknown, found: Owed[] = []): Owed[] {
   if (value === null || typeof value !== "object") return found;
   const object = value as Record<string, unknown>;
   const owed = object.owed_log as
-    | { excerpt?: unknown; reads?: { node?: unknown }[]; events?: unknown; absent?: unknown }
+    | {
+        excerpt?: unknown;
+        reads?: Partial<OwedRead>[];
+        events?: unknown;
+        absent?: unknown;
+        per_read?: unknown;
+      }
     | undefined;
   if (owed !== undefined) {
     const events =
       owed.events !== null && typeof owed.events === "object"
         ? Object.values(owed.events as Record<string, OwedEvent | null>)
         : [];
+    const reads = (owed.reads ?? []).filter(
+      (read): read is OwedRead => typeof read.node === "string"
+    );
     found.push({
       absent: Array.isArray(owed.absent) ? owed.absent.map(String) : [],
       events: events.filter((event): event is OwedEvent => event !== null),
       excerpt: String(owed.excerpt),
-      nodes: (owed.reads ?? []).flatMap(({ node }) => (typeof node === "string" ? [node] : [])),
+      nodes: reads.map(({ node }) => node),
+      perRead: owed.per_read === true,
+      reads,
     });
   }
   for (const child of Object.values(object)) owedLogs(child, found);
@@ -111,6 +135,9 @@ export interface MatchedEvent {
   readonly owed: OwedEvent;
   /** Every line the server logged of the event for one of the nodes, with agreeing fields. */
   readonly lines: readonly string[];
+  readonly expected?: number;
+  readonly reads?: readonly OwedRead[];
+  readonly unexpected?: readonly string[];
 }
 
 /** The server lines of `log`, each a `log/slog` record. */
@@ -121,13 +148,54 @@ function serverLines(log: string): ServerLine[] {
   });
 }
 
-/** Matches each owed event of `report`'s rows to the server lines of `log`. */
+/** Matches owed events to server lines. Body reads are grouped by row, node and expected fields:
+ *  their request identities prevent copied evidence from multiplying the expected count, and
+ *  their first request excludes earlier seed reads. Lines with wrong fields remain unexpected
+ *  even when enough agreeing lines exist. */
 export function matchOwedLines(report: unknown, log: string): MatchedEvent[] {
   const lines = serverLines(log);
   const matched: MatchedEvent[] = [];
+  const perRead = new Map<
+    string,
+    {
+      row: string;
+      excerpt: string;
+      node: string;
+      event: OwedEvent;
+      reads: Map<string, OwedRead>;
+    }
+  >();
   for (const { row, evidence } of attachedEvidence(report)) {
     for (const owed of owedLogs(evidence)) {
       for (const event of owed.events) {
+        if (owed.perRead) {
+          for (const read of owed.reads) {
+            const attrs = { ...event.attrs, node: read.node, node_kind: read.node_kind };
+            const key = JSON.stringify([
+              row,
+              event.message,
+              Object.entries(attrs).sort(([one], [other]) => one.localeCompare(other)),
+            ]);
+            let group = perRead.get(key);
+            if (group === undefined) {
+              group = {
+                event: { attrs, message: event.message },
+                excerpt: owed.excerpt,
+                node: read.node,
+                reads: new Map(),
+                row,
+              };
+              perRead.set(key, group);
+            }
+            const identity = JSON.stringify([
+              read.kind,
+              read.to,
+              read.startedAtMs ?? read.startedAt,
+            ]);
+            group.reads.set(identity, read);
+          }
+          continue;
+        }
         const agreeing = lines.filter(
           ({ fields, msg }) =>
             msg === event.message &&
@@ -143,6 +211,35 @@ export function matchOwedLines(report: unknown, log: string): MatchedEvent[] {
         });
       }
     }
+  }
+  for (const { row, excerpt, node, event, reads: observed } of perRead.values()) {
+    const reads = [...observed.values()];
+    const since = Math.min(
+      ...reads.map((read) => Math.floor(read.startedAtMs ?? Date.parse(read.startedAt ?? "")))
+    );
+    const candidates = lines.filter(
+      ({ fields, msg }) =>
+        msg === event.message && fields.node === node && Date.parse(fields.time) >= since
+    );
+    const agreeing: string[] = [];
+    const unexpected: string[] = [];
+    for (const { fields, line } of candidates) {
+      if (Object.entries(event.attrs).every(([key, value]) => fields[key] === String(value))) {
+        agreeing.push(line);
+      } else {
+        unexpected.push(line);
+      }
+    }
+    matched.push({
+      excerpt,
+      expected: reads.length,
+      lines: agreeing,
+      nodes: [node],
+      owed: event,
+      reads,
+      row,
+      unexpected,
+    });
   }
   return matched;
 }
@@ -212,6 +309,15 @@ if (import.meta.main) {
       `no server line: ${row}: ${excerpt}: ${owed.message} ${JSON.stringify(owed.attrs)} for ${nodes.join(", ")}`
     );
   }
+  const wrongCounts = matched.filter(
+    ({ expected, lines, unexpected }) =>
+      expected !== undefined && (lines.length !== expected || (unexpected?.length ?? 0) > 0)
+  );
+  for (const { excerpt, expected, lines, nodes, row, unexpected } of wrongCounts) {
+    console.log(
+      `body event count: ${row}: ${excerpt}: expected ${expected}, got ${lines.length} agreeing and ${unexpected?.length ?? 0} disagreeing lines for ${nodes.join(", ")}`
+    );
+  }
   const logged = absent.filter(({ lines }) => lines.length > 0);
   for (const { excerpt, lines, message, row } of logged) {
     console.log(`a line it owes none of: ${row}: ${excerpt}: ${message}: ${lines.join(" | ")}`);
@@ -219,8 +325,11 @@ if (import.meta.main) {
   const checked = absent.filter(({ nodes }) => nodes.length > 0).length;
   console.log(
     `${matched.length} owed events, ${matched.length - unlogged.length} with the server's own lines; ` +
+      `${wrongCounts.length} body event counts disagree; ` +
       `${checked} absent events read for their nodes, ${logged.length} with a line`
   );
   const empty = values["require-events"] === true && matched.length === 0;
-  process.exit(!empty && unlogged.length === 0 && logged.length === 0 ? 0 : 1);
+  process.exit(
+    !empty && unlogged.length === 0 && wrongCounts.length === 0 && logged.length === 0 ? 0 : 1
+  );
 }
