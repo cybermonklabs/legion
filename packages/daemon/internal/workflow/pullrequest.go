@@ -22,7 +22,7 @@ import (
 // putPullRequest records pr and marks its issue moved where the write is news of the pull
 // request rather than the daemon reconciling what it already knew (pullRequestNews, and the rule
 // in engine.go's dispatchIssue). Every write of a pull request row in this package goes through
-// it but three, named below. It is written where a pull request is opened, reopened,
+// it but four, named below. It is written where a pull request is opened, reopened,
 // synchronized, pushed to, closed or merged, a CI settlement, a mergeability read and the end of
 // its second read (conflictConfirmDone), a review, a merge forward's ask (mergeForward), its
 // withdrawal (withdrawUnowed), its landing (mergeForwardLanded), its clearing
@@ -31,7 +31,7 @@ import (
 // remember the mark.
 // Routing them through one function is what makes forgetting it hard rather than easy.
 //
-// The three exceptions write the row through the store themselves, and each says why where it
+// The four exceptions write the row through the store themselves, and each says why where it
 // stands. The first is the listener's duplicate of a settlement the pass already built
 // (review.go's checks), which writes the fence the daemon read with record.Store.PutPullRequest and
 // decides nothing: the fence is part of the judgement, so the test below would read that write as
@@ -44,9 +44,12 @@ import (
 // launch a merge forward's ask was last told (record.MergeForward.SentLaunch: recordAskEnd, from
 // MergeForwardAskEnded), which the daemon's outbox executor writes with
 // record.Store.PutPullRequest and no engine at the delivered end of an ask's row, and which changes
-// the merge forward alone, a field the test below leaves out. A new write site that only records a
-// read belongs with those three; every write that changes what the record knows of the pull
-// request belongs here.
+// the merge forward alone, a field the test below leaves out. The fourth is GitHub's draft flag
+// (writeDraft, record.Store.SetPullRequestDraft), which carries its own observation clock as its
+// fence, a column PutPullRequest neither reads nor writes; the flag marks no issue moved, since
+// what it changes is the review round, and the round's re-ask moves the issue where the round ends
+// (recordDraft, reaskRound). A new write site that only records a read belongs with the first three;
+// every write that changes what the record knows of the pull request belongs here.
 //
 // The moment is the engine's clock, as every other site's is: the fact is being applied now,
 // whatever clock GitHub stamped it with, and the mark says when the daemon saw the issue move.
@@ -71,7 +74,7 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 	// read here, between the head recorded and the head written, and not in classify, whose head
 	// run replays its steps from an anchor at an older head. pr is passed by value, so a caller's
 	// copy of a pull request this write moved still carries the old head's notice, and a later
-	// write of that copy, at the new head, ends it again. The three writes that bypass this helper
+	// write of that copy, at the new head, ends it again. The four writes that bypass this helper
 	// move no head.
 	if notice := pr.ConflictNotice; notice != nil && (notice.Head != pr.HeadSHA || (recorded != nil && recorded.HeadSHA != pr.HeadSHA)) {
 		pr.ConflictNotice = nil
@@ -349,11 +352,15 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		return intake.Result{}, err
 	}
 	if fact.Draft != nil {
-		observed, err := e.recordDraft(ctx, tx, pr.Repo, pr.Number, *fact.Draft, fact.UpdatedAt)
+		var member *record.PullRequest
+		if recorded != nil && recorded.State == record.PullRequestOpen {
+			member = recorded
+		}
+		observed, err := e.recordDraft(ctx, tx, pr.Repo, pr.Number, *fact.Draft, fact.UpdatedAt, member)
 		if err != nil {
 			return intake.Result{}, err
 		}
-		pr.Draft, pr.DraftAt = observed.Draft, observed.DraftAt
+		pr.Draft, pr.DraftAt, pr.MergeState = observed.Draft, observed.DraftAt, observed.MergeState
 	}
 	if recorded == nil {
 		if err := e.refuseLinkOfAnotherIssue(ctx, tx, pr); err != nil {
@@ -502,12 +509,14 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
+	draftMoves := false
 	if fact.Draft != nil {
-		observed, err := e.recordDraft(ctx, tx, pr.Repo, pr.Number, *fact.Draft, fact.UpdatedAt)
+		observed, _, moves, err := e.writeDraft(ctx, tx, pr.Repo, pr.Number, *fact.Draft, fact.UpdatedAt)
 		if err != nil {
 			return intake.Result{}, err
 		}
-		pr.Draft, pr.DraftAt = observed.Draft, observed.DraftAt
+		pr.Draft, pr.DraftAt, pr.MergeState = observed.Draft, observed.DraftAt, observed.MergeState
+		draftMoves = moves
 	}
 	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
 	if err != nil || !ok {
@@ -524,10 +533,14 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 	}
 	switch issue.Phase {
 	case phase.Reviewing:
-		if !moved {
-			return intake.Result{}, nil
+		// One re-ask from the pull request as the fact found it covers both the move and the flag.
+		switch {
+		case moved:
+			return intake.Result{}, e.reaskRound(ctx, tx, s, pr, prior, byPush)
+		case draftMoves:
+			return intake.Result{}, e.reaskRound(ctx, tx, s, pr, prior, byDraft)
 		}
-		return intake.Result{}, e.reaskRound(ctx, tx, s, pr, prior, byPush)
+		return intake.Result{}, nil
 	case phase.Implementing:
 		return intake.Result{}, e.ownPullRequestReady(ctx, tx, s, pr, moved)
 	}
@@ -610,32 +623,76 @@ func (e *Engine) pushedTo(ctx context.Context, tx pgx.Tx, fact intake.Push, pr *
 }
 
 func (e *Engine) pullRequestDraft(ctx context.Context, tx pgx.Tx, fact intake.PullRequestDraft) (intake.Result, error) {
-	_, err := e.recordDraft(ctx, tx, fact.Repo, fact.Number, fact.Draft, fact.UpdatedAt)
+	member, err := e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	_, err = e.recordDraft(ctx, tx, fact.Repo, fact.Number, fact.Draft, fact.UpdatedAt, member)
 	return intake.Result{}, err
 }
 
-func (e *Engine) recordDraft(ctx context.Context, tx pgx.Tx, repo string, number int, draft bool, at time.Time) (*record.PullRequest, error) {
+// recordDraft writes GitHub's draft flag of the pull request number of repo (writeDraft) and, where
+// that moves the pull request into or out of its task's review round, re-asks the round from
+// member, the pull request as the round held it before the fact that carries the flag. A nil member
+// is a pull request that fact first recorded open - an opened, a reopen, a new link's read - so the
+// round before the fact is judged with it as a draft, which the round leaves out as it left out the
+// missing row. A round judged from a state that never stood would tell a stuck round again
+// (stuckAs).
+func (e *Engine) recordDraft(ctx context.Context, tx pgx.Tx, repo string, number int, draft bool, at time.Time, member *record.PullRequest) (*record.PullRequest, error) {
+	pr, s, moves, err := e.writeDraft(ctx, tx, repo, number, draft, at)
+	if err != nil || !moves {
+		return pr, err
+	}
+	before := *pr
+	before.Draft = true
+	if member != nil {
+		before = *member
+	}
+	return pr, e.reaskRound(ctx, tx, s, pr, before, byDraft)
+}
+
+// writeDraft writes GitHub's draft flag of the pull request number of repo, observed at at, and
+// says whether the change can move the review round of the pull request's task, s: the flag changed
+// on a linked pull request that is not the task's own, which the round holds draft or not. A merge
+// state GitHub reported while the pull request was a draft says only that it was one, so a pull
+// request marked ready keeps it as unread, and its round waits for the read that askMergeState asks
+// for rather than telling a stuck round on an answer GitHub no longer gives.
+func (e *Engine) writeDraft(ctx context.Context, tx pgx.Tx, repo string, number int, draft bool, at time.Time) (*record.PullRequest, TaskScope, bool, error) {
 	prior, err := e.pullRequestRow(ctx, tx, repo, number)
 	if err != nil || prior == nil {
-		return prior, err
+		return prior, TaskScope{}, false, err
 	}
 	changed, err := e.store.SetPullRequestDraft(ctx, tx, prior.Repo, prior.Number, draft, at)
 	if err != nil {
-		return nil, err
+		return nil, TaskScope{}, false, err
 	}
 	pr, err := e.pullRequestRow(ctx, tx, prior.Repo, prior.Number)
-	if err != nil || !changed || !pr.Linked {
-		return pr, err
+	if err != nil || !changed {
+		return pr, TaskScope{}, false, err
+	}
+	if !pr.Draft && pr.MergeState == record.MergeStateDraft {
+		full, err := e.pullRequest(ctx, tx, pr.Repo, pr.Number)
+		if err != nil || full == nil {
+			return nil, TaskScope{}, false, err
+		}
+		full.MergeState = record.MergeStateUnread
+		if err := e.putPullRequest(ctx, tx, *full); err != nil {
+			return nil, TaskScope{}, false, err
+		}
+		pr.MergeState = record.MergeStateUnread
+	}
+	if !pr.Linked {
+		return pr, TaskScope{}, false, nil
 	}
 	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
 	if err != nil || !ok {
-		return pr, err
+		return pr, TaskScope{}, false, err
 	}
 	own, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil || e.roundsOwn(own, *pr) {
-		return pr, err
+		return pr, TaskScope{}, false, err
 	}
-	return pr, e.reaskRound(ctx, tx, s, pr, *prior, byDraft)
+	return pr, s, true, nil
 }
 
 // reaskRound re-asks the review round of s's task (settleRound) after a fact that changed one of

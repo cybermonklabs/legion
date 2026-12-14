@@ -274,6 +274,46 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("case 7: a synchronize that moves a draft's head and marks it ready tells the changed round once", func(t *testing.T) {
+		t.Parallel()
+		pool, engine, apply, root := setup(t, false)
+		publish := roundScopePublisher(t, pool, engine, root.Key)
+		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "converted_to_draft", true)
+		approveOwn(t, apply)
+		complete(t, apply)
+		stillOpen(t, pool, root.Key, phase.Reviewing, "ready L2 has only a COMMENT")
+		told := len(noticesOf(t, pool, root.Key, "review-stuck"))
+		const movedHead = "6991699169916991699169916991699169916991"
+		publish(deployLink.Number, movedHead, "fix/deploy", "synchronize", false)
+		draftOf(t, pool, deployLink.Number, false)
+		if got := len(noticesOf(t, pool, root.Key, "review-stuck")) - told; got != 1 {
+			t.Fatalf("the synchronize that moved L1's head and marked it ready sent %d review-stuck notices, want one", got)
+		}
+	})
+
+	t.Run("case 8: a merge state GitHub reported while L1 was a draft tells nothing once L1 is ready", func(t *testing.T) {
+		t.Parallel()
+		pool, engine, apply, root := setup(t, false)
+		approveLinked(t, apply)
+		publish := roundScopePublisher(t, pool, engine, root.Key)
+		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "converted_to_draft", true)
+		mustSpend(t, "L1's merge state read while it is a draft", apply("draft-state-linked", intake.PullRequestMergeability{Repo: deployLink.Repo,
+			Number: deployLink.Number, HeadSHA: reviewLinkedHead, Base: "main", Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateDraft,
+			ReviewsRequested: new(0), HeadChecks: record.HeadChecksConcluded, ReadAt: linkedAt.Add(3 * time.Minute)}))
+		approveOwn(t, apply)
+		complete(t, apply)
+		stillOpen(t, pool, root.Key, phase.Reviewing, "ready L2 has only a COMMENT")
+		told := len(noticesOf(t, pool, root.Key, "review-stuck"))
+		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "ready_for_review", false)
+		if linked := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number); linked == nil || linked.Draft || linked.MergeState != record.MergeStateUnread {
+			t.Fatalf("after ready_for_review L1 = %+v, want it ready with the merge state read while it was a draft unread", linked)
+		}
+		if got := len(noticesOf(t, pool, root.Key, "review-stuck")) - told; got != 0 {
+			t.Fatalf("ready_for_review sent %d review-stuck notices on the merge state GitHub reported while L1 was a draft, want none", got)
+		}
+		stillOpen(t, pool, root.Key, phase.Reviewing, "L1 waits for a read of its merge state as a ready pull request")
+	})
 }
 
 func clauseAfter(text, name string) string {
