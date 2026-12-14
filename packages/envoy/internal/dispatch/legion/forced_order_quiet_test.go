@@ -69,8 +69,9 @@ func TestForcedOrderJudgedOrWaitingWaitsForAStoredMessageTheDurableHasNotCounted
 // have joined 31's hold.
 //
 // With the signals held it checks that window answers false, once, and then lets them go and runs
-// the scenario to its end as the test does. With window's delivered stream sequence's condition
-// taken out, window answers true while the signals are held, and the test fails there.
+// the scenario to its end as the test does. With window's judgedOrWaiting replaced by the count of
+// messages pending, the read the test made before, window answers true while the signals are held,
+// and the test fails there.
 func TestForcedOrderTheWindowOfAProjectPastTheCapWaitsForItsLastMessages(t *testing.T) {
 	// Not parallel: it installs the server's forced-order hook (testnats.Hook, in holdSignals), a
 	// process-wide CompareAndSwap that refuses a second test hooking the server at once.
