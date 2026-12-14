@@ -564,7 +564,7 @@ function IssuePageKeys({ children }: { children: ReactNode }): ReactNode {
 }
 
 // Below `xl` the open review panel is a dialog, and a dialog masks the page's keys (`useDialog`,
-// `keymap.ts`'s `resolve`): the selection bar over words in the panel shows Quote reply `q` and,
+// `packages/design/src/shell/keymap.ts`'s `resolve`): the selection bar over words in the panel shows Quote reply `q` and,
 // over an ask's words, Define `d`, so each key does there what the bar's button does.
 test("in the review panel below xl, q and d act on the words selected in it, as the selection bar shows them", async () => {
   const user = userEvent.setup();

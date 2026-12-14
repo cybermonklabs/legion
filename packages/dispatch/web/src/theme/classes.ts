@@ -723,7 +723,7 @@ for (const ground of ["page-paper", "page-pane"] as const) {
   }
 }
 
-// The page colour pairs of the `ON_PAGE` tables of `MultiSelect.tsx`, `ApprovalChip.tsx` and
+// The page colour pairs of the `ON_PAGE` tables of `packages/design/src/components/MultiSelect.tsx`, `ApprovalChip.tsx` and
 // `AskCard.tsx` that no registration above holds, so `palette.test.ts` measures each
 // (`shared-controls.tooltips.test.tsx` holds every pair of those tables registered): a picker
 // option's detail, muted words on the mark grey of its active row and of the row under the

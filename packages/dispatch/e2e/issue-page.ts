@@ -32,7 +32,7 @@ import { asUser } from "./users";
  *   Below 1280 px they are one `button`, the shared display menu's trigger
  *   (`[data-control="display-menu"]`, `PRESET_CHOOSER`), opening its panel, a `dialog` named
  *   `CONTROL_LABELS.presets` that holds one `radio` per view (`IssuePresets.tsx`,
- *   `DisplayMenu.tsx`).
+ *   `packages/design/src/components/DisplayMenu.tsx`).
  * - **The icon rail** `nav[data-testid="icon-rail"]`, the shell's navigation on the new page
  *   from 768 px up (`IconRail.tsx`).
  * - **Details**, the shell's margin as a drawer over the right of the page,

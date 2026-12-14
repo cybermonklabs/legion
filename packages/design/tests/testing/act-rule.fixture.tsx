@@ -1,4 +1,4 @@
-// The rows `act-warnings.test.ts` runs in a child `bun test` to prove the act rule of `setup.ts`
+// The rows `act-warnings.test.ts` runs in a child `bun test` to prove the act rule of `tests/preload/setup.ts`
 // against React's own messages. The file's name matches no test pattern, so the suite never runs
 // it; a run names it by a path starting with `./`, which Bun needs to run such a file. Each row
 // sets the state of a component of its own, so which row fails, and why, does not depend on the

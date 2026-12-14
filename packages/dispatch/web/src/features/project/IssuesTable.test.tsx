@@ -1362,7 +1362,7 @@ test("after a selection that marked a row has ended, a select-all from the table
   box.style.overflowX = "auto";
   box.style.overflowY = "auto";
   // Its scroll is only noted: down, a write of its `scrollTop`, and across, a write of its
-  // `scrollLeft` (readers-place.ts's moveTheBox).
+  // `scrollLeft` (packages/design/src/shell/readers-place.ts's moveTheBox).
   const { moved } = scrollBoxBy(box, () => undefined);
   restores.push(layRowsOut("[data-issue-row]", 9));
   await user.click(screen.getByRole("checkbox", { name: "Select every row on this page" }));
@@ -1472,7 +1472,7 @@ const tableBox = () => document.querySelector<HTMLElement>('[data-testid="issues
 const drawnRows = () => [...(tableBox()?.querySelectorAll("[data-issue-row]") ?? [])];
 
 /** Scrolls `box`, the List's own, as a browser does where the List's landing scrolls it - down by
- *  a write of its `scrollTop` and across by a write of its `scrollLeft`, which readers-place.ts's
+ *  a write of its `scrollTop` and across by a write of its `scrollLeft`, which packages/design/src/shell/readers-place.ts's
  *  `moveTheBox` makes - handing each move down to `move`, by how far it moves the box, and noting
  *  each move of either kind in `moved`. `place` stands the box where the case puts it, as the
  *  reader's own scroll would, moving and noting nothing. happy-dom scrolls nothing it lays out,
@@ -1711,7 +1711,7 @@ test("Clear selection hands the focus to the checkbox of the issue marked last u
   expect(moves.scrolled).toEqual([]);
 });
 
-// The List's box is at least its head and its first three drawn rows tall (`table-layout.ts`'s
+// The List's box is at least its head and its first three drawn rows tall (`packages/design/src/components/table-layout.ts`'s
 // `measure`), so rows whose height the action's settle changes change the box. At 390x664 the box
 // went from 434 to 414 px a frame after the bar's going, and a landing shown whole in the old box
 // stood below the new one. So the List makes its box current right before each landing of the bar's
@@ -1776,7 +1776,7 @@ test("Take out of epic lands its focus wholly in the box the List draws once the
     return y < 40 ? null : (drawnRows()[index] ?? null);
   });
   restores.push(() => point.mockRestore());
-  // Where the landing scrolls the box, it writes the box's `scrollTop` (readers-place.ts's
+  // Where the landing scrolls the box, it writes the box's `scrollTop` (packages/design/src/shell/readers-place.ts's
   // moveTheBox), which happy-dom keeps and the rows' boxes above read.
   const order = drawnRows().map((row) => row.getAttribute("data-issue-row") ?? "");
   // The two marked, the upper one last.

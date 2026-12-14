@@ -422,7 +422,7 @@ test("a scroll answering a growth above the document leaves it watching", async 
 });
 
 // A link's landing corrects through the editor's own focus scroll (`focusBlock` and `focusMark`,
-// `@legion/proof-editor`), which no call of `readers-place.ts` makes. A press held across it - a
+// `@legion/proof-editor`), which no call of `packages/design/src/shell/readers-place.ts` makes. A press held across it - a
 // click outside the document that takes no focus, a finger resting on a phone - read that scroll
 // as the press's first movement: the landing ended at its first correction, and the keepers'
 // window opened on the same scroll and closed having seen one, taking whatever grew meanwhile as
@@ -527,7 +527,7 @@ test("a block the page placed in view leaves the watch watching", async () => {
     await Bun.sleep(AFTER_THE_CORRECTION);
     // Every page that brought an element into view by the browser's own `scrollIntoView` now
     // goes through the wrapper that measures that move and writes it through the recorded call
-    // (`placeInView`, `readers-place.ts`) - a thread opened at its first unread message, a
+    // (`placeInView`, `packages/design/src/shell/readers-place.ts`) - a thread opened at its first unread message, a
     // highlighted row the arrows reached, the card a comment link names. The browser's call
     // tells nobody, and this watch would read it as the reader taking the column over.
     placeInView(heading, { block: "start" });
@@ -550,7 +550,7 @@ test("a box the page put at a place of its own leaves the watch watching", async
     await Bun.sleep(AFTER_THE_CORRECTION);
     // The caller that knows where the box is to stand rather than how far to move it: a list
     // put back at its own start, a transcript written to its end, a panel put back where the
-    // reader left it (`putTheBoxAt`, `readers-place.ts`).
+    // reader left it (`putTheBoxAt`, `packages/design/src/shell/readers-place.ts`).
     putTheBoxAt(column, HEADING_BELOW_PX);
     expect(column.scrollTop).toBe(HEADING_BELOW_PX);
     await Bun.sleep(0);

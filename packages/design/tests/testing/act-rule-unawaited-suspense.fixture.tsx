@@ -1,5 +1,5 @@
 // The row `act-warnings.test.ts` runs in a child `bun test` of its own to prove the act rule of
-// `setup.ts` against React's "suspended inside an `act` scope" message. The file's name matches no
+// `tests/preload/setup.ts` against React's "suspended inside an `act` scope" message. The file's name matches no
 // test pattern, so the suite never runs it. It is a file and a process of its own because
 // react@19.2.8 prints this message, and the "without await" one, once per process
 // (`react.development.js`, `didWarnNoAwaitAct`).

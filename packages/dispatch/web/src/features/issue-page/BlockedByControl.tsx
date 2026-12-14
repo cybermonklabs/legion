@@ -153,7 +153,7 @@ export function BlockedByControl({
             // Escape anywhere in the editor, its box, its Save or its Cancel, is Cancel's, and is
             // held as Cancel is while the save is out. It is marked taken: the page's own Escape,
             // which closes Details and the phone's Details sheet with it, passes over a press a
-            // control has taken (`packages/design/src/shell/keymap.ts`, `useDialog.ts`).
+            // control has taken (`packages/design/src/shell/keymap.ts`, `packages/design/src/shell/useDialog.ts`).
             event.preventDefault();
             close();
           }}

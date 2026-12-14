@@ -91,7 +91,7 @@ interface ComposerResize {
   readonly restore: () => void;
 }
 
-// `installResizeObserver` in `__tests__/scroll-box.ts` calls back with no entry and inside `act`;
+// `installResizeObserver` in `packages/design/src/testing/scroll-box.ts` calls back with no entry and inside `act`;
 // the box's width state needs an entry, and the race needs the update queued outside `act`.
 function installComposerResizeObserver(): ComposerResize {
   const original = globalThis.ResizeObserver;

@@ -261,7 +261,7 @@ test("effectOf reads a press as the binding it would run declares, and runs noth
 
 // `effectOf` passes over an input method's key as `handleKeyDown` does: an Escape that drops a
 // candidate in the row editor runs no binding, so a watch that reads the press by its binding
-// (`readers-scroll.ts`) must not read it as the row's `tree-leave-caret`, which moves the reader.
+// (`shell/readers-scroll.ts`) must not read it as the row's `tree-leave-caret`, which moves the reader.
 test("effectOf reads an input method's key, marked composing or sent with keyCode 229, as no binding's", () => {
   const { keymap } = harness();
   const leave = binding("tree-leave-caret", "Escape", {

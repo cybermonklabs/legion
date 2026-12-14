@@ -1671,7 +1671,7 @@ for (const edge of ["bottom", "header"] as const) {
     list.getBoundingClientRect = () => new DOMRect(0, 0, 200, height);
     Object.defineProperties(list, { clientHeight: { value: height }, clientWidth: { value: 200 } });
     const hit = drawOver(head, 70, "[data-row]", 9, { at: height, element: list });
-    // The landing moves the list through readers-place.ts's moveTheBox, which writes its
+    // The landing moves the list through shell/readers-place.ts's moveTheBox, which writes its
     // `scrollTop` down and its `scrollLeft` across: each write is noted by how far it moved the
     // list.
     const moved: ScrollToOptions[] = [];
@@ -1730,7 +1730,7 @@ test("a press that takes away the row marked last, with the row now at its place
     const landing = rowBox("CORE-17");
     expect(landing).toHaveFocus();
     expect(moves.focused.at(-1)).toEqual({ options: { preventScroll: true }, target: landing });
-    // The move goes through readers-place.ts's moveTheBox, which scrolls the page by (0, dy).
+    // The move goes through shell/readers-place.ts's moveTheBox, which scrolls the page by (0, dy).
     expect<readonly unknown[]>(scroll.mock.calls).toEqual([[0, 800 - window.innerHeight]]);
     expect(moves.scrolled).toEqual([]);
   } finally {
@@ -2883,7 +2883,7 @@ function mountEndRoomPage({
     node.getBoundingClientRect = () => new DOMRect(markLeft, markTop, 16, 16);
   };
   if (mark !== null) layOutMark(mark);
-  // The landing moves the box through readers-place.ts's moveTheBox, which writes its `scrollTop`
+  // The landing moves the box through shell/readers-place.ts's moveTheBox, which writes its `scrollTop`
   // down and its `scrollLeft` across: each moves the checkbox by as much, and is noted (`moved`)
   // by how far it moved the box. Where the case itself puts the box (`placeBox`), as the reader's
   // own scroll or the table's would, nothing is moved or noted.
@@ -3178,7 +3178,7 @@ test("a landing is read against the box the commit leaves, so a mark the room le
     // CORE-14's mark stands at 200 to 300 under a window that ends at 150; CORE-11's, at 100 to
     // 200, is the nearest before it that the reader can see.
     expect(focusedName()).toBe("Select CORE-11");
-    // The move goes through readers-place.ts's moveTheBox, which scrolls the page by (0, dy).
+    // The move goes through shell/readers-place.ts's moveTheBox, which scrolls the page by (0, dy).
     expect<readonly unknown[]>(scroll.mock.calls).toEqual([[0, 200 - 150]]);
   } finally {
     answered();
@@ -3225,7 +3225,7 @@ test("the row marked last still listed takes the focus out of sight too, shown w
     view.rerender(<PlacedList count={0} last="CORE-3" listed={PLACED_KEYS} />);
     expect(mark).toHaveFocus();
     expect(moves.focused.at(-1)).toEqual({ options: { preventScroll: true }, target: mark });
-    // The move goes through readers-place.ts's moveTheBox, which scrolls the page by (0, dy).
+    // The move goes through shell/readers-place.ts's moveTheBox, which scrolls the page by (0, dy).
     expect<readonly unknown[]>(scroll.mock.calls).toEqual([[0, -700]]);
     expect(moves.scrolled).toEqual([]);
   } finally {
@@ -3253,7 +3253,7 @@ test("the row marked last still listed under the list's sticky head takes the fo
     const mark = rowBox("CORE-10");
     expect(mark).toHaveFocus();
     expect(moves.focused.at(-1)).toEqual({ options: { preventScroll: true }, target: mark });
-    // The move goes through readers-place.ts's moveTheBox, which scrolls the page by (0, dy).
+    // The move goes through shell/readers-place.ts's moveTheBox, which scrolls the page by (0, dy).
     expect<readonly unknown[]>(scrolled.mock.calls).toEqual([[0, -60]]);
     expect(moves.scrolled).toEqual([]);
   } finally {
@@ -3277,13 +3277,13 @@ test("the bar's Dismiss with the row marked last at the window's bottom edge scr
   const style = document.documentElement.style;
   const padding = style.scrollPaddingBottom;
   style.scrollPaddingBottom = "5rem";
-  // The move goes through readers-place.ts's moveTheBox, which scrolls the page by (0, dy).
+  // The move goes through shell/readers-place.ts's moveTheBox, which scrolls the page by (0, dy).
   const scroll = spyOn(window, "scrollBy").mockImplementation(
     (_x?: number | ScrollToOptions, y?: number) => {
       top -= y ?? 0;
     }
   );
-  // A write of the list's `scrollLeft`, which readers-place.ts's moveTheBox makes across, is noted
+  // A write of the list's `scrollLeft`, which shell/readers-place.ts's moveTheBox makes across, is noted
   // by how far it moved the list.
   const movedAcross: number[] = [];
   let listLeft = 0;
@@ -3303,7 +3303,7 @@ test("the bar's Dismiss with the row marked last at the window's bottom edge scr
     expect(moves.focused.at(-1)).toEqual({ options: { preventScroll: true }, target: mark });
     expect(mark.getBoundingClientRect().bottom).toBe(window.innerHeight);
     expect<readonly unknown[]>(scroll.mock.calls).toEqual([[0, 7]]);
-    // The list moves through readers-place.ts's moveTheBox: across by a write of its
+    // The list moves through shell/readers-place.ts's moveTheBox: across by a write of its
     // `scrollLeft`, noted above, and down by a write of its `scrollTop`, which happy-dom keeps.
     expect(movedAcross, "the landing moved the list across").toEqual([]);
     expect(list.scrollTop, "the landing scrolled the list").toBe(0);

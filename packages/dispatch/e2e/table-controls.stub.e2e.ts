@@ -602,7 +602,7 @@ test("each page's pager, selection bar and column filters take the size the page
     });
 
   // The List passes `compact` to its table, which hands it on to the Pager and to each column's
-  // filter (`IssuesTable.tsx`, `DataTable.tsx`), and to its selection bar and every action in
+  // filter (`IssuesTable.tsx`, `packages/design/src/components/DataTable.tsx`), and to its selection bar and every action in
   // it (`IssueTableSelection`, `issues-table-page.tsx`).
   const list = await openSurface(page, "project List", scene);
   await expectSized(

@@ -2916,7 +2916,7 @@ test("the address of a short reply under a long root turn keeps the reply where 
   };
   // A thread's turns stack inside its entry.
   const restoreLayout = installDetailsLayout(box, heightOf, turnHeight);
-  // The landing scrolls Details as the browser does. It goes through readers-place.ts's
+  // The landing scrolls Details as the browser does. It goes through packages/design/src/shell/readers-place.ts's
   // placeInView, which measures the browser's own `scrollIntoView` in each box that scrolls the
   // turn - Details', then the page - and the page's placing port is a window as tall as Details'
   // view (`document.documentElement.clientHeight`, which happy-dom lays out as 0).
@@ -2979,7 +2979,7 @@ test("a turn past the first 20 entries is drawn by its address, also when the ad
     Array.from({ length: 25 }, (_, index) => claimAgo(25 - index, index + 1)),
     { messages: [agentMessage("m-past", 60)] }
   );
-  // Each landing on the turn. The landing goes through readers-place.ts's placeInView, which
+  // Each landing on the turn. The landing goes through packages/design/src/shell/readers-place.ts's placeInView, which
   // measures the browser's own `scrollIntoView({ block: "center" })` and scrolls the page by
   // (0, dy). happy-dom lays nothing out, so the turn is laid out 2,000 px down the page and
   // 100 px tall, the page's placing port is the window (`document.documentElement.clientHeight`,
@@ -5645,7 +5645,7 @@ function drawAtAddress(path: string, events: readonly DispatchEvent[] = [claim(1
   });
   const landed: Element[] = [];
   // A landing is the page placing an entry in view through the call that records it as the page's
-  // own move (`placeInView`, `readers-place.ts`), or a box of its own scrolling a row in; happy-dom
+  // own move (`placeInView`, `packages/design/src/shell/readers-place.ts`), or a box of its own scrolling a row in; happy-dom
   // lays nothing out, so each is only noted.
   const intoView = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
     this: Element

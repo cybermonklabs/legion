@@ -682,7 +682,7 @@ function RepositoryBox({
                   // Details, and closes nothing around it. On a phone the box sits in Details, a
                   // sheet that closes on Escape through the key registry's dialog binding
                   // (`useDialog`), which takes a press inside a field and passes over one already
-                  // `defaultPrevented` (`keymap.ts`); unmarked, one Escape would close the box and
+                  // `defaultPrevented` (`packages/design/src/shell/keymap.ts`); unmarked, one Escape would close the box and
                   // the whole sheet with it, and a press stopped here reaches no listener above
                   // the place either. The focus the box or the control held goes back to the
                   // row's text as it takes the box's place (`focusHeld`). While the text is drawn

@@ -34,7 +34,7 @@ Each `web/src/` path in this section is under `packages/dispatch`.
 
 - `packages/design/tests/testing/act-warnings.test.ts` runs five fixtures of the act rule, `packages/design/tests/testing/act-rule*.fixture.tsx`, under the design package's preload.
   Four draw React's act messages.
-  `act-rule-quiet-restore.fixture.tsx` proves that the preload puts back a spy of `quietConsoleError()` that a row leaves in place.
-  `web/src/__tests__/act-rule-preload.test.ts` runs the package's `act-rule.fixture.tsx` under Dispatch's preload, which fails its row as the package's preload does.
+  `packages/design/tests/testing/act-rule-quiet-restore.fixture.tsx` proves that the preload puts back a spy of `quietConsoleError()` that a row leaves in place.
+  `web/src/__tests__/act-rule-preload.test.ts` runs `packages/design/tests/testing/act-rule.fixture.tsx` under Dispatch's preload, which fails its row as the package's preload does.
   `web/src/__tests__/act-warnings.final-hook.test.ts` runs `web/src/__tests__/act-rule-final-hook.fixture.tsx`, which stays in Dispatch because it imports Dispatch's modules.
   It proves that a row that the network report and the act check both fail fails with one report naming both, and that every reset and restore of the preload still runs after it, so the next row starts with nothing that row left.

@@ -417,7 +417,7 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
       // the browser's scroll anchoring then kept the pager where it was, so each measure grew the
       // box by the last one's growth, without end (the Priorities page's fault lists at 1600x1000,
       // scrolled to its end before the resize). The scroll offset is read through
-      // `readers-place.ts`, against whatever scrolls the pager, or the box where there is none.
+      // `shell/readers-place.ts`, against whatever scrolls the pager, or the box where there is none.
       const pager = pagerRef.current;
       const foot =
         (pager?.getBoundingClientRect().bottom ?? bounds.bottom) +

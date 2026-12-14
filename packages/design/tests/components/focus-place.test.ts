@@ -383,7 +383,7 @@ test("a component's hand-off lands on a control partly in sight and scrolls it t
     );
     belongs[named] = [
       { move: "focus", of: "One", options: { preventScroll: true } },
-      // The scroll goes through readers-place.ts's placeInView, which measures the browser's own
+      // The scroll goes through shell/readers-place.ts's placeInView, which measures the browser's own
       // `scrollIntoView({ block: "nearest" })` and scrolls the page by (0, dy).
       { how: "scrollBy", move: "scroll", of: "the page", with: [0, edge === "top" ? -20 : 20] },
     ];
@@ -459,7 +459,7 @@ test("a landing a later layout effect of its commit scrolls back partly out of s
   ] as const) {
     const page = { y: 1_000 };
     // A scroll of the page moves the window by as much. The landing's goes through
-    // readers-place.ts's placeInView, which measures the browser's own
+    // shell/readers-place.ts's placeInView, which measures the browser's own
     // `scrollIntoView({ block: "nearest" })` and scrolls the page by (0, dy).
     let scrolled = false;
     const stopWatching = watchScrolls(({ element, how, with: args }) => {
@@ -1580,7 +1580,7 @@ async function landedInBox(
   mark.getBoundingClientRect = () => new DOMRect(markLeft, markTop, 13, 13);
   box.append(head, mark);
   document.body.append(box);
-  // The landing moves the box through readers-place.ts's moveTheBox, which writes the box's
+  // The landing moves the box through shell/readers-place.ts's moveTheBox, which writes the box's
   // `scrollTop` down and its `scrollLeft` across: each moves the checkbox by as much.
   const boxMoves: ScrollToOptions[] = [];
   let boxTop = 0;
@@ -1716,7 +1716,7 @@ function shownAboveFoot(
   } else {
     document.body.append(mark, foot);
   }
-  // The landing moves through readers-place.ts's moveTheBox, which writes a box's `scrollTop`
+  // The landing moves through shell/readers-place.ts's moveTheBox, which writes a box's `scrollTop`
   // and scrolls the window by (across, down): each moves the checkbox by as much.
   const boxMoves: ScrollToOptions[] = [];
   let boxTop = 0;

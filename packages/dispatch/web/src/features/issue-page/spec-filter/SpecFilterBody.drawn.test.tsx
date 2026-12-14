@@ -2428,7 +2428,7 @@ test("a statement or a cell a key moves the focus to is scrolled down from under
     issueTree([statement("r1"), statement("r2"), decisionNode("d1")]),
     [decision({ block_id: "d1", kind: "agent", links: [shaped(statementRef("r2"))] })]
   );
-  // The move goes through readers-place.ts's moveTheScroll, which scrolls the page by (0, dy):
+  // The move goes through packages/design/src/shell/readers-place.ts's moveTheScroll, which scrolls the page by (0, dy):
   // each call's dy.
   const scrolledBy = (): unknown[] => scrolls.mock.calls.map((call): unknown => call[1]);
   try {
@@ -2464,7 +2464,7 @@ function layOutPage(
     if (this.hasAttribute("data-spec-head")) return new DOMRect(0, 0, 1000, 31);
     return boxOf(this) ?? new DOMRect(0, 200, 600, 48);
   });
-  // The move goes through readers-place.ts's moveTheScroll, which scrolls the page by (0, dy).
+  // The move goes through packages/design/src/shell/readers-place.ts's moveTheScroll, which scrolls the page by (0, dy).
   const scrolls = spyOn(window, "scrollBy").mockImplementation(
     (_x?: number | ScrollToOptions, y?: number) => {
       if (typeof y === "number") scroll?.(y);

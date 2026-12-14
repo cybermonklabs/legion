@@ -290,7 +290,7 @@ function rowsBelowSight(page: Page): Promise<string[]> {
 
 /** How far the rows from `first` to the row before `after` let the rows below them move up once
  *  they have gone: from the first one's top to the top of `after`, the gaps between them
- *  included, as the list's anchor frees it (`spaceTaken`, `ViewportAnchor.tsx`). */
+ *  included, as the list's anchor frees it (`spaceTaken`, `packages/design/src/shell/ViewportAnchor.tsx`). */
 function spaceOf(page: Page, first: string, after: string): Promise<number> {
   return inboxList(page).evaluate(
     (list, ids) => {

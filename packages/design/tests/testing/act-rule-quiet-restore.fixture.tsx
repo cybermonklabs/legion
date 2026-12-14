@@ -1,4 +1,4 @@
-// The rows `act-warnings.test.ts` runs in a child `bun test` of its own to prove that `setup.ts`
+// The rows `act-warnings.test.ts` runs in a child `bun test` of its own to prove that `tests/preload/setup.ts`
 // puts back a spy of `quietConsoleError` that a row leaves in place, by each of its two restores:
 // the `afterEach` beside its clock restore, after a row that throws and, since it runs before the
 // act check, after a row whose act message makes that check throw; and the `beforeEach` of its act

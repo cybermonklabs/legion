@@ -830,7 +830,7 @@ test("the header keeps the primary document's chip when no gated step reviews it
   }
 });
 
-// The page's typeface holds only the characters of `subset.sh`'s UNICODES, which the face's
+// The page's typeface holds only the characters of `packages/design/fonts/inter/subset.sh`'s UNICODES, which the face's
 // `unicode-range` in styles.css repeats: a character outside them is drawn in a face of the
 // reader's own machine, at that face's width, so the header draws such a shape as an inline svg -
 // the navigation's three strokes, the actions' three dots, the status's shape. Of the status's

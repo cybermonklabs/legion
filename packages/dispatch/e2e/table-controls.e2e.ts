@@ -5616,7 +5616,7 @@ test("the Inbox's Type list draws no count for any type while the thread read is
 // leaves it held with no epic staged (`ariaDisabled={busy || epic === ""}`,
 // features/project/issues-table-page.tsx:394-397). Then bob closes or reopens the marked issues,
 // and his live update takes them off the view and empties the selection bar while Move holds the
-// focus. That going is not the reader's, so the bar hands the focus nowhere (SelectionBar.tsx,
+// focus. That going is not the reader's, so the bar hands the focus nowhere (packages/design/src/components/SelectionBar.tsx,
 // "Nor does a going the reader did not cause ... leaves the focus on the body").
 // - The Move refused (400) for two open issues: at 683f1fdf the focus stays on the body in
 //   Chromium, Firefox and WebKit at 1440 and 390; at ae48d8a1 it lands on a row's checkbox
@@ -7225,7 +7225,7 @@ test("Take out of epic with the row now at the place of the row marked last cut 
    *  part. By the architect's ruling w12 of 2026-11-27 11:1xZ (open-items.md), a landing that
    *  scrolls a box brings its control below the larger of the sticky head's bottom and the box's
    *  own top edge plus its border and its computed scroll-padding-top (main's 64 px in
-   *  DataTable.tsx, #3709), the place the browser's own j/k focus scroll keeps; the window's
+   *  packages/design/src/components/DataTable.tsx, #3709), the place the browser's own j/k focus scroll keeps; the window's
    *  scroll padding is never read. */
   const landingOn = (key: string, edge: "bottom" | "header") =>
     page.evaluate(

@@ -7,7 +7,7 @@ import { refocusWhenSettled } from "./refocus-when-settled";
  * Scrolls `container` so `element` sits at its top. A container already showing it there is not
  * moved, the two rect tops being equal.
  *
- * The move goes through `moveTheBox` (`readers-place.ts`), which records where it left the
+ * The move goes through `moveTheBox` (`packages/design/src/shell/readers-place.ts`), which records where it left the
  * container: this is the page placing a document it is drawing, so a landing correction
  * watching the same box reads the scroll as the page's own place-keeping rather than as the
  * reader taking the box over (`refocus-when-settled.ts`), and the correction goes on.
@@ -55,7 +55,7 @@ export function cancelBlockScroll(): void {
  * as its hosted cards, pictures and fonts draw above the block. The re-run reads the block
  * afresh, so a node view redrawn in between is found again, and it is dropped if the block has
  * gone, if the focus moves, or if the reader has done something that moves them, by the table
- * of the reader's inputs (`movesTheReader`, `readers-scroll.ts`): a wheel, a finger that moves,
+ * of the reader's inputs (`movesTheReader`, `packages/design/src/shell/readers-scroll.ts`): a wheel, a finger that moves,
  * a press that has begun to scroll, a key that scrolls or moves the focus. A letter typed into a
  * field, a modifier, a copy, or a press or a finger that has gone down and not moved leaves it
  * running; so does a scroll of the container that only the page's own place-keeping or the

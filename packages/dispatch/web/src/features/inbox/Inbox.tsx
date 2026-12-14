@@ -2084,7 +2084,7 @@ function InboxBody({
    *  wrapper's `onBlur` reads the focus leaving for the body and drops the record, and Escape
    *  then goes to the row of the question the column shows. A control held under the reader's
    *  press while its write is out - the head's Assign to me and Snooze, a thread's Reply and its
-   *  box - is never disabled: it is held by `aria-disabled` (`held-press.ts`), the box read-only
+   *  box - is never disabled: it is held by `aria-disabled` (`packages/design/src/components/held-press.ts`), the box read-only
    *  as well, so it keeps the focus, and the record stands. */
   const paneReturn = useRef<string | null>(null);
   /** The question the column was showing when this component last looked, which is how the
@@ -3058,7 +3058,7 @@ function InboxBody({
     },
     {
       // The box is one key away from anywhere on the page, and `f` is not `inEditable`: inside
-      // the box itself a `search` input takes typed text (`keymap.ts`'s `TEXT_INPUT_TYPES`), so
+      // the box itself a `search` input takes typed text (`packages/design/src/shell/keymap.ts`'s `TEXT_INPUT_TYPES`), so
       // the registry passes the key through and the reader types an `f` rather than re-focusing
       // what they are already in. A reading view below 1280 px hides the box with the list. On a
       // phone the bar draws the box only while it is open, and `f` opens it once the Inbox has

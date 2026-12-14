@@ -192,7 +192,7 @@ test("the Collaborators tab says when Legion's record could not be read, and whe
 });
 
 // A collaborator's row is an `<li>` that carries no row marker: it is a row of its list by its
-// element alone (`row-marker.ts`'s `ROW_SELECTOR`). A refetch that takes the row holding the focus
+// element alone (`packages/design/src/components/row-marker.ts`'s `ROW_SELECTOR`). A refetch that takes the row holding the focus
 // away - a session the server no longer lists for the issue - is a loss the reader did not cause,
 // so with the tab in the page's main content, as the shell draws it, the focus goes into no other
 // row of the list and nothing scrolls: the reader's next key opens no conversation they did not

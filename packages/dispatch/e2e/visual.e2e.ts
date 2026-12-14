@@ -388,7 +388,7 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
       //   that a layout that reads the viewport's height draws at the grown height, as no phone
       //   draws it: the review sheet fixed to the viewport's bottom stands at the page's foot.
       // - The page's height follows its viewport's and never holds: the issues table takes all
-      //   the room the window leaves under its pager (`table-layout.ts`, `boxHeightNow`), so the
+      //   the room the window leaves under its pager (`packages/design/src/components/table-layout.ts`, `boxHeightNow`), so the
       //   `priority` page stays taller than its viewport. The viewport stays the phone's, and the
       //   page is shot one screen at a time down its height, the last screen aligned to its foot,
       //   each with its own baseline, `<route>-<scheme>-<n>.png`. The page keeps the layout a

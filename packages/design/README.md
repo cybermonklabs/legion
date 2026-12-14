@@ -156,7 +156,7 @@ export const DISPATCH_DESIGN_CONFIG: DesignConfig = {
 };
 ```
 
-Its app (`web/src/main.tsx`) and its unit tests' preload (`web/src/__tests__/setup.ts`) each call `configureDesign(DISPATCH_DESIGN_CONFIG)`.
+Its app (`packages/dispatch/web/src/main.tsx`) and its unit tests' preload (`packages/dispatch/web/src/__tests__/setup.ts`) each call `configureDesign(DISPATCH_DESIGN_CONFIG)`.
 
 ## Keymap scopes
 
@@ -187,7 +187,7 @@ A unit test builds a registry of its own with `createKeymap`.
 `SurfaceLooks` has one member for each of the seven controls that read it: `chip`, `copyButton`, `multiSelect`, `pill`, `refusableButton`, `searchBox` and `splitButton`, each holding class strings.
 Under the provider, those controls draw with the host's class strings, keep full values visible and draw no pointer tooltip (`useTooltips()` is `false`).
 Without a provider, they draw with their own classes and may carry tooltips.
-Dispatch builds its value in `packages/dispatch/web/src/features/issue-page/page-looks.ts`, and `features/issue-page/NoTooltips.tsx` mounts the provider with it.
+Dispatch builds its value in `packages/dispatch/web/src/features/issue-page/page-looks.ts`, and `packages/dispatch/web/src/features/issue-page/NoTooltips.tsx` mounts the provider with it.
 
 ## Focus and scroll
 

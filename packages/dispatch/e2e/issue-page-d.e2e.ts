@@ -928,7 +928,7 @@ test("below 1024 px Outline pressed while the view chooser's menu is open opens 
 // `menuitemradio` buttons. The choices are radios now, and a radio that is already checked takes
 // Space as no change, for which Firefox sends the press's click and Chromium and WebKit send none.
 // The menu's own Space handler overrides that: it prevents the key's default and presses the
-// choice in every engine (`DisplayMenu.tsx`). The row runs in Firefox and WebKit, by the view
+// choice in every engine (`packages/design/src/components/DisplayMenu.tsx`). The row runs in Firefox and WebKit, by the view
 // chooser's clause of each of those projects (e2e/README.md, "The Playwright configuration"),
 // because the engines differ in that click: Firefox sends one, which the handler must stop, and
 // WebKit sends none, so there the handler's own press must close the menu.

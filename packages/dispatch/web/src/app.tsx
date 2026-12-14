@@ -398,7 +398,7 @@ function NavigationContents({
           </button>
         ) : null}
       </div>
-      {/* `$mod+k` is Cmd+K on a Mac and Ctrl+K elsewhere (`keymap.ts`'s `matchesCombo`), so the
+      {/* `$mod+k` is Cmd+K on a Mac and Ctrl+K elsewhere (`packages/design/src/shell/keymap.ts`'s `matchesCombo`), so the
           button names only the key that opens the palette on this platform. */}
       <RailButton
         ariaKeyshortcuts={MOD_KEY_LABEL === "⌘" ? "Meta+K" : "Control+K"}

@@ -23,7 +23,7 @@ export interface WatchedScroll {
  * Tells `note` of every scroll the page is asked for, in order, until what it answers is run: of
  * the page itself, by `window.scrollBy` or `window.scrollTo` - which the page's own scrolls move
  * it by (`@legion/design/shell/readers-place`) - and of an element, by its own `scrollBy` or
- * `scrollTo`, a write of its `scrollTop` or its `scrollLeft` - which `readers-place.ts`'s
+ * `scrollTo`, a write of its `scrollTop` or its `scrollLeft` - which `shell/readers-place.ts`'s
  * `moveTheBox` makes, down and across - or a scroll into view. A call is only noted, as happy-dom
  * scrolls nothing; a write of either is made as well. A write to an element that holds a
  * `scrollTop` or a `scrollLeft` of its own, as `layOutPanel` gives a panel and `layOutScrollBox`
@@ -109,7 +109,7 @@ const WINDOW_SCROLL_END_MS = 150;
 
 /** Waits, inside `act`, past the end a windowed table marks after its box's last scroll event.
  *  That end is a state update of the table's own on a timer, which can fire outside `act` while
- *  the row reads on or before its cleanup, and React reports it: `DataTable.test.tsx`'s
+ *  the row reads on or before its cleanup, and React reports it: `tests/components/DataTable.test.tsx`'s
  *  screen-reader row failed so once in a loaded run of 3,553 rows ("update outside act in
  *  Deploys"), and fails so every time with a 300 ms pause after its scroll. A row that scrolls a
  *  windowed table's box calls this right after its last scroll, so the end lands inside `act`

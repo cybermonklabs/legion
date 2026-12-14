@@ -1997,7 +1997,7 @@ test("a comment on a statement sent again from a box mounted over its refused se
   expect(again.writer().landing).toBeUndefined();
   await waitFor(() => expect(focusedRowId()).toBe("spec#b-r1"));
   // Scrolled until the row's bottom clears the box at the foot (`bringOnScreen`), as the page's
-  // own move (`readers-place.ts`'s `moveTheBox`).
+  // own move (`packages/design/src/shell/readers-place.ts`'s `moveTheBox`).
   const floor = window.innerHeight - (Number.parseFloat(footHeight()) || 0);
   expect(scrolled).toHaveBeenCalledWith(0, 2024 - floor + 8);
 });

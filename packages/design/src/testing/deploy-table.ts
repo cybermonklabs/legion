@@ -1,6 +1,6 @@
 /**
  * The words of a table whose rows are deploys, not issues, which the shared table's unit rows
- * draw (`DataTable.test.tsx`, `ColumnFilter.test.tsx`, `Pager.test.tsx`): the core and its
+ * draw (`tests/components/DataTable.test.tsx`, `tests/components/ColumnFilter.test.tsx`, `tests/components/Pager.test.tsx`): the core and its
  * controls know nothing of what their rows are, so each reads its words from its caller.
  */
 import type { DataTableNames, RowNoun } from "../components/DataTable";

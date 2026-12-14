@@ -291,7 +291,7 @@ afterEach(() => setDispatchOrigins([]));
 // so this reset needs no place relative to the clock restore below.
 afterEach(resetTimestampTick);
 // What a page records about itself outlives the test that drew the page, and is that test's
-// alone: where the page's own place-keeping last left the window (`readers-place.ts`), which a
+// alone: where the page's own place-keeping last left the window (`packages/design/src/shell/readers-place.ts`), which a
 // row whose own scroll puts the window there would read as the page's. Each record that a part of
 // the page holds only while it is mounted - the reader's scroll and press - is let go by that part
 // as it unmounts, and needs nothing here.

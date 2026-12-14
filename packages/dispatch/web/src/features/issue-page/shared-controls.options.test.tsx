@@ -2020,7 +2020,7 @@ test("outside NoTooltips an explicit component set makes no architecture read", 
  * Stands for Details on a phone around the controls it draws: a sheet of `useDialog` under the
  * application's key registry (`KeymapProvider`), whose Escape is the registry's dialog binding.
  * That binding takes a press inside a field (`inEditable`) and passes over one a handler already
- * marked `defaultPrevented` (`keymap.ts`), which is how a control's own Escape keeps the sheet
+ * marked `defaultPrevented` (`packages/design/src/shell/keymap.ts`), which is how a control's own Escape keeps the sheet
  * open. The sheet stays drawn: `onClose` is told of each press that would have closed it.
  */
 function EscapeSheet({

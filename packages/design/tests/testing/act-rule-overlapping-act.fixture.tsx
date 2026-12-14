@@ -1,5 +1,5 @@
 // The row `act-warnings.test.ts` runs in a child `bun test` of its own to prove the act rule of
-// `setup.ts` against React's "overlapping act() calls" message. The file's name matches no test
+// `tests/preload/setup.ts` against React's "overlapping act() calls" message. The file's name matches no test
 // pattern, so the suite never runs it. It is a file and a process of its own because the overlap
 // leaves react@19.2.8's act scope depth, which it keeps per process, one above where it started
 // (`react.development.js`, `popActScope` sets it back to the depth each act began at, in the
