@@ -339,7 +339,7 @@ export const ownerCommentsQuery = (owner: ListOwner | undefined) =>
         try {
           return (await later()) as CommentWithTrees[];
         } catch {
-          // The landing's body broke off before the list: the route answers it.
+          // The list did not come whole from the landing's body: the route answers it.
         }
       }
       return "issue" in owner
