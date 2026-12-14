@@ -1091,30 +1091,33 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 	// project, so a deadlock seeded beside the trees above would be no deadlock at all.
 	const deadAwaiting, deadParent, deadChild = "LEGION-800", "LEGION-810", "LEGION-811"
 	// deadlockedProject seeds one such project and the admission that reads it: a root waiting
-	// on a person, holding a slot the first wait silences, and a root at admitted with one open
-	// Dispatch child under it. The cap is exactly the two slots they hold. designed says whether
-	// the parent's design is complete. Where it is not, the parent is its architect writing the
-	// design, which keeps its row through any wait (blockers.waitsOf), and the child waits in the
-	// line for a slot (the cap's own hold): every slot of the project is held and none is free,
-	// which is the deadlock. Where it is, the parent's own first phase waits for the child
-	// (children_first), and a started issue that waits on another issue gives its row back
-	// (releaseSlotsForWaits): the pass frees a slot before the measure and the child, standing in
-	// the line holding none, takes it on that same pass, so that project is no deadlock under the
-	// composed rule, which is the case the liveness clause's free-slot term answers. architect is
-	// the state of the parent's architect claim, which is the one fact the control changes. t is
-	// the subtest's own, so the database it opens is closed with that subtest and a premise it
-	// refuses is refused there rather than in the test that owns neither.
-	deadlockedProject := func(t *testing.T, architect supervise.ClaimState, designed bool) (*pgxpool.Pool, *Admission) {
+	// on a person, holding a slot the first wait silences, and a second root with one open
+	// Dispatch child under it. The cap is exactly the two slots they hold. onChild says what the
+	// second root waits on. Where it is false, that root waits on a person too, holding its row
+	// through the wait (blockers.waitsOf), and the daemon keeps its child out of the line
+	// (root_awaiting_person): every slot of the project is held by a root only a person moves,
+	// nothing stands in the line to take a slot, and none is free, which is the deadlock. Where it
+	// is true, the root stands at admitted with its design complete and its own first phase waits
+	// for the child (children_first), and a started issue that waits on another issue gives its
+	// row back (releaseSlotsForWaits): the pass frees a slot before the measure and the child,
+	// standing in the line holding none, takes it on that same pass, so that project is no
+	// deadlock under the composed rule, which is the case the liveness clause's free-slot term
+	// answers. architect is the state of the second root's architect claim, which is the one fact
+	// the control changes. t is the subtest's own, so the database it opens is closed with that
+	// subtest and a premise it refuses is refused there rather than in the test that owns neither.
+	deadlockedProject := func(t *testing.T, architect supervise.ClaimState, onChild bool) (*pgxpool.Pool, *Admission) {
 		t.Helper()
 		deadPool := migratedPool(t)
 		registerController(t, deadPool)
 		deadAdmission := quiet(t, 2)
 		deadAdmission.UseStalledTreeNotice(bound)
 		seedQuietRoot(t, deadPool, deadAwaiting, "A", phase.AwaitingPerson)
-		seedQuietRoot(t, deadPool, deadParent, "B", phase.Admitted)
-		if designed {
-			seedDesign(t, deadPool, deadParent, reviewedAt)
+		parentStands := phase.AwaitingPerson
+		if onChild {
+			parentStands = phase.Admitted
 		}
+		seedQuietRoot(t, deadPool, deadParent, "B", parentStands)
+		seedDesign(t, deadPool, deadParent, reviewedAt)
 		seedQuietChild(t, deadPool, deadParent, deadChild, "B1", phase.Admitted, "todo")
 		seedMirror(t, deadPool, deadParent, "in_progress")
 		seedMirrorChild(t, deadPool, deadChild, "todo", deadParent)
@@ -1123,9 +1126,8 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		seedClaim(t, deadRecords, deadParent, deadParent, claim.RoleArchitect, architect)
 
 		// The project's own premise, read from the facts its pass judges from before any pass
-		// runs: both slots of the project are held, each by one of its roots, and the child waits
-		// in the line. Without this, a project named for some other reason would read here as a
-		// deadlock and prove nothing.
+		// runs: both slots of the project are held, each by one of its roots. Without this, a
+		// project named for some other reason would read here as a deadlock and prove nothing.
 		deadFacts, deadSlots := passFacts(t, deadPool)
 		if !issue(t, deadPool, deadAwaiting).AwaitingPerson() {
 			t.Fatalf("%s does not wait on a person: the premise is that every slot holder of this project waits by design", deadAwaiting)
@@ -1139,11 +1141,23 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		if len(deadSlots) != 2 {
 			t.Fatalf("the project holds %#v, want one slot for each of its two roots: the cap is full", deadSlots)
 		}
-		if _, waits := deadFacts.ChildWaits[deadParent]; waits != designed {
-			t.Fatalf("%s waits for a child of its own %t, want %t: the pass's own facts hold %v", deadParent, waits, designed, deadFacts.ChildWaits)
+		if onChild {
+			if _, waits := deadFacts.ChildWaits[deadParent]; !waits {
+				t.Fatalf("%s waits for no child of its own: the pass's own facts hold %v", deadParent, deadFacts.ChildWaits)
+			}
+			if got, want := waitingLine(t, deadPool, testProject), []string{deadChild}; !reflect.DeepEqual(got, want) {
+				t.Fatalf("the waiting line of the project is %v, want %v: the child waits for a slot", got, want)
+			}
+			return deadPool, deadAdmission
 		}
-		if got, want := waitingLine(t, deadPool, testProject), []string{deadChild}; !reflect.DeepEqual(got, want) {
-			t.Fatalf("the waiting line of the project is %v, want %v: the child waits for a slot", got, want)
+		if !issue(t, deadPool, deadParent).AwaitingPerson() {
+			t.Fatalf("%s does not wait on a person: the premise is that every slot holder of this project waits by design", deadParent)
+		}
+		if got := passWords(t, deadPool, deadFacts, deadSlots)[deadChild]; got != record.HeldRootAwaitingPerson {
+			t.Fatalf("the line leaves %s behind for %q, want %q: its root's wait on a person is what holds it", deadChild, got, record.HeldRootAwaitingPerson)
+		}
+		if got := waitingLine(t, deadPool, testProject); len(got) != 0 {
+			t.Fatalf("the waiting line of the project is %v, want it empty: a free slot would have an issue to take it", got)
 		}
 		return deadPool, deadAdmission
 	}
@@ -1165,7 +1179,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 			{issue: deadAwaiting, reason: deadAwaiting + " has stopped. " + stillness + "\n" + deadAwaiting +
 				" is in awaiting_person. No role works this phase. The record holds no pull request." + decide},
 			{issue: deadParent, reason: deadParent + " has stopped. " + stillness + "\n" + deadParent +
-				" is in admitted. No role works this phase. The record holds no pull request.\n" + deadChild +
+				" is in awaiting_person. No role works this phase. The record holds no pull request.\n" + deadChild +
 				" is in admitted. No role works this phase. The record holds no pull request." + decide},
 		}
 		if got := stalledNotices(t, deadPool); !reflect.DeepEqual(got, wantDeadlocked) {
@@ -1174,10 +1188,10 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		}
 	})
 
-	// 16. The control, which must stay silent: the same project with the parent's architect at
-	// work. That agent will give its slot back when it is done, so the project's line can still
-	// move and the six waits silence what they are there to silence — neither the tree waiting
-	// on a person nor the tree whose architect is working is told.
+	// 16. The control, which must stay silent: the same project with the second root's architect
+	// at work. That agent can move its tree when it is done, so the project's line can still move
+	// and the waits silence what they are there to silence — neither tree waiting on a person is
+	// told.
 	t.Run("line-moving", func(t *testing.T) {
 		livePool, liveAdmission := deadlockedProject(t, supervise.StateWorking, false)
 		liveSettled := settleMovements(t, livePool, deadAwaiting, deadParent, deadChild)
@@ -1190,14 +1204,14 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		}
 	})
 
-	// 16a. The same two trees with the parent's design complete: the parent's own first phase
-	// waits for its open child, and a started issue that waits on another issue gives its row
-	// back (releaseSlotsForWaits) on the pass, before the measure. Every claim is idle and every
-	// remaining slot holder waits by design, so the claim term and the slot term both fail, but
-	// a slot now stands free and the child in the line waits on nothing, so the promotion that
-	// follows the measure starts it on that same pass: the line moves, the free-slot term says
-	// so, and neither tree is told. Without that term this project read as a deadlock on the very
-	// pass that promotes one of its issues.
+	// 16a. The same two trees with the second root at admitted and its design complete: its own
+	// first phase waits for its open child, and a started issue that waits on another issue gives
+	// its row back (releaseSlotsForWaits) on the pass, before the measure. Every claim is idle
+	// and every remaining slot holder waits by design, so the claim term and the slot term both
+	// fail, but a slot now stands free and the child in the line waits on nothing, so the
+	// promotion that follows the measure starts it on that same pass: the line moves, the
+	// free-slot term says so, and neither tree is told. Without that term this project read as a
+	// deadlock on the very pass that promotes one of its issues.
 	t.Run("released-slot-moves-the-line", func(t *testing.T) {
 		freePool, freeAdmission := deadlockedProject(t, supervise.StateIdle, true)
 		freeSettled := settleMovements(t, freePool, deadAwaiting, deadParent, deadChild)
