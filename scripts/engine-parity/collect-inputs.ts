@@ -5,7 +5,7 @@ import { parseArgs } from "node:util";
 import { attentionCases } from "./attention-corpus.ts";
 import type { JSONNode } from "./engine.ts";
 import { jsonlWriter, records } from "./jsonl.ts";
-import { goStringLiterals, jsonInputs, tsStringLiterals } from "./literals.ts";
+import { goStringLiterals, jsonInputs, jsonValues, tsStringLiterals } from "./literals.ts";
 import { firstSetTrees, linkTrees, twoMarkTrees } from "./probe-trees.ts";
 import { REQUIRED_TEXTS, requiredTrees } from "./required-inputs.ts";
 import { slashInputs } from "./slash-inputs.ts";
@@ -342,7 +342,7 @@ function collectTests(put: (input: Input) => void) {
         putTexts(`tests:go:${path}`, goStringLiterals(text));
       } else if (path.endsWith(".json")) {
         const source = `tests:json:${path}`;
-        const { texts, trees } = jsonInputs(JSON.parse(text));
+        const { texts, trees } = jsonInputs(jsonValues(text, join(directory, path)));
         putTexts(source, texts);
         for (const [index, tree] of trees.entries()) {
           put({ id: `${source}#${tag}tree${index}`, source, tree });

@@ -60,6 +60,55 @@ test("the tests set unions head and base files, including removed engine answers
   }
 });
 
+test("a JSON test source is read value by value, and one that is not JSON fails naming its path", () => {
+  const scratch = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "parity-inputs-test."));
+  try {
+    const head = join(scratch, "head");
+    const base = join(scratch, "base");
+    const out = join(scratch, "out");
+    for (const directory of [head, base, out]) mkdirSync(directory);
+    // `gh api --paginate` writes one JSON value per page into one file, which Go's json.Decoder reads.
+    writeFileSync(join(base, "runs.json"), '{"title":"first page"}\n{"title":"second {page]"}\n');
+    const patterns = join(scratch, "sources.txt");
+    writeFileSync(patterns, "*.json\n");
+    const collect = () =>
+      Bun.spawnSync(
+        [
+          "bun",
+          join(import.meta.dir, "collect-inputs.ts"),
+          "--root",
+          head,
+          "--base-root",
+          base,
+          "--out",
+          out,
+          "--sets",
+          "tests",
+          "--test-sources",
+          patterns,
+        ],
+        { stdout: "pipe", stderr: "pipe" }
+      );
+    const read = collect();
+    expect(read.exitCode).toBe(0);
+    const texts = readFileSync(join(out, "tests.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => {
+        const input: unknown = JSON.parse(line);
+        return input !== null && typeof input === "object" && "md" in input ? input.md : undefined;
+      });
+    expect(texts).toEqual(["first page", "second {page]"]);
+
+    writeFileSync(join(head, "broken.json"), '{"title":"cut off"');
+    const refused = collect();
+    expect(refused.exitCode).not.toBe(0);
+    expect(refused.stderr.toString()).toContain(join(head, "broken.json"));
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
 test("inventories retain every address probe, attention projection and inherited refusal", () => {
   const scratch = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "parity-archive-test."));
   try {

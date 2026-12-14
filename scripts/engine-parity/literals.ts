@@ -163,3 +163,54 @@ export function jsonInputs(value: unknown): { texts: string[]; trees: JSONNode[]
   walk(value);
   return { texts, trees };
 }
+
+/**
+ * The JSON values of a file, one after another, as Go's json.Decoder reads them:
+ * `gh api --paginate` writes one value per page into a single file.
+ */
+export function jsonValues(text: string, name: string): unknown[] {
+  const values: unknown[] = [];
+  for (let start = jsonSpaceEnd(text, 0); start < text.length; ) {
+    const end = jsonValueEnd(text, start);
+    try {
+      values.push(JSON.parse(text.slice(start, end)));
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new Error(`${name}: the value at character ${start} is not JSON: ${reason}`);
+    }
+    start = jsonSpaceEnd(text, end);
+  }
+  return values;
+}
+
+function isJSONSpace(code: number): boolean {
+  return code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d;
+}
+
+function jsonSpaceEnd(text: string, from: number): number {
+  let at = from;
+  while (at < text.length && isJSONSpace(text.charCodeAt(at))) at++;
+  return at;
+}
+
+/** Where the value that starts at `start` ends: past its closing bracket or quote, else at the next space. */
+function jsonValueEnd(text: string, start: number): number {
+  let depth = 0;
+  let inString = false;
+  for (let at = start; at < text.length; at++) {
+    const c = text[at];
+    if (inString) {
+      if (c === "\\") at++;
+      else if (c === '"') {
+        inString = false;
+        if (depth === 0) return at + 1;
+      }
+    } else if (c === '"') inString = true;
+    else if (c === "{" || c === "[") depth++;
+    else if (c === "}" || c === "]") {
+      depth--;
+      if (depth <= 0) return at + 1;
+    } else if (depth === 0 && isJSONSpace(text.charCodeAt(at))) return at;
+  }
+  return text.length;
+}
