@@ -83,12 +83,27 @@ func (i *instant) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// event is one close, reopen, merge or base change of a pull request's timeline.
+// event is one close, reopen, merge or base change of a pull request's timeline. GitHub records a
+// person's base change as a BaseRefChangedEvent and its own retarget, when it deletes the base
+// branch, as an AutomaticBaseChangeSucceededEvent with other field names.
 type event struct {
 	Typename        string  `json:"__typename"`
 	CreatedAt       instant `json:"createdAt"`
 	PreviousRefName string  `json:"previousRefName"`
 	CurrentRefName  string  `json:"currentRefName"`
+	OldBase         string  `json:"oldBase"`
+	NewBase         string  `json:"newBase"`
+}
+
+// baseChange is the base an event moves the pull request from and to, if it changes the base.
+func (e event) baseChange() (from, to string, ok bool) {
+	switch e.Typename {
+	case "BaseRefChangedEvent":
+		return e.PreviousRefName, e.CurrentRefName, true
+	case "AutomaticBaseChangeSucceededEvent":
+		return e.OldBase, e.NewBase, true
+	}
+	return "", "", false
 }
 
 // history is one pull request of concurrency.json.
@@ -242,7 +257,8 @@ func mainIntervals(pr history) ([]span, error) {
 		switch e.Typename {
 		case "ClosedEvent", "MergedEvent", "ReopenedEvent":
 			lifecycle = append(lifecycle, e)
-		case "BaseRefChangedEvent":
+		}
+		if _, _, ok := e.baseChange(); ok {
 			changes = append(changes, e)
 		}
 	}
@@ -252,7 +268,7 @@ func mainIntervals(pr history) ([]span, error) {
 	}
 	base := pr.BaseRefName
 	if len(changes) > 0 {
-		base = changes[0].PreviousRefName
+		base, _, _ = changes[0].baseChange()
 	}
 	if base == "" {
 		return nil, fmt.Errorf("UNKNOWN: #%d has no readable base", pr.Number)
@@ -267,12 +283,13 @@ func mainIntervals(pr history) ([]span, error) {
 		if at >= windowEnd {
 			return spans, nil
 		}
-		switch e.Typename {
-		case "BaseRefChangedEvent":
-			if base != e.PreviousRefName {
+		if from, to, ok := e.baseChange(); ok {
+			if base != from {
 				return nil, fmt.Errorf("UNKNOWN: #%d has discontinuous base history", pr.Number)
 			}
-			base = e.CurrentRefName
+			base = to
+		}
+		switch e.Typename {
 		case "ClosedEvent", "MergedEvent":
 			opened = false
 		case "ReopenedEvent":
@@ -301,18 +318,18 @@ func mainPushTimes(mergedPRs []merged, histories []history) ([]float64, error) {
 		}
 		var changes []event
 		for _, e := range pr.Events {
-			if e.Typename == "BaseRefChangedEvent" {
+			if _, _, ok := e.baseChange(); ok {
 				changes = append(changes, e)
 			}
 		}
 		slices.SortStableFunc(changes, func(a, b event) int { return strings.Compare(a.CreatedAt.text, b.CreatedAt.text) })
 		base := pr.BaseRefName
 		if len(changes) > 0 {
-			base = changes[0].PreviousRefName
+			base, _, _ = changes[0].baseChange()
 		}
 		for _, e := range changes {
 			if e.CreatedAt.text <= m.MergedAt.text {
-				base = e.CurrentRefName
+				_, base, _ = e.baseChange()
 			}
 		}
 		if base == "main" {

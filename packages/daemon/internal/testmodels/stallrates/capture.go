@@ -112,9 +112,10 @@ func graphql(gh, query string, vars ...variable) (json.RawMessage, error) {
 
 const eventFields = `filteredCount pageInfo{hasNextPage endCursor} nodes{
  __typename ... on ClosedEvent{createdAt} ... on ReopenedEvent{createdAt}
- ... on MergedEvent{createdAt} ... on BaseRefChangedEvent{createdAt previousRefName currentRefName}}`
+ ... on MergedEvent{createdAt} ... on BaseRefChangedEvent{createdAt previousRefName currentRefName}
+ ... on AutomaticBaseChangeSucceededEvent{createdAt oldBase newBase}}`
 
-const eventTypes = "[CLOSED_EVENT,REOPENED_EVENT,MERGED_EVENT,BASE_REF_CHANGED_EVENT]"
+const eventTypes = "[CLOSED_EVENT,REOPENED_EVENT,MERGED_EVENT,BASE_REF_CHANGED_EVENT,AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT]"
 
 const pullRequestsQuery = `query($cursor:String){rateLimit{remaining} repository(owner:"cybermonklabs",name:"legion"){
           pullRequests(first:100,after:$cursor,orderBy:{field:CREATED_AT,direction:ASC}){

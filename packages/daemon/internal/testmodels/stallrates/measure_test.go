@@ -106,6 +106,23 @@ func TestStallRatesAGapInTheBaseHistoryAfterTheWindowIsNoUnknown(t *testing.T) {
 	}
 }
 
+// GitHub retargets a pull request whose base branch is deleted and records that as an
+// AutomaticBaseChangeSucceededEvent, not a BaseRefChangedEvent: its old base is the base the pull
+// request stood on before it, whatever the base is now.
+func TestStallRatesAnAutomaticRetargetIsABaseChange(t *testing.T) {
+	t.Parallel()
+	pr := history{Number: 6098, CreatedAt: instantOf(t, "2026-11-28T19:20:11Z"), BaseRefName: "main", Events: []event{
+		{Typename: "AutomaticBaseChangeSucceededEvent", CreatedAt: instantOf(t, "2026-11-30T22:25:09Z"), OldBase: "legion/INFRA-6371", NewBase: "main"},
+	}}
+	if spans, err := mainIntervals(pr); err != nil || len(spans) != 0 {
+		t.Fatalf("a pull request retargeted to main after the window gave %v, %v; want no interval on main and no error", spans, err)
+	}
+	pushes, err := mainPushTimes([]merged{{Number: 6098, MergedAt: instantOf(t, "2026-11-29T09:00:00Z")}}, []history{pr})
+	if err != nil || len(pushes) != 0 {
+		t.Fatalf("a merge into the base GitHub later retargeted from gave main pushes %v, %v; want none", pushes, err)
+	}
+}
+
 func TestStallRatesHalfOpenWindowExcludesItsEnd(t *testing.T) {
 	t.Parallel()
 	if inWindow(instantOf(t, endText).at) {

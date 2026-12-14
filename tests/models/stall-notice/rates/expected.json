@@ -5,18 +5,18 @@
   ],
   "merged_prs": 965,
   "legion_merged_prs": 190,
-  "main_pushes": 586,
+  "main_pushes": 593,
   "main_pushes_per_hour": {
     "n": 168,
     "median": 3.0,
     "p90": 6,
     "max": 11,
-    "sum": 586
+    "sum": 593
   },
   "main_push_gaps_minutes": {
-    "n": 585,
-    "median": 10.0,
-    "p90": 43.8167,
+    "n": 592,
+    "median": 9.825,
+    "p90": 43.4,
     "max": 176.55,
     "sum": 10006.2333
   },
@@ -42,15 +42,15 @@
     "sum": 3844
   },
   "main_concurrency": {
-    "population": 1528,
+    "population": 1530,
     "hourly": {
       "n": 168,
-      "median": 410.0,
-      "p90": 441,
-      "max": 455,
-      "sum": 68421
+      "median": 393.0,
+      "p90": 414,
+      "max": 435,
+      "sum": 65657
     },
-    "peak": 462
+    "peak": 442
   },
   "phases": {
     "sample_prs": 4,
