@@ -764,9 +764,9 @@ func (r *outbox) armBackstop(ctx context.Context, issue record.Issue, c supervis
 // architect (record.OwnerClaim), where the release left its claim released: the owner's
 // acceptance waits on it, and nothing else wakes a released owner whose acceptance's notices
 // reached no turn. Its fire tells the owner the acceptance and wakes it only where the owner is
-// silent by the rule the periodic pass reads, and arms it again otherwise (workflow's
-// ownerBackstopFired), so an owner whose report explains its wait is not woken for nothing. A
-// claim with an open resume gets none, as a worker's does not.
+// silent by the rule the periodic pass reads, and arms it again where that silence's bound ends
+// otherwise (workflow's ownerBackstopFired). A claim with an open resume gets none, as a worker's
+// does not.
 func (r *outbox) armOwnerBackstop(ctx context.Context, issue record.Issue) error {
 	owner, err := record.OwnerClaim(issue)
 	if err != nil {
