@@ -1596,7 +1596,11 @@ func startDatabaseRelay(t *testing.T, databaseURL string) *databaseRelay {
 			}
 		}
 	}
+	// The accept loop holds a count of its own from before it starts, so each Add it makes comes
+	// while the count is above zero and may run beside the cleanup's Wait (sync.WaitGroup).
+	conns.Add(1)
 	go func() {
+		defer conns.Done()
 		for {
 			client, err := listener.Accept()
 			if err != nil {
