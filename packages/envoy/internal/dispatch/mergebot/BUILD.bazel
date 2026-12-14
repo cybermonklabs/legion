@@ -19,6 +19,7 @@ go_library(
         "outcomes.go",
         "person_order_admission.go",
         "queue.go",
+        "queue_timeline.go",
         "queue_write.go",
         "ready.go",
         "retry_provenance.go",

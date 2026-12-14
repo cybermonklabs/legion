@@ -131,8 +131,7 @@ func (r Reads) queueHistory(ctx context.Context, repo string, number int, since 
 	}
 	var cursor *string
 	seen := map[string]bool{}
-	state := "none"
-	var added time.Time
+	var events []mergebot.QueueEvent
 	for range 10 {
 		var data struct {
 			Repository *struct {
@@ -166,33 +165,12 @@ func (r Reads) queueHistory(ctx context.Context, repo string, number int, since 
 			if event.At.IsZero() || (event.Type != "AddedToMergeQueueEvent" && event.Type != "RemovedFromMergeQueueEvent") {
 				return "", time.Time{}, errors.New("queue timeline contains an unread event")
 			}
-			if event.At.Truncate(time.Second).Equal(since.Truncate(time.Second)) {
-				return "ambiguous", time.Time{}, nil
-			}
-			if event.At.Before(since) {
-				continue
-			}
-			if removal {
-				if event.Type != "RemovedFromMergeQueueEvent" || state != "none" || event.Actor == nil || event.Actor.Type != "Bot" || !strings.EqualFold(event.Actor.Login, slug+"[bot]") {
-					return "ambiguous", time.Time{}, nil
-				}
-				state, added = "removed", event.At
-				continue
-			}
-			if event.Type == "AddedToMergeQueueEvent" {
-				if state != "none" || event.Actor == nil || event.Actor.Type != "Bot" || !strings.EqualFold(event.Actor.Login, slug+"[bot]") {
-					return "ambiguous", time.Time{}, nil
-				}
-				state, added = "added", event.At
-			} else {
-				if state != "added" {
-					return "ambiguous", time.Time{}, nil
-				}
-				state = "removed"
-			}
+			byApp := event.Actor != nil && event.Actor.Type == "Bot" && strings.EqualFold(event.Actor.Login, slug+"[bot]")
+			events = append(events, mergebot.QueueEvent{Added: event.Type == "AddedToMergeQueueEvent", At: event.At, ByApp: byApp})
 		}
 		if !page.Page.More {
-			return state, added, nil
+			state, at := mergebot.QueueTimelineState(events, since, removal)
+			return state, at, nil
 		}
 		cursor = page.Page.Cursor
 		if cursor == nil || *cursor == "" || seen[*cursor] {
