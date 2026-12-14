@@ -174,7 +174,7 @@ async function bodyOf(
 
 /** `nanos`, nanoseconds since the epoch, as Go's encoding/json writes a time.Time in UTC: RFC 3339
  * with the fraction's trailing zeros left out, the form Dispatch answers each time in. */
-function goTime(nanos: bigint): string {
+export function goTime(nanos: bigint): string {
   const fraction = (nanos % 1_000_000_000n).toString().padStart(9, "0").replace(/0+$/, "");
   const second = new Date(Number(nanos / 1_000_000_000n) * 1000).toISOString().slice(0, 19);
   return `${second}${fraction === "" ? "" : `.${fraction}`}Z`;
