@@ -304,6 +304,31 @@ func TestSaveWorkRefusesToOverwriteSavedWorkNotPutBack(t *testing.T) {
 	}
 }
 
+// A copy that stands on its saved work and was edited after the save (the pod kept it, as it keeps
+// a pod whose agents worked past the save) is back: the restore deletes the branch and leaves the
+// later edit in place.
+func TestRestoreSavedOfACopyEditedAfterItsSaveDeletesTheRef(t *testing.T) {
+	t.Parallel()
+	f := newSavedFixture(t)
+	a := f.pod("pod-a")
+	a.unsavedWork()
+	saved, err := a.save()
+	if err != nil {
+		t.Fatalf("SaveWork: %v", err)
+	}
+	writeFileIn(t, a.ws, "after-save.txt")
+
+	if restored, err := a.restore(a.ws); err != nil || !restored {
+		t.Fatalf("RestoreSaved of a copy edited after its save = %v, %v; want it answered restored", restored, err)
+	}
+	if _, err := os.Stat(filepath.Join(a.ws, "after-save.txt")); err != nil {
+		t.Fatalf("the edit made after the save is gone: %v", err)
+	}
+	if got := f.remoteRefs(); strings.Contains(got, saved[0].Ref+" ") {
+		t.Fatalf("the remote still holds %s", saved[0].Ref)
+	}
+}
+
 // A copy a restore already put back on its saved work, whose ref is still on origin (a restore that
 // stopped before its delete), keeps its working copy, and the ref goes.
 func TestRestoreSavedOfACopyAlreadyBackDeletesTheRef(t *testing.T) {

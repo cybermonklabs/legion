@@ -90,8 +90,8 @@ func SaveWork(run func(dir string, args ...string) (string, error), jj, git, dir
 					return nil, err
 				}
 				if !back {
-					return nil, fmt.Errorf("the branch %s of origin holds saved work (commit %s) that no restore put back in this working copy, so the save does not push over it: put it back with `jj new %s` in %s, or delete the branch, then save again",
-						strings.TrimPrefix(copy.Ref, "refs/heads/"), old, old, copyDir)
+					return nil, fmt.Errorf("the branch %s of origin holds saved work (commit %s) that no restore put back in this working copy, so the save does not push over it: in %s, fetch it with `jj git fetch --remote origin --branch %s` and merge it into the copy with `jj new @ %s`, or delete the branch, then save again",
+						strings.TrimPrefix(copy.Ref, "refs/heads/"), old, copyDir, strings.TrimPrefix(copy.Ref, "refs/heads/"), old)
 				}
 			}
 			push = append(push, "+"+copy.Commit+":"+copy.Ref)
@@ -169,8 +169,9 @@ func savedRefs(run func(dir string, args ...string) (string, error), git, dir, g
 // RestoreSaved puts the working copy dir of issue back on the work a save pushed for it
 // (SavedRef), fetched from origin with the git credential of the environment run runs in, and
 // deletes that branch once the copy stands on it. It answers whether the copy had saved work. A
-// copy that already stands on its saved work only has the branch deleted. A copy that holds work
-// of its own is refused naming the branch, which stays on origin. The branch is fetched, tracked
+// copy that already stands on its saved work, edited since or not (savedWorkBack), only has the
+// branch deleted. A copy that holds other work of its own is refused naming the branch, which
+// stays on origin. The branch is fetched, tracked
 // and deleted through jj alone: a tracked bookmark's commit is mutable where an untracked remote
 // bookmark's is not, and jj's own push of the deletion leaves no git-side ref deletion for an
 // import to abandon the working copy over.
@@ -198,7 +199,7 @@ func RestoreSaved(run func(dir string, args ...string) (string, error), jj, git,
 	if _, err := run(dir, jj, "log", "-R", dir, "-r", "@", "--no-graph", "-T", "commit_id"); err != nil {
 		return false, err
 	}
-	back, err := run(dir, jj, "log", "-R", dir, "--ignore-working-copy", "-r", "present(commit_id("+commit+")) & ::@", "--no-graph", "-T", "commit_id")
+	back, err := savedWorkBack(run, jj, dir, commit)
 	if err != nil {
 		return false, err
 	}
@@ -209,13 +210,13 @@ func RestoreSaved(run func(dir string, args ...string) (string, error), jj, git,
 	if _, err := run(dir, jj, "bookmark", "track", "-R", dir, bookmark+"@origin"); err != nil {
 		return false, err
 	}
-	if back == "" {
+	if !back {
 		own, err := run(dir, jj, "log", "-R", dir, "--ignore-working-copy", "-r", copyWorkRevset, "--no-graph", "-T", `commit_id ++ "\n"`)
 		if err != nil {
 			return false, err
 		}
 		if commits := OutputLines(own); len(commits) > 0 {
-			return false, fmt.Errorf("the working copy %s holds %s of its own, so its saved work on the branch %s of origin (commit %s) was not put back: restore it by hand with `jj new %s`, then delete the branch with `jj bookmark delete %s` and `jj git push --bookmark %s`",
+			return false, fmt.Errorf("the working copy %s holds %s of its own, so its saved work on the branch %s of origin (commit %s) was not put back: merge it into the copy by hand with `jj new @ %s`, then delete the branch with `jj bookmark delete %s` and `jj git push --bookmark %s`",
 				dir, fewCommits(commits), bookmark, commit, commit, bookmark, bookmark)
 		}
 		if _, err := run(dir, jj, "edit", "-R", dir, "commit_id("+commit+")"); err != nil {
