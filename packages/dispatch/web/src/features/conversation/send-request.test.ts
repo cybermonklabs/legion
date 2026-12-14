@@ -280,7 +280,7 @@ test("a save of an edit is a PUT held to its If-Match, and a stale If-Match read
     saveCommentBody.mockResolvedValueOnce({ saved: true });
     const landed = await ended(sendAttempt(sent)({ key: sent.sendKey }));
     saveCommentBody.mockRejectedValueOnce(stale);
-    getCommentBody.mockResolvedValueOnce(answer("Beta"));
+    getCommentBody.mockResolvedValueOnce(answer(" Beta "));
     const lostAnswer = await ended(sendAttempt(sent)({ key: sent.sendKey }));
     saveCommentBody.mockRejectedValueOnce(stale);
     getCommentBody.mockResolvedValueOnce(answer("Gamma"));
@@ -290,7 +290,7 @@ test("a save of an edit is a PUT held to its If-Match, and a stale If-Match read
     const readFailed = await ended(sendAttempt(sent)({ key: sent.sendKey }));
     const request = commentBodyRequest(
       "comment-1",
-      { blocks: [{ from: 0, id: "b1" }], body: "Beta" },
+      { blocks: [{ from: 0, id: "b1" }], body: " Beta " },
       '"4"'
     );
     expect({
@@ -302,7 +302,7 @@ test("a save of an edit is a PUT held to its If-Match, and a stale If-Match read
       saves: saveCommentBody.mock.calls.map(([made]) => made),
     }).toEqual({
       landed: { made: { saved: true } },
-      lostAnswer: { made: answer("Beta").answer },
+      lostAnswer: { made: answer(" Beta ").answer },
       otherSave: { refused: true, stopped: false },
       readFailed: { refused: false, stopped: true },
       reads: 3,

@@ -1,5 +1,4 @@
 import type { AnswerAskInput, Ask, AskAnswer } from "../../api/types";
-import { sentText } from "../conversation/sent-text";
 import type { AnswerPick } from "./answer-drafts";
 
 export function answerAskInput(
@@ -8,10 +7,9 @@ export function answerAskInput(
   text: string,
   replacing?: AskAnswer
 ): AnswerAskInput {
-  const sent = sentText(text);
   return {
     selected: [...selected],
-    ...(sent === "" ? {} : { text: sent }),
+    ...(text.trim() === "" ? {} : { text }),
     expected_edited_at: ask.edited_at,
     ...(replacing === undefined ? {} : { expected_answer_at: replacing.at }),
   };

@@ -286,8 +286,8 @@ describe("New thread (R10, R11, R15)", () => {
     }
   });
 
-  // Four columns of indent before a message's first line of text make it indented code, so Send
-  // keeps them; words of whitespace alone offer no Send.
+  // Send sends the message as written, so an opening indent stays indented code; words of
+  // whitespace alone offer no Send.
   test("a message that opens with indented code goes with its indent, and whitespace alone offers no Send", async () => {
     const at = drawWithParties();
     const user = userEvent.setup();
@@ -303,7 +303,7 @@ describe("New thread (R10, R11, R15)", () => {
       await user.paste("\n    code\n1) b  \n");
       await user.click(sendButton());
       expect(create.mock.calls.map((call) => call.slice(0, 2)) as unknown[]).toEqual([
-        [KEY, { body: "    code\n1) b", delivery: "steer", target: PLANNER_ROLE }],
+        [KEY, { body: "\n    code\n1) b  \n", delivery: "steer", target: PLANNER_ROLE }],
       ]);
     } finally {
       await act(async () => answered.resolve(CREATED));

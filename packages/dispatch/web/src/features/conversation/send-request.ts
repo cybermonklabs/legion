@@ -509,7 +509,7 @@ function attempt(
       anchor: selection,
       multiple: ask.multiple,
       options: [...ask.options],
-      question: body.trim(),
+      question: body,
       urgency: ask.urgency,
     };
     return owner.kind === "issue"
@@ -558,13 +558,13 @@ function attempt(
 }
 
 /** Whether `body`, a comment's body as Dispatch holds it, reads as `text`, an edit's text: a save
- *  sends the field trimmed, and the field reads each CR LF as LF, so a comment that reads as the
- *  edit would save it holds that edit, and leaves nothing to offer beside it. */
+ *  sends the field as written, and the field reads each CR LF as LF, so a comment that reads as
+ *  the edit would save it holds that edit, and leaves nothing to offer beside it. */
 export function readsAs(body: string, text: string): boolean {
-  return textareaValue(body).trim() === textareaValue(text).trim();
+  return textareaValue(body) === textareaValue(text);
 }
 
-/** The one request a save of `edit` makes, with `body`, the text it sends - the draft trimmed:
+/** The one request a save of `edit` makes, with `body`, the text it sends - the draft as written:
  *  `PUT /api/v2/comments/{id}/body` held to the ETag its editor read (`SentEdit.ifMatch`), with
  *  the block ids it carried at that revision (`commentBodyRequest`). The store keeps it from the
  *  press (`HeldSends.send`), and every attempt, Retry and reload of the save makes it again. */
@@ -668,7 +668,9 @@ export function checkKeptEdit(id: string, latest: string): () => Promise<Comment
     const read = await api.getCommentBody(id).catch((cause: unknown) => {
       throw new KeptEditUncheckedError(cause);
     });
-    if (readsAs(read.answer.body, latest)) return read.answer;
+    // The older build that kept this edit saved it trimmed, so it is held where the comment reads
+    // as the edit trimmed.
+    if (textareaValue(read.answer.body).trim() === textareaValue(latest).trim()) return read.answer;
     throw new KeptEditNotHeldError();
   };
 }
@@ -701,7 +703,7 @@ export function sendAttempt(sent: SentRequest): (bounds: WriteBounds) => Promise
           new Error("An edit an earlier version of this page kept is never sent again.")
         );
     }
-    const body = sent.draft.body.trim();
+    const body = sent.draft.body;
     return editAttempt(edit, commentEditRequest(edit, body), body);
   }
   if (isSessionSend(sent)) {

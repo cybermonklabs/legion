@@ -2092,8 +2092,8 @@ test("the answer box lists the session a pick names, and Answer sends the refere
   }
 });
 
-// Four columns of indent before an answer's first line of text make it indented code, so Answer
-// keeps them; a box of whitespace alone still answers nothing.
+// Answer sends the text as written, so an opening indent stays indented code; a box of whitespace
+// alone still answers nothing.
 test("Answer sends a text that opens with indented code with its indent, and whitespace alone sends nothing", async () => {
   const user = userEvent.setup();
   const open = answeredAsk({ answer: null, options: [], state: "open" });
@@ -2112,7 +2112,9 @@ test("Answer sends a text that opens with indented code with its indent, and whi
     await user.paste("\n    code\n1) b  \n");
     await user.click(view.getByRole("button", { name: "Answer" }));
     await waitFor(() =>
-      expect(sent).toEqual([{ expected_edited_at: null, selected: [], text: "    code\n1) b" }])
+      expect(sent).toEqual([
+        { expected_edited_at: null, selected: [], text: "\n    code\n1) b  \n" },
+      ])
     );
   } finally {
     view.unmount();

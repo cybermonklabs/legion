@@ -13,7 +13,6 @@ import { pageInkText, pageMutedText } from "../../../theme/shell-classes";
 import { composerNameOf } from "../../conversation/composer-names";
 import { deliveryModesOf } from "../../conversation/delivery";
 import { deliveryPlan } from "../../conversation/send-request";
-import { sentText } from "../../conversation/sent-text";
 import { textareaListKey } from "../../conversation/textarea-list-tab";
 import { useUnsentDrafts } from "../../conversation/unsent-drafts";
 import {
@@ -152,7 +151,9 @@ export function MessageBox({
     unsent.write(name, { body: quoted.text, replacement: "" });
     placeQuote(quoted);
   });
-  const words = sentText(body);
+  // A body sends as written, except one that opens with `/` after whitespace, which goes trimmed:
+  // `deliveryPlan` reads `/btw` and `/aside` only at the start of the body.
+  const words = body.trimStart().startsWith("/") ? body.trim() : body;
   // A quote alone (`> ` lines) is the words a reply answers, not the reader's own.
   const empty = ownWords(body).trim() === "";
   const send = () => {

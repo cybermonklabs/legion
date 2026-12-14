@@ -4929,8 +4929,8 @@ test("Enter sends while the session is mid-turn", async () => {
   );
 });
 
-// Four columns of indent before a message's first line of text make it indented code, so Send
-// keeps them; a box of whitespace alone sends nothing.
+// Send sends the message as written, so an opening indent stays indented code; a box of
+// whitespace alone sends nothing.
 test("Send carries a message that opens with indented code with its indent, and whitespace alone sends nothing", async () => {
   const user = userEvent.setup();
   const createAgentMessage = acceptSends();
@@ -4949,7 +4949,7 @@ test("Send carries a message that opens with indented code with its indent, and 
     expect(sentAttempts(createAgentMessage)).toEqual([
       [
         SESSION,
-        { body: "    code\n1) b", delivery: "steer" },
+        { body: "\n    code\n1) b  \n", delivery: "steer" },
         keyedAttempt,
         DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
       ],

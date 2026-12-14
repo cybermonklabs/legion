@@ -971,7 +971,7 @@ export class HeldSends {
     }
     const method = sendMethod(request);
     const { edit, owner } = request;
-    const body = request.draft.body.trim();
+    const body = request.draft.body;
     const save =
       edit?.ifMatch === undefined ? undefined : { edit, request: commentEditRequest(edit, body) };
     this.#writes

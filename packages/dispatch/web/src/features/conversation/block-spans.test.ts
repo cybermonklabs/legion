@@ -40,7 +40,7 @@ function edit(
 }
 
 function carried(state: { spans: BlockSpans; value: string }) {
-  return carriedBlocks(state.spans, state.value, state.value.trim());
+  return carriedBlocks(state.spans, state.value, state.value);
 }
 
 const twoBlocks = "Alpha\n\nBeta";
@@ -205,8 +205,8 @@ test("a block dragged elsewhere keeps its id, and one deleted otherwise is not h
   state = edit(state.spans, state.value, { end: 6, start: 6 }, "\n\nAlpha", "insertFromDrop");
   expect(state.value).toBe("\n\nBeta\n\nAlpha");
   expect(carried(state)).toEqual([
-    { from: 0, id: "b2" },
-    { from: 6, id: "b1" },
+    { from: 2, id: "b2" },
+    { from: 8, id: "b1" },
   ]);
 
   const typedAway = edit(
@@ -223,7 +223,7 @@ test("a block dragged elsewhere keeps its id, and one deleted otherwise is not h
     "Alpha",
     "insertFromPaste"
   );
-  expect(carried(typedBack)).toEqual([{ from: 0, id: "b2" }]);
+  expect(carried(typedBack)).toEqual([{ from: 2, id: "b2" }]);
 });
 
 test("a CR LF body's offsets move into the textarea's LF value", () => {
@@ -255,7 +255,7 @@ test("a CR LF body's offsets move into the textarea's LF value", () => {
   ).toBeUndefined();
 });
 
-test("the carried starts move back by the whitespace the save trims", () => {
+test("the carried starts are offsets into the body as written, its leading whitespace included", () => {
   const typed = edit(
     spansOf(twoBlocks, ["b1", "Alpha"], ["b2", "Beta"]),
     twoBlocks,
@@ -267,23 +267,23 @@ test("the carried starts move back by the whitespace the save trims", () => {
   expect(value).toBe("  \nAlpha\n\nBeta \n\n");
   const spans = mapSpans(typed.spans, typed.value, value, { end: 14, start: 14 }, "insertText");
 
-  expect(carriedBlocks(spans, value, "Alpha\n\nBeta")).toEqual([
-    { from: 0, id: "b1" },
-    { from: 7, id: "b2" },
+  expect(carriedBlocks(spans, value, value)).toEqual([
+    { from: 3, id: "b1" },
+    { from: 10, id: "b2" },
   ]);
-  // A start outside the trimmed body is dropped.
+  // A start outside the body is dropped.
   expect(
     carriedBlocks(
-      { held: [], live: [...spans.live, { end: 16, id: "b3", start: 15 }] },
+      { held: [], live: [...spans.live, { end: 17, id: "b3", start: 17 }] },
       value,
-      "Alpha\n\nBeta"
+      value
     )
   ).toEqual([
-    { from: 0, id: "b1" },
-    { from: 7, id: "b2" },
+    { from: 3, id: "b1" },
+    { from: 10, id: "b2" },
   ]);
-  // Spans that are not offsets into the body sent carry nothing.
-  expect(carriedBlocks(spans, value, "Alpha\n\nBeta and more")).toBeUndefined();
+  // Spans that are not offsets into the body sent carry nothing: the value trimmed is not it.
+  expect(carriedBlocks(spans, value, value.trim())).toBeUndefined();
 });
 
 test("an emoji before a block counts as two UTF-16 units", () => {
@@ -334,7 +334,7 @@ test("a save carries the ids followed from the read its If-Match names, and none
   expect({
     anotherRead: editBlocks('"5"', followed, twoBlocks),
     noneFollowed: editBlocks('"4"', undefined, twoBlocks),
-    thatRead: editBlocks('"4"', followed, `${twoBlocks}\n`),
+    thatRead: editBlocks('"4"', followed, twoBlocks),
   }).toEqual({
     anotherRead: undefined,
     noneFollowed: undefined,

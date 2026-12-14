@@ -1133,7 +1133,10 @@ for (const outcome of ["refused", "stopped"] as const) {
       act(() => card.getByRole("radio", { name: "Ship" }).focus());
       await userEvent.setup().keyboard("b");
       await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
-      expect(posted.mock.calls[1]?.[1]).toEqual({ ask_id: open.id, body: "Which region?" });
+      expect(posted.mock.calls[1]?.[1]).toEqual({
+        ask_id: open.id,
+        body: `Which region?${outcome === "stopped" ? "\n" : " "}`,
+      });
       await act(async () => resent.reject(new ApiError(400, { error: "Still refused." })));
       await card.findByRole("alert");
       const editedBox = card.getByLabelText("Your answer");
