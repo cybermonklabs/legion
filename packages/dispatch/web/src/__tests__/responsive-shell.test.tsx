@@ -1,10 +1,11 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
-import { ApiError, api } from "../api/client";
+import { ApiError } from "../api/client";
+import { DispatchQueryClient } from "../api/query-client";
 import type { Agent, IssueDetails, UserAgentState } from "../api/types";
 import { AuthGate } from "../app";
 import { CONTROL } from "../components/control-names";
@@ -14,6 +15,7 @@ import { nextFrame } from "./frames";
 import { statesOf } from "./registry-states";
 import { installResizeObserver } from "./scroll-box";
 import { answerAgentStates } from "./send-answers";
+import { api } from "./shared-api";
 import { userOnFakeClock } from "./user";
 // The issue page is a lazy route of the app, and the live view's page and the margin lazy parts
 // of the shell (`MountedLiveViews.tsx`, `MarginColumn.tsx`, which mounts the margin on every
@@ -214,7 +216,7 @@ function renderShellAt(
   api.getIssueSubscribers = async () => [];
   api.listProjectArchitectureSources = async () => [];
 
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   render(

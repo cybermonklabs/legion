@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
 import { turn as realTurn } from "@legion/test-fixtures/fake-clock";
-import { QueryClient } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a paste of a file into the box, which user-event's paste cannot carry
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -18,9 +18,10 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRegistry, seedChunk } from "../../__tests__/registry-states";
 import { issueCollaborators, plannerAgent, searchResponse } from "../../__tests__/search-fixture";
+import { api } from "../../__tests__/shared-api";
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, commentBodyRequest } from "../../api/client";
+import { ApiError, commentBodyRequest } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Actor,
@@ -158,7 +159,7 @@ function answeredAsk(at: string, text: string, user = READER): IssueAskRow {
 function renderPage(
   place: Place = {},
   root: BoxTree = outline(),
-  client = new QueryClient({
+  client: QueryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
@@ -301,7 +302,7 @@ function renderFoot() {
   for (const read of stubReads()) stub(read);
   stub(spyOn(api, "getMyState").mockResolvedValue({}));
   stub(spyOn(api, "getIssueEvents").mockResolvedValue([]));
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },

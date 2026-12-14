@@ -1,7 +1,7 @@
 import { referenceTargetFits } from "@legion/contracts/dispatch-text-rules";
 import { queryOptions } from "@tanstack/react-query";
 
-import { api } from "../../api/client";
+import { readerOf } from "../../api/read-purpose";
 import type { Agent, AgentStateRow } from "../../api/types";
 import { partyOfAddress, sessionOfAddress } from "./party-mention";
 
@@ -52,7 +52,7 @@ export function addressNames(addresses: Iterable<string | null | undefined>): Re
 export const agentsQuery = () =>
   queryOptions({
     queryKey: ["agents"],
-    queryFn: () => api.listAgents(),
+    queryFn: (context) => readerOf(context).listAgents(),
     // Send preparation can await an already-mounted source: it must not pause offline.
     networkMode: "always",
     staleTime: 10_000,
@@ -82,9 +82,9 @@ export function chunkNames(values: readonly string[]): {
 export const agentStatesQuery = (values: readonly string[]) =>
   queryOptions({
     queryKey: ["agent-states", values],
-    queryFn: () => {
+    queryFn: (context) => {
       const { roles, sessions } = chunkNames(values);
-      return api.listAgentStates(sessions, roles);
+      return readerOf(context).listAgentStates(sessions, roles);
     },
     networkMode: "always",
     staleTime: 10_000,

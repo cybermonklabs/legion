@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   type Queries,
@@ -14,6 +14,7 @@ import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "r
 
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { whoAmIQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { ChoiceSwapRange } from "./ChoiceSwapRange";
@@ -55,7 +56,7 @@ function swappedPage({
   const before = properties.map((name) => Object.getOwnPropertyDescriptor(root, name));
   const savedChoice = window.localStorage.getItem(KEY);
   window.localStorage.setItem(KEY, from);
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });

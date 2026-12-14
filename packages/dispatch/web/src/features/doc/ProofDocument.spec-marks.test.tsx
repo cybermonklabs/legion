@@ -9,7 +9,8 @@ import {
   renderProofDocument,
 } from "../../__tests__/proof-document";
 import { answerRoute } from "../../__tests__/send-answers";
-import { api, type WriteBounds } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import type { WriteBounds } from "../../api/client";
 import type {
   Artifact,
   ArtifactBlock,

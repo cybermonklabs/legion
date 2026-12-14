@@ -1,9 +1,9 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
-import { api } from "../../../api/client";
+import { api } from "../../../__tests__/shared-api";
+import { DispatchQueryClient } from "../../../api/query-client";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import type { PublishedReferences } from "../../refs/reference-names";
 import { NoTooltips } from "../NoTooltips";
@@ -24,7 +24,7 @@ const KEY = "PDFD720CB-1";
 
 /** Renders one row of `shown` under the page's providers. */
 function drawRow(shown: ThreadRecord, published?: PublishedReferences) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <MemoryRouter>
       <AppProviders client={client}>

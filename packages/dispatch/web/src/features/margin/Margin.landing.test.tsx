@@ -1,6 +1,6 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   // biome-ignore lint/style/noRestrictedImports: the reader's wheel and the margin's own scroll events, which user-event has no form for
@@ -24,8 +24,10 @@ import {
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { nextFrame as oneFrame } from "../../__tests__/frames";
-import { ApiError, api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { ApiError } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Artifact, Ask, Comment } from "../../api/types";
 import { DISCARD_DRAFT_LABEL } from "../conversation/composer-words";
 import { heldSends } from "../conversation/held-sends";
@@ -144,7 +146,7 @@ function recordScrolls(): { readonly restore: () => void; readonly scrolled: Ele
 }
 
 function landingClient(comments: Comment[], asks: Ask[] = []): QueryClient {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
@@ -885,7 +887,7 @@ test("with the list of keys over Details, Escape closes the list alone, the focu
 
 test("a desktop comment deep link activates Comments and scrolls its card from Pinned", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);

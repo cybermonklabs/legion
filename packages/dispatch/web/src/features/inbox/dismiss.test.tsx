@@ -6,7 +6,7 @@
 
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import {
-  QueryClient,
+  type QueryClient,
   QueryClientProvider,
   useInfiniteQuery,
   useQuery,
@@ -23,9 +23,10 @@ import {
   answerInboxDismisses,
   answerInboxDismissesByType,
 } from "../../__tests__/send-answers";
+import { api } from "../../__tests__/shared-api";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, NetworkError } from "../../api/client";
 import {
   dismissedThreadsQuery,
   inboxThreadsQuery,
@@ -70,14 +71,14 @@ afterEach(() => {
   for (const mock of restores.splice(0)) mock.mockRestore();
 });
 
-/** A client holding everything the Inbox reads, with `asks` open and `rows` in its thread
- *  read (`seedInbox`), and Done's answers read holding `answers`, none unless given. */
+/** A contextual client holding everything the Inbox reads, with `asks` open and `rows` in its
+ *  thread read (`seedInbox`), and Done's answers read holding `answers`, none unless given. */
 function seeded(
   rows: readonly MyReplyRow[],
   asks: readonly InboxRow[] = [],
   answers: MyAnswersResponse = answersPage([])
 ): QueryClient {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },

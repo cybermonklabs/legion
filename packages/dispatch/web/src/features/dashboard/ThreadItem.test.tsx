@@ -1,11 +1,11 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { answerRegistry } from "../../__tests__/registry-states";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   AskRead,
   AskWithTrees,
@@ -87,7 +87,7 @@ function row(kind: MyReplyThreadRow["kind"], threadId: string): MyReplyThreadRow
 /** Draws `thread`'s item; `kept` is a reply the reader typed in the thread's reply box and never
  *  sent, which the box kept under the thread's send key. */
 function draw(thread: MyReplyRow, kept?: SentDraft) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   if (kept !== undefined) {
     unsentDraftsOf(client).write(composerNameOf(replySendKey(thread.thread_id)), kept);
   }

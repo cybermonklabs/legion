@@ -1,9 +1,15 @@
 import type { BlockMark } from "@legion/proof-editor";
-import { replaceEqualDeep, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type QueryFunctionContext,
+  replaceEqualDeep,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 
-import { api, documentReadRequest } from "../../api/client";
+import { documentReadRequest } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
+import { readerOf } from "../../api/read-purpose";
 import type {
   Artifact,
   ArtifactBlock,
@@ -75,9 +81,9 @@ function shareEntriesByRef(previous: unknown, next: unknown): unknown {
  *  (`shareEntriesByRef`). */
 export const issueDecisionsQuery = (issueKey: string, enabled: boolean) => ({
   enabled,
-  queryFn: async (): Promise<IssueDecisions> =>
+  queryFn: async (context: QueryFunctionContext): Promise<IssueDecisions> =>
     // kept for one release: compat-objects
-    withEntries(await api.getIssueDecisions(issueKey), issueKey),
+    withEntries(await readerOf(context).getIssueDecisions(issueKey), issueKey),
   queryKey: ["decisions", issueKey] as const,
   structuralSharing: shareEntriesByRef,
 });
@@ -185,7 +191,7 @@ export function useSpecMarks({
   const readKey = ["document-read", artifact.id] as const;
   const read = useQuery({
     enabled,
-    queryFn: () => api.getDocumentRead(artifact.id),
+    queryFn: (context) => readerOf(context).getDocumentRead(artifact.id),
     queryKey: readKey,
   });
   // The read version this visit opened on, set during render from the first answer (React's
@@ -199,12 +205,12 @@ export function useSpecMarks({
   const specReference = `dispatch://${issueKey}/spec`;
   const parts = useQuery({
     enabled: enabled && readVersion !== null,
-    queryFn: () => api.getReferences(specReference, { kind: "part_of" }),
+    queryFn: (context) => readerOf(context).getReferences(specReference, { kind: "part_of" }),
     queryKey: ["references", "to", specReference, "part_of"],
   });
   const blocks = useQuery({
     enabled: enabled && readVersion !== null,
-    queryFn: () => api.getArtifactBlocks(artifact.id),
+    queryFn: (context) => readerOf(context).getArtifactBlocks(artifact.id),
     queryKey: ["artifact", artifact.id, "blocks"],
   });
   const changed = useMemo(

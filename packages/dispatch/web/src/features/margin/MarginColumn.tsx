@@ -1,6 +1,7 @@
 import { lazy, type ReactNode, Suspense, useLayoutEffect, useRef } from "react";
 import { useLocation } from "react-router-dom";
 
+import { useReadScopeHold } from "../../api/read-purpose";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import type { MarginProps } from "./Margin";
 import { MARGIN_COLUMN_CLASS, useMarginLayout } from "./useMarginLayout";
@@ -53,8 +54,11 @@ export function MarginColumn(props: MarginProps): ReactNode {
 }
 
 /** The desktop column's place while the margin's code loads: empty, and hidden from assistive
- *  technology, since there is nothing in it to read yet. Nothing where no column is drawn. */
+ *  technology, since there is nothing in it to read yet. Nothing where no column is drawn. The
+ *  code can take longer than a scope's quiet wait. So this holds every scope open for the reads
+ *  the margin mounts once it comes (`useReadScopeHold`). */
 export function MarginColumnFallback(props: MarginProps): ReactNode {
+  useReadScopeHold();
   const { columnShown, drawer, isCompactViewport, width } = useMarginLayout(props);
   return columnShown && drawer === undefined && !isCompactViewport ? (
     <div

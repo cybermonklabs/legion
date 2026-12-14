@@ -10,6 +10,8 @@ import { useQuery } from "@tanstack/react-query";
 import { type MouseEvent, type ReactNode, useContext, useEffect, useState } from "react";
 
 import { askThreadQuery } from "../../api/queries";
+import { standsFailed } from "../../api/read-failure";
+import { useKeptReadError } from "../../api/read-retry";
 import type { AskRead, MyAnswerRow } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -92,16 +94,18 @@ function AnsweredPaneHead({ answered }: { answered: AnsweredAsk }): ReactNode {
  */
 function DoneAskCard({ answered }: { answered: AnsweredAsk }): ReactNode {
   const view = useContext(DoneViewContext);
-  const thread = useQuery(askThreadQuery(answered.id));
+  const query = askThreadQuery(answered.id);
+  const thread = useQuery(query);
+  const error = useKeptReadError(thread, query.queryKey);
   const changing = view?.changing?.askId === answered.id ? view.changing : undefined;
-  if (thread.isPending) return <LoadingSkeleton label={WORDS.loadingAsk} />;
-  if (thread.isError) {
+  if (thread.isError || standsFailed(thread)) {
     return (
       <p className={`text-sm ${dangerText}`}>
-        {WORDS.askFailed} {thread.error.message}
+        {WORDS.askFailed} {error?.message ?? "network error"}
       </p>
     );
   }
+  if (thread.isPending) return <LoadingSkeleton label={WORDS.loadingAsk} />;
   const owner = answered.entries[0].owner.document;
   return (
     <div data-answer-card={answered.id}>

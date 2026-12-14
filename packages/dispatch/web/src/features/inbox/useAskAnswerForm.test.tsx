@@ -1081,6 +1081,9 @@ for (const outcome of ["refused", "stopped"] as const) {
     try {
       const card = within(await screen.findByTestId("ask-ask-1"));
       const ship = await card.findByRole("radio", { name: "Ship" });
+      // On the held clock the card's reads land a few promise turns after the radio is drawn:
+      // they settle inside `act` before the first press, not under user-event's own waits.
+      if (outcome === "stopped") await tick(0);
       await user.click(ship);
       await user.click(card.getByLabelText("Your answer"));
       await user.paste("Which region?");
@@ -1396,6 +1399,9 @@ test("a question back from b the reader stopped past SEND_DEADLINE_MS holds Answ
   try {
     const card = within(await screen.findByTestId("ask-ask-1"));
     const ship = await card.findByRole("radio", { name: "Ship" });
+    // On the held clock the card's reads land a few promise turns after the radio is drawn:
+    // they settle inside `act` before the first press, not under user-event's own waits.
+    await tick(0);
     await user.click(ship);
     await user.click(card.getByLabelText(ASK_FORM_WORDS.your_answer));
     await user.paste("Which region?");

@@ -42,6 +42,7 @@ export function AgentArtifactPage(): ReactNode {
         notFoundLinkText="Back to agents"
         notFoundTo="/agents"
         query={artifact}
+        queryKey={agentArtifactQuery(route.session, route.slug).queryKey}
       />
     );
   }

@@ -9,22 +9,20 @@ import {
   useRef,
   useState,
 } from "react";
-import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
+import { Navigate, useLocation, useNavigate } from "react-router-dom";
 
 import { ApiError } from "../../api/client";
-import { issueCoverageQuery } from "../../api/queries";
+import { issueCoverageQuery, issueQuery, userStateQuery } from "../../api/queries";
+import { drawsFailure } from "../../api/read-failure";
+import { useReadScopeHold } from "../../api/read-purpose";
+import { useReadRetry } from "../../api/read-retry";
 import type { Artifact, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
+import { IssueLoadError } from "../../components/IssueLoadError";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
 import { textMutedOnCanvas } from "../../theme/classes";
-import {
-  dangerText,
-  linkHoverText,
-  linkText,
-  textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+import { dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { ActivityTab } from "../activity/ActivityTab";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
@@ -65,6 +63,14 @@ import { type ItemLanding, type ItemRoute, isItemRoute, useItemLanding } from ".
  *  reader opens the tab (dispatch://INFRA-5702/spec#b-r-today-tab): this is the one import of
  *  today's page that reaches it (R14). */
 const DashboardTab = React.lazy(() => import("../dashboard/DashboardTab"));
+
+/** What Dashboard's panel draws while its code loads: nothing. A chunk can take longer than a
+ *  scope's quiet wait. So this holds every scope open for the reads Dashboard mounts once it
+ *  comes (`useReadScopeHold`). */
+function DashboardLoading(): null {
+  useReadScopeHold();
+  return null;
+}
 
 export function IssuePage(): ReactNode {
   const { pathname, search } = useLocation();
@@ -294,6 +300,11 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     state,
   } = useIssueDetail(route);
   const landing = useItemLanding(route, issue.data);
+  // The page's Retry reads again each read that failed, as the reader's read (`useReadRetry`).
+  const issueRetry = useReadRetry(issue, issueQuery(route.key).queryKey);
+  const stateRetry = useReadRetry(state, userStateQuery().queryKey);
+  const issueFailed = drawsFailure(issue);
+  const stateFailed = drawsFailure(state);
   const navigate = useNavigate();
   const panelScroll = useRef<Partial<Record<IssueTab, number>>>({});
   const page = useRef<HTMLElement>(null);
@@ -473,38 +484,24 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   // A failed issue read is reported before an item link's landing: the landing waits on the
   // issue to tell it which artifact an anchor names, so reading its pending state first turns a
   // 500 into "Loading issue…" for good.
-  if (issue.isError || state.isError) {
-    const notFound = issue.error instanceof ApiError && issue.error.status === 404;
+  if (issueFailed || stateFailed) {
+    const notFound = issueRetry.error instanceof ApiError && issueRetry.error.status === 404;
     return (
-      <section>
-        <h1 className={`text-xl font-semibold ${textPrimaryOnCanvas}`}>
-          {notFound ? "Issue not found" : "Couldn't load this issue"}
-        </h1>
-        {notFound ? (
-          <p className={`mt-2 text-sm ${textSecondaryOnCanvas}`}>
-            {route.key} doesn&apos;t exist, or you don&apos;t have access to it.
-          </p>
-        ) : (
-          <div className="mt-2">
-            <QueryError
-              message="Couldn't load this issue."
-              onRetry={() => {
-                void issue.refetch();
-                void state.refetch();
-              }}
-            />
-          </div>
-        )}
-        <Link
-          className={`mt-4 inline-block text-sm font-medium underline ${linkText} ${linkHoverText}`}
-          to="/"
-        >
-          Back to inbox
-        </Link>
-      </section>
+      <IssueLoadError
+        issueKey={route.key}
+        notFound={notFound}
+        onRetry={() => {
+          if (issueFailed) void issueRetry.retry();
+          if (stateFailed) void stateRetry.retry();
+        }}
+      />
     );
   }
-  if (issue.isPending || state.isPending || landing?.kind === "pending") {
+  // An item read that failed holding no answer keeps its line while it is read again: its
+  // landing is pending then, and carries the failure it stands on (`ItemLanding`'s `failed`).
+  const drawnLanding =
+    landing?.kind === "pending" && landing.failed !== undefined ? landing.failed : landing;
+  if (issue.isPending || state.isPending || drawnLanding?.kind === "pending") {
     return <p className={textMutedOnCanvas}>Loading issue…</p>;
   }
   if (issue.data === undefined) {
@@ -513,17 +510,20 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   // The rewrite replaces the address with the whole id rather than adding to the reader's
   // history, so Back still leaves the page they came from. The move to the issue that owns the
   // item is replaced too, as the same following of the address (`ContinuedRedirect`).
-  if (landing?.kind === "redirect" && landing.owner !== undefined) {
-    return <ContinuedRedirect to={landing.to} />;
+  if (drawnLanding?.kind === "redirect" && drawnLanding.owner !== undefined) {
+    return <ContinuedRedirect to={drawnLanding.to} />;
   }
-  if (landing?.kind === "redirect" || landing?.kind === "rewrite") {
-    return <Navigate replace to={landing.to} />;
+  if (drawnLanding?.kind === "redirect" || drawnLanding?.kind === "rewrite") {
+    return <Navigate replace to={drawnLanding.to} />;
   }
-  if (isItemRoute(route) && landing?.kind === "ambiguous") {
-    return <ItemMatchList candidates={landing.candidates} route={route} />;
+  if (isItemRoute(route) && drawnLanding?.kind === "ambiguous") {
+    return <ItemMatchList candidates={drawnLanding.candidates} route={route} />;
   }
-  if (isItemRoute(route) && (landing?.kind === "missing" || landing?.kind === "unavailable")) {
-    return <ItemLandingFailure landing={landing} route={route} />;
+  if (
+    isItemRoute(route) &&
+    (drawnLanding?.kind === "missing" || drawnLanding?.kind === "unavailable")
+  ) {
+    return <ItemLandingFailure landing={drawnLanding} route={route} />;
   }
 
   // The page draws each tab's document as `issueDocuments` chooses it (`drawn`), the choice the
@@ -584,7 +584,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         role="tabpanel"
       >
         {activatedTabs.dashboard ? (
-          <React.Suspense fallback={null}>
+          <React.Suspense fallback={<DashboardLoading />}>
             <DashboardTab issueKey={issueKey} page="today" />
           </React.Suspense>
         ) : null}

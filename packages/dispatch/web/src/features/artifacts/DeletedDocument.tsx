@@ -1,8 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect } from "react";
 
-import { api } from "../../api/client";
 import { artifactAtAddress } from "../../api/issue-cache";
+import { standsFailed } from "../../api/read-failure";
+import { readerOf } from "../../api/read-purpose";
+import { useReadRetry } from "../../api/read-retry";
 import type { Artifact } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
@@ -92,29 +94,35 @@ export function DeletedDocumentRoute({
   readonly owner: DeletedDocumentOwner;
   readonly slug: string;
 }): ReactNode {
+  const queryKey =
+    "issue" in owner
+      ? ["artifacts", owner.issue, "include_deleted"]
+      : ["project", owner.project, "artifacts", "include_deleted"];
   const documents = useQuery({
-    queryKey:
-      "issue" in owner
-        ? ["artifacts", owner.issue, "include_deleted"]
-        : ["project", owner.project, "artifacts", "include_deleted"],
+    queryKey,
     // A project's list names its issues' documents too unless it is asked for the project's own
     // alone (`unlinked`), and one of those can hold the slug a project document's address names.
-    queryFn: () =>
+    queryFn: (context) =>
       "issue" in owner
-        ? api.listArtifacts(owner.issue, { include_deleted: true })
-        : api.listProjectArtifacts(owner.project, { include_deleted: true, unlinked: true }),
+        ? readerOf(context).listArtifacts(owner.issue, { include_deleted: true })
+        : readerOf(context).listProjectArtifacts(owner.project, {
+            include_deleted: true,
+            unlinked: true,
+          }),
   });
-  if (documents.isPending) {
-    return <p className={textMutedOnCanvas}>Loading document…</p>;
-  }
-  if (documents.isError) {
+  const retry = useReadRetry(documents, queryKey);
+  if (documents.isError || standsFailed(documents)) {
     return (
       <QueryError
-        error={documents.error}
+        error={retry.error}
         message="Could not load this document."
-        onRetry={() => void documents.refetch()}
+        onRetry={() => void retry.retry()}
+        retrying={retry.retrying}
       />
     );
+  }
+  if (documents.isPending) {
+    return <p className={textMutedOnCanvas}>Loading document…</p>;
   }
   const artifact = artifactAtAddress(documents.data, slug);
   if (artifact === undefined) {

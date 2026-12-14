@@ -1,5 +1,4 @@
 import { expect, spyOn, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
 import { act, cleanup, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -13,7 +12,8 @@ import {
   spyOnRum,
 } from "../../../__tests__/first-screen-timing";
 import { nextFrame } from "../../../__tests__/frames";
-import { api } from "../../../api/client";
+import { api } from "../../../__tests__/shared-api";
+import { DispatchQueryClient } from "../../../api/query-client";
 import type { ArtifactBlock, IssueAskRow } from "../../../api/types";
 import { FRAME_WAIT_MS } from "../../../components/after-components";
 import {
@@ -721,7 +721,9 @@ async function atViewWithFramesHeld(
       const mounted: string[] = [];
       const view = render(
         <MemoryRouter initialEntries={[presetPath(KEY, preset)]}>
-          <AppProviders client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <AppProviders
+            client={new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })}
+          >
             <ViewRowAndStage
               issue={issueDetails()}
               located={located}
@@ -879,7 +881,9 @@ test("a press of a view control the stage takes times its view's first screen fr
       restoreFrames = frames.restore;
       const view = render(
         <BrowserRouter>
-          <AppProviders client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <AppProviders
+            client={new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })}
+          >
             <IssueVisits />
             <main id="main-content">
               <ViewRowAndStage

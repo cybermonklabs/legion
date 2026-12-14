@@ -79,7 +79,7 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[7] }
   ),
   ...answers(
-    "CommentThreadBody | CommentThreadBody <MentionComposer mutationKey={threadSendKey(thread.thread_id)}> | early return | if (comments.isError) return …",
+    "CommentThreadBody | CommentThreadBody <MentionComposer mutationKey={threadSendKey(thread.thread_id)}> | early return | if (comments.isError || standsFailed(comments)) return …",
     { reason: REASONS[7] }
   ),
   ...answers(
@@ -102,7 +102,7 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[7] }
   ),
   ...answers(
-    "AgentThreadBody | AgentMessageComposer | early return | if (messages.isError) return …",
+    "AgentThreadBody | AgentMessageComposer | early return | if (drawsFailure(messages)) return …",
     { reason: REASONS[7] }
   ),
   ...answers("AgentThreadBody | AgentMessageComposer | address prop | agent={agent}", {
@@ -258,11 +258,11 @@ export const coverage: readonly CoverageEntry[] = [
   }),
   ...answers("InboxBody | ReadingPane | conditional | (readingView) ? …", { reason: REASONS[12] }),
   ...answers(
-    "InboxBody | ReadingPane | early return | if (inbox.isPending || whoAmI.isPending) return …",
+    "InboxBody | ReadingPane | early return | if ((inbox.isPending && !standsFailed(inbox)) || whoAmI.isPending) return …",
     { reason: REASONS[12] }
   ),
   ...answers(
-    "InboxBody | ReadingPane | early return | if (inbox.isError || viewer === undefined || place === undefined) return …",
+    "InboxBody | ReadingPane | early return | if (inbox.isError || standsFailed(inbox) || viewer === undefined || place === undefined) return …",
     { reason: REASONS[12] }
   ),
   ...answers(
@@ -302,11 +302,11 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[12],
   }),
   ...answers(
-    "InboxBody | ThreadCardRow | early return | if (inbox.isPending || whoAmI.isPending) return …",
+    "InboxBody | ThreadCardRow | early return | if ((inbox.isPending && !standsFailed(inbox)) || whoAmI.isPending) return …",
     { reason: REASONS[12] }
   ),
   ...answers(
-    "InboxBody | ThreadCardRow | early return | if (inbox.isError || viewer === undefined || place === undefined) return …",
+    "InboxBody | ThreadCardRow | early return | if (inbox.isError || standsFailed(inbox) || viewer === undefined || place === undefined) return …",
     { reason: REASONS[12] }
   ),
   ...answers(

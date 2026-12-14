@@ -1,13 +1,13 @@
 import { queryOptions } from "@tanstack/react-query";
 
-import { api } from "../../../api/client";
+import { readerOf } from "../../../api/read-purpose";
 
 /** The viewer's own sign-ins on their machines (`agent-secrets login`), as `SignInsSection` lists
  *  them; its key is the one revoking a sign-in invalidates. */
 export const signInsQuery = () =>
   queryOptions({
     queryKey: ["signins"],
-    queryFn: () => api.getSignIns(),
+    queryFn: (context) => readerOf(context).getSignIns(),
   });
 
 /** How many characters of a box key's thumbprint a row shows. An RFC 7638 thumbprint is 43

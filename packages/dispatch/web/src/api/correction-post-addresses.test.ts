@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
 
 import { markCorrectedPost } from "./corrected-post";
 import { eventRefreshTargets } from "./event-refresh";
 import { referenceTargetsQuery } from "./queries";
+import { DispatchQueryClient } from "./query-client";
 import { refreshQueries } from "./query-refresh";
 import type { DispatchEvent, ReferenceTarget } from "./types";
 
@@ -39,7 +39,7 @@ function correction(type: DispatchEvent["type"], payload: Record<string, unknown
 /** The address sets among `held` whose names read `event` refreshes: each set is cached under the
  *  key the page reads it by, and the event's rules run over the cache as the feed runs them. */
 function refreshedNames(event: DispatchEvent, held: readonly string[][]): string[][] {
-  const client = new QueryClient();
+  const client = new DispatchQueryClient();
   for (const refs of held) {
     client.setQueryData(referenceTargetsQuery(refs).queryKey, { targets: [] });
   }
@@ -130,7 +130,7 @@ const UNRELATED = referenceTargetsQuery([`dispatch://CORE-12/comment/${OTHER}`])
 /** The answers held for `KEY` and `UNRELATED` once `event` is written into a cache holding them,
  *  with `UNRELATED` marked stale by an earlier event, and whether it still is. */
 function marked(event: DispatchEvent) {
-  const client = new QueryClient();
+  const client = new DispatchQueryClient();
   client.setQueryData(KEY, { targets: ANSWER });
   const unrelated = { targets: [member(`dispatch://CORE-12/comment/${OTHER}`)] };
   client.setQueryData(UNRELATED, unrelated);

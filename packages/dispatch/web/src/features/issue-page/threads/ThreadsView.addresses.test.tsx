@@ -5,7 +5,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 
 import { answerRequests } from "../../../__tests__/network";
-import { api } from "../../../api/client";
+import { api } from "../../../__tests__/shared-api";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { ANSWER_LINES, DASHBOARD_WORDS, THREADS_WORDS } from "../page-words";
 import ask404Body from "./fixtures/ask-404.json";

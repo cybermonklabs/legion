@@ -6,14 +6,15 @@
  */
 
 import { afterEach, expect, jest, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 
 import { jump, realClock } from "../../__tests__/fake-clock";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssueStates } from "../../__tests__/send-answers";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { CommentWithTrees, DispatchEvent, UserIssueState, UserState } from "../../api/types";
 import { IssueReadMark } from "./IssueReadMark";
 
@@ -48,7 +49,7 @@ const OUTLINE_READS = ["asks", "comments", "issue-messages"] as const;
  *  before it mounts, as the outline drawn above it holds them, save those `unanswered` names:
  *  the test answers those. */
 function drawMark(unanswered: readonly (typeof OUTLINE_READS)[number][] = []) {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   // The mark goes as the person reading.

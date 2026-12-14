@@ -26,6 +26,8 @@ import { Link } from "react-router-dom";
 
 import { isDeliveryNotConfigured } from "../../api/client";
 import { deliveryPipelineQuery } from "../../api/queries";
+import { drawsFailure } from "../../api/read-failure";
+import { useReadRetry } from "../../api/read-retry";
 import type {
   DeliveryLeadTimeCell,
   DeliveryLeadTimeDay,
@@ -69,9 +71,12 @@ export function PipelinePage(): ReactNode {
   useDocumentTitle("Pipeline · Dispatch");
   const params = useAddressParams();
   const at = params.get("at");
-  const query = useQuery(
-    deliveryPipelineQuery(at === null ? { kind: "pipeline" } : { kind: "pipeline", at })
+  const pipeline = deliveryPipelineQuery(
+    at === null ? { kind: "pipeline" } : { kind: "pipeline", at }
   );
+  const query = useQuery(pipeline);
+  const retry = useReadRetry(query, pipeline.queryKey);
+  const failed = drawsFailure(query);
   // The page's "now": a pinned at, else the clock, so a failure's age is from the moment the
   // failing-jobs table looked back from.
   const nowMs = at === null ? Date.now() : Date.parse(at);
@@ -89,19 +94,19 @@ export function PipelinePage(): ReactNode {
           </div>
         )}
       </header>
-      {query.isPending ? <p className={textMutedOnCanvas}>Loading pipeline…</p> : null}
-      {isDeliveryNotConfigured(query.error) ? (
+      {query.isPending && !failed ? <p className={textMutedOnCanvas}>Loading pipeline…</p> : null}
+      {failed && isDeliveryNotConfigured(retry.error) ? (
         <p className={`text-sm ${textSecondaryOnCanvas}`}>
           The Pipeline page reads the delivery timeline's deploy repository and workflows.{" "}
           <Link className={`underline ${linkText}`} to="/delivery">
             Set up the delivery timeline
           </Link>
         </p>
-      ) : query.isError ? (
+      ) : failed ? (
         <QueryError
           message="Couldn't load the pipeline."
-          onRetry={() => void query.refetch()}
-          retrying={query.isFetching}
+          onRetry={() => void retry.retry()}
+          retrying={retry.retrying}
         />
       ) : null}
       {query.data === undefined ? null : (

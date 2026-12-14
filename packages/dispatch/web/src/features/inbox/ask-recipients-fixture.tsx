@@ -1,11 +1,12 @@
 import { expect, spyOn } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { statesOf } from "../../__tests__/registry-states";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, AskFollower, Subscriber } from "../../api/types";
 import { AskRecipients, type AskRecipientsProps } from "./AskRecipients";
 
@@ -35,7 +36,7 @@ export function subscriber(
 
 export async function renderRecipients({
   agents = [],
-  client: queryClient = new QueryClient({
+  client: queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   }),
   props = {},
@@ -44,8 +45,7 @@ export async function renderRecipients({
 }: {
   /** An Error rejects the agent registry read, as an unreachable Envoy listener does. */
   agents?: Agent[] | Error;
-  /** The query client the card reads through: a plain one unless the case needs the app's own
-   *  (`DispatchQueryClient`). */
+  /** The query client the card reads through: the app's own (`DispatchQueryClient`) by default. */
   client?: QueryClient;
   props?: Partial<AskRecipientsProps>;
   removeFollower?: AskRecipientsProps["removeFollower"];

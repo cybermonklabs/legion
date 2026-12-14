@@ -4,10 +4,10 @@
  * follows the offset until it holds every mark the route counts.
  */
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
 
-import { api } from "./client";
+import { api } from "../__tests__/shared-api";
 import { MY_AGREEMENTS_PAGE, myAgreementsQuery } from "./queries";
+import { DispatchQueryClient } from "./query-client";
 import type { MyAgreementRow, MyAgreementsResponse } from "./types";
 
 const restores: { mockRestore: () => void }[] = [];
@@ -41,7 +41,7 @@ function serve(marks: readonly MyAgreementRow[]) {
 }
 
 function read(askIds: readonly string[]): Promise<MyAgreementsResponse> {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   return client.fetchQuery(myAgreementsQuery(askIds));
 }
 

@@ -1,6 +1,6 @@
 import { spyOn } from "bun:test";
 
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
 import { issuePriority } from "./issue-priority";
 import type { IssuePriorityWrite } from "./useIssuePriority";
 

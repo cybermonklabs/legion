@@ -2,7 +2,8 @@ import { expect, type Mock, spyOn, test } from "bun:test";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { ApiError, api, NetworkError } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { ApiError, NetworkError } from "../../api/client";
 import { captureUploadBase, ReplacingUploadNote } from "./ArtifactUpload";
 import { renderHarness, UPLOADED } from "./artifact-upload-fixture";
 

@@ -1129,9 +1129,12 @@ listall_check() {
 # `<run> <path>`, which `listall_check` judges; and each answer other than 200 to
 # $work/listall-failed as `<read> <status>`. Each request goes under the user agent
 # `<agent_prefix>/listall/<run>`, `<agent_prefix>/listall-single/<run>` or
-# `<agent_prefix>/listall/<run>/first`, so the access log tells the server's time for it. The
-# client runs beside the stand-in `document` of no-document.ts. A checkout whose modules cannot be
-# read, or a read that ends in no answer, cannot be measured (exit 2).
+# `<agent_prefix>/listall/<run>/first`, so the access log tells the server's time for it. Each
+# read names its purpose where the checkout's client takes one (`api.reading`): the single read
+# and the checkout's listAll `interactive`, as a person's press sends them, and the first page
+# `initial`, as the page's load sends it. The client runs beside the stand-in `document` of
+# no-document.ts. A checkout whose modules cannot be read, or a read that ends in no answer, cannot
+# be measured (exit 2).
 # shellcheck disable=SC2154 # base and agent_prefix are set by the check that sources this file
 listall_spans() {
   local api="$1" form="$2" runs="$3" advances="$4" stand_in
@@ -1191,11 +1194,12 @@ listall_spans() {
       };
       await withNoDocument(async () => {
         const { api: client } = await import(`${api}/client.ts`);
-        if (typeof client?.listIssues !== "function") throw new Error(`${api}/client.ts exports no api.listIssues`);
+        const reader = (purpose) => (typeof client?.reading === "function" ? client.reading({ purpose }) : client);
+        if (typeof reader("interactive")?.listIssues !== "function") throw new Error(`${api}/client.ts exports no api.listIssues`);
         const queries = form === "paged" ? await import(`${api}/queries.ts`) : undefined;
         for (const name of form === "paged" ? ["everyAdvancesIssue", "advancesIssuePage"] : [])
           if (typeof queries[name] !== "function") throw new Error(`${api}/queries.ts exports no ${name}`);
-        const single = () => client.listIssues({ advances: [advances] });
+        const single = () => reader("interactive").listIssues({ advances: [advances] });
         for (let run = 1; run <= Number(runs); run++) {
           if (form !== "paged") {
             await timed("whole", "listall", `${prefix}/listall/${run}`, single);
@@ -1203,9 +1207,11 @@ listall_spans() {
           }
           await timed("single", "listall-single", `${prefix}/listall-single/${run}`, single);
           const [paths] = await Promise.all([
-            timed("whole", "listall", `${prefix}/listall/${run}`, () => queries.everyAdvancesIssue({ advances })),
+            timed("whole", "listall", `${prefix}/listall/${run}`, () =>
+              queries.everyAdvancesIssue({ advances }, reader("interactive"))
+            ),
             timed("first", "listall", `${prefix}/listall/${run}/first`, () =>
-              queries.advancesIssuePage({ advances }, false)
+              queries.advancesIssuePage({ advances }, false, reader("initial"))
             ),
           ]);
           for (const path of paths) sent.push(`${run} ${path}`);

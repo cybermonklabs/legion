@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
@@ -14,6 +14,7 @@ import planningBody from "../features/dashboard/fixtures/legion-issue/planning.j
 import testingBody from "../features/dashboard/fixtures/legion-issue/testing.json";
 import { legionIssueQuery } from "./legion-issue";
 import { liveSocketFor } from "./live-socket";
+import { DispatchQueryClient } from "./query-client";
 import type { DeliveryLiveDelta, LegionIssueResponse, LiveSubscribe } from "./types";
 
 // The bodies the server at this branch's head answered (the fixtures' README says how each was
@@ -27,7 +28,7 @@ let queryClient: QueryClient;
 
 beforeEach(() => {
   sockets = installFakeLiveSockets();
-  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
 });
 
 afterEach(() => {

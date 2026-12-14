@@ -61,6 +61,7 @@ export function SignInsSection(): ReactNode {
       noun="sign-ins"
       onRevoked={() => void queryClient.invalidateQueries({ queryKey: signInsQuery().queryKey })}
       query={signIns}
+      queryKey={signInsQuery().queryKey}
       revoke={(signIn, bounds) => api.revokeSignIn(signIn.signin_id, bounds)}
       rowKey={(signIn) => signIn.signin_id}
       rowName={(signIn) => `your sign-in on ${signIn.machine}`}

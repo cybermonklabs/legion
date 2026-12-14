@@ -7,7 +7,7 @@ import { http } from "msw";
 import { REFUSAL } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
 import { issueCollaborators, plannerAgent } from "../../../__tests__/search-fixture";
-import { api } from "../../../api/client";
+import { api } from "../../../__tests__/shared-api";
 import type { Message } from "../../../api/types";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { relativeTimeLabel } from "../../refs/relative-time";

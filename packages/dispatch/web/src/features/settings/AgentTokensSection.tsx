@@ -4,6 +4,9 @@ import { type FormEvent, type ReactNode, useState } from "react";
 
 import { api } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
+import { drawsFailure } from "../../api/read-failure";
+import { readerOf } from "../../api/read-purpose";
+import { useReadRetry } from "../../api/read-retry";
 import type { AgentToken, CreatedAgentToken, DispatchTokenScope } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
@@ -245,12 +248,17 @@ export function AgentTokensSection(): ReactNode {
   /** When the token list was last read again after a mint whose answer was lost. */
   const [rereadAt, setRereadAt] = useState<number | undefined>(undefined);
   const { copy, reset: resetCopyStatus, status: copyStatus } = useCopyFeedback();
-  const tokens = useQuery({ queryKey: agentTokensQueryKey, queryFn: () => api.listAgentTokens() });
+  const tokens = useQuery({
+    queryKey: agentTokensQueryKey,
+    queryFn: (context) => readerOf(context).listAgentTokens(),
+  });
+  const tokensRetry = useReadRetry(tokens, agentTokensQueryKey);
+  const tokensFailed = drawsFailure(tokens);
   // New scope boxes appear only after whoami names their scopes. A pending or failed read
   // leaves them hidden without preventing the existing token controls from working.
   const callerScopes = useQuery({
     queryKey: whoAmIScopesQueryKey,
-    queryFn: () => api.whoAmIScopes(),
+    queryFn: (context) => readerOf(context).whoAmIScopes(),
   });
   const offersP0 = callerScopes.data?.includes("p0") === true;
   const offersIssueCreate = callerScopes.data?.includes("issue-create") === true;
@@ -390,15 +398,15 @@ export function AgentTokensSection(): ReactNode {
         Create a token for an agent you run. Its writes are attributed to you.
       </p>
 
-      {tokens.isPending ? (
+      {tokens.isPending && !tokensFailed ? (
         <p className={`mt-6 ${textMutedOnCanvas}`}>Loading agent tokens…</p>
       ) : null}
-      {tokens.isError ? (
+      {tokensFailed ? (
         <div className="mt-6">
           <QueryError
             message="Couldn't load agent tokens."
-            onRetry={() => void tokens.refetch()}
-            retrying={tokens.isFetching}
+            onRetry={() => void tokensRetry.retry()}
+            retrying={tokensRetry.retrying}
           />
         </div>
       ) : null}

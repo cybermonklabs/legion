@@ -9,7 +9,7 @@ import {
   test,
 } from "bun:test";
 import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the answer form's own submit, which user-event has no form for
 import { fireEvent, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -21,7 +21,9 @@ import {
   answerAskAnswers,
   answerIssueComments,
 } from "../../__tests__/send-answers";
-import { api, type WriteBounds } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import type { WriteBounds } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   AnswerAskInput,
   Ask,
@@ -240,7 +242,7 @@ function renderCard({
   section.append(header, footer);
   document.body.append(section);
   const host: AskBlockHost = { footer, header, key: 1, node };
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   const user = userEvent.setup();

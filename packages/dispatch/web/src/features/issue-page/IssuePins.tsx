@@ -2,8 +2,8 @@ import { type InfiniteData, useQuery, useQueryClient } from "@tanstack/react-que
 import { type ReactNode, useLayoutEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 
-import { api } from "../../api/client";
 import { issueAsksQuery } from "../../api/queries";
+import { readerOf } from "../../api/read-purpose";
 import type { DispatchEvent, DisplayTree } from "../../api/types";
 import { PinButton } from "../../components/PinButton";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
@@ -103,7 +103,10 @@ export function IssuePins({
   const fetchedEventPins = useQuery({
     ...EVENT_FRESH,
     enabled: missingEventPins.length > 0,
-    queryFn: () => fetchPinnedEvents(api.getIssueEvents.bind(api), issueKey, eventPins),
+    queryFn: (context) => {
+      const reader = readerOf(context);
+      return fetchPinnedEvents(reader.getIssueEvents.bind(reader), issueKey, eventPins);
+    },
     queryKey: ["events", issueKey, "margin-pinned", eventPins],
   });
   const events =

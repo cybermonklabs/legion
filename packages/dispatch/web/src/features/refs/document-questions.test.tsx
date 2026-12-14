@@ -1,10 +1,13 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { ApiError, api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+
+import { ApiError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { AskRead, ReferenceQuestions } from "../../api/types";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
@@ -82,7 +85,7 @@ function spyQuestions(questions: ReferenceQuestions) {
 
 function withQueries(
   children: ReactNode,
-  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
 ): ReactNode {
   return (
     <QueryClientProvider client={queryClient}>
@@ -211,7 +214,7 @@ test("a source whose text belongs to no document leaves its `#id` as plain text"
   );
   restore = () => getReferenceQuestions.mockRestore();
   const source: TextSource = { id: "message-1", issue: "CORE-1", kind: "message" };
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     withQueries(<MarkdownBody markdown="See #q2 for the rollout." source={source} />, queryClient)
   );

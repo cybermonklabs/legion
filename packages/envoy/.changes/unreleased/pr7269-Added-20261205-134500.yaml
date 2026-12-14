@@ -1,0 +1,52 @@
+kind: Added
+body: |-
+  Dispatch request lines (`msg="dispatch: request"`) name a page's browser, tab and read purpose
+  as `web_browser`, `web_tab` and `web_read`.
+  The page sends these values in `Dispatch-Web-Browser`, `Dispatch-Web-Tab` and `Dispatch-Web-Read`.
+  Live and document socket upgrades use the `web_browser` and `web_tab` query parameters.
+  A document socket's line also reads its page's build (`web_build`) from its query.
+  Every line includes `started_at`, the request's start on the server's clock, in UTC.
+  Stamped processes include their registered `server_processes` commit as `server_commit`.
+  The new fields follow `web_build`, keeping `status`, `elapsed_ms` and `bytes` adjacent.
+  Diagnostic values grant no permission and cannot set `server_commit`.
+
+  Background reads share one budget across the browser's same-origin tabs.
+  The bucket allows four immediate starts and refills one token every 570 ms.
+  Each physical background attempt waits for admission before transport.
+  Initial loads, interactive reads and writes bypass the budget.
+  The scheduler retains refresh debt during admission and requests.
+  Cancellation alone does not settle it.
+  A newer whole-query replacement settles the old covered refresh when it answers.
+  A change arriving after the replacement begins composing still gets its own fresh answer.
+  A next- or previous-page answer does not refresh pages already held: an event refresh or a write's
+  invalidation still ends on a whole-query read.
+  A person's read can promote a queued background read.
+  Hidden tabs pause automatic reads without losing pending updates.
+  An automatic refresh of a failed read keeps the failure and its Retry on the page while it waits.
+  Retry promotes and joins the read already out, and is busy only while a person's read is out.
+  The read purpose a request sends and its API scope do not follow that busy state.
+  The search bar shows Searching… in place of a failed search while a person's read of it is out.
+
+  An event's `references_changed` marks an issue named only as the owner of content the write
+  changed with `issue_key` equal to the issue's key; an issue the write names itself stays unmarked.
+  The web app then refreshes that issue's count and references but not its own Referenced by panel,
+  which lists only the edges into the issue itself.
+
+  Editing a project document's comment refreshes its comments and ask list, not the unchanged
+  document, text, blocks or combined text-and-blocks read.
+
+  Opening an ask card's actions or hand-on picker promotes its queued ask-source reads.
+  A fast pick of the shown person sends the usual hand-on write while that opening cannot trust the shown value.
+  A settled same-person pick still sends nothing, and a pending same-person write is not repeated.
+  A refresh owed to an ask source that nothing renders does not unsettle the opening, so that pick
+  sends nothing either.
+  Unrelated background reads remain within the shared budget.
+
+  Each reach of a reply box's mention list, a draft's settled pills, the related-items check of a
+  settled title, a reference picker's lists and each tier of a settled search promote a queued
+  background read of the exact key they ask for, and no other.
+  A keyboard focus that opens a hover card over one already open promotes the reads the card keeps
+  drawn; an automatic refresh under the same card stays a background read.
+time: 2026-12-05T13:45:00Z
+custom:
+    Issue: pr7269

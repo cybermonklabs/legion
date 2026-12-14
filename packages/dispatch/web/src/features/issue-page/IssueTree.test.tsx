@@ -21,7 +21,7 @@ import {
 } from "@legion/proof-editor/testing";
 import {
   focusManager,
-  QueryClient,
+  type QueryClient,
   QueryClientProvider,
   type QueryKey,
 } from "@tanstack/react-query";
@@ -38,8 +38,9 @@ import { jump, realClock } from "../../__tests__/fake-clock";
 import { COMPOSING, KEY_CODE_229 } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerIssueComments } from "../../__tests__/send-answers";
+import { api } from "../../__tests__/shared-api";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api } from "../../api/client";
+import { ApiError } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
 import { primarySpec } from "../../api/issue-cache";
 import {
@@ -48,6 +49,7 @@ import {
   issueResultsQuery,
   referenceTargetsQuery,
 } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Artifact,
   Comment,
@@ -376,7 +378,7 @@ function renderTree(
     reveal?: readonly TreeNode[];
   } = {}
 ) {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   if (decisions !== undefined) client.setQueryData(["decisions", KEY], decisions);
@@ -528,7 +530,7 @@ function renderPageTree(
     messages = [],
   }: { readonly comments?: readonly Comment[]; readonly messages?: readonly MessageRead[] } = {}
 ) {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(["whoami"], { kind: "user", login: reader });
@@ -9519,7 +9521,7 @@ test("the outline says the issue holds nothing only once the reads its nodes com
   setViewport(1440);
   const issue: IssueDetails = { ...issueDetails(), artifacts: [] };
   const route = { key: KEY, kind: "issue" } as const;
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   seedBodyReads(client);
@@ -9743,7 +9745,7 @@ test("the outline mounted again past 30 s reads none of the reads it waits on ag
   const issue: IssueDetails = { ...issueDetails(), artifacts: [] };
   const route = { key: KEY, kind: "issue" } as const;
   // The app's client's `staleTime` (`main.tsx`), which a read that sets none of its own takes.
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
   });
   seedBodyReads(client, { comments: [] });
@@ -9808,7 +9810,7 @@ test("an outline drawn after the reader acted since following its address opens 
   setViewport(1440);
   const issue: IssueDetails = { ...issueDetails(), artifacts: [] };
   const route = { key: KEY, kind: "issue" } as const;
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   seedBodyReads(client, { comments: TWO_THREADS });
@@ -9899,7 +9901,7 @@ function renderAddressedBody(
   issue: IssueDetails = { ...issueDetails(), artifacts: [] },
   unread: readonly QueryKey[] = []
 ) {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   seedBodyReads(client, { comments });
@@ -11565,9 +11567,9 @@ test("a failed names read's line stays drawn, with the focus on its Retry, while
 // The same for the one more names read, which names what a typed block's words cite that the
 // batched read was not given (`useIssueTree`): its set changes when the batched read answers the
 // block's new words, here after a comment arrives. While its read of the set before stood failed,
-// the read under the new set stands failed too, with the failures counted so far, and busy: the
-// names have not answered at any point, so the line stays drawn, with the focus on its Retry and
-// the same alert.
+// the read under the new set stands failed too, with the failures counted so far: the names have
+// not answered at any point, so the line stays drawn, with the focus on its Retry and the same
+// alert. That read is automatic, so no person waits on it and the Retry is not busy.
 test("a failed one more names read's line stays drawn, with the focus on its Retry, while it is read under the addresses a step's new words cite", async () => {
   setViewport(1440);
   const cited = "dispatch://CORE-7";
@@ -11642,8 +11644,8 @@ test("a failed one more names read's line stays drawn, with the focus on its Ret
     ).toBe(alert);
     expect(
       retry.getAttribute("aria-busy"),
-      "the names' Retry does not read busy while the one more read runs under the new addresses"
-    ).toBe("true");
+      "the names' Retry reads busy while only an automatic read runs under the new addresses"
+    ).toBeNull();
   } finally {
     await act(async () => moreOut.resolve({ targets: [] } as never));
     blocks.mockRestore();
@@ -11736,8 +11738,8 @@ test("a failed one more names read's line stays drawn, with the focus on its Ret
     ).toBe(alert);
     expect(
       retry.getAttribute("aria-busy"),
-      "the names' Retry does not read busy while the batched read is out"
-    ).toBe("true");
+      "the names' Retry reads busy while only the automatic batched read is out"
+    ).toBeNull();
   } finally {
     await act(async () => batchedOut.resolve({ targets: [] } as never));
     blocks.mockRestore();

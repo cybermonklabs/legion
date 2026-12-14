@@ -1,5 +1,5 @@
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
-import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   type RenderHookResult,
@@ -15,8 +15,9 @@ import { MemoryRouter } from "react-router-dom";
 
 import { countEngineParses, displayTree } from "../../../__tests__/display-trees";
 import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
-import { api } from "../../../api/client";
+import { api } from "../../../__tests__/shared-api";
 import { issueCoverageQuery, issueResultsQuery } from "../../../api/queries";
+import { DispatchQueryClient } from "../../../api/query-client";
 import type { Actor, CheckBlock, IssueCheckResults, IssueCoverage } from "../../../api/types";
 import { shortCommit } from "../../../lib/commits";
 import { actorLabelText } from "../../refs/AgentName";
@@ -131,7 +132,7 @@ function publishedStatements(
 
 /** A query client for one drawn body, which answers nothing on its own. */
 function testClient(): QueryClient {
-  return new QueryClient({
+  return new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
 }
@@ -1932,7 +1933,7 @@ test("with a read refused, the view's tree gives its focus to that read's Retry"
 // view's slot when the view is turned on, send no request. Nothing is pressed here: the hook is
 // mounted over a cache whose answers are 31 s old.
 test("the view's own reads of the coverage and the results send no request when they mount 31 s after the page read them", async () => {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
   });
   const answeredAt = Date.now() - 31_000;
@@ -1971,7 +1972,7 @@ test("the view's own reads of the coverage and the results send no request when 
 async function retried(
   refused: "coverage" | "results"
 ): Promise<{ asked: Record<VerificationRead, number>; reads: VerificationReads }> {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const blocksRead = spyOn(api, "getArtifactBlocks").mockRejectedValue(
     new Error("The blocks read was asked.")
   );
@@ -2050,7 +2051,7 @@ interface RefusedCoverage {
  * spy's queued answers run in order, so one queued after the refusal is the next request's.
  */
 async function refusedCoverage(): Promise<RefusedCoverage> {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const coverageRead = spyOn(api, "getIssueCoverage").mockResolvedValue(NO_COVERAGE);
   coverageRead.mockRejectedValueOnce(new Error("Refused."));
   const resultsRead = spyOn(api, "getIssueResults").mockResolvedValue(NO_RESULTS);

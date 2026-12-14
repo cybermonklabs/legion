@@ -1,7 +1,9 @@
-import type { UseQueryResult } from "@tanstack/react-query";
+import type { QueryKey, UseQueryResult } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import type { WriteBounds } from "../../api/client";
+import { standsFailed } from "../../api/read-failure";
+import { useReadRetry } from "../../api/read-retry";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import {
@@ -62,6 +64,7 @@ export function RevocableList<Row>({
   noun,
   onRevoked,
   query,
+  queryKey,
   revoke,
   rowKey,
   rowName,
@@ -77,6 +80,7 @@ export function RevocableList<Row>({
   noun: string;
   onRevoked: () => void;
   query: UseQueryResult<readonly Row[]>;
+  queryKey: QueryKey;
   /** One attempt of `row`'s revoke - a `POST` of its revoke route - under the write's key. */
   revoke: (row: Row, bounds: WriteBounds) => Promise<void>;
   rowKey: (row: Row) => string;
@@ -88,6 +92,8 @@ export function RevocableList<Row>({
   unrevocable?: (row: Row) => string | null;
 }): ReactNode {
   const submitGuard = useSubmitGuard();
+  const retry = useReadRetry(query, queryKey);
+  const failed = query.isError || standsFailed(query);
   // The list shows a refused revoke itself, under the table.
   const mutation = useKeyedWrite({
     inline: true,
@@ -116,13 +122,16 @@ export function RevocableList<Row>({
       </h2>
       <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>{description}</p>
 
-      {query.isPending ? <p className={`mt-6 ${textMutedOnCanvas}`}>Loading {noun}…</p> : null}
-      {query.isError ? (
+      {query.isPending && !failed ? (
+        <p className={`mt-6 ${textMutedOnCanvas}`}>Loading {noun}…</p>
+      ) : null}
+      {failed ? (
         <div className="mt-6">
           <QueryError
+            error={retry.error}
             message={`Couldn't load ${noun}.`}
-            onRetry={() => void query.refetch()}
-            retrying={query.isFetching}
+            onRetry={() => void retry.retry()}
+            retrying={retry.retrying}
           />
         </div>
       ) : null}

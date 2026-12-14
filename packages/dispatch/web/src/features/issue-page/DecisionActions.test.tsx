@@ -1,5 +1,5 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -9,9 +9,11 @@ import { displayTree } from "../../__tests__/display-trees";
 import { realClock } from "../../__tests__/fake-clock";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerIssueComments } from "../../__tests__/send-answers";
+import { api } from "../../__tests__/shared-api";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api } from "../../api/client";
+import { ApiError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Artifact,
   ArtifactText,
@@ -200,7 +202,7 @@ function renderActions(
   documentText: string | Error = DOCUMENT_TEXT,
   { page = false }: { page?: boolean } = {}
 ): { text: DocumentTextSpy; unmount: () => void } {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["decisions", KEY], answer);
   const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(answer);
   const text = spyDocumentText(documentText);
@@ -248,7 +250,7 @@ test("the change form opens with the caret in its field", async () => {
 // nothing draws it as waiting until that read is asked again.
 test("a Keep marks the decision's entry in the decisions read kept and no longer waiting", async () => {
   const user = userEvent.setup();
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(["decisions", KEY], read);
@@ -352,7 +354,7 @@ test("Send change keeps the focus while its change is out, held rather than disa
 /** The decision's node body as a view draws it, under the view's `ChangeDraftsProvider`:
  *  `close` takes the body away, as the focus leaving the rows does, and `open` draws it again. */
 function renderBody(): { close: () => void; open: () => void; unmount: () => void } {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["decisions", KEY], read);
   const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
   const text = spyDocumentText(DOCUMENT_TEXT);
@@ -764,7 +766,7 @@ test("the Change quotes its block's plain-text projection and anchors to the doc
   const createComment = answerIssueComments().mockImplementation(
     () => new Promise<never>(() => {})
   );
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["decisions", KEY], answer);
   const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(answer);
   const documentText = spyDocumentText(`# Spec of CORE-1\n\n## Decisions\n\n${text}`);
@@ -800,7 +802,7 @@ test("the Change quotes its block's plain-text projection and anchors to the doc
 test("a Change's write names its issue on the write store", async () => {
   const out = Promise.withResolvers<unknown>();
   const createComment = answerIssueComments().mockReturnValue(out.promise as never);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["decisions", KEY], read);
   const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
   const documentText = spyDocumentText(DOCUMENT_TEXT);

@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-query";
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -16,6 +17,7 @@ import {
 } from "react";
 import { useLocation } from "react-router-dom";
 
+import { useReadRetries } from "../../api/read-retry";
 import type { Agent } from "../../api/types";
 import {
   type AgentRegistry,
@@ -318,11 +320,13 @@ export function cachedAgentStates(
  * Agents page, a machine's page and the machines list, the pickers and the mention options while
  * they are open, the compose dialogs and the broadcast page. While one is, the shell's poller
  * refreshes the full list in place of every chunk, and every states reader reads from it. It never
- * refetches on mount: the poller does.
+ * refetches on mount: the poller does. `retry` is a person's read of the list, which joins a read
+ * out and promotes it (`useReadRetries`).
  */
-export function useAgentRows(
-  enabled = true
-): AgentList<Agent> & { readonly refetch: (options?: RefetchOptions) => Promise<unknown> } {
+export function useAgentRows(enabled = true): AgentList<Agent> & {
+  readonly refetch: (options?: RefetchOptions) => Promise<unknown>;
+  readonly retry: () => Promise<unknown>;
+} {
   const client = useQueryClient();
   const { page } = registryOf(client);
   useEffect(() => (enabled ? page.count("full") : undefined), [enabled, page]);
@@ -331,6 +335,12 @@ export function useAgentRows(
     enabled,
     refetchOnMount: false,
   });
+  // One function for as long as the list is observed, as `refetch` is.
+  const retries = useReadRetries();
+  const retry = useCallback(
+    () => retries.retry(agentsQuery().queryKey, refetch),
+    [refetch, retries]
+  );
   const agents = data ?? EMPTY_AGENTS;
   const { current, failure, isError, refilling } = listSettled(client, {
     error,
@@ -346,8 +356,9 @@ export function useAgentRows(
       isPending: !current && !isError,
       refetch,
       refilling,
+      retry,
     }),
-    [agents, current, failure, isError, refetch, refilling]
+    [agents, current, failure, isError, refetch, refilling, retry]
   );
 }
 

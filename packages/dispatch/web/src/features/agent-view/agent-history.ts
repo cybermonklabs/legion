@@ -100,6 +100,9 @@ interface HistoryRun {
   /** A press of a line that showed an error: a cursor the run has read, given back, asks for one
    *  fresh replay (`pageNeedsReplay`). */
   readonly retry: boolean;
+  /** A press started the run, of either control: each of its reads is the person's, the ones it
+   *  goes on to by itself among them, where a run no press started is the view's own upkeep. */
+  readonly pressed: boolean;
 }
 
 export interface AgentHistory {
@@ -854,9 +857,15 @@ function runOf(
 ): HistoryRun {
   const { before } = read.cursor;
   if (press === undefined && run?.next === before) {
-    return { read: new Set(run.read).add(before), retry: run.retry, top: run.top };
+    return {
+      pressed: run.pressed,
+      read: new Set(run.read).add(before),
+      retry: run.retry,
+      top: run.top,
+    };
   }
   return {
+    pressed: press !== undefined,
     read: new Set([before]),
     retry: press !== undefined && read.kind !== "top" && read.cursor.error,
     top: press === "top" || read.kind !== "gap",
@@ -886,6 +895,16 @@ export function beginHistoryPage(
         },
       }
     : { ...history, loadingGap: read.cursor, run };
+}
+
+/**
+ * The history once a read of a line that began (`beginHistoryPage`) is withdrawn before any of it
+ * went out, as a person's read takes its place: the line stops loading and still owes its read,
+ * which the view makes again once nothing is out. The run is left as it is: a press starts one of
+ * its own, and a read that goes on with a press's run finds that run there.
+ */
+export function withdrawHistoryRead(history: AgentHistory): AgentHistory {
+  return history.loadingGap === undefined ? history : { ...history, loadingGap: undefined };
 }
 
 /**

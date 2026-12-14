@@ -1,6 +1,6 @@
 import { queryOptions } from "@tanstack/react-query";
 
-import { api } from "../../../api/client";
+import { readerOf } from "../../../api/read-purpose";
 
 /** The machine logins the viewer may revoke that can still reach a secret (their own machines',
  *  their own pods' and every service's), as `MachineLoginsSection`
@@ -9,7 +9,7 @@ import { api } from "../../../api/client";
 export const machineLoginsQuery = () =>
   queryOptions({
     queryKey: ["machine-logins"],
-    queryFn: () => api.getMachineLogins(),
+    queryFn: (context) => readerOf(context).getMachineLogins(),
   });
 
 /** A machine login's machine as every credentials page names it: `<host> (your pod)` for a

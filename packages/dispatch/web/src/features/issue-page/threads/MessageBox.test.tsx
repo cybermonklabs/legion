@@ -16,7 +16,7 @@ import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matri
 import { pressAsInputMethod } from "../../../__tests__/input-method-keys";
 import { seedChunk, statesOf } from "../../../__tests__/registry-states";
 import { plannerAgent } from "../../../__tests__/search-fixture";
-import { api } from "../../../api/client";
+import { api } from "../../../__tests__/shared-api";
 import type { Agent, Message } from "../../../api/types";
 import { agentStatesQuery } from "../../refs/agent-registry";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";

@@ -5,6 +5,8 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import { isDeliveryNotConfigured } from "../../api/client";
 import { queryString } from "../../api/paths";
 import { deliveryMeasuresQuery, deliveryTimelineQuery } from "../../api/queries";
+import { drawsFailure, standsFailed } from "../../api/read-failure";
+import { useReadRetry } from "../../api/read-retry";
 import type { DeliverySessionGroup, DeliveryTimelineWithMeasures } from "../../api/types";
 import { ControlRow } from "../../components/ControlRow";
 import type { FilterChip } from "../../components/filter-chips";
@@ -641,25 +643,30 @@ export function DeliveryPage(): ReactNode {
     for (const key of FACET_KEYS) values[FACET_PARAMS[key]] = [...state.filters[key]];
     return queryString(values);
   }, [state.filters, search]);
-  const query = useQuery(
-    deliveryTimelineQuery({ kind: "timeline", window: liveWindow(state.window), query: liveQuery })
-  );
+  const timeline = deliveryTimelineQuery({
+    kind: "timeline",
+    window: liveWindow(state.window),
+    query: liveQuery,
+  });
+  const query = useQuery(timeline);
+  const timelineRetry = useReadRetry(query, timeline.queryKey);
   const data = query.data;
   // The measures follow a brush drag as the prototype's panel does (its App.tsx: computeDora over
   // the brush window), so they read the brush where the timeline keeps reading the whole window.
   // With no brush the timeline's own answer carries them (`measures`), so the page subscribes its
   // population once; only a brush subscribes a measures view of its own, for its window.
-  const brushed = useQuery({
-    ...deliveryMeasuresQuery({
-      kind: "measures",
-      window:
-        state.brush === null
-          ? liveWindow(state.window)
-          : { from: state.brush.start, to: state.brush.end },
-      query: liveQuery,
-    }),
-    enabled: state.brush !== null,
+  const measuresView = deliveryMeasuresQuery({
+    kind: "measures",
+    window:
+      state.brush === null
+        ? liveWindow(state.window)
+        : { from: state.brush.start, to: state.brush.end },
+    query: liveQuery,
   });
+  const brushed = useQuery({ ...measuresView, enabled: state.brush !== null });
+  const brushedRetry = useReadRetry(brushed, measuresView.queryKey);
+  const timelineFailed = drawsFailure(query);
+  const brushFailed = state.brush !== null && (brushed.isError || standsFailed(brushed));
   const measures = state.brush === null ? data?.measures : brushed.data;
   // When the answer on screen last changed (its snapshot or its latest delta). While a facet change
   // waits for its snapshot, the previous answer stays on screen (`keepPreviousData`) and the new
@@ -871,18 +878,20 @@ export function DeliveryPage(): ReactNode {
             <SourceFreshness freshness={data.freshness} readAtMs={answeredAt} />
           )}
 
-          {query.isPending ? <p className={textMutedOnCanvas}>Loading delivery timeline…</p> : null}
-          {query.isError ? (
+          {query.isPending && !timelineFailed ? (
+            <p className={textMutedOnCanvas}>Loading delivery timeline…</p>
+          ) : null}
+          {timelineFailed ? (
             <QueryError
               message={DELIVERY_TIMELINE_NOT_LOADED}
-              onRetry={() => void query.refetch()}
+              onRetry={() => void timelineRetry.retry()}
             />
           ) : null}
 
-          {data === undefined ? null : state.brush !== null && brushed.isError ? (
+          {data === undefined ? null : brushFailed ? (
             <QueryError
               message="Couldn't load the delivery measures."
-              onRetry={() => void brushed.refetch()}
+              onRetry={() => void brushedRetry.retry()}
             />
           ) : (
             <MeasuresPanel data={measures} />

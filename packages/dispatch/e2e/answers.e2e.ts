@@ -96,13 +96,16 @@ test("Show more keeps the focus while the next page of answers is read", async (
   await expect(older).toHaveCount(0);
   await expect(more).toHaveText("Show more");
 
-  // Reaching the last loaded row starts main's automatic paging. Tab must still reach the
-  // held fallback, and it must keep that focus until the held next page answers.
+  // Automatic paging is background: Tab can reach its held fallback without making it busy.
+  // Enter joins that same read for the person, keeping focus until its next page answers.
   await showLoadedRow(page, firstPage, lastId);
   const read = await held;
   await inboxRow(page, lastId).locator("[data-done-change]").focus();
   await page.keyboard.press("Tab");
   await expect(more).toBeFocused();
+  await expect(more).toHaveText("Show more");
+  await expect(more).not.toHaveAttribute("aria-disabled");
+  await page.keyboard.press("Enter");
   await expect(more).toHaveText("Loading…");
   await expect.poll(() => focusLabel(more, "Show more")).toBe("Show more");
   await expect(more).toHaveAttribute("aria-disabled", "true");

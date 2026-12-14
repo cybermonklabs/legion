@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -7,14 +7,16 @@ import { MemoryRouter } from "react-router-dom";
 
 import { onFakeClock } from "../../__tests__/fake-clock";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
+import { DispatchQueryClient } from "../../api/query-client";
+import { standsFailed } from "../../api/read-failure";
+import { useReadRetry } from "../../api/read-retry";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { useDetailsFocusKeeper } from "../margin/details-focus-keeper";
 import { DESKTOP_WIDTH, issue, stubViewport } from "../margin/margin-fixture";
 import { buildIssuePath } from "../refs/page-routes";
-import { standsFailed } from "../refs/reference-target";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { DetailsDrawerShell, detailsDrawerClient } from "./details-drawer-fixture";
-import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
+import { DetailsErrorLine, useRetryHandOff } from "./details-error";
 import { Row } from "./details-leaves";
 import {
   DETAILS_ATTRIBUTE,
@@ -578,11 +580,13 @@ test("a press whose act marks the control busy in no way is answered once two fr
 });
 
 /** A row of Details whose read failed: its line says so with Retry (`DetailsErrorLine`) while
- *  the read stands failed (`standsFailed`), Retry reads busy while the read it sent is out, and it
- *  hands its focus on to Collapse, above it, where the reader's press of Retry took it away
- *  (`useRetryHandOff`). Each read the row makes is answered by the case (`read`). */
+ *  the read stands failed (`standsFailed`), Retry reads busy while the read the reader waits on
+ *  is out (`useReadRetry`), and it hands its focus on to Collapse, above it, where the reader's
+ *  press of Retry took it away (`useRetryHandOff`). Each read the row makes is answered by the
+ *  case (`read`). */
 function FailedRow({ read }: { read: () => Promise<string> }): ReactNode {
   const row = useQuery({ queryFn: read, queryKey: ["row"] });
+  const retry = useReadRetry(row, ["row"]);
   const collapse = useRef<HTMLButtonElement>(null);
   const handOff = useRetryHandOff(() => collapse.current);
   return (
@@ -593,12 +597,12 @@ function FailedRow({ read }: { read: () => Promise<string> }): ReactNode {
       <div data-top={140}>
         {standsFailed(row) ? (
           <DetailsErrorLine
-            error={row.error}
+            error={retry.error}
             failure={row.errorUpdateCount}
             message="The row could not be read."
-            onRetry={retryRead(row)}
+            onRetry={() => void retry.retry()}
             {...handOff}
-            retrying={row.isFetching}
+            retrying={retry.retrying}
           />
         ) : (
           <p data-top={140}>{row.data ?? "Loading…"}</p>
@@ -619,7 +623,7 @@ test("a Retry whose read failed again is answered: a read that answers on its ow
     reads.push(answer);
     return answer.promise;
   };
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const box = drawBox(true, null, () => (
     <QueryClientProvider client={client}>
       <FailedRow read={read} />
@@ -701,7 +705,9 @@ test.each(["property", "card", "pin"] as const)(
 /** The real Subscribers list in the keeper's box. The fixture lays its controls at 100 px;
  *  `drawing` remounts the list, while `session` changes the subscriber it draws. */
 function drawSubscriber() {
-  const client = new QueryClient({ defaultOptions: { queries: { enabled: false, retry: false } } });
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { enabled: false, retry: false } },
+  });
   return drawBox(true, { drawing: 0, session: "first" }, ({ drawing, session }) => (
     <QueryClientProvider client={client}>
       <MemoryRouter>

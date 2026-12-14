@@ -72,8 +72,10 @@ function useNamesLine(namesFailure: NamesFailure | undefined): readonly FailedRe
  * failed. A failed refresh holds the answer its rows are drawn from and says nothing. The
  * names' line stands from a failure without an answer under its set until every names read
  * holds one under its set, including while a new set loads. Its Retry asks only the names reads
- * without an answer under their sets. The conversation answers also tell a turn the outline
- * leaves out (`useAddressFallback`).
+ * without an answer under their sets, and the line is busy while one of those runs as the
+ * reader's read (`retrying`). Each source line's Retry is the reader's read of that read alone
+ * (`useIssueTree`). The conversation answers also tell a turn the outline leaves out
+ * (`useAddressFallback`).
  */
 export function useOutlineReads(issue: IssueDetails): OutlineReads {
   const {

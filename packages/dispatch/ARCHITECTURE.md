@@ -20,6 +20,7 @@ The Dispatch server serves the app's build, `web/dist` (`packages/envoy/ARCHITEC
 ## Modules (paths under `web/src/`)
 
 - Requests go through `api/client.ts`; every content write, through the store in `features/writes/`.
+  A read goes through a client bound to what it is for: a query function's through `readerOf` (`api/read-purpose.ts`), any other through `api.reading(...)`; the shared `api` names no read.
 
 - Query keys are literal arrays, reused for the same data; only `eventRefreshTargets` (`api/event-refresh.ts`) maps events to refreshes.
 

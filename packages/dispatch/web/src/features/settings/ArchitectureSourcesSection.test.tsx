@@ -1,5 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
@@ -7,10 +7,12 @@ import { realClock } from "../../__tests__/fake-clock";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { listOf, panelOf, pickFromLabelled, textBoxes } from "../../__tests__/list-picks";
+import { api } from "../../__tests__/shared-api";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { TABLE_SHELL } from "../../__tests__/table-shell";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, NetworkError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { ArchitectureSource, Project } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -101,7 +103,7 @@ test("a human adds an architecture source and the verified row appears", async (
   const putArchitectureSource = spyOn(api, "putArchitectureSource").mockResolvedValue(
     architectureSource
   );
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
 
   try {
     render(
@@ -155,7 +157,7 @@ test("a failed architecture source access check shows the server's reason inline
       error: "the GitHub App is not installed on legion/arch",
     })
   );
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
 
   try {
     render(
@@ -222,7 +224,7 @@ test("each architecture source of a project is its own row, refreshed and delete
   const deleteArchitectureSource = spyOn(api, "deleteArchitectureSource").mockImplementation(
     server.remove
   );
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
     render(
       <QueryClientProvider client={queryClient}>
@@ -317,7 +319,7 @@ test.each([
       spyOn(api, "deleteArchitectureSource").mockReturnValue(answer.promise),
       spyOn(api, "putArchitectureSource").mockReturnValue(answer.promise),
     ];
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
 
     try {
       render(
@@ -357,7 +359,7 @@ function renderSourceForm() {
     ]),
     putArchitectureSource: spyOn(api, "putArchitectureSource").mockImplementation(server.put),
   };
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={queryClient}>
       <ArchitectureSourcesSection />
@@ -472,7 +474,7 @@ async function sourcesOf(
     spyOn(api, "putArchitectureSource").mockImplementation(put),
     spyOn(api, "deleteArchitectureSource").mockImplementation(remove),
   ];
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={queryClient}>
       <ArchitectureSourcesSection />
