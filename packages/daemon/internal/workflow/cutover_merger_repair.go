@@ -22,9 +22,7 @@ import (
 // review (record.KeepsSlot), so admission holds nothing of it. The daemon's outbox holds it while
 // the news of the approved design the merger is owed is not recorded, and, for a merger that does
 // not serve the merging entry its phases row names, while the tree's design gate is closed (the
-// outbox's designGateHoldsStart), so the boot may give the merger nothing yet. The upgrade put
-// each such merger at entry 1, given and served, so a new version of the spec waiting for a person
-// holds none of them.
+// outbox's designGateHoldsStart), so the boot may give the merger nothing yet.
 const cutoverMergerTold = "The cutover from a Legion build with the phase `awaiting_merge` left the merger of this issue stopped. " +
 	"The idle release stopped the pod of the merger while the issue waited for its merge. " +
 	"Nothing would start the merger again. " +

@@ -2210,9 +2210,9 @@ func raisesApproval(before record.DesignGate, held bool, after record.DesignGate
 // and not criteria) is closed as told with a row of its own (classify.StandingGateTold). So a new
 // version of a registered Verification document closes it as a new spec version does. Every
 // reader that tells the tree's standing reads it (putGateTold), so a fill window tells nobody. The
-// merger's start hold reads classify.StandingGate over the same rows (the outbox's
-// readGateSnapshot), which is the same answer except while a row owes Dispatch's digest
-// (dispatch://INFRA-6065 R3): the hold then holds the merger, and the message says nothing until
+// start hold of a merger that is not assigned reads classify.StandingGate over the same rows (the
+// outbox's readGateSnapshot), which is the same answer except while a row owes Dispatch's digest
+// (dispatch://INFRA-6065 R3): the hold then holds such a merger, and the message says nothing until
 // the digest settles the row. A step the deployment gates that nothing has registered holds the
 // tree's work (FirstClosedStep) but names no document, so nobody can be asked about it and nothing
 // can be said of it: it is why the message reads StandingGate's rule rather than DesignGatesOpen,

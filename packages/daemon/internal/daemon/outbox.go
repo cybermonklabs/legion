@@ -6594,16 +6594,17 @@ type gateSnapshot struct {
 }
 
 // readGateSnapshot reads the design gate of the issue's tree in one read-only transaction. The
-// gate holds the merger's start (supervise): the gate is the tree root's, so every member of the
-// tree reads the same rows, and it is closed when a step the tree is gated on holds a row no
-// approval has opened (classify.StandingGate, the first such step in the configured order). The
-// steps are the deployment's and a criteria row the root's architect registered beside a
-// deployment of spec alone (record.TreeSteps), so a new version of that Verification document
-// holds the merger as a new spec version does. A tree with no row for a step — nothing registered
-// one, or the project's design gate is off, which registers it approved — holds nothing on that
-// step: nobody can be waiting on a document the record does not know. It is read just before the
-// row acts, as every other fence of a row is. withRoot reads the tree's root in the same
-// transaction where the rows hold the gate open, for a caller that reads Dispatch next.
+// gate holds the start of a merger that is not assigned (mergerAssigned): the gate is the tree
+// root's, so every member of the tree reads the same rows, and it is closed when a step the tree
+// is gated on holds a row no approval has opened (classify.StandingGate, the first such step in
+// the configured order). The steps are the deployment's and a criteria row the root's architect
+// registered beside a deployment of spec alone (record.TreeSteps), so a new version of that
+// Verification document holds such a merger as a new spec version does. A tree with no row for a
+// step — nothing registered one, or the project's design gate is off, which registers it approved
+// — holds nothing on that step: nobody can be waiting on a document the record does not know. It
+// is read just before the row acts, as every other fence of a row is. withRoot reads the tree's
+// root in the same transaction where the rows hold the gate open, for a caller that reads Dispatch
+// next.
 func (r *outbox) readGateSnapshot(ctx context.Context, issue record.Issue, withRoot bool) (gateSnapshot, error) {
 	var snapshot gateSnapshot
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -6759,9 +6760,9 @@ func firstPhaseStart(payload record.SuperviseRequest, row record.PhaseRow) bool 
 // Dispatch too (designGateStandsInDispatch): the merge is the merger's own act, so its start is
 // the last moment the daemon can hold it while Dispatch does not show the approval standing.
 //
-// A held message to a released merger that is not assigned (deliverHeld: a merge-queue removal,
-// and a merge forward's ask, hold and landed) reads this same rule before it wakes it, so no such
-// message brings back a merger that its own start would hold.
+// A held message to a released merger that is not assigned (deliverHeld: a merge-queue removal, a
+// merge forward's ask, hold and landed, and a conflict notice) reads this same rule before it
+// wakes it, so no such message brings back a merger that its own start would hold.
 func (r *outbox) mergerWaitsForTheDesignGate(ctx context.Context, issue record.Issue, role claim.Role) error {
 	if role != claim.RoleMerger {
 		return nil
@@ -6812,11 +6813,11 @@ func (r *outbox) mergerWaitsForItsNews(ctx context.Context, issue record.Issue) 
 
 // mergerAssigned says whether held, the claim of issue's merger (nil for none), is assigned to the
 // issue's current merging entry (workflow.MergerAtWork), reading the merger's phases row entry
-// now: a wake row or a level resume has read no row of its own. Such a merger is work already
-// under way, which a new version of the spec waiting for a person does not hold, so both sites a
-// closed gate holds a merger at read it: a held message to a released merger (deliverHeld) and a
-// merger's start (designGateHoldsStart). A first phase and a merger that serves no entry its row
-// names are held as before.
+// now, since a held message and a wake row read no phases row. Such a merger is work already under
+// way, which a new version of the spec waiting for a person does not hold, so both sites where a
+// closed gate holds a merger read it: a held message to a released merger (deliverHeld) and a
+// merger's start (designGateHoldsStart). A merger that is not assigned waits for the gate
+// (mergerWaitsForTheDesignGate).
 func (r *outbox) mergerAssigned(ctx context.Context, issue record.Issue, held *supervise.Claim) (bool, error) {
 	entry, err := r.phaseEntry(ctx, issue.Key, claim.RoleMerger)
 	if err != nil {
