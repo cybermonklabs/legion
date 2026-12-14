@@ -74,7 +74,9 @@ func (st *stepping) noticeShown(ev NoticeShown) {
 		return
 	}
 	st.unneed(n)
-	st.endOwed(noticeWait(n.ID), closing("carried"))
+	if oi := st.owedIndex(KindNotice, n.ID); oi >= 0 {
+		st.s.Owed = without(st.s.Owed, oi)
+	}
 	st.emit(Effect{Kind: EffectNoticeCarried, NoticeCarried: NoticeCarried{Notice: n.ID, Agent: ev.Agent, Launch: ev.Launch}})
 	st.s.Notices = without(st.s.Notices, ni)
 }
