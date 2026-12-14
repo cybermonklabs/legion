@@ -9,7 +9,7 @@ A value's own arithmetic stays beside the value.
 lint queues its four independent check commands through the harness pool, longest first,
 each multi-line script an exported shell function as in envoy-go-build, in two groups.
 One is queued after checkout, Setup Bun, `bun install`, the base step, the base-commit fetch
-and setup-bazel: the install gives it node_modules; on a merge group the base
+and setup-bazel: on a merge group the base
 step finds main's commit under the group and fetches it; the fetch step fetches each base commit
 the daemon API contract check and ShellCheck compare with that the checkout lacks; and
 setup-bazel puts bazel on the PATH. The two fetch steps are the job's only fetches with a depth, and they run one after the other, so
@@ -58,10 +58,11 @@ With `lint` in the merge group only, a fault one of its checks finds fails a mer
 So the checks that end in seconds and read the checkout alone run in lint-fast, which has no `if:` of its own and runs on the pull request and in the merge group, and so do the image trigger check and the test inventory.
 Each check is in one of the two jobs, so a merge group runs each of them once.
 Two of them failed merge groups after the hold: the tree half of `.github/scripts/check-ci-images.sh` refused a Postgres image no row named (group 71, run 49239033676), and `.github/scripts/check-ci-tools.sh` refused release URLs no row named (group 72, run 49263173890).
-The image trigger check failed `lint` in merge-group runs 49038972667, 49142183603 and 49143973464, each time on a path the worker image reads that its trigger did not cover; it took 169 s at the median and 278 s at most in lint's pull-request runs of 2026-12-10, and the test inventory 10 s and 16 s, so lint-fast stays well under 10 minutes with them.
-The whole-tree Biome check also runs in lint-fast.
+The image trigger check failed `lint` in merge-group runs 49038972667, 49142183603 and 49143973464, each time on a path the worker image reads that its trigger did not cover; it took 169 s at the median and 278 s at most in lint's pull-request runs of 2026-12-10, and the test inventory 10 s and 16 s.
+In the harness pool of 11 green pull-request runs of `lint` on 2026-12-10, each other command lint-fast ran took at most 25 seconds: the slowest were the image build inputs check (21 s at the median, 25 s at most), the names census (17 s, 18 s), the worker tar test (14 s, 15 s) and gofmt (7 s, 22 s).
+The whole-tree Biome check also runs in lint-fast; it took 25.8 s in group run 49411796916.
 
-These stay in `lint`: the daemon API contract check and ShellCheck, which compare with a base commit; the Gazelle diff and the other inventory cases, which load Bazel's graph and run go after the `go-notices` restore; the release notices and the release-path check, which read Go's module cache; and the boundary step.
+These stay in `lint`: the daemon API contract check and ShellCheck, which compare with a base commit (41 s at the median, 310 s at most); the Gazelle diff and inventory cases (107 s and 181 s for the inventory cases), most of which load Bazel's graph; the release notices and the release-path check, which read Go's module cache (the notices 261 s, 918 s); and the boundary step (179 s).
 
 ## Why every buildx step skips the builder's teardown
 

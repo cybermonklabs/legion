@@ -20,7 +20,7 @@ name: CI job lint
 # CPU seconds in its log and the job summary
 # (.github/ci-notes/ci-job-lint.md#which-steps-run-in-the-pool-and-in-which-group).
 # In lint, three groups of steps stay synchronous. Before the first command is queued: the
-# checkout, Setup Bun and the install (which give the checks node_modules), on a merge group the
+# checkout, Setup Bun and the install, on a merge group the
 # step that finds main's commit under the group and fetches it, the step that fetches each base
 # commit the daemon API contract check and ShellCheck compare with that the checkout lacks, and
 # setup-bazel, which puts bazel on the PATH the Bazel commands take. Those two fetches are the
@@ -342,8 +342,9 @@ jobs:
       # The inventory's bound: six of the cases took 202 s in a pod of two shared CPUs (17, 14, 2,
       # 26, 35 and 108 s), once each case asks Bazel a few whole-graph queries in place of one a
       # pattern, a job, a unit or an input, and the other two 38 s (every-test-target-in-a-unit)
-      # and 27 s (step-directories-declared) in the same pod; 10 minutes leaves a cold runner's
-      # first load of the graph its room (the image trigger check took 113 s of such a load, cold).
+      # and 27 s (step-directories-declared) in the same pod. The ignored-directories case reads
+      # git ls-files and REPO.bazel alone, in under 1 s. Ten minutes leaves a cold runner's first
+      # load of the graph its room (the image trigger check took 113 s of such a load, cold).
       - name: Check every Go package's BUILD.bazel is the one Gazelle writes, then every job's units, step files, lock and pin inputs and Go name lists against the Bazel graph
         run: |
           pooled_bazel_go() {
