@@ -33,6 +33,11 @@
       "Cores.Daemon.Faults.TellAtWorkPoint",
       "Cores.Daemon.Faults.TellBeforeWorkPoint",
       "Cores.Daemon.Faults.KeepEnded",
+      "Cores.Daemon.Faults.DropWorkPoint",
+      "Cores.Daemon.Faults.DropOwnerNotice",
+      "Cores.Daemon.Faults.DropControllerNotice",
+      "Cores.Daemon.Faults.DropOutageJoin",
+      "Cores.Daemon.Faults.IgnoreBadMoot",
       "Cores.Daemon.WorkflowProofs",
       "Cores.Daemon.Faults.WorkflowStartBound",
       "Cores.Daemon.Faults.WorkflowMootPassed",
@@ -92,6 +97,16 @@
       "name": "Daemon.Witness.pastAllowance_breaks_deadline",
       "module": "Cores.Daemon.TableWitnesses",
       "test": "TestLean_pastAllowance_breaks_deadline"
+    },
+    {
+      "name": "Daemon.effects_emitted",
+      "module": "Cores.Daemon.TableProofs",
+      "test": "TestLean_effects_emitted"
+    },
+    {
+      "name": "Daemon.Witness.outageWrap_reached",
+      "module": "Cores.Daemon.TableWitnesses",
+      "test": "TestLean_outageWrap_reached"
     },
     {
       "name": "Daemon.workflow_obligation_created",
@@ -235,6 +250,46 @@
       "test": "TestLean_keep_ended_breaks_obligation_kept"
     },
     {
+      "id": "drop-work-point",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.DropWorkPoint",
+      "refutes": "Daemon.effects_emitted",
+      "witness": "Daemon.Faults.drop_work_point_breaks_effects_emitted",
+      "test": "TestLean_drop_work_point_breaks_effects_emitted"
+    },
+    {
+      "id": "drop-owner-notice",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.DropOwnerNotice",
+      "refutes": "Daemon.effects_emitted",
+      "witness": "Daemon.Faults.drop_owner_notice_breaks_effects_emitted",
+      "test": "TestLean_drop_owner_notice_breaks_effects_emitted"
+    },
+    {
+      "id": "drop-controller-notice",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.DropControllerNotice",
+      "refutes": "Daemon.effects_emitted",
+      "witness": "Daemon.Faults.drop_controller_notice_breaks_effects_emitted",
+      "test": "TestLean_drop_controller_notice_breaks_effects_emitted"
+    },
+    {
+      "id": "drop-outage-join",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.DropOutageJoin",
+      "refutes": "Daemon.effects_emitted",
+      "witness": "Daemon.Faults.drop_outage_join_breaks_effects_emitted",
+      "test": "TestLean_drop_outage_join_breaks_effects_emitted"
+    },
+    {
+      "id": "ignore-bad-moot",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.IgnoreBadMoot",
+      "refutes": "Daemon.obligation_kept",
+      "witness": "Daemon.Faults.ignore_bad_moot_breaks_obligation_kept",
+      "test": "TestLean_ignore_bad_moot_breaks_obligation_kept"
+    },
+    {
       "id": "go-restart-drops-an-entry",
       "kind": "go",
       "test": "TestStepAgreesWithLean/a_restart_drops_an_entry",
@@ -280,6 +335,18 @@
       "id": "go-empty-list-not-nil",
       "kind": "go",
       "test": "TestStepAgreesWithLean/the_step_answers_no_effects_as_an_empty_list_that_is_not_nil",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "go-outage-count-stops-at-max",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean/the_outage_item_count_stops_at_the_last_int64",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "go-moot-ignored-in-silence",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean/a_moot_by_no_withdrawing_event_is_ignored_in_silence",
       "refutes": "TestStepAgreesWithLean"
     },
     {

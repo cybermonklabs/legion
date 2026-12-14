@@ -65,7 +65,11 @@ def Kept (step : StepFn) : Prop :=
       (find? id (step l t e).1.entries = none ∧ PermittedEnd x e)) ∧
     (PermittedEnd x e → find? id (step l t e).1.entries = none)) ∧
   (∀ l t e, HighestKept t (step l t e).1) ∧
-  (∀ l t e id, ((e.kind = "close" ∧ closeID e.close = id) ∨ (e.kind = "moot" ∧ mootID e.moot = id)) →
+  (∀ l t e, e.kind = "moot" → withdrawing e.moot.by_ = false →
+    (step l t e).1.entries = t.entries ∧ (step l t e).1.highest = t.highest ∧
+    (step l t e).2 = [{ id := t.lastEffect + 1, kind := "refuse_moot", ref := mootID e.moot }]) ∧
+  (∀ l t e id, ((e.kind = "close" ∧ closeID e.close = id) ∨
+      (e.kind = "moot" ∧ mootID e.moot = id ∧ withdrawing e.moot.by_ = true)) →
     find? id t.entries = none →
     (above t.highest id = false → step l t e = (t, [])) ∧
     (above t.highest id = true → (step l t e).1.entries = t.entries ∧
@@ -156,5 +160,29 @@ def OwnerToldAtCheck (step : StepFn) : Prop :=
         ((ei.kind = "close" ∧ closeID ei.close = a.ref) ∨
           (ei.kind = "moot" ∧ mootID ei.moot = a.ref ∧ withdrawing ei.moot.by_ = true)) →
         find? a.ref (stateAt step l evs i).entries = none
+
+/-- `effects_emitted`: the step that acts on an entry emits the effect of its act. At or after its
+work point, an entry whose work point had not come answers `work_point`, for the core that opened it;
+an owner check of an entry whose work point came and whose owner was not told answers
+`owner_notice` to its owner; at or after its controller point, an entry whose controller was not told
+answers `controller_notice`; at or after its outage point, an entry in no outage item answers
+`outage_join` with the item it joins, which is never 0 and is the item open after the step. An entry
+whose notice a turn carried has left the table (`obligation_kept`), so each act is of an open entry.
+The requests for the three points, when an entry is made, are `obligation_created`'s. -/
+def EffectsEmitted (step : StepFn) : Prop :=
+  (∀ l t e x, e.kind = "point" → e.point = pointWork → find? e.ref t.entries = some x →
+    x.workDue = false → x.workPoint ≤ e.at_ →
+    (step l t e).2 = [{ id := t.lastEffect + 1, kind := "work_point", ref := e.ref }]) ∧
+  (∀ l t e x, e.kind = "owner_check" → find? e.ref t.entries = some x →
+    x.workDue = true → x.ownerTold = false →
+    (step l t e).2 =
+      [{ id := t.lastEffect + 1, kind := "owner_notice", ref := e.ref, to := x.owner }]) ∧
+  (∀ l t e x, e.kind = "point" → e.point = pointController → find? e.ref t.entries = some x →
+    x.controllerTold = false → x.controllerPoint ≤ e.at_ →
+    (step l t e).2 = [{ id := t.lastEffect + 1, kind := "controller_notice", ref := e.ref }]) ∧
+  (∀ l t e x, e.kind = "point" → e.point = pointOutage → find? e.ref t.entries = some x →
+    x.outage = 0 → x.outagePoint ≤ e.at_ →
+    ∃ k, k ≠ 0 ∧ (step l t e).1.outage = k ∧
+      (step l t e).2 = [{ id := t.lastEffect + 1, kind := "outage_join", ref := e.ref, item := k }])
 
 end Daemon

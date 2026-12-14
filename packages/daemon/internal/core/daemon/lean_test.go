@@ -160,13 +160,19 @@ func plantedFaults() []plantedFault {
 		}},
 		{"a moot by no withdrawing event ends its entry", func(l daemon.Limits, tab daemon.Table, e daemon.TableEvent) (daemon.Table, []daemon.TableEffect) {
 			if e.Kind == daemon.TableMoot && !withdrawingBy(e.Moot.By) {
-				e.Moot.By = daemon.MootBacklog
+				e.Moot.By = core.Backlog
 			}
 			return daemon.StepTable(l, tab, e)
 		}},
 		{"an open of no work limit makes an entry", func(l daemon.Limits, tab daemon.Table, e daemon.TableEvent) (daemon.Table, []daemon.TableEffect) {
 			if _, named := l.Work(e.Open.WorkLimit); e.Kind == daemon.TableOpen && e.Open.Until == 0 && !named {
 				e.Open.WorkLimit = core.NoticeBound
+			}
+			return daemon.StepTable(l, tab, e)
+		}},
+		{"a moot by no withdrawing event is ignored in silence", func(l daemon.Limits, tab daemon.Table, e daemon.TableEvent) (daemon.Table, []daemon.TableEffect) {
+			if e.Kind == daemon.TableMoot && !withdrawingBy(e.Moot.By) {
+				return tab, nil
 			}
 			return daemon.StepTable(l, tab, e)
 		}},
@@ -207,6 +213,26 @@ func plantedFaults() []plantedFault {
 				for i := range effects {
 					if effects[i].Kind == daemon.OutageJoin {
 						effects[i].Item = 0
+					}
+				}
+			}
+			return next, effects
+		}},
+		{"the outage item count stops at the last int64", func(l daemon.Limits, tab daemon.Table, e daemon.TableEvent) (daemon.Table, []daemon.TableEffect) {
+			const maxInt64, minInt64 = 1<<63 - 1, -1 << 63
+			next, effects := daemon.StepTable(l, tab, e)
+			if tab.LastOutage == maxInt64 && next.LastOutage == minInt64 {
+				next.Outage, next.LastOutage = maxInt64, maxInt64
+				next.Entries = slices.Clone(next.Entries)
+				for i := range next.Entries {
+					if next.Entries[i].Outage == minInt64 {
+						next.Entries[i].Outage = maxInt64
+					}
+				}
+				effects = slices.Clone(effects)
+				for i := range effects {
+					if effects[i].Kind == daemon.OutageJoin {
+						effects[i].Item = maxInt64
 					}
 				}
 			}

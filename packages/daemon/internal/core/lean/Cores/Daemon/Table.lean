@@ -39,9 +39,10 @@ structure ID where
   episode : Int64
 deriving DecidableEq, Repr, Inhabited
 
-def withdrawing (by_ : String) : Bool :=
-  by_ = "task stopped" || by_ = "entry superseded" || by_ = "task withdrawn" ||
-    by_ = "no longer wanted" || by_ = "backlog" || by_ = "project pause"
+/-- `withdrawing`: whether a Moot's By is one of the shared leaf's withdrawals (`core.Withdrawal`). -/
+def withdrawing (by_ : Withdrawal) : Bool :=
+  by_ = TaskStopped || by_ = EntrySuperseded || by_ = TaskWithdrawn || by_ = NoLongerWanted ||
+    by_ = Backlog || by_ = ProjectPause || by_ = RunEnd || by_ = NothingToTell
 
 structure Entry where
   id : ID
@@ -198,10 +199,14 @@ def stepClose (t : Table) (c : Core.Close) : Table × List TableEffect :=
   | some _ => prune t (closeID c)
   | none => stepUnheld t (closeID c)
 
+/-- A Moot by no withdrawing event is refused and changes nothing; one by a withdrawing event ends
+its entry, or with none is late or refused as a Close is. -/
 def stepMoot (t : Table) (m : Core.Moot) : Table × List TableEffect :=
-  match find? (mootID m) t.entries with
-  | some _ => if withdrawing m.by_ then prune t (mootID m) else (t, [])
-  | none => stepUnheld t (mootID m)
+  if withdrawing m.by_ then
+    match find? (mootID m) t.entries with
+    | some _ => prune t (mootID m)
+    | none => stepUnheld t (mootID m)
+  else emit t [] { kind := "refuse_moot", ref := mootID m }
 
 def stepCarried (t : Table) (id : ID) : Table × List TableEffect :=
   match find? id t.entries with
