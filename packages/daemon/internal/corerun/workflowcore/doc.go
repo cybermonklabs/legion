@@ -17,7 +17,8 @@
 //     its tasks put it with the status of the phase entered (Engine.PutTaskStanding), else a cleared
 //     MergerOwed through Engine.WriteIssue. The wait on children is the await_children carrier's.
 //   - Owner (record.ReadOwnerWalk), OwnArchitect (record.OwnerClaim), Lingers (record.TreeLingers),
-//     RoundCap (Engine.ReviewRoundCap), PlanRoles and Attests (the stored plan).
+//     RoundCap (Engine.ReviewRoundCap), PlanRoles and Attests (the stored plan), CloseHeld
+//     (Engine.CloseHeld: a link holds the close of a merge already made, or the boot is awaited).
 //   - Receipts: for a report, the newest receipt of its claim and commit (record.ReadMergerCompletion);
 //     Save marks each new one (record.MarkMergerCompletion).
 //   - Evidence: task_attestations (PutAttestation per new row). Told: the attestation's marks of the
@@ -39,8 +40,11 @@
 //     phase the issue stands in, which has no task row to write.
 //   - Runs: the run that raised each role's latest entry at each place (record.Store.EntryRuns), and
 //     for a report its claim's run as the engine's completion reads it, whatever its entry
-//     (record.Store.RunOfClaim); Reviewed (Engine.ProvenReview), ReviewType and BeforeWait are read
-//     from the run. A run is written by the start that raises its entry, never by Save.
+//     (record.Store.RunOfClaim); a run whose place a later plan left off its task's line reads at
+//     place 0. Phase (record.Run.Phase), Reviewed (Engine.ProvenReview), ReviewType and BeforeWait
+//     are read from the run. A run is written by the start that raises its entry, never by Save.
+//   - Entries: each worker role's highest entry over its runs of every generation and its phases
+//     rows (record.RoleEntryRun, record.PhaseRowsEntry), which the next raise goes on from.
 //   - Rows: phases rows of a task's places, every handoff field, the whole review decision, the
 //     reviewed head and the reviews. A row's failed tasks and rating have no column: the evidence
 //     keeps the one, the rate_retro carrier writes the other.
@@ -49,10 +53,16 @@
 //
 // # How each effect is carried
 //
-//   - owe_task: queued until its move's end_step, then the engine's start of the step
-//     (Engine.StartStep), its task composed from where the work stands, the report the step follows,
-//     the move's reason or a failed input's (Engine.AttestationReport), naming the owe effect's id;
-//     the apply fails where the run the start opened is not at the entry owed.
+//   - owe_task: queued until its move's end_step. Where the step moved the task into the owed place,
+//     a move Save leaves to this carrier, the engine's own move enters it (Engine.EnterStep: arrive
+//     and startMove, so the status, the merge forward, the sign-off mark, the retro beside the
+//     merge, the news and the take of a merge already made are the engine's), else the engine's
+//     start of the step where the task stands (Engine.StartStep). Either composes the task from
+//     where the work stands, the report the step follows and the move's reason or a failed input's
+//     (Engine.AttestationReport), naming the owe effect's id; the apply fails where the run the
+//     start opened is not at the entry owed. A move no carrier enters is written as any move.
+//   - take_merge: queued like an owed start; the engine's own move into the merge place
+//     (Engine.EnterStep), which writes the merge step whole, starts no merger and takes the merge.
 //   - owe_entry: Engine.SendOwedEntryOfStep. end_step: Engine.NameStepEnd, then the queued starts.
 //     report_step: Engine.ReportEndedStep. rate_retro: Engine.RateRetro. judge_close:
 //     Engine.JudgeClose. read_merge_state: Engine.ReadMergeStateOnCommit. await_children:
