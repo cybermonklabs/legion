@@ -24,9 +24,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Mark it ready once, when the task says; a Legion implementer marks it ready before handoff, so the tester and reviewer have the ready run's CI.
   A draft's `ci-ok` fails by design; the run that marking it ready starts decides.
 
-- Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`: `lint / lint` refuses an unclassified path in the merge group and the daily run.
-  In the merge group it also refuses a ShellCheck error in a shell file the change adds or edits.
-  A pull request skips this job and has no `quality-report` check.
+- Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`: `lint / lint-fast` refuses an unclassified path on the pull request and in the merge group.
+  `lint / lint-fast` runs, on both, lint's checks that read only the checkout, the image trigger check and the test inventory; `lint / lint` runs the rest in the merge group and the daily run, and in the merge group it also refuses a ShellCheck error in a shell file the change adds or edits.
+  A pull request skips `lint / lint` and has no `quality-report` check.
 
 - A pull request labelled `priority` merges first: the `priority-conflicts` check fails any other pull request, and any merge group, that would conflict with one that is approved or in the merge queue.
   When it names one, wait for that pull request to merge.

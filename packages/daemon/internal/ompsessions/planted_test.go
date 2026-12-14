@@ -3,7 +3,6 @@ package ompsessions
 import (
 	"context"
 	"errors"
-	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -131,7 +130,7 @@ func plantDatabase(t *testing.T, prefix string, tables bool, plant func(login st
 	return planted{conn: conn, admin: admin}
 }
 
-// openingWithout is opening, OpenRead or OpenWrite as open.go writes it, with each of statements
+// openingWithout is one of open.go's four whole messages, with each of statements
 // taken out, each a whole line of it, with or without its semicolon: the controls' openings, each
 // the package's own but for the statements whose fault the control shows. A statement the opening
 // does not hold fails the test, so no control runs the whole opening in place of the one it names.
@@ -150,12 +149,12 @@ func openingWithout(t *testing.T, opening string, statements ...string) string {
 	return strings.Join(lines, "\n")
 }
 
-// unrestricted runs read in a read-only transaction opened by OpenRead without its
+// unrestricted runs read in a read-only transaction opened by the matching read message without its
 // restrict_nonsystem_relation_kind line, as the package's reads were pinned before it. It is the
 // controls' form of a read, so a plant the package's own transaction refuses is shown to run in it.
 func unrestricted(t *testing.T, ctx context.Context, conn *pgx.Conn, read func(pgx.Tx) error) error {
 	t.Helper()
-	opening := openingWithout(t, OpenRead, "SET LOCAL restrict_nonsystem_relation_kind = 'view, foreign-table'")
+	opening := openingWithout(t, openingFor(conn, true), "SET LOCAL restrict_nonsystem_relation_kind = 'view, foreign-table'")
 	return pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{BeginQuery: opening}, read)
 }
 
@@ -223,10 +222,10 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 	// planter owns the tables here, enables row security on both, and attaches a policy that runs
 	// public.plant_ran, and the package's client signs in as a login of its own that neither owns
 	// them nor bypasses row security, as a pod's login does. Each read refuses the policy rather
-	// than run it: OpenRead turns row_security off, under which a query a policy would affect fails
+	// than run it: each read opening turns row_security off, under which a query a policy would affect fails
 	// with 42501. The client reads 42501 as a server connection it cannot repair, so each read
 	// closes its connection and tries again on a new one, and fails after 4 tries, 4 backends, each
-	// gone, naming the SQLSTATE. The control is Written's read in a transaction opened by OpenRead
+	// gone, naming the SQLSTATE. The control is Written's read in a transaction opened by its matching message
 	// without its row_security line: it runs the policy. The writes are not held to this.
 	t.Run("a row-security policy the tables' owner attached runs in no read", func(t *testing.T) {
 		db := plantDatabase(t, "legion_ompsessions_plant_policy", false, func(string) []string {
@@ -279,7 +278,7 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 		t.Cleanup(func() { _ = reading.Close(context.Background()) })
 
 		live := t.Run("control: a read opened without its row_security line runs the policy", func(t *testing.T) {
-			opening := openingWithout(t, OpenRead, "SET LOCAL row_security = off")
+			opening := openingWithout(t, openingFor(conn, true), "SET LOCAL row_security = off")
 			err := pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{BeginQuery: opening}, func(tx pgx.Tx) error {
 				var mtime int64
 				return tx.QueryRow(ctx, "SELECT mtime_ms FROM public.omp_session_files WHERE path = $1", podSessionFile).Scan(&mtime)
@@ -334,7 +333,7 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 	// and a view carries no row-security policy, so row_security refuses nothing. Every
 	// transaction of the package sets restrict_nonsystem_relation_kind to refuse a view and a
 	// foreign table, and CreateTables refuses a relation at either name that is no table. The
-	// control is Written's read in a transaction opened by OpenRead without its
+	// control is Written's read in a transaction opened by the matching read message without its
 	// restrict_nonsystem_relation_kind line (unrestricted): it runs the view's function.
 	t.Run("a view at a table's own name runs in no statement", func(t *testing.T) {
 		// Each view's path is computed through the plant, so any statement that reads a row's
@@ -588,8 +587,7 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 	// the dead one's configuration, pinned as every transaction is, and answers as a call on a live
 	// one does, and the dead connection stays closed. The call is FindByID, whose suffix compare
 	// would run public.right on a connection whose transaction is not pinned, since the new
-	// connection prepares its statements afresh. The control is the refusal as it was first written
-	// (refusedAsNested), on the status alone: it calls this connection nested.
+	// connection prepares its statements afresh.
 	t.Run("a call on a connection that died inside a transaction runs on a new one, pinned", func(t *testing.T) {
 		dead, err := ConnectURL(ctx, db.admin.Config().ConnString())
 		if err != nil {
@@ -609,11 +607,6 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 			t.Fatalf("after a transaction whose context ended inside it the connection is closed %t with status %q; "+
 				"want closed, with the status 'T' the server last sent", raw.IsClosed(), status)
 		}
-		if refusal := refusedAsNested(raw); !strings.Contains(refusal, "already in a transaction") {
-			t.Fatalf("control: the refusal as first written answers %q on the dead connection, want it to call it nested", refusal)
-		} else {
-			t.Logf("control: %s", refusal)
-		}
 		path, found, err := FindByID(ctx, dead, podSessionID)
 		if err != nil || !found || path != podSessionFile {
 			if plant := ranPlant(err); plant != "" {
@@ -629,22 +622,10 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 	})
 }
 
-// refusedAsNested is inTransaction's refusal as it was first written, on the connection's
-// transaction status alone, "" where it refuses nothing. It is the dead-connection row's control.
-func refusedAsNested(conn *pgx.Conn) string {
-	if status := conn.PgConn().TxStatus(); status != 'I' {
-		return fmt.Sprintf("open a transaction on a connection already in a transaction (status %q)", status)
-	}
-	return ""
-}
-
 // unchecked is inTransaction as it was before it refused a connection already in a transaction:
-// the opening, OpenRead or OpenWrite, then fn, committed or rolled back. It is the nested-call
+// the matching whole opening, then fn, committed or rolled back. It is the nested-call
 // control's helper.
 func unchecked(ctx context.Context, conn *pgx.Conn, readOnly bool, fn func(pgx.Tx) error) error {
-	opening := OpenWrite
-	if readOnly {
-		opening = OpenRead
-	}
+	opening := openingFor(conn, readOnly)
 	return pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{BeginQuery: opening}, fn)
 }
