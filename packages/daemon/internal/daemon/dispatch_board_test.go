@@ -86,6 +86,9 @@ type liveDispatch struct {
 	plans map[string]map[string]any
 	// approvals is the approval of each document a test showed (shownApprovals.approve).
 	approvals shownApprovals
+	// unreadChecks models an unavailable Verification read for a named issue. A recorded
+	// production failure remains a reason, but cannot start the next change before that read.
+	unreadChecks map[string]bool
 	// events is each event the board stores, by its issue and then its id, as Dispatch's event
 	// feed answers GET /api/v1/issues/{key}/events?ids=<id> (storeEvent, storeNext, readEvent),
 	// and idReads is each such read the daemon made, oldest first. numbered is the id storeNext
@@ -769,9 +772,11 @@ func (b *liveDispatch) verify(key, document string, checks ...dispatch.CheckBloc
 // serveResults answers the read of key's checks for its close (dispatch.Client's IssueResults and
 // IssueResultsAt), with or without ?at=: the checks and Verification document a test gave key
 // (verify or showResults), and for every other issue no check, as Dispatch answers for an issue
-// with no Verification document.
+// with no Verification document. An issue a test marks unread (unreadChecks) answers 503, as a
+// Verification read that is unavailable.
 func (b *liveDispatch) serveResults(key string, req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
+	unread := b.unreadChecks[key]
 	answer, shown := b.results[key]
 	if verification, verified := b.verifications[key]; verified {
 		answer = dispatch.IssueResults{Issue: key, VerificationArtifactID: verification.document, Checks: verification.checks}
@@ -779,6 +784,10 @@ func (b *liveDispatch) serveResults(key string, req *http.Request, w http.Respon
 		answer = dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}
 	}
 	b.mu.Unlock()
+	if unread {
+		http.Error(w, "the Verification read is unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	if err := json.NewEncoder(w).Encode(answer); err != nil && !clientGone(req, err) {
 		b.t.Errorf("write the Dispatch results of %s: %v", key, err)
 	}
