@@ -93,6 +93,7 @@ func TestAReviewersNextRoundWaitsForAProcessAtTheNewHead(t *testing.T) {
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
+		PluginFloor:    api.PluginFloor(),
 		ReviewHead:     recorded.read,
 	}
 	t.Cleanup(sup.stop)

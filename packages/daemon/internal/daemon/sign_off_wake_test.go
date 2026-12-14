@@ -30,7 +30,7 @@ import (
 // daemon applies its facts, and the merger's start that the move into merging queued is read from
 // the outbox and run through the rig's executor, so the row under test is the one the workflow
 // wrote. Its launch waits in the pacing's first queue, and its wake line names the reason
-// "sign-off" (supervise.WakeRanFields); every other start keeps the second queue and names no
+// "sign-off" (supervise's wakeRanFields); every other start keeps the second queue and names no
 // reason.
 
 // signOffReason is the reason the wake line of the merger's start after the owner's sign-off

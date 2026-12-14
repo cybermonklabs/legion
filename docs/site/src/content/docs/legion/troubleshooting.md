@@ -1216,14 +1216,15 @@ With no key, or a value of 0, a restart's wakes leave when they are due.
 Where a rate is set, it bounds the wakes the daemon causes a minute, with `worker_wake_burst` (1 by default) bounding how many may leave at once.
 A tree whose process has not come back yet may then be waiting its turn.
 A deployment sets its rate from a measurement of its own waves of wakes.
-A wave sustains about two thirds of the rate, because each wake waits its turn and then a random part of up to one interval more.
+Each paced wake leaves exactly one interval after the one before it, so a long wave keeps the rate.
 A wake for a role that has an Envoy message waiting, the relaunch of a role whose own process died, and the merger's start after an architect signs off an issue wait in a first queue that the pacing lets out ahead of the rest, which keep one turn in four ([legion.yaml](/legion/legion/running-legion/#legionyaml)).
 The line `supervise: wake ran` of a wake that queue let out names its current `reason` (`message`,
 `death` or `sign-off`) when one stands; a restored first-queue position whose old reason cleared
 names none.
-Each queue is ordered by the rank admission reads of the wake's issue (its resolved priority, then its board rank, or the board rank alone under `board_rank_alone`), and wakes of one rank keep their join order.
+Each queue is ordered by the priority band of the wake's issue (the priority Dispatch resolves for it, or one band under `board_rank_alone`), then by the issue's own board rank, and wakes of one rank keep their join order.
+That is not the order Dispatch gives the waiting line: Dispatch ranks only issues that wait for a slot, so a running issue takes no band it would inherit from an issue it blocks, and no delivery rank.
 A start that waits 10 minutes from when it was first owed leaves the pacing then, outside the rate, with a warning line `supervise: an owed start waited past its bound in the wake pacing; it runs now, outside the rate`.
-When a pod goes, only the claims that owe work are relaunched: one that owes nothing keeps its session and starts with the next start or delivery of its step.
+When a pod goes, only the claims that owe work are relaunched: the project controller's, a worker whose step is open, a wait it declared there included, an architect of an issue in the workflow whose tree runs, and a claim that holds a task its agent has not confirmed. One that owes nothing keeps its session and starts with the daemon's next start of its role.
 
 A controller's or operator's suspension or stop keeps a waiting launch's queue position in memory.
 The machine saves its queue, join sequence, original join time and original join turn.
@@ -1243,8 +1244,9 @@ in that interval, including returned kept places. An older kept place can delay 
 The log's `joinedAt` and `turnsWaited` count from the original join.
 
 A daemon restart forgets each waiting wake's place.
-The launches it finds unfinished, a claim launching with no process, and the relaunches of processes the previous daemon found dead go back into the pacing's two queues, each queue in one order, the order their tasks were queued, the oldest first, so among those a claim that waited before the restart goes ahead of work owed after it.
-At a new plugin contract the daemon relaunches its managed controller at once, a session in a turn when that turn ends, and an idle session with its next task.
+The launches it finds unfinished, a claim launching with no process, and the relaunches of processes the previous daemon found dead go back into the pacing's two queues, each queue in the rank of their issues and, within one rank, in the order their tasks were queued, the oldest first, so among those a claim that waited before the restart goes ahead of work of its rank owed after it.
+The relaunch of an end from outside the pod that the previous daemon decided is asked first whether its claim still owes work, and a claim that owes nothing keeps its session and is not relaunched.
+When a session's plugin is below the daemon's serving floor, the daemon relaunches its managed controller at once out of a turn and at the end of a turn it is in, a session in a turn when that turn ends, and an idle session with its next task.
 The controller is exempt from the pacing; the other relaunches are paced only where a rate is set.
 The stale-plugin pass posts only the managed controller and stale claims in a turn that began before this daemon process started or carries a confirmed task.
 Its relaunches take their places as they reach the gate, and while the project is paused the unfinished launches wait for the resume instead.
@@ -1258,11 +1260,9 @@ legion state --config legion.yaml --json | jq '.wakesWaiting'
 
 `legion state` prints the same as a `wakes waiting:` line, and prints no such line when nothing
 waits.
-Each entry names the `claim`, its `issue` and `role`, the `kind` of wake (`launch`, a role process about to start, including an idle stale session's relaunch with its next task; `plugin-refresh`, the stale-plugin lane's relaunch at a turn's end; `catch-up`, the notice a start writes to an architect that is already running) and `dueAt`, the pacing's estimate, at the read, of the moment it lets that wake out, as the queues stand.
-The pacing's estimate counts each turn ahead at the pace the daemon really keeps, the
-interval plus the mean of the jitter, so a wake that nothing passes runs close to its `dueAt`; the
-jitter spreads a
-single wake around it, by about 4 intervals at 200 turns ahead. A change to the queues can move
+Each entry names the `claim`, its `issue` and `role`, the `kind` of wake (`launch`, a role process about to start, including an idle stale session's relaunch with its next task; `plugin-refresh`, the stale-plugin lane's relaunch at a turn's end) and `dueAt`, the pacing's estimate, at the read, of the moment it lets that wake out, as the queues stand.
+The pacing's estimate counts each turn ahead at the pacing's interval, the exact spacing of its
+paced releases, so a wake that nothing passes runs at its `dueAt`. A change to the queues can move
 that moment earlier or later, so two reads can name two moments: for example, a wake ahead of it
 in its own queue that leaves moves it earlier, and a wake that joins the first queue while it
 waits in the second moves it later.
@@ -1277,11 +1277,6 @@ A kept place's return can release immediately yet report `waited=true` and `wait
 `joinedAt` and `turnsWaited` still describe the original join.
 
 A `turnLate` there is a turn, or the daemon's decision after it, that came more than one interval late.
-A `catch-up` that waited names the same fields, its work starting when the outbox publishes it.
-It names `letOutAt` but no `joinedAt`, since its notice records no join.
-Every `catch-up` line names `row`, the outbox row the pacing held, which for a copy that a re-hold queued is the row it copies.
-A restart writes `wake: restored a held catch-up into the pacing` for each held catch-up its boot restores, before `legion daemon started`, naming that `row`, its `issue` and `heldFrom`, the moment the row's hold began.
-The catch-up's `supervise: wake ran` line names the same `row`, so the restart's log tells the wakes it inherited from the ones it caused.
 To see why one claim waits, read its lines in the daemon's log: `supervise: this launch waits for
 its turn in the wake pacing` when it joined, with the turns and both queues ahead of it, and
 `supervise: the launch waiting for its turn in the wake pacing was dropped` with the `cause`, where
@@ -1341,7 +1336,7 @@ at once.
 A project pause's stop of such a claim records the relaunch as owed for the pause's end, even when
 it reaches the claim before the boot raises the relaunch.
 
-After a boot onto a new plugin contract, `wakesWaiting` lists only relaunches already waiting in the pacing.
+After a boot that raises the plugin floor, `wakesWaiting` lists only relaunches already waiting in the pacing.
 It does not list a relaunch held for a turn's end.
 The stale-plugin lane's remaining relaunches without a task are counted in `.claimsToRefresh` of the same body.
 
@@ -1822,16 +1817,17 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   claim write back with the delete and it is made again at the claim's next decision. The store's
   other refusal of the same delete — `the claim's row holds another delivery`, naming both the
   delivery asked for and the one the row holds — is not this one and writes no line of its own. It
-  means a write that rotated the delivery's id, an interruption or a take-back, committed after
-  its answer was cut off, so the store holds one delivery where the daemon's memory holds another.
-  That refusal fails the decision as any other store failure does, reaching the log as `supervise:
-  an event failed` with the store's message, and owes no write: read as a retirement already made
-  it would drop the delivery memory holds and leave the stored one pending and retired by nobody.
+  means a write that put another delivery on the claim's row, a newer task's among them, committed
+  after its answer was cut off, so the store holds one delivery where the daemon's memory holds
+  another. That refusal fails the decision as any other store failure does, reaching the log as
+  `supervise: an event failed` with the store's message, and owes no write: read as a retirement
+  already made it would drop the delivery memory holds and leave the stored one pending and
+  retired by nobody.
   The decision that met it is the one event lost. The daemon marks the delivery its memory holds
-  unwritten, so it writes that delivery over the row the rotation left, at the latest at the
+  unwritten, so it writes that delivery over the row the other write left, at the latest at the
   claim's next decision, and the retirement that follows it, once the task's turn is over, finds
   it under the id memory holds; the claim decides every event after the one the refusal cost, and
-  no restart is needed to bring the row and memory together. A person's decision the rotated row
+  no restart is needed to bring the row and memory together. A person's decision the other row
   held is not lost: the tree's next start or catch-up names it again, at worst a second time.
 - **`supervise: a claim write the database did not take was made`** at Info, with `store=` (the
   store method that landed), is the close of that story: the owed write landed, and the row says
@@ -1903,15 +1899,15 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   the task is retired once and nothing more is logged. Nothing to do; the next line says when no
   result came.
 - **`supervise: no result came for a task whose confirmation was in doubt; it is taken back and
-  goes out again`** at Info, with `delivery=` (the delivery in doubt), `sentAs=` (the id the task
-  holds once the take-back returns: the new id, or the id it kept where the take-back's write
-  failed) and `event=` (as above), means no result of that task came within
+  goes out again`** at Info, with `delivery=` (the delivery in doubt, which keeps its id) and
+  `event=` (as above), means no result of that task came within
   `worker_rpc_timeout_seconds` after the turn's end as the daemon sees it (the hello, for a claim
   whose turn ended while the daemon was down), or by the end of the write window after a refused
   write if that is later, so the daemon took the task back and sends it again. The line records
-  that decision: a pause, a held suspension or an answered update round holds the send, a busy
-  answer or a rewrite at the send gives the task another id, and a refused write of the take-back
-  logs the line again for the same delivery. The agent may get the task twice; it never loses it.
+  that decision: a pause, a held suspension or an answered update round holds the send, and a
+  refused write of the take-back logs the line again for the same delivery. A shim that still
+  holds the delivery answers the send from its record, the turn's result included, so the agent
+  does not run the task twice; it never loses it.
   Nothing to do unless the line repeats for the same `delivery=`, the second time with
   `event=refused claim write`, which points at a refused write.
 - **`supervise: a turn started`** and **`supervise: a turn ended`** at Info, each with the claim

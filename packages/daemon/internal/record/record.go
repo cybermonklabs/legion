@@ -1336,9 +1336,11 @@ func (d ParkedDecision) Mark() DecisionMark {
 }
 
 // DeliveryHold is the claim token and delivery id of a start's task queued on an architect's
-// claim, which holds what that task names until that delivery is confirmed (the rows are told),
-// retired (the hold is cleared and the rows are KEPT again) or taken back under a new id (the
-// hold moves to it). The zero value is no hold.
+// claim, which holds what that task names until that delivery is confirmed (the rows are told) or
+// retired (the hold is cleared and the rows are KEPT again). The delivery keeps its id across every
+// take-back and resend; a write of another delivery that names decisions over the claim's row
+// takes over what the delivery held (internal/store's holdKeptDecisions). The zero value is no
+// hold.
 type DeliveryHold struct {
 	Claim    string
 	Delivery string
@@ -5254,10 +5256,8 @@ type Store interface {
 	// only while OutboxLeased still finds it, so a dropped row is delivered only when the drop lands
 	// during its publish, a duplicate the fresh catch-up follows. A dropped catch-up's decisions are
 	// released with its row and named again by the fresh catch-up, written in the same transaction as
-	// the drop: only a published catch-up forgets them. It answers the ids of the rows it dropped,
-	// so that a caller whose wake pacing holds one of them gives up that row's place in its queue
-	// (the daemon's projectRecords.DropCatchUps).
-	DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([]int64, error)
+	// the drop: only a published catch-up forgets them.
+	DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) error
 	// DropStatusWrites deletes every Dispatch status write of issue the outbox still holds, a row
 	// the runner has leased included; one mid-attempt can still reach Dispatch, and its finish then
 	// finds nothing to delete.
@@ -5293,7 +5293,7 @@ type Store interface {
 	// root's each take notices of the one tree.
 	// Each row comes whole, its next_at among it, so the holder can wait for the moment the row it
 	// waits behind is due rather than climb a backoff to it (the daemon's deliverNotice, whose
-	// fence waits with wait.Until for a catch-up the wake pacing holds).
+	// fence waits with wait.Until for an earlier row that waits out its architect's parked launch).
 	EarlierNotices(ctx context.Context, tx pgx.Tx, tree string, id int64) ([]OutboxRow, error)
 	// TreeCloses is every tree-close row (SuperviseRequest's "tree_close") queued for tree on an
 	// issue that still stands in tree, oldest first.
@@ -5394,8 +5394,7 @@ type RoleRun struct {
 // bound. It is read from created_at because a row the outbox runs again in place keeps it, where
 // next_at moves with every backoff. It is read in the store's clock because created_at is the
 // database's now() at the start of the transaction that wrote the row, and subtracting it from
-// the daemon's clock would read the skew between the two clocks as age (the same reason
-// Notice.PacedFrom gives).
+// the daemon's clock would read the skew between the two clocks as age.
 type QueuedSupervise struct {
 	ID       int64
 	Request  SuperviseRequest

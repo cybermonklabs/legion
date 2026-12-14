@@ -3129,8 +3129,8 @@ The patch that suspends the pod also names it on the Sandbox, as the `legion.dev
 one merge patch, so a suspension the API server refuses names nothing and every other annotation of the Sandbox stays.
 Once the named pod is being deleted or is gone, the runtime reports each role recorded in it as displaced.
 When its cached copy of the Sandbox does not name the pod yet, it reads the Sandbox from the API server before it reports the end, and reports it uncertain, to be read again, if that read fails.
-The supervisor then resumes the role's session in the new pod at once where its claim owes work: its step is open and wants its agent, or it holds a task its agent has not confirmed.
-A claim that owes nothing is not relaunched: its process is let go with its session kept, as the daemon's own suspension, and the next start or delivery of its step starts it (`supervise: the claim's process went with its pod while it owed no work; not relaunched, its session kept for the next start of its step`).
+The supervisor then resumes the role's session in the new pod at once where its claim owes work: it is the project controller's; its step is open and wants its agent, a wait the agent declared there included; it is the architect of an issue in the workflow whose tree runs; or it holds a task its agent has not confirmed.
+A claim that owes nothing is not relaunched: its process is let go with its session kept, as the daemon's own suspension, and the daemon's next start of the role starts it (`supervise: the claim's process went with its pod while it owed no work; not relaunched, its session kept for its next start`).
 It charges neither a launch failure nor a death.
 A turn the role was in is lost: its task goes back to waiting and is sent again once the session resumes, as a moved address's relaunch does, and that task is work the claim owes, so the claim is relaunched.
 The annotation lives on the Sandbox, so a daemon restarted mid-replacement reads it as well.
@@ -3142,13 +3142,14 @@ The record is keyed by the pod's uid, so it says nothing of a role recorded in a
 
 A route change the plugin calls adds a contract entry (`CONTRIBUTING.md`), so the release that carries it speaks a new contract number.
 The daemon brings that contract in place without replacing an issue pod or requiring a runbook step ("Contract discipline" below).
-At its first boot on the new contract it relaunches only its managed controller at once.
-A worker in a turn keeps that turn: one whose turn began before the boot or works a task is relaunched when that turn ends.
+A new entry relaunches no session: the daemon serves every plugin at or above its serving floor (`PluginFloor` in `packages/daemon/internal/api/version.go`), and only a release that raises the floor makes a running session stale.
+At its first boot on a raised floor it relaunches only its managed controller at once where that controller is in no turn.
+A session in a turn keeps that turn, the managed controller's included: the controller is relaunched when its turn ends, and a worker whose turn began before the boot or works a task is relaunched when that turn ends.
 Every other worker moves to the current plugin with the next task the daemon hands it, and that task reaches the new process in the same prompt as the record of the relaunch.
 Each relaunch asks the claim nothing and uses the moved-address relaunch path, logging `supervise: the process speaks another plugin contract; relaunching it onto the current plugin` once per claim, and keeps an issue pod and its disk.
 The relaunched role loads the release's published plugins installed in its pod.
 The pacing holds these launches only where `worker_wakes_per_minute` sets a rate; the managed controller is exempt.
-Only the controller's relaunch can cut a turn, since the daemon does not wait for the controller's turn.
+No relaunch cuts a turn.
 What the text above keeps is the release that changes what the pod's own `legion` binary speaks (the launcher, the shim, `workspace-init`):
 an install refreshes no binary, so only a new image carries that change, and a running issue pod takes no new image before its idle release, so such a release raises the floor where an older pod's binary can no longer run a role under it ([Contract discipline](#contract-discipline))
 — each issue pod below the floor is then replaced by its update round, once every role the round asks has answered, no turn runs and each role's report since its last turn names no running background work, or at the round's bound.
@@ -3778,13 +3779,15 @@ An entry's number is 275 plus its place in the order in which `main` merged the 
 A section of this guide about a release that adds a contract entry names the entry by its id, never by a number, and the operator reads that entry's number in the build they run with `legion version --contracts`.
 Each claim records the contract its process registered with as `pluginContract`.
 A role's `pi-legion` declares the contract it was built against in the manifest its pack step writes (`packages/pi-legion/AGENTS.md`).
-A claim whose recorded contract differs from the daemon's own, or is unrecorded, moves to this daemon's plugin by being relaunched onto it.
+A claim whose recorded contract is below the daemon's serving floor (`PluginFloor`, the oldest plugin contract it still serves), above the daemon's own, or unrecorded, is stale, and moves to this daemon's plugin by being relaunched onto it.
+A claim at or above the floor and not above the daemon's own contract is served as it is, its answers shaped by the contract it speaks: a new contract entry moves the daemon's contract and not the floor, so it relaunches no session.
+A release raises the floor, by naming its own entry there, only when it stops serving an older plugin.
 The daemon serves a ready, idle or working stale claim's calls until that relaunch, except its registration, which raises the relaunch at once and is refused (below).
 
 The lane asks its worker nothing and opens no round (`refreshPlugin` in `packages/daemon/internal/supervise/plugin.go`).
-At a new contract the daemon relaunches its managed controller at once, a session in a turn when that turn ends, and an idle session with the next task the daemon hands it.
+When a session is stale, the daemon relaunches its managed controller at once out of a turn and at the end of a turn it is in, a worker in a turn when that turn ends, and an idle worker with the next task the daemon hands it.
 The boot pass and each orphan sweep post only the managed controller and a claim in a turn that began before this daemon process started or carries a confirmed task (`refreshStalePlugins` in `packages/daemon/internal/daemon/daemon.go`, `RelaunchesWithoutATask` in `internal/supervise/`).
-A turn a message or a catch-up starts after the daemon's start raises no relaunch, and that claim moves with its next task.
+Any other worker's turn that a message or a catch-up starts after the daemon's start raises no relaunch, and that claim moves with its next task.
 An idle stale claim's next task raises its relaunch instead of being sent to the old process (`sendPending`, `StaleTask`).
 The new process receives that task in the same prompt as the record of the relaunch.
 A stale claim costs one wake, the relaunch itself, paced only where a rate is set, which keeps a worker's issue pod and its disk.
@@ -3792,7 +3795,7 @@ A worker in a turn keeps that turn, since its relaunch waits for the turn's end 
 A boot takes every claim an earlier daemon left in a plugin update round out of it (`endPluginRounds` in `packages/daemon/internal/daemon/daemon.go`), which releases the task that round was holding back.
 The pod update round is untouched by all this: it replaces a pod and its disk, so it still asks each role it waits for, before the pod goes, to push its work, let its subagents and background jobs finish or stop them and push what they made, and it ends at its bound whatever the roles answer ("Pinning a release that drops what a running pod still uses" above).
 
-Where `worker_wakes_per_minute` sets a rate, these relaunches share the daemon's wake pacing with every launch and catch-up.
+Where `worker_wakes_per_minute` sets a rate, these relaunches share the daemon's wake pacing with every launch.
 With no rate set, a relaunch runs when it is raised.
 No separate gate or credit bounds the stale-plugin lane.
 The lane's turn-end relaunch waits under `plugin-refresh`, while a relaunch a task or registration raises uses `launch`.
@@ -3801,9 +3804,9 @@ Its `claimsToRefresh` counts what the lane still has to relaunch without a task:
 An idle or ready stale claim is not counted, since its next task relaunches it.
 A relaunch held for a turn's end holds no wake in `wakesWaiting`, so the count can be nonzero while that list is empty.
 
-The project controller's own claim is relaunched at once, mid-turn, whatever contract it records: its pod holds no issue workspace, so it has nothing to push.
+The project controller's own stale claim is relaunched at once where the lane finds it in no turn, and at the end of a turn it is in, as every working session's is.
 Its wake is exempt from the pacing altogether.
-A registration that still differs from the daemon's raises a relaunch at once too, under the plain `launch` kind, because it is that one claim's own launch.
+A registration below the floor raises a relaunch at once too, under the plain `launch` kind, because it is that one claim's own launch.
 Its agent is refused in words and its process exits on the refusal, so no running turn could lose anything.
 That launch is paced where a rate is set, like any other nonexempt launch.
 
@@ -3869,14 +3872,14 @@ Under `runtime: tmux` a relaunch is always possible regardless:
 the pane resumes on the host's own `pi-legion`, which the boot gate already holds to the daemon's contract, so there is no install to source a pair for.
 A Claude Code pane is exempt from nothing there:
 its plugin is the built `packages/claude-envoy` that `LEGION_CLAUDE_PLUGIN_DIR` names, whose MCP configuration and plugin argument every launch writes afresh, so a relaunch rereads that directory and brings the worker up on whatever it holds now, exactly as an Oh My Pi pane comes back on the plugin installed on the daemon's host.
-Such a pane follows the same rule as any other pane: the daemon-managed controller at once, a session in a turn when that turn ends, and an idle session with its next task.
+Such a pane follows the same rule as any other pane: the daemon-managed controller at once out of a turn, a session in a turn when that turn ends, and an idle session with its next task.
 
-A stale caller's registration is refused 409 with `pi-legion speaks daemon API contract <got>; this daemon requires <want>: the daemon relaunches this process onto the current plugin now; a session on another plugin contract that does not register again is served until the daemon's next task to it, which relaunches it` (or, when it registered no contract at all, `pi-legion registered no daemon API contract; this daemon requires <want>: …`).
+A stale caller's registration is refused 409 with `pi-legion speaks daemon API contract <got>; this daemon requires <want>: the daemon relaunches this process onto the current plugin now; a session on a plugin contract below this daemon's floor that does not register again is served until the daemon's next task to it, which relaunches it` (or, when it registered no contract at all, `pi-legion registered no daemon API contract; this daemon requires <want>: …`).
 A ready, idle or working stale claim's other calls are served as a current claim's are, including while its task's relaunch waits in the pacing.
 A stale claim registered and not yet ready is refused with `…: the daemon is relaunching this process onto the current plugin`.
 A claim route answers `{"error": …}`, a credential or workflow route `{"code":"STALE_PLUGIN_CONTRACT","error": …}`, logged `api: refused a call from a process on another plugin contract`.
 The daemon-managed controller keeps that refusal while it is in no turn, since its relaunch is already under way.
-The operator's own controller instead gets `…: run legion controller start from the release built with this daemon`, since there is no pod for the daemon to relaunch it in.
+The operator's own controller instead gets `…: run legion controller start from the release built with this daemon` when its recorded contract is below the floor, since there is no pod for the daemon to relaunch it in; `legion controller start` itself still holds the operator's plugin to the daemon's own contract, since it starts a new session.
 A claim whose launch installs no plugin (a Claude Code role in a pod) is never refused on its contract: nothing relaunches it, so it is served on its old contract until its pod's idle release, or until the update round of a floor raised above its pod, and the next pod brings the configured image.
 Every other undecodable request body is logged `api: refused an undecodable request body` naming the route and the decoder's error.
 A string anywhere in a request body, a member's name or its value, that holds a NUL character (U+0000), which PostgreSQL's text and jsonb cannot hold and the daemon's store would keep as U+FFFD, makes the body undecodable too:
@@ -3913,7 +3916,7 @@ A release that breaks a pod with no record raises the floor above the first floo
 A release that raises no floor reaches each running issue pod at its idle release, when the issue's next pod is made on the configured image ([Idle release](#idle-release)).
 The controller's pod is outside the floor: no round covers it, and its next launch that installs no plugin replaces it on another image ("Pinning a release that drops what a running pod still uses" above).
 
-The contract floor remains the `reviewer-own-clone` entry (id 20261130013039).
+The contract floor is the `stable-delivery-id` entry (id 20261214145907): a pod an earlier release made runs a worker shim that forgets a delivery only at a refusal and keeps no result, so it would answer a provider error's retry, or a send after a turn that ran none, from its record under the task's one delivery id.
 The reviewer starts in the ordinary writable issue workspace that `LEGION_WORKSPACE` names.
 Fresh and resumed reviewers use the ordinary workspace launch and backend session-resume paths.
 The reviewer can use normal Git, jj, shell and file tools, edit tracked and untracked files, build, test and debug.
@@ -6630,7 +6633,7 @@ Every pod runs:
     An issue pod given a lower `cpu_request` or `memory_request` is `Burstable` and carries the annotation not at all:
     it asks GKE Autopilot for no extended run time, so Autopilot gives it no node of its own, and the pod shares a node and bursts ([Issue sizing](#issue-sizing-one-reservation-per-pod), "Guaranteed or Burstable").
     What such a pod gives up is the seven-day protection, since the cluster may end it to repack a node, and the work its roles did not push goes with that pod's disk unless the disk is a kept volume;
-    what it keeps is its roles, because the daemon continues every role of a pod the cluster ended in that role's own session, with no death charged and no launch failure, however often the cluster ends it, except for the pod's own ends, an `Evicted` end with no `DisruptionTarget` condition and a node-pressure eviction whose kubelet message names a container of the pod using more memory, or more ephemeral storage, than it requested, which are not read as ends from outside the pod and are counted as a stop of each role's process ([The disk dies with its pod](#the-disk-dies-with-its-pod), "What ended the pod", which also says what becomes of disk use in the pod's `emptyDir` volumes);
+    what it keeps is its roles, because the daemon continues every role that owes work, of a pod the cluster ended, in that role's own session, with no death charged and no launch failure, however often the cluster ends it, except for the pod's own ends, an `Evicted` end with no `DisruptionTarget` condition and a node-pressure eviction whose kubelet message names a container of the pod using more memory, or more ephemeral storage, than it requested, which are not read as ends from outside the pod and are counted as a stop of each role's process ([The disk dies with its pod](#the-disk-dies-with-its-pod), "What ended the pod", which also says what becomes of disk use in the pod's `emptyDir` volumes);
 
   - on GKE Autopilot this second annotation also adds a required node affinity (`cloud.google.com/extended-duration-pods`) and gives the pod a node of its own whenever possible, which usually costs each pod it creates (an issue's first launch, or a relaunch that replaces the pod) a fresh node and a cold image pull ([Image size and pull time](#image-size-and-pull-time));
 
@@ -8668,7 +8671,7 @@ Every end of an issue pod is therefore the end of that pod's disk, and the ends 
   the same name, a new uid, the new pod as its owner.
   Nothing waits for a detach, since the replacement mounts no volume the pod it replaces held, so the `FailedAttachVolume` and `Multi-Attach` events a reattached `ReadWriteOnce` volume used to produce do not arise for an issue's disk.
   Its role launchers' first hello binds the role Secrets to it, so the roles' next launches keep it rather than replace it again ([The daemon's Kubernetes request rate](#the-daemons-kubernetes-request-rate)).
-  The daemon reads what ended the pod and logs that reading, continues the roles of such a pod uncharged where it read the end as one from outside the pod, and counts the end as a stop of each role's process where it did not (below).
+  The daemon reads what ended the pod and logs that reading, continues the roles of such a pod that owe work uncharged where it read the end as one from outside the pod, and counts the end as a stop of each role's process where it did not (below).
 
 **What ended the pod.**
 The daemon reads what ended each watched pod where its informer delivers the end, and writes one line for the reading that decides the end, the daemon's own end or one from outside the pod (below), whether the first event of the end made that reading or a later event read the end again (`captureEndReading`, `internal/runtime/sandbox/end_reading.go`):
@@ -8703,7 +8706,7 @@ The daemon keeps each reading for as long as the pod stays in its informer's sto
 That is for a node that fails: its pods stay in the store under their deletion timestamps through the taint manager's evictions and the node's grace, which can run well past ten minutes, and no role of such a pod is judged for its end until the pod has left the store or its Sandbox holds a new pod.
 A later event of the same pod, such as a second eviction, leaves an end read from outside the pod, or as the daemon's own, as it was read; it reads again only an end of neither reading, so that end is read as it would have been had all its facts come in one event.
 An end the informer never saw is read neither way: a pod deleted while the daemon was restarting, since the readings are held in memory alone, or a pod the informer saw only while it was `Running`, because its watch missed the deletion and the relist that followed found the pod gone or replaced.
-An end from outside the pod that the daemon read is continued uncharged however each later report of that role's process is read, because the daemon keeps a record of that end from its first reading.
+An end from outside the pod that the daemon read is charged nothing, and relaunched where its claim owes work, however each later report of that role's process is read, because the daemon keeps a record of that end from its first reading.
 A restarted daemon does the same where that record reached the daemon's store, whichever of the runtime's report of the ended pod and the boot's relaunch reaches each role first.
 The record goes into the store with any write of the role's claim.
 Where no write of the claim reached the store between the end and the restart, the new daemon continues the role uncharged only if it reads the end again as one from outside the pod, and otherwise counts the end as a stop of the role's process as an end of neither reading is (below): one death where the role held a task or a turn, and a task the role held is still sent to it again.
@@ -8724,17 +8727,17 @@ Where that result was a clean one the daemon has not taken since it last started
 An earlier end that a prompt run to its result told is not told again where the daemon has taken that result since it last started, and the task sent again then says nothing of an interruption.
 The daemon judges a later end of that process afresh, and the role is told what the same end would tell with no false death before it, so an earlier untold end that the read put back is still told in its own words.
 An end that cut off the role's work tells its cause, and so does a death the daemon tells in plain words, for memory or for the pod's own disk, of a role that holds its task; any other end tells nothing of itself, so where no earlier end is still untold a role that holds a task is sent its task alone, and a role that holds none is not woken.
-An end the daemon first judged its own replacement of the pod stays that replacement: a later report of the pod read neither way, as after a restart that lost the daemon's record of its act, relaunches the role uncharged in its own session, telling it that its pod was replaced where the end cut off its work, on the daemon that judged it and after a restart where a write of the claim carried the record of the replacement into the daemon's store.
+An end the daemon first judged its own replacement of the pod stays that replacement: a later report of the pod read neither way, as after a restart that lost the daemon's record of its act, relaunches the role uncharged in its own session where it owes work (above), telling it that its pod was replaced where the end cut off its work, on the daemon that judged it and after a restart where a write of the claim carried the record of the replacement into the daemon's store.
 
 An end read `pod_end_not_ours`, by either of the two readings above, costs its roles nothing, however often it comes.
-The daemon continues each role of that pod that owes work in that role's own session, charges no death and no launch failure, and sends each role the task it owed again; a role that owes nothing is not relaunched, its session kept for the next start of its step, as a role whose pod the daemon replaced is (above).
+The daemon continues each role of that pod that owes work in that role's own session, charges no death and no launch failure, and sends each role the task it owed again; a role that owes nothing is not relaunched, its session kept for its next start, as a role whose pod the daemon replaced is (above).
 The turn each role was in is lost with the pod, and the task goes back to waiting until that session resumes.
 The daemon keeps no count of these ends, so the tenth in a row costs a role what the first did, whether its agent was ready or still starting and whatever work it held.
 So a pod evicted because a neighbour's memory or disk use drove its node into pressure restarts free each time, since that eviction carries `DisruptionTarget` and its message names no container of the pod over its request.
 That is chosen: the role cannot fix a cause outside its pod, and charging such ends at a limit would only turn a loop of restarts into a claim that runs nothing.
 Such an end ends the turn it interrupted, as a charged death does, since the agent that turn belonged to is gone and never ends it, so a later death of the relaunched agent is not charged against that turn.
-Each claim writes its own line for what it got, at info:
-`supervise: the claim's pod ended from outside it; continued in its own session and charged nothing`, with `starting`, which says whether the claim's agent was still starting when its pod ended, and the `detail` of the reading.
+Each claim writes its own line for what it got, at info, once it is decided:
+`supervise: the claim's pod ended from outside it; continued in its own session and charged nothing`, with `starting`, which says whether the claim's agent was still starting when its pod ended, and the `detail` of the reading; a claim that owes nothing writes `supervise: the claim's process went with its pod while it owed no work; not relaunched, its session kept for its next start` instead, and a claim whose held suspension the end completes writes neither.
 
 An end of neither reading is one of the pod's own, or one the daemon cannot place.
 An end of neither reading is counted as before this release, as a stop of each role's process the pod ran ([Liveness rules](#liveness-rules)):
@@ -11053,22 +11056,22 @@ each issue's pod (every role of it alike) and the image probe's.
 
 - **The pace of the wakes the daemon causes** is off unless a deployment sets `worker_wakes_per_minute` in `legion.yaml`.
   With no key, or a value of 0, every wake leaves when it is due.
-  A positive rate bounds the wakes the daemon causes a minute: the role processes it starts and the tasks and notices it queues to wake a session that already runs (`internal/wakepace`).
+  A positive rate bounds the wakes the daemon causes a minute: the role processes it starts and relaunches (`internal/wakepace`); a task or a notice to a session that already runs is never paced.
   `worker_wake_burst` (1 by default) is how many wakes may leave at once before that rate holds the next one back.
   A deployment sets its rate from a measurement of its own waves of wakes; the rate is per daemon.
-  The rate is a ceiling and not the rate a wave keeps:
-  each wake waits its turn and then a random part of up to one interval more, so a long wave sustains about two thirds of the rate.
+  A wave keeps that rate: each paced wake is let out exactly one interval after the one before it.
   The pod-update round rate is a separate bound: `pod_update_rounds_per_minute` bounds new rounds, not wakes ([The disk dies with its pod](#the-disk-dies-with-its-pod)).
   What the pacing holds at any moment is on the state's `wakesWaiting`, which `legion state` prints as its `wakes waiting:` line.
 
 - **The order those wakes go out in** is the daemon's: each paced wake waits in one of two queues in front of that bucket (`Pacer`, `internal/wakepace/pacer.go`).
   The first queue holds the wake of a role that has an Envoy message waiting, the relaunch of a role whose own process died, and the merger's start after an architect signs off an issue.
   The relaunch after an end from outside the pod charges no death, so it waits in the second queue, as the relaunch of a role whose pod was replaced under it does.
-  The second holds every other paced wake: a resume by rule, the relaunch of a role whose pod was replaced under it, a stale-plugin relaunch, the catch-up that a start writes in place of a launch, and a later start of the merger in `merging`, such as one for a merge forward or a CI settlement.
+  The second holds every other paced wake: a resume by rule, the relaunch of a role whose pod was replaced under it, a stale-plugin relaunch, and a later start of the merger in `merging`, such as one for a merge forward or a CI settlement.
   At each turn of the bucket the pacing lets out the wake at the head of the first queue, except that while both queues hold wakes the turn after three first-queue wakes in a row goes to the head of the second, so the second queue keeps one turn in four.
   No two wakes are let out in one turn, so the queues change the order of a wave and never its rate.
-  Each queue is ordered by the rank admission reads of the wake's issue (`Rank`, `issueRank` in `internal/daemon/owed_work.go`): the priority Dispatch resolves the issue to, P0 first and an issue of none after P3, then its board rank, or the board rank alone where the project's stored rank decision says `board_rank_alone`; wakes of one rank keep the order they joined in, and a wake whose rank the daemon could not read goes after every ranked one.
-  The share between the queues reads no rank: a first-queue wake of a low rank still goes ahead of a second-queue wake of a high one.
+  Each queue is ordered by the rank of the wake's issue (`Rank`, `issueRank` in `internal/daemon/owed_work.go`): its priority band, the priority Dispatch resolves the issue to, P0 first and an issue of none after P3, or one band where the project's stored rank decision says `board_rank_alone`, then its own board rank; wakes of one rank keep the order they joined in, and a wake whose rank the daemon could not read goes after every ranked one.
+  That is not the order Dispatch gives the waiting line: Dispatch's decision ranks only the issues that wait for a slot, so a wake's issue takes no band it would inherit from an issue it blocks and no delivery rank.
+  The share between the queues reads no rank: a first-queue wake of a low rank still goes ahead of a second-queue wake of a high one. Rank orders the wakes of one queue among themselves, and the share keeps the first queue's bound below whatever ranks wait in the second; a second-queue wake waits behind at most three first-queue wakes for each second-queue wake let out up to its own, and an owed start leaves at its 10-minute bound (below).
   A wake carries a message when its `start` row's wake kind is `role_message`, `agent_message` or `followed_topic`, or when the Envoy listener reports such a wake for its claim while the wake waits, whatever the claim's state.
   The daemon stores that mark on the claim (`claims.message_mark_at`) in the transaction that set it, and the mark stands until the role's next turn, so a restart keeps it and the boot places that claim's relaunch in the first queue.
   Envoy keeps a role's message for one hour, and with one queue a wake that was raised behind a restart's backlog could wait longer than that, so the role came back to nothing (dispatch://INFRA-5682).
@@ -11096,7 +11099,7 @@ each issue's pod (every role of it alike) and the image probe's.
 
 - **A waiting wake's due time and the lines that explain it** are the pacing's estimate and the daemon's log.
   A waiting wake holds a place in its queue and no moment of its own, so each `dueAt` of `wakesWaiting` is the pacing's estimate, at the read, of the moment it lets that place out, as the queues stand.
-  The estimate counts each turn ahead at the limiter's mean spacing (`Limiter.Pace`): the interval plus the mean of the jitter, which is a uniform draw from zero to one interval, so one and a half intervals at a burst of 1, from the first turn of a fresh limiter on; before dispatch://INFRA-8048 it counted the interval alone, so every `dueAt` of a wave was about a third early and each later read named a later moment.
+  The estimate counts each turn ahead at the limiter's interval (`Limiter.Interval`), the exact spacing of its paced releases.
   A change to the queues can still move it earlier or later, so two reads can name two moments: a wake ahead of it in its own queue that leaves moves it earlier, and a wake that joins the first queue while it waits in the second moves it later.
   A returned kept place can also move the estimate.
 
@@ -11114,7 +11117,7 @@ each issue's pod (every role of it alike) and the image probe's.
     For a recorded wait at the latest join, the line names `dueAtJoin`, the due moment that join was given.
     `laterThanDue` measures how much later than that the wake's work started.
     The daemon reads its clock as the work starts rather than at the pacing's let-out.
-    Besides the jitter, `passedBy` and `leftAhead` explain the difference.
+    `passedBy` and `leftAhead` explain the difference.
     They count wakes that went ahead after that join and wakes ahead that gave their place up, respectively.
     For a returned kept place, these four fields describe the wait at its return, not its original join.
 
@@ -11124,15 +11127,6 @@ each issue's pod (every role of it alike) and the image probe's.
     A wake whose work started more than one interval after the moment the limiter reserved for its turn adds `turnLate`, which counts both a turn that came late and a decision that began late after the let-out.
     A waiting launch an operator's retry or task runs before its turn names its `dueAtJoin` and a negative `laterThanDue`.
     A message wake that the pacing lets out more than 45 minutes after its mark writes its `supervise: wake ran` line as a warning, with `lateForMessage`.
-
-  - A `catch-up` names `row` right after `claim`: the outbox row the pacing held, which for a copy that a re-hold queued is the row it copies.
-    A `catch-up` that waited names the same wait fields, `laterThanDue` counted to the moment the outbox publishes it.
-    It names `letOutAt` but no `joinedAt`, since its notice records no join.
-
-  - At its start, the daemon writes `wake: restored a held catch-up into the pacing` for each held catch-up that its restore gives a place in the pacing, or, with no rate set, makes due at once.
-    The line names the `row`, its `issue` and `heldFrom`, the moment the row's hold began.
-    It comes before `legion daemon started`, and the catch-up's `supervise: wake ran` line names the same `row`, so a reader of a restart's log can tell the wakes the restart inherited from the ones it caused.
-    A row that a newer catch-up dropped before its join writes none.
 
 - **The merger's start after an architect's sign-off** is the one start of the merger that its sign-off puts in the first queue.
   The owner's sign-off is recorded on the acceptance's step (`step_starts.sign_off_generation`), and the task's first move into `merging` at that run's generation takes it, also where GitHub already merged the pull request, so that move's start of the merger, and no later one, is marked.

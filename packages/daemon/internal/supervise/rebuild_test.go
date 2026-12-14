@@ -360,6 +360,7 @@ var rebuildFields = map[string]string{
 	"storeFaultTold":        "kept: the hour bound of a session store's notice",
 	"sentThrough":           "kept: the stream's registration sequence goes on rising in this daemon's run",
 	"answer":                "kept: what this daemon observed of the agent",
+	"markedThrough":         built,
 	"steppedAt":             "kept: what this daemon observed of the agent, which the stall backstop's fence reads",
 	"openCalls":             "kept: what this daemon observed of the agent",
 	"podPark":               "kept: settled by unlock against the rebuilt claim",
@@ -399,7 +400,8 @@ var rebuildFields = map[string]string{
 	"refusedEarlierRelease": built,
 	"outstanding":           built,
 	"answeredBusy":          built,
-	"resulted":              built,
+	"waitedOut":             built,
+	"shimCopy":              built + ": read off the row's pending task, a record that may stand for a task a prompt was put to",
 	"ranTask":               built,
 	"completedTask":         built + ": a rebuild has no proven result of an outstanding prompt",
 	"workAdvance":           built + ": reread reapplies any later invalidation after rebuilding",
@@ -417,6 +419,7 @@ var rebuildFields = map[string]string{
 	"carried":               built,
 	"compacting":            built,
 	"lostCompaction":        built,
+	"replaced":              built,
 	"heldStopBack":          built,
 	"processGone":           built,
 	"goneDeath":             built,
@@ -808,12 +811,12 @@ func TestARepairsRetirementOverAnotherDeliveryIsToldUnderItsRuleWord(t *testing.
 	if !owed {
 		t.Fatalf("control: the failed retirement of %s left no retirement owed", held)
 	}
-	// A write that moved the delivery to a new id committed, and its answer was lost: the row
-	// holds another delivery than the one the repair retires.
+	// A write of another delivery committed, and its answer was lost: the row holds another
+	// delivery than the one the repair retires.
 	h.store.mu.Lock()
-	rotated := h.store.deliveries[h.token]
-	rotated.ID = "delivery-rotated"
-	h.store.deliveries[h.token] = rotated
+	other := h.store.deliveries[h.token]
+	other.ID = "delivery-other"
+	h.store.deliveries[h.token] = other
 	h.store.mu.Unlock()
 
 	_ = h.staleTimer()
@@ -862,7 +865,7 @@ func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
 		}
 		h.start(h.store.load(h.token))
 		h.reach(StateIdle)
-		h.m.deps.PluginContract = refreshContract
+		h.m.deps.PluginContract, h.m.deps.PluginFloor = refreshContract, refreshContract
 		h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 		waiting := h.wantWaitingWake(WakePluginRefresh)
 		mu.Lock()
@@ -1078,18 +1081,18 @@ func TestARebuiltClaimAsksBeforeItSends(t *testing.T) {
 
 // A decision whose settle meets a refusal ends there, as one whose repair does (handle): the
 // settle's write of a delivery a failed write left unsaved is the decision's first claim write, and
-// once the store refuses it nothing more of the decision is made. Here the turn a prompt asked for
-// does not start in time, and the store does not take the take-back's write, so the task is left
-// unsaved under its id (takeBackPending); an observation of the live process, whose row would send
-// that task again, then meets the refusal of the settle's write. No prompt goes to the agent, no
-// other claim write is asked for, and memory is the row.
+// once the store refuses it nothing more of the decision is made. Here the agent refuses the
+// prompt after its acknowledgement, and the store does not take the take-back's write, so the task
+// is left unsaved under its id (takeBackPending); an observation of the live process, whose row
+// would send that task again, then meets the refusal of the settle's write. No prompt goes to the
+// agent, no other claim write is asked for, and memory is the row.
 func TestARefusedSettleEndsItsDecision(t *testing.T) {
 	h, s := refusingHarness(t, queuedClaim())
 	conn := h.connectOrdered()
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 	h.store.fail("PutDelivery", brokenConnection())
-	h.advance(2 * testRPC)
+	_ = h.handle(StreamLateRefusal{Claim: h.token, DeliveryID: h.pending().ID, Error: "the model provider refused the request"})
 	h.store.fail("PutDelivery", nil)
 	h.m.mu.Lock()
 	unsaved := h.m.unsaved

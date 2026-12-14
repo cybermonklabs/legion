@@ -567,7 +567,7 @@ func (s *memStore) RetireDelivery(ctx context.Context, c Claim, deliveryID strin
 	switch {
 	// The real store tells the two refusals of a delete that removed no row apart, because its
 	// table is keyed on the claim: nothing stored under the claim is the retirement it has
-	// already made, and a delivery stored under another id is a write that rotated the id and
+	// already made, and a delivery stored under another id is a write of another delivery that
 	// committed after its answer was lost.
 	case !ok:
 		s.mu.Unlock()
@@ -1083,9 +1083,11 @@ func newBareHarness(t *testing.T) *harness {
 		Limits:   testLimits(),
 		Timeouts: testTimeouts(),
 		// PluginContract matches the real daemon's (api.DaemonAPIVersion), which the register()
-		// helper below records for every claim it brings up: a test exercising plugin staleness
-		// overrides it (or posts a RequestRegister naming a different one) itself.
+		// helper below records for every claim it brings up, and PluginFloor matches it as the real
+		// daemon's floor matches its own entry (api.PluginFloor): a test exercising plugin
+		// staleness overrides them (or posts a RequestRegister naming a different one) itself.
 		PluginContract: 24,
+		PluginFloor:    24,
 	}
 	return h
 }
@@ -1214,13 +1216,16 @@ func (h *harness) promptInTurn() string {
 	return delivery
 }
 
-// outstanding is every prompt of the pending task the machine waits on a result for
-// (Machine.outstanding), read under the machine's lock, since a send's goroutine may be handling
-// its acknowledgement.
+// outstanding is the prompt of the pending task the machine waits on a result for
+// (Machine.outstanding), as its one id or none, read under the machine's lock, since a send's
+// goroutine may be handling its acknowledgement.
 func (h *harness) outstanding() []string {
 	h.m.mu.Lock()
 	defer h.m.mu.Unlock()
-	return h.m.outstanding.ids()
+	if o := h.m.outstanding; o != nil {
+		return []string{o.id}
+	}
+	return nil
 }
 
 func (h *harness) must(ev Event) {

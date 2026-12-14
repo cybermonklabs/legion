@@ -2,6 +2,7 @@ package supervise
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -33,8 +34,8 @@ func (h *harness) endFromOutside(m *Machine) {
 // When pods go, the daemon relaunches only the claims that owe work, and the relaunches wait in the
 // pacing in the rank of their issues: the relaunch of the higher-ranked issue runs first though its
 // pod went last. The claim that owes nothing is not relaunched: its process is let go with its
-// session kept, as the daemon's own suspension, and the next start or delivery of its step starts
-// it. A daemon that relaunched every claim of a pod starts the idle reviewer too, and one whose
+// session kept, as the daemon's own suspension, and the daemon's next start of its role starts it.
+// A daemon that relaunched every claim of a pod starts the idle reviewer too, and one whose
 // pacing ignored rank starts the lower-ranked worker first.
 func TestWhenPodsGoOnlyClaimsThatOweWorkAreRelaunchedInTheRankOfTheirIssues(t *testing.T) {
 	const (
@@ -71,12 +72,12 @@ func TestWhenPodsGoOnlyClaimsThatOweWorkAreRelaunchedInTheRankOfTheirIssues(t *t
 			t.Fatalf("%s was asked whether it owes work %d times, want once", token, n)
 		}
 	}
-	h.clock.Advance(wakeInterval + wakePart)
+	h.clock.Advance(wakeInterval)
 	h.settle(machines[highWorker])
 	h.settle(machines[lowWorker])
 	h.wantStarts(highWorker, 1)
 	h.wantStarts(lowWorker, 0)
-	h.clock.Advance(wakeInterval + wakePart)
+	h.clock.Advance(wakeInterval)
 	h.settle(machines[lowWorker])
 	h.wantStarts(lowWorker, 1)
 
@@ -110,6 +111,104 @@ func TestAClaimWhoseOwedWorkReadFailsIsRelaunched(t *testing.T) {
 	}
 }
 
+// The boot's replay of an end from outside the pod that a daemon decided before it stopped asks
+// whether the claim owes work, as a report of that end asks: a claim that owes work is relaunched,
+// and one whose step closed while no daemon ran is let go with its session kept. A replay that
+// relaunched every such end relaunches the second too.
+func TestTheBootsReplayOfAnEndFromOutsideRelaunchesOnlyAClaimThatOwesWork(t *testing.T) {
+	const token claim.Token = "legion-legion-legion-305-reviewer"
+	for _, owes := range []bool{true, false} {
+		t.Run(map[bool]string{true: "owing work", false: "owing nothing"}[owes], func(t *testing.T) {
+			h := pacedHarness(t, 0, func(d *Deps) {
+				d.OwesWork = func(context.Context, Claim) (bool, error) { return owes, nil }
+			})
+			c := podClaim(token, "LEGION-305", claim.RoleReviewer, h.deps.PluginContract)
+			c.DeathCharged, c.EndedWork = true, EndedWork{Cause: endFromOutside, FromOutside: true, Generation: c.Generation}
+			m := h.machineFor(c)
+
+			h.mustPostTo(m, RecordedDeath{Claim: token, Generation: c.Generation})
+
+			if owes {
+				h.wantStarts(token, 1)
+				return
+			}
+			h.wantStarts(token, 0)
+			if got := h.claimOf(m); got.State != StateSuspended || got.SuspendedBy != SuspendedByDaemon || got.Locator != nil || got.Session != c.Session {
+				t.Fatalf("the replay left the claim %s by %q at %+v on session %q, want it suspended by the daemon with no process and its session kept",
+					got.State, got.SuspendedBy, got.Locator, got.Session)
+			}
+			if lines := h.logs.lines(owesNothingLine, "claim="+string(token)); len(lines) != 1 {
+				t.Fatalf("the replay wrote %v, want %q once", lines, owesNothingLine)
+			}
+		})
+	}
+}
+
+// A claim of a pod that went logs what it got once it is decided: one that owes work that it is
+// relaunched (continuedFromOutsideLine, for an end from outside the pod), and one that owes nothing
+// that it is not (owesNothingLine), with no line of its own saying that it is continued or
+// relaunched, whether the daemon replaced its pod or something outside ended it. A daemon that
+// logged the continue or the relaunch before it asked logs it for every claim.
+func TestAClaimOfAPodThatWentLogsWhetherItIsRelaunched(t *testing.T) {
+	const (
+		owing     claim.Token = "legion-legion-legion-304-implementer"
+		idle      claim.Token = "legion-legion-legion-304-reviewer"
+		displaced claim.Token = "legion-legion-legion-304-tester"
+	)
+	roles := map[claim.Token]claim.Role{owing: claim.RoleImplementer, idle: claim.RoleReviewer, displaced: claim.RoleTester}
+	h := pacedHarness(t, 0, func(d *Deps) {
+		d.OwesWork = func(_ context.Context, c Claim) (bool, error) { return c.Token == owing, nil }
+	})
+	for _, token := range []claim.Token{owing, idle, displaced} {
+		m := h.machineFor(podClaim(token, "LEGION-304", roles[token], h.deps.PluginContract))
+		if token != displaced {
+			h.endFromOutside(m)
+			continue
+		}
+		h.mustPostTo(m, RuntimeObservation{Observation: runtime.Observation{Locator: *h.claimOf(m).Locator, Kind: runtime.Gone,
+			At: h.clock.Now(), Displaced: true}})
+	}
+
+	for _, want := range []struct {
+		token     claim.Token
+		line      string
+		written   int
+		forbidden []string
+	}{
+		{owing, continuedFromOutsideLine, 1, []string{owesNothingLine}},
+		{idle, owesNothingLine, 1, []string{continuedFromOutsideLine, "relaunching"}},
+		{displaced, owesNothingLine, 1, []string{"relaunching"}},
+	} {
+		if got := len(h.logs.lines(want.line, "claim="+string(want.token))); got != want.written {
+			t.Errorf("%s wrote %q %d times, want %d", want.token, want.line, got, want.written)
+		}
+		for _, line := range want.forbidden {
+			if got := h.logs.lines(line, "claim="+string(want.token)); len(got) != 0 {
+				t.Errorf("%s wrote %v, want no line holding %q", want.token, got, line)
+			}
+		}
+	}
+}
+
+// A claim whose held suspension an end from outside its pod ends is suspended, not continued, so it
+// writes no line saying it is continued in its own session. A gate that wrote the continue for every
+// claim it did not let go writes it here too.
+func TestAHeldSuspensionEndedFromOutsideItsPodWritesNoContinue(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateWorking)
+	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
+		t.Fatalf("the daemon's suspend mid-turn returned %v, want ErrSuspendHeld", err)
+	}
+
+	h.must(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(),
+		EndReading: runtime.PodEndNotOurs}})
+
+	h.wantState(StateSuspended)
+	if lines := h.logs.lines(continuedFromOutsideLine, "claim="+string(testToken)); len(lines) != 0 {
+		t.Fatalf("the held suspension's end wrote %v, want no line saying the claim is continued", lines)
+	}
+}
+
 // A relaunch that has waited startOwedBound since its start was first owed leaves the pacing at
 // once, outside the rate, while ninety-nine places still wait ahead of it, and the daemon says so
 // at Warn, naming the claim, its issue and how long the start waited. A pacing with no bound starts
@@ -140,5 +239,30 @@ func TestAnOwedRelaunchPastItsBoundLeavesThePacingAtOnce(t *testing.T) {
 	lines := h.logs.lines(startOverdueLine, "level=WARN", "claim="+string(token), "issue=LEGION-304", "waited="+startOwedBound.String())
 	if len(lines) != 1 {
 		t.Fatalf("lines of the start past its bound = %q, want one at Warn naming the claim, its issue and the wait", lines)
+	}
+}
+
+// A start already owed past its bound when its launch reaches the wake gate — a launch the boot
+// restores, first owed before the restart — is let out there by that bound, with places still
+// waiting ahead of it, and the gate's line says the bound let it out: no turn came for it. A line
+// that named its turn would send a reader looking for a turn of the pacing that never came.
+func TestAStartPastItsBoundAtTheGateSaysItsBoundLetItOut(t *testing.T) {
+	h := pacedHarness(t, wakeRate)
+	for range 100 {
+		h.deps.WakePace.Pacer.Join(wakepace.Second, wakepace.Rank{})
+	}
+	const token claim.Token = "legion-legion-legion-306-implementer"
+	c := wakeClaim(token, StateQueued)
+	c.StartOwedSince, c.StartOwedGeneration = h.clock.Now().Add(-startOwedBound-time.Minute), c.Generation
+	m := h.machineFor(c)
+
+	h.mustPostTo(m, RequestSpawn{Claim: token})
+
+	h.wantStarts(token, 1)
+	if turn := h.logs.lines("its turn came before the gate bound it", "claim="+string(token)); len(turn) != 0 {
+		t.Fatalf("the gate wrote %v, want no line naming a turn of the start its bound let out", turn)
+	}
+	if bound := h.logs.lines("the bound of its owed start let it out before the gate bound it", "claim="+string(token)); len(bound) != 1 {
+		t.Fatalf("the gate wrote %v, want one line saying the start's bound let it out", bound)
 	}
 }

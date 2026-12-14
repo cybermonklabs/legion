@@ -1470,9 +1470,10 @@ const (
 	// evictedOverRequest, DeathMemoryRequest, DeathDiskRequest), or the pod, not yet terminal, was
 	// deleted under a deletion timestamp that no intent of the daemon's accounts for; a pod
 	// already terminal is read from its status alone. The process did nothing the daemon can see
-	// wrong, so the supervisor continues each role of that pod in its own session, charging
-	// neither a death nor a launch failure however often such ends come, and sends each the task it
-	// owed again (supervise's judge, endedFromOutside, displaced). It covers every claim the
+	// wrong, so the supervisor continues each role of that pod that owes work in its own session,
+	// charging neither a death nor a launch failure however often such ends come, and sends each the
+	// task it owed again, and lets a role that owes nothing go with its session kept (supervise's
+	// judge, endedFromOutside, displaced, relaunchIfOwed). It covers every claim the
 	// runtime observes, the project controller's included: the reading is of the cause of the end,
 	// not of the kind of pod.
 	PodEndNotOurs PodEndReading = "pod_end_not_ours"

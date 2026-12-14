@@ -281,7 +281,7 @@ func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idle
 	// (ScriptWorkspaceWork), so the release's check lets it go on.
 	rt := &releaseRuntime{Runtime: fake.NewRuntime(), image: runtime.PodImageConfigured}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.Runtime, sup.deps.Store, sup.deps.PluginContract = rt, st, api.DaemonAPIVersion()
+	sup.deps.Runtime, sup.deps.Store, sup.deps.PluginContract, sup.deps.PluginFloor = rt, st, api.DaemonAPIVersion(), api.PluginFloor()
 	// The teardown records the release through the supervisor's store, as the daemon's does.
 	sup.store = st
 

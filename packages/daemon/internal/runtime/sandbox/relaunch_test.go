@@ -2262,6 +2262,7 @@ func loggedSandboxMachine(
 			Boot: time.Hour, RegistrationIntervals: 1, RPC: time.Hour, Probe: time.Hour, Stop: time.Hour, LaunchBackoff: time.Millisecond,
 		},
 		PluginContract: 24,
+		PluginFloor:    24,
 	}, c)
 	if err != nil {
 		t.Fatalf("new Machine: %v", err)

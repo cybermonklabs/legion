@@ -188,9 +188,8 @@ type Config struct {
 	PromptFailureLimit int
 	PromptRetireLimit  int
 
-	// WorkerWakesPerMinute and WorkerWakeBurst bound the wakes the daemon causes a minute — the
-	// role processes it launches, and the tasks and notices it queues to wake a live session in
-	// place of a launch (internal/wakepace). The pacing is off unless a deployment sets
+	// WorkerWakesPerMinute and WorkerWakeBurst bound the wakes the daemon causes a minute: the
+	// role processes it starts (internal/wakepace). The pacing is off unless a deployment sets
 	// `worker_wakes_per_minute`: a rate of 0, the value with no key, paces nothing. Where a rate
 	// is set, `worker_wake_burst` (1 by default) is how many wakes may leave at once before the
 	// rate holds the next one back.

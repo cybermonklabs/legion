@@ -7,14 +7,13 @@ package daemon
 // the harness clock moving (waveClock): nothing sleeps for a wake's turn.
 //
 // The pace is eight wakes a minute in bursts of one, the rate these tests chose (testWakeRate,
-// testWakeBurst in wake_catch_up_test.go), so one interval is 7.5 s and a minute holds at most
+// testWakeBurst in wake_pacing_test.go), so one interval is 7.5 s and a minute holds at most
 // nine paced wakes. The wave is forty claims: forty wakes at that pace span five minutes of the
 // test clock.
 
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -24,13 +23,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -46,9 +41,8 @@ const waveSize = 40
 
 // waveClock is the machines' time, held still until a test moves it, with each timer due at a
 // moment: a test that advances to a paced wake's turn fires that timer and no other. heldClock
-// (supervision_test.go) fires by the exact wait a timer was armed for, and no wave can name its
-// waits, since the daemon jitters every paced release: the forty turns of one wave are forty
-// different moments.
+// (supervision_test.go) fires by the exact wait a timer was armed for, and the forty turns of one
+// wave are forty different moments.
 type waveClock struct {
 	mu     sync.Mutex
 	now    time.Time
@@ -143,11 +137,7 @@ func (c *waveClock) advanceTo(at time.Time) {
 func (c *waveClock) advance(d time.Duration) { c.advanceTo(c.Now().Add(d)) }
 
 // advanceUntil moves the clock on to each next timer until done holds or no timer is left
-// (fireNext), as a clock that moves on its own reaches each event in turn. It never moves the
-// clock to a moment the state named for a wake (api.WakeWaiting.DueAt): that moment is the pacer's
-// estimate, which counts each turn ahead at the limiter's mean pace (wakepace.Limiter.Pace), so
-// the jitter of the turns ahead can make the turn come before it as often as after it, and a
-// clock moved straight there would run the next wake's turn in the same instant (turnSpread).
+// (fireNext), as a clock that moves on its own reaches each event in turn.
 func (c *waveClock) advanceUntil(done func() bool) {
 	for !done() && c.fireNext() {
 	}
@@ -181,16 +171,6 @@ func advanceToLaunch(t *testing.T, clock *waveClock, rt *waveRuntime, want int) 
 		return len(rt.launches()) >= want
 	})
 }
-
-// turnSpread is how much earlier than the moment the state named for a wake its launch may run,
-// given head, the moment the same read named for the head of the queue, whose turn is the one the
-// pacer has reserved. The state counts each turn between the head's and the wake's at the
-// limiter's mean pace, an interval and a half (wakepace.Limiter.Pace), and each such turn really
-// costs an interval and the jitter it draws, from nothing to an interval: a wake k turns behind
-// the head runs no earlier than k half intervals before its moment, which is a third of the time
-// the state named between the head's turn and its own. A wake passed by a later one runs later,
-// so the bound holds on that side alone.
-func turnSpread(due, head time.Time) time.Duration { return due.Sub(head) / 3 }
 
 // waveRuntime is the fake runtime with the moment of every launch on the test's clock: what the
 // wave's consumer sees is when each process started, and the fake records the call alone.
@@ -570,9 +550,8 @@ func wakeClaims(wakes []api.WakeWaiting) []claim.Token {
 }
 
 // assertSpread is the whole of what c-spread asks of a wave's schedule: the first wake goes at
-// once, every gap is at least one interval and less than two — one interval plus the part of one
-// the daemon jitters each release by — the gaps are not all equal, because that part is drawn
-// afresh for every wake, and no minute of the test clock holds more than the rate plus the burst.
+// once, every later one exactly one interval after the one before it, and no minute of the test
+// clock holds more than the rate plus the burst.
 func assertSpread(t *testing.T, what string, moments []time.Time, origin time.Time) {
 	t.Helper()
 	if len(moments) < 3 {
@@ -581,20 +560,10 @@ func assertSpread(t *testing.T, what string, moments []time.Time, origin time.Ti
 	if !moments[0].Equal(origin) {
 		t.Fatalf("%s: the first wake is at %s, want %s: the burst lets it straight out", what, moments[0], origin)
 	}
-	equal := true
 	for i := 1; i < len(moments); i++ {
-		gap := moments[i].Sub(moments[i-1])
-		if gap < testWakeInterval || gap >= 2*testWakeInterval {
-			t.Fatalf("%s: wakes %d and %d are %s apart, want at least %s and less than %s",
-				what, i-1, i, gap, testWakeInterval, 2*testWakeInterval)
+		if gap := moments[i].Sub(moments[i-1]); gap != testWakeInterval {
+			t.Fatalf("%s: wakes %d and %d are %s apart, want exactly %s", what, i-1, i, gap, testWakeInterval)
 		}
-		if i > 1 && gap != moments[i-1].Sub(moments[i-2]) {
-			equal = false
-		}
-	}
-	if equal {
-		t.Fatalf("%s: every gap is %s, want gaps that differ: each release waits a random part of an interval after its turn",
-			what, moments[1].Sub(moments[0]))
 	}
 	for i, moment := range moments {
 		inMinute := 0
@@ -610,8 +579,7 @@ func assertSpread(t *testing.T, what string, moments []time.Time, origin time.Ti
 	}
 }
 
-// wakeLines is every line a wake wrote as it ran (supervise's wakeRan), in order: of a machine's
-// own gate, and of the outbox where a paced catch-up publishes (the outbox's wakeRan).
+// wakeLines is every line a wake wrote as it ran (supervise's wakeRan), in order.
 func wakeLines(t *testing.T, logged string) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
@@ -677,11 +645,9 @@ func assertWakeLines(t *testing.T, logged *syncBuffer, kind string, moments []ti
 
 // runWave moves the clock on from timer to timer through each waiting wake's turn, in the order
 // the state names them, and requires that turn to run that wake's launch and no other: the queue
-// the state named is the order the wakes run in, and nothing goes earlier than the pace allows
-// from the head's turn. The moment the state named is the pacer's estimate for the wake's place,
-// which counts each turn ahead at the limiter's mean pace, so the jitter of the turns ahead puts
-// the launch on either side of it, and no earlier than turnSpread before it. before is how many
-// launches the wave had already made when the queue was read.
+// the state named is the order the wakes run in, and no wake runs before the moment the state
+// named for it, the pacer's estimate for its place. before is how many launches the wave had
+// already made when the queue was read.
 func runWave(t *testing.T, clock *waveClock, rt *waveRuntime, waiting []api.WakeWaiting, before int) []waveLaunch {
 	t.Helper()
 	for i, wake := range waiting {
@@ -691,10 +657,9 @@ func runWave(t *testing.T, clock *waveClock, rt *waveRuntime, waiting []api.Wake
 		if len(launches) != want {
 			t.Fatalf("%d launches by %s, want %d: one wake's turn runs one wake", len(launches), clock.Now(), want)
 		}
-		earliest := wake.DueAt.Add(-turnSpread(wake.DueAt, waiting[0].DueAt))
-		if got := launches[want-1]; got.claim != wake.Claim || got.at.Before(earliest) {
-			t.Fatalf("the launch at %s is %s, want %s at its own turn, no earlier than %s, the pace's fastest from the head's turn to its estimate %s",
-				got.at, got.claim, wake.Claim, earliest, wake.DueAt)
+		if got := launches[want-1]; got.claim != wake.Claim || got.at.Before(wake.DueAt) {
+			t.Fatalf("the launch at %s is %s, want %s at its own turn, no earlier than its estimate %s",
+				got.at, got.claim, wake.Claim, wake.DueAt)
 		}
 	}
 	return rt.launches()
@@ -713,10 +678,8 @@ func launchMoments(launches []waveLaunch) []time.Time {
 // process recorded, relaunched by boot (launchUnfinished) — go out at the operator's pace: the
 // burst lets the first out at once, the state names every other with the moment the pacer
 // estimates for its place, no minute of the test clock holds more than the rate plus the burst,
-// the gaps differ because each release waits a random part of an interval after its turn, and
-// each claim's process starts at its own turn and not before. Each wake writes the one line an
-// operator counts a minute's wakes from. The spread is read off the launches as they ran, since
-// the state's estimates draw no jitter for the places behind the head.
+// and each claim's process starts at its own turn and not before. Each wake writes the one line an
+// operator counts a minute's wakes from.
 //
 // The negative control is the pacing reverted for this case, the rate set to 0
 // (TestWithNoPacingTheBootWaveGoesOutInOneTick): all forty launches then go out inside one tick of
@@ -769,113 +732,6 @@ func TestABootWaveOfLaunchesGoesOutAtTheOperatorsPace(t *testing.T) {
 // waveIssue is the issue of the wave's ith claim, counted from one as waveClaims counts them.
 func waveIssue(cfg config.Config, i int) string {
 	return fmt.Sprintf("%s-%d", cfg.Project, i)
-}
-
-// Forty re-admissions whose architects are all still running write forty catch-ups in place of
-// forty launches, entered one at a time as the outbox runs one start row after another, and the
-// rows they write hold the whole wave's schedule: the first is due at once, the gaps are at
-// least one interval and less than two and they differ, no minute of the test clock holds more
-// than the rate plus the burst, and the wakes come in the order they became ready — row by row,
-// since this lane enters them one at a time and the row ids are that entry order. The workflow
-// wake of a single issue written in the middle of the wave takes no token at all: it is due at
-// once, unpaced, and the wave behind it keeps its own unbroken spacing.
-//
-// The negative control is the pacing reverted for this lane, the engine given no Reserve at all
-// (TestWithNoPacingTheCatchUpWaveIsWrittenDueAtOnce): all forty rows are then due in the same
-// instant, which is forty architects reading their whole context in one minute.
-func TestAWaveOfCatchUpsIsWrittenOnTheLimitersScheduleInTheOrderItBecameReady(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	clock := &waveClock{now: wakeOrigin}
-	now := clock.Now
-	engine := wakeEngine(records, testCatchUpPacing(t, pool, pacedWakes(), clock), now)
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
-		trees: outboxTreeStore(t, pool), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		handlers: []intake.Handler{engine, admit.New(records, engine, 2, "legion", quietLogger())}, now: now}
-
-	// The wave: each re-admission's start row finds its architect already running and writes the
-	// catch-up that wakes it in place of a launch.
-	for i := 1; i <= waveSize; i++ {
-		key := fmt.Sprintf("LEGION-%d", i)
-		runningArchitect(t, pool, records, sup, key)
-		if err := runner.execute(ctx, startRow(t, key, wakeOrigin)); err != nil {
-			t.Fatalf("start the running architect of %s: %v", key, err)
-		}
-		// Half way through the wave, one issue's own ready: the workflow wake of a single issue,
-		// which is not the wave the pacing exists for and takes nothing from the rate.
-		if i == waveSize/2 {
-			single := fmt.Sprintf("LEGION-%d", waveSize+i)
-			runningArchitect(t, pool, records, sup, single)
-			if _, err := intake.ApplyFact(ctx, pool, "test", "ready:"+single,
-				intake.ClaimReady{Issue: single, Role: claim.RoleArchitect, Launch: 1}, engine); err != nil {
-				t.Fatalf("apply the ready of %s: %v", single, err)
-			}
-		}
-	}
-	letOutCatchUps(t, clock, waveSize-1)
-
-	rows := noticeRows(t, pool)
-	if len(rows) != waveSize+1 {
-		t.Fatalf("notice rows = %d, want the wave's %d catch-ups and the single issue's own wake", len(rows), waveSize)
-	}
-	var paced []noticeRow
-	var single []noticeRow
-	for _, row := range rows {
-		if row.paced() {
-			paced = append(paced, row)
-			continue
-		}
-		single = append(single, row)
-	}
-	if len(single) != 1 || !single[0].nextAt.Equal(wakeOrigin) {
-		t.Fatalf("the unpaced rows are %+v, want the single issue's own wake alone, due at once at %s: a workflow notice of one issue takes no token",
-			single, wakeOrigin)
-	}
-
-	// The rows are read in id order, which is the order the lane entered them at the limiter, so
-	// a schedule that rises row by row is the wave going out in the order it became ready.
-	moments := make([]time.Time, 0, len(paced))
-	for _, row := range paced {
-		moments = append(moments, row.nextAt)
-	}
-	assertSpread(t, "the catch-up wave's rows", moments, wakeOrigin)
-}
-
-// The negative control of the catch-up case: the engine with no hold hook, which is the daemon's
-// wiring when the rate is 0 (openWorkflow). Every catch-up of the wave is then written due at
-// once, and the architects it wakes all read their context in the same minute.
-func TestWithNoPacingTheCatchUpWaveIsWrittenDueAtOnce(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	now := func() time.Time { return wakeOrigin }
-	engine := wakeEngine(records, nil, now)
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
-		trees: outboxTreeStore(t, pool), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		handlers: []intake.Handler{engine, admit.New(records, engine, 2, "legion", quietLogger())}, now: now}
-
-	for i := 1; i <= waveSize; i++ {
-		key := fmt.Sprintf("LEGION-%d", i)
-		runningArchitect(t, pool, records, sup, key)
-		if err := runner.execute(ctx, startRow(t, key, wakeOrigin)); err != nil {
-			t.Fatalf("start the running architect of %s: %v", key, err)
-		}
-	}
-
-	rows := noticeRows(t, pool)
-	if len(rows) != waveSize {
-		t.Fatalf("notice rows = %d, want one catch-up each", len(rows))
-	}
-	for _, row := range rows {
-		if row.paced() || !row.nextAt.Equal(wakeOrigin) {
-			t.Fatalf("row %d reserved %s and is due at %s, want no reservation and due at once at %s", row.id, row.pacedAt, row.nextAt, wakeOrigin)
-		}
-	}
 }
 
 // The negative control of every c-spread launch case: the pacing reverted, the rate set to 0, so
@@ -1415,10 +1271,9 @@ func TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt(t *testing
 	for _, wake := range waiting {
 		advanceToLaunch(t, clock, rt, len(rt.launches())+1)
 		launches := rt.launches()
-		earliest := wake.DueAt.Add(-turnSpread(wake.DueAt, waiting[0].DueAt))
-		if got := launches[len(launches)-1]; got.claim != wake.Claim || got.at.Before(earliest) {
-			t.Fatalf("the relaunch at %s is of %s, want %s at its own turn, no earlier than %s (turnSpread before its estimate %s)",
-				got.at, got.claim, wake.Claim, earliest, wake.DueAt)
+		if got := launches[len(launches)-1]; got.claim != wake.Claim || got.at.Before(wake.DueAt) {
+			t.Fatalf("the relaunch at %s is of %s, want %s at its own turn, no earlier than its estimate %s",
+				got.at, got.claim, wake.Claim, wake.DueAt)
 		}
 		was := running[wake.Claim]
 		if previous := resumedPrevious(t, rt, wake.Claim); previous.Incarnation != was.Incarnation {
@@ -1431,8 +1286,7 @@ func TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt(t *testing
 			t.Fatalf("%s was relaunched %d times, want once", token, got)
 		}
 	}
-	// The spread is read off the relaunches as they ran: the state's estimates draw no jitter for
-	// the places behind the head (advanceToLaunch).
+	// The spread is read off the relaunches as they ran.
 	moments := launchMoments(rt.launches())
 	assertSpread(t, "the repoint relaunch wave", moments, origin)
 	assertWakeLines(t, logged, "launch", moments)
@@ -1898,138 +1752,15 @@ func TestASecondStartOfAWaitingClaimTakesNoTokenAndStartsNoSecondLaunch(t *testi
 		t.Fatalf("the wake is due at %s after the second start, want the turn it already held, %s", still.At, wake.At)
 	}
 	// A place joined now waits one turn behind this claim's, which the estimate counts at the
-	// limiter's pace, the interval and the mean of its jitter (wakepace.Limiter.Pace): a second
-	// place would have put it a further turn out.
-	turn := pacedWakes().Pace()
+	// limiter's interval (wakepace.Limiter.Interval): a second place would have put it a further
+	// turn out.
+	turn := pacedWakes().Interval()
 	probe := tree.runner.supervisor.deps.WakePace.Pacer.Join(wakepace.Second, wakepace.Rank{})
 	defer probe.Leave()
 	if due := probe.Estimate(); !due.Equal(wake.At.Add(turn)) {
 		t.Fatalf("a place joined after the second start is due at %s, %s past this claim's turn, want %s past it: the second start took a place",
 			due, due.Sub(wake.At), turn)
 	}
-}
-
-// noticeRowOf is the notice row of one issue, and whether the outbox holds one.
-func noticeRowOf(t *testing.T, pool *store.Pool, issue string) (noticeRow, bool) {
-	t.Helper()
-	var row noticeRow
-	// A notice the pacing reserved no moment for carries no paced_at at all (omitzero).
-	var pacedAt *time.Time
-	err := pool.QueryRow(context.Background(), `select id, (payload->>'paced_at')::timestamptz, created_at, next_at
-		from outbox where kind = $1 and issue = $2 order by id`, string(record.OutboxKindNotice), issue).Scan(&row.id, &pacedAt, &row.createdAt, &row.nextAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return noticeRow{}, false
-	}
-	if err != nil {
-		t.Fatalf("read the notice row of %s: %v", issue, err)
-	}
-	if pacedAt != nil {
-		row.pacedAt = pacedAt.UTC()
-	}
-	row.createdAt, row.nextAt = row.createdAt.UTC(), row.nextAt.UTC()
-	return row, true
-}
-
-// A ready of an architect whose own catch-up waits in a queue of forty leaves that catch-up
-// exactly where the queue holds it — the ready releases the notices that waited for the architect
-// to come back, and this wake is waiting for a turn instead — and the minute that turn falls in
-// still holds no more than the rate plus the burst. A later notice of the same tree, written while
-// the catch-up waits, is published after it and never before it, so the architect is woken once
-// and reads the later notice in the turn that wake starts.
-//
-// The negative control is the pacing reverted for this lane, the engine given no hold hook
-// (TestWithNoPacingTheCatchUpWaveIsWrittenDueAtOnce): the catch-up is due at once, the ready
-// has nothing to leave where it was, and the architect's minute holds the whole wave.
-func TestAReadyAndALaterNoticeLeaveThePacedCatchUpWhereTheQueueHoldsIt(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	clock := &waveClock{now: wakeOrigin}
-	// A jitter whose mean is half an interval, as the limiter's contract states (wakepace.New),
-	// and which varies, as assertSpread asks: alternately a quarter and three quarters of an
-	// interval. The pending turn already includes its draw when the later notice reads the
-	// catch-up's estimate, and the eighteen turns ahead of the catch-up draw nine of each, so the
-	// catch-up runs at exactly the due time the notice read (Limiter.Pace), and the notice and the
-	// catch-up are due in the same drain.
-	draws := 0
-	limiter := wakepace.New(testWakeRate, testWakeBurst, func(interval time.Duration) time.Duration {
-		draws++
-		if draws%2 == 0 {
-			return 3 * interval / 4
-		}
-		return interval / 4
-	})
-	pacing := testCatchUpPacing(t, pool, limiter, clock)
-	publisher := &holderPublisher{}
-	engine := wakeEngine(records, pacing, clock.Now)
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
-		notices: publisher, trees: outboxTreeStore(t, pool), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		handlers: []intake.Handler{engine, admit.New(records, engine, 2, "legion", quietLogger())},
-		now:      clock.Now, catchUps: pacing}
-
-	for i := 1; i <= waveSize; i++ {
-		key := fmt.Sprintf("LEGION-%d", i)
-		runningArchitect(t, pool, records, sup, key)
-		if err := runner.execute(ctx, startRow(t, key, wakeOrigin)); err != nil {
-			t.Fatalf("start the running architect of %s: %v", key, err)
-		}
-	}
-
-	// An architect from the middle of the queue, whose turn is minutes out.
-	const woken = "LEGION-20"
-	catchUp, ok := noticeRowOf(t, pool, woken)
-	due := pacing.estimate(catchUp.id)
-	if !ok || !catchUp.pacedAt.Equal(record.CatchUpHeldAt) || !catchUp.nextAt.Equal(record.CatchUpHeldAt) ||
-		!due.After(clock.Now().Add(time.Minute)) {
-		t.Fatalf("the catch-up of %s is %+v (estimate %s), want held with its estimate more than a minute out", woken, catchUp, due)
-	}
-	architect := mustClaimToken(t, woken, claim.RoleArchitect)
-
-	if err := runner.releaseWaiting(ctx, architect); err != nil {
-		t.Fatalf("release the notices waiting for %s: %v", architect, err)
-	}
-	if after, _ := noticeRowOf(t, pool, woken); !after.nextAt.Equal(catchUp.nextAt) {
-		t.Fatalf("the catch-up of %s is due at %s after its architect's ready, want the turn the queue holds it at, %s",
-			woken, after.nextAt, catchUp.nextAt)
-	}
-	rows := noticeRows(t, pool)
-	letOut := make(map[int64]time.Time, len(rows))
-	readLetOuts := func() {
-		for _, row := range noticeRows(t, pool) {
-			if row.paced() && !row.pacedAt.Equal(record.CatchUpHeldAt) {
-				letOut[row.id] = row.pacedAt
-			}
-		}
-	}
-	readLetOuts()
-
-	// The later notice of that tree, written while the catch-up waits and due at once.
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, woken, record.Notice{Kind: "phase-finished", Role: claim.RoleArchitect,
-		Phase: phase.Planning, Summary: "the planner finished"}, clock.Now()))
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("drain the outbox while the catch-up waits: %v", err)
-	}
-	if got := publishedTo(t, publisher, woken); len(got) != 0 {
-		t.Fatalf("published %v to the architect of %s while its catch-up waits, want nothing: it is woken once, by the catch-up", got, woken)
-	}
-
-	letOutCatchUps(t, clock, 19)
-	readLetOuts()
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("drain the outbox at the catch-up's moment: %v", err)
-	}
-	if got := publishedTo(t, publisher, woken); fmt.Sprint(got) != "[catch-up phase-finished]" {
-		t.Fatalf("published %v to the architect of %s, want the catch-up and then the notice written behind it", got, woken)
-	}
-	letOutCatchUps(t, clock, waveSize-20)
-	readLetOuts()
-	moments := make([]time.Time, 0, len(rows))
-	for _, row := range rows {
-		moments = append(moments, letOut[row.id])
-	}
-	assertSpread(t, "the queue after the architect's ready", moments, wakeOrigin)
 }
 
 // publishedTo is the kind of each notice published to the issue's architect, in order.

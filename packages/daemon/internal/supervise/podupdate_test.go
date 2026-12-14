@@ -15,8 +15,8 @@ package supervise
 // here too: an answer for
 // the claim's own round counts, one for any other round is refused, and a round that replaces
 // another under a turn in flight — a late turn, a restart's turn, a turn the daemon sent nothing
-// for — switches all the same. The stale-plugin lane is here as well: a stale claim, the
-// controller's among them, and a stale registration are each relaunched at once, whatever
+// for — switches all the same. The stale-plugin lane is here as well: a stale claim is relaunched
+// at its next task, and the controller out of a turn and a stale registration at once, whatever
 // contract the claim records, since that lane asks its worker nothing. The last group is the
 // claim the daemon started again in another pod while its pod round ran: the launch writes which
 // round the claim left, and the answer it had given by then, if any, is the one it gave in the
@@ -30,6 +30,7 @@ package supervise
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"strconv"
 	"strings"
@@ -140,6 +141,10 @@ func carriesAsk(p fake.Prompt, ask Delivery) bool {
 // asksRound is whether a delivery id is an ask of round. Each ask of a round has an id of its own
 // (updateTaskID), so a test names the round the id carries rather than the whole id.
 func asksRound(id, round string) bool { return updatesRound(&Delivery{ID: id}, round) }
+
+// updateTaskID is a delivery id of one ask of round, as an older daemon made it when it queued the
+// ask as a task: updateTaskPrefix, the round, and a random word of that ask's own.
+func updateTaskID(round string) string { return updateTaskPrefix + round + ":" + rand.Text() }
 
 // signalUpdate is the worker answering ready_for_update through the API, for the round its claim
 // stands in — the round the task the worker read named, which is the answer every worker that
@@ -1002,7 +1007,7 @@ func TestPodUpdateRelaunchesAStalePluginAtItsNextTask(t *testing.T) {
 		t.Run("at contract "+strconv.Itoa(contract), func(t *testing.T) {
 			h := updateHarness(t, contract)
 			h.reach(StateReady)
-			h.m.deps.PluginContract = PodUpdateContract + 1
+			h.m.deps.PluginContract, h.m.deps.PluginFloor = PodUpdateContract+1, PodUpdateContract+1
 			h.m.deps.PluginRelaunchable = true
 
 			h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
@@ -1024,7 +1029,7 @@ func TestPodUpdateRelaunchesAStalePluginAtItsNextTask(t *testing.T) {
 func TestPodUpdateRelaunchesAStaleRegistrationAtOnce(t *testing.T) {
 	h := updateHarness(t, PodUpdateContract)
 	h.reach(StateReady)
-	h.m.deps.PluginContract = PodUpdateContract + 1
+	h.m.deps.PluginContract, h.m.deps.PluginFloor = PodUpdateContract+1, PodUpdateContract+1
 	h.m.deps.PluginRelaunchable = true
 
 	err := h.handle(RequestRegister{
@@ -1300,10 +1305,9 @@ func TestPodUpdateANewRoundReplacesTheEarlierRoundsUnreadAsk(t *testing.T) {
 	h.wantPrompts(sent)
 }
 
-// The project controller's own claim keeps the immediate relaunch whatever contract it records,
-// and it keeps it mid-turn. Every other worker's turn is waited out because what that turn
-// would lose is work it has not pushed; the controller's pod holds no issue workspace, so it
-// has nothing to push and nothing to wait for.
+// The project controller's own claim, found out of a turn on a contract below the floor, is
+// relaunched at once whatever contract it records: its pod holds no issue workspace, so it has
+// nothing to push and no task to wait for.
 func TestPodUpdateRelaunchesTheControllersStalePluginAtOnce(t *testing.T) {
 	h := newBareHarness(t)
 	h.deps.PluginContract = PodUpdateContract
@@ -1315,7 +1319,7 @@ func TestPodUpdateRelaunchesTheControllersStalePluginAtOnce(t *testing.T) {
 	}
 	h.start(c)
 	h.reach(StateReady)
-	h.m.deps.PluginContract = PodUpdateContract + 1
+	h.m.deps.PluginContract, h.m.deps.PluginFloor = PodUpdateContract+1, PodUpdateContract+1
 
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 
@@ -1635,17 +1639,16 @@ func TestPodUpdateARoundDoesNotTakeTheAnswerOfTheRoundItReplaced(t *testing.T) {
 	}
 }
 
-// An ask's delivery id is the one record of which round it is of. Three paths rotate a pending
-// id in the middle of a round — a late agent_start, Oh My Pi's "Agent is already processing"
-// refusal, and a death mid-turn — and the rotation keeps the round (rotateTaskID). An ask that
-// lost it would read as a phase task, and the relaunch's ready would send the older daemon's
-// words to the worker again. The death is the path a restored claim meets: the older daemon's
+// An ask's delivery id is the one record of which round it is of, and the ask keeps it across
+// every take-back, so a take-back in the middle of a round leaves it an ask of that round. An ask
+// that lost it would read as a phase task, and the relaunch's ready would send the older daemon's
+// words to the worker again. A death is the take-back a restored claim meets: the older daemon's
 // prompt started the turn, and the claim's process dies in it. The relaunch comes up in the
 // round's own pod, so the claim is still in the round, and its ready drops the ask rather than
 // send it. The one prompt the ready sends is the daemon's own delivery of what the death ended
 // (dispatch://INFRA-3276 R3): the drop leaves the claim holding nothing while that record tells
 // (relaunchAfterDrop).
-func TestPodUpdateAnAskKeepsItsRoundWhenItsIdRotates(t *testing.T) {
+func TestPodUpdateAnAskKeepsItsRoundWhenADeathTakesItBack(t *testing.T) {
 	h := updateHarness(t, PodUpdateContract)
 	h.inPod(testRoundPod)
 	h.openUpdate(testRound, testReasons)
@@ -1656,17 +1659,13 @@ func TestPodUpdateAnAskKeepsItsRoundWhenItsIdRotates(t *testing.T) {
 	}
 	sent := len(h.prompts())
 
-	// The process dies in that turn: the ask goes back to waiting under a new id the shim of the
-	// relaunched process has no record of.
+	// The process dies in that turn: the ask goes back to waiting under its id, which the shim
+	// of the relaunched process has no record of.
 	h.rt.ScriptResume(fake.SpawnResult{Locator: podProcess(testRoundPod, 1)})
 	h.observe(runtime.Gone)
 
-	rotated := h.pending()
-	if rotated.ID == ask.ID {
-		t.Fatalf("pending = %q, want an id of its own after the death took the ask back", rotated.ID)
-	}
-	if !asksRound(rotated.ID, testRound) {
-		t.Fatalf("the rotated id = %q, want it still an ask of the round %q", rotated.ID, testRound)
+	if taken := h.pending(); taken.ID != ask.ID || !taken.ConfirmedAt.IsZero() || !asksRound(taken.ID, testRound) {
+		t.Fatalf("pending = %+v, want the ask %s taken back, still an ask of the round %q", taken, ask.ID, testRound)
 	}
 
 	h.relaunched()
@@ -1676,9 +1675,9 @@ func TestPodUpdateAnAskKeepsItsRoundWhenItsIdRotates(t *testing.T) {
 		t.Fatalf("the claim left %q, want it still in the round: its process came up in the round's own pod", c.UpdateLeftRound)
 	}
 	prompts := h.wantPrompts(sent + 1)
-	for _, p := range prompts {
-		if p.DeliveryID == rotated.ID {
-			t.Fatalf("prompt %+v carries the rotated ask, want it dropped and never sent", p)
+	for _, p := range prompts[sent:] {
+		if p.DeliveryID == ask.ID {
+			t.Fatalf("prompt %+v carries the ask again, want it dropped and never sent", p)
 		}
 	}
 	if told := prompts[sent]; !relaunchTask(told.DeliveryID) {

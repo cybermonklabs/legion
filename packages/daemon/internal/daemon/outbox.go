@@ -46,7 +46,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
-	"github.com/sjawhar/legion/daemon/internal/wakepace"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -54,7 +53,7 @@ import (
 const (
 	// outboxDeliveryPrefix namespaces a delivery id the outbox mints from its row id, so a row's
 	// id cannot collide with a minted one. What a delivery is for is its phase, not its id: the
-	// id is rotated by a prompt retry.
+	// id names the task entry and nothing of the step it serves.
 	outboxDeliveryPrefix = "outbox:"
 	// outboxLease is how long a claim holds a row, and the sweep's default interval
 	// (sweepInterval, outbox_lanes.go): a running row renews its lease every third of it, and a
@@ -102,7 +101,6 @@ type outbox struct {
 	records    record.Store
 	dispatch   dispatch.Client
 	notices    outboxNotices
-	catchUps   *catchUpPacing
 	supervisor *supervisor
 	trees      outboxTrees
 	tokens     appauth.Tokens
@@ -2640,10 +2638,6 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // to name. However the row ends, a catch-up that told its decisions in any run forgets them here
 // rather than let its ending release what the architect has already heard.
 //
-// A row the wake pacing held to its turn (record.Notice.PacedAt) writes the line a wake writes,
-// once, on the attempt that publishes it (noticeAnswered's wakeRan, notice_exceptions.go):
-// running the row is the wake only if the architect is given the catch-up to read.
-//
 // An owner-step row ends its notice when its row finishes, told or not, in the finish's own
 // transaction (finish, endRefused, finishOwnerStep), so no end of the row here can leave the end of
 // its notice out. A told one has its mark written at the publish (ownerStepTold), before that end.
@@ -2652,73 +2646,6 @@ func (r *outbox) notice(ctx context.Context, row record.OutboxRow, payload recor
 		return err
 	}
 	return r.settleTold(ctx, row, payload)
-}
-
-// wakeRan is the one line a wake the outbox runs writes, where it runs: the catch-up a start row
-// wrote in place of a launch, which the pacing held until the moment it reserved (workflow's
-// claimReady). It is the shape internal/supervise composes for every wake of the daemon,
-// prepended with the claim this one wakes (supervise.WakeRanMessage, WakeRanFields): the shape is
-// what matters to its reader, since one grep over the daemon's log finds every wake of a restart
-// or a plugin wave, whichever lane caused it, and counts the wakes of a minute against the rate
-// and burst each line names. The claim is the architect the catch-up goes to, the architect of
-// the row's own issue (noticeArchitect; QueueCatchUp writes the row on that issue), spelled as a
-// machine's own lines spell a claim, since this logger is the runner's and carries no claim of its
-// own — where a machine's logger carries one already, which is why the field is this caller's to
-// add. The row after it is the one the pacing held: the row itself, or for a copy a re-hold
-// queued, the row it copies (record.Notice.ResendOf), which is the row a restart's restore line
-// names (catchUpPacing.restore).
-//
-// The line is written on the attempt that publishes, and so once for the row: a row that waits
-// behind an earlier notice of the same architect (errNoticeWaits, wait.Until), finds its role
-// topic unheld, or meets a transient publish failure runs again on its backoff, and a line per
-// attempt would count one wake many times in the minute it lands in (scripts/wake-windows.py
-// counts every paced line and builds a window for each).
-//
-// How long the wake waited is the row's own record, not a clock and not its next_at: the notice
-// carries both the moment the pacing let it out and the moment its hold began, so PacedAt less
-// PacedFrom is what the pacing held this wake for, whatever a retry since has written into
-// next_at (record.Notice.PacedAt, PacedFrom, the store's RetryOutbox). The pair is one clock's:
-// the row's created_at is the database's now() at the start of the fact's transaction, so a wake
-// read against it would be the engine's clock less the database's. A row the pacer let straight
-// out — the first wake of a wave, let out at the instant it joined, after the commit of the fact
-// that wrote it — waited no turn (record.Notice.PacedTurns 0), and its line names no wait: the
-// time from the write to the join is that transaction's and its commit's, not a wait of the
-// pacing's. Its PacedAt is still the real let-out moment (record.ReleaseHeldCatchUp), so the
-// turn's lateness the line reads from the let-out to this publish counts none of the commit
-// either. It waited nothing and says so, as supervise's line does; reading the wait from the
-// runner's clock instead would call every such row held, by however long the lane took to pick it
-// up.
-//
-// The pace the line names is the one the daemon holds its machines to (supervise.WakePace, set in
-// openSupervision), the rate and the burst alone. The queue is the pacer's second, which every
-// catch-up waits in (catchUpPacing, dispatch://INFRA-5682 R2), and the turns are the ones its
-// let-out recorded on the notice (record.Notice.PacedTurns), which a re-held copy keeps. A
-// catch-up carries no message, so the line never says it came late for one. With no pacer, a
-// catch-up left held by an earlier daemon is made due at once; its line is unpaced and names
-// no queue or wait, as a machine's wake that no pacing could hold does.
-//
-// A catch-up that waited in the queue names what a machine's paced launch names of its wait
-// (supervise.WakeWait): the due time its join was given, the wakes that
-// passed it and that left ahead of it, and its turn's lateness, which its let-out recorded on the
-// notice (record.Notice.PacedDue, PacedPassedBy, PacedLeftAhead, PacedLate), against the moment
-// its work starts, which for a catch-up is this publish, read from the runner's clock now.
-func (r *outbox) wakeRan(row record.OutboxRow, notice record.Notice) {
-	architect, _ := claim.NewToken(r.project, row.Issue, claim.RoleArchitect)
-	pace := r.supervisor.deps.WakePace
-	paced := pace.Pacer != nil
-	var waitedFor time.Duration
-	var let wakepace.Let
-	var wait supervise.WakeWait
-	if paced {
-		if notice.PacedTurns > 0 {
-			waitedFor = notice.PacedAt.Sub(notice.PacedFrom)
-		}
-		let = wakepace.Let{At: notice.PacedAt, Queue: wakepace.Second, Turns: notice.PacedTurns, Late: notice.PacedLate}
-		wait = supervise.WakeWait{DueAtJoin: notice.PacedDue, PassedBy: notice.PacedPassedBy, LeftAhead: notice.PacedLeftAhead, RanAt: r.now()}
-	}
-	fields := append([]any{"claim", string(architect), "row", cmp.Or(notice.ResendOf, row.ID)},
-		supervise.WakeRanFields(supervise.WakeCatchUp, paced, waitedFor, let, "", false, pace.Rate, pace.Burst, wait)...)
-	r.log.Info(supervise.WakeRanMessage, fields...)
 }
 
 // deliverNotice is the notice executor's own work: routing the notice, publishing it, and settling
@@ -2898,28 +2825,12 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	} else if waits {
 		return fmt.Errorf("%w: %s's pod was released and is coming back for notice row %d", errNoticeWaits, architect, row.ID)
 	}
-	if earlier, due, held := earlierNoticeFor(tree, architect, r.holdsItsRole); earlier != 0 {
-		// A catch-up the wake pacing still holds in its queue has no moment of its own
-		// (earlierNoticeFor's held, record.CatchUpIsHeld), so this row waits for the pacer's
-		// estimate of its place (catchUpPacing.estimate), or parkedWakeBound where that comes
-		// first (parkedWait): a change to the queues or to the pace can move the estimate earlier
-		// or later, and a held row with no place yet has none, so the row reads again within the
-		// bound.
-		if held {
-			estimate := r.catchUps.estimate(earlier)
-			if !estimate.After(r.now()) {
-				estimate = r.now().Add(parkedWakeBound)
-			}
-			return r.parkedWait(estimate, fmt.Sprintf("%s's notice row %d waits behind its catch-up, row %d, which the wake pacing holds",
-				architect, row.ID, earlier))
-		}
-		// The row the fence holds this one behind is due at a known moment when the wake pacing
-		// holds it: the moment the pacing reserved for a catch-up (record.Notice.PacedAt), or its
-		// next read of the architect's parked launch, at most parkedWakeBound out (parkedWait).
-		// This row runs once, then, rather than climbing its backoff to it — over a hold of tens
-		// of minutes that is a Warn every attempt from the seventh (settle), about one wake's
-		// worth of noise per architect in a wave. The hold itself is right: it keeps the
-		// architect to the one wake its catch-up is.
+	if earlier, due := earlierNoticeFor(tree, architect, r.holdsItsRole); earlier != 0 {
+		// The row the fence holds this one behind is due at a known moment while it waits out its
+		// architect's parked launch: its next read of that launch, at most parkedWakeBound out
+		// (parkedWait). This row runs once, then, rather than climbing its backoff to it — over a
+		// wait of tens of minutes that is a Warn every attempt from the seventh (settle), about
+		// one wake's worth of noise per architect in a wave.
 		if now := r.now().UTC(); due.After(now) {
 			return wait.Until(due, fmt.Sprintf("%s's notice row %d waits behind its row %d, due at %s",
 				architect, row.ID, earlier, due.Format(time.RFC3339)))
@@ -4808,15 +4719,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// (workflow.QueueCatchUp). Its catch-up names what nobody claims, which this row's task
 		// may name too, so the decisions the task carries are settled first (settleKept) and the
 		// catch-up is composed without them; the settle after the row then finds nothing left to
-		// do. A retry of the row queues the task no second time and applies the fact once.
-		//
-		// That catch-up stands in place of a launch, so it is a wake of the architect and takes a
-		// turn in the daemon's pacing like the launch it replaces: the fact says so (Paced), the
-		// engine takes the turn inside the fact's transaction and writes the row due at it
-		// (workflow's claimReady), and this runner writes the line that wake writes when the row
-		// runs (wakeRan). A start that launches instead took its turn at the machine's gate above
-		// (supervise's reserveWake), so one start row is one wake either way. This holds for every
-		// architect, a root's or a child's own. A start queued for news alone
+		// do. A retry of the row queues the task no second time and applies the fact once. This
+		// holds for every architect, a root's or a child's own. A start queued for news alone
 		// (record.SuperviseRequest.News) is no re-admission of either, and tells the architect its
 		// news and nothing else; nor is the wake of a closed tree's root architect for a finding of
 		// a retro after a close (RetroWake), whose tree runs no work to catch up on and whose task
@@ -4826,8 +4730,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return err
 			}
 			if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("start-running:%s:%d", token, row.ID),
-				intake.ClaimReady{Issue: issue.Key, Role: payload.Role, Claim: intake.NamedClaim(machine.Claim()), Launch: machine.Claim().Generation,
-					Paced: true}, r.handlers...); err != nil {
+				intake.ClaimReady{Issue: issue.Key, Role: payload.Role, Claim: intake.NamedClaim(machine.Claim()), Launch: machine.Claim().Generation},
+				r.handlers...); err != nil {
 				return fmt.Errorf("tell the running architect of %s its issues: %w", issue.Key, err)
 			}
 		}
