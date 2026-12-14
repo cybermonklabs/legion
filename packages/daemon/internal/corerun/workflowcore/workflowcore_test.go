@@ -85,6 +85,11 @@ func TestATakenReportOwesTheNextTaskCarryingTheReport(t *testing.T) {
 		t.Errorf("open runs of step 2 at entry 1 holding the start's task under the owed claim = %d, want 1", n)
 	}
 	want.Applied = nil
+	// The record keeps the phase each run's start recorded (record.Run.Phase), which the core's own
+	// raise leaves to the record: the phase of the run's place on its task's line.
+	for i, run := range want.Runs {
+		want.Runs[i].Phase = want.Tasks[0].Line[run.Place-1].Phase
+	}
 	if after := r.load(workflow.NewReport(0, report)); !reflect.DeepEqual(after, want) {
 		t.Fatalf("the state loaded after the apply = %+v, want the step's %+v", after, want)
 	}

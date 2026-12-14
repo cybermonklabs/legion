@@ -26,24 +26,16 @@ func (c Core) Carry(ctx context.Context, tx pgx.Tx, subject string, _ core.Time,
 	switch f.Kind {
 	case workflow.EffectOweTask:
 		return c.oweTask(ctx, tx, subject, f)
-	case workflow.EffectStop, workflow.EffectNotice:
-		return afterStarts(ctx, tx, func(ctx context.Context, tx pgx.Tx) error { return c.notice(ctx, tx, subject, f.Notice) })
-	case workflow.EffectPost:
-		return afterStarts(ctx, tx, func(ctx context.Context, tx pgx.Tx) error {
-			return c.flow.Enqueue(ctx, tx, subject, record.MessagePost{Body: f.Message.Body})
-		})
-	case workflow.EffectRoleMessage:
-		return afterStarts(ctx, tx, func(ctx context.Context, tx pgx.Tx) error {
-			return c.flow.Enqueue(ctx, tx, subject, record.RoleMessage{Role: f.Message.To, Body: f.Message.Body})
-		})
-	case workflow.EffectTell:
-		return afterStarts(ctx, tx, func(ctx context.Context, tx pgx.Tx) error {
-			return c.flow.Enqueue(ctx, tx, subject, record.CapPrompt{Role: claim.Role(f.Tell.Role), Claim: claim.Token(f.Tell.Claim), Body: f.Tell.Why})
-		})
+	case workflow.EffectStop, workflow.EffectNotice, workflow.EffectPost, workflow.EffectRoleMessage, workflow.EffectTell:
+		if q, ok := ctx.Value(startsKey{}).(*starts); ok && len(q.queued) > 0 {
+			q.queued = append(q.queued, queued{subject: subject, message: f})
+			return nil
+		}
+		return c.message(ctx, tx, subject, f)
 	case workflow.EffectEndStep:
 		return c.endStep(ctx, tx, subject, f.Step)
 	}
-	if _, err := runStarts(ctx, tx); err != nil {
+	if _, err := c.runStarts(ctx, tx); err != nil {
 		return err
 	}
 	switch f.Kind {
@@ -84,6 +76,23 @@ func (c Core) Carry(ctx context.Context, tx pgx.Tx, subject string, _ core.Time,
 		return c.join(ctx, tx, subject, f.Join)
 	}
 	return nil
+}
+
+// message queues the row of f, a notice, a stop, a post, a role message or a tell, through the
+// engine's queue of each (Engine.Enqueue); a notice carries the role and phase the core names, else
+// its place's (notice).
+func (c Core) message(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
+	switch f.Kind {
+	case workflow.EffectStop, workflow.EffectNotice:
+		return c.notice(ctx, tx, subject, f.Notice)
+	case workflow.EffectPost:
+		return c.flow.Enqueue(ctx, tx, subject, record.MessagePost{Body: f.Message.Body})
+	case workflow.EffectRoleMessage:
+		return c.flow.Enqueue(ctx, tx, subject, record.RoleMessage{Role: f.Message.To, Body: f.Message.Body})
+	case workflow.EffectTell:
+		return c.flow.Enqueue(ctx, tx, subject, record.CapPrompt{Role: claim.Role(f.Tell.Role), Claim: claim.Token(f.Tell.Claim), Body: f.Tell.Why})
+	}
+	return fmt.Errorf("carry effect %d (%s) of %s: no message of that kind", f.ID, f.Kind, subject)
 }
 
 func (c Core) issue(ctx context.Context, tx pgx.Tx, subject string) (record.Issue, error) {
@@ -155,22 +164,45 @@ func (c Core) oweTask(ctx context.Context, tx pgx.Tx, subject string, f workflow
 		reason = fmt.Sprintf("task %s step %d failed input %s at %s: %s", o.Failed.Task, reported.place.Position, o.Failed.Input, o.Failed.Head,
 			c.flow.AttestationReport(on.issue, handoff))
 	}
-	enters := claimMove(ctx, o.Task, o.Place)
-	return queueStart(ctx, tx, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := c.issue(ctx, tx, subject)
-		if err != nil {
-			return err
-		}
-		if enters {
-			err = c.flow.EnterStep(ctx, tx, issue, o.Task, on.place, on.line.phases[o.Place-1], handoff, o.MovedBack, reason, int64(f.ID))
-		} else {
-			err = c.flow.StartStep(ctx, tx, issue, o.Task, claim.Role(o.Role), handoff, from, o.MovedBack, reason, int64(f.ID))
-		}
-		if err != nil {
-			return err
-		}
-		return c.raised(ctx, tx, on, o)
-	})
+	s := start{subject: subject, owe: f, on: on, handoff: handoff, from: from, reason: reason, enters: claimMove(ctx, o.Task, o.Place)}
+	if q, ok := ctx.Value(startsKey{}).(*starts); ok {
+		q.queued = append(q.queued, queued{subject: subject, start: &s})
+		return nil
+	}
+	return c.start(ctx, tx, s)
+}
+
+// start is an owed task's start a move queued: the owe_task effect, its task and place as the
+// carrier read them, the report of the step that ended and the phase it ran, the move's reason, and
+// whether the start enters the place the move took the task to (Save's deferred move).
+type start struct {
+	subject string
+	owe     workflow.Effect
+	on      owed
+	handoff record.PhaseRow
+	from    phase.Phase
+	reason  string
+	enters  bool
+}
+
+// start runs s: the engine's move into s's place where s enters it (Engine.EnterStep), else the
+// start of the step where the task stands (Engine.StartStep), each naming the owe effect; then the
+// check that the run it opened holds the entry owed (raised).
+func (c Core) start(ctx context.Context, tx pgx.Tx, s start) error {
+	o := s.owe.Owe
+	issue, err := c.issue(ctx, tx, s.subject)
+	if err != nil {
+		return err
+	}
+	if s.enters {
+		err = c.flow.EnterStep(ctx, tx, issue, o.Task, s.on.place, s.on.line.phases[o.Place-1], s.handoff, o.MovedBack, s.reason, int64(s.owe.ID))
+	} else {
+		err = c.flow.StartStep(ctx, tx, issue, o.Task, claim.Role(o.Role), s.handoff, s.from, o.MovedBack, s.reason, int64(s.owe.ID))
+	}
+	if err != nil {
+		return err
+	}
+	return c.raised(ctx, tx, s.on, o)
 }
 
 // handoffOf is the phases row of h's role on on's task whose completion h is, newest first where two
@@ -259,7 +291,7 @@ func (c Core) endStep(ctx context.Context, tx pgx.Tx, subject string, s workflow
 	if err := c.flow.NameStepEnd(ctx, on.issue, on.place.StepPlace(on.line.runTask()), s.Result, returnedTo, s.Record, s.Commit); err != nil {
 		return err
 	}
-	_, err = runStarts(ctx, tx)
+	_, err = c.runStarts(ctx, tx)
 	return err
 }
 
@@ -360,27 +392,36 @@ type startsKey struct{}
 // starts is an apply's queue: each owed task's start the move that owes it has not yet named the
 // end of the run it left for, and each message told after it; and each move of a task into a
 // running step Save left to the owe_task carrier that enters it, by task. owns says the apply
-// opened the engine's fact it settles.
+// opened the engine's fact it settles. Its entries are data the adapter runs by its own methods,
+// not functions, so each write they reach is a call a reader of the code can follow.
 type starts struct {
 	owns   bool
-	queued []func(ctx context.Context, tx pgx.Tx) error
+	queued []queued
 	moves  map[string]deferred
 }
 
-// deferred is a move Save left to the owe_task carrier: the core's place of it, and the write Save
-// would make of it, which runStarts makes where no carrier entered the place.
+// queued is one entry of the queue: an owed task's start, or else message, a message to tell.
+type queued struct {
+	subject string
+	start   *start
+	message workflow.Effect
+}
+
+// deferred is a move Save left to the owe_task carrier: the task of subject, on its line, into
+// the core's place at, which runStarts writes where no carrier entered the place.
 type deferred struct {
-	place int64
-	write func(ctx context.Context, tx pgx.Tx) error
+	subject string
+	line    line
+	at      int64
 }
 
 func withStarts(ctx context.Context, owns bool) context.Context {
 	return context.WithValue(ctx, startsKey{}, &starts{owns: owns})
 }
 
-// deferMove leaves the move of task into place to the owe_task carrier that enters it, with write,
-// the write of the move where none does; false, leaving it to the caller, where ctx holds no queue.
-func deferMove(ctx context.Context, task string, place int64, write func(ctx context.Context, tx pgx.Tx) error) bool {
+// deferMove leaves the move of l's task of subject into the core's place at to the owe_task carrier
+// that enters it; false, leaving it to the caller, where ctx holds no queue.
+func deferMove(ctx context.Context, subject string, l line, at int64) bool {
 	q, ok := ctx.Value(startsKey{}).(*starts)
 	if !ok {
 		return false
@@ -388,7 +429,7 @@ func deferMove(ctx context.Context, task string, place int64, write func(ctx con
 	if q.moves == nil {
 		q.moves = map[string]deferred{}
 	}
-	q.moves[task] = deferred{place: place, write: write}
+	q.moves[l.task.Task] = deferred{subject: subject, line: l, at: at}
 	return true
 }
 
@@ -399,7 +440,7 @@ func claimMove(ctx context.Context, task string, place int64) bool {
 		return false
 	}
 	move, ok := q.moves[task]
-	if !ok || move.place != place {
+	if !ok || move.at != place {
 		return false
 	}
 	delete(q.moves, task)
@@ -416,28 +457,22 @@ func deferredMove(ctx context.Context, task string) bool {
 	return ok
 }
 
-// afterStarts runs message now, or, behind the starts the apply has queued, after them.
-func afterStarts(ctx context.Context, tx pgx.Tx, message func(ctx context.Context, tx pgx.Tx) error) error {
-	if q, ok := ctx.Value(startsKey{}).(*starts); ok && len(q.queued) > 0 {
-		q.queued = append(q.queued, message)
-		return nil
+// writeMove writes m as Save writes any move: the task's place, running, and the issue where its
+// tasks put it (Engine.PutTaskStanding).
+func (c Core) writeMove(ctx context.Context, tx pgx.Tx, m deferred) error {
+	if err := c.store.MoveTask(ctx, tx, m.line.task.ID, m.line.taskPlace(m.at), record.TaskRunning); err != nil {
+		return err
 	}
-	return message(ctx, tx)
-}
-
-// queueStart queues start on the apply's queue, and runs it at once where ctx holds none.
-func queueStart(ctx context.Context, tx pgx.Tx, start func(ctx context.Context, tx pgx.Tx) error) error {
-	q, ok := ctx.Value(startsKey{}).(*starts)
-	if !ok {
-		return start(ctx, tx)
+	issue, err := c.issue(ctx, tx, m.subject)
+	if err != nil {
+		return err
 	}
-	q.queued = append(q.queued, start)
-	return nil
+	return c.flow.PutTaskStanding(ctx, tx, issue, m.line.task.Task)
 }
 
 // runStarts writes each move Save left that no carrier claimed, in task order, then runs the
 // apply's queue in order and empties both.
-func runStarts(ctx context.Context, tx pgx.Tx) (*starts, error) {
+func (c Core) runStarts(ctx context.Context, tx pgx.Tx) (*starts, error) {
 	q, ok := ctx.Value(startsKey{}).(*starts)
 	if !ok {
 		return &starts{}, nil
@@ -445,14 +480,20 @@ func runStarts(ctx context.Context, tx pgx.Tx) (*starts, error) {
 	for _, task := range slices.Sorted(maps.Keys(q.moves)) {
 		move := q.moves[task]
 		delete(q.moves, task)
-		if err := move.write(ctx, tx); err != nil {
+		if err := c.writeMove(ctx, tx, move); err != nil {
 			return q, err
 		}
 	}
 	for len(q.queued) > 0 {
-		start := q.queued[0]
+		next := q.queued[0]
 		q.queued = q.queued[1:]
-		if err := start(ctx, tx); err != nil {
+		var err error
+		if next.start != nil {
+			err = c.start(ctx, tx, *next.start)
+		} else {
+			err = c.message(ctx, tx, next.subject, next.message)
+		}
+		if err != nil {
 			return q, err
 		}
 	}
