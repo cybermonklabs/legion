@@ -228,6 +228,11 @@ def _wrapped(name):
 # executable only, so the wrapped binary runs with the wrapper's args, given once.
 _RUN_ATTRS = ["args", "env", "env_inherit", "flaky", "shard_count", "size", "timeout", "visibility"]
 
+# go test passes -test.paniconexit0 to each test binary and rules_go's go_test does not, so a test
+# that calls os.Exit(0) before its tests end would pass. It comes first, as go test puts it, since
+# Go stops reading flags at the first argument that is not one.
+_PANIC_ON_EXIT0 = ["-test.paniconexit0"]
+
 def _go_test_with_tools(name, data, tags, tools, cacheable, kwargs):
     """Declares the go_test _wrapped(name), tagged manual alone, and the test name: the
     with_tools_test that runs it with tools, the tags and the run attributes of kwargs."""
@@ -262,6 +267,7 @@ def go_test(name, data = [], tags = [], tools = [], cacheable = False, services 
       **kwargs: rules_go's go_test attributes.
     """
     all_files()
+    kwargs["args"] = _PANIC_ON_EXIT0 + kwargs.get("args", [])
     _test(
         name = name,
         data = merge_data(data, [":all_files", "//:bazel_pins"]),
@@ -424,7 +430,7 @@ def go_test_part(name, of, args, data = None, tools = [], cacheable = False, ser
         embed = base.get("embed", []),
         embedsrcs = base.get("embedsrcs", []),
         deps = base.get("deps", []),
-        args = args,
+        args = _PANIC_ON_EXIT0 + args,
         **kwargs
     )
     part_data = base["data"] if data == None else merge_data(data, [":all_files", "//:bazel_pins"])

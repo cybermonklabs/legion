@@ -14,11 +14,35 @@ harness_test(
     ],
 )
 
-# The lines setup-bazel adds to a job's ~/.bazelrc for its sandbox, which the planner's test
-# reads as the job's home rc when it hashes a base commit.
+# Job test (ci-job-test.yaml's native step, after setup-bazel): the downloader config home-rc.sh
+# writes, read by the repository's pinned Bazel from a fixture home in a fixture repository's
+# checkout and in a detached worktree of its older commit, through a stand-in for mirror.bazel.build
+# and github.com: the mirror first, the GitHub URL second, the registry's integrity over both, and
+# every other URL left alone. It starts Bazel itself, outside the sandbox, and resolves the rest of
+# the module graph from the Bazel Central Registry.
+harness_test(
+    name = "downloader_config_test",
+    src = "downloader-config.test.sh",
+    data = [
+        "home-rc.sh",
+        "testdata/downloader-config_test.go",
+    ],
+    env_inherit = [
+        "BAZELISK_HOME",
+        "BAZELISK_VERIFY_SHA256",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The scripts that write a job's ~/.bazelrc (home-rc.sh, then sandbox-rc.sh over sandbox.bazelrc),
+# which the planner's test runs into a fixture home before it hashes a base commit.
 filegroup(
-    name = "sandbox_rc",
+    name = "home_rc",
     srcs = [
+        "home-rc.sh",
         "sandbox.bazelrc",
         "sandbox-rc.sh",
     ],

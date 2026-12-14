@@ -54,6 +54,7 @@ Its ordinary hint starts with the delivery mode, including while a phone's keybo
 A pending session switch keeps its waiting hint instead.
 The session name and optional shell/command hints may be truncated with an ellipsis; the complete hint remains the input's accessible name and title.
 A nonempty draft still grows to fit multiple lines.
+A redraw of the box while a keystroke is still being stored, such as a width change, keeps the reader's text and caret where they put them, also inside an open composition.
 With a phone keyboard open, the field takes a full-width row and its existing actions wrap below it.
 This uses an additional controls row instead of cutting off the delivery mode.
 
@@ -311,7 +312,9 @@ Its inputs are the harness's own. `DATABASE_URL`, when set, is used as given: it
 `postgres://` URL whose host (its `host` query parameter when it has one, as for libpq) is
 `127.0.0.1`, `localhost`, `[::1]` or a Unix socket directory, and it is emptied and reseeded on
 every start. Unset, the command runs `packages/envoy/scripts/dev-postgres.sh`, which creates,
-starts or reuses the `dispatch-pg` container, and creates database `dispatch_local` in it once.
+starts or reuses the `dispatch-pg` container, or refuses one whose image or server settings are
+not its own (`packages/envoy/cmd/dispatch/README.md`, "Local Postgres"); the command then creates
+database `dispatch_local` in it once.
 That script runs the container from its pinned image, pgvector on PostgreSQL 18 with `pg_textsearch` 1.5.1 preloaded.
 PostgreSQL 18 is the version Dispatch's tests and dev databases run.
 Dispatch's migrations need `vector`, `btree_gin` (a contrib extension that PostgreSQL includes) and `pg_textsearch`.

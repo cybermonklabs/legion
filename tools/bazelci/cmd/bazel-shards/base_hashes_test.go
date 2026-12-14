@@ -158,7 +158,7 @@ func appendLine(path, line string) error {
 }
 
 // On a pull request the planner hashes the base commit in a worktree of it, under the job's
-// ~/.bazelrc, which setup-bazel wrote for the head tree: its repository cache line and the lines
+// ~/.bazelrc, which setup-bazel wrote for the head tree: home-rc.sh's lines, then the lines
 // sandbox-rc.sh prints for CI's sandbox. A base from before those lines must still hash. Here the
 // base's .bazelrc holds none of the head's lines, the head's is this checkout's, and the planner
 // must plan from bazel-diff's impacted targets.
@@ -167,16 +167,25 @@ func TestRunPlanHashesABaseThatPredatesTheJobsHomeRC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("RUNNER_TEMP", t.TempDir())
+	if out, err := exec.Command("bash", "../../../../.github/actions/setup-bazel/home-rc.sh").CombinedOutput(); err != nil {
+		t.Fatalf("home-rc.sh: %v\n%s", err, out)
+	}
 	sandboxRC, err := exec.Command("bash", "../../../../.github/actions/setup-bazel/sandbox-rc.sh").Output()
 	if err != nil {
 		t.Fatalf("sandbox-rc.sh: %v", err)
 	}
-	homeRC := "common --repository_cache=/tmp/legion-bazel/repository-cache\n" + string(sandboxRC)
-	home := t.TempDir()
-	if err := os.WriteFile(filepath.Join(home, ".bazelrc"), []byte(homeRC), 0o644); err != nil {
+	homeRCPath := filepath.Join(home, ".bazelrc")
+	written, err := os.ReadFile(homeRCPath)
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HOME", home)
+	homeRC := string(written) + string(sandboxRC)
+	if err := os.WriteFile(homeRCPath, []byte(homeRC), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	executable, err := os.Executable()
 	if err != nil {

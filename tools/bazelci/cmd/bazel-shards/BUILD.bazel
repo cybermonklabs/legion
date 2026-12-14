@@ -7,8 +7,9 @@ go_test(
         "plan_test.go",
         "run_test.go",
     ],
-    # base_hashes_test.go reads the job's home rc lines; go_test's //:bazel_pins gives it .bazelrc.
-    data = ["//.github/actions/setup-bazel:sandbox_rc"],  # keep
+    # base_hashes_test.go writes the job's home rc with setup-bazel's scripts; go_test's
+    # //:bazel_pins gives it .bazelrc.
+    data = ["//.github/actions/setup-bazel:home_rc"],  # keep
     embed = [":bazel-shards_lib"],
     deps = ["//tools/bazelci/configurations"],
 )
