@@ -40,6 +40,7 @@ go_test(
         "fact_test.go",
         "groups_test.go",
         "moves_test.go",
+        "owner_step_test.go",
         "report_test.go",
         "rig_test.go",
         "scope_test.go",
