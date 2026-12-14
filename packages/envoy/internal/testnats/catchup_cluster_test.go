@@ -160,6 +160,39 @@ func TestACatchupClusterHoldsEachSessionToItsOwnSubjects(t *testing.T) {
 		t.Fatalf("the session received %s %q on its live subject, want the store-side publish on %s", frame.Subject, frame.Data, live)
 	}
 
+	admin, err := cluster.Connect(t, 0, cluster.Operator).JetStream()
+	if err != nil {
+		t.Fatalf("open the operator's JetStream: %v", err)
+	}
+	stream, err := admin.AddStream(&natsgo.StreamConfig{
+		Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"},
+		Storage: natsgo.MemoryStorage, Replicas: 3,
+	}, natsgo.Context(Context(t)))
+	if err != nil {
+		t.Fatalf("create the notification store: %v", err)
+	}
+	cluster.AwaitStreamApplied(t, CatchupStoreAccount, stream.Config.Name)
+	js, err := session.JetStream()
+	if err != nil {
+		t.Fatalf("open the session's publisher: %v", err)
+	}
+	direct := contracts.AgentSubject(contracts.NoProject, sid)
+	const msgID = "session-chosen-id"
+	ack, err := js.Publish(direct, []byte("session notification"), natsgo.MsgId(msgID), natsgo.Context(Context(t)))
+	if err != nil {
+		t.Fatalf("store on the session's direct subject through its import: %v", err)
+	}
+	if ack.Stream != stream.Config.Name || ack.Duplicate {
+		t.Fatalf("the session's publish answered %+v, want a fresh store in %s", ack, stream.Config.Name)
+	}
+	stored, err := admin.GetMsg(stream.Config.Name, ack.Sequence, natsgo.Context(Context(t)))
+	if err != nil {
+		t.Fatalf("read the session's stored publication: %v", err)
+	}
+	if stored.Subject != direct || string(stored.Data) != "session notification" || stored.Header.Get("Nats-Msg-Id") != msgID {
+		t.Fatalf("the imported publication stored %+v, want %s with its body and chosen id", stored, direct)
+	}
+
 	othersRequest, err := native.SessionServiceSubject(string(listenerwire.CatchupVerbTail), other, otherCtx)
 	if err != nil {
 		t.Fatalf("the other session's tail subject: %v", err)
