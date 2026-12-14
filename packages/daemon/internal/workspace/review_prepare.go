@@ -94,11 +94,12 @@ func PrepareReviewObjects(ctx context.Context, run Runner, dir, base, head strin
 // PreparePodReviewObjects uses the pod's existing GitHub helper for reviewed, the repository of the
 // pull request under review, never a URL from the workspace config: an issue's pull request can
 // be of another repository than its shared clone's, and only its own repository holds its commits.
-// Every Git command it starts runs through run. gitBase is the git base URL the daemon tells the
-// reviewer (GitBaseURLVariable), "" for GitHub: under a base the fetch reaches reviewed there
-// (GitOrigin.URL) and trusts the copy of the origin's CA bundle the shared clone keeps
-// (keptOriginCA), where it keeps one. A base ParseGitBaseURL refuses is refused, naming the
-// variable.
+// A zero reviewed is the shared clone's own repository, the one every pull request a daemon that
+// tells no repository reviews is of. Every Git command it starts runs through run. gitBase is the
+// git base URL the daemon tells the reviewer (GitBaseURLVariable), "" for GitHub: under a base the
+// fetch reaches reviewed there (GitOrigin.URL) and trusts the copy of the origin's CA bundle the
+// shared clone keeps (keptOriginCA), where it keeps one. A base ParseGitBaseURL refuses is
+// refused, naming the variable.
 func PreparePodReviewObjects(ctx context.Context, run Runner, dir string, reviewed ghrepo.Repository, base, head, gitBase string) error {
 	var origin GitOrigin
 	if gitBase != "" {
@@ -117,6 +118,9 @@ func PreparePodReviewObjects(ctx context.Context, run Runner, dir string, review
 		return err
 	}
 	defer store.close()
+	if reviewed.IsZero() {
+		reviewed = store.repo
+	}
 	return store.prepare(ctx, base, head, OriginWithHelper(origin.URL(reviewed)).Trusting(origin))
 }
 
