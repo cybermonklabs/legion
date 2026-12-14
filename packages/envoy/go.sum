@@ -302,8 +302,8 @@ github.com/shirou/gopsutil/v4 v4.26.2 h1:X8i6sicvUFih4BmYIGT1m2wwgw2VG9YgrDTi7cI
 github.com/shirou/gopsutil/v4 v4.26.2/go.mod h1:LZ6ewCSkBqUpvSOf+LsTGnRinC6iaNUNMGBtDkJBaLQ=
 github.com/sirupsen/logrus v1.9.4 h1:TsZE7l11zFCLZnZ+teH4Umoq5BhEIfIzfRDZ1Uzql2w=
 github.com/sirupsen/logrus v1.9.4/go.mod h1:ftWc9WdOfJ0a92nsE2jF5u5ZwH8Bv2zdeOC42RjbV2g=
-github.com/sjawhar/ygo v1.55.1-sami.14.0.20261214232041-e12ffe461359 h1:X3FFMJ+A6ID3Byxb1ng1K4S/xDqhY8bmADF3vqw24ig=
-github.com/sjawhar/ygo v1.55.1-sami.14.0.20261214232041-e12ffe461359/go.mod h1:MQv4ObtKejASNAxlovlsK/qVeayLRx1W0HxVrqzQxT8=
+github.com/sjawhar/ygo v1.55.1-sami.14.0.20261214233756-1bbb6ea6eb6c h1:AYwi4pCJJtN2HPyDPS/TBYgO8aSEuaO0OWwEqxxj2nI=
+github.com/sjawhar/ygo v1.55.1-sami.14.0.20261214233756-1bbb6ea6eb6c/go.mod h1:MQv4ObtKejASNAxlovlsK/qVeayLRx1W0HxVrqzQxT8=
 github.com/spf13/cobra v1.10.2 h1:DMTTonx5m65Ic0GOoRY2c16WCbHxOOw6xxezuLaBpcU=
 github.com/spf13/cobra v1.10.2/go.mod h1:7C1pvHqHw5A4vrJfjNwvOdzYu0Gml16OCs2GRiTUUS4=
 github.com/spf13/pflag v1.0.9/go.mod h1:McXfInJRrz4CZXVZOBLb0bTZqETkiAhM9Iw0y3An2Bg=

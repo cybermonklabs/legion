@@ -209,7 +209,7 @@ require (
 //
 // packages/daemon/go.mod holds this replace for the daemon's build with no workspace; moving the
 // fork's version changes both lines: Go refuses a workspace whose modules disagree on a replace.
-replace github.com/reearth/ygo => github.com/sjawhar/ygo v1.55.1-sami.14.0.20261214232041-e12ffe461359
+replace github.com/reearth/ygo => github.com/sjawhar/ygo v1.55.1-sami.14.0.20261214233756-1bbb6ea6eb6c
 
 // The ygo fork's websocket version holds whatever another module of the root go.work requires (the
 // daemon's k8s.io/client-go requires a later one). The root go.work holds it for every build in the
