@@ -308,7 +308,7 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 	if err != nil {
 		return false, err
 	}
-	defer rollbackOnItsOwnContext(ctx, tx)
+	defer store.RollbackOnItsOwnContext(ctx, tx)
 	first := reduceWindowChecks(nil, in)
 	encoded, err := json.Marshal(first)
 	if err != nil {

@@ -372,7 +372,7 @@ func upsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 	if err != nil {
 		return "", fmt.Errorf("%w: open the write of the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
 	}
-	defer rollbackOnItsOwnContext(ctx, tx)
+	defer store.RollbackOnItsOwnContext(ctx, tx)
 	if claimed, err := claimEffect(ctx, tx, effectPullRequestHead); err != nil || !claimed {
 		if err != nil {
 			return "", fmt.Errorf("%w: record the delivery of the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
@@ -677,24 +677,6 @@ func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int
 	return issue, true, nil
 }
 
-// ownContextRollbackBound bounds a rollback rollbackOnItsOwnContext runs, which runs on a context
-// of its own and so is bounded by nothing else. A rollback discards what its transaction wrote
-// without undoing it statement by statement, and two seconds is far inside any caller's own
-// patience.
-const ownContextRollbackBound = 2 * time.Second
-
-// rollbackOnItsOwnContext rolls tx back on a context of its own, not the caller's: the caller's
-// is cancelled exactly when the rollback matters — a webhook consumer shutting down mid-write, a
-// results read whose browser went away — and pgx answers a rollback on a cancelled context by
-// destroying the connection instead of returning it to the pool, which leaves a backend on the
-// database for as long as the process lives (api/duplicates.go makes the same argument for its
-// own read). A commit that already ran absorbs this one (store.Pool's trackedTx).
-func rollbackOnItsOwnContext(ctx context.Context, tx pgx.Tx) {
-	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), ownContextRollbackBound)
-	defer cancel()
-	_ = tx.Rollback(rollback)
-}
-
 // headLaidColumns is the columns of a pull_request_heads row that the reads of the results path
 // read besides its key, (repo, number), in the order headLaidRules writes them.
 const headLaidColumns = `head_sha, base_ref, state, issue_key, event_at, checked_at, head_ref, merge_commit_sha, merged_at, attribution_rule, attribution_complete`
@@ -990,7 +972,7 @@ func upsertHeadKeepingOneRow(ctx context.Context, pool *store.Pool, broker *even
 	}
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err == nil {
-		defer rollbackOnItsOwnContext(ctx, tx)
+		defer store.RollbackOnItsOwnContext(ctx, tx)
 		if err = rekeyAndDropHead(ctx, tx, head.Repo, survivingRepo, head.Number); err == nil {
 			err = tx.Commit(ctx)
 		}

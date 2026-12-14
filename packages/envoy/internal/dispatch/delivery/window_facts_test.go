@@ -268,7 +268,7 @@ func TestAPullRequestEventIsFencedByTheRowItLocks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rollbackOnItsOwnContext(ctx, holder)
+	defer store.RollbackOnItsOwnContext(ctx, holder)
 	if _, err := holder.Exec(ctx, `select 1 from pull_request_window_facts where repo = 'acme/widgets' and number = 7 for update`); err != nil {
 		t.Fatal(err)
 	}
@@ -403,7 +403,7 @@ func seedWriterApproval(t *testing.T, ctx context.Context, pool *store.Pool, num
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rollbackOnItsOwnContext(ctx, tx)
+	defer store.RollbackOnItsOwnContext(ctx, tx)
 	if err := writeWindowReview(ctx, tx, PullRequestReview{Repo: "acme/widgets", Number: number, Reviewer: reviewer, ReviewID: int64(number),
 		State: "APPROVED", CommitSHA: commit, SubmittedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}, true); err != nil {
 		t.Fatal(err)

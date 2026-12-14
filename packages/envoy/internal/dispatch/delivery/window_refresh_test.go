@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -627,7 +628,7 @@ func TestAnEventWrittenAfterAReadStartsSurvivesThatRead(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer rollbackOnItsOwnContext(t.Context(), holder)
+				defer store.RollbackOnItsOwnContext(t.Context(), holder)
 				if _, err := holder.Exec(t.Context(), `select 1 from pull_request_window_facts where repo = $1 and number = 7 for update`, repo.full); err != nil {
 					t.Fatal(err)
 				}

@@ -249,7 +249,7 @@ func writeWindowFacts(ctx context.Context, pool *store.Pool, repo string, number
 	if err != nil {
 		return false, err
 	}
-	defer rollbackOnItsOwnContext(ctx, tx)
+	defer store.RollbackOnItsOwnContext(ctx, tx)
 	onConflict := "do update set updated_at = pull_request_window_facts.updated_at where false"
 	if touch {
 		onConflict = "do update set updated_at = clock_timestamp()"

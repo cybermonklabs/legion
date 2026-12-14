@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // windowQueue is a read of a repository's default branch and merge queue, and of the repository's
@@ -170,7 +171,7 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 	if err != nil {
 		return read, err
 	}
-	defer rollbackOnItsOwnContext(ctx, tx)
+	defer store.RollbackOnItsOwnContext(ctx, tx)
 	numbers := make([]int, 0, len(queued))
 	for number, head := range queued {
 		numbers = append(numbers, number)

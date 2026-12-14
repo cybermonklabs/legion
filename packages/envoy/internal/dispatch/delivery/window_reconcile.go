@@ -1459,7 +1459,7 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 	if err != nil {
 		return false, err
 	}
-	defer rollbackOnItsOwnContext(ctx, tx)
+	defer store.RollbackOnItsOwnContext(ctx, tx)
 	inserted, err := tx.Exec(ctx, `
 		insert into pull_request_window_facts (repo, number, head_sha) values ($1, $2, $3)
 		on conflict do nothing`, repo.full, p.Number, p.Head)
@@ -1713,7 +1713,7 @@ func (r *WindowReconcile) parkLinkReads(ctx context.Context, repo windowRepo) er
 	if err != nil {
 		return err
 	}
-	defer rollbackOnItsOwnContext(ctx, tx)
+	defer store.RollbackOnItsOwnContext(ctx, tx)
 	rows, err := tx.Query(ctx, parkableLinkReads, repo.full)
 	if err != nil {
 		return err
@@ -1947,7 +1947,7 @@ func (r *WindowReconcile) markUnread(ctx context.Context, repo windowRepo, numbe
 	if err != nil {
 		return err
 	}
-	defer rollbackOnItsOwnContext(ctx, tx)
+	defer store.RollbackOnItsOwnContext(ctx, tx)
 	var older bool
 	switch err := tx.QueryRow(ctx, `
 		select updated_at < $3 from pull_request_window_facts where repo = $1 and number = $2 for update`,

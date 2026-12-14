@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // writeWindowMergeableRead records only this read's answer. started is the database clock read
@@ -154,7 +155,7 @@ func (r *WindowReconcile) writeMergeableTarget(ctx context.Context, target windo
 	if err != nil {
 		return err
 	}
-	defer rollbackOnItsOwnContext(ctx, tx)
+	defer store.RollbackOnItsOwnContext(ctx, tx)
 	var older bool
 	var head string
 	switch err := tx.QueryRow(ctx, `

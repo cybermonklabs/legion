@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // unreadHead is one open pull request's head the pass takes up, as pull_request_heads stores it:
@@ -231,7 +232,7 @@ func (r *Reconciler) stampGivenUp(ctx context.Context, head unreadHead) bool {
 	if err != nil {
 		return failed(err)
 	}
-	defer rollbackOnItsOwnContext(ctx, tx)
+	defer store.RollbackOnItsOwnContext(ctx, tx)
 	if _, err := tx.Exec(ctx, `
 		update pull_request_heads set ci_read_sha = $3, ci_gave_up_sha = $3
 		where repo = $1 and number = $2 and head_sha = $3
@@ -436,7 +437,7 @@ func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number
 	if err != nil {
 		return false, err
 	}
-	defer rollbackOnItsOwnContext(ctx, tx)
+	defer store.RollbackOnItsOwnContext(ctx, tx)
 	if err := delivery.LockPullRequestHead(ctx, tx, repo, number); err != nil {
 		return false, err
 	}
@@ -449,19 +450,6 @@ func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number
 	}
 	write()
 	return true, nil
-}
-
-// headLockRelease bounds the rollback that lets a head's lock go (rollbackOnItsOwnContext): the
-// transaction holds the lock and a read, so ending it is one round trip.
-const headLockRelease = 2 * time.Second
-
-// rollbackOnItsOwnContext ends tx on a context of its own, so the lock it holds is let go even
-// where the caller's context has ended, which is when pgx would otherwise destroy the connection
-// rather than end the transaction on it.
-func rollbackOnItsOwnContext(ctx context.Context, tx pgx.Tx) {
-	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), headLockRelease)
-	defer cancel()
-	_ = tx.Rollback(rollback)
 }
 
 // recordAge is the bucket's MaxAge as one pass reads it (Writer.MaxAge), once, at its first need:
