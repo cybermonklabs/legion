@@ -4,9 +4,12 @@ body: |-
     `20261214140238`). The completion route sends a completion of a claim that serves no run to the
     core, which refuses it `HANDOFF_NO_RUN` or answers a merger's completion sent again from its
     receipt as already recorded. The route no longer refuses a completion for its entry, its worker,
-    its report's presence or its failed inputs before the core: the core refuses them, after the
-    route wrote the completion's handoff record. The stale-entry task is queued by the core's owed
-    entry, not by the route.
+    its report's presence or its failed inputs before the core: the core refuses them. A completion
+    of a claim that serves no run or does not work its step reads nothing of GitHub and writes no
+    handoff record; any other refusal of the core comes after the route wrote the completion's
+    handoff record. The same completion sent again once it finished its task is answered
+    `HANDOFF_ALREADY_RECORDED` rather than `HANDOFF_NOT_CURRENT_PHASE`. The stale-entry task is
+    queued by the core's owed entry, not by the route.
 time: 2026-12-14T14:03:45Z
 custom:
     Issue: INFRA-3570

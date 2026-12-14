@@ -1897,6 +1897,7 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 			return nil
 		}
 		pr, err = e.completedPullRequestRow(ctx, tx, fact)
+		cause = causeCompletion
 	case intake.BasePush:
 		return nil
 	default:
@@ -1951,9 +1952,8 @@ type mergeStateCause int
 
 const (
 	// causeOther moves neither the head nor the base and settles no checks of the head the record
-	// stands at: a push, a review, a review request, or a reviewer's completion.
-	// It owes a read where a technical review at a confirmed conflict or the review round waits
-	// on GitHub.
+	// stands at: a push, a review or a review request. It owes a read where a technical review at a
+	// confirmed conflict or the review round waits on GitHub.
 	causeOther mergeStateCause = iota
 	// causeMove moves the head (an opened, a reopen, a synchronize), reports checks settled at
 	// an unrecorded head, or moves the base (basePush). It owes a read in every workflow phase.
@@ -1962,6 +1962,9 @@ const (
 	// (intake.PullRequestChecks). It owes what causeOther owes, and the read
 	// settlementRedecidesConflict owes.
 	causeHeadSettled
+	// causeCompletion is a reviewer's completion. It owes a read where the review round waits on
+	// GitHub: the deferred technical review's read is the workflow core's (read_merge_state).
+	causeCompletion
 )
 
 // mergeStateOwed reports whether the pull request needs a read, and returns the issue it read,
@@ -1998,7 +2001,7 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	if err != nil {
 		return false, issue, err
 	}
-	if e.technicalReviewReadOwed(*issue, s.at(), reviewer, pr) {
+	if cause != causeCompletion && e.technicalReviewReadOwed(*issue, s.at(), reviewer, pr) {
 		return true, issue, nil
 	}
 	if cause == causeHeadSettled && settlementRedecidesConflict(s, &reviewer, *pr) {

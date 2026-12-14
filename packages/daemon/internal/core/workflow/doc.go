@@ -72,7 +72,8 @@
 //     each key of that map with its head), the join its work stands on and the heads a read proved
 //     it holds; JoinAttempt, the join it waits for; Wait, what its step waits for ("" nothing,
 //     "join", "agent" or "attestation"); JoinBlocked, its join conflicts or is unmerged; and
-//     PullState and PullHead, the pull request of its own branch. A LineStep is the phase it runs
+//     PullState, PullHead and PullMergeForward, the pull request of its own branch and the record's
+//     merge-forward ask on it (as PullRequest.MergeForward). A LineStep is the phase it runs
 //     as, its Role, the Claim its start runs under, Implements, whether its plan step's recorded
 //     type is implementation, the type a return reads (Walk.returnTarget reads the plan's steps,
 //     not a run's), and Attests, whether its step attests its task's inputs (record.AttestingStep:
@@ -271,10 +272,11 @@
 // one. A report that is not current emits, after its closes, its judge_close, then its
 // report_step, and a late review its late_review effects. On an attesting plan the merge's gate
 // tells input heads and asks reads before the moots of the move it gates, a return of the inputs
-// tells their failed heads before it enters them, and the settle of the attestations emits its
-// effects last (a step that answers the caller settles nothing). A report already applied with the
-// same body has no effect: the runner answers it HANDOFF_ALREADY_RECORDED (Recorded), as it answers
-// a merger's repeat its receipt says was taken (rule 3).
+// tells their failed heads before it enters them and an input's round after the input's owe, and
+// the settle of the attestations emits its effects last (a step that answers the caller settles
+// nothing). A report already applied with the same body has no effect: the runner answers it
+// HANDOFF_ALREADY_RECORDED (Recorded), as it answers a merger's repeat its receipt says was taken
+// (rule 3).
 //
 // # Rules of Step
 //
@@ -462,9 +464,10 @@
 // To return the inputs: T waits for attestation, and for each input its evidence of the step's
 // entry failed, the tasks that need that input are told its failed head (tell, marked in Told under
 // "attestation-input-told" so it is told once), and an input that stands passed is moved to its last
-// implementing place, running, its Pass raised, and that place entered moved back, with no
-// phase-finished notice and its owe_task carrying why it failed. A failure that failed no input
-// returns nothing.
+// implementing place, running, its Pass raised, a review round counted on it where the return
+// counts one (To count a review round, ended at the place it left, read on its own pull request),
+// and that place entered moved back, with no phase-finished notice and its owe_task carrying why it
+// failed. A failure that failed no input returns nothing.
 // A move on, a return and a stop each end the run of the step T left, and a pass the merge's gate
 // holds and a return of the inputs end none: end_step names the run (Task, Place, Role, row's
 // Claim, entry's Entry, row's Record) with Result passed for a move on and failed otherwise,
@@ -569,13 +572,14 @@
 // Open moves nothing.
 //
 // To count a review round of T, ended at place p: Rounds rises; with an open, unwithdrawn merge
-// forward of the own pull request's head ConflictRounds rises and nothing is told. Else, with
-// counted = Rounds - ConflictRounds, at or above RoundCap: where CapTold is not RoundCap, CapTold
-// becomes RoundCap and the cap's message is posted on the issue, naming the agents it prompts;
-// notice (pr-blocked, p) to Owner at every such round; and where CapTold changed, tell of the cap's
-// prompt to each agent of T's steps of the type planning, implementation, testing or review the
-// owner does not work, by the claim of the step's run of the highest entry, else its step's, one
-// agent per claim.
+// forward of the head of T's own pull request (PullRequest; for an input a return of the inputs
+// counts it on, its PullState, PullHead and PullMergeForward) ConflictRounds rises and nothing is
+// told. Else, with counted = Rounds - ConflictRounds, at or above RoundCap: where CapTold is not
+// RoundCap, CapTold becomes RoundCap and the cap's message is posted on the issue, naming the agents
+// it prompts; notice (pr-blocked, p) to Owner at every such round; and where CapTold changed, tell
+// of the cap's prompt to each agent of T's steps of the type planning, implementation, testing or
+// review the owner does not work, by the claim of the step's run of the highest entry, else its
+// step's, one agent per claim.
 //
 // What the round attests, where the step at T's place attests work (attestedInputs, rule 14): an
 // approval moves on only once it attests each input — the approval names a head, T waits for

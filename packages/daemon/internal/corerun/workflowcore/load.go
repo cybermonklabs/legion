@@ -130,7 +130,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 		return workflow.Task{}, err
 	}
 	if pr != nil {
-		t.PullState, t.PullHead = string(pr.State), pr.HeadSHA
+		t.PullState, t.PullHead, t.PullMergeForward = string(pr.State), pr.HeadSHA, mergeForwardOf(pr.MergeForward)
 	}
 	if t.RetroHeldTold, err = c.retroHeldTold(ctx, tx, issue, l); err != nil {
 		return workflow.Task{}, err
