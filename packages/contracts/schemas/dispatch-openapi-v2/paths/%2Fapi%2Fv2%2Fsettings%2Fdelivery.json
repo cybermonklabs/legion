@@ -47,7 +47,7 @@
     "x-auth": "any"
   },
   "put": {
-    "description": "Set the delivery timeline's configuration after proving the GitHub App can read the deploy repository; 409 DELIVERY_SETTINGS_ACCESS a credential or repository problem.",
+    "description": "Set the delivery timeline's configuration after proving the GitHub App can read the deploy repository; 409 DELIVERY_SETTINGS_ACCESS a credential or repository problem. A deploy repository the caller cannot see is refused as one the App is not installed on, and GitHub is not asked.",
     "operationId": "putApiV2SettingsDelivery",
     "parameters": [
       {
