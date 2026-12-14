@@ -44,8 +44,8 @@ import { remarkEscapeDirectiveLikeLines } from "./directive-like-lines.js";
 import { remarkDispatchMarks } from "./dispatch-marks.js";
 import { remarkSoftBreakAsLine, remarkSoftBreakAsSpace } from "./dispatch-soft-breaks.js";
 import { remarkHtmlBlockParagraphs, remarkStrictHtmlFlow } from "./html-blocks.js";
-import type { RawHtml, SoftBreaks } from "./lib-headless.js";
 import { remarkContainerDirectives } from "./lib-remark-directive-plugin.js";
+import type { RawHtml, SoftBreaks } from "./markdown-policies.js";
 import { remarkHoistNestedLinks } from "./nested-links.js";
 import { remarkRawHtmlAsText } from "./raw-html.js";
 import { remarkLiveTypedBlocks, remarkReadOnlyDirectives } from "./read-only-directives.js";
@@ -59,16 +59,16 @@ import { type MdastNode, remarkUnfitTypedBlocks } from "./typed-block-drawing.js
 import { remarkKeepAddressesWhole } from "./whole-addresses.js";
 
 /**
- * What raw HTML in the source becomes (`RawHtml` of ./lib-headless.ts says what each reads as).
+ * What raw HTML in the source becomes (`RawHtml` of ./markdown-policies.ts says what each reads as).
  * `'text'` installs `remarkRawHtmlAsText`; `'refuse'` installs nothing.
  */
 type RawHtmlPolicy = RawHtml;
 
 /**
  * What a single newline inside a paragraph becomes. `'space'` and `'line'` are the headless
- * engine's two readings (`SoftBreaks` of ./lib-headless.ts). `'inline'` is Milkdown's own, for the
- * live editor's shared parser: the commonmark preset's `remarkLineBreak` makes each line ending of
- * a text, with the spaces or tabs before it, a `break` tagged `data.isInline`, which the preset's
+ * engine's two readings (`SoftBreaks` of ./markdown-policies.ts). `'inline'` is Milkdown's own, for
+ * the live editor's shared parser: the commonmark preset's `remarkLineBreak` makes each line ending
+ * of a text, with the spaces or tabs before it, a `break` tagged `data.isInline`, which the preset's
  * hardbreak schema reads as `hardbreak{isInline: true}`, draws as a space and writes back as a line
  * ending (`remarkSoftBreakAsInline`). A text/plain paste makes each such break a hard one
  * (`withHardBreaks` in ./clipboard-paste.ts).
