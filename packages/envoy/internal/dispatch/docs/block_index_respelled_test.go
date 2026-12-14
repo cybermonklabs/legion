@@ -15,10 +15,11 @@ import (
 )
 
 // A version that a build writing with the editor's engine stored, in its own spelling of the tree
-// this build renders, is indexed by this build's owed pass in the bytes it holds: each block's row
-// holds the sum of its slice of the stored version. So when that build writes the next version in
-// its spelling, rewording one paragraph, and this build then writes the same tree in its own, each
-// block neither reworded keeps version 1.
+// this build renders and stamped with a renderer version above this build's, is indexed by this
+// build's owed pass in the bytes it holds: each block's row holds the sum of its slice of the
+// stored version. So when that build writes the next version in its spelling, rewording one
+// paragraph, and this build's settlement then writes the same tree in its own, each block neither
+// reworded keeps version 1, and no block's reading is unknown or ambiguous.
 func TestAnOwedPassIndexesAnotherBuildsVersionInItsOwnBytes(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -33,6 +34,10 @@ func TestAnOwedPassIndexesAnotherBuildsVersionInItsOwnBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := createOwedDocument(t, database, service, "CORE-1", "", "respelled", respelledThisBuild, respelledByEngine)
+	if _, err := database.Pool.Exec(ctx, `update artifact_versions set renderer_version = $2 where artifact_id = $1 and number = 1`,
+		id, pmdoc.RendererVersion+1); err != nil {
+		t.Fatal(err)
+	}
 	settle(t, database, id)
 	reconcileBlockIndex(t, service, "")
 	if at := blockIndexAt(t, database, id); at == nil || *at != 1 {
@@ -61,39 +66,60 @@ func TestAnOwedPassIndexesAnotherBuildsVersionInItsOwnBytes(t *testing.T) {
 	}
 
 	const closing, reworded = "Closing paragraph.", "Closing paragraph, reworded."
-	live, err := service.docTree(ctx, id)
+	var closingID string
+	editLiveTree(t, service, id, func(tree *pmdoc.Node) *pmdoc.Node {
+		edited := rewordClosing(t, tree, closing, reworded)
+		closingID = edited.Children[len(edited.Children)-1].ID()
+		return edited
+	})
+	thisBuild, thisBuildBlocks, err := service.TextWithBlocks(ctx, id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tree := *live
-	tree.Children = append([]*pmdoc.Node(nil), live.Children...)
-	last := len(tree.Children) - 1
-	paragraph := *tree.Children[last]
-	word := *paragraph.Children[0]
-	if word.Text != closing {
-		t.Fatalf("last paragraph reads %q, want %q", word.Text, closing)
-	}
-	word.Text = reworded
-	paragraph.Children = []*pmdoc.Node{&word}
-	tree.Children[last] = &paragraph
-	closingID := paragraph.ID()
-	thisBuild, offsets, err := pmdoc.RenderWithBlockOffsets(&tree)
-	if err != nil {
-		t.Fatal(err)
-	}
-	thisBuildBlocks := offsetBlocks(offsets)
 	engine := strings.Replace(respelledByEngine, closing, reworded, 1)
 	engineBlocks, placed := pmdoc.PlacedIn(engine, thisBuild, thisBuildBlocks)
 	if !placed {
 		t.Fatalf("the engine's %q is not placed as this build's %q", engine, thisBuild)
 	}
-	versionTwoAt := time.Now().Add(time.Hour)
-	indexStoredBytes(t, database, id, 2, pmdoc.RendererVersion+1, versionTwoAt, engine, engineBlocks)
-	indexStoredBytes(t, database, id, 3, pmdoc.RendererVersion, versionTwoAt.Add(time.Hour), thisBuild, thisBuildBlocks)
+	indexStoredBytes(t, database, id, 2, pmdoc.RendererVersion+1, time.Now(), engine, engineBlocks)
+	// This build writes a version only where the content changed, so its settlement rewords one
+	// more paragraph; every block it leaves alone it writes in its own spelling.
+	var firstID string
+	editLiveTree(t, service, id, func(tree *pmdoc.Node) *pmdoc.Node {
+		copied := *tree
+		copied.Children = append([]*pmdoc.Node(nil), tree.Children...)
+		for index, block := range copied.Children {
+			if block.Type == "paragraph" && len(block.Children) == 1 && block.Children[0].Text == "first" {
+				paragraph, word := *block, *block.Children[0]
+				word.Text = "first, again"
+				paragraph.Children = []*pmdoc.Node{&word}
+				copied.Children[index], firstID = &paragraph, paragraph.ID()
+			}
+		}
+		return &copied
+	})
+	if firstID == "" {
+		t.Fatal("no top-level paragraph reads \"first\"")
+	}
+	service.readings.take()
+	settleBrowserWrite(t, service, id)
+	if at := blockIndexAt(t, database, id); at == nil || *at != 3 {
+		t.Fatalf("this build's settlement leaves the block index at %v, want version 3", at)
+	}
+	if readings := service.readings.take(); readings.Unknown != 0 || readings.Ambiguous != 0 || readings.Same == 0 {
+		t.Errorf("this build's version 3 answers %+v, want no Unknown or Ambiguous reading and some the same", readings)
+	}
+	thisBuild, thisBuildBlocks, err = service.TextWithBlocks(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, block := range thisBuildBlocks {
 		want := 1
-		if block.ID == closingID {
+		switch block.ID {
+		case closingID:
 			want = 2
+		case firstID:
+			want = 3
 		}
 		var version int
 		if err := database.Pool.QueryRow(ctx, `select changed_version from document_blocks where artifact_id = $1 and block_id = $2`,

@@ -279,6 +279,15 @@ func TestABlockAnotherBuildRespelledKeepsItsVersionAcrossTheNextWrites(t *testin
 			"first\n\n* x\n* y\n\nmiddle\n\n* x\n* y\n\nClosing paragraph, reworded.\n"},
 		{"a quote ending in marker-only lines", "first\n\n> quoted\n>\n> more\n\nClosing paragraph.\n",
 			"first\n\n> quoted\n>\n> more\n>\n>\n\nClosing paragraph, reworded.\n"},
+		// The switch writer's own spelling of each of those three trees (refs/testdata's
+		// engine-spelled-rows.json). It writes the quote in this build's bytes, so the
+		// hand-respelled quote row above is what keeps that block's respelling a comparison must read.
+		{"identical rules, switch-written", "first\n\n---\n\nmiddle\n\n---\n\nClosing paragraph.\n",
+			refstest.EngineRowSpelling(t, "corpus identical-rules.md")},
+		{"identical lists, switch-written", "first\n\n- x\n- y\n\nmiddle\n\n- x\n- y\n\nClosing paragraph.\n",
+			refstest.EngineRowSpelling(t, "corpus identical-lists.md")},
+		{"a quote ending in marker-only lines, switch-written", "first\n\n> quoted\n>\n> more\n\nClosing paragraph.\n",
+			refstest.EngineRowSpelling(t, "corpus a-quote-ending-in-marker-only-lines.md")},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			tx := windowFixture(t)
@@ -313,8 +322,11 @@ func TestABlockAnotherBuildRespelledKeepsItsVersionAcrossTheNextWrites(t *testin
 				t.Fatalf("the engine's %q is not placed as this build's %q", row.respelled, rendering)
 			}
 			versionTwoAt := versionOneAt.Add(time.Hour)
-			if counts := indexVersion(t, tx, artifact, 2, pmdoc.RendererVersion+1, versionTwoAt, row.respelled, respelled); counts.Unknown != 0 || counts.Ambiguous != 0 || counts.Same == 0 {
-				t.Errorf("version 2, the engine's spelling, counts the readings %+v; want no unknown or ambiguous and some the same", counts)
+			// A block the switch wrote in this build's bytes needs no reading, so only a respelled
+			// version must count some blocks read the same.
+			respells := row.respelled != rendering
+			if counts := indexVersion(t, tx, artifact, 2, pmdoc.RendererVersion+1, versionTwoAt, row.respelled, respelled); counts.Unknown != 0 || counts.Ambiguous != 0 || (respells && counts.Same == 0) {
+				t.Errorf("version 2, the engine's spelling, counts the readings %+v; want no unknown or ambiguous, and some the same where it respells (%t)", counts, respells)
 			}
 
 			first := reword("first", "first, again")

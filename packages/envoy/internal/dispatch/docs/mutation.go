@@ -940,6 +940,11 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	// its layout, which a warm operation hands the room's commit note with it
 	// (layoutRendering), so taking it costs the note no render either.
 	var written renderedTree
+	// stored is a rendering of the markdown this write stores whose blocks carry the ids the live
+	// document holds: the live tree, rendered once already for the comparison, where the upload
+	// changes nothing, and the replacement otherwise. A version left with no rendering of its own
+	// records its block listing from it (Ledger.textRenderingOf).
+	var stored renderedTree
 	// roomRead is the tree the write read, the room's browser edits no settlement has versioned
 	// among it, nil for a repair, whose tree has no readable blocks.
 	var roomRead *pmdoc.Node
@@ -948,8 +953,9 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		valid, err := startTree(start, doc)
 		current := valid.Node()
 		var currentMarkdown string
+		var currentOffsets []pmdoc.BlockOffset
 		if err == nil {
-			currentMarkdown, err = documentMarkdownValid(valid)
+			currentMarkdown, currentOffsets, err = documentMarkdownValidWithOffsets(valid)
 		}
 		// A tree outside the Proof schema - one treeOf refuses, or one it reads that does not
 		// render - has no readable text to compare or reanchor against: this replacement repairs it.
@@ -1022,8 +1028,10 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 			return &textRefusalError{err}
 		}
 		written = renderedTree{tree: target, markdown: canonical, offsets: offsets, layout: layout}
+		stored = written
 		if !repairing && currentMarkdown == canonical {
 			unchanged = true
+			stored = renderedTree{tree: current, markdown: currentMarkdown, offsets: currentOffsets}
 			return nil
 		}
 		type reanchor struct {
@@ -1150,8 +1158,11 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	}
 	// The parse read its markdown back already, to refuse a document that reads back otherwise;
 	// the rest of the request reads the rendering through that parse rather than making a second
-	// one of it (Ledger.ReadBackOf).
-	ledgerFrom(ctx).wroteReadBack(artifactID, read)
+	// one of it (Ledger.ReadBackOf), and lists the version's blocks from stored where the write
+	// left no rendering of the version (Ledger.textRenderingOf).
+	ledger := ledgerFrom(ctx)
+	ledger.wroteReadBack(artifactID, read)
+	ledger.wroteTextRendering(artifactID, stored)
 	return canonical, nil
 }
 
