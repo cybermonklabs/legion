@@ -286,6 +286,32 @@ describe("New thread (R10, R11, R15)", () => {
     }
   });
 
+  // Four columns of indent before a message's first line of text make it indented code, so Send
+  // keeps them; words of whitespace alone offer no Send.
+  test("a message that opens with indented code goes with its indent, and whitespace alone offers no Send", async () => {
+    const at = drawWithParties();
+    const user = userEvent.setup();
+    const answered = Promise.withResolvers<Message>();
+    const create = spyOn(api, "createMessage").mockReturnValue(answered.promise as never);
+    try {
+      await openNewThread(user);
+      await user.click(option(PLANNER_ROLE) as HTMLElement);
+      await user.click(messageField());
+      await user.paste(" \n\t\n ");
+      expect(sendButton(), "Send is offered for whitespace alone").toBeDisabled();
+      await user.clear(messageField());
+      await user.paste("\n    code\n1) b  \n");
+      await user.click(sendButton());
+      expect(create.mock.calls.map((call) => call.slice(0, 2)) as unknown[]).toEqual([
+        [KEY, { body: "    code\n1) b", delivery: "steer", target: PLANNER_ROLE }],
+      ]);
+    } finally {
+      await act(async () => answered.resolve(CREATED));
+      create.mockRestore();
+      at.done();
+    }
+  });
+
   test("refused: the words stay and Retry sends them again, to a role no live session holds as an aside", async () => {
     const at = drawWithParties();
     const user = userEvent.setup();

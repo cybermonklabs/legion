@@ -26,6 +26,7 @@ import {
 } from "../../lib/dispatch-turn-id";
 import { compareTimestamps } from "../../lib/timestamps";
 import { withdrawnFromSession } from "../agents/attempts";
+import { sentText } from "../conversation/sent-text";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { isViewer } from "../refs/actor";
 import { postDeletion } from "../refs/post-marks";
@@ -648,11 +649,12 @@ export function AgentRuntimeThread({
     // assistant-ui's composer has already emptied the box when this runs. The write store owns the
     // message from here, under its key, and keeps its draft for Retry after a refusal.
     onNew: async (message: { content: readonly { type: string; text?: string }[] }) => {
-      const body = message.content
-        .filter((part) => part.type === "text")
-        .map((part) => part.text ?? "")
-        .join("\n")
-        .trim();
+      const body = sentText(
+        message.content
+          .filter((part) => part.type === "text")
+          .map((part) => part.text ?? "")
+          .join("\n")
+      );
       const press = submittedAt.current;
       submittedAt.current = undefined;
       onSend(body, undefined, press);
