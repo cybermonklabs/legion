@@ -3,8 +3,9 @@
 // DSNFileVariable points at, libpq's own name for a unix socket, and the two URL spellings of one
 // unix-socket endpoint). The table is Oh My Pi's own (sql-session-storage.ts at
 // the release .omp-pin names): it creates and migrates omp_session_files and
-// omp_session_files_parts, the lease table omp_session_leases, and the blob and reference tables
-// omp_session_files_blobs and omp_session_files_refs, when it starts, keys a session by the path
+// omp_session_files_parts, the lease table omp_session_leases, the blob and reference tables
+// omp_session_files_blobs and omp_session_files_refs, and the id table omp_session_files_ids,
+// where its login may make it, when it starts, keys a session by the path
 // its file would have had (the
 // session file a claim records), and reads a session as the row's content followed by its parts in
 // offset order. Legion reads it to hold a resume to a session the table holds (Written, the role
@@ -62,9 +63,10 @@ const (
 // (OpenRead and OpenWrite) a bare name would be pg_catalog's, where no table can be made. Each is
 // IF NOT EXISTS, so they change nothing Oh My Pi already made, which it migrates itself when it
 // starts.
-// The pinned release makes three more tables, its lease table omp_session_leases and its blob and
-// reference tables omp_session_files_blobs and omp_session_files_refs, which Legion writes nothing
-// to and leaves to Oh My Pi and the database's owner.
+// The pinned release makes four more tables, its lease table omp_session_leases, its blob and
+// reference tables omp_session_files_blobs and omp_session_files_refs, and, where its login may
+// make it, its id table omp_session_files_ids, which Legion writes nothing to and leaves to Oh My
+// Pi and the database's owner.
 var createTables = []string{
 	"CREATE TABLE IF NOT EXISTS public.omp_session_files (path TEXT PRIMARY KEY, content TEXT NOT NULL, mtime_ms BIGINT NOT NULL, " +
 		"title TEXT, title_source TEXT, title_updated_at TEXT, byte_len BIGINT)",
