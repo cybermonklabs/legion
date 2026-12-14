@@ -473,7 +473,6 @@ job_steps_test(
 job_steps_test(
     name = "browser-image_steps",
     data = [
-        ":action_ci_ok_report",
         ":action_install_crane",
         "//:.github/ci-images.yaml",
         "//:.github/workflows/ci-image-build.yaml",
@@ -1095,7 +1094,6 @@ job_steps_test(
 job_steps_test(
     name = "pgvector-textsearch-image_steps",
     data = [
-        ":action_ci_ok_report",
         ":action_install_crane",
         "//:.github/ci-images.yaml",
         "//:.github/workflows/ci-image-build.yaml",

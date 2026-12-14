@@ -775,15 +775,11 @@ jobs:
     permissions: &image-build
       contents: read
       packages: write
-      actions: read
-      checks: write
       id-token: write
       attestations: write
     with:
       dockerfile: .github/docker/browser.Dockerfile
       context: .github/docker
-      job: browser-image
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   pgvector-textsearch-image:
     needs: changes
@@ -793,8 +789,6 @@ jobs:
     with:
       dockerfile: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
       context: .github/pgvector-textsearch
-      job: pgvector-textsearch-image
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   merge-window-image:
     needs: changes
