@@ -674,21 +674,15 @@ func headingLevels(node *Node) []int {
 }
 
 // holdsEmptyFirstParagraphBeforeAParagraph reports whether node holds, at or under it, a list item
-// whose first child is a paragraph that holds nothing but hard breaks, if anything, and whose first
-// child after its leading run of such paragraphs is a paragraph: the class each writer writes as
-// `[]()` on the marker's line. It reads the tree as the editor held it, with none of the writers'
-// own predicates, so that a writer that leaves an item of the class out of its rule still meets
-// the second writing's assertion.
+// whose first child is a paragraph that holds nothing but hard breaks, if anything, and whose second
+// child is a paragraph, empty or not: the class each writer writes as `[]()` on the marker's line.
+// It reads the tree as the editor held it, with none of the writers' own predicates, so that a
+// writer that leaves an item of the class out of its rule still meets the second writing's
+// assertion.
 func holdsEmptyFirstParagraphBeforeAParagraph(node *Node) bool {
-	if node.Type == "list_item" {
-		run := 0
-		for run < len(node.Children) && node.Children[run].Type == "paragraph" &&
-			!slices.ContainsFunc(node.Children[run].Children, func(child *Node) bool { return child.Type != "hardbreak" }) {
-			run++
-		}
-		if run > 0 && run < len(node.Children) && node.Children[run].Type == "paragraph" {
-			return true
-		}
+	if node.Type == "list_item" && len(node.Children) > 1 && node.Children[0].Type == "paragraph" && node.Children[1].Type == "paragraph" &&
+		!slices.ContainsFunc(node.Children[0].Children, func(child *Node) bool { return child.Type != "hardbreak" }) {
+		return true
 	}
 	return slices.ContainsFunc(node.Children, holdsEmptyFirstParagraphBeforeAParagraph)
 }
@@ -1229,11 +1223,12 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 	}
 
 	// An item whose first paragraph is written as nothing, empty or holding only hard breaks, before
-	// a paragraph that holds words: each writer writes the first paragraph as `[]()` on the marker's
+	// a paragraph, empty or not: each writer writes the first paragraph as `[]()` on the marker's
 	// line, a task's box before it, then a blank line and the paragraph, so both readers read back
 	// both paragraphs in the item, and a task with its checked state. Each later paragraph of that
-	// leading run is written as `[]()` of its own after a blank line, so both readers read back every
-	// one of them. Each expected tree is written out here (read).
+	// leading run is written as `[]()` of its own after a blank line, and the block after the run,
+	// of any kind, after a blank line, so both readers read back every one of them. Each expected
+	// tree is written out here (read).
 	emptyThenAfter := func() *Node { return listItem(false, paragraph(""), paragraph("After")) }
 	// emptiedTaskThenAfter is emptyThenAfter with checked as its task state, nil for a plain item.
 	emptiedTaskThenAfter := func(checked any) *Node { return taskItem(checked, paragraph(""), paragraph("After")) }
@@ -1328,6 +1323,74 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		"- X\n\n  After\n\n  - c\n", true, deleting("X"))
 	addClass("an item holding a code block after After", docOf(bulletList(false, listItem(false, paragraph(""), paragraph("After"), &Node{Type: "code_block", Children: []*Node{{Type: "text", Text: "x"}}}))),
 		"- X\n\n  After\n\n  ```\n  x\n  ```\n", true, deleting("X"))
+	// An empty paragraph is a paragraph (R1): an item whose empty first paragraph is followed by
+	// another empty one is of the class whatever block follows the two, and so is one holding only
+	// the two.
+	for _, kind := range []struct {
+		name, box string
+		checked   any
+	}{{"a plain item", "", nil}, {"an emptied task", "[ ] ", false}, {"an emptied checked task", "[x] ", true}} {
+		for _, after := range []struct {
+			name, seed string
+			block      func() *Node
+		}{
+			{"nothing", "", nil},
+			{"a code block", "\n  ```\n  c\n  ```\n", func() *Node { return &Node{Type: "code_block", Children: []*Node{{Type: "text", Text: "c"}}} }},
+			{"a quote", "\n  > q\n", func() *Node { return &Node{Type: "blockquote", Children: []*Node{paragraph("q")}} }},
+			{"a table", "\n  | a |\n  | - |\n  | b |\n", func() *Node { return cloneNode(table) }},
+			{"a list", "\n  - c\n", func() *Node { return bulletList(false, listItem(false, paragraph("c"))) }},
+		} {
+			blocks := []*Node{paragraph(""), paragraph("")}
+			if after.block != nil {
+				blocks = append(blocks, after.block())
+			}
+			read := docOf(bulletList(false, taskItem(kind.checked, blocks...)))
+			seed := "- " + kind.box + "X\n\n  Y\n" + after.seed
+			for _, tight := range []bool{true, false} {
+				name, edits := "an empty paragraph before an empty one: "+kind.name+", then "+after.name+", spread", []treeEdit{deleting("X"), deleting("Y")}
+				if tight {
+					name, edits = strings.TrimSuffix(name, "spread")+"tight", append(edits, tightening)
+				}
+				add(writerTreeRow{name: name, read: read}, seed, edits...)
+				if row := rows[len(rows)-1]; !holdsEmptyFirstParagraphBeforeAParagraph(row.doc) {
+					t.Fatalf("%s: the edited seed holds no item of the class, so no second writing is asserted", row.name)
+				}
+			}
+		}
+	}
+	// A block after the run that cannot open on the line after a paragraph takes a blank line, and
+	// so does a paragraph after a sublist ending in the run, which would be a lazy line of its last
+	// `[]()`; that line spreads the item holding the sublist, which each writer writes spread.
+	const emptyRunJoin = "an empty run's join: "
+	for _, join := range []struct {
+		name, seed string
+		words      []string
+		read       *Node
+	}{
+		{"two empty paragraphs then a list starting at 2", "- X\n\n  Y\n\n  2. c\n", []string{"X", "Y"},
+			docOf(bulletList(false, listItem(false, paragraph(""), paragraph(""), &Node{Type: "ordered_list", Attrs: Attrs{Core: OrderedListAttrs{Order: Some(2.0), Spread: Some(false)}}, Children: []*Node{listItem(false, paragraph("c"))}})))},
+		{"two empty paragraphs then a list whose first item is empty", "- X\n\n  Y\n\n  - Z\n  - c\n", []string{"X", "Y", "Z"},
+			docOf(bulletList(false, listItem(false, paragraph(""), paragraph(""), bulletList(false, listItem(false, paragraph("")), listItem(false, paragraph("c"))))))},
+		{"two empty paragraphs then a level-1 heading holding a hard break between two words", "- X\n\n  Y\n\n  One\\\n  two\n  ===\n", []string{"X", "Y"},
+			docOf(bulletList(false, listItem(false, paragraph(""), paragraph(""), &Node{Type: "heading", Attrs: Attrs{Core: HeadingAttrs{Level: Some(1.0)}}, Children: []*Node{
+				{Type: "text", Text: "One"}, {Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}, {Type: "text", Text: "two"},
+			}})))},
+		{"two empty paragraphs, a table, then a list whose first item is empty", "- X\n\n  Y\n\n  | a |\n  | - |\n  | b |\n\n  - Z\n  - c\n", []string{"X", "Y", "Z"},
+			docOf(bulletList(false, listItem(false, paragraph(""), paragraph(""), cloneNode(table), bulletList(false, listItem(false, paragraph("")), listItem(false, paragraph("c"))))))},
+		{"words, then a sublist whose last item holds only two empty paragraphs, then a paragraph", "- W\n  - X\n\n    Y\n\n  After\n", []string{"X", "Y"},
+			docOf(bulletList(false, listItem(false, paragraph("W"), bulletList(false, listItem(false, paragraph(""), paragraph(""))), paragraph("After"))))},
+		{"words, then a sublist ending in a sub-item whose last item holds only two empty paragraphs, then a paragraph", "- W\n  - P\n    - X\n\n      Y\n\n  After\n", []string{"X", "Y"},
+			docOf(bulletList(false, listItem(false, paragraph("W"), bulletList(false, listItem(false, paragraph("P"), bulletList(false, listItem(false, paragraph(""), paragraph(""))))), paragraph("After"))))},
+	} {
+		edits := make([]treeEdit, 0, len(join.words)+1)
+		for _, word := range join.words {
+			edits = append(edits, deleting(word))
+		}
+		add(writerTreeRow{name: emptyRunJoin + join.name + ", tight", read: join.read}, join.seed, append(edits, tightening)...)
+		if row := rows[len(rows)-1]; !holdsEmptyFirstParagraphBeforeAParagraph(row.doc) {
+			t.Fatalf("%s: the edited seed holds no item of the class, so no second writing is asserted", row.name)
+		}
+	}
 
 	// The engine reads each of six first writings of the browser grid, of a task whose first
 	// paragraph holds only a span's opening tag, as the same tree: an emptied task before After,
@@ -1372,6 +1435,15 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		{"two-empty-paragraphs-checked", `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":true,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]}`, docOf(bulletList(false, taskItem(true, paragraph(""), paragraph(""), paragraph("After"))))},
 		{"hard-break-first-unchecked", `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"hardbreak","attrs":{"isInline":false}}]},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]}`, docOf(bulletList(false, emptiedTaskThenAfter(false)))},
 		{"hard-break-first-checked", `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":true,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"hardbreak","attrs":{"isInline":false}}]},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]}`, docOf(bulletList(false, emptiedTaskThenAfter(true)))},
+		{"two-empty-paragraphs-only", `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"}]}]}]}`, docOf(bulletList(false, listItem(false, paragraph(""), paragraph(""))))},
+		{"two-empty-paragraphs-only-unchecked", `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"}]}]}]}`, docOf(bulletList(false, taskItem(false, paragraph(""), paragraph(""))))},
+		{"two-empty-paragraphs-only-checked", `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":true,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"}]}]}]}`, docOf(bulletList(false, taskItem(true, paragraph(""), paragraph(""))))},
+		{"two-empty-paragraphs-then-code", `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"},{"type":"code_block","content":[{"type":"text","text":"x"}]}]}]}]}`, docOf(bulletList(false, listItem(false, paragraph(""), paragraph(""), &Node{Type: "code_block", Children: []*Node{{Type: "text", Text: "x"}}})))},
+		{"two-empty-paragraphs-then-code-unchecked", `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"},{"type":"code_block","content":[{"type":"text","text":"x"}]}]}]}]}`, docOf(bulletList(false, taskItem(false, paragraph(""), paragraph(""), &Node{Type: "code_block", Children: []*Node{{Type: "text", Text: "x"}}})))},
+		{"two-empty-paragraphs-then-code-checked", `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":true,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"},{"type":"code_block","content":[{"type":"text","text":"x"}]}]}]}]}`, docOf(bulletList(false, taskItem(true, paragraph(""), paragraph(""), &Node{Type: "code_block", Children: []*Node{{Type: "text", Text: "x"}}})))},
+		{"paragraph-ending-in-a-hard-break", `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"a"},{"type":"hardbreak","attrs":{"isInline":false}}]}]}`, nil},
+		{"paragraph-ending-in-two-hard-breaks", `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"a"},{"type":"hardbreak","attrs":{"isInline":false}},{"type":"hardbreak","attrs":{"isInline":false}}]}]}`, nil},
+		{"heading-ending-in-a-hard-break", `{"type":"doc","content":[{"type":"heading","attrs":{"id":"","level":1},"content":[{"type":"text","text":"h"},{"type":"hardbreak","attrs":{"isInline":false}}]}]}`, nil},
 		{"seam-after-words", `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"Words"}]},{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"X"}]}]}]}]}]}]}`, nil},
 		{"seam-after-words-emptied-task", `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"Words"}]},{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"}]}]}]}]}]}`, nil},
 		{"seam-after-a-table", `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"Words"}]},{"type":"table","content":[{"type":"table_header_row","content":[{"type":"table_header","attrs":{"colspan":1,"rowspan":1},"content":[{"type":"paragraph","content":[{"type":"text","text":"a"}]}]}]},{"type":"table_row","content":[{"type":"table_cell","attrs":{"colspan":1,"rowspan":1},"content":[{"type":"paragraph","content":[{"type":"text","text":"b"}]}]}]}]},{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"X"}]}]}]}]}]}]}`, nil},
@@ -2046,6 +2118,13 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		emptyFirst + "two empty paragraphs, tight":                           {"- []()\n\n  []()\n\n  After\n", "* []()\n\n  []()\n\n  After\n"},
 		emptyFirst + "three empty paragraphs, tight":                         {"- []()\n\n  []()\n\n  []()\n\n  After\n", "* []()\n\n  []()\n\n  []()\n\n  After\n"},
 		emptyFirst + "an emptied checked task's two empty paragraphs, tight": {"- [x] []()\n\n  []()\n\n  After\n", "* [x] []()\n\n  []()\n\n  After\n"},
+		// The run's joins: the outer item of the last is written spread.
+		emptyRunJoin + "two empty paragraphs then a list starting at 2, tight":                                                               {"- []()\n\n  []()\n\n  2. c\n", "* []()\n\n  []()\n\n  2. c\n"},
+		emptyRunJoin + "two empty paragraphs then a list whose first item is empty, tight":                                                   {"- []()\n\n  []()\n\n  - \n  - c\n", "* []()\n\n  []()\n\n  *\n  * c\n"},
+		emptyRunJoin + "two empty paragraphs then a level-1 heading holding a hard break between two words, tight":                           {"- []()\n\n  []()\n\n  One\\\n  two\n  ===\n", "* []()\n\n  []()\n\n  One\\\n  two\n  ===\n"},
+		emptyRunJoin + "two empty paragraphs, a table, then a list whose first item is empty, tight":                                         {"- []()\n\n  []()\n\n  | a |\n  | --- |\n  | b |\n\n  - \n  - c\n", "* []()\n\n  []()\n\n  | a |\n  | - |\n  | b |\n\n  *\n  * c\n"},
+		emptyRunJoin + "words, then a sublist whose last item holds only two empty paragraphs, then a paragraph, tight":                      {"- W\n\n  - []()\n\n    []()\n\n  After\n", "* W\n\n  * []()\n\n    []()\n\n  After\n"},
+		emptyRunJoin + "words, then a sublist ending in a sub-item whose last item holds only two empty paragraphs, then a paragraph, tight": {"- W\n\n  - P\n    - []()\n\n      []()\n\n  After\n", "* W\n\n  * P\n    * []()\n\n      []()\n\n  After\n"},
 	}
 	for index := range rows {
 		if exact, held := written[rows[index].name]; held {

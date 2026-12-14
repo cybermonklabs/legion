@@ -132,3 +132,43 @@ test("an emptied task keeps the paragraph it holds inside the list", async () =>
     );
   }
 });
+
+// An empty second paragraph makes the task's first paragraph come before a paragraph too, so the
+// task keeps its box, every empty paragraph is an empty link of its own, and a block after them
+// stays in the item.
+test("an emptied task keeps its box before a second empty paragraph and the block after it", async () => {
+  const engine = await createHeadlessProof();
+  for (const [seed, written, children, checked] of [
+    ["- [ ] X\n\n  Y\n", "* [ ] []()\n\n  []()\n", ["paragraph:", "paragraph:"], false],
+    [
+      "- [x] X\n\n  Y\n\n  ```\n  c\n  ```\n",
+      "* [x] []()\n\n  []()\n\n  ```\n  c\n  ```\n",
+      ["paragraph:", "paragraph:", "code_block:c"],
+      true,
+    ],
+  ] as const) {
+    await withMarksEditor(
+      seed,
+      ({ handle, view }) => {
+        deleteWord(view, "X");
+        deleteWord(view, "Y");
+        const writings = [
+          handle.getMarkdown(),
+          engine.serializeMarkdown(engine.schema.nodeFromJSON(view.state.doc.toJSON())),
+        ];
+        for (const saved of writings) {
+          expect(saved).toBe(written);
+          const reopened = engine.parseMarkdown(saved);
+          expect(outline(reopened)).toEqual({
+            type: "doc",
+            children: [
+              { type: "bullet_list", children: [{ type: "list_item", children: [...children] }] },
+            ],
+          });
+          expect(checkedStates(reopened)).toEqual([checked]);
+        }
+      },
+      { proofMarks: false }
+    );
+  }
+});

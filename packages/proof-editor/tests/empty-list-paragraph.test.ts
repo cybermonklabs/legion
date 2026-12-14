@@ -598,6 +598,7 @@ test("authored HTML inside a list is not stripped", async () => {
 interface ExactShape {
   readonly type: string;
   readonly order?: unknown;
+  readonly level?: unknown;
   readonly checked?: unknown;
   readonly language?: unknown;
   readonly text?: string;
@@ -610,6 +611,7 @@ function shapeOf(node: ProseMirrorNode): ExactShape {
   return {
     type,
     ...(type === "ordered_list" ? { order: attrs.order } : {}),
+    ...(type === "heading" ? { level: attrs.level } : {}),
     ...(type === "list_item" && attrs.checked != null ? { checked: attrs.checked } : {}),
     ...(type === "code_block" && attrs.language ? { language: attrs.language } : {}),
     ...(node.text === undefined ? {} : { text: node.text }),
@@ -1395,6 +1397,114 @@ for (const place of classPlaces) {
   }
 }
 
+/** What follows a leading run of two empty paragraphs: its lines in the seed and as both writers
+ *  write them, each at the item's indent, and the block the engine reads back. An empty paragraph
+ *  after the first makes the item of the class whatever follows it. */
+const runEnds: readonly {
+  readonly name: string;
+  readonly lines: readonly string[];
+  readonly writtenLines: readonly string[];
+  readonly block?: ExactShape;
+}[] = [
+  { name: "nothing", lines: [], writtenLines: [] },
+  {
+    name: "a code block",
+    lines: ["```", "c", "```"],
+    writtenLines: ["```", "c", "```"],
+    block: { type: "code_block", content: [{ type: "text", text: "c" }] },
+  },
+  {
+    name: "a quote",
+    lines: ["> q"],
+    writtenLines: ["> q"],
+    block: {
+      type: "blockquote",
+      content: [{ type: "paragraph", content: [{ type: "text", text: "q" }] }],
+    },
+  },
+  {
+    name: "a table",
+    lines: ["| a |", "| - |", "| b |"],
+    writtenLines: ["| a |", "| - |", "| b |"],
+    block: {
+      type: "table",
+      content: [
+        {
+          type: "table_header_row",
+          content: [
+            {
+              type: "table_header",
+              content: [{ type: "paragraph", content: [{ type: "text", text: "a" }] }],
+            },
+          ],
+        },
+        {
+          type: "table_row",
+          content: [
+            {
+              type: "table_cell",
+              content: [{ type: "paragraph", content: [{ type: "text", text: "b" }] }],
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    name: "a list",
+    lines: ["- c"],
+    writtenLines: ["* c"],
+    block: {
+      type: "bullet_list",
+      content: [
+        {
+          type: "list_item",
+          content: [{ type: "paragraph", content: [{ type: "text", text: "c" }] }],
+        },
+      ],
+    },
+  },
+];
+for (const place of classPlaces) {
+  const indent = " ".repeat(place.marker.length);
+  const writtenIndent = " ".repeat(place.writtenMarker.length);
+  for (const [taskName, box, checked] of [
+    ["plain", "", null],
+    ["unchecked", "[ ] ", false],
+    ["checked", "[x] ", true],
+  ] as const) {
+    for (const end of runEnds) {
+      const after = (lines: readonly string[], at: string) =>
+        lines.length === 0 ? "" : `\n${lines.map((line) => `${at}${line}`).join("\n")}\n`;
+      const seed = `${place.before}${place.marker}${box}X\n\n${indent}Y\n${after(end.lines, indent)}`;
+      const written = `${place.writtenBefore}${place.writtenMarker}${box}[]()\n\n${writtenIndent}[]()\n${after(end.writtenLines, writtenIndent)}`;
+      const read = place.read({
+        type: "list_item",
+        ...(checked === null ? {} : { checked }),
+        content: [{ type: "paragraph" }, { type: "paragraph" }, ...(end.block ? [end.block] : [])],
+      });
+      for (const inQuote of [false, true]) {
+        for (const tighten of [false, true]) {
+          emptyLinkRows.push({
+            state: `${place.name}, ${taskName}, two empty paragraphs then ${end.name}, ${inQuote ? "quoted" : "top level"}, ${tighten ? "tight" : "spread"}`,
+            seed: inQuote ? quoted(seed) : seed,
+            make: (editor) => {
+              deleteWord("X", false)(editor);
+              deleteWord("Y", tighten)(editor);
+            },
+            written: inQuote ? quoted(written) : written,
+            read: inQuote
+              ? { type: "doc", content: [{ type: "blockquote", content: read.content }] }
+              : read,
+            blocks: ["paragraph", "paragraph", ...(end.block ? [end.block.type] : [])],
+            ...(checked === null ? {} : { checked }),
+          });
+        }
+      }
+    }
+  }
+}
+
 // The forms measured in both readers, which the rows above build.
 test("the class rows write the measured forms", () => {
   const writtenBy = new Map(emptyLinkRows.map((row) => [row.state, row.written]));
@@ -1416,6 +1526,28 @@ test("the class rows write the measured forms", () => {
     [
       "dash, checked, a hard break, then two hard breaks, top level, spread",
       "* [x] []()\n\n  []()\n\n  After\n",
+    ],
+    ["dash, plain, two empty paragraphs then nothing, top level, tight", "* []()\n\n  []()\n"],
+    [
+      "dash, checked, two empty paragraphs then nothing, quoted, tight",
+      "> * [x] []()\n>\n>   []()\n",
+    ],
+    ["ordered, plain, two empty paragraphs then nothing, top level, tight", "1. []()\n\n   []()\n"],
+    [
+      "dash, checked, two empty paragraphs then a code block, top level, tight",
+      "* [x] []()\n\n  []()\n\n  ```\n  c\n  ```\n",
+    ],
+    [
+      "dash, checked, two empty paragraphs then a quote, top level, tight",
+      "* [x] []()\n\n  []()\n\n  > q\n",
+    ],
+    [
+      "dash, checked, two empty paragraphs then a list, top level, tight",
+      "* [x] []()\n\n  []()\n\n  * c\n",
+    ],
+    [
+      "dash, checked, two empty paragraphs then a table, top level, tight",
+      "* [x] []()\n\n  []()\n\n  | a |\n  | - |\n  | b |\n",
     ],
   ] as const)
     expect(writtenBy.get(state)).toBe(written);
@@ -1598,6 +1730,147 @@ for (const [name, after, blocks, written, last] of [
     },
   });
 
+// A block that cannot open on the line right after a list ending in an item's leading run of empty
+// paragraphs takes a blank line, or it would be a lazy line of the last `[]()`. That blank line
+// spreads the item holding the list in both readers, so each writer writes that item spread, and a
+// second writing of the reading gives the same bytes.
+/** A document of one bullet list of one item holding `content`. */
+const inOneItem = (content: ExactShape[]): ExactShape => ({
+  type: "doc",
+  content: [{ type: "bullet_list", content: [{ type: "list_item", content }] }],
+});
+const twoEmpty: ExactShape[] = [{ type: "paragraph" }, { type: "paragraph" }];
+const paragraphOf = (text: string): ExactShape => ({
+  type: "paragraph",
+  content: [{ type: "text", text }],
+});
+for (const [name, seed, words, written, read, blocks] of [
+  [
+    "two empty paragraphs then a list starting at 2",
+    "- X\n\n  Y\n\n  2. c\n",
+    ["X", "Y"],
+    "* []()\n\n  []()\n\n  2. c\n",
+    inOneItem([
+      ...twoEmpty,
+      {
+        type: "ordered_list",
+        order: 2,
+        content: [{ type: "list_item", content: [paragraphOf("c")] }],
+      },
+    ]),
+    ["paragraph", "paragraph", "ordered_list"],
+  ],
+  [
+    "two empty paragraphs then a list whose first item is empty",
+    "- X\n\n  Y\n\n  - Z\n  - c\n",
+    ["X", "Y", "Z"],
+    "* []()\n\n  []()\n\n  *\n  * c\n",
+    inOneItem([
+      ...twoEmpty,
+      {
+        type: "bullet_list",
+        content: [
+          { type: "list_item", content: [{ type: "paragraph" }] },
+          { type: "list_item", content: [paragraphOf("c")] },
+        ],
+      },
+    ]),
+    ["paragraph", "paragraph", "bullet_list"],
+  ],
+  [
+    "two empty paragraphs then a level-1 heading holding a hard break between two words",
+    "- X\n\n  Y\n\n  One\\\n  two\n  ===\n",
+    ["X", "Y"],
+    "* []()\n\n  []()\n\n  One\\\n  two\n  ===\n",
+    inOneItem([
+      ...twoEmpty,
+      {
+        type: "heading",
+        level: 1,
+        content: [
+          { type: "text", text: "One" },
+          { type: "hardbreak" },
+          { type: "text", text: "two" },
+        ],
+      },
+    ]),
+    ["paragraph", "paragraph", "heading"],
+  ],
+  [
+    "two empty paragraphs, a table, then a list whose first item is empty",
+    "- X\n\n  Y\n\n  | a |\n  | - |\n  | b |\n\n  - Z\n  - c\n",
+    ["X", "Y", "Z"],
+    "* []()\n\n  []()\n\n  | a |\n  | - |\n  | b |\n\n  *\n  * c\n",
+    inOneItem([
+      ...twoEmpty,
+      {
+        type: "table",
+        content: [
+          {
+            type: "table_header_row",
+            content: [{ type: "table_header", content: [paragraphOf("a")] }],
+          },
+          { type: "table_row", content: [{ type: "table_cell", content: [paragraphOf("b")] }] },
+        ],
+      },
+      {
+        type: "bullet_list",
+        content: [
+          { type: "list_item", content: [{ type: "paragraph" }] },
+          { type: "list_item", content: [paragraphOf("c")] },
+        ],
+      },
+    ]),
+    ["paragraph", "paragraph", "table", "bullet_list"],
+  ],
+  [
+    "words, then a sublist whose last item holds only two empty paragraphs, then a paragraph",
+    "- W\n  - X\n\n    Y\n\n  After\n",
+    ["X", "Y"],
+    "* W\n\n  * []()\n\n    []()\n\n  After\n",
+    inOneItem([
+      paragraphOf("W"),
+      { type: "bullet_list", content: [{ type: "list_item", content: twoEmpty }] },
+      paragraphOf("After"),
+    ]),
+    undefined,
+  ],
+  [
+    "words, then a sublist ending in a sub-item whose last item holds only two empty paragraphs, then a paragraph",
+    "- W\n  - P\n    - X\n\n      Y\n\n  After\n",
+    ["X", "Y"],
+    "* W\n\n  * P\n    * []()\n\n      []()\n\n  After\n",
+    inOneItem([
+      paragraphOf("W"),
+      {
+        type: "bullet_list",
+        content: [
+          {
+            type: "list_item",
+            content: [
+              paragraphOf("P"),
+              { type: "bullet_list", content: [{ type: "list_item", content: twoEmpty }] },
+            ],
+          },
+        ],
+      },
+      paragraphOf("After"),
+    ]),
+    undefined,
+  ],
+] as const)
+  emptyLinkRows.push({
+    state: `an empty run's join: ${name}, tight`,
+    seed,
+    make: (editor) => {
+      for (const [index, word] of words.entries())
+        deleteWord(word, index === words.length - 1)(editor);
+    },
+    written,
+    read,
+    ...(blocks === undefined ? {} : { blocks: [...blocks] }),
+  });
+
 /** Every item of `items`, each before its sub-items, without them. */
 function everyItem(items: readonly Item[]): Omit<Item, "items">[] {
   return items.flatMap(({ items: sub, ...item }) => [item, ...everyItem(sub)]);
@@ -1676,6 +1949,13 @@ for (const [state, seed, make, written] of [
     "*\n  ```\n  c\n  ```\n",
   ],
   ["an emptied checked task before a list", "- [x] X\n  - c\n", deleteWord("X", true), "* * c\n"],
+  ["an emptied task before a quote", "- [ ] X\n  > q\n", deleteWord("X", true), "*\n  > q\n"],
+  [
+    "an emptied checked task before a table",
+    "- [x] X\n\n  | a |\n  | - |\n  | b |\n",
+    deleteWord("X", true),
+    "*\n  | a |\n  | - |\n  | b |\n",
+  ],
   [
     "a task with words before a paragraph",
     "- [ ] P\n\n  After\n",

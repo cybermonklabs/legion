@@ -76,11 +76,11 @@ func taskCheckbox(item *ast.ListItem) *extensionast.TaskCheckBox {
 // is set (Parse sets it from `- [ ]` and `- [x]`, and leaves it nil for a plain item) and whose
 // box its rendering writes: the renderer writes an item whose first paragraph is empty, or holds
 // hard breaks alone, as a plain item (render.go, opensWithEmptyParagraph), so a blank checkbox a
-// browser has just added is not a task until it has words, nor is a task emptied of its words above
-// a block other than a paragraph, and the count of a live tree equals the count of the markdown its
-// version stores. A task emptied above a paragraph keeps its box before the empty link its first
-// paragraph is written as (writesEmptyFirstParagraph), so it counts. Code is never a list, so
-// nothing inside a code block counts.
+// browser has just added is not a task until it has words, nor is a task emptied of its words right
+// above a block other than a paragraph, and the count of a live tree equals the count of the
+// markdown its version stores. A task emptied above a paragraph, empty or not, keeps its box before
+// the empty link its first paragraph is written as (writesEmptyFirstParagraph), so it counts. Code
+// is never a list, so nothing inside a code block counts.
 func CountTasks(doc *Node) TaskProgress {
 	var progress TaskProgress
 	Walk(doc, func(node *Node) bool {

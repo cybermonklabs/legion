@@ -564,29 +564,66 @@ func TestASplicesEmptyHalfBeforeAParagraphInAnItemGoes(t *testing.T) {
 	}
 }
 
-// An item whose leading run holds two paragraphs written as nothing, empty or of hard breaks alone,
-// before After is stored as every writer writes it, each paragraph of the run as an empty link,
-// and the write's checks take it holding every one of them: a whole document's write
-// (ParseForWrite), an edit's stored text (SettleDerived, RefuseMisreadStored) and an accept's
-// settlement (AgreeWithReadBack), which keeps each paragraph the item holds under a block id.
+// An item whose first paragraph is written as nothing, empty or of hard breaks alone, and whose
+// second block is a paragraph, empty or not, is stored as every writer writes it: each paragraph
+// of the leading run as an empty link, a task's box before the first, and the block after the run,
+// of any kind, after a blank line. The write's checks take it holding every block and its box: a
+// whole document's write (ParseForWrite, RefuseMisreadDocument), an edit's stored text
+// (SettleDerived, RefuseMisreadStored) and an accept's settlement (AgreeWithReadBack), which keeps
+// each paragraph the item holds under a block id.
 func TestALeadingRunOfEmptyParagraphsIsStoredWhole(t *testing.T) {
 	t.Parallel()
-	hardBreak := &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}
+	empty := func() *Node { return paragraph("") }
+	hardBreak := func() *Node {
+		return &Node{Type: "paragraph", Children: []*Node{{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}}}
+	}
+	code := func() *Node {
+		return &Node{Type: "code_block", Attrs: Attrs{Core: CodeBlockAttrs{Language: Null[string]()}}, Children: []*Node{{Type: "text", Text: "c"}}}
+	}
+	table := func() *Node {
+		cell := func(kind, text string) *Node {
+			return &Node{Type: kind, Attrs: Attrs{Core: TableCellAttrs{Alignment: Null[string](), Colspan: Some(float64(1)), Rowspan: Some(float64(1)), Colwidth: Null[[]float64]()}}, Children: []*Node{paragraph(text)}}
+		}
+		return &Node{Type: "table", Children: []*Node{
+			{Type: "table_header_row", Children: []*Node{cell("table_header", "a")}},
+			{Type: "table_row", Children: []*Node{cell("table_cell", "b")}},
+		}}
+	}
 	for _, row := range []struct {
-		name  string
-		first func() *Node
+		name, box string
+		checked   any
+		first     func() *Node
+		// seed and written are the item's lines after its two paragraphs, before the edit and as
+		// Render writes them.
+		seed, written string
+		after         func() *Node
 	}{
-		{"two empty paragraphs", func() *Node { return paragraph("") }},
-		{"a paragraph of a hard break and an empty one", func() *Node { return &Node{Type: "paragraph", Children: []*Node{hardBreak}} }},
+		{"two empty paragraphs before After", "", nil, empty, "\n  After\n", "\n  After\n", func() *Node { return paragraph("After") }},
+		{"a paragraph of a hard break and an empty one before After", "", nil, hardBreak, "\n  After\n", "\n  After\n", func() *Node { return paragraph("After") }},
+		{"only two empty paragraphs", "", nil, empty, "", "", nil},
+		{"a checked task's only two empty paragraphs", "[x] ", true, empty, "", "", nil},
+		{"an unchecked task's two empty paragraphs before a code block", "[ ] ", false, empty, "\n  ```\n  c\n  ```\n", "\n  ```\n  c\n  ```\n", code},
+		{"a checked task's two empty paragraphs before a quote", "[x] ", true, empty, "\n  > q\n", "\n  > q\n", func() *Node { return &Node{Type: "blockquote", Children: []*Node{paragraph("q")}} }},
+		{"a checked task's two empty paragraphs before a table", "[x] ", true, empty, "\n  | a |\n  | - |\n  | b |\n", "\n  | a |\n  | --- |\n  | b |\n", table},
+		{"a checked task's two empty paragraphs before a list", "[x] ", true, hardBreak, "\n  - c\n", "\n  - c\n", func() *Node { return bulletList(false, listItem(false, paragraph("c"))) }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			want := &Node{Type: "doc", Children: []*Node{bulletList(false, listItem(true, paragraph(""), paragraph(""), paragraph("After")))}}
-			doc := &Node{Type: "doc", Children: []*Node{bulletList(false, listItem(false, row.first(), paragraph(""), paragraph("After")))}}
+			children := func(first *Node) []*Node {
+				blocks := []*Node{first, paragraph("")}
+				if row.after != nil {
+					blocks = append(blocks, row.after())
+				}
+				return blocks
+			}
+			want := &Node{Type: "doc", Children: []*Node{bulletList(false, taskItem(row.checked, children(paragraph(""))...))}}
+			bytes := "- " + row.box + "[]()\n\n  []()\n" + row.written
+
+			doc := &Node{Type: "doc", Children: []*Node{bulletList(false, taskItem(row.checked, children(row.first())...))}}
 			EnsureBlockIDs(doc)
 			markdown := mustRender(t, doc)
-			if markdown != "- []()\n\n  []()\n\n  After\n" {
-				t.Errorf("Render = %q, want %q", markdown, "- []()\n\n  []()\n\n  After\n")
+			if markdown != bytes {
+				t.Errorf("Render = %q, want %q", markdown, bytes)
 			}
 			read, err := ParseForWrite(markdown, nil)
 			if err != nil {
@@ -597,7 +634,7 @@ func TestALeadingRunOfEmptyParagraphsIsStoredWhole(t *testing.T) {
 				t.Errorf("RefuseMisreadDocument: %v", err)
 			}
 
-			before, err := Parse("- Gone\n\n  Y\n\n  After\n")
+			before, err := Parse("- " + row.box + "Gone\n\n  Y\n" + row.seed)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -608,6 +645,9 @@ func TestALeadingRunOfEmptyParagraphsIsStoredWhole(t *testing.T) {
 			item.Children[1].Children = nil
 			settled := SettleDerived(before, edited, nil)
 			stored := mustRender(t, settled)
+			if stored != bytes {
+				t.Errorf("the edit's stored text is %q, want %q", stored, bytes)
+			}
 			verdict, err := RefuseMisreadStored(before, mustRender(t, before), settled, stored)
 			if err != nil || verdict.Refusal != nil {
 				t.Fatalf("the edit's stored text %q was refused: %v, %v", stored, verdict.Refusal, err)
@@ -620,11 +660,11 @@ func TestALeadingRunOfEmptyParagraphsIsStoredWhole(t *testing.T) {
 
 			for _, halves := range []bool{false, true} {
 				agreed := AgreeWithReadBack(before, edited, 0, 0, halves)
-				if got := len(agreed.Children[0].Children[0].Children); got != 3 {
-					t.Errorf("AgreeWithReadBack with halves %v leaves the item %d blocks, want its 3", halves, got)
+				if got, held := len(agreed.Children[0].Children[0].Children), len(item.Children); got != held {
+					t.Errorf("AgreeWithReadBack with halves %v leaves the item %d blocks, want its %d", halves, got, held)
 				}
-				if rendered := mustRender(t, agreed); rendered != "- []()\n\n  []()\n\n  After\n" {
-					t.Errorf("AgreeWithReadBack with halves %v renders as %q", halves, rendered)
+				if rendered := mustRender(t, agreed); rendered != bytes {
+					t.Errorf("AgreeWithReadBack with halves %v renders as %q, want %q", halves, rendered, bytes)
 				}
 			}
 		})

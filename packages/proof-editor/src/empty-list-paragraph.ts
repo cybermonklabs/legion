@@ -46,19 +46,15 @@ function opensWithEmptyParagraph(item: ProseMirrorNode): boolean {
   return isEmptyParagraph(item.firstChild);
 }
 
-/** Whether `item` opens with a paragraph written as nothing (`isEmptyParagraph`), and the first
- *  child after its leading run of such paragraphs is a paragraph that holds a node other than a
- *  hard break. Written as nothing, the first paragraph would leave the marker alone on its line,
- *  and both readers read `*\n  y` as an item that opens with `y`, so `sublistOnMarkerLineSchema`
- *  writes it as an empty link (`writeKeepingEmptyFirstParagraph`).
+/** Whether `item` opens with a paragraph written as nothing (`isEmptyParagraph`) and its second
+ *  child is a paragraph, empty or not. Written as nothing, the first paragraph would leave the
+ *  marker alone on its line: both readers read `*\n  y` as an item that opens with `y`, and an
+ *  empty paragraph after it reads back as no paragraph. So `sublistOnMarkerLineSchema` writes each
+ *  paragraph of the item's leading run of such paragraphs as an empty link
+ *  (`writeKeepingEmptyFirstParagraph`).
  *  It copies `writesEmptyFirstParagraph` in the Go renderer (render.go). */
 function keepsEmptyFirstParagraph(item: ProseMirrorNode): boolean {
-  if (!opensWithEmptyParagraph(item)) return false;
-  for (let index = 1; index < item.childCount; index++) {
-    const child = item.child(index);
-    if (!isEmptyParagraph(child)) return child.type.name === "paragraph";
-  }
-  return false;
+  return opensWithEmptyParagraph(item) && item.maybeChild(1)?.type.name === "paragraph";
 }
 
 /** Whether a node of type `name` is a bullet list or an ordered list. */
@@ -79,12 +75,12 @@ function withoutEmptyParagraph(item: ProseMirrorNode): ProseMirrorNode {
   return item.attrs.checked == null ? item.copy(content) : asPlainItem(item, content);
 }
 
-/** Whether `item` is a task that holds another block after a first paragraph written as nothing,
- *  where that block is no paragraph that `keepsEmptyFirstParagraph` writes after an empty link:
- *  the shape a task takes when its words are deleted, and the shape Tab makes when it moves an
- *  item into such a task. A first paragraph of hard breaks alone is one, which the item's runner
- *  empties (`withFirstParagraphEmptied`). A task that `keepsEmptyFirstParagraph` takes writes its
- *  box before the link, so it keeps its checked state. */
+/** Whether `item` is a task that holds a block other than a paragraph right after a first
+ *  paragraph written as nothing: the shape a task takes when its words are deleted, and the shape
+ *  Tab makes when it moves an item into such a task. A first paragraph of hard breaks alone is
+ *  one, which the item's runner empties (`withFirstParagraphEmptied`). A task whose second child
+ *  is a paragraph (`keepsEmptyFirstParagraph`) writes its box before an empty link, so it keeps its
+ *  checked state. */
 function isEmptiedTaskBeforeBlock(item: ProseMirrorNode): boolean {
   return (
     item.attrs.checked != null &&
@@ -138,8 +134,8 @@ function isEmptiedTaskBeforeBlock(item: ProseMirrorNode): boolean {
  * (`opensListRightAfterTable`).
  * This writer writes a heading and such a sublist on the marker's line, and the block of a spread
  * first sub-item under an item's words (`withSpreadSubItemsOnMarkerLine`).
- * Before a paragraph that holds more than hard breaks, an empty first paragraph is written as an
- * empty link (`keepsEmptyFirstParagraph`).
+ * Before a paragraph, empty or not, an empty first paragraph is written as an empty link
+ * (`keepsEmptyFirstParagraph`).
  * Before any other block, such as a code block or a footnote definition, an empty first paragraph
  * keeps a bare marker line, with the block on the line after it: `nonInterruptingSublistJoin`
  * writes no blank line between them, and a blank line before the marker when the item opens a
@@ -168,7 +164,7 @@ function writesSecondBlockOnMarkerLine(item: ProseMirrorNode): boolean {
  * The Go renderer's `firstLineHoldsMarkersAlone` (render.go) takes such an item only where its
  * empty paragraph stands alone or before a list: Go writes an empty link before a paragraph, and
  * every other block after an empty first paragraph on the marker's line, where this writer leaves
- * the marker alone on its line before any block but a heading or such a paragraph.
+ * the marker alone on its line before any block but a heading or a paragraph.
  * The two functions call each other one list level deeper each time, so the document's depth
  * bounds them.
  */
@@ -302,8 +298,9 @@ function withSpreadSubItemsOnMarkerLine(item: ProseMirrorNode): ProseMirrorNode 
  * it as the task's box.
  * Both readers read `[]()` as a paragraph that holds nothing: the link has no words for the editor
  * to mark.
- * remark's default join writes one blank line between each two of those paragraphs and between
- * the last and the next one, which keeps them apart: `* []()\n  y` reads back as one paragraph.
+ * remark's default join writes one blank line between each two of those paragraphs and before the
+ * block after them, where one follows, which keeps them apart: `* []()\n  y` reads back as one
+ * paragraph.
  * That blank line makes both readers read the item spread, so it is written spread whatever its
  * own `spread`: remark then joins its later blocks as a spread item's, as a second writing of the
  * reading joins them, and that writing gives the same bytes.
@@ -409,10 +406,12 @@ function isEmptyMdastParagraph(
 
 /**
  * Whether `block`, a list, a list item, a quote or a footnote definition, ends in a paragraph that
- * holds text, directly or in a list, a quote or a definition it ends in: a line of text right after
- * it would be a lazy line of that paragraph, since a definition's indentation does not close it in
- * either reader. A quote that ends in a definition is not one, so its writing stays main's.
- * It copies `blockEndsInParagraph` in the Go renderer (render_list_spacing.go).
+ * holds text or the empty link of an item's leading run (`isEmptyLinkParagraph`), directly or in a
+ * list, a quote or a definition it ends in: a line of text right after it would be a lazy line of
+ * that paragraph, since a definition's indentation does not close it in either reader. A quote that
+ * ends in a definition is not one, so its writing stays main's.
+ * It copies `blockEndsInParagraph` in the Go renderer (render_list_spacing.go), and `endsInEmptyRun`
+ * where `endsInParagraph` there calls it.
  */
 function endsInParagraph(block: FlowNode): boolean {
   switch (block.type as string) {
@@ -431,6 +430,39 @@ function endsInParagraph(block: FlowNode): boolean {
     default:
       return false;
   }
+}
+
+/** Whether `node` is a paragraph that holds one link with no words and no address, as
+ *  `writeKeepingEmptyFirstParagraph` hands remark each paragraph of an item's leading run. */
+function isEmptyLinkParagraph(node: FlowNode | undefined): boolean {
+  if (node?.type !== "paragraph" || node.children?.length !== 1) return false;
+  const link = node.children[0];
+  return link.type === "link" && link.url === "" && link.children.length === 0;
+}
+
+/**
+ * Whether `block` is a list whose last item holds only the empty links of its leading run, which
+ * `writeKeepingEmptyFirstParagraph` writes, or ends in a list that does.
+ * It copies `endsInEmptyRun` in the Go renderer (render.go).
+ */
+function endsInEmptyRun(block: FlowNode): boolean {
+  if (block.type !== "list") return false;
+  const last = block.children.at(-1);
+  const end = last?.children.at(-1);
+  if (end === undefined) return false;
+  return last?.children.every(isEmptyLinkParagraph) || endsInEmptyRun(end);
+}
+
+/**
+ * Whether list item `item` holds a list that ends in an empty run (`endsInEmptyRun`) before a
+ * block that cannot open on the line right after it (`opensAfterContainer`).
+ * It copies the third case of `itemSpread` in the Go renderer (render.go).
+ */
+function spreadsAfterEmptyRun(item: Parameters<Join>[2]): boolean {
+  return item.children.some((child, index) => {
+    const next = item.children[index + 1];
+    return next !== undefined && endsInEmptyRun(child) && !opensAfterContainer(next);
+  });
 }
 
 /**
@@ -527,11 +559,10 @@ function continuesTable(block: FlowNode): boolean {
  * writes the block after an empty first paragraph on the marker's line, or a list it cannot
  * write there on the line after the marker with no blank line between them (`list` in
  * packages/envoy/internal/dispatch/pmdoc/render.go).
- * Before a paragraph that holds more than hard breaks, `sublistOnMarkerLineSchema` hands remark
- * the empty first paragraph holding an empty link (`keepsEmptyFirstParagraph`), which is no empty
- * paragraph to this rule, in an item it writes spread, so remark's default writes one blank line
- * between the two paragraphs and joins the item's later blocks as a spread item's: `* []()\n\n  y`,
- * as Go writes it.
+ * Before a paragraph, empty or not, `sublistOnMarkerLineSchema` hands remark each paragraph of the
+ * item's leading run of empty paragraphs holding an empty link (`keepsEmptyFirstParagraph`), which
+ * is no empty paragraph to this rule, in an item it writes spread, so remark's default joins those
+ * paragraphs and the item's later blocks as a spread item's: `* []()\n\n  y`, as Go writes it.
  * A task is no exception: `sublistOnMarkerLineSchema` hands remark every task that holds a block
  * after a first paragraph written as nothing as a plain item (`isEmptiedTaskBeforeBlock`), but one
  * it writes with an empty link, whose box stands before that link.
@@ -551,6 +582,12 @@ function continuesTable(block: FlowNode): boolean {
  * It copies that case of `itemBlocks` in the Go renderer (render.go):
  * `!opensAfterBlock(previous, child) && blockEndsInParagraph(previous)`, and
  * `mergesIntoQuote(previous, child)`, from render_list_spacing.go.
+ * A list whose last item holds only the empty links of its leading run (`endsInEmptyRun`) ends in
+ * a paragraph to that rule too: a line of text right after it would continue the last `[]()`.
+ * The blank line written there spreads the item that holds the list in both readers, so such an
+ * item (`spreadsAfterEmptyRun`) takes one blank line between every two of its blocks that no case
+ * here joins otherwise, as a spread item does, and a second writing of its reading gives the same
+ * bytes: `* W\n\n  * []()\n\n    []()\n\n  After`.
  *
  * Between a list that ends in an empty item (`endsInEmptyItem`) and the next block of the item
  * that holds the list, it writes no blank line, before any block.
@@ -609,9 +646,21 @@ function continuesTable(block: FlowNode): boolean {
  */
 export const nonInterruptingSublistJoin: Join = (left, right, parent) => {
   if (parent.type !== "listItem") return;
+  const lines = linesBetweenItemBlocks(left, right, parent);
+  return lines === undefined && spreadsAfterEmptyRun(parent) ? 1 : lines;
+};
+
+/** The blank lines `nonInterruptingSublistJoin` writes between `left` and `right`, two blocks of
+ *  list item `parent`, but for an item `spreadsAfterEmptyRun` takes: none where remark's default
+ *  stands. */
+function linesBetweenItemBlocks(
+  left: FlowNode,
+  right: FlowNode,
+  parent: Parameters<Join>[2]
+): number | undefined {
   if (isEmptyMdastParagraph(left)) {
     if (parent.children[0] === left) return 0;
-    return;
+    return undefined;
   }
   if (left.type === "table" && continuesTable(right)) return 1;
   if (left.type === "blockquote" && right.type === "blockquote") return 1;
@@ -624,7 +673,7 @@ export const nonInterruptingSublistJoin: Join = (left, right, parent) => {
   )
     return 1;
   if (endsInEmptyItem(left)) return 0;
-  if (left.type !== "paragraph" || right.type !== "list") return;
+  if (left.type !== "paragraph" || right.type !== "list") return undefined;
   if (right.ordered && (right.start ?? 1) !== 1) return 1;
   // The first item's first line is a bare marker when it still opens with an empty paragraph.
   // `sublistOnMarkerLineSchema` hands remark an item that writes its heading, its list or its block
@@ -637,4 +686,5 @@ export const nonInterruptingSublistJoin: Join = (left, right, parent) => {
   // marker too, and `sublistOnMarkerLineSchema` hands remark one that holds a block after its
   // empty paragraph as a plain item, but where it writes an empty link.
   if (isEmptyMdastParagraph(opening)) return 1;
-};
+  return undefined;
+}

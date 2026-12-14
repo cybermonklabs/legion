@@ -59,11 +59,11 @@ func TestCountTasksSkipsAnEmptyTaskItem(t *testing.T) {
 	}
 }
 
-// A task item emptied of its words that holds a block other than a paragraph after it renders as a
-// plain item (render.go), so the live tree's count skips it as its stored rendering's does, and
-// counts the tasks it holds. A task emptied before a paragraph keeps its box before the empty link,
-// so it counts, checked or not, its first paragraph empty or of hard breaks alone, which is written
-// as an empty one.
+// A task item emptied of its words that holds a block other than a paragraph right after it renders
+// as a plain item (render.go), so the live tree's count skips it as its stored rendering's does,
+// and counts the tasks it holds. A task emptied before a paragraph, empty or not, keeps its box
+// before the empty link, so it counts, checked or not, its first paragraph empty or of hard breaks
+// alone, which is written as an empty one, whatever block follows its run of empty paragraphs.
 func TestCountTasksCountsATaskEmptiedBeforeAParagraphAndNoOtherEmptiedTask(t *testing.T) {
 	t.Parallel()
 	hardBreak := func() *Node {
@@ -94,6 +94,18 @@ func TestCountTasksCountsATaskEmptiedBeforeAParagraphAndNoOtherEmptiedTask(t *te
 			taskItem(true, &Node{Type: "paragraph", Children: []*Node{hardBreak(), hardBreak()}}, paragraph("more")),
 			taskItem(false, paragraph("S")),
 		)}}, TaskProgress{Done: 1, Total: 2}},
+		{"a checked task's only two empty paragraphs", &Node{Type: "doc", Children: []*Node{bulletList(false,
+			taskItem(true, paragraph(""), paragraph("")),
+			taskItem(false, paragraph("S")),
+		)}}, TaskProgress{Done: 1, Total: 2}},
+		{"an unchecked task's two empty paragraphs before a code block", &Node{Type: "doc", Children: []*Node{bulletList(false,
+			taskItem(false, paragraph(""), paragraph(""), &Node{Type: "code_block", Attrs: Attrs{Core: CodeBlockAttrs{Language: Null[string]()}}, Children: []*Node{{Type: "text", Text: "c"}}}),
+			taskItem(false, paragraph("S")),
+		)}}, TaskProgress{Done: 0, Total: 2}},
+		{"a checked task's two empty paragraphs before a sublist", &Node{Type: "doc", Children: []*Node{bulletList(false,
+			taskItem(true, paragraph(""), paragraph(""), bulletList(false, taskItem(true, paragraph("C")))),
+			taskItem(false, paragraph("S")),
+		)}}, TaskProgress{Done: 2, Total: 3}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()

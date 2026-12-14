@@ -26,15 +26,16 @@ import (
 // the run reads back as written (inlineWithEscapes), so a parser change that moves what a run
 // reads back as moves what the renderer writes of it, and raises this number too.
 //
-// Version 12 writes each paragraph of a list item's leading run of paragraphs that are empty or
-// hold hard breaks alone as an empty link, `[]()`, one blank line between, where the first block
-// after that run is a paragraph (writesEmptyFirstParagraph), and that paragraph after a blank line.
-// Earlier versions wrote those paragraphs as nothing, and both readers read the paragraph after them
-// on the marker's line, or on the line after a marker alone, as the item's first, losing the empty
-// ones; without the blank line the browser editor reads the link and the paragraph as one
-// paragraph. Such an item is written spread whatever its tree holds (itemSpread), since those blank
-// lines spread it in both readers, so a blank line stands before each block after that paragraph as
-// well. A task of that shape keeps its box, checked or not, before the first empty link, which both
+// Version 12 writes a list item whose first paragraph is empty or holds hard breaks alone and whose
+// second block is a paragraph, empty or not (writesEmptyFirstParagraph), with each paragraph of its
+// leading run of such paragraphs as an empty link, `[]()`, one blank line between, and the block
+// after the run after a blank line. Earlier versions wrote those paragraphs as nothing, and both
+// readers read the block after them on the marker's line, or on the line after a marker alone, as
+// the item's first, losing the empty ones; without the blank line the browser editor reads the
+// link and a paragraph after it as one paragraph. Such an item is written spread whatever its tree
+// holds (itemSpread), since those blank lines spread it in both readers, and so is an item holding
+// a list that ends in such a run before a block that a blank line must keep off that last `[]()`.
+// A task of that shape keeps its box, checked or not, before the first empty link, which both
 // readers read back with it.
 // Version 12 also writes, outside a quote, a blank line between a list item's footnote definition
 // that ends in a paragraph, or a list ending in one, and a block of the item that would read as a
@@ -107,9 +108,10 @@ import (
 // space after it. Version 2 was that change alone, on a build without version 3's.
 const RendererVersion = 12
 
-// emptyParagraphLink is how each paragraph of a list item's leading run of empty paragraphs before
-// a paragraph is written (writesEmptyFirstParagraph): an empty link, which both readers read as
-// nothing, so the item reads back opening with every empty paragraph it holds.
+// emptyParagraphLink is how each paragraph of the leading run of a list item that opens with two
+// paragraphs, the first written as nothing, is written (writesEmptyFirstParagraph): an empty link,
+// which both readers read as an empty paragraph, so the item reads back opening with every empty
+// paragraph it holds.
 const emptyParagraphLink = "[]()"
 
 type renderer struct {
@@ -623,8 +625,8 @@ func (r *renderer) block(n *Node, prefix string) {
 // loosenessReadsSpread reports whether goldmark's looseness reads list's and its items' spread as
 // list writes them (parseList): an item is spread exactly where it writes more than one block, an
 // empty paragraph beside other blocks writing nothing but one of an item's leading run written as
-// empty links, and such an item is written spread (itemSpread), and the list only where no item
-// is.
+// empty links, and an item is written spread where itemSpread says, and the list only where no
+// item is.
 func loosenessReadsSpread(list *Node) bool {
 	anySpread := false
 	for _, item := range list.Children {
@@ -637,7 +639,7 @@ func loosenessReadsSpread(list *Node) bool {
 				written++
 			}
 		}
-		spread := listSpread(item).Value() || links
+		spread := itemSpread(item)
 		if spread != (written > 1) {
 			return false
 		}
@@ -710,13 +712,13 @@ func (r *renderer) list(n *Node, prefix string) {
 		}
 		marker := listItemMarker(n.Type == "ordered_list", orderedListNumber(start, index), other)
 		r.writeSyntax(marker)
-		// A task item whose first paragraph is empty before a block other than a paragraph is
-		// written as the plain item, checked or not: the same list with the emptied item's box
+		// A task item whose first paragraph is empty right before a block other than a paragraph
+		// is written as the plain item, checked or not: the same list with the emptied item's box
 		// removed. No form of the marker alone reads back as a task, `- [ ]` reads back as an item
 		// holding the text `[ ]`, and a box before another block on the marker's line would read
-		// back as that block's text. Before a paragraph the empty paragraph is written as an empty
-		// link (writesEmptyFirstParagraph), which a box stands before, so that task keeps its box.
-		// The blocks after it keep their own boxes.
+		// back as that block's text. Before a paragraph, empty or not, the empty paragraph is
+		// written as an empty link (writesEmptyFirstParagraph), which a box stands before, so that
+		// task keeps its box. The blocks after it keep their own boxes.
 		if checked, ok := attrsOf[ListItemAttrs](item.Attrs.Core).Checked.Get(); ok && (!opensWithEmptyParagraph(item) || writesEmptyFirstParagraph(item)) {
 			if checked {
 				r.writeSyntax("[x] ")
@@ -726,20 +728,20 @@ func (r *renderer) list(n *Node, prefix string) {
 			r.checkboxEnd = r.b.Len()
 		}
 		indent := prefix + strings.Repeat(" ", len(marker))
-		// An empty first paragraph before a block of another kind is written as nothing: a blank
-		// line after an empty marker line would end the item, and both parsers read an item that
-		// opens with such a block as holding an empty paragraph first (`- # h`). No parser fills
-		// one in before a paragraph, so there each empty paragraph of the leading run is written
-		// as an empty link, which both read as an empty paragraph, one blank line between, and the
-		// paragraph after a blank line (writesEmptyFirstParagraph, itemBlocks). After an empty
-		// paragraph written as nothing the next block is written on the marker's line, a list
-		// only where that line then holds more than list markers and can interrupt a paragraph
-		// (writesSublistOnMarkerLine). Before any other list the item writes its marker alone
-		// (bare), and the list on the next line at the item's indent, with no blank line between
-		// them even where the item is spread, since an empty marker line and a blank line after it
-		// end the item. A rule on the marker's line is written with the other character from the
-		// marker's, since `- ---` and `* ***` are thematic breaks at the list's level: `***`, and
-		// `---` after `* `.
+		// An empty first paragraph right before a block of another kind is written as nothing: a
+		// blank line after an empty marker line would end the item, and both parsers read an item
+		// that opens with such a block as holding an empty paragraph first (`- # h`). No parser
+		// fills one in before a paragraph, empty or not, so there each empty paragraph of the
+		// leading run is written as an empty link, which both read as an empty paragraph, one
+		// blank line between, and the block after the run after a blank line
+		// (writesEmptyFirstParagraph, itemBlocks). After an empty paragraph written as nothing the
+		// next block is written on the marker's line, a list only where that line then holds more
+		// than list markers and can interrupt a paragraph (writesSublistOnMarkerLine). Before any
+		// other list the item writes its marker alone (bare), and the list on the next line at the
+		// item's indent, with no blank line between them even where the item is spread, since an
+		// empty marker line and a blank line after it end the item. A rule on the marker's line is
+		// written with the other character from the marker's, since `- ---` and `* ***` are
+		// thematic breaks at the list's level: `***`, and `---` after `* `.
 		//
 		// The one exception is the first item of a list on the line right after a table's last
 		// row: goldmark reads the table as a paragraph, which an empty item does not interrupt, so
@@ -797,8 +799,8 @@ func itemWritesOnly(item, block *Node) bool {
 // paragraph written as nothing before another block, which its writer leaves out: both parsers
 // fill an empty paragraph in ahead of a list item's block of another kind, and ahead of a typed
 // block's first block where its schema opens with a paragraph (opensWithAParagraph). A list
-// item's before a paragraph, which no parser fills in, is written as an empty link instead
-// (writesEmptyFirstParagraph).
+// item's before a paragraph, empty or not, which no parser fills in, is written as an empty link
+// instead (writesEmptyFirstParagraph).
 func opensWithUnwrittenParagraph(item *Node) bool {
 	return len(item.Children) > 1 && opensWithEmptyParagraph(item) && !writesEmptyFirstParagraph(item)
 }
@@ -850,23 +852,16 @@ func writtenAsNothing(paragraph *Node) bool {
 	return true
 }
 
-// writesEmptyFirstParagraph reports whether list item item opens with a run of paragraphs written as
-// nothing (writtenAsNothing) and the first block after that run is a paragraph that holds more. No
-// parser fills an empty paragraph in ahead of a paragraph, so the renderer writes each paragraph of
-// the run as an empty link (emptyParagraphLink) and the paragraph after it on lines of its own, one
-// blank line between each two of them; the item then reads back holding every paragraph of the run
-// and every block after it, spread, and a task its box, which list writes before the first link. It
-// is false for every other node, a typed block among them.
+// writesEmptyFirstParagraph reports whether list item item's first block is a paragraph written as
+// nothing (writtenAsNothing) and its second a paragraph, empty or not. No parser fills an empty
+// paragraph in ahead of a paragraph, so the renderer writes each paragraph of the item's leading run
+// of paragraphs written as nothing as an empty link (emptyParagraphLink) on lines of its own, and
+// the block after the run, of any kind, one blank line between each two of them; the item then
+// reads back holding every paragraph of the run and every block after it, spread, and a task its
+// box, which list writes before the first link. It is false for every other node, a typed block
+// among them.
 func writesEmptyFirstParagraph(item *Node) bool {
-	if item.Type != "list_item" || !opensWithEmptyParagraph(item) {
-		return false
-	}
-	for _, child := range item.Children[1:] {
-		if !writtenAsNothing(child) {
-			return child.Type == "paragraph"
-		}
-	}
-	return false
+	return item.Type == "list_item" && len(item.Children) > 1 && writtenAsNothing(item.Children[0]) && item.Children[1].Type == "paragraph"
 }
 
 // leadsEmptyRun reports whether paragraph is one of the paragraphs written as nothing that list item
@@ -884,22 +879,45 @@ func leadsEmptyRun(item, paragraph *Node) bool {
 	return false
 }
 
+// endsInEmptyRun reports whether list's last item ends in a paragraph of its leading run, written
+// as an empty link (writesEmptyFirstParagraph), directly or at the end of a list it ends in: that
+// `[]()` is a line of text, which a line of text after the list would continue.
+func endsInEmptyRun(list *Node) bool {
+	item := list.Children[len(list.Children)-1]
+	end := item.Children[len(item.Children)-1]
+	if isList(end) {
+		return endsInEmptyRun(end)
+	}
+	return writesEmptyFirstParagraph(item) && leadsEmptyRun(item, end)
+}
+
 // opensWithEmptyParagraph reports whether list item item's first paragraph is written as nothing
 // (writtenAsNothing), alone or before other blocks: a task item that does is written as a plain
 // item (list), so it counts as no task (CountTasks), and an edit that leaves one clears its box
-// (emptiedTask), but for one whose first block after that paragraph is a paragraph
+// (emptiedTask), but for one whose second block is a paragraph, empty or not
 // (writesEmptyFirstParagraph), which keeps its box.
 func opensWithEmptyParagraph(item *Node) bool {
 	return len(item.Children) > 0 && writtenAsNothing(item.Children[0])
 }
 
-// itemSpread reports whether list item item is written spread: where its tree holds it spread, and
+// itemSpread reports whether list item item is written spread: where its tree holds it spread;
 // wherever its first paragraph is written as an empty link (writesEmptyFirstParagraph), since the
-// blank line before the paragraph after it spreads the item in both readers whatever the tree
-// holds. Every block of such an item, and of a typed block or footnote definition it holds, is
-// written as a spread item's is, so its reading, spread, is written to the same bytes again.
+// blank line after that link spreads the item in both readers whatever the tree holds; and where
+// it holds a list ending in such a link (endsInEmptyRun) before a block that does not open on the
+// list's next line (opensAfterBlock), which would continue that `[]()` but for the blank line
+// written there, which spreads the item too. Every block of such an item, and of a typed block or
+// footnote definition it holds, is written as a spread item's is, so its reading, spread, is
+// written to the same bytes again.
 func itemSpread(item *Node) bool {
-	return listSpread(item).Value() || writesEmptyFirstParagraph(item)
+	if listSpread(item).Value() || writesEmptyFirstParagraph(item) {
+		return true
+	}
+	for index, child := range item.Children[:max(len(item.Children)-1, 0)] {
+		if isList(child) && endsInEmptyRun(child) && !opensAfterBlock(child, item.Children[index+1]) {
+			return true
+		}
+	}
+	return false
 }
 
 // itemBlocks writes blocks the browser editor's parser reads as a list item's lines - the item's

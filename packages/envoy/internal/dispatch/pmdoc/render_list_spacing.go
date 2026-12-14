@@ -220,11 +220,11 @@ func (r *renderer) quoteEndsAtFence() bool {
 }
 
 // endsInParagraph reports whether list's last item ends in a paragraph holding text, directly or in
-// a list, quote or footnote definition it ends in, which a line of text after the list would
-// continue.
+// a list, quote or footnote definition it ends in, or in an empty link of its leading run
+// (endsInEmptyRun), which a line of text after the list would continue.
 func endsInParagraph(list *Node) bool {
 	last := list.Children[len(list.Children)-1]
-	return blockEndsInParagraph(last.Children[len(last.Children)-1])
+	return blockEndsInParagraph(last.Children[len(last.Children)-1]) || endsInEmptyRun(list)
 }
 
 // blockEndsInParagraph reports whether block ends in a paragraph holding text, directly or in a

@@ -308,6 +308,64 @@ for (const [what, seed] of [
     deleted(["X"], true)
   );
 
+// An item's empty first paragraph before an empty one, which is a paragraph too: a plain item, an
+// emptied task and an emptied checked task, holding nothing after the two or a code block, a quote,
+// a table or a list, each tight and spread. Each keeps its box and every block, unlike a task whose
+// empty first paragraph such a block follows directly (above).
+for (const tight of [true, false]) {
+  for (const [kind, box] of [
+    ["a plain item", ""],
+    ["an emptied task", "[ ] "],
+    ["an emptied checked task", "[x] "],
+  ] as const)
+    for (const [end, after] of [
+      ["nothing", ""],
+      ["a code block", "\n  ```\n  c\n  ```\n"],
+      ["a quote", "\n  > q\n"],
+      ["a table", "\n  | a |\n  | - |\n  | b |\n"],
+      ["a list", "\n  - c\n"],
+    ] as const)
+      add(
+        `an empty paragraph before an empty one: ${kind}, then ${end}, ${tight ? "tight" : "spread"}`,
+        `- ${box}X\n\n  Y\n${after}`,
+        deleted(["X", "Y"], tight)
+      );
+}
+
+// The lines after an item's leading run of empty paragraphs, under the names
+// writers_keep_tree_test.go gives them, tight: a block that cannot interrupt a paragraph right after
+// the run or after a table after it, and a paragraph after a list that ends in such a run, directly
+// or at the end of a list it ends in, which spreads the item holding that list.
+for (const [name, seed, words] of [
+  ["two empty paragraphs then a list starting at 2", "- X\n\n  Y\n\n  2. c\n", ["X", "Y"]],
+  [
+    "two empty paragraphs then a list whose first item is empty",
+    "- X\n\n  Y\n\n  - Z\n  - c\n",
+    ["X", "Y", "Z"],
+  ],
+  [
+    "two empty paragraphs then a level-1 heading holding a hard break between two words",
+    "- X\n\n  Y\n\n  One\\\n  two\n  ===\n",
+    ["X", "Y"],
+  ],
+  [
+    "two empty paragraphs, a table, then a list whose first item is empty",
+    "- X\n\n  Y\n\n  | a |\n  | - |\n  | b |\n\n  - Z\n  - c\n",
+    ["X", "Y", "Z"],
+  ],
+  [
+    "words, then a sublist whose last item holds only two empty paragraphs, then a paragraph",
+    "- W\n  - X\n\n    Y\n\n  After\n",
+    ["X", "Y"],
+  ],
+  [
+    "words, then a sublist ending in a sub-item whose last item holds only two empty paragraphs, then a paragraph",
+    "- W\n  - P\n    - X\n\n      Y\n\n  After\n",
+    ["X", "Y"],
+  ],
+] as const)
+  add(`an empty run's join: ${name}, tight`, seed, deleted(words, true));
+
 // The seeds of cmd/dispatch's two-build witness, under the names writers_keep_tree_test.go gives
 // them: the class in and out of a quote, and around it a list item with words then a paragraph,
 // and a sublist right after words and right after a table, its only item holding words or an
