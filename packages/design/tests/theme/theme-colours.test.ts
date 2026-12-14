@@ -189,17 +189,8 @@ const COLOR_PAIR_TOKENS: Readonly<Record<string, string>> = {
   TEXT_SECONDARY: "ink-secondary",
 };
 
-/** The tint tokens: the translucent shadows and the split button's rule, fixed in both schemes,
- *  in `@theme`. */
-const TINT_TOKENS: readonly TokenRow[] = [
-  ["header-shadow", "rgb(28 25 23 / 0.06)"],
-  ["composer-shadow", "rgb(28 25 23 / 0.07)"],
-  ["margin-shadow", "rgb(28 25 23 / 0.14)"],
-  ["menu-shadow", "rgb(28 25 23 / 0.18)"],
-  ["split-button-rule", "rgb(255 255 255 / 0.35)"],
-  ["contents-shadow", "rgb(0 0 0 / 0.2)"],
-  ["sheet-shadow", "rgb(15 23 42 / 0.08)"],
-];
+/** The tint tokens: the split button's rule, fixed in both schemes, in `@theme`. */
+const TINT_TOKENS: readonly TokenRow[] = [["split-button-rule", "rgb(255 255 255 / 0.35)"]];
 
 // ------------------------------------------------------------------------------------------
 // The baseline exports of the two modules of classes.

@@ -215,6 +215,7 @@ Dispatch's is `packages/dispatch/web/scripts/design-app.ts`, and the consumer's 
   A root that does not exist is read as empty.
 
 - `classModules`: the app's own class modules, read beside the package's `theme/classes.ts` and `theme/shell-classes.ts`.
+  A module's `*_TINTS` exports are the app's tints: the tint tokens its classes name, which no swatch renders.
 
 - `builtDir`: the app's production output, whose `index.html` the built-class and font-hash checks read.
 
