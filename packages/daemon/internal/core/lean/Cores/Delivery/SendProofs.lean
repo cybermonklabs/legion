@@ -12,6 +12,10 @@ state, reachable or not, and every `Limits`.
 
 namespace Delivery
 
+attribute [local simp] St.setState_eq St.setSessions_eq St.setTasks_eq St.setNotices_eq St.setOwed_eq
+  St.setPending_eq St.emit_eq St.emitAwaited_eq St.onSession_eq St.onTask_eq St.onNotice_eq
+  St.onNoticeIdx_eq St.addTask_eq St.removeTask_eq St.removeNotice_eq St.owe_eq
+
 /-- What `Free` reads of a session. -/
 def freeKey (x : Session) : Bool × Bool × Int64 × Int64 × Activity :=
   (x.facts.sendable, x.up, x.launch, x.facts.launch, x.activity)

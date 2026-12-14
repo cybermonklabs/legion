@@ -442,6 +442,36 @@ def St.busy (st : St) (agent task : String) (newer : Bool) : St :=
   let st := st.onSession agent fun x => { x with turnBy := if x.turnBy == task then "" else x.turnBy }
   if newer then st.onSession agent (fun x => { x with activity := ActivityTurn }) else st
 
+/-- A busy, refused or lost answer to the prompt of `u`: the state, and whether the task went. -/
+def St.answerRejected (st : St) (u : Task) (ev : PromptAnswer) (newer : Bool) : St × Bool :=
+  if ev.outcome == AnswerBusy then
+    let st := st.onTask u.id fun v => { closeInvocation v with phase := TaskQueued }
+    (st.busy u.agent u.id newer, false)
+  else if ev.outcome == AnswerRefused then
+    let st := st.onTask u.id fun v => { closeInvocation v with phase := TaskQueued }
+    let (st, dropped) := st.dropWithdrawn u.id
+    if dropped then (st, true) else (st.chargePrompt u.agent, false)
+  else if ev.outcome == AnswerLost then
+    let st := st.onTask u.id fun v => { v with phase := TaskQueued }
+    if newer || ev.obs == (default : Obs) then
+      (st.onSession u.agent fun x => { x with activity := ActivityUnknown }, false)
+    else (st, false)
+  else (st, false)
+
+/-- The answer to the prompt of `u`, once its effect is cleared and its observation read. -/
+def St.answerOutcome (st : St) (u : Task) (ev : PromptAnswer) (newer : Bool) : St :=
+  let now := st.s.now
+  if ev.outcome == AnswerAccepted then
+    let st := st.onTask u.id fun v => { v with inv := { v.inv with accepted := true } }
+    if u.phase != TaskPrompting then st
+    else if u.inv.sawStart then
+      let st := st.onTask u.id fun v => { v with phase := TaskRunning, deadline := now + st.l.resultBound }
+      st.confirm u.id
+    else st.onTask u.id fun v => { v with phase := TaskAccepted, deadline := now + st.l.turnBound }
+  else
+    let r := st.answerRejected u ev newer
+    if r.2 then r.1 else (r.1.dropWithdrawn u.id).1
+
 def St.promptAnswer (st : St) (ev : PromptAnswer) : St :=
   let (st, took) := st.takePending ev.effect
   if !took then st else
@@ -450,30 +480,7 @@ def St.promptAnswer (st : St) (ev : PromptAnswer) : St :=
   | some u =>
     let st := st.onTask u.id fun v => { v with effect := 0 }
     let (st, newer) := st.observe u.agent ev.obs
-    let now := st.s.now
-    if ev.outcome == AnswerAccepted then
-      let st := st.onTask u.id fun v => { v with inv := { v.inv with accepted := true } }
-      if u.phase != TaskPrompting then st
-      else if u.inv.sawStart then
-        let st := st.onTask u.id fun v => { v with phase := TaskRunning, deadline := now + st.l.resultBound }
-        st.confirm u.id
-      else st.onTask u.id fun v => { v with phase := TaskAccepted, deadline := now + st.l.turnBound }
-    else
-      let (st, stop) :=
-        if ev.outcome == AnswerBusy then
-          let st := st.onTask u.id fun v => { closeInvocation v with phase := TaskQueued }
-          (st.busy u.agent u.id newer, false)
-        else if ev.outcome == AnswerRefused then
-          let st := st.onTask u.id fun v => { closeInvocation v with phase := TaskQueued }
-          let (st, dropped) := st.dropWithdrawn u.id
-          if dropped then (st, true) else (st.chargePrompt u.agent, false)
-        else if ev.outcome == AnswerLost then
-          let st := st.onTask u.id fun v => { v with phase := TaskQueued }
-          if newer || ev.obs == (default : Obs) then
-            (st.onSession u.agent fun x => { x with activity := ActivityUnknown }, false)
-          else (st, false)
-        else (st, false)
-      if stop then st else (st.dropWithdrawn u.id).1
+    st.answerOutcome u ev newer
 
 inductive ErrorClass | clears | fails
   deriving DecidableEq
@@ -506,6 +513,43 @@ def St.requeueOrDrop (st : St) (id : String) : St :=
   let (st, dropped) := st.dropWithdrawn id
   if dropped then st else st.requeued id
 
+/-- A result that a turn ran with a provider's error: the task waits out its retry ladder. -/
+def St.resultError (st : St) (u : Task) (ev : PromptResult) (cls : ResultClass) (now : Core.Time) : St :=
+  match st.taskOfID u.id with
+  | none => st
+  | some v =>
+    let errors := v.providerErrors + 1
+    let note := ev.code ++ ":" ++ toString ev.httpStatus
+    let st := st.onTask v.id fun w => { closeInvocation w with
+      phase := TaskQueued, providerErrors := errors, sendAt := now + ladder st.l errors,
+      note := note }
+    let st := if cls == ResultClass.fails then
+        st.emit (failEffect ⟨v.agent, ev.launch, "provider_error"⟩)
+      else st
+    st.requeueOrDrop v.id
+
+/-- The result of the prompt of `u` by its class, once its effect is cleared and its observation
+read. -/
+def St.resultOutcome (st : St) (u : Task) (ev : PromptResult) (newer : Bool) : St :=
+  let now := st.s.now
+  match resultClass ev with
+  | ResultClass.ran =>
+    let st := st.confirm u.id
+    match st.taskOfID u.id with
+    | none => st
+    | some v =>
+      let st := st.emit (taskEndedEffect ⟨v.agent, v.id, v.inv.id, ev.completed, v.assignment⟩)
+      st.removeTask v.id
+  | ResultClass.busy =>
+    let st := st.onTask u.id fun v => { closeInvocation v with phase := TaskQueued }
+    let st := st.busy u.agent u.id newer
+    st.requeueOrDrop u.id
+  | ResultClass.noTurn =>
+    let st := st.onTask u.id fun v => { closeInvocation v with phase := TaskQueued }
+    let (st, dropped) := st.dropWithdrawn u.id
+    if dropped then st else (st.chargePrompt u.agent).requeueOrDrop u.id
+  | cls => (st.confirm u.id).resultError u ev cls now
+
 def St.promptResult (st : St) (ev : PromptResult) : St :=
   match st.taskOfID ev.task with
   | none => st
@@ -516,37 +560,7 @@ def St.promptResult (st : St) (ev : PromptResult) : St :=
     let st := st.onSession u.agent fun x => { x with turnBy := if x.turnBy == u.id then "" else x.turnBy }
     let (st, newer) :=
       if (st.sess u.agent).launch == ev.launch then st.observe u.agent ev.obs else (st, false)
-    let now := st.s.now
-    match resultClass ev with
-    | ResultClass.ran =>
-      let st := st.confirm u.id
-      match st.taskOfID u.id with
-      | none => st
-      | some v =>
-        let st := st.emit (taskEndedEffect ⟨v.agent, v.id, v.inv.id, ev.completed, v.assignment⟩)
-        st.removeTask v.id
-    | ResultClass.busy =>
-      let st := st.onTask u.id fun v => { closeInvocation v with phase := TaskQueued }
-      let st := st.busy u.agent u.id newer
-      st.requeueOrDrop u.id
-    | ResultClass.noTurn =>
-      let st := st.onTask u.id fun v => { closeInvocation v with phase := TaskQueued }
-      let (st, dropped) := st.dropWithdrawn u.id
-      if dropped then st else (st.chargePrompt u.agent).requeueOrDrop u.id
-    | cls =>
-      let st := st.confirm u.id
-      match st.taskOfID u.id with
-      | none => st
-      | some v =>
-        let errors := v.providerErrors + 1
-        let note := ev.code ++ ":" ++ toString ev.httpStatus
-        let st := st.onTask v.id fun w => { closeInvocation w with
-          phase := TaskQueued, providerErrors := errors, sendAt := now + ladder st.l errors,
-          note := note }
-        let st := if cls == ResultClass.fails then
-            st.emit (failEffect ⟨v.agent, ev.launch, "provider_error"⟩)
-          else st
-        st.requeueOrDrop v.id
+    st.resultOutcome u ev newer
 
 def St.lateRefusal (st : St) (ev : LateRefusal) : St :=
   match st.taskOfID ev.task with
