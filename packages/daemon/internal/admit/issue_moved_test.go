@@ -108,7 +108,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 	// change below so that this one write is the only thing that could have marked the movement.
 	now = at(3)
 	applyMovement(t, pool, admission, engine, "api", "tester-handoff", intake.HandoffComplete{Issue: movedIssue,
-		Role: claim.RoleTester, Generation: 1, HandoffRecord: "handoff-test"})
+		Role: claim.RoleTester, Claim: roleToken(t, movedIssue, claim.RoleTester), Generation: 1, HandoffRecord: "handoff-test"})
 	if got := issue(t, pool, movedIssue).Phase; got != phase.Testing {
 		t.Fatalf("%s stands in %s after the tester's handoff, want testing still: the fact must record a handoff and move nothing else", movedIssue, got)
 	}
@@ -142,7 +142,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 	// issue on to testing.
 	now = at(6)
 	applyMovement(t, pool, admission, engine, "api", "implementer-handoff", intake.HandoffComplete{Issue: movedIssue,
-		Role: claim.RoleImplementer, Generation: 1, Commit: "c1", HandoffRecord: "handoff-implement", Summary: "written"})
+		Role: claim.RoleImplementer, Claim: roleToken(t, movedIssue, claim.RoleImplementer), Generation: 1, Commit: "c1", HandoffRecord: "handoff-implement", Summary: "written"})
 	if got := issue(t, pool, movedIssue).Phase; got != phase.Testing {
 		t.Fatalf("%s stands in %s after the implementer's completion, want testing: the completion must be the one that ends a phase", movedIssue, got)
 	}

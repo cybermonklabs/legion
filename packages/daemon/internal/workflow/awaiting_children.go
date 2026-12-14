@@ -112,7 +112,7 @@ type childrenHold struct {
 //   - writes the held start — its owner, the stored task of s (TaskScope.taskID), its phase, its
 //     task, its reason naming the open children, the moment the wait began and the keys of those
 //     children, which the return reads for the ones that merged (record.ChildrenWait) — and the
-//     moment of the move, which outlives the wait (record.Issue.ChildrenWaitedAt, leftItsPhase),
+//     moment of the move, which outlives the wait (record.Issue.ChildrenWaitedAt, which the workflow core reads),
 //     through the one writer of the wait (record.Issue.SetChildrenWait);
 //   - writes the status of where the issue's tasks then put it (tasksStanding, derivedStanding):
 //     in_progress for awaiting_children, where the owner waits and no other task runs, and the
@@ -864,14 +864,12 @@ func undeliveredStart(issue record.Issue, at phase.Phase, role claim.Role, owed 
 //   - The start raises a new phase entry (enter, through start), not a resend of the entry the
 //     wait stopped (restart), and marks it as a move back's out of awaiting_children
 //     (record.RunEntry.MovedBack, record.RunEntry.From): the return asks for the
-//     phase's work to be done again now that the children's work is in, so the entry fence
-//     (intake.EntryFence, which the completion route judges and the workflow's handoff again)
+//     phase's work to be done again now that the children's work is in, so the workflow core
 //     refuses a completion of an entry from before the wait whatever head it names, the head the
-//     record holds among them (HANDOFF_STALE_ENTRY), and leftItsPhase refuses one of a phase the
-//     issue has left. The starting role's handoff is cleared, as a transition clears it
-//     (clearHandoff).
+//     record holds among them (HANDOFF_STALE_ENTRY), and one of a phase the issue has left. The
+//     starting role's handoff is cleared, as a transition clears it (clearHandoff).
 //   - The held start goes with the wait, its owner with it (record.Issue.ChildrenWait), and the
-//     moment of the last wait stays (record.Issue.ChildrenWaitedAt), which leftItsPhase reads
+//     moment of the last wait stays (record.Issue.ChildrenWaitedAt), which the workflow core reads
 //     after the return.
 //   - The return sends the issue's one held start to its owner alone, the task the wait names
 //     (record.ChildrenWait.Owner, ownerStart), on that task's own canonical place, role, claim and
