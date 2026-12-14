@@ -760,7 +760,7 @@ func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testi
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3, Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
 	const key, artifact = "LEGION-4001", "4f2a9c1e-8b3d-4e7f-9a60-2c5d8e1b7f34"
-	until, approved := fixedNow.Add(time.Hour), 1
+	until := fixedNow.Add(time.Hour)
 	putIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: "lingering", Tree: key, Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", LingerUntil: &until, LastDispatchSeq: 1})
 	const child = "LEGION-2"
 	parent := key
@@ -768,9 +768,6 @@ func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testi
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
 		ctx := context.Background()
-		if err := records.PutGate(ctx, tx, record.DesignGate{Issue: key, ArtifactID: artifact, LatestVersion: 1, ApprovedVersion: &approved}); err != nil {
-			t.Fatalf("seed gate: %v", err)
-		}
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestMerged, Issue: key, Repo: "acme/widgets", Number: 86, Branch: "legion/" + key, HeadSHA: "merged", CheckedHead: "merged", Failing: []string{}}); err != nil {
 			t.Fatalf("seed pull request: %v", err)
 		}
@@ -792,9 +789,6 @@ func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testi
 		if pr, err := records.PullRequestOnBranch(context.Background(), tx, key, claim.IssueBranch(key)); err != nil || pr != nil {
 			t.Fatalf("generation 2 pull request = %#v, %v; want none", pr, err)
 		}
-		if gates, err := records.GatesOf(context.Background(), tx, key); err != nil || len(gates) != 0 {
-			t.Fatalf("generation 2 gates = %#v, %v; want none until its architect registers", gates, err)
-		}
 		rows, err := records.Phases(context.Background(), tx, key)
 		if err != nil {
 			t.Fatalf("read phases: %v", err)
@@ -813,7 +807,7 @@ func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testi
 		id   string
 		fact intake.Fact
 	}{
-		{id: "gen2-register", fact: intake.GateRegistered{Issue: key, ArtifactID: artifact, Version: 1}},
+		{id: "gen2-plan-given", fact: intake.PlanGiven{Issue: key, Generation: 2}},
 		{id: "gen2-approved", fact: intake.DispatchArtifact{Key: key, ArtifactID: artifact, Kind: intake.DispatchArtifactApproved, Version: 1, Actor: alice}},
 		{id: "gen2-plan", fact: intake.HandoffComplete{Generation: 2, Issue: key, Role: claim.RolePlanner, Claim: roleToken(t, key, claim.RolePlanner), Summary: "planned", HandoffRecord: "gen2-plan", HandoffVersion: 1}},
 		{id: "gen2-implement", fact: intake.HandoffComplete{Generation: 2, Issue: key, Role: claim.RoleImplementer, Claim: roleToken(t, key, claim.RoleImplementer), Summary: "implemented", Commit: "gen2-handoff", HandoffRecord: "gen2-implement", HandoffVersion: 4}},
@@ -861,7 +855,6 @@ func TestAReopenedChildReentersALiveTreeAndIsAnOrphanRootOfALingeringOne(t *test
 			admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3, Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
 			const root, child, artifact = "LEGION-1", "LEGION-2", "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26"
-			approved := 1
 			seedSlotted(t, pool, root, "A")
 			parent := root
 			inTx(t, pool, func(tx pgx.Tx) {
@@ -880,7 +873,7 @@ func TestAReopenedChildReentersALiveTreeAndIsAnOrphanRootOfALingeringOne(t *test
 				}
 				for _, put := range []error{
 					seedPut(ctx, tx, records, *rootIssue),
-					records.PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: artifact, LatestVersion: 1, ApprovedVersion: &approved}),
+					seedDesignIn(ctx, tx, t, root),
 					seedPut(ctx, tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: "child", Parent: &parent, Phase: phase.Done, Generation: 1, Status: "done", Rank: "B", LastDispatchSeq: 2}),
 					records.PutPhase(ctx, tx, record.PhaseRow{Issue: child, Role: claim.RoleImplementer, Claim: "child-implementer", HandoffCommit: "child-check", LastHandoff: "child-check", Rounds: 1}),
 				} {
@@ -1038,9 +1031,6 @@ func TestReadmissionClearsTheGenerationOfEveryIssueOfTheTree(t *testing.T) {
 	putIssue(t, pool, record.Issue{Key: "LEGION-CHILD", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: "child", Tree: "LEGION-LINGER", Parent: record.ParentOf("LEGION-LINGER"), Phase: phase.Done, Generation: 3, Status: "done", Rank: "B"})
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
-		if err := records.PutGate(context.Background(), tx, record.DesignGate{Issue: "LEGION-CHILD", ArtifactID: "artifact-child", LatestVersion: 2}); err != nil {
-			t.Fatalf("seed the child's gate: %v", err)
-		}
 		// What the child's holders took of the old generation's gate goes with that gate.
 		if err := records.RaiseTold(context.Background(), tx, "LEGION-CHILD", record.AudienceHolder, "",
 			[]record.NewsItem{{Step: record.DesignStepSpec, To: 2}}, fixedNow); err != nil {

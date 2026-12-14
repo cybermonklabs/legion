@@ -130,8 +130,7 @@ func shapeRoot(t *testing.T, pool *pgxpool.Pool, root string, priority record.Pr
 		Title: root, Tree: root, Phase: phase.Accepting, Generation: 1, Status: "needs_review", DispatchStatus: "needs_review", Rank: "B",
 		HandedOver: true, Priority: priority})
 	seedLifecycleForProject(t, pool, shapeProject, root)
-	seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: "artifact-" + root, LatestVersion: 1, ApprovedVersion: new(1),
-		ApprovedMark: record.EventMark{Seq: 4, At: fixedNow.Add(-time.Hour)}})
+	seedDesign(t, pool, root, fixedNow.Add(-time.Hour))
 }
 
 // shapeMember records key under root's tree in shapeProject, at admitted, standing at status as

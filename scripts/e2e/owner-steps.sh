@@ -33,9 +33,9 @@
 #     The same check then fails, naming its issue_plans rows as [].
 #   - control-refused: a plan whose task a names `implementer checker` is refused 409 PLAN_REFUSED
 #     with the reason that no deployment and no plan defines the role checker, naming task a;
-#   - control-no-plan-rows: the fourth issue is given the plan `implementer reviewer`, and its task
-#     and step rows are deleted before its first step, its issue_plans row kept; it starts a
-#     planner, and the check of walk-implementer-reviewer fails on it;
+#   - control-no-plan-rows: the fourth issue is given, through register_plan, a plan whose one task
+#     names no steps, so it walks today's line from its planner; the check of
+#     walk-implementer-reviewer fails on it, naming planning as its first step;
 #   - control-tester-first: register_plan of `tester implementer` on the fifth issue is refused 409
 #     PLAN_REFUSED with the one reason that step 1 names the tester and no step before it the
 #     implementer whose pull request it reads, naming task a, and records nothing;

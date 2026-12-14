@@ -92,14 +92,11 @@ func TestOneFactStartsTheChildOfTheTreeWhoseGateIsOpenAndLeavesTheOtherHeld(t *t
 			Status: "todo", Rank: root + "-B", LastDispatchSeq: 1})
 		seedMirror(t, pool, child, "todo")
 	}
-	approved := 2
 	inTx(t, pool, func(tx pgx.Tx) {
-		records := record.NewStore()
-		if err := records.PutGate(context.Background(), tx, record.DesignGate{Issue: open, ArtifactID: "spec-open", LatestVersion: 2, ApprovedVersion: &approved}); err != nil {
-			t.Fatalf("put the open gate: %v", err)
-		}
-		if err := records.PutGate(context.Background(), tx, record.DesignGate{Issue: closed, ArtifactID: "spec-closed", LatestVersion: 3, ApprovedVersion: &approved}); err != nil {
-			t.Fatalf("put the closed gate: %v", err)
+		for _, root := range []string{open, closed} {
+			if err := seedDesignIn(context.Background(), t, tx, root); err != nil {
+				t.Fatalf("give the plan of %s: %v", root, err)
+			}
 		}
 	})
 

@@ -4,9 +4,13 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,27 +22,80 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// boundCatchUpRoots seeds two roots in the order record.Issues reads them (by key): A's
-// question has a person's answer, and B has an answer too, behind an unmirrored gate document.
-// The document read is bindGateRequest's, before B's event window can finish.
-func (r *busRig) boundCatchUpRoots() (a, b, document string, release func()) {
+// heldEvents holds the daemon's reads of one root's Dispatch event log: a proxy in front of the
+// fake board that forwards every other request unchanged, and holds a read of
+// GET /api/v1/issues/<key>/events until the test releases it or the daemon's own request ends. It
+// counts the reads it took, held ones included, as the board counts the requests that reach it.
+type heldEvents struct {
+	proxy   *httptest.Server
+	key     string
+	mu      sync.Mutex
+	reads   int
+	arrived chan struct{}
+	hold    chan struct{}
+	once    sync.Once
+}
+
+// holdEvents puts a proxy in front of the board and points the daemon's configuration at it,
+// holding every read of key's event log until the returned release runs, which the test's end
+// runs too. It must be called before the boot.
+func (r *busRig) holdEvents(key string) *heldEvents {
+	r.t.Helper()
+	board, err := url.Parse(r.cfg.DispatchURL)
+	if err != nil {
+		r.t.Fatalf("parse the board's URL %q: %v", r.cfg.DispatchURL, err)
+	}
+	held := &heldEvents{key: key, arrived: make(chan struct{}), hold: make(chan struct{})}
+	forward := httputil.NewSingleHostReverseProxy(board)
+	held.proxy = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodGet && req.URL.Path == "/api/v1/issues/"+key+"/events" {
+			held.mu.Lock()
+			held.reads++
+			held.mu.Unlock()
+			select {
+			case <-held.arrived:
+			default:
+				close(held.arrived)
+			}
+			select {
+			case <-held.hold:
+			case <-req.Context().Done():
+				return
+			}
+		}
+		forward.ServeHTTP(w, req)
+	}))
+	r.t.Cleanup(held.proxy.Close)
+	r.t.Cleanup(held.release)
+	r.cfg.DispatchURL = held.proxy.URL
+	return held
+}
+
+// release lets every held read of the key's event log through, and the reads after them.
+func (h *heldEvents) release() { h.once.Do(func() { close(h.hold) }) }
+
+// count is how many reads of the key's event log the proxy took, held ones included.
+func (h *heldEvents) count() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.reads
+}
+
+// boundCatchUpRoots seeds two roots in the order record.Issues reads them (by key): A's question
+// has a person's answer, and B has an answer too, behind a held read of its event log, which the
+// catch-up cannot finish until the test releases it.
+func (r *busRig) boundCatchUpRoots() (a, b string, held *heldEvents) {
 	r.t.Helper()
 	r.cfg.AdmissionCap = 16
 	r.board.startCountingReads()
 	a, b = r.key(1), r.key(2)
-	document = "spec-" + b
 	for _, key := range []string{a, b} {
-		var gates []record.DesignGate
-		if key == b {
-			r.showDraft(document, 1)
-			gates = []record.DesignGate{{Step: record.DesignStepSpec, ArtifactID: document, LatestVersion: 1}}
-		}
 		r.caughtUpRoot(key, phase.AwaitingPerson, 1,
-			&record.Awaiting{Ask: "ask-" + key, Since: record.EventMark{Seq: 6}}, 9, gates...)
+			&record.Awaiting{Ask: "ask-" + key, Since: record.EventMark{Seq: 6}}, 9)
 		r.openQuestion(key, "ask-"+key, 6)
 		r.store(r.askAnswered(key, "ask-"+key, 9, busPerson))
 	}
-	return a, b, document, r.board.holdDocument(document)
+	return a, b, r.holdEvents(b)
 }
 
 // catchUpCompletions reads the daemon-source completion ids committed for key.
@@ -60,8 +117,8 @@ func (r *busRig) catchUpCompletions(key string) []string {
 func TestBootRetriesTheCatchUpAttemptsOwnBoundWithoutRepeatingFinishedRoots(t *testing.T) {
 	t.Parallel()
 	r := newBusRig(t)
-	a, b, document, release := r.boundCatchUpRoots()
-	arrived := r.board.documentHeld(document)
+	a, _, held := r.boundCatchUpRoots()
+	arrived := held.arrived
 	applies := &catchUpApplies{all: true}
 	// The existing per-root test allows 3 s for a root under suite load. Six seconds leaves
 	// that room for A and for observing B, yet is clearly below Dispatch's own 10 s request
@@ -83,7 +140,7 @@ func TestBootRetriesTheCatchUpAttemptsOwnBoundWithoutRepeatingFinishedRoots(t *t
 	observerDone := make(chan struct{})
 	go func() {
 		defer close(observerDone)
-		defer release()
+		defer held.release()
 		var saw observation
 		select {
 		case <-arrived:
@@ -197,10 +254,10 @@ func TestBootRetriesTheCatchUpAttemptsOwnBoundWithoutRepeatingFinishedRoots(t *t
 			t.Errorf("apply transactions for %s: before transient %d, after boot %d, want one and one", id, beforeCount, afterCount)
 		}
 	}
-	if reads := probeReads["/api/v1/artifacts/"+document]; reads != 2 {
-		t.Fatalf("B's document reads = %d, want the held attempt and a new read after release", reads)
+	if reads := held.count(); reads != 2 {
+		t.Fatalf("B's event-log reads = %d, want the held attempt and a new read after release", reads)
 	}
-	for _, key := range []string{a, b} {
+	for _, key := range []string{a, held.key} {
 		mark := catchUpMark(key, 1, 9)
 		if !r.processedAs(catchUpSource, mark) {
 			t.Fatalf("%s has no catch-up event mark %s", key, mark)
@@ -220,11 +277,11 @@ func TestBootRetriesTheCatchUpAttemptsOwnBoundWithoutRepeatingFinishedRoots(t *t
 	}
 }
 
-func TestAStopEndsBootWhileTheCatchUpDocumentReadIsHeld(t *testing.T) {
+func TestAStopEndsBootWhileTheCatchUpEventReadIsHeld(t *testing.T) {
 	t.Parallel()
 	r := newBusRig(t)
-	_, b, document, _ := r.boundCatchUpRoots()
-	arrived := r.board.documentHeld(document)
+	_, b, held := r.boundCatchUpRoots()
+	arrived := held.arrived
 	o := r.bootOverrides() // No attempt-bound override: this row uses the production hour.
 	_, cancel, done := runTo(t, r.cfg, o, r.logs)
 	returned := false
@@ -238,9 +295,9 @@ func TestAStopEndsBootWhileTheCatchUpDocumentReadIsHeld(t *testing.T) {
 	case <-arrived:
 	case err := <-done:
 		returned = true
-		t.Fatalf("run returned before B's document read reached its hold: %v\n%s", err, r.logs.String())
+		t.Fatalf("run returned before B's event-log read reached its hold: %v\n%s", err, r.logs.String())
 	case <-wait.Done():
-		t.Fatalf("no held document read before the test context ended: %v", wait.Err())
+		t.Fatalf("no held event-log read before the test context ended: %v", wait.Err())
 	}
 	returned = true
 	stopRun(t, cancel, done, r.logs, stopHangGuard(stopBudget))
@@ -251,14 +308,14 @@ func TestAStopEndsBootWhileTheCatchUpDocumentReadIsHeld(t *testing.T) {
 		map[string]any{"probe": "catch up the roots that run or wait on a person"}); len(lines) != 0 {
 		t.Fatalf("catch-up retried after the stop: %v", lines)
 	}
-	if reads := r.board.pathReads("/api/v1/artifacts/" + document); reads != 1 {
-		t.Fatalf("B's document reads = %d, want one held read", reads)
+	if reads := held.count(); reads != 1 {
+		t.Fatalf("B's event-log reads = %d, want one held read", reads)
 	}
 	if completions := r.catchUpCompletions(b); len(completions) != 0 {
 		t.Fatalf("B's catch-up completed after the stop: %v", completions)
 	}
 	if r.processedAs(catchUpSource, catchUpMark(b, 1, 9)) {
-		t.Fatal("B's event was applied after the daemon stopped at its held document read")
+		t.Fatal("B's event was applied after the daemon stopped at its held event-log read")
 	}
 }
 
@@ -305,13 +362,13 @@ func (r *busRig) showApproved(artifact string, version int) {
 }
 
 // caughtUpRoot records key handed its work at Dispatch's sequence 6 (its catch-up cursor), in
-// phase at with waiting, gated where gate is given, and has the fake serve its event log at
-// lastSeq.
-func (r *busRig) caughtUpRoot(key string, at phase.Phase, generation uint64, waiting *record.Awaiting, lastSeq int64, gates ...record.DesignGate) {
+// phase at with waiting, its design documents cached as approvals says, and has the fake serve its
+// event log at lastSeq.
+func (r *busRig) caughtUpRoot(key string, at phase.Phase, generation uint64, waiting *record.Awaiting, lastSeq int64, approvals ...record.DesignApproval) {
 	r.t.Helper()
 	root := r.rootAt(key, at)
 	root.Generation, root.Awaiting, root.LastDispatchSeq = generation, waiting, 6
-	r.seedRoot(root, gates...)
+	r.seedRoot(root, approvals...)
 	r.seed("the handout of "+key, func(ctx context.Context, tx pgx.Tx) error { return r.records.StartHandout(ctx, tx, key) })
 	r.board.feed(key, lastSeq)
 }
@@ -380,11 +437,11 @@ func TestALiveEventTheCatchUpAppliedIsADuplicateWithNoRead(t *testing.T) {
 	r.mark("daemon", catchUpMark(deployed, 1, 9))
 	r.seed("the cursor of "+deployed, func(ctx context.Context, tx pgx.Tx) error { return r.records.SetCaughtUp(ctx, tx, deployed, 9) })
 
-	// 5. A labelled root waiting on its gate, which Dispatch shows the person parked at 9 and then
+	// 5. A labelled root waiting on a person, which Dispatch shows the person parked at 9 and then
 	// approved at 10.
 	r.showDraft("spec-"+raced, 1)
-	r.caughtUpRoot(raced, phase.AwaitingPerson, 1, &record.Awaiting{GateVersion: 1, Artifact: "spec-" + raced, Since: record.EventMark{Seq: 6}}, 10,
-		record.DesignGate{Step: record.DesignStepSpec, ArtifactID: "spec-" + raced, LatestVersion: 1})
+	r.caughtUpRoot(raced, phase.AwaitingPerson, 1, &record.Awaiting{Ask: "ask-" + raced, Since: record.EventMark{Seq: 6}}, 10,
+		record.DesignApproval{Step: record.DesignStepSpec, ArtifactID: "spec-" + raced})
 	r.board.placeParked(raced, "backlog", "spec-"+raced)
 	park := r.issueUpdated(raced, "backlog", 9)
 	approval := r.approval(raced, "spec-"+raced, 1, 10, busPerson)

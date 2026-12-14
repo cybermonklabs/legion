@@ -170,7 +170,9 @@ func (r *newsPathRig) member(m pathMember, i int) {
 		issue.Parent = &m.parent
 	}
 	if standsOnPlanRows(m.at) {
-		r.inTx(func(tx pgx.Tx) error { return putServingPlan(r.ctx, tx, r.records, issue, servesOf(r.root, servedBlock)) })
+		r.inTx(func(tx pgx.Tx) error {
+			return putServingPlan(r.ctx, tx, r.records, issue, servesOf(r.root, servedBlock))
+		})
 	}
 	putOutboxIssue(r.t, r.pool, r.records, issue)
 	r.inTx(func(tx pgx.Tx) error {
@@ -656,7 +658,6 @@ func TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheRevie
 	}
 	for _, want := range []string{
 		own,
-		"A person approved version 5 of the spec document of LEGION-800 (artifact-800)",
 		"The approved design of LEGION-800 changed for LEGION-800, which you hold in reviewing:",
 		"version 5, since version 4, which your phase last took",
 		`"Design" changed`,
@@ -670,15 +671,14 @@ func TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheRevie
 	r.wantTold("after the reviewer's turn confirmed its task", pathRoot, record.AudienceHolder, 5)
 }
 
-// INFRA-3522's condition 3. A reviewer that has finished the turn of its phase task is in a turn
-// of its own, an Envoy message's, when a person approves version 5, so the news task the reconcile
-// queues for it is composed while the gate stands open, and says opened; it holds no task, so the
-// task waits for that turn's end. A writer then saves version 6, which closes the gate again,
-// before the turn ends. The turn's end is when the task is sent, and the send renders it again
-// from the record: the sentence says the gate closed and names version 6, with its reviewer, and
-// says nothing of an opening that no longer stands. The approval of version 5 still stands below
-// version 6, so its item is still told, and the confirmation raises it.
-func TestANewsTaskComposedWhileTheGateStoodOpenAndSentAfterALaterVersionClosedItSaysClosed(t *testing.T) {
+// INFRA-3522's condition 3, under R37's rule that a draft replaces no approved version. A reviewer
+// that has finished the turn of its phase task is in a turn of its own, an Envoy message's, when a
+// person approves version 5, so the news task the reconcile queues for it is composed then; it
+// holds no task, so the task waits for that turn's end. A writer then saves version 6, a draft
+// nobody has approved, before the turn ends. The turn's end is when the task is sent, and the send
+// renders it again from the record: version 5 still stands as the version a person approved, so
+// its item is still told, the draft is told to nobody, and the confirmation raises the record to 5.
+func TestANewsTaskComposedBeforeALaterDraftStillTellsTheApprovedVersionAtItsSend(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
 	r.told(pathRoot, record.AudienceHolder, 4)
@@ -700,11 +700,11 @@ func TestANewsTaskComposedWhileTheGateStoodOpenAndSentAfterALaterVersionClosedIt
 		t.Fatalf("the reviewer's news-only starts = %d, want the one the reconcile queued", len(got))
 	}
 	composed := reviewer.Claim().Pending
-	if composed == nil || !composed.DeliveredAt.IsZero() || !strings.Contains(composed.Task, "The design gate of LEGION-800 opened: a person approved version 5") {
-		t.Fatalf("the reviewer's news task as composed = %+v, want it held behind the turn, saying the gate opened at version 5", composed)
+	if composed == nil || !composed.DeliveredAt.IsZero() {
+		t.Fatalf("the reviewer's news task as composed = %+v, want it held behind the turn", composed)
 	}
 
-	// Version 6 closes the gate while the task waits.
+	// A writer saves version 6 while the task waits: a draft nobody has approved.
 	r.dispatchEvent(intake.DispatchArtifactVersion, 6)
 	endTurn(r.ctx, t, reviewer, token)
 	sent := r.delivered(reviewer)
@@ -712,12 +712,11 @@ func TestANewsTaskComposedWhileTheGateStoodOpenAndSentAfterALaterVersionClosedIt
 	if len(prompted) != 1 || prompted[0].DeliveryID != sent.ID {
 		t.Fatalf("the reviewer's prompts after its turn = %+v, want the news task, once", prompted)
 	}
-	const closed = "The design gate of LEGION-800 closed: version 6 of its spec document (artifact-800) is with its reviewer"
-	if !strings.Contains(prompted[0].Message, closed) || strings.Contains(prompted[0].Message, "opened") {
-		t.Fatalf("the news task sent = %q, want it to say %q and nothing of an opening", prompted[0].Message, closed)
-	}
 	if !strings.Contains(prompted[0].Message, "version 5, since version 4, which your phase last took") {
 		t.Fatalf("the news task sent = %q, want the approval of version 5, which still stands, told", prompted[0].Message)
+	}
+	if strings.Contains(prompted[0].Message, "version 6") {
+		t.Fatalf("the news task sent = %q, want nothing of version 6: a draft replaces no approved version", prompted[0].Message)
 	}
 	r.startTurn(reviewer)
 	if took, _ := r.toldOf(pathRoot, record.AudienceHolder).Took(record.DesignStepSpec); took != 5 {

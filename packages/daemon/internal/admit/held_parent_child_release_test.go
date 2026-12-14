@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -69,7 +68,7 @@ func TestAParentHeldForAChildNeverReleasedStartsItsRetroWhenDispatchClosesIt(t *
 		"by itself once nothing holds it any longer: no issue beneath it is still in the workflow and not in verifying, " +
 		"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open. " +
 		record.StatusNotTakenYet + " " + record.EndChildRule}}
-	if got := gateNotices(t, pool, spParent, "retro-held"); !reflect.DeepEqual(got, want) {
+	if got := issueNotices(t, pool, spParent, "retro-held"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the retro-held notices after two passes = %+v, want %+v", got, want)
 	}
 
@@ -77,7 +76,7 @@ func TestAParentHeldForAChildNeverReleasedStartsItsRetroWhenDispatchClosesIt(t *
 	spPass(t, pool, admission)
 
 	assertRetroStarted(t, pool, spParent, "once Dispatch closed "+spChild)
-	if got := gateNotices(t, pool, spParent, "retro-held"); len(got) != 1 {
+	if got := issueNotices(t, pool, spParent, "retro-held"); len(got) != 1 {
 		t.Fatalf("%s was told %d retro-held notices in all, want the one", spParent, len(got))
 	}
 }
@@ -122,7 +121,7 @@ func TestAPassReadsAHeldParentOnlyWhenItsFactsChange(t *testing.T) {
 		t.Fatalf("the pass after %s was filed took %d marks in all, want two: its facts changed", secondChild, marks.marks)
 	}
 	assertHeldForChildren(t, pool, spParent, "while "+spChild+" and "+secondChild+" are open in Dispatch")
-	if got := gateNotices(t, pool, spParent, "retro-held"); len(got) != 1 {
+	if got := issueNotices(t, pool, spParent, "retro-held"); len(got) != 1 {
 		t.Fatalf("%s was told %d retro-held notices, want the one: the same hold holds it", spParent, len(got))
 	}
 

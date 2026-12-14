@@ -116,7 +116,6 @@ func TestTheTickNoticeCarriesTheHeldIssues(t *testing.T) {
 	putIssue(t, pool, member(gatedChild, gated, phase.Admitted, "todo"))
 	// No subject stands for `at_work`, which an issue in accepting, retro or merging reads where
 	// it is not held (record.HeldAtWork); this fixture builds none.
-	approved := 1
 	// A tree whose root a person took out of the workflow at triage, with a person's approval
 	// standing on its design gate. Its root stands at phase done, so the tick's live read leaves
 	// it out (record.Store.LiveIssues) and the member's tree is read from the records that read
@@ -128,7 +127,7 @@ func TestTheTickNoticeCarriesTheHeldIssues(t *testing.T) {
 	putIssue(t, pool, record.Issue{Key: triaged, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: testProject, Title: triaged, Tree: triaged, Phase: phase.Done, Generation: 1,
 		Status: "triage", Rank: "E", HandedOver: true})
-	seedGate(t, pool, record.DesignGate{Issue: triaged, ArtifactID: "artifact-triaged", LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true})
+	seedDesign(t, pool, triaged, reviewedAt)
 	putIssue(t, pool, member(triagedMember, triaged, phase.Admitted, "todo"))
 	// A root an unfinished Dispatch issue holds, so that the notice carries blocked rows beside
 	// the held ones: it keeps its place in the waiting line, which is where the state shows it
@@ -148,7 +147,7 @@ func TestTheTickNoticeCarriesTheHeldIssues(t *testing.T) {
 		OpenCapabilities: []string{"secrets"},
 		Blocked:          []record.BlockedIssue{{Issue: blockedRoot, BlockedBy: []string{blocker}}},
 		Held: []record.HeldIssue{
-			{Issue: gatedChild, Reason: record.HeldDesignGate, HeldBy: []string{gated}},
+			{Issue: gatedChild, Reason: record.HeldRootAwaitingPerson, HeldBy: []string{gated}},
 			{Issue: parkedMember, Reason: record.HeldTreeParked, HeldBy: []string{parked}},
 			{Issue: triagedMember, Reason: record.HeldUnclassified},
 		},
@@ -162,8 +161,7 @@ func TestTheTickNoticeCarriesTheHeldIssues(t *testing.T) {
 	var held map[string]record.HeldReason
 	inTx(t, pool, func(tx pgx.Tx) {
 		state, err := projection.Project(context.Background(), projection.Inputs{
-			Tx: tx, Store: record.NewStore(), Project: testProject,
-			Steps: admission.engine.GatedSteps(), Now: fixedNow,
+			Tx: tx, Store: record.NewStore(), Project: testProject, Now: fixedNow,
 		})
 		if err != nil {
 			t.Fatalf("project the state: %v", err)
@@ -214,8 +212,7 @@ func TestAnUnclassifiedHeldIssueIsLoggedOnceForTheRun(t *testing.T) {
 	// A tree that runs with its gate open, and a member of it standing mid-phase with no slot:
 	// nothing holds it that the ladder has a word for, and nothing starts it either.
 	seedSlotted(t, pool, root, "A")
-	approved := 1
-	seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: "artifact-open", LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true})
+	seedDesign(t, pool, root, reviewedAt)
 	parent := root
 	putIssue(t, pool, record.Issue{Key: stranded, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: testProject, Title: stranded, Tree: root, Parent: &parent, Phase: phase.Implementing, Generation: 1,

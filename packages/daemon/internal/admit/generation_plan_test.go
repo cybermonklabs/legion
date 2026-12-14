@@ -252,7 +252,7 @@ func liveTreeWithDoneChild(t *testing.T, pool *pgxpool.Pool) *Admission {
 	t.Helper()
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	seedSlottedInPhase(t, pool, testProject, pathsRoot, "A", phase.Implementing, nil)
-	seedGate(t, pool, record.DesignGate{Issue: pathsRoot, ArtifactID: "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26", LatestVersion: 1, ApprovedVersion: new(1)})
+	seedDesign(t, pool, pathsRoot, reviewedAt)
 	parent := pathsRoot
 	putIssue(t, pool, record.Issue{Key: pathsChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: pathsRoot,
 		Project: testProject, Title: "child", Parent: &parent, Phase: phase.Done, Generation: 1, Status: "done", Rank: "B", LastDispatchSeq: 2})
@@ -317,8 +317,8 @@ func readmitAndOpen(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	if got := issue(t, pool, pathsRoot); got.Generation != 2 || got.Phase != phase.Admitted || got.LingerUntil != nil {
 		t.Fatalf("re-admitted %s = %#v, want generation 2 at admitted with no linger: the fixture must re-admit the root", pathsRoot, got)
 	}
-	applyFact(t, pool, admission, "root-gate", intake.GateRegistered{Issue: pathsRoot, ArtifactID: "artifact-root", Version: 3, ApprovedVersion: 3,
-		ApprovedMark: record.EventMark{Seq: 9, At: reviewedAt}})
+	applyFact(t, pool, admission, "root-approved", intake.DispatchArtifact{Key: pathsRoot, ArtifactID: "artifact-root",
+		Kind: intake.DispatchArtifactApproved, Version: 3, Mark: record.EventMark{Seq: 9, At: reviewedAt}, Actor: alice})
 }
 
 // orphanOfLingeringTree records pathsChild at generation 1 of the lingering pathsRoot's tree,
@@ -335,7 +335,7 @@ func orphanOfLingeringTree(t *testing.T, pool *pgxpool.Pool, shape func(*record.
 		records, ctx := record.NewStore(), context.Background()
 		for _, put := range []error{
 			seedPut(ctx, tx, records, child),
-			records.PutGate(ctx, tx, record.DesignGate{Issue: pathsRoot, ArtifactID: "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26", LatestVersion: 2, ApprovedVersion: new(2)}),
+			seedDesignIn(ctx, tx, t, pathsRoot),
 			records.PutPullRequest(ctx, tx, record.PullRequest{Issue: pathsChild, Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-209", HeadSHA: "head-42",
 				Generation: 1, State: record.PullRequestOpen}),
 			records.PutHandover(ctx, tx, record.Handover{Issue: pathsChild, Tree: pathsRoot, Generation: 1}),

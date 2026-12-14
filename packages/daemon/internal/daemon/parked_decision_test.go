@@ -202,8 +202,8 @@ func TestAChangesRequestAnApprovalWithNoSequenceFollowedIsNotRelayed(t *testing.
 			noticeTree(t, pool, records, true)
 			version := 3
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				return records.PutGate(ctx, tx, record.DesignGate{Issue: "LEGION-1", Step: record.DesignStepSpec, ArtifactID: "artifact-1",
-					LatestVersion: 3, ApprovedVersion: &version, ApprovedMark: record.EventMark{At: approvedAt}})
+				return records.PutApproval(ctx, tx, record.DesignApproval{Issue: "LEGION-1", Step: record.DesignStepSpec, ArtifactID: "artifact-1",
+					ApprovedVersion: &version, ApprovedMark: record.EventMark{At: approvedAt}})
 			}); err != nil {
 				t.Fatalf("approve version 3: %v", err)
 			}
@@ -266,26 +266,19 @@ func TestGatedStepsKeepADecisionForEachDocumentAPersonReviewed(t *testing.T) {
 
 // A person's changes request that a newer one of the same document replaced is still the person's
 // words, and the workflow tells it when no approval followed it — a late one, or one replayed from
-// a message the intake gave up on, however late — but on a stopped tree it relays nothing: the gate
-// of the document records the newer request as the one told (record.DesignGate.ToldChangesVersion
-// and ToldChangesReason), so the older notice reaching the controller would replace the newer
-// decision kept under the document's ref, and the claim a start holds on it. Here alice asked for
-// changes at version 3 ("cut the migration"), that request was relayed and kept, and a start
-// claimed it; her earlier request at version 2 then reaches the stopped tree. The newer decision
-// stays kept, at its own time, and claimed, and the controller has the one notice.
+// a message the intake gave up on, however late — but on a stopped tree it relays nothing: the keep
+// is newest-per-reference (record.Store.AddParkedDecision), so the older notice reaching the
+// stopped tree would replace the newer decision kept under the document's ref, and the claim a
+// start holds on it. Here alice asked for changes at version 3 ("cut the migration"), that request
+// was relayed and kept, and a start claimed it; her earlier request at version 2 then reaches the
+// stopped tree. The newer decision stays kept, at its own time, and claimed, and the controller has
+// the one notice.
 func TestALateChangesRequestLeavesTheNewerParkedDecision(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	noticeTree(t, pool, records, true)
-	told := 3
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutGate(ctx, tx, record.DesignGate{Issue: "LEGION-1", Step: record.DesignStepSpec, ArtifactID: "artifact-1",
-			LatestVersion: 3, ToldChangesVersion: &told, ToldChangesReason: "cut the migration", ToldChangesMark: record.EventMark{Seq: 12}})
-	}); err != nil {
-		t.Fatalf("seed the gate the newer request was told on: %v", err)
-	}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	architectClaim(t, sup, "LEGION-1", supervise.StateSuspended)
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: &holderPublisher{},

@@ -74,7 +74,7 @@ func TestAHandedOverRootCarryingAWorkerPhaseWaitsForAFreeRow(t *testing.T) {
 	// open, with one released child whose first phase has still to start. The root works rather
 	// than stands in accepting, because accepting keeps no row and the cap would not be full.
 	seedSlotted(t, pool, "LEGION-100", "A")
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-100", ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: new(1)})
+	seedDesign(t, pool, "LEGION-100", reviewedAt)
 	working := issue(t, pool, "LEGION-100")
 	working.Phase, working.Status, working.DispatchStatus = phase.Implementing, "in_progress", "in_progress"
 	putIssue(t, pool, working)

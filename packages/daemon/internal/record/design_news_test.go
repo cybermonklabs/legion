@@ -18,9 +18,15 @@ const (
 	newsCriteriaDoc = "doc-criteria"
 )
 
-// newsMember is a member of newsRoot's tree standing in at, in the workflow.
+// newsMember is a member of newsRoot's tree standing in at, in the workflow, with the step today's
+// line runs at that phase, which is what gives the phase a holder (Issue.RunWorkerAt reads a role
+// from a step, never from a phase). A phase that line holds no place of runs no step.
 func newsMember(key string, at phase.Phase) Issue {
-	return Issue{Key: key, Tree: newsRoot, Phase: at, Status: "in_progress", Generation: 1}
+	member := Issue{Key: key, Tree: newsRoot, Phase: at, Status: "in_progress", Generation: 1}
+	if role := lineRole(at); role != "" {
+		member.Running = []RunningStep{{Task: "a", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: role, Phase: at}}
+	}
+	return member
 }
 
 // newsApproval is the root's record of step's document, approved at approved (0 for none).
@@ -102,9 +108,9 @@ func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 					holderTook(child, map[DesignStep]int{DesignStepSpec: 4}), holderTook(sibling, map[DesignStep]int{DesignStepSpec: 4})}},
 			want: TreeNews{
 				Members: []MemberNews{
-					{Issue: newsRoot, Phase: phase.Implementing, Items: []NewsItem{specNews(new(4), 5)}},
-					{Issue: child, Phase: phase.Testing, Items: []NewsItem{specNews(new(4), 5)}},
-					{Issue: sibling, Phase: phase.Reviewing, Items: []NewsItem{specNews(new(4), 5)}},
+					owedTo(newsRoot, phase.Implementing, specNews(new(4), 5)),
+					owedTo(child, phase.Testing, specNews(new(4), 5)),
+					owedTo(sibling, phase.Reviewing, specNews(new(4), 5)),
 				},
 				Architect: []NewsItem{specNews(new(4), 5)},
 			},
@@ -117,7 +123,7 @@ func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 					holderTook(newsRoot, map[DesignStep]int{DesignStepSpec: 5, DesignStepCriteria: 2}),
 					holderTook(child, map[DesignStep]int{DesignStepSpec: 5, DesignStepCriteria: 2})}},
 			want: TreeNews{
-				Members:   []MemberNews{{Issue: newsRoot, Phase: phase.Implementing, Items: []NewsItem{criteriaNews(new(2), 3)}}},
+				Members:   []MemberNews{owedTo(newsRoot, phase.Implementing, criteriaNews(new(2), 3))},
 				Architect: []NewsItem{criteriaNews(new(2), 3)},
 				Untold:    map[string]UntoldReason{child: UntoldNotConcerned},
 			},
@@ -131,8 +137,8 @@ func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 					holderTook(child, map[DesignStep]int{DesignStepSpec: 4})}},
 			want: TreeNews{
 				Members: []MemberNews{
-					{Issue: newsRoot, Phase: phase.Implementing, Items: []NewsItem{specNews(new(4), 5), criteriaNews(new(2), 3)}},
-					{Issue: child, Phase: phase.Implementing, Items: []NewsItem{specNews(new(4), 5)}},
+					owedTo(newsRoot, phase.Implementing, specNews(new(4), 5), criteriaNews(new(2), 3)),
+					owedTo(child, phase.Implementing, specNews(new(4), 5)),
 				},
 				Architect: []NewsItem{specNews(new(4), 5), criteriaNews(new(2), 3)},
 			},
@@ -197,8 +203,8 @@ func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 				Told:    []DesignTold{holderTook(sibling, map[DesignStep]int{})}},
 			want: TreeNews{
 				Members: []MemberNews{
-					{Issue: child, Phase: phase.Implementing, Items: []NewsItem{specNews(nil, 5)}},
-					{Issue: sibling, Phase: phase.Testing, Items: []NewsItem{specNews(nil, 5)}},
+					owedTo(child, phase.Implementing, specNews(nil, 5)),
+					owedTo(sibling, phase.Testing, specNews(nil, 5)),
 				},
 				Architect: []NewsItem{specNews(nil, 5)},
 				Untold:    map[string]UntoldReason{newsRoot: UntoldAdmitted},
@@ -209,7 +215,7 @@ func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 			facts: NewsFacts{Steps: specOnly, Approvals: newsRows(newsApproval(DesignStepSpec, 2)),
 				Members: []Issue{newsMember(child, phase.Implementing)},
 				Told:    []DesignTold{architectTook(map[DesignStep]int{DesignStepSpec: 2}), holderTook(child, map[DesignStep]int{DesignStepSpec: 0})}},
-			want: TreeNews{Members: []MemberNews{{Issue: child, Phase: phase.Implementing, Items: []NewsItem{specNews(new(0), 2)}}}},
+			want: TreeNews{Members: []MemberNews{owedTo(child, phase.Implementing, specNews(new(0), 2))}},
 		},
 		{
 			name: "a member released after the approval is not owed it: its baseline is that version",
@@ -225,8 +231,8 @@ func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 				Told: []DesignTold{architectTook(map[DesignStep]int{DesignStepSpec: 5}), holderTook(newsRoot, map[DesignStep]int{DesignStepSpec: 4}),
 					holderTook(child, map[DesignStep]int{DesignStepSpec: 4})}},
 			want: TreeNews{Members: []MemberNews{
-				{Issue: newsRoot, Phase: phase.Accepting, Items: []NewsItem{specNews(new(4), 5)}},
-				{Issue: child, Phase: phase.Accepting, Items: []NewsItem{specNews(new(4), 5)}},
+				owedTo(newsRoot, phase.Accepting, specNews(new(4), 5)),
+				owedTo(child, phase.Accepting, specNews(new(4), 5)),
 			}},
 		},
 		{

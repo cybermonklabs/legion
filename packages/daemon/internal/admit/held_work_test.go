@@ -230,7 +230,7 @@ func TestAPromotionPreservesAHeldRootsUnknownOriginWithoutStartingAStep(t *testi
 			root := issue(t, pool, key)
 			promoteMembers(t, pool, admission, root)
 			assertHeld("after promotion")
-			notices := gateNotices(t, pool, key, "held")
+			notices := issueNotices(t, pool, key, "held")
 			if want := []record.Notice{{Kind: "held", Phase: phase.Held}}; !reflect.DeepEqual(notices, want) {
 				t.Fatalf("the promotion's held notices of %s = %+v, want %+v: no role, actor or origin invented", key, notices, want)
 			}

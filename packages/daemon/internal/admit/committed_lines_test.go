@@ -100,7 +100,6 @@ func committedLines() []committedLine {
 			seed: func(t *testing.T, pool *pgxpool.Pool, log *slog.Logger) (string, intake.Fact, []intake.Handler) {
 				seedSlotted(t, pool, cfRoot, "A")
 				seedMirror(t, pool, cfRoot, "in_progress")
-				seedGate(t, pool, record.DesignGate{Issue: cfRoot, ArtifactID: "artifact-1", LatestVersion: 1})
 				admission := newAdmission(t, 3, log)
 				seedMirrorChild(t, pool, cfFirst, "backlog", cfRoot)
 				return "dispatch", intake.DispatchArtifact{Key: cfRoot, ArtifactID: "artifact-1", Kind: intake.DispatchArtifactApproved,

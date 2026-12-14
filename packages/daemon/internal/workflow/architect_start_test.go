@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,19 +19,31 @@ const freshLead = "LEGION-208 is yours and its tree is open at generation 2, hol
 
 // The lead of a tree that ran at an earlier generation, shared the same way.
 const readmittedLead = "LEGION-208 is yours and its tree ran at an earlier generation and is open again at generation 2, " +
-	"holding an admission slot. Re-admission cleared the old generation and its design gate with it. " +
+	"holding an admission slot. Re-admission cleared the old generation and its plan with it. " +
 	"Take it up in this turn, as your role says: claim it in Dispatch, then"
+
+// The ask each shape that asks for a plan carries, under a deployment that requires a person's
+// approval of the spec alone and under one that requires none.
+const (
+	planAsk          = " give its plan with register_plan, which completes its design."
+	planAskAgain     = " give its plan again with register_plan, which completes its design."
+	approvalAsk      = " Request a person's approval of its primary document: no implementation step of the tree starts before a person approves it."
+	twoApprovalsAsk  = " Request a person's approval of its Verification document and its primary document: no implementation step of the tree starts before a person approves it."
+	designedApproved = " As the daemon last read Dispatch, a person approved version 1 of its primary document; " +
+		"no implementation step starts before Dispatch shows each approved."
+	designedUnapproved = " As the daemon last read Dispatch, the daemon has read no person's approval of its primary document; " +
+		"no implementation step starts before Dispatch shows each approved."
+)
 
 // The closing sentence of each shape: what starts the tree's next work, and whether more is coming
 // to the architect, as each holds of the root its shape is written for. A carried root's depends on
 // the phase it stands in, so it has one for a phase a worker works, one for accepting, which is the
 // architect's own, one for held, which no worker works, one for merging once its pull request
 // has merged, which the merge itself ended, and one for merging once its pull request has merged
-// into another issue's branch, which ended the merger's work and is no merge of the root. The
-// closing of a root whose design gate is open is not here: it is held to its place and its form
-// alone (openGateClosing), not to its words.
+// into another issue's branch, which ended the merger's work and is no merge of the root.
 const (
 	freshClosing         = " Nothing else starts this tree, and no message is coming."
+	freshMembersClosing  = " Its own first phase starts only once its plan is given."
 	carriedClosing       = " The daemon starts that phase's own worker itself."
 	carriedOwnClosing    = " That phase is your own, so the daemon starts no worker for it."
 	carriedHeldClosing   = " No worker works that phase, so the daemon starts none for it."
@@ -41,59 +52,16 @@ const (
 	carriedStackedClosing = " Pull request #42 merged into `legion/LEGION-300`, so the daemon starts no worker for that phase. " +
 		"This merge closes nothing and moves no phase, so the root stays in merging. " +
 		"A person closes the root issue. `close_root` refuses it once its phase has started."
-	gateStandingClosing  = " Its own first phase starts only once its design gate opens."
-	readmittedClosing    = " Its own first phase starts only once its design gate opens again."
-	gateOpenInstructions = "Take it up in this turn, as your role says: claim it in Dispatch and take the tree up from where it stands."
+	readmittedClosing = " Decompose nothing anew. Its own first phase starts only once its plan is given again."
+	designedClosing   = " Each open child under it that is not released yet waits for its plan and its release, " +
+		"which you give in this turn, as your role says, so do not wait for that phase."
 )
 
 // closings is every closing sentence above, which no task of the second rule carries.
-var closings = []string{freshClosing, carriedClosing, carriedOwnClosing, carriedHeldClosing, carriedMergedClosing,
-	carriedStackedClosing, gateStandingClosing, readmittedClosing}
+var closings = []string{freshClosing, freshMembersClosing, carriedClosing, carriedOwnClosing, carriedHeldClosing,
+	carriedMergedClosing, carriedStackedClosing, readmittedClosing, designedClosing}
 
-// openGateClosing is the closing of the task of a root whose design gate is open: what the task
-// holds after its instructions (gateOpenInstructions), which says what holds the root's first
-// phase back and what the architect does about it in this turn. It holds the closing to its place
-// and its form alone, not to its words: words after a space, on one line, ending in a full stop.
-// It fails t where the task holds no such instructions or stops at them.
-func openGateClosing(t *testing.T, task string) string {
-	t.Helper()
-	_, closing, found := strings.Cut(task, gateOpenInstructions)
-	if !found || len(closing) < 2 || closing[0] != ' ' || closing[1] == ' ' ||
-		strings.Contains(closing, "\n") || !strings.HasSuffix(closing, ".") {
-		t.Fatalf("the task %q holds no closing after its instructions %q", task, gateOpenInstructions)
-	}
-	return closing
-}
-
-// shapeClosings is the closing of every shape: closings, and the closing of a root whose design
-// gate is open, read from the task that shape writes (openGateClosing), since no constant here
-// holds it.
-func shapeClosings(t *testing.T) []string {
-	t.Helper()
-	open := ArchitectStartTask(ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated, Rows: approvedSpec()}})
-	return append(slices.Clone(closings), openGateClosing(t, open))
-}
-
-// assertArchitectTask fails t unless task is want. Where gateOpen, the task is of a root whose
-// design gate is open and want is its text up to and with its instructions, which the task must
-// start with and follow with its closing alone (openGateClosing).
-func assertArchitectTask(t *testing.T, task, want string, gateOpen bool) {
-	t.Helper()
-	if !gateOpen {
-		if task != want {
-			t.Fatalf("the architect's start task =\n%q\nwant\n%q", task, want)
-		}
-		return
-	}
-	// Catches: an open gate's task whose lead, gate rows or instructions change, or that stops at
-	// its instructions with no closing after them.
-	if !strings.HasPrefix(task, want) {
-		t.Fatalf("the architect's start task =\n%q\nwant\n%q and then its closing", task, want)
-	}
-	openGateClosing(t, task)
-}
-
-// specGated is a deployment that gates the spec step alone.
+// specGated is a project that requires a person's approval of the spec step alone.
 var specGated = []record.DesignStep{record.DesignStepSpec}
 
 // rootAt is the root every case of this file stands on, standing in p, as a read of a run with no
@@ -116,18 +84,18 @@ func firstGenerationRoot() record.Issue {
 	return root
 }
 
-// registeredSpec is the gate rows of a root that registered its spec at version 1, which no
-// person has answered.
-func registeredSpec() map[record.DesignStep]record.DesignGate {
-	return map[record.DesignStep]record.DesignGate{
-		record.DesignStepSpec: {Issue: "LEGION-208", Step: record.DesignStepSpec, LatestVersion: 1}}
+// approvedSpec is the record's approval of a root whose spec a person approved at version 1, the
+// one document the project requires approved (specGated).
+func approvedSpec() map[record.DesignStep]record.DesignApproval {
+	return map[record.DesignStep]record.DesignApproval{
+		record.DesignStepSpec: {Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: "artifact-208", ApprovedVersion: new(1)}}
 }
 
-// approvedSpec is the gate rows of a root whose spec a person approved at version 1, the one step
-// the deployment gates (specGated), so its design gate is open.
-func approvedSpec() map[record.DesignStep]record.DesignGate {
-	return map[record.DesignStep]record.DesignGate{
-		record.DesignStepSpec: {Issue: "LEGION-208", Step: record.DesignStepSpec, LatestVersion: 1, ApprovedVersion: new(1)}}
+// unapprovedSpec is the record's row of a root's spec that no person has approved: the daemon
+// recorded the document and read no approval of it.
+func unapprovedSpec() map[record.DesignStep]record.DesignApproval {
+	return map[record.DesignStep]record.DesignApproval{
+		record.DesignStepSpec: {Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: "artifact-208"}}
 }
 
 // decidedOnTheTree is what a person decided on the tree while nobody in it could hear them.
@@ -141,221 +109,163 @@ func childDecision() record.KeptDecisions {
 }
 
 // The whole text of each shape, pinned: this task is the one thing a fresh architect's first turn
-// has to go on, so what it says is the whole of what that turn knows. Each shape names the gate
-// the deployment arms, where its text speaks of the gate at all, so one gated step, two and none
-// are all pinned. Each ends in a closing of its own, and every clause of it holds of the root it
-// is sent to: no root but a fresh tree's is told that nothing else starts it and no message is
-// coming, since a carried root's phase worker, an open gate's first phase, a person's review of a
-// registered step and the re-admitted members of a tree that ran each start something or bring a
-// message. The closing of a root whose design gate is open is the one part not pinned: it is held
-// to its place after the instructions and its form alone, not to its words (assertArchitectTask,
-// openGateClosing).
+// has to go on, so what it says is the whole of what that turn knows. Each shape names the
+// approval the project requires, where its text speaks of approval at all, so one required
+// document, two and none are all pinned. Each ends in a closing of its own, and every clause of it
+// holds of the root it is sent to: no root but a fresh tree's is told that nothing else starts it
+// and no message is coming, since a carried root's phase worker, the first phase of a root whose
+// design is complete and the re-admitted members of a tree that ran each start something or bring
+// a message.
 func TestTheArchitectTaskOfEachShape(t *testing.T) {
 	t.Parallel()
 	two := []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}
 	for _, tc := range []struct {
-		name     string
-		start    ArchitectStart
-		want     string
-		gateOpen bool
+		name  string
+		start ArchitectStart
+		want  string
 	}{
 		{
-			name:  "a tree nobody has architected, under a deployment that gates the spec",
-			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}},
-			want:  freshLead + " request approval of its primary document and register that step of its design gate." + freshClosing,
+			name:  "a tree nobody has architected, under a project that requires the spec approved",
+			start: ArchitectStart{Root: admittedRoot(), Steps: specGated},
+			want:  freshLead + planAsk + approvalAsk + freshClosing,
 		},
 		{
-			name:  "a tree nobody has architected, under a deployment that gates two steps",
-			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: two}},
-			want: freshLead + " request approval of each document this deployment gates and register each of their steps of its design gate: " +
-				"its Verification document and its primary document." + freshClosing,
+			name:  "a tree nobody has architected, under a project that requires two documents approved",
+			start: ArchitectStart{Root: admittedRoot(), Steps: two},
+			want:  freshLead + planAsk + twoApprovalsAsk + freshClosing,
 		},
 		{
-			name:  "a tree nobody has architected, under a deployment that gates no step",
+			name:  "a tree nobody has architected, under a project that requires no approval",
 			start: ArchitectStart{Root: admittedRoot()},
-			want:  freshLead + " register that spec at its current version, which opens the design gate with no approval." + freshClosing,
+			want:  freshLead + planAsk + freshClosing,
 		},
 		{
 			name:  "a tree nobody has architected at generation 1, a member of which runs",
-			start: ArchitectStart{Root: firstGenerationRoot(), Gate: record.TreeGate{Steps: specGated}, MembersRun: true},
+			start: ArchitectStart{Root: firstGenerationRoot(), Steps: specGated, MembersRun: true},
 			want: "LEGION-208 is yours and its tree is open at generation 1, holding an admission slot. " +
 				"Take it up in this turn, as your role says: claim it in Dispatch, have its root spec written and every child of your decomposition filed, then" +
-				" request approval of its primary document and register that step of its design gate." + gateStandingClosing,
+				planAsk + approvalAsk + freshMembersClosing,
 		},
 		{
-			name: "a root a hand-over carried in",
-			start: ArchitectStart{Root: rootAt(phase.Implementing),
-				Carried: true, GateCarried: true, Gate: record.TreeGate{Steps: specGated}},
-			want: "LEGION-208 is yours and stands in implementing, in the run a hand-over carried it into, with the design gate that hand-over brought. " +
+			name:  "a root a hand-over carried in",
+			start: ArchitectStart{Root: rootAt(phase.Implementing), Carried: true, Steps: specGated},
+			want: "LEGION-208 is yours and stands in implementing, in the run a hand-over carried it into. " +
 				"Take it up in this turn, as your role says: claim it in Dispatch and resume the tree from that phase. " +
 				"Decompose nothing and release no child." + carriedClosing,
 		},
 		{
-			name: "a root a hand-over carried in that brought no design gate",
-			start: ArchitectStart{Root: rootAt(phase.Implementing),
-				Carried: true, Gate: record.TreeGate{Steps: specGated}},
-			want: "LEGION-208 is yours and stands in implementing, in the run a hand-over carried it into, and that hand-over brought no design gate. " +
+			name:  "a root a hand-over carried in that has moved on to a phase of that run",
+			start: ArchitectStart{Root: rootAt(phase.Testing), Carried: true, Steps: specGated},
+			want: "LEGION-208 is yours and stands in testing, in the run a hand-over carried it into. " +
 				"Take it up in this turn, as your role says: claim it in Dispatch and resume the tree from that phase. " +
 				"Decompose nothing and release no child." + carriedClosing,
 		},
 		{
-			name: "a root a hand-over carried in that has moved on to a phase of that run",
-			start: ArchitectStart{Root: rootAt(phase.Testing),
-				Carried: true, GateCarried: true, Gate: record.TreeGate{Steps: specGated}},
-			want: "LEGION-208 is yours and stands in testing, in the run a hand-over carried it into, with the design gate that hand-over brought. " +
-				"Take it up in this turn, as your role says: claim it in Dispatch and resume the tree from that phase. " +
-				"Decompose nothing and release no child." + carriedClosing,
-		},
-		{
-			name: "a root a hand-over carried into accepting, the architect's own phase",
-			start: ArchitectStart{Root: rootAt(phase.Accepting),
-				Carried: true, GateCarried: true, Gate: record.TreeGate{Steps: specGated}},
-			want: "LEGION-208 is yours and stands in accepting, in the run a hand-over carried it into, with the design gate that hand-over brought. " +
+			name:  "a root a hand-over carried into accepting, the architect's own phase",
+			start: ArchitectStart{Root: rootAt(phase.Accepting), Carried: true, Steps: specGated},
+			want: "LEGION-208 is yours and stands in accepting, in the run a hand-over carried it into. " +
 				"Take it up in this turn, as your role says: claim it in Dispatch and resume the tree from that phase. " +
 				"Decompose nothing and release no child." + carriedOwnClosing,
 		},
 		{
-			name: "a root a hand-over carried in held",
-			start: ArchitectStart{Root: rootAt(phase.Held),
-				Carried: true, GateCarried: true, Gate: record.TreeGate{Steps: specGated}},
-			want: "LEGION-208 is yours and stands in held, in the run a hand-over carried it into, with the design gate that hand-over brought. " +
+			name:  "a root a hand-over carried in held",
+			start: ArchitectStart{Root: rootAt(phase.Held), Carried: true, Steps: specGated},
+			want: "LEGION-208 is yours and stands in held, in the run a hand-over carried it into. " +
 				"Take it up in this turn, as your role says: claim it in Dispatch and resume the tree from that phase. " +
 				"Decompose nothing and release no child." + carriedHeldClosing,
 		},
 		{
-			name: "a root a hand-over carried into merging whose pull request has merged",
-			start: ArchitectStart{Root: rootAt(phase.Merging),
-				Carried: true, GateCarried: true, PhaseFinished: true, Gate: record.TreeGate{Steps: specGated}},
-			want: "LEGION-208 is yours and stands in merging, in the run a hand-over carried it into, with the design gate that hand-over brought. " +
+			name:  "a root a hand-over carried into merging whose pull request has merged",
+			start: ArchitectStart{Root: rootAt(phase.Merging), Carried: true, PhaseFinished: true, Steps: specGated},
+			want: "LEGION-208 is yours and stands in merging, in the run a hand-over carried it into. " +
 				"Take it up in this turn, as your role says: claim it in Dispatch and resume the tree from that phase. " +
 				"Decompose nothing and release no child." + carriedMergedClosing,
 		},
 		{
-			name: "a root a hand-over carried into merging whose pull request has not merged",
-			start: ArchitectStart{Root: rootAt(phase.Merging),
-				Carried: true, GateCarried: true, Gate: record.TreeGate{Steps: specGated}},
-			want: "LEGION-208 is yours and stands in merging, in the run a hand-over carried it into, with the design gate that hand-over brought. " +
+			name:  "a root a hand-over carried into merging whose pull request has not merged",
+			start: ArchitectStart{Root: rootAt(phase.Merging), Carried: true, Steps: specGated},
+			want: "LEGION-208 is yours and stands in merging, in the run a hand-over carried it into. " +
 				"Take it up in this turn, as your role says: claim it in Dispatch and resume the tree from that phase. " +
 				"Decompose nothing and release no child." + carriedClosing,
 		},
 		{
-			name: "a root whose one gated step a person has approved, so its gate is open",
-			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated, Rows: map[record.DesignStep]record.DesignGate{
-				record.DesignStepSpec: {Issue: "LEGION-208", Step: record.DesignStepSpec, LatestVersion: 2, ApprovedVersion: new(2)}}}},
-			want: "LEGION-208 is yours and its design gate is open: " +
-				"its primary document is registered at version 2 and a person has approved that version. " +
-				gateOpenInstructions,
-			gateOpen: true,
+			name:  "a root whose design is complete, its spec approved",
+			start: ArchitectStart{Root: admittedRoot(), Steps: specGated, Approvals: approvedSpec(), Designed: true},
+			want: "LEGION-208 is yours and its design is complete: its plan is given." + designedApproved + " " +
+				"Take it up in this turn, as your role says: claim it in Dispatch and take the tree up from where it stands. " +
+				"The daemon starts its first phase itself once it holds an admission slot and nothing holds that phase back. " +
+				"An open child under it holds that phase back, and so does an issue it is blocked by." + designedClosing,
 		},
 		{
-			name: "a root whose two gated steps stand at a changes request and at nothing",
-			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: two, Rows: map[record.DesignStep]record.DesignGate{
-				record.DesignStepCriteria: {Issue: "LEGION-208", Step: record.DesignStepCriteria, LatestVersion: 3,
-					ToldChangesVersion: new(3), ToldChangesReason: "name the alternative"}}}},
-			want: "LEGION-208 is yours and its design gate already stands part way: " +
-				"its Verification document is registered at version 3 and a person has asked for changes to it; " +
-				"its primary document is not registered. " +
-				"Take it up in this turn, as your role says: claim it in Dispatch, carry that gate on from where it stands " +
-				"and take the tree up from there." + gateStandingClosing,
+			name:  "a root whose design is complete, with no approval read of its spec",
+			start: ArchitectStart{Root: admittedRoot(), Steps: specGated, Approvals: unapprovedSpec(), Designed: true},
+			want: "LEGION-208 is yours and its design is complete: its plan is given." + designedUnapproved + " " +
+				"Take it up in this turn, as your role says: claim it in Dispatch and take the tree up from where it stands. " +
+				"The daemon starts its first phase itself once it holds an admission slot and nothing holds that phase back. " +
+				"An open child under it holds that phase back, and so does an issue it is blocked by." + designedClosing,
 		},
 		{
-			name: "a root whose registered step no person has answered",
-			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated, Rows: map[record.DesignStep]record.DesignGate{
-				record.DesignStepSpec: {Issue: "LEGION-208", Step: record.DesignStepSpec, LatestVersion: 4, ApprovedVersion: new(2)}}}},
-			want: "LEGION-208 is yours and its design gate already stands part way: " +
-				"its primary document is registered at version 4 and no person has answered it. " +
-				"Take it up in this turn, as your role says: claim it in Dispatch, carry that gate on from where it stands " +
-				"and take the tree up from there." + gateStandingClosing,
+			name:  "a root whose design is complete under a project that requires no approval",
+			start: ArchitectStart{Root: admittedRoot(), Designed: true},
+			want: "LEGION-208 is yours and its design is complete: its plan is given. " +
+				"Take it up in this turn, as your role says: claim it in Dispatch and take the tree up from where it stands. " +
+				"The daemon starts its first phase itself once it holds an admission slot and nothing holds that phase back. " +
+				"An open child under it holds that phase back, and so does an issue it is blocked by." + designedClosing,
 		},
 		{
-			name: "a root holding a row under a deployment that gates no step, so its gate is open",
-			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Rows: map[record.DesignStep]record.DesignGate{
-				record.DesignStepSpec: {Issue: "LEGION-208", Step: record.DesignStepSpec, LatestVersion: 1, ApprovedVersion: new(1)}}}},
-			want: "LEGION-208 is yours and its design gate is open: " +
-				"its primary document is registered at version 1, which opened the gate with no approval. " +
-				gateOpenInstructions,
-			gateOpen: true,
+			name:  "a tree that ran at an earlier generation, under a project that requires the spec approved",
+			start: ArchitectStart{Root: admittedRoot(), Steps: specGated, Served: 1},
+			want:  readmittedLead + planAskAgain + approvalAsk + readmittedClosing,
 		},
 		{
-			name:  "a tree that ran at an earlier generation, under a deployment that gates the spec",
-			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}, Served: 1},
-			want:  readmittedLead + " request approval of its primary document and register that step of its design gate again. Decompose nothing anew." + readmittedClosing,
+			name:  "a tree that ran at an earlier generation, under a project that requires two documents approved",
+			start: ArchitectStart{Root: admittedRoot(), Steps: two, Served: 1},
+			want:  readmittedLead + planAskAgain + twoApprovalsAsk + readmittedClosing,
 		},
 		{
-			name:  "a tree that ran at an earlier generation, under a deployment that gates two steps",
-			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: two}, Served: 1},
-			want: readmittedLead + " request approval of each document this deployment gates and register each of their steps of its design gate again: " +
-				"its Verification document and its primary document. Decompose nothing anew." + readmittedClosing,
-		},
-		{
-			name:  "a tree that ran at an earlier generation, under a deployment that gates no step",
+			name:  "a tree that ran at an earlier generation, under a project that requires no approval",
 			start: ArchitectStart{Root: admittedRoot(), Served: 1},
-			want:  readmittedLead + " register that spec again at its current version, which opens the design gate with no approval. Decompose nothing anew." + readmittedClosing,
+			want:  readmittedLead + planAskAgain + readmittedClosing,
 		},
 		{
 			name:  "a tree re-admitted while a member of it runs, whose architect claim served nothing",
-			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}, MembersRun: true},
-			want:  readmittedLead + " request approval of its primary document and register that step of its design gate again. Decompose nothing anew." + readmittedClosing,
+			start: ArchitectStart{Root: admittedRoot(), Steps: specGated, MembersRun: true},
+			want:  readmittedLead + planAskAgain + approvalAsk + readmittedClosing,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assertArchitectTask(t, ArchitectStartTask(tc.start), tc.want, tc.gateOpen)
+			if got := ArchitectStartTask(tc.start); got != tc.want {
+				t.Fatalf("the architect's start task =\n%q\nwant\n%q", got, tc.want)
+			}
 		})
 	}
 }
 
-// Where the root's gate stands is said of every step the tree is gated on, each by what opened it.
-// A step open on an ancestor's approval names that approval, and that no person approved the
-// root's version, never that a person approved it (dispatch://INFRA-3320, R2). A Verification
-// document the architect registered under a deployment that gates the spec alone gates the tree
-// too (record.TreeSteps), so its clause stands beside the spec's.
-func TestTheArchitectTaskSaysEachStepTheTreeIsGatedOnByWhatOpenedIt(t *testing.T) {
+// What a task of a root whose design is complete says of the approvals is one clause per document
+// the project requires approved (record.RequiredSteps): a Verification document the record holds
+// beside a project that requires the spec alone is required as the spec is, so its clause stands
+// beside the spec's.
+func TestTheArchitectTaskSaysEachDocumentAPersonApprovesBeforeImplementation(t *testing.T) {
 	t.Parallel()
-	basis := record.GateBasis{Issue: "LEGION-90", ArtifactID: "artifact-90", Version: 5, Approver: "user:alice", RegisteredAt: time.Unix(0, 0).UTC()}
-	for _, tc := range []struct {
-		name     string
-		start    ArchitectStart
-		want     string
-		gateOpen bool
-	}{
-		{
-			name: "a root whose one gated step stands open on an ancestor's approval, so its gate is open",
-			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated, Rows: map[record.DesignStep]record.DesignGate{
-				record.DesignStepSpec: record.OpenOnBasis(record.DesignGate{Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: "artifact-208",
-					LatestVersion: 2}, basis)}}},
-			want: "LEGION-208 is yours and its design gate is open: " +
-				"its primary document is registered at version 2, which no person has approved, and its spec step stands open on an " +
-				"ancestor's approval, since a person's approval of the primary document of LEGION-90 (dispatch://LEGION-90/spec) stands for its version 5. " +
-				gateOpenInstructions,
-			gateOpen: true,
-		},
-		{
-			name: "a root whose spec a person approved beside a Verification document it registered under a deployment that gates the spec alone",
-			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated, Rows: map[record.DesignStep]record.DesignGate{
-				record.DesignStepSpec:     {Issue: "LEGION-208", Step: record.DesignStepSpec, LatestVersion: 1, ApprovedVersion: new(1)},
-				record.DesignStepCriteria: {Issue: "LEGION-208", Step: record.DesignStepCriteria, LatestVersion: 1}}}},
-			want: "LEGION-208 is yours and its design gate already stands part way: " +
-				"its primary document is registered at version 1 and a person has approved that version; " +
-				"its Verification document is registered at version 1 and no person has answered it. " +
-				"Take it up in this turn, as your role says: claim it in Dispatch, carry that gate on from where it stands " +
-				"and take the tree up from there." + gateStandingClosing,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			assertArchitectTask(t, ArchitectStartTask(tc.start), tc.want, tc.gateOpen)
-		})
+	approved := 1
+	start := ArchitectStart{Root: admittedRoot(), Steps: specGated, Designed: true,
+		Approvals: map[record.DesignStep]record.DesignApproval{
+			record.DesignStepSpec:     {Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: "artifact-208", ApprovedVersion: &approved},
+			record.DesignStepCriteria: {Issue: "LEGION-208", Step: record.DesignStepCriteria, ArtifactID: "artifact-criteria"}}}
+	want := " As the daemon last read Dispatch, a person approved version 1 of its primary document, " +
+		"and the daemon has read no person's approval of its Verification document; " +
+		"no implementation step starts before Dispatch shows each approved."
+	if task := ArchitectStartTask(start); !strings.Contains(task, want) {
+		t.Fatalf("the architect's start task = %q, want it to say %q", task, want)
 	}
 }
 
 // shapeLabels is the label of each shape of a root architect's start task, one per shape.
-var shapeLabels = []string{ArchitectFreshTreeLabel, ArchitectCarriedPhaseLabel, ArchitectGateRowsLabel, ArchitectGateOpenLabel,
-	ArchitectReadmittedLabel}
+var shapeLabels = []string{ArchitectFreshTreeLabel, ArchitectCarriedPhaseLabel, ArchitectDesignedLabel, ArchitectReadmittedLabel}
 
 // Every label is a label of one shape: a task carries its own shape's label, carries no other
-// shape's, and ends with its own shape's closing sentence. The closing of a root whose design gate
-// is open, held to its place and its form alone (openGateClosing), ends its task after its
-// instructions and is no other shape's. The decomposition is asked for by the one shape that opens
-// a tree.
+// shape's, and ends with its own shape's closing sentence. The decomposition is asked for by the
+// one shape that opens a tree.
 func TestTheArchitectTaskLabelsOfEachShape(t *testing.T) {
 	t.Parallel()
 	for i, label := range shapeLabels {
@@ -377,34 +287,26 @@ func TestTheArchitectTaskLabelsOfEachShape(t *testing.T) {
 	}{
 		{
 			name:       "a tree nobody has architected",
-			start:      ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}},
+			start:      ArchitectStart{Root: admittedRoot(), Steps: specGated},
 			label:      ArchitectFreshTreeLabel,
 			closing:    freshClosing,
 			decomposes: true,
 		},
 		{
-			name: "a root a hand-over carried in",
-			start: ArchitectStart{Root: rootAt(phase.Accepting),
-				Carried: true, Gate: record.TreeGate{Steps: specGated}},
+			name:    "a root a hand-over carried in",
+			start:   ArchitectStart{Root: rootAt(phase.Accepting), Carried: true, Steps: specGated},
 			label:   ArchitectCarriedPhaseLabel,
 			closing: carriedOwnClosing,
 		},
 		{
-			name:    "a root that holds design gate rows",
-			start:   ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated, Rows: registeredSpec()}},
-			label:   ArchitectGateRowsLabel,
-			closing: gateStandingClosing,
-		},
-		{
-			// closing is empty: the closing of a root whose design gate is open is held to its place
-			// alone (openGateClosing).
-			name:  "a root whose design gate is open",
-			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated, Rows: approvedSpec()}},
-			label: ArchitectGateOpenLabel,
+			name:    "a root whose design is complete",
+			start:   ArchitectStart{Root: admittedRoot(), Steps: specGated, Approvals: approvedSpec(), Designed: true},
+			label:   ArchitectDesignedLabel,
+			closing: designedClosing,
 		},
 		{
 			name:    "a tree that ran at an earlier generation",
-			start:   ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}, Served: 1},
+			start:   ArchitectStart{Root: admittedRoot(), Steps: specGated, Served: 1},
 			label:   ArchitectReadmittedLabel,
 			closing: readmittedClosing,
 		},
@@ -422,17 +324,6 @@ func TestTheArchitectTaskLabelsOfEachShape(t *testing.T) {
 			if asks := strings.Contains(task, ArchitectDecompositionLabel); asks != tc.decomposes {
 				t.Fatalf("the task %q asks for a decomposition = %v, want %v", task, asks, tc.decomposes)
 			}
-			if tc.closing == "" {
-				// Catches: an open gate's task that stops at its instructions, or that ends on another
-				// shape's closing, which says what is false of a root whose gate is open.
-				openGateClosing(t, task)
-				for _, other := range closings {
-					if strings.HasSuffix(task, other) {
-						t.Fatalf("the task %q ends with another shape's closing sentence %q", task, other)
-					}
-				}
-				return
-			}
 			if !strings.HasSuffix(task, tc.closing) {
 				t.Fatalf("the task %q does not end with its shape's closing sentence %q", task, tc.closing)
 			}
@@ -449,17 +340,16 @@ func TestTheArchitectTaskLabelsOfEachShape(t *testing.T) {
 // task of the root's own generation after an entry of an earlier one; a root re-admitted while a
 // member of its tree runs ran at an earlier generation though its claim served nothing, and the
 // same member at generation 1 leaves the tree one nobody has architected, told nothing that
-// member makes false; a root a hand-over carried in past admitted takes the carried shape
-// whatever its gate rows say; a carried root that never left admitted has no phase of its own to
-// take up, so it reads as any other root standing there; and a root whose gate rows open its gate
-// reads apart from one whose rows stand part way, since the daemon starts its first phase itself.
+// member makes false; a root a hand-over carried in past admitted takes the carried shape whether
+// or not its design is complete; a carried root that never left admitted has no phase of its own
+// to take up, so it reads as any other root standing there; and a root whose design is complete
+// reads apart from one whose plan is not given, since the daemon starts its first phase itself.
 func TestTheArchitectTaskShapeRule(t *testing.T) {
 	t.Parallel()
-	registered := registeredSpec()
-	carried := func(gate record.TreeGate, taken bool) ArchitectStart {
+	carried := func(designed, taken bool) ArchitectStart {
 		root := rootAt(phase.Reviewing)
 		root.TakenBack = taken
-		return ArchitectStart{Root: root, Carried: true, Gate: gate}
+		return ArchitectStart{Root: root, Carried: true, Steps: specGated, Designed: designed}
 	}
 	takenBack := func() record.Issue {
 		root := admittedRoot()
@@ -474,96 +364,81 @@ func TestTheArchitectTaskShapeRule(t *testing.T) {
 		never []string
 	}{
 		{
-			name:  "a tree with no architect claim and no gate row",
-			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}},
+			name:  "a tree with no architect claim whose plan is not given",
+			start: ArchitectStart{Root: admittedRoot(), Steps: specGated},
 			label: ArchitectFreshTreeLabel,
 		},
 		{
 			name:  "an architect claim that served the root's own generation and no entry, for a tree that never ran",
-			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}, Served: 2},
+			start: ArchitectStart{Root: admittedRoot(), Steps: specGated, Served: 2},
 			label: ArchitectFreshTreeLabel,
 		},
 		{
 			name:  "an architect claim the upgrade settled: served entry 1 and no run",
-			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}, ServedEntry: 1},
+			start: ArchitectStart{Root: admittedRoot(), Steps: specGated, ServedEntry: 1},
 			label: ArchitectReadmittedLabel,
 		},
 		{
 			name:  "an architect claim that served an earlier entry and a task of the root's own generation",
-			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}, Served: 2, ServedEntry: 1},
+			start: ArchitectStart{Root: admittedRoot(), Steps: specGated, Served: 2, ServedEntry: 1},
 			label: ArchitectReadmittedLabel,
 		},
 		{
 			name:  "a root re-admitted while a member of its tree runs, whose architect claim served nothing",
-			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}, MembersRun: true},
+			start: ArchitectStart{Root: admittedRoot(), Steps: specGated, MembersRun: true},
 			label: ArchitectReadmittedLabel,
 			never: []string{ArchitectFreshTreeLabel, ArchitectDecompositionLabel, "while nothing in it runs", freshClosing},
 		},
 		{
 			name:  "a root at generation 1 while a member of its tree runs, whose architect claim served nothing",
-			start: ArchitectStart{Root: firstGenerationRoot(), Gate: record.TreeGate{Steps: specGated}, MembersRun: true},
+			start: ArchitectStart{Root: firstGenerationRoot(), Steps: specGated, MembersRun: true},
 			label: ArchitectFreshTreeLabel,
 			never: []string{"while nothing in it runs", freshClosing},
 		},
 		{
 			name:  "an architect claim that served the generation before",
-			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}, Served: 1},
+			start: ArchitectStart{Root: admittedRoot(), Steps: specGated, Served: 1},
 			label: ArchitectReadmittedLabel,
 		},
 		{
 			name:  "a run that stood in a phase of its own, with no architect claim at all",
-			start: ArchitectStart{Root: takenBack(), Gate: record.TreeGate{Steps: specGated}},
+			start: ArchitectStart{Root: takenBack(), Steps: specGated},
 			label: ArchitectReadmittedLabel,
 		},
 		{
 			name:  "a run that stood in a phase of its own, whose claim served this generation",
-			start: ArchitectStart{Root: takenBack(), Gate: record.TreeGate{Steps: specGated}, Served: 2},
+			start: ArchitectStart{Root: takenBack(), Steps: specGated, Served: 2},
 			label: ArchitectReadmittedLabel,
 		},
 		{
-			name:  "a gate row beats a tree that ran at an earlier generation",
-			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated, Rows: registered}, Served: 1},
-			label: ArchitectGateRowsLabel,
+			name:  "a design that is complete beats a tree that ran at an earlier generation",
+			start: ArchitectStart{Root: admittedRoot(), Steps: specGated, Approvals: approvedSpec(), Designed: true, Served: 1},
+			label: ArchitectDesignedLabel,
 		},
 		{
-			name:  "an open gate beats a tree that ran at an earlier generation",
-			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated, Rows: approvedSpec()}, Served: 1},
-			label: ArchitectGateOpenLabel,
-		},
-		{
-			name:  "a carried root whose open gate the carry brought",
-			start: carried(record.TreeGate{Steps: specGated, Rows: approvedSpec()}, false),
+			name:  "a carried root whose design is complete",
+			start: carried(true, false),
 			label: ArchitectCarriedPhaseLabel,
 		},
 		{
-			name:  "a carried root with no gate row",
-			start: carried(record.TreeGate{Steps: specGated}, false),
-			label: ArchitectCarriedPhaseLabel,
-		},
-		{
-			name:  "a carried root whose gate rows the carry brought",
-			start: carried(record.TreeGate{Steps: specGated, Rows: registered}, false),
+			name:  "a carried root whose plan is not given",
+			start: carried(false, false),
 			label: ArchitectCarriedPhaseLabel,
 		},
 		{
 			name:  "a carried root whose run stood in a phase of its own",
-			start: carried(record.TreeGate{Steps: specGated, Rows: registered}, true),
+			start: carried(false, true),
 			label: ArchitectCarriedPhaseLabel,
 		},
 		{
-			name:  "a carried root standing at admitted, with no gate row",
-			start: ArchitectStart{Root: admittedRoot(), Carried: true, Gate: record.TreeGate{Steps: specGated}},
+			name:  "a carried root standing at admitted whose plan is not given",
+			start: ArchitectStart{Root: admittedRoot(), Carried: true, Steps: specGated},
 			label: ArchitectFreshTreeLabel,
 		},
 		{
-			name:  "a carried root standing at admitted, holding the gate rows the carry brought",
-			start: ArchitectStart{Root: admittedRoot(), Carried: true, Gate: record.TreeGate{Steps: specGated, Rows: registered}},
-			label: ArchitectGateRowsLabel,
-		},
-		{
-			name:  "a carried root standing at admitted, whose gate the carry brought open",
-			start: ArchitectStart{Root: admittedRoot(), Carried: true, Gate: record.TreeGate{Steps: specGated, Rows: approvedSpec()}},
-			label: ArchitectGateOpenLabel,
+			name:  "a carried root standing at admitted whose design is complete",
+			start: ArchitectStart{Root: admittedRoot(), Carried: true, Steps: specGated, Approvals: approvedSpec(), Designed: true},
+			label: ArchitectDesignedLabel,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -584,7 +459,7 @@ func TestTheArchitectTaskShapeRule(t *testing.T) {
 // The claim is kept from one run to the next, and its generation (claims.generation) counts its
 // launches, so it can stand above the root's generation after relaunches in an earlier run, or
 // below it where the claim was never relaunched, whatever the tree has run. Each case is a root
-// re-admitted at generation 3, at admitted with no design gate row and no run of its own phase,
+// re-admitted at generation 3, at admitted with no plan of its own and no run of its own phase,
 // read from the record through ArchitectStartOf, which reads the claim's serving_generation and
 // served_entry (record.Store.ArchitectServed):
 //   - a claim that launched five times and last served generation 2 ran the tree at an earlier
@@ -642,6 +517,46 @@ func TestTheArchitectTaskReadsTheRunItsArchitectServedAndNotItsLaunches(t *testi
 			}
 			if tc.label != ArchitectReadmittedLabel && strings.Contains(task, ArchitectReadmittedLabel) {
 				t.Fatalf("the architect's start task is %q, want no task of the fourth rule's shape: its claim took no task of an earlier run", task)
+			}
+		})
+	}
+}
+
+// Whether the root's design is complete is read from the record (ArchitectStartOf, through
+// record.ReadDesigned): a root whose owner gave its plan at its generation is designed, and one
+// whose generation holds no plan is not.
+func TestTheArchitectStartReadsWhetherTheRootsDesignIsComplete(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		plan     bool
+		designed bool
+		label    string
+	}{
+		{name: "a root whose owner gave its plan", plan: true, designed: true, label: ArchitectDesignedLabel},
+		{name: "a root whose generation holds no plan", label: ArchitectFreshTreeLabel},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			pool := migratedPool(t)
+			root := architectEntryRoot()
+			seedIssue(t, pool, root)
+			if tc.plan {
+				seedDefaultPlan(t, pool, root.Key, root.Generation)
+			}
+			var start ArchitectStart
+			if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+				var err error
+				start, err = ArchitectStartOf(ctx, tx, record.NewStore(), ghrepo.Renames{}, specGated, root)
+				return err
+			}); err != nil {
+				t.Fatalf("read what the architect's first task is derived from: %v", err)
+			}
+			if start.Designed != tc.designed {
+				t.Fatalf("the reader says the design of %s is complete = %t, want %t", root.Key, start.Designed, tc.designed)
+			}
+			if task := ArchitectStartTask(start); !strings.Contains(task, tc.label) {
+				t.Fatalf("the architect's start task is %q, want the shape labelled %q", task, tc.label)
 			}
 		})
 	}
@@ -775,36 +690,25 @@ func TestTheArchitectTaskOfACarriedRootInMergingReadsWhetherItsPullRequestMerged
 	}
 }
 
-// What a carried root's task says of the phase it stands in and of its design gate, read from the
-// record (ArchitectStartOf). The hand-over row names the issue, its generation and whether a gate
-// came with it, and no phase, so it does not say whether the root still stands in the phase that
-// came with it: the task names the phase it stands in now and the run the hand-over carried it
-// into, which holds of a root still in its carried phase and of one that has moved on in that
-// same run (dispatch://INFRA-2614 R3, R5). The gate clause is the row's own
-// (record.HandedOverRoot.GateCarried): a child handed over from a tree whose root was reopened in
-// its linger comes with none, and a task that said a gate came with it would be false of it.
-func TestTheArchitectTaskOfACarriedRootNamesThePhaseItStandsInAndItsGate(t *testing.T) {
+// What a carried root's task says of the phase it stands in, read from the record
+// (ArchitectStartOf). The hand-over row names the issue and its generation, and no phase, so it
+// does not say whether the root still stands in the phase that came with it: the task names the
+// phase it stands in now and the run the hand-over carried it into, which holds of a root still in
+// its carried phase and of one that has moved on in that same run (dispatch://INFRA-2614 R3, R5).
+func TestTheArchitectTaskOfACarriedRootNamesThePhaseItStandsIn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name        string
-		stands      phase.Phase
-		gateCarried bool
-		says        string
+		name   string
+		stands phase.Phase
+		says   string
 	}{
 		{
-			name: "the phase that came with it", stands: phase.Implementing, gateCarried: true,
-			says: "LEGION-208 is yours and stands in implementing, in the run a hand-over carried it into, " +
-				"with the design gate that hand-over brought.",
+			name: "the phase that came with it", stands: phase.Implementing,
+			says: "LEGION-208 is yours and stands in implementing, in the run a hand-over carried it into.",
 		},
 		{
-			name: "a phase of that run it has moved on to", stands: phase.Testing, gateCarried: true,
-			says: "LEGION-208 is yours and stands in testing, in the run a hand-over carried it into, " +
-				"with the design gate that hand-over brought.",
-		},
-		{
-			name: "a hand-over that brought no design gate", stands: phase.Testing,
-			says: "LEGION-208 is yours and stands in testing, in the run a hand-over carried it into, " +
-				"and that hand-over brought no design gate.",
+			name: "a phase of that run it has moved on to", stands: phase.Testing,
+			says: "LEGION-208 is yours and stands in testing, in the run a hand-over carried it into.",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -814,8 +718,7 @@ func TestTheArchitectTaskOfACarriedRootNamesThePhaseItStandsInAndItsGate(t *test
 			root.Phase, root.Generation = tc.stands, 2
 			seedIssue(t, pool, root)
 			seedRecord(t, pool, func(tx pgx.Tx) error {
-				return record.NewStore().PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: root.Key,
-					Generation: root.Generation, GateCarried: tc.gateCarried})
+				return record.NewStore().PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: root.Key, Generation: root.Generation})
 			})
 			var start ArchitectStart
 			if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
@@ -825,9 +728,8 @@ func TestTheArchitectTaskOfACarriedRootNamesThePhaseItStandsInAndItsGate(t *test
 			}); err != nil {
 				t.Fatalf("read what the architect's first task is derived from: %v", err)
 			}
-			if !start.Carried || start.GateCarried != tc.gateCarried {
-				t.Fatalf("the carried root's start = carried %t, gate carried %t; want carried, gate carried %t",
-					start.Carried, start.GateCarried, tc.gateCarried)
+			if !start.Carried {
+				t.Fatalf("the carried root's start = carried %t, want it carried", start.Carried)
 			}
 			task := ArchitectStartTask(start)
 			if !strings.HasPrefix(task, tc.says) {
@@ -845,11 +747,9 @@ func TestTheArchitectTaskOfACarriedRootNamesThePhaseItStandsInAndItsGate(t *test
 // phase, one waiting on a person and one in accepting. Each of those is told its work by its
 // phase's own role, by the resume a person's answer composes, or by the notice that moved it, so
 // a first act stated here would be false. The answer is what a person decided on the tree and
-// the roots that rest on its approval (TestTheArchitectTaskNamesTheRootsRestingOnItInEveryShape)
-// and nothing else, the empty string where there is neither, and it carries no first-task tail.
+// nothing else, the empty string where there is none, and it carries no first-task tail.
 func TestTheArchitectTaskIsNoneForARootPastAdmitted(t *testing.T) {
 	t.Parallel()
-	registered := registeredSpec()
 	for _, tc := range []struct {
 		name  string
 		stand phase.Phase
@@ -859,8 +759,7 @@ func TestTheArchitectTaskIsNoneForARootPastAdmitted(t *testing.T) {
 		{"a root in accepting", phase.Accepting},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			start := ArchitectStart{Root: rootAt(tc.stand),
-				Gate: record.TreeGate{Steps: specGated, Rows: registered}, Served: 1}
+			start := ArchitectStart{Root: rootAt(tc.stand), Steps: specGated, Approvals: approvedSpec(), Designed: true, Served: 1}
 			if got := ArchitectStartTask(start); got != "" {
 				t.Fatalf("the architect's start task = %q, want none: this root is no root the derivation serves", got)
 			}
@@ -869,7 +768,7 @@ func TestTheArchitectTaskIsNoneForARootPastAdmitted(t *testing.T) {
 			if got != decidedOnTheTree {
 				t.Fatalf("the architect's start task = %q, want the decided text alone %q", got, decidedOnTheTree)
 			}
-			for _, closing := range shapeClosings(t) {
+			for _, closing := range closings {
 				if strings.HasSuffix(got, closing) {
 					t.Fatalf("the task %q carries the closing sentence %q of a shape, want none", got, closing)
 				}
@@ -886,11 +785,10 @@ func TestTheArchitectTaskNamesAKeptDecisionFirstInEveryShape(t *testing.T) {
 		name  string
 		start ArchitectStart
 	}{
-		{"a tree nobody has architected", ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}}},
-		{"a root a hand-over carried in", ArchitectStart{Root: rootAt(phase.Planning), Carried: true, Gate: record.TreeGate{Steps: specGated}}},
-		{"a root that holds design gate rows", ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated, Rows: registeredSpec()}}},
-		{"a root whose design gate is open", ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated, Rows: approvedSpec()}}},
-		{"a tree that ran at an earlier generation", ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}, Served: 1}},
+		{"a tree nobody has architected", ArchitectStart{Root: admittedRoot(), Steps: specGated}},
+		{"a root a hand-over carried in", ArchitectStart{Root: rootAt(phase.Planning), Carried: true, Steps: specGated}},
+		{"a root whose design is complete", ArchitectStart{Root: admittedRoot(), Steps: specGated, Approvals: approvedSpec(), Designed: true}},
+		{"a tree that ran at an earlier generation", ArchitectStart{Root: admittedRoot(), Steps: specGated, Served: 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bare := ArchitectStartTask(tc.start)
@@ -899,73 +797,6 @@ func TestTheArchitectTaskNamesAKeptDecisionFirstInEveryShape(t *testing.T) {
 				t.Fatalf("the architect's start task =\n%q\nwant\n%q", got, want)
 			}
 		})
-	}
-}
-
-// restingOnTheRoot is the text that names a root resting on LEGION-208's approval, as
-// restingRootsTask writes it.
-const restingOnTheRoot = "These roots rest on the approval of LEGION-208 and are still in the workflow: LEGION-300 (its spec step, in implementing). " +
-	"The daemon refuses the sign-off and the close of LEGION-208, and holds its retro where its task has no acceptance step, while any of them is in the workflow (SIGNOFF_RESTING_ROOT_IN_WORKFLOW). " +
-	"Each root's own architect, or a person, moves it."
-
-// The roots that rest on the root's approval are named in every shape, apart from what a person
-// decided (dispatch://INFRA-3320, R8): after the decided text and before the shape's own words, so
-// each shape still carries its own label alone and still ends on its own closing sentence. A root
-// past admitted under its own power, which the derivation gives no first act, is given them too,
-// and the narrowing of a held task writes them again, whether the task is of an entry or of none
-// and whether or not a decision is left, so a task with no decision left still names them.
-func TestTheArchitectTaskNamesTheRootsRestingOnItInEveryShape(t *testing.T) {
-	t.Parallel()
-	for _, label := range append(slices.Clone(shapeLabels), ArchitectDecompositionLabel) {
-		if strings.Contains(restingOnTheRoot, label) {
-			t.Fatalf("the resting roots' text carries the label %q, so a task would carry a shape's label it is not of", label)
-		}
-	}
-	for _, tc := range []struct {
-		name  string
-		start ArchitectStart
-	}{
-		{"a tree nobody has architected", ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}}},
-		{"a root a hand-over carried in", ArchitectStart{Root: rootAt(phase.Planning), Carried: true, Gate: record.TreeGate{Steps: specGated}}},
-		{"a root that holds design gate rows", ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated, Rows: registeredSpec()}}},
-		{"a root whose design gate is open", ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated, Rows: approvedSpec()}}},
-		{"a tree that ran at an earlier generation", ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}, Served: 1}},
-		{"a root past admitted under its own power", ArchitectStart{Root: rootAt(phase.Planning), Gate: record.TreeGate{Steps: specGated, Rows: registeredSpec()}, Served: 1}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			bare := ArchitectStartTask(tc.start)
-			then := func(lead string) string {
-				if bare == "" {
-					return lead
-				}
-				return lead + "\n\n" + bare
-			}
-			tc.start.Resting = restingOnTheRoot
-			task := ArchitectStartTask(tc.start)
-			if want := then(restingOnTheRoot); task != want {
-				t.Fatalf("the architect's start task =\n%q\nwant\n%q", task, want)
-			}
-			decided := tc.start
-			decided.Decided = decidedOnTheTree
-			if got, want := ArchitectStartTask(decided), then(decidedOnTheTree+"\n\n"+restingOnTheRoot); got != want {
-				t.Fatalf("the architect's start task with a decision =\n%q\nwant\n%q", got, want)
-			}
-			// The held task of an entry narrowed of every decision still names the resting root, in
-			// the shape the record gives the root now.
-			if got, want := NarrowRootTask(tc.start, heldEntry, ""), then(restingOnTheRoot); got != want {
-				t.Fatalf("the held task of an entry narrowed of every decision =\n%q\nwant\n%q", got, want)
-			}
-		})
-	}
-	// A held task of no entry is narrowed into the decisions and the resting roots alone, whatever
-	// shape the record gives the root, so it is the resting roots alone where no decision is left.
-	held := ArchitectStart{Root: admittedRoot(), Resting: restingOnTheRoot}
-	if got := NarrowRootTask(held, 0, ""); got != restingOnTheRoot {
-		t.Fatalf("the held task of no entry narrowed of every decision = %q, want the resting roots alone %q", got, restingOnTheRoot)
-	}
-	decided, _ := KeptDecisionsTask(KeptGates{}, specGated, "LEGION-208", childDecision())
-	if got, want := NarrowRootTask(held, 0, decided), decided+"\n\n"+restingOnTheRoot; got != want {
-		t.Fatalf("the held task of no entry narrowed to one decision = %q, want %q", got, want)
 	}
 }
 
@@ -981,8 +812,7 @@ func TestTheArchitectTaskNamesTheRootsRestingOnItInEveryShape(t *testing.T) {
 // closing sentence reworded by a later release costs no first act.
 func TestNarrowingARootsArchitectTaskKeepsItsShape(t *testing.T) {
 	t.Parallel()
-	stays := childDecision()
-	decided, _ := KeptDecisionsTask(KeptGates{}, specGated, "LEGION-208", stays)
+	decided, _ := KeptDecisionsTask(KeptApprovals{}, "LEGION-208", childDecision())
 	if decided == "" {
 		t.Fatal("the kept decisions name nothing, so the narrowing has nothing to pin")
 	}
@@ -993,28 +823,22 @@ func TestNarrowingARootsArchitectTaskKeepsItsShape(t *testing.T) {
 	}{
 		{
 			name:  "a tree nobody has architected",
-			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}},
+			start: ArchitectStart{Root: admittedRoot(), Steps: specGated},
 			label: ArchitectFreshTreeLabel,
 		},
 		{
-			name: "a root a hand-over carried in",
-			start: ArchitectStart{Root: rootAt(phase.Testing),
-				Carried: true, Gate: record.TreeGate{Steps: specGated}},
+			name:  "a root a hand-over carried in",
+			start: ArchitectStart{Root: rootAt(phase.Testing), Carried: true, Steps: specGated},
 			label: ArchitectCarriedPhaseLabel,
 		},
 		{
-			name:  "a root that holds design gate rows",
-			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated, Rows: registeredSpec()}},
-			label: ArchitectGateRowsLabel,
-		},
-		{
-			name:  "a root whose design gate is open",
-			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated, Rows: approvedSpec()}},
-			label: ArchitectGateOpenLabel,
+			name:  "a root whose design is complete",
+			start: ArchitectStart{Root: admittedRoot(), Steps: specGated, Approvals: approvedSpec(), Designed: true},
+			label: ArchitectDesignedLabel,
 		},
 		{
 			name:  "a tree that ran at an earlier generation",
-			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}, Served: 1},
+			start: ArchitectStart{Root: admittedRoot(), Steps: specGated, Served: 1},
 			label: ArchitectReadmittedLabel,
 		},
 	} {
@@ -1044,9 +868,8 @@ const heldEntry int64 = 3
 // phase's own role says what the work is.
 func TestNarrowingARootsArchitectTaskThatMovedOnDropsTheInstruction(t *testing.T) {
 	t.Parallel()
-	stays := childDecision()
-	decided, _ := KeptDecisionsTask(KeptGates{}, specGated, "LEGION-208", stays)
-	moved := ArchitectStart{Root: rootAt(phase.Planning), Gate: record.TreeGate{Steps: specGated}}
+	decided, _ := KeptDecisionsTask(KeptApprovals{}, "LEGION-208", childDecision())
+	moved := ArchitectStart{Root: rootAt(phase.Planning), Steps: specGated}
 	if got := NarrowRootTask(moved, heldEntry, decided); got != decided {
 		t.Fatalf("the narrowed task of a root now in planning = %q, want the kept decisions' own text %q", got, decided)
 	}
@@ -1056,8 +879,8 @@ func TestNarrowingARootsArchitectTaskThatMovedOnDropsTheInstruction(t *testing.T
 // sends, where the held task is of no entry and so carried no first-task instruction.
 func TestNarrowingARootsKeptDecisionsToNothingWritesNoTask(t *testing.T) {
 	t.Parallel()
-	start := ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}}
-	decided, _ := KeptDecisionsTask(KeptGates{}, specGated, "LEGION-208", record.KeptDecisions{})
+	start := ArchitectStart{Root: admittedRoot(), Steps: specGated}
+	decided, _ := KeptDecisionsTask(KeptApprovals{}, "LEGION-208", record.KeptDecisions{})
 	if got := NarrowRootTask(start, 0, decided); got != "" {
 		t.Fatalf("the narrowed task = %q, want the empty task its caller retires", got)
 	}

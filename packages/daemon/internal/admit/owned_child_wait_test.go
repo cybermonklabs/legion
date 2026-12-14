@@ -75,9 +75,8 @@ func owSeedWaiting(t *testing.T, pool *pgxpool.Pool) record.ChildrenWait {
 			t.Fatalf("seed %s waiting: %v", spParent, err)
 		}
 		// The root's design gate stands approved, as it stood when its task a first ran, so no step
-		// of a task its later version adds waits on the gate.
-		if err := records.PutGate(ctx, tx, record.DesignGate{Issue: spParent, ArtifactID: "artifact-300", LatestVersion: 1, ApprovedVersion: new(1)}); err != nil {
-			t.Fatalf("seed the design gate of %s: %v", spParent, err)
+		if err := seedDesignIn(ctx, tx, t, spParent); err != nil {
+			t.Fatalf("give the plan of %s: %v", spParent, err)
 		}
 	})
 	seedLifecycle(t, pool, spParent)
@@ -482,7 +481,7 @@ func TestEveryGenerationAdvanceClearsTheChildWaitOwner(t *testing.T) {
 					Project: testProject, Title: child, Parent: &parent, Phase: phase.AwaitingChildren, Generation: 1, Status: "in_progress", Rank: "B",
 					LastDispatchSeq: 1, ChildrenWait: &record.ChildrenWait{Start: phase.Reviewing, Task: "Review the widget.", Reason: "a child is open",
 						Since: waited}, ChildrenWaitedAt: &waited}),
-				records.PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: artifact, LatestVersion: 2, ApprovedVersion: new(2)}),
+				seedDesignIn(ctx, tx, t, root),
 				records.PutPullRequest(ctx, tx, record.PullRequest{Issue: child, Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-209",
 					HeadSHA: "head-42", Generation: 1, State: record.PullRequestOpen}),
 				records.PutHandover(ctx, tx, record.Handover{Issue: child, Tree: root, Generation: 1}),

@@ -23,17 +23,17 @@ import (
 
 // A person's changes request whose notice waits in the outbox is published only while it is
 // still the person's word (dispatch://INFRA-3136/spec R2). The workflow asks when it queues the
-// notice (workflow's tellChanges), and the delivery asks again of the gates as they stand when it
-// runs (readNoticeTree's stillOwed): the row's first attempt finds no session holding the
-// architect's role, as while its pod is released or relaunching, and waits; the person's approval
-// lands; the next attempt runs. The review and the approval reach the engine as Dispatch's
-// artifact events do, and a gate's move to another document as register_gate's registration does,
-// so the rows are the ones the workflow writes.
+// notice (workflow's tellChanges), and the delivery asks again of the record's approvals as they
+// stand when it runs (readNoticeTree's stillOwed): the row's first attempt finds no session holding
+// the architect's role, as while its pod is released or relaunching, and waits; the person's
+// approval lands; the next attempt runs. The review and the approval reach the engine as Dispatch's
+// artifact events do, and a step's move to another document as the approval seed's read of Dispatch
+// does, so the rows are the ones the workflow writes.
 //
 // Where the person approved the reviewed version after the request, the request's row finishes
 // with nothing published and one line naming the row, the issue and both versions, and the
 // approval's own notice behind it still goes. The controls are a request no approval followed,
-// one that came after the person's approval, and one on a document the step's gate has since left
+// one that came after the person's approval, and one on a document the step has since left
 // for another, which the person approved at the version reviewed: each is published, since only
 // an approval of the document reviewed can answer the review.
 func TestAQueuedChangesNoticeAnApprovalFollowedIsNotPublished(t *testing.T) {
@@ -47,7 +47,7 @@ func TestAQueuedChangesNoticeAnApprovalFollowedIsNotPublished(t *testing.T) {
 	}
 	approved := approval(9, reviewed.Add(5*time.Minute))
 	earlier := approval(7, reviewed.Add(-5*time.Minute))
-	moved := movedGate(reviewed.Add(5 * time.Minute))
+	moved := movedDocument(reviewed.Add(5 * time.Minute))
 	for _, tc := range []struct {
 		name string
 		// queued are the facts applied before the first attempt, and waited those applied while
@@ -65,7 +65,7 @@ func TestAQueuedChangesNoticeAnApprovalFollowedIsNotPublished(t *testing.T) {
 		{name: "the request came after the person's approval",
 			queued:    []intake.Fact{earlier, changes},
 			published: []record.NoticeKind{"design-approved", "design-changes-requested"}},
-		{name: "the gate moved to another document the person approved at the version reviewed",
+		{name: "the step moved to another document the person approved at the version reviewed",
 			queued: []intake.Fact{changes}, waited: []intake.Fact{moved},
 			published: []record.NoticeKind{"design-changes-requested", "design-approved"}},
 	} {
@@ -75,9 +75,9 @@ func TestAQueuedChangesNoticeAnApprovalFollowedIsNotPublished(t *testing.T) {
 			records := record.NewStore()
 			noticeTree(t, pool, records, false)
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				return records.PutGate(ctx, tx, record.DesignGate{Issue: "LEGION-1", Step: record.DesignStepSpec, ArtifactID: "artifact-1", LatestVersion: 3})
+				return records.PutApproval(ctx, tx, record.DesignApproval{Issue: "LEGION-1", Step: record.DesignStepSpec, ArtifactID: "artifact-1"})
 			}); err != nil {
-				t.Fatalf("register the spec gate at version 3: %v", err)
+				t.Fatalf("record the spec document of LEGION-1: %v", err)
 			}
 			steps := config.DesignGateRootIssues.Steps()
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps}, quietLogger())
@@ -135,18 +135,18 @@ func TestAQueuedChangesNoticeAnApprovalFollowedIsNotPublished(t *testing.T) {
 	}
 }
 
-// movedGate is the registration that moves LEGION-1's spec step from the document the tests'
-// changes request is of (artifact-1) to another (artifact-2), whose version 3 register_gate's
-// read found the person approved at approved: the version the request reviewed, on a document it
-// did not review. The step's reference stays dispatch://LEGION-1/spec through the move.
-func movedGate(approved time.Time) intake.GateRegistered {
-	return intake.GateRegistered{Issue: "LEGION-1", ArtifactID: "artifact-2", Version: 3,
-		DispatchVersion: 3, ApprovedVersion: 3,
-		ApprovedMark: record.EventMark{Seq: 9, At: approved}, ReviewedBy: alice}
+// movedDocument is the approval seed's read that moves LEGION-1's spec step from the document the
+// tests' changes request is of (artifact-1) to another (artifact-2), whose version 3 the read found
+// the person approved at approved: the version the request reviewed, on a document it did not
+// review. The step's reference stays dispatch://LEGION-1/spec through the move.
+func movedDocument(approved time.Time) intake.ApprovalRead {
+	return intake.ApprovalRead{Root: "LEGION-1", Generation: 1, Documents: []intake.ApprovalDocument{{
+		Step: record.DesignStepSpec, ArtifactID: "artifact-2", ApprovedVersion: 3,
+		Mark: record.EventMark{Seq: 9, At: approved}, Actor: alice}}}
 }
 
-// applyFacts applies each fact to engine as its source does: a registration as register_gate's
-// call, every other fact as Dispatch's event, each under an id of its own.
+// applyFacts applies each fact to engine as its source does: an approval read as the approval
+// seed's run, every other fact as Dispatch's event, each under an id of its own.
 func applyFacts(t *testing.T, pool *store.Pool, engine *workflow.Engine, facts []intake.Fact) {
 	t.Helper()
 	for _, fact := range facts {
@@ -154,8 +154,8 @@ func applyFacts(t *testing.T, pool *store.Pool, engine *workflow.Engine, facts [
 		switch fact := fact.(type) {
 		case intake.DispatchArtifact:
 			source, id = "dispatch", fmt.Sprintf("artifact-%s-%d", fact.Kind, fact.Mark.Seq)
-		case intake.GateRegistered:
-			source, id = "api", "register-"+fact.ArtifactID
+		case intake.ApprovalRead:
+			source, id = "daemon", "approval-read-"+fact.Root
 		default:
 			t.Fatalf("no source of the tests applies a %T", fact)
 		}
@@ -166,9 +166,8 @@ func applyFacts(t *testing.T, pool *store.Pool, engine *workflow.Engine, facts [
 	}
 }
 
-// architectNotices is the kind of every notice published to LEGION-1's architect, in order. The
-// gate's opening also sends the tree's roles, the architect among them, a role message of its own
-// (whose payload is its text), which is no notice and not this test's.
+// architectNotices is the kind of every notice published to LEGION-1's architect, in order. A role
+// message of the tree's roles, whose payload is its text, is no notice and not this test's.
 func architectNotices(t *testing.T, publisher *holderPublisher) []record.NoticeKind {
 	t.Helper()
 	_, delivered := publisher.snapshot()

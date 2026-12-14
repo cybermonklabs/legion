@@ -130,10 +130,11 @@ func (p *liveIssueProof) seedImplementing(head string) {
 }
 
 // seedGatedRoot records the issue as seedImplementing does, on an open pull request at head, as a
-// root whose children run: its design gate is approved, in the store and on the board, so a child
-// under it starts its phases; and its architect's claim is a launch a previous daemon began and
-// never recorded, which the boot relaunches, with its prompt on disk as the daemon's own launch
-// writes it.
+// root whose children run: the daemon holds a person's approval of its primary document, which
+// Dispatch shows too, and the board names that document on the issue (placeParked, which keeps the
+// root's status), so the read of an approval finds it; and its architect's claim is a launch a
+// previous daemon began and never recorded, which the boot relaunches, with its prompt on disk as
+// the daemon's own launch writes it.
 func (p *liveIssueProof) seedGatedRoot(head string) {
 	t := p.t
 	t.Helper()
@@ -145,6 +146,7 @@ func (p *liveIssueProof) seedGatedRoot(head string) {
 			Issue: p.key, ArtifactID: "spec-" + p.key, ApprovedVersion: &approved,
 		})
 	})
+	p.board.placeParked(p.key, "in_progress", "spec-"+p.key)
 	p.board.approve("spec-"+p.key, approved, 1)
 	architect := p.token(claim.RoleArchitect)
 	if _, err := p.st.AdmitClaim(ctx, supervise.Claim{

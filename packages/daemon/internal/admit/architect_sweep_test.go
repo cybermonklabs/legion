@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -652,18 +651,17 @@ func TestTheArchitectSweepsResendOfALostResumeTellsTheApprovalThatSupersededItsR
 func TestTheArchitectSweepTellsACarriedRootThePhaseItStandsInNow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name        string
-		stands      phase.Phase
-		gateCarried bool
-		says        string
+		name   string
+		stands phase.Phase
+		says   string
 	}{
 		{
-			name: "the phase that came with it", stands: phase.Implementing, gateCarried: true,
-			says: "stands in implementing, in the run a hand-over carried it into, with the design gate that hand-over brought.",
+			name: "the phase that came with it", stands: phase.Implementing,
+			says: "stands in implementing, in the run a hand-over carried it into.",
 		},
 		{
-			name: "a phase of that run it has moved on to", stands: phase.Testing, gateCarried: true,
-			says: "stands in testing, in the run a hand-over carried it into, with the design gate that hand-over brought.",
+			name: "a phase of that run it has moved on to", stands: phase.Testing,
+			says: "stands in testing, in the run a hand-over carried it into.",
 		},
 		{
 			name: "a phase of that run it has moved on to, with no gate carried", stands: phase.Testing,
@@ -675,7 +673,7 @@ func TestTheArchitectSweepTellsACarriedRootThePhaseItStandsInNow(t *testing.T) {
 			admission := quiet(t, 1)
 			const root = "LEGION-816"
 			fixture := architectSweepRoot(root)
-			fixture.stands, fixture.carried, fixture.gateCarried = tc.stands, true, tc.gateCarried
+			fixture.stands, fixture.carried = tc.stands, true
 			seedArchitectSweepRoot(t, pool, fixture)
 
 			applySweep(t, pool, admission, "carried-phase")

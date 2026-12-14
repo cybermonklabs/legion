@@ -28,7 +28,7 @@ func keepParkedDecision(t *testing.T, pool *pgxpool.Pool, root, issue, ref strin
 		}
 		outcome, err := record.RelayParkedDecision(ctx, tx, records, issue, *stored, true,
 			record.ParkedDecision{Ref: ref, Decision: record.DecisionAskAnswered,
-				Actor: "user:alice", At: fixedNow}, record.Notice{}, nil)
+				Actor: "user:alice", At: fixedNow}, record.Notice{})
 		if err != nil {
 			t.Fatalf("keep the decision %s: %v", ref, err)
 		}

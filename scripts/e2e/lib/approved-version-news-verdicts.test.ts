@@ -600,11 +600,25 @@ const taskSeam = "packages/daemon/internal/daemon/approved_version_news_control_
 const contractSeam =
   "packages/daemon/internal/daemon/approved_version_news_control_contract_live_test.go";
 const seedSeam = "packages/daemon/internal/daemon/approved_version_news_control_seed_live_test.go";
+const planSeam = "packages/daemon/internal/daemon/approved_version_news_control_plan_live_test.go";
+const approvedSeam =
+  "packages/daemon/internal/daemon/approved_version_news_control_approved_live_test.go";
+const approvalsSeam =
+  "packages/daemon/internal/daemon/approved_version_news_control_approvals_live_test.go";
+const registerSeam =
+  "packages/daemon/internal/daemon/approved_version_news_control_register_live_test.go";
+// Each seam of package daemon the control writes where the base defines none, by its path in the
+// base tree and the function it defines. The first four are a base's own files below; the rest are
+// this release's, which every base lacks.
 const daemonSeams = [
   [transactSeam, "seedTransact"],
   [taskSeam, "recordTaskAt"],
   [contractSeam, "versionNewsPluginContract"],
   [seedSeam, "seedIssueAt"],
+  [planSeam, "seedPlan"],
+  [approvedSeam, "seedApproved"],
+  [approvalsSeam, "versionNewsApprovals"],
+  [registerSeam, "versionNewsRegisterForApproval"],
 ];
 // The checkout the script's own root names, whose scripts/e2e/lib holds the Go of each seam that
 // control_compat copies.
@@ -615,11 +629,13 @@ const partOneDriverFiles = ["driver_file", "steps_file", "seed_file"].map((name)
   assignment(name).slice(`${name}=`.length)
 );
 // The head's definition of each seam of another package that control_compat reads the base tree
-// for, by its path in the tree: record.TodaysRole, phase.Verifying, workflow.Engine's PromotedScope,
-// OpenFact and StartArchitect, the test shim's serve and api.HandoffCompleteRequest's PlanRating.
-// A tree that holds them all needs no adaptation of the copied part-one files.
+// for, by its path in the tree: recordtest.LineRole, phase.Verifying, workflow.Engine's
+// PromotedScope, OpenFact and StartArchitect, the test shim's serve and
+// api.HandoffCompleteRequest's PlanRating. A tree that holds them all needs no adaptation of the
+// copied part-one files.
 const headSeams: Record<string, string> = {
-  "packages/daemon/internal/record/record.go": "package record\n\nfunc TodaysRole() {}\n",
+  "packages/daemon/internal/record/recordtest/recordtest.go":
+    "package recordtest\n\nfunc LineRole() {}\n",
   "packages/daemon/internal/phase/phase.go":
     'package phase\n\nconst (\n\tVerifying Phase = "verifying"\n)\n',
   "packages/daemon/internal/workflow/engine.go":
@@ -661,19 +677,33 @@ control_compat ${JSON.stringify(tree)}`,
   return { tree, out, err, code: result.exitCode };
 }
 
+/** The file of package daemon each seam of daemonSeams is defined in, by the seam's place: a file
+ * of the base's own, named for what it holds. */
+const seamFiles = [
+  "store_test.go",
+  "seed_test.go",
+  "claims_test.go",
+  "seed_at_test.go",
+  "plan_test.go",
+  "approvals_test.go",
+  "state_test.go",
+  "architect_test.go",
+].map((name) => join("packages", "daemon", "internal", "daemon", name));
+
 /** Runs control_compat over a scratch base tree that holds the head's seams of other packages
- * (headSeams), the checkout's part-one files and four Go files of package daemon. TRANSACT, TASK,
- * CONTRACT and SEED say which define seedTransact, recordTaskAt, versionNewsPluginContract and
- * seedIssueAt. Answers the tree, its original daemon files, the run's output and its exit. */
-function controlCompat(transact: boolean, task: boolean, contract: boolean, seed: boolean) {
+ * (headSeams), the checkout's part-one files and one Go file of package daemon for each seam of
+ * daemonSeams (seamFiles). DEFINES says, by the seam's place, which of those files defines the
+ * seam; a file that does not defines a function of another name. Answers the tree, its original
+ * daemon files, the run's output and its exit. */
+function controlCompat(defines: (place: number) => boolean) {
   const tree = scratch();
   writeTree(tree, headSeams);
-  const originals = {
-    "packages/daemon/internal/daemon/store_test.go": `package daemon\n\n${transact ? "func seedTransact() error { return nil }\n" : "func seed() {}\n"}`,
-    "packages/daemon/internal/daemon/seed_test.go": `package daemon\n\n${task ? "func recordTaskAt() error { return nil }\n" : "func startRoles() {}\n"}`,
-    "packages/daemon/internal/daemon/claims_test.go": `package daemon\n\n${contract ? "func versionNewsPluginContract() int { return 0 }\n" : "func registerClaims() {}\n"}`,
-    "packages/daemon/internal/daemon/seed_at_test.go": `package daemon\n\n${seed ? "func seedIssueAt() {}\n" : "func writeIssue() {}\n"}`,
-  };
+  const originals = Object.fromEntries(
+    seamFiles.map((path, place) => [
+      path,
+      `package daemon\n\nfunc ${defines(place) ? daemonSeams[place][1] : `other${place}`}() {}\n`,
+    ])
+  );
   writeTree(tree, originals);
   writeTree(
     tree,
@@ -690,7 +720,7 @@ function controlCompat(transact: boolean, task: boolean, contract: boolean, seed
 // of package daemon, without changing a seam the base already defines.
 describe("the control's seam files", () => {
   test("are written where the base defines no seam", () => {
-    const run = controlCompat(false, false, false, false);
+    const run = controlCompat(() => false);
     expect(run.code).toBe(0);
     expect(run.err).toBe("");
     for (const [path, name] of daemonSeams) {
@@ -701,8 +731,8 @@ describe("the control's seam files", () => {
     }
   });
 
-  test("are not written where the base defines all four seams", () => {
-    const run = controlCompat(true, true, true, true);
+  test("are not written where the base defines every seam", () => {
+    const run = controlCompat(() => true);
     expect(run.code).toBe(0);
     expect(run.err).toBe("");
     for (const [path] of daemonSeams) expect(existsSync(join(run.tree, path))).toBe(false);
@@ -713,7 +743,7 @@ describe("the control's seam files", () => {
 
   test("are written for the one seam the base lacks", () => {
     for (const lacking of daemonSeams.keys()) {
-      const run = controlCompat(lacking !== 0, lacking !== 1, lacking !== 2, lacking !== 3);
+      const run = controlCompat((place) => place !== lacking);
       expect(run.code).toBe(0);
       expect(run.err).toBe("");
       for (const [place, [seam]] of daemonSeams.entries()) {
@@ -726,20 +756,16 @@ describe("the control's seam files", () => {
   });
 });
 
-/** Runs control_compat over a scratch base tree that defines all four seams of package daemon
- * and none of the head's seams of other packages, and that holds part one's driver files as
- * COPIED gives each by its path. DEFINED overrides the base's files to isolate an adaptation
- * family. Answers the tree, the run's output and its exit. */
+/** Runs control_compat over a scratch base tree that defines every seam of package daemon
+ * (daemonSeams, in seamFiles) and none of the head's seams of other packages, and that holds part
+ * one's driver files as COPIED gives each by its path. DEFINED overrides the base's files to
+ * isolate an adaptation family. Answers the tree, the run's output and its exit. */
 function controlAdapt(copied: (path: string) => string, defined: Record<string, string> = {}) {
   const tree = scratch();
   writeTree(tree, {
-    "packages/daemon/internal/daemon/store_test.go":
-      "package daemon\n\nfunc seedTransact() error { return nil }\n",
-    "packages/daemon/internal/daemon/seed_test.go":
-      "package daemon\n\nfunc recordTaskAt() error { return nil }\n",
-    "packages/daemon/internal/daemon/claims_test.go":
-      "package daemon\n\nfunc versionNewsPluginContract() int { return 0 }\n",
-    "packages/daemon/internal/daemon/seed_at_test.go": "package daemon\n\nfunc seedIssueAt() {}\n",
+    ...Object.fromEntries(
+      seamFiles.map((path, place) => [path, `package daemon\n\nfunc ${daemonSeams[place][1]}() {}\n`])
+    ),
     ...defined,
   });
   writeTree(tree, Object.fromEntries(partOneDriverFiles.map((path) => [path, copied(path)])));
@@ -750,13 +776,13 @@ function controlAdapt(copied: (path: string) => string, defined: Record<string, 
 // an older base lacks and no file of package daemon can add to. Where the base tree lacks one, the
 // control writes a function of its own for it, from its .go.txt file under scripts/e2e/lib, and
 // points every call of the copied files at that function (control_adapt), naming each in its
-// transcript. record.TodaysRole needs no file: its calls use the base's phase.RoleFor. A call the
+// transcript. recordtest.LineRole needs no file: its calls use the base's phase.RoleFor. A call the
 // copied files no longer make fails the run, naming it, since the head then calls that seam in a
 // way the control does not adapt.
 describe("the control's adaptations", () => {
-  const withoutTodaysRole = {
+  const withoutLineRole = {
     ...headSeams,
-    "packages/daemon/internal/record/record.go": "package record\n",
+    "packages/daemon/internal/record/recordtest/recordtest.go": "package recordtest\n",
   };
 
   test("point the checkout's part-one files at the control's own functions where the base lacks each seam", () => {
@@ -776,7 +802,7 @@ describe("the control's adaptations", () => {
       .map((path) => readFileSync(join(run.tree, path), "utf8"))
       .join("\n");
     expect(adapted).not.toMatch(
-      /record\.TodaysRole\(|phase\.Verifying\b|engine\.(PromotedScope|StartPromotedWorker|OpenFact|SettleFact|StartArchitect)\(|c\.sh\.serve\(|c\.sh\.serving\.|PlanRating: /
+      /recordtest\.LineRole\(|phase\.Verifying\b|engine\.(PromotedScope|StartPromotedWorker|OpenFact|SettleFact|StartArchitect)\(|c\.sh\.serve\(|c\.sh\.serving\.|PlanRating: /
     );
     for (const call of [
       "phase.RoleFor(",
@@ -793,17 +819,17 @@ describe("the control's adaptations", () => {
     }
   });
 
-  test("use the base's role reader where TodaysRole alone is absent", () => {
+  test("use the base's role reader where LineRole alone is absent", () => {
     const run = controlAdapt(
       (path) => readFileSync(join(checkout, path), "utf8"),
-      withoutTodaysRole
+      withoutLineRole
     );
     expect(run.code).toBe(0);
     expect(run.err).toBe("");
     for (const path of partOneDriverFiles) {
       const original = readFileSync(join(checkout, path), "utf8");
       expect(readFileSync(join(run.tree, path), "utf8")).toBe(
-        original.replaceAll("record.TodaysRole(", "phase.RoleFor(")
+        original.replaceAll("recordtest.LineRole(", "phase.RoleFor(")
       );
     }
     for (const [path] of daemonSeams) expect(existsSync(join(run.tree, path))).toBe(false);
@@ -814,18 +840,18 @@ describe("the control's adaptations", () => {
     expect(run.code).toBe(0);
     expect(run.err).toBe("");
     const copied = partOneDriverFiles.map((path) => readFileSync(join(run.tree, path), "utf8"));
-    expect(copied.join("\n")).toContain("record.TodaysRole(");
+    expect(copied.join("\n")).toContain("recordtest.LineRole(");
     for (const [place, path] of partOneDriverFiles.entries()) {
       expect(copied[place]).toBe(readFileSync(join(checkout, path), "utf8"));
     }
   });
 
   test("fail the run, naming the call, where the copied files make none the control adapts", () => {
-    // Only TodaysRole is absent, so the refusal names that call regardless of adapter order.
-    const run = controlAdapt(() => "package daemon\n", withoutTodaysRole);
+    // Only LineRole is absent, so the refusal names that call regardless of adapter order.
+    const run = controlAdapt(() => "package daemon\n", withoutLineRole);
     expect(run.code).toBe(1);
     expect(run.err).toMatch(/^FAIL base-tree:/);
-    expect(run.err).toContain("record\\.TodaysRole\\(");
+    expect(run.err).toContain("recordtest\\.LineRole\\(");
   });
 });
 

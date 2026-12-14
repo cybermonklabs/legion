@@ -293,8 +293,9 @@ func rigOwnLaunch(t *testing.T, envoyURL string) rigLaunchRequest {
 		}
 		return path
 	}
-	payload, err := json.Marshal(record.Notice{Kind: "catch-up", CatchUp: &record.CatchUp{Generation: 1, Launch: 1, Gates: []record.CatchUpGate{},
-		Issues: []record.CatchUpIssue{{Key: "RIG-1", Title: "The rig's root", Phase: phase.Admitted, Status: "in_progress"}}}})
+	payload, err := json.Marshal(record.Notice{Kind: "catch-up", CatchUp: &record.CatchUp{Generation: 1, Launch: 1,
+		CatchUpTree: record.CatchUpTree{Approvals: []record.CatchUpApproval{},
+			Issues: []record.CatchUpIssue{{Key: "RIG-1", Title: "The rig's root", Phase: phase.Admitted, Status: "in_progress"}}}}})
 	if err != nil {
 		t.Fatal(err)
 	}

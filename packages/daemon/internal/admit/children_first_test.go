@@ -43,7 +43,6 @@ func cfTree(t *testing.T, pool *pgxpool.Pool, cap int) *Admission {
 	t.Helper()
 	seedSlotted(t, pool, cfRoot, "A")
 	seedMirror(t, pool, cfRoot, "in_progress")
-	seedGate(t, pool, record.DesignGate{Issue: cfRoot, ArtifactID: "artifact-1", LatestVersion: 1})
 	return quiet(t, cap)
 }
 
@@ -72,7 +71,7 @@ func moveChild(t *testing.T, pool *pgxpool.Pool, admission *Admission, id, key, 
 // childrenFirstNotices is every children-first notice queued for key, in outbox order.
 func childrenFirstNotices(t *testing.T, pool *pgxpool.Pool, key string) []record.Notice {
 	t.Helper()
-	return gateNotices(t, pool, key, workflow.ChildrenFirstNoticeKind)
+	return issueNotices(t, pool, key, workflow.ChildrenFirstNoticeKind)
 }
 
 // blockedNow is what the daemon reports under admission.blocked, read exactly as a controller
@@ -351,7 +350,7 @@ func TestTheChildrenFirstNoticeIsToldOncePerIssueAndGeneration(t *testing.T) {
 		cfFirst, int64(handedOver), cfRoot); err != nil {
 		t.Fatalf("hand the sub-parent over as a root of its own: %v", err)
 	}
-	seedGate(t, pool, record.DesignGate{Issue: cfFirst, ArtifactID: "artifact-2", LatestVersion: 1, ApprovedVersion: new(1), EverOpened: true})
+	seedDesign(t, pool, cfFirst, reviewedAt)
 	tick(t, pool, admission, "tick-6")
 	if told := childrenFirstNotices(t, pool, cfFirst); len(told) != 3 {
 		t.Fatalf("the children-first notices of the handed-over sub-parent = %+v, want a third: the run of its own tree is one no architect has been told of", told)
@@ -384,7 +383,7 @@ func TestTheWaitingLineLeavesOutAParentWhoseChildrenAreOpen(t *testing.T) {
 		if err != nil {
 			t.Fatalf("list the issues: %v", err)
 		}
-		facts, err := record.ReadLineFacts(context.Background(), tx, record.NewStore(), testProject, issues, nil)
+		facts, err := record.ReadLineFacts(context.Background(), tx, record.NewStore(), testProject, issues)
 		if err != nil {
 			t.Fatalf("read the line facts: %v", err)
 		}

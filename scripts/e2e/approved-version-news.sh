@@ -408,14 +408,14 @@ news_base() {
 }
 
 # control_compat TREE writes into TREE, the scratch copy of the base that part one's control
-# builds, the base's version of each of the four seams this checkout's part-one driver calls
+# builds, the base's version of each of the seams this checkout's part-one driver calls
 # that an older base lacks, each a test file of package daemon of the control's own under
 # //go:build e2e, so the base's own packages and any daemon built from them carry none. The
-# head defines all four in files of their own (approved_version_news_seams_test.go and
-# seed_at_test.go), files the control does not copy. Each seam's Go is a file under scripts/e2e/lib
-# whose name ends .go.txt, which no Go tool reads there, and the control copies it where TREE's
-# package daemon defines no function of that name. seedTransact, the seed's transaction
-# (approved-version-news-control-transact.go.txt), opens a commit scope
+# head defines them in files of their own (approved_version_news_seams_test.go,
+# helpers_live_test.go and seed_at_test.go), files the control does not copy. Each seam's Go is a
+# file under scripts/e2e/lib whose name ends .go.txt, which no Go tool reads there, and the control
+# copies it where TREE's package daemon defines no function of that name. seedTransact, the seed's
+# transaction (approved-version-news-control-transact.go.txt), opens a commit scope
 # (intake.WithCommitHooks), runs the write in one transaction on the base's Pool and runs the hooks
 # once it committed, as the seed did before #4533 moved it onto store.Transact, which the base
 # lacks. recordTaskAt, which keeps a member's plan task where its recorded phase stands
@@ -426,6 +426,17 @@ news_base() {
 # seedIssueAt, which writes a member's record standing in a phase
 # (approved-version-news-control-seed.go.txt), writes the record in that phase, since the base's
 # record holds the phase it is given where the head computes it from the plan rows and runs.
+# seedPlan, which gives each member the plan its owner gave
+# (approved-version-news-control-plan.go.txt), writes nothing, since the base holds no plan rows and
+# each of its issues walks the phases of its day. seedApproved, which records a person's approval of
+# each design document of a root (approved-version-news-control-approved.go.txt), writes the base's
+# gate row of each document, approved at that version. versionNewsApprovals, the driver's read of a
+# root's approvals in the state (approved-version-news-control-approvals.go.txt), reads the base's
+# `gatedSteps`, which carries the document its architect registered and the version a person
+# approved. versionNewsRegisterForApproval, what an architect does before a person's approval is
+# recorded (approved-version-news-control-register.go.txt), registers each gated document at version
+# 1 through register_gate, since the base records a person's approval on a registered gate alone,
+# where the head does nothing there.
 # The transcript names each file written and each seam TREE already defines.
 #
 # The other seams the copied files call belong to another package (record, phase, workflow, api)
@@ -455,7 +466,11 @@ control_compat() {
     "seedTransact approved-version-news-control-transact.go.txt approved_version_news_control_transact_live_test.go takes its transaction through" \
     "recordTaskAt approved-version-news-control-task.go.txt approved_version_news_control_task_live_test.go calls" \
     "versionNewsPluginContract approved-version-news-control-contract.go.txt approved_version_news_control_contract_live_test.go registers its claims' contract through" \
-    "seedIssueAt approved-version-news-control-seed.go.txt approved_version_news_control_seed_live_test.go seeds its members through"; do
+    "seedIssueAt approved-version-news-control-seed.go.txt approved_version_news_control_seed_live_test.go seeds its members through" \
+    "seedPlan approved-version-news-control-plan.go.txt approved_version_news_control_plan_live_test.go gives each member its plan through" \
+    "seedApproved approved-version-news-control-approved.go.txt approved_version_news_control_approved_live_test.go records each root's approvals through" \
+    "versionNewsApprovals approved-version-news-control-approvals.go.txt approved_version_news_control_approvals_live_test.go reads a root's approvals through" \
+    "versionNewsRegisterForApproval approved-version-news-control-register.go.txt approved_version_news_control_register_live_test.go asks its architect for before an approval"; do
     read -r fn source file use <<<"$seam"
     if grep -q -E "^func $fn\\(" "$daemon_dir"/*.go 2>/dev/null; then
       note "the base's package daemon defines $fn, so the control writes no file for it"
@@ -466,8 +481,8 @@ control_compat() {
   done
   local phase_dir=$tree/packages/daemon/internal/phase workflow_dir=$tree/packages/daemon/internal/workflow
   local api_dir=$tree/packages/daemon/internal/api record_dir=$tree/packages/daemon/internal/record
-  grep -q -E '^func TodaysRole\(' "$record_dir"/*.go 2>/dev/null ||
-    control_adapt "$tree" - "the base's record package has no TodaysRole" 'record\.TodaysRole\(' 'phase.RoleFor('
+  grep -q -E '^func LineRole\(' "$record_dir"/recordtest/*.go 2>/dev/null ||
+    control_adapt "$tree" - "the base's recordtest package has no LineRole" 'recordtest\.LineRole\(' 'phase.RoleFor('
   grep -q -E '^[[:space:]]*Verifying[[:space:]]+Phase[[:space:]]*=' "$phase_dir"/*.go 2>/dev/null ||
     control_adapt "$tree" verifying "the base lacks phase.Verifying" 'phase\.Verifying\b' 'versionNewsVerifying'
   grep -q -E '^func \(e \*Engine\) PromotedScope\(' "$workflow_dir"/*.go 2>/dev/null ||

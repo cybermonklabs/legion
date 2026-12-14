@@ -216,7 +216,7 @@ func TestTheTickAloneCarriesWhatLegionWaitsOn(t *testing.T) {
 				{Issue: "LEGION-209", BlockedBy: []string{"LEGION-300"}},
 				{Issue: "LEGION-211", BlockedBy: []string{"LEGION-301"}},
 			}, Held: []record.HeldIssue{
-				{Issue: "LEGION-209", Reason: record.HeldDesignGate, HeldBy: []string{"LEGION-208"}},
+				{Issue: "LEGION-209", Reason: record.HeldRootAwaitingPerson, HeldBy: []string{"LEGION-208"}},
 			}}},
 		})
 	})

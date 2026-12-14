@@ -626,9 +626,12 @@ func (e *Engine) architectTookFirst(ctx context.Context, tx pgx.Tx, root string,
 // step that waited for its agent (handOn): the issue and the task's scope are read again, since
 // each start before it changed the issue's running steps, the wait ends, and the step starts
 // through Engine.start from the start the wait kept (record.PlanTask.WaitedStart), marked approved
-// so it does not wait for approval again. It can wait for its agent then, as any start can. A step
-// whose start the issue's wait on its open children holds is left waiting: the return out of that
-// wait starts it, and asks Dispatch again.
+// so it does not wait for approval again. It can wait for its agent then, as any start can. The
+// news of the tree is reconciled after the start (queueMovedNews), as every other start of a step
+// does: the holder that begins work here took no version while its step waited, so the release
+// that owed this start found nobody to tell and queued nothing. A step whose start the issue's
+// wait on its open children holds is left waiting: the return out of that wait starts it, and asks
+// Dispatch again.
 func (e *Engine) startApproved(ctx context.Context, tx pgx.Tx, waiter approvalWaiter) error {
 	issue, err := e.store.Issue(ctx, tx, waiter.issue)
 	if err != nil || issue == nil {
@@ -653,7 +656,10 @@ func (e *Engine) startApproved(ctx context.Context, tx pgx.Tx, waiter approvalWa
 	role := w.endingRole(w.placePhase())
 	e.logOnCommit(ctx, "workflow: Dispatch shows the design approved, so an implementation step that waited for it starts", "issue", issue.Key,
 		"tree", issue.Tree, "task", waiter.task, "place", placeWords(w.Place), "role", role)
-	return e.startWaitedWith(ctx, tx, s, role, row.WaitedStart, startMarks{approved: true})
+	if err := e.startWaitedWith(ctx, tx, s, role, row.WaitedStart, startMarks{approved: true}); err != nil {
+		return err
+	}
+	return e.queueMovedNews(ctx, tx, *issue)
 }
 
 // approvalUnread applies the end of an approval seed that could not read Dispatch by its deadline

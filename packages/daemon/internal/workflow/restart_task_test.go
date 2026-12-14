@@ -418,8 +418,8 @@ func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testi
 		held func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue
 		// release takes key out of held and checks where it then stands.
 		release func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string)
-		// reads says the start the release owes is an implementation start, which the approval
-		// seed's read of the spec starts.
+		// reads says the start the release owes is an implementation start, which waits for the
+		// approval seed's read of the spec and starts in it (approvalRead).
 		reads bool
 	}{
 		{name: "the restart of a stopped task", held: stoppedWithItsSpecApproved, release: restartsAtStepOne, reads: true},
@@ -466,7 +466,6 @@ func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testi
 				childLeavesDone(t, pool, engine)
 				assertWalksAt(t, pool, engine, key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
 			},
-			reads: true,
 		},
 	} {
 		for _, tc := range []struct {
