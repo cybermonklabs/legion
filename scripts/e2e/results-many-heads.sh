@@ -69,6 +69,9 @@ timeout_hook=''
 . "$root/scripts/e2e/lib/rig.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
+# retry_fetch, for the baseline's Go modules and the released clients' registry reads.
+# shellcheck source=.github/scripts/ci-retry.sh
+. "$root/.github/scripts/ci-retry.sh"
 
 baseline=${RESULTS_MANY_HEADS_BASELINE:-f6e969538d9747d457ad3cf40e39593b7e7e07c6}
 database_url=${DATABASE_URL:-}
@@ -207,6 +210,8 @@ git -C "$work/baseline-git" fetch -q --depth 1 origin "$baseline" ||
   fail "could not fetch the baseline $baseline from the checkout's origin"
 git -C "$work/baseline-git" archive "$baseline" packages/envoy | tar -x -C "$work/baseline-src" ||
   fail "could not take packages/envoy out of the baseline $baseline"
+retry_fetch "the baseline's Go modules" 180 -- go -C "$work/baseline-src/packages/envoy" mod download ||
+  fail "could not download the baseline's Go modules"
 go -C "$work/baseline-src/packages/envoy" build -o "$base_bin" ./cmd/dispatch ||
   fail "the baseline's ./cmd/dispatch did not build"
 head_sha256=$(sha256sum "$head_bin" | cut -c1-64)
@@ -234,12 +239,14 @@ clients=$(jq -n \
   '{head: {dir: $dir, version: $version, integrity: $integrity, source: "this checkout, packed by scripts/e2e/lib/pack-plugin.sh pi-envoy"}}')
 note "client head: this checkout packed, version $(jq -r .head.version <<<"$clients")"
 for label in "${released[@]}"; do
-  curl -fsS --max-time 60 "$registry/@sjawhar%2fpi-envoy/$label" -o "$work/downloads/$label.json" ||
+  retry_fetch "@sjawhar/pi-envoy $label's registry entry" 60 -- \
+    curl -fsS --max-time 60 "$registry/@sjawhar%2fpi-envoy/$label" -o "$work/downloads/$label.json" ||
     fail "the registry did not answer for @sjawhar/pi-envoy $label"
   version=$(jq -r .version "$work/downloads/$label.json")
   tarball=$(jq -r .dist.tarball "$work/downloads/$label.json")
   integrity=$(jq -r .dist.integrity "$work/downloads/$label.json")
-  curl -fsS --max-time 120 "$tarball" -o "$work/downloads/$label.tgz" ||
+  retry_fetch "@sjawhar/pi-envoy $version's tarball" 120 -- \
+    curl -fsS --max-time 120 "$tarball" -o "$work/downloads/$label.tgz" ||
     fail "could not download @sjawhar/pi-envoy $version"
   got="sha512-$(openssl dgst -sha512 -binary "$work/downloads/$label.tgz" | base64 -w0)"
   [ "$got" = "$integrity" ] || fail "@sjawhar/pi-envoy $version's tarball is $got, its dist.integrity $integrity"

@@ -30,6 +30,9 @@ esac
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/print-log.sh
 . "$root/scripts/e2e/lib/print-log.sh"
+# retry_fetch, for the released CLI's registry download.
+# shellcheck source=.github/scripts/ci-retry.sh
+. "$root/.github/scripts/ci-retry.sh"
 fail() { printf 'FAIL %s: %s\n' "$stage" "$*" >&2; exit 1; }
 finish() {
   local status=$1
@@ -100,7 +103,9 @@ archive=$work/release/pi-envoy-$released_cli_version.tgz
 if [ -n "$released_cli_tgz" ]; then
   cp -- "$released_cli_tgz" "$archive" || fail 'copy supplied released CLI archive'
 else
-  curl -fsSL --max-time 120 -o "$archive" "https://registry.npmjs.org/@sjawhar/pi-envoy/-/pi-envoy-$released_cli_version.tgz" || fail 'download pinned released CLI'
+  retry_fetch "@sjawhar/pi-envoy $released_cli_version" 120 -- \
+    curl -fsSL --max-time 120 -o "$archive" "https://registry.npmjs.org/@sjawhar/pi-envoy/-/pi-envoy-$released_cli_version.tgz" ||
+    fail 'download pinned released CLI'
 fi
 integrity=$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)
 [ "$integrity" = 'iDbSXee8QG900/jx+Y40aPp9HnapRW9UbBJ4ueBUjZpjpg11muy//PwT1BmcLP8BjW2R7gMcjWP7cnhaxTa+ng==' ] || fail 'released CLI integrity mismatch; archive not extracted'

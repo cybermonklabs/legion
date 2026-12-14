@@ -24,13 +24,24 @@ Where a hosted script retries downloads of its own, its full step retry arithmet
 - shared-clone-kind.sh, shared-review-kind.sh, role-profile-kind.sh, automatic-upgrade-kind.sh and
   claude-plugin-layout-kind.sh run scripts/e2e/lib/kind-sandbox.sh, which retries
   three 60 s downloads (kind, Agent Sandbox's `sandbox.yaml`, and gVisor's tarball),
-  `3 x (5 x (60 + 5) + 150) = 1425 s`, beside their work. Their ghcr.io reads of
+  `3 x (5 x (60 + 5) + 150) = 1425 s`, beside their work. role-profile-kind.sh,
+  automatic-upgrade-kind.sh and claude-plugin-layout-kind.sh also install nats-server with a
+  retried `go install` at the 180 s module bound (`5 x (180 + 5) + 150 = 1075 s`), so theirs come
+  to `1425 + 1075 = 2500 s`. Their ghcr.io reads of
   `ghcr.io/cybermonklabs/legion-worker` stay bare so a fault in this repository's own package is
   seen rather than retried over.
 - issue-pod-start-kind.sh, issue-pod-start-small-kind.sh, and cache-remake-kind.sh run
   scripts/e2e/lib/kind-sandbox.sh and make five 60 s downloads (kind once plus Agent Sandbox's
   manifest and gVisor's tarball in each of two arms), `5 x (5 x (60 + 5) + 150) = 2375 s`, beside
   their work. Their ghcr.io reads, GitHub compare reads, and git fetches stay bare.
+- issue-create-clients.sh retries its one registry download of the pinned released CLI at 120 s:
+  `5 x (120 + 5) + 150 = 775 s`.
+- results-many-heads.sh retries, for each of its four released clients, the registry entry at
+  60 s (`5 x (60 + 5) + 150 = 475 s`) and the tarball at 120 s (`775 s`), and the baseline's Go
+  module download at the 180 s module bound (`1075 s`): `4 x (475 + 775) + 1075 = 6075 s`. That
+  is more than its step's 59 minutes (3540 s), one below the job's 60, which no retry raises, so
+  the step is a cut (`.github/ci-budgets.md#the-budgets-note`): a run in which most of those
+  downloads use up their attempts ends at the step's limit.
 - Every other hosted script carries no retry of its own and gets its `run_timeout_minutes` fitted
   inside `timeout_minutes` less the job's other measured work so a hang ends on the proof step.
 
@@ -93,6 +104,11 @@ dispatch-floor.sh also came after the sample: each one's `run_timeout_minutes` i
 below its `timeout_minutes` of 25, by the same rule.
 Each sources scripts/e2e/lib/live-daemon-proof.sh, so its retried `go install` of nats-server,
 1075 s at most, runs inside those 24 minutes beside its own work.
+dispatch-floor.sh also builds the fixed Dispatch floor with packages/envoy/scripts/build-dispatch-build.sh,
+whose two retried downloads come to `1075 + 1075 + 116 = 2266 s`
+(.github/ci-notes/ci-job-dispatch-two-builds.md#the-build-steps-budgets), so its own retries come
+to `1075 + 2266 = 3341 s`. That is more than its step's 24 minutes (1440 s), so the step is a cut
+(`.github/ci-budgets.md#the-budgets-note`). Its fetch of the floor's history and tags stays bare.
 
 live-rig-cleanup-order.sh also came after the sample: its `run_timeout_minutes` is 19, one minute
 below its `timeout_minutes` of 20, by the same rule.
