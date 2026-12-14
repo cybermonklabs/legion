@@ -1,0 +1,777 @@
+package workflow
+
+import (
+	"cmp"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/sjawhar/legion/daemon/internal/core"
+)
+
+// Step applies one event to one issue's state: the rules of the package documentation, in order.
+func Step(s State, e Event) (State, []Effect) {
+	switch e.Kind {
+	case EventReport:
+		return report(s, e.At, e.Report)
+	case EventDelivered:
+		st := &stepping{s: s}
+		st.closeOwed(func(o Owed) bool { return o.Effect == e.Effect }, OutcomeDelivered)
+		return st.s, st.effects
+	case EventPullRequest:
+		return pullRequestEvent(s, e.At, e.PullRequest)
+	}
+	return s, nil
+}
+
+// Recorded says whether r is a report already applied with the same body, or a merger's repeat its
+// receipt says was taken (rule 3), which Step answers with no effect and the runner answers
+// HANDOFF_ALREADY_RECORDED.
+func Recorded(s State, r Report) bool {
+	a, ok := appliedOf(s.Applied, r.Key)
+	return ok && a.Report == r.Body || !ok && r.Write != WriteKeyReused && r.Write != WriteFailed && recoversByReceipt(s, r)
+}
+
+// stepping is one step under way: the state it writes, the effects it has emitted, each with the id
+// it minted from the state, and the time of its event.
+type stepping struct {
+	s       State
+	effects []Effect
+	at      core.Time
+}
+
+func (st *stepping) emit(e Effect) core.EffectID {
+	st.s.LastEffect++
+	e.ID = st.s.LastEffect
+	st.effects = append(st.effects, e)
+	return e.ID
+}
+
+func (st *stepping) refuse(status int64, code, words string) (State, []Effect) {
+	st.emit(Effect{Kind: EffectRefuse, Refuse: Refusal{Status: status, Code: code, Words: words}})
+	return st.s, st.effects
+}
+
+func (st *stepping) refuseSpent(r Report, code, words string) (State, []Effect) {
+	st.spend(r)
+	return st.refuse(409, code, words)
+}
+
+func (st *stepping) spend(r Report) {
+	st.s.Applied = putApplied(st.s.Applied, Applied{Key: r.Key, Report: r.Body})
+}
+
+func report(s State, at core.Time, r Report) (State, []Effect) {
+	st := &stepping{s: s, at: at}
+	if r.ReturnTo < 0 {
+		return st.refuse(400, "INVALID_RETURN_TO", invalidReturnToWords(r.ReturnTo))
+	}
+	if a, ok := appliedOf(s.Applied, r.Key); ok {
+		if a.Report == r.Body {
+			return s, nil
+		}
+		return st.refuse(409, "HANDOFF_RETRY_CHANGED", retryChangedWords(s.Issue))
+	}
+	switch r.Write {
+	case WriteKeyReused:
+		return st.refuse(409, "HANDOFF_RETRY_CHANGED", retryChangedWords(s.Issue))
+	case WriteFailed:
+		return st.refuse(502, "DISPATCH_WRITE_FAILED", writeFailedWords(s.Issue))
+	}
+	if r.Serving == 0 {
+		if ti, found := taskIndex(s.Tasks, r.Task); found {
+			return st.servesNoRun(s.Tasks[ti], r)
+		}
+	} else if r.Serving != s.Generation || r.Generation != s.Generation {
+		reported := r.Serving
+		if reported == s.Generation {
+			reported = r.Generation
+		}
+		return st.refuseSpent(r, "HANDOFF_STALE_GENERATION", staleGenerationWords(s.Issue, s.Generation, reported))
+	}
+	if r.Role == Architect {
+		return st.refuseSpent(r, "ACCEPTANCE_IS_SIGN_OFF", signOffWords(s.Issue))
+	}
+	ti, found := taskIndex(s.Tasks, scopeTask(s, r))
+	if !found {
+		return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", noStepOfPlanWords(r.Role, s.Issue))
+	}
+	t := s.Tasks[ti]
+	if t.State == TaskPassed {
+		return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", passedWords(t.ID, s.Issue))
+	}
+	stands := standing(t)
+	place := rolePlace(t, r.Role)
+	row := rowAt(s.Rows, t.ID, place, r.Role)
+	entry, ran := entryRun(s.Runs, t.ID, place, r.Role)
+	worker := entry.Claim
+	if _, ok := stepAt(t, place); ok && !ran {
+		worker = claimOf(s, t, place)
+	}
+	if t.ID != "" && worker != "" && r.Claim != "" && r.Claim != worker {
+		return st.refuse(409, "HANDOFF_NOT_THE_STEPS_WORKER", notTheStepsWorkerWords(r.Claim, r.Role, s.Issue, worker))
+	}
+	if r.Entry != 0 && entry.Entry != 0 && r.Entry != entry.Entry {
+		switch {
+		case !runsAt(s.Tasks, stands, r.Role):
+			return st.refuse(409, "HANDOFF_NOT_CURRENT_PHASE", notCurrentPhaseWords(r.Role, stands, s.Issue))
+		case r.Entry > entry.Entry:
+			return st.refuse(409, "HANDOFF_STALE_ENTRY", unraisedEntryWords(s.Issue, r.Role, stands, entry.Entry, r.Entry))
+		}
+		word, _ := handoffOf(stands)
+		if clause := behindClause(word != "", r.Commit, s.PullRequest.Head, entry.MovedBack); clause != "" {
+			if !owes(s.Owed, r.Claim, entry) {
+				step, _ := stepAt(t, entry.Place)
+				st.owe(EffectOweEntry, Owe{Claim: r.Claim, Role: entry.Role, Task: entry.Task, Place: entry.Place,
+					Phase: step.Phase, Entry: entry.Entry, MovedBack: entry.MovedBack})
+			}
+			return st.refuse(409, "HANDOFF_STALE_ENTRY", staleEntryWords(s.Issue, r.Role, stands, entry.Entry, r.Entry, clause))
+		}
+	}
+	reported := reportedPhase(s, r, stands)
+	current := reported == stands && (stands != StepPhase || runsAt(s.Tasks, StepPhase, r.Role))
+	late := false
+	if !current {
+		left := leftItsPhase(s, t, row, entry, r)
+		late = !left && t.State == TaskStopped && stoodAt(t) == reported && stepOfRole(t, r.Role) == t.At &&
+			isStepPlace(t, t.At) && ranUnreported(row, entry, r.Claim)
+		if !left && !late {
+			return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", notCurrentPhaseWords(r.Role, stands, s.Issue))
+		}
+	}
+	if s.Lingers {
+		return st.refuseSpent(r, "TREE_LINGERING", lingeringWords(s.Tree, r.Role, reported, s.Issue))
+	}
+	if late {
+		st.emit(Effect{Kind: EffectStop, Notice: Notice{To: s.Owner, Kind: NoticeLateReport, Task: t.ID, Place: t.At,
+			Why: lateReportNoticeWords(s.Issue, t.ID, t.StoppedReason, t.At, r.Role, r.Record, r.Version)}})
+		return st.refuseSpent(r, "TASK_STOPPED", lateReportWords(s.Issue, t.ID, t.StoppedReason, t.At, t.Line[t.At-1].Role))
+	}
+	if r.ReturnTo > 0 {
+		site := stepOfRole(t, r.Role)
+		if current {
+			site = t.At
+		}
+		if words := returnRefusal(s.Issue, t, site, reported, r.ReturnTo); words != "" {
+			return st.refuseSpent(r, "RETURN_REFUSED", words)
+		}
+	}
+	if words, fenced := mergedForwardRefusal(s, t, r, reported, current); fenced {
+		return st.refuseSpent(r, "HANDOFF_HEAD_MERGED_FORWARD", words)
+	}
+	lateReview := current && lateReviewReport(s, t, row, entry, r)
+	kept, code, words := attestationOf(s, t, row, entry, r, current, lateReview)
+	if code != "" {
+		return st.refuse(409, code, words)
+	}
+	word, writer := handoffOf(reported)
+	takes := word != "" && writer == r.Role
+	if takes && r.Body == "" {
+		return st.refuse(400, "HANDOFF_REPORT_REQUIRED", reportRequiredWords(r.Role, reported, s.Issue, word))
+	}
+	if !takes && r.Body != "" {
+		return st.refuse(400, "HANDOFF_REPORT_UNEXPECTED", reportUnexpectedWords(r.Role, reported, s.Issue))
+	}
+	endsRetro := current && stands == Retro
+	if endsRetro && r.Rating == 0 && r.MustRate {
+		return st.refuse(400, "PLAN_RATING_REQUIRED", ratingRequiredWords(completionOfWords(reported, s.Issue)))
+	}
+	if !endsRetro && r.Rating != 0 {
+		return st.refuse(400, "PLAN_RATING_UNEXPECTED", ratingUnexpectedWords(completionOfWords(reported, s.Issue)))
+	}
+
+	before := reviewRound(s, t, row, at)
+	row.Reviews = reviewHistory(s, t, row, r.Role)
+	st.spend(r)
+	row.Claim, row.Commit, row.Verdict, row.Summary = r.Claim, r.Commit, r.Verdict, r.Summary
+	row.Record, row.Version, row.Report, row.Session = r.Record, r.Version, r.Body, r.Session
+	row.Completed, row.FailedTasks = at, slices.Clone(r.FailedTasks)
+	if endsRetro {
+		row.Rating, row.Reason = r.Rating, r.Reason
+	}
+	deferred := current && technicalReadOwed(s, t, row)
+	if deferred {
+		row.Decision.Deferred = deferredStuck(s.PullRequest, row)
+	}
+	st.s.Rows = putRow(st.s.Rows, row)
+	st.s.MovedAt = at
+	st.closeOwed(func(o Owed) bool {
+		return o.Task == t.ID && o.Place == place && o.Role == r.Role && o.Entry == entry.Entry
+	}, OutcomeAdvanced)
+	if current && s.Attests {
+		st.keepAttestations(ti, r, kept)
+	}
+	if !current {
+		if r.Role == Merger && stands == Verifying && s.MergerOwed {
+			st.s.MergerOwed = false
+			st.mergerCompleted(r, entry)
+		}
+		if row.Record != "" {
+			st.emit(Effect{Kind: EffectReportStep, Step: StepRecord{Task: t.ID, Place: place, Role: r.Role, Claim: row.Claim,
+				Entry: entry.Entry, Record: row.Record}})
+		}
+		st.settleAttestations()
+		return st.s, st.effects
+	}
+	if !takes {
+		word = ""
+	}
+	carried := Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
+		Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}
+	if lateReview {
+		run, _ := reportedRun(s, r)
+		st.tellLateReview(ti, run.Entry, carried, row)
+		st.settleAttestations()
+		return st.s, st.effects
+	}
+	ended, worked := endingOf(s, t, stands, row, entry)
+	pr := s.PullRequest
+	switch stands {
+	case Planning, Retro:
+		st.moveOn(ti, carried, ended, worked)
+	case Implementing:
+		switch {
+		case r.GitHubUnread && pr.State == PullRequestOpen && pr.Head != r.Commit:
+			st.tellPullRequestAtAnotherHead(t, r.Commit, pr)
+		case letsImplementationMove(pr):
+			st.moveOn(ti, carried, ended, worked)
+		}
+	case Testing, StepPhase:
+		if stands == StepPhase {
+			st.s.Rows = putRow(st.s.Rows, reviewedHead(s, row, entry, r))
+		}
+		switch r.Verdict {
+		case VerdictPass:
+			st.moveOn(ti, carried, ended, worked)
+		case VerdictFail:
+			st.returnWork(ti, r.ReturnTo, carried, "", stands == StepPhase && reviewFails(t), ended, worked)
+		}
+	case Reviewing:
+		st.settleRound(ti, row, before, at, carried, ended, worked)
+	}
+	if stands == Retro && r.Rating != 0 {
+		st.emit(Effect{Kind: EffectRateRetro, Step: StepRecord{Task: t.ID, Place: t.At, Role: worked.Role, Claim: row.Claim,
+			Entry: entry.Entry, Rating: r.Rating, Reason: r.Reason}})
+	}
+	if deferred {
+		st.emit(Effect{Kind: EffectReadMergeState, Read: PullRequestKey{Repo: pr.Repo, Number: pr.Number}})
+	}
+	st.settleAttestations()
+	return st.s, st.effects
+}
+
+// endingOf is what a move of t out of the step it stands at, stands, tells and writes: the
+// phase-finished notice of the step to the owner, and the end of the step's run (entry), from row,
+// the step's completion.
+func endingOf(s State, t Task, stands Phase, row Row, entry Run) (Notice, StepRecord) {
+	ending, _ := stepAt(t, t.At)
+	ended := Notice{To: s.Owner, Kind: NoticePhaseFinished, Task: t.ID, Place: t.At, Role: ending.Role, Phase: stands,
+		Summary: row.Summary, Verdict: row.Verdict}
+	// A review decision ends its step at the head the decision names, over the commit the completion
+	// reported and over the pull request's head then (the engine's reviewedCommitOf).
+	endCommit := row.Commit
+	if stands == Reviewing && row.Decision.State != "" {
+		endCommit = row.Decision.Head
+	}
+	return ended, StepRecord{Task: t.ID, Place: t.At, Role: ending.Role, Claim: row.Claim, Entry: entry.Entry,
+		Record: row.Record, Commit: endCommit}
+}
+
+// moveOn moves the task at index ti to its next place and enters it, or finishes the task past its
+// last place, telling the owner the step it left finished (ended), and ends that step's run passed
+// (worked); on an attesting plan a pass that waits for attestation moves, tells and ends nothing
+// (passAttested).
+func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRecord) {
+	if st.passAttested(ti) {
+		return
+	}
+	t := st.s.Tasks[ti]
+	if t.At+1 > int64(len(t.Line)) {
+		t.State = doneState(st.s, t)
+		st.s.Tasks = putTask(st.s.Tasks, ti, t)
+		st.tellEnded(ended)
+	} else {
+		t.At++
+		st.s.Tasks = putTask(st.s.Tasks, ti, t)
+		st.enter(t, false, carried, "", ended)
+	}
+	worked.Result = ResultPassed
+	st.emit(Effect{Kind: EffectEndStep, Step: worked})
+}
+
+// returnWork sends the work of the task at index ti back to returnTo, or where it names none to the
+// first step before it that implements, with reason for its task, counting a review round where
+// round says so, telling the owner the step it left finished (ended), and ends that step's run
+// failed, returning to the place it sends the work to (worked); with neither place the task stops
+// and its owner is told that instead, the run ending failed, returning nowhere. A task that attests
+// inputs and implements none returns the inputs its failure failed instead (returnAttested).
+func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason string, round bool, ended Notice, worked StepRecord) {
+	if st.returnAttested(ti, carried) {
+		return
+	}
+	t := st.s.Tasks[ti]
+	target := returnTo
+	if target == 0 {
+		target = returnTarget(t)
+	}
+	worked.Result, worked.ReturnedTo = ResultFailed, target
+	if target == 0 {
+		why := unreturnedReason(t.At, t.Line[t.At-1].Role)
+		t.State, t.StoppedReason = TaskStopped, why
+		st.s.Tasks = putTask(st.s.Tasks, ti, t)
+		st.mootOwed(func(o Owed) bool { return o.Task == t.ID }, MootTaskStopped)
+		stop := st.emit(Effect{Kind: EffectStop, Notice: Notice{To: st.s.Owner, Kind: NoticeTaskStopped, Task: t.ID, Place: t.At,
+			Why: stoppedSentence(st.s.Issue, t.ID, why)}})
+		st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: ObligationNotice, Subject: st.s.Issue + "/" + t.ID, Episode: int64(stop),
+			Owner: st.s.Owner, WorkLimit: core.NoticeBound}})
+		st.emit(Effect{Kind: EffectEndStep, Step: worked})
+		return
+	}
+	from := t.At
+	t.At, t.Pass = target, t.Pass+1
+	var tells []Effect
+	if round {
+		t, tells = countRound(st.s, t, st.s.PullRequest, from)
+	}
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	st.enter(t, true, carried, reason, ended)
+	for _, e := range tells {
+		st.emit(e)
+	}
+	st.emit(Effect{Kind: EffectEndStep, Step: worked})
+}
+
+// enter starts t's step at the place it stands at, where the move holds no start there (holdsStart):
+// a new entry of its role, given, its row's last completion cleared, an older entry's task still
+// owed there withdrawn, its task owed with the report it follows and the move's reason, and the
+// owner told of the step the move ended (ended). The owner's acceptance raises no entry and is owed
+// no task: its run is kept, and the phase-finished notice of the move hands the architect the
+// acceptance.
+func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string, ended Notice) {
+	if st.holdsStart(t, movedBack, carried, ended) {
+		return
+	}
+	step := t.Line[t.At-1]
+	claim := claimOf(st.s, t, t.At)
+	if step.Phase == Accepting {
+		st.s.Runs = putRun(st.s.Runs, Run{Task: t.ID, Place: t.At, Role: step.Role, Claim: claim})
+		st.tellEnded(ended)
+		return
+	}
+	if row, stands := enteredRow(st.s, t, step); stands {
+		st.s.Rows = putRow(st.s.Rows, row)
+	}
+	entry := highestEntry(st.s.Runs, step.Role) + 1
+	st.s.Runs = putRun(st.s.Runs, Run{Task: t.ID, Place: t.At, Role: step.Role, Claim: claim, Entry: entry, MovedBack: movedBack, Given: true})
+	if step.Role == Reviewer {
+		st.s.Linked = withoutLinkedDecisions(st.s.Linked)
+	}
+	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, MootEntrySuperseded)
+	st.owe(EffectOweTask, Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase, Entry: entry,
+		MovedBack: movedBack, Report: carried, Reason: reason})
+	st.tellEnded(ended)
+}
+
+// tellEnded tells the owner of the step a move ended, where the move ended one: a task an
+// attester's failure returns ends no step of its own.
+func (st *stepping) tellEnded(ended Notice) {
+	if ended.Kind != "" {
+		st.emit(Effect{Kind: EffectNotice, Notice: ended})
+	}
+}
+
+// owe owes o's task, opens its obligation, whose episode is the owe effect's id, and keeps it in Owed
+// until its delivery, its step's report or its withdrawal settles it.
+func (st *stepping) owe(kind EffectKind, o Owe) {
+	id := st.emit(Effect{Kind: kind, Owe: o})
+	st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: ObligationStep, Subject: subjectOf(st.s.Issue, o.Task, o.Place, o.Role, o.Entry),
+		Episode: int64(id), Owner: st.s.Owner, WorkLimit: core.DeliverBound}})
+	st.s.Owed = append(slices.Clone(st.s.Owed), Owed{Effect: id, Claim: o.Claim, Task: o.Task, Place: o.Place, Role: o.Role, Entry: o.Entry})
+}
+
+// closeOwed closes, with outcome, the obligation of each owed task match takes, in Owed's order, and
+// drops those tasks.
+func (st *stepping) closeOwed(match func(Owed) bool, outcome string) {
+	var kept []Owed
+	for _, o := range st.s.Owed {
+		if !match(o) {
+			kept = append(kept, o)
+			continue
+		}
+		st.emit(Effect{Kind: EffectClose, Close: core.Close{Kind: ObligationStep, Subject: subjectOf(st.s.Issue, o.Task, o.Place, o.Role, o.Entry),
+			Episode: int64(o.Effect), Outcome: outcome}})
+	}
+	if len(kept) != len(st.s.Owed) {
+		st.s.Owed = kept
+	}
+}
+
+// mootOwed withdraws, by the cause by names, the obligation of each owed task match takes, in Owed's
+// order, and drops those tasks.
+func (st *stepping) mootOwed(match func(Owed) bool, by string) {
+	var kept []Owed
+	for _, o := range st.s.Owed {
+		if !match(o) {
+			kept = append(kept, o)
+			continue
+		}
+		st.emit(Effect{Kind: EffectMoot, Moot: core.Moot{Kind: ObligationStep, Subject: subjectOf(st.s.Issue, o.Task, o.Place, o.Role, o.Entry),
+			Episode: int64(o.Effect), By: by}})
+	}
+	if len(kept) != len(st.s.Owed) {
+		st.s.Owed = kept
+	}
+}
+
+// subjectOf is the subject of the obligation of a task owed for the run of role at place of task, at
+// entry: one run's task, which the issue's key makes the project's.
+func subjectOf(issue, task string, place int64, role string, entry int64) string {
+	return fmt.Sprintf("%s/%s/%d/%s/%d", issue, task, place, role, entry)
+}
+
+// handoffOf is the word of the handoff record a phase ends with and the role that writes it, as
+// internal/phase's Handoff holds them; "" for a phase that ends with none.
+func handoffOf(p Phase) (word, writer string) {
+	switch p {
+	case Planning:
+		return "plan", Planner
+	case Implementing:
+		return "implement", Implementer
+	case Testing:
+		return "test", Tester
+	case Reviewing:
+		return "review", Reviewer
+	}
+	return "", ""
+}
+
+func stepAt(t Task, place int64) (LineStep, bool) {
+	if place < 1 || place > int64(len(t.Line)) {
+		return LineStep{}, false
+	}
+	return t.Line[place-1], true
+}
+
+func isStepPlace(t Task, place int64) bool {
+	step, ok := stepAt(t, place)
+	return ok && step.Phase != Retro && step.Phase != Merging
+}
+
+func standing(t Task) Phase {
+	switch t.State {
+	case TaskRunning, TaskPassed:
+		if step, ok := stepAt(t, t.At); ok {
+			return step.Phase
+		}
+		return Admitted
+	case TaskStopped, TaskHeldForChildren:
+		return Held
+	case TaskAwaitingChildren:
+		return AwaitingChildren
+	case TaskVerifying:
+		return Verifying
+	}
+	return Done
+}
+
+func stoodAt(t Task) Phase {
+	if step, ok := stepAt(t, t.At); ok && (t.State == TaskStopped || t.State == TaskHeldForChildren) {
+		return step.Phase
+	}
+	return standing(t)
+}
+
+func runsAt(tasks []Task, p Phase, role string) bool {
+	for _, t := range tasks {
+		if step, ok := stepAt(t, t.At); ok && t.State == TaskRunning && step.Phase == p && step.Role == role {
+			return true
+		}
+	}
+	return false
+}
+
+// workingRoles is the role of each running task's step standing at p, a parent's retro step held for
+// its children among them, and t's stopped step's where t stopped there: a stopped step is no running
+// step, yet a report of it meets its stop.
+func workingRoles(tasks []Task, t Task, p Phase) []string {
+	var roles []string
+	for _, u := range tasks {
+		if step, ok := stepAt(u, u.At); ok && (u.State == TaskRunning || u.State == TaskHeldForChildren) && step.Phase == p {
+			roles = append(roles, step.Role)
+		}
+	}
+	if step, ok := stepAt(t, t.At); ok && t.State == TaskStopped && step.Phase == p {
+		roles = append(roles, step.Role)
+	}
+	return roles
+}
+
+func rolePlace(t Task, role string) int64 {
+	if step, ok := stepAt(t, t.At); ok && step.Role == role {
+		return t.At
+	}
+	for p := int64(1); p <= int64(len(t.Line)); p++ {
+		if t.Line[p-1].Role == role {
+			return p
+		}
+	}
+	return 0
+}
+
+func stepOfRole(t Task, role string) int64 {
+	for p := int64(1); p <= int64(len(t.Line)); p++ {
+		if t.Line[p-1].Role == role && isStepPlace(t, p) {
+			return p
+		}
+	}
+	return 0
+}
+
+func stepCount(t Task) int64 {
+	var n int64
+	for p := int64(1); p <= int64(len(t.Line)); p++ {
+		if isStepPlace(t, p) {
+			n++
+		}
+	}
+	return n
+}
+
+func returnTarget(t Task) int64 {
+	for p := int64(1); p < t.At && p <= int64(len(t.Line)); p++ {
+		if t.Line[p-1].Implements && isStepPlace(t, p) {
+			return p
+		}
+	}
+	return 0
+}
+
+// returnRefusal is why a fail that names step n to return to from site is refused, "" where it may.
+func returnRefusal(issue string, t Task, site int64, reported Phase, n int64) string {
+	if site == 0 {
+		var roles []string
+		for p := int64(1); p <= int64(len(t.Line)); p++ {
+			if isStepPlace(t, p) {
+				roles = append(roles, t.Line[p-1].Role)
+			}
+		}
+		return returnNoStepWords(n, t.ID, issue, reported, strings.Join(roles, " "))
+	}
+	sent := fmt.Sprintf("step %d (%s)", site, t.Line[site-1].Role)
+	switch t.Line[site-1].Phase {
+	case Retro:
+		sent = "retro"
+	case Merging:
+		sent = "merge"
+	}
+	steps := stepCount(t)
+	switch {
+	case n > steps:
+		return returnPastWords(n, t.ID, issue, steps, sent)
+	case n >= site:
+		return returnNotBeforeWords(n, t.Line[n-1].Role, t.ID, issue, sent)
+	}
+	return ""
+}
+
+func ranUnreported(row Row, entry Run, claim string) bool {
+	return claim != "" && row.Completed == 0 && entry.Given && !entry.BeforeWait
+}
+
+func leftItsPhase(s State, t Task, row Row, entry Run, r Report) bool {
+	at := stoodAt(t)
+	if r.Role == Merger && at == Verifying && s.MergerOwed {
+		return ranUnreported(row, entry, r.Claim)
+	}
+	if at == Admitted {
+		return false
+	}
+	works := workingRoles(s.Tasks, t, at)
+	if len(works) == 0 || slices.Contains(works, r.Role) {
+		return false
+	}
+	return ranUnreported(row, entry, r.Claim)
+}
+
+// reportedPhase is the phase of r's own run (reportedRun) at its place on its task's line; stands
+// where none is.
+func reportedPhase(s State, r Report, stands Phase) Phase {
+	found, ok := reportedRun(s, r)
+	if !ok {
+		return stands
+	}
+	if ti, ok := taskIndex(s.Tasks, found.Task); ok {
+		if step, ok := stepAt(s.Tasks[ti], found.Place); ok {
+			return step.Phase
+		}
+	}
+	return stands
+}
+
+// reportedRun is r's own run: the run of its claim and role at its entry, else its claim's run of
+// the highest entry; none for a report that names no claim.
+func reportedRun(s State, r Report) (Run, bool) {
+	if r.Claim == "" {
+		return Run{}, false
+	}
+	var found *Run
+	for i, run := range s.Runs {
+		if run.Claim == r.Claim && run.Role == r.Role && run.Entry == r.Entry && r.Entry > 0 {
+			found = &s.Runs[i]
+			break
+		}
+	}
+	if found == nil {
+		for i, run := range s.Runs {
+			if run.Claim == r.Claim && (found == nil || run.Entry > found.Entry) {
+				found = &s.Runs[i]
+			}
+		}
+	}
+	if found == nil {
+		return Run{}, false
+	}
+	return *found, true
+}
+
+func entryRun(runs []Run, task string, place int64, role string) (Run, bool) {
+	var found Run
+	ran := false
+	for _, run := range runs {
+		if run.Task == task && run.Place == place && run.Role == role && (!ran || run.Entry > found.Entry) {
+			found, ran = run, true
+		}
+	}
+	return found, ran
+}
+
+func highestEntry(runs []Run, role string) int64 {
+	var high int64
+	for _, run := range runs {
+		if run.Role == role && run.Entry > high {
+			high = run.Entry
+		}
+	}
+	return high
+}
+
+func owes(owed []Owed, claim string, run Run) bool {
+	for _, o := range owed {
+		if o.Claim == claim && o.Task == run.Task && o.Place == run.Place && o.Entry == run.Entry {
+			return true
+		}
+	}
+	return false
+}
+
+// scopeTask is the task r is read on (the engine's completionScope): an issue with no plan rows is
+// its one task; else the task r names; for one that names none, the task of its claim's run of the
+// highest entry; with no claim, the first running task whose step is its role's; with a claim, the
+// first stopped task whose step is its role's, else, for the role's own claim, the task that merges.
+// "" where none is, which no task of a plan holds.
+func scopeTask(s State, r Report) string {
+	if len(s.Tasks) == 1 && s.Tasks[0].ID == "" {
+		return ""
+	}
+	if r.Task != "" {
+		return r.Task
+	}
+	if r.Claim == "" {
+		for _, t := range s.Tasks {
+			if step, ok := stepAt(t, t.At); ok && t.State == TaskRunning && step.Role == r.Role {
+				return t.ID
+			}
+		}
+		return ""
+	}
+	var latest *Run
+	for i, run := range s.Runs {
+		if run.Claim == r.Claim && (latest == nil || run.Entry > latest.Entry) {
+			latest = &s.Runs[i]
+		}
+	}
+	if latest != nil {
+		return latest.Task
+	}
+	for _, t := range s.Tasks {
+		if step, ok := stepAt(t, t.At); ok && t.State == TaskStopped && step.Role == r.Role {
+			return t.ID
+		}
+	}
+	if r.OwnClaim {
+		for _, t := range s.Tasks {
+			if slices.ContainsFunc(t.Line, func(step LineStep) bool { return step.Phase == Merging }) {
+				return t.ID
+			}
+		}
+	}
+	return ""
+}
+
+func taskIndex(tasks []Task, id string) (int, bool) {
+	for i, t := range tasks {
+		if t.ID == id {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+func appliedOf(applied []Applied, key string) (Applied, bool) {
+	for _, a := range applied {
+		if a.Key == key {
+			return a, true
+		}
+	}
+	return Applied{}, false
+}
+
+func rowOf(rows []Row, task string, place int64, role string) (Row, bool) {
+	for _, row := range rows {
+		if row.Task == task && row.Place == place && row.Role == role {
+			return row, true
+		}
+	}
+	return Row{}, false
+}
+
+func rowAt(rows []Row, task string, place int64, role string) Row {
+	if row, ok := rowOf(rows, task, place, role); ok {
+		return row
+	}
+	return Row{Task: task, Place: place, Role: role}
+}
+
+func putTask(tasks []Task, i int, t Task) []Task {
+	tasks = slices.Clone(tasks)
+	tasks[i] = t
+	return tasks
+}
+
+func putApplied(applied []Applied, a Applied) []Applied {
+	return put(applied, a, func(x, y Applied) int { return cmp.Compare(x.Key, y.Key) })
+}
+
+func putRow(rows []Row, row Row) []Row {
+	return put(rows, row, func(x, y Row) int {
+		return cmp.Or(cmp.Compare(x.Task, y.Task), cmp.Compare(x.Place, y.Place), cmp.Compare(x.Role, y.Role))
+	})
+}
+
+func putRun(runs []Run, run Run) []Run {
+	return put(runs, run, func(x, y Run) int {
+		return cmp.Or(cmp.Compare(x.Task, y.Task), cmp.Compare(x.Place, y.Place), cmp.Compare(x.Role, y.Role), cmp.Compare(x.Entry, y.Entry))
+	})
+}
+
+// put is list with v in the place its key sorts to, replacing the element of the same key, in a new
+// slice: the list the step was given stays as it was.
+func put[T any](list []T, v T, compare func(T, T) int) []T {
+	i, found := slices.BinarySearchFunc(list, v, compare)
+	out := slices.Clone(list)
+	if found {
+		out[i] = v
+		return out
+	}
+	return slices.Insert(out, i, v)
+}
