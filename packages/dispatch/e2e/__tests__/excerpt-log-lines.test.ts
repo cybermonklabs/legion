@@ -535,7 +535,7 @@ describe("body excerpt request attribution", () => {
     rowLimit("short")
   );
 
-  test("a body request's absence checks ignore misses outside its own observed interval", () => {
+  test("a body read's node logs an absent event nowhere in the run that no read owes it", () => {
     const missBefore = bodyLines[0]
       .replace(COMMENT_EVENT, MISS_EVENT)
       .replace("24.859Z", "23.859Z");
@@ -544,13 +544,14 @@ describe("body excerpt request attribution", () => {
       matchAbsentLines(evidenceReport(withReads([first])), [missBefore, missAfter].join("\n")).map(
         ({ lines }) => lines
       )
-    ).toEqual([[]]);
+    ).toEqual([[missBefore, missAfter]]);
   });
 
   test(
-    "a miss owed elsewhere cannot hide a body miss in this request",
+    "a miss owed elsewhere excuses no body miss inside this request, only outside it",
     async () => {
       const miss = bodyLines[0].replace(COMMENT_EVENT, MISS_EVENT);
+      const missOutside = miss.replace("24.859Z", "25.859Z");
       const evidence = separateRows(withReads([first]), {
         owed_log: {
           events: { miss: { message: MISS_EVENT, attrs: { comments: 2 } } },
@@ -558,7 +559,7 @@ describe("body excerpt request attribution", () => {
           reads: [{ node: bodyNode }],
         },
       });
-      const result = await checkStoredLines(evidence, [bodyLines[0], miss]);
+      const result = await checkStoredLines(evidence, [bodyLines[0], miss, missOutside]);
       expect(result.code, result.stderr + result.stdout).toBe(1);
       expect(result.stored.absent.flatMap(({ lines }) => lines)).toEqual([miss]);
     },
