@@ -197,6 +197,7 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 - Claude Code's bridge is the one writer of held state to Dispatch (`internal/claudebridge/heldreport.go`): as its own Claude Code session, it reports each person's Send it holds and the session's held count to Dispatch's held-reports routes, through the HTTP client `cmd/legion` makes with the pane's Dispatch credential (`claudeBridgeHeldClient`).
   A report decides nothing about a delivery, and the bridge clears an attempt's hold only once that attempt's take is durable; Dispatch clears every other hold in the transaction that settles the attempt.
   A plugin that marks its inbox lines `take_receipts` gets answers that hold a delivery rather than refuse it (`undecided`, `take_unrecorded`, `frame_unrecorded`) and a receipts connection on the inbox, on which the bridge sends each settled or refused line once its journal holds that line durable (`internal/claudebridge/receipts.go`).
+  A person's Send the bridge answered `transcript_unread` gets one such line too, once a later read or a replay decides it (`markUnread`, `decideLate`).
 
 ## Credentials and controller
 

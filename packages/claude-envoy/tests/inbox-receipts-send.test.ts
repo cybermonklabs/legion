@@ -13,7 +13,12 @@ import { createInboxNotifier, INBOX_CAPABILITIES } from "../src/legion-inbox"
 import { modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import type { TakenMessage } from "../src/taken-messages"
-import { createUserTurnRouter, type UserTurnRouter } from "../src/user-turn-router"
+import {
+  createUserTurnRouter,
+  NATIVE_WRITE_REFUSED_REPLY,
+  NATIVE_WRITE_UNKNOWN_REPLY,
+  type UserTurnRouter,
+} from "../src/user-turn-router"
 import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
 import {
   FakeNats,
@@ -379,6 +384,185 @@ test("a receipt-capable bridge's refusal of a held person's Send whose own row c
     expect(session.dispatchCalls).toEqual([["accept", MESSAGE, 1]])
   } finally {
     await session.close()
+  }
+})
+
+// The bridge answers a marked person's Send `transcript_unread` once no read of the transcript
+// decided it within its bound. The plugin rejects the frame, posts the cannot-tell reply, which
+// ends the reservation, and watches the line: the bridge's later evidence sends one settled or
+// refused line of it on the receipts connection.
+const CANNOT_TELL = {
+  target: expect.objectContaining({ id: MESSAGE, attempt: 1 }),
+  result: { error: NATIVE_WRITE_UNKNOWN_REPLY, reason: "transcript_unread", followUp: false },
+}
+
+type Pane = Awaited<ReturnType<typeof pane>>
+type Bridge = Awaited<ReturnType<typeof bridge>>
+
+/** Hands the pane the Send, which the bridge answers `transcript_unread`, where `watched` the
+ *  watch's receipts connection opening, and lets recovery post the cannot-tell reply; answers the
+ *  bridge's line of the Send. */
+async function answeredUnread(session: Pane, inbox: Bridge, watched = true): Promise<Line> {
+  expect(await session.deliver(1)).toBe("nak")
+  if (watched) await until("the receipts connection of the watch", () => inbox.receipts[0])
+  await session.router().recover()
+  expect(session.replies).toEqual([CANNOT_TELL])
+  const sent = inbox.send()
+  if (sent === undefined) throw new Error("the bridge has no line of the Send")
+  return sent
+}
+
+/** Every action queued on the attempt, a write receipt's or a reply's among them, has ended. */
+async function attemptQuiet(inbox: Bridge, acks: number) {
+  await until(
+    "the acknowledgement",
+    () => inbox.lines.filter((line) => line.kind === "ack").length >= acks,
+  )
+  await actOnAttempt(KEY, () => undefined)
+}
+
+for (const order of ["the settled line, then the row", "the row, then the settled line"] as const) {
+  test(`a Send the bridge answered transcript_unread gets one write receipt once both its own row and the bridge's late settled line are in, though the cannot-tell reply ended its reservation (${order})`, async () => {
+    const directory = scratch()
+    const inbox = await bridge(join(directory, "inbox.sock"), "transcript_unread")
+    const session = await pane(directory)
+    try {
+      const sent = await answeredUnread(session, inbox)
+      if (order === "the settled line, then the row") {
+        await inbox.settle()
+        await attemptQuiet(inbox, 1)
+        expect(session.dispatchCalls.filter(([call]) => call === "written")).toEqual([])
+        session.router().observe(liveRow(sent.uuid))
+      } else {
+        session.router().observe(liveRow(sent.uuid))
+        await actOnAttempt(KEY, () => undefined)
+        expect(session.dispatchCalls.filter(([call]) => call === "written")).toEqual([])
+        await inbox.settle()
+      }
+      await until("the write receipt", () =>
+        session.dispatchCalls.some(([call]) => call === "written"),
+      )
+      await attemptQuiet(inbox, 1)
+      await session.router().recover()
+      expect(session.dispatchCalls.filter(([call]) => call === "written")).toEqual([
+        ["written", MESSAGE, 1],
+      ])
+      expect(session.replies).toEqual([CANNOT_TELL])
+    } finally {
+      await session.close()
+    }
+  })
+}
+
+test("a Send whose own row comes before the cannot-tell reply gets the write receipt at the bridge's late settled line, and no cannot-tell reply", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "transcript_unread")
+  const session = await pane(directory)
+  try {
+    expect(await session.deliver(1)).toBe("nak")
+    const sent = await until("the bridge's line of the Send", () => inbox.send())
+    session.router().observe(liveRow(sent.uuid))
+    await session.router().recover()
+    expect(session.dispatchCalls.filter(([call]) => call === "written")).toEqual([])
+    await inbox.settle()
+    await until("the write receipt", () =>
+      session.dispatchCalls.some(([call]) => call === "written"),
+    )
+    await attemptQuiet(inbox, 1)
+    await session.router().recover()
+    expect(session.dispatchCalls.filter(([call]) => call === "written")).toEqual([
+      ["written", MESSAGE, 1],
+    ])
+    expect(session.replies).toEqual([])
+  } finally {
+    await session.close()
+  }
+})
+
+test("control: a late settled line of a Send answered transcript_unread whose own row never came posts no write receipt, and the cannot-tell reply stands", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "transcript_unread")
+  const session = await pane(directory)
+  try {
+    await answeredUnread(session, inbox)
+    await inbox.settle()
+    await attemptQuiet(inbox, 1)
+    await session.router().recover()
+    expect(session.dispatchCalls.filter(([call]) => call === "written")).toEqual([])
+    expect(session.replies).toEqual([CANNOT_TELL])
+  } finally {
+    await session.close()
+  }
+})
+
+test("control: a Send answered transcript_unread whose bridge sends no late line posts no write receipt on its own row, and the cannot-tell reply stands", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "transcript_unread")
+  const session = await pane(directory)
+  try {
+    const sent = await answeredUnread(session, inbox, false)
+    session.router().observe(liveRow(sent.uuid))
+    await actOnAttempt(KEY, () => undefined)
+    await session.router().recover()
+    expect(session.dispatchCalls.filter(([call]) => call === "written")).toEqual([])
+    expect(session.replies).toEqual([CANNOT_TELL])
+  } finally {
+    await session.close()
+  }
+})
+
+test("a late refused line of a Send answered transcript_unread posts the refusal in place of the cannot-tell reply, and no write receipt", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "transcript_unread")
+  const session = await pane(directory)
+  try {
+    await answeredUnread(session, inbox)
+    await inbox.refuse(1)
+    await until("the refusal", () => session.replies.length === 2)
+    await attemptQuiet(inbox, 1)
+    await session.router().recover()
+    expect(session.replies).toEqual([
+      CANNOT_TELL,
+      {
+        target: expect.objectContaining({ id: MESSAGE, attempt: 1 }),
+        result: { error: NATIVE_WRITE_REFUSED_REPLY, followUp: true },
+      },
+    ])
+    expect(session.dispatchCalls.filter(([call]) => call === "written")).toEqual([])
+  } finally {
+    await session.close()
+  }
+})
+
+// A limit: the row and the late line are paired in memory. A restart between the cannot-tell reply
+// and them keeps the watch, so the restarted server reopens the receipts connection and
+// acknowledges the line, but it posts nothing: no write receipt and no reply, so the cannot-tell
+// reply stands and nothing claims a write.
+test("a server restarted after the cannot-tell reply acknowledges the late settled line of its watch and posts nothing, though the Send's own row comes", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "transcript_unread")
+  const first = await pane(directory)
+  let sent: Line
+  try {
+    sent = await answeredUnread(first, inbox)
+    expect(await first.savedHolds()).toEqual([[sent.id, sent.uuid]])
+  } finally {
+    await first.close()
+    resetUserTurnAcceptsForTests()
+  }
+  const opened = inbox.receipts.length
+  const second = await pane(directory)
+  try {
+    await until("the reopened receipts connection", () => inbox.receipts.length > opened)
+    await inbox.settle()
+    await until("the watch's end saved", async () => (await second.savedHolds()) === undefined)
+    second.router().observe(liveRow(sent.uuid))
+    await attemptQuiet(inbox, 1)
+    await second.router().recover()
+    expect(second.dispatchCalls.filter(([call]) => call === "written")).toEqual([])
+    expect(second.replies).toEqual([])
+  } finally {
+    await second.close()
   }
 })
 

@@ -103,7 +103,8 @@ const (
 	// handover has ReceiptRequired, each also marks that its take or refusal, recorded before or
 	// after the mark, is answered by a settled or refused line on the receipts connection. The
 	// bridge makes the mark durable before it sends such a late line, and appends one when it
-	// records a frame it answered frame_unrecorded.
+	// records a frame it answered frame_unrecorded and when it answers a marked person's Send
+	// transcript_unread (markUnread).
 	JournalOwed      JournalKind = "owed"
 	JournalUndecided JournalKind = "undecided"
 	// JournalRefused is a refusal of a frame the bridge handed over from its own queue: ID, UUID

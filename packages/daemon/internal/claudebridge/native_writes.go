@@ -137,6 +137,7 @@ func (b *bridge) reconciled(snapshot nativeSnapshot) {
 		b.nativeFiles = snapshot.files
 		b.rows.add(snapshot.written)
 		b.readFailure = nil
+		b.decideLate(snapshot.read)
 		maps.DeleteFunc(b.unread, func(_ string, from uint64) bool { return from <= snapshot.read })
 		b.transcriptEvidence(snapshot.written, snapshot.dropped)
 	} else {
@@ -404,6 +405,7 @@ func (b *bridge) expireUnechoed() {
 		} else {
 			b.log.Printf("Envoy delivery %s is refused: no read of the native transcript has decided it within %v", d.id, unreadBound)
 			b.refuseUnread(d)
+			b.markUnread(d)
 		}
 		if d.answer != nil && d.message == "" {
 			b.log.Printf("Envoy delivery %s waits on, owed no answer, for a read of the native transcript that started after its step's end and succeeds, which has it written where Claude Code did not write it", d.id)

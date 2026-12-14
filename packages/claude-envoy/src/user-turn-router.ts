@@ -18,12 +18,13 @@
 // the body Dispatch answers with, never the frame's own text.
 import { comparableLines, type MessageRead } from "@legion/contracts"
 import { mayHaveReachedServer } from "@legion/contracts/http-status"
-import type {
-  DeliveryReplyAnswer,
-  DeliveryReplyArgs,
-  DeliveryReplyTarget,
-  DispatchDelivery,
-  RenderInboundResult,
+import {
+  type DeliveryReplyAnswer,
+  type DeliveryReplyArgs,
+  type DeliveryReplyTarget,
+  type DispatchDelivery,
+  messageReplyTarget,
+  type RenderInboundResult,
 } from "@legion/envoy-client/delivery"
 import {
   type DispatchClient,
@@ -232,6 +233,13 @@ export const STOP_WITHDREW_SEND =
  *  report rather than failing it, and answers it answered as it does a failed one. */
 export const NATIVE_WRITE_UNKNOWN_REPLY =
   "Claude Code cannot tell whether this message reached the session. It may already have arrived, so it was not sent again. If you send it again, it may run twice."
+
+/** The error reply of a Send whose line the bridge answered `transcript_unread`, where the bridge's
+ *  later evidence decided Claude Code did not take it (its `refused` line, `InboxReceiptsHost`). It
+ *  replaces the cannot-tell reply (`NATIVE_WRITE_UNKNOWN_REPLY`): a reply without a reason settles
+ *  the attempt failed and clears its hold. */
+export const NATIVE_WRITE_REFUSED_REPLY =
+  "Claude Code did not run this message: the session never took it. Send it again to run it."
 
 /** What stderr says where Dispatch's answer to an error reply carries no `reply_reason` for its
  *  `reason`: a Dispatch older than reply reasons ignored the reason and settled the attempt failed,
@@ -670,6 +678,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       })
     },
     settled: (hold) => {
+      lateTake(hold)
       const key = heldAttempt(hold)
       if (key === undefined) return
       void state
@@ -683,6 +692,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           ),
         )
     },
+    refused: (hold, reason) => lateRefusal(hold, reason),
   })
 
   /** The reserved attempt whose line the bridge holds as `hold`: the one attempt of the hold's
@@ -694,6 +704,73 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       return attempt?.messageId === id && inboxLineUUID(attempt, inboxRows) === uuid
     })
     return keys.length === 1 ? keys[0] : undefined
+  }
+
+  /** A person's Send whose line a receipt-capable bridge answered `transcript_unread`, which the
+   *  inbox watches for the `settled` or `refused` line the bridge's later evidence sends
+   *  (`InboxReceiptsHost`), by its line's row id: `row` is Claude Code's transcript giving the
+   *  Send's own row since, and `take` that settled line. While its reservation stands, each goes
+   *  the way every Send's row and settled line go (`written`, `heldAttempt`); once the cannot-tell
+   *  reply confirmed it, neither posts a receipt there, so `confirm` posts the write receipt once
+   *  both are in, and a refused line posts `NATIVE_WRITE_REFUSED_REPLY`. In memory only: after a
+   *  restart in between nothing is posted, and the cannot-tell reply stands. */
+  interface LateWrite {
+    readonly key: string
+    readonly messageId: string
+    readonly written: () => Promise<void>
+    readonly confirm: () => Promise<void>
+    row: boolean
+    take: boolean
+  }
+  const lateWrites = new Map<string, LateWrite>()
+
+  const lateWrite = ([id, uuid]: InboxHold): LateWrite | undefined => {
+    const late = lateWrites.get(uuid)
+    return late?.messageId === id ? late : undefined
+  }
+
+  const postLateWrite = (uuid: string, late: LateWrite): void => {
+    if (!late.row || !late.take || !state.receiptConfirmed(late.key)) return
+    lateWrites.delete(uuid)
+    void actOnAttempt(late.key, late.confirm).catch((error: unknown) => {
+      warn(`could not confirm the native write of attempt ${late.key}: ${messageFor(error)}`)
+    })
+  }
+
+  const lateRow = (uuid: string): void => {
+    const late = lateWrites.get(uuid)
+    if (late === undefined || late.row) return
+    late.row = true
+    record(uuid, late.messageId)
+    if (state.receiptConfirmed(late.key)) {
+      postLateWrite(uuid, late)
+      return
+    }
+    lateWrites.delete(uuid)
+    void late
+      .written()
+      .catch((error: unknown) => warn(`could not confirm a native write: ${messageFor(error)}`))
+  }
+
+  const lateTake = (hold: InboxHold): void => {
+    const late = lateWrite(hold)
+    if (late === undefined) return
+    late.take = true
+    postLateWrite(hold[1], late)
+  }
+
+  const lateRefusal = (hold: InboxHold, reason: string): void => {
+    const late = lateWrite(hold)
+    const attempt = late === undefined ? undefined : parseAttemptKey(late.key)
+    if (late === undefined || attempt === undefined) return
+    lateWrites.delete(hold[1])
+    options.log?.(
+      `the Legion bridge decided Claude Code did not take attempt ${late.key}: ${reason}`,
+    )
+    const target = messageReplyTarget({ id: attempt.messageId, attempt: attempt.attempt })
+    void actOnAttempt(late.key, () =>
+      errorReplyRecorded(target, NATIVE_WRITE_REFUSED_REPLY, recordReply),
+    ).catch((error: unknown) => warn(replyWarning(attempt.messageId, error)))
   }
 
   const holdsAttempt = (key: string): boolean => awaited.some((row) => row.key === key)
@@ -842,9 +919,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     startHandoff: () => void,
     acceptingSessionId: string,
     guardWrite: GuardPersonWrite | undefined,
-    written?: () => Promise<void>,
+    confirm?: () => Promise<void>,
   ): Promise<PersonWriteOutcome> => {
     const key = handledAttemptKey(delivery.id, delivery.attempt)
+    const written = confirm === undefined ? undefined : () => nativeWrite(key, confirm)
     /** Takes the bridge's evidence of this write, its answer `taken` or the row it wrote: on a
      *  bridge without the guard, that evidence is message-scoped (`messageTagWrite`). */
     const bridgeWritten =
@@ -988,6 +1066,25 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             state.legacyConflict(key)
             if (error.code === "transcript_unread" || error.code === "legacy_unknown") {
               rememberBounded(cannotTell, key, ANSWERED_DELIVERIES_MAX)
+            }
+            const uuid = started.expected.uuid
+            if (
+              error.code === "transcript_unread" &&
+              receiptBridge &&
+              inboxRows === "attempt" &&
+              uuid !== undefined &&
+              bridgeWritten !== undefined &&
+              confirm !== undefined &&
+              !state.nativeWritten(key)
+            ) {
+              lateWrites.set(uuid, {
+                key,
+                messageId: turn.messageId,
+                written: bridgeWritten,
+                confirm,
+                row: false,
+                take: false,
+              })
             }
           }
           forgetRow(started.expected)
@@ -1657,7 +1754,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         startHandoff,
         acceptingSessionId,
         guardWrite,
-        confirmWrite === undefined ? undefined : () => nativeWrite(key, confirmWrite),
+        confirmWrite,
       )
       if (typeof outcome === "object" && outcome.outcome === "withdrawn") {
         // A bridge's withdrawal is recorded before this handoff answers, so before the relay
@@ -1821,6 +1918,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       if (event.message.type === "user") {
         state.nativeRow(event.uuid)
         takeWrittenEvidence()
+        lateRow(event.uuid)
       }
       if (event.dispatchMessageId !== undefined) {
         record(event.uuid, event.dispatchMessageId)

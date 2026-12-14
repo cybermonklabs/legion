@@ -39,6 +39,7 @@
 
 - A line to the Legion bridge carries `take_receipts` only where the bridge names its own inbox in `LEGION_CLAUDE_INBOX_RECEIPTS` (`createInboxNotifier` in `src/legion-inbox.ts`).
   A delivery the bridge answers `undecided`, `take_unrecorded` or, for an agent's message, `frame_unrecorded` stays held rather than refused, and only the bridge's settled and refused lines of it decide it: while any is held, the plugin keeps a receipts connection to the bridge open, and the session's turn state keeps the held deliveries (`inbox_holds` in `src/user-turn-state.ts`), so a restarted plugin opens it again.
+  A person's Send the bridge answers `transcript_unread` is watched the same way, with no hold of the frame: its write receipt is posted once the bridge's later settled line and its own row are both in, and its refusal on a refused line.
   With such a bridge, a Send's write receipt waits for both its transcript row and the bridge's durable take.
 
 ## Component notes

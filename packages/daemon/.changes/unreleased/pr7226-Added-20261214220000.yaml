@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The Claude Code bridge now decides a person's Send it answered transcript_unread once later evidence comes, and tells a plugin that marks its lines take_receipts. When the bridge answers a marked Send it wrote transcript_unread, it records an owed mark for the attempt. The first later read of the transcript that finds the Send's row records its take; the first read that started after the Send's step ended and finds no row records its refusal, where Claude Code reports no lifecycle states. A take that a restart's read or a replay records is answered the same way. Once the take or refusal is durable, the bridge sends one settled or refused line for the attempt on the receipts connection, and a take ends the attempt's hold. A bridge restart whose read fails keeps the attempt owed, as before; a later read decides it only where the row is there.
+time: 2026-12-14T22:00:00Z
+custom:
+  Issue: pr7226

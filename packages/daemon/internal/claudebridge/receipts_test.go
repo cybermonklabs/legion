@@ -1,6 +1,9 @@
 package claudebridge
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -175,5 +178,85 @@ func TestAThirdJournaledRefusalGivesTheResubmittedFrameUp(t *testing.T) {
 	receipts := r.receiptClient("receipts")
 	for count := 1; count <= 3; count++ {
 		receipts.receipt(JournalAckRefused, "send", dispatchUUID, count)
+	}
+}
+
+// unreadAtTheBound writes a marked person's Send with content to a Claude Code that reports no
+// lifecycle state, ends its step without its echo, fails the reads of the held transcript until
+// the step's bound, and reads its transcript_unread answer, as
+// TestReadsThatKeepFailingRefuseAPersonsSendTranscriptUnreadAtTheBound runs the clock.
+func unreadAtTheBound(t *testing.T, files *journalFiles, extra []string, content string) (*rig, *inboxClient, string) {
+	t.Helper()
+	clock := &stopClock{}
+	r := journalRig(t, files, clock, extra, nil, "-p", "--session-id", sessionID)
+	held := r.holdTranscriptIn("held")
+	inbox := r.dialInbox()
+	inbox.writeLine(marked("send", dispatchUUID, content))
+	r.readSucceeds(held, "", 1)
+	r.stepEnds()
+	r.readFails(held, 1)
+	clock.raise(rereadDelay)
+	r.readFails(held, 2)
+	inbox.noAnswer()
+	clock.raise(rereadDelay + 3*unreadBound)
+	inbox.refusedAs("send", codeTranscriptUnread)
+	r.waitFor("the owed mark", func() bool { return r.journalHolds(JournalOwed, dispatchUUID) != nil })
+	return r, inbox, held
+}
+
+// A marked person's Send answered transcript_unread stays owed: the first read that started after
+// its step's end and succeeds decides it, the one the last failed read's retry started or else
+// the one the person's next Send starts. Where Claude Code wrote its row, its take is recorded
+// once and the receipts connection gets one settled line; where it did not, one refused line.
+// Claude Code is written the Send once.
+func TestALaterReadDecidesASendAnsweredTranscriptUnreadOnTheReceiptsConnection(t *testing.T) {
+	const laterUUID = "44444444-4444-4444-8444-444444444444"
+	for _, row := range []struct {
+		name, content, kind string
+		count               int
+	}{
+		{name: "its row", content: "<bash-stdout>the person pasted this output</bash-stdout>", kind: JournalAckSettled},
+		{name: "no row", content: "dropped say never taken", kind: JournalAckRefused, count: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r, inbox, held := unreadAtTheBound(t, &journalFiles{}, noLifecycle, row.content)
+			receipts := r.receiptClient("receipts")
+			receipts.noAnswer()
+			inbox.writeLine(InboxDelivery{ID: "later", UUID: laterUUID, Message: "dispatch-later", Content: "<bash-stdout>the person's next Send</bash-stdout>"})
+			r.stepEnds()
+			r.readSucceeds(held, "", 2)
+			receipts.receipt(row.kind, "send", dispatchUUID, row.count)
+			r.quiet()
+			receipts.noAnswer()
+			takes, refusals := len(r.journalAll(JournalTake, dispatchUUID)), len(r.journalAll(JournalRefused, dispatchUUID))
+			if want := map[string][2]int{JournalAckSettled: {1, 0}, JournalAckRefused: {0, 1}}[row.kind]; takes != want[0] || refusals != want[1] {
+				t.Fatalf("the journal holds %d takes and %d refusals of the Send, want %v", takes, refusals, want)
+			}
+			if n := r.writes(dispatchUUID); n != 1 {
+				t.Fatalf("the bridge wrote the Send to Claude Code %d times, want once:\n%s", n, r.recorded())
+			}
+		})
+	}
+}
+
+// A marked person's Send answered transcript_unread, whose bridge then ended, is handed over once
+// more by the restart under the capture's witness, and the replay's take sends the receipts
+// connection one settled line.
+func TestAReplayOfASendAnsweredTranscriptUnreadSendsOneSettledLine(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer upstream.Close()
+	first, _, _ := unreadAtTheBound(t, &journalFiles{}, append([]string{"ANTHROPIC_BASE_URL=" + upstream.URL}, noLifecycle...),
+		"script init,row,result:other:1,gate:never")
+	second := first.restartedWith(nil)
+	receipts := second.receiptClient("receipts")
+	second.stepEnds()
+	receipts.receipt(JournalAckSettled, "send", dispatchUUID, 0)
+	second.quiet()
+	receipts.noAnswer()
+	if n := second.writes(dispatchUUID); n != 1 {
+		t.Fatalf("the restart handed the Send over %d times, want once:\n%s\nthe bridge logged:\n%s", n, second.recorded(), second.log)
 	}
 }
