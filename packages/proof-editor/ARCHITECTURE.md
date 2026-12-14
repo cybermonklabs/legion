@@ -19,6 +19,7 @@
   Empty list markers after tables also preserve reads by older server builds: two nested markers share one line, and a single empty bullet after a standalone table uses `-`.
   When a table requires a blank line before its next block, its item already reads spread; the writer spaces the item's other blocks the same way on its first pass.
   A list item whose first paragraph is empty writes its next block on the marker line, a paragraph included, except a sublist whose first line cannot interrupt a paragraph.
+  A rule on an item's marker line uses the other character, so an adjacent list's alternate bullet cannot turn the item into a rule.
   These rules change only the writing, not the document or parser.
 
 - `src/engine-host.ts`: the request/answer interface embedded by the Go adapter.

@@ -4525,6 +4525,14 @@ func TestABatchChangesNoBlockItsOperationsDoNotName(t *testing.T) {
 		t.Fatalf("the fixture parsed as %d blocks", len(tree.Children))
 	}
 	inserted := newEntries(16)
+	insertedTree, err := parseInput(inserted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	insertedRendering, err := pmdoc.Render(insertedTree)
+	if err != nil {
+		t.Fatal(err)
+	}
 	batch, err := applyOperations(tree, []model.EditOp{
 		{Op: "insert", After: "block:" + id(8), Markdown: inserted},
 		{Op: "delete", Block: id(8)},
@@ -4582,7 +4590,7 @@ func TestABatchChangesNoBlockItsOperationsDoNotName(t *testing.T) {
 		last = place
 	}
 	// The blocks the inserts wrote, which no later operation names.
-	for _, want := range []string{inserted, "The read succeeds.\n\nIt answers within a second.\n"} {
+	for _, want := range []string{insertedRendering, "The read succeeds.\n\nIt answers within a second.\n"} {
 		if !strings.Contains(afterMarkdown, want) {
 			t.Fatalf("the document after the batch = %q, want it to hold %q", afterMarkdown, want)
 		}

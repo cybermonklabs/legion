@@ -233,10 +233,24 @@ const list: Handle = (node, parent, state, info) => {
   }
 };
 
+const thematicBreak: Handle = (node, parent, state, info) => {
+  const rule = state.options.rule;
+  if (parent?.type === "listItem" && parent.children[0] === node) {
+    // Adjacent lists can switch to `*` after the list handler checks for a rule's `*`.
+    state.options.rule = state.bulletCurrent === "*" ? "-" : "*";
+  }
+  try {
+    return defaultHandlers.thematicBreak(node, parent, state, info);
+  } finally {
+    state.options.rule = rule;
+  }
+};
+
 const extension: Options = {
   handlers: {
     containerDirective,
     list,
+    thematicBreak,
     ...writtenFootnoteHandlers,
     ...codeSpanHandlers,
     ...quotedListSpacingHandlers,

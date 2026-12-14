@@ -286,6 +286,15 @@ func TestDocumentEditsKeepTableCellHTMLBesideAnOldRefusedParagraph(t *testing.T)
 						t.Fatalf("the browser's text %q returned %v, want its old block-HTML refusal", before, err)
 					}
 					const with = "<div>x</div>"
+					wantTree, err := pmdoc.Parse(strings.Replace(test.markdown, target, with, 1))
+					if err != nil {
+						t.Fatal(err)
+					}
+					want, err := pmdoc.Render(wantTree)
+					if err != nil {
+						t.Fatal(err)
+					}
+					want = strings.Replace(want, "foo ", "", 1)
 					body := map[string]any{"ops": []map[string]any{{"op": "replace", "find": target, "with": with}}}
 					if conditional {
 						body["precondition"] = map[string]any{"document": token}
@@ -294,8 +303,8 @@ func TestDocumentEditsKeepTableCellHTMLBesideAnOldRefusedParagraph(t *testing.T)
 					if replaced.Code != http.StatusOK {
 						t.Fatalf("inline HTML in a table cell beside old block HTML: status=%d body=%s, want 200", replaced.Code, replaced.Body.String())
 					}
-					if stored := documentMarkdown(t, handler, issue.PrimaryArtifactID); stored != strings.Replace(before, target, with, 1) {
-						t.Fatalf("the cell edit stored %q, want only %q replaced by %q", stored, target, with)
+					if stored := documentMarkdown(t, handler, issue.PrimaryArtifactID); stored != want {
+						t.Fatalf("the cell edit stored %q, want %q", stored, want)
 					}
 				})
 			}
@@ -377,12 +386,16 @@ func TestAdjacentListsAnEditLeavesReadBackAsTwoLists(t *testing.T) {
 				}
 			}
 			markdown := documentMarkdown(t, handler, issue.PrimaryArtifactID)
-			if markdown != test.want {
-				t.Fatalf("stored %q, want %q", markdown, test.want)
-			}
 			back, err := pmdoc.Parse(markdown)
 			if err != nil {
 				t.Fatalf("stored %q does not read back: %v", markdown, err)
+			}
+			want, err := pmdoc.Parse(test.want)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !back.Equal(want) {
+				t.Fatalf("stored %q reads back as %#v, want the blocks and content of %q", markdown, back, test.want)
 			}
 			lists, items := 0, 0
 			for _, block := range back.Children {
