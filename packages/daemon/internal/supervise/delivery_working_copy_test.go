@@ -432,6 +432,9 @@ func TestATaskWhosePromptIsAcknowledgedAfterItsProcessDiedCarriesTheStartCommand
 	if again := prompts[0]; !opensWith(again.Message, startCommand) || !strings.HasSuffix(again.Message, "implement the next change") {
 		t.Fatalf("the task went again to the relaunched process as %q, want it to open with %s", again.Message, startCommand)
 	}
+	if len(mark.writes) != 0 {
+		t.Fatalf("the mark was written %v, want no write: no turn of the task began", mark.writes)
+	}
 }
 
 // A task that takes the place of the task that carried the start command, before any turn of that

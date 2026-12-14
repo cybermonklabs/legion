@@ -2927,8 +2927,8 @@ func (OwnersAcceptanceRepair) namedIssue() (string, bool) { return "", false }
 // CheckReport is the checking role's report on one look of its issue's production check:
 // the `legion` tool's `handoff_complete` on an issue whose check is open (api/handoff.go),
 // carrying no commit. Verdict is pass, pending or fail; Summary is what the agent saw. Look is
-// the look the route read as the check's current one, so a report of a look its bound or a hold
-// already ended is refused rather than recorded against the look after it. WakeAt is when the
+// the look the route read as the check's current one, so a report of a look its bound already
+// ended is refused rather than recorded against the look after it. WakeAt is when the
 // agent asks for its next look, which a pending on a look that is not the check's last carries
 // and no other report does (the route holds it to that: CHECK_WAKE_REQUIRED,
 // CHECK_WAKE_UNEXPECTED); the engine clamps it and writes the check's one wake row for it.

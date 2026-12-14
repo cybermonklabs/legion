@@ -662,24 +662,24 @@ func keptAfterTheParkedWake(t *testing.T, payload record.OutboxPayload, role cla
 }
 
 // keptAfterAnOperatorsResume drives one role-message row for role's released claim on LEGION-208
-// to the park the wake pacing makes of its resume (parkTheWake), and then resumes the claim as the
-// operator's fresh session does after its suspension (supervise.RequestResume): the request drops
-// the waiting wake and launches at once (supervise's dropWakeFor), the pacing's timer never fired.
+// to the park the wake pacing makes of its resume (parkTheWake), and then sends a RequestResume
+// asked by the operator while the claim still records its session. The request drops the waiting
+// wake and launches at once (supervise's dropWakeFor), the pacing's timer never fired.
 // The row's next attempt, at the bound after the attempt that found the park, publishes message
 // with keep and ends the row (keptOnce).
 func keptAfterAnOperatorsResume(t *testing.T, payload record.OutboxPayload, role claim.Role, message string) {
 	t.Helper()
 	p := parkTheWake(t, payload, role)
 	if err := p.machine.Handle(context.Background(), supervise.RequestResume{Claim: mustClaimToken(t, "LEGION-208", role), By: supervise.AskedByOperator}); err != nil {
-		t.Fatalf("the fresh session's resume of the parked %s: %v", role, err)
+		t.Fatalf("RequestResume of the parked %s: %v", role, err)
 	}
 	if held := p.machine.View(); held.WakeWaiting != nil || held.Locator == nil {
-		t.Fatalf("the %s is %s recording %+v with wake %+v after the fresh session's resume, want the resume launched at once", role, held.State, held.Locator, held.WakeWaiting)
+		t.Fatalf("the %s is %s recording %+v with wake %+v after RequestResume, want the resume launched at once", role, held.State, held.Locator, held.WakeWaiting)
 	}
 	drainAt(p.t, p.runner, parkFound+parkedWakeBound, "the row's attempt at the bound")
 	if attempts, _ := p.publisher.snapshot(); attempts == 0 {
 		_, _, due := p.waiting()
-		t.Fatalf("the row's attempt at the bound after the fresh session's resume published nothing, the row due at %s: a row due at the wake's turn, %s, waits out a turn the fresh session's resume has already ended",
+		t.Fatalf("the row's attempt at the bound after RequestResume published nothing, the row due at %s: a row due at the wake's turn, %s, waits out a turn RequestResume has already ended",
 			due, p.turn)
 	}
 	keptOnce(t, p.publisher, p.pool, role, p.row.ID, p.topic, message, "the attempt at the bound")

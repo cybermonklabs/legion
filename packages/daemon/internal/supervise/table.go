@@ -666,10 +666,10 @@ const (
 	AskedByDaemon Asker = "daemon"
 )
 
-// RequestResume starts a suspended agent again in the session its claim records: the fresh
-// session's resume, the operator's or the controller's (api's freshSession). By is who asks, and
-// every resume names it (askedBy). The wake pacing reads it: the operator's resume is one a
-// person waits on and is let through unpaced, and the controller's takes its turn in it
+// RequestResume starts a suspended agent again. The operator's or controller's fresh session
+// clears the recorded session before posting it, so that launch spawns a new session. By is who
+// asks, and every resume names it (askedBy). The wake pacing reads it: the operator's request is
+// one a person waits on and is let through unpaced, and the controller's takes its turn
 // (exemptWake).
 type RequestResume struct {
 	Claim claim.Token

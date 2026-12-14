@@ -76,8 +76,8 @@ const (
 // turn where the claim is in one over a process the daemon does not hold gone (holdSuspension),
 // and landing where it arrives otherwise. An event the machine answers with an error is allowed.
 // The walk closes with the faults cleared, the replay still owed, one report read neither way, the
-// relaunch's turn, the fresh session's resume where the claim is suspended, and the relaunch's
-// ready.
+// relaunch's turn, a RequestResume asked by the operator where the claim is suspended, and the
+// relaunch's ready.
 //
 // After every step, with the seed and the steps walked in each failure:
 //
@@ -1040,7 +1040,7 @@ func (w *outsideWalk) relaunch() {
 		w.step("the relaunch's turn", func() error { h.advanceToTurn(h.m); return nil })
 	}
 	if h.claim().State == StateSuspended {
-		w.step("the fresh session's resume", func() error {
+		w.step("a RequestResume asked by the operator", func() error {
 			return h.handle(RequestResume{Claim: h.token, By: AskedByOperator})
 		})
 		if h.m.View().WakeWaiting != nil {
