@@ -51,11 +51,11 @@ func TestAFailedStepNamesTheStepItReturnsTo(t *testing.T) {
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
-	written := tester.writeHandoff("test", 1)
+	written := tester.report("test", 1)
 	report := func(verdict string, returnTo *int) *httptest.ResponseRecorder {
 		t.Helper()
 		return h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests " + verdict, Verdict: verdict,
-			HandoffID: written, HandoffVersion: 1, ReturnTo: returnTo})
+			Report: written, ReturnTo: returnTo})
 	}
 	needsFail := returnToNeedsFail("this completion of phase testing of LEGION-208")
 

@@ -382,9 +382,9 @@ func TestACompletionFromAClaimThatDoesNotWorkItsStepRecordsNoPullRequest(t *test
 	runsStep(t, h, "LEGION-208", "a", []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, 1, worker, 2)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-	written := implementer.writeHandoff("implement", 2)
+	written := implementer.report("implement", 2)
 
-	recorder := h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, HandoffID: written, HandoffVersion: 2})
+	recorder := h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, Report: written})
 
 	if _, _, pr := handoffRecord(t, h, "LEGION-208"); pr != nil || len(github.serves()) != 0 {
 		t.Fatalf("the refused completion recorded the pull request %+v and asked GitHub for %v, want neither: %s works the implementer's step",
@@ -409,7 +409,7 @@ func TestACompletionFromANumberedAgentOfAStepWithNoClaimRecordsNoPullRequest(t *
 		t.Fatal(err)
 	}
 	second := liveClaimOnRole(t, h, "LEGION-208", numbered, claim.RoleImplementer)
-	written := second.writeHandoff("implement", 2)
+	written := second.report("implement", 2)
 	run := seedEntryRun(t, h, "LEGION-208", claim.RoleImplementer, record.RunEntry{Entry: 2})
 	row := record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer}
 	if _, stored, _ := handoffRecord(t, h, "LEGION-208"); stored != nil {
@@ -422,7 +422,7 @@ func TestACompletionFromANumberedAgentOfAStepWithNoClaimRecordsNoPullRequest(t *
 		t.Fatalf("seed the implementer's step of LEGION-208 with no claim: %v", err)
 	}
 
-	recorder := h.complete(HandoffCompleteRequest{GrantID: second.grant(t), Summary: "implemented", Commit: headSHA, HandoffID: written, HandoffVersion: 2})
+	recorder := h.complete(HandoffCompleteRequest{GrantID: second.grant(t), Summary: "implemented", Commit: headSHA, Report: written})
 
 	if _, _, pr := handoffRecord(t, h, "LEGION-208"); pr != nil || len(github.serves()) != 0 {
 		t.Fatalf("the refused completion recorded the pull request %+v and asked GitHub for %v, want neither: the role's own claim works the implementer's step, not %s",

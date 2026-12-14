@@ -102,7 +102,7 @@ func TestClaimOwedFollowsThePhaseAsTheWorkflowMovesTheIssue(t *testing.T) {
 	implementer.owes(t, "the implementing phase of LEGION-208")
 
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA,
-		HandoffID: implementer.writeHandoff("implement", 1), HandoffVersion: 1}))
+		Report: implementer.report("implement", 1)}))
 	assertIssuePhase(t, h, phase.Testing)
 	implementer.owesNothing(t)
 
@@ -111,7 +111,7 @@ func TestClaimOwedFollowsThePhaseAsTheWorkflowMovesTheIssue(t *testing.T) {
 	tester.owes(t, "the testing phase of LEGION-208")
 
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
-		HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}))
+		Report: tester.report("test", 1)}))
 	assertIssuePhase(t, h, phase.Reviewing)
 	tester.owesNothing(t)
 	implementer.owesNothing(t)
@@ -129,7 +129,7 @@ func TestClaimOwedFollowsThePhaseAsTheWorkflowMovesTheIssue(t *testing.T) {
 	// reviewing, the reviewer's phase: its row records the completion the workflow took, and that
 	// is what says the work is done.
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "reviewed",
-		HandoffID: reviewer.writeHandoff("review", 1), HandoffVersion: 1}))
+		Report: reviewer.report("review", 1)}))
 	assertIssuePhase(t, h, phase.Reviewing)
 	reviewer.owesNothing(t)
 }
@@ -451,7 +451,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		completion(t, h.complete(completionOf(t, reviewer, "review", headSHA, 1)))
 		reviewersOwnReview(t, h, engine, reviewer, time.Now().Add(time.Minute))
 		assertIssuePhase(t, h, phase.Implementing)
-		reviewer.writeHandoff("review", 2)
+		reviewer.report("review", 2)
 		reviewer.owesNothing(t)
 		refused(t, h.complete(completionOf(t, reviewer, "review", headSHA, 2)), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
 	})
@@ -648,7 +648,7 @@ func legacyMergeForwardAsked(t *testing.T, h *harness, in phase.Phase) {
 func completionOf(t *testing.T, c liveClaim, word, commit string, version int) HandoffCompleteRequest {
 	t.Helper()
 	request := HandoffCompleteRequest{GrantID: c.grant(t), Summary: word + " done", Commit: commit,
-		HandoffID: c.writeHandoff(word, version), HandoffVersion: version}
+		Report: c.report(word, version)}
 	if word == "test" {
 		request.Verdict = "pass"
 	}

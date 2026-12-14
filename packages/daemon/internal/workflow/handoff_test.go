@@ -31,8 +31,8 @@ func TestReworkRoundAdvancesOnlyOnThatRoundsHandoff(t *testing.T) {
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"}, phase.Reviewing)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, CheckedHead: headOne, Failing: []string{}})
 	implementer := wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, HandoffCommit: "round-0", HandoffRecord: "implement-0", HandoffVersion: 1, LastHandoff: "implement-0"})
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, HandoffRecord: "review-1", HandoffVersion: 1, LastHandoff: "review-1"})
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, HandoffCommit: "round-0", HandoffRecord: "implement-0", HandoffVersion: 1})
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, HandoffRecord: "review-1", HandoffVersion: 1})
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
@@ -328,8 +328,8 @@ func toSecondReviewRound(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester), Summary: "tested", Verdict: "pass", HandoffRecord: "test-2", HandoffVersion: 1})
 	assertPhase(t, pool, phase.Reviewing)
 	reviewer := phaseRowOf(t, pool, claim.RoleReviewer)
-	if reviewer.Completed() || reviewer.HandoffVersion != 0 || reviewer.LastHandoff != "review-1" {
-		t.Fatalf("the round-2 reviewer's row = %+v, want no handoff and round 1's record kept as the last named", reviewer)
+	if reviewer.Completed() || reviewer.HandoffVersion != 0 || reviewer.HandoffReport != "" || reviewer.HandoffSession != "" {
+		t.Fatalf("the round-2 reviewer's row = %+v, want no handoff", reviewer)
 	}
 }
 
@@ -392,7 +392,7 @@ func TestARerunTesterIsNotCompletedByItsLastRunsRecord(t *testing.T) {
 		Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"}, phase.Testing)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head"})
 	implementer, tester := wakeTokenOf(t, "LEGION-208", claim.RoleImplementer), wakeTokenOf(t, "LEGION-208", claim.RoleTester)
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, HandoffRecord: "implement-1", HandoffVersion: 1, LastHandoff: "implement-1"})
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, HandoffRecord: "implement-1", HandoffVersion: 1})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester})
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	applyRefusingNothing(t, pool, engine,
@@ -401,8 +401,8 @@ func TestARerunTesterIsNotCompletedByItsLastRunsRecord(t *testing.T) {
 	applyRefusingNothing(t, pool, engine,
 		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, Summary: "fixed", Commit: "head", HandoffRecord: "implement-2", HandoffVersion: 2})
 	assertPhase(t, pool, phase.Testing)
-	if tester := phaseRowOf(t, pool, claim.RoleTester); tester.Completed() || tester.LastHandoff != "test-1" {
-		t.Fatalf("the re-run tester's row = %+v, want no handoff and its last run's record kept as the last named", tester)
+	if tester := phaseRowOf(t, pool, claim.RoleTester); tester.Completed() || tester.HandoffReport != "" {
+		t.Fatalf("the re-run tester's row = %+v, want no handoff", tester)
 	}
 }
 

@@ -146,7 +146,9 @@ type Client interface {
 	// one, and every approved review below version that is no person's, which the reader passes
 	// over. A Dispatch that answers 404 ARTIFACT_NOT_FOUND there is ErrDocumentNotFound.
 	ApprovedVersionBefore(ctx context.Context, artifactID string, version int) (int, []Review, error)
-	Handoff(ctx context.Context, id string) (Handoff, error)
+	// WriteHandoff writes one handoff record under the session the write names, keyed by its
+	// Idempotency-Key, and answers the record Dispatch holds for it (HTTPClient.WriteHandoff).
+	WriteHandoff(ctx context.Context, write HandoffWrite) (Handoff, error)
 	// PutGatedSteps publishes the design-gate steps the deployment gates onto project's Dispatch
 	// project row, in the order it gates them; an empty list is a deployment that gates none.
 	PutGatedSteps(ctx context.Context, project string, steps []string) error
@@ -1133,11 +1135,9 @@ func artifactNotFound(refusal *Error) bool {
 	return refusal.Status == http.StatusNotFound && refusal.Code == ArtifactNotFound
 }
 
-// Handoff is one phase handoff record Dispatch keeps on an issue, as a phase completion names it:
-// the issue carrying it, its phase word (plan, implement, test or review; phase.Handoff), its
-// version among that phase's records, and the actor that wrote it. The record's text is not read
-// here: the daemon holds a completion to who wrote which record, and what a handoff says is the
-// next role's to read with `dispatch handoff-read`.
+// Handoff is one phase handoff record Dispatch keeps on an issue, as the daemon wrote it for a
+// completion: the issue carrying it, its phase word (plan, implement, test or review;
+// phase.Handoff), its version among that phase's records, and the actor it was written for.
 type Handoff struct {
 	ID       string
 	IssueKey string
@@ -1146,14 +1146,26 @@ type Handoff struct {
 	Author   HandoffAuthor
 }
 
-// HandoffAuthor is the actor that wrote a handoff record: Kind is `session` for a record a session
-// wrote with `dispatch handoff-write`, ID that session.
+// HandoffAuthor is the actor a handoff record was written for: Kind is `session`, ID the session
+// that holds the completing claim.
 type HandoffAuthor struct {
 	Kind string
 	ID   string
 }
 
 func (a HandoffAuthor) IsSession(id string) bool { return a.Kind == "session" && a.ID == id }
+
+// HandoffWrite is one handoff record the daemon writes for a completion (HTTPClient.WriteHandoff):
+// Issue's record of the phase word Phase, written for Session, the session of the completing
+// claim, with Body, the completion's report, under Key, the Idempotency-Key every retry of that
+// completion carries.
+type HandoffWrite struct {
+	Issue   string
+	Phase   string
+	Session string
+	Body    string
+	Key     string
+}
 
 // Caller is who Dispatch takes a credential for, as GET /api/v1/whoami answers a credential that is
 // not a person's browser session (its whoamiAgent): Session is the session the credential proved,

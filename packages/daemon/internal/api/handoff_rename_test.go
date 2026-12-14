@@ -149,10 +149,10 @@ func TestHandoffCompleteOfAnImplementerOnATransferredRepositoryListsTheHeadOfThe
 			h, facts := newTransferHandoffHarness(t, github.url, tc.renames, tc.served)
 			seedIssueOn(t, h, "LEGION-208", phase.Implementing, "sjawhar/legion")
 			implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-			written := implementer.writeHandoff("implement", 2)
+			written := implementer.report("implement", 2)
 
 			recorder := h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented",
-				Commit: headSHA, HandoffID: written, HandoffVersion: 2})
+				Commit: headSHA, Report: written})
 
 			if recorder.Code != http.StatusOK {
 				t.Fatalf("the implementer's completion of a tree recorded as sjawhar/legion = %d %s; want 200 off %s",

@@ -1786,12 +1786,16 @@ type PhaseRow struct {
 	// the record of the work stands: a completion at a commit an earlier pass already reported has
 	// to be a fact of its own.
 	Pass int
-	// HandoffRecord and HandoffVersion are the Dispatch handoff record the role's completion of its
-	// current phase named, for a phase with a handoff (phase.Handoff), and that record's version
-	// among its phase's records: the next worker reads that version with `dispatch handoff-read
-	// --version <n>`, as its task's Handoff line says. Empty and zero for a phase that writes none.
+	// HandoffRecord and HandoffVersion are the Dispatch handoff record the daemon wrote for the
+	// role's completion of its current phase, for a phase with a handoff (phase.Handoff), and that
+	// record's version among its phase's records. HandoffReport is that record's body, the report
+	// the completion carried, and HandoffSession the session the record was written for, the
+	// completing claim's: the next worker's task carries all four (workflow's startReport). Empty
+	// and zero for a phase that writes none.
 	HandoffRecord  string
 	HandoffVersion int
+	HandoffReport  string
+	HandoffSession string
 	// Rounds is how many review rounds the issue has had while this role held it, counted on the
 	// implementer's row alone (workflow's recordRound). A review that requested changes ends one,
 	// and so does the fail of a step of the type review whose agent is not the owner. Nothing else
@@ -1825,11 +1829,6 @@ type PhaseRow struct {
 	// Summary is what the role reported with its completion, which the architect is told when the
 	// phase ends.
 	Summary string
-	// LastHandoff is the handoff record the role last named for a file-backed phase (a commit, on a
-	// row a daemon before the records last wrote, which no record id equals). Unlike HandoffRecord
-	// it survives the next phase's start, so a completion naming it again is known to carry no
-	// handoff written since.
-	LastHandoff string
 	// Decision is the review round's decision, on the reviewer's row: the newest review the
 	// reviewer's own review-App session (told from any other review-App session's by its Legion
 	// footer) or an account with write access to the repository submitted for the round that carried

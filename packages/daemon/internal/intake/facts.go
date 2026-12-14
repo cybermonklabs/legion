@@ -2012,9 +2012,8 @@ type HandoffComplete struct {
 	Summary    string
 	Verdict    string
 	// Commit is the commit the completion reports: for the planner, the implementer's implementing
-	// round, the tester and the reviewer the head their handoff record names, empty where a
-	// planner's, a tester's or a reviewer's record names none; and the commit retro and merging
-	// stand on.
+	// round, the tester and the reviewer the head their report names, empty where a planner's, a
+	// tester's or a reviewer's report names none; and the commit retro and merging stand on.
 	Commit string
 	// GitHubUnread is whether the route could not read GitHub's open pull request on the branch of
 	// an implementer completing implementing (api's implementationPullRequest: a repository the
@@ -2026,11 +2025,14 @@ type HandoffComplete struct {
 	// on the record as it stands.
 	GitHubUnread bool
 	// HandoffRecord and HandoffVersion name the Dispatch handoff record the completion of a phase
-	// with a handoff ends with (phase.Handoff): the route read it back from Dispatch and held it to
-	// the issue, the phase's word, this version and the claim's session before it applied the fact.
-	// Empty and zero for a phase that writes none.
+	// with a handoff ends with (phase.Handoff): the record the route wrote of Report, under
+	// Session, before it applied the fact (api's writeHandoffRecord). Report is the completion's
+	// report, the record's body, and Session the session the claim registered, which the record was
+	// written for. Empty and zero for a phase that writes none.
 	HandoffRecord  string
 	HandoffVersion int
+	Report         string
+	Session        string
 	// PlanRating is the rating of the plan the issue ran, as the completion named it: the route held
 	// it to the scale and to a reason (api's planRatingOf, its one producer), and nil is a
 	// completion that named none. Only the completion that ends the retro carries one, and which
@@ -3676,22 +3678,21 @@ const StaleEntryCode = "HANDOFF_STALE_ENTRY"
 // worker reads the same words in the refusal and in its tool: api's TestStaleEntryInstructionGolden
 // writes both values to `packages/contracts/fixtures/daemon-api/stale-entry.json`, and
 // pi-shared's own test holds the description to that file.
-const StaleEntryInstruction = "End this turn without completing. The task of the entry the phase is on is owed to this claim, and the daemon sends it by itself. That task is work of its own: do what it asks at the head it names and complete it with a handoff of its own, never this completion's record, commit or verdict"
+const StaleEntryInstruction = "End this turn without completing. The daemon has queued the task of the entry the phase is on to this claim, and it comes as your next prompt. That task is work of its own: do what it asks at the head it names and complete it with a report of its own, never this completion's report, commit or verdict"
 
 // BehindEntryClause decides a completion of a phase entry the issue has moved past, one found
 // behind the role's phases row (EntryFence), and says what decided it: it answers "" where the
 // completion is taken, and otherwise the clause StaleEntry carries of what decided the refusal,
 // the one place that wording lives.
 //
-// recordBacked says the phase ends with a Dispatch handoff record this role writes
+// recordBacked says the phase ends with a Dispatch handoff record of this role's report
 // (phase.Handoff), which is what makes the completion readable as this phase's own answer: the
-// record names the phase it is of, and the refusals below the fence hold the completion to it —
-// the record is this issue's, of the phase's word, at the version reported (api's handoffRecord,
-// HANDOFF_RECORD_MISMATCH), and is not the one the role named for its previous phase (the
-// workflow's HANDOFF_NOT_NEW). Retro, merging and step end with no record at all, so a completion
-// of theirs carries nothing that says which entry's work it is, whatever its commit reads, and it
-// is refused. Its clause says that and names no head, because no head such a completion reported
-// on could have taken it — a clause naming the two heads would answer a worker refused at the very
+// completion carries the phase's report, and the daemon writes it as the record of the phase's
+// word (api's writeHandoffRecord). Retro, merging and step end with no record at all, so a
+// completion of theirs carries nothing that says which entry's work it is, whatever its commit
+// reads, and it is refused. Its clause says that and names no head, because no head such a
+// completion reported on could have taken it — a clause naming the two heads would answer a
+// worker refused at the very
 // head the record holds with the one reading under which a completion is taken. The move that
 // raised the entry is left unsaid there too: the missing record refuses that completion whatever
 // the move was.
@@ -3752,18 +3753,19 @@ func BehindEntryClause(recordBacked bool, commit string, pr *record.PullRequest,
 // turn reporting this completion is on the earlier entry, current - serving entries behind. It
 // names the queued task of the entry the phase hands the role now when the claim already holds it
 // (pending, which only the completion route reads; the workflow passes nil), as api's
-// staleCompletion does for a run. Either way that entry's task is owed to this claim and comes by
-// itself: the claim is behind the entry its phases row names, which is what the admission pass
-// sends the row's own work for (record.PhaseRow.EntryTask, workflow's SendOwedEntry), so the
-// worker waits for that task rather than asking anyone for it. Both judges write it only for a
-// role that works the phase the issue stands in, so a worker reads the same words from either.
+// staleCompletion does for a run. Either way that entry's task is queued to this claim: the claim
+// is behind the entry its phases row names, and both judges queue that entry's own work in the
+// same request when the claim is owed it (workflow's SendStaleEntry, the owed-entry send
+// SendOwedEntry makes), so the worker waits for no sweep and asks nobody for it. Both judges
+// write it only for a role that works the phase the issue stands in, so a worker reads the same
+// words from either.
 //
 // Where staleCompletion sends the same completion again — a run's completion is the right work,
 // arrived early — this one does not, and that is the whole difference between the two: an entry
 // is new only because the phase was entered again, so the task it hands the role is work of its
 // own. A move back raises a new entry of the step it returns to, whose work is done again, so a
 // verdict reported for the earlier entry would stand as the new entry's. The worker does the new
-// task's work and writes a handoff of its own for it, which StaleEntryInstruction says.
+// task's work and completes it with a report of its own, which StaleEntryInstruction says.
 //
 // clause says what refused this completion (BehindEntryClause).
 func StaleEntry(issue string, role claim.Role, p phase.Phase, current, serving int64, pending *supervise.Delivery, clause string) *Refusal {
@@ -3780,16 +3782,11 @@ func StaleEntry(issue string, role claim.Role, p phase.Phase, current, serving i
 // (record.PlanTask.StoppedReason): the stop ended the step's run, and the report moves nothing
 // (workflow's lateReport). Its first sentence is the stored reason (stoppedSentence). The task's row
 // holds no stop time, so the text names none, and it names no result, because the daemon holds no
-// record of how that run ended: the step record in Dispatch does (dispatch steps). Where the report
-// names a handoff record (named), the workflow keeps it as the role's last one, so the step's next
-// run is refused that record (HANDOFF_NOT_NEW), and the text says so.
-func LateReportOfStoppedTask(issue, task, reason string, step int, role string, named bool) *Refusal {
+// record of how that run ended: the step record in Dispatch does (dispatch steps).
+func LateReportOfStoppedTask(issue, task, reason string, step int, role string) *Refusal {
 	why := stoppedSentence(issue, task, reason)
-	end := fmt.Sprintf("This report moved nothing. dispatch steps --issue %s shows how that run ended.", issue)
-	if named {
-		end += " Its handoff record counts as used, so the next run of this step writes a handoff of its own."
-	}
-	return &Refusal{Status: 409, Code: "TASK_STOPPED", Message: fmt.Sprintf("%s. Step %d (%s) has ended. %s", why, step, role, end)}
+	return &Refusal{Status: 409, Code: "TASK_STOPPED", Message: fmt.Sprintf("%s. Step %d (%s) has ended. This report moved nothing. dispatch steps --issue %s shows how that run ended.",
+		why, step, role, issue)}
 }
 
 // PlanRatingRequired is the 400 PLAN_RATING_REQUIRED refusal of what, the completion that ends the

@@ -73,7 +73,7 @@ func TestFailedAttestedInputReturnsOnceToItsLastImplementationAndRejoins(t *test
 			if err := records.PutPhase(t.Context(), tx, record.PhaseRow{Issue: root.Key, Role: started.role,
 				StepTask: started.task, StepPlace: started.place,
 				HandoffCommit: "head-" + started.task, HandoffRecord: "original-" + started.task,
-				HandoffVersion: 1, LastHandoff: "original-" + started.task, CompletedAt: stepClock}); err != nil {
+				HandoffVersion: 1, CompletedAt: stepClock}); err != nil {
 				return err
 			}
 		}
@@ -394,7 +394,7 @@ func newAttestationFixture(t *testing.T, tasks ...planTask) *attestationFixture 
 					if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: f.issue.Key, Role: claim.Role(step.Role),
 						StepTask: task.id, StepPlace: step.Position,
 						HandoffCommit: "head-" + task.id, HandoffRecord: "original-" + task.id + "-" + step.Role,
-						LastHandoff: "original-" + task.id + "-" + step.Role, HandoffVersion: 1, CompletedAt: stepClock}); err != nil {
+						HandoffVersion: 1, CompletedAt: stepClock}); err != nil {
 						return err
 					}
 				}

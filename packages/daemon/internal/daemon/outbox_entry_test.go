@@ -678,14 +678,14 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 		Pool: rig.pool, Handlers: []intake.Handler{engine}, Record: records, Grants: grants, Dispatch: handoffs,
 		Log: quietLogger(),
 	}).Handler
-	complete := func(handoff string, version int) (int, string) {
+	complete := func(report string) (int, string) {
 		t.Helper()
 		grant, err := grants.Mint(machine.Claim())
 		if err != nil {
 			t.Fatalf("mint the grant the tester completes with: %v", err)
 		}
 		body, err := json.Marshal(api.HandoffCompleteRequest{GrantID: grant.ID, Summary: "the tests pass",
-			Verdict: "pass", HandoffID: handoff, HandoffVersion: version})
+			Verdict: "pass", Report: report})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -693,7 +693,7 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/legion/v1/handoff/complete", bytes.NewReader(body)))
 		return recorder.Code, strings.TrimSpace(recorder.Body.String())
 	}
-	status, refusal := complete(handoffs.write(rig.issue.Key, "test", machine.Claim().Session), 1)
+	status, refusal := complete(handoffs.report("test", machine.Claim().Session))
 	if status != http.StatusConflict {
 		t.Fatalf("the completion of entry 1's task = %d %s, want 409: the phase was entered again, and this turn is on the entry before", status, refusal)
 	}
@@ -751,14 +751,9 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: tester, DeliveryID: machine.Claim().Pending.ID}); err != nil {
 		t.Fatalf("start the turn of entry 2's task: %v", err)
 	}
-	// Entry 2's task is work of its own, so the turn that works it writes a handoff record of its
+	// Entry 2's task is work of its own, so the turn that works it completes with a report of its
 	// own, which is what the refusal told the worker to do.
-	own := dispatch.Handoff{ID: "handoff-" + rig.issue.Key + "-test-v2", IssueKey: rig.issue.Key, Phase: "test",
-		Version: 2, Author: dispatch.HandoffAuthor{Kind: "session", ID: machine.Claim().Session}}
-	handoffs.mu.Lock()
-	handoffs.handoffs[own.ID] = own
-	handoffs.mu.Unlock()
-	if status, body := complete(own.ID, own.Version); status != http.StatusOK {
+	if status, body := complete(`{"phase":"test","entry":2}`); status != http.StatusOK {
 		t.Fatalf("the completion of entry 2's task = %d %s, want 200: the worker's turn is on the entry its phases row names", status, body)
 	}
 	if got := readIssue(t, rig.pool, rig.issue.Key); got.Phase != phase.Reviewing {

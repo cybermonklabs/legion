@@ -1619,10 +1619,9 @@ func (e *Engine) pastCompletion(ctx context.Context, tx pgx.Tx, s TaskScope, row
 // the task stands for a current completion, and the place of the role's own step for a role that
 // has left it (Walk.placeOfRole), so of two steps that run as step, the reporting role's own; a
 // role with no step of the task names no place, which returnStep refuses. It is judged before
-// anything is written, so a refusal moves nothing and leaves the handoff record the report names
-// unused (record.PhaseRow.LastHandoff), and the agent reports again naming it. The workflow keeps
-// the refusal under the report's key (intake.ApplyFact): the same report again is answered
-// HANDOFF_ALREADY_RECORDED, and a report naming another step or none is a new key.
+// anything is written, so a refusal moves nothing. The workflow keeps the refusal under the
+// report's key (intake.ApplyFact): the same report again is answered HANDOFF_ALREADY_RECORDED,
+// and a report naming another step or none is a new key.
 func (e *Engine) returnToOf(s TaskScope, fact intake.HandoffComplete, reported phase.Phase, current bool) (record.TaskPlace, *intake.Refusal) {
 	if fact.ReturnTo <= 0 {
 		return record.TaskPlace{}, nil
@@ -1730,10 +1729,9 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// a move back and the phase entered again, or a re-admission's promotion — would otherwise take
 	// the old turn's report as the new entry's: the transition below acts on the row as it stands
 	// now, a step, a retro and a merge end with no record that says which entry's work a completion
-	// is (HANDOFF_NOT_NEW holds only the phases with one), a completion of a phase the role has left
-	// since would be recorded on the row over the run it stands on (leftItsPhase), and one of a task
-	// stopped since would be refused as late with its record written as the row's last one
-	// (spendLateHandoff). So the route's one rule (intake.EntryFence) is judged again here, after
+	// is, a completion of a phase the role has left since would be recorded on the row over the run
+	// it stands on (leftItsPhase), and one of a task stopped since would be refused as late. So the
+	// route's one rule (intake.EntryFence) is judged again here, after
 	// the generation's and the architect's refusals, before any answer that writes, on the row and
 	// the pull request this transaction reads. A completion level with its row is none of the
 	// rule's (record.EntriesDiffer), and goes on as before.
@@ -1773,6 +1771,14 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		}
 	}
 	if refusal := intake.EntryFence(*issue, at, fact.Role, fact.Entry, entry.Entry.Entry, entry.Entry.MovedBack, fact.Commit, pr, nil); refusal != nil {
+		// A stale entry's refusal queues the task of the entry the phase is on to the claim in this
+		// transaction, as the route's does (SendStaleEntry), so the worker it tells to end its turn
+		// waits on no sweep.
+		if refusal.Code == intake.StaleEntryCode && fact.Entry < entry.Entry.Entry {
+			if err := e.queueStaleEntry(ctx, tx, s, fact.Role, fact.Claim, entry); err != nil {
+				return intake.Result{}, err
+			}
+		}
 		return intake.Result{Refusal: refusal, Unspent: true}, nil
 	}
 	// A role can still be mid-turn in a phase the issue has left: the review event moves reviewing
@@ -1808,9 +1814,6 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		return refusedLingering(*issue, fmt.Sprintf("the %s's completion of phase %s", fact.Role, reported)), nil
 	}
 	if late != nil {
-		if err := e.spendLateHandoff(ctx, tx, fact, row); err != nil {
-			return intake.Result{}, err
-		}
 		return intake.Result{Refusal: late}, nil
 	}
 	returnTo, refusal := e.returnToOf(s, fact, reported, current)
@@ -1835,24 +1838,19 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		}
 	}
 	lateAttestation := current && intake.LateAttestationReport(s.plan, s.walk.Task, s.walk.Place.Position, row, entry, fact.Commit)
-	correctedAttestation := current && intake.CorrectedAttestationReport(s.plan, s.walk.Task, s.walk.Place.Position, row, fact)
 	attestations, attestationRefusal := completionAttestations(s, row, entry, fact, current)
 	if attestationRefusal != nil {
 		return intake.Result{Refusal: attestationRefusal, Unspent: true}, nil
 	}
-	if word, _, ok := phase.Handoff(reported); ok {
-		// A phase with a handoff ends with a Dispatch handoff record, which the route read back
-		// and held to this issue, the phase's word, the reported version and the claim's session:
-		// the record the role named for its previous phase means this phase wrote none.
-		if fact.HandoffRecord == "" {
-			return refused("HANDOFF_RECORD_REQUIRED", fmt.Sprintf("the %s's completion of phase %s of %s names no handoff record: write it with `dispatch handoff-write --issue %s --phase %s --body-file <file>`, then complete again; this completion changed nothing",
-				fact.Role, reported, issue.Key, issue.Key, word)), nil
-		}
-		if fact.HandoffRecord == row.LastHandoff && !correctedAttestation {
-			return refused("HANDOFF_NOT_NEW", fmt.Sprintf("the %s named handoff record %s for its previous phase of %s; write this phase's handoff with `dispatch handoff-write --issue %s --phase %s --body-file <file>` before completing",
-				fact.Role, fact.HandoffRecord, issue.Key, issue.Key, word)), nil
-		}
-		row.LastHandoff = fact.HandoffRecord
+	// A phase with a handoff ends with the Dispatch handoff record the route wrote of the
+	// completion's report. One that reached here naming none carried no report: the route takes a
+	// completion of a phase the task has left without one, and that phase's report is the record
+	// the next phase reads (leftItsPhase). It is refused unspent, so the same completion with its
+	// report applies under the same key.
+	if word, _, ok := phase.Handoff(reported); ok && fact.HandoffRecord == "" {
+		return intake.Result{Refusal: &intake.Refusal{Status: 400, Code: "HANDOFF_REPORT_REQUIRED", Message: fmt.Sprintf(
+			"the %s's completion of phase %s of %s carries no report: complete again with report, the %s handoff as one JSON object, and the daemon writes the record; this completion changed nothing",
+			fact.Role, reported, issue.Key, word)}, Unspent: true}, nil
 	}
 	// The rating of the plan is judged here (planRatingRefusal), past every refusal above, so a
 	// held issue's, a stale run's or a lingering tree's completion is told that first, and before
@@ -1882,7 +1880,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		row.Reviews = prepared.Reviews
 	}
 	row.Claim, row.HandoffCommit, row.Verdict, row.Summary, row.CompletedAt = fact.Claim, fact.Commit, fact.Verdict, fact.Summary, e.now()
-	row.HandoffRecord, row.HandoffVersion = fact.HandoffRecord, fact.HandoffVersion
+	row.HandoffRecord, row.HandoffVersion, row.HandoffReport, row.HandoffSession = fact.HandoffRecord, fact.HandoffVersion, fact.Report, fact.Session
 	if current && e.technicalReviewReadOwed(*issue, at, row, pr) {
 		decision := reviewDecisionCopy(row.Decision)
 		decision.DeferredStuck = &record.DeferredReviewStuck{Repo: pr.Repo, Number: pr.Number, Head: pr.HeadSHA,

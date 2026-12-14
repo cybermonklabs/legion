@@ -1296,14 +1296,33 @@ func documentNotFound(err error) error {
 	return fmt.Errorf("%w: %w", ErrDocumentNotFound, err)
 }
 
-// Handoff reads GET /api/v1/handoffs/{id}: one handoff record with its issue, phase, version and
-// author. A record Dispatch does not have is its 404 HANDOFF_NOT_FOUND (Missing).
-func (c *HTTPClient) Handoff(ctx context.Context, id string) (Handoff, error) {
-	var response handoffResponse
-	if err := c.request(ctx, http.MethodGet, "/api/v1/handoffs/"+url.PathEscape(id), nil, &response); err != nil {
+// WriteHandoff writes write's record through POST /api/v1/issues/{key}/handoffs/{phase}, with
+// the body {actor, body}, the actor the session the write names, under write.Key
+// (IdempotencyKeyHeader), and answers the record Dispatch answered with. Dispatch's keyed layer
+// replays the first answer for a retry of the same key and body, so a completion sent again
+// writes no second record, and refuses the same key with another body (422 KEY_REUSED), which
+// the error carries. A 409 KEY_COMMITTED is a write that landed and whose answer was lost: the
+// phase's newest record (GET /api/v1/issues/{key}/handoffs/{phase}/latest) is answered where
+// write's session wrote it, and the refusal is answered otherwise.
+func (c *HTTPClient) WriteHandoff(ctx context.Context, write HandoffWrite) (Handoff, error) {
+	path := "/api/v1/issues/" + url.PathEscape(write.Issue) + "/handoffs/" + url.PathEscape(write.Phase)
+	var written handoffResponse
+	err := c.requestKeyed(ctx, http.MethodPost, path, write.Key, handoffWriteBody{Actor: actor{Kind: "session", ID: write.Session}, Body: write.Body}, &written)
+	if err == nil {
+		return written.handoff(), nil
+	}
+	if VerdictOf(err) != Committed {
 		return Handoff{}, err
 	}
-	return response.handoff(), nil
+	var newest handoffResponse
+	if readErr := c.request(ctx, http.MethodGet, path+"/latest", nil, &newest); readErr != nil {
+		return Handoff{}, fmt.Errorf("%w; read the newest %s handoff of %s: %w", err, write.Phase, write.Issue, readErr)
+	}
+	if recorded := newest.handoff(); recorded.Author.IsSession(write.Session) {
+		return recorded, nil
+	}
+	return Handoff{}, fmt.Errorf("%w; the newest %s handoff of %s, version %d, is %s %s's, not %s's", err, write.Phase, write.Issue,
+		newest.Version, newest.Author.Kind, newest.Author.ID, write.Session)
 }
 
 // Whoami reads GET /api/v1/whoami: who Dispatch takes this client's credential for. The boot reads
