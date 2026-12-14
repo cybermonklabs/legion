@@ -1898,8 +1898,9 @@ def artifact_invocations(artifact: Path) -> list[Invocation]:
             invocations.append(Invocation(path.stem, path.stem, start_ns, end_ns, packages, elapsed,
                                           (ran | elapsed.keys()) - no_binary, clones, tests, rows))
     for inv in sorted(invocations, key=lambda inv: (inv.first_ns, inv.raw_name)):
-        writer, sep, part = inv.raw_name.rpartition("-")
-        if sep and writer in RANDOM_INVOCATIONS and len(part) == RANDOM_INVOCATIONS[writer]:
+        writer = next((name for name in RANDOM_INVOCATIONS if inv.raw_name.startswith(name + "-")), None)
+        part = inv.raw_name.rpartition("-")[2]
+        if writer and len(part) == RANDOM_INVOCATIONS[writer]:
             writers[writer] += 1
             inv.name = f"{writer}#{writers[writer]}"
     return invocations

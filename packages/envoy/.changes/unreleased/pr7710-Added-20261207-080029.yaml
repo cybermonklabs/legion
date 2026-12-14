@@ -36,8 +36,9 @@ body: |-
   check, classed by the one table of conclusions (`cievidence`'s `Conclusion.Class`): `success`
   gives `pass`, `failure` and an outcome GitHub does not document give `fail`, and `cancelled` and
   `skipped` give `could_not_run`; a check of the job the file does not list gets no result, and a listed id that
-  is no check of the job gets a line that says why. Where `DISPATCH_RESULTS_TOKEN` holds a JWT,
-  the job's own GitHub Actions token,
+  is no check of the job gets a line that says why. A test that two `--report` files hold gets no
+  result: its line has `exit` -1, `stored` false and a `why` that names both files, and
+  `ci-report` exits 1. Where `DISPATCH_RESULTS_TOKEN` holds a JWT, the job's own GitHub Actions token,
   `ci-report` asks GitHub's token endpoint (`ACTIONS_ID_TOKEN_REQUEST_URL`, with
   `ACTIONS_ID_TOKEN_REQUEST_TOKEN` as its bearer) for a new token of the audience
   `DISPATCH_RESULTS_AUDIENCE` names before each call that the token it holds would not outlast by a

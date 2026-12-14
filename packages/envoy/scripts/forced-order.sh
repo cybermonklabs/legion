@@ -258,8 +258,16 @@ if [ -n "${RUNNER_TEMP:-}" ]; then
   events_dir="$RUNNER_TEMP/go-test-events"
   mkdir -p "$events_dir"
 fi
-# go_cpu_record.py's RANDOM_INVOCATIONS reads this filename's shape.
-events=$(mktemp --suffix=.jsonl "$events_dir/forced-order-XXXXXX")
+# Under Bazel the file is forced-order-<target>-XXXXXX.jsonl, <target> being TEST_TARGET's label
+# without its repository and with "/" and ":" as ".", so ci-report's line of a test that two files
+# hold names the targets that ran it; outside Bazel it is forced-order-XXXXXX.jsonl.
+# go_cpu_record.py's RANDOM_INVOCATIONS reads the writer by the prefix forced-order- and the
+# random part by its length.
+target=${TEST_TARGET:-}
+target=${target#"${target%%//*}"}
+target=${target#//}
+target=${target//[\/:]/.}
+events=$(mktemp --suffix=.jsonl "$events_dir/forced-order-${target:+$target-}XXXXXX")
 # No -v: -json already runs the test binary with -test.v=test2json, whose frame marks keep a line a
 # test prints from reading as Go's verdict, and a -v after it would give -test.v=true instead.
 run_forced_order_tests() {

@@ -1041,7 +1041,7 @@ The v2.10.29 target keeps the 10-minute deadline; the Envoy job also caps each c
 
 The log shows Go's verbose output, from the events of `go test -json`, which the script runs without `-v`: a `-v` after `-json` gives the test binary `-test.v=true` in place of `-test.v=test2json`, and a line a test prints, such as `--- PASS: <name>`, would then read as Go's verdict.
 Only `go test -json` stdout goes into the events file.
-Where `RUNNER_TEMP` is set, the events go to `$RUNNER_TEMP/go-test-events/forced-order-*.jsonl`, where the results action of the CI job reads them as its report; each forced-order target inherits `RUNNER_TEMP` (`env_inherit`), whichever unit runs it.
+Where `RUNNER_TEMP` is set, the events go to `$RUNNER_TEMP/go-test-events/forced-order-<target>-*.jsonl`, `<target>` being its Bazel label with `/` and `:` as `.`, where the results action of the CI job reads them as its report; each forced-order target inherits `RUNNER_TEMP` (`env_inherit`), whichever unit runs it.
 In a local run the events file is in the script's temporary directory and is deleted on exit.
 
 ## store-live-check.sh

@@ -66,9 +66,10 @@ type resultsActionSuite struct {
 // jobs of its file can make maps to no job, and its notice names that refusal; once a check names
 // the job, a config that is empty, is no JSON object or lacks a field the run needs fails naming
 // it and no value; a write token near its exp is renewed for the config's audience before each
-// call; a write the route refuses, or a call that stored no
-// result, is an error annotation that names the check and why; each run that read its token
-// prints one notice of the run the token names, after the token's mask; the secret
+// call; a write the route refuses, a call that stored no result, or a test that two report files
+// of the leg hold, is an error annotation that names the check and why, and fails the step; each
+// run that read its token prints one notice of the run the token names, after the token's mask;
+// the secret
 // DISPATCH_RESULTS reaches each job of ci.yaml that calls the action from ci.yaml's job that calls
 // its file, and no other secret but the remote cache's does; each step of the action in those
 // files runs unless the run was cancelled, never fails its job, has a timeout-minutes of its own
@@ -173,4 +174,5 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	t.Run("a config that lacks what the run needs fails once a check names the job, naming the field, and writes and joins nothing", s.failsAConfigThatLacksWhatTheRunNeeds)
 	t.Run("a write the route refuses is an error annotation that names the check and the answer, after every write", s.annotatesEachRefusedWrite)
 	t.Run("a call that stored no result is an error annotation that names the check and why, after every write", s.annotatesEachCallThatStoredNoResult)
+	t.Run("a test that two report files of the leg hold writes no result and fails the step, naming both files", s.failsATestInTwoReports)
 }

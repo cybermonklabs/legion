@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testtmp"
 )
 
 func (s *resultsActionSuite) masksBothURLsOfAFailedWrite(t *testing.T) {
@@ -136,6 +138,47 @@ func (s *resultsActionSuite) annotatesEachCallThatStoredNoResult(t *testing.T) {
 	}
 	if wantChecks := []string{legPassCheck, legFailCheck, legNoEndCheck}; !slices.Equal(slices.Sorted(slices.Values(checks)), slices.Sorted(slices.Values(wantChecks))) {
 		t.Errorf("ci-report printed lines of the checks %q, want one of each of %q", checks, wantChecks)
+	}
+	if got := run.annotations("::error"); !slices.Equal(got, want) {
+		t.Errorf("the errors are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	rig.holds(t, 0)
+}
+
+// Two report files of the leg, named as two targets' files are, each hold one run of every test of
+// envoy-go / envoy-go's checks: Dispatch keys a result by job and leg alone, so ci-report writes
+// no result of them, and its line of each such check has stored false and names both files. The
+// step makes one error annotation of each, with the check and the line's why, and fails.
+func (s *resultsActionSuite) failsATestInTwoReports(t *testing.T) {
+	rig, served := s.newRig(t)
+	report, err := os.ReadFile(s.report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := filepath.Join(testtmp.Without(t, "", resultsActionPatternChars), "go-test-events")
+	if err := os.MkdirAll(events, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	a := filepath.Join(events, "bazel-legs-1-example.com-acme-probe-claims-claims_test-1-0-1.jsonl")
+	b := filepath.Join(events, "forced-order-probe.claims.claims_order_test-AbCdEf.jsonl")
+	for _, path := range []string{a, b} {
+		if err := os.WriteFile(path, report, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	patterns := filepath.Join(events, "bazel-*.jsonl") + "\n" + filepath.Join(events, "forced-order-*.jsonl")
+	run := s.runAction(t, rig, s.repo.checkout(t, "queue"), "merge_group", s.queueRunOf(resultsActionLegCheckRun), s.inputsOf(served, actionsProject, map[string]string{"report": patterns}), true)
+	if run.codes["plan"] != 0 || run.codes["report"] != 1 {
+		t.Fatalf("plan exited %d and report %d, want 0 and 1\n%s%s", run.codes["plan"], run.codes["report"], run.stdout["report"], run.stderr["report"])
+	}
+	var want []string
+	for _, check := range []struct{ id, test string }{
+		{legPassCheck, claimStaysTest},
+		{legFailCheck, "example.com/acme/probe/claims TestTheOwnerStaysAfterARestart"},
+		{legNoEndCheck, "example.com/acme/probe/slow TestTheSlowReadEnds"},
+	} {
+		why := fmt.Sprintf("the test %s ran in 2 reports of this job's leg, %s, %s; Dispatch keys a result by job and leg and not by the target, run, shard or attempt a file holds, so no result is written", check.test, filepath.Base(a), filepath.Base(b))
+		want = append(want, resultsActionWriteFailed+"check "+check.id+": "+commandText(why))
 	}
 	if got := run.annotations("::error"); !slices.Equal(got, want) {
 		t.Errorf("the errors are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
