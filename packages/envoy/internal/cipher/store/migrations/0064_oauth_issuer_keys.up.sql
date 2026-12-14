@@ -56,11 +56,26 @@ insert into oauth_issuer_keys (id, secret, state, eligible_at)
 insert into oauth_issuer_generation (generation, signer_key_id)
   select 1, id from oauth_issuer_keys where id = 'initial' and secret is not null;
 
+-- The runner applies this migration in a transaction, and each ADD COLUMN holds its table
+-- ACCESS EXCLUSIVE until that transaction commits, so a NOT VALID constraint validated later in
+-- it would scan the table under the same lock. Each column's default, 'initial', names the
+-- oauth_issuer_keys row inserted above, so every existing row satisfies its foreign key.
+-- squawk-ignore adding-foreign-key-constraint
 alter table oauth_device_codes add column signer_key_id text not null default 'initial' references oauth_issuer_keys(id);
+-- squawk-ignore adding-foreign-key-constraint
 alter table oauth_access_tokens add column signer_key_id text not null default 'initial' references oauth_issuer_keys(id);
+-- squawk-ignore adding-foreign-key-constraint
 alter table oauth_narrowed_access_tokens add column signer_key_id text not null default 'initial' references oauth_issuer_keys(id);
+-- squawk-ignore adding-foreign-key-constraint
 alter table oauth_refresh_tokens add column signer_key_id text not null default 'initial' references oauth_issuer_keys(id);
+-- The same transaction refuses CONCURRENTLY. The statements above already hold each of these
+-- tables ACCESS EXCLUSIVE until the transaction commits, so a plain build blocks no access that
+-- lock does not.
+-- squawk-ignore require-concurrent-index-creation
 create index oauth_device_codes_signer on oauth_device_codes (signer_key_id, expires_at);
+-- squawk-ignore require-concurrent-index-creation
 create index oauth_access_tokens_signer on oauth_access_tokens (signer_key_id, expires_at) where active;
+-- squawk-ignore require-concurrent-index-creation
 create index oauth_narrowed_access_tokens_signer on oauth_narrowed_access_tokens (signer_key_id, expires_at) where active;
+-- squawk-ignore require-concurrent-index-creation
 create index oauth_refresh_tokens_signer on oauth_refresh_tokens (signer_key_id, expires_at) where active;
