@@ -795,21 +795,20 @@ func (r *issueRestore) moveRows(ctx context.Context) error {
 }
 
 // writeVersion snapshots the pass's live write (snapshotVersion, stepCasesFor) or settles
-// rollback edits (SettleVersion). Either way it records the version number, stamps the
-// references, and states the block index's facts under the artifact.version event.
+// rollback edits as SettleVersion does, the version's producer row naming the step's restore as
+// its entry either way. It records the version number, stamps the references, and states the
+// block index's facts under the artifact.version event.
 // It returns NoEvent if no version was written. Where it settles and writes no version, because
 // the latest version holds the live document, it brings the document's block index current at that
 // version from the rendering the settlement compared (indexHeldVersion).
 //
 // kept for one release: decisions-step
 func (r *issueRestore) writeVersion(ctx context.Context, document issueDocument, number *int, settles bool) (int64, error) {
-	var written VersionResult
-	var err error
-	if settles {
-		written, err = r.service.SettleVersion(ctx, document.id, DecisionStepActor)
-	} else {
-		written, err = r.service.snapshotVersion(ctx, document.id, DecisionStepActor, false, r.stepCasesFor(document.id))
+	var steps decisionStepCases
+	if !settles {
+		steps = r.stepCasesFor(document.id)
 	}
+	written, err := r.service.snapshotVersion(ctx, document.id, DecisionStepActor, settles, steps, EntryDecisionRestore)
 	if err != nil {
 		return graphstore.NoEvent, err
 	}

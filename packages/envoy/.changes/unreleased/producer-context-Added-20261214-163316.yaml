@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  Every document version Dispatch writes from a tree it rendered now records, in the same
+  statement, what produced its Markdown: the renderer revision, how the text entered the store
+  (an edit, an upload, a rebuild, a settlement or the decisions step's restore) and the SHA-256 of
+  the stored bytes, in the new table `artifact_version_producer_profiles`. A reader of a stored
+  version uses it to tell a leading U+FEFF that is content from a byte order mark. A version whose
+  tree has no document token now keeps its renderer version, and an upload that changes nothing
+  records the renderer of the text it stored. Versions written before this release, and by a
+  release before it, read by their own columns as before.
+time: 2026-12-14T16:33:16Z
+custom:
+  Issue: producer-context

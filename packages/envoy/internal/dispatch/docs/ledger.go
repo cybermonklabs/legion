@@ -97,6 +97,11 @@ type Ledger struct {
 	// of the same request that reads that markdown again shares the parse (ReadBackOf). Discard
 	// drops them when the request ends: each is a whole parsed tree of its document.
 	readBacks map[string]pmdoc.WrittenReadBack
+	// unchanged holds, per document an upload of this transaction replaced with what it already
+	// held (ReplaceText), this build's rendering of the tree the upload accepted, which writes no
+	// tree of its own: the version the upload writes is still this renderer's bytes
+	// (RenderStampOf). Discard drops them with the read-backs: each is a whole document's text.
+	unchanged map[string]string
 	// owedSettlements are the documents whose settlement this transaction marked owed, which
 	// Commit arms once it has committed: each document showing a copy of an ask this transaction
 	// answered or resolved (SettleCopiesOf, SettleCopiesOfWithdrawn), and a deleted document it
@@ -604,7 +609,8 @@ func (l *Ledger) queuedAskAuthors(artifactID string, authors map[string]model.Ac
 // The row records what its markdown was rendered from (RenderStampOf), the tree this
 // transaction's own write of the document left where that tree is what markdown came from, so a
 // text read of a document still standing there serves the stored markdown rather than rendering
-// the document again.
+// the document again. Its producer row names that renderer with upload entry: each caller writes a
+// whole text a person gave it (SeedText, ReplaceText), whose leading U+FEFF the parse dropped.
 func (l *Ledger) QueueVersion(ctx context.Context, artifactID, markdown string, authors []model.Actor, summary *string) (model.Version, error) {
 	if l.writer == nil {
 		return model.Version{}, errUnjoined
@@ -612,7 +618,8 @@ func (l *Ledger) QueueVersion(ctx context.Context, artifactID, markdown string, 
 	if l.sealed {
 		return model.Version{}, ErrQueueSealed
 	}
-	return queueVersionInsert(withLedger(ctx, l), l.writer, artifactID, markdown, authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, markdown))
+	stamp := l.RenderStampOf(artifactID, markdown)
+	return queueVersionInsert(withLedger(ctx, l), l.writer, artifactID, markdown, authors, summary != nil, summary, nil, stamp, producerOf(stamp, EntryUpload))
 }
 
 // pendingRoom is a document's stored history (doc_updates) as the writes this transaction has
@@ -1613,6 +1620,7 @@ func (l *Ledger) Discard() {
 	// wrote whole stayed resident beside the document's room
 	// (TestAnUploadsReadBackTreeGoesWhenItsRequestEnds).
 	l.readBacks = nil
+	l.unchanged = nil
 	// The versions this transaction queued (queuedVersion) and the indexes it planned
 	// (blockIndexes, referenced, askParts, etc.) are read only until its write phase seals the
 	// ledger, when the tables hold them; each holds per-block text or whole markdown that the
@@ -1910,6 +1918,29 @@ func (l *Ledger) writtenRendering(artifactID string) renderedTree {
 		return renderedTree{tree: write.tree, markdown: write.markdown, offsets: write.offsets}
 	}
 	return l.seeds[artifactID].rendered
+}
+
+// acceptedUnchanged records markdown, this build's rendering of the tree an upload of artifactID
+// accepted where the upload changed nothing (ReplaceText), for the version it writes
+// (RenderStampOf).
+func (l *Ledger) acceptedUnchanged(artifactID, markdown string) {
+	if l == nil {
+		return
+	}
+	if l.unchanged == nil {
+		l.unchanged = make(map[string]string)
+	}
+	l.unchanged[artifactID] = markdown
+}
+
+// unchangedRendering is the rendering acceptedUnchanged recorded of artifactID, and whether it
+// recorded one.
+func (l *Ledger) unchangedRendering(artifactID string) (string, bool) {
+	if l == nil {
+		return "", false
+	}
+	markdown, held := l.unchanged[artifactID]
+	return markdown, held
 }
 
 // wroteReadBack records the read-back a write of artifactID's whole text already made of the

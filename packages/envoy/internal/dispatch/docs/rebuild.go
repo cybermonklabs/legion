@@ -288,6 +288,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	written, err := s.writeVersionTx(ctx, tx, artifactID, renderedTree{tree: tree, markdown: canonical, offsets: offsets}, actor, &versionWrite{
 		authors: actorSlice(capture.authors),
 		capture: &capture,
+		entry:   EntryRebuild,
 	})
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err

@@ -237,13 +237,13 @@ func loneCRDigest(markdown string) string {
 // ParseRenderingWithBlockIDs read one tree, and RenderingOutline refuses what ParseRendering
 // refuses, as it refuses it. ParseWithSourceStarts reads a U+FEFF markdown starts with as text,
 // where Parse drops it as a byte order mark, so the tree of such a text is held to Parse's own
-// parse of it with the mark kept (keepLeadingMark). It is "" where they agree.
+// parse of it with the mark kept (KeepLeadingMark). It is "" where they agree.
 func loneCRReadersDisagree(markdown string, readings map[string]loneCRReading) string {
 	parse := readings["Parse"]
 	if strings.HasPrefix(markdown, text.ByteOrderMark) {
 		parse = loneCRReader{name: "Parse, the mark kept", read: func(markdown string) loneCRReading {
 			SetBlockIDGenerator(counterBlockIDs())
-			tree, err := parseStamped(markdown, keepLeadingMark, NewWriteBudget())
+			tree, err := parseStamped(markdown, KeepLeadingMark, NewWriteBudget())
 			return loneCRReading{tree: tree, err: err}
 		}}.of(markdown)
 	}

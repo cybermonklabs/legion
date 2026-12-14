@@ -3985,6 +3985,16 @@ a pending row that its reopen's write inserts names no editor, so the settlement
 a pending row that a write of this release inserts before then, naming no editor of its own, names that kept editor, and a settlement of that row by the earlier release names that editor on its version too, since that release does not tell the kept editor apart.
 The table is new and its foreign key cascades with the document, so no row is refused or rewritten.
 
+Migration `20261214161734_artifact_version_producer_profiles` creates `artifact_version_producer_profiles`, what produced each document version's Markdown: at most one row per version, keyed by `(artifact_id, version)`, a foreign key to `artifact_versions (artifact_id, number)` with `on delete cascade`.
+A row holds the renderer revision that rendered the version's tree (`renderer`), how its Markdown entered the store (`entry`: `native`, `upload`, `rebuild`, `settlement` or `decision_restore`, which a check holds it to), the SHA-256 of the stored Markdown (`markdown_sha256`), and the three nullable columns of a comparison witness, which no writer of this release fills.
+Every version write of this release that holds the tree it rendered inserts the row in the statement that inserts the version (`docs` `versionInsert`), so no snapshot holds the version without it.
+A version whose writer holds no such tree, a file version, and every version stored before this release or by the release before it have no row.
+A reader of a stored version (`docs.ReadStoredVersion`, `docs.StoredProducerProfile`) keeps a leading U+FEFF of its Markdown only where a valid row, whose digest is the stored bytes', names renderer 9 and an entry other than `upload`, or, with no valid row, where the version's `renderer_version` is 9; every other version drops it as a byte order mark.
+This release also stores `renderer_version` with no `document_token` for a version whose tree no document token encodes, and for an upload that changes nothing, where it stored neither before; a stored text read serves neither, since it needs the token.
+A new table: nothing existing is read or rewritten, and the foreign key takes `SHARE ROW EXCLUSIVE` on `artifact_versions` for its catalog write, so a version write waits for that moment and a read does not.
+The release before neither reads nor writes the table, and its delete of a document's versions takes their rows with them through the cascade.
+Rolling back past it is an image rollback alone: the table and its version row stay.
+
 Migration `0092_refs_excerpts` adds three nullable columns to `refs` with no default (`excerpt_block_id`, `excerpt_text`, `excerpt_version`), a catalog change that rewrites no row, and the partial index `refs_excerpt_drift` over the rows whose `excerpt_version` is null:
 the stored excerpt `GET /api/v1/references` answers a document mention with, which every version write fills and the reference-excerpt reconciliation fills for every row stored before it (`docs.Service.RunReferenceExcerptReconciliation`).
 On the 2026-10-10 production dump the reconciliation's first pass filled 7,498 mentions of 2,150 documents in 248 s at `GOMAXPROCS=2`.
