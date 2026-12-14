@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // TestTheBoundedReadsOnTheSeededDatabase checks the consumer's actual tree and admission

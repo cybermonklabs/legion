@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 var historyTables = []string{
@@ -22,7 +24,7 @@ func eventsWithHistory(t *testing.T, events int, tables []string) *pgx.Conn {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
 	if _, err := conn.Exec(ctx, `create table events (id bigserial primary key, kind text)`); err != nil {
 		t.Fatal(err)
 	}

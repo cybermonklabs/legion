@@ -235,6 +235,7 @@ var checkKinds = map[string]checkClass{
 	"handoffs.handoffs_version_check":                                                 numericInvariant,
 	"issue_components.issue_components_check":                                         rowInvariant,
 	"issue_components.issue_components_mode_check":                                    onlySQL("the component write paths use SQL mode literals rather than a Go enum"),
+	"issue_external_links_history.issue_external_links_history_pairs":                 rowInvariant,
 	"issue_links.issue_links_check":                                                   rowInvariant,
 	"issue_links.issue_links_kind_check":                                              onlySQL("replaceBlockers writes the SQL literal blocked_by, not a Go enum"),
 	"issue_role_holders.issue_role_holders_session_check":                             canonicalText,
