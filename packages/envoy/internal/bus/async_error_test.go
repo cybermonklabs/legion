@@ -229,8 +229,9 @@ func TestAHandshakeReadFailsTheWaysARealReadFails(t *testing.T) {
 // was an ERROR, which failed TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles at
 // its deliberate drop (`envoy nats async error … error="broken pipe"`). The errors are the
 // kernel's own, read from writes to a real socket the peer reset. A write that failed for another
-// reason, its deadline passed, stays an ERROR, as does the same EOF a read reports. The last row
-// sends the peer's reset through nats.go's own flusher on a connected client, as the drop did.
+// reason, its deadline passed, stays an ERROR, as do a read reset and a write reported with a
+// subscription. The last row sends the peer's reset through nats.go's own flusher on a connected
+// client, as the drop did.
 func TestAWriteThePeersCloseFailedIsAWarning(t *testing.T) {
 	t.Parallel()
 	reset, timedOut := realWriteErrors(t)
@@ -244,6 +245,9 @@ func TestAWriteThePeersCloseFailedIsAWarning(t *testing.T) {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(connected.Close)
+	if status := connected.Status(); status != nats.CONNECTED {
+		t.Fatalf("client is %v, want CONNECTED", status)
+	}
 
 	logs := captureLogs()
 	const name = "peer-closed-write-test"
@@ -258,6 +262,11 @@ func TestAWriteThePeersCloseFailedIsAWarning(t *testing.T) {
 	want = append(want, "ERROR "+natsconn.ConnectionClass(timedOut))
 	report(connected, nil, io.EOF)
 	want = append(want, "ERROR EOF")
+	readReset := &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}
+	report(connected, nil, readReset)
+	want = append(want, "ERROR "+natsconn.ConnectionClass(readReset))
+	report(connected, &nats.Subscription{Subject: "peer.closed.write"}, reset[len(reset)-1])
+	want = append(want, "ERROR "+natsconn.ConnectionClass(reset[len(reset)-1]))
 	var got []string
 	for _, record := range recordsHandedBefore(t, lines, logs, name) {
 		got = append(got, fmt.Sprint(record["level"], " ", record["error"]))
