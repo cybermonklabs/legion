@@ -92,14 +92,14 @@ The browser step's bound is then what the job's ceiling leaves, in whole minutes
 
   job           set-up  data build  browser step, longest  x 1.15 ->  bound  job sum                 ceiling
   shard            4 s        59 s  1,068 s                21 min     34   3,369 s, 56 min 9 s         56, 9 s short
-  alone           10 s        62 s    236 s, provisional   5 min      5   1,287 s, 21 min 27 s        18, 207 s short
+  alone           10 s        62 s    277 s, provisional   6 min      6   1,347 s, 22 min 27 s        18, 267 s short
   multiprocess     2 s        43 s    431 s                9 min     10   1,945 s, 32 min 25 s        33
   embedder         3 s        47 s     94 s                2 min      3   1,086 s, 18 min 6 s         19
   visual           2 s        45 s    183 s                4 min      4     944 s, 15 min 44 s        15, 44 s short
 
 The set-up and data-build maxima are over that job's own legs in that run (six shard legs, four alone legs, one of each other job), read from the jobs API; the browser step's longest is the most over that run, an earlier run of the same jobs, 40 green merge-group runs of main (72 alone legs at most 64 s, 18 embedder runs at most 94 s, 18 visual runs at most 130 s) and the runs its own section reads.
 Each job sum is the sum its own section writes, with the browser step's bound replaced by the one above and the two Bazel steps added at their maxima; each job's head comment writes it out.
-The alone row is chromium-alone's slower shard, with a provisional browser-step estimate of 236 s from the same-Job main calibration in [the alone job's budget](#alone-budget); its two shard bounds are 4 and 5 minutes, and the other legs' bounds stay 3 minutes, from 141 s.
+The alone row is chromium-alone's slower shard, with a provisional browser-step estimate of 277 s from the same-Job main calibration and the Dismissed timing row's longest run after its change, in [the alone job's budget](#alone-budget); its two shard bounds are 4 and 6 minutes, and the other legs' bounds stay 3 minutes, from 141 s.
 Its set-up is 10 s, the most "Set up Bazel" took over the four alone legs of run 48960447382 (chromium-bus, job 150594178567), above the 5 s of the cold run the other maxima are read from; its data build keeps that cold run's 62 s, above the 44 to 53 s the legs of run 48960447382 took.
 Both chromium-alone shard targets take Bazel's `long` timeout, 900 s, above either browser-step bound, so the step's bound fires first; the other three alone targets keep `moderate`, 300 s, above their 3-minute bounds.
 The multiprocess job's browser step runs the two-builds rows, the dashboard rows and the sign-in row in one target (//packages/dispatch:e2e_multiprocess), so its longest is the sum of the three steps' longest in the sections below: 216 s (the two-builds rows' pod figure with the retention rolls), 202 s and 13 s, 431 s.
@@ -109,7 +109,7 @@ Its bound is 10 minutes, which its ceiling of 33 leaves, under the 11 those sect
 The shard, alone and visual jobs do not fit.
 The shard job's browser step has 34 minutes, the hang guard its own section derives, and not the 33 the ceiling leaves: 33 minutes, 1,980 s, are under the 2,000 s that guard reads before it rounds up to whole minutes (a p90 leg on the slowest runner seen, under a table up to a week old), so they would cut such a leg, and 21 minutes (the longest plus 15 per cent) is under both.
 Every other bound in the alone and visual jobs is a download attempt at the rule's two-minute floor (their first attempts took 7 s and 3 s at most in main's runs above, the second never ran), and the rest of each sum is the measured maxima its section counts.
-So their ceilings stay 56, 18 and 15 minutes, 9 s, 207 s and 44 s below their sums, since no change raises a ceiling.
+So their ceilings stay 56, 18 and 15 minutes, 9 s, 267 s and 44 s below their sums, since no change raises a ceiling.
 The shard legs pass `LC_ALL` and `LANG` through `--test_env`: they are the image's C.UTF-8, which Bazel's test environment drops, and Chromium on Linux turns a download's name into a file name in the locale's own encoding, so in the C locale a name outside ASCII cannot be one and the file saves as `download` (net/base/filename_util_internal.cc, FilePathToString16, through base's SysNativeMBToWide).
 The suite script reads the placed binaries under GITHUB_WORKSPACE, writes its reports under RUNNER_TEMP, where the steps after the browser step read them, and runs the image's browsers from its PLAYWRIGHT_BROWSERS_PATH, so the legs pass those too.
 The shard job's step has a 34-minute hang guard; under it the legs ran 670 to 1,048 s in the runs above, and main's 72 legs of its section's census 627 to 1,068 s.
@@ -119,7 +119,7 @@ Those two steps and the 17 s of steps that upload the second run's output give t
 A step cut at its bound fails by its name, which is this file's signal to derive it again; since no ceiling rises, a sum that then passes its ceiling is closed by making a step faster.
 The remote cache's drain, the post step "Set up Bazel" adds ([the remote cache](ci-caches.md#the-remote-cache)), is in no step's bound and in no sum above: it runs after the job's last step, under the bound of "Set up Bazel", which sets none, waits only while the job's uploads stay queued, at most 60 s, and then counts the job's remote hits.
 
-The slowest measured alone leg, chromium-alone in job 150594178574, took 444 s, 293 s of it its browser step.
+The slowest measured alone leg, chromium-alone in job 151060783510, took 492 s, 333 s of it its browser step.
 The embedder job took 4.00 minutes and the visual job took 4.52 minutes.
 The visual browser step also had a 120 s run; its budget still holds the slower 183 s run.
 The visual suite runs Playwright in the pinned image through the runner's Docker, whose configuration is under `HOME`.
@@ -1088,7 +1088,7 @@ The latest is run 48080947203, ci.yaml's full lane on a pull request labelled
 `lane:dispatch_browser`, after `block-places` and `selection-in-view-cost` joined
 `chromium-alone`: chromium-alone's browser step took 159 s (job 147541760988), and in the same
 run firefox-alone's took 31 s, webkit-alone's 50 s and chromium-bus's 25 s. chromium-alone's
-own budget is derived further down this section, from the 293 s of job 150594178574.
+own budget, two shard bounds, is derived further down this section.
 
 The rule is in this file's head. The other legs' browser step reached at most webkit-alone's
 141 s over these readings and the nine legs below, so 141 x 1.15 = 162 s -> 3 min. A few legs
@@ -1183,19 +1183,34 @@ Shard 1 runs agent-workspace-budget, agent-workspace-timing and 33 block-places 
 Shard 2 runs the remaining six block-places rows, conversation-large, deep-documents, heavy-bodies, inbox-dismissed-timing, nested-directive, priority-page-lab and selection-in-view-cost.
 Their row counts do not balance their wall times: conversation-large's shared seed adds time outside its row durations.
 
+Then the Dismissed timing row (`inbox-dismissed-timing.e2e.ts`) went from eleven counted pairs
+after one warm-up pair to thirty-two after six, each page sent to a blank page once its load is
+read. Over the 57 chromium-alone legs of ci.yaml's pull-request runs from 11:09Z to 12:24Z on
+2026-12-13, before that change, the browser step took 192 to 333 s, median 268 s, and the row
+12.4 to 29.2 s over the 55 of them whose blob report holds it. The longest leg, job 151060783510 of
+run 49107222212, took 333 s, 29.2 s of it the row. After the change, the row took 37.5 to 63.0 s
+over 50 runs of the whole leg, one runner each (all 30 legs of run 49115966595 and the 20 legs run
+49119511399 finished before it was cancelled for a newer head; the 63.0 s is the span between the
+list reporter's lines for the row before it and for it, which prints it as `1.0m`), and 47.0 s in
+the pull request's own leg, whose browser step took 259 s (job 151087963258 of run 49115971593).
+So the unsharded leg's longest is read as 333 - 29.2 + 63.0 = 366.8 s, 367 s. The calibration
+above ran the row before that change, in shard 2: 19.1 s in its first run and 20.0 s in its
+slower one, the 220.5 s run. The added time is the row's own loads: six warm-up and thirty-two
+counted pairs, each page sent to a blank page once read, which is the measurement the row needs,
+so shard 2's bound rises rather than the row shrinking.
+
 The bounds are provisional until GitHub measures the split at the pushed source.
 GitHub's main-equivalent browser step took 260 s, whereas the earlier main builds measurement took 173 s; using that old ratio on a different machine confounds runner speed with node variation.
 The same-Job calibration above instead scales by 260 / 243.6 = 1.067, using the faster of its two main runs conservatively.
 Shard 1's maximum gives 170.3 x 1.067 = 181.8 s; plus 15 per cent is 209.0 s, rounded up to 4 minutes.
-Shard 2's maximum gives 220.5 x 1.067 = 235.3 s; plus 15 per cent is 270.7 s, rounded up to 5 minutes.
-Both exceed the rule's two-minute floor and stay below the former six-minute bound.
+Shard 2's maximum without the timing row gives (220.5 - 20.0) x 1.067 = 214.0 s, and the row's longest after its change adds 63.0 s: 277.0 s; plus 15 per cent is 318.6 s, rounded up to 6 minutes.
+Both exceed the rule's two-minute floor, and neither passes the former six-minute bound.
 Both targets retain `long`, 900 s, above their step bounds, so a hung browser step fails by name before Bazel's timeout.
 The other legs keep 141 x 1.15 = 162 s -> 3 min and `moderate`, 300 s.
 
-The job's sum counts the longest browser-step bound, 300 s, four bounded artifact attempts (120 s each), the 435 s above for steps without a budget, and the two Bazel steps at 10 s and 62 s:
-1,287 s, 21 min 27 s.
-The job's ceiling stays 18 minutes, 207 s below that sum; no ceiling or step bound is raised.
-
+The job's sum counts the longest browser-step bound, 360 s, four bounded artifact attempts (120 s each), the 435 s above for steps without a budget, and the two Bazel steps at 10 s and 62 s:
+1,347 s, 22 min 27 s.
+The job's ceiling stays 18 minutes, 267 s below that sum; no ceiling is raised.
 
 ## Bus leg
 
@@ -1336,7 +1351,7 @@ beside the stack's own run directory: a file
 this step wrote into the checkout would leave it dirty afterwards. The blob report
 goes beside the list reporter's output, so a green run reports what it ran too.
 
-The two chromium-alone steps have provisional bounds of 4 and 5 minutes, derived from their measured walls and the same-Job main calibration in [the alone job's budget](#alone-budget).
+The two chromium-alone steps have provisional bounds of 4 and 6 minutes, derived from their measured walls, the same-Job main calibration and, for shard 2, the Dismissed timing row's longest run after its change, in [the alone job's budget](#alone-budget).
 GitHub must measure both legs at the pushed source before those estimates become GitHub measurements.
 The other legs retain their 3-minute bounds from the measured maximum of 141 s.
 

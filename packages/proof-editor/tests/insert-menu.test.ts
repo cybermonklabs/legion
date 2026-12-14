@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { isPendingPictureAddress } from "@legion/contracts";
 import { PICTURE_ACCEPT } from "@legion/contracts/dispatch-text-rules";
-import { Plugin } from "@milkdown/kit/prose/state";
+import { AllSelection, Plugin } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { yUndoPluginKey } from "y-prosemirror";
 import type { FileInsertion } from "../src/lib";
@@ -126,10 +126,25 @@ for (const access of ["comment", "read"] as const) {
     await inEmptyLine(({ handle, view }) => {
       expect(control(view, "Insert")).not.toBeNull();
       handle.setAccess(access);
-      view.dom.dispatchEvent(new window.KeyboardEvent("keypress", { key: "/", charCode: 47 }));
       expect(control(view, "Insert")).toBeNull();
       expect(menu(view)).toBeNull();
-      expect(view.state.doc.child(1).textContent).toBe("");
+      // The browser refuses typing at this root; custom DOM handlers must refuse edits too.
+      expect(view.dom.getAttribute("contenteditable")).toBe("false");
+      const before = view.state.doc;
+      const input = new window.InputEvent("beforeinput", {
+        bubbles: true,
+        cancelable: true,
+        data: "/\nx",
+        inputType: "insertText",
+      });
+      view.dom.dispatchEvent(input);
+      expect(view.state.doc === before, "the insertText leaves the document unchanged").toBe(true);
+      expect(input.defaultPrevented).toBe(false);
+      view.dispatch(view.state.tr.setSelection(new AllSelection(view.state.doc)));
+      view.dom.dispatchEvent(new window.CompositionEvent("compositionstart", { bubbles: true }));
+      expect(view.state.doc === before, "the compositionstart leaves the document unchanged").toBe(
+        true
+      );
     });
   });
 }
