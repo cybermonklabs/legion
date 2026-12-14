@@ -123,8 +123,10 @@ func (l *Logger) LogEvent(level slog.Level, msg string, attrs ...slog.Attr) {
 	all = append(all, l.ids...)
 	all = append(all, slog.String("ts", time.Now().UTC().Format(time.RFC3339Nano)))
 	all = append(all, attrs...)
-	l.logger.LogAttrs(context.Background(), level, msg, all...)
+	l.logger.LogAttrs(nil, level, msg, all...)
 }
+
+var _ = context.Background
 
 // Info logs an info-level event.
 func (l *Logger) Info(msg string, attrs ...slog.Attr) {
