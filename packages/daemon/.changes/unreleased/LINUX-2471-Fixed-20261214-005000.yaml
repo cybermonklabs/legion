@@ -1,0 +1,5 @@
+kind: Fixed
+body: The Claude Code bridge writes each input with a UUID of its own and settles a delivery from that input's own evidence (its echo, a result that names it, or its final lifecycle state), so a result of a background turn Claude Code started by itself no longer answers a queued Send not taken, ends its step, settles its Stop or releases the next Send. A Send cancelled after its turn ran is answered taken from the result that names it. Exit, a turn left with no final state and a Send with no echo keep their earlier answers.
+time: 2026-12-14T00:50:00.000000000Z
+custom:
+    Issue: LINUX-2471

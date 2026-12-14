@@ -78,10 +78,20 @@ type event struct {
 // the whole of it; the bridge reads none of it (writeUser).
 type delivery struct {
 	id      string
+	uuid    string
 	message string // Dispatch message id; empty for agent and phase deliveries
 	content string
 	blocks  []json.RawMessage
 	answer  chan<- InboxAnswer
+}
+
+// nativeStep is what Claude Code has reported about the step's input under the uuid the bridge
+// wrote: started (drained into a turn) and ended (any final lifecycle state). A fold that
+// a hook dropped ends with no echo and no result naming it, so ended lets the consuming turn's
+// result end the step even when that result names other inputs.
+type nativeStep struct {
+	uuid           string
+	started, ended bool
 }
 
 // bridge is Run's state. Everything but the readers, the outputs' writers and end runs on Run's
@@ -109,6 +119,9 @@ type bridge struct {
 	turn            string // nonempty from agent_start through agent_end
 	stepping        bool
 	stepInitialized bool
+	// native is the step's input. It can stay queued behind a turn Claude Code started by itself,
+	// whose unnamed init and result must neither initialize nor finish this step.
+	native          nativeStep
 	initializeBound <-chan time.Time
 	claudeExited    bool
 	pendingStop     *turnStop
@@ -262,7 +275,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 
 	if cfg.Seed {
 		b.seeding = true
-		b.writeUser("/rename "+cfg.Title, nil)
+		b.writeUser("/rename "+cfg.Title, nil, "")
 	} else {
 		b.initializeBound = cfg.clock().After(initializeTimeout)
 		b.writeControl(initializeID, "initialize")
@@ -544,6 +557,7 @@ func (b *bridge) deliver(d delivery) {
 // or else the first of a turn, and waits for Claude Code to take it.
 func (b *bridge) sendQueued() {
 	d := b.queue[0]
+	d.uuid = newNativeUUID()
 	b.queue[0] = delivery{}
 	b.queue = b.queue[1:]
 	b.taking = append(b.taking, d)
@@ -578,16 +592,27 @@ func (b *bridge) startRun(message string, blocks []json.RawMessage, prompt strin
 // step sends one user message of the turn running.
 func (b *bridge) step(message string, blocks []json.RawMessage) {
 	b.stepping, b.stepInitialized = true, false
-	b.writeUser(message, blocks)
+	uuid := ""
+	if len(b.taking) > 0 {
+		uuid = b.taking[len(b.taking)-1].uuid
+	} else {
+		uuid = newNativeUUID()
+	}
+	b.native = nativeStep{uuid: uuid}
+	b.writeUser(message, blocks, uuid)
 }
 
 // fromClaude acts on one stream-json line of Claude Code's.
 func (b *bridge) fromClaude(line []byte) {
 	var head struct {
-		Type     string          `json:"type"`
-		Subtype  string          `json:"subtype"`
-		Message  json.RawMessage `json:"message"`
-		IsReplay bool            `json:"isReplay"`
+		Type             string          `json:"type"`
+		Subtype          string          `json:"subtype"`
+		Message          json.RawMessage `json:"message"`
+		IsReplay         bool            `json:"isReplay"`
+		UUID             string          `json:"uuid"`
+		UserMessageUUID  string          `json:"user_message_uuid"`
+		UserMessageUUIDs []string        `json:"user_message_uuids"`
+		NumTurns         int             `json:"num_turns"`
 		// ParentToolUseID names the tool call an assistant line of a subagent serves; a line of
 		// the main conversation carries null ("Follow subagent messages" of Claude Code's headless
 		// docs). A subagent can run on a model of its own, so its lines name no model of the worker.
@@ -626,11 +651,11 @@ func (b *bridge) fromClaude(line []byte) {
 		// A user message Claude Code took from stdin comes back marked isReplay; the others are
 		// its own, which the bridge does not read: tool results.
 		if head.IsReplay {
-			b.echoed(head.Message)
+			b.echoed(head.UUID)
 		}
 	case "system":
 		if head.Subtype == "init" {
-			b.systemInit(head.Model)
+			b.systemInit(head.Model, head.UserMessageUUIDs)
 		}
 	case "command_lifecycle":
 		b.commandLifecycle(head.CommandUUID, head.State)
@@ -647,6 +672,9 @@ func (b *bridge) fromClaude(line []byte) {
 			errors:         head.Errors,
 			httpStatus:     httpStatusOf(head.APIErrorStatus),
 			terminalReason: head.TerminalReason,
+			users:          head.UserMessageUUIDs,
+			numTurns:       head.NumTurns,
+			user:           head.UserMessageUUID,
 		})
 	}
 }
@@ -664,6 +692,9 @@ type resultLine struct {
 	errors         []string
 	httpStatus     int
 	terminalReason string
+	users          []string
+	user           string
+	numTurns       int
 }
 
 // terminalAPIError and subtypeMaxTurns are the two members providerFailed reads, as the pinned
@@ -717,6 +748,15 @@ func httpStatusOf(raw json.RawMessage) int {
 // whose closing row is lost costs the one init and the one result its `started` owes and no
 // line after them.
 func (b *bridge) commandLifecycle(command, state string) {
+	if command != "" && command == b.native.uuid {
+		switch state {
+		case "started":
+			b.native.started = true
+		case "completed", "cancelled", "discarded", "refused":
+			b.native.ended = true
+		}
+		return
+	}
 	switch {
 	case state == "started":
 		b.command, b.commandInit, b.commandResult = command, true, true
@@ -741,18 +781,19 @@ func (b *bridge) commandLifecycle(command, state string) {
 // model is the model the line names, which is the model the launch runs on. The first init that
 // names one, other than `<synthetic>`, tells the shim the launch's set model, once. A command's
 // init counts too, since it names the launch's model.
-func (b *bridge) systemInit(model string) {
+func (b *bridge) systemInit(model string, users []string) {
 	if !b.setModelNamed && model != "" && model != shimwire.SyntheticModel {
 		b.setModelNamed = true
 		b.emit(shimwire.LegionSetModel{Provider: "anthropic", ID: model})
 	}
-	if b.commandInit {
+	if b.commandInit && !slices.Contains(users, b.native.uuid) {
 		b.commandInit = false
 		b.log.Printf("ignoring the init of the command Claude Code is running")
 		return
 	}
-	if b.stepping {
+	if b.stepping && (slices.Contains(users, b.native.uuid) || b.native.started && len(users) == 0) {
 		b.stepInitialized = true
+		b.native.started = true
 		if p := b.pendingStop; p != nil && p.retry {
 			p.retry = false
 			b.interrupt()
@@ -824,19 +865,15 @@ func (b *bridge) assistant(message json.RawMessage, subagent bool) {
 	}
 }
 
-// echoed answers the delivery Claude Code has just taken: the oldest one sent, not yet answered,
-// whose text is the re-emitted user message's. The bridge's own user messages (the daemon's prompt,
-// the seed) are no delivery sent, so their echoes answer none.
-func (b *bridge) echoed(message json.RawMessage) {
-	var texts []string
-	for _, block := range blocksOf(message) {
-		if block.Type == "text" {
-			texts = append(texts, block.Text)
-		}
+// echoed answers the delivery whose uuid Claude Code re-emitted. The uuid survives a prompt hook
+// rewriting the text, and the bridge's own messages (the daemon's prompt, the seed) are no
+// delivery, so their echoes answer none.
+func (b *bridge) echoed(uuid string) {
+	if uuid != "" && uuid == b.native.uuid {
+		b.native.started = true
 	}
-	text := strings.Join(texts, "\n")
 	for i, d := range b.taking {
-		if d.content == text {
+		if uuid != "" && d.uuid == uuid {
 			d.respond(nil)
 			b.taking = slices.Delete(b.taking, i, i+1)
 			return
@@ -907,7 +944,8 @@ func (b *bridge) result(res resultLine) {
 		b.releaseStartup()
 		return
 	}
-	if b.commandResult {
+	matches := b.native.uuid != "" && (res.user == b.native.uuid || slices.Contains(res.users, b.native.uuid))
+	if b.commandResult && !matches {
 		b.commandResult = false
 		b.log.Printf("ignoring the %s result of the command Claude Code is running", res.subtype)
 		return
@@ -916,6 +954,20 @@ func (b *bridge) result(res resultLine) {
 		b.log.Printf("ignoring a %s result outside any turn", res.subtype)
 		return
 	}
+	// An unrelated result cannot finish a still-pending input. An ended fold instead keeps
+	// main's consuming-result settlement, since the hook may have removed it before any echo.
+	if b.stepping && !matches && !b.native.ended && (res.user != "" || len(res.users) > 0 || !b.native.started) {
+		b.log.Printf("result belongs to another input; native input %s still waits", b.native.uuid)
+		return
+	}
+	if matches && res.numTurns > 0 {
+		b.echoed(b.native.uuid)
+	}
+	b.finishStep(res)
+}
+
+func (b *bridge) finishStep(res resultLine) {
+	b.native = nativeStep{}
 	stepped := b.stepping
 	b.stepping, b.stepInitialized = false, false
 	b.refusal = ""
@@ -1001,10 +1053,9 @@ func (b *bridge) result(res resultLine) {
 	}
 }
 
-// writeUser sends text to Claude Code as one user message: blocks as its content where a delivery
-// carried them — Claude Code's own content blocks, written as they came and read by no one here —
-// and the one text block of text where it did not. Where blocks are given, text is still the
-// message's text and is what the echo is matched against (echoed), since the blocks carry it.
+// writeUser preserves native content blocks and writes uuid, which replay echoes, command
+// lifecycle rows and result membership name, so none of them is matched by text. The seed passes
+// no uuid, keeping its lifecycle outside turn and step bookkeeping.
 //
 // A user message of the bridge's own closes no command's block: the command runs on, and writes
 // its own result whether or not Claude Code has read this message first. Closing it here would
@@ -1013,12 +1064,30 @@ func (b *bridge) result(res resultLine) {
 // before its turn had run — and a person's `/compact` runs for 6 to 29 s, long enough for a
 // delivery or the daemon's prompt to arrive inside the block. A block is closed by a row of its
 // own command_uuid in any state but `started` (commandLifecycle).
-func (b *bridge) writeUser(text string, blocks []json.RawMessage) {
+func (b *bridge) writeUser(text string, blocks []json.RawMessage, uuid string) {
 	content := any([]map[string]string{{"type": "text", "text": text}})
 	if len(blocks) > 0 {
 		content = blocks
 	}
-	b.writeClaude(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": content}})
+	line := map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": content}}
+	if uuid != "" {
+		line["uuid"] = uuid
+	}
+	b.writeClaude(line)
+}
+
+func newNativeUUID() string {
+	var raw [16]byte
+	_, _ = rand.Read(raw[:])
+	raw[6], raw[8] = raw[6]&0x0f|0x40, raw[8]&0x3f|0x80
+	var text [36]byte
+	hex.Encode(text[:8], raw[:4])
+	hex.Encode(text[9:13], raw[4:6])
+	hex.Encode(text[14:18], raw[6:8])
+	hex.Encode(text[19:23], raw[8:10])
+	hex.Encode(text[24:], raw[10:])
+	text[8], text[13], text[18], text[23] = '-', '-', '-', '-'
+	return string(text[:])
 }
 
 // writeClaude queues v for Claude Code as one stream-json line.

@@ -119,6 +119,9 @@ func e6ClaudeCode(script string) int {
 	}
 	write := func(line []byte) { fmt.Fprintf(os.Stdout, "%s\n", line) }
 	scripts := e6Scripts(script)
+	// The recording names the uuids its own bridge wrote; this bridge writes a fresh one per input,
+	// so each recorded uuid is read as the one written for the same Send.
+	identities := make(map[string]string)
 	reader := bufio.NewReader(os.Stdin)
 	for {
 		line, err := reader.ReadBytes('\n')
@@ -158,6 +161,9 @@ func e6ClaudeCode(script string) int {
 		if !ok {
 			return 3
 		}
+		if in.UUID != "" {
+			identities[e6Deliveries[text]["uuid"]] = in.UUID
+		}
 		for _, step := range steps {
 			n, isLine := step.(int)
 			if !isLine {
@@ -165,6 +171,9 @@ func e6ClaudeCode(script string) int {
 				continue
 			}
 			recorded := e6Recorded[n]
+			for recordedUUID, nativeUUID := range identities {
+				recorded = strings.ReplaceAll(recorded, recordedUUID, nativeUUID)
+			}
 			switch {
 			case strings.HasPrefix(recorded, `{"type":"command_lifecycle"`) && in.UUID == "":
 				// Claude Code 2.1.310 writes these rows only for an input that carries its own

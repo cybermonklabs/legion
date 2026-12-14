@@ -243,6 +243,7 @@ func fakeClaude() int {
 		emit(line)
 	}
 	reader := bufio.NewReader(os.Stdin)
+	var inputUUID string
 	read := func() (fakeClaudeInput, error) {
 		var input fakeClaudeInput
 		line, err := reader.ReadBytes('\n')
@@ -250,9 +251,21 @@ func fakeClaude() int {
 			return input, err
 		}
 		fmt.Fprintf(record, "in %s", line)
-		return input, json.Unmarshal(line, &input)
+		err = json.Unmarshal(line, &input)
+		if input.Type == "user" {
+			inputUUID = input.UUID
+		}
+		return input, err
 	}
-	write := func(line []byte) { fmt.Fprintf(os.Stdout, "%s\n", line) }
+	write := func(line []byte) {
+		if bytes.Contains(line, []byte(`"isReplay":true`)) {
+			var echo map[string]any
+			_ = json.Unmarshal(line, &echo)
+			echo["uuid"] = inputUUID
+			line, _ = json.Marshal(echo)
+		}
+		fmt.Fprintf(os.Stdout, "%s\n", line)
+	}
 	burst := func() {
 		blocks := make([]map[string]any, 3*framesHighWater)
 		for i := range blocks {
@@ -340,6 +353,10 @@ func fakeClaude() int {
 			return 3
 		}
 		body := user.Content[0].Text
+		if msg.UUID != "" {
+			emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "queued"})
+			emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "started"})
+		}
 		if title, ok := strings.CutPrefix(body, "/rename "); ok {
 			if os.Getenv("FAKE_CLAUDE_HOLD_SEED") != "" {
 				released("seed")
@@ -380,7 +397,7 @@ func fakeClaude() int {
 			return 0
 		}
 		emit(map[string]any{"type": "user", "message": msg.Message, "session_id": "s", "parent_tool_use_id": nil,
-			"uuid": "u", "timestamp": time.Now().UTC().Format(time.RFC3339Nano), "isReplay": true})
+			"uuid": msg.UUID, "timestamp": time.Now().UTC().Format(time.RFC3339Nano), "isReplay": true})
 		switch {
 		case body == "handoff ok":
 			assistant(map[string]any{"type": "tool_use", "id": "tu1", "name": "mcp__legion__legion", "input": map[string]any{"op": "handoff_complete", "summary": "s"}})
@@ -484,6 +501,7 @@ func fakeClaude() int {
 type fakeClaudeInput struct {
 	Type      string          `json:"type"`
 	RequestID string          `json:"request_id"`
+	UUID      string          `json:"uuid"`
 	Message   json.RawMessage `json:"message"`
 	Request   struct {
 		Subtype string `json:"subtype"`
