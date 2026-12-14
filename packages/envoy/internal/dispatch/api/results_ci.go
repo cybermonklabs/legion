@@ -561,16 +561,17 @@ func ciRepoScopeOf(repo string) string {
 // names it.
 //
 // visible is whether the request's caller may read head's repository (readCIHeads). One it may
-// not read answers the error the token mint answers for a repository the App is not installed on
-// (githubapp.Client.installation's 404), with no call; a deployment holding no App key answers its
-// own error for every repository, which asks GitHub nothing either.
+// not read answers what the token mint answers for a repository the App is not installed on
+// (hiddenRepositoryErr: the held App-scope rate limit while one is in force, and
+// githubapp.ErrNoInstallation otherwise), with no call; a deployment holding no App key answers
+// its own error for every repository, which asks GitHub nothing either.
 func (s *server) readCIRuns(ctx context.Context, head delivery.NewestHead, names map[string]struct{}, visible bool) (map[string]*ciRun, error) {
 	owner, repo, err := refs.SplitGitHubRepo(head.Repo)
 	if err != nil {
 		return nil, fmt.Errorf("the pull request row's %w", err)
 	}
 	if !visible && s.deps.GitHub != nil {
-		return nil, ciTokenUnminted(fmt.Errorf("%w on %s/%s", githubapp.ErrNoInstallation, owner, repo))
+		return nil, ciTokenUnminted(s.hiddenRepositoryErr(ctx, owner+"/"+repo))
 	}
 	ctx, cancel := ciReadBound(ctx, s.clock())
 	defer cancel()

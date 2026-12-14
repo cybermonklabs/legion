@@ -7,12 +7,16 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 func TestADeployRecordNamesItsWriter(t *testing.T) {
@@ -157,6 +161,93 @@ func TestADeployRouteRefusesACommitGitHubSaysTheRepositoryDoesNotHold(t *testing
 		t.Fatalf("the absent commit wrote %d deploys, %v", count, err)
 	}
 	postDeploy(t, handler, deployBody("worker", afterMergeC1), http.StatusCreated)
+}
+
+// TestADeployAsksGitHubOnlyAboutARepositoryItsCallerSees: a deploy's commit read (recordDeploy)
+// asks GitHub about the deploy's repository on the caller's behalf, so it is made only for a
+// caller who may read that repository (repositoryVisible). While acme/widgets is public, bob's
+// deploy of a commit GitHub proves it does not hold is refused 400 DEPLOY_COMMIT_UNKNOWN. Once it
+// is the repository of HUSH alone and HUSH is private, a hidden full member (bob) and a limited
+// member (una) each ask GitHub nothing and answer what a deploy of a held commit answers: the
+// deploys policy's refusal, read as a row they do not see. Alice, who sees HUSH, is still refused
+// the absent commit and records the held one. Each row runs on both versions of POST deploys.
+func TestADeployAsksGitHubOnlyAboutARepositoryItsCallerSees(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	var mu sync.Mutex
+	var asked []string
+	askedAbout := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(asked)
+	}
+	upstream := githubtest.Server(t, githubtest.Spec{
+		Record: func(r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			asked = append(asked, r.Method+" "+r.URL.Path)
+		},
+		Handle: func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method + " " + r.URL.Path {
+			case "GET /repos/" + repo + "/installation":
+				fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read"}}`)
+			case "POST /app/installations/77/access_tokens":
+				w.WriteHeader(http.StatusCreated)
+				fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(pastTheRun).Format(time.RFC3339))
+			case "GET /repos/" + repo + "/commits/" + afterMergeC1:
+				fmt.Fprintf(w, `{"sha":%q}`, afterMergeC1)
+			case "GET /repos/" + repo + "/commits/" + afterMergeC2:
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				fmt.Fprintf(w, `{"message":"No commit found for SHA: %s"}`, afterMergeC2)
+			default:
+				githubtest.Unexpected(t, w, r)
+			}
+		},
+	})
+	world := newActorSightWorldWith(t, rlsServerConfig{app: &auth.AppConfig{ClientID: "Iv1.test", PEM: fixtureAppPEM(t)}, githubAPIBase: upstream})
+	if _, err := world.database.Pool.Exec(t.Context(), `update projects set default_repo = $1 where key = $2`, repo, rlsHush); err != nil {
+		t.Fatal(err)
+	}
+	createdIssue(t, "file the repository's issue", world.as(t, rlsOwner, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": rlsHush, "title": "The repository's issue", "force": true,
+	}))
+	held, absent := deployBody("worker", afterMergeC1), deployBody("worker", afterMergeC2)
+	for _, version := range deployVersions {
+		before := len(askedAbout())
+		refused := world.asOK(t, rlsMember, http.MethodPost, "/api/"+version+"/deploys", absent, http.StatusBadRequest)
+		if code := decodeBody[refusalAnswer](t, refused).Code; code != "DEPLOY_COMMIT_UNKNOWN" || len(askedAbout()) == before {
+			t.Fatalf("bob's %s deploy of a commit public %s does not hold answered %s after asking GitHub %v, want DEPLOY_COMMIT_UNKNOWN from its commit read",
+				version, repo, code, askedAbout()[before:])
+		}
+	}
+	world.hush(t)
+	if _, err := world.database.Pool.Exec(t.Context(), `insert into people (email, member_kind) values ($1, 'restricted')`, rlsUnlisted); err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range deployVersions {
+		path := "/api/" + version + "/deploys"
+		for _, caller := range []string{rlsMember, rlsUnlisted} {
+			before := len(askedAbout())
+			refused := world.as(t, caller, http.MethodPost, path, absent)
+			hidden := world.as(t, caller, http.MethodPost, path, held)
+			if got := askedAbout()[before:]; len(got) != 0 {
+				t.Fatalf("%s's %s deploys to hidden %s asked GitHub %v, want nothing", caller, version, repo, got)
+			}
+			if hidden.Code != http.StatusNotFound || decodeBody[refusalAnswer](t, hidden) != (refusalAnswer{Code: "NOT_FOUND", Error: "not found"}) ||
+				refused.Code != hidden.Code || refused.Body.String() != hidden.Body.String() {
+				t.Fatalf("%s's %s deploys to hidden %s answered %d %s for an absent commit and %d %s for a held one, want the deploys policy's 404 NOT_FOUND for both",
+					caller, version, repo, refused.Code, refused.Body, hidden.Code, hidden.Body)
+			}
+		}
+		mine := world.asOK(t, rlsOwner, http.MethodPost, path, absent, http.StatusBadRequest)
+		if code := decodeBody[refusalAnswer](t, mine).Code; code != "DEPLOY_COMMIT_UNKNOWN" {
+			t.Fatalf("alice's %s deploy of a commit %s does not hold answered %s, want DEPLOY_COMMIT_UNKNOWN", version, repo, code)
+		}
+		world.asOK(t, rlsOwner, http.MethodPost, path, deployBody("worker-"+version, afterMergeC1), http.StatusCreated)
+	}
+	if recorded := world.text(t, `select string_agg(program, ',' order by program) from deploys where repo = $1`, repo); recorded != "worker-v1,worker-v2" {
+		t.Fatalf("the deploys of %s are of the programs %q, want alice's worker-v1,worker-v2 alone", repo, recorded)
+	}
 }
 
 func TestADeployedCommitBeforeTheMergeCannotDecideALiveCheck(t *testing.T) {

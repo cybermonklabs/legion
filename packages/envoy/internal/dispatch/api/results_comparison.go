@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1528,7 +1530,9 @@ func (c *comparisonReader) repositoryOf(ctx context.Context, issueKey string) (*
 // read it as a writer's read their cache entry. A repository the request's viewer does not see
 // (repositoryVisible) reads as one the App does not see, before either: the process's cache holds
 // what another viewer's read learned, and a call to GitHub would ask about a hidden project's
-// repository on this viewer's behalf.
+// repository on this viewer's behalf. While an App-scope rate limit holds the token mint of a
+// repository the App is not installed on, whose read then fails, it reads as failed too
+// (hiddenRepositoryErr).
 func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) (string, delivery.RepositoryRead) {
 	if answer, memoized := c.defaults[repo]; memoized {
 		return answer.branch, answer.read
@@ -1541,6 +1545,9 @@ func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) (st
 	}
 	if !visible {
 		answer := defaultBranchAnswer{read: delivery.RepositoryUnseen}
+		if !delivery.RepositoryUnreadable(c.server.hiddenRepositoryErr(ctx, repo)) {
+			answer.read = delivery.RepositoryReadFailed
+		}
 		c.defaults[repo] = answer
 		return answer.branch, answer.read
 	}
@@ -1563,10 +1570,27 @@ func (s *server) repositoryVisible(ctx context.Context, repo string) (bool, erro
 	if viewer, ok := store.ViewerFrom(ctx); ok && viewer.ReadsEveryRow() {
 		return true, nil
 	}
+	pool, err := s.readyPool()
+	if err != nil {
+		return false, err
+	}
 	var visible bool
-	err := s.deps.Store.Pool.QueryRow(ctx,
+	err = pool.QueryRow(ctx,
 		`select public.dispatch_caller_reads_every_row() or public.dispatch_repo_visible($1)`, repo).Scan(&visible)
 	return visible, err
+}
+
+// hiddenRepositoryErr is the error a token mint for repo stands in with where repo is a repository
+// the request's caller may not read (repositoryVisible), so GitHub is asked nothing: the mint's
+// answer for a repository the App is not installed on. That is the App-scope rate limit in force,
+// which holds the mint's installation lookup before it is sent (githubapp.Client.HeldLimit), and
+// else the lookup's 404 (githubapp.ErrNoInstallation), so a hidden repository reads as an
+// uninstalled one whether or not a limit holds the App.
+func (s *server) hiddenRepositoryErr(ctx context.Context, repo string) error {
+	if limited := s.deps.GitHub.HeldLimit(ctx, githubapp.AppScope); limited != nil {
+		return limited
+	}
+	return fmt.Errorf("%w on %s", githubapp.ErrNoInstallation, repo)
 }
 
 // repositoryVisibility is one results read's memo of server.repositoryVisible, by repository
@@ -1622,7 +1646,9 @@ func (v repositoryVisibility) of(ctx context.Context, s *server, repo string) (b
 // compare read the App is refused answers, and one whose visibility read failed answers
 // BranchUnknown, as a compare read that failed answers, each before delivery is asked: its
 // process caches and GitHub hold what other callers' reads learned, and its stored rows of such a
-// repository are hidden from this caller. The walk then answers it as a repository the App cannot
+// repository are hidden from this caller. While an App-scope rate limit holds the token mint of a
+// repository the App is not installed on, whose compare read then fails, the first answers
+// BranchUnknown too (hiddenRepositoryErr). The walk then answers it as a repository the App cannot
 // read whose default branch no read named (onNamedBranch).
 func (c *comparisonReader) onBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {
 	memo := [3]string{repo, branch, sha}
@@ -1635,6 +1661,9 @@ func (c *comparisonReader) onBranch(ctx context.Context, repo, branch, sha strin
 		answer = delivery.BranchUnknown
 	case !visible:
 		answer = delivery.BranchUnseen
+		if !delivery.RepositoryUnreadable(c.server.hiddenRepositoryErr(ctx, repo)) {
+			answer = delivery.BranchUnknown
+		}
 	default:
 		var carry *delivery.BranchCarry
 		if c.readOnly {

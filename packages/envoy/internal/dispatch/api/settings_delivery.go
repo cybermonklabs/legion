@@ -96,8 +96,21 @@ func (s *server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// The access check runs before any write: a failed re-PUT leaves the stored settings
-	// untouched, matching putArchitectureSource's own ordering.
-	if _, err := s.deps.GitHub.CheckSource(r.Context(), repoOwner, repoName); err != nil {
+	// untouched, matching putArchitectureSource's own ordering. A deploy repository the caller may
+	// not read answers as one the App is not installed on, asking GitHub nothing, as a source's
+	// does (checkSourceAccess).
+	repo := repoOwner + "/" + repoName
+	hidden, err := s.repositoryHidden(r.Context(), repo)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if hidden {
+		err = s.hiddenRepositoryErr(r.Context(), repo)
+	} else {
+		_, err = s.deps.GitHub.CheckSource(r.Context(), repoOwner, repoName)
+	}
+	if err != nil {
 		if errors.Is(err, githubapp.ErrNoAppKey) || errors.Is(err, githubapp.ErrNoInstallation) || errors.Is(err, githubapp.ErrNoContentsRead) {
 			writeError(w, r, apicode.DeliverySettingsAccess, err.Error())
 			return
@@ -107,7 +120,7 @@ func (s *server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 	}
 
 	settings, err := delivery.PutSettings(r.Context(), s.deps.Store.Pool, delivery.DeliverySettings{
-		DeployRepo:              repoOwner + "/" + repoName,
+		DeployRepo:              repo,
 		DeployWorkflowPath:      input.DeployWorkflowPath,
 		ProductionJobNames:      productionJobNames,
 		ProductionApplyStepName: optionalJobName(input.ProductionApplyStepName),

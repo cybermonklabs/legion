@@ -386,7 +386,7 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 // and marks, separate from rule 1. Both rules' digests include the retirement filter.
 var markingStatementDigests = map[int]string{
 	1: "6eecafceb1c70f963f7cb58ffab2b97eec5d006e2d8db2ed27667cfae1fbbd5a",
-	2: "d4589a4847b1edb8f0d6f0df808cea9b867e27b7b69b23d613c6551f81389699",
+	2: "87e525b4a2cccf7b9e1b73b4ca1f070ab39e27a48042ede84db6d60359752537",
 }
 
 // The marking rule is held to the statements whose results decide which documents a build marks

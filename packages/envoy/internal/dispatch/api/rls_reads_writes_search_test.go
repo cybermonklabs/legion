@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -31,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -3075,6 +3077,22 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		uploadDocument(t, srv.handler, "/api/v1/issues/"+open.issue, "verification.md", twoChecks)
 		seed(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key)
 			values ('acme/veiled', 98, $1, 'feature/98', 'veiled-secret', 'open', $2)`, sha, veil.issue)
+		// Earlier subtests of this shared world attribute pull requests of acme/widgets, HUSH's
+		// repository, to OPEN-1. bob sees those heads by their issue but not their repository, so a
+		// record of his would take acme/widgets for an attributed repository it cannot read, which
+		// proves no absence and admits any commit. They are OPEN-1's again once this subtest ends.
+		detached, err := w.database.Pool.Query(ctx, `update pull_request_heads set issue_key = null
+			where issue_key = $1 returning repo || '#' || number`, open.issue)
+		if err != nil {
+			t.Fatalf("detach the heads earlier subtests attributed to %s: %v", open.issue, err)
+		}
+		earlierHeads, err := pgx.CollectRows(detached, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("detach the heads earlier subtests attributed to %s: %v", open.issue, err)
+		}
+		testcleanup.Add(t, func() {
+			seed(t, `update pull_request_heads set issue_key = $1 where repo || '#' || number = any($2::text[])`, open.issue, earlierHeads)
+		})
 		testcleanup.Add(t, func() {
 			unlink(t, open.issue)
 			seed(t, `delete from pull_request_link_reads where repo = 'acme/veiled' and number = 98`)
@@ -3119,42 +3137,97 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			Repo: "acme/veiled", Number: 98, HeadSHA: sha, HeadRef: "feature/98", BaseRef: "veiled-secret",
 			State: "open", AttributionComplete: true,
 		}}, AtHead: true})
-		if heads, err := srv.deps.Attributor.HeadsAttributedTo(aliceCtx, srv.deps.Store.Pool, open.issue, answers); err != nil || len(heads) != 1 || heads[0].Number != 98 {
-			t.Fatalf("alice's HeadsAttributedTo with laid PR #98 = %+v, %v; want #98", heads, err)
+		// Earlier subtests of this shared world attribute pull requests of acme/widgets to
+		// open.issue, which both viewers see, so each list is judged by its acme/veiled heads.
+		veiledNumbers := func(heads []delivery.AttributedHead) []int {
+			var numbers []int
+			for _, head := range heads {
+				if head.Repo == "acme/veiled" {
+					numbers = append(numbers, head.Number)
+				}
+			}
+			return numbers
 		}
-		if heads, err := srv.deps.Attributor.HeadsAttributedTo(bobCtx, srv.deps.Store.Pool, open.issue, answers); err != nil || len(heads) != 0 {
-			t.Errorf("bob's HeadsAttributedTo with laid hidden PR #98 = %+v, %v; want empty", heads, err)
+		if heads, err := srv.deps.Attributor.HeadsAttributedTo(aliceCtx, srv.deps.Store.Pool, open.issue, answers); err != nil || !slices.Equal(veiledNumbers(heads), []int{98}) {
+			t.Fatalf("alice's HeadsAttributedTo with laid PR #98 = %+v, %v; want #98 as its one acme/veiled head", heads, err)
+		}
+		if heads, err := srv.deps.Attributor.HeadsAttributedTo(bobCtx, srv.deps.Store.Pool, open.issue, answers); err != nil || len(veiledNumbers(heads)) != 0 {
+			t.Errorf("bob's HeadsAttributedTo with laid hidden PR #98 = %+v, %v; want no acme/veiled head", heads, err)
 		}
 		if stored, unattributed, err := delivery.HeadStoredAt(bobCtx, srv.deps.Store.Pool, "acme/veiled", sha, open.issue, answers); err != nil || stored || unattributed {
 			t.Errorf("bob's HeadStoredAt with laid hidden PR #98 = (%t, %t, %v), want (false, false, nil)", stored, unattributed, err)
 		}
 
 		rowsBefore, eventsBefore := resultRowsOn(t, w.database, open.issue), resultEventsOn(t, w.database, open.issue)
+		// holdAppLimit records an App-scope GitHub rate limit in the limits every process obeys
+		// (github_rate_limits) until release runs or t ends, and answers it as the server's client
+		// reads it: the installation lookup of a repository the App is not installed on is held at
+		// it then, before it is sent (githubapp.Client.HeldLimit).
+		holdAppLimit := func(t *testing.T) (held *githubapp.RateLimitError, release func()) {
+			t.Helper()
+			if err := ratelimit.New(w.database.Pool).Record(ctx, githubapp.AppScope, time.Hour); err != nil {
+				t.Fatalf("record an App-scope GitHub rate limit: %v", err)
+			}
+			release = func() { seed(t, `delete from github_rate_limits where scope = $1`, githubapp.AppScope) }
+			testcleanup.Add(t, release)
+			if held = srv.deps.GitHub.HeldLimit(ctx, githubapp.AppScope); held == nil {
+				t.Fatal("the server's GitHub client holds no App-scope limit after one was recorded, so no row under it proves anything")
+			}
+			return held, release
+		}
+		// waitless is a refusal's text with the wait its Retry-After names left out: a held limit's
+		// wait runs down between two records under it.
+		waitless := func(response *httptest.ResponseRecorder, text string) string {
+			seconds, err := strconv.Atoi(response.Header().Get("Retry-After"))
+			if err != nil {
+				return text
+			}
+			return strings.ReplaceAll(text, (time.Duration(seconds) * time.Second).String(), "<Retry-After>")
+		}
+		// Under a held App-scope limit the read of acme/nowhere's linked pull request is held at its
+		// token mint. acme/unreadable is compared with no limit held alone: its installation and
+		// token are in the client's caches by then (githubapp.Client.RepositoryToken), so the limit
+		// holds none of its reads.
 		for _, version := range []string{"v1", "v2"} {
-			t.Run(version+"_record", func(t *testing.T) {
-				var hiddenText string
-				for _, repo := range []string{"acme/veiled", "acme/nowhere", "acme/unreadable"} {
-					w.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/issues/"+open.issue,
-						map[string]any{"external_links": pullLink(repo, 98)}, http.StatusOK)
-					recorded := srv.as(t, rlsMember, http.MethodPost, "/api/"+version+"/issues/"+open.issue+"/results",
-						resultBody("k1", "pass", recordSHA, nil))
-					if recorded.Code != http.StatusBadRequest {
-						t.Errorf("bob's %s result with %s linked: status=%d body=%s, want 400 RESULT_COMMIT_UNKNOWN",
-							version, repo, recorded.Code, recorded.Body.String())
-						continue
+			for _, limit := range []struct {
+				name, under string
+				held        bool
+				repos       []string
+				status      int
+				code        string
+			}{
+				{"", "", false, []string{"acme/veiled", "acme/nowhere", "acme/unreadable"}, http.StatusBadRequest, "RESULT_COMMIT_UNKNOWN"},
+				{"_under_a_held_App_limit", "under a held App-scope limit, ", true, []string{"acme/veiled", "acme/nowhere"}, http.StatusBadGateway, "GITHUB_UNREADABLE"},
+			} {
+				t.Run(version+"_record"+limit.name, func(t *testing.T) {
+					if limit.held {
+						holdAppLimit(t)
 					}
-					code, text := refusalOf(t, recorded)
-					if code != "RESULT_COMMIT_UNKNOWN" {
-						t.Errorf("bob's %s result with %s linked: code=%s, want RESULT_COMMIT_UNKNOWN", version, repo, code)
+					var hiddenText string
+					for _, repo := range limit.repos {
+						w.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/issues/"+open.issue,
+							map[string]any{"external_links": pullLink(repo, 98)}, http.StatusOK)
+						recorded := srv.as(t, rlsMember, http.MethodPost, "/api/"+version+"/issues/"+open.issue+"/results",
+							resultBody("k1", "pass", recordSHA, nil))
+						if recorded.Code != limit.status {
+							t.Errorf("%sbob's %s result with %s linked: status=%d body=%s, want %d %s",
+								limit.under, version, repo, recorded.Code, recorded.Body.String(), limit.status, limit.code)
+							continue
+						}
+						code, text := refusalOf(t, recorded)
+						if code != limit.code {
+							t.Errorf("%sbob's %s result with %s linked: code=%s, want %s", limit.under, version, repo, code, limit.code)
+						}
+						text = waitless(recorded, text)
+						if repo == "acme/veiled" {
+							hiddenText = text
+						} else if want := strings.ReplaceAll(text, repo, "acme/veiled"); hiddenText != want {
+							t.Errorf("%sbob's %s result with hidden acme/veiled linked: %q; with %s linked: %q; want the same refusal apart from the caller's link",
+								limit.under, version, hiddenText, repo, text)
+						}
 					}
-					if repo == "acme/veiled" {
-						hiddenText = text
-					} else if want := strings.ReplaceAll(text, repo, "acme/veiled"); hiddenText != want {
-						t.Errorf("bob's %s result with hidden acme/veiled linked: %q; with %s linked: %q; want the same refusal apart from the caller's link",
-							version, hiddenText, repo, text)
-					}
-				}
-			})
+				})
+			}
 		}
 		if rows, recorded := resultRowsOn(t, w.database, open.issue), resultEventsOn(t, w.database, open.issue); rows != rowsBefore || recorded != eventsBefore {
 			t.Errorf("bob's refused results left %d rows and %d result.recorded events, want none", rows-rowsBefore, recorded-eventsBefore)
@@ -3252,8 +3325,9 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		// #99's head (readCIHeads). alice, who sees VEIL, has GitHub asked both, and the stand-in
 		// places her result on the branch and passes go-checks at the head. bob has GitHub asked
 		// neither: each answers him what it answers with #99 in acme/nowhere, a repository he sees
-		// and the App is not installed on. The block of #c1 is handed to the read as the results
-		// route hands it, since this build creates no ci_repo in a document.
+		// and the App is not installed on, with no rate limit held and under a held App-scope one
+		// alike. The block of #c1 is handed to the read as the results route hands it, since this
+		// build creates no ci_repo in a document.
 		k2 := srv.as(t, rlsOwner, http.MethodPost, "/api/v2/issues/"+open.issue+"/results", resultBody("k2", "pass", recordSHA, nil))
 		if k2.Code != http.StatusCreated {
 			t.Fatalf("alice's k2 result at a commit only linked acme/veiled holds: status=%d body=%s, want 201", k2.Code, k2.Body.String())
@@ -3331,32 +3405,18 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			t.Errorf("alice's read of #c1 asked GitHub for no check run at acme/veiled@%s, so bob's read proves nothing", sha)
 		}
 
-		asked := veiledReads()
-		hiddenWalk := k2Of(rlsMember)
-		if again := veiledReads(); again != asked {
-			t.Errorf("bob's read of %s's results asked GitHub about acme/veiled %d times, want none", open.issue, again-asked)
+		// with99In puts #99, OPEN-1's pull request merged into veiled-secret, in repo alone, with
+		// merge as its merge commit or none where merge is "", links it on OPEN-1 and takes k2's
+		// result's commit to be of repo.
+		with99In := func(repo, merge string) {
+			t.Helper()
+			w.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/issues/"+open.issue, map[string]any{"external_links": pullLink(repo, 99)}, http.StatusOK)
+			seed(t, `delete from pull_request_heads where repo in ('acme/veiled', 'acme/nowhere') and number = 99`)
+			seed(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, merge_commit_sha, merged_at)
+				values ($1, 99, $2, 'feature/99', 'veiled-secret', 'merged', $3, nullif($4, ''), now())`, repo, sha, open.issue, merge)
+			seed(t, `update check_results set commit_repo = $1 where id = $2::uuid`, repo, walked.ID)
 		}
-		asked = veiledReads()
-		hiddenCI := ciOf(bobSees, "acme/veiled")
-		if again := veiledReads(); again != asked {
-			t.Errorf("bob's read of #c1 naming acme/veiled asked GitHub about acme/veiled %d times, want none", again-asked)
-		}
-
-		w.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/issues/"+open.issue, map[string]any{"external_links": pullLink("acme/nowhere", 99)}, http.StatusOK)
-		seed(t, `delete from pull_request_heads where repo = 'acme/veiled' and number = 99`)
-		seed(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, merge_commit_sha, merged_at)
-			values ('acme/nowhere', 99, $1, 'feature/99', 'veiled-secret', 'merged', $2, $3, now())`, sha, open.issue, mergeSHA)
-		seed(t, `update check_results set commit_repo = 'acme/nowhere' where id = $1::uuid`, walked.ID)
-		unreadableWalk, unreadableCI := k2Of(rlsMember), ciOf(bobSees, "acme/nowhere")
-		if stands := standsOf(unreadableWalk); stands.Answer != model.CommitUnknown || stands.Reason != model.ReasonRepositoryUnreadable || stands.Repo != "acme/nowhere" {
-			t.Errorf("bob's k2 result at acme/nowhere@%s, a repository the App is not installed on, stands %+v, want unknown for %s naming acme/nowhere",
-				recordSHA, stands, model.ReasonRepositoryUnreadable)
-		}
-		if unreadableCI.State != model.CIStateUnread || unreadableCI.Case != ciCaseUnreadable || unreadableCI.Commit != sha || unreadableCI.Repo != "acme/nowhere" {
-			t.Errorf("bob's read of #c1 naming acme/nowhere, a repository the App is not installed on, is %+v, want %s for the case %s at acme/nowhere@%s",
-				*unreadableCI, model.CIStateUnread, ciCaseUnreadable, sha)
-		}
-		sameAnswer := func(what string, hidden, unreadable any) {
+		sameAnswer := func(under, what string, hidden, unreadable any) {
 			t.Helper()
 			hiddenJSON, err := json.Marshal(hidden)
 			if err != nil {
@@ -3367,16 +3427,89 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 				t.Fatal(err)
 			}
 			if want := strings.ReplaceAll(string(unreadableJSON), "acme/nowhere", "acme/veiled"); string(hiddenJSON) != want {
-				t.Errorf("bob's %s with #99 in acme/veiled, which he does not see, is %s, and with #99 in acme/nowhere, which the App is not installed on, %s: want one answer apart from the repository",
-					what, hiddenJSON, unreadableJSON)
+				t.Errorf("%sbob's %s with #99 in acme/veiled, which he does not see, is %s, and with #99 in acme/nowhere, which the App is not installed on, %s: want one answer apart from the repository",
+					under, what, hiddenJSON, unreadableJSON)
 			}
 		}
-		sameAnswer("k2", hiddenWalk, unreadableWalk)
-		sameAnswer("#c1", hiddenCI, unreadableCI)
+		// Each pass reads #99 in acme/veiled, then in acme/nowhere. Under a held App-scope limit
+		// acme/nowhere's reads are held at its token mint (githubapp.Client.HeldLimit), and bob's of
+		// acme/veiled must answer as they do. The held pass reads first: a read of acme/nowhere with
+		// no limit held leaves its default branch unseen and veiled-secret held unseen in this
+		// process for delivery.BranchCommitStaleAfter, which a read under the limit would answer
+		// from. k2's result reads read_failed whether the walk answers unseen or unknown once the
+		// default branch's read failed, and whatever that read said once the walk answers unknown
+		// (onNamedBranch), so the default branch and the walk are each compared directly too.
+		for _, limit := range []struct {
+			under string
+			held  bool
+			// reason, read and walk are what bob's reads of acme/nowhere answer: k2's result's
+			// reason, the default branch's read and the walk of veiled-secret.
+			reason string
+			read   delivery.RepositoryRead
+			walk   delivery.BranchAnswer
+		}{
+			{"under a held App-scope limit, ", true, model.ReasonReadFailed, delivery.RepositoryReadFailed, delivery.BranchUnknown},
+			{"", false, model.ReasonRepositoryUnreadable, delivery.RepositoryUnseen, delivery.BranchUnseen},
+		} {
+			with99In("acme/veiled", mergeSHA)
+			// cause is the error acme/nowhere's token mint answers, which its #c1 detail names.
+			cause, release := githubapp.ErrNoInstallation.Error()+" on acme/nowhere", func() {}
+			if limit.held {
+				var held *githubapp.RateLimitError
+				held, release = holdAppLimit(t)
+				cause = held.Error()
+			}
+			bobReads := func() *comparisonReader { return newComparisonReader(bobCtx, srv.served, noCommitNamed) }
+			asked := veiledReads()
+			hiddenWalk := k2Of(rlsMember)
+			if again := veiledReads(); again != asked {
+				t.Errorf("%sbob's read of %s's results asked GitHub about acme/veiled %d times, want none", limit.under, open.issue, again-asked)
+			}
+			asked = veiledReads()
+			hiddenCI := ciOf(bobSees, "acme/veiled")
+			if again := veiledReads(); again != asked {
+				t.Errorf("%sbob's read of #c1 naming acme/veiled asked GitHub about acme/veiled %d times, want none", limit.under, again-asked)
+			}
+			asked = veiledReads()
+			hiddenBranch, hiddenRead := bobReads().defaultBranchIn(bobCtx, "acme/veiled")
+			hiddenOn := bobReads().onBranch(bobCtx, "acme/veiled", "veiled-secret", recordSHA)
+			if again := veiledReads(); again != asked {
+				t.Errorf("%sbob's defaultBranchIn and onBranch of acme/veiled asked GitHub about acme/veiled %d times, want none", limit.under, again-asked)
+			}
+
+			with99In("acme/nowhere", mergeSHA)
+			unreadableWalk, unreadableCI := k2Of(rlsMember), ciOf(bobSees, "acme/nowhere")
+			unreadableBranch, unreadableRead := bobReads().defaultBranchIn(bobCtx, "acme/nowhere")
+			unreadableOn := bobReads().onBranch(bobCtx, "acme/nowhere", "veiled-secret", recordSHA)
+			release()
+			if stands := standsOf(unreadableWalk); stands.Answer != model.CommitUnknown || stands.Reason != limit.reason || stands.Repo != "acme/nowhere" {
+				t.Errorf("%sbob's k2 result at acme/nowhere@%s, a repository the App is not installed on, stands %+v, want unknown for %s naming acme/nowhere",
+					limit.under, recordSHA, stands, limit.reason)
+			}
+			if unreadableCI.State != model.CIStateUnread || unreadableCI.Case != ciCaseUnreadable || unreadableCI.Commit != sha || unreadableCI.Repo != "acme/nowhere" ||
+				!strings.Contains(unreadableCI.Detail, cause) {
+				t.Errorf("%sbob's read of #c1 naming acme/nowhere, a repository the App is not installed on, is %+v, want %s for the case %s at acme/nowhere@%s naming %q",
+					limit.under, *unreadableCI, model.CIStateUnread, ciCaseUnreadable, sha, cause)
+			}
+			if unreadableBranch != "" || unreadableRead != limit.read || unreadableOn != limit.walk {
+				t.Errorf("%sbob's defaultBranchIn(acme/nowhere) = (%q, %v) and onBranch(acme/nowhere, veiled-secret, %s) = %v, want (\"\", %v) and %v, so his reads of acme/veiled prove nothing",
+					limit.under, unreadableBranch, unreadableRead, recordSHA, unreadableOn, limit.read, limit.walk)
+			}
+			sameAnswer(limit.under, "k2", hiddenWalk, unreadableWalk)
+			sameAnswer(limit.under, "#c1", hiddenCI, unreadableCI)
+			if hiddenBranch != unreadableBranch || hiddenRead != unreadableRead {
+				t.Errorf("%sbob's defaultBranchIn(acme/veiled) = (%q, %v), and defaultBranchIn(acme/nowhere), which the App is not installed on, (%q, %v): want one answer",
+					limit.under, hiddenBranch, hiddenRead, unreadableBranch, unreadableRead)
+			}
+			if hiddenOn != unreadableOn {
+				t.Errorf("%sbob's onBranch(acme/veiled, veiled-secret, %s) = %v, and onBranch(acme/nowhere, veiled-secret, %s), which the App is not installed on, %v: want one answer",
+					limit.under, recordSHA, hiddenOn, recordSHA, unreadableOn)
+			}
+		}
 
 		// No results read of bob's reaches holds in acme/veiled while onBranch and defaultBranchIn
 		// answer the repository unseen, so holds' own gate is asked directly.
-		asked = veiledReads()
+		asked := veiledReads()
 		if answer := newComparisonReader(bobCtx, srv.served, noCommitNamed).holds(bobCtx, "acme/veiled", holdCommit, holdMerge); answer != delivery.HoldUnknown {
 			t.Errorf("bob's holds(acme/veiled, %s, %s) = %v, want %v", holdCommit, holdMerge, answer, delivery.HoldUnknown)
 		}
@@ -3394,15 +3527,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		// GitHub (mergeCommitOf, refreshMerge) before any walk of acme/veiled is gated. bob reads
 		// first: alice's refresh is a writer's, and a merge commit it stored would leave his read
 		// none to refresh.
-		withNoMergeCommitIn := func(repo string) {
-			t.Helper()
-			w.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/issues/"+open.issue, map[string]any{"external_links": pullLink(repo, 99)}, http.StatusOK)
-			seed(t, `delete from pull_request_heads where repo in ('acme/veiled', 'acme/nowhere') and number = 99`)
-			seed(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, merged_at)
-				values ($1, 99, $2, 'feature/99', 'veiled-secret', 'merged', $3, now())`, repo, sha, open.issue)
-			seed(t, `update check_results set commit_repo = $1 where id = $2::uuid`, repo, walked.ID)
-		}
-		withNoMergeCommitIn("acme/veiled")
+		with99In("acme/veiled", "")
 		asked = veiledReads()
 		unrefreshed := k2Of(rlsMember)
 		if again := veiledReads(); again != asked {
@@ -3413,8 +3538,8 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		if stateReads.Load() == states {
 			t.Errorf("alice's read of %s's results asked GitHub for no state of acme/veiled#99, whose merge commit Dispatch does not hold, so bob's read proves nothing", open.issue)
 		}
-		withNoMergeCommitIn("acme/nowhere")
-		sameAnswer("k2, whose #99 names no merge commit,", unrefreshed, k2Of(rlsMember))
+		with99In("acme/nowhere", "")
+		sameAnswer("", "k2, whose #99 names no merge commit,", unrefreshed, k2Of(rlsMember))
 	})
 
 	t.Run("a_reference_to_a_component_or_a_block_is_judged_by_its_project_or_its_item", func(t *testing.T) {
