@@ -437,8 +437,10 @@ func r4PreparedCIRefusalSpecs(kind string) []r4PreparedCIRunSpec {
 }
 
 // r4PreparedCIDrive has s read each spec's run once through entry: the leased reconcile's pass a
-// restart starts, or one webhook envelope each through the shared intake. On the webhook entry it
-// adds to obs, under prefix, the intake's deliveries and redeliveries after it settled.
+// restart starts, or one webhook envelope each through the shared intake. The intake reads
+// envelopes concurrently, so each is published once the one before it is recorded, and every
+// program records the runs, and lists them in its results, in one order. On the webhook entry it
+// adds to obs, under prefix, the intake's deliveries and redeliveries.
 func r4PreparedCIDrive(t *testing.T, s *r4PreparedStack, js natsgo.JetStreamContext, entry string, specs []r4PreparedCIRunSpec, seq int, obs *r4Observation, prefix string) {
 	t.Helper()
 	if entry == "leased" {
@@ -458,11 +460,10 @@ func r4PreparedCIDrive(t *testing.T, s *r4PreparedStack, js natsgo.JetStreamCont
 	if err != nil {
 		t.Fatalf("%s read delivery intake before publish: %v", s.Role, err)
 	}
+	var delivered, redelivered int64
 	for index, spec := range specs {
 		r4PreparedPublishCIWebhook(t, js, spec.runID, seq*100+index)
-	}
-	delivered, redelivered := r4PreparedAwaitIntakeSettled(t, js)
-	for _, spec := range specs {
+		delivered, redelivered = r4PreparedAwaitIntakeSettled(t, js)
 		r4PreparedAwaitCIRow(t, s, spec.runID)
 	}
 	if obs != nil {
@@ -559,6 +560,8 @@ func r4PreparedCIHistorical(t *testing.T, h *identifierRefusalsHarness, entry st
 	gh.addRun(specs[0])
 	env := r4PreparedCIEnv(t, entry)
 	recordAndRepeat := func(role r4PreparedRole) (*r4Observation, *r4PreparedStack, natsgo.JetStreamContext, map[int64]map[string]any) {
+		// The observation opens before the first record, whose times the repeat reads back.
+		obs := r4PreparedNewObservation(role.Name)
 		s := r4PreparedStart(t, h, role, r4PreparedStackOptions{GitHubURL: gh.server.URL, Env: env, Label: "ci-hist-" + role.Name})
 		r4PreparedSeedCIProject(t, s, entry)
 		js, err := s.Probes.NATSConn.JetStream()
@@ -566,7 +569,6 @@ func r4PreparedCIHistorical(t *testing.T, h *identifierRefusalsHarness, entry st
 			t.Fatal(err)
 		}
 		r4PreparedCIDrive(t, s, js, entry, specs, 1, nil, "")
-		obs := r4PreparedNewObservation(role.Name)
 		before := r4PreparedCIReadCounts(gh, specs)
 		r4PreparedCIDrive(t, s, js, entry, specs, 2, obs, "")
 		rows := r4PreparedObserveCI(t, obs, "", s)

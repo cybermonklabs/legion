@@ -36,12 +36,12 @@ func init() {
 		{"last-error/permission-502", []string{"D17", "D38"}, r4PreparedLastErrorPermission502},
 		{"last-error/search", []string{"D17", "D38"}, r4PreparedLastErrorSearch},
 		{"last-error/graphql", []string{"D17", "D38"}, r4PreparedLastErrorGraphQL},
-		{"last-error/split-unicode", []string{"D19", "D38"}, r4PreparedLastErrorSplitUnicode},
-		{"last-error/retained-invalid", []string{"D19"}, r4PreparedLastErrorRetainedInvalid},
-		{"last-error/omitted-invalid", []string{"D19"}, r4PreparedLastErrorOmittedInvalid},
-		{"last-error/repair-expands", []string{"D19"}, r4PreparedLastErrorRepairExpands},
-		{"last-error/repair-shrinks", []string{"D19"}, r4PreparedLastErrorRepairShrinks},
-		{"last-error/valid-legacy-cut", []string{"D19", "D38"}, r4PreparedLastErrorValidLegacyCut},
+		{"last-error/split-unicode", []string{"D19", "D38"}, r4PreparedLastErrorD19("split-unicode")},
+		{"last-error/retained-invalid", []string{"D19"}, r4PreparedLastErrorD19("retained-invalid")},
+		{"last-error/omitted-invalid", []string{"D19"}, r4PreparedLastErrorD19("omitted-invalid")},
+		{"last-error/repair-expands", []string{"D19"}, r4PreparedLastErrorD19("repair-expands")},
+		{"last-error/repair-shrinks", []string{"D19"}, r4PreparedLastErrorD19("repair-shrinks")},
+		{"last-error/valid-legacy-cut", []string{"D19", "D38"}, r4PreparedLastErrorD19("valid-legacy-cut")},
 		{"last-error/sql-failure", []string{"D19"}, r4PreparedLastErrorSQLFailure},
 		{"last-error/hub-verdict", []string{"D19", "D38"}, r4PreparedLastErrorHubVerdict},
 	} {
@@ -719,344 +719,350 @@ func r4PreparedCalibrateGraphQL(t *testing.T, s *r4PreparedStack, gh *r4Prepared
 	return idx, len(lastErr) - idx - len(probe)
 }
 
-func r4PreparedLastErrorSplitUnicode(t *testing.T, h *identifierRefusalsHarness) {
-	roles := r4PreparedRolesOf(h)
-	gh := r4PreparedNewReconcileGitHub(t)
-	// at is the joined last_error's byte offset of a three-byte '€'. At 3,999 the legacy 4,000-byte
-	// cut splits it, which Postgres refuses; at 3,997 and at 4,000 the cut falls on its boundary.
-	subs := []struct {
-		name     string
-		tag      string
-		at       int
-		storable bool
-	}{
-		{"split", "R4P10SPLIT:", r4PreparedLastErrorLimit - 1, false},
-		{"boundary-end", "R4P10BEND:", r4PreparedLastErrorLimit - 3, true},
-		{"boundary-start", "R4P10BSTART:", r4PreparedLastErrorLimit, true},
+// r4PreparedLegacyLastError is the reconcile failure text B writes for raw (delivery/reconcile.go,
+// fail): raw itself, or its first 4,000 bytes and the marker naming raw's length.
+func r4PreparedLegacyLastError(raw string) string {
+	if len(raw) <= r4PreparedLastErrorLimit {
+		return raw
 	}
-	type stored struct {
-		value    string
-		rejected bool
-		fullLen  int
-	}
-	runRole := func(role r4PreparedRole) (*r4Observation, map[string]stored) {
-		obs := r4PreparedNewObservation(role.Name)
-		gh.clearOverrides()
-		stack := r4PreparedStartDeliveryStack(t, h, role, gh, "split-unicode", "1s")
-		defer stack.stop(t)
-		r4PreparedAwaitDeliverySuccess(t, stack, gh)
-		prefixLen, tailLen := r4PreparedCalibrateGraphQL(t, stack, gh)
-		out := map[string]stored{}
-		for _, sub := range subs {
-			head := sub.tag + "KEEP\r\nCRLF"
-			padLen := sub.at - prefixLen - len(head)
-			if padLen < 0 {
-				t.Fatalf("%s prefixLen=%d too large for split-unicode/%s", role.Name, prefixLen, sub.name)
-			}
-			msg := head + strings.Repeat("a", padLen) + "€" + "R4CR\rTAIL" + strings.Repeat("b", 40)
-			watch := r4PreparedWatchFreshnessOnly(t, stack)
-			prevRejects := r4PreparedLogCount(stack, "record reconcile error")
-			gh.setOverride("graphql", &r4PreparedReconcileOverride{Status: http.StatusOK, Body: r4PreparedGraphQLErrorBody(msg)})
-			value, rejected := r4PreparedAwaitLastErrorOrReject(t, stack, sub.tag, prevRejects)
-			watch.require(t, role.Name+" split-unicode/"+sub.name)
-			out[sub.name] = stored{value: value, rejected: rejected, fullLen: prefixLen + len(msg) + tailLen}
-			if sub.storable {
-				r4PreparedObserveRow(obs, sub.name+"|delivery_settings", "singleton=true", map[string]any{"last_error": r4PreparedUnclock(value)})
-			} else if !rejected {
-				r4PreparedAssertFreshnessCopies(t, stack, value)
-			}
-			r4PreparedEvidence(t, []string{"D19"}, fmt.Sprintf("role=%s sub=%s rejected=%t", role.Name, sub.name, rejected), r4PreparedShape(value))
-		}
-		return obs, out
-	}
-
-	var bObs *r4Observation
-	var bOut map[string]stored
-	if roles.Base != nil {
-		bObs, bOut = runRole(*roles.Base)
-	}
-	hObs, hOut := runRole(roles.Head)
-	for _, sub := range subs {
-		if bOut != nil && bOut[sub.name].rejected == sub.storable {
-			t.Errorf("B split-unicode/%s: rejected=%t, want %t", sub.name, bOut[sub.name].rejected, !sub.storable)
-		}
-		got := hOut[sub.name]
-		if got.rejected {
-			t.Errorf("%s split-unicode/%s: logged a rejected write instead of storing a whole-character prefix", roles.Head.Name, sub.name)
-			continue
-		}
-		wantMarker := fmt.Sprintf(" ... (truncated from %d bytes)", got.fullLen)
-		if !utf8.ValidString(got.value) || strings.IndexByte(got.value, 0) >= 0 || r4PreparedHoldsLoneCR(got.value) {
-			t.Errorf("%s split-unicode/%s: stored value is not storable text without a lone CR (%s)", roles.Head.Name, sub.name, r4PreparedShape(got.value))
-		}
-		if !strings.HasSuffix(got.value, wantMarker) {
-			t.Errorf("%s split-unicode/%s: expected the truthful marker %q (%s)", roles.Head.Name, sub.name, wantMarker, r4PreparedShape(got.value))
-		}
-		kept := strings.TrimSuffix(got.value, wantMarker)
-		if !strings.Contains(kept, "KEEP\r\nCRLF") {
-			t.Errorf("%s split-unicode/%s: the retained CRLF control lost its bytes (%s)", roles.Head.Name, sub.name, r4PreparedShape(kept))
-		}
-		switch sub.name {
-		case "split":
-			if len(kept) != r4PreparedLastErrorLimit-1 || strings.Contains(kept, "\uFFFD") {
-				t.Errorf("%s split-unicode/split: the split '€' must be left out whole (kept %s)", roles.Head.Name, r4PreparedShape(kept))
-			}
-		case "boundary-end":
-			if len(kept) != r4PreparedLastErrorLimit || !strings.HasSuffix(kept, "€") {
-				t.Errorf("%s split-unicode/boundary-end: a '€' ending at byte 4,000 is kept whole (kept %s)", roles.Head.Name, r4PreparedShape(kept))
-			}
-		case "boundary-start":
-			if len(kept) != r4PreparedLastErrorLimit || !strings.HasSuffix(kept, "a") {
-				t.Errorf("%s split-unicode/boundary-start: a '€' starting at byte 4,000 is left out (kept %s)", roles.Head.Name, r4PreparedShape(kept))
-			}
-		}
-	}
-	r4PreparedCompare(t, "last-error/split-unicode", nil, nil, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{})
+	return raw[:r4PreparedLastErrorLimit] + fmt.Sprintf(" ... (truncated from %d bytes)", len(raw))
 }
 
-func r4PreparedLastErrorRetainedInvalid(t *testing.T, h *identifierRefusalsHarness) {
-	roles := r4PreparedRolesOf(h)
-	gh := r4PreparedNewReconcileGitHub(t)
-	graphQL := func(message string) []byte { return r4PreparedGraphQLErrorBody(message) }
-	raw := func(message string) []byte { return []byte(message) }
-	for _, sub := range []struct {
-		name        string
-		overrideKey string
-		status      int
-		body        func(string) []byte
-		payload     string
-		marker      string
-	}{
-		{"uncut-nul", "graphql", http.StatusOK, graphQL, "R4P10NUL:A\x00B\rC", "R4P10NUL:"},
-		{"uncut-invalid-utf8", "install", http.StatusUnprocessableEntity, raw, "R4P10INVUTF8:A\xffB\rC", "R4P10INVUTF8:"},
-	} {
-		t.Run(sub.name, func(t *testing.T) {
-			runRole := func(role r4PreparedRole) (stored string, rejected bool, want string) {
-				gh.clearOverrides()
-				stack := r4PreparedStartDeliveryStack(t, h, role, gh, "ret-"+sub.name, "1s")
-				defer stack.stop(t)
-				r4PreparedAwaitDeliverySuccess(t, stack, gh)
-				// The same failure with a probe in place of the payload gives every byte around it.
-				const probe = "R4P10RETPROBE"
-				gh.setOverride(sub.overrideKey, &r4PreparedReconcileOverride{Status: sub.status, Body: sub.body(probe)})
-				calibrated := r4PreparedAwaitLastErrorContaining(t, stack, probe)
-				want = strings.Replace(calibrated, probe, r4PreparedLineFeeds(text.StorableReplacement(sub.payload)), 1)
-				watch := r4PreparedWatchFreshnessOnly(t, stack)
-				prevRejects := r4PreparedLogCount(stack, "record reconcile error")
-				gh.setOverride(sub.overrideKey, &r4PreparedReconcileOverride{Status: sub.status, Body: sub.body(sub.payload)})
-				stored, rejected = r4PreparedAwaitLastErrorOrReject(t, stack, sub.marker, prevRejects)
-				watch.require(t, role.Name+" retained-invalid/"+sub.name)
-				r4PreparedEvidence(t, []string{"D19"}, fmt.Sprintf("role=%s sub=%s rejected=%t", role.Name, sub.name, rejected), r4PreparedShape(stored))
-				return stored, rejected, want
-			}
-			if roles.Base != nil {
-				if stored, rejected, _ := runRole(*roles.Base); !rejected {
-					t.Errorf("B %s: expected Postgres to reject the invalid byte, but stored %s", sub.name, r4PreparedShape(stored))
-				}
-			}
-			stored, rejected, want := runRole(roles.Head)
-			if rejected {
-				t.Errorf("H %s: rejected write instead of repairing the invalid bytes", sub.name)
-				return
-			}
-			if r4PreparedUnclock(stored) != r4PreparedUnclock(want) {
-				t.Errorf("H %s: stored value is not the failure's text with the payload made storable and its lone CR written as LF (stored %s; want %s)",
-					sub.name, r4PreparedShape(stored), r4PreparedShape(want))
-			}
-		})
-	}
+// r4PreparedStorable reports whether Postgres stores value in a text column: valid UTF-8 without NUL.
+func r4PreparedStorable(value string) bool {
+	return utf8.ValidString(value) && strings.IndexByte(value, 0) < 0
 }
 
-func r4PreparedLastErrorOmittedInvalid(t *testing.T, h *identifierRefusalsHarness) {
-	roles := r4PreparedRolesOf(h)
-	gh := r4PreparedNewReconcileGitHub(t)
-	runRole := func(role r4PreparedRole) (*r4Observation, string, int) {
-		obs := r4PreparedNewObservation(role.Name)
-		gh.clearOverrides()
-		stack := r4PreparedStartDeliveryStack(t, h, role, gh, "omit-invalid", "1s")
-		defer stack.stop(t)
-		r4PreparedAwaitDeliverySuccess(t, stack, gh)
-		prefixLen, tailLen := r4PreparedCalibrateGraphQL(t, stack, gh)
-		const tag = "R4P10OMIT:"
-		// Bytes [0, 4000) stay storable ASCII with a lone CR inside; a NUL sits only past byte 4,000.
-		bodyHead := tag + "LCR\rX"
-		padLen := r4PreparedLastErrorLimit - prefixLen - len(bodyHead)
-		msg := bodyHead + strings.Repeat("z", padLen) + "\x00TAIL"
-		fullLen := prefixLen + len(msg) + tailLen
-		watch := r4PreparedWatchFreshnessOnly(t, stack)
-		gh.setOverride("graphql", &r4PreparedReconcileOverride{Status: http.StatusOK, Body: r4PreparedGraphQLErrorBody(msg)})
-		stored := r4PreparedAwaitLastErrorContaining(t, stack, tag)
-		watch.require(t, role.Name+" omitted-invalid")
-		r4PreparedObserveRow(obs, "delivery_settings", "singleton=true", map[string]any{"last_error": r4PreparedUnclock(stored)})
-		r4PreparedEvidence(t, []string{"D19"}, fmt.Sprintf("role=%s full_len=%d", role.Name, fullLen), r4PreparedShape(stored))
-		return obs, stored, fullLen
-	}
-
-	var bObs *r4Observation
-	if roles.Base != nil {
-		var bStored string
-		var bLen int
-		bObs, bStored, bLen = runRole(*roles.Base)
-		if !strings.HasSuffix(bStored, fmt.Sprintf(" ... (truncated from %d bytes)", bLen)) {
-			t.Fatalf("B omitted-invalid: the fixture did not reach the legacy cut (%s)", r4PreparedShape(bStored))
+// r4PreparedPreparedLastError is spec v9 P10's value for raw, written from the spec: the legacy
+// text where Postgres stores it; otherwise raw repaired by text.StorableReplacement and, when
+// longer than the budget, cut there to whole characters with the marker naming the repaired
+// length; and then each lone CR written as LF.
+func r4PreparedPreparedLastError(raw string) string {
+	value := r4PreparedLegacyLastError(raw)
+	if !r4PreparedStorable(value) {
+		value = text.StorableReplacement(raw)
+		if len(value) > r4PreparedLastErrorLimit {
+			cut := r4PreparedLastErrorLimit
+			for cut > 0 && !utf8.RuneStart(value[cut]) {
+				cut--
+			}
+			value = value[:cut] + fmt.Sprintf(" ... (truncated from %d bytes)", len(value))
 		}
 	}
-	hObs, hStored, hLen := runRole(roles.Head)
-	if wantMarker := fmt.Sprintf(" ... (truncated from %d bytes)", hLen); !strings.HasSuffix(hStored, wantMarker) {
-		t.Errorf("H omitted-invalid: a storable legacy cut keeps the raw pre-cut length marker %q (%s)", wantMarker, r4PreparedShape(hStored))
-	}
-	if r4PreparedHoldsLoneCR(hStored) || !strings.Contains(hStored, "LCR\nX") {
-		t.Errorf("H omitted-invalid: the kept prefix's lone CR is not written as LF (%s)", r4PreparedShape(hStored))
-	}
-	r4PreparedCompare(t, "last-error/omitted-invalid", nil, nil, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{
-		Permitted: []r4PermittedTransform{r4PreparedLineFeedsAt("P10-last-error", r4TableLocation("delivery_settings", "singleton=true", "last_error"))},
-	})
+	return r4PreparedLineFeeds(value)
 }
 
-func r4PreparedLastErrorRepairExpands(t *testing.T, h *identifierRefusalsHarness) {
-	roles := r4PreparedRolesOf(h)
-	gh := r4PreparedNewReconcileGitHub(t)
-	runRole := func(role r4PreparedRole) (string, bool, int) {
-		gh.clearOverrides()
-		stack := r4PreparedStartDeliveryStack(t, h, role, gh, "expand", "1s")
-		defer stack.stop(t)
-		r4PreparedAwaitDeliverySuccess(t, stack, gh)
-		prefixLen, tailLen := r4PreparedCalibrateGraphQL(t, stack, gh)
-		const tag = "R4P10EXP:"
-		// The raw text stays at 3,990 bytes, under the cut, with ten NUL bytes that each repair to
-		// a three-byte U+FFFD: 4,010 bytes repaired, so only the repaired text needs the cut.
-		nuls := 10
-		padLen := 3990 - prefixLen - tailLen - len(tag) - nuls
-		msg := tag + strings.Repeat("e", padLen) + strings.Repeat("\x00", nuls)
-		repairedLen := prefixLen + len(text.StorableReplacement(msg)) + tailLen
-		watch := r4PreparedWatchFreshnessOnly(t, stack)
-		prevRejects := r4PreparedLogCount(stack, "record reconcile error")
-		gh.setOverride("graphql", &r4PreparedReconcileOverride{Status: http.StatusOK, Body: r4PreparedGraphQLErrorBody(msg)})
-		stored, rejected := r4PreparedAwaitLastErrorOrReject(t, stack, tag, prevRejects)
-		watch.require(t, role.Name+" repair-expands")
-		r4PreparedEvidence(t, []string{"D19"}, fmt.Sprintf("role=%s rejected=%t repaired_len=%d", role.Name, rejected, repairedLen), r4PreparedShape(stored))
-		return stored, rejected, repairedLen
-	}
-
-	if roles.Base != nil {
-		if stored, rejected, _ := runRole(*roles.Base); !rejected {
-			t.Errorf("B repair-expands: expected Postgres to reject NULs, but stored %s", r4PreparedShape(stored))
-		}
-	}
-	stored, rejected, repairedLen := runRole(roles.Head)
-	if rejected {
-		t.Errorf("H repair-expands: rejected write instead of cutting repaired expanded source")
-		return
-	}
-	wantMarker := fmt.Sprintf(" ... (truncated from %d bytes)", repairedLen)
-	if !strings.HasSuffix(stored, wantMarker) {
-		t.Errorf("H repair-expands: expected marker naming repaired pre-cut length %q (%s)", wantMarker, r4PreparedShape(stored))
-	}
-	kept := strings.TrimSuffix(stored, wantMarker)
-	if len(kept) > r4PreparedLastErrorLimit || !utf8.ValidString(kept) || strings.IndexByte(kept, 0) >= 0 {
-		t.Errorf("H repair-expands: kept prefix exceeds %d or is invalid (%s)", r4PreparedLastErrorLimit, r4PreparedShape(kept))
-	}
+// r4PreparedLastErrorPart is one stand-in endpoint a D19 pass fails, and the answer body that
+// carries its text.
+type r4PreparedLastErrorPart struct {
+	key    string
+	status int
+	body   func(text string) []byte
 }
 
-func r4PreparedLastErrorRepairShrinks(t *testing.T, h *identifierRefusalsHarness) {
-	roles := r4PreparedRolesOf(h)
-	gh := r4PreparedNewReconcileGitHub(t)
-	runRole := func(role r4PreparedRole) (string, bool) {
-		gh.clearOverrides()
-		stack := r4PreparedStartDeliveryStack(t, h, role, gh, "shrink", "1s")
-		defer stack.stop(t)
-		r4PreparedAwaitDeliverySuccess(t, stack, gh)
-
-		const probeA, probeB = "R4P10SHRKCALA", "R4P10SHRKCALB"
-		gh.setOverride("graphql", &r4PreparedReconcileOverride{Status: http.StatusOK, Body: r4PreparedGraphQLErrorBody(probeA)})
-		gh.setOverride("deploy_runs", &r4PreparedReconcileOverride{Status: http.StatusUnprocessableEntity, Body: []byte(probeB)})
-		cal := r4PreparedAwaitLastErrorContaining(t, stack, probeB)
-		overhead := len(cal) - len(probeA) - len(probeB)
-
-		const tagA, tagB = "R4P10SHRK:", ":R4P10SHRKEND"
-		invalidRun := strings.Repeat("\xff", 400)
-		deployBody := invalidRun + tagB
-		// Choose fillerA so total raw length is 4,100 (> 4,000), while repaired length collapses
-		// the 400-byte invalid run to one 3-byte U+FFFD (4,100 - 397 = 3,703 <= 4,000).
-		fillerLen := 4100 - overhead - len(tagA) - len(deployBody)
-		if fillerLen < 0 {
-			t.Fatalf("%s overhead=%d leaves no room for shrink filler", role.Name, overhead)
-		}
-		watch := r4PreparedWatchFreshnessOnly(t, stack)
-		prevRejects := r4PreparedLogCount(stack, "record reconcile error")
-		gh.setOverride("graphql", &r4PreparedReconcileOverride{Status: http.StatusOK, Body: r4PreparedGraphQLErrorBody(tagA + strings.Repeat("s", fillerLen))})
-		gh.setOverride("deploy_runs", &r4PreparedReconcileOverride{Status: http.StatusUnprocessableEntity, Body: []byte(deployBody)})
-		stored, rejected := r4PreparedAwaitLastErrorOrReject(t, stack, tagA, prevRejects)
-		watch.require(t, role.Name+" repair-shrinks")
-		r4PreparedEvidence(t, []string{"D19"}, fmt.Sprintf("role=%s rejected=%t", role.Name, rejected), r4PreparedShape(stored))
-		return stored, rejected
-	}
-
-	if roles.Base != nil {
-		if stored, rejected := runRole(*roles.Base); !rejected {
-			t.Errorf("B repair-shrinks: expected Postgres to reject invalid UTF-8 bytes, but stored %s", r4PreparedShape(stored))
-		}
-	}
-	stored, rejected := runRole(roles.Head)
-	if rejected {
-		t.Errorf("H repair-shrinks: rejected write instead of storing shrunk repaired message")
-		return
-	}
-	if strings.Contains(stored, "truncated from") {
-		t.Errorf("H repair-shrinks: repaired text fits within %d bytes and must carry no truncation marker (%s)", r4PreparedLastErrorLimit, r4PreparedShape(stored))
-	}
-	if !utf8.ValidString(stored) || !strings.Contains(stored, "\uFFFD:R4P10SHRKEND") {
-		t.Errorf("H repair-shrinks: expected collapsed U+FFFD run and intact suffix (%s)", r4PreparedShape(stored))
-	}
+// r4PreparedLastErrorSub is one failing pass of a D19 case. The pass before it fails the same
+// parts with a probe each, and payloads answers each part's text from that pass's last_error cal,
+// in which probe i starts at byte at[i]: the window bounds in the text are RFC 3339 seconds, so the
+// bytes around each probe keep their lengths in the next pass. reaches names the branch of P10's
+// rule the composed text must reach, so a fixture that misses it fails as a fixture.
+type r4PreparedLastErrorSub struct {
+	name     string
+	parts    []r4PreparedLastErrorPart
+	payloads func(cal string, at []int) []string
+	reaches  func(raw string) error
 }
 
-func r4PreparedLastErrorValidLegacyCut(t *testing.T, h *identifierRefusalsHarness) {
-	roles := r4PreparedRolesOf(h)
-	gh := r4PreparedNewReconcileGitHub(t)
-	runRole := func(role r4PreparedRole) (*r4Observation, string, int) {
-		obs := r4PreparedNewObservation(role.Name)
-		gh.clearOverrides()
-		stack := r4PreparedStartDeliveryStack(t, h, role, gh, "legacy-cut", "1s")
-		defer stack.stop(t)
-		r4PreparedAwaitDeliverySuccess(t, stack, gh)
-		prefixLen, tailLen := r4PreparedCalibrateGraphQL(t, stack, gh)
+func r4PreparedRepeat(unit string, count int) string {
+	return strings.Repeat(unit, max(count, 0))
+}
+
+func r4PreparedLastErrorSubs(label string) []r4PreparedLastErrorSub {
+	graphQL := r4PreparedLastErrorPart{"graphql", http.StatusOK, r4PreparedGraphQLErrorBody}
+	raw := func(key string, status int) r4PreparedLastErrorPart {
+		return r4PreparedLastErrorPart{key, status, func(text string) []byte { return []byte(text) }}
+	}
+	reach := func(ok bool, what string) error {
+		if ok {
+			return nil
+		}
+		return fmt.Errorf("want %s", what)
+	}
+	switch label {
+	case "split-unicode":
+		// at is the joined last_error's byte offset of a three-byte '€'. At 3,999 the legacy cut
+		// splits it, which Postgres refuses; at 3,997 and at 4,000 the cut falls on its boundary.
+		var subs []r4PreparedLastErrorSub
+		for _, sub := range []struct {
+			name, tag string
+			at        int
+		}{
+			{"split", "R4P10SPLIT:", r4PreparedLastErrorLimit - 1},
+			{"boundary-end", "R4P10BEND:", r4PreparedLastErrorLimit - 3},
+			{"boundary-start", "R4P10BSTART:", r4PreparedLastErrorLimit},
+		} {
+			subs = append(subs, r4PreparedLastErrorSub{
+				name: sub.name, parts: []r4PreparedLastErrorPart{graphQL},
+				payloads: func(cal string, at []int) []string {
+					head := sub.tag + "KEEP\r\nCRLF"
+					return []string{head + r4PreparedRepeat("a", sub.at-at[0]-len(head)) + "€R4CR\rTAIL" + r4PreparedRepeat("b", 40)}
+				},
+				reaches: func(raw string) error {
+					return reach(strings.Index(raw, "€") == sub.at, fmt.Sprintf("'€' at byte %d", sub.at))
+				},
+			})
+		}
+		return subs
+	case "retained-invalid":
+		uncut := func(raw string) error {
+			return reach(len(raw) <= r4PreparedLastErrorLimit && !r4PreparedStorable(raw), "an uncut unstorable text")
+		}
+		return []r4PreparedLastErrorSub{
+			{name: "uncut-nul", parts: []r4PreparedLastErrorPart{graphQL},
+				payloads: func(string, []int) []string { return []string{"R4P10NUL:A\x00B\rC"} }, reaches: uncut},
+			// JSON carries no invalid UTF-8, so the permission check's raw 422 body does.
+			{name: "uncut-invalid-utf8", parts: []r4PreparedLastErrorPart{raw("install", http.StatusUnprocessableEntity)},
+				payloads: func(string, []int) []string { return []string{"R4P10INVUTF8:A\xffB\rC"} }, reaches: uncut},
+		}
+	case "omitted-invalid":
+		// Bytes [0, 4000) stay storable with a lone CR inside; a NUL sits only past byte 4,000.
+		return []r4PreparedLastErrorSub{{name: "omitted-invalid", parts: []r4PreparedLastErrorPart{graphQL},
+			payloads: func(cal string, at []int) []string {
+				head := "R4P10OMIT:LCR\rX"
+				return []string{head + r4PreparedRepeat("z", r4PreparedLastErrorLimit-at[0]-len(head)) + "\x00TAIL"}
+			},
+			reaches: func(raw string) error {
+				return reach(strings.IndexByte(raw, 0) == r4PreparedLastErrorLimit && r4PreparedStorable(r4PreparedLegacyLastError(raw)),
+					"a NUL at byte 4,000 past a storable legacy cut")
+			},
+		}}
+	case "repair-expands":
+		// The raw text stays at 3,990 bytes, under the cut, with ten NUL bytes that each repair to a
+		// three-byte U+FFFD: 4,010 bytes repaired, so only the repaired text needs the cut.
+		return []r4PreparedLastErrorSub{{name: "repair-expands", parts: []r4PreparedLastErrorPart{graphQL},
+			payloads: func(cal string, at []int) []string {
+				const tag, nuls = "R4P10EXP:", 10
+				overhead := len(cal) - len("R4P10CAL0REPAIREXPANDS")
+				return []string{tag + r4PreparedRepeat("e", 3990-overhead-len(tag)-nuls) + strings.Repeat("\x00", nuls)}
+			},
+			reaches: func(raw string) error {
+				return reach(len(raw) == 3990 && len(text.StorableReplacement(raw)) > r4PreparedLastErrorLimit, "3,990 raw bytes that repair past 4,000")
+			},
+		}}
+	case "repair-shrinks":
+		// 4,100 raw bytes, past the cut, whose 400-byte invalid run repairs to one three-byte
+		// U+FFFD: 3,703 bytes repaired, under the cut, and the legacy cut lands in the run.
+		return []r4PreparedLastErrorSub{{name: "repair-shrinks", parts: []r4PreparedLastErrorPart{graphQL, raw("deploy_runs", http.StatusUnprocessableEntity)},
+			payloads: func(cal string, at []int) []string {
+				const tagA = "R4P10SHRK:"
+				deploy := strings.Repeat("\xff", 400) + ":R4P10SHRKEND"
+				overhead := len(cal) - 2*len("R4P10CAL0REPAIRSHRINKS")
+				return []string{tagA + r4PreparedRepeat("s", 4100-overhead-len(tagA)-len(deploy)), deploy}
+			},
+			reaches: func(raw string) error {
+				return reach(len(raw) == 4100 && !r4PreparedStorable(r4PreparedLegacyLastError(raw)) &&
+					len(text.StorableReplacement(raw)) <= r4PreparedLastErrorLimit, "4,100 raw bytes that repair under 4,000")
+			},
+		}}
+	case "valid-legacy-cut":
 		// The CRLF at bytes [3,999, 4,000] crosses the cut, so its retained CR becomes lone; the
 		// interior CRLF stays a pair, so an H that wrote every CR as LF fails the comparison.
-		head := "R4P10LCUT:" + "KEEP\r\nCRLF"
-		padLen := r4PreparedLastErrorLimit - 1 - prefixLen - len(head)
-		msg := head + strings.Repeat("v", padLen) + "\r\n" + strings.Repeat("w", 40)
-		fullLen := prefixLen + len(msg) + tailLen
-		watch := r4PreparedWatchFreshnessOnly(t, stack)
-		gh.setOverride("graphql", &r4PreparedReconcileOverride{Status: http.StatusOK, Body: r4PreparedGraphQLErrorBody(msg)})
-		stored := r4PreparedAwaitLastErrorContaining(t, stack, "R4P10LCUT:")
-		watch.require(t, role.Name+" valid-legacy-cut")
-		r4PreparedObserveRow(obs, "delivery_settings", "singleton=true", map[string]any{"last_error": r4PreparedUnclock(stored)})
-		r4PreparedEvidence(t, []string{"D19"}, fmt.Sprintf("role=%s full_len=%d", role.Name, fullLen), r4PreparedShape(stored))
-		return obs, stored, fullLen
+		return []r4PreparedLastErrorSub{{name: "valid-legacy-cut", parts: []r4PreparedLastErrorPart{graphQL},
+			payloads: func(cal string, at []int) []string {
+				head := "R4P10LCUT:KEEP\r\nCRLF"
+				return []string{head + r4PreparedRepeat("v", r4PreparedLastErrorLimit-1-at[0]-len(head)) + "\r\n" + r4PreparedRepeat("w", 40)}
+			},
+			reaches: func(raw string) error {
+				return reach(len(raw) > r4PreparedLastErrorLimit && raw[r4PreparedLastErrorLimit-1:r4PreparedLastErrorLimit+1] == "\r\n" &&
+					r4PreparedStorable(r4PreparedLegacyLastError(raw)), "a storable legacy cut through a CRLF")
+			},
+		}}
+	}
+	return nil
+}
+
+// r4PreparedReconcilePass runs the one delivery reconcile pass a fresh process of s runs at start
+// and waits for its attempt, which the pass records after its every other write (githubreads.Finish
+// is deferred in the pass, delivery/reconcile.go). whileUp reads what the process serves; the
+// process is then stopped, so its output holds every line the pass logged, and it is answered with
+// the attempt's time.
+func r4PreparedReconcilePass(t *testing.T, s *r4PreparedStack, after time.Time, whileUp func()) (time.Time, *dispatchProcess) {
+	t.Helper()
+	if _, err := s.Pool.Exec(context.Background(), `delete from duty_passes where lease like 'delivery-reconcile%'`); err != nil {
+		t.Fatalf("%s forget the served delivery-reconcile period: %v", s.Role, err)
+	}
+	select {
+	case <-s.Process.Exited:
+	default:
+		s.Process.Terminate(t)
+		s.Process.WaitExit(t, "stop "+s.Role+" before its next pass")
+	}
+	s.launch(t)
+	var at time.Time
+	r4PreparedPoll(t, s.Role+" the next delivery reconcile attempt", r4PreparedWait, func() (string, bool) {
+		recorded, _, _, found := r4PreparedReadDeliveryCause(t, s)
+		if !found {
+			return "no attempt", false
+		}
+		at = *recorded
+		return fmt.Sprintf("at=%s after=%s", at.Format(time.RFC3339Nano), after.Format(time.RFC3339Nano)), at.After(after)
+	})
+	if whileUp != nil {
+		whileUp()
+	}
+	process := s.Process
+	process.Terminate(t)
+	process.WaitExit(t, "stop "+s.Role+" after its pass")
+	return at, process
+}
+
+func r4PreparedLastErrorD19(label string) func(t *testing.T, h *identifierRefusalsHarness) {
+	return func(t *testing.T, h *identifierRefusalsHarness) {
+		r4PreparedRunLastErrorSubs(t, h, label, r4PreparedLastErrorSubs(label))
+	}
+}
+
+// r4PreparedRunLastErrorSubs runs each sub of a D19 case on one delivery stack per program, each
+// pass alone in a fresh process, and compares everything the failing pass left but a column B
+// refuses to store. Where B's legacy text is not storable, B logs the rejected write and keeps the
+// prior last_error while H stores P10's value and logs nothing: each side is held to that exactly,
+// and that column and log stay out of the comparison.
+func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, label string, subs []r4PreparedLastErrorSub) {
+	roles := r4PreparedRolesOf(h)
+	gh := r4PreparedNewReconcileGitHub(t)
+	run := func(role r4PreparedRole, prepared bool) *r4Observation {
+		obs := r4PreparedNewObservation(role.Name)
+		gh.clearOverrides()
+		stack := r4PreparedStartDeliveryStack(t, h, role, gh, label, "1h")
+		defer stack.stop(t)
+		r4PreparedRestartReconcile(t, stack)
+		r4PreparedAwaitDeliverySuccess(t, stack, gh)
+		cleanAt, _, _, _ := r4PreparedReadDeliveryCause(t, stack)
+		previous := *cleanAt
+		for _, sub := range subs {
+			prefix := sub.name + "|"
+			probes := make([]string, len(sub.parts))
+			gh.clearOverrides()
+			for index, part := range sub.parts {
+				probes[index] = fmt.Sprintf("R4P10CAL%d%s", index, strings.ToUpper(strings.ReplaceAll(label, "-", "")))
+				gh.setOverride(part.key, &r4PreparedReconcileOverride{Status: part.status, Body: part.body(probes[index])})
+			}
+			previous, _ = r4PreparedReconcilePass(t, stack, previous, nil)
+			_, calibrated := r4PreparedReadDeliveryFreshness(t, stack)
+			if calibrated == nil {
+				t.Fatalf("%s %s/%s: the calibration pass recorded no last_error", role.Name, label, sub.name)
+			}
+			cal := *calibrated
+			offsets := make([]int, len(probes))
+			for index, probe := range probes {
+				if strings.Count(cal, probe) != 1 {
+					t.Fatalf("%s %s/%s: calibration probe %d appears %d times in last_error", role.Name, label, sub.name, index, strings.Count(cal, probe))
+				}
+				offsets[index] = strings.Index(cal, probe)
+			}
+			payloads := sub.payloads(cal, offsets)
+			raw := cal
+			for index, probe := range probes {
+				raw = strings.Replace(raw, probe, payloads[index], 1)
+			}
+			if err := sub.reaches(raw); err != nil {
+				t.Fatalf("%s %s/%s: the fixture misses its branch of P10: %v (%s)", role.Name, label, sub.name, err, r4PreparedShape(raw))
+			}
+			stores := r4PreparedStorable(r4PreparedLegacyLastError(raw))
+			want := r4PreparedLegacyLastError(raw)
+			if prepared {
+				want = r4PreparedPreparedLastError(raw)
+			} else if !stores {
+				want = cal
+			}
+
+			gh.clearOverrides()
+			for index, part := range sub.parts {
+				gh.setOverride(part.key, &r4PreparedReconcileOverride{Status: part.status, Body: part.body(payloads[index])})
+			}
+			gh.resetCounts()
+			watch := r4PreparedWatchFreshnessOnly(t, stack)
+			var stored, cause, health string
+			var reconciledAt *time.Time
+			at, process := r4PreparedReconcilePass(t, stack, previous, func() {
+				r4PreparedPoll(t, role.Name+" /healthz serving the pass's cause", r4PreparedWait, func() (string, bool) {
+					_, succeeded, recorded, _ := r4PreparedReadDeliveryCause(t, stack)
+					entry, ok := stack.Process.readHealthz(t, context.Background()).reads[string(githubreads.DeliveryReconcile)]
+					if succeeded || !ok || entry.Cause == nil {
+						return fmt.Sprintf("succeeded=%t healthz=%t", succeeded, ok && entry.Cause != nil), false
+					}
+					cause, health = recorded, *entry.Cause
+					return "healthz cause differs from github_read_attempts.cause", health == cause
+				})
+				var lastError *string
+				reconciledAt, lastError = r4PreparedReadDeliveryFreshness(t, stack)
+				if lastError != nil {
+					stored = *lastError
+				}
+				r4PreparedAssertFreshnessCopies(t, stack, stored)
+			})
+			previous = at
+			watch.require(t, role.Name+" "+label+"/"+sub.name)
+			rejected := len(process.logLines("dispatch delivery: record reconcile error"))
+			var stepErrors []string
+			for _, line := range process.logLines("level=ERROR", "dispatch delivery: ") {
+				if !strings.Contains(line, "record reconcile error") {
+					stepErrors = append(stepErrors, line)
+				}
+			}
+			if r4PreparedObserveLog(obs, prefix+"error-log", stepErrors) == 0 {
+				t.Errorf("%s %s/%s: the pass logged no failed step", role.Name, label, sub.name)
+			}
+			wantRejected := 0
+			if !prepared && !stores {
+				wantRejected = 1
+			}
+			if rejected != wantRejected {
+				t.Errorf("%s %s/%s: the pass logged %d rejected writes of last_error, want %d", role.Name, label, sub.name, rejected, wantRejected)
+			}
+			if r4PreparedUnclock(stored) != r4PreparedUnclock(want) {
+				t.Errorf("%s %s/%s: last_error is %s, want %s", role.Name, label, sub.name, r4PreparedShape(stored), r4PreparedShape(want))
+			}
+			settings := map[string]any{"last_reconcile_at": r4PreparedTimeValue(reconciledAt)}
+			if stores {
+				settings["last_error"] = r4PreparedUnclock(stored)
+			}
+			r4PreparedObserveRow(obs, prefix+"delivery_settings", "singleton=true", settings)
+			r4PreparedObserveRow(obs, prefix+"github_read_attempts", "read=delivery_reconcile", map[string]any{
+				"at": at.UTC().Format(time.RFC3339Nano), "succeeded": false, "cause": r4PreparedUnclock(cause),
+			})
+			r4PreparedObserveRow(obs, prefix+"healthz", "read=delivery_reconcile", map[string]any{"state": "failed", "cause": r4PreparedUnclock(health)})
+			gh.observeServed(obs, prefix)
+			r4PreparedEvidence(t, []string{"D19", "D38"}, fmt.Sprintf("role=%s case=%s sub=%s legacy_storable=%t rejected=%d", role.Name, label, sub.name, stores, rejected),
+				"last_error="+r4PreparedShape(stored), "cause="+r4PreparedShape(cause))
+		}
+		return obs
 	}
 
-	var bObs *r4Observation
+	var wObs, bObs *r4Observation
+	if roles.Warning != nil {
+		wObs = run(*roles.Warning, false)
+	}
 	if roles.Base != nil {
-		var bStored string
-		var bLen int
-		bObs, bStored, bLen = runRole(*roles.Base)
-		wantMarker := fmt.Sprintf(" ... (truncated from %d bytes)", bLen)
-		if !strings.HasSuffix(bStored, wantMarker) || !strings.HasSuffix(strings.TrimSuffix(bStored, wantMarker), "\r") {
-			t.Fatalf("B valid-legacy-cut: fixture did not place CR at byte 3,999 (%s)", r4PreparedShape(bStored))
+		bObs = run(*roles.Base, false)
+	}
+	hObs := run(roles.Head, true)
+	var permitted []r4PermittedTransform
+	if bObs != nil {
+		for table, rows := range bObs.Tables {
+			for _, row := range rows {
+				for column, rule := range map[string]string{"last_error": "P10-last-error", "cause": "P09-cause"} {
+					if value, _ := row.Columns[column].(string); r4PreparedHoldsLoneCR(value) {
+						permitted = append(permitted, r4PreparedLineFeedsAt(rule, r4TableLocation(table, row.Key, column)))
+					}
+				}
+			}
 		}
 	}
-	hObs, hStored, hLen := runRole(roles.Head)
-	wantMarker := fmt.Sprintf(" ... (truncated from %d bytes)", hLen)
-	if !strings.HasSuffix(hStored, wantMarker) {
-		t.Errorf("H valid-legacy-cut: expected legacy marker %q (%s)", wantMarker, r4PreparedShape(hStored))
-	}
-	kept := strings.TrimSuffix(hStored, wantMarker)
-	if len(kept) != r4PreparedLastErrorLimit || !strings.HasSuffix(kept, "\n") || r4PreparedHoldsLoneCR(hStored) || !strings.Contains(kept, "KEEP\r\nCRLF") {
-		t.Errorf("H valid-legacy-cut: expected 4,000-byte kept prefix ending in LF, its CRLF kept and no lone CR (%s)", r4PreparedShape(hStored))
-	}
-	r4PreparedCompare(t, "last-error/valid-legacy-cut", nil, nil, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{
-		Permitted: []r4PermittedTransform{r4PreparedLineFeedsAt("P10-last-error", r4TableLocation("delivery_settings", "singleton=true", "last_error"))},
-	})
+	bToH := r4ComparisonConfig{Permitted: permitted}
+	r4PreparedBindTableTimes(&bToH, bObs, "at", "last_reconcile_at")
+	var wToB r4ComparisonConfig
+	r4PreparedBindTableTimes(&wToB, wObs, "at", "last_reconcile_at")
+	r4PreparedCompare(t, "last-error/"+label, wObs, nil, bObs, hObs, wToB, bToH)
 }
 
 func r4PreparedLastErrorSQLFailure(t *testing.T, h *identifierRefusalsHarness) {
@@ -1109,12 +1115,15 @@ func r4PreparedLastErrorSQLFailure(t *testing.T, h *identifierRefusalsHarness) {
 		return obs
 	}
 
-	var bObs *r4Observation
+	var wObs, bObs *r4Observation
+	if roles.Warning != nil {
+		wObs = runRole(*roles.Warning)
+	}
 	if roles.Base != nil {
 		bObs = runRole(*roles.Base)
 	}
 	hObs := runRole(roles.Head)
-	r4PreparedCompare(t, "last-error/sql-failure", nil, nil, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{})
+	r4PreparedCompare(t, "last-error/sql-failure", wObs, nil, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{})
 }
 
 // r4PreparedNextVerdictFrame reads the live socket's freshness frames up to the first whose
@@ -1183,7 +1192,10 @@ func r4PreparedLastErrorHubVerdict(t *testing.T, h *identifierRefusalsHarness) {
 		return obs
 	}
 
-	var bObs *r4Observation
+	var wObs, bObs *r4Observation
+	if roles.Warning != nil {
+		wObs = run(*roles.Warning)
+	}
 	if roles.Base != nil {
 		bObs = run(*roles.Base)
 	}
@@ -1201,5 +1213,5 @@ func r4PreparedLastErrorHubVerdict(t *testing.T, h *identifierRefusalsHarness) {
 			r4PreparedLineFeedsAt("P10-last-error", r4TableLocation(step.name+"|delivery_settings", "singleton=true", "last_error")),
 			r4PreparedLineFeedsAt("P10-last-error-frame", r4TableLocation(step.name+"|frame", "freshness", "last_error")))
 	}
-	r4PreparedCompare(t, "last-error/hub-verdict", nil, nil, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{Permitted: permitted})
+	r4PreparedCompare(t, "last-error/hub-verdict", wObs, nil, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{Permitted: permitted})
 }

@@ -158,7 +158,11 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 		return out
 	}
 
-	var base *observed
+	var warning, base *observed
+	if roles.Warning != nil {
+		got := run(*roles.Warning)
+		warning = &got
+	}
 	if roles.Base != nil {
 		got := run(*roles.Base)
 		base = &got
@@ -172,10 +176,20 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 	// transient; github_read_attempts_notify sends the read's name alone. The scan holds every
 	// program to that: any other column holding the value is an unclassified persisted copy.
 	owners := map[string]bool{"delivery_settings.last_error": true, "github_read_attempts.cause": true}
-	copiesObs := func(role string, copies map[string]int) *r4Observation {
+	copiesObs := func(role string, got *observed) *r4Observation {
+		if got == nil {
+			return nil
+		}
 		obs := r4PreparedNewObservation(role)
-		for column, rows := range copies {
-			r4PreparedObserveRow(obs, "persisted_copies", column, map[string]any{"rows": json.Number(strconv.Itoa(rows))})
+		for _, column := range slices.Sorted(maps.Keys(got.copies)) {
+			r4PreparedObserveRow(obs, "persisted_copies", column, map[string]any{"rows": json.Number(strconv.Itoa(got.copies[column]))})
+		}
+		for _, copy := range []struct{ name, value string }{
+			{"stored", got.stored}, {"transient", got.transient}, {"cause", got.cause}, {"health", got.health},
+		} {
+			if copy.value != "" {
+				r4PreparedObserveRow(obs, "copies", "copy="+copy.name, map[string]any{"value": r4PreparedUnclock(copy.value)})
+			}
 		}
 		return obs
 	}
@@ -185,7 +199,17 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 		}
 	}
 	if base != nil {
-		r4PreparedCompare(t, "copies/"+name+"/persisted", nil, nil, copiesObs("B", base.copies), copiesObs(roles.Head.Name, head.copies), r4ComparisonConfig{}, r4ComparisonConfig{})
+		bObs := copiesObs("B", base)
+		var permitted []r4PermittedTransform
+		if name == "last-error-reads" || name == "cause-healthz" {
+			for _, row := range bObs.Tables["copies"] {
+				if value, _ := row.Columns["value"].(string); r4PreparedHoldsLoneCR(value) {
+					permitted = append(permitted, r4PreparedLineFeedsAt("P10-last-error", r4TableLocation("copies", row.Key, "value")))
+				}
+			}
+		}
+		r4PreparedCompare(t, "copies/"+name, copiesObs("W", warning), nil, bObs, copiesObs(roles.Head.Name, &head),
+			r4ComparisonConfig{}, r4ComparisonConfig{Permitted: permitted})
 	}
 
 	switch name {
@@ -193,7 +217,7 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 		for _, side := range []struct {
 			role string
 			obs  *observed
-		}{{"B", base}, {roles.Head.Name, &head}} {
+		}{{"W", warning}, {"B", base}, {roles.Head.Name, &head}} {
 			if side.obs == nil {
 				continue
 			}
@@ -361,7 +385,7 @@ type r4PreparedHistoryVariant struct {
 }
 
 type r4PreparedHistoryFixture struct {
-	head       *r4PreparedStack
+	reader     *r4PreparedStack
 	issueKey   string
 	artifactID string
 	variants   []*r4PreparedHistoryVariant
@@ -373,22 +397,29 @@ type r4PreparedHistoryFixture struct {
 
 var (
 	r4PreparedHistoryMu       sync.Mutex
-	r4PreparedHistoryFixtures = map[*identifierRefusalsHarness]*r4PreparedHistoryFixture{}
-	r4PreparedHistoryFailed   = map[*identifierRefusalsHarness]bool{}
+	r4PreparedHistoryFixtures = map[r4PreparedHistoryKey]*r4PreparedHistoryFixture{}
+	r4PreparedHistoryFailed   = map[r4PreparedHistoryKey]bool{}
 )
 
-// r4PreparedHistory is the historical fixture one harness shares across the historical cases: B,
-// booted with NATS disabled so its outbox publishes nothing, writes each attempt through its own
-// unprotected producer, stops, and H then serves the same database with NATS, so its outbox
-// publishes the events B stored and its reads serve B's stored bytes.
-func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness) *r4PreparedHistoryFixture {
+// r4PreparedHistoryKey names one historical fixture: a harness and the program that reads it.
+type r4PreparedHistoryKey struct {
+	harness *identifierRefusalsHarness
+	reader  string
+}
+
+// r4PreparedHistory is the historical fixture one harness shares across the historical cases for
+// one reader: B, booted with NATS disabled so its outbox publishes nothing, writes each attempt
+// through its own unprotected producer, stops, and reader then serves the same database with NATS,
+// so its outbox publishes the events B stored and its reads serve B's stored bytes.
+func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness, reader r4PreparedRole) *r4PreparedHistoryFixture {
 	t.Helper()
 	r4PreparedHistoryMu.Lock()
 	defer r4PreparedHistoryMu.Unlock()
-	if fixture := r4PreparedHistoryFixtures[h]; fixture != nil {
+	key := r4PreparedHistoryKey{harness: h, reader: reader.Name}
+	if fixture := r4PreparedHistoryFixtures[key]; fixture != nil {
 		return fixture
 	}
-	if r4PreparedHistoryFailed[h] {
+	if r4PreparedHistoryFailed[key] {
 		t.Fatal("the historical fixture failed in an earlier case of this run")
 	}
 	roles := r4PreparedRolesOf(h)
@@ -402,7 +433,7 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness) *r4PreparedHi
 	ready := false
 	defer func() {
 		if !ready {
-			r4PreparedHistoryFailed[h] = true
+			r4PreparedHistoryFailed[key] = true
 			base.stop(t)
 		}
 	}()
@@ -527,11 +558,11 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness) *r4PreparedHi
 	if err := base.Pool.QueryRow(ctx, `select coalesce(max(id), 0) from events`).Scan(&fixture.lastBEventID); err != nil {
 		t.Fatal(err)
 	}
-	fixture.head = r4PreparedStart(owner, h, roles.Head, r4PreparedStackOptions{Peer: base, Label: "history-h"})
-	// H settles every owed attempt before any case reads, so a B reader a case starts on this
-	// database finds nothing owed to send.
+	fixture.reader = r4PreparedStart(owner, h, reader, r4PreparedStackOptions{Peer: base, Label: "history-reader"})
+	// The reader settles every owed attempt before any case reads, so a B reader a case starts on
+	// this database finds nothing owed to send.
 	for _, variant := range fixture.variants {
-		r4PreparedPoll(t, "H settling the owed attempt of "+variant.name, r4PreparedWait, func() (string, bool) {
+		r4PreparedPoll(t, reader.Name+" settling the owed attempt of "+variant.name, r4PreparedWait, func() (string, bool) {
 			var state string
 			if err := base.Pool.QueryRow(ctx, `select state from comment_deliveries where comment_id = $1 and attempt = 1`, variant.resumeCommentID).Scan(&state); err != nil {
 				return err.Error(), false
@@ -539,7 +570,7 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness) *r4PreparedHi
 			return "state=" + state, state != "pending"
 		})
 	}
-	r4PreparedHistoryFixtures[h] = fixture
+	r4PreparedHistoryFixtures[key] = fixture
 	ready = true
 	return fixture
 }
@@ -842,11 +873,16 @@ func r4PreparedRequireHolds(t *testing.T, label string, values []string, want st
 	t.Errorf("%s: no read value equals the stored bytes (want %s; read %s)", label, r4PreparedShape(want), strings.Join(shapes, " | "))
 }
 
+// r4PreparedHistoryPassThrough are the historical cases whose surface writes on the reader: its
+// outbox's publication of B's stored events, its settlement of B's owed attempt and its anchor
+// refresh of B's comment. A B reader of a fixture of its own makes the same writes, and H's must
+// carry B's stored bytes as B's do.
+var r4PreparedHistoryPassThrough = map[string]bool{"publication": true, "resumed-copy": true, "anchor-refresh": true}
+
 func r4PreparedHistorical(t *testing.T, h *identifierRefusalsHarness, name string) {
-	fixture := r4PreparedHistory(t, h)
-	head := fixture.head
+	roles := r4PreparedRolesOf(h)
+	fixture := r4PreparedHistory(t, h, roles.Head)
 	if r4PreparedHistoryReadCases[name] {
-		roles := r4PreparedRolesOf(h)
 		bObs, hObs := r4PreparedNewObservation(roles.Base.Name), r4PreparedNewObservation(roles.Head.Name)
 		bObs.Window.Start, hObs.Window.Start = fixture.started, fixture.started
 		// A B process on the same database, without NATS so its outbox publishes nothing, makes
@@ -854,13 +890,31 @@ func r4PreparedHistorical(t *testing.T, h *identifierRefusalsHarness, name strin
 		// One as-of instant for both programs, after every stored write, so each as-of read names
 		// the same moment and its Dispatch-As-Of answer is comparable.
 		asOf := time.Now().UTC().Format(time.RFC3339Nano)
-		reader := r4PreparedStart(t, h, *roles.Base, r4PreparedStackOptions{Peer: head, NoNATS: true, Label: "history-b-" + name})
+		reader := r4PreparedStart(t, h, *roles.Base, r4PreparedStackOptions{Peer: fixture.reader, NoNATS: true, Label: "history-b-" + name})
 		r4PreparedHistoryReads(t, name, fixture, reader, bObs, asOf)
 		reader.stop(t)
-		r4PreparedHistoryReads(t, name, fixture, head, hObs, asOf)
+		r4PreparedHistoryReads(t, name, fixture, fixture.reader, hObs, asOf)
 		r4PreparedEvidence(t, []string{"D37"}, "historical/"+name+" read on B and H", fmt.Sprintf("answers=%d", len(hObs.Answers)))
 		r4PreparedCompare(t, "historical/"+name, nil, nil, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{})
 	}
+	hObs := r4PreparedNewObservation(roles.Head.Name)
+	hObs.Window.Start = fixture.started
+	r4PreparedHistoryCheck(t, name, fixture, hObs)
+	if r4PreparedHistoryPassThrough[name] {
+		baseFixture := r4PreparedHistory(t, h, *roles.Base)
+		bObs := r4PreparedNewObservation(roles.Base.Name)
+		bObs.Window.Start = baseFixture.started
+		r4PreparedHistoryCheck(t, name, baseFixture, bObs)
+		r4PreparedEvidence(t, []string{"D37"}, "historical/"+name+" written by a B reader and by H", fmt.Sprintf("tables=%d", len(hObs.Tables)))
+		r4PreparedCompare(t, "historical/"+name+"/writes", nil, nil, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{})
+	}
+}
+
+// r4PreparedHistoryCheck holds fixture's reader to B's stored bytes on name's surface, and adds to
+// obs what a surface that writes left: the envelopes published for each variant's comment, its
+// resumed attempt and receipt, and its anchor refresh event.
+func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistoryFixture, obs *r4Observation) {
+	head := fixture.reader
 	if name == "anchor-refresh" {
 		if edited := r4PreparedEditDocument(t, head, fixture.artifactID, map[string]any{
 			"op": "replace", "find": "brown", "with": "red",
@@ -964,7 +1018,7 @@ func r4PreparedHistorical(t *testing.T, h *identifierRefusalsHarness, name strin
 			if len(wantErrors) == 0 {
 				t.Fatalf("%s: B stored no diagnostic in a comment.delivery event", label)
 			}
-			r4PreparedPoll(t, label+": H's outbox publishing B's stored events", r4PreparedWait, func() (string, bool) {
+			r4PreparedPoll(t, label+": "+head.Role+" outbox publishing B's stored events", r4PreparedWait, func() (string, bool) {
 				published := map[string]bool{}
 				for _, envelope := range readStreamFrom(t, js, 0) {
 					if !strings.Contains(envelope.Payload, variant.commentID) {
@@ -982,9 +1036,10 @@ func r4PreparedHistorical(t *testing.T, h *identifierRefusalsHarness, name strin
 				}
 				return "", true
 			})
+			r4PreparedObservePublished(t, obs, "published|"+variant.name, head, 0, ".comment.delivery", variant.commentID)
 		case "resumed-copy":
 			var state, resolveError string
-			r4PreparedPoll(t, label+": H settling the owed unpinned attempt", r4PreparedWait, func() (string, bool) {
+			r4PreparedPoll(t, label+": "+head.Role+" settling the owed unpinned attempt", r4PreparedWait, func() (string, bool) {
 				err := head.Pool.QueryRow(context.Background(), `
 					select state, coalesce(resolve_error, '') from comment_deliveries
 					where comment_id = $1 and attempt = 1`, variant.resumeCommentID).Scan(&state, &resolveError)
@@ -999,10 +1054,16 @@ func r4PreparedHistorical(t *testing.T, h *identifierRefusalsHarness, name strin
 				select payload::text from events
 				where id > $1 and type = 'comment.delivery' and payload::text like '%' || $2 || '%'
 				order by id desc limit 1`, fixture.lastBEventID, variant.resumeCommentID).Scan(&payload); err != nil {
-				t.Fatalf("%s: H stored no resumed receipt: %v", label, err)
+				t.Fatalf("%s: %s stored no resumed receipt: %v", label, head.Role, err)
 			}
 			r4PreparedRequireSame(t, label+"/receipt", strings.Join(variant.storedResumeReceipt, "\n"),
 				strings.Join(r4PreparedFindStrings(payload, "error"), "\n"))
+			receipt, err := decodeStrictJSON(payload)
+			if err != nil {
+				t.Fatalf("%s: decode the resumed receipt: %v", label, err)
+			}
+			r4PreparedObserveRow(obs, "resumed|"+variant.name, "attempt=1", map[string]any{"state": state, "resolve_error": resolveError})
+			r4PreparedObserveRow(obs, "resumed-receipt|"+variant.name, "type=comment.delivery", map[string]any{"payload": receipt})
 		case "audit":
 			cmd := exec.Command(head.Input.DispatchBin, "delivery-audit", "trace", "--comment", variant.commentID)
 			cmd.Env = []string{"DATABASE_URL=" + head.DatabaseURL, "HOME=" + t.TempDir()}
@@ -1027,6 +1088,11 @@ func r4PreparedHistorical(t *testing.T, h *identifierRefusalsHarness, name strin
 			})
 			values := append(r4PreparedFindStrings(payload, "resolve_error"), r4PreparedFindStrings(payload, "error")...)
 			r4PreparedRequireHolds(t, label, values, variant.storedCommentError)
+			refreshed, err := decodeStrictJSON(payload)
+			if err != nil {
+				t.Fatalf("%s: decode the anchor refresh event: %v", label, err)
+			}
+			r4PreparedObserveRow(obs, "anchor-refreshed|"+variant.name, "type=comment.anchor_refreshed", map[string]any{"payload": refreshed})
 		}
 	}
 }

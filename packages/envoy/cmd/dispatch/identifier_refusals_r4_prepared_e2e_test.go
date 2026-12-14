@@ -260,9 +260,9 @@ func r4PreparedStreamHead(t *testing.T, s *r4PreparedStack) uint64 {
 }
 
 // r4PreparedObservePublished adds to obs, as table, every envelope Dispatch's outbox published to
-// the stream past head whose topic holds topicPart, keyed by the event id it carries, with the
-// event it carries decoded member by member.
-func r4PreparedObservePublished(t *testing.T, obs *r4Observation, table string, s *r4PreparedStack, head uint64, topicPart string) int {
+// the stream past head whose topic holds topicPart and whose payload holds payloadPart, keyed by
+// the event id it carries, with the event it carries decoded member by member.
+func r4PreparedObservePublished(t *testing.T, obs *r4Observation, table string, s *r4PreparedStack, head uint64, topicPart, payloadPart string) int {
 	t.Helper()
 	js, err := s.Probes.NATSConn.JetStream()
 	if err != nil {
@@ -270,7 +270,7 @@ func r4PreparedObservePublished(t *testing.T, obs *r4Observation, table string, 
 	}
 	published := 0
 	for _, message := range readStreamMessagesFrom(t, js, head) {
-		if message.item.Source != "dispatch" || !strings.Contains(message.item.Topic, topicPart) {
+		if message.item.Source != "dispatch" || !strings.Contains(message.item.Topic, topicPart) || !strings.Contains(message.item.Payload, payloadPart) {
 			continue
 		}
 		event, err := decodeStrictJSON([]byte(message.item.Payload))

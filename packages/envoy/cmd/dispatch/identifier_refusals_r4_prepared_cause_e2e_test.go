@@ -52,6 +52,16 @@ func init() {
 			},
 		})
 	}
+	for _, family := range []githubreads.Read{githubreads.ArchitectureImport, githubreads.CIReconcile, githubreads.WebhookRedelivery} {
+		registerR4Case(r4Case{
+			Name:  "cause/" + string(family) + "/shutdown",
+			PRow:  "P09",
+			DRows: []string{"D18", "D38"},
+			Run: func(t *testing.T, h *identifierRefusalsHarness) {
+				r4PreparedRunCauseShutdown(t, h, family)
+			},
+		})
+	}
 }
 
 type r4PreparedCauseBodyMode string
@@ -98,15 +108,36 @@ type r4PreparedCauseGitHub struct {
 	mu     sync.Mutex
 	mode   r4PreparedCauseBodyMode
 	raws   map[string]string
+	// block, when set, holds every request whose path begins with it until its sender gives it
+	// up, and signals blocked, so a case can stop a process while one loop's read is in flight.
+	block    string
+	blocked  chan struct{}
+	released chan struct{}
 }
 
 func r4PreparedNewCauseGitHub(t *testing.T, mode r4PreparedCauseBodyMode) *r4PreparedCauseGitHub {
 	t.Helper()
 	g := &r4PreparedCauseGitHub{
-		mode: mode,
-		raws: map[string]string{},
+		mode:     mode,
+		raws:     map[string]string{},
+		blocked:  make(chan struct{}, 1),
+		released: make(chan struct{}),
 	}
 	g.server = githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		block := g.block
+		g.mu.Unlock()
+		if block != "" && strings.HasPrefix(r.URL.Path, block) {
+			select {
+			case g.blocked <- struct{}{}:
+			default:
+			}
+			select {
+			case <-r.Context().Done():
+			case <-g.released:
+			}
+			return
+		}
 		target := "http://" + r.Host + r.URL.RequestURI()
 		prefix := r.Method + " " + githubapp.ShownBody(target) + ": status 503: "
 		g.mu.Lock()
@@ -118,7 +149,22 @@ func r4PreparedNewCauseGitHub(t *testing.T, mode r4PreparedCauseBodyMode) *r4Pre
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = io.WriteString(w, body)
 	}})
+	// A stopped process's connection can outlive it, and the server's close waits for every
+	// handler to return.
+	t.Cleanup(func() { close(g.released) })
 	return g
+}
+
+// setBlock sets the path prefix whose requests are held, "" for none, and forgets an earlier
+// signal.
+func (g *r4PreparedCauseGitHub) setBlock(prefix string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.block = prefix
+	select {
+	case <-g.blocked:
+	default:
+	}
 }
 
 func (g *r4PreparedCauseGitHub) setMode(mode r4PreparedCauseBodyMode) {
@@ -564,4 +610,101 @@ func r4PreparedRunCauseRetry(t *testing.T, h *identifierRefusalsHarness, kind st
 	var wToB r4ComparisonConfig
 	r4PreparedBindTableTimes(&wToB, wObs, "at", "last_reconcile_at")
 	r4PreparedCompare(t, "cause/delivery_reconcile/"+kind, wObs, nil, bObs, hObs, wToB, bToH)
+}
+
+// r4PreparedCauseReadPaths is the path of the first GitHub read each loop's pass sends.
+var r4PreparedCauseReadPaths = map[githubreads.Read]string{
+	githubreads.ArchitectureImport: "/repos/acme/r4arch/",
+	githubreads.CIReconcile:        "/repos/" + ciReconcileRepository + "/",
+	githubreads.WebhookRedelivery:  "/app/hook/deliveries",
+}
+
+// r4PreparedRunCauseShutdown stops a process while its loop's pass waits on a GitHub read. Each
+// loop records its attempt on the context the pass was handed, so a pass this process's shutdown
+// cut short records nothing (architecture/ticker.go syncAllLeased, cireconcile/pass.go Pass,
+// redeliver/sweep.go sweepAndReport): the attempt row stays the one an earlier failed pass left,
+// or absent where the cut pass is the first. A ci_reconcile head whose read failed is held back
+// from the next passes, so its cut pass is the first.
+func r4PreparedRunCauseShutdown(t *testing.T, h *identifierRefusalsHarness, family githubreads.Read) {
+	roles := r4PreparedRolesOf(h)
+	gh := r4PreparedNewCauseGitHub(t, r4PreparedCauseShortLoneCR)
+	key := "read=" + string(family)
+	run := func(role r4PreparedRole) *r4Observation {
+		obs := r4PreparedNewObservation(role.Name)
+		gh.setBlock("")
+		gh.setMode(r4PreparedCauseShortLoneCR)
+		stack := r4PreparedStart(t, h, role, r4PreparedStackOptions{
+			GitHubURL: gh.server.URL, Env: r4PreparedCauseEnv(t, family), Label: string(family) + "-shutdown",
+		})
+		defer stack.stop(t)
+		r4PreparedSeedCauseFamily(t, stack, family)
+		// The at-start import pass records its lease period served, which a restarted process's
+		// at-start pass would skip without reading GitHub.
+		restart := func() {
+			if family == githubreads.ArchitectureImport {
+				if _, err := stack.Pool.Exec(context.Background(), `delete from duty_passes where lease like 'architecture-import%'`); err != nil {
+					t.Fatalf("%s forget the served architecture-import period: %v", role.Name, err)
+				}
+			}
+			stack.restart(t, nil)
+		}
+		switch family {
+		case githubreads.ArchitectureImport:
+			restart()
+			r4PreparedAwaitCause(t, stack, gh, family, time.Time{})
+		case githubreads.WebhookRedelivery:
+			r4PreparedAwaitCause(t, stack, gh, family, time.Time{})
+		}
+		gh.setBlock(r4PreparedCauseReadPaths[family])
+		if family != githubreads.WebhookRedelivery {
+			restart()
+		}
+		select {
+		case <-gh.blocked:
+		case <-time.After(r4PreparedWait):
+			t.Fatalf("%s cause/%s/shutdown: the pass never sent its read", role.Name, family)
+		}
+		// One loop runs its passes one after another, so with this pass held the row holds what
+		// the passes before it recorded.
+		beforeAt, beforeSucceeded, beforeCause, beforeFound := r4PreparedReadCause(t, stack, string(family))
+		stack.Process.Terminate(t)
+		stack.Process.WaitExit(t, "stop "+role.Name+" during its "+string(family)+" read")
+		at, succeeded, cause, found := r4PreparedReadCause(t, stack, string(family))
+		if found != beforeFound || !at.Equal(beforeAt) || succeeded != beforeSucceeded || cause != beforeCause {
+			t.Errorf("%s cause/%s/shutdown: a pass this process's shutdown cut short recorded an attempt (found %t -> %t, at %s -> %s, succeeded %t -> %t)",
+				role.Name, family, beforeFound, found, beforeAt.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano), beforeSucceeded, succeeded)
+		}
+		if family != githubreads.CIReconcile && !found {
+			t.Errorf("%s cause/%s/shutdown: the failed pass before the cut one recorded no attempt", role.Name, family)
+		}
+		if found {
+			r4PreparedObserveRow(obs, "github_read_attempts", key, map[string]any{
+				"at": at.UTC().Format(time.RFC3339Nano), "succeeded": succeeded, "cause": r4PreparedUnclock(cause),
+			})
+		}
+		r4PreparedEvidence(t, []string{"D18", "D38"}, fmt.Sprintf("role=%s family=%s kind=shutdown attempt_found=%t", role.Name, family, found), "cause="+r4PreparedShape(cause))
+		return obs
+	}
+
+	var wObs, bObs *r4Observation
+	if roles.Warning != nil {
+		wObs = run(*roles.Warning)
+	}
+	if roles.Base != nil {
+		bObs = run(*roles.Base)
+	}
+	hObs := run(roles.Head)
+	var permitted []r4PermittedTransform
+	if bObs != nil {
+		for _, row := range bObs.Tables["github_read_attempts"] {
+			if cause, _ := row.Columns["cause"].(string); r4PreparedHoldsLoneCR(cause) {
+				permitted = append(permitted, r4PreparedLineFeedsAt("P09-cause", r4TableLocation("github_read_attempts", key, "cause")))
+			}
+		}
+	}
+	bToH := r4ComparisonConfig{Permitted: permitted}
+	r4PreparedBindTableTimes(&bToH, bObs, "at")
+	var wToB r4ComparisonConfig
+	r4PreparedBindTableTimes(&wToB, wObs, "at")
+	r4PreparedCompare(t, "cause/"+string(family)+"/shutdown", wObs, nil, bObs, hObs, wToB, bToH)
 }

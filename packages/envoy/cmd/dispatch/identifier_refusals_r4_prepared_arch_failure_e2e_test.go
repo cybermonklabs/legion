@@ -364,7 +364,10 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 			// afterwards whether they did.
 			time.Sleep(r4PreparedJoinMargin)
 			release()
+			// W's answers carry no write_recipients (compatibility list v1, WB-1), so they name no
+			// event; a program's answers that carry it must both name the one appended event.
 			named := map[string]bool{}
+			recipientAnswers := 0
 			for _, sent := range []struct {
 				name   string
 				answer chan r4PreparedSent
@@ -374,7 +377,10 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 					t.Fatalf("%s architecture-failure/shared-flight %s: %v", role.Name, sent.name, got.err)
 				}
 				r4PreparedObserveAnswer(obs, sent.name, http.MethodPost, got.answer, got.win)
-				recipients, _ := r4PreparedDecodeMember(got.answer.body, "write_recipients").(map[string]any)
+				recipients, ok := r4PreparedDecodeMember(got.answer.body, "write_recipients").(map[string]any)
+				if ok {
+					recipientAnswers++
+				}
 				ids, _ := recipients["event_ids"].([]any)
 				for _, id := range ids {
 					named[fmt.Sprint(id)] = true
@@ -395,8 +401,9 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 				appended = append(appended, id)
 			}
 			rows.Close()
-			if joined && (len(appended) != 1 || len(named) != 1 || !named[appended[0]]) {
-				t.Errorf("%s architecture-failure/shared-flight: the answers named %d event ids for %d appended sync_failed events", role.Name, len(named), len(appended))
+			if joined && (len(appended) != 1 || recipientAnswers > 0 && (recipientAnswers != 2 || len(named) != 1 || !named[appended[0]])) {
+				t.Errorf("%s architecture-failure/shared-flight: %d answers with write_recipients named %d event ids for %d appended sync_failed events",
+					role.Name, recipientAnswers, len(named), len(appended))
 			}
 		case "leased-loop":
 			if _, err := s.Pool.Exec(context.Background(), `delete from duty_passes where lease like 'architecture-import%'`); err != nil {
@@ -428,7 +435,7 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 		s.quiesce(t, role.Name+" after the failing sync")
 		r4PreparedObserveArchFailure(t, obs, s, lastEvent)
 		obs.Probes[r4PreparedInterestReads] = r4PreparedListenerCalls(s, "/v1/interests/") - interestsBefore
-		published := r4PreparedObservePublished(t, obs, "published", s, streamHead, ".architecture.")
+		published := r4PreparedObservePublished(t, obs, "published", s, streamHead, ".architecture.", "")
 		appended := 0
 		for _, row := range obs.Tables["events"] {
 			if strings.HasPrefix(fmt.Sprint(row.Columns["type"]), "architecture.") {
