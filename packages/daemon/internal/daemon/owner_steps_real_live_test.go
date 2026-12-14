@@ -174,6 +174,9 @@ func ownerStepsRealHost(t *testing.T, backend runtime.Backend) {
 			t.Fatalf("unsettled-CI control: tester was told %s", message.data)
 		}
 	}
+	if r.panes[r.token(claim.RoleTester)].requestsHolding("CI settled") != 0 {
+		t.Fatal("unsettled-CI control: the host sent CI settlement to the model before it happened")
+	}
 	r.note("control: unsettled CI left the wait standing and the tester unnotified for %s", liveSettle)
 	r.publishSettlementOf(r.number, r.head, 1, []string{"unit"}, nil)
 	var told bool
@@ -183,7 +186,8 @@ func ownerStepsRealHost(t *testing.T, backend runtime.Backend) {
 				told = true
 			}
 		}
-		return told && !standing() && slices.Contains(r.d.state().Admission.Active, r.key)
+		return told && r.panes[r.token(claim.RoleTester)].requestsHolding("CI settled") > 0 &&
+			!standing() && slices.Contains(r.d.state().Admission.Active, r.key)
 	})
 	if !time.Now().Before(wake) {
 		t.Fatal("the wait ended at or after its deadline")
