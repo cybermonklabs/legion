@@ -111,6 +111,10 @@ The Go rows `TestReadSyntaxKeepsReferenceLinkPlaces` and `TestReadSyntaxReadsLin
 It converts positions only for nodes the count visits, stops a text at the first byte that passes its budget, and builds no syntax copy for a refused read.
 The native parse guard and nesting refusals keep their own counts and precedence.
 `tests/element-budget.test.ts` holds the text walk to its refusal byte; `tests/element-stop.test.ts` holds the existing guard lines and weighted refusals.
+`src/element-stop.ts` rereads an inline stop's prefix for nesting only when both its open-run estimate and its upper bound on matchable marks can exceed the inline limit.
+The latter counts, for each delimiter kind, the lesser of what can open and what can close: characters for `*` and `_`, one per tilde run, plus label openers and one for an inline code span or address.
+Its last run also counts toward possible closers, since the end of a cut prefix can let that run close where the character after it did not.
+The per-kind refusal rows and the long-run rows in `tests/element-stop.test.ts` keep nesting before a stop refused, including three levels from each six-character attention run.
 
 `src/code-span-lines.ts` accepts a per-write preferred inline-code fence width so a source-preserving excerpt can keep its original fence.
 The handler accepts it only when it is a positive safe integer and no backtick run in the value has that width; otherwise it uses `fenceOf`.
