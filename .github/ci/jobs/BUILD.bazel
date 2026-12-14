@@ -6,7 +6,7 @@ load("//bazel/sh:defs.bzl", "job_steps_test")
 # request that source unit whole before measured placement.
 # Native callers retain the same declarations without attaching prepared targets to execution.
 # Each data list holds local actions, scripts, their imported modules and their own file reads.
-# Each bazel-test caller declares its own workflow here for the runtime identity it hashes.
+# Each bazel-test caller declares its own workflow here, so an edit to it reaches its _steps target.
 # The test (bazel/sh/job-steps.sh) checks each file: an action parses and names files that exist,
 # a shell script passes bash -n, and a Python script compiles.
 #
@@ -1049,6 +1049,7 @@ job_steps_test(
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-envoy-smoke.yaml",
         "//.github/scripts:disk_watch.py",
+        "//.github/scripts:image-input-tag.sh",
         "//.github/scripts:repo-paths.sh",
         "//packages/envoy:docker/Dockerfile",
         "//packages/envoy:go.mod",
@@ -1135,6 +1136,7 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-merge-window-image.yaml",
+        "//.github/scripts:image-input-tag.sh",
     ],
 )
 
