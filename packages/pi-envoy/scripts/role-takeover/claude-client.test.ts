@@ -1,8 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { dirname, join } from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { processRunning } from "@legion/test-fixtures/process-end";
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -35,14 +36,17 @@ const scratch = temporaryDirectories("claude-client", {
     socketPathRefusal(join(root, "claude-client-XXXXXX", "inbox"))
   ),
 });
+// The MCP peer runs in the state directory and waits on its gate with fs.watch there, and Bun's
+// fs.watch, like its module loader, reads a `\` in a path as a separator: so only the state
+// directory goes under the root Bun loads modules from.
+const states = temporaryDirectories("claude-client-state", { root: bunModuleRoot() });
 
 function start(
   replies: readonly unknown[],
   options: { readonly startupStage?: "transport-initialized"; readonly inbox?: boolean } = {}
 ) {
   const directory = scratch();
-  const state = join(directory, "state");
-  mkdirSync(state);
+  const state = states();
   const inbox = join(directory, "inbox");
   writeFileSync(join(state, "replies.json"), JSON.stringify(replies));
   const child = Bun.spawn(

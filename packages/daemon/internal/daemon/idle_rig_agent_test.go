@@ -40,7 +40,7 @@ import (
 const idleRigURLVariable = "LEGION_IDLE_RIG_URL"
 
 // idleRigDeadlineVariable names, in the same environment, the moment a role process's requests to
-// the daemon's API end (postDaemon), in RFC 3339 with nanoseconds: idleRigRequestSpare before the
+// the daemon's API end (postDaemon), in RFC 3339 with nanoseconds: replySpare before the
 // test binary's deadline. The rig's own requests end at that moment, and when the test binary's
 // -timeout is more than 60 s, that is after every wait of the rig has given up. The process
 // re-enters the test binary with -test.timeout=0, so it has no deadline of its own to read that
