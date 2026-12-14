@@ -1232,7 +1232,7 @@ legion state --config legion.yaml --json | jq '.wakesWaiting'
 
 `legion state` prints the same as a `wakes waiting:` line, and prints no such line when nothing
 waits.
-Each entry names the `claim`, its `issue` and `role`, the `kind` of wake (`launch`, a role process about to start, including an idle stale session's relaunch with its next task; `plugin-refresh`, the stale-plugin lane's relaunch at a turn's end; `catch-up`, the notice a start writes to an architect that is already running) and `dueAt`, the pacing's estimate, at the read, of the moment it lets that wake out, as the queues stand.
+Each entry names the `claim`, its `issue` and `role`, the `kind` of wake (`launch`, a role process about to start, including an idle stale session's relaunch with its next task; `plugin-refresh`, the stale-plugin lane's relaunch of a session registered and not yet ready, or of a session at its turn's end; `catch-up`, the notice a start writes to an architect that is already running) and `dueAt`, the pacing's estimate, at the read, of the moment it lets that wake out, as the queues stand.
 The pacing's estimate counts each turn ahead at the pace the daemon really keeps, the
 interval plus the mean of the jitter, so a wake that nothing passes runs close to its `dueAt`; the
 jitter spreads a

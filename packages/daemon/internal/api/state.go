@@ -80,8 +80,8 @@ type State struct {
 	// the lane has nothing left (contract 73).
 	//
 	// It is what `wakesWaiting` alone cannot say: a stale claim whose relaunch waits for its
-	// turn's end, or for a later sweep, holds no wake there, so the wakes waiting are what the
-	// lane has raised, never what it has left.
+	// turn's end, or for a later sweep, holds no wake there. A claim registered and not yet ready
+	// whose relaunch waits in the pacing is in both: it stays registered until that launch runs.
 	//
 	// A daemon that can relaunch onto no plugin at all is in the count like any other: the
 	// number stands at what that lane cannot act on, beside the Error line such a daemon writes

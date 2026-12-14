@@ -469,10 +469,11 @@ function retiredClaimRefusal(error: unknown): boolean {
  * success `LegionDaemonContractError` names, and the non-success `LegionDaemonApiError` that is
  * not the daemon's refusal shape): this build's contract and the one the daemon stated. A process
  * whose contract differs from the daemon's, above it or below it, is replaced. The daemon
- * relaunches its managed Oh My Pi controller onto its own plugin at once. For other Oh My Pi
- * roles, a turn that began before this daemon started or carries a confirmed task is kept until
- * its end, when the role is relaunched. An idle role moves with its next task (`refreshPlugin`
- * and `sendPending` in the daemon's `internal/supervise/`). A Claude Code role in a pod installs
+ * relaunches its managed Oh My Pi controller, and an Oh My Pi role registered and not yet ready,
+ * onto its own plugin at once. For other Oh My Pi roles, a turn that began before this daemon
+ * started or carries a confirmed task is kept until its end, when the role is relaunched. An idle
+ * role moves with its next task (`refreshPlugin` and `sendPending` in the daemon's
+ * `internal/supervise/`). A Claude Code role in a pod installs
  * no plugin (`NoPluginInstall`): its plugin is its image's own claude-envoy, so a pod update
  * round or the pod after its idle release replaces it. A process below the daemon waits for that
  * replacement. A process above it is told that the daemon is older and nothing of a cure: an

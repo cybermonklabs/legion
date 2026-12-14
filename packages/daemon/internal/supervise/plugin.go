@@ -107,13 +107,13 @@ func (m *Machine) holdStaleRelaunch(trigger string) {
 
 // relaunchStale replaces the claim's process now, onto this daemon's plugin: the one act of the
 // stale-plugin lane, for a claim no turn is running on. Its callers are refreshPlugin, for the
-// controller and for a claim whose turn has just ended; relaunchForStaleTask, for an idle or ready
-// claim a task is waiting for; and staleRegistration, whose own registration is refused in the
-// same decision. trigger names what found the claim ("boot", "sweep", "task", "registration"), for
-// the line it logs.
+// controller, for a claim registered and not yet ready and for a claim whose turn has just ended;
+// relaunchForStaleTask, for an idle or ready claim a task is waiting for; and staleRegistration,
+// whose own registration is refused in the same decision. trigger names what found the claim
+// ("boot", "sweep", "task", "registration"), for the line it logs.
 //
-// kind is the wake kind the launch waits under: WakePluginRefresh for the lane's turn-end and
-// controller relaunches, and WakeLaunch for the relaunch of a task or a registration, which is
+// kind is the wake kind the launch waits under: WakePluginRefresh for the lane's own relaunches,
+// refreshPlugin's, and WakeLaunch for the relaunch of a task or a registration, which is
 // one claim's own launch. It is carried on the relaunch's intent rather than passed down the
 // launch path, because the launch path is every launch's (relaunchMarked, markPluginRelaunch,
 // reserveWake).
@@ -364,7 +364,7 @@ func relaunchForStaleTask(m *Machine, ctx context.Context, ev Event) error {
 // refreshOverturned is the fact a stale-plugin relaunch was raised for, read again at its wake's
 // own turn: a relaunch the pacing holds can wait tens of minutes, and what made the claim stale
 // can be gone by then. It reads every wake that carries a stale-plugin relaunch (wake.pluginMark):
-// the turn-end relaunch, a task's and a registration's. Two things end it. The claim's recorded
+// the lane's own, a task's and a registration's. Two things end it. The claim's recorded
 // plugin contract is this daemon's: a registration landed inside the wait, so there is nothing
 // left to replace. Or the claim has started a turn: a relaunch now would cut it. That claim keeps
 // its turn and moves to the current plugin at its next task, or, with a task pending, when that
@@ -451,8 +451,8 @@ func (m *Machine) refreshOverturned() bool {
 // launch this registration must not raise a second one over.
 //
 // The relaunch this path raises keeps the launch kind, as a task's does (relaunchForStaleTask),
-// where the lane's turn-end and controller relaunches carry one of their own (WakePluginRefresh,
-// refreshPlugin): it is this claim's own launch, answering the registration in front of it. The
+// where the lane's own relaunches carry one of their own (WakePluginRefresh, refreshPlugin): it
+// is this claim's own launch, answering the registration in front of it. The
 // charged path beside it raises no stale-plugin intent at all, so its launch takes the kind every
 // launch takes (relaunchAfterFailure, launchAfter). Both let the stale process go as one that ran
 // an older plugin (endStalePlugin), which is what their launch records of what it ended.

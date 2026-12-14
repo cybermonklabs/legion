@@ -858,8 +858,9 @@ const legionHeldOutboxRow = z.object({
  * moves it later. The kinds are the daemon's three paced lanes: `launch`, a role process it is
  * about to start, the relaunch a task or a registration raises for a claim on another plugin
  * contract among them, and `plugin-refresh`, the stale-plugin lane's relaunch of a process whose
- * plugin speaks another contract than the daemon's, raised for the daemon-managed controller at
- * once and for a claim in a turn at that turn's end (contract 73, entry 20261212205340), both
+ * plugin speaks another contract than the daemon's, raised for the daemon-managed controller and
+ * a claim registered and not yet ready at once and for a claim in a turn at that turn's end
+ * (contract 73, entry 20261212205340), both
  * held in the claim's machine and lost with a restart, which raises the wave again through its own
  * paths; and `catch-up`, the notice a start writes to an architect already running in place of a
  * launch, whose outbox row stands held while its place waits in the queue. A launch the daemon
@@ -2055,8 +2056,9 @@ const legionPaused = z.object({
  * a turn that began before the daemon started or that carries a confirmed task, each relaunched at
  * that turn's end. An idle or ready claim on another contract is not counted, since the daemon's
  * next task to it relaunches it, and its calls are served until then (entry 20261212205340). It is
- * what `wakesWaiting` cannot say: a relaunch held for a turn's end holds no wake there, so the
- * waiting wakes are what the lane has raised and this is what it has left. It is optional for the
+ * what `wakesWaiting` cannot say: a relaunch held for a turn's end holds no wake there. A claim
+ * registered and not yet ready whose relaunch waits in the pacing is in both, since it stays
+ * registered until that launch runs. It is optional for the
  * same reason `wakesWaiting` is and no other: the route strips it
  * for a caller below 73, read the same way, since a reader before 73 refuses the key when it is 0
  * as surely as when it names a number (`api.stateFor`, `withoutClaimsToRefresh`). A caller that

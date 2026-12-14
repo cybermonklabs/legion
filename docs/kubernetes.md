@@ -3127,7 +3127,7 @@ The record is keyed by the pod's uid, so it says nothing of a role recorded in a
 
 A route change the plugin calls adds a contract entry (`CONTRIBUTING.md`), so the release that carries it speaks a new contract number.
 The daemon brings that contract in place without replacing an issue pod or requiring a runbook step ("Contract discipline" below).
-At its first boot on the new contract it relaunches only its managed controller at once.
+At its first boot on the new contract it relaunches its managed controller and a worker registered and not yet ready at once.
 A worker in a turn keeps that turn: one whose turn began before the boot or works a task is relaunched when that turn ends.
 Every other worker moves to the current plugin with the next task the daemon hands it, and that task reaches the new process in the same prompt as the record of the relaunch.
 Each relaunch asks the claim nothing and uses the moved-address relaunch path, logging `supervise: the process speaks another plugin contract; relaunching it onto the current plugin` once per claim, and keeps an issue pod and its disk.
@@ -3763,7 +3763,7 @@ A claim whose recorded contract differs from the daemon's own, or is unrecorded,
 The daemon serves a ready, idle or working stale claim's calls until that relaunch, except its registration, which raises the relaunch at once and is refused (below).
 
 The lane asks its worker nothing and opens no round (`refreshPlugin` in `packages/daemon/internal/supervise/plugin.go`).
-At a new contract the daemon relaunches its managed controller at once, a session in a turn when that turn ends, and an idle session with the next task the daemon hands it.
+At a new contract the daemon relaunches its managed controller and a claim registered and not yet ready at once, a session in a turn when that turn ends, and an idle session with the next task the daemon hands it.
 The boot pass and each orphan sweep post only the managed controller, a claim registered and not yet ready, and a claim in a turn that began before this daemon process started or carries a confirmed task (`refreshStalePlugins` in `packages/daemon/internal/daemon/daemon.go`, `RelaunchesWithoutATask` in `internal/supervise/`).
 A registered claim is relaunched at once: the daemon refuses its ready, and no task reaches a claim before it is ready.
 A turn a message or a catch-up starts after the daemon's start raises no relaunch, and that claim moves with its next task.
@@ -3851,7 +3851,7 @@ Under `runtime: tmux` a relaunch is always possible regardless:
 the pane resumes on the host's own `pi-legion`, which the boot gate already holds to the daemon's contract, so there is no install to source a pair for.
 A Claude Code pane is exempt from nothing there:
 its plugin is the built `packages/claude-envoy` that `LEGION_CLAUDE_PLUGIN_DIR` names, whose MCP configuration and plugin argument every launch writes afresh, so a relaunch rereads that directory and brings the worker up on whatever it holds now, exactly as an Oh My Pi pane comes back on the plugin installed on the daemon's host.
-Such a pane follows the same rule as any other pane: the daemon-managed controller at once, a session in a turn when that turn ends, and an idle session with its next task.
+Such a pane follows the same rule as any other pane: the daemon-managed controller and a session registered and not yet ready at once, a session in a turn when that turn ends, and an idle session with its next task.
 
 A stale caller's registration is refused 409 with `pi-legion speaks daemon API contract <got>; this daemon requires <want>: the daemon relaunches this process onto the current plugin now; a session on another plugin contract that does not register again is served until the daemon's next task to it, which relaunches it` (or, when it registered no contract at all, `pi-legion registered no daemon API contract; this daemon requires <want>: …`).
 A ready, idle or working stale claim's other calls are served as a current claim's are, including while its task's relaunch waits in the pacing.

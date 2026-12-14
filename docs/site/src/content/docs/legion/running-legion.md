@@ -2230,8 +2230,8 @@ Closing the terminal leaves the project without one, and the daemon logs
 
   The `wakes waiting` line appears only while the daemon's pacing is holding a wake (`worker_wakes_per_minute`, above).
   With no rate set, no wake waits in the pacing and the line is absent.
-  It lists how many wait and each by claim token with its kind: `launch`, a role process about to start, including an idle stale session's relaunch with its next task; `plugin-refresh`, the stale-plugin lane's relaunch at a turn's end; `catch-up`, the notice a start writes to an architect that is already running.
-  At a new plugin contract the daemon relaunches its managed controller at once, a session in a turn when that turn ends, and an idle session with its next task.
+  It lists how many wait and each by claim token with its kind: `launch`, a role process about to start, including an idle stale session's relaunch with its next task; `plugin-refresh`, the stale-plugin lane's relaunch of a session registered and not yet ready, or of a session at its turn's end; `catch-up`, the notice a start writes to an architect that is already running.
+  At a new plugin contract the daemon relaunches its managed controller and a session registered and not yet ready at once, a session in a turn when that turn ends, and an idle session with its next task.
   The controller is exempt from the pacing.
   The line gives the pacing's estimate, at the read, of the moment it lets that wake out, by its place in the queues (`wakes waiting: 2 — legion-widgets-widgets-12-implementer launch due 2026-10-03T09:13:08Z; …`).
   A waiting wake holds a place and no moment of its own.

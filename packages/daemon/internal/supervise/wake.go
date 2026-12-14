@@ -39,8 +39,9 @@ import (
 // wakes waiting do not list (WakeLaunchHeld).
 //
 // Two of the three start a role process and are held in the claim's own machine: the launch every
-// other decision of this package raises, and the stale-plugin lane's turn-end and controller
-// relaunch. An idle stale claim's next task raises a relaunch under launch, not plugin-refresh.
+// other decision of this package raises, and the stale-plugin lane's relaunch of the controller,
+// of a claim registered and not yet ready, and of a claim at its turn's end. An idle stale claim's
+// next task raises a relaunch under launch, not plugin-refresh.
 // The kinds let a reader distinguish those launches, not decide whether they start a process:
 // that question asks StartsProcess, which both answer. A kind is written
 // into the view a reader of every claim takes and into the lines the machine writes of a wake
@@ -60,18 +61,19 @@ type WakeKind string
 const (
 	// WakeLaunch is a role process this package starts: the launch a spawn, a resume, a retry or
 	// a relaunch raises, which lets the claim's previous process go at its turn (launchNow,
-	// wakeNow). Every launch carries it but one, the turn-end and controller relaunch of the
-	// stale-plugin lane (WakePluginRefresh). The relaunch a stale registration raises keeps this
-	// kind, and so does the one a task raises for a claim whose plugin is stale: each is one
-	// claim's own launch, answering the registration or the task in front of it, rather than the
-	// lane's work through a whole fleet (staleRegistration, relaunchForStaleTask, relaunchStale).
+	// wakeNow). Every launch carries it but one, the stale-plugin lane's own relaunch
+	// (WakePluginRefresh). The relaunch a stale registration raises keeps this kind, and so does
+	// the one a task raises for a claim whose plugin is stale: each is one claim's own launch,
+	// answering the registration or the task in front of it, rather than the lane's work through
+	// a whole fleet (staleRegistration, relaunchForStaleTask, relaunchStale).
 	WakeLaunch WakeKind = "launch"
 	// WakePluginRefresh is the stale-plugin lane's relaunch onto this daemon's plugin
-	// (refreshPlugin, relaunchStale): the daemon-managed controller at once, or a claim at the
-	// end of a turn the lane held a relaunch for. An idle stale claim moves with its next task
-	// under WakeLaunch instead. Each relaunch takes one wake, paced only where a rate is set;
-	// the controller is exempt. It starts a process as WakeLaunch does (StartsProcess), and its
-	// distinct kind lets an operator reading GET /legion/v1/state identify the lane's work.
+	// (refreshPlugin, relaunchStale): the daemon-managed controller and a claim registered and not
+	// yet ready at once, or a claim at the end of a turn the lane held a relaunch for. An idle
+	// stale claim moves with its next task under WakeLaunch instead. Each relaunch takes one wake,
+	// paced only where a rate is set; the controller is exempt. It starts a process as WakeLaunch
+	// does (StartsProcess), and its distinct kind lets an operator reading GET /legion/v1/state
+	// identify the lane's work.
 	WakePluginRefresh WakeKind = "plugin-refresh"
 	// WakeCatchUp is the notice a start row writes to an architect already running in place of a
 	// launch, which waits on its own durable row rather than in a machine and is run by the
@@ -679,8 +681,8 @@ func wakeNow(m *Machine, ctx context.Context, _ Event) error {
 // whatever relaunch last did run, and the next registration of this same process is read against
 // that one (staleRegistration).
 //
-// A wake that carries a stale-plugin relaunch (wake.pluginMark: the turn-end relaunch, a task's or
-// a registration's) reads its claim once more before either step, which is the only order in
+// A wake that carries a stale-plugin relaunch (wake.pluginMark: the lane's own, a task's or a
+// registration's) reads its claim once more before either step, which is the only order in
 // which the claim still holds what those two steps would spend: a claim that is no longer stale,
 // or that has started a turn since, is relaunched by this wake not at all (refreshOverturned).
 // Such a claim keeps its turn and the task that turn is working, and is left watched exactly as
