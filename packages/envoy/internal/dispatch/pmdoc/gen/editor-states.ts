@@ -225,14 +225,14 @@ for (const [name, seed] of [
   add(`X deleted (Backspace) from ${name}`, seed, deleted(["X"]));
 
 // An item's empty first paragraph, or one of hard breaks alone, before a paragraph that holds
-// words: a plain item, an emptied task and an emptied checked task, under each marker, at the top
-// level and in a quote; a sub-item, the first item of a sublist under an emptied item or right
-// after a table, a first paragraph of hard or soft line breaks alone, and a leading run of two or
-// three empty paragraphs or of two paragraphs of hard breaks alone before the words; each tight and
-// spread. The names are those writers_keep_tree_test.go gives the same trees.
-// Each opening - an empty first paragraph, one of hard breaks alone, or two empty paragraphs - runs
-// over every kind, marker and place; the openings other than the first, in a plain item under `-`
-// at the top level, and two empty paragraphs in a checked task there, are states of their own below.
+// words: a sub-item, the first item of a sublist under an emptied item or right after a table, a
+// first paragraph of soft line breaks, and a leading run of three empty paragraphs or of two
+// paragraphs of hard breaks alone before the words; each tight and spread. The names are those
+// writers_keep_tree_test.go gives the same trees.
+// Each opening - an empty first paragraph, one of hard breaks alone, or two empty paragraphs - in a
+// plain item, an emptied task and an emptied checked task, under each marker, at the top level and
+// in a quote, tight and spread: the whole product, each state named by those five coordinates
+// (classProduct, below).
 const openings: readonly (readonly [string, number, (tight: boolean) => Edit])[] = [
   ["", 1, (tight) => deleted(["X"], tight)],
   [
@@ -260,12 +260,9 @@ for (const [opening, paragraphs, edit] of openings) {
     ] as const) {
       let taskSeed = seed.replace("X", `${box}X`);
       if (paragraphs === 2) taskSeed = taskSeed.replace("After", `Y\n\n${indent}After`);
-      const ownState =
-        opening !== "" && marker === "`-`" && (box === "" || (paragraphs === 2 && box === "[x] "));
       for (const tight of [true, false]) {
         const name = `an empty first paragraph before After: ${opening}${kind} under ${marker}`;
-        if (!ownState)
-          add(`${name}, top level, ${tight ? "tight" : "spread"}`, taskSeed, edit(tight));
+        add(`${name}, top level, ${tight ? "tight" : "spread"}`, taskSeed, edit(tight));
         add(`${name}, in a quote, ${tight ? "tight" : "spread"}`, quote(taskSeed), edit(tight));
       }
     }
@@ -276,14 +273,10 @@ for (const tight of [true, false]) {
   for (const [where, seed, words] of [
     ["a sub-item under words", "- P\n  - X\n\n    After\n", ["X"]],
     ["the first item of a sublist under an emptied item", "- X\n  - Y\n\n    After\n", ["X", "Y"]],
-    ["two empty paragraphs", "- X\n\n  Y\n\n  After\n", ["X", "Y"]],
     ["three empty paragraphs", "- X\n\n  Y\n\n  Z\n\n  After\n", ["X", "Y", "Z"]],
-    ["an emptied checked task's two empty paragraphs", "- [x] X\n\n  Y\n\n  After\n", ["X", "Y"]],
   ] as const)
     add(`an empty first paragraph before After: ${where}, ${spread}`, seed, deleted(words, tight));
   for (const [name, breaks, soft] of [
-    ["one hard break", 1, undefined],
-    ["two hard breaks", 2, undefined],
     ["one soft line break", 1, "first"],
     ["a hard break and a soft line break", 2, "last"],
   ] as const)
@@ -1177,6 +1170,30 @@ for (const marker of ["-", "*", "1."]) {
 
 /** Every editor state, in the order above: the named ones, then the grid. */
 export const editorStates: readonly EditorState[] = states;
+
+/** The class's product, which the writer record and writers_keep_tree_test.go hold too: an item
+ *  that opens with a paragraph of one hard break alone or with two empty paragraphs before After,
+ *  as a plain item, an emptied task and an emptied checked task, under each marker, at the top
+ *  level and in a quote, tight and spread. Generating fixtures and comparing writers both read
+ *  these states, so neither runs while one of the 72 is missing. */
+const classProduct = [
+  "a first paragraph of one hard break alone, ",
+  "two empty paragraphs, ",
+].flatMap((opening) =>
+  ["a plain item", "an emptied task", "an emptied checked task"].flatMap((kind) =>
+    ["`-`", "`*` right after a `-` list", "`1.`"].flatMap((marker) =>
+      ["top level", "in a quote"].flatMap((place) =>
+        ["tight", "spread"].map(
+          (spread) =>
+            `an empty first paragraph before After: ${opening}${kind} under ${marker}, ${place}, ${spread}`
+        )
+      )
+    )
+  )
+);
+const missing = classProduct.filter((name) => !states.some((state) => state.name === name));
+if (missing.length > 0)
+  throw new Error(`editor-states.ts: the class's product misses ${missing.join("; ")}`);
 
 /** The position of the first `word` in `doc`. */
 function wordPosition(doc: ProseNode, word: string): number {

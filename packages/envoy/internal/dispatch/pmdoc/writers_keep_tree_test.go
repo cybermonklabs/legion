@@ -210,6 +210,32 @@ func TestBothWritersKeepTheEditorsTreeForBothReaders(t *testing.T) {
 	}
 }
 
+// The rows hold the class's whole product, which the writer record and gen/editor-states.ts hold
+// too: an item that opens with a paragraph of one hard break alone or with two empty paragraphs
+// before After, as a plain item, an emptied task and an emptied checked task, under each marker,
+// at the top level and in a quote, tight and spread, each row named by those five coordinates.
+func TestTheClassProductIsWrittenOut(t *testing.T) {
+	t.Parallel()
+	names := map[string]bool{}
+	for _, row := range writerTreeRows(t) {
+		names[row.name] = true
+	}
+	for _, opening := range []string{"a first paragraph of one hard break alone, ", "two empty paragraphs, "} {
+		for _, kind := range []string{"a plain item", "an emptied task", "an emptied checked task"} {
+			for _, marker := range []string{"`-`", "`*` right after a `-` list", "`1.`"} {
+				for _, place := range []string{"top level", "in a quote"} {
+					for _, spread := range []string{"tight", "spread"} {
+						name := "an empty first paragraph before After: " + opening + kind + " under " + marker + ", " + place + ", " + spread
+						if !names[name] {
+							t.Errorf("no row is named %q", name)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
 // Go's Render writes each row of TestBothWritersKeepTheEditorsTreeForBothReaders whose tree holds
 // an item of the class as the bytes the row gives, where it gives them, which Go's write validation
 // takes and reads back as the row's tree, a task with its checked state among them, and which Go
@@ -829,11 +855,14 @@ func ancestorSpreadRows(t *testing.T) []writerTreeRow {
 // writer that leaves an item of the class out of its rule still meets the second writing's
 // assertion.
 func holdsEmptyFirstParagraphBeforeAParagraph(node *Node) bool {
-	if node.Type == "list_item" && len(node.Children) > 1 && node.Children[0].Type == "paragraph" && node.Children[1].Type == "paragraph" &&
-		!slices.ContainsFunc(node.Children[0].Children, func(child *Node) bool { return child.Type != "hardbreak" }) {
-		return true
-	}
-	return slices.ContainsFunc(node.Children, holdsEmptyFirstParagraphBeforeAParagraph)
+	return opensTheClass(node) || slices.ContainsFunc(node.Children, holdsEmptyFirstParagraphBeforeAParagraph)
+}
+
+// opensTheClass reports whether node itself is a list item of the class: its first child a
+// paragraph that holds nothing but hard breaks, if anything, and its second a paragraph.
+func opensTheClass(node *Node) bool {
+	return node.Type == "list_item" && len(node.Children) > 1 && node.Children[0].Type == "paragraph" && node.Children[1].Type == "paragraph" &&
+		!slices.ContainsFunc(node.Children[0].Children, func(child *Node) bool { return child.Type != "hardbreak" })
 }
 
 // itemHoldingBlockAfterContainer is the first list item at or under node, in document order, that
@@ -911,7 +940,7 @@ func asMarkdownHoldsIt(doc *Node) *Node {
 	// block's text, so both writers write such a task, its first paragraph empty once its final run of
 	// hard breaks is taken off, as a plain item. Before a paragraph the empty paragraph is written as
 	// `[]()`, which the box stands before, and both readers read the task back.
-	if opensEmpty && (len(children) < 2 || children[1].Type != "paragraph") {
+	if opensEmpty && !opensTheClass(&copied) {
 		copied.Attrs = doc.Attrs.WithoutTaskChecked()
 	}
 	return &copied
@@ -1441,9 +1470,8 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 	}, "- [x] X\n\n  y\n", deleting("X"))
 	// Each opening of the class - an empty first paragraph, one of hard breaks alone, which R4 reads
 	// back as an empty one, or two empty paragraphs - in a plain item, an emptied task and an emptied
-	// checked task, under each marker, at the top level and in a quote. The openings other than the
-	// first, in a plain item under `-` at the top level, and two empty paragraphs in a checked task
-	// there, are the rows of their own below.
+	// checked task, under each marker, at the top level and in a quote, tight and spread: the whole
+	// product, each tree named by those five coordinates (TestTheClassProductIsWrittenOut).
 	for _, opening := range []struct {
 		name string
 		// paragraphs is how many paragraphs open the item; each is written as a word the edits delete
@@ -1479,12 +1507,9 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 					seed = strings.Replace(seed, "After", "Y\n\n"+marker.indent+"After", 1)
 					item = taskItem(kind.checked, paragraph(""), paragraph(""), paragraph("After"))
 				}
-				ownRow := opening.name != "" && marker.name == "`-`" && (kind.checked == nil || opening.paragraphs == 2 && kind.checked == true)
 				for _, tight := range []bool{true, false} {
 					name := opening.name + kind.name + " under " + marker.name
-					if !ownRow {
-						addClass(name+", top level", docOf(marker.blocks(item)...), seed, tight, opening.edits...)
-					}
+					addClass(name+", top level", docOf(marker.blocks(item)...), seed, tight, opening.edits...)
 					addClass(name+", in a quote", docOf(&Node{Type: "blockquote", Children: marker.blocks(item)}), quoted(seed), tight, opening.edits...)
 				}
 			}
@@ -1495,29 +1520,23 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 			"- P\n  - X\n\n    After\n", tight, deleting("X"))
 		addClass("the first item of a sublist under an emptied item", docOf(bulletList(false, listItem(false, paragraph(""), bulletList(false, emptyThenAfter())))),
 			"- X\n  - Y\n\n    After\n", tight, deleting("X"), deleting("Y"))
-		// R4: a paragraph that holds only hard breaks is written the way each writer writes an empty
-		// one, so this first paragraph is of the class too.
+		// R4: a paragraph that holds only line breaks, a soft one among them, is written the way each
+		// writer writes an empty one, so this first paragraph is of the class too.
 		for _, breaks := range []struct {
 			name  string
 			count int
 			soft  softBreak
 		}{
-			{"one hard break", 1, noSoftBreak},
-			{"two hard breaks", 2, noSoftBreak},
 			{"one soft line break", 1, softFirst},
 			{"a hard break and a soft line break", 2, softLast},
 		} {
 			addClass("a first paragraph of "+breaks.name+" alone", docOf(bulletList(false, emptyThenAfter())),
 				"- X\n\n  After\n", tight, insertingBreaks("X", breaks.count, true, breaks.soft))
 		}
-		addClass("two empty paragraphs", docOf(bulletList(false, listItem(false, paragraph(""), paragraph(""), paragraph("After")))),
-			"- X\n\n  Y\n\n  After\n", tight, deleting("X"), deleting("Y"))
 		addClass("three empty paragraphs", docOf(bulletList(false, listItem(false, paragraph(""), paragraph(""), paragraph(""), paragraph("After")))),
 			"- X\n\n  Y\n\n  Z\n\n  After\n", tight, deleting("X"), deleting("Y"), deleting("Z"))
 		addClass("a paragraph of one hard break and one of two", docOf(bulletList(false, listItem(false, paragraph(""), paragraph(""), paragraph("After")))),
 			"- X\n\n  Y\n\n  After\n", tight, insertingBreaks("X", 1, true, noSoftBreak), insertingBreaks("Y", 2, true, noSoftBreak))
-		addClass("an emptied checked task's two empty paragraphs", docOf(bulletList(false, taskItem(true, paragraph(""), paragraph(""), paragraph("After")))),
-			"- [x] X\n\n  Y\n\n  After\n", tight, deleting("X"), deleting("Y"))
 	}
 	table := &Node{Type: "table", Children: []*Node{
 		{Type: "table_header_row", Children: []*Node{{Type: "table_header", Children: []*Node{paragraph("a")}}}},
@@ -2316,17 +2335,17 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		"an italic space after Zed":                                                                                   {"Ze&#100;*&#32;*\n", "Ze&#x64;*&#x20;*\n"},
 		"a strikethrough space between Zed and More":                                                                  {"Ze&#100;~~&#32;~~&#77;ore\n", "Ze&#x64;~~&#x20;~~&#x4D;ore\n"},
 		"a bold space alone": {"**&#32;**\n", "**&#x20;**\n"},
-		emptyFirst + "a plain item under `-`, top level, tight":              {"- []()\n\n  After\n", "* []()\n\n  After\n"},
-		emptyFirst + "a plain item under `-`, in a quote, tight":             {"> - []()\n>\n>   After\n", "> * []()\n>\n>   After\n"},
-		emptyFirst + "a plain item under `1.`, top level, tight":             {"1. []()\n\n   After\n", "1. []()\n\n   After\n"},
-		emptyFirst + "an emptied task under `-`, top level, tight":           {"- [ ] []()\n\n  After\n", "* [ ] []()\n\n  After\n"},
-		emptyFirst + "an emptied checked task under `-`, top level, tight":   {"- [x] []()\n\n  After\n", "* [x] []()\n\n  After\n"},
-		emptyFirst + "an emptied checked task under `-`, in a quote, tight":  {"> - [x] []()\n>\n>   After\n", "> * [x] []()\n>\n>   After\n"},
-		emptyFirst + "an emptied task under `1.`, top level, tight":          {"1. [ ] []()\n\n   After\n", "1. [ ] []()\n\n   After\n"},
-		emptyFirst + "an emptied checked task under `1.`, top level, tight":  {"1. [x] []()\n\n   After\n", "1. [x] []()\n\n   After\n"},
-		emptyFirst + "two empty paragraphs, tight":                           {"- []()\n\n  []()\n\n  After\n", "* []()\n\n  []()\n\n  After\n"},
-		emptyFirst + "three empty paragraphs, tight":                         {"- []()\n\n  []()\n\n  []()\n\n  After\n", "* []()\n\n  []()\n\n  []()\n\n  After\n"},
-		emptyFirst + "an emptied checked task's two empty paragraphs, tight": {"- [x] []()\n\n  []()\n\n  After\n", "* [x] []()\n\n  []()\n\n  After\n"},
+		emptyFirst + "a plain item under `-`, top level, tight":                                  {"- []()\n\n  After\n", "* []()\n\n  After\n"},
+		emptyFirst + "a plain item under `-`, in a quote, tight":                                 {"> - []()\n>\n>   After\n", "> * []()\n>\n>   After\n"},
+		emptyFirst + "a plain item under `1.`, top level, tight":                                 {"1. []()\n\n   After\n", "1. []()\n\n   After\n"},
+		emptyFirst + "an emptied task under `-`, top level, tight":                               {"- [ ] []()\n\n  After\n", "* [ ] []()\n\n  After\n"},
+		emptyFirst + "an emptied checked task under `-`, top level, tight":                       {"- [x] []()\n\n  After\n", "* [x] []()\n\n  After\n"},
+		emptyFirst + "an emptied checked task under `-`, in a quote, tight":                      {"> - [x] []()\n>\n>   After\n", "> * [x] []()\n>\n>   After\n"},
+		emptyFirst + "an emptied task under `1.`, top level, tight":                              {"1. [ ] []()\n\n   After\n", "1. [ ] []()\n\n   After\n"},
+		emptyFirst + "an emptied checked task under `1.`, top level, tight":                      {"1. [x] []()\n\n   After\n", "1. [x] []()\n\n   After\n"},
+		emptyFirst + "two empty paragraphs, a plain item under `-`, top level, tight":            {"- []()\n\n  []()\n\n  After\n", "* []()\n\n  []()\n\n  After\n"},
+		emptyFirst + "three empty paragraphs, tight":                                             {"- []()\n\n  []()\n\n  []()\n\n  After\n", "* []()\n\n  []()\n\n  []()\n\n  After\n"},
+		emptyFirst + "two empty paragraphs, an emptied checked task under `-`, top level, tight": {"- [x] []()\n\n  []()\n\n  After\n", "* [x] []()\n\n  []()\n\n  After\n"},
 		// The run's joins: the outer item of the last is written spread.
 		emptyRunJoin + "two empty paragraphs then a list starting at 2, tight":                                                               {"- []()\n\n  []()\n\n  2. c\n", "* []()\n\n  []()\n\n  2. c\n"},
 		emptyRunJoin + "two empty paragraphs then a list whose first item is empty, tight":                                                   {"- []()\n\n  []()\n\n  - \n  - c\n", "* []()\n\n  []()\n\n  *\n  * c\n"},
