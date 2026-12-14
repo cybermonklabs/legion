@@ -199,6 +199,8 @@ func identifierRetainAlignment(t *testing.T, record *identifierProcessAlignment)
 // process sample, the database's clock_timestamp() for a database sample.
 type identifierClockBracket struct {
 	stack    *identifierRoleStack
+	method   string
+	target   string
 	what     string
 	mapped   map[string]identifierMappedClock
 	clock    identifierClock
@@ -208,7 +210,7 @@ type identifierClockBracket struct {
 
 func (s *identifierRoleStack) beginClockBracket(t *testing.T, method, target string) *identifierClockBracket {
 	t.Helper()
-	bracket := &identifierClockBracket{stack: s, mapped: identifierMappedClockPaths(method, target)}
+	bracket := &identifierClockBracket{stack: s, method: method, target: target, mapped: identifierMappedClockPaths(method, target)}
 	if len(bracket.mapped) == 0 {
 		return bracket
 	}
@@ -228,15 +230,20 @@ func (s *identifierRoleStack) beginClockBracket(t *testing.T, method, target str
 	return bracket
 }
 
-// exchanged records, once the answer is read, the headers the bracketed request was written with,
-// from which the server reads how to encode its answer, and the transfer coding the client reports
-// for that answer.
-func (b *identifierClockBracket) exchanged(header http.Header, transferEncoding []string) {
+// exchanged records and answers, once the answer is read, the exchange its framing is read from
+// (identifierWitnessedExchange): the framed route the request reached, the Accept-Encoding of the
+// headers it was written with, the transfer coding the client reports for its answer, and the Go
+// release of the answering process's alignment record, "" where the stack has none.
+func (b *identifierClockBracket) exchanged(header http.Header, transferEncoding []string) *identifierWitnessedExchange {
 	values, _ := headerValuesCanonical(header, "Accept-Encoding")
-	b.exchange = &identifierWitnessedExchange{TransferEncoding: slices.Clone(transferEncoding)}
+	b.exchange = &identifierWitnessedExchange{Route: identifierFramedRoute(b.method, b.target), TransferEncoding: slices.Clone(transferEncoding)}
 	if len(values) > 0 {
 		b.exchange.AcceptEncoding = values[0]
 	}
+	if b.stack.ClockAlignment != nil {
+		b.exchange.GoVersion = b.stack.ClockAlignment.GoVersion
+	}
+	return b.exchange
 }
 
 // end reads the bracket's clock again just after the whole answer was read, and answers each

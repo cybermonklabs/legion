@@ -163,7 +163,7 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 				"/api/v2/delivery/measures", "/api/v2/delivery/pipeline",
 			} {
 				win := identifierTimeWindow{Start: time.Now()}
-				answer, clocks := stack.callWitnessed(t, credPersonalPerson, http.MethodGet, path, "", nil)
+				answer, exchange, clocks := stack.callExchanged(t, credPersonalPerson, http.MethodGet, path, "", nil)
 				win.End = time.Now()
 				if answer.status != http.StatusOK {
 					t.Fatalf("%s copies read status=%d", role.Name, answer.status)
@@ -171,6 +171,7 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 				r4PreparedObserveAnswer(out.obs, path, http.MethodGet, answer, win)
 				witnessed := out.obs.Answers[path]
 				witnessed.Clocks = clocks
+				witnessed.Exchange = exchange
 				out.obs.Answers[path] = witnessed
 				if path == "/api/v2/delivery/timeline" || path == "/api/v2/delivery/measures" {
 					windows := []string{"$.window"}

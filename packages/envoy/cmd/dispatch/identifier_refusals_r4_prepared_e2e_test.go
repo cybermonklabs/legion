@@ -720,15 +720,16 @@ func (s *r4PreparedStack) call(t *testing.T, kind identifierCredentialKind, meth
 	return doHTTPRequest(t, s.DirectHTTP, method, s.Process.url(path), idRefCanonicalHost, s.callHeader(t, kind, method, path, extra), body)
 }
 
-// callWitnessed is call with the witness of each mapped clock value its answer can carry, which
-// records the exchange the answer's framing is read from (identifierWitnessedExchange).
-func (s *r4PreparedStack) callWitnessed(t *testing.T, kind identifierCredentialKind, method, path, body string, extra http.Header) (httpAnswer, map[string]identifierClockValue) {
+// callExchanged is call with the witness of each mapped clock value its answer can carry and the
+// exchange its framing is read from (identifierWitnessedExchange), for an observed answer to carry
+// whether or not it holds a mapped clock value (identifierObservedAnswer.Exchange).
+func (s *r4PreparedStack) callExchanged(t *testing.T, kind identifierCredentialKind, method, path, body string, extra http.Header) (httpAnswer, *identifierWitnessedExchange, map[string]identifierClockValue) {
 	t.Helper()
 	header := s.callHeader(t, kind, method, path, extra)
 	bracket := s.beginClockBracket(t, method, path)
 	answer, transferEncoding := doHTTPRequestWithTE(t, s.DirectHTTP, method, s.Process.url(path), idRefCanonicalHost, header, body)
-	bracket.exchanged(header, transferEncoding)
-	return answer, bracket.end(t)
+	exchange := bracket.exchanged(header, transferEncoding)
+	return answer, exchange, bracket.end(t)
 }
 
 func (s *r4PreparedStack) callHeader(t *testing.T, kind identifierCredentialKind, method, path string, extra http.Header) http.Header {
