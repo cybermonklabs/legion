@@ -149,6 +149,16 @@ The Go side:
 The Go planted faults, subtests of `TestSessionsStepAgreesWithLean`, each first differing from the copy at the first event it changes: the step applies the newest waiting request first; a step past its requests commits what it applied and passes the rest out; another core's obligation is owner-checked at its work point; a request is applied when it is made, before the effects made after it; the routing drops the sessions core's wake; it drops the delivery core's work; it drops the sessions core's Open; it gives the delivery core a wake as a `notice_ready`; a request passes out though the step may apply it; a declared wait's work point goes to the delivery core; the owner check of a declared wait's work point runs before the sessions core acts.
 A request or an obligation given twice, or a Moot given as a Close, leaves the same answer, since each consumer ignores a repeat and the table ends a held entry by either; no comparison of answers sees it.
 
+The theorems, each for every limits, resting only on `propext`, `Classical.choice` and `Quot.sound`, each with its `TestLean_` test:
+
+| Theorem | Module | What it states | Planted fault that refutes it |
+| --- | --- | --- | --- |
+| `sessions_opens_valid` | `SessionsC5.lean` | From every state the sessions core reaches, each Open it emits is one the table takes: a declared wait's obligation always has its end (`until` ≠ 0). It rests on `c5_waits` and the invariant that the clock is not below 0 and no stored wait ends at 0. | `Faults/SessionsWaitNoUntil.lean`: a wait opened with no end |
+| `sessions_moots_withdraw` | `SessionsC5.lean` | From every state the sessions core reaches, each Moot names a withdrawal the table reads (`backlog`, `project_pause`, `run_end`). | `Faults/SessionsMootByBlocked.lean`: a pause that withdraws by the block word `paused` |
+| `Wake.wake_first` | `SessionsWake.lean` | In one step of the sessions core, unless its event is a `wait_ended` of cause woken, each Close of a wait as `woken` has the `wake` of that wait earlier among the effects, naming the task `wait:` ++ its subject. | (the route theorem's) |
+| `Wake.task_cause`, `Wake.place_task_cause` | `SessionsWake.lean` | Every `wait_ended` the delivery core, or its place, emits has cause `task`, so no request of the delivery core closes a wait as woken. | (the route theorem's) |
+| `Wake.ready_opens` | `SessionsWake.lean` | A wake's `task_ready` (entry 0, not news-only, not a resend) for an agent the delivery core is ready for (it knows the agent unblocked and holds no task of that id, no obligation of its subject, and no news-only task of the agent carrying a record) emits the Open of the task's deliver obligation. | (the route theorem's) |
+
 Two rules of the cores make a declared wait close woken while no deliver obligation of its wake opens:
 
 - The sessions core reads an agent whose task a person stopped as wanted for its step (`eligible` does not read `TaskStopped`), so it wakes the agent's wait; the agent's facts say `task_stopped`, so the delivery core opens no obligation of the wake's task.
