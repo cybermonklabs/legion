@@ -3158,7 +3158,7 @@ func AbandonedSessionNote(issue string, role claim.Role, branch, session, why st
 
 // OutOfMemoryNote is the out-of-memory note of issue in front of a task taken back from a turn its
 // pod's running out of memory cut off, where ended is the record the note in front of it tells:
-// the whole note (texts.NewOutOfMemoryNote), or its guidance alone, naming no reason, where that
+// the whole note (texts.NewOutOfMemoryNote), or the note naming no reason, where that
 // record is of the `roles` container killed for passing its memory limit
 // (runtime.DeathMemoryLimit), whose cause opens with the plain sentence naming that limit
 // (plainCause, endDied), so the task says once that the pod ran out of memory

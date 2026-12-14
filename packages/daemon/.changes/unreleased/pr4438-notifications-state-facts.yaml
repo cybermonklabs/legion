@@ -92,9 +92,9 @@ body: |-
   `turn_background_work: gone`), and, where no report speaks of the process's last turn, of a
   process in no turn or a cut turn that names no work that stopped, that every subagent and
   background job of the process is gone (`process_background_work: gone`); an out-of-memory note
-  points to the worker skill's tools guide
-  (`read_before_heavy_work`); the task of a review's request for changes names GitHub's id of the
-  review (`review_id`), where a cut body is read whole; a merge-forward ask whose required check
+  names the reason alone, and the role's prompt says where heavy work runs; the task of a review's
+  request for changes names GitHub's id of the review (`review_id`), where a cut body is read whole;
+  a merge-forward ask whose required check
   has not passed says that GitHub runs no check on the head (`checks_on_head: none`), and a
   merge-forward review names the review it asks for (`review_asked`); a checks-red notice names
   the role asked to merge the base forward (`asked: implementer`, or in `merging`

@@ -65,7 +65,7 @@ Legion runs each role of an issue in one pod. The roles share its memory, its `$
 
 - `abandoned-session-note`: the old session's turns, calls and jobs are not this session's; `of_another_agent` means an earlier step's agent, not your own history. Read the issue, pushed branch and phase handoffs before starting or repeating work, tell the addressed architect what you found unless it is you, then do the task.
 
-- `out-of-memory-note`: another role may have filled the shared pod; read `read_before_heavy_work` before running heavy work again.
+- `out-of-memory-note`: another role may have filled the shared pod; before running heavy work again, follow **The memory is shared.** above.
 
 - `provider-error-note`: the provider failed, not your work; inspect the workspace and branch for effects of the lost turn, then continue.
 

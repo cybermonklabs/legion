@@ -43,8 +43,8 @@ body: |-
   then names the test database too and says to drop each database a test run makes. With
   `death: memory_limit` the out-of-memory note behind the relaunch note carries no `reason`, since
   the memory limit's sentence in `cause` already says that the pod ran out of memory. That note
-  keeps only `read_before_heavy_work`, the guide that the role's prompt says to read before heavy
-  work runs again. When those deaths fail the claim, the hold notice its architect gets and the
+  then names only its issue, and the role's prompt says where heavy work runs. When those deaths
+  fail the claim, the hold notice its architect gets and the
   `worker-died` beside it carry the same words in `failure.death`, and the controller's copy of
   the `worker-died` of a tree's own architect now carries `failure` too, so the controller reads
   them.

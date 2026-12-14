@@ -45,9 +45,8 @@
 // for the linger_close rows that name the end of a tree's last retro after a close
 // (retrosEndedRows), which it brings due with that end and the tree's run_retros ends moved an hour
 // back (passHourAfterRetros), and for a retro phase's start row still queued (queuedRetroStarts).
-// So the same file builds and runs on main beside this branch's linger_end_test.go (endLinger) and
-// its change of the Dispatch stand-in (dispatch_board_test.go), which the script's negative control
-// lays over main with it (scripts/e2e/docs/retro-after-close.md).
+// So the file builds over main's daemon with linger_end_test.go (endLinger) and dispatch_board_test.go
+// beside it, as the negative control of scripts/e2e/docs/retro-after-close.md lays it.
 //
 // Each step runs on its own and prints `== <step>`, then `ok <step>` or `FAIL <step> at
 // <assertion>`; a step that fails does not stop the next, and the test fails at the end if any

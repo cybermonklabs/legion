@@ -983,8 +983,8 @@ func (b *goldenBuild) startParts(r goldenRendering) {
 
 	b.task(r, "out-of-memory", []claim.Role{claim.RoleTester, claim.RoleArchitect}[r.n-1], issue, texts.NewOutOfMemoryNote(issue),
 		goldenWant("issue", issue, "reason", texts.OutOfMemoryReason))
-	// Behind a relaunch note whose cause names the roles container's memory limit, the note keeps
-	// its guidance alone (supervise's OutOfMemoryNote).
+	// Behind a relaunch note whose cause names the roles container's memory limit, the note names
+	// no reason (supervise's OutOfMemoryNote).
 	b.task(r, "out-of-memory-limit", []claim.Role{claim.RoleImplementer, claim.RoleArchitect}[r.n-1], issue,
 		supervise.OutOfMemoryNote(issue, supervise.EndedWork{Death: runtime.DeathMemoryLimit}), goldenWant("issue", issue))
 

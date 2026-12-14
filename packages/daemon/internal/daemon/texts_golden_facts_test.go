@@ -868,7 +868,7 @@ var goldenKept = []goldenKeptOf{
 		},
 		keys: []string{"look"}, values: func(want map[string]string) map[string]string { return map[string]string{"look": want["look"]} }},
 	{kind: texts.RootResume, what: "the sentence `this resume is your design-approved wake` in a resume whose design gate is open",
-		keptBy: "skills/legion-architect/references/design-gate.md and prompts/roles/architect-root.md, which name it by its words",
+		keptBy: "prompts/roles/architect-root.md, which names it by its words",
 		lines: func(want map[string]string) []string {
 			if want["gate_open"] != "true" {
 				return nil
@@ -1135,12 +1135,6 @@ var goldenKept = []goldenKeptOf{
 		keys:   []string{"large_files"},
 		values: func(map[string]string) map[string]string {
 			return map[string]string{"large_files": texts.LargeFilesUnderTmpdir}
-		}},
-	{kind: texts.OutOfMemoryNote, what: "the pointer to the part of the worker skill to read before heavy work runs again, as an earlier release's note gave it",
-		keptBy: "dispatch://INFRA-3686's R8 (a fact that it has the text give stays as a field) and dispatch://INFRA-1229's R2",
-		keys:   []string{"read_before_heavy_work"},
-		values: func(map[string]string) map[string]string {
-			return map[string]string{"read_before_heavy_work": texts.ToolsGuide}
 		}},
 	{kind: texts.PhaseAssignment, variants: []string{"review-rejected"}, what: "GitHub's id of the review whose body the task carries, the reference where a cut body is read whole",
 		keptBy: "dispatch://INFRA-3686's R1 (a cut text carries the count of the rest and the item's reference)",

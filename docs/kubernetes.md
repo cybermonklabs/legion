@@ -6238,7 +6238,7 @@ Each role is judged by its own launcher connection's state: one role's process e
 The `roles` container ending — its PID 1 exiting, `OOMKilled`, an eviction
 — ends every role of the issue: each is `gone`, its detail naming the container's reason and exit code and quoting that role's own last 20 prefixed lines, then the container's last 20 unprefixed lines, which are no role's (`roleLog`, `observe.go`), and the supervisor relaunches each as it relaunches any `gone` role.
 When that reason is `OOMKilled`, each role whose turn the end cut off gets its task again behind an `out-of-memory-note` with `reason: OOMKilled` (`Observation.OutOfMemory`, then `texts.NewOutOfMemoryNote`, which `Delivery.message` in `internal/supervise/delivery.go` puts in front of the task while the delivery's mark, kept across a daemon restart, holds);
-the note's `read_before_heavy_work` names `skill://legion-worker/references/tools.md`, and the role's prompt (`packages/daemon/internal/prompts/roles/pod.md`) says to read it before running heavy work again.
+the role's prompt (`packages/daemon/internal/prompts/roles/pod.md`) gives the rule on heavy work in the shared pod, which the note points to by its kind alone.
 A role that was in no turn gets nothing, and neither an init container's end nor the controller's pod gives the note.
 
 A death the daemon charges for memory, or for the pod's own disk, is told in plain words with its number, before the runtime's own detail (`Observation.Cause`, read where the end is, then `plainCause` in `internal/supervise/plain_cause.go`):
