@@ -32,7 +32,6 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -47,7 +46,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -67,10 +65,8 @@ type AppContext struct {
 	People     auth.PeopleStore
 	Identity   identity.Identity
 	// Store is the system store (AppContextOptions.System): the owner's pool, which the router's
-	// own routes read through People, Sessions, Identity and the event head - the /auth routes,
-	// which are no row of the API's table and run under no viewer - and on which the GitHub proxy
-	// resolves its person's viewer (repositoryGate). The API's rows run on AppContextOptions.Store,
-	// the request store, through the API's dependencies.
+	// own /auth routes read through People, Sessions, Identity and the event head, outside the
+	// API's viewer middleware. The API's rows run on AppContextOptions.Store, the request store.
 	Store *store.Store
 	// SignIn is the sign-in issuer's authorization code flow and SignInRule who it admits: the
 	// members of a Cognito pool's group, or the people of a Google Workspace domain. A nil SignIn
@@ -219,9 +215,9 @@ type AppContextOptions struct {
 	// of the listener's holds that session: cmd/dispatch's NATS client, its recorder under the
 	// test hooks with NATS disabled, and nil otherwise. See api.Deps.AgentPublisher.
 	AgentPublisher api.AgentPublisher
-	// PrivateBucket is the bucket envoy_private_projects every access write writes: cmd/dispatch's,
-	// from its NATS client, or access.NoBucket with NATS disabled. See api.Deps.PrivateBucket.
-	PrivateBucket *access.Bucket
+	// PrivateBucket carries the API's access-write bucket without exposing it to the router.
+	// See api.DepsInput.PrivateBucket.
+	PrivateBucket api.PrivateBucketConfig
 	// Lifetime is the process context the API's background work runs on, which New passes to
 	// api.Register as its lifetime; required, since api.Register refuses a nil one.
 	Lifetime context.Context
@@ -587,9 +583,8 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	authWhoamiPath.HandleFunc(mux, accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami))
 	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports))
 	rumForwardRoute.HandleFunc(mux, accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM))
-	// The proxy's calls to GitHub are the API's, as every row's of the table are. It is no row
-	// either: it resolves its caller here (login) and that person's viewer on the system store, and
-	// asks the repository rule on the request store under that viewer (repositoryGate).
+	// The proxy's calls to GitHub are the API's, as every row's of the table are. It resolves its
+	// browser login here and asks the API's repository gate outside the table's viewer middleware.
 	githubRESTPath.HandleFunc(mux, accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(r.apiGithubRest)))
 	background := api.Register(mux, r.ctx.lifetime, r.ctx.apiDeps)
 	r.eventHead = ctx.eventHead
@@ -823,57 +818,17 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 	api.WriteJSON(w, http.StatusOK, whoamiAnswer{EventHead: strconv.FormatInt(head, 10), Kind: "user", Login: email, Origins: r.ctx.hosts.origins})
 }
 
-// apiGithubRest serves the web app's GitHub reads to a person, as the GitHub App, of a repository
-// that person may see (repositoryGate): any other repository answers as one the App is not
-// installed on, with GitHub sent nothing, and a held read follows no redirect off its repository
-// (githubapi.ProxyREST).
+// The browser's proxy does not run through the API's viewer middleware, so its repository
+// gate must resolve the person before GitHub is sent any request.
 func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 	login, ok := r.login(w, req)
 	if !ok {
 		return
 	}
 	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub, func(owner, repo string) (githubapi.Gate, error) {
-		return r.repositoryGate(req.Context(), login, owner+"/"+repo)
+		hidden, held, err := r.ctx.apiDeps.RepositoryGate(req.Context(), login, owner+"/"+repo)
+		return githubapi.Gate{Hidden: hidden, Held: held}, err
 	})
-}
-
-// repositoryVisibleQuery asks the repository rule, dispatch_repo_visible, the one the delivery
-// tables' policies ask too, whether the viewer the request store runs it under may read the
-// repository bound at $1.
-const repositoryVisibleQuery = `select dispatch_repo_visible($1)`
-
-// repositoryGate is the GitHub proxy's gate for the person login and repository, owner/name as
-// the proxy's path spells it (githubapi.Gate). It resolves the person's viewer on the system store
-// as the API's viewer middleware resolves a browser's (access.ResolveCaller of model.BrowserActor),
-// and Hidden is whether the repository rule, asked on the request store under that viewer
-// (store.WithViewer), refuses the repository: the rule passes one that an issue of a project the
-// person sees resolves to (its own repository, an ancestor's in the same project, or the project's
-// default), and, to a full member, one no issue of any project resolves to. The rule is asked of
-// the name in lower case, the case every issue's repository and every project's default is stored
-// in, since GitHub reads a name in any case: a hidden repository spelled in another case is still
-// that repository. A viewer that sees every project (model.Viewer.SeesEveryProject), whom the
-// rule passes every repository, is not asked it. Held is whether the deployment holds a private
-// project or the person is a limited member: the proxy then follows no redirect off the
-// repository, and with neither it follows GitHub's redirects as it always did. The gate asks
-// GitHub nothing. A router with no store, a test's, has no viewer to resolve, so it reads the
-// person as seeing no repository: every repository is hidden there.
-func (r *router) repositoryGate(ctx context.Context, login, repository string) (githubapi.Gate, error) {
-	system, request := r.ctx.Store, r.ctx.apiDeps.Store
-	if system == nil || request == nil {
-		return githubapi.Gate{Hidden: true, Held: true}, nil
-	}
-	viewer, err := access.ResolveCaller(ctx, system.Pool, model.BrowserActor(login))
-	if err != nil {
-		return githubapi.Gate{}, fmt.Errorf("resolve the viewer of %s: %w", login, err)
-	}
-	if viewer.SeesEveryProject() {
-		return githubapi.Gate{}, nil
-	}
-	var visible bool
-	if err := request.Pool.QueryRow(store.WithViewer(ctx, viewer), repositoryVisibleQuery, strings.ToLower(repository)).Scan(&visible); err != nil {
-		return githubapi.Gate{}, fmt.Errorf("read whether %s sees %s: %w", login, repository, err)
-	}
-	return githubapi.Gate{Hidden: !visible, Held: viewer.AnyPrivate || viewer.Restricted}, nil
 }
 
 // login resolves the signed-in person for the browser's routes and names them in the access log.

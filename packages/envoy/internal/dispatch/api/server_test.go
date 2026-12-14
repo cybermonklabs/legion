@@ -671,7 +671,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		AgentSecretsTokenFile:  agentSecretsTokenFile,
 		AgentStream:            options.agentStream,
 		AgentPublisher:         agentPublisher,
-		PrivateBucket:          privateBucket,
+		PrivateBucket:          NewPrivateBucketConfig(privateBucket),
 		Embedder:               options.embedder,
 		Answerer:               options.answerer,
 		Files:                  options.files,
