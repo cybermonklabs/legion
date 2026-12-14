@@ -194,3 +194,17 @@ func measureServer(s *Server, point string) {
 	}
 	measure(&MeasureEvent{Point: point, Server: s.Name(), ServerID: s.ID(), Store: s.getOpts().StoreDir})
 }
+
+// measureSendQ reports the client of s's Raft send queue registered with the account
+// SystemAccount answered (sendq.registered), naming that account, "" for none: a client with no
+// account delivers nothing, so every Raft message s sends then goes nowhere.
+func measureSendQ(s *Server, c *client, point string) {
+	if MeasureHook.Load() == nil {
+		return
+	}
+	var account string
+	if c.acc != nil {
+		account = c.acc.Name
+	}
+	measure(&MeasureEvent{Point: point, Server: s.Name(), Store: s.getOpts().StoreDir, Account: account})
+}
