@@ -40,7 +40,10 @@ func TestAPersonsRemovalOfAnAnsweredAskTakesTheStoreLockOrder(t *testing.T) {
 // which opens its ask, and answers the ask; the run's person is new to it, so the person's node is
 // held as a row another transaction inserted and has not committed, in the block index's node
 // statement. The fence row is there from the document's first version, so it is held as a row; the
-// block statement's node, rows and the event and the tuples are held as their tables.
+// block statement's node and rows and the event are held as their tables. The tuples are the
+// write's first insert into graph_tuples, held at the seq they draw (holdDocsFirstTupleAppend):
+// the block nodes' write updates the projects copied onto graph_tuples before them, which a table
+// hold would stop at.
 func (r *docsWriterRig) personsRemoval() docsWriter {
 	return docsWriter{
 		name: "removalsOf after a person's edit",
@@ -69,7 +72,7 @@ func (r *docsWriterRig) personsRemoval() docsWriter {
 			docsEventAppendStep(),
 			{
 				name: "the block index's tuples and the removal", order: docsTupleStep, caused: true, fenced: true,
-				hold: holdDocsTableWrites("graph_tuples"), at: docsTupleStatement,
+				hold: holdDocsFirstTupleAppend, at: docsTupleStatement,
 				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
 			},
 		},

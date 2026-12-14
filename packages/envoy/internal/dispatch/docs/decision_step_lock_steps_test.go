@@ -92,13 +92,15 @@ func decisionStepRig(t *testing.T) *docsWriterRig {
 // decision, carries the move and the Keep onto the decision's node, and retires the decisions
 // document, which holds no section any more.
 //
-// The decisions document's block nodes, block rows, tie rows, version event and tuples are the
-// pass's first writes of their tables, so each is held as its table, and its fence row, which its
-// first version wrote, is held as a row; so is the spec's. The spec's decision is a new node, whose
-// address is the spec's ref_key and the section's heading id, which the decision keeps, and the
-// keeper is new to each run: each is held as a row another transaction inserted and has not
-// committed. The decision_keeps row is the pass's first write of that table. Every other step
-// comes after a write of its table and is held by its gate.
+// The decisions document's block nodes, block rows, tie rows and version event are the pass's
+// first writes of their tables, so each is held as its table, and its fence row, which its first
+// version wrote, is held as a row; so is the spec's. Its tuples are the pass's first insert into
+// graph_tuples, held at the seq they draw (holdDocsFirstTupleAppend): its block nodes' write
+// updates the projects copied onto graph_tuples before them, which a table hold would stop at. The
+// spec's decision is a new node, whose address is the spec's ref_key and the section's heading id,
+// which the decision keeps, and the keeper is new to each run: each is held as a row another
+// transaction inserted and has not committed. The decision_keeps row is the pass's first write of
+// that table. Every other step comes after a write of its table and is held by its gate.
 //
 // A version's insert takes the document's fence row and, through the insert's triggers, the
 // document's search row, its question-map revisions and its re-index mark (document_search,
@@ -190,7 +192,7 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 			},
 			fenced(caused(docsStep{
 				name: "the decisions document's block tuples", order: docsTupleStep,
-				hold: holdDocsTableWrites("graph_tuples"), at: docsTupleStatement,
+				hold: holdDocsFirstTupleAppend, at: docsTupleStatement,
 				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
 			}, "the decisions document's version event"), decisionsFence),
 			versionFence(specFence, &spec),

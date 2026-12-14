@@ -57,7 +57,11 @@ import (
 //
 // A step whose table the path wrote at an earlier step is held by a gate (gatedDocsWrites): a
 // trigger on that table that makes the one row the step writes wait on an advisory key the holder
-// takes, so the path stops at the statement that takes that step and nowhere before it.
+// takes, so the path stops at the statement that takes that step and nowhere before it. A tuple
+// append that is the path's first insert into graph_tuples after a node write is held at the seq
+// that insert draws (holdDocsFirstTupleAppend) rather than as its table: a node write that names a
+// project or parties updates the projects copied onto graph_tuples before the append
+// (graphstore's queueTupleProjectRepair), which a table hold would stop at and which draws no seq.
 func TestEverySettlementWriterTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -87,8 +91,9 @@ var coreIssue = "CORE-1"
 // settlement, which writes no version, states them beside the ask's row (writeOpenedAskTies): the
 // block_refs rows first, naming the ask's node, and their tuples held for the ask.opened:
 // appendEvents states them under it right after the follows' facts (causedByEvent). The ties'
-// rows are the settlement's first write of block_refs, so the table is held; the ties' tuples come
-// after the follows' and are held by their gate.
+// rows are the settlement's first write of block_refs, so the table is held; the follows' facts are
+// its first insert into graph_tuples, held at the seq they draw (holdDocsFirstTupleAppend), and the
+// ties' tuples come after them and are held by their gate.
 func (r *docsWriterRig) settledAskTies() docsWriter {
 	return docsWriter{
 		name: "the opened ask's ties under its ask.opened",
@@ -100,7 +105,7 @@ func (r *docsWriterRig) settledAskTies() docsWriter {
 				takes: []docsTableLock{{"block_refs", docsRowExclusiveMode}},
 			},
 			docsEventAppendStep(),
-			docsCausedTuplesStep("the follows' tuple append", "", holdDocsTableWrites("graph_tuples")),
+			docsCausedTuplesStep("the follows' tuple append", "", holdDocsFirstTupleAppend),
 			docsCausedPlainTuplesStep("the ties' tuples", "", gatedDocsWrites(r, "insert", "graph_tuples", func() string {
 				return "new.from_kind = 'ask' and new.kind = " + docsLiteral(refs.TupleShaped)
 			})),
@@ -152,9 +157,10 @@ func (r *docsWriterRig) tiesCaused(ctx context.Context, document, block string) 
 // the ask's row before the version; the block index then states the block's node gone and deletes
 // its row, the artifact.version is appended with what the index stated under it, and then the
 // ask.resolved and the retraction's facts under it (causedByEvent). The ask's row, the block's
-// node and row, the version's event and its tuples are the first writes of their tables, so each
-// is held as its table; the ask.resolved and the retraction's facts come after a write of theirs
-// and are held by their gates.
+// node and row and the version's event are the first writes of their tables, so each is held as
+// its table; the version's tuples are its first insert into graph_tuples, held at the seq they
+// draw (holdDocsFirstTupleAppend); the ask.resolved and the retraction's facts come after a write
+// of theirs and are held by their gates.
 func (r *docsWriterRig) settledRetraction() docsWriter {
 	// ask is the ask the run under way retracts, which its ready opens and its gate names.
 	var ask string
@@ -166,7 +172,7 @@ func (r *docsWriterRig) settledRetraction() docsWriter {
 			docsBlockNodesStep(),
 			docsBlockRowsAt("delete from document_blocks"),
 			docsVersionEventStep(holdDocsTableWrites("events")),
-			docsCausedTuplesStep("the block index's tuple append", docsVersionEvent, holdDocsTableWrites("graph_tuples")),
+			docsCausedTuplesStep("the block index's tuple append", docsVersionEvent, holdDocsFirstTupleAppend),
 			docsGatedEventStep(r, "the retraction's event", "ask.resolved"),
 			// The retraction writes no node, so its facts are graphstore's plain tuple append.
 			docsCausedPlainTuplesStep("the retraction's facts", "the retraction's event", gatedDocsWrites(r, "insert", "graph_tuples", func() string {
@@ -256,9 +262,10 @@ func (r *docsWriterRig) settledCopy(t *testing.T, ctx context.Context) docsWrite
 // settlement, a person left with an empty question: the block fails the strict read, the
 // settlement writes its `invalid` attribute into the live tree (block.invalid) and versions the
 // document, and states the reason on the ask's node under the version's event
-// (asks.PlanInvalidReasons). The block index's node and row, the version's event and its tuples are
-// the first writes of their tables, so each is held as its table; the block.invalid and the
-// reason come after a write of theirs and are held by their gates.
+// (asks.PlanInvalidReasons). The block index's node and row and the version's event are the first
+// writes of their tables, so each is held as its table; the version's tuples are its first insert
+// into graph_tuples, held at the seq they draw (holdDocsFirstTupleAppend); the block.invalid and
+// the reason come after a write of theirs and are held by their gates.
 func (r *docsWriterRig) settledInvalidAsk() docsWriter {
 	// ask is the ask whose block the run under way empties, which its gate names.
 	var ask string
@@ -268,7 +275,7 @@ func (r *docsWriterRig) settledInvalidAsk() docsWriter {
 			r.ownerStep(), settlementFenceStep(), docsBlockNodesStep(),
 			docsBlockRowsAt("delete from document_blocks"),
 			docsVersionEventStep(holdDocsTableWrites("events")),
-			docsCausedTuplesStep("the block index's tuple append", docsVersionEvent, holdDocsTableWrites("graph_tuples")),
+			docsCausedTuplesStep("the block index's tuple append", docsVersionEvent, holdDocsFirstTupleAppend),
 			docsGatedEventStep(r, "the invalid block's event", "block.invalid"),
 			docsCausedPlainTuplesStep("the ask's invalid value", docsVersionEvent, gatedDocsWrites(r, "insert", "graph_tuples", func() string {
 				return "new.from_kind = 'ask' and new.from_id = " + docsLiteral(ask) + " and new.kind = 'invalid'"
@@ -313,7 +320,7 @@ func (r *docsWriterRig) settledDecision() docsWriter {
 				takes: []docsTableLock{{"block_refs", docsRowExclusiveMode}},
 			},
 			docsEventAppendStep(),
-			docsCausedTuplesStep("the tuple append", "", holdDocsTableWrites("graph_tuples")),
+			docsCausedTuplesStep("the tuple append", "", holdDocsFirstTupleAppend),
 		},
 		ready: func(t *testing.T, ctx context.Context) docsRun {
 			document := r.settledDocument(t, ctx, r.fresh("lock-steps-decision"), "# Decision\n\nContext.\n")
