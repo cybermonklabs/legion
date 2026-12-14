@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -169,7 +169,18 @@ beforeAll(async () => {
   await loadStoredTextReader();
 });
 
-afterEach(cleanup);
+// The panel reads every statement a decision shaped through the batched names read, for its
+// reading (`useStatementExcerpts`); these rows draw each statement by the words the decisions read
+// gives it, so the names read answers no target.
+let names: Mock<typeof api.getReferenceTargets>;
+beforeEach(() => {
+  names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] });
+});
+
+afterEach(() => {
+  names.mockRestore();
+  cleanup();
+});
 
 function renderPanel(
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
