@@ -185,6 +185,7 @@ go_test(
         "indented_code_test.go",
         "insert_test.go",
         "issue_attribute_test.go",
+        "issue_attribute_testhooks_test.go",
         "layout_inserted_deleted_test.go",
         "layout_test.go",
         "linear_test.go",
