@@ -285,6 +285,9 @@ func TestFindsREADMEEditFromEnvoyDirectory(t *testing.T) {
 	f.addRoute("v1", "get", "/api/v1/new-route", map[string]any{})
 	base := scratchRepository(t)
 	assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 1, readme, "v1 GET /api/v1/new-route")
+	gitForTest(t, "", "checkout", "--", "cmd/dispatch/README.md")
+	assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 0, "ok")
+	t.Log("control: an added route and a README edit fail; reverting the edit passes")
 }
 
 func TestBasePredatesMountedPaths(t *testing.T) {

@@ -42,6 +42,15 @@ refuses() {
   fi
 }
 
+status=0
+env -u CI_COMPARISON_KIND "PATH=$work/bin:$PATH" bash "$script" --base "$base" \
+  --out "$work/control" >"$work/stdout" 2>"$work/stderr" || status=$?
+if [ "$status" != 97 ]; then
+  echo "FAIL: the planted Git refusal exited $status, want 97" >&2
+  exit 1
+fi
+echo "PASS: a valid argument reaches the planted Git refusal"
+
 refuses - "differential.sh: --base <rev> is required"
 refuses none "differential.sh: --base '$base' names a base, and CI_COMPARISON_KIND=none says this run has none" --base "$base"
 refuses none "differential.sh: --base '' names a base, and CI_COMPARISON_KIND=none says this run has none" --base ''
