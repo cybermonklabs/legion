@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
 	"strconv"
@@ -222,6 +223,175 @@ func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
 			t.Fatal("a copy bound to a row a later event's write had reached")
 		}
 	})
+	t.Run("historical-rows-named-by-what-they-are", func(t *testing.T) {
+		// One side's generated values: the comment's document and the block its quote stands in,
+		// another block, the comment and another comment, a direct message, and the receipts of
+		// the comment's one attempt, settled and then resumed, with the other comment's receipt
+		// between them. That receipt commits first on H, so each side's owner seqs name other
+		// receipts.
+		type side struct {
+			artifact, block, otherBlock, comment, other, message string
+			events, seqs                                         [3]json.Number
+			at                                                   time.Time
+		}
+		bSide := side{
+			artifact: "a1111111-1111-4111-8111-111111111111", block: "b1111111-1111-4111-8111-111111111111", otherBlock: "b1111111-1111-4111-8111-11111111111f",
+			comment: "c1111111-1111-4111-8111-111111111111", other: "c1111111-1111-4111-8111-11111111111f", message: "e1111111-1111-4111-8111-111111111111",
+			events: [3]json.Number{"10", "11", "12"}, seqs: [3]json.Number{"5", "6", "7"}, at: leftTime,
+		}
+		hSide := side{
+			artifact: "a2222222-2222-4222-8222-222222222222", block: "b2222222-2222-4222-8222-222222222222", otherBlock: "b2222222-2222-4222-8222-22222222222f",
+			comment: "c2222222-2222-4222-8222-222222222222", other: "c2222222-2222-4222-8222-22222222222f", message: "e2222222-2222-4222-8222-222222222222",
+			events: [3]json.Number{"21", "20", "22"}, seqs: [3]json.Number{"6", "5", "7"}, at: rightTime,
+		}
+		catalogOf := func(s side) r4PreparedSourceCatalog {
+			stamp := func(seconds int) string {
+				return s.at.Add(time.Duration(seconds) * time.Second).Format(time.RFC3339Nano)
+			}
+			receipt := func(index int, comment string) map[string]any {
+				return map[string]any{"id": s.events[index], "issue_key": "R4AT-1", "seq": s.seqs[index], "type": "comment.delivery", "created_at": stamp(5 + index),
+					"payload": map[string]any{"comment_id": comment, "target": "session:s", "attempt": json.Number("1")}}
+			}
+			return r4PreparedSourceCatalog{
+				"issues":    {{"key": "R4AT-1"}},
+				"artifacts": {{"id": s.artifact, "issue_key": "R4AT-1", "name": "spec", "slug": "spec"}},
+				"document_blocks": {
+					{"artifact_id": s.artifact, "block_id": s.block, "text_sha256": "quoted-sum"},
+					{"artifact_id": s.artifact, "block_id": s.otherBlock, "text_sha256": "other-sum"},
+				},
+				"comments": {
+					{"id": s.comment, "issue_key": "R4AT-1", "body": "first", "created_at": stamp(0),
+						"anchor": map[string]any{"artifact_id": s.artifact, "block_id": s.block, "mark_id": s.comment}},
+					{"id": s.other, "issue_key": "R4AT-1", "body": "second", "created_at": stamp(1)},
+				},
+				"comment_deliveries": {{"comment_id": s.comment, "target": "session:s", "attempt": json.Number("1"), "created_at": stamp(2)}},
+				"messages":           {{"id": s.message, "body": "direct", "created_at": stamp(3)}},
+				"message_deliveries": {{"message_id": s.message, "attempt": json.Number("1"), "created_at": stamp(4)}},
+				"events":             {receipt(0, s.comment), receipt(1, s.other), receipt(2, s.comment)},
+			}
+		}
+		observe := func(role string, s side, change func(comment, message map[string]any, receipts []map[string]any)) (*r4Observation, r4PreparedSourceCatalog) {
+			catalog := catalogOf(s)
+			stored := func(table, column string) any { return catalog[table][0][column] }
+			comment := map[string]any{
+				"id": s.comment, "issue_key": "R4AT-1", "body": "first", "created_at": stored("comments", "created_at"),
+				"anchor": map[string]any{"artifact_id": s.artifact, "block_id": s.block, "mark_id": s.comment, "quote": "quick brown"},
+				"deliveries": []any{map[string]any{"comment_id": s.comment, "target": "session:s", "attempt": json.Number("1"), "state": "failed",
+					"created_at": stored("comment_deliveries", "created_at")}},
+			}
+			message := map[string]any{
+				"id": s.message, "body": "direct", "created_at": stored("messages", "created_at"),
+				"deliveries": []any{map[string]any{"message_id": s.message, "attempt": json.Number("1"), "delivery": "steer", "state": "failed",
+					"created_at": stored("message_deliveries", "created_at")}},
+				"write_recipients": map[string]any{"known": true, "event_ids": []any{}, "items": []any{map[string]any{
+					"kind": "session", "id": "s", "state": "failed", "attempts": []any{map[string]any{
+						"item_id": s.message, "target": "session:s", "state": "failed", "delivery": "steer", "kept": false, "attempt": json.Number("1"),
+					}},
+				}}},
+			}
+			receipts := []map[string]any{maps.Clone(catalog["events"][0]), maps.Clone(catalog["events"][2])}
+			if change != nil {
+				change(comment, message, receipts)
+			}
+			obs := r4PreparedNewObservation(role)
+			obs.Window = identifierTimeWindow{Start: s.at.Add(-time.Minute), End: s.at.Add(time.Hour)}
+			for name, answer := range map[string]any{"comments": []any{comment}, "message": message} {
+				body, err := json.Marshal(answer)
+				if err != nil {
+					t.Fatal(err)
+				}
+				obs.Answers[name] = identifierObservedAnswer{Method: http.MethodGet, Status: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: body,
+					Window: identifierTimeWindow{Start: s.at.Add(time.Minute), End: s.at.Add(2 * time.Minute)}}
+				decoded, err := decodeStrictJSON(body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				catalog.observe(obs, "answer:"+name+":$", "", decoded, r4PreparedResource{})
+			}
+			for index, receipt := range receipts {
+				key := []string{"receipt=settled", "receipt=resumed"}[index]
+				r4PreparedObserveRow(obs, "receipts", key, receipt)
+				catalog.observe(obs, "table:receipts["+key+"]", "", receipt, r4PreparedResource{})
+			}
+			t.Cleanup(func() { r4PreparedSourceFacts.Delete(r4PreparedSourceKey{obs.Role, obs.Window.Start}) })
+			return obs, catalog
+		}
+		// Each side's receipt seq is that side's own stored seq of the event its row names, as the
+		// historical family holds a copied seq (r4PreparedSeqRule).
+		compareSides := func(left, right *r4Observation, leftCatalog, rightCatalog r4PreparedSourceCatalog) identifierComparisonResult {
+			storedSeq := func(obs *r4Observation, catalog r4PreparedSourceCatalog, key string) any {
+				for _, row := range obs.Tables["receipts"] {
+					if event := catalog.find("events", map[string]any{"id": row.Columns["id"]}); row.Key == key && event != nil {
+						return event["seq"]
+					}
+				}
+				return nil
+			}
+			var cfg r4ComparisonConfig
+			for _, key := range []string{"receipt=settled", "receipt=resumed"} {
+				leftSeq, rightSeq := storedSeq(left, leftCatalog, key), storedSeq(right, rightCatalog, key)
+				cfg.TablePermissions = append(cfg.TablePermissions, r4TablePermission{RuleID: r4PreparedSeqRule, Location: r4TableLocation("receipts", key, "seq"),
+					Check: func(l, r any) error {
+						if l != leftSeq || r != rightSeq {
+							return fmt.Errorf("seq left=%v right=%v, stored left=%v right=%v", l, r, leftSeq, rightSeq)
+						}
+						return nil
+					}})
+			}
+			if err := r4PreparedBindObservations(&cfg, left, right); err != nil {
+				return identifierComparisonResult{Differences: []string{err.Error()}}
+			}
+			return compareR4BToH(*left, *right, cfg)
+		}
+		left, leftCatalog := observe("B historical rows", bSide, nil)
+		right, rightCatalog := observe("H historical rows", hSide, nil)
+		result := compareSides(left, right, leftCatalog, rightCatalog)
+		if !result.Equal {
+			t.Fatalf("rows named by what they are did not compare: %v", result.Differences)
+		}
+		bound := map[string]string{}
+		for _, binding := range result.Bindings {
+			bound[binding.Path] = binding.Source
+		}
+		for path, want := range map[string]string{
+			"answer:comments:$[0].id":                                        "comments[",
+			"answer:comments:$[0].anchor.mark_id":                            "comments[",
+			"answer:comments:$[0].anchor.block_id":                           "/document_blocks[text_sha256=quoted-sum].block_id",
+			"answer:comments:$[0].deliveries[0].created_at":                  "/target=session:s,attempt=1.created_at",
+			"answer:message:$.deliveries[0].created_at":                      "/attempt=1.created_at",
+			"answer:message:$.write_recipients.items[0].attempts[0].item_id": "messages[",
+			"table:receipts[receipt=settled].id":                             "events[subject-sha256=",
+			"table:receipts[receipt=resumed].id":                             "events[subject-sha256=",
+		} {
+			if !strings.Contains(bound[path], want) {
+				t.Errorf("%s bound to %q, want a source holding %q", path, bound[path], want)
+			}
+		}
+		for _, control := range []struct {
+			name   string
+			change func(comment, message map[string]any, receipts []map[string]any)
+		}{
+			{"comment-another-comment", func(comment, _ map[string]any, _ []map[string]any) { comment["id"] = hSide.other }},
+			{"anchor-block-of-other-text", func(comment, _ map[string]any, _ []map[string]any) {
+				comment["anchor"].(map[string]any)["block_id"] = hSide.otherBlock
+			}},
+			{"delivery-time-of-its-message", func(_, message map[string]any, _ []map[string]any) {
+				message["deliveries"].([]any)[0].(map[string]any)["created_at"] = message["created_at"]
+			}},
+			{"item-no-post-holds", func(_, message map[string]any, _ []map[string]any) {
+				message["write_recipients"].(map[string]any)["items"].([]any)[0].(map[string]any)["attempts"].([]any)[0].(map[string]any)["item_id"] = "f2222222-2222-4222-8222-222222222222"
+			}},
+			{"receipt-of-the-other-settlement", func(_, _ map[string]any, receipts []map[string]any) { receipts[1]["id"] = receipts[0]["id"] }},
+		} {
+			t.Run(control.name, func(t *testing.T) {
+				left, leftCatalog := observe("B "+control.name, bSide, nil)
+				right, rightCatalog := observe("H "+control.name, hSide, control.change)
+				if result := compareSides(left, right, leftCatalog, rightCatalog); result.Equal {
+					t.Fatal("a value naming another row than its counterpart's compared equal")
+				}
+			})
+		}
+	})
 }
 
 type r4PreparedSource struct {
@@ -267,7 +437,7 @@ var r4PreparedSourceTables = []string{
 	"issues", "artifacts", "artifact_versions", "comments", "messages", "message_deliveries",
 	"comment_deliveries", "broadcasts", "architecture_sources", "architecture_snapshots",
 	"component_facts", "events", "request_keys", "delivery_settings", "github_read_attempts",
-	"spec_check_run_reads", "route_roster",
+	"spec_check_run_reads", "route_roster", "document_blocks",
 }
 
 func (catalog r4PreparedSourceCatalog) find(table string, selectors map[string]any) map[string]any {
@@ -306,17 +476,22 @@ func (catalog r4PreparedSourceCatalog) identity(table string, row map[string]any
 	case "comments", "messages":
 		keys = []string{"issue_key", "session_id", "body"}
 	case "message_deliveries":
-		parent := catalog.find("messages", map[string]any{"id": row["message_id"]})
-		if parent == nil {
-			return ""
-		}
-		return catalog.identity("messages", parent) + "/attempt=" + fmt.Sprint(row["attempt"])
+		return catalog.childIdentity("messages", row["message_id"], "/attempt="+fmt.Sprint(row["attempt"]))
 	case "comment_deliveries":
-		parent := catalog.find("comments", map[string]any{"id": row["comment_id"]})
-		if parent == nil {
+		return catalog.childIdentity("comments", row["comment_id"], fmt.Sprintf("/target=%v,attempt=%v", row["target"], row["attempt"]))
+	case "document_blocks":
+		// A document's block is named by its document and the text it holds where no other block
+		// of that document holds the same text; its id is minted by the document write that made it.
+		same := 0
+		for _, other := range catalog[table] {
+			if reflect.DeepEqual(other["artifact_id"], row["artifact_id"]) && reflect.DeepEqual(other["text_sha256"], row["text_sha256"]) {
+				same++
+			}
+		}
+		if row["text_sha256"] == nil || same != 1 {
 			return ""
 		}
-		return catalog.identity("comments", parent) + "/route=" + fmt.Sprint(row["route"])
+		return catalog.childIdentity("artifacts", row["artifact_id"], fmt.Sprintf("/document_blocks[text_sha256=%v]", row["text_sha256"]))
 	case "broadcasts":
 		keys = []string{"body", "created_by"}
 	case "architecture_sources":
@@ -326,6 +501,9 @@ func (catalog r4PreparedSourceCatalog) identity(table string, row map[string]any
 	case "component_facts":
 		keys = []string{"project_key", "id"}
 	case "events":
+		if subject := catalog.subjectEvent(row); subject != "" {
+			return subject
+		}
 		keys = []string{"issue_key", "project_key", "type", "seq"}
 		if strings.HasPrefix(fmt.Sprint(row["type"]), "architecture.") {
 			payload, _ := row["payload"].(map[string]any)
@@ -372,6 +550,60 @@ func (catalog r4PreparedSourceCatalog) identity(table string, row map[string]any
 	return table + "[selector-sha256=" + sha256HexString(string(raw)) + "]"
 }
 
+// childIdentity names a row under the row of table whose id is id, or answers "" where that row
+// has no identity of its own.
+func (catalog r4PreparedSourceCatalog) childIdentity(table string, id any, suffix string) string {
+	parent := catalog.identity(table, catalog.find(table, map[string]any{"id": id}))
+	if parent == "" {
+		return ""
+	}
+	return parent + suffix
+}
+
+// subjectEvent names an event about one comment or message (its payload's comment_id or
+// message_id, or the post its payload is) by its type, that post's identity, the target and
+// attempt its payload names where it names them, and how many events of the same kind about the
+// same post came before it. A delivery receipt's owner sequence, and so its id, is taken in the
+// order concurrent settlements commit, while the post, the attempt and the order of one attempt's
+// own settlements are what the event is. It answers "" for an event about no post the catalog
+// names.
+func (catalog r4PreparedSourceCatalog) subjectEvent(row map[string]any) string {
+	subjectOf := func(event map[string]any) (string, any) {
+		payload, _ := event["payload"].(map[string]any)
+		for _, ref := range []struct{ member, table string }{{"comment_id", "comments"}, {"message_id", "messages"}, {"id", "comments"}, {"id", "messages"}} {
+			if id := payload[ref.member]; id != nil && catalog.find(ref.table, map[string]any{"id": id}) != nil {
+				return ref.table, id
+			}
+		}
+		return "", nil
+	}
+	table, id := subjectOf(row)
+	if table == "" {
+		return ""
+	}
+	subject := catalog.identity(table, catalog.find(table, map[string]any{"id": id}))
+	at, err := strconv.ParseInt(fmt.Sprint(row["id"]), 10, 64)
+	if subject == "" || err != nil {
+		return ""
+	}
+	payload, _ := row["payload"].(map[string]any)
+	before := 0
+	for _, other := range catalog["events"] {
+		otherAt, err := strconv.ParseInt(fmt.Sprint(other["id"]), 10, 64)
+		if err != nil || otherAt >= at || !reflect.DeepEqual(other["type"], row["type"]) {
+			continue
+		}
+		otherTable, otherID := subjectOf(other)
+		otherPayload, _ := other["payload"].(map[string]any)
+		if otherTable == table && reflect.DeepEqual(otherID, id) &&
+			reflect.DeepEqual(otherPayload["target"], payload["target"]) && reflect.DeepEqual(otherPayload["attempt"], payload["attempt"]) {
+			before++
+		}
+	}
+	raw, _ := json.Marshal(map[string]any{"type": row["type"], "subject": subject, "target": payload["target"], "attempt": payload["attempt"], "before": before})
+	return "events[subject-sha256=" + sha256HexString(string(raw)) + "]"
+}
+
 type r4PreparedResource struct {
 	Table string
 	Row   map[string]any
@@ -396,6 +628,10 @@ func (catalog r4PreparedSourceCatalog) resource(object map[string]any, parent r4
 		table, selectors = "native_sessions", map[string]any{"session_id": object["session_id"]}
 	case object["repository"] != nil && object["run_id"] != nil && object["attempt"] != nil:
 		table, selectors = "spec_check_run_reads", map[string]any{"repository": object["repository"], "run_id": object["run_id"], "attempt": object["attempt"]}
+	case object["comment_id"] != nil && object["target"] != nil && object["attempt"] != nil:
+		table, selectors = "comment_deliveries", map[string]any{"comment_id": object["comment_id"], "target": object["target"], "attempt": object["attempt"]}
+	case object["message_id"] != nil && object["attempt"] != nil:
+		table, selectors = "message_deliveries", map[string]any{"message_id": object["message_id"], "attempt": object["attempt"]}
 	default:
 		resource := fieldRowObjectResource(object, fieldRowBindingResource{})
 		table = resource.Table
@@ -408,6 +644,13 @@ func (catalog r4PreparedSourceCatalog) resource(object map[string]any, parent r4
 	}
 	if row := catalog.find(table, selectors); row != nil {
 		return r4PreparedResource{table, row}
+	}
+	// A comment reads as a message does (fieldRowObjectResource), so one whose id no message has
+	// is looked for among the comments.
+	if id := object["id"]; id != nil {
+		if row := catalog.find("comments", map[string]any{"id": id}); row != nil {
+			return r4PreparedResource{"comments", row}
+		}
 	}
 	return parent
 }
@@ -436,6 +679,20 @@ func (catalog r4PreparedSourceCatalog) scalar(key string, value any, resource r4
 		table, column, row = "messages", "id", catalog.find("messages", map[string]any{"id": value})
 	case "broadcast_id":
 		table, column, row = "broadcasts", "id", catalog.find("broadcasts", map[string]any{"id": value})
+	case "item_id":
+		table, column, row = "messages", "id", catalog.find("messages", map[string]any{"id": value})
+		if row == nil {
+			table, row = "comments", catalog.find("comments", map[string]any{"id": value})
+		}
+	case "mark_id":
+		table, column, row = "comments", "id", catalog.find("comments", map[string]any{"id": value})
+	case "block_id":
+		// An anchor's block is the block of the anchor's document its quote stands in.
+		if table != "comments" || row == nil {
+			return r4PreparedSource{}, false
+		}
+		anchor, _ := row["anchor"].(map[string]any)
+		table, column, row = "document_blocks", "block_id", catalog.find("document_blocks", map[string]any{"artifact_id": anchor["artifact_id"], "block_id": value})
 	case "made_at_value":
 		if table == "component_facts" {
 			column = "made_at"
@@ -463,8 +720,8 @@ func (catalog r4PreparedSourceCatalog) scalar(key string, value any, resource r4
 	if r4PreparedSameTime(actual, value) {
 		return r4PreparedSource{Value: actual, Source: source + "." + column, Clock: true}, true
 	}
-	if column == "id" && reflect.DeepEqual(actual, value) {
-		return r4PreparedSource{Value: actual, Source: source + ".id"}, true
+	if (column == "id" || key == "block_id") && reflect.DeepEqual(actual, value) {
+		return r4PreparedSource{Value: actual, Source: source + "." + column}, true
 	}
 	return r4PreparedSource{}, false
 }
