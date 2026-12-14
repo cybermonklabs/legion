@@ -639,7 +639,8 @@ async function keysTo(
   const from = listMode ? focused : selectedRow(page);
   const at = from === null ? -1 : order.indexOf(from);
   const to = order.indexOf(target);
-  if (at === -1 || to === -1 || at === to) return null;
+  if (at === -1 || to === -1) return null;
+  if (at === to) return listMode ? ["Enter"] : null;
   const steps: string[] = Array.from({ length: Math.abs(to - at) }, () => (to > at ? "j" : "k"));
   return listMode ? [...steps, "Enter"] : steps;
 }

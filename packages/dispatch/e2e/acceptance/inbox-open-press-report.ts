@@ -443,7 +443,8 @@ function judgeSequence(
   kind: PressKind,
   sequence: Sequence,
   presses: readonly PressJudgement[],
-  size: RunInput["seed"]["size"]
+  size: RunInput["seed"]["size"],
+  inputs: readonly PressRecord["input"][]
 ): { judgement: SequenceJudgement; failures: GateFailure[] } {
   const counted = presses.filter((press) => press.outcome !== "driver error");
   const offending: Record<Exclude<GateName, "p90">, [PressJudgement, string][]> = {
@@ -498,9 +499,17 @@ function judgeSequence(
       note: `${unknown} opens of unknown time put the 90th percentile at ${between}`,
     };
   })();
+  const pointerInputs = inputs.filter((input) => input.kind === "pointer").length;
+  const keyboardInputs = inputs.filter(
+    (input) => input.kind === "keys" && input.keys.length > 0
+  ).length;
+  const missingMixedInputs =
+    sequence === "repeated" &&
+    presses.length >= REQUIRED_PRESSES &&
+    (pointerInputs === 0 || keyboardInputs === 0);
   const gates: Record<GateName, Decision> = {
     bound: offending.bound.length > 0 ? "fail" : "pass",
-    driver: offending.driver.length > 0 ? "fail" : "pass",
+    driver: offending.driver.length > 0 || missingMixedInputs ? "fail" : "pass",
     marks: offending.marks.length > 0 ? "fail" : "pass",
     membership: offending.membership.length > 0 ? "fail" : "pass",
     native: offending.native.length > 0 ? "fail" : "pass",
@@ -523,6 +532,15 @@ function judgeSequence(
   );
   if (p90.decision === "fail") {
     failures.push({ detail: p90.note ?? "", gate: "p90", kind, layout, sequence });
+  }
+  if (missingMixedInputs) {
+    failures.push({
+      detail: `mixed inputs required; dispatched ${pointerInputs} pointer and ${keyboardInputs} keyboard opens`,
+      gate: "driver",
+      kind,
+      layout,
+      sequence,
+    });
   }
   const count = (test: (press: PressJudgement) => boolean) => presses.filter(test).length;
   return {
@@ -572,7 +590,13 @@ export function judgeRun({ presses, rum, run, seed }: RunInput): Judgement {
           judged.filter(
             (press) => press.layout === layout && press.kind === kind && press.sequence === sequence
           ),
-          seed.size
+          seed.size,
+          presses
+            .filter(
+              (press) =>
+                press.layout === layout && press.kind === kind && press.sequence === sequence
+            )
+            .map((press) => press.input)
         );
         sequences.push(result.judgement);
         failures.push(...result.failures);

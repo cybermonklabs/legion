@@ -143,7 +143,10 @@ function open(
     clickedAt: startedAt + inputAt,
     endedAt: inputAt + ms + 50,
     index,
-    input: sequence === "first" ? { kind: "pointer" } : { keys: ["j", "Enter"], kind: "keys" },
+    input:
+      sequence === "first" || index % 2 === 0
+        ? { kind: "pointer" }
+        : { keys: ["j", "Enter"], kind: "keys" },
     inputAt,
     kind,
     landed: row.row,
@@ -304,6 +307,27 @@ test("a run whose every sequence holds 20 native opens under 200 ms passes every
   expect(judgement.verdict).toBe("pass");
   expect(judgement.exitCode).toBe(0);
 });
+
+test.each(["pointer", "keys"] as const)(
+  "repeated opens dispatched only as %s fail mixed-input coverage despite native paints",
+  (kind) => {
+    const opens = caseOf("intermediate", "agent").map((entry) => ({
+      ...entry,
+      press:
+        entry.press.sequence === "first"
+          ? entry.press
+          : {
+              ...entry.press,
+              input: kind === "pointer" ? { kind } : { kind, keys: ["Enter"] },
+            },
+    }));
+    const judgement = judge(opens);
+    expect(failed(judgement)).toEqual([
+      { gate: "driver", kind: "agent", layout: "intermediate", sequence: "repeated" },
+    ]);
+    expect(judgement.exitCode).toBe(1);
+  }
+);
 
 for (const sequence of SEQUENCES) {
   test(`a third open over 200 ms puts the ${sequence} sequence's 90th percentile over the gate`, () => {
