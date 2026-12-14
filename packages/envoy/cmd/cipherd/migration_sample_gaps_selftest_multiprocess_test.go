@@ -33,7 +33,7 @@ const (
 	// cpuBurnAround is how long the busy processes run before the injected wait and after it.
 	cpuBurnAround = 600 * time.Millisecond
 	// requireCPUQuotaEnv, set to 1, makes the CPU case fail where it cannot run, not skip: the
-	// proof's route sets it, since that proof needs the case.
+	// route.sh that runs the proof's Job sets it, since that proof needs the case.
 	requireCPUQuotaEnv = "AUDIT_SAMPLE_GAP_REQUIRE_CPU_QUOTA"
 	// raceGapCause and mixedCoverageCause are the unjudged parts a gap leaves in the race's and the
 	// mixed-key monitor's verdicts.
@@ -148,10 +148,10 @@ func TestEachInjectedStallLandsInItsPartOfTheGapRecord(t *testing.T) {
 		case skip:
 			t.Skip(why)
 		}
-		// Busy processes alone make no gap over the bound where the quota refills each 100 ms CFS
-		// period, since a throttled cgroup runs again within the period: 12 of them on a 4-CPU quota
-		// with 8 CPUs visible left the largest gap at 64-65 ms. So the injected wait makes the gap,
-		// and its record shows whether the throttling fell inside it.
+		// On the proof's Job class (a 4-CPU quota over a 100 ms CFS period, 8 CPUs visible), 12
+		// busy processes alone left the largest gap at 64-65 ms: a throttled cgroup ran again within
+		// the period. That one measured configuration says nothing of others, so the injected wait
+		// makes the gap, and its record shows whether the throttling fell inside it.
 		var stall stallWindow
 		var burned counterDeltas
 		race, mixed := watchStalls(t, dsn, db, func(t *testing.T, race *raceMonitor, mixed *unrelatedMonitor) {
