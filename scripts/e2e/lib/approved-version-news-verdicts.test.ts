@@ -670,7 +670,13 @@ control_compat ${JSON.stringify(tree)}`,
 function controlCompat(...defined: boolean[]) {
   const tree = scratch();
   writeTree(tree, headSeams);
-  const files = ["store_test.go", "seed_test.go", "claims_test.go", "seed_at_test.go", "roles_test.go"];
+  const files = [
+    "store_test.go",
+    "seed_test.go",
+    "claims_test.go",
+    "seed_at_test.go",
+    "roles_test.go",
+  ];
   const originals = Object.fromEntries(
     daemonSeams.map(([, name], place) => [
       `packages/daemon/internal/daemon/${files[place]}`,

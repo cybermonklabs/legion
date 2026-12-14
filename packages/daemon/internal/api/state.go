@@ -1042,12 +1042,14 @@ type Issue struct {
 	// where PhaseView.Claim is a required value no reader parses empty.
 	PhaseEntry int64 `json:"phaseEntry,omitempty"`
 	GivenEntry int64 `json:"givenEntry,omitempty"`
-	// PhaseEntryRole is the role PhaseEntry and GivenEntry are of (contract 20261214073354): the
-	// role of the step whose open run raised PhaseEntry, else of the running step the plan names at
-	// the issue's phase (record.Issue.RunWorkerAt), and the architect at admitted. A reader names the
-	// two numbers' role by it, since several tasks of one issue at several steps leave the issue's
-	// phase naming none. Absent for a phase no role works, where neither number is written, and for
-	// a caller below that contract.
+	// PhaseEntryRole is the role PhaseEntry and GivenEntry are of (contract 20261214073354), where
+	// that pair is no task's: on an issue with no plan rows, the role of its one running step's open
+	// run, else of that step (record.Issue.RunWorkerAt), and the architect at admitted, where no step
+	// runs. On an issue whose plan serves its Tasks, each running task carries its own pair and role
+	// (TaskView.PhaseEntry), since several tasks of one issue stand at several steps; wherever a step
+	// runs at the issue's phase this is absent there, and the pair is the first running step's, kept
+	// for a caller that reads one worker per issue. Absent too for a phase no role works and for a
+	// caller below that contract. Where present, either number is absent where it is 0.
 	PhaseEntryRole claim.Role `json:"phaseEntryRole,omitempty"`
 	// EntryQueuedAt is when a task of an entry was first queued to a claim, and EntryConfirmedAt
 	// is when a turn of that claim's worker first confirmed one (the turn the task's prompt
@@ -1207,11 +1209,11 @@ type Issue struct {
 // step of its own, the entry of its own phases row (record.ArchitectRow). The daemon sends the
 // work of each task's entry to its own claim (admit's phaseWorkersOf), so a reader tells each
 // task's worker holding its work from one the daemon has still to reach. All three are absent for
-// a task with no running step that takes work where it stands: one not started, one passed, done,
-// left or stopped, a held task, every task of a held issue, and a task whose step waits for its
-// agent (record.RunningOf). PhaseEntryRole is present wherever a running step's role is read,
-// with either number absent where it is 0, as api.Issue's are; a caller below that contract is
-// served the tasks without the three (withoutPhaseEntryRole).
+// a task that is not among the issue's running steps (record.RunningOf): one not started, waiting,
+// passed, done, left or stopped, and one whose step still waits (its agent, its join); for a held
+// task; and for every task of a held issue, where no work is sent. PhaseEntryRole is present on
+// each other running task, with either number absent where it is 0, as api.Issue's are; a caller
+// below that contract is served the tasks without the three (withoutPhaseEntryRole).
 type TaskView struct {
 	ID             string           `json:"id"`
 	State          string           `json:"state"`
