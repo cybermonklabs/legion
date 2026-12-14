@@ -1,7 +1,9 @@
 /**
  * The single-pointer way of each of Dispatch's ten drags (WCAG 2.2, success criterion 2.5.7):
  * one row per drag, which moves the drag's item by presses alone and fails on any pointer or
- * mouse move with a button held.
+ * mouse move with a button held. Every press, setup included, goes through `pressTarget`, a
+ * checkbox or radio through its visible label; the version `select`, which a click cannot choose
+ * from, is measured and then chosen.
  *
  * @stack real the board, priority and editor-picture rows read back what the server decides of
  * each press - the status, priority and rank it stores for an issue, the rank it stores for a
@@ -45,16 +47,8 @@ import { withIssuePage } from "./issue-page-option";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { seedPriorities } from "./priorities-seed";
 import { settledValue } from "./settled";
-import { openIssuesTab } from "./table-controls";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
-
-// Each row arms the held-move guard on its page before the page's first navigation, runs its
-// body in a `try` whose `finally` asserts that no move with a button held was recorded, and
-// presses each alternative control of its drag, and each trigger that opens one, through
-// `pressTarget` alone, naming the alternative controls its surface draws in that state. The
-// presses that set a surface up before the drag's controls show - a view switch, the lanes
-// toggle, a column's tick box - are the page's own controls, made as any row makes them.
 
 /** The desktop width R2 reads each surface at, and the one the priorities page is measured at. */
 const WIDE = { height: 900, width: 1440 } as const;
@@ -131,8 +125,12 @@ test("board card: the Move menu moves a card one place in its cell, to the top o
     await armHeldMoveGuard(page);
     await page.setViewportSize({ height: 900, width: 1920 });
     const sent = watchPatches(page, /^\/api\/v1\/issues\/([^/]+)$/);
-    await openIssuesTab(page, "CORE", "Board");
-    await page.getByRole("button", { exact: true, name: "Show lanes" }).click();
+    await page.goto("/projects/CORE/issues");
+    const boardView = page.getByRole("button", { exact: true, name: "Board" });
+    await pressTarget(boardView, [boardView]);
+    await expect(boardView).toHaveAttribute("aria-pressed", "true");
+    const showLanes = page.getByRole("button", { exact: true, name: "Show lanes" });
+    await pressTarget(showLanes, [showLanes]);
     await expect(page.getByRole("button", { exact: true, name: "Hide lanes" })).toHaveAttribute(
       "aria-pressed",
       "true"
@@ -471,7 +469,10 @@ test("table column: the Columns menu moves a column and steps its width, and on 
     const item = (name: string) => panel.getByRole("button", { exact: true, name });
     const columnsMenu = control(controlRow(main), CONTROL.columnsMenu);
 
-    await openIssuesTab(page, "CORE", "List");
+    await page.goto("/projects/CORE/issues");
+    const listView = page.getByRole("button", { exact: true, name: "List" });
+    await pressTarget(listView, [listView]);
+    await expect(listView).toHaveAttribute("aria-pressed", "true");
     const list = page.getByRole("table", { exact: true, name: "Project issues table" });
     const epic = list.locator('th[data-column="epic"]');
     const epicAndStatus = () =>
@@ -554,8 +555,17 @@ test("table column: the Columns menu moves a column and steps its width, and on 
       .poll(async () => (await savedLayout(page, "dispatch.project-table.priorities")).sizing)
       .toEqual({ order: 172, title: expect.any(Number) });
     const tick = (header: string) => panel.getByRole("checkbox", { exact: true, name: header });
-    for (const header of PRIORITY_HEADERS.filter((one) => one !== "Priority")) {
-      await tick(header).uncheck();
+    // Closed, 7 days starts hidden, so pressing its label would show a column instead.
+    for (const header of PRIORITY_HEADERS) {
+      await expect(tick(header)).toBeChecked({ checked: header !== "Closed, 7 days" });
+    }
+    const toHide = PRIORITY_HEADERS.filter((one) => one !== "Priority" && one !== "Closed, 7 days");
+    for (const header of toHide) {
+      const label = panel
+        .locator("label")
+        .filter({ has: page.getByRole("checkbox", { exact: true, name: header }) });
+      await pressTarget(label, [moves.or(widths).or(defaults)]);
+      await expect(tick(header)).not.toBeChecked();
     }
     for (const header of PRIORITY_HEADERS) {
       await expect(tick(header)).toBeChecked({ checked: header === "Priority" });

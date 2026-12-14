@@ -75,6 +75,8 @@ async function panelListing(
   ];
   const missing: string[] = [];
   for (const name of named) {
+    // One instant's count is safe: the caller reads the listing through `settledValue`, which
+    // reads it again until two listings a poll apart agree.
     if ((await panel.getByRole("button", { exact: true, name }).count()) !== 1) missing.push(name);
   }
   const counts: Record<string, number> = {};

@@ -3,8 +3,29 @@
  * are drawn from what the server answers for that issue, which a recording does not replay. It
  * reads that load on every frame of two resizes across 1280 px.
  */
-import { createIssue, createProject } from "./api";
+import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
+import { CONTROL } from "../web/src/components/control-names";
+
+import {
+  createAsk,
+  createIssue,
+  createIssueArtifact,
+  createProject,
+  editArtifact,
+  uploadIssueFile,
+} from "./api";
+import { openTimeline, shownTimeRange } from "./delivery-chart";
+import { seedDeliveryFixture } from "./delivery-seed";
+import { expectTargets, pressTarget } from "./drag-guard";
+import { documentEditor, openSpec } from "./editor";
+import { control, controlRow } from "./filters";
 import { nextFrames } from "./frames";
+import { inboxRow } from "./inbox-pane";
+import { inboxAt } from "./inbox-pane-scroll";
+import { gotoIssue, marginShell } from "./issue-page";
+import { withIssuePage } from "./issue-page-option";
+import { ONE_PIXEL_PNG } from "./one-pixel-png";
+import { seedPriorities } from "./priorities-seed";
 import { type CDPSession, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -153,7 +174,7 @@ test("the resize row that crosses 1280 px in both directions and reads every ani
 });
 
 /**
- * Loads the Inbox afresh at `width` px with a `font` px default font, and waits until `<main>` is
+ * Loads a page afresh at `width` px with a `font` px default font, and waits until `<main>` is
  * drawn at that font: the page is drawn at the size the row says it reads, so a 16 px reading
  * cannot pass for this one. Chromium's `Page.setFontSizes` sets the reader's default font, so a
  * row that loads with it runs in Chromium. `at` names the load in the row's messages.
@@ -162,12 +183,13 @@ async function loadAtFont(
   page: Page,
   cdp: CDPSession,
   font: number,
-  width: number
+  width: number,
+  open: () => Promise<unknown> = () => page.goto("/")
 ): Promise<{ at: string; main: Locator }> {
   const at = `at ${width} px with a ${font} px default font`;
   await cdp.send("Page.setFontSizes", { fontSizes: { fixed: 13, standard: font } });
   await page.setViewportSize({ height: 900, width });
-  await page.goto("/");
+  await open();
   const main = page.getByTestId("main-content");
   await expect(main, `${at}: main`).toBeVisible();
   await expect
@@ -325,6 +347,227 @@ test("at a 20 px default font the navigation is reachable and the shell draws no
         ).toBe(false);
       }
     }
+  } finally {
+    await context.close();
+  }
+});
+
+// A rem minimum is 18 px at a 12 px default font, and the 44 px floor of `styles.css` holds only
+// under a coarse pointer, so each drag's single-pointer controls are read at that font with a
+// mouse.
+// SLOW(>=2s): the priorities and Delivery seeds and a picture upload, then nine page loads at a
+// 12 px font, with the panels, the brush window and the three picture forms that draw controls.
+test("every single-pointer move control is at least 24 by 24 px at a 12 px default font with a mouse", async ({
+  browser,
+}) => {
+  const seed = await seedPriorities();
+  await seedDeliveryFixture();
+  const agent = {
+    actor: { id: "e2e-layout-targets", kind: "session" as const },
+    as: "agent" as const,
+  };
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "# Pictures\n\nIntro.",
+    title: "Single-pointer targets",
+  });
+  const ask = await createAsk(issue.key, { question: "Are the controls large enough?" }, agent);
+  const shot = await uploadIssueFile(issue.key, {
+    bytes: new Uint8Array(Buffer.from(ONE_PIXEL_PNG, "base64")),
+    contentType: "image/png",
+    name: "shot.png",
+  });
+  // A markdown document's version route answers JSON, which no `<img>` draws, so it shows the
+  // fallback link.
+  const notes = await createIssueArtifact(issue.key, { content: "# Notes\n", name: "notes.md" });
+  expect([shot.artifact.slug, notes.artifact.slug]).toEqual(["shot-png", "notes-md"]);
+  const shotRef = `dispatch://${issue.key}/artifact/shot-png@v1`;
+  const notesRef = `dispatch://${issue.key}/artifact/notes-md@v1`;
+  const corpus = fixture("table-cell-pipes").markdown.split("\n");
+  const imageRow = corpus.find((line) => line.startsWith("| image |")) ?? "";
+  expect(imageRow, "the corpus's external picture").toMatch(/!\[.*\]\(https:\/\//);
+  await editArtifact(
+    issue.primary_artifact_id,
+    {
+      ops: [
+        {
+          after: "end",
+          markdown: [
+            `![shot.png](${shotRef})`,
+            "Middle paragraph.",
+            `![notes.md](${notesRef})`,
+            "Below the pictures.",
+            [corpus[0], corpus[1], imageRow].join("\n"),
+            "After the table.",
+          ].join("\n\n"),
+          op: "insert",
+        },
+      ],
+    },
+    agent
+  );
+
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const cdp = await context.newCDPSession(page);
+
+    await loadAtFont(page, cdp, 12, 1440, () => page.goto("/projects/CORE/issues"));
+    expect(
+      await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches),
+      "no coarse pointer, so the 44 px floor does not hold"
+    ).toBe(false);
+    const boardView = page.getByRole("button", { exact: true, name: "Board" });
+    await pressTarget(boardView, [boardView]);
+    await expect(boardView).toHaveAttribute("aria-pressed", "true");
+    const showLanes = page.getByRole("button", { exact: true, name: "Show lanes" });
+    await pressTarget(showLanes, [showLanes]);
+    await expect(page.getByRole("button", { exact: true, name: "Hide lanes" })).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+    const board = page.getByRole("region", { exact: true, name: "Project board" });
+    const move = board.locator(`[data-board-card="${seed.smoke}"] [data-board-move]`);
+    await pressTarget(move, [board.locator("[data-board-move]")]);
+    const movePanel = page.getByRole("dialog", { exact: true, name: `Move ${seed.smoke}` });
+    await expect(movePanel).toBeVisible();
+    const boardControls = [
+      movePanel.getByRole("button", { name: new RegExp(`^Move ${seed.smoke} (up|down)$`) }),
+      movePanel.locator("label"),
+      movePanel.getByRole("button", { name: new RegExp(`^Move ${seed.smoke} (to|after) `) }),
+    ];
+    for (const choice of ["P0", "Needs review"]) {
+      // A `has` locator is read inside the label, so it names the radio from the page down.
+      const label = movePanel
+        .locator("label")
+        .filter({ has: page.getByRole("radio", { exact: true, name: choice }) });
+      await pressTarget(label, boardControls);
+      await expect(movePanel.getByRole("radio", { exact: true, name: choice })).toBeChecked();
+    }
+    await expectTargets(...boardControls);
+
+    await loadAtFont(page, cdp, 12, 1440, () => page.goto("/priorities"));
+    const priorityMoves = page
+      .getByRole("table", { exact: true, name: "Priorities table" })
+      .getByRole("button", { name: /^Move #\d+ .+ (up|down)$/ });
+    await expect(priorityMoves).toHaveCount(6);
+    await expectTargets(priorityMoves);
+    const columns = control(controlRow(page.getByTestId("main-content")), CONTROL.columnsMenu);
+    const columnsPanel = page.getByRole("dialog", { exact: true, name: "Columns" });
+    const columnControls = [
+      columnsPanel.getByRole("button", { name: /^Move .+ (left|right)$/ }),
+      columnsPanel.getByRole("button", { name: /^Make .+ (narrower|wider)$/ }),
+      columnsPanel.getByRole("button", { name: / default width$/ }),
+    ];
+    await pressTarget(columns, [columns]);
+    await expect(columnsPanel).toBeVisible();
+    await expectTargets(...columnControls);
+
+    await loadAtFont(page, cdp, 12, 1440, () => page.goto("/projects/CORE/issues"));
+    const listView = page.getByRole("button", { exact: true, name: "List" });
+    await pressTarget(listView, [listView]);
+    await expect(listView).toHaveAttribute("aria-pressed", "true");
+    await expect(
+      page.getByRole("table", { exact: true, name: "Project issues table" })
+    ).toBeVisible();
+    await pressTarget(columns, [columns]);
+    await expect(columnsPanel).toBeVisible();
+    await expectTargets(...columnControls);
+
+    await loadAtFont(page, cdp, 12, 1440, () => page.goto(inboxAt(ask.id)));
+    await expect(inboxRow(page, ask.id)).toHaveAttribute("data-inbox-selected", "true");
+    await expect(page.getByTestId("inbox-pane-divider")).toBeVisible();
+    await expectTargets(
+      page.getByRole("button", { exact: true, name: "Make the reading pane narrower" }),
+      page.getByRole("button", { exact: true, name: "Make the reading pane wider" })
+    );
+
+    await loadAtFont(page, cdp, 12, 390, () => page.goto(`/issues/${issue.key}`));
+    const sheet = page.getByTestId("margin-sheet");
+    const openSheet = sheet.getByRole("button", {
+      exact: true,
+      name: "Open review panel (1 open ask)",
+    });
+    const closeSheet = sheet.getByRole("button", {
+      exact: true,
+      name: "Close review panel (1 open ask)",
+    });
+    await pressTarget(openSheet, [openSheet]);
+    await expect(sheet).toHaveAttribute("data-expanded", "true");
+    await pressTarget(closeSheet, [closeSheet]);
+    await expect(sheet).toHaveAttribute("data-expanded", "false");
+    await expectTargets(openSheet);
+
+    await loadAtFont(page, cdp, 12, 1440, () => page.goto(`/issues/${issue.key}`));
+    await expect(
+      page
+        .getByTestId("desktop-margin-shell")
+        .getByRole("separator", { exact: true, name: "Resize margin" })
+    ).toBeVisible();
+    await expectTargets(
+      page.getByRole("button", { exact: true, name: "Make the margin narrower" }),
+      page.getByRole("button", { exact: true, name: "Make the margin wider" })
+    );
+
+    await loadAtFont(page, cdp, 12, 1440, () => openTimeline(page));
+    const zoomIn = page.getByRole("button", { exact: true, name: "Zoom in on the timeline" });
+    const brush = page.getByRole("button", {
+      exact: true,
+      name: "Set the brush window to the shown range",
+    });
+    const timeline = [
+      zoomIn,
+      page.getByRole("button", { exact: true, name: "Zoom out of the timeline" }),
+      page.getByRole("button", { exact: true, name: "Show earlier on the timeline" }),
+      page.getByRole("button", { exact: true, name: "Show later on the timeline" }),
+      brush,
+    ];
+    // A brush of a zoomed range, so the address gains a brush window and its clear control.
+    const zoomed = {
+      end: Date.parse("2024-06-01T18:00:00Z"),
+      start: Date.parse("2024-06-01T06:00:00Z"),
+    };
+    await pressTarget(zoomIn, timeline);
+    await expect.poll(() => shownTimeRange(page)).toEqual(zoomed);
+    await pressTarget(brush, timeline);
+    const clear = page.getByRole("button", { exact: true, name: "clear brush window" });
+    await pressTarget(clear, [...timeline, clear]);
+    await expect(clear).toHaveCount(0);
+    await expectTargets(...timeline);
+
+    await loadAtFont(page, cdp, 12, 1440, () => openSpec(page, issue.key, "After the table."));
+    const editor = documentEditor(page);
+    const shotPicture = editor.locator(`[data-dispatch-doc-picture="${shotRef}"]`);
+    const notesPicture = editor.locator(`[data-dispatch-doc-picture="${notesRef}"]`);
+    const externalPicture = editor.locator("[data-dispatch-doc-picture-external]");
+    await expect(shotPicture.getByRole("img", { name: "shot.png" })).toBeVisible();
+    // A versioned picture draws a lazy `img` first and turns into its link once that fails to
+    // load, so it is scrolled to and its link waited for.
+    await notesPicture.scrollIntoViewIfNeeded();
+    await expect(
+      notesPicture.getByRole("link", { exact: true, name: `${issue.key} notes-md` })
+    ).toBeVisible();
+    await expect(externalPicture).toHaveCount(1);
+    for (const picture of [shotPicture, notesPicture, externalPicture]) {
+      await expectTargets(
+        picture.getByRole("button", { name: /^Move picture .+ up$/ }),
+        picture.getByRole("button", { name: /^Move picture .+ down$/ })
+      );
+    }
+
+    // Details is the new issue page's drawer, while the margin column above is the old page's.
+    await withIssuePage(context, "alice");
+    await loadAtFont(page, cdp, 12, 1440, () => gotoIssue(page, `/issues/${issue.key}`));
+    const drawer = marginShell(page);
+    await expect(drawer).toHaveCount(1);
+    await expect(drawer).toBeHidden();
+    const details = page.getByTestId("issue-details-control");
+    await pressTarget(details, [details]);
+    await expect(drawer).toBeVisible();
+    await expectTargets(
+      drawer.getByRole("button", { exact: true, name: "Make Details narrower" }),
+      drawer.getByRole("button", { exact: true, name: "Make Details wider" })
+    );
   } finally {
     await context.close();
   }
