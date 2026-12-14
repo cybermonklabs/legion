@@ -1118,7 +1118,7 @@ describe("the dispatch command's token files", () => {
       const read = await run(["read", "--issue", "DSP-1"], env, copy.dir, fetchImpl);
       const output = `${read.stdout}${read.stderr}`;
       if (holds.kind === "refused") {
-        const heard = standIn.presented.map(({ method, url }) => `${method} ${url.pathname}`);
+        const heard = standIn.presented.map(routeOf);
         seen.push(
           `${row} exits ${read.code}`,
           ...holds.named

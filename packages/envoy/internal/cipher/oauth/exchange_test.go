@@ -515,7 +515,7 @@ func TestAReadEntrysPodNamingAnotherSessionIsRefused(t *testing.T) {
 // so each is read back and held to what the trade made.
 func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 	t.Parallel()
-	f := newNarrowingFixture(t, func(*oauth.Config) {})
+	f := newNarrowingFixture(t, func(c *oauth.Config) { c.AccessLifetime = noScopeLifetime })
 	named := oauthwire.Introspection{Active: true, Person: person, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, ClientID: oauthwire.ExchangeClientID}
 	today := map[string]oauthwire.Introspection{
 		"pod-entry":           named,
@@ -554,7 +554,7 @@ func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 		claims["job_workflow_ref"] = claims["workflow_ref"]
 	}
 	before := time.Now()
-	for _, c := range []struct {
+	cases := []struct {
 		name  string
 		token string
 		want  oauthwire.Introspection
@@ -565,8 +565,9 @@ func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 		{name: "a run of a fixed-session workflow",
 			token: f.exchanged(t, exchangeForm(f.workflowToken(t, "4242", deploy), oauthwire.SubjectTokenTypeGitHub, deploySession), key),
 			want:  oauthwire.Introspection{Active: true, Session: deploySession, Person: person, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key)}},
-	} {
-		after := time.Now()
+	}
+	after := time.Now()
+	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			answer := f.introspected(t, c.token)
 			lifetimeHolds(t, answer.ExpiresAt, before, after)
@@ -578,10 +579,11 @@ func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 	}
 }
 
-// noScopeLifetime is the access lifetime newFixtureOn configures, which every trade
-// TestATradeAskingNoScopeGetsTheTokenItGetsToday makes lives: none of them is narrowed, so none is
-// held to its subject's expiry, and none is a restricted member's machine login.
-const noScopeLifetime = 15 * time.Minute
+// noScopeLifetime is the access lifetime TestATradeAskingNoScopeGetsTheTokenItGetsToday gives its
+// provider, which every trade it makes lives: none of them is narrowed, so none is held to its
+// subject's expiry, and none is a restricted member's machine login. It differs from the
+// fixture's device and refresh lifetimes, so a token minted with either of them fails.
+const noScopeLifetime = 10 * time.Minute
 
 // lifetimeHolds fails t unless exp, the introspected expiry of a token traded between before and
 // after, is noScopeLifetime from its trade, within a second each way, since exp counts whole
