@@ -76,10 +76,11 @@ theorem owner_of_wp {c c' : Ctx} (h : wp c' = wp c) : c'.s.waitOwner = c.s.waitO
   waitOwner_congr (congrArg (·.2.2.1) h) (congrArg (·.2.2.2.1) h)
 
 theorem GW.modWait {c : Ctx} {w : Wait} {f : Wait → Wait} (g : GW s e c)
-    (hf : ∀ x, (f x).id = x.id)
+    (hf : ∀ x, waitSubject (f x) = waitSubject x)
     (h : ∀ x ∈ c.s.waits, x.agent = w.agent → x.id = w.id →
-      ((f x).due = true → (f x).episode ≠ 0 → dueCause s e x.id) ∧
-      ((f x).episode ≠ 0 → storedWait s x.id (f x).episode ∨ opened (opens c.out) x.id (f x).episode)) :
+      ((f x).due = true → (f x).episode ≠ 0 → dueCause s e (waitSubject x)) ∧
+      ((f x).episode ≠ 0 → storedWait s (waitSubject x) (f x).episode ∨
+        opened (opens c.out) (waitSubject x) (f x).episode)) :
     GW s e (c.modWait w f) := by
   unfold Ctx.modWait
   refine g.setWaits fun x' hx' => ?_
@@ -89,15 +90,6 @@ theorem GW.modWait {c : Ctx} {w : Wait} {f : Wait → Wait} (g : GW s e c)
     simp only [Bool.and_eq_true, beq_iff_eq] at hm
     rw [hf]; exact h x hx hm.1 hm.2
   · exact g.wi x hx
-
-theorem mem_putBy {α : Type} {key : α → String} {x y : α} {xs : List α} (h : y ∈ putBy key x xs) : y = x ∨ y ∈ xs := by
-  unfold putBy at h
-  split at h
-  · obtain ⟨z, hz, rfl⟩ := List.mem_map.1 h
-    split
-    · exact .inl rfl
-    · exact .inr hz
-  · exact mem_insertBy.1 h
 
 theorem foldl_inv_mem {β : Type} {P : Ctx → Prop} {g : Ctx → β → Ctx} :
     ∀ (xs : List β), (∀ c b, b ∈ xs → P c → P (g c b)) → ∀ (c : Ctx), P c → P (xs.foldl g c)
@@ -123,16 +115,21 @@ theorem toInt64_zero : (0 : Nat).toInt64 = 0 := rfl
 theorem AS.waitDeclared {c : Ctx} {ev : WaitDeclared} (h : AS s e c) (he : e.kind = EventWaitDeclared)
     (hev : e.waitDeclared = ev) :
     GW s e (c.waitDeclared ev) ∧ consec s (opens (c.waitDeclared ev).out) ∧
-      (ev.for > 0 → (c.s.agent? ev.agent).isSome → (opens (c.waitDeclared ev).out).length = 1) := by
+      (ev.for > 0 → ev.wait.toList.contains '/' = false → (c.s.agent? ev.agent).isSome →
+        (opens (c.waitDeclared ev).out).length = 1) := by
   unfold Ctx.waitDeclared
   split
   · rename_i hle
-    refine ⟨h.gw, by rw [h.opens_nil]; exact consec_nil, fun hgt _ => absurd hle (Int64.not_le.2 hgt)⟩
+    refine ⟨h.gw, by rw [h.opens_nil]; exact consec_nil, fun hgt hsl _ => absurd hle ?_⟩
+    simp only [Bool.or_eq_true, decide_eq_true_eq, hsl, Bool.false_eq_true, or_false]
+    exact Int64.not_le.2 hgt
   · rename_i hle
-    have hgt : ev.for > 0 := Int64.not_le.1 hle
+    simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, Bool.not_eq_true] at hle
+    have hgt : ev.for > 0 := Int64.not_le.1 hle.1
+    have hsl : ev.wait.toList.contains '/' = false := hle.2
     split
     · rename_i hn
-      refine ⟨h.gw, by rw [h.opens_nil]; exact consec_nil, fun _ hs => ?_⟩
+      refine ⟨h.gw, by rw [h.opens_nil]; exact consec_nil, fun _ _ hs => ?_⟩
       cases hx : c.s.agent? ev.agent <;> simp [hx] at hn hs
     · extract_lets c2 w
       simp only [Ctx.openWait_eq]
@@ -150,21 +147,21 @@ theorem AS.waitDeclared {c : Ctx} {ev : WaitDeclared} (h : AS s e c) (he : e.kin
       have hlast2 : c2.s.lastEpisode = s.lastEpisode := (lastEp_of_wp hwp2).trans h.lastEp
       have hnow2 : c2.s.now = max s.now e.at := (now_of_wp hwp2).trans h.now
       have g3 : GW s e (c2.openWaitC w) := by
-        refine g2.openWait ⟨rfl, rfl, .inl ⟨he, hev ▸ hgt, ?_, ?_, ?_, ?_⟩⟩
-        · show ev.wait = e.waitDeclared.wait; rw [hev]
+        refine g2.openWait ⟨rfl, rfl, .inl ⟨he, hev ▸ hgt, hev ▸ hsl, ?_, ?_, ?_, ?_⟩⟩
+        · show ev.agent ++ "/" ++ ev.wait = e.waitDeclared.agent ++ "/" ++ e.waitDeclared.wait; rw [hev]
         · show c2.s.lastEpisode + 1 = s.lastEpisode + 1; rw [hlast2]
         · show c2.s.waitOwner ev.agent = c2.s.waitOwner e.waitDeclared.agent; rw [hev]
         · show c2.s.now + ev.for = max s.now e.at + e.waitDeclared.for; rw [hnow2, hev]
       let y : Effect := {
         kind := EffectOpen, id := c2.s.lastEffect + 1,
         «open» := {
-          kind := KindWait, subject := w.id, episode := c2.s.lastEpisode + 1,
+          kind := KindWait, subject := waitSubject w, episode := c2.s.lastEpisode + 1,
           owner := c2.s.waitOwner w.agent, workLimit := "", «until» := w.until } }
       have hop3 : opens (c2.openWaitC w).out = [y] := by
         rw [Ctx.openWaitC_eq, Ctx.emit__out, opens_append_open rfl]
         simp only [Ctx.setS_out, hop2, List.nil_append]
         rfl
-      refine ⟨?_, ?_, fun _ _ => ?_⟩
+      refine ⟨?_, ?_, fun _ _ _ => ?_⟩
       · refine g3.setWaits fun x hx => ?_
         rcases mem_putBy hx with rfl | hx
         · refine ⟨fun hd => absurd hd (by simp), fun _ => .inr ?_⟩
@@ -219,7 +216,7 @@ theorem AS.workPoint {c : Ctx} {ev : WorkPoint} (h : AS s e c) (he : e.kind = Ev
         rw [opens_of_wp (Ctx.wp_modWait ..)]; exact hop1
 
 /-- The withdrawal of each open wait of the agents `inA` names, each moot naming a wait of `s`. -/
-theorem GW.mootWaits {c : Ctx} {inA : Agent → Bool} {b : String} (g : GW s e c) (hw : c.s.waits = s.waits)
+theorem GW.mootWaits {c : Ctx} {inA : Agent → Bool} {b : Core.Withdrawal} (g : GW s e c) (hw : c.s.waits = s.waits)
     (hc : mootCause e b) : GW s e (c.mootWaits inA b) ∧ opens (c.mootWaits inA b).out = opens c.out := by
   unfold Ctx.mootWaits
   refine foldl_inv_mem (P := fun c' => GW s e c' ∧ opens c'.out = opens c.out) _ ?_ c ⟨g, rfl⟩
@@ -244,7 +241,7 @@ theorem GW.reopenWaits {c : Ctx} {inA : Agent → Bool} (g : GW s e c) (hw : c.s
     (hop : opens c.out = []) (hlast : c.s.lastEpisode = s.lastEpisode) (hr : reopening e) :
     GW s e (c.reopenWaits inA) ∧ consec s (opens (c.reopenWaits inA).out) := by
   unfold Ctx.reopenWaits
-  refine foldl_inv_mem' (P := fun c' => GW s e c' ∧ (∀ x ∈ c'.s.waits, x.due = true → dueCause s e x.id) ∧
+  refine foldl_inv_mem' (P := fun c' => GW s e c' ∧ (∀ x ∈ c'.s.waits, x.due = true → dueCause s e (waitSubject x)) ∧
       c'.s.lastEpisode = s.lastEpisode + (opens c'.out).length.toInt64 ∧ consec s (opens c'.out))
     (Q := fun c' => GW s e c' ∧ consec s (opens c'.out)) c.s.waits ?_ c
     ⟨g, fun x hx hd => .inr (.inr ⟨x, hw ▸ hx, rfl, hd⟩), by rw [hop, hlast]; simp [toInt64_zero],
@@ -264,16 +261,18 @@ theorem GW.reopenWaits {c : Ctx} {inA : Agent → Bool} (g : GW s e c) (hw : c.s
         let y : Effect := {
           kind := EffectOpen, id := c'.s.lastEffect + 1,
           «open» := {
-            kind := KindWait, subject := w.id, episode := c'.s.lastEpisode + 1,
+            kind := KindWait, subject := waitSubject w, episode := c'.s.lastEpisode + 1,
             owner := c'.s.waitOwner w.agent, workLimit := "", «until» := w.until } }
         have hop1 : opens (c'.openWaitC w).out = opens c'.out ++ [y] := by
           rw [Ctx.openWaitC_eq, Ctx.emit__out, opens_append_open rfl]; rfl
         have hlast1 : (c'.openWaitC w).s.lastEpisode = c'.s.lastEpisode + 1 := rfl
         have hw1 : (c'.openWaitC w).s.waits = c'.s.waits := rfl
         refine ⟨?_, ?_, ?_, ?_⟩
-        · refine g1.modWait (fun _ => rfl) fun x hx _ hid => ⟨fun hd _ => hdue x (hw1 ▸ hx) hd, fun _ => .inr ?_⟩
+        · refine g1.modWait (fun _ => rfl) fun x hx hag hid => ⟨fun hd _ => hdue x (hw1 ▸ hx) hd, fun _ => .inr ?_⟩
           rw [hop1]
-          exact ⟨_, List.mem_append_right _ (List.mem_singleton_self _), hid.symm, rfl⟩
+          refine ⟨_, List.mem_append_right _ (List.mem_singleton_self _), ?_, rfl⟩
+          show waitSubject w = waitSubject x
+          simp only [waitSubject, hag, hid]
         · intro x hx hd
           obtain ⟨x0, hx0, rfl⟩ := List.mem_map.1 hx
           by_cases hm : (x0.agent == w.agent && x0.id == w.id) = true <;>
@@ -304,11 +303,29 @@ theorem Ctx.issueOrNew_frame (c : Ctx) (k : String) : (c.issueOrNew k).s.waits =
     (c.issueOrNew k).s.agents = c.s.agents := by
   unfold Ctx.issueOrNew; split <;> exact ⟨rfl, rfl, rfl, rfl⟩
 
+def wfp (c : Ctx) := (c.s.waits, c.s.lastEpisode, c.out.filter isW, c.s.agents)
+
+theorem wfp_emit_ (c : Ctx) (x : Effect) (h : isW x = false) : wfp (c.emit_ x) = wfp c := by
+  simp only [wfp, Ctx.emit__out, List.filter_append, Ctx.emit__s]
+  have : isW { x with id := c.s.lastEffect + 1 } = false := h
+  simp [this]
+
+theorem wfp_ite (p : Prop) [Decidable p] (a b : Ctx) : wfp (if p then a else b) = if p then wfp a else wfp b := by
+  split <;> rfl
+
 theorem Ctx.issueFactsSet_frame (c : Ctx) (ev : IssueFacts) : (c.issueFactsSet ev).s.waits = c.s.waits ∧
-    (c.issueFactsSet ev).s.lastEpisode = c.s.lastEpisode ∧ (c.issueFactsSet ev).out = c.out ∧
+    (c.issueFactsSet ev).s.lastEpisode = c.s.lastEpisode ∧ (c.issueFactsSet ev).out.filter isW = c.out.filter isW ∧
     (c.issueFactsSet ev).s.agents = c.s.agents := by
-  unfold Ctx.issueFactsSet
-  exact c.issueOrNew_frame ev.issue
+  have hm : ∀ (d : Ctx) k f, wfp (d.modIssue k f) = wfp d := fun _ _ _ => rfl
+  have hmo : ∀ (d : Ctx) k f, wfp (d.modOp k f) = wfp d := fun _ _ _ => rfl
+  have hn : wfp (c.issueOrNew ev.issue) = wfp c := by unfold Ctx.issueOrNew; split <;> rfl
+  have h : wfp (c.issueFactsSet ev) = wfp c := by
+    unfold Ctx.issueFactsSet
+    dsimp only
+    split
+    · rw [hm, hn]
+    · simp (disch := simp [isW]) only [hm, hmo, wfp_ite, wfp_emit_, ite_self, hn]
+  exact ⟨congrArg (·.1) h, congrArg (·.2.1) h, congrArg (·.2.2.1) h, congrArg (·.2.2.2) h⟩
 
 theorem keys_modAgent (c : Ctx) (k : String) (f : Agent → Agent) (hf : ∀ a, (f a).key = a.key) :
     (c.modAgent k f).s.agents.map (·.key) = c.s.agents.map (·.key) := by
@@ -361,7 +378,7 @@ theorem AS.pauseSet {c : Ctx} {p : Bool} (h : AS s e c) (he : e.kind = EventPaus
   split
   · rename_i hc
     have hpt : p = true := by simp at hc; exact hc.1
-    have := g1.mootWaits (inA := fun _ => true) (b := waitProjectPause) h.waits (.inr (.inl ⟨he, hp.trans hpt, rfl⟩))
+    have := g1.mootWaits (inA := fun _ => true) (b := Core.ProjectPause) h.waits (.inr (.inl ⟨he, hp.trans hpt, rfl⟩))
     exact ⟨this.1, by rw [this.2, hop1]; exact consec_nil⟩
   · split
     · rename_i _ hc
@@ -374,12 +391,12 @@ theorem AS.issueFacts {c : Ctx} {ev : IssueFacts} (h : AS s e c) (he : e.kind = 
   unfold Ctx.issueFacts
   dsimp only
   obtain ⟨hw, hl, ho, hag⟩ := c.issueFactsSet_frame ev
-  have g1 : GW s e (c.issueFactsSet ev) := h.gw.of_noOpens hw (by rw [ho]) (by rw [hag]; exact h.gw.nd) h.opens_nil
-  have hop1 : opens (c.issueFactsSet ev).out = [] := by rw [ho]; exact h.opens_nil
+  have g1 : GW s e (c.issueFactsSet ev) := h.gw.of_noOpens hw ho (by rw [hag]; exact h.gw.nd) h.opens_nil
+  have hop1 : opens (c.issueFactsSet ev).out = [] := by rw [opens_filterW, ho, ← opens_filterW]; exact h.opens_nil
   split
   · rename_i hc
     have hb : ev.status = Backlog := by simp at hc; exact hc.2
-    have := g1.mootWaits (inA := fun a => a.issue == ev.issue) (b := waitBacklog) (hw.trans h.waits)
+    have := g1.mootWaits (inA := fun a => a.issue == ev.issue) (b := Core.Backlog) (hw.trans h.waits)
       (.inl ⟨he, hev ▸ hb, rfl⟩)
     exact ⟨this.1, by rw [this.2, hop1]; exact consec_nil⟩
   · split
@@ -448,6 +465,7 @@ theorem AS.apply {c : Ctx} (h : AS s e c) : GW s e (c.apply e) ∧ consec s (ope
   refine hd (fun _ => h.of_wq (Ctx.wq_fail _ _)) fun _ => ?_
   refine hd (fun _ => h.of_wq (Ctx.wq_progress _ _)) fun _ => ?_
   refine hd (fun _ => h.of_wq (Ctx.wq_work _ _ _)) fun _ => ?_
+  refine hd (fun _ => h.of_wq (Ctx.wq_releaseKept _ _)) fun _ => ?_
   exact h.of_wq rfl
 
 /-! ## The settle loop -/
@@ -552,11 +570,11 @@ theorem c5_waits : C5Waits step := by
   rw [← hc0] at hA
   dsimp only
   rw [heq]
-  refine ⟨fun x hx hk => hg.opn x hx hk, fun he hfor hsome => ?_, by rw [hop]; exact hA.2,
+  refine ⟨fun x hx hk => hg.opn x hx hk, fun he hfor hsl hsome => ?_, by rw [hop]; exact hA.2,
     fun x hx hk => hg.cls x hx hk, fun x hx hk => hg.mt x hx hk⟩
   have hwd := has.waitDeclared he rfl
   rw [hop, hc0, Ctx.apply_waitDeclared _ _ he]
-  refine hwd.2.2 hfor ?_
+  refine hwd.2.2 hfor hsl ?_
   rw [agent?_isSome_congr _ (keys_of_agIss has.ag)]
   exact hsome
 

@@ -12,14 +12,15 @@ namespace Sessions
 
 def dueCause (s : State) (e : Event) (id : String) : Prop :=
   e.kind = EventWorkPoint ∨ (e.kind = EventWaitEnded ∧ e.waitEnded.cause = WaitEndedFresh) ∨
-    ∃ w ∈ s.waits, w.id = id ∧ w.due = true
+    ∃ w ∈ s.waits, waitSubject w = id ∧ w.due = true
 
 def openSpec (s : State) (e : Event) (own : String → String) (x : Effect) : Prop :=
   x.open.kind = KindWait ∧ x.open.workLimit = "" ∧
-    ((e.kind = EventWaitDeclared ∧ e.waitDeclared.for > 0 ∧ x.open.subject = e.waitDeclared.wait ∧
+    ((e.kind = EventWaitDeclared ∧ e.waitDeclared.for > 0 ∧ e.waitDeclared.wait.toList.contains '/' = false ∧
+        x.open.subject = e.waitDeclared.agent ++ "/" ++ e.waitDeclared.wait ∧
         x.open.episode = s.lastEpisode + 1 ∧ x.open.owner = own e.waitDeclared.agent ∧
         x.open.until = max s.now e.at + e.waitDeclared.for) ∨
-     (reopening e ∧ ∃ w ∈ s.waits, w.id = x.open.subject ∧ w.episode = 0 ∧ x.open.until = w.until ∧
+     (reopening e ∧ ∃ w ∈ s.waits, waitSubject w = x.open.subject ∧ w.episode = 0 ∧ x.open.until = w.until ∧
         x.open.owner = own w.agent))
 
 def opened (O : List Effect) (subj : String) (ep : Int64) : Prop :=
@@ -31,10 +32,10 @@ def closeSpec (s : State) (e : Event) (O : List Effect) (x : Effect) : Prop :=
      (e.kind = EventWaitEnded ∧ x.close.outcome = e.waitEnded.cause) ∨
      (x.close.outcome = "woken" ∧ dueCause s e x.close.subject))
 
-def mootCause (e : Event) (by_ : String) : Prop :=
-  (e.kind = EventIssueFacts ∧ e.issueFacts.status = Backlog ∧ by_ = "backlog") ∨
-  (e.kind = EventPauseSet ∧ e.paused = true ∧ by_ = "project pause") ∨
-  (e.kind = EventWaitEnded ∧ e.waitEnded.cause = WaitEndedRunEnd ∧ by_ = "run end")
+def mootCause (e : Event) (by_ : Core.Withdrawal) : Prop :=
+  (e.kind = EventIssueFacts ∧ e.issueFacts.status = Backlog ∧ by_ = Core.Backlog) ∨
+  (e.kind = EventPauseSet ∧ e.paused = true ∧ by_ = Core.ProjectPause) ∨
+  (e.kind = EventWaitEnded ∧ e.waitEnded.cause = WaitEndedRunEnd ∧ by_ = Core.RunEnd)
 
 def mootSpec (s : State) (e : Event) (x : Effect) : Prop :=
   x.moot.kind = KindWait ∧ storedWait s x.moot.subject x.moot.episode ∧ mootCause e x.moot.by_
@@ -42,8 +43,8 @@ def mootSpec (s : State) (e : Event) (x : Effect) : Prop :=
 /-- What a wake may later close: a due, open wait is due for a cause the event or `s` gives, and its
 episode is stored in `s` or opened in this step. -/
 def WI (s : State) (e : Event) (O : List Effect) (ws : List Wait) : Prop :=
-  ∀ x ∈ ws, (x.due = true → x.episode ≠ 0 → dueCause s e x.id) ∧
-    (x.episode ≠ 0 → storedWait s x.id x.episode ∨ opened O x.id x.episode)
+  ∀ x ∈ ws, (x.due = true → x.episode ≠ 0 → dueCause s e (waitSubject x)) ∧
+    (x.episode ≠ 0 → storedWait s (waitSubject x) x.episode ∨ opened O (waitSubject x) x.episode)
 
 structure GW (s : State) (e : Event) (c : Ctx) : Prop where
   nd : (c.s.agents.map (·.key)).Nodup
@@ -263,7 +264,7 @@ theorem GW.removeWait {c : Ctx} (w : Wait) (g : GW s e c) : GW s e (c.removeWait
 
 theorem GW.endWait {c : Ctx} {w : Wait} {o : String} (g : GW s e c)
     (hc : w.episode ≠ 0 → closeSpec s e (opens c.out)
-      { kind := EffectClose, close := { kind := KindWait, subject := w.id, episode := w.episode, outcome := o } }) :
+      { kind := EffectClose, close := { kind := KindWait, subject := waitSubject w, episode := w.episode, outcome := o } }) :
     GW s e (c.endWait w o) := by
   unfold Ctx.endWait
   have g1 := g.removeWait w
@@ -274,9 +275,9 @@ theorem GW.endWait {c : Ctx} {w : Wait} {o : String} (g : GW s e c)
     exact g1.emit_close rfl (hc hep)
   · exact g1
 
-theorem GW.moot {c : Ctx} {w : Wait} {b : String} (g : GW s e c)
+theorem GW.moot {c : Ctx} {w : Wait} {b : Core.Withdrawal} (g : GW s e c)
     (hm : w.episode ≠ 0 → mootSpec s e
-      { kind := EffectMoot, moot := { kind := KindWait, subject := w.id, episode := w.episode, by_ := b } }) :
+      { kind := EffectMoot, moot := { kind := KindWait, subject := waitSubject w, episode := w.episode, by_ := b } }) :
     GW s e (c.moot w b) := by
   unfold Ctx.moot
   split
@@ -292,14 +293,14 @@ theorem Ctx.openWait_owner (c : Ctx) (w : Wait) :
 
 theorem Ctx.openWaitC_eq (c : Ctx) (w : Wait) : c.openWaitC w =
     (c.setS { c.s with lastEpisode := c.s.lastEpisode + 1 }).emit_ { kind := EffectOpen, «open» := {
-      kind := KindWait, subject := w.id, episode := c.s.lastEpisode + 1, owner := c.s.waitOwner w.agent,
+      kind := KindWait, subject := waitSubject w, episode := c.s.lastEpisode + 1, owner := c.s.waitOwner w.agent,
       workLimit := "", «until» := w.until } } := rfl
 
 theorem Ctx.openWaitE_eq (c : Ctx) (w : Wait) : c.openWaitE w = c.s.lastEpisode + 1 := rfl
 
 theorem GW.openWait {c : Ctx} {w : Wait} (g : GW s e c)
     (ho : openSpec s e c.s.waitOwner { kind := EffectOpen, «open» := {
-      kind := KindWait, subject := w.id, episode := c.s.lastEpisode + 1, owner := c.s.waitOwner w.agent,
+      kind := KindWait, subject := waitSubject w, episode := c.s.lastEpisode + 1, owner := c.s.waitOwner w.agent,
       workLimit := "", «until» := w.until } }) : GW s e (c.openWaitC w) := by
   rw [Ctx.openWaitC_eq]
   have g1 : GW s e (c.setS { c.s with lastEpisode := c.s.lastEpisode + 1 }) :=
@@ -309,12 +310,12 @@ theorem GW.openWait {c : Ctx} {w : Wait} (g : GW s e c)
 theorem GW.wake {c : Ctx} {w : Wait} (g : GW s e c)
     (hc : w.episode ≠ 0 → closeSpec s e (opens c.out)
       { kind := EffectClose, close := {
-        kind := KindWait, subject := w.id, episode := w.episode, outcome := "woken" } }) :
+        kind := KindWait, subject := waitSubject w, episode := w.episode, outcome := "woken" } }) :
     GW s e (c.wakeC w) := by
   unfold Ctx.wakeC Ctx.wake
   split
   · have g1 := g.emit_other (x := { kind := EffectWake, wake := {
-      task := "wait:" ++ w.id, agent := w.agent, run := w.run, wait := w.id } }) (by simp [isW])
+      task := "wait:" ++ waitSubject w, agent := w.agent, run := w.run, wait := w.id } }) (by simp [isW])
     refine g1.endWait fun hep => ?_
     rw [Ctx.emit__out, opens_append_of (by simp)]
     exact hc hep

@@ -130,6 +130,11 @@ theorem phaseEffect_notStart {is : Issue} {e : Effect} (h : phaseEffect is = som
 @[simp] theorem Ctx.sq_drift (c : Ctx) ev : sq (c.drift ev) = sq c := by unfold Ctx.drift; frame
 @[simp] theorem Ctx.sq_setPod (c : Ctx) k p u v : sq (c.setPod k p u v) = sq c := by unfold Ctx.setPod; frame
 @[simp] theorem Ctx.sq_podSeen (c : Ctx) ev : sq (c.podSeen ev) = sq c := by unfold Ctx.podSeen; frame
+@[simp] theorem Ctx.sq_tellSave (c : Ctx) k w : sq (c.tellSave k w) = sq c := by unfold Ctx.tellSave; frame
+@[simp] theorem Ctx.sq_tellUnsaved (c : Ctx) k w : sq (c.tellUnsaved k w) = sq c := by unfold Ctx.tellUnsaved; frame
+@[simp] theorem Ctx.sq_movedTo (c : Ctx) k t : sq (c.movedTo k t) = sq c := by unfold Ctx.movedTo; simp
+@[simp] theorem Ctx.sq_recapture (c : Ctx) k t : sq (c.recapture k t) = sq c := by unfold Ctx.recapture; frame
+@[simp] theorem Ctx.sq_releaseKept (c : Ctx) ev : sq (c.releaseKept ev) = sq c := by unfold Ctx.releaseKept; frame
 @[simp] theorem Ctx.sq_frozen (c : Ctx) ev : sq (c.frozen ev) = sq c := by unfold Ctx.frozen; frame
 @[simp] theorem Ctx.sq_thawed (c : Ctx) ev : sq (c.thawed ev) = sq c := by unfold Ctx.thawed; frame
 @[simp] theorem Ctx.sq_saved (c : Ctx) ev : sq (c.saved ev) = sq c := by unfold Ctx.saved; frame

@@ -160,7 +160,7 @@ attribute [local simp] pk_modAgent pk_setS pk_ite
 @[simp] theorem Ctx.pk_issueOrNew (c : Ctx) k : pk (c.issueOrNew k) = pk c := by
   unfold Ctx.issueOrNew; split <;> rfl
 @[simp] theorem Ctx.pk_issueFactsSet (c : Ctx) ev : pk (c.issueFactsSet ev) = pk c := by
-  unfold Ctx.issueFactsSet; exact Ctx.pk_issueOrNew c ev.issue
+  unfold Ctx.issueFactsSet; frame
 @[simp] theorem Ctx.pk_issueFacts (c : Ctx) ev : pk (c.issueFacts ev) = pk c := by unfold Ctx.issueFacts; frame
 @[simp] theorem Ctx.pk_replacePod (c : Ctx) ev : pk (c.replacePod ev) = pk c := rfl
 @[simp] theorem Ctx.pk_drift (c : Ctx) ev : pk (c.drift ev) = pk c := rfl
@@ -173,6 +173,11 @@ attribute [local simp] pk_modAgent pk_setS pk_ite
       intro a; split <;> exact ⟨rfl, rfl⟩
 @[simp] theorem Ctx.pk_podSeen (c : Ctx) ev : pk (c.podSeen ev) = pk c := by
   unfold Ctx.podSeen; rw [Ctx.pk_setPod, Ctx.pk_issueOrNew]
+@[simp] theorem Ctx.pk_tellSave (c : Ctx) k w : pk (c.tellSave k w) = pk c := by unfold Ctx.tellSave; frame
+@[simp] theorem Ctx.pk_tellUnsaved (c : Ctx) k w : pk (c.tellUnsaved k w) = pk c := by unfold Ctx.tellUnsaved; frame
+@[simp] theorem Ctx.pk_movedTo (c : Ctx) k t : pk (c.movedTo k t) = pk c := by unfold Ctx.movedTo; simp
+@[simp] theorem Ctx.pk_recapture (c : Ctx) k t : pk (c.recapture k t) = pk c := by unfold Ctx.recapture; frame
+@[simp] theorem Ctx.pk_releaseKept (c : Ctx) ev : pk (c.releaseKept ev) = pk c := by unfold Ctx.releaseKept; frame
 @[simp] theorem Ctx.pk_frozen (c : Ctx) ev : pk (c.frozen ev) = pk c := by unfold Ctx.frozen; frame
 @[simp] theorem Ctx.pk_thawed (c : Ctx) ev : pk (c.thawed ev) = pk c := by unfold Ctx.thawed; frame
 @[simp] theorem Ctx.pk_saved (c : Ctx) ev : pk (c.saved ev) = pk c := by unfold Ctx.saved; frame
@@ -596,6 +601,7 @@ theorem WP.apply (c : Ctx) (e : Event) (hnd : ND c) : WP c (c.apply e) := by
   refine WP.ite (fun _ => WP.of_pk (Ctx.pk_fail _ _ hnd)) fun _ => ?_
   refine WP.ite (fun _ => WP.of_pk (Ctx.pk_progress _ _)) fun _ => ?_
   refine WP.ite (fun _ => WP.of_pk (Ctx.pk_work _ _ _)) fun _ => ?_
+  refine WP.ite (fun _ => WP.of_pk (Ctx.pk_releaseKept _ _)) fun _ => ?_
   exact fun _ h => h
 
 /-- An agent waiting before a step waits when the settle loop starts. -/

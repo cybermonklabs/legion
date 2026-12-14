@@ -117,7 +117,14 @@ theorem SInv.opStep {l : Limits} {c0 c : Ctx} (k : String) (hs : SInv l c0 c) : 
             · exact (hs'.modOp hfind' (by rw [hst]; decide) (.inl rfl)
                 fun _ => OpOK.of_kind (hok.kind_of_phase (by rw [hst]; decide))).emitPhase
             · exact hs'
-        · exact hs
+        · split
+          · rename_i hrel
+            simp only [beq_iff_eq] at hrel
+            split
+            · exact (hs.modOp hfind (by rw [hrel]; decide) (.inl rfl)
+                fun _ => OpOK.of_kind (hok.kind_of_phase (by rw [hrel]; decide))).emitPhase
+            · exact hs
+          · exact hs
 
 theorem State.wantReplace_cause {l : Limits} {s : State} {is : Issue} (h : s.wantReplace l is = true) :
     is.replaceAsked ≠ "" ∨ is.drift.any (bd l) = true := by
