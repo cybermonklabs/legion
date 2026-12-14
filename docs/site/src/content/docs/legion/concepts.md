@@ -1008,7 +1008,10 @@ Each later start of that task's first step names those reports, including a star
 No other task's start names them.
 If a later version removes the task that carries reports, those reports are no longer carried.
 Where the version replaces the whole plan of a stopped task and so restarts its new tasks, the first new task carries them.
-Otherwise the next return of the generation carries them; where none comes, the merge leaves them open, and they start the next change after that merge.
+Otherwise the next return of the generation carries them.
+On an open next change that has not passed its last step, Legion joins them to that change the next time it judges the change, as at the controller's tick or a read of its checks, if no return carried them first.
+It tells the owning architect, and that change's merge resolves them.
+Where neither a return nor such a join carries them, the merge leaves them open, and they start the next change after that merge.
 The restart raises the pass of a task whose work ran, not the issue generation.
 A replacement task starts at pass zero.
 That generation's merge resolves only the reports it carries, leaving unrelated reports open for later work.

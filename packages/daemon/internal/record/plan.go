@@ -1454,11 +1454,14 @@ func (s *Postgres) DeletePlan(ctx context.Context, tx pgx.Tx, issue string, gene
 //
 // It also gives back the carry of each open reported defect the generation carries for a removed
 // task (Defect.CarriedTask, workflow's carryReturn): carried_by and carried_task are cleared, so
-// the defect is a reason of the generation again, which the next return carries, or which the
-// change after the merge carries where no return does. Only the return told its work about such a
-// defect, so a task the version adds beside the others, whose start names none of it, does not
-// resolve it at the merge. A carry that names no task, a next change's or a check's among them, is
-// never given back.
+// the defect is a reason of the generation again, which the next return carries. On an open next
+// change, the change's next judge joins it to that change where the change has not passed its last
+// step and no return carried it before (workflow's joinReasons, D7): the change carries it with no
+// task, the owning architect is told, and the change's merge marks it merged. Otherwise only a
+// return tells its work about such a defect, so a task the version adds beside the others, whose
+// start names none of it, does not resolve it at the merge: where no return carries it, the merge
+// leaves it open, and the change after the merge carries it. A carry that names no task, a next
+// change's or a check's among them, is never given back.
 func (s *Postgres) DeleteTasks(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tasks []string) error {
 	describe := fmt.Sprintf("delete tasks %v of the plan of %s at generation %d", tasks, issue, generation)
 	rows, err := tx.Query(ctx, `delete from plan_tasks where issue = $1 and generation = $2 and task = any($3)

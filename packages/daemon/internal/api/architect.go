@@ -2698,11 +2698,19 @@ func (s *server) removedChildRoute(w http.ResponseWriter, r *http.Request) {
 // rerunChild runs a child the architect owns (childOfTree: for a sub-architect, an issue under its
 // own) again once it is out of the workflow, by moving it to todo in Dispatch, the move a human
 // would make, and applies that move to the record before it answers (applyOwnStatusWrite), as the
-// move's event would: the child's next run enters its tree at admitted (the workflow's
-// ReenterChild), and its slot starts the first step of its plan, the newest plan its owner gave or
-// the project's default steps; the event, once delivered, changes nothing. A child still in the
-// workflow is refused (childRunning). A lingering tree runs nothing more, since a todo it reached
-// anyway would admit the child as an orphan root of its own.
+// move's event would; the event, once delivered, changes nothing. The child is at done, so the
+// todo is a request for new work, which the record decides (the workflow's RouteRequest, at its
+// requestDoor). Where the record holds the child's merge, with its base and its final head, one
+// next change of the child starts in its tree at admitted (StartRequestedChange), and its first
+// step takes no plan of an earlier generation: it takes the plan its owner gives the change, or the
+// project's default steps. Where the record holds no proof of the merge and a person confirmed
+// that the work never merged, or the child was parked and never closed, the child's next run
+// enters its tree at admitted (the workflow's ReenterChild), and its slot starts the first step of
+// its plan, the newest plan its owner gave or the project's default steps. Every other request, a
+// known merge that lacks its base or its final head among them, waits for the child's merge read,
+// and nothing starts until that read answers. A child still in the workflow is refused
+// (childRunning). A lingering tree runs nothing more, since a todo it reached anyway would admit
+// the child as an orphan root of its own.
 //
 // It is refused while an ancestor of the child has already been accepted
 // (CHILD_UNDER_ACCEPTED_PARENT): work entering the workflow beneath such an ancestor would let

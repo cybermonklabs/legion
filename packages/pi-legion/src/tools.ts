@@ -1167,8 +1167,10 @@ export function createLegionTool(deps: {
         "An answer to a release can also say that the write of a child may have landed: a 409 ISSUE_CHANGED or a 502. " +
         "Then read that child again before you decide again. " +
         "A rerun_child of a child of another Dispatch project is refused and writes nothing (ISSUE_OF_ANOTHER_PROJECT): that " +
-        "child is another project's. A rerun_child is refused with ISSUE_CHANGED, writing nothing, in two cases. When the child " +
-        "moved in Dispatch after the daemon read it: read the child again and call rerun_child again. When Dispatch shows a " +
+        "child is another project's. A rerun_child is refused with ISSUE_CHANGED, writing nothing, in three cases. When the child " +
+        "moved in Dispatch after the daemon read it: read the child again and call rerun_child again. When another status write " +
+        "holds the child at the sequence the daemon read (the refusal says so): read the child again, decide again, and call " +
+        "rerun_child again. When Dispatch shows a " +
         "status the daemon has not taken yet (the refusal names both statuses): call rerun_child again once the daemon has " +
         "taken that move; the same call is refused this way while Dispatch's status and the daemon's record differ. " +
         "An answer to a rerun_child can also say that the write may have landed: a 409 ISSUE_CHANGED or a 502. " +

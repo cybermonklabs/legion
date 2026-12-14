@@ -38,11 +38,12 @@
 -- key's stored answer replays, since such a write never lands; where the issue's Dispatch event log
 -- shows that the write never landed (intake's SettleOwnWrites, which a catch-up runs); where an
 -- acceptance's set-back cannot be queued, so its request is never sent; or once a real event of
--- the issue past its reading applies. No row expires, and none is written over. Once its writer
--- learns that the write landed, the row keeps the sequence of the write's last event on the issue
--- as Dispatch's answer names it (landed_seq, 0 until then): every event of the write lies between
--- its reading and that sequence, so its status event, the one issue event among them, is the event
--- the row's asker belongs to.
+-- the issue past its reading applies. No row expires, and none is written over. Once Dispatch
+-- answers that a route's write or an acceptance's write back landed, its writer keeps on its row
+-- the sequence of the write's last event on the issue as that answer names it (landed_seq, 0 until
+-- then): every event of the write lies between its reading and that sequence, so its status event,
+-- the one issue event among them, is the event the row's asker belongs to. The daemon's own writes
+-- never keep it, and nothing reads it on their rows, which name no asker.
 --
 -- Dispatch's fence makes a write's events the first after its reading, and its status event the
 -- first issue event among them, and every reading of the daemon's is a sequence Dispatch showed,

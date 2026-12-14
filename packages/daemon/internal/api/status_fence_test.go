@@ -150,10 +150,11 @@ func TestAControllerStatusWriteWithNoMoveBetweenLands(t *testing.T) {
 }
 
 // A set_status whose expectedSequence is not the issue's last_seq in Dispatch, one below it or one
-// above it, is refused by Dispatch's fence: the route answers 409 ISSUE_CHANGED saying that the
-// sequence is not the issue's last_seq, because the issue changed after the reading at it or it is
-// no sequence of the issue, and nothing is written: Dispatch shows the issue as before the call,
-// and the record and the outbox take nothing of it.
+// above it, is refused by the route's read of Dispatch, which shows the issue at another sequence,
+// before any write: the route answers 409 ISSUE_CHANGED saying that the sequence is not the issue's
+// last_seq, because the issue changed after the reading at it or it is no sequence of the issue,
+// and nothing is written: Dispatch shows the issue as before the call, and the record and the
+// outbox take nothing of it.
 func TestASetStatusAtASequenceNotTheIssuesLastSeqIsRefusedIssueChanged(t *testing.T) {
 	for _, row := range []struct {
 		name     string
@@ -162,12 +163,14 @@ func TestASetStatusAtASequenceNotTheIssuesLastSeqIsRefusedIssueChanged(t *testin
 		says string
 	}{
 		{"a sequence below the issue's last_seq", 7,
-			"Dispatch refused the status write of LEGION-213 at sequence 7: 7 is not LEGION-213's last_seq in Dispatch, " +
-				"because LEGION-213 changed after the reading at that sequence or 7 is not a sequence of LEGION-213, so nothing was written. " +
+			"The status write of LEGION-213 at sequence 7 did not land: 7 is not LEGION-213's last_seq in Dispatch, " +
+				"because LEGION-213 changed after the reading at that sequence or 7 is not a sequence of LEGION-213. " +
+				"Dispatch showed another sequence before the write, or refused the write, so nothing was written. " +
 				"Read LEGION-213 again (dispatch api --path /api/v1/issues/LEGION-213), decide again, and call with its last_seq."},
 		{"a sequence above the issue's last_seq", 12,
-			"Dispatch refused the status write of LEGION-213 at sequence 12: 12 is not LEGION-213's last_seq in Dispatch, " +
-				"because LEGION-213 changed after the reading at that sequence or 12 is not a sequence of LEGION-213, so nothing was written. " +
+			"The status write of LEGION-213 at sequence 12 did not land: 12 is not LEGION-213's last_seq in Dispatch, " +
+				"because LEGION-213 changed after the reading at that sequence or 12 is not a sequence of LEGION-213. " +
+				"Dispatch showed another sequence before the write, or refused the write, so nothing was written. " +
 				"Read LEGION-213 again (dispatch api --path /api/v1/issues/LEGION-213), decide again, and call with its last_seq."},
 	} {
 		t.Run(row.name, func(t *testing.T) {

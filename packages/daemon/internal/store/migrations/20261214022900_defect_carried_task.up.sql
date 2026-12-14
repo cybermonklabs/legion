@@ -13,8 +13,10 @@
 -- A later version of the plan that removes a task gives back the carry of each open reported
 -- defect that the generation carries for it (record's DeleteTasks): carried_by and carried_task
 -- are cleared on those rows, and on no row whose carried_task is ''. A defect given back is a
--- reason of the generation again: the next return carries it, and a merge that no return carried it
--- into leaves it open, so the change after the merge carries it.
+-- reason of the generation again, which the next return carries. Where no return carries it first,
+-- the next judge of an open next change that has not passed its last step joins it to that change
+-- (workflow's joinReasons), and the change's merge marks it merged. Otherwise a merge that no
+-- return carried it into leaves it open, so the change after the merge carries it.
 --
 -- Every row the table already holds takes the default, ''. A defect a return carried before this
 -- release names no task: the start that return composed named it, no later start names it, and a

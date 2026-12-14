@@ -123,17 +123,17 @@ func TestStatusWithAWrongOperatorTokenIsRefusedAndSetsNothing(t *testing.T) {
 
 // A status write fenced on a reading that a later event overtook is refused, and the line the
 // command prints names the refusal's code beside its status, as it names every coded refusal's: the
-// issue stands at last_seq 8 and the operator read it at 7, so Dispatch refuses the write
-// ISSUE_CHANGED, the route answers 409 ISSUE_CHANGED naming the issue and the sequence, and
-// nothing is written. A script that reads last_seq again and writes again on that refusal reads
-// `(ISSUE_CHANGED)` here, and not the sentence, whose words are the route's to change.
+// issue stands at last_seq 8 and the operator read it at 7, so the route's read of Dispatch shows
+// sequence 8 and it sends no write, the route answers 409 ISSUE_CHANGED naming the issue and the
+// sequence, and nothing is written. A script that reads last_seq again and writes again on that
+// refusal reads `(ISSUE_CHANGED)` here, and not the sentence, whose words are the route's to change.
 func TestIssueStatusAtAnOvertakenSequencePrintsTheRefusalsCode(t *testing.T) {
 	t.Parallel()
 	d := newControllerDaemon(t)
 	d.dispatch.standsAt("LEGSMOKE-3", 8)
 	tokenFile := writeFile(t, "operator-token", controllerOperatorToken+"\n")
 	code, out, errb := issueStatus(t, "LEGSMOKE-3", "backlog", "--operator-token-file", tokenFile, "--port", strconv.Itoa(d.port), "--sequence", "7")
-	want := "legion issue status: the daemon answered 409 Conflict (ISSUE_CHANGED): Dispatch refused the status write of LEGSMOKE-3 at sequence 7: "
+	want := "legion issue status: the daemon answered 409 Conflict (ISSUE_CHANGED): The status write of LEGSMOKE-3 at sequence 7 did not land: "
 	if code != 1 || out != "" || !strings.HasPrefix(errb, want) || strings.Count(errb, "\n") != 1 || !strings.HasSuffix(errb, "\n") {
 		t.Fatalf("legion issue status --sequence 7 = %d, stdout %q, stderr %q; want 1 and one line starting %q", code, out, errb, want)
 	}

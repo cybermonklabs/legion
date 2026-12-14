@@ -614,10 +614,10 @@ func bulleted(items []string) string {
 // read's answer where the read is usable, with an answer and no failure, and nil otherwise. That
 // judgement reads the facts each close kept, not the check as it stands, so the further look this
 // read may open (lookAfterNotRunRead) changes nothing it judges. Where the store keeps a failed
-// read of an issue it judges, it first keeps in the stored wait the terms only a read gives as the
-// wait shows them, and whether the read the failure replaced counted (keepFailedRead). That read
-// is read before the put, since the store holds it no more once the failed read replaces it; a
-// failed read the store refuses keeps nothing.
+// read of an issue it judges (checksJudged), it first keeps in the stored wait the terms only a
+// read gives as the wait shows them, and whether the read the failure replaced counted
+// (keepFailedRead). That read is read before the put, since the store holds it no more once the
+// failed read replaces it; a failed read the store refuses keeps nothing.
 func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.CloseChecksRead) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -638,7 +638,7 @@ func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.Clo
 	} else if read.Failure == "" {
 		read.Failure = "the read carried no answer"
 	}
-	keepsFailure := read.Failure != "" && (issue.Phase == phase.Verifying || record.OnNextChange(*issue))
+	keepsFailure := read.Failure != "" && checksJudged(*issue)
 	var replaced *record.CheckRead
 	if keepsFailure {
 		if replaced, err = e.store.NewestCheckRead(ctx, tx, issue.Key); err != nil {

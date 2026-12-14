@@ -64,8 +64,10 @@ const (
 type statusWriteRoute struct {
 	// name is the route's operation: set_status, release_children or rerun_child.
 	name string
-	// changed is the text of the route's 409 ISSUE_CHANGED for the write at reading, which
-	// Dispatch refused, settling it, because the reading's sequence is not the issue's last_seq.
+	// changed is the text of the route's 409 ISSUE_CHANGED for the write at reading, whose sequence
+	// is not the issue's last_seq: Dispatch refused the write, settling it, or, for a route whose
+	// reading is its caller's (callersReading), the route's read of Dispatch showed another sequence
+	// and no write was sent.
 	changed func(reading dispatch.Issue) string
 	// held is the route's 409 ISSUE_CHANGED text when another write's row holds the reading,
 	// rather than Dispatch refusing a status request. A route with partial writes uses it to
@@ -83,12 +85,14 @@ type statusWriteRoute struct {
 }
 
 // setStatusRoute is set_status, the controller's and the operator's status write. Its reading is
-// the caller's expectedSequence alone, and Dispatch refuses any that is not the issue's last_seq:
-// the issue changed after the caller's reading at it, or it is no sequence of the issue, one above
-// the last_seq among them. Its text names both causes.
+// the caller's expectedSequence alone, and one that is not the issue's last_seq is answered
+// ISSUE_CHANGED: the route's read of Dispatch shows another sequence and no write is sent, or
+// Dispatch refuses the write. The issue changed after the caller's reading at it, or the reading is
+// no sequence of the issue, one above the last_seq among them. Its text names both causes.
 var setStatusRoute = statusWriteRoute{name: "set_status", callersReading: true, changed: func(reading dispatch.Issue) string {
-	return fmt.Sprintf("Dispatch refused the status write of %[1]s at sequence %[2]d: %[2]d is not %[1]s's last_seq in Dispatch, "+
-		"because %[1]s changed after the reading at that sequence or %[2]d is not a sequence of %[1]s, so nothing was written. "+
+	return fmt.Sprintf("The status write of %[1]s at sequence %[2]d did not land: %[2]d is not %[1]s's last_seq in Dispatch, "+
+		"because %[1]s changed after the reading at that sequence or %[2]d is not a sequence of %[1]s. "+
+		"Dispatch showed another sequence before the write, or refused the write, so nothing was written. "+
 		"Read %[1]s again (dispatch api --path /api/v1/issues/%[1]s), decide again, and call with its last_seq.", reading.Key, reading.LastSeq)
 }}
 
