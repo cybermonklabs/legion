@@ -1189,8 +1189,8 @@ esac
 exit 0
 SH
 chmod +x "$work/tmux-bin/tmux" "$work/tmux-bin/sudo" "$work/tmux-bin/apt-get"
-echo "case: install-tmux: apt's 404 is one index read, from a trusted or a signed source, and so are a refused InRelease, an index's 404 at both its URLs and a Release 404 on every mirror; a 503, an InRelease 503, a Release 503 after an InRelease 404 or on the next mirror, an index file's failure after a by-hash 404 (a 503, a Hash Sum mismatch or a short file) and a Hash Sum mismatch alone are five"
-for sample in apt-404.permanent apt-signed-404.permanent apt-signed-inrelease-403.permanent apt-by-hash-404-404.permanent apt-noble-mirror-release-404.permanent apt-503.transient apt-signed-503.transient apt-signed-release-503.transient apt-noble-mirror-release-404-503.transient apt-by-hash-404-503.transient apt-noble-by-hash-404-503.transient apt-by-hash-404-mismatch.transient apt-noble-by-hash-404-mismatch.transient apt-by-hash-404-size.transient apt-hash-sum-mismatch.transient; do
+echo "case: install-tmux: apt's 404 is one index read, from a trusted or a signed source, and so are a refused InRelease, an index's 404 at both its URLs and a Release 404 on every mirror; a 503, an InRelease 503, a Release 503 after an InRelease 404 or on the next mirror, an index file's failure after a by-hash 404 (a 503, a Hash Sum mismatch, a short file or a method that died), a rejected InRelease beside a by-hash 404 and a Hash Sum mismatch alone are five"
+for sample in apt-404.permanent apt-signed-404.permanent apt-signed-inrelease-403.permanent apt-by-hash-404-404.permanent apt-noble-mirror-release-404.permanent apt-503.transient apt-signed-503.transient apt-signed-release-503.transient apt-noble-mirror-release-404-503.transient apt-by-hash-404-503.transient apt-noble-by-hash-404-503.transient apt-by-hash-404-mismatch.transient apt-noble-by-hash-404-mismatch.transient apt-by-hash-404-size.transient apt-by-hash-404-method-died.transient apt-by-hash-404-nosplit.transient apt-hash-sum-mismatch.transient; do
   : > "$work/apt.count"
   set +e
   env APT_COUNT="$work/apt.count" APT_SAMPLE="$answers/$sample.stderr" \
@@ -1310,9 +1310,10 @@ for file in packages/daemon/docker/worker.Dockerfile packages/envoy/docker/Docke
   check "$file holds a copy of retry()" \
     "$([ "$(grep -lx "$file:[0-9]*" "$work/copies"/*.where | wc -l)" -ge 1 ] && echo true || echo false)"
 done
-# Each copy greps the attempt with `!` for the marks of a transient fault, and for a per-URI
-# failure line whose reason is no refusal, either of which keeps an answer no retry changes from
-# ending the RUN; they are retry_fetch's `transient` and `refused`, so both keep one list.
+# Each copy greps the attempt with `!` for the marks of a transient fault, for a per-URI failure
+# line whose reason is no refusal, and for an apt `E:` line that no refusal prints, any of which
+# keeps an answer no retry changes from ending the RUN; they are retry_fetch's `transient`,
+# `refused` and `refused_errors`, so both keep one list.
 copy_veto=$(grep -o "! grep -Eiq -e '[^']*'" "$work/copies/1.function" | sed "s/^! grep -Eiq -e '//; s/'\$//")
 helper_veto=$(grep "^  local transient='" "$repository/.github/scripts/ci-retry.sh" | sed "s/^  local transient='//; s/'\$//")
 check "the copies' retry() greps with retry_fetch's transient marks, character for character" \
@@ -1321,6 +1322,10 @@ copy_refused=$(grep -o "! grep -F 'URI%20Failure' \"\$e\" | grep -Eiv -e '[^']*'
 helper_refused=$(grep "^  local refused='" "$repository/.github/scripts/ci-retry.sh" | sed "s/^  local refused='//; s/'\$//")
 check "the copies' retry() reads each per-URI failure line with retry_fetch's refusals, character for character" \
   "$([ -n "$helper_refused" ] && [ "$copy_refused" = "$helper_refused" ] && echo true || echo false)"
+copy_errors=$(grep -o "! grep -E '^E: ' \"\$e\" | grep -Ev -e '[^']*'" "$work/copies/1.function" | sed "s/^.* grep -Ev -e '//; s/'\$//")
+helper_errors=$(grep "^  local refused_errors='" "$repository/.github/scripts/ci-retry.sh" | sed "s/^  local refused_errors='//; s/'\$//")
+check "the copies' retry() reads each apt error line with retry_fetch's refused forms, character for character" \
+  "$([ -n "$helper_errors" ] && [ "$copy_errors" = "$helper_errors" ] && echo true || echo false)"
 mkdir -p "$work/busybox-bin"
 for applet in grep cat rm mktemp timeout; do ln -s "$(command -v busybox)" "$work/busybox-bin/$applet"; done
 # copy_shell <dash|busybox> <script>: sets run to the command line that runs the script under that

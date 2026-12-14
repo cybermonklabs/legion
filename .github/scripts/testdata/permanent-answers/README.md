@@ -52,13 +52,13 @@ Each run below was against a local Python stand-in on `127.0.0.1` that answered 
 ## Captured on this issue's pod on 2026-12-14
 
 The `apt-` runs that name no other version used apt 3.0.3 with private `Dir::` options under `/tmp/apt-capture` and `Acquire::Languages "none"`; the `apt-noble-` runs did the same with apt 2.8.3 in the browser image (Ubuntu 24.04, the apt of GitHub's runners), from a builds Job.
-Each `apt-get update` ran as each retried one does, `apt-get update -o APT::Update::Error-Mode=any -o Debug::pkgAcquire::Worker=1`; each `apt-install-` and `apt-noble-mirror-pool-` run first read the stand-in's index, then ran `apt-get install -y -d --no-install-recommends -o Debug::pkgAcquire::Worker=1 hello`, as every retried install does, except `apt-install-404-no-debug`, which ran without the debug option.
+Each `apt-get update` ran as each retried one does, `apt-get update -o APT::Update::Error-Mode=any -o Debug::pkgAcquire::Worker=1`; each `apt-install-` and `apt-noble-mirror-pool-` run first read the stand-in's index, then ran `apt-get install -y -d --no-install-recommends -o Debug::pkgAcquire::Worker=1 hello`, as every retried install does, except `apt-install-404-no-debug`, which ran without the debug option, and `apt-install-404-full`, which ran without `-d`, as the Dockerfiles' installs do.
 Each file is the run's standard error alone, the worker's debug lines among it, less the `rm: cannot remove '/var/cache/apt/…'` lines each image's own `docker-clean` hook printed; apt's `Err:` blocks go to standard output, which no classifier reads.
 The `apt-signed-` runs and the `apt-noble-mirror-release-` runs used sources without `[trusted=yes]`, as CI's are; the others used `deb [trusted=yes] …`, since the stand-in signs no Release file.
 The `by-hash-` runs served a Release that lists one `main/binary-amd64/Packages` under `Acquire-By-Hash: yes`, so apt asks for its by-hash URL first and falls back to the plain one, which is the same with a signed source.
 The `mirror-` runs used `deb mirror+file:<list> bookworm main`, the list naming two stand-ins at priorities 1 and 2, as GitHub's runners list their Ubuntu mirrors.
-An attempt is an answer no retry changes only when its per-URI lines show that every URI that failed answered 401, 403, 404 or 410, and it holds no other mark of a transient fault (the `transient` and `refused` patterns of `.github/scripts/ci-retry.sh`): apt 2.8.3 prints `E: Failed to fetch <url>  404  Not Found` for the URL that answered 503 after another answered 404, a by-hash URL or another mirror, and only the 503's debug line tells the two apart.
-So an attempt with no per-URI line, such as `apt-install-404-no-debug`'s, is retried.
+An attempt is an answer no retry changes only when its per-URI lines show that every URI that failed answered 401, 403, 404 or 410, each of its `E:` lines is one that a refused answer prints, and it holds no other mark of a transient fault (the `transient`, `refused` and `refused_errors` patterns of `.github/scripts/ci-retry.sh`): apt 2.8.3 prints `E: Failed to fetch <url>  404  Not Found` for the URL that answered 503 after another answered 404, a by-hash URL or another mirror, and only the 503's debug line tells the two apart.
+So an attempt with no per-URI line, such as `apt-install-404-no-debug`'s, is retried, and so is one whose real failure prints none beside a 404 apt fell back from, such as `apt-by-hash-404-nosplit`'s and `apt-by-hash-404-method-died`'s.
 
 | File | Tool | Command |
 | --- | --- | --- |
@@ -81,6 +81,9 @@ So an attempt with no per-URI line, such as `apt-install-404-no-debug`'s, is ret
 | `apt-install-403.permanent.stderr` | apt 3.0.3 | the same, answered 403 |
 | `apt-install-503.transient.stderr` | apt 3.0.3 | the same, answered 503 |
 | `apt-install-404-no-debug.transient.stderr` | apt 3.0.3 | the 404 run without the debug option: the same `E:` line and no per-URI line, so nothing shows how each URI failed |
+| `apt-install-404-full.permanent.stderr` | apt 3.0.3 | the 404 run without `-d`: the same `E: Failed to fetch` line, then `E: Unable to fetch some archives, maybe run apt-get update or try with --fix-missing?` |
+| `apt-by-hash-404-nosplit.transient.stderr` | apt 3.0.3 | two sources: a trusted one whose index's by-hash URL answered 404 and whose plain one was served, and a signed one whose `InRelease` answered 200 with an HTML page: three `HttpError404` debug lines and no other, then `E: Failed to fetch <url>/InRelease  Clearsigned file isn't valid, got 'NOSPLIT' (does the network require authentication?)` |
+| `apt-by-hash-404-method-died.transient.stderr` | apt 3.0.3 | `InRelease`, `Release.gpg` and the index's by-hash URL answered 404, then the http method died when apt asked it for the plain index (`Dir::Bin::Methods` named a wrapper that kills the real method on that request): three `HttpError404` debug lines and no other, then `E: Method http has died unexpectedly!` |
 
 ## Captured on this issue's pod on 2026-12-06
 

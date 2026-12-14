@@ -223,20 +223,23 @@ fi
 #   apt            the line `-o Debug::pkgAcquire::Worker=1` prints on stderr for each URI that
 #                  failed, ` <- http:400%20URI%20Failure%0a…`, holding the URI and its
 #                  `FailReason: HttpError404` (or 401, 403, 410), in either order (apt 3.0.3 and
-#                  2.8.3). An apt attempt is an answer no retry changes only when those lines show
-#                  that every URI that failed answered one of the four, it holds no mark of a
-#                  transient fault (`transient` and `refused` below), and it did not end at its
-#                  bound. The `E:` lines decide nothing: apt falls back from an index's by-hash URL
+#                  2.8.3). An apt attempt is an answer no retry changes only when every such line
+#                  holds one of the four, every `E:` line is one that a refused answer prints
+#                  (`refused_errors` below), it holds no other mark of a transient fault
+#                  (`transient` and `refused`), and it did not end at its bound. Each URI's line
+#                  counts, also where apt then got the file from another URI: a 404 there is a
+#                  refusal and a 503 a transient fault. apt falls back from an index's by-hash URL
 #                  to its plain one, and from one mirror of a `mirror+file:` source to the next, as
-#                  the Ubuntu sources of GitHub's runners are, and apt 2.8.3 puts the 404 it fell
-#                  back from on the `E:` line when the URI that ended the attempt answered 503; a
+#                  the Ubuntu sources of GitHub's runners are; apt 2.8.3 puts the 404 it fell back
+#                  from on the `E:` line when the URI that ended the attempt answered 503, and a
 #                  signed source whose InRelease and Release both answer 404 prints only `E: The
-#                  repository '<url> <suite> Release' does not have a Release file.`. So an attempt
-#                  with no per-URI line is never an answer no retry changes, and every retried
-#                  `apt-get`, `update` and `install`, carries that option. A URI that another mirror
-#                  or the plain URL then served is no failure. `Hash Sum mismatch`, which apt
-#                  prints with no per-URI failure, is a mirror caught mid-sync, which a later
-#                  attempt reads whole.
+#                  repository '<url> <suite> Release' does not have a Release file.`. A failure
+#                  with no per-URI line, such as `E: Method http has died unexpectedly!` or an
+#                  InRelease that apt rejects as `Clearsigned file isn't valid, got 'NOSPLIT'`,
+#                  prints an `E:` line that no refusal prints. So an attempt with no per-URI line
+#                  is never an answer no retry changes, and every retried `apt-get`, `update` and
+#                  `install`, carries that option. `Hash Sum mismatch`, which apt prints with no
+#                  per-URI failure, is a mirror caught mid-sync, which a later attempt reads whole.
 #   git            `fatal: repository '<url>' not found` (a 404), `fatal: unable to access
 #                  '<url>': The requested URL returned error: 403` (and 401, 404, 410), and the
 #                  two lines of a 401 git can offer no credential for or a refused one. And
@@ -385,13 +388,15 @@ retry_fetch() {
   permanent_default=$permanent_default'|^DEBUG: https://dl\.google\.com:443 "GET /dl/cloudsdk/channels/rapid/components-2\.json HTTP/1\.1" (401|403|404|410) [0-9]+$'
   # The marks of a transient fault, any one of which keeps an attempt from being an answer no retry
   # changes, whatever else it printed (the header's paragraph on apt says why): apt's own
-  # `Transient-Failure: true`, a mirror caught mid-sync, and any per-URI failure line of
-  # `-o Debug::pkgAcquire::Worker=1` whose FailReason is not `refused`, such as a 5xx, 408 or
-  # 429, a connection or name failure, a timeout or a file of the wrong size. Each inline retry()
-  # of the Dockerfiles greps with the same two texts, which .github/scripts/ci-retry.test.sh
-  # compares with these.
+  # `Transient-Failure: true`, a mirror caught mid-sync, any per-URI failure line of
+  # `-o Debug::pkgAcquire::Worker=1` whose FailReason is not `refused` (a 5xx, 408 or 429, a
+  # connection or name failure, a timeout or a file of the wrong size), and any apt `E:` line that
+  # is not one of `refused_errors`, the lines a refused answer prints (a method that died and an
+  # InRelease apt rejects print others). Each inline retry() of the Dockerfiles greps with the same
+  # three texts, which .github/scripts/ci-retry.test.sh compares with these.
   local transient='Transient-Failure:%20true|Hash Sum mismatch'
   local refused='FailReason:%20HttpError(401|403|404|410)(%0a|$)'
+  local refused_errors='^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)'
 
   if [ "$#" -lt 3 ]; then
     echo "::error::retry_fetch takes <what> <per-attempt bound in seconds> -- <command...>, and got $# argument(s)" >&2
@@ -554,13 +559,14 @@ retry_fetch() {
     if [ -n "${CI_RETRY_ATTEMPT_LOG:-}" ]; then
       printf 'attempt %s exit %s\n' "$attempt" "$status" >> "$CI_RETRY_ATTEMPT_LOG" || true
     fi
-    # A failed attempt whose standard error, or the command's own word, names an answer no retry
-    # changes is the last one, unless the attempt ended at its bound (124, or 137 or 143 where
-    # BusyBox's timeout reports the command's own KILL or TERM) or its standard error also holds
-    # a mark of a transient fault. The second grep of the per-URI lines reads its input whole,
-    # with no -q, so the first never dies on a closed pipe, which a caller's pipefail would read
-    # as no transient fault. The answer is quoted in the `::error::` below, outside every
-    # block, so each control character of it becomes a space: a lone carriage return there
+    # A failed attempt whose standard error names an answer no retry changes is the last one,
+    # unless it exited 124, 137 or 143 (timeout's status at the bound, and a command that KILL or
+    # TERM ended, which can be the bound's own signals) or its standard error also holds a mark
+    # of a transient fault. A word the command itself left in CI_RETRY_PERMANENT_ANSWER is taken
+    # as it stands, with neither exception. The second grep of each pipeline reads its input
+    # whole, with no -q, so the first never dies on a closed pipe, which a caller's pipefail
+    # would read as no transient fault. The answer is quoted in the `::error::` below, outside
+    # every block, so each control character of it becomes a space: a lone carriage return there
     # would start a line the runner reads as a command. `|| answer=` keeps a read that fails
     # from ending a caller that has errexit and pipefail on.
     permanent=false
@@ -568,7 +574,8 @@ retry_fetch() {
     if [ "$status" -ne 0 ]; then
       if [ -n "$errors" ] && [ "$status" -ne 124 ] && [ "$status" -ne 137 ] && [ "$status" -ne 143 ] &&
         grep -Eiq -e "$pattern" "$errors" && ! grep -Eiq -e "$transient" "$errors" &&
-        ! grep -F 'URI%20Failure' "$errors" | grep -Eiv -e "$refused" > /dev/null; then
+        ! grep -F 'URI%20Failure' "$errors" | grep -Eiv -e "$refused" > /dev/null &&
+        ! grep -E '^E: ' "$errors" | grep -Ev -e "$refused_errors" > /dev/null; then
         permanent=true
         answer=$(grep -Ei -m 1 -e "$pattern" "$errors" | tr -d '\n' | tr '[:cntrl:]' ' ' | cut -c 1-300) || answer=
       elif [ -n "${CI_RETRY_PERMANENT_ANSWER:-}" ] && [ -s "$CI_RETRY_PERMANENT_ANSWER" ]; then
