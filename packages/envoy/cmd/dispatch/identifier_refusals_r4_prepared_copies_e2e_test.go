@@ -913,11 +913,13 @@ func r4PreparedHistorical(t *testing.T, h *identifierRefusalsHarness, name strin
 	}
 }
 
-// r4PreparedPublishedSeqBindings binds each published event's seq to the seq its own reader's
-// database stores for that event. B's writer appended the events of both databases, and the order
-// its concurrent deliveries committed in sets each event's issue seq, so the two databases' seqs
-// differ; each side must publish its own stored value. A row of H is the one the comparison pairs
-// with B's row: the same event id, or the id binder pairs with it.
+// r4PreparedPublishedSeqBindings binds each published event's seq, a generated value, to the seq
+// its own reader's database stores for that event. B's writer appended the events of both
+// databases, and the order its concurrent deliveries committed in sets each event's issue seq, so
+// the two databases' seqs differ; each side must publish its own stored value. It is carried as a
+// core table permission only because that is the core's hook for a per-side check at a table
+// location; it permits no H-caused change. A row of H is the one the comparison pairs with B's
+// row: the same event id, or the id binder pairs with it.
 func r4PreparedPublishedSeqBindings(bObs, hObs *r4Observation, bSeqs, hSeqs map[string]int64, binder *identifierIDBinder) []r4TablePermission {
 	var permissions []r4TablePermission
 	for table, rows := range bObs.Tables {
@@ -931,7 +933,7 @@ func r4PreparedPublishedSeqBindings(bObs, hObs *r4Observation, bSeqs, hSeqs map[
 		for _, row := range rows {
 			bID := strings.TrimPrefix(row.Key, "event_id=")
 			permissions = append(permissions, r4TablePermission{
-				RuleID:   "D37/published-seq-bound-to-reader-stored-events.seq",
+				RuleID:   "generated-value-binding/D37 published event.seq = each reader's own stored events.seq (no H transform)",
 				Location: r4TableLocation(table, row.Key, "event.seq"),
 				Check: func(left, right any) error {
 					hID := bID

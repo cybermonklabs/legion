@@ -628,6 +628,13 @@ func r4PreparedCompare(t *testing.T, caseID string, w, wBase, b, h *r4Observatio
 		t.Errorf("%s: B-to-H generated identities do not pair one to one: %v", caseID, err)
 	}
 	result := r4TripleComparisonResult{BToH: compareR4BToH(*b, *h, bToH)}
+	// A per-side binding the core can only carry as a table permission is named by its rule id; the
+	// evidence lists each one the audit recorded, so it is never read as an R4 allowance.
+	for _, binding := range result.BToH.Bindings {
+		if strings.HasPrefix(binding.Source, "generated-value-binding/") {
+			t.Logf("r4-binding case=%s path=%s kind=%s source=%s", caseID, binding.Path, binding.Kind, binding.Source)
+		}
+	}
 	if w != nil {
 		if wBase == nil {
 			wBase = b
