@@ -431,23 +431,22 @@ const stubProjects = [
       baseURL: stub.recording ? baseUrl : stubOrigin(),
     },
   },
-] satisfies Project[];
-
-// `stub`'s settings over the layout rows alone, one row at a time, because four layout rows at
-// once on a leg's four workers read past the time a reading is given (e2e/README.md, "The
-// Playwright configuration"). Declared apart from `stubProjects` because it is listed first.
-const stubLayoutProject = {
-  name: "stub-layout",
-  retries: 0,
-  testMatch: layoutRuleSpecs,
-  testIgnore: [],
-  grepInvert: phoneOnlyTagged,
-  use: {
-    ...devices["Desktop Chrome"],
-    baseURL: stub.recording ? baseUrl : stubOrigin(),
+  // `stub`'s settings over the layout rows alone, one row at a time, because four layout rows at
+  // once on a leg's four workers read past the time a reading is given (e2e/README.md, "The
+  // Playwright configuration").
+  {
+    name: "stub-layout",
+    retries: 0,
+    testMatch: layoutRuleSpecs,
+    testIgnore: [],
+    grepInvert: phoneOnlyTagged,
+    use: {
+      ...devices["Desktop Chrome"],
+      baseURL: stub.recording ? baseUrl : stubOrigin(),
+    },
+    workers: 1,
   },
-  workers: 1,
-} satisfies Project;
+] satisfies Project[];
 
 export default defineConfig({
   testDir: ".",
@@ -525,10 +524,6 @@ export default defineConfig({
     harnessProcessCount === 2
       ? multiprocessProjects
       : [
-          // First: a run hands its rows to its workers in this list's order, so the one-worker
-          // layout chain starts with the run instead of after every other project's rows
-          // (e2e/README.md, "The Playwright configuration", `stub-layout`).
-          ...(stub.declared ? [stubLayoutProject] : []),
           ...parallelProjects,
           ...aloneProjects,
           ...viewAckTimingProjects,

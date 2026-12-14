@@ -1845,9 +1845,6 @@ Each names a `testIgnore` of its own because `e2e/playwright.config.ts`'s own `t
 project's `testIgnore` replaces this one's, so an array without `stubSpecs` is what lets these
 rows reach the projects that exist for them: `[]` for `stub-phone` and `stub-layout`, and for
 `stub` the layout spec alone (`layoutRuleSpecs`), whose rows `stub-layout` runs.
-`stub-layout` is declared beside the list, as `stubLayoutProject`, under the same
-`stub.declared`, because the config lists it first (the paragraph of `stub-layout`); what this
-paragraph says of the three holds for it too.
 Recording (`DISPATCH_E2E_STUB_RECORD=1`) is the one run where these rows meet the real stack:
 the project takes the harness's base URL, the static server is not started, and each row writes
 what it fetched (e2e/stub/stub-test.ts).
@@ -1890,15 +1887,6 @@ of `aloneProjects` says, and the run's own `workers` stays what it was given. Th
 project's one remedy: a row's time budget is `layoutRowTimeoutMs`'s, `retries: 0` is `stub`'s,
 and no row skips. The rows' recordings are under `e2e/__recordings__/stub-layout/`, since a
 recording's directory is named for its project (e2e/stub/recordings.ts).
-The config lists this project first, because a run hands its rows to its workers in the
-config's project order: Playwright 1.64.1 sorts a run's projects by `config.projects` after
-the reporters' `preprocess`, and gives a free worker the first queued group whose project is
-under its own `workers` (`createRunTestsTask` and `Dispatcher._findFirstJobToRun`, in
-`lib/runner/index.js` of its package). Listed last, the layout rows started only once every
-other project's rows were handed out, so each full-lane leg of run 49199429149 ended with one
-worker running its 7 to 9 layout rows for 181 to 377 s while the other three had nothing left.
-Listed first, the chain starts with the run. The leg placement cannot carry this: it chooses
-a leg's rows (`e2e/shard-reporter.ts`), and that sort orders them afterwards.
 
 `testIgnore`:
 The projects in `e2e/playwright.config.ts` that name no `testIgnore` of their own inherit this one. `stubSpecs` is
