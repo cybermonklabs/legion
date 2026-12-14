@@ -5480,13 +5480,15 @@ The small cases (`short-transactions.ts small-cases`, `small-cases.json`) are ea
 own on the measured server under the recipe's load, after the load span: an explicit invocation,
 the fixture state it starts from, a reach witness and a verdict. A case's witness is its
 invocation's own transaction: of the transactions of its path begun within the invocation's span,
-the one whose statements or bind parameters hold a value the invocation sent (the edit's new
-revision token), else the only one; where two could be it, the case is unproven. A transaction's
-end is proven by the completion of its COMMIT or ROLLBACK (the statement's duration line, with no
-error of the transaction after it), else bounded by the next line its backend logged, else
-unknown; a logged COMMIT the transaction then errored on is no commit, and `idle in transaction`
-proves none. A case passes only where its end or bound is within its bound; one whose lines already
-pass the bound fails, and an unknown end, or bounds either side of the bound, is unproven.
+the one whose statements and bind parameters hold every value the invocation sent of its own,
+together in that one transaction (the edit's document, its new revision token and the case's own
+summary, which its version insert binds); where none or two hold them, the case is unproven. A
+transaction's end is proven by the completion of its COMMIT or ROLLBACK (the statement's duration
+line, with no error of the transaction after it), else bounded by the next line its backend logged,
+else unknown; a logged COMMIT the transaction then errored on is no commit, and `idle in
+transaction` proves none. A case passes only where its end or bound is within its bound; one whose
+lines already pass the bound fails, and an unknown end, or bounds either side of the bound, is
+unproven.
 `version-insert` edits one large editable document as the load edits it, and passes where the
 edit answered 2xx and its version insert's transaction stayed within 5 s. `claim-commit` reads
 every claim (`with head as ...`) and embedding commit in the cases' window, the edit's windows
@@ -5506,39 +5508,58 @@ and passes only on Verification v25's whole no-wait predicate, judged from the s
 staging write: in the hold, the protected pass (the window arm's transaction whose try of the
 window rows names the document, from the statement log) began and ended, its backend made no
 ungranted lock request, and the window rows and block-index state kept their row versions with
-the debt still owed; after the release a later
-pass of the document committed and cleared the debt; a further pass changed no row version; and
-the 50 ms sampling of `pg_locks` ran from the hold through the later pass with no gap past 100 ms.
-A case whose one failure is its timing is I/O-only only where complete samples of its backend
-(from 500 ms after its start to its last line, no gap past 100 ms) each show an I/O wait; such a
-case is unproven, never a failure, where the analysis finds the storage slower per block read than
-production's. The small cases' sessions are in `small-cases.json`, and the analysis leaves them
-out of the server's transactions.
+the debt still owed; after the release the first later pass of the document that committed a write
+is taken, walking past every pass that rolled back or wrote nothing, and the debt's clearance and
+every window row whose version changed since the staging must carry that pass's own transaction
+id (`%x`), so no other transaction's write is credited to it; a further pass changed no row
+version; and the 50 ms sampling of `pg_locks` ran from the hold through the later pass with no gap
+past 100 ms. A case whose one failure is its timing is I/O-only only where complete samples of its
+backend, from its transaction's start to its last line with no gap past 100 ms (the 50 ms sampler
+reads every backend in a transaction, however young), each show an I/O wait; one whose start no
+sample covers is not. Such a case is unproven, never a failure, where the analysis finds the
+storage slower per block read than production's. The small cases' sessions are in
+`small-cases.json`, and the analysis leaves them out of the server's transactions. The summary
+reads the producers' own records: a lock-wait phase whose `in_flight` map is empty finished, and
+the cold phase's unknowns are the analysis's lists and its count not judged against 5 s.
 
 The search-exclusion case (`short-transactions.ts search-exclusion`, `search-exclusion.json`) runs
 in a diagnostic only, once the measured window has closed and the samplers have stopped, before
 the server stops, so nothing it causes falls in a judged span. Under one statement log whose
 prefix also holds each line's query id (`%Q`), a holder session takes `embeddings` ACCESS
 EXCLUSIVE (`lock_timeout` 10 s), recording its backend and the hold's start and end, and lets it
-go on any failure. Six searches of the fixture's six queries run: the fallback search and two
+go on any failure. Seven searches of the fixture's six queries run: the fallback search and two
 slot searches start at once, each blocked at its meaning statement; 5 s on the search by meaning
 takes the last of the server's four meaning slots; 2 s on the shared-caller search finds every
 slot held and is answered by keywords alone through `beginSearchScan`. The hold lasts until the
 fallback search has answered, its meaning statement ended by its statement timeout, and the search
-by meaning has waited 3 s, 60 s at most; then a `keywords_only` search runs. Each search's
-transactions are found by the text they bind as `$1` within its span, each by its backend and
-virtual transaction, with its evidence line's `initiating_path`. The diagnostic summary judges the
-case against the meaning catalog the analysis read (its file and sha256): it passes only where the
-fallback search's meaning transaction ran inside the hold until its timeout ended its meaning
-statement, the hold outlasting that transaction's bound (its first `statement_timeout`, recorded,
-15000 ms at the tested commit), a keyword transaction of its own followed, and its evidence line
-names its initiating search through `runMeaningSearchWithFallback` or `runHedgedMeaningSearch`;
-the search by meaning answered 2xx from a meaning transaction open 2.5 s or more that no timeout
-ended, its evidence line naming `runMeaningSearch`; and the keyword-only and shared-caller searches
-each ran one keyword transaction and no meaning statement, which no opening path ties and no
-catalog `query_id` ties (`catalogTies`, the analysis's own rule), at least one of its query ids
-being in the catalog. A missing or unusable catalog, or two transactions that could each be a
-search's own, leaves it unproven.
+by meaning has waited 3 s, 60 s at most; then a `keywords_only` search runs. 2 s later the holder
+takes `search_items` the same way while the before-meaning search runs, until it has answered: its
+bm25 read waits on the table past the keyword half's bound, so its statement timeout cancels it
+before any meaning statement, and its fallback's bm25 read is cancelled too. Each search's
+transactions are found within its span by the text they bind as `$1` (where a transaction binds
+none, by the ranked text its bm25 read names), each by its backend and virtual transaction, with
+its evidence line's `initiating_path`, and each told positively: a meaning transaction by
+`beginMeaningScan`'s index settings, its meaning statement or its initiating path; a keyword one by
+its bm25 read or an initiating path through `runKeywordSearch`; the request's prelude, its reading
+of the query (`readSearchEngine`, which binds the text as `$1` outside the search's transaction),
+is its own kind and never a witness. The diagnostic summary judges the case against the meaning
+catalog the analysis read (its file and sha256): it passes only where the fallback search's
+meaning transaction ran inside the hold until its timeout ended its meaning statement, the hold
+outlasting that transaction's bound (its first `statement_timeout`, recorded, 15000 ms at the
+tested commit), a keyword transaction of its own followed, and its evidence line names its
+initiating search through `runMeaningSearchWithFallback` or `runHedgedMeaningSearch`; the search by
+meaning answered 2xx from a meaning transaction open 2.5 s or more that no timeout ended, its
+evidence line naming `runMeaningSearch`; the keyword-only and shared-caller searches each ran one
+keyword transaction and no meaning transaction, which no opening path ties and no catalog
+`query_id` ties (`catalogTies`, the analysis's own rule), at least one of its query ids being in
+the catalog; the before-meaning search's meaning transaction ran no meaning statement, its bm25
+read ended by its statement timeout inside the `search_items` hold, the hold outlasting that
+timeout (the keyword half's bound as the server set it, recorded, 4500 ms at the tested commit),
+and its evidence line names its initiating search, a keyword transaction of its own following; and
+each fallback keyword transaction open past the evidence threshold is tied to its search by
+meaning by the analysis's own rule (its evidence line's initiating search or `catalogTies`). A
+missing or unusable catalog, or two transactions that could each be a search's own, leaves it
+unproven.
 
 The storage gate stops a drive in its first minutes: the embedding commit's time per block read,
 taken from `pg_stat_statements` alone as the analysis takes it, must be no faster than

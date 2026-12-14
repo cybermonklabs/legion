@@ -10259,9 +10259,36 @@ const PROCESS_START_US = Math.round(performance.timeOrigin * 1000);
  * writeLockWaits writes the phase's record whole or leaves the last whole one: a kill during the
  * write leaves lock-waits.json.partial beside it, never a cut lock-waits.json.
  */
-function writeLockWaits(out: string, file: LockWaitsFile): void {
+export function writeLockWaits(out: string, file: LockWaitsFile): void {
   writeFileSync(`${out}.partial`, canonical(file));
   renameSync(`${out}.partial`, out);
+}
+
+/** newLockWaitsFile is the phase's record as the phase opens: no wait, failure or attempt in flight. */
+export function newLockWaitsFile(
+  fields: Pick<LockWaitsFile, "arm" | "plan" | "database" | "sessions" | "capture" | "schedule">
+): LockWaitsFile {
+  return {
+    version: LOCK_WAITS_VERSION,
+    ...fields,
+    started_us: nowMicros(),
+    ended_us: 0,
+    waits: [],
+    failures: [],
+    in_flight: {},
+    decisions_step_held: DECISIONS_STEP_HELD,
+  };
+}
+
+/** beginAttempt names an attempt of its lane's site in flight, until that site ends. */
+export function beginAttempt(file: LockWaitsFile, inFlight: InFlight): void {
+  file.in_flight[String(inFlight.lane)] = inFlight;
+}
+
+/** endSite records a site's whole drive on its lane and clears that lane's attempt in flight. */
+export function endSite(file: LockWaitsFile, lane: number, record: WaitRecord): void {
+  file.waits.push(record);
+  delete file.in_flight[String(lane)];
 }
 
 /** connect opens a pool of one connection on conninfo, so every statement runs on one backend. */
@@ -12052,21 +12079,14 @@ async function runLockWaits(flags: Flags): Promise<number> {
       { ...(await contention.session()), role: "contention" as const },
     ];
     const named: { name: string }[] = await watch`select current_database() as name`;
-    const file: LockWaitsFile = {
-      version: LOCK_WAITS_VERSION,
+    const file = newLockWaitsFile({
       arm,
       plan,
       database: named[0]?.name ?? "",
-      started_us: nowMicros(),
-      ended_us: 0,
       sessions: [...sessions],
-      waits: [],
-      failures: [],
       capture: installed,
-      in_flight: {},
       schedule,
-      decisions_step_held: DECISIONS_STEP_HELD,
-    };
+    });
     const phase: Phase = {
       url,
       bearer,
@@ -12253,7 +12273,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
               not_driven_whole: notDriven,
               stopped: null,
             };
-            file.in_flight[String(lane)] = inFlight;
+            beginAttempt(file, inFlight);
             writeLockWaits(out, file);
             return inFlight;
           };
@@ -12404,8 +12424,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
           if (paused.length > 0) record.paused_attempts = paused;
           record.lane = lane;
           record.span_s = (performance.now() - siteStarted) / 1000;
-          file.waits.push(record);
-          delete file.in_flight[String(lane)];
+          endSite(file, lane, record);
           // A later site can wait for a natural claim lapse or compaction. Preserve completed-site
           // evidence if the enclosing process is interrupted before the final record is written.
           writeLockWaits(out, file);
@@ -16086,10 +16105,12 @@ interface StatementLogEntry {
   session_start_s?: number;
   /** %Q where the prefix holds it and it is not 0: the query id of the statement the line names. */
   query_id?: string;
+  /** %x where it is not 0: the transaction id the line's transaction was assigned by its first write. */
+  xid?: string;
 }
 
 const STATEMENT_LOG_LINE =
-  /^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}) \S+ \[(\d+)\] \S*@\S* (.*?) ?xid=\d+ (?:vxid=(\S*) session=([0-9a-f]+)\.([0-9a-f]+) )?(?:qid=(-?\d+) )?([A-Z]+):\s+(.*)$/;
+  /^(?<at>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}) \S+ \[(?<pid>\d+)\] \S*@\S* (?<app>.*?) ?xid=(?<xid>\d+) (?:vxid=(?<vxid>\S*) session=(?<start>[0-9a-f]+)\.(?<spid>[0-9a-f]+) )?(?:qid=(?<qid>-?\d+) )?(?<level>[A-Z]+):\s+(?<text>.*)$/;
 
 function statementLogEntries(log: string): StatementLogEntry[] {
   const entries: StatementLogEntry[] = [];
@@ -16100,18 +16121,20 @@ function statementLogEntries(log: string): StatementLogEntry[] {
       if (last !== undefined) last.text = `${last.text} ${line}`.replace(/\s+/g, " ").trim();
       continue;
     }
-    const session = match[5] === undefined ? undefined : Number.parseInt(match[5], 16);
+    const fields = match.groups ?? {};
+    const session = fields.start === undefined ? undefined : Number.parseInt(fields.start, 16);
     entries.push({
-      at_ms: Date.parse(`${(match[1] ?? "").replace(" ", "T")}Z`),
-      pid: Number(match[2]),
-      app: match[3] ?? "",
-      level: match[8] ?? "",
-      text: (match[9] ?? "").replace(/\s+/g, " ").trim(),
+      at_ms: Date.parse(`${(fields.at ?? "").replace(" ", "T")}Z`),
+      pid: Number(fields.pid),
+      app: fields.app ?? "",
+      level: fields.level ?? "",
+      text: (fields.text ?? "").replace(/\s+/g, " ").trim(),
       // %c names the backend's pid too; a line whose two pids differ is no session's.
-      ...(session === undefined || Number.parseInt(match[6] ?? "", 16) !== Number(match[2])
+      ...(session === undefined || Number.parseInt(fields.spid ?? "", 16) !== Number(fields.pid)
         ? {}
-        : { vxid: match[4] ?? "", session_start_s: session }),
-      ...(match[7] === undefined || match[7] === "0" ? {} : { query_id: match[7] }),
+        : { vxid: fields.vxid ?? "", session_start_s: session }),
+      ...(fields.qid === undefined || fields.qid === "0" ? {} : { query_id: fields.qid }),
+      ...(fields.xid === undefined || fields.xid === "0" ? {} : { xid: fields.xid }),
     });
   }
   const active = new Map<number, StatementLogEntry>();
@@ -19789,6 +19812,20 @@ export function observationHealth(failures: string[]): Record<
 }
 
 /**
+ * coldUnknownCount is how many observations the analysis's cold_phase.unknown leaves unknown: its
+ * R3 coverage records, R3 gaps, problems of R3's cold reading and rows naming no transaction, and
+ * its transactions not judged against 5 s; null where value is not that record.
+ */
+export function coldUnknownCount(value: unknown): number | null {
+  const lists = ["r3_coverage", "r3_gaps", "r3_problems", "rows_naming_none_unsettled"].map((key) =>
+    member(value, key)
+  );
+  const notJudged = member(value, "not_judged_against_5s");
+  if (!lists.every(Array.isArray) || typeof notJudged !== "number") return null;
+  return lists.reduce((sum: number, list) => sum + (list as unknown[]).length, notJudged);
+}
+
+/**
  * The small cases every diagnostic runs (runSmallCases and runSearchExclusion), each of which its
  * summary must hold.
  */
@@ -19882,17 +19919,22 @@ async function runDiagnosticSummary(flags: Flags): Promise<number> {
   const undriven = [...scheduled].filter(
     (id) => reports.find((report) => report.id === id)?.driven !== true
   );
-  const inFlight = member(lockWaits, "in_flight") ?? null;
-  const coldUnknown =
-    (member(member(analysis, "cold_phase"), "unknown") as unknown[] | undefined) ?? [];
+  // A lane's attempt stays named in in_flight until its site ends; an empty map is a phase whose
+  // every lane finished.
+  const lanesInFlight = Object.keys(
+    (member(lockWaits, "in_flight") as Record<string, unknown> | undefined) ?? {}
+  );
+  const coldUnknown = coldUnknownCount(member(member(analysis, "cold_phase"), "unknown"));
   const reasons = [
     ...(analysis === null ? ["the run holds no analysis.json"] : []),
     ...(counted.length === 0
       ? []
       : [`${counted.length} analysis failures count (analysis_failures)`]),
-    ...(coldUnknown.length === 0
-      ? []
-      : [`the cold phase holds ${coldUnknown.length} unknown observations (cold_phase.unknown)`]),
+    ...(analysis !== null && coldUnknown === null
+      ? ["analysis.json's cold_phase.unknown is not the analysis's record of it"]
+      : (coldUnknown ?? 0) > 0
+        ? [`the cold phase holds ${coldUnknown} unknown observations (cold_phase.unknown)`]
+        : []),
     ...(smallCases === null ? ["the run holds no small-cases.json"] : []),
     ...SMALL_CASE_IDS.filter((id) => !cases.some((one) => one.id === id)).map(
       (id) => `small case ${id} did not run`
@@ -19903,7 +19945,7 @@ async function runDiagnosticSummary(flags: Flags): Promise<number> {
     ...(lockWaits === null || scheduled.size === 0
       ? ["the lock-wait phase scheduled no site (lock-waits.json)"]
       : []),
-    ...(member(lockWaits, "ended_us") === 0 || inFlight !== null
+    ...(member(lockWaits, "ended_us") === 0 || lanesInFlight.length > 0
       ? ["the lock-wait phase did not finish"]
       : []),
     ...(undriven.length === 0
@@ -19927,7 +19969,7 @@ async function runDiagnosticSummary(flags: Flags): Promise<number> {
     },
     observation: observationHealth(failures),
     small_cases: cases,
-    sites: { scheduled: [...scheduled], undriven, in_flight: inFlight },
+    sites: { scheduled: [...scheduled], undriven, in_flight: lanesInFlight },
     paths: Object.fromEntries(
       DIAGNOSTIC_PATHS.map((id) => [
         id,
@@ -20104,30 +20146,29 @@ export function loggedTransactions(log: string): LoggedTransaction[] {
 /**
  * invocationWitness is the transaction an invocation itself ran: of the transactions begun within
  * its span (a second either side) with a statement of the path pathId names (classify), the one
- * whose statements or bind parameters hold needle, where the invocation sent a value of its own;
- * else the only one, and none where two or more could be it.
+ * whose statements and bind parameters hold every one of needles, values the invocation sent of
+ * its own (a document's identity, its new revision and the case's own marker), all in that one
+ * transaction; with no needle, the only one. None is its witness where none or two or more are.
  */
 export function invocationWitness(
   transactions: LoggedTransaction[],
   pathId: string,
   fromUs: number,
   toUs: number,
-  needle?: string
-): { witness: LoggedTransaction | null; candidates: number } {
-  const candidates = transactions
+  needles: string[] = []
+): { witness: LoggedTransaction | null; candidates: number; needles: string[] } {
+  const own = transactions
     .filter((tx) => tx.first_ms >= fromUs / 1000 - 1000 && tx.first_ms <= toUs / 1000 + 1000)
-    .filter((tx) => tx.statements.some((statement) => pathID(classify(statement)) === pathId));
-  const own =
-    needle === undefined
-      ? candidates
-      : candidates.filter((tx) => tx.statements.some((text) => text.includes(needle)));
+    .filter((tx) => tx.statements.some((statement) => pathID(classify(statement)) === pathId))
+    .filter((tx) => needles.every((needle) => tx.statements.some((text) => text.includes(needle))));
   return {
     witness: own.length === 1 ? (own[0] as LoggedTransaction) : null,
     candidates: own.length,
+    needles,
   };
 }
 
-/** One 50 ms sample of a backend in a transaction open past 500 ms: its wait, as pg_stat_activity names it. */
+/** One 50 ms sample of a backend in a transaction: its wait, as pg_stat_activity names it. */
 export interface WaitSample {
   at_us: number;
   pid: number;
@@ -20136,9 +20177,10 @@ export interface WaitSample {
 }
 
 /**
- * ioWaitAlone is whether the samples of a transaction's backend cover it from 500 ms after its
- * start to its last line with no gap past MAX_GAP_US, each waiting on I/O: complete evidence that
- * its time was spent on I/O alone, with no lock, client or other wait.
+ * ioWaitAlone is whether the samples of a transaction's backend cover it from its start to its last
+ * line with no gap past MAX_GAP_US, each waiting on I/O: complete evidence that its time was spent
+ * on I/O alone, with no lock, client or other wait. A transaction whose start no sample covers
+ * within MAX_GAP_US is not shown to have waited on I/O alone.
  */
 export function ioWaitAlone(
   tx: { pid: number; key: string; first_ms: number; last_ms: number },
@@ -20155,11 +20197,7 @@ export function ioWaitAlone(
     )
     .sort((a, b) => a.at_us - b.at_us);
   if (own.length === 0 || !own.every((sample) => sample.wait_event_type === "IO")) return false;
-  const points = [
-    tx.first_ms * 1000 + 500_000,
-    ...own.map((sample) => sample.at_us),
-    tx.last_ms * 1000,
-  ];
+  const points = [tx.first_ms * 1000, ...own.map((sample) => sample.at_us), tx.last_ms * 1000];
   return points.every(
     (at, index) => index === 0 || at - (points[index - 1] as number) <= MAX_GAP_US
   );
@@ -20168,14 +20206,15 @@ export function ioWaitAlone(
 /**
  * boundedCase is a small case whose own transaction must stay within boundMs. It passes where its
  * invocation answered 2xx and that transaction's proven end or conservative upper bound is within
- * the bound; it fails where the invocation did not answer 2xx, no transaction of its own ran, or
- * the transaction's last line already passed the bound; any other is unproven (an unknown end, or
- * bounds either side of the bound, or two transactions that could each be its own). io_only marks
- * a lone timing failure that waited on I/O alone.
+ * the bound; it fails where the invocation did not answer 2xx, no transaction of its path ran
+ * within it (where no value of its own correlates it), or the transaction's last line already
+ * passed the bound; any other is unproven (an unknown end, bounds either side of the bound, two
+ * transactions that could each be its own, or none holding its own values together). io_only
+ * marks a lone timing failure that waited on I/O alone.
  */
 export function boundedCase(
   base: Omit<SmallCase, "witness" | "verdict" | "reasons">,
-  found: { witness: LoggedTransaction | null; candidates: number },
+  found: { witness: LoggedTransaction | null; candidates: number; needles: string[] },
   boundMs: number,
   samples: WaitSample[]
 ): SmallCase {
@@ -20188,6 +20227,10 @@ export function boundedCase(
   if (tx === null) {
     if (found.candidates > 1)
       unproven.push(`${found.candidates} transactions could be its own, so none is its witness`);
+    else if (found.needles.length > 0)
+      unproven.push(
+        `no transaction of its path holds its own values together (${found.needles.join(", ")}), so none is its witness`
+      );
     else failures.push("no transaction of its own ran within its invocation (no reach witness)");
   } else if (tx.last_ms - tx.first_ms > boundMs) {
     failures.push(
@@ -20378,6 +20421,8 @@ export interface LoggedInvocation {
   last_ms: number;
   /** "commit" or "rollback" where that statement completed (its duration line), else null. */
   ended: "commit" | "rollback" | null;
+  /** The transaction id its lines carry once its first write assigned one (%x), else null. */
+  xid: string | null;
   statements: string[];
 }
 
@@ -20407,11 +20452,13 @@ export function windowInvocations(log: string, ownerKey: string): LoggedInvocati
           /^(commit|end|rollback|abort)\b/i.test(loggedStatement(entry) ?? "") &&
           entry.ended_ms !== undefined
       );
+      const xids = own.flatMap((entry) => entry.xid ?? []);
       return {
         key,
         pid: own[0]?.pid ?? 0,
         first_ms: Math.min(...own.map((entry) => entry.at_ms)),
         last_ms: Math.max(...own.map((entry) => entry.ended_ms ?? entry.at_ms)),
+        xid: xids.at(-1) ?? null,
         ended:
           end === undefined
             ? null
@@ -20424,6 +20471,32 @@ export function windowInvocations(log: string, ownerKey: string): LoggedInvocati
       };
     })
     .sort((a, b) => a.first_ms - b.first_ms);
+}
+
+/**
+ * firstAdmitted is the first of candidates, in order, that accept admits, with what accept answered
+ * for it; none where it admits none. A candidate it refuses never stands for a later one.
+ */
+export async function firstAdmitted<T>(
+  candidates: LoggedInvocation[],
+  accept: (pass: LoggedInvocation) => Promise<T | null>
+): Promise<{ pass: LoggedInvocation; value: T } | null> {
+  for (const pass of candidates) {
+    const value = await accept(pass);
+    if (value !== null) return { pass, value };
+  }
+  return null;
+}
+
+/**
+ * admitsLaterPass is whether a pass after the release is the one that cleared the debt: it
+ * committed a write, and the block-index state, read with the debt cleared, carries its own
+ * transaction id.
+ */
+export function admitsLaterPass(pass: LoggedInvocation, state: WindowState): boolean {
+  return (
+    pass.ended === "commit" && pass.xid !== null && !state.owed && state.state_xmin === pass.xid
+  );
 }
 
 /** An ungranted lock request one 50 ms sample of pg_locks saw. */
@@ -20442,9 +20515,11 @@ export interface UngrantedRequest {
  * document only once its debt is staged), began after the hold was taken and ended; that pass's
  * backend made no ungranted lock request in its span; and the protected rows (the window rows and
  * the block-index state) kept the row versions they had after the staging write, the debt still
- * owed. After the release a later pass of this document committed and cleared the debt; a further
- * pass changed no row version (the recorded times kept); and the 50 ms sampling ran from the hold
- * through that later pass with no gap past MAX_GAP_US.
+ * owed. After the release a later pass of this document committed and wrote: the debt's clearance
+ * (the block-index state's new row version) and every window row whose version changed since the
+ * staging carry that pass's own transaction id, so no other transaction's write is credited to it;
+ * a further pass changed no row version (the recorded times kept); and the 50 ms sampling ran from
+ * the hold through that later pass with no gap past MAX_GAP_US.
  */
 export function windowRowCase(
   base: Omit<SmallCase, "witness" | "verdict" | "reasons">,
@@ -20500,10 +20575,22 @@ export function windowRowCase(
   if (
     later === null ||
     later.ended !== "commit" ||
-    later.first_ms * 1000 < evidence.released_us ||
-    evidence.after_release?.owed !== false
+    later.xid === null ||
+    later.first_ms * 1000 < evidence.released_us
   )
-    reasons.push("no pass of this document after the release committed and cleared the debt");
+    reasons.push("no pass of this document after the release committed a write");
+  else if (
+    evidence.after_release?.owed !== false ||
+    evidence.after_release.state_xmin !== later.xid ||
+    evidence.after_release.rows.some(
+      (row) =>
+        row.xmin !== later.xid &&
+        row.xmin !== evidence.staged?.rows.find((staged) => staged.id === row.id)?.xmin
+    )
+  )
+    reasons.push(
+      "the debt's clearance or a protected row's new version is not the later pass's own write (its transaction id)"
+    );
   if (
     evidence.further_pass === null ||
     !same(evidence.after_release, evidence.after_further) ||
@@ -20583,7 +20670,7 @@ async function runSmallCases(flags: Flags): Promise<number> {
                  wait_event_type, wait_event, left(query, 200) as query
           from pg_stat_activity
           where datname = current_database() and pid <> pg_backend_pid()
-            and xact_start < clock_timestamp() - interval '500 milliseconds'`;
+            and xact_start is not null`;
         for (const row of rows) {
           samples.push({
             at_us: row.at_us,
@@ -20610,17 +20697,14 @@ async function runSmallCases(flags: Flags): Promise<number> {
       endUs: nowMicros(),
     }));
     let editToken = "";
+    // The edit's summary, which no other edit sends: its version insert stores it.
+    const editMarker = `small case version-insert ${crypto.randomUUID()}`;
     for (let attempt = 0; attempt < 3; attempt++) {
       const text = await call(url, "GET", `/api/v1/artifacts/${doc.artifact_id}/text`, bearer);
       const revision = Number(
         REVISION_PATTERN.exec(stringMember(parseJSON(text.text), "markdown") ?? "")?.[1] ?? -1
       );
-      const request = editRequest(
-        doc.artifact_id,
-        revision,
-        "small case version-insert",
-        LOCK_WAIT_SESSION
-      );
+      const request = editRequest(doc.artifact_id, revision, editMarker, LOCK_WAIT_SESSION);
       // The new revision token is the edit's own value, which its version insert's parameters hold.
       editToken = revisionToken(revision + 1);
       edit = await timed(`POST ${request.path} r${revision} to r${revision + 1}`, () =>
@@ -20663,13 +20747,13 @@ async function runSmallCases(flags: Flags): Promise<number> {
           fixture_state: `${loadState}; the large editable document ${doc.key} (${doc.bytes} bytes), edited as the load edits it`,
           invocation: edit,
         },
-        invocationWitness(
-          transactions,
-          "version-insert",
-          edit.started_us,
-          edit.ended_us,
-          editToken
-        ),
+        // The version insert binds the document ($1), the markdown with its new revision token
+        // ($3) and the edit's summary, the case's own marker ($6), all in one statement.
+        invocationWitness(transactions, "version-insert", edit.started_us, edit.ended_us, [
+          `'${doc.artifact_id}'`,
+          editToken,
+          editMarker,
+        ]),
         LONG_US / 1000,
         samples
       )
@@ -20736,9 +20820,10 @@ const SMALL_CASE_LOG: Record<string, string> = { ...WITNESS_SETTINGS, log_durati
  * windowRowDrive is the embedding window row's no-wait drive (windowRowCase). Holder takes one of an
  * ordinary editable document's window rows FOR UPDATE; stage owes the document's windows at the head
  * of the block-index queue and reads the baseline after that write; watch samples every 50 ms for
- * every ungranted lock request, from the hold through the later pass; and a statement log (log_duration
- * on) names each transaction that tried this document's window rows. The hold lasts until the
- * protected pass has ended and for more than 5 s; then a later pass must commit and a further one
+ * every ungranted lock request, from the hold through the later pass; and a statement log
+ * (log_duration on) names each transaction that tried this document's window rows, with its
+ * transaction id. The hold lasts until the protected pass has ended and for more than 5 s; then the
+ * first later pass that committed a write the cleared debt carries is taken, and a further one must
  * pass, each within a census reach.
  */
 async function windowRowDrive(
@@ -20785,17 +20870,20 @@ async function windowRowDrive(
       await Bun.sleep(50);
     }
   })();
-  const invocationAfter = async (
+  // Each read walks every invocation begun since fromUs, in order, and takes the first that accept
+  // admits; a candidate it refuses never stands for a later one.
+  const invocationAfter = async <T>(
     fromUs: number,
-    done: (pass: LoggedInvocation) => Promise<boolean>
-  ): Promise<LoggedInvocation | null> => {
+    accept: (pass: LoggedInvocation) => Promise<T | null>
+  ): Promise<{ pass: LoggedInvocation; value: T } | null> => {
     const by = performance.now() + plan.census_reach_limit_s * 1000;
     for (;;) {
-      const found = windowInvocations(await statementLog.read(), ownerKey).find(
+      const candidates = windowInvocations(await statementLog.read(), ownerKey).filter(
         (pass) => pass.first_ms * 1000 >= fromUs
       );
-      if (found !== undefined && (await done(found))) return found;
-      if (performance.now() >= by) return found ?? null;
+      const admitted = await firstAdmitted(candidates, accept);
+      if (admitted !== null) return admitted;
+      if (performance.now() >= by) return null;
       await Bun.sleep(plan.poll_ms * 10);
     }
   };
@@ -20816,21 +20904,26 @@ async function windowRowDrive(
   const protectedPass =
     held.length === 0
       ? null
-      : await invocationAfter(
-          heldUs,
-          async (pass) => pass.ended !== null && nowMicros() - heldUs > LONG_US + 1_000_000
-        );
+      : ((
+          await invocationAfter(heldUs, async (pass) =>
+            pass.ended !== null && nowMicros() - heldUs > LONG_US + 1_000_000 ? true : null
+          )
+        )?.pass ?? null);
   const during = await stateOf();
   await holder.unsafe("rollback");
   const releasedUs = nowMicros();
-  const laterPass =
+  // The later pass is the first after the release that committed a write whose own transaction id
+  // the cleared debt carries; the state it is judged on is the one read when it was taken.
+  const later =
     protectedPass === null
       ? null
-      : await invocationAfter(
-          releasedUs,
-          async (pass) => pass.ended === "commit" && !(await stateOf()).owed
-        );
-  const afterRelease = await stateOf();
+      : await invocationAfter(releasedUs, async (pass) => {
+          if (pass.ended !== "commit" || pass.xid === null) return null;
+          const state = await stateOf();
+          return admitsLaterPass(pass, state) ? state : null;
+        });
+  const laterPass = later?.pass ?? null;
+  const afterRelease = later?.value ?? (await stateOf());
   sampling = false;
   await sampler;
   await statementLog.close();
@@ -20884,7 +20977,10 @@ const SEARCH_CASE_LOG: Record<string, string> = {
   log_line_prefix: `${WITNESS_LOG_PREFIX}qid=%Q `,
 };
 
-/** The search-exclusion case's requests, each a search of a fixture query of its own. */
+/**
+ * The search-exclusion case's requests: six under the embeddings hold or after it, each a search
+ * of a fixture query of its own, then the before-meaning search under the search_items hold.
+ */
 const SEARCH_REQUESTS = [
   "meaning",
   "fallback",
@@ -20892,13 +20988,34 @@ const SEARCH_REQUESTS = [
   "shared-caller",
   "slot-1",
   "slot-2",
+  "before-meaning",
 ] as const;
 
-/** How long the case holds embeddings at most, waiting for the fallback search to answer. */
+/**
+ * searchRequestText is the fixture query a request searches: each of the first six its own, and
+ * the before-meaning search, which runs more than a second after every other, the first.
+ */
+function searchRequestText(id: (typeof SEARCH_REQUESTS)[number], texts: string[]): string {
+  return texts[id === "before-meaning" ? 0 : SEARCH_REQUESTS.indexOf(id)] ?? "";
+}
+
+/** How long the case holds a table at most, waiting for the search it holds back to answer. */
 const SEARCH_HOLD_LIMIT_MS = 60_000;
 
 /** The meaning-search path's statement patterns: a statement any of them names is a meaning statement. */
 const MEANING_PATTERNS = PATHS.find((path) => path.id === "meaning-search")?.patterns ?? [];
+
+/** searchMeaningScan's own setting, which only a transaction beginMeaningScan opens makes. */
+const MEANING_SCAN_SETTING = /set local hnsw\.ef_search\b/;
+
+/** The bm25 read (searchBM25ReadSQL), which pgx's simple protocol logs with its ranked text written in. */
+const BM25_READ = /\bto_bm25query\('((?:[^']|'')*)'/;
+
+/**
+ * readSearchEngine's reading of a query (searchEngineReadingSQL), which a request runs before its
+ * search's own transaction, binding the search text as $1.
+ */
+const SEARCH_PRELUDE = /\bts_debug\('english', \$1\)/;
 
 /** One request of the search-exclusion case and how the server answered it. */
 export interface SearchRequest {
@@ -20919,19 +21036,32 @@ export interface TableHold {
   error: string | null;
 }
 
-/** A transaction of the case's statement log that bound one of its requests' texts as $1. */
+/**
+ * What a search transaction is, told positively (searchKind): one beginMeaningScan opened, the
+ * meaning search's (its index settings, its meaning statement or its initiating path); a keyword
+ * search's (its bm25 read or an initiating path through runKeywordSearch); the request's prelude,
+ * its reading of the query (SEARCH_PRELUDE); or none of these.
+ */
+export type SearchKind = "meaning" | "keyword" | "prelude" | "other";
+
+/** A transaction of the case's statement log that one of its requests' texts correlates. */
 export interface SearchTransaction extends LoggedTransaction {
-  /** Each request text its statements bound as $1, the search's own text. */
+  /** Each request text it binds as $1; where it binds none, the ranked text its bm25 read names. */
   texts: string[];
+  kind: SearchKind;
   /** Whether one of its statements is a meaning statement (MEANING_PATTERNS). */
   meaning_statement: boolean;
+  /** Its first statement_timeout setting: the bound its opener gave it, in milliseconds. */
+  bound_ms: number | null;
+  /** The statement_timeout its bm25 read ran under (the last setting before it), in milliseconds. */
+  bm25_timeout_ms: number | null;
   /** Its evidence line's initiating_path, tied by backend and virtual transaction, else null. */
   evidence_path: string | null;
 }
 
-/** search-exclusion.json: the case's hold, its requests, their transactions and its sessions. */
+/** search-exclusion.json: the case's holds, its requests, their transactions and its sessions. */
 export interface SearchExclusionRecord {
-  hold: TableHold;
+  holds: { meaning: TableHold; keyword: TableHold };
   requests: SearchRequest[];
   transactions: SearchTransaction[];
   sessions: RecipeSession[];
@@ -20943,11 +21073,32 @@ function boundText(statement: string): string | null {
   return match === null ? null : (match[1] ?? "").replaceAll("''", "'");
 }
 
+/** searchKind tells what a search transaction is from its statements and its initiating path. */
+export function searchKind(statements: string[], path: string | null): SearchKind {
+  const functions = path === null ? [] : pathFunctions(path);
+  if (
+    functions.includes("beginMeaningScan") ||
+    statements.some(
+      (statement) =>
+        MEANING_SCAN_SETTING.test(statement) ||
+        MEANING_PATTERNS.some((pattern) => pattern.test(statement))
+    )
+  )
+    return "meaning";
+  if (
+    functions.includes("runKeywordSearch") ||
+    statements.some((statement) => BM25_READ.test(statement))
+  )
+    return "keyword";
+  return statements.some((statement) => SEARCH_PRELUDE.test(statement)) ? "prelude" : "other";
+}
+
 /**
- * searchTransactions is each transaction of a statement log written under SEARCH_CASE_LOG that
- * bound one of texts as $1, with whether it ran a meaning statement and its evidence line's
- * initiating_path from evidence (evidencePathsOf), tied by pid, backend start and vxid. Each
- * statement is kept to its first 400 characters.
+ * searchTransactions is each transaction of a statement log written under SEARCH_CASE_LOG that one
+ * of texts correlates (bound as $1, or, where it binds none, its bm25 read's ranked text), with its
+ * kind (searchKind), its bounds and its evidence line's initiating_path from evidence
+ * (evidencePathsOf), tied by pid, backend start and vxid. Each statement is kept to its first 400
+ * characters, after everything is read from it whole.
  */
 export function searchTransactions(
   log: string,
@@ -20955,46 +21106,69 @@ export function searchTransactions(
   evidence: Map<string, string>
 ): SearchTransaction[] {
   return loggedTransactions(log).flatMap((tx) => {
-    const bound = [
-      ...new Set(tx.statements.flatMap((statement) => boundText(statement) ?? [])),
-    ].filter((text) => texts.includes(text));
-    if (bound.length === 0) return [];
+    const own = (values: (string | null | undefined)[]) =>
+      [
+        ...new Set(
+          values.flatMap((value) => (value === null || value === undefined ? [] : [value]))
+        ),
+      ].filter((text) => texts.includes(text));
+    const bound = own(tx.statements.map(boundText));
+    const ranked = own(
+      tx.statements.map((statement) => BM25_READ.exec(statement)?.[1]?.replaceAll("''", "'"))
+    );
+    const correlated = bound.length > 0 ? bound : ranked;
+    if (correlated.length === 0) return [];
     const [pid, rest] = tx.key.split("@");
     const [start, vxid] = (rest ?? "").split("#");
-    const path = [...evidence].find(([key]) => {
-      const match = /^(\d+)@(\d+)#(.+)$/.exec(key);
-      return (
-        match !== null &&
-        match[1] === pid &&
-        Math.floor(Number(match[2]) / 1_000_000) === Number(start) &&
-        match[3] === vxid
-      );
-    })?.[1];
+    const path =
+      [...evidence].find(([key]) => {
+        const match = /^(\d+)@(\d+)#(.+)$/.exec(key);
+        return (
+          match !== null &&
+          match[1] === pid &&
+          Math.floor(Number(match[2]) / 1_000_000) === Number(start) &&
+          match[3] === vxid
+        );
+      })?.[1] ?? null;
+    let timeout: number | null = null;
+    let bm25Timeout: number | null = null;
+    let boundMs: number | null = null;
+    for (const statement of tx.statements) {
+      if (bm25Timeout === null && BM25_READ.test(statement)) bm25Timeout = timeout;
+      for (const setting of statement.matchAll(/statement_timeout = (\d+)/g)) {
+        timeout = Number(setting[1]);
+        boundMs ??= timeout;
+      }
+    }
     return [
       {
         ...tx,
         statements: tx.statements.map((statement) =>
           statement.length > 400 ? `${statement.slice(0, 400)} …` : statement
         ),
-        texts: bound,
+        texts: correlated,
+        kind: searchKind(tx.statements, path),
         meaning_statement: tx.statements.some((statement) =>
           MEANING_PATTERNS.some((pattern) => pattern.test(statement))
         ),
-        evidence_path: path ?? null,
+        bound_ms: boundMs,
+        bm25_timeout_ms: bm25Timeout,
+        evidence_path: path,
       },
     ];
   });
 }
 
 /**
- * searchWitness is a request's own transaction of one kind, by meaning or by keywords: of the
- * transactions begun within its span (a second either side) that bound its text as $1, the only one
- * of that kind, and none where none or two or more are.
+ * searchWitness is a request's own transaction of one kind, by meaning or by keywords, told
+ * positively (searchKind): of the transactions begun within its span (a second either side) that
+ * its text correlates, the only one of that kind; none where none or two or more are. A prelude
+ * is never a witness.
  */
 export function searchWitness(
   transactions: SearchTransaction[],
   request: SearchRequest | undefined,
-  meaning: boolean
+  kind: "meaning" | "keyword"
 ): { witness: SearchTransaction | null; candidates: number } {
   if (request === undefined) return { witness: null, candidates: 0 };
   const from = request.invocation.started_us / 1000 - 1000;
@@ -21002,7 +21176,7 @@ export function searchWitness(
   const own = transactions.filter(
     (tx) =>
       tx.texts.includes(request.text) &&
-      tx.meaning_statement === meaning &&
+      tx.kind === kind &&
       tx.first_ms >= from &&
       tx.first_ms <= to
   );
@@ -21013,18 +21187,40 @@ export function searchWitness(
 }
 
 /**
+ * exclusionTie is what ties a search transaction to a search by meaning under the analysis's own
+ * rule (Verification v25): its evidence line's initiating search (initiatingSearch), else a query
+ * id no path outside the exclusion sends (catalogTies); null where nothing does.
+ */
+export function exclusionTie(
+  tx: SearchTransaction,
+  index: CatalogIndex
+): "evidence opening path" | "catalog query_id" | null {
+  if (tx.evidence_path !== null && initiatingSearch(tx.evidence_path) !== null)
+    return "evidence opening path";
+  return catalogTies(tx.query_ids, index).length > 0 ? "catalog query_id" : null;
+}
+
+/**
  * searchExclusionCase judges the search-exclusion case (runSearchExclusion) against the run's
- * meaning catalog (catalogIndex; catalogReason names why it is unusable, else null). It passes
- * only where the holder took embeddings and let it go; the fallback search's meaning transaction
- * ran inside the hold until its statement timeout ended its meaning statement, the hold outlasting
- * that transaction's bound (its first statement_timeout setting, recorded), its own keyword
- * transaction followed, and its evidence line names its initiating search through the fallback
- * path; the search by meaning answered 2xx from a meaning transaction open 2.5 s or more that no
- * timeout ended, its evidence line naming runMeaningSearch; and the keyword-only search and the
- * shared-caller search (a search by meaning answered by keywords after every meaning slot stayed
- * held) each ran one keyword transaction and no meaning statement, which no opening path ties to a
- * search by meaning and no catalog query_id ties either, with at least one of its query_ids in the
- * catalog. Every transaction is its own witness, by backend and virtual transaction.
+ * meaning catalog (catalogIndex; catalogReason names why it is unusable, else null). Every
+ * transaction is its own witness, by backend and virtual transaction, of the kind it is shown to
+ * be (searchKind). It passes only where:
+ * - the holder took embeddings and let it go; the fallback search's meaning transaction ran inside
+ *   that hold until its statement timeout ended its meaning statement, the hold outlasting the
+ *   transaction's bound (its first statement_timeout, recorded); its evidence line names its
+ *   initiating search through the fallback path; and its own keyword transaction followed;
+ * - the search by meaning answered 2xx from a meaning transaction open 2.5 s or more that no
+ *   timeout ended, its evidence line naming runMeaningSearch;
+ * - the keyword-only and shared-caller searches (the latter a search by meaning answered by
+ *   keywords after every meaning slot stayed held) each ran one keyword transaction and no
+ *   meaning transaction, which no opening path ties and no catalog query_id ties, at least one of
+ *   its query_ids in the catalog;
+ * - the holder took search_items and let it go; the before-meaning search's meaning transaction
+ *   ran no meaning statement, its bm25 read ended by its statement timeout inside that hold, the
+ *   hold outlasting that timeout (the keyword half's bound, as the server set it, recorded), and
+ *   its evidence line names its initiating search; and its own keyword transaction followed;
+ * - each fallback keyword transaction open past the evidence threshold is tied to its search by
+ *   meaning by the analysis's own rule (exclusionTie).
  */
 export function searchExclusionCase(
   record: SearchExclusionRecord | null,
@@ -21033,12 +21229,14 @@ export function searchExclusionCase(
 ): SmallCase {
   const requests = record?.requests ?? [];
   const request = (id: SearchRequest["id"]) => requests.find((one) => one.id === id);
+  const holdText = (hold: TableHold) =>
+    `${hold.table} from ${hold.started_us ?? "never"} to ${hold.ended_us ?? "never"}`;
   const base = {
     id: "search-exclusion",
     fixture_state:
-      "the fixture's state after the measured window closed, its load ended: embeddings held ACCESS EXCLUSIVE past the meaning statement's bound",
+      "the fixture's state after the measured window closed, its load ended: embeddings held ACCESS EXCLUSIVE past the meaning statement's bound, then search_items past the keyword half's",
     invocation: {
-      what: "six searches of the fixture's queries: one taking the fallback, two holding meaning slots, one by meaning, one answered by keywords with every slot held, then one keywords_only",
+      what: "seven searches of the fixture's queries: one taking the fallback, two holding meaning slots, one by meaning, one answered by keywords with every slot held, one keywords_only, and one whose bm25 read is cancelled before its meaning statement",
       started_us: Math.min(
         ...requests.map((one) => one.invocation.started_us),
         Number.MAX_SAFE_INTEGER
@@ -21048,7 +21246,7 @@ export function searchExclusionCase(
       detail:
         record === null
           ? ""
-          : `held ${record.hold.table} from ${record.hold.started_us ?? "never"} to ${record.hold.ended_us ?? "never"}`,
+          : `held ${holdText(record.holds.meaning)}; held ${holdText(record.holds.keyword)}`,
     },
   };
   if (record === null)
@@ -21060,19 +21258,26 @@ export function searchExclusionCase(
     };
   const failures: string[] = [];
   const unproven: string[] = [];
-  const hold = record.hold;
-  const held =
-    hold.started_us !== null &&
-    hold.ended_us !== null &&
-    hold.holder !== null &&
-    hold.error === null;
-  if (!held)
-    failures.push(
-      `the ${hold.table} hold was not taken and let go whole${hold.error === null ? "" : `: ${hold.error}`}`
-    );
-  const found = (id: SearchRequest["id"], meaning: boolean): SearchTransaction | null => {
-    const one = searchWitness(record.transactions, request(id), meaning);
-    const kind = meaning ? "meaning" : "keyword";
+  const whole = (hold: TableHold) => {
+    const taken =
+      hold.started_us !== null &&
+      hold.ended_us !== null &&
+      hold.holder !== null &&
+      hold.error === null;
+    if (!taken)
+      failures.push(
+        `the ${hold.table} hold was not taken and let go whole${hold.error === null ? "" : `: ${hold.error}`}`
+      );
+    return taken;
+  };
+  const lasted = (hold: TableHold) => ((hold.ended_us ?? 0) - (hold.started_us ?? 0)) / 1000;
+  const inside = (hold: TableHold, tx: SearchTransaction, endMs: number) =>
+    tx.first_ms * 1000 >= (hold.started_us ?? 0) && endMs * 1000 <= (hold.ended_us ?? 0);
+  const found = (
+    id: SearchRequest["id"],
+    kind: "meaning" | "keyword"
+  ): SearchTransaction | null => {
+    const one = searchWitness(record.transactions, request(id), kind);
     if (request(id) === undefined) failures.push(`the ${id} search was not sent`);
     else if (one.witness === null)
       (one.candidates > 1 ? unproven : failures).push(
@@ -21080,32 +21285,38 @@ export function searchExclusionCase(
       );
     return one.witness;
   };
-  const fallbackMeaning = found("fallback", true);
-  const fallbackKeyword = found("fallback", false);
-  let boundMs: number | null = null;
+  const ties: Record<string, string | null> = {};
+  const fallbackTie = (id: SearchRequest["id"], tx: SearchTransaction | null) => {
+    if (tx === null) return;
+    const tie = exclusionTie(tx, index);
+    ties[id] = tie;
+    if (tx.last_ms - tx.first_ms >= EVIDENCE_AFTER_MS && tie === null)
+      failures.push(
+        `the ${id} search's fallback transaction was open ${tx.last_ms - tx.first_ms} ms, past the evidence threshold, and nothing ties it to its search by meaning`
+      );
+  };
+  const meaningHold = record.holds.meaning;
+  const meaningHeld = whole(meaningHold);
+  const fallbackMeaning = found("fallback", "meaning");
+  const fallbackKeyword = found("fallback", "keyword");
+  const boundMs = fallbackMeaning?.bound_ms ?? null;
   if (fallbackMeaning !== null) {
-    const setting = /statement_timeout = (\d+)/.exec(fallbackMeaning.statements.join("; "));
-    boundMs = setting === null ? null : Number(setting[1]);
     const cancel = fallbackMeaning.cancelled;
     if (cancel === null || !MEANING_PATTERNS.some((pattern) => pattern.test(cancel.statement)))
       failures.push(
         "the fallback search's meaning statement was not ended by its statement timeout"
       );
-    else if (
-      held &&
-      (fallbackMeaning.first_ms * 1000 < (hold.started_us ?? 0) ||
-        cancel.at_ms * 1000 > (hold.ended_us ?? 0))
-    )
+    else if (meaningHeld && !inside(meaningHold, fallbackMeaning, cancel.at_ms))
       failures.push(
-        "the fallback search's meaning transaction did not run and end inside the hold"
+        "the fallback search's meaning transaction did not run and end inside the embeddings hold"
       );
     if (boundMs === null)
       unproven.push(
         "the fallback search's transaction logged no statement_timeout, so its bound is unknown"
       );
-    else if (held && ((hold.ended_us ?? 0) - (hold.started_us ?? 0)) / 1000 <= boundMs)
+    else if (meaningHeld && lasted(meaningHold) <= boundMs)
       failures.push(
-        `the hold lasted ${((hold.ended_us ?? 0) - (hold.started_us ?? 0)) / 1000} ms, not past the meaning statement's ${boundMs} ms bound`
+        `the embeddings hold lasted ${lasted(meaningHold)} ms, not past the meaning statement's ${boundMs} ms bound`
       );
     const path = fallbackMeaning.evidence_path;
     if (
@@ -21125,7 +21336,8 @@ export function searchExclusionCase(
     fallbackKeyword.first_ms < fallbackMeaning.first_ms
   )
     failures.push("the fallback search's keyword transaction began before its meaning transaction");
-  const meaning = found("meaning", true);
+  fallbackTie("fallback", fallbackKeyword);
+  const meaning = found("meaning", "meaning");
   const meaningStatus = request("meaning")?.invocation.status ?? 0;
   if (request("meaning") !== undefined && (meaningStatus < 200 || meaningStatus >= 300))
     failures.push(`the search by meaning answered ${meaningStatus}, not 2xx`);
@@ -21156,9 +21368,9 @@ export function searchExclusionCase(
       "the shared-caller search was not answered by keywords after every meaning slot stayed held"
     );
   for (const id of ["keyword-only", "shared-caller"] as const) {
-    const tx = found(id, false);
-    if (searchWitness(record.transactions, request(id), true).candidates > 0)
-      failures.push(`the ${id} search ran a meaning statement`);
+    const tx = found(id, "keyword");
+    if (searchWitness(record.transactions, request(id), "meaning").candidates > 0)
+      failures.push(`the ${id} search ran a meaning transaction`);
     if (tx === null) continue;
     if (tx.evidence_path !== null && initiatingSearch(tx.evidence_path) !== null)
       failures.push(`the ${id} search's opening path ties it to a search by meaning`);
@@ -21176,19 +21388,67 @@ export function searchExclusionCase(
         failures.push(`query_id ${tied[0]} ties the ${id} search to a search by meaning`);
     }
   }
+  const keywordHold = record.holds.keyword;
+  const keywordHeld = whole(keywordHold);
+  const beforeMeaning = found("before-meaning", "meaning");
+  const beforeKeyword = found("before-meaning", "keyword");
+  const keywordBoundMs = beforeMeaning?.bm25_timeout_ms ?? null;
+  if (beforeMeaning !== null) {
+    const cancel = beforeMeaning.cancelled;
+    if (beforeMeaning.meaning_statement)
+      failures.push(
+        "the before-meaning search ran a meaning statement, so its cancellation was not before meaning"
+      );
+    if (cancel === null || !BM25_READ.test(cancel.statement))
+      failures.push("the before-meaning search's bm25 read was not ended by its statement timeout");
+    else if (keywordHeld && !inside(keywordHold, beforeMeaning, cancel.at_ms))
+      failures.push(
+        "the before-meaning search's bm25 read did not run and end inside the search_items hold"
+      );
+    if (keywordBoundMs === null)
+      unproven.push(
+        "the before-meaning search's transaction set no statement_timeout before its bm25 read, so the keyword half's bound is unknown"
+      );
+    else if (keywordHeld && lasted(keywordHold) <= keywordBoundMs)
+      failures.push(
+        `the search_items hold lasted ${lasted(keywordHold)} ms, not past the keyword half's ${keywordBoundMs} ms bound`
+      );
+    if (
+      beforeMeaning.evidence_path === null ||
+      initiatingSearch(beforeMeaning.evidence_path) === null
+    )
+      failures.push(
+        "the before-meaning search's evidence line does not name its initiating search"
+      );
+  }
+  if (
+    beforeMeaning !== null &&
+    beforeKeyword !== null &&
+    beforeKeyword.first_ms < beforeMeaning.first_ms
+  )
+    failures.push(
+      "the before-meaning search's keyword transaction began before its meaning transaction"
+    );
+  fallbackTie("before-meaning", beforeKeyword);
   return {
     ...base,
     witness: {
-      hold,
+      holds: record.holds,
       meaning_statement_bound_ms: boundMs,
+      keyword_half_bound_ms: keywordBoundMs,
+      fallback_ties: ties,
       transactions: {
         meaning: meaning?.key ?? null,
         fallback_meaning: fallbackMeaning?.key ?? null,
         fallback_keyword: fallbackKeyword?.key ?? null,
         keyword_only:
-          searchWitness(record.transactions, request("keyword-only"), false).witness?.key ?? null,
+          searchWitness(record.transactions, request("keyword-only"), "keyword").witness?.key ??
+          null,
         shared_caller:
-          searchWitness(record.transactions, request("shared-caller"), false).witness?.key ?? null,
+          searchWitness(record.transactions, request("shared-caller"), "keyword").witness?.key ??
+          null,
+        before_meaning: beforeMeaning?.key ?? null,
+        before_meaning_keyword: beforeKeyword?.key ?? null,
       },
     },
     verdict: failures.length > 0 ? "fail" : unproven.length > 0 ? "unproven" : "pass",
@@ -21199,14 +21459,18 @@ export function searchExclusionCase(
 /**
  * runSearchExclusion is a diagnostic drive's search-exclusion case, run once its measured window
  * has closed and its samplers have stopped, so nothing it causes falls in a judged span. Under one
- * statement log (SEARCH_CASE_LOG), a holder session takes embeddings ACCESS EXCLUSIVE (lock_timeout
- * 10 s) and records its backend; the fallback search and two slot searches start, each blocked at
- * its meaning statement; 5 s on the search by meaning starts, taking the last meaning slot; 2 s on
- * the shared-caller search finds every slot held and is answered by keywords. The hold lasts until
- * the fallback search has answered, its meaning statement ended by its bound (within
- * SEARCH_HOLD_LIMIT_MS), and the search by meaning has waited 3 s; it is let go on any failure.
- * Then a keywords_only search runs. It writes search-exclusion.json (--out), which the diagnostic
- * summary judges against the run's catalog (searchExclusionCase).
+ * statement log (SEARCH_CASE_LOG), a holder session takes a table ACCESS EXCLUSIVE (lock_timeout
+ * 10 s), recording its backend and the hold's start and end, and lets it go on any failure:
+ * - embeddings: the fallback search and two slot searches start, each blocked at its meaning
+ *   statement; 5 s on the search by meaning starts, taking the last meaning slot; 2 s on the
+ *   shared-caller search finds every slot held and is answered by keywords. The hold lasts until
+ *   the fallback search has answered, its meaning statement ended by its bound (within
+ *   SEARCH_HOLD_LIMIT_MS), and the search by meaning has waited 3 s;
+ * - then a keywords_only search runs, and 2 s later search_items is held while the before-meaning
+ *   search runs, until it has answered: its bm25 read waits on the table past the keyword half's
+ *   bound, so its statement timeout cancels it before any meaning statement.
+ * It writes search-exclusion.json (--out), which the diagnostic summary judges against the run's
+ * catalog (searchExclusionCase).
  */
 async function runSearchExclusion(flags: Flags): Promise<number> {
   refuseUnknown(flags, [
@@ -21224,22 +21488,14 @@ async function runSearchExclusion(flags: Flags): Promise<number> {
   const serverLog = required(flags, "--server-log");
   const out = required(flags, "--out");
   const texts = [...new Set(fixture.search_queries)];
-  if (texts.length < SEARCH_REQUESTS.length)
+  if (texts.length < 6)
     throw new InputError(
-      `the search-exclusion case needs ${SEARCH_REQUESTS.length} distinct search queries, and the fixture holds ${texts.length}`
+      `the search-exclusion case needs 6 distinct search queries, and the fixture holds ${texts.length}`
     );
   const stage = connect(admin);
   const holder = connect(admin);
   const cleanups: SiteResources["cleanups"] = [];
   const requests: SearchRequest[] = [];
-  const hold: TableHold = {
-    table: "embeddings",
-    holder: null,
-    requested_us: 0,
-    started_us: null,
-    ended_us: null,
-    error: null,
-  };
   try {
     const sessions = [
       await nameSession(stage, "stage", "short-transactions-search-stage"),
@@ -21247,7 +21503,7 @@ async function runSearchExclusion(flags: Flags): Promise<number> {
     ];
     const statementLog = await openWitnessLog(stage, cleanups, SEARCH_CASE_LOG);
     const search = async (id: SearchRequest["id"], extra = ""): Promise<SearchRequest> => {
-      const text = texts[SEARCH_REQUESTS.indexOf(id)] ?? "";
+      const text = searchRequestText(id, texts);
       const answer = await call(
         url,
         "GET",
@@ -21269,17 +21525,49 @@ async function runSearchExclusion(flags: Flags): Promise<number> {
       requests.push(one);
       return one;
     };
+    const answeredWithin = async (request: Promise<SearchRequest>, id: string) => {
+      const answered = await Promise.race([
+        request.then(() => true),
+        Bun.sleep(SEARCH_HOLD_LIMIT_MS).then(() => false),
+      ]);
+      if (!answered)
+        throw new Error(
+          `the ${id} search did not answer within ${SEARCH_HOLD_LIMIT_MS} ms of the hold`
+        );
+    };
+    const holdTable = async (table: string, during: () => Promise<void>): Promise<TableHold> => {
+      const hold: TableHold = {
+        table,
+        holder: null,
+        requested_us: nowMicros(),
+        started_us: null,
+        ended_us: null,
+        error: null,
+      };
+      await holder.unsafe("begin");
+      try {
+        const me: { pid: number; session_start_s: number }[] = await holder`
+          select pid, floor(extract(epoch from backend_start))::float8 as session_start_s
+          from pg_stat_activity where pid = pg_backend_pid()`;
+        hold.holder = me[0] ?? null;
+        await holder.unsafe("set local lock_timeout = '10s'");
+        await holder.unsafe(`lock table ${table} in access exclusive mode`);
+        hold.started_us = nowMicros();
+        await during();
+      } catch (error) {
+        hold.error = messageOf(error);
+      } finally {
+        try {
+          await holder.unsafe("rollback");
+        } catch (error) {
+          hold.error ??= `the release failed: ${messageOf(error)}`;
+        }
+        if (hold.started_us !== null) hold.ended_us = nowMicros();
+      }
+      return hold;
+    };
     const sent: Promise<SearchRequest>[] = [];
-    hold.requested_us = nowMicros();
-    await holder.unsafe("begin");
-    try {
-      const me: { pid: number; session_start_s: number }[] = await holder`
-        select pid, floor(extract(epoch from backend_start))::float8 as session_start_s
-        from pg_stat_activity where pid = pg_backend_pid()`;
-      hold.holder = me[0] ?? null;
-      await holder.unsafe("set local lock_timeout = '10s'");
-      await holder.unsafe("lock table embeddings in access exclusive mode");
-      hold.started_us = nowMicros();
+    const meaningHold = await holdTable("embeddings", async () => {
       const fallback = search("fallback");
       sent.push(fallback, search("slot-1"), search("slot-2"));
       await Bun.sleep(5000);
@@ -21287,33 +21575,25 @@ async function runSearchExclusion(flags: Flags): Promise<number> {
       sent.push(search("meaning"));
       await Bun.sleep(2000);
       sent.push(search("shared-caller"));
-      const answered = await Promise.race([
-        fallback.then(() => true),
-        Bun.sleep(SEARCH_HOLD_LIMIT_MS).then(() => false),
-      ]);
-      if (!answered)
-        throw new Error(
-          `the fallback search did not answer within ${SEARCH_HOLD_LIMIT_MS} ms of the hold`
-        );
+      await answeredWithin(fallback, "fallback");
       await Bun.sleep(Math.max(0, meaningSent + 3000 - performance.now()));
-    } catch (error) {
-      hold.error = messageOf(error);
-    } finally {
-      try {
-        await holder.unsafe("rollback");
-      } catch (error) {
-        hold.error ??= `the release failed: ${messageOf(error)}`;
-      }
-      if (hold.started_us !== null) hold.ended_us = nowMicros();
-    }
+    });
     await Promise.all(sent);
     await search("keyword-only", "&keywords_only=true");
+    // More than a second apart, so no other search's span holds the before-meaning search's.
+    await Bun.sleep(2000);
+    const keywordHold = await holdTable("search_items", async () => {
+      const beforeMeaning = search("before-meaning");
+      sent.push(beforeMeaning);
+      await answeredWithin(beforeMeaning, "before-meaning");
+    });
+    await Promise.all(sent);
     // A last read after a pause, so each transaction's end is in the log.
     await Bun.sleep(2000);
     const text = await statementLog.read();
     await statementLog.close();
     const record: SearchExclusionRecord = {
-      hold,
+      holds: { meaning: meaningHold, keyword: keywordHold },
       requests,
       transactions: searchTransactions(
         text,
@@ -21323,8 +21603,12 @@ async function runSearchExclusion(flags: Flags): Promise<number> {
       sessions,
     };
     writeFileSync(out, canonical(record));
+    for (const hold of [meaningHold, keywordHold])
+      console.log(
+        `search-exclusion: held ${hold.table} ${hold.started_us === null ? "never" : `from ${isoOf(hold.started_us)} to ${isoOf(hold.ended_us ?? 0)}`}${hold.error === null ? "" : ` (${hold.error})`}`
+      );
     console.log(
-      `search-exclusion: held embeddings ${hold.started_us === null ? "never" : `from ${isoOf(hold.started_us)} to ${isoOf(hold.ended_us ?? 0)}`}${hold.error === null ? "" : ` (${hold.error})`}; ${requests.length} searches, ${record.transactions.length} transactions`
+      `search-exclusion: ${requests.length} searches, ${record.transactions.length} transactions`
     );
     return 0;
   } finally {
@@ -24319,14 +24603,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
     not_judged_against_5s: coldInventory.filter((entry) => entry.sampled === "indeterminate")
       .length,
   };
-  if (
-    coldUnknown.r3_coverage.length +
-      coldUnknown.r3_gaps.length +
-      coldUnknown.r3_problems.length +
-      coldSuspects.length +
-      coldUnknown.not_judged_against_5s >
-    0
-  ) {
+  if ((coldUnknownCount(coldUnknown) ?? 0) > 0) {
     notes.push(
       `the cold phase's observation is incomplete: ${coldUnknown.r3_coverage.length} R3 coverage records, ${coldUnknown.r3_gaps.length} R3 gaps, ${coldUnknown.r3_problems.length} problems of R3's cold reading${coldUnknown.r3_problems.length === 0 ? "" : ` (${coldUnknown.r3_problems.join("; ")})`}, ${coldSuspects.length} rows naming no transaction and ${coldUnknown.not_judged_against_5s} transactions not judged against 5 s (analysis.json cold_phase.unknown); no transaction of the cold phase is proven within 5 s while they stand`
     );

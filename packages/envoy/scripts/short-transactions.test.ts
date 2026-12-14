@@ -26,6 +26,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import {
+  admitsLaterPass,
+  beginAttempt,
   blockIndexPasses,
   bootServer,
   boundedCase,
@@ -40,7 +42,9 @@ import {
   type DrainPoll,
   drainSettled,
   driveNeedsRetry,
+  endSite,
   fillsSettled,
+  firstAdmitted,
   historyReplacedClosed,
   invocationWitness,
   type LoadSpanRead,
@@ -50,6 +54,7 @@ import {
   loggedTransactions,
   type MeaningCatalog,
   type NodePauseInput,
+  newLockWaitsFile,
   notApplicableAtBase,
   observationHealth,
   pickProtectedRead,
@@ -69,6 +74,7 @@ import {
   SampleOutput,
   type SearchExclusionRecord,
   SITES,
+  type SmallCase,
   searchExclusionCase,
   searchIndexBuildState,
   searchTransactions,
@@ -84,6 +90,7 @@ import {
   windowInvocations,
   windowRowCase,
   withinBound,
+  writeLockWaits,
 } from "./short-transactions";
 
 test("the production path table covers every driven moved-wait site", () => {
@@ -1734,32 +1741,41 @@ function writeRun(c: Case): string {
         application_name,
       }))
     );
-    writeFileSync(
-      join(dir, "lock-waits.json"),
-      JSON.stringify({
-        version: 4,
-        plan: runInputs.lock_waits,
-        database: "st_run",
-        started_us: LOAD_END,
-        ended_us: LOCK_END,
-        sessions,
-        schedule,
-        waits: (c.waits ?? headWaits()).map((wait) => ({
-          ...wait,
-          lane: laneOf.get(String(wait.id)),
-        })),
+    // The record as the phase writes it: opened empty, each site's attempt named in flight and
+    // then cleared as the site ends.
+    const file = newLockWaitsFile({
+      arm: "head",
+      plan: runInputs.lock_waits as unknown as Parameters<typeof newLockWaitsFile>[0]["plan"],
+      database: "st_run",
+      sessions: sessions as unknown as Parameters<typeof newLockWaitsFile>[0]["sessions"],
+      capture: {
+        tables: 200,
+        missing: [],
+        installed_us: LOAD_END,
+        removed_us: LOCK_END,
+        overhead: { statements: 2000, plain_us: 10, unwatched_us: 30, watched_us: 1100 },
         failures: [],
-        in_flight: {},
-        capture: {
-          tables: 200,
-          missing: [],
-          installed_us: LOAD_END,
-          removed_us: LOCK_END,
-          overhead: { statements: 2000, plain_us: 10, unwatched_us: 30, watched_us: 1100 },
-          failures: [],
-        },
-      })
-    );
+      } as unknown as Parameters<typeof newLockWaitsFile>[0]["capture"],
+      schedule,
+    });
+    file.started_us = LOAD_END;
+    for (const [index, wait] of (c.waits ?? headWaits()).entries()) {
+      const lane = laneOf.get(String(wait.id)) ?? 1;
+      beginAttempt(file, {
+        lane,
+        site: String(wait.id),
+        site_number: index + 1,
+        sites: runInputs.lock_waits.sites.length,
+        attempt: 1,
+        started_us: LOAD_END,
+        finished_attempts: [],
+        not_driven_whole: [],
+        stopped: null,
+      });
+      endSite(file, lane, { ...wait, lane: laneOf.get(String(wait.id)) } as never);
+    }
+    file.ended_us = LOCK_END;
+    writeLockWaits(join(dir, "lock-waits.json"), file);
   }
   // The clock and lock samplers answer nothing from the stop to their first answer after the start.
   const samplerOutage =
@@ -11547,9 +11563,16 @@ test("transaction evidence is accepted only where every boot logged the 2500 ms 
   expect(transactionEvidence([]).accepted).toBe(false);
 });
 
-/** A statement log line under WITNESS_LOG_PREFIX: its time, backend, transaction and message. */
-function witnessLine(at: string, pid: number, vxid: string, level: string, text: string): string {
-  return `2026-12-14 05:00:${at} UTC [${pid}] dispatch@st_run [unknown] xid=0 vxid=${vxid} session=6b1f90b1.${pid.toString(16)} ${level}:  ${text}`;
+/** A statement log line under WITNESS_LOG_PREFIX: its time, backend, transaction, message and xid. */
+function witnessLine(
+  at: string,
+  pid: number,
+  vxid: string,
+  level: string,
+  text: string,
+  xid = 0
+): string {
+  return `2026-12-14 05:00:${at} UTC [${pid}] dispatch@st_run [unknown] xid=${xid} vxid=${vxid} session=6b1f90b1.${pid.toString(16)} ${level}:  ${text}`;
 }
 
 const CLAIM_TEXT =
@@ -11732,10 +11755,11 @@ test("R8-R10, F4, F5: each claim and commit is judged by its own plan record and
   expect(
     claimCommitCase(SMALL_BASE("claim-commit"), pick(17), transactions, [], []).reasons
   ).toContain("no claim execution ran in the case's window (no reach witness)");
-  // F6: the long commit is I/O-only only with complete samples of its backend, each an I/O wait.
+  // F6: the long commit is I/O-only only with complete samples of its backend from its
+  // transaction's start, each an I/O wait.
   const at = (s: number) => Date.parse(`2026-12-14T05:00:${s.toFixed(3).padStart(6, "0")}Z`) * 1000;
-  const io = Array.from({ length: 113 }, (_, n) => ({
-    at_us: at(10.5) + n * 50_000,
+  const io = Array.from({ length: 122 }, (_, n) => ({
+    at_us: at(10.05) + n * 50_000,
     pid: 12,
     session_start_s: 0x6b1f90b1,
     wait_event_type: "IO",
@@ -11758,38 +11782,57 @@ test("R8-R10, F4, F5: each claim and commit is judged by its own plan record and
       io.filter((_, n) => n !== 40 && n !== 41)
     ).io_only
   ).toBeUndefined();
+  // No sample in its first 400 ms: an early client or lock wait cannot be told apart.
+  expect(
+    claimCommitCase(
+      SMALL_BASE("claim-commit"),
+      pick(11, 12),
+      transactions,
+      [],
+      io.filter((sample) => sample.at_us >= at(10.4))
+    ).io_only
+  ).toBeUndefined();
   // A second failure beside the timing (a lock wait) is never demoted.
   expect(
     claimCommitCase(SMALL_BASE("claim-commit"), pick(11, 12, 13), transactions, [], io).io_only
   ).toBeUndefined();
 });
 
-test("F2: a small case's witness is its own invocation's transaction, and it passes only on a proven end or bound within its bound", () => {
+test("F2: a small case's witness is its own invocation's transaction, correlated by its document, revision and marker together, and it passes only on a proven end or bound within its bound", () => {
   const insert =
-    "insert into artifact_versions (artifact_id, version, content) values ($1, $2, $3)";
-  const edit = (at: string, pid: number, vxid: string, revision: number) => [
+    "insert into artifact_versions (artifact_id, number, markdown, authors, named, summary, doc_update_version, created_at) values ($1, $2, $3, $4, $5, $6, $7, $8)";
+  // Every document's edits move the same revision-token sequence, so a token alone names no edit.
+  const edit = (
+    at: string,
+    pid: number,
+    vxid: string,
+    doc: string,
+    revision: number,
+    summary: string
+  ) => [
     witnessLine(at, pid, vxid, "LOG", `execute s2: ${insert}`),
     witnessLine(
       at,
       pid,
       vxid,
       "DETAIL",
-      `Parameters: $1 = 'doc', $2 = ${revision}, $3 = 'Revision token r${revision}.'`
+      `Parameters: $1 = '${doc}', $2 = ${revision}, $3 = '# Lock wait\n\nRevision token r${revision}.', $4 = '[]', $5 = 'f', $6 = '${summary}', $7 = '3', $8 = '2026-12-14 05:00:10+00'`
     ),
   ];
+  const mine = "small case version-insert 5e0c";
   const log = [
     witnessLine("10.000", 21, "8/1", "LOG", "statement: begin"),
-    ...edit("10.200", 21, "8/1", 9),
+    ...edit("10.200", 21, "8/1", "doc-a", 9, mine),
     witnessLine("13.000", 21, "8/1", "LOG", "statement: commit"),
     witnessLine("13.001", 21, "8/1", "LOG", "duration: 0.400 ms"),
     witnessLine("10.500", 22, "9/1", "LOG", "statement: begin"),
-    ...edit("10.600", 22, "9/1", 30),
+    ...edit("10.600", 22, "9/1", "doc-b", 9, "load edit"),
     witnessLine("20.000", 23, "10/1", "LOG", "statement: begin"),
-    ...edit("20.100", 23, "10/1", 10),
+    ...edit("20.100", 23, "10/1", "doc-a", 10, mine),
     witnessLine("26.000", 23, "10/1", "LOG", "statement: commit"),
     witnessLine("26.001", 23, "10/1", "LOG", "duration: 0.400 ms"),
     witnessLine("30.000", 24, "11/1", "LOG", "statement: begin"),
-    ...edit("30.100", 24, "11/1", 11),
+    ...edit("30.100", 24, "11/1", "doc-a", 11, mine),
   ].join("\n");
   const at = (s: number) => Date.parse(`2026-12-14T05:00:${String(s).padStart(2, "0")}Z`) * 1000;
   const transactions = loggedTransactions(log);
@@ -11798,42 +11841,39 @@ test("F2: a small case's witness is its own invocation's transaction, and it pas
     fixture_state: "f",
     invocation: { what: "edit", started_us: at(from), ended_us: at(to), status, detail: "" },
   });
-  const own = invocationWitness(
-    transactions,
-    "version-insert",
-    at(10),
-    at(13),
-    "Revision token r9."
-  );
+  const witness = (from: number, to: number, revision: number, ...needles: string[]) =>
+    invocationWitness(transactions, "version-insert", at(from), at(to), [
+      "'doc-a'",
+      `Revision token r${revision}.`,
+      ...needles,
+    ]);
+  const own = witness(10, 13, 9, mine);
   expect(own.witness?.key).toBe(`21@${0x6b1f90b1}#8/1`);
   expect(boundedCase(base(10, 13), own, 5000, []).verdict).toBe("pass");
-  // The neighbouring edit in the same span is no witness; without the edit's own value either could be.
-  const either = invocationWitness(transactions, "version-insert", at(10), at(13));
-  expect(either.candidates).toBe(2);
-  expect(boundedCase(base(10, 13), either, 5000, []).verdict).toBe("unproven");
-  const slow = invocationWitness(
-    transactions,
-    "version-insert",
-    at(20),
-    at(26),
-    "Revision token r10."
-  );
+  // The other document's edit to the same revision in the same span is no witness; without the
+  // document and marker either could be.
+  const token = invocationWitness(transactions, "version-insert", at(10), at(13), [
+    "Revision token r9.",
+  ]);
+  expect(token.candidates).toBe(2);
+  expect(boundedCase(base(10, 13), token, 5000, []).verdict).toBe("unproven");
+  // No transaction holding the case's own marker: unproven, never a pass or a reach failure.
+  const missing = witness(10, 13, 9, "small case version-insert ffff");
+  expect(boundedCase(base(10, 13), missing, 5000, [])).toMatchObject({
+    verdict: "unproven",
+    reasons: [expect.stringContaining("no transaction of its path holds its own values together")],
+  });
+  const slow = witness(20, 26, 10, mine);
   expect(boundedCase(base(20, 26), slow, 5000, []).verdict).toBe("fail");
   // An end the log never shows is unproven, never a pass.
-  const open = invocationWitness(
-    transactions,
-    "version-insert",
-    at(30),
-    at(31),
-    "Revision token r11."
-  );
+  const open = witness(30, 31, 11, mine);
   expect(boundedCase(base(30, 31), open, 5000, [])).toMatchObject({
     verdict: "unproven",
     reasons: ["its transaction's end is unknown"],
   });
   // F6: a refused invocation beside the timing failure is never demoted to I/O-only.
-  const io = Array.from({ length: 111 }, (_, n) => ({
-    at_us: at(20) + 500_000 + n * 50_000,
+  const io = Array.from({ length: 121 }, (_, n) => ({
+    at_us: at(20) + 50_000 + n * 50_000,
     pid: 23,
     session_start_s: 0x6b1f90b1,
     wait_event_type: "IO",
@@ -11843,9 +11883,18 @@ test("F2: a small case's witness is its own invocation's transaction, and it pas
     io_only: true,
   });
   expect(boundedCase(base(20, 26, 409), slow, 5000, io).io_only).toBeUndefined();
+  // A sampler blind to the first 500 ms proves nothing of them.
+  expect(
+    boundedCase(
+      base(20, 26),
+      slow,
+      5000,
+      io.filter((sample) => sample.at_us >= at(20) + 500_000)
+    ).io_only
+  ).toBeUndefined();
 });
 
-test("F3: the window row's no-wait drive judges from the state after its own staging write, a hold past 5 s and the protected pass's own backend, sampled through the later commit", () => {
+test("F3: the window row's no-wait drive judges from the state after its own staging write, a hold past 5 s and the protected pass's own backend, and ties the later write to the pass that made it", async () => {
   const rows = [
     { id: "d#1", xmin: "100" },
     { id: "d#2", xmin: "100" },
@@ -11853,17 +11902,23 @@ test("F3: the window row's no-wait drive judges from the state after its own sta
   const written = {
     rows: [
       { id: "d#1", xmin: "120" },
-      { id: "d#2", xmin: "120" },
+      { id: "d#2", xmin: "100" },
     ],
     owed: false,
-    state_xmin: "121",
+    state_xmin: "120",
   };
-  const invocation = (firstUs: number, lastUs: number, ended: "commit" | "rollback" | null) => ({
+  const invocation = (
+    firstUs: number,
+    lastUs: number,
+    ended: "commit" | "rollback" | null,
+    xid: string | null = null
+  ) => ({
     key: "31@1#5/1",
     pid: 31,
     first_ms: firstUs / 1000,
     last_ms: lastUs / 1000,
     ended,
+    xid,
     statements: [] as string[],
   });
   const evidence = {
@@ -11877,7 +11932,7 @@ test("F3: the window row's no-wait drive judges from the state after its own sta
     held_us: 1_000_000,
     released_us: 8_000_000,
     protected_pass: invocation(2_000_000, 3_000_000, "rollback"),
-    later_pass: invocation(9_000_000, 10_000_000, "commit"),
+    later_pass: invocation(9_000_000, 10_000_000, "commit", "120"),
     further_pass: { at_us: 20_000_000, due_us: 11_000_000, line: "pass" },
     // Another backend's ungranted request is not the protected pass's.
     ungranted: [{ at_us: 2_500_000, pid: 99, locktype: "transactionid", mode: "ShareLock" }],
@@ -11901,8 +11956,39 @@ test("F3: the window row's no-wait drive judges from the state after its own sta
       { ungranted: [{ at_us: 2_500_000, pid: 31, locktype: "transactionid", mode: "ShareLock" }] },
     ],
     [
-      "no pass of this document after the release committed",
-      { later_pass: invocation(9_000_000, 10_000_000, "rollback") },
+      "no pass of this document after the release committed a write",
+      { later_pass: invocation(9_000_000, 10_000_000, "rollback", "120") },
+    ],
+    [
+      "no pass of this document after the release committed a write",
+      { later_pass: invocation(9_000_000, 10_000_000, "commit", null) },
+    ],
+    // The debt cleared, or a protected row written, by a transaction other than the later pass.
+    [
+      "is not the later pass's own write",
+      {
+        after_release: { ...written, state_xmin: "121" },
+        after_further: { ...written, state_xmin: "121" },
+      },
+    ],
+    [
+      "is not the later pass's own write",
+      {
+        after_release: {
+          ...written,
+          rows: [
+            { id: "d#1", xmin: "120" },
+            { id: "d#2", xmin: "125" },
+          ],
+        },
+        after_further: {
+          ...written,
+          rows: [
+            { id: "d#1", xmin: "120" },
+            { id: "d#2", xmin: "125" },
+          ],
+        },
+      },
     ],
     ["the further pass wrote again", { after_further: { ...written, state_xmin: "130" } }],
     ["sampling did not run whole", { sampled_until_us: 9_500_000 }],
@@ -11913,22 +11999,37 @@ test("F3: the window row's no-wait drive judges from the state after its own sta
     expect(judged.verdict).toBe("fail");
     expect(judged.reasons.join("; ")).toContain(reason);
   }
-  // The protected pass is the transaction whose try of the window rows names this document.
+  // The reader walks every pass after the release: a rollback, then a commit that wrote nothing,
+  // then one whose transaction id the cleared debt carries; and a commit is never credited with a
+  // later pass's write.
+  const cleared = { rows: written.rows, owed: false, state_xmin: "120" };
+  const pass = (ended: "commit" | "rollback", xid: string | null) =>
+    invocation(9_000_000, 10_000_000, ended, xid);
+  const later = (candidates: ReturnType<typeof pass>[]) =>
+    firstAdmitted(candidates, async (one) => (admitsLaterPass(one, cleared) ? one.xid : null));
+  expect(
+    (await later([pass("rollback", null), pass("commit", null), pass("commit", "120")]))?.value
+  ).toBe("120");
+  expect((await later([pass("commit", "119"), pass("commit", "120")]))?.value).toBe("120");
+  expect(await later([pass("rollback", "120"), pass("commit", "119")])).toBeNull();
+  // The protected pass is the transaction whose try of the window rows names this document; its
+  // transaction id is the one its lines carry once it wrote.
   const tryText =
     "with taken as materialized ( select 1 from embeddings where kind = $1 and kind in ('document_block') and split_part(id, '#', 1) = $2 for update skip locked ) select (select count(*) from taken) = 1";
   const log = [
     witnessLine("01.000", 31, "5/1", "LOG", "statement: begin"),
     witnessLine("01.100", 31, "5/1", "LOG", `execute s3: ${tryText}`),
     witnessLine("01.100", 31, "5/1", "DETAIL", "Parameters: $1 = 'document_block', $2 = 'doc-a'"),
-    witnessLine("01.200", 31, "5/1", "LOG", "statement: rollback"),
-    witnessLine("01.201", 31, "5/1", "LOG", "duration: 0.100 ms"),
+    witnessLine("01.200", 31, "5/1", "LOG", "statement: commit", 120),
+    witnessLine("01.201", 31, "5/1", "LOG", "duration: 0.100 ms", 120),
     witnessLine("02.000", 32, "6/1", "LOG", `execute s3: ${tryText}`),
     witnessLine("02.000", 32, "6/1", "DETAIL", "Parameters: $1 = 'document_block', $2 = 'doc-b'"),
   ].join("\n");
   expect(windowInvocations(log, "doc-a")).toEqual([
     expect.objectContaining({
       pid: 31,
-      ended: "rollback",
+      ended: "commit",
+      xid: "120",
       first_ms: Date.parse("2026-12-14T05:00:01.000Z"),
     }),
   ]);
@@ -11960,8 +12061,13 @@ const SEARCH_AT = (s: string) => Date.parse(`2026-12-14T05:01:${s}Z`) * 1000;
 const MEANING_SQL =
   "with meaning as (select id from embeddings order by embedding <=> $9 limit $3) select id from meaning";
 const KEYWORD_SQL =
-  "select id from search_items where words @@ websearch_to_tsquery('english', $1) limit $3";
-const BM25_SQL = "select list, kind, id, written from search_items where text @@@ 'w' limit 50";
+  "select s.kind, s.id from search_items s where s.id = any($13) order by ts_rank(s.search, websearch_to_tsquery('english', $1)) desc limit $3";
+/** The bm25 read as pgx's simple protocol logs it, its ranked text written in. */
+const bm25Sql = (text: string) =>
+  `(select s.kind, s.id, s.written_at, s.ctid as item, s.name, true as body from search_items s where s.kind = 'issue' and numnode(plainto_tsquery('english', '${text}')) > 0 order by s.text <@> to_bm25query('${text}', 'search_items_issue_bm25') limit 50)`;
+/** readSearchEngine's reading of the query (searchEngineReadingSQL), binding the text as $1. */
+const PRELUDE_SQL =
+  "select case when not q.operators then $1 when querytree(q.full)::text = 'T' then '' else coalesce((select string_agg(w.token, ' ' order by w.at) from (select distinct on (lower(d.token)) d.token, d.at from ts_debug('english', $1) with ordinality as d(alias, description, token, dictionaries, dictionary, lexemes, at) where cardinality(d.lexemes) > 0) w), '') end from (select websearch_to_tsquery('english', $1) as full) w";
 /** The initiating path of a search by meaning of the present, through the fallback (no hedge). */
 const MEANING_OPENING = [
   "dispatch/api.(*server).beginSearchScan search.go:1375",
@@ -11971,49 +12077,75 @@ const MEANING_OPENING = [
   "dispatch/api.(*server).runMeaningSearchWithFallback search.go:2845",
   "dispatch/api.(*server).runSearch.func3 search.go:2790",
 ].join(" < ");
+/** The fallback keyword transaction's initiating path (runKeywordSearch under the fallback). */
+const FALLBACK_OPENING = [
+  "dispatch/api.(*server).beginSearchScan search.go:1375",
+  "dispatch/api.(*server).beginSearchRead search.go:1322",
+  "dispatch/api.(*server).runKeywordSearch search.go:3128",
+  "dispatch/api.(*server).runMeaningSearchWithFallback search.go:2864",
+].join(" < ");
 
-/** One search transaction's lines: its begin, bound, bm25 read, its statement binding text, then its end. */
+/** A request's prelude: its reading of the query, an implicit transaction binding the text as $1. */
+function preludeLines(pid: number, vxid: string, at: string, text: string): string[] {
+  return [
+    searchLine(at, pid, vxid, "LOG", `execute <unnamed>: ${PRELUDE_SQL}`),
+    searchLine(at, pid, vxid, "DETAIL", `Parameters: $1 = '${text.replaceAll("'", "''")}'`),
+    searchLine(at, pid, vxid, "LOG", "duration: 0.400 ms", 444),
+  ];
+}
+
+/**
+ * One search transaction's lines: its begin, its opener's settings (beginMeaningScan's index
+ * settings or the keyword scan's), its bm25 read, then its statement binding the text; or a
+ * statement timeout at its bm25 read (cancel "bm25") or at its statement (cancel "statement").
+ */
 function searchTransactionLines(
   pid: number,
   vxid: string,
   times: [string, string, string],
   text: string,
-  sql: string,
-  opts: { timeout?: number; cancel?: boolean } = {}
+  kind: "meaning" | "keyword",
+  opts: { timeout?: number; bm25Timeout?: number; cancel?: "bm25" | "statement" } = {}
 ): string[] {
   const [begin, execute, end] = times;
+  const sql = kind === "meaning" ? MEANING_SQL : KEYWORD_SQL;
+  const settings =
+    kind === "meaning"
+      ? `set local statement_timeout = ${opts.timeout ?? 15000}; set local client_connection_check_interval = '1s'; set local hnsw.ef_search = 400; set local hnsw.iterative_scan = relaxed_order; set local plan_cache_mode = force_custom_plan; set local enable_seqscan = off; set local statement_timeout = ${opts.bm25Timeout ?? 4500}`
+      : `set local statement_timeout = ${opts.timeout ?? 4500}; set local client_connection_check_interval = '1s'; set local enable_seqscan = off`;
+  const cancel = (statement: string, qid: number) => [
+    searchLine(end, pid, vxid, "ERROR", "canceling statement due to statement timeout", qid),
+    searchLine(end, pid, vxid, "STATEMENT", statement),
+  ];
   return [
     searchLine(begin, pid, vxid, "LOG", "statement: begin isolation level repeatable read"),
-    searchLine(
-      begin,
-      pid,
-      vxid,
-      "LOG",
-      `statement: set local statement_timeout = ${opts.timeout ?? 15000}; set local client_connection_check_interval = '1s'; set local statement_timeout = 4500`
-    ),
-    searchLine(begin, pid, vxid, "LOG", `statement: ${BM25_SQL}`),
-    searchLine(begin, pid, vxid, "LOG", "duration: 9.000 ms", 111),
-    searchLine(execute, pid, vxid, "LOG", `execute <unnamed>: ${sql}`),
-    searchLine(
-      execute,
-      pid,
-      vxid,
-      "DETAIL",
-      `Parameters: $1 = '${text.replaceAll("'", "''")}', $2 = NULL`
-    ),
-    ...(opts.cancel === true
-      ? [
+    searchLine(begin, pid, vxid, "LOG", `statement: ${settings}`),
+    searchLine(begin, pid, vxid, "LOG", `statement: ${bm25Sql(text)}`),
+    ...(opts.cancel === "bm25"
+      ? cancel(bm25Sql(text), 111)
+      : [
+          searchLine(begin, pid, vxid, "LOG", "duration: 9.000 ms", 111),
+          searchLine(execute, pid, vxid, "LOG", `execute <unnamed>: ${sql}`),
           searchLine(
-            end,
+            execute,
             pid,
             vxid,
-            "ERROR",
-            "canceling statement due to statement timeout",
-            sql === MEANING_SQL ? 222 : 333
+            "DETAIL",
+            `Parameters: $1 = '${text.replaceAll("'", "''")}', $2 = NULL`
           ),
-          searchLine(end, pid, vxid, "STATEMENT", sql),
-        ]
-      : [searchLine(end, pid, vxid, "LOG", "duration: 3.000 ms", sql === MEANING_SQL ? 222 : 333)]),
+          ...(opts.cancel === "statement"
+            ? cancel(sql, kind === "meaning" ? 222 : 333)
+            : [
+                searchLine(
+                  end,
+                  pid,
+                  vxid,
+                  "LOG",
+                  "duration: 3.000 ms",
+                  kind === "meaning" ? 222 : 333
+                ),
+              ]),
+        ]),
     searchLine(end, pid, vxid, "LOG", "statement: rollback"),
     searchLine(end, pid, vxid, "LOG", "duration: 0.050 ms"),
   ];
@@ -12037,21 +12169,42 @@ function searchCaseFixture(
   } = {}
 ): { record: SearchExclusionRecord; catalog: MeaningCatalog } {
   const lines = [
-    ...searchTransactionLines(41, "20/1", ["00.300", "00.340", "15.320"], "medium", MEANING_SQL, {
-      cancel: true,
+    ...preludeLines(51, "30/1", "00.260", "medium"),
+    ...searchTransactionLines(41, "20/1", ["00.300", "00.340", "15.320"], "medium", "meaning", {
+      cancel: "statement",
     }),
-    ...searchTransactionLines(42, "21/1", ["15.340", "15.360", "15.380"], "medium", KEYWORD_SQL),
-    ...searchTransactionLines(43, "22/1", ["05.100", "05.150", "16.100"], "common", MEANING_SQL),
+    ...searchTransactionLines(42, "21/1", ["15.340", "15.360", "15.380"], "medium", "keyword", {
+      timeout: 1000,
+    }),
+    ...preludeLines(53, "32/1", "05.060", "common"),
+    ...searchTransactionLines(43, "22/1", ["05.100", "05.150", "16.100"], "common", "meaning"),
+    ...preludeLines(54, "33/1", "07.060", "common medium"),
     ...searchTransactionLines(
       44,
       "23/1",
       ["09.200", "09.220", "09.230"],
       "common medium",
-      KEYWORD_SQL
+      "keyword"
     ),
-    ...searchTransactionLines(45, "24/1", ["20.000", "20.020", "20.030"], "rare", KEYWORD_SQL),
+    ...preludeLines(55, "34/1", "19.960", "rare"),
+    ...searchTransactionLines(45, "24/1", ["20.000", "20.020", "20.030"], "rare", "keyword"),
+    // The before-meaning search: its bm25 read cancelled at the keyword half's bound before any
+    // meaning statement, then its fallback's bm25 read cancelled at the fallback's bound.
+    ...preludeLines(58, "37/1", "26.060", "common"),
+    ...searchTransactionLines(48, "27/1", ["26.100", "26.100", "30.600"], "common", "meaning", {
+      cancel: "bm25",
+    }),
+    ...searchTransactionLines(49, "28/1", ["30.610", "30.610", "31.610"], "common", "keyword", {
+      timeout: 1000,
+      cancel: "bm25",
+    }),
   ];
-  const evidence = { "41@20/1": MEANING_OPENING, "43@22/1": MEANING_OPENING, ...change.evidence };
+  const evidence = {
+    "41@20/1": MEANING_OPENING,
+    "43@22/1": MEANING_OPENING,
+    "48@27/1": MEANING_OPENING,
+    ...change.evidence,
+  };
   const evidenceMap = new Map(
     Object.entries(evidence).flatMap(([key, path]) => {
       const [pid, vxid] = key.split("@");
@@ -12065,7 +12218,8 @@ function searchCaseFixture(
     text: string,
     from: string,
     to: string,
-    degraded: string | null = null
+    degraded: string | null = null,
+    status = 200
   ) => ({
     id,
     text,
@@ -12073,7 +12227,7 @@ function searchCaseFixture(
       what: `GET /api/v1/search?q=${text}`,
       started_us: SEARCH_AT(from),
       ended_us: SEARCH_AT(to),
-      status: 200,
+      status,
       detail: "",
     },
     degraded,
@@ -12085,6 +12239,7 @@ function searchCaseFixture(
     request("meaning", "common", "05.050", "16.200"),
     request("shared-caller", "common medium", "07.050", "09.300", "embedder_unavailable"),
     request("keyword-only", "rare", "19.950", "20.100"),
+    request("before-meaning", "common", "26.050", "31.650", null, 503),
   ];
   const entry = (
     queryId: string,
@@ -12094,22 +12249,26 @@ function searchCaseFixture(
     function: "runMeaningSearch",
     opened_by: "beginMeaningScan",
     query_id: queryId,
-    text_sha256: "0".repeat(64),
+    text_sha256: createHash("sha256").update(statement).digest("hex"),
     text: statement,
     statement,
     keyword_only_shared: shared,
     outside_exclusion_shared: shared,
     sharing_evidence: shared ? "runKeywordsOnly sends it" : "no other path sends it",
   });
+  const hold = (table: string, from: string, to: string) => ({
+    table,
+    holder: { pid: 40, session_start_s: 0x6b1f90b1 },
+    requested_us: SEARCH_AT(from) - 100_000,
+    started_us: SEARCH_AT(from),
+    ended_us: SEARCH_AT(to),
+    error: null as string | null,
+  });
   return {
     record: {
-      hold: {
-        table: "embeddings",
-        holder: { pid: 40, session_start_s: 0x6b1f90b1 },
-        requested_us: SEARCH_AT("00.000"),
-        started_us: SEARCH_AT("00.100"),
-        ended_us: SEARCH_AT("16.000"),
-        error: null,
+      holds: {
+        meaning: hold("embeddings", "00.100", "16.000"),
+        keyword: hold("search_items", "26.000", "31.700"),
       },
       requests: change.requests?.(requests) ?? requests,
       transactions: searchTransactions(
@@ -12133,7 +12292,7 @@ function searchCaseFixture(
   };
 }
 
-test("F7: the search-exclusion case passes only with each search's own transaction, the hold past the bound, evidence naming the search by meaning, and no tie of the keyword controls", () => {
+test("F7: the search-exclusion case passes only with each search's own transaction of its positively told kind, each hold past its bound, evidence naming the search by meaning, and no tie of the keyword controls", () => {
   const judge = (fixture: ReturnType<typeof searchCaseFixture>, reason: string | null = null) =>
     searchExclusionCase(fixture.record, catalogIndex(fixture.catalog), reason);
   const whole = searchCaseFixture();
@@ -12141,27 +12300,41 @@ test("F7: the search-exclusion case passes only with each search's own transacti
   expect(passed).toMatchObject({ verdict: "pass", reasons: [] });
   expect(passed.witness).toMatchObject({
     meaning_statement_bound_ms: 15000,
+    keyword_half_bound_ms: 4500,
+    fallback_ties: { fallback: null, "before-meaning": null },
     transactions: {
       meaning: `43@${0x6b1f90b1}#22/1`,
       fallback_meaning: `41@${0x6b1f90b1}#20/1`,
       fallback_keyword: `42@${0x6b1f90b1}#21/1`,
       keyword_only: `45@${0x6b1f90b1}#24/1`,
       shared_caller: `44@${0x6b1f90b1}#23/1`,
+      before_meaning: `48@${0x6b1f90b1}#27/1`,
+      before_meaning_keyword: `49@${0x6b1f90b1}#28/1`,
     },
+  });
+  const kinds = Object.fromEntries(whole.record.transactions.map((tx) => [tx.pid, tx.kind]));
+  // Each request's prelude binds its text as $1 and is a prelude, never a keyword transaction.
+  expect(kinds).toMatchObject({
+    51: "prelude",
+    55: "prelude",
+    58: "prelude",
+    41: "meaning",
+    45: "keyword",
+    48: "meaning",
+    49: "keyword",
   });
   // Each line's query id is kept; the keyword-only search's are the shared bm25 read's and keyword statement's.
   expect(whole.record.transactions.find((tx) => tx.pid === 45)?.query_ids).toEqual(["111", "333"]);
   const pid = (n: number) => (line: string) => line.includes(`[${n}]`);
+  const holdChange = (which: "meaning" | "keyword") => {
+    const f = searchCaseFixture();
+    f.record.holds[which].ended_us = null;
+    f.record.holds[which].error = "the release failed: gone";
+    return f;
+  };
   const fails: [string, ReturnType<typeof searchCaseFixture>][] = [
-    [
-      "the embeddings hold was not taken and let go whole",
-      (() => {
-        const f = searchCaseFixture();
-        f.record.hold.ended_us = null;
-        f.record.hold.error = "the release failed: gone";
-        return f;
-      })(),
-    ],
+    ["the embeddings hold was not taken and let go whole", holdChange("meaning")],
+    ["the search_items hold was not taken and let go whole", holdChange("keyword")],
     [
       "not past the meaning statement's 20000 ms bound",
       searchCaseFixture({
@@ -12239,7 +12412,7 @@ test("F7: the search-exclusion case passes only with each search's own transacti
       }),
     ],
     [
-      "the shared-caller search ran a meaning statement",
+      "the shared-caller search ran a meaning transaction",
       searchCaseFixture({
         lines: (l) => [
           ...l,
@@ -12248,7 +12421,7 @@ test("F7: the search-exclusion case passes only with each search's own transacti
             "25/1",
             ["07.100", "07.120", "09.000"],
             "common medium",
-            MEANING_SQL
+            "meaning"
           ),
         ],
       }),
@@ -12262,13 +12435,84 @@ test("F7: the search-exclusion case passes only with each search's own transacti
     ],
     [
       "the shared-caller search's opening path ties it",
+      searchCaseFixture({ evidence: { "44@23/1": FALLBACK_OPENING } }),
+    ],
+    // Fault 4: the prelude alone is no keyword transaction, and a transaction that is merely not
+    // a meaning one (no bm25 read, no initiating path) is none either.
+    [
+      "the keyword-only search has 0 keyword transactions",
+      searchCaseFixture({ lines: (l) => l.filter((line) => !pid(45)(line)) }),
+    ],
+    [
+      "the keyword-only search has 0 keyword transactions",
       searchCaseFixture({
-        evidence: {
-          "44@23/1": MEANING_OPENING.replace(
-            "beginMeaningScan search.go:1306 < dispatch/api.(*server).runMeaningSearch search.go:3190",
-            "runKeywordSearch search.go:3128"
+        lines: (l) =>
+          l.map((line) =>
+            pid(45)(line) && line.includes("to_bm25query")
+              ? line.replace(bm25Sql("rare"), "select 1")
+              : line
           ),
-        },
+      }),
+    ],
+    // Fault 5: the before-meaning search's cancellation must come at its bm25 read, inside the
+    // search_items hold, past the keyword half's bound, with evidence naming its search.
+    [
+      "the before-meaning search ran a meaning statement",
+      searchCaseFixture({
+        lines: (l) => [
+          ...l.filter((line) => !pid(48)(line)),
+          ...searchTransactionLines(
+            48,
+            "27/1",
+            ["26.100", "26.150", "30.600"],
+            "common",
+            "meaning",
+            {
+              cancel: "statement",
+            }
+          ),
+        ],
+      }),
+    ],
+    [
+      "the before-meaning search's bm25 read was not ended by its statement timeout",
+      searchCaseFixture({
+        lines: (l) => l.filter((line) => !(pid(48)(line) && / (ERROR|STATEMENT):/.test(line))),
+      }),
+    ],
+    // A timeout that ended another statement before the bm25 read (the fill-progress read) is no
+    // cancellation of the bm25 read.
+    [
+      "the before-meaning search's bm25 read was not ended by its statement timeout",
+      searchCaseFixture({
+        lines: (l) =>
+          l.map((line) =>
+            pid(48)(line) && line.includes(" STATEMENT:")
+              ? line.replace(bm25Sql("common"), "select done from embeddings_project_key_backfill")
+              : line
+          ),
+      }),
+    ],
+    [
+      "not past the keyword half's 6000 ms bound",
+      searchCaseFixture({
+        lines: (l) =>
+          l.map((line) =>
+            pid(48)(line)
+              ? line.replace("statement_timeout = 4500", "statement_timeout = 6000")
+              : line
+          ),
+      }),
+    ],
+    [
+      "the before-meaning search's evidence line does not name its initiating search",
+      searchCaseFixture({ evidence: { "48@27/1": null } }),
+    ],
+    [
+      "the before-meaning search's fallback transaction was open 3100 ms, past the evidence threshold, and nothing ties it",
+      searchCaseFixture({
+        lines: (l) =>
+          l.map((line) => (pid(49)(line) ? line.replace("05:01:31.610", "05:01:33.710") : line)),
       }),
     ],
   ];
@@ -12277,6 +12521,19 @@ test("F7: the search-exclusion case passes only with each search's own transacti
     expect(judged.verdict).toBe("fail");
     expect(judged.reasons.join("; ")).toContain(reason);
   }
+  // The same long fallback, its evidence line naming runKeywordSearch under the fallback, is tied
+  // by the analysis's own rule.
+  const tiedFallback = judge(
+    searchCaseFixture({
+      lines: (l) =>
+        l.map((line) => (pid(49)(line) ? line.replace("05:01:31.610", "05:01:33.710") : line)),
+      evidence: { "49@28/1": FALLBACK_OPENING },
+    })
+  );
+  expect(tiedFallback).toMatchObject({
+    verdict: "pass",
+    witness: { fallback_ties: { "before-meaning": "evidence opening path" } },
+  });
   // A catalog that marks the keyword statement as sent by no other path ties both keyword controls.
   const tying = searchCaseFixture();
   tying.catalog.entries = tying.catalog.entries.map((one) =>
@@ -12304,13 +12561,7 @@ test("F7: the search-exclusion case passes only with each search's own transacti
       searchCaseFixture({
         lines: (l) => [
           ...l,
-          ...searchTransactionLines(
-            47,
-            "26/1",
-            ["20.040", "20.050", "20.060"],
-            "rare",
-            KEYWORD_SQL
-          ),
+          ...searchTransactionLines(47, "26/1", ["20.040", "20.050", "20.060"], "rare", "keyword"),
         ],
       })
     )
@@ -12559,9 +12810,40 @@ for (const [kind, line] of Object.entries(OBSERVATION_LINES)) {
   });
 }
 
-test("F1: the diagnostic verdict keeps every analysis failure but a named exemption, every small case and every scheduled site, and makes only an I/O-only timing failure on slower storage unproven", () => {
-  const dir = join(work, `diagnostic-${runs++}`);
-  mkdirSync(dir, { recursive: true });
+/** The cold phase's unknowns as the analysis writes them (analysis.json cold_phase.unknown). */
+interface ColdUnknowns {
+  r3_gaps: unknown[];
+  not_judged_against_5s: number;
+}
+
+/** The parts of analysis.json the diagnostic summary's controls change. */
+interface SummaryAnalysis {
+  failures: string[];
+  cold_phase: { unknown: ColdUnknowns | unknown[] };
+  meaning_search: { catalog: { sha256: string } };
+  lock_waits: { id: string; driven: boolean }[];
+  pressure: { time_per_block_read: { storage: string } };
+}
+
+test("F1: the diagnostic verdict reads the producers' own records, keeps every analysis failure but a named exemption, every small case and every scheduled site, and makes only an I/O-only timing failure on slower storage unproven", () => {
+  // The run's analysis and its lock-wait phase's record, as their producers write them.
+  const search = searchCaseFixture();
+  const dir = writeRun({});
+  syntheticMeaningCatalog(dir, MEANING, (catalog) => {
+    catalog.entries = search.catalog.entries;
+  });
+  const produced = analyze(dir, "head");
+  expect(produced.failures).toEqual([]);
+  const analysisText = readFileSync(join(dir, "analysis.json"), "utf8");
+  const lockWaitsText = readFileSync(join(dir, "lock-waits.json"), "utf8");
+  // The shapes the summary reads: a finished phase's empty in-flight map, and the cold phase's
+  // unknowns as the analysis's object of lists and its count not judged against 5 s.
+  expect(JSON.parse(lockWaitsText).in_flight).toEqual({});
+  expect(produced.cold_phase.unknown).toMatchObject({
+    r3_coverage: [],
+    r3_gaps: [],
+    not_judged_against_5s: 0,
+  });
   writeFileSync(
     join(dir, "storage-gate-load-span.json"),
     JSON.stringify({ verdict: "pass", ms_per_block_read: 0.9 })
@@ -12577,7 +12859,11 @@ test("F1: the diagnostic verdict keeps every analysis failure but a named exempt
       rows: [{ id: "edit-owner", status: "ok", elapsed_s: 11 }],
     })
   );
-  const smallCase = (id: string, verdict = "pass", ioOnly = false) => ({
+  const smallCase = (
+    id: string,
+    verdict: SmallCase["verdict"] = "pass",
+    ioOnly = false
+  ): SmallCase => ({
     id,
     fixture_state: "f",
     invocation: { what: "w", started_us: 0, ended_us: 0, status: 200, detail: "" },
@@ -12589,46 +12875,27 @@ test("F1: the diagnostic verdict keeps every analysis failure but a named exempt
   const every = ["version-insert", "claim-commit", "search-coverage", "window-row"].map((id) =>
     smallCase(id)
   );
-  // The search-exclusion case is judged here, against the catalog the analysis read and accepted.
-  const search = searchCaseFixture();
-  const catalogText = JSON.stringify(search.catalog);
-  writeFileSync(join(dir, "meaning-catalog.json"), catalogText);
-  const catalogSha = createHash("sha256").update(catalogText).digest("hex");
-  const catalog = {
-    file: join(dir, "meaning-catalog.json"),
-    sha256: catalogSha,
-    usable: true,
-    reason: null,
-  };
   const write = (
-    analysis: Record<string, unknown>,
-    cases: unknown[] = every,
-    lockWaits: Record<string, unknown> = {},
-    record: unknown = search.record
+    change: {
+      analysis?: (analysis: SummaryAnalysis) => void;
+      lockWaits?: (file: Parameters<typeof beginAttempt>[0]) => void;
+      cases?: SmallCase[];
+      record?: unknown;
+    } = {}
   ) => {
-    writeFileSync(join(dir, "search-exclusion.json"), JSON.stringify(record));
+    const analysis: SummaryAnalysis = JSON.parse(analysisText);
+    change.analysis?.(analysis);
+    writeFileSync(join(dir, "analysis.json"), JSON.stringify(analysis));
+    const lockWaits = JSON.parse(lockWaitsText);
+    change.lockWaits?.(lockWaits);
+    writeLockWaits(join(dir, "lock-waits.json"), lockWaits);
     writeFileSync(
-      join(dir, "analysis.json"),
-      JSON.stringify({
-        paths: [{ id: "embedding-commit", over_5s: 0 }],
-        census: { paths: [{ path: "search-coverage", sampled_over_5s: 1 }] },
-        failures: [],
-        cold_phase: { unknown: [] },
-        lock_waits: [{ id: "edit-owner", driven: true }],
-        pressure: { time_per_block_read: { storage: "same" } },
-        meaning_search: { catalog },
-        ...analysis,
-      })
+      join(dir, "search-exclusion.json"),
+      JSON.stringify(change.record ?? search.record)
     );
-    writeFileSync(join(dir, "small-cases.json"), JSON.stringify({ cases, sessions: [] }));
     writeFileSync(
-      join(dir, "lock-waits.json"),
-      JSON.stringify({
-        schedule: { waves: [{ sites: [{ id: "edit-owner" }] }] },
-        in_flight: null,
-        ended_us: 5,
-        ...lockWaits,
-      })
+      join(dir, "small-cases.json"),
+      JSON.stringify({ cases: change.cases ?? every, sessions: [] })
     );
     const out = join(dir, "diagnostic-summary.json");
     const ran = Bun.spawnSync([
@@ -12642,7 +12909,7 @@ test("F1: the diagnostic verdict keeps every analysis failure but a named exempt
     ]);
     return { exit: ran.exitCode, summary: JSON.parse(readFileSync(out, "utf8")) };
   };
-  const whole = write({});
+  const whole = write();
   expect(whole).toMatchObject({
     exit: 0,
     summary: {
@@ -12654,6 +12921,37 @@ test("F1: the diagnostic verdict keeps every analysis failure but a named exempt
   expect(whole.summary.site_times.rows).toEqual([
     { id: "edit-owner", status: "ok", elapsed_s: 11 },
   ]);
+  // A lane still in flight, as the phase names it before each attempt, is a phase not finished.
+  expect(
+    write({
+      lockWaits: (file) =>
+        beginAttempt(file, {
+          lane: 2,
+          site: "edit-room",
+          site_number: 2,
+          sites: 2,
+          attempt: 1,
+          started_us: 1,
+          finished_attempts: [],
+          not_driven_whole: [],
+          stopped: null,
+        }),
+    }).summary.reasons
+  ).toEqual(["the lock-wait phase did not finish"]);
+  // Each list of the cold phase's unknowns, and its count not judged against 5 s, counts; a
+  // cold_phase.unknown of another shape is not the analysis's record.
+  expect(
+    write({
+      analysis: (a) => (a.cold_phase.unknown as ColdUnknowns).r3_gaps.push({ from: "x", to: "y" }),
+    }).summary.reasons
+  ).toEqual(["the cold phase holds 1 unknown observations (cold_phase.unknown)"]);
+  expect(
+    write({ analysis: (a) => ((a.cold_phase.unknown as ColdUnknowns).not_judged_against_5s = 2) })
+      .summary.reasons
+  ).toEqual(["the cold phase holds 2 unknown observations (cold_phase.unknown)"]);
+  expect(write({ analysis: (a) => (a.cold_phase.unknown = []) }).summary.reasons).toEqual([
+    "analysis.json's cold_phase.unknown is not the analysis's record of it",
+  ]);
   // Every failure line counts, not only the three observation kinds: an R1 recurrence, a sampler
   // that failed, an R3 reading missing.
   const r1 =
@@ -12664,48 +12962,60 @@ test("F1: the diagnostic verdict keeps every analysis failure but a named exempt
     "R3's reading of the measured window is missing",
     OBSERVATION_LINES.sampler_gaps,
   ]) {
-    expect(write({ failures: [line] })).toMatchObject({
+    expect(write({ analysis: (a) => (a.failures = [line]) })).toMatchObject({
       exit: 1,
       summary: { verdict: "fail", reasons: ["1 analysis failures count (analysis_failures)"] },
     });
   }
   // The one named exemption is a moved wait outside the scheduled sites; a scheduled one counts.
   expect(
-    write({ failures: ["moved wait window-item was not driven: outside --witness-sites"] }).summary
+    write({
+      analysis: (a) =>
+        (a.failures = ["moved wait not-scheduled was not driven: outside --witness-sites"]),
+    }).summary
   ).toMatchObject({ verdict: "pass", exempted: [{ rule: "witness-subset" }] });
   expect(
-    write({ failures: ["moved wait edit-owner was not driven: no work reached the lock"] }).summary
-      .verdict
+    write({
+      analysis: (a) =>
+        (a.failures = ["moved wait edit-owner was not driven: no work reached the lock"]),
+    }).summary.verdict
   ).toBe("fail");
-  expect(write({ cold_phase: { unknown: [{ pid: 1 }] } }).summary.reasons).toEqual([
-    "the cold phase holds 1 unknown observations (cold_phase.unknown)",
-  ]);
-  expect(write({}, every.slice(0, 3)).summary.reasons).toEqual([
+  expect(write({ cases: every.slice(0, 3) }).summary.reasons).toEqual([
     "small case window-row did not run",
   ]);
   expect(
-    write(
-      {},
-      every,
-      {},
-      { ...search.record, hold: { ...search.record.hold, error: "lock timeout" } }
-    ).summary.reasons
+    write({
+      record: {
+        ...search.record,
+        holds: {
+          ...search.record.holds,
+          meaning: { ...search.record.holds.meaning, error: "lock timeout" },
+        },
+      },
+    }).summary.reasons
   ).toEqual(["small case search-exclusion: fail"]);
   expect(
-    write({ meaning_search: { catalog: { ...catalog, sha256: "0".repeat(64) } } }).summary.reasons
+    write({ analysis: (a) => (a.meaning_search.catalog.sha256 = "0".repeat(64)) }).summary.reasons
   ).toEqual(["small case search-exclusion: unproven"]);
-  expect(write({ lock_waits: [{ id: "edit-owner", driven: false }] }).summary.reasons).toEqual([
-    "1 scheduled sites not driven whole: edit-owner",
-  ]);
-  expect(write({}, every, { in_flight: { attempt: 1 } }).summary.reasons).toEqual([
-    "the lock-wait phase did not finish",
-  ]);
+  expect(
+    write({
+      analysis: (a) => {
+        for (const report of a.lock_waits) if (report.id === "edit-owner") report.driven = false;
+      },
+    }).summary.reasons
+  ).toEqual(["1 scheduled sites not driven whole: edit-owner"]);
   // An I/O-only timing failure on storage slower than production's proves nothing; on storage as fast it fails.
   const ioCase = [smallCase("version-insert", "fail", true), ...every.slice(1)];
-  const slower = write({ pressure: { time_per_block_read: { storage: "slower" } } }, ioCase);
+  const slower = write({
+    analysis: (a) => (a.pressure.time_per_block_read.storage = "slower"),
+    cases: ioCase,
+  });
   expect(slower.summary.small_cases[0]).toMatchObject({ verdict: "unproven" });
   expect(slower.summary.reasons).toEqual(["small case version-insert: unproven"]);
-  expect(write({}, ioCase).summary.small_cases[0].verdict).toBe("fail");
+  expect(
+    write({ analysis: (a) => (a.pressure.time_per_block_read.storage = "same"), cases: ioCase })
+      .summary.small_cases[0].verdict
+  ).toBe("fail");
   rmSync(join(dir, "analysis.json"));
   expect(
     Bun.spawnSync([
