@@ -43,8 +43,8 @@ serves without (the last bullet):
   waits for them, so every probe that reads its status takes the listener out of service: a Docker
   or compose health check reads it unhealthy, `docker compose up --wait` and the docker provider's
   wait fail, and a readiness probe takes it out of rotation. A running listener whose bucket goes
-  missing answers 200 `"degraded"` naming it under `"missing_buckets"` while every other check
-  passes, and 503 when any other check fails. Every check, every 30 seconds, logs the ERROR
+  missing answers 200 `"degraded"` naming it under `"missing_buckets"` after every check that can
+  answer 503 passes. Every check, every 30 seconds, logs the ERROR
   `listener KV bucket is missing` with the bucket's name, until a read confirms the bucket is back.
   The AWS listener's `bucket-missing` alarm pages on that line, and the listener's
   `envoy_kv_buckets_missing` gauge counts the buckets missing;
@@ -140,9 +140,12 @@ or recreate a copied bucket refuse a server without that mark.
 The command, `envoy-infra`, writes a NATS user's nkey seed into a secret store and checks the seed
 stored there ([NATS seeds](#nats-seeds)), prints what the AWS components register for a program
 that needs it outside Pulumi ([`envoy-infra render`](#envoy-infra-render)), creates and recreates
-the buckets a listener copies ([`envoy-infra buckets`](#envoy-infra-buckets)), and checks a
-clustered hub's routes after its route authorization's rollout (`envoy-infra routes`,
-[docs/nats-hub.md](docs/nats-hub.md#route-authorization)).
+the buckets a listener copies ([`envoy-infra buckets`](#envoy-infra-buckets)), checks a clustered
+hub's routes after its route authorization's rollout (`envoy-infra routes`,
+[docs/nats-hub.md](docs/nats-hub.md#route-authorization)), applies and checks the hub's declared
+JetStream stores and consumers ([`envoy-infra topology`](#envoy-infra-topology)), and raises and
+reads a role's holder generation in its Cloud Storage object
+([`envoy-infra roles generation`](#envoy-infra-roles-generation)).
 
 ## Install
 
@@ -209,13 +212,17 @@ with your cloud credentials, so check the archive's provenance before you instal
 amd64:
 
 ```sh
-gh release download envoy-infra-v<version> --repo cybermonklabs/legion --pattern envoy-infra-linux-amd64.tar.gz
+gh release download envoy-infra-v<version> --repo cybermonklabs/legion --pattern envoy-infra-linux-amd64.tar.gz --pattern SHA256SUMS
+grep '  envoy-infra-linux-amd64.tar.gz$' SHA256SUMS | sha256sum -c -
 gh attestation verify envoy-infra-linux-amd64.tar.gz --repo cybermonklabs/legion \
   --cert-identity https://github.com/cybermonklabs/legion/.github/workflows/release-envoy-infra.yaml@refs/heads/main \
   --source-ref refs/heads/main --deny-self-hosted-runners
 tar -xzf envoy-infra-linux-amd64.tar.gz
 envoy-infra-linux-amd64/envoy-infra --version
 ```
+
+`sha256sum -c` checks the archive against its line of `SHA256SUMS` before the provenance check and
+the extraction, and fails on any other digest or when no line names the archive.
 
 `--cert-identity` pins the signer to this repository's `release-envoy-infra.yaml` read from `main`,
 `--source-ref` to a run started on `main`, and `--deny-self-hosted-runners` to a GitHub-hosted
@@ -593,18 +600,15 @@ own `listener` or a `tailnet.listener` with `clientNamespaces`; a `tailnet.liste
 project's sessions and messages, a private project's among them, to every caller the tailnet hosts
 forward.
 
-The component writes the pod count, one, and no input changes it. Two copies would contend for the
-one durable `listener-<l.machineId>`: until cybermonklabs/legion#2404 gives the
-listener a delivery lease, the second copy waits the listener's bind deadline
+The component writes the pod count, one, and no input changes it. A second copy of a listener that
+carries cybermonklabs/legion#2404's delivery lease, which this release's does, stands by,
+delivering nothing, and takes the one durable `listener-<l.machineId>` over within seconds of the
+first copy's stop. A listener from before that change instead waits its bind deadline
 (`durableBindDeadline`, 135 seconds) for the durable the first copy holds, then exits, and is
-restarted over and over. The rolling update's surge is the one window where two copies exist, and
-with `maxUnavailable: 0` and `maxSurge: 1` it is longer than the old pod's stop: the new pod's
-listener contends for the durable from the moment its `/v1` opens, right after which it starts
-its bind, and the old pod is sent SIGTERM only once the new pod is Ready. The contention therefore
-lasts the startup probe's lag behind that open, at most one 10-second period (below), plus the old
-pod's 33 seconds, its 5-second preStop wait and its 28-second stop, and what has to hold it is the
-new pod's own 135-second bind deadline, counted from its `/v1` open. A new pod that never becomes
-Ready leaves the old one serving while the new one restarts on its bind deadline.
+restarted over and over. The rolling update's surge is the one window where two copies exist:
+with `maxUnavailable: 0` and `maxSurge: 1` the old pod is sent SIGTERM only once the new pod is
+Ready (below), so the new pod stands by through the old pod's stop and takes the durable over
+once it ends.
 
 With `<l>.replaceUnderHold` the Deployment is recreated instead, so the old pod stops before the
 new one starts, and the apply does not wait for the new pod
@@ -671,30 +675,30 @@ How `/v1` admits a caller depends on who reaches the listener:
 
 Three probes read the pod's own loopback, two routes between them:
 
-- startup, `/bin/sh -c` of
-  `curl -fsS --max-time 5 http://127.0.0.1:9020/metrics | grep -q '^envoy_active_interests '`
-  every 10 seconds, with a 6-second timeout and 60 failures allowed: ten minutes for `/v1` to
-  open, after which the kubelet restarts the container. `/v1` answers 503 `service starting`
-  until its gate opens, and a listener that requires a credential refuses it to the probe, which
-  holds none, while `/metrics` takes none. The listener writes the sample line
-  `envoy_active_interests <n>` there only once that gate is open and the interest list can be
-  served; the pattern matches that line and never the gauge's `# HELP` or `# TYPE` line, which
-  every scrape carries. The kubelet runs neither of the other two probes, and the pod is not
-  Ready, until this one has passed, so a new pod stays out of the Service until its `/v1`
-  serves, and the rolling update keeps the old pod serving until then (under
-  `<l>.replaceUnderHold` the Deployment is recreated instead). `/v1` opens without
-  waiting for the durable consumer, which the old pod holds until it stops, so the gate cannot
-  wait on the old pod. The listener writes the sample this way since `legion-envoy-v29.15.0`; an
-  older listener writes it from its first answer, so there the probe passes at that answer, as
-  the `/livez` startup probe before it did;
-- liveness, `curl -sS -o /dev/null --max-time 8` of `http://127.0.0.1:9020/livez` every 10
-  seconds, 6 failures allowed. The listener answers `/livez` 204 and reads no bus for it, and
-  without `-f` curl exits 0 whatever the HTTP status, so any answer keeps the container running
-  and only a minute of no answer at all restarts it;
-- readiness, the same `curl -sS` of `/livez` every 10 seconds, 3 failures allowed, so only 30
-  seconds of no answer at all takes the pod out of the Service. Readiness and liveness are
-  status-blind, so a fault of the hub, which every pod shares, neither takes the one pod out of
-  the Service nor restarts it.
+- startup, `curl -sS -o /dev/null --max-time 8` of `http://127.0.0.1:9020/livez` every 5 seconds,
+  24 failures allowed: two minutes for the first answer;
+- liveness, the same `curl -sS` of `/livez` every 10 seconds, 6 failures allowed. The listener
+  answers `/livez` 204 and reads no bus for it, and without `-f` curl exits 0 whatever the HTTP
+  status, so any answer keeps the container running and only a minute of no answer at all
+  restarts it. A listener whose NATS does not answer, answers from its cluster's state or refuses
+  a grant at its start stays up and not ready for as long as that lasts (the start rule,
+  `cmd/listener/README.md`), and neither probe restarts it, so no restart backoff delays it once
+  its NATS lets it start;
+- readiness, `curl -fsS` of `http://127.0.0.1:9020/healthz` every 5 seconds, with a 6-second
+  timeout and 2 failures allowed, and the pod's gate into the Service. It reads the HTTP status
+  and never the body. A pod answers 503 `"waiting"` naming a required copied bucket in
+  `"missing_buckets"` while its start waits for the operator to provision it; otherwise 503
+  `"starting"` until its `/v1` serves and its interest copy has completed its first read of the
+  bucket, which `/v1` does not wait for once the start's 30-second wait for it has run out, so a
+  new pod stays out of the Service until then and the
+  rolling update keeps the old pod serving (under `<l>.replaceUnderHold` the Deployment is
+  recreated instead). Only that first read gates: a later read of the copy, after a reconnect,
+  keeps a pod that has been ready in the Service while `GET /v1/interests/` answers its own 503
+  `refilling`. `/v1` opens without waiting for the delivery lease, which the old pod holds until
+  it stops, and the new pod then answers 200 as a standby (`"role": "standby"`) while it waits
+  for the lease, so a standby is ready and the rolling update never waits for the lease. A
+  listener from before cybermonklabs/legion#2404 answers 200 (`"starting"`) from its first
+  answer, before its `/v1` opens, so its pod is Ready before it serves.
 
 The pod's preStop waits 5 seconds, the time its removal from the Service's endpoints takes to
 reach every node's proxy, so a connection a node still forwards is still answered. That wait and
@@ -702,11 +706,15 @@ the listener's own stop of 28 seconds are 33 seconds together, inside the pod's 
 40 seconds, which leaves a margin of 7 seconds (`listenerGraceMargin`). The margin covers the
 kubelet's own latency between the preStop hook's return and SIGTERM, the container's teardown
 and a late tick on a loaded node. It does not cover a listener that runs over its own deadlines.
-A hung pod holds its durable for the whole grace. The replacement's 135-second bind deadline
-(`durableBindDeadline` in `cmd/listener/durable.go`) counts from its `/v1` open, right after
-which the listener starts the bind, so what has to stay under it is the startup probe's lag
-behind that open plus the old pod's stop. At a grace of 40 seconds that lag may be up to 95
-seconds, and the probe's 10-second period keeps it at most 10.
+A hung pod holds its durable for the whole grace, and the replacement pod waits that out however
+long it is: it stands by for the machine's delivery lease for as long as it runs
+(`packages/envoy/cmd/listener/lease.go`), so no deadline of its own bounds the grace. What bounds
+the grace is the old pod's stop alone, the preStop wait and the listener's 28-second stop with the
+margin above. The listener's 135-second `durableTakeoverAlarmAfter` (`cmd/listener/receive.go`)
+bounds no stop either: it times how long a listener has waited on a binding that a listener from
+before the lease holds, during the first roll onto the lease, and how long its reads, creations,
+policy corrections or subscribes of the durable have failed, after which a lease holder gives the
+lease up.
 
 One pod has one cost: while that pod is unready or restarting, the listener's port 9020 refuses
 connections, the Tailscale Service's included. Port 4222 stays up through it, which is what the
@@ -1053,9 +1061,9 @@ after the Tailscale Service, since a node that advertises a Service before it ex
 approved when the Service appears. With `tailnetIdentity`, the front door's Deployment also waits
 on ServiceAccount `<hostname>-tailnet` for its Google service account annotation. Without
 `natsInCluster` the listener's Deployment waits for the front door's pods and its SOCKS5 Service,
-because `envoy-listener` exits when its first bus connection fails
-(`packages/envoy/cmd/listener/main.go`). If a listener pod starts before the proxy exists, it
-never goes ready and the rollout waits it out. The app's Deployment does not wait for
+because `envoy-listener` cannot connect its bus before the proxy exists: it stays up and not
+ready, trying again (the start rule, `packages/envoy/cmd/listener/README.md`), so the rollout waits
+it out. The app's Deployment does not wait for
 the front door: `envoy-dispatch` serves without the bus — its `/healthz` readiness reads Postgres
 alone, reporting `nats` false meanwhile, and its bus clients connect in the background once the
 proxy answers — and during a cutover the front door is deliberately away while the availability
@@ -1857,15 +1865,15 @@ have them dial themselves. Point it at the hub's own Service, such as
 `natsInCluster`: with no proxy the pods resolve the URL with their cluster's own DNS, which answers
 no tailnet name unless the cluster forwards it to Tailscale's. The hub must also admit the
 namespace the pods run in to its client port before that apply (for `gcp:ClusteredNatsHub`, list
-it in `clientNamespaces`): otherwise `envoy-listener` exits on its failed first connect and its
-rollout stalls, while `envoy-dispatch` goes ready and serves without the bus. Unset, the SOCKS5
+it in `clientNamespaces`): otherwise `envoy-listener` stays up and not ready, trying to connect
+again, and its rollout stalls, while `envoy-dispatch` goes ready and serves without the bus. Unset, the SOCKS5
 path renders exactly as it always did, for a deployment whose NATS hub is outside this cluster.
 
 `natsReplicas` renders `ENVOY_NATS_REPLICAS` on both the app's `envoy-dispatch` and the listener's `envoy-listener`.
 It is the number of copies JetStream keeps of the listener's streams and buckets and of Dispatch's webhook redelivery bucket.
 It is not `replicas`, the app Deployment's pod count: more than one copy needs a clustered NATS hub.
 Set no more copies than the hub has servers (`gcp:ClusteredNatsHub` runs three).
-JetStream refuses a stream with more copies than that, so `envoy-listener` exits at start, naming `ENVOY_NATS_REPLICAS`, rather than keeping fewer.
+JetStream refuses a stream with more copies than that, so `envoy-listener` stays up and not ready, trying again until the hub has that many servers, rather than keeping fewer.
 
 `streamMaxBytes` renders `ENVOY_STREAM_MAX_BYTES` on the dispatch-listener alone because Dispatch's server no longer owns the notification stream.
 The listener never lowers a deployed limit, so listeners with different limits leave the largest.
@@ -1878,10 +1886,9 @@ Both inputs are independent of `natsInCluster`.
 and `ENVOY_SENDER_MESSAGE_BURST`, each rendered only when its input is set, on the listener's
 `envoy-listener` container alone, since the app does not read them. The rate is from 1 to 60000,
 and the burst is at least 1 and only with a rate. Unset, the rate sets no limit and the burst
-equals the rate. Each of the `listenerReplicas` pods keeps its own count for each session, so a
-session whose requests reach more than one pod can send more than the rate in all. The component
-refuses a rate outside 1 to 60000, a burst below 1 and a burst with no rate, each by name, before
-it registers a resource, and `clusterOnly` refuses both inputs by name.
+equals the rate. The limit is each of the `listenerReplicas` pods' own, as that section says. The
+component refuses a rate outside 1 to 60000, a burst below 1 and a burst with no rate, each by
+name, before it registers a resource, and `clusterOnly` refuses both inputs by name.
 
 `consumerNames` and `replaceUnderHold` prepare a replacement under the writer hold
 ([The consumer-name mode and the writer hold's update rule](#the-consumer-name-mode-and-the-writer-holds-update-rule)):
@@ -2592,8 +2599,12 @@ operation and leave the stack's lock held.
 Readiness is the other question. `envoy-dispatch` is ready while `curl -fsS` of its `/healthz`
 succeeds (every 10 seconds, three failures), which Postgres alone decides: the server serves while
 NATS is down. `envoy-listener` is ready while `curl -fsS` of its `/healthz` succeeds every 5
-seconds, two failures in a row taking it out; that endpoint answers within 5 seconds, so the probe
-allows 6. A front-door pod is ready while it hosts the Service ([The front door](#the-front-door)).
+seconds, two failures in a row taking it out; that endpoint answers `503` `waiting` naming a
+required copied bucket in `missing_buckets` while its start waits for it, otherwise `503`
+`starting` until the pod serves `/v1` and its interest copy has completed its first read, then
+`200` with `"role"` `active` on the lease holder or `standby` on every other
+pod, so a standby is ready too, and it answers within 5 seconds, so the probe allows 6. A
+front-door pod is ready while it hosts the Service ([The front door](#the-front-door)).
 Without `natsInCluster` the app and the listener reach NATS only through the front door's SOCKS5
 proxy, so with no front-door pod ready the listener fails readiness within its probe's window (10
 seconds) and leaves its Service, while the app stays ready, and the in-cluster `allowedNamespaces`
@@ -3430,21 +3441,25 @@ envoy-infra:gcp:Dispatch needs a "random" provider in its providers option
 ### Readiness
 
 By default the docker provider waits up to 90 seconds for the container's health check to pass,
-and `pulumi up` fails if it does not. The check passes once `/healthz` answers `200`, which it does
-from `starting` on, before the listener has connected to NATS, with one exception: while the start
-waits for a key-value bucket it copies that the server does not hold, `/healthz` answers 503
-`"waiting"` and every route 503, so the wait fails and `pulumi up` with it. Make the bucket with
-[`envoy-infra buckets create`](#envoy-infra-buckets), and the start goes on; apply again once it
-serves. A listener is connected when `/healthz` answers `"status":"healthy"` or
-`"status":"degraded"`. A degraded answer is either a dependency that repairs itself, such as a role
-claim view whose first scan has not delivered every claim, or, under `"missing_buckets"`, a copied
-bucket that went missing while the listener ran, which only `envoy-infra buckets create` repairs;
-either way the listener behind it is connected and serving. The answers are listed under
+and `pulumi up` fails if it does not.
+The check passes once `/healthz` answers `200`: NATS is connected, `/v1` is open and the interest
+copy has completed its first read, as its machine's active listener or as a standby (`"role"` in
+the body).
+Until then `/healthz` answers `503` `starting`, or `503` `waiting` while the start waits for a
+required key-value bucket it copies that the server does not hold.
+Make the bucket with [`envoy-infra buckets create`](#envoy-infra-buckets), and the start goes on;
+apply again once it serves.
+A `200` is `"status":"healthy"` or `"status":"degraded"`.
+A degraded answer is either a dependency that repairs itself, such as a role claim view whose
+first scan has not delivered every claim, or, under `"missing_buckets"`, a copied bucket that went
+missing while the listener ran, which only `envoy-infra buckets create` repairs; either way the
+pod behind it is connected and serving.
+The answers are listed under
 [Health and readiness](https://cybermonklabs.github.io/legion/dispatch/envoy/#health-and-readiness).
 
 `waitForHealthy: false` creates the container without waiting on its health check. Use it for a
-listener that cannot reach its NATS server when the stack is applied: Docker restarts the listener
-until it connects.
+listener that cannot reach its NATS server when the stack is applied: the listener stays up and
+keeps trying to connect, answering `503` `starting` until it does.
 
 ### The watchdog
 
@@ -3917,8 +3932,11 @@ policy attachments, the rules, the route table associations, the token and its v
 filters carry none.
 
 The container, `envoy-listener`, runs `/usr/local/bin/envoy-listener` from `image` on port 9020.
-Its health check fetches `/healthz` on the task's own address, the one the target group probes. Its
-environment, in this order:
+Its health check fetches `/healthz` on the task's own address, the one the target group probes. A
+task passes it once it serves `/v1`, as its machine's active listener or as a standby, and answers
+`503` `starting` before that; so during a deployment ECS stops the old task only once the new one
+serves, and the new one takes over the old one's deliveries when the old one's stop releases the
+delivery lease (`packages/envoy/cmd/listener/README.md`). Its environment, in this order:
 
 | Variable | Value |
 | --- | --- |
@@ -3941,14 +3959,18 @@ ECS injects its secrets from their ARNs: `ENVOY_GITHUB_WEBHOOK_SECRET` with `git
 Each alarm pages the alarm topic (`alarmTopicArn`, or `<N>-alarms`) on one matching line in five minutes (`Sum` over 300 s at least 1,
 missing data not breaching) and sends the OK transition there too, so the channel sees the signal
 stop: `<N>-publish-failure` (a JetStream publish that did not complete), `<N>-webhook-refused` (a
-delivery NATS can never take, answered 422), `<N>-reconnect-hooks-stalled` (a KV watch rebuild that
-has not succeeded for a minute after a NATS reconnect, so the listener's caches serve what they
+delivery NATS can never take, answered 422), `<N>-reconnect-hooks-stalled` (a KV watch rebuild
+that has not succeeded for a minute after a NATS reconnect, so the pod's caches serve what they
 last held and `/healthz` answers 200 `degraded`; or, in the fixed consumer naming mode, a read of
 the cutover marker that keeps failing after the rebuild, which `/healthz` names as the `cutover
 marker read` with its bucket and key), `<N>-stream-subject-dropped` (a start that
 dropped another deployment's overlapping stream subject), `<N>-durable-refused` (a start that
-refused its durable consumer, or whose NATS grant refused the durable's read, create or update),
-`<N>-subscribe-exhausted` (a start that gave up binding its durable subscription) and
+refused its durable consumer), `<N>-subscribe-exhausted` (a listener that has waited 135 s or
+more on another subscriber's push binding of its durable, usually a build from before the lease
+still running, or whose reads, creations, policy corrections or subscribes of the durable have
+failed for that long: a lease holder gives the lease up for the failures, unless the NATS grant
+refuses the durable, and a holder the grant refuses, like a listener without a lease, logs the
+line again every five minutes) and
 `<N>-bucket-missing` (a missing required copied bucket is logged every 30 seconds, so the alarm
 holds until the operator recreates it with [`envoy-infra buckets`](#envoy-infra-buckets)).
 For `envoy_known_sessions`, a WARN is logged once per start:
@@ -3956,14 +3978,13 @@ For `envoy_known_sessions`, a WARN is logged once per start:
 listener runs, or `the known-session bucket is not open ...` with `bucket is missing` in `error`
 if it is missing at startup.
 That WARN raises the alarm for one five-minute period; it clears even while the bucket stays missing.
-`<N>-publish-failure` and `<N>-webhook-refused` count a GitHub delivery's
-first failure or refusal in each listener task: a later one of the same delivery, such as each of
-the redeliveries Dispatch's sweep asks for over 72 hours, is logged
-`redelivery <delivery>: <action> refused` (or `failed`), which no filter counts, so one delivery
-pages once per task, and again after a restart. Each description names `logGroupName` as the log
-to read, and assumes the wiring of the deployment the alarms were written for: that GitHub
-deliveries come from Dispatch's GitHub App (`legion-envoy`), whose redelivery sweep retries them,
-and that Slack retries an event three times.
+`<N>-publish-failure` and `<N>-webhook-refused` count a GitHub delivery's first failure or refusal
+in each listener task: a later one of the same delivery, such as each of the redeliveries
+Dispatch's sweep asks for over 72 hours, is logged `redelivery <delivery>: <action> refused` (or
+`failed`), which no filter counts, so one delivery pages once per task, and again after a restart.
+Each description names `logGroupName` as the log to read, and assumes the wiring of the deployment
+the alarms were written for: that GitHub deliveries come from Dispatch's GitHub App
+(`legion-envoy`), whose redelivery sweep retries them, and that Slack retries an event three times.
 A listener fed otherwise pages the same way, with descriptions that overstate what is retried.
 CloudWatch takes an alarm description of at most 1,024 characters, so the component refuses a
 `logGroupName` over 100 characters, a length every description fits with
@@ -5097,6 +5118,128 @@ Exit `1` means drift, a refused change, a failed request or failed admission.
 Exit `2` means a usage error, including both credential flags, neither credential flag or an
 invalid consumer-name mode.
 
+## `envoy-infra roles generation`
+
+`envoy-infra roles generation` raises and reads a role's holder generation, which package `rolegeneration` keeps in one Cloud Storage object outside the NATS store.
+A recovery raises it before the role service serves again, and a NATS store restored from a backup cannot roll it back.
+
+```sh
+envoy-infra roles generation advance --object gs://<bucket>/<name> --recovery-id <id> [--create-at <n>]
+envoy-infra roles generation show --object gs://<bucket>/<name>
+```
+
+Both commands require `--object`, the object's `gs://<bucket>/<name>`, with a bucket and an object name, which may hold more slashes.
+`advance` also requires `--recovery-id`.
+Neither flag has a default.
+
+`advance` raises the generation by one for the recovery `--recovery-id` names, and prints the generation the object then holds, a decimal on one line.
+That is the logical count, never the object's Cloud Storage generation.
+It reads the object first: where the object's `recovery_id` is already `--recovery-id`, it changes nothing and prints the current generation, so a recovery that runs it again makes no second step.
+Otherwise it writes the generation plus 1, `--recovery-id`, state `moving`, and `from` and `stamp` null.
+With no object it exits 1 and says to give `--create-at <n>`: only `--create-at` creates.
+It refuses an object already at 9007199254740991 (2^53-1) and writes nothing.
+
+`--create-at <n>` makes `advance` only create.
+Where no object exists, it writes generation `<n>`, `--recovery-id` and state `moving` with `ifGenerationMatch=0` and no read before it, and prints `<n>`.
+Where an object exists, Cloud Storage answers that write with 412 and leaves the object as it is; `advance` then reads the object and prints its generation, whatever its `recovery_id`, and never turns the 412 into an advance.
+So a repeated create never advances the generation.
+`<n>` is a decimal from 1 to 9007199254740991; any other value is a usage error.
+
+`show` prints the object as one JSON object on one line: the body's five fields at the top level, `from` and `stamp` null when unset, and `object_generation`, the object's Cloud Storage generation as a decimal string.
+It is a string because a JSON reader that keeps numbers as doubles would round a Cloud Storage generation above 2^53.
+`object_generation` is never written to the object.
+
+```json
+{"generation":2,"recovery_id":"<id>","state":"moving","from":null,"stamp":null,"object_generation":"1765000000000000"}
+```
+
+Both commands take Application Default Credentials, as the Cloud Storage client finds them, and print no part of them.
+`STORAGE_EMULATOR_HOST`, which the client honours, points them at a fake instead.
+Neither command opens a NATS connection or reaches the role service, so a recovery runs them with neither up.
+
+A usage error prints the error and the usage, and echoes no word or value given; `--help` prints the usage and exits 0.
+Exit `0` means the command printed its line.
+Exit `1` means a refusal (no object for `advance` without `--create-at`, an object at the highest generation), an unreadable body, a failed request, a credential the client cannot use among them, or a failed print.
+Exit `2` means a usage error: a word other than `generation`, a subcommand other than `advance` or `show`, a flag the subcommand does not take or a value it cannot parse, a word after the flags, a missing `--object` or `--recovery-id`, an `--object` that is not `gs://<bucket>/<name>`, or a `--create-at` outside 1 to 9007199254740991.
+
+### The generation object
+
+The object's body is compact JSON with exactly five keys, in this order:
+
+| Key | Value |
+| --- | --- |
+| `generation` | The holder generation, an integer from 1 to 9007199254740991 (2^53-1), the largest integer a JSON reader that keeps numbers as doubles reads exactly. It only rises. |
+| `recovery_id` | The recovery that wrote the generation, a non-empty string, which makes an advance idempotent. |
+| `state` | `moving`, which an advance or a create writes, while the role service has not finished its move to the generation; `serving`, which the role service writes once it has. |
+| `from` | The generation a move copied from: null until a move sets it, and 0 when the move had no source. |
+| `stamp` | The stamp the role service wrote when its move ended, a string, or null until then. |
+
+Every update is a compare-and-set on the object's Cloud Storage generation, which never repeats.
+`advance` reads the body and that number, then writes with `ifGenerationMatch` set to the number, so its write lands only on the copy it was decided from.
+A 412 means another writer changed the object since: `advance` reads it again and decides again, until a write lands, the object's `recovery_id` is `--recovery-id`, or the command is interrupted.
+A create is a write with `ifGenerationMatch=0`.
+Neither command writes a lower generation.
+`advance` refuses, with exit 1 and before any upload, a write whose body would be over 64 KiB, such as one with a recovery id that long, so no write stores a body the commands then refuse to read.
+
+Both commands read the body whole and refuse, with exit 1, a body that is not exactly this, and neither writes over it: anything but valid UTF-8 holding one JSON object with exactly the five keys, each once, then only white space; a `generation` that is not an integer literal of digits alone from 1 to 9007199254740991; a `from` that is neither null nor such a literal from 0 to 9007199254740991; an empty `recovery_id`; a `state` other than `moving` or `serving`; a `stamp` that is neither null nor a string; and a body over 64 KiB.
+
+### How the commands are proved
+
+`rolegeneration`'s tests run against `rolegeneration/rolegenerationtest`, a fake of the two Cloud Storage JSON API calls the package makes, a media read and a multipart upload under `ifGenerationMatch`, which applies the condition as Cloud Storage does and logs each request.
+They check the body's rules and bounds, that an advance is idempotent on its recovery id, that concurrent advances with one id make one step and with two ids two, that a stale update makes an advance read again, that `CreateAt` only creates, that an unreadable body is refused and never written over, and that a body exactly 64 KiB long is written and read back while one a byte longer is never sent.
+CI runs them under the race detector in `envoy-go-race / envoy-go-race (packages share 2)`.
+
+The command lives in package `roles`, beside `seed`, `render`, `buckets`, `routes` and `topology`.
+Its tests, `cmd/envoy-infra/generation_test.go`, run in `envoy-infra-build / envoy-infra-build-share` against the same fake, through `STORAGE_EMULATOR_HOST`.
+They check the usage errors of a missing or malformed flag, made before any request; that `show` prints its six keys with an `object_generation` above 2^53 exactly, and that `advance` stores no `object_generation`; that `go list -deps` of package `roles` names no `github.com/nats-io/` package, so neither command can open a NATS connection, and that the built binary creates, advances and shows the object with no `NATS_URL` or `NATS_URLS`; and that both commands exit 1 on a credentials file the client cannot use, naming its type and printing no part of it.
+
+`TestGenerationObjectOnARealBucket` runs the package against real Cloud Storage.
+It skips unless `GENERATION_TEST_OBJECT` names an object, so it skips in CI.
+Run it alone, in a Kubernetes Job in namespace `builds`, with that Job's Application Default Credentials and `GENERATION_TEST_OBJECT` naming a new rehearsal object, which must not exist yet; the test leaves it in place.
+`-v` prints its log:
+
+```sh
+GENERATION_TEST_OBJECT=gs://<bucket>/<name> go -C packages/envoy test -count=1 -v -run '^TestGenerationObjectOnARealBucket$' ./rolegeneration
+```
+
+It creates the object at generation 1 with `CreateAt`, then lands another writer's update between `Advance`'s read and its write.
+It checks that `Advance` made exactly a read, an upload with `ifGenerationMatch` set to the created object generation that Cloud Storage answered 412, a second read, and an upload matching the other writer's object generation answered 200, and that the object then holds generation 3, which the package and an independent client read alike.
+Then it writes a `serving` body at generation 7 with the independent client, and checks that `Create` on it fails with a 412, that `CreateAt` sends one upload with `ifGenerationMatch=0`, answered 412, and one read, and answers 7, and that neither changed the object's bytes or object generation.
+It logs the object, the bytes and object generation it ends with, and any answer the client retried by itself.
+
+### The released command
+
+`scripts/generation-release-check.sh` proves a published release of the command against Cloud Storage.
+It runs in a Kubernetes Job in namespace `builds`, after `release-envoy-infra.yaml` has published a release that contains the change, and never in CI.
+It reaches Cloud Storage with the Job's Application Default Credentials and GitHub with no token.
+Its three inputs, all required, come from the environment: `GENERATION_TEST_RELEASE`, the release's tag, `envoy-infra-v<version>`; `GENERATION_TEST_OBJECT`, a new object `gs://<bucket>/<name>` for this run; and `GENERATION_TEST_MERGE_COMMIT`, the full 40-hex commit the release must contain.
+
+Before it extracts anything, it fetches the tag's history without trees, with no token, takes the tag's commit from it, and checks that the merge commit is an ancestor of that commit.
+It downloads this machine's archive and `SHA256SUMS` with `gh release download`, and checks the archive's SHA-256 against its one line of `SHA256SUMS`.
+Then it verifies the archive's provenance with the constraints of [The command](#the-command), plus `--source-digest` set to the tag's commit.
+`gh attestation verify` fetches attestations only with a token, so the script fetches the archive's attestation bundles itself, with no token, from the public endpoint `https://api.github.com/repos/cybermonklabs/legion/attestations/sha256:<digest>`, and verifies the archive against them with `--bundle`.
+It extracts the binary alone, requires `--version` to print the tag's version, and builds nothing from source.
+
+The object must not exist yet.
+gcloud, not the command, reads the object for each comparison: its generation, then the bytes of exactly that generation.
+The sequence:
+
+1. `advance --object <object> --recovery-id A --create-at 1` exits 0 and prints `1`.
+
+2. `advance --object <object> --recovery-id B` exits 0 and prints `2`.
+
+3. `show --object <object>` prints one JSON object of exactly the six keys: `generation` 2, `recovery_id` `B`, `state` `moving`, `from` and `stamp` null, and `object_generation` a decimal string.
+   The bytes gcloud then reads hold exactly the five fields, equal to `show`'s, and `object_generation` equals the generation gcloud read.
+
+4. `advance --object <object> --recovery-id B` again exits 0 and prints `2`, and a second `show` passes the same checks; gcloud reads the same generation and identical bytes (`cmp`), and `object_generation` still equals that generation.
+
+5. `advance --object <object> --create-at 1 --recovery-id C` exits 0 and prints `2`; gcloud reads the same generation and bytes, and a last `show` still reports `recovery_id` `B` and that generation.
+
+It prints an evidence block: the merge commit, the tag and its commit, the archive's SHA-256, the verified certificates, the binary's version, the object, every command with its exit status, stdout and stderr, each read's generation and bytes, and each comparison's result.
+It prints no credential and no token.
+It exits 0 when every step held, 1 with `generation-release-check: FAIL: <reason>` when one did not, and 2 on a missing or malformed input, a missing tool or a platform with no archive.
+Its header lists the negative controls, the faults its checks catch.
+
 ## The listener's sender limit
 
 Each component that runs a listener takes two optional inputs, `senderMessagesPerMinute` and
@@ -5119,9 +5262,10 @@ boots`:
   starts.
 
 The listener keeps one count for each sending session. The count starts at the burst and gains
-one message every 60 seconds divided by the rate, up to the burst. The counts are the listener
-process's own. So each listener keeps its own counts, each of `gcp:Dispatch`'s `listenerReplicas`
-pods included, and a restart fills each count again.
+one message every 60 seconds divided by the rate, up to the burst. The limit is each listener
+pod's own, each of `gcp:Dispatch`'s `listenerReplicas` pods included: what that lets a session
+send with more than one pod, and when a pod's counts are full again, is stated on the docs site's
+Envoy page ("The sender limit").
 
 The sender is the session that a secrets-broker token proves, else the request's
 `source_session`. The listener does not count a message with another `source`, such as
@@ -5162,10 +5306,10 @@ first forward. The listener does not tell a `504` that forwarded nothing from on
 the stream may hold. A refusal before any store or wake report, such as a `400`, `403`, `413` or
 a `503` before the listener sent anything (one while it waits for NATS to reconnect), costs
 nothing. A repeat the listener recognises costs nothing too: the stream's `duplicate` answer, a
-repeat of a role message kept for the role's next holder, and a repeat of a role forward the route
-made in the last 10 minutes. So does an echo, a role message from the session that holds the role.
-A `duplicate` that answers the listener's own second send, made after its connection to NATS
-closed under the first, costs one, since the first may have stored the message. A role send's
+repeat of a role message kept for the role's next holder, and a repeat of a role forward the same
+pod's route made in the last 10 minutes. So does an echo, a role message from the session that holds
+the role. A `duplicate` that answers the listener's own second send, made after its connection to
+NATS closed under the first, costs one, since the first may have stored the message. A role send's
 echo, repeat or `403` costs nothing only while the send has made no forward, since an earlier
 forward may have stored the message. A repeat that finds the count at 0 is refused as a new
 message is. The listener's own two settings are on the documentation site's
@@ -5195,8 +5339,8 @@ up to 223 bytes rather than 246, and the listener's start refuses the same id, n
 
 `replaceUnderHold`, `false` by default, is the update rule of each creator's Deployment for that
 replacement. Under the hold a new pod cannot connect to NATS, so it does not become ready: the hub
-listener's startup probe passes only once its `/v1` serves, and a rolling update keeps the old pod
-beside a new pod that never becomes ready. With `true`:
+listener's readiness probe passes only once its `/v1` serves, and a rolling update keeps the old
+pod beside a new pod that never becomes ready. With `true`:
 
 - each creator's Deployment uses `strategy: {type: Recreate}`, with no `rollingUpdate` block, at
   any replica count, so every old pod stops before a new one starts;
@@ -5785,10 +5929,11 @@ session listener's stream connection, through `bus.WithSilentCutDetection`
 (`packages/envoy-client/src/nats-connection.ts`, `NATS_PING_INTERVAL_MS`). Each client PING sets
 the server's `lastIn`, so while these connections are up the server skips the 20 s PING. The 1 s
 ping is opt-in: the listener's role-lane connection (`bus.ConnectRoleLane`, opened in the
-listener's `main.go`) and session-consumer connection (`bus.ConnectSessionConsumers`, opened in
-`connectSessionDelivery`, `packages/envoy/cmd/listener/session_delivery.go`) and other Go clients
-keep nats.go's 2-minute default, so the server pings each of them when it is idle for a whole
-interval: `envoy-mcp` (`main` in `packages/envoy/cmd/mcp/main.go`), `natstail` (`tail` in
+listener's `main.go`), session-consumer connection (`bus.ConnectSessionConsumers`, opened in
+`connectSessionDelivery`, `packages/envoy/cmd/listener/session_delivery.go`) and delivery-lease
+connection (`bus.Dial`, opened in `openDeliveryLease`, the listener's `main.go`) and other Go
+clients keep nats.go's 2-minute default, so the server pings each of them when it is idle for a
+whole interval: `envoy-mcp` (`main` in `packages/envoy/cmd/mcp/main.go`), `natstail` (`tail` in
 `packages/envoy/cmd/natstail/main.go`) and Dispatch's `redeliver-webhooks` (`redeliverWebhooks` in
 `packages/envoy/cmd/dispatch/redeliver.go`). Apart from that, the server pings every client
 once an hour to measure the round trip (`client.go:5966`, `const.go:224`). An idle client
@@ -5904,17 +6049,18 @@ It publishes to:
 - for each key-value bucket, `envoy_interests`, `envoy_roles`, `envoy_sessions`,
   `envoy_known_sessions`, `legion_agents` (the Legion agent registry), `envoy_ci_state` and
   `envoy_dpop_proofs`, the calls nats.go's key-value store makes: the info, create and update of
-  the bucket's stream `KV_<bucket>`, its direct and stream message gets, `$KV.<bucket>.>`, and its
-  watchers' consumer create and delete and their flow-control replies.
-  The update is the raise a
-  start, or the listener's keeper every 30 seconds after, sends when it finds a bucket with fewer
-  copies than `ENVOY_NATS_REPLICAS` (for `envoy_known_sessions` the keeper alone, since a start
-  opens that bucket as it finds it); neither writes fewer copies than it found. A grant without
-  it ends that raise at once with the server's refusal,
+  the bucket's stream `KV_<bucket>`, its direct and stream message gets, writes to its keys
+  `$KV.<bucket>.>`, and its watchers' consumer create and delete and their flow-control replies.
+  The update is the raise a start, or the listener's keeper every 30 seconds after, sends when it
+  finds a bucket with fewer copies than `ENVOY_NATS_REPLICAS` (for `envoy_known_sessions` the
+  keeper alone, since a start opens that bucket as it finds it); neither writes fewer copies than
+  it found.
+  A grant without it ends that raise at once with the server's refusal,
   `raise KV_<bucket>: ENVOY_NATS_REPLICAS=<n>: bus: NATS denied the publish to "$JS.API.STREAM.UPDATE.KV_<bucket>": ...`:
-  a start stops on it. The keeper, startup wait, self-health monitor and known-session store
-  share one ten-minute no-grant backoff (`bus.CopiedBucketNoGrantBackoff`) for refused bucket reads;
-  the keeper also waits ten minutes after a refused update.
+  a start stays up and not ready while it retries.
+  The keeper, startup wait, self-health monitor and known-session store share one ten-minute
+  no-grant backoff (`bus.CopiedBucketNoGrantBackoff`) for refused bucket reads; the keeper also
+  waits ten minutes after a refused update.
   When the keeper starts a refusal episode it logs one WARN,
   `envoy nats keeper may not raise a bucket under its grant; it asks again after the backoff`.
   If another caller on the same client already recorded a refusal of that read, the keeper waits
@@ -5922,9 +6068,9 @@ It publishes to:
   For every copied or kept bucket, the connection logs `envoy nats async error` once at WARN
   per bucket and request kind until the server answers a request of that kind for that bucket.
   A listener with a grant that lacks `legion_agents` serves everything else and answers 503 on
-  the registry routes (`/v1/legion/agents`) while it retries
-  the open in the background (1 s doubling to 1 min, and at once after each NATS reconnect), so
-  the routes serve once the grant reaches it, by a reload or a reconnect, without a restart.
+  the registry routes (`/v1/legion/agents`) while it retries the open in the background (1 s
+  doubling to 1 min, and at once after each NATS reconnect), so the routes serve once the grant
+  reaches it, by a reload or a reconnect, without a restart.
   A listener whose grant lacks `envoy_known_sessions` logs one WARN naming that bucket and serves
   everything else: a publish answers no recipient count, and a send to a session with no registry
   entry answers 404. It records no session's principal, so it admits each registration, heartbeats
@@ -5943,8 +6089,9 @@ It publishes to:
   (`bus.ListenerLeaseKey`): each byte other than `-`, `/`, `_`, `=`, a letter or a digit, the `%`
   of each of `<m>`'s escapes among them, is written as `/` and two upper-case hex digits, so the
   durable `listener-host%2Eexample` is `listener-host/252Eexample` there.
-  No listener of this release opens the bucket yet: the listener of dispatch://INFRA-557 and
-  dispatch://INFRA-6344 will, and the grant is shaped to its calls:
+  The listener of this release opens the bucket for its delivery lease alone; the hand-back marks
+  and the ledger are for the listener of dispatch://INFRA-6344, and the grant is shaped to the
+  calls of both:
   - `$JS.API.STREAM.INFO.KV_envoy_listener`: the open's lookups and its read of a found bucket,
     the copy and leader waits, the read of an age raise and the keeper's raise;
   - `$JS.API.STREAM.CREATE.KV_envoy_listener`: the create of an absent bucket;
@@ -6159,12 +6306,11 @@ the host, holds the whole grant above, host sessions included, since sessions ru
 that already reads the host's seed. This repository's listener and a session, connected as one
 user holding `HostPermissions`, and connected as a user holding `ListenerPermissions` beside a
 credential-free session user holding `SessionPermissions`, are checked against real nats-server
-2.10 and 2.15.1 servers, the session user's refusal of the stream's stored-message get included,
-as are a
-session consumer the listener's user creates, pulls, acks, restarts and deletes, both of its role
-lane queue groups, and the session user's refusal of a consumer create, in
-`core/permissions_live_test.go` under the `natslive` tag; "Changing the module", below, gives the
-command that runs it.
+servers, the plain 2.15.1 image and the hub's 2.15.3 one (`internal/testnats.Images`), the
+session user's refusal of the stream's stored-message get included, as are a session consumer the
+listener's user creates, pulls, acks, restarts and deletes, both of its role lane queue groups,
+and the session user's refusal of a consumer create, in `core/permissions_live_test.go` under the
+`natslive` tag; "Changing the module", below, gives the command that runs it.
 
 `ListenerHostPermissions(machineID)` is the grant of a listener's own NATS user, one no session
 shares: `ListenerPermissions(machineID)`, the session consumers' calls
@@ -6245,13 +6391,15 @@ bucket, so it can change no stream's subjects, limits or republish:
 It holds no subject of the Legion task bucket, as `ListenerPermissions` holds none.
 
 An edge listener reads the stream and its start ends, naming the stream, on a server that has
-none. It finds each bucket it opens: the interest, role, session and DPoP-proof buckets end its
-start, naming the refused create or raise, when the server lacks one or holds it at fewer copies
-than `ENVOY_NATS_REPLICAS`. The Legion agent bucket's open logs one ERROR and is retried in the
-background, and so is the known-session bucket's, which raises no bucket it finds with fewer
-copies. Every listener on this build that is not an edge listener creates the DPoP-proof bucket
-`envoy_dpop_proofs` at its start, whether or not it takes broker tokens, so a full listener on
-this build starts before an edge listener does. It subscribes its own machine's inbox prefix
+none. It finds each bucket it opens: when the server lacks the interest, role, session or
+DPoP-proof bucket, or holds it at fewer copies than `ENVOY_NATS_REPLICAS`, its start stays up and
+tries the open again by the listener's start rule (`cmd/listener/README.md`, "Start"), logging at
+each try an ERROR that names the refused create or raise, so it waits for the bucket. The Legion
+agent bucket's open logs one ERROR and is retried in the background, and so is the known-session
+bucket's, which raises no bucket it finds with fewer copies. Every listener on this build that is
+not an edge listener creates the DPoP-proof bucket `envoy_dpop_proofs` at its start, whether or
+not it takes broker tokens, so an edge listener started before any full listener on this build
+waits for one. It subscribes its own machine's inbox prefix
 `_INBOX_envoy_edge_<machine id>.>` in place of `_INBOX.>`, so one edge machine is delivered no
 other machine's replies, every session's relay subject `notifications.envoy.deliver.*`, its own
 machine's relay receipts `notifications.envoy.relayreply.<machine id>.>`, the machine id in both
@@ -6460,7 +6608,7 @@ that durable on any filter, so it can read any retained notification; and, since
 push consumer's deliver subject against a grant, a consumer it creates can deliver any payload onto
 a session's frames. Its `_INBOX.>` subscription, the base grant's, receives every reply any
 client on the server gets, other listeners' durable push deliveries included. The real
-`envoy-dispatch` runs under that grant against nats-server 2.10 and 2.15.1 in
+`envoy-dispatch` runs under that grant against those same nats-server 2.15.1 servers in
 `core/dispatch_permissions_live_test.go`, which also checks Dispatch's own user is refused a
 publish to a session's frames.
 

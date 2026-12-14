@@ -27,7 +27,7 @@ const varies = "(varies)"
 // …), with the type of the body it answers when that body carries more than code and error. The
 // NATS writer hold's routes answer every refusal through writeHoldRefusal, whose body names its
 // code in error, as the operator's client reads it.
-var refusalWriters = map[string]string{"writeError": "", "writePageRefusal": "pageRefusal", "writeHoldRefusal": "holdRefusal"}
+var refusalWriters = map[string]string{"writeError": "", "writePageRefusal": "pageRefusal", "writeHoldRefusal": "holdRefusal", "writeLifetimeRefusal": "lifetimeRefusal", "writeSuccessorRefusal": "successorRefusal"}
 
 // pageAnswerers is each method of another of the broker's packages that answers a request the
 // API package is serving, with the directory of the package declaring it. A table is needed

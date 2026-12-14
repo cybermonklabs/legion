@@ -54,7 +54,8 @@ type runAt struct {
 // move of the table names for the run it leaves, and the trees whose linger it closed. unrested is
 // each ancestor a root stopped resting on in the fact (restEnded), which writes no record of the
 // ancestor's tree. settled says the fact's runs are settled already: an engine and the admission
-// that holds it share one fact.
+// that holds it share one fact. entered is the phase entry the fact keeps for each issue whose
+// phase one of its writes changed, by the issue's key (keepEntered), nil until it keeps one.
 type factRuns struct {
 	ends          map[runAt]StepEnd
 	closed        map[string]bool
@@ -62,6 +63,7 @@ type factRuns struct {
 	settled       bool
 	owesSlot      bool
 	parentChanged bool
+	entered       map[string]*enteredEntry
 }
 
 // factRunsKey is the context key of a fact's factRuns.
@@ -208,14 +210,15 @@ func (e *Engine) handOnAgents(ctx context.Context, tx pgx.Tx, keys []string) err
 // starts through Engine.start, the start of every step, which ends its wait where it waited longest
 // for its agent (waitForAgent) and starts it under that agent's claim, raising the entry and
 // telling the task the start that waited kept on its task's row (record.PlanTask.WaitedStart):
-// a move back's report, reason and mark, a move forward's report of the step before, a return's
-// task as written, with the phase the move left. Only a step waits for its agent, so the role it
-// reads is the role of a step place, never the architect's at admitted. It clears no handoff: the
-// caller whose start left the step waiting cleared the role's row where the task stands
-// (clearHandoff) just before that start, which this start makes again. The row this start raises
-// holds what was written on it during the wait: a person's decision of the round, which stands,
-// and no review-App review, which decides nothing for a step that waits for its agent
-// (earlierRound).
+// a move back's report, reason and mark, a move forward's report of the step before (only the
+// commit of a deployment step whose verdict and summary the standing names, which this start reads
+// again: deploymentReportInStanding), a return's task as written, with the phase the move left.
+// Only a step waits for its agent, so the role it reads is the role of a step place, never the
+// architect's at admitted. It clears no handoff: the caller whose start left the step waiting
+// cleared the role's row where the task stands (clearHandoff) just before that start, which this
+// start makes again. The row this start raises holds what was written on it during the wait: a
+// person's decision of the round, which stands, and no review-App review, which decides nothing
+// for a step that waits for its agent (earlierRound).
 func (e *Engine) handOn(ctx context.Context, tx pgx.Tx, key, id string) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -329,6 +332,32 @@ func (e *Engine) restEnded(ctx context.Context, ancestor string) {
 	if runs, ok := ctx.Value(factRunsKey{}).(*factRuns); ok && !slices.Contains(runs.unrested, ancestor) {
 		runs.unrested = append(runs.unrested, ancestor)
 	}
+}
+
+// keepEntered keeps entered as the phase entry of the write of issue in this fact that changed
+// its phase, which that write's PhaseEntryConflictLine reads once the fact commits and the start
+// of the role that works the phase entered fills in (enteredOf, enter). A later such write of
+// issue in the fact replaces it. A transaction no fact opened keeps nothing, so its line names no
+// entry, as a line does where no start follows its write.
+func keepEntered(ctx context.Context, issue string, entered *enteredEntry) {
+	runs, ok := ctx.Value(factRunsKey{}).(*factRuns)
+	if !ok {
+		return
+	}
+	if runs.entered == nil {
+		runs.entered = map[string]*enteredEntry{}
+	}
+	runs.entered[issue] = entered
+}
+
+// enteredOf is the phase entry this fact keeps for issue's last write that changed its phase
+// (keepEntered), and nil where it keeps none, as a transaction no fact opened does.
+func enteredOf(ctx context.Context, issue string) *enteredEntry {
+	runs, ok := ctx.Value(factRunsKey{}).(*factRuns)
+	if !ok {
+		return nil
+	}
+	return runs.entered[issue]
 }
 
 // settleStart ends, before a start of place on issue, each of the issue's runs that is over, the

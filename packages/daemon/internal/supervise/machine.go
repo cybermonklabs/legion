@@ -1458,14 +1458,16 @@ type Timeouts struct {
 
 // Deps is what a machine is built from.
 type Deps struct {
-	Runtime  runtime.Runtime
-	Conns    runtime.Conns
-	Store    Store
-	Specs    Specs
-	Clock    Clock
-	Log      *slog.Logger
-	Limits   Limits
-	Timeouts Timeouts
+	Runtime       runtime.Runtime
+	Conns         runtime.Conns
+	Store         Store
+	Specs         Specs
+	Clock         Clock
+	Log           *slog.Logger
+	Limits        Limits
+	Timeouts      Timeouts
+	WorkerEvent   func(context.Context, WorkerEvent) error
+	WorkerRelease string
 	// ControllerSessionMaxAge is `controller_session_max_age_hours`: the age, read from its id (a
 	// UUIDv7), past which the project controller's recorded session is forgotten by a relaunch the
 	// daemon makes, so that relaunch spawns a fresh agent (replaceAgedSession,
@@ -1519,6 +1521,12 @@ type Deps struct {
 	// no hello's key (helloKey). It reads the pod token the shim's hello carried, so it does
 	// nothing without Secrets.
 	Registrar Registrar
+	// ControllerOnlyExchange is the daemon's `controller_only_exchange` in effect: only the
+	// project controller's pod carries the exchange identity, so only the controller's claim
+	// registers its processes and pins a hello's key (Machine.registers). Every claim still
+	// releases its names (releaseSessions), since a registration an earlier daemon made without
+	// the setting may stand.
+	ControllerOnlyExchange bool
 	// Identity is the git identity a role's commits carry on issue: its App's bot, minted for the
 	// owner of the repository the issue works. A phase task hands it to the agent's working copy
 	// before the task (adopts). nil, for a daemon with no workflow or no GitHub Apps, adopts
@@ -1825,7 +1833,7 @@ type Deps struct {
 	// decision, once the claim write that records the run's count has landed or failed owed, and
 	// never for a write the store refused (tellOfProviderErrors), so it returns at once.
 	ProviderErrorRunReached func(c Claim, reason string)
-	// ClaimWriteRefused is told of each claim write the rule refuses (SortClaimWriteFailure,
+	// ClaimWriteRefused is told of each claim write the policy refuses (fault.ClaimWrite,
 	// refusedWrite), once for each refusal, with the claim as memory held it and the fields of
 	// RefusedWriteLine: the store, the server or the driver judged the row memory holds, which is
 	// a defect of the daemon or of its schema that a person has to read. Nil tells no one. It is
@@ -1859,7 +1867,7 @@ type Deps struct {
 	// internal/daemon's projectPause.stopped is the implementation, and it owns what the
 	// transaction writes beside the claim and in what order.
 	//
-	// Its error is read by the rule a plain write's is (SortClaimWriteFailure), and the store's
+	// Its error is read by the same policy as a plain write's (fault.ClaimWrite), and the store's
 	// own refusals of the stop's records carry the refusal type it reads (RowRefusedError,
 	// RulePauseStop). A failure the rule owes leaves the stop owed on the machine
 	// (owedClaimWrite.stops), and every later claim write comes back here with that same stop
@@ -1960,7 +1968,7 @@ func (d Deps) check() error {
 // the BEGIN (5.0 s before this retry), and at most two tries of 37 s. A dial, a queue wait or a
 // BEGIN the bound cut is owed at once.
 // The write a second cut leaves is not lost: a bare context deadline is a write the server never
-// answered, which the rule owes (SortClaimWriteFailure), so the claim write is marked and made
+// answered, which the policy owes (fault.ClaimWrite), so the claim write is marked and made
 // again at the claim's next decision (claimWriteFailed, repair).
 //
 // It counts the write and not the wait in the pool's queue (Deps.BoundWrite). Counted from before
@@ -2322,6 +2330,10 @@ type Machine struct {
 	// also marks that prompt's sending record answered, so fenceOutcome drops a later
 	// acknowledgement before acked and takeAck see it. It is memory only.
 	resulted string
+	// sends are the sends the worker lane recorded a prompt of last for this machine, newest last,
+	// with the session each went to and what Conn.Prompt answered it, which a later refusal of it
+	// reads (recordPromptRefused). It is memory only, and bounded (maxRecordedSends).
+	sends []recordedSend
 	// ranTask is the pending delivery's id when promptResulted last took a result as a turn that
 	// ran with no provider error — the task that result completed, under whichever id the task held
 	// then. resulted names the prompt, which can be an earlier prompt of the task whose wait for its
@@ -3119,6 +3131,19 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	if token := claimOf(ev); token != m.claim.Token {
 		return fmt.Errorf("supervise: %T for claim %s reached the machine of %s", ev, token, m.claim.Token)
 	}
+	// A refusal, and a result naming the send whose turn the agent ran, are facts of the worker lane
+	// whatever this decision makes of them, so they are recorded under their send before any step
+	// can end the decision: a read owed, a refused repair, a failed settle, or the fence
+	// (recordPromptRefused, recordPromptConfirmed). A result confirms its send even where a turn
+	// already confirmed the task, since only the result names which send ran.
+	switch fact := ev.(type) {
+	case StreamLateRefusal:
+		m.recordPromptRefused(ctx, fact)
+	case StreamPromptResult:
+		if fact.AgentInvoked {
+			m.recordPromptConfirmed(ctx, fact.DeliveryID, fact.SendID)
+		}
+	}
 	// While the read of the claim's row after a refused claim write is owed, nothing is decided over
 	// the memory that decision left: not the repair, not the settle, no row. A request is answered
 	// a wait there with nothing of it done, so its standing is judged only once the read has landed,
@@ -3162,7 +3187,7 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		}
 		m.identity = &heldIdentity{incarnation: m.claim.Locator.Incarnation, AgentSecretsIdentity: identity}
 		m.enrollmentSent = false
-		if m.deps.Registrar != nil {
+		if m.registers() {
 			m.pinHelloKey(m.claim.Locator.Incarnation, identity.Thumbprint)
 		}
 	}
@@ -3235,7 +3260,7 @@ var errOutsideRow = errors.New("outside the states its row names")
 // launch's own write leaves the claim stored queued at that generation, which ReleasedLaunch tells
 // apart.
 //
-// A release whose write the rule owes (SortClaimWriteFailure) stands, as every decision whose
+// A release whose write the policy owes (fault.ClaimWrite) stands, as every decision whose
 // write is owed stands: the claim stays queued in memory, the write is owed, and the call answers
 // true with no error, so its caller launches. The launch's own write makes the owed one good, or is
 // owed with it, and the repair at the head of the launch's decision makes it first. A release the
@@ -3269,7 +3294,7 @@ func (m *Machine) ReleaseUncertainLaunch(ctx context.Context) (bool, error) {
 		return false, writesHeldUntil(until)
 	}
 	m.claim.State = StateQueued
-	if err := m.persist(ctx); err != nil && SortClaimWriteFailure(err) == WriteRefused {
+	if err := m.persist(ctx); err != nil && writeFailureOf(err) == WriteRefused {
 		m.claim.State = StateLaunchUncertain
 		return false, err
 	}
@@ -3377,7 +3402,7 @@ const (
 //     UpdateAskDelivered with the store's error: the row stays queued, its next attempt makes the
 //     owed write at its head (repair), finds the mark and publishes nothing, and it answers an
 //     error for as long as the write stays owed. A write the rule refuses is not owed
-//     (SortClaimWriteFailure): the section ends by building the machine again over the claim's
+//     (fault.ClaimWrite): the section ends by building the machine again over the claim's
 //     row read again (settleRefusal), which holds no mark, so the call answers UpdateAskDelivered
 //     with no error, the publish having happened, and the row ends. The machine keeps that the
 //     ask of round reached the role (Machine.askDelivered) across that rebuild, and a later ask of
@@ -3478,7 +3503,7 @@ func (m *Machine) markRound(ctx context.Context, round string, mark **time.Time)
 	}
 	at := m.deps.Clock.Now()
 	*mark = &at
-	if err := m.persist(ctx); err != nil && SortClaimWriteFailure(err) == WriteRefused {
+	if err := m.persist(ctx); err != nil && writeFailureOf(err) == WriteRefused {
 		*mark = nil
 		return false, err
 	}
@@ -5106,7 +5131,7 @@ func (m *Machine) writeTry(starting context.Context, l launchTry) (token string,
 // replaced one, and relaunches a row that names a launch no process carries (rebuild).
 func (m *Machine) tryUnwritten(starting context.Context, l launchTry, err error) error {
 	switch {
-	case SortClaimWriteFailure(err) == WriteRefused:
+	case writeFailureOf(err) == WriteRefused:
 		return err
 	case errors.Is(err, errWritesWait):
 		if m.previous != nil {
@@ -5661,6 +5686,13 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	spec, err := m.deps.Specs.SpawnSpec(ctx, building)
 	if err != nil {
 		return runtime.SpawnSpec{}, fmt.Errorf("build the launch of %s: %w", m.claim.Token, err)
+	}
+	if m.deps.WorkerEvent != nil {
+		m.claim.SessionRun.WorkerModel = spec.Model
+		if runtime.Of(spec.Backend) == runtime.BackendOmp {
+			m.claim.SessionRun.WorkerModel = spec.OhMyPiModel()
+		}
+		m.claim.SessionRun.WorkerRelease = m.deps.WorkerRelease
 	}
 	spec.Claim, spec.Project, spec.Tree, spec.Issue, spec.Role = m.claim.Token, m.claim.Project, m.claim.Tree, m.claim.Issue, m.claim.Role
 	spec.Generation, spec.BootToken = m.claim.Generation, token
@@ -7455,7 +7487,7 @@ func (m *Machine) forgetSend() {
 // bounded. A second cut is owed as every write the database did not take is (claimWriteFailed,
 // repair). Any other failure is answered at once and is not made
 // again here. What a failure is, owed or refused, is read by the caller of each write, where what
-// the decision does with it is known (SortClaimWriteFailure, sortWriteFailure): write itself reads
+// the decision does with it is known (writeFailureOf, sortWriteFailure): write itself reads
 // no rule.
 //
 // A decision in which the store has refused a claim write makes no other write: while the refusal
@@ -7570,7 +7602,7 @@ func (m *Machine) putClaim(ctx context.Context) error {
 // read, since the decision ends by building the machine again over the claim's row
 // (settleRefusal). A write that landed or is owed publishes what memory holds.
 func (m *Machine) publishAnswered(err error) {
-	if err == nil || SortClaimWriteFailure(err) != WriteRefused {
+	if err == nil || writeFailureOf(err) != WriteRefused {
 		m.publish()
 	}
 }

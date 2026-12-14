@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -429,6 +430,25 @@ func (e *Engine) logOnCommit(ctx context.Context, msg string, args ...any) {
 	store.OnCommit(ctx, func() { e.log.Info(msg, args...) })
 }
 
+// logOnCommitAt is logOnCommit for a line that carries the moment of its commit
+// (store.OnCommitAt): every line of one commit written this way is stamped with one time, so a
+// reader joins a move's line and the phase-entry line of the same commit (PhaseEntryConflictLine)
+// by it.
+func (e *Engine) logOnCommitAt(ctx context.Context, msg string, args ...any) {
+	store.OnCommitAt(ctx, func(at time.Time) { e.infoAt(at, msg, args) })
+}
+
+// infoAt writes one Info record of msg with args stamped at, through the engine's handler, as
+// slog.Logger.Info writes one stamped with the time of its call.
+func (e *Engine) infoAt(at time.Time, msg string, args []any) {
+	if !e.log.Enabled(context.Background(), slog.LevelInfo) {
+		return
+	}
+	r := slog.NewRecord(at, slog.LevelInfo, msg, 0)
+	r.Add(args...)
+	_ = e.log.Handler().Handle(context.Background(), r)
+}
+
 // warnOnCommit is logOnCommit at Warn, for a committed fact that stalls a round and tells nobody
 // else: a log monitor keys on it where an Info line would drown.
 func (e *Engine) warnOnCommit(ctx context.Context, msg string, args ...any) {
@@ -713,11 +733,12 @@ type completionStartKey struct{}
 // at the standing at, which the start reads itself (standingPart): the task begun holds as written
 // (record.WaitedStart.StartTask), the task the return out of awaiting_children hands its start,
 // and else the task composed from where the work stands, begun's report, the report of the step
-// before and the task's pull request as the move read them (startReport), and begun's reason, the
-// move's own (taskReported). A start whose step waits for its agent keeps begun whole on its
-// task's row, and the start after the wait is that start again, so a move back keeps its report,
-// its reason and its mark through the wait, a move forward the report of the step before, and a
-// return from children its task.
+// before and the task's pull request as the move read them (startReport, which keeps only the
+// commit of a deployment step whose verdict and summary at names: deploymentReportInStanding),
+// and begun's reason, the move's own (taskReported). A start whose step waits for its agent keeps
+// begun whole on its task's row, and the start after the wait is that start again, so a move back
+// keeps its report, its reason and its mark through the wait, a move forward the report of the step
+// before, and a return from children its task.
 func startTaskOf(begun record.WaitedStart, issue record.Issue, at Standing) string {
 	if begun.StartTask != "" {
 		return begun.StartTask
@@ -1788,6 +1809,13 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	if !worker {
 		return row.Entry, row.EntryTask, nil
 	}
+	// The first entry of the entered phase's role raised after a write that changed the issue's
+	// phase is the one that write's line names (logPhaseEntry, enteredEntry), which the fact keeps
+	// (enteredOf); a later start leaves it, and nothing decides on it. The line names the time as
+	// the store holds it, which keeps a timestamptz to the microsecond.
+	if kept := enteredOf(ctx, issue.Key); kept != nil && kept.role == role && kept.entry == 0 {
+		kept.entry, kept.raisedAt = row.Entry, row.EntryRaisedAt.Truncate(time.Microsecond)
+	}
 	// A phase worker's entry that moves the step's worker to a different claim republishes the
 	// issue's role holders, so Dispatch's fold, which picks the holder by works_step, reaches the
 	// claim that now works the step: the publication putClaim queues on a role holder's change
@@ -1998,14 +2026,32 @@ func taskReported(issue record.Issue, at Standing, report, reason string) string
 	return text + at.owners
 }
 
+// deploymentReportInStanding says whether the standing of the start of issue, the copy scoped to its
+// task after the move (TaskScope.issue), already names handoff's report: handoff is of a step of that
+// task, and the task's own running step at issue's phase stands after it, so reportsBefore names it. A
+// return to an earlier step, a step of another task, an unscoped issue and a row of no step answer
+// false, and startReport names the report itself.
+func deploymentReportInStanding(issue record.Issue, handoff record.PhaseRow) bool {
+	if handoff.StepTask == "" || handoff.StepTask != issue.ViewTask || handoff.StepPlace <= 0 {
+		return false
+	}
+	for _, step := range issue.Running {
+		if step.Task == handoff.StepTask && step.Phase == issue.Phase &&
+			step.Place.Kind == record.PlaceStep && step.Place.Position > handoff.StepPlace {
+			return true
+		}
+	}
+	return false
+}
+
 // startReport is what a start of a step of issue tells between where the work stands and its reason
 // (task): the report of the step before it that handoff is the row of (Handoff:, Handoff commit:,
-// the tester's verdict or the report of a step of the deployment's), then pr, the task's pull
-// request, named as owner/name#number (pullRequestPart), with what a retro and a merge read of it,
-// each sentence after a space. It reads issue's key, phase, project and tree and no standing, so the
-// start of a step that waits for its agent keeps it as written (Engine.start), and the start after
-// the wait tells it in its place. Its one error is the root architect's topic a retro's findings
-// name (rootArchitectTopic).
+// the tester's verdict or a deployment step's report where reportsBefore does not already name
+// it), then pr, the task's pull request, named as owner/name#number (pullRequestPart), with what
+// a retro and a merge read of it, each sentence after a space. The scoped issue's running steps
+// say which report the standing includes. A start that waits for its agent keeps this text as
+// written (Engine.start), and the start after the wait tells it in its place. Its one error is
+// the root architect's topic a retro's findings name (rootArchitectTopic).
 func startReport(issue record.Issue, handoff record.PhaseRow, pr *record.PullRequest) (string, error) {
 	var text string
 	if handoff.HandoffRecord != "" {
@@ -2021,9 +2067,8 @@ func startReport(issue record.Issue, handoff record.PhaseRow, pr *record.PullReq
 	switch {
 	case handoff.Verdict == "":
 	case claim.IsDeploymentRole(handoff.Role):
-		text += fmt.Sprintf(" Step %d (%s) %s: %s.", handoff.StepPlace, handoff.Role, reportedLabel, handoff.Verdict)
-		if summary := strings.TrimSpace(handoff.Summary); summary != "" {
-			text += " " + sentence(summary)
+		if !deploymentReportInStanding(issue, handoff) {
+			text += deploymentStepReport(handoff.StepPlace, string(handoff.Role), handoff.Verdict, handoff.Summary)
 		}
 	default:
 		text += " " + testerVerdictLabel + ": " + handoff.Verdict + "."
@@ -2054,6 +2099,17 @@ func sentence(s string) string {
 		return s
 	}
 	return s + "."
+}
+
+// deploymentStepReport is the report of a step of a role the deployment defines, which writes no
+// handoff record: ` Step <place> (<step>) reported: <verdict>.`, then its summary as a sentence where
+// it has one. The standing (reportsBefore) and a start's report (startReport) both write it.
+func deploymentStepReport(place int, step, verdict, summary string) string {
+	text := fmt.Sprintf(" Step %d (%s) %s: %s.", place, step, reportedLabel, verdict)
+	if summary = strings.TrimSpace(summary); summary != "" {
+		text += " " + sentence(summary)
+	}
+	return text
 }
 
 // taskOpening is how every task of a phase worker opens (task, resumeText): the working copy line

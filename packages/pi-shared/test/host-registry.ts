@@ -1,9 +1,11 @@
 /**
- * Test double for the host's `AgentRegistry` (`@oh-my-pi/pi-coding-agent`), shared by every
- * plugin's suites. `bun test` runs the suites in one process, and a module evaluated
- * under one suite's `mock.module` keeps that binding for the rest of the run, so every suite's
- * mock of the host package spreads this in and the roster itself lives on `globalThis`: whichever
- * mock won, the subagent check (`registeredSubagent`) reads the roster the running test filled.
+ * Test double for the host's agent registry module
+ * (`@oh-my-pi/pi-coding-agent/registry/agent-registry`), shared by every plugin's suites.
+ * `@legion/pi-shared/subagent-session` imports that module once, as it loads, and `bun test` runs
+ * a package's files in one process, where it loads once for all of them. So every suite that loads
+ * it mocks the registry module with this object first, and the roster itself lives on
+ * `globalThis`: whichever suite loaded it, the roster reads (`hostAgentRoster`) find what the
+ * running test filled.
  */
 
 /** A file command or prompt template as the host's `AgentSession` getters list it. */

@@ -117,7 +117,7 @@ func forcedSelection(t *testing.T, conn *natsgo.Conn, sessionID string) (current
 // sorted, as the listener's sweep lists them (SessionConsumerSets).
 func forcedSessionNames(t *testing.T, consumers *SessionConsumers, sessionID string) []string {
 	t.Helper()
-	sets, err := consumers.SessionConsumerSets(context.Background())
+	sets, _, err := consumers.SessionConsumerSets(context.Background())
 	if err != nil {
 		t.Fatalf("list the session consumers: %v", err)
 	}

@@ -4,13 +4,13 @@ import { type ReactNode, useEffect } from "react";
 import { api } from "../../api/client";
 import { artifactAtAddress } from "../../api/issue-cache";
 import type { Artifact } from "../../api/types";
+import { exactTimeLabel } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import { card, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { dropPendingEdits, lastReadDeleteCount } from "../doc/connection";
 import { AgentName } from "../refs/AgentName";
 import { POST_MARK_WORDS, postDeletion } from "../refs/post-marks";
-import { exactTimeLabel } from "../refs/Timestamp";
 import { RestoreDocument } from "./DocumentWayBack";
 
 /** Who holds the deleted document a route names: an issue or a project. */

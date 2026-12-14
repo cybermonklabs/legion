@@ -58,6 +58,30 @@ Change the source and regenerate; never edit these by hand.
 - `scripts/adopt-api-layout.sh` removes the generated aggregates and TypeScript modules
   from a merge of main into an older branch, with git or jj.
 
+## Legion worker events
+
+The daemon publishes worker events on `notifications.legion.<token>.worker`.
+The payload names the project, daemon run, event time and an array of events.
+Launches name the issue, role, session, requested model selector and daemon release.
+The role is any role of the step grammar (`legionStepRole`): one of Legion's own, one the deployment defines, or one the issue's plan defines.
+The model selector is the one the daemon asked for, not the model that answered: a role the deployment or the plan defines runs the model its definition names, and one of Legion's own, which names none of its own, runs its settings' `default` model role, which an Oh My Pi launch names as `@default` and a Claude-backend launch as the empty selector.
+A pod launch also names its worker image; a tmux launch, and a pod launch whose image the daemon could not read, has none.
+Resumed launches name the session resumed.
+Each prompt records the decision to send and the reason the daemon sends it, which every prompt names.
+One delivery can be sent more than once, after a restart or a lost transport, so a prompt's events name both its delivery and its send, the stream request id of that send, and a reader pairs them by the send, never by the delivery alone or by their order.
+A prompt result records `sent`, `refused`, `timeout` (no answer before the wait ended), `closed` (the connection closed after the frame was written), or another send error.
+`sent` means the worker side accepted the send; its own frame need not have reached the worker. The shim can answer a held send with an earlier send's acknowledgement, or answer a retry from its record.
+A `prompt_confirmed` names the exact send whose request id the worker's result says ran a turn. For a send this daemon remembers, it records confirmation when the frame was written but unanswered (`timeout` or `closed`), unless already confirmed or refused; for a send it no longer remembers, it records confirmation regardless of its earlier result.
+A worker's refusal after acceptance, or of a written but unanswered send, records `prompt_refused` under that send, including a refusal replayed from the shim's backlog.
+A replay of an answer to a known send answered otherwise records no `prompt_refused`; a refusal of a send this daemon does not remember is recorded as that send's `prompt_result` `refused`.
+A send's reading is order-free. Any refusal or result error other than `timeout` or `closed` means not delivered. Otherwise a `sent` result or `prompt_confirmed` means delivered. Otherwise, with no result or only `timeout` and `closed`, it is unknown.
+Measures count delivered deliveries, not sends: the shim can acknowledge multiple sends for a single delivery.
+A delivery was delivered when one of its sends was.
+Releases name the pod, and ends name the session.
+An empty pod name means the runtime could not read its identity.
+Each message's `dedupe_key` is its outbox key, `legion-outbox:<row id>`, and the listener stores it under a `Nats-Msg-Id` made of that key, the subject and a hash of the message's content.
+The daemon composes each outbox row's message once and publishes those same bytes on every try, so a republish of one row after a crash or a lost answer is stored once within the stream's duplicate window, and a different message under the same key is stored as its own.
+
 ## GitHub Topic Hierarchy
 
 The GitHub receiver publishes per-resource topics. Consumers subscribe at the

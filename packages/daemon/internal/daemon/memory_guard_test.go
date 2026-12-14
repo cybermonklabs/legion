@@ -120,8 +120,10 @@ func TestMemoryGuardAKillReportedTwiceIsOneNoteOnTheReportingRolesTopic(t *testi
 	}
 
 	publisher := &outboxPublisher{}
-	runner := &outbox{log: quietLogger(), notices: publisher}
-	if err := runner.execute(ctx, rows[0]); err != nil {
+	runner := &outbox{log: quietLogger(), pool: pool, records: record.NewStore(), notices: publisher}
+	row := rows[0]
+	row.LeaseToken = leaseOutboxRow(t, pool, row.ID)
+	if err := runner.execute(ctx, row); err != nil {
 		t.Fatalf("run the note's row: %v", err)
 	}
 	const topic = "notifications.role.legion-legion-legion-209-tester"
@@ -237,8 +239,10 @@ func TestMemoryGuardAKernelKillReachesIntakeWithItsCauseUnderTheSameEventID(t *t
 		t.Fatalf("the outbox holds %d role messages of %s, want the one note of the one kill", len(rows), memoryGuardIssue)
 	}
 	publisher := &outboxPublisher{}
-	runner := &outbox{log: quietLogger(), notices: publisher}
-	if err := runner.execute(ctx, rows[0]); err != nil {
+	runner := &outbox{log: quietLogger(), pool: pool, records: record.NewStore(), notices: publisher}
+	row := rows[0]
+	row.LeaseToken = leaseOutboxRow(t, pool, row.ID)
+	if err := runner.execute(ctx, row); err != nil {
 		t.Fatalf("run the note's row: %v", err)
 	}
 	message := publisher.publishes()[0].message

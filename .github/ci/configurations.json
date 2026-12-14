@@ -1442,6 +1442,7 @@
             "//packages/envoy/internal/oidc:oidc_test",
             "//packages/envoy/internal/dispatch/delivery/...",
             "//packages/envoy/internal/dispatch/store/...",
+            "//packages/envoy/rolegeneration/...",
             "-//packages/envoy/internal/dispatch/store:all",
             "-//packages/envoy/internal/dispatch/delivery:delivery_alone_test",
             "-//packages/envoy/internal/dispatch/store/storetest:storetest_alone_test"
@@ -1766,6 +1767,30 @@
             "//.github/ci/jobs:lint_go_notices_steps",
             "//.github/ci/jobs:lint_release_paths_steps",
             "//.github/ci/jobs:lint_boundary_steps"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "listener-multiprocess",
+      "architecture": "x86-64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": ["--config=multiprocess", "--test_timeout=1200"],
+      "tag": "multiprocess",
+      "executor": {
+        "workflow": ".github/workflows/ci-job-broker-multiprocess.yaml",
+        "job": "listener-multiprocess",
+        "matrix": [{}],
+        "deadline_minutes": 30,
+        "runner": "ubuntu-24.04"
+      },
+      "pattern_sets": [
+        {
+          "from": "listener-multiprocess/listener-multiprocess",
+          "patterns": [
+            "//packages/envoy/cmd/listener:listener_test",
+            "//.github/ci/jobs:listener-multiprocess_steps"
           ]
         }
       ]

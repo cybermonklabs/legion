@@ -161,7 +161,7 @@ func serveFirstSourcePullWith(t *testing.T, fake *fakeGitHub, number int, pull *
 // reaches every test that stores one.
 func storeFirstSourceDelivery(t *testing.T, ctx context.Context, pool *store.Pool, number int, pull firstSourcePull, issue *string) {
 	t.Helper()
-	inputs := NewAttributor().attributionInputsFrom(attributionFacts{
+	inputs := attributionInputsFrom(attributionFacts{
 		Repo: "acme/gadgets", URL: firstSourceURL(number), Title: pull.title, Body: pull.body, HeadRef: pull.branch,
 		CommitMessages: pull.commits,
 	})
@@ -214,7 +214,7 @@ func attributeEachWay(t *testing.T, ctx context.Context, pool *store.Pool, numbe
 
 	fake := newFakeGitHub(t)
 	commitReads := serveFirstSourcePull(t, fake, number, &pull)
-	if err := NewAttributor().RefreshPullRequestHead(ctx, pool, fake.newTestClient(), nil, "acme/gadgets", number, time.Now()); err != nil {
+	if err := NewAttributor().RefreshPullRequestHead(ctx, pool, fake.newTestClient(), nil, nil, "acme/gadgets", number, time.Now()); err != nil {
 		t.Fatalf("refresh #%d: %v", number, err)
 	}
 	head := readHead(t, ctx, pool, "acme/gadgets", number)
@@ -523,7 +523,7 @@ func TestATruncatedEnvelopeBodyLeavesTheAttributionToTheReconcile(t *testing.T) 
 			client := fake.newTestClient()
 			credited := ""
 			if tc.earlier != "" {
-				if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, "acme/gadgets", tc.number, time.Now()); err != nil {
+				if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/gadgets", tc.number, time.Now()); err != nil {
 					t.Fatalf("read #%d before its edit: %v", tc.number, err)
 				}
 				credited = issues.bystander
@@ -729,7 +729,7 @@ func TestARefreshWhoseCommitReadIsRefusedIsNotReadAgainAtEveryPass(t *testing.T)
 				return true
 			})
 			attributor := NewAttributor().WithMergeWindow([]string{"acme/gadgets"})
-			if err := attributor.RefreshPullRequestHead(ctx, pool, fake.newTestClient(), events.NewBroker(), "acme/gadgets", tc.number, time.Now()); err != nil {
+			if err := attributor.RefreshPullRequestHead(ctx, pool, fake.newTestClient(), events.NewBroker(), nil, "acme/gadgets", tc.number, time.Now()); err != nil {
 				t.Fatalf("refresh #%d: %v", tc.number, err)
 			}
 			got := readHead(t, ctx, pool, "acme/gadgets", tc.number)
@@ -841,7 +841,7 @@ func TestARefreshWhoseCommitReadGitHubFailsToAnswerIsReadAgainOnALaterPass(t *te
 				t.Fatalf("#%d under rule %d is not offered before any refresh, want it offered by the rule arm", number, AttributionRuleVersion-1)
 			}
 
-			if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, broker, "acme/gadgets", number, time.Now()); err != nil {
+			if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, broker, nil, "acme/gadgets", number, time.Now()); err != nil {
 				t.Fatalf("the refresh whose commit read GitHub failed to answer with %s: %v", tc.name, err)
 			}
 			if got := reads.Load(); got < 1 {
@@ -862,7 +862,7 @@ func TestARefreshWhoseCommitReadGitHubFailsToAnswerIsReadAgainOnALaterPass(t *te
 			}
 
 			failing.Store(false)
-			if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, broker, "acme/gadgets", number, time.Now()); err != nil {
+			if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, broker, nil, "acme/gadgets", number, time.Now()); err != nil {
 				t.Fatalf("the refresh after GitHub answers: %v", err)
 			}
 			head := readHead(t, ctx, pool, "acme/gadgets", number)

@@ -18,6 +18,9 @@ import { ToolInputError } from "./tool-input-errors";
 
 // What this module has always offered its callers, from the modules the command dispatcher is
 // split into: the handlers are reached through the table alone, so none of them imports this one.
+// Code an Oh My Pi plugin bundles imports each of these from the module that defines it instead:
+// this module imports the command table, whose entries are calls the bundler cannot prove free of
+// effects, so an import of this one puts every command's handler in the bundle.
 export { adviceMemory, resetAdviceMemory } from "./dispatch-commands/advice";
 export type {
   CheckedCall,

@@ -57,6 +57,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [controller-sweep-kind.sh](docs/controller-sweep-kind.md)
 
+## [controller-exchange.sh](docs/controller-exchange.md)
+
 ## [share-volumes-kind.sh](docs/share-volumes-kind.md)
 
 ## [shared-clone-kind.sh](docs/shared-clone-kind.md)
@@ -70,6 +72,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ### [issue-pod-start-small-kind.sh](docs/issue-pod-start-small-kind.md#issue-pod-start-small-kindsh)
 
 ## [role-profile-kind.sh](docs/role-profile-kind.md)
+
+## [claude-plugin-layout-kind.sh](docs/claude-plugin-layout-kind.md)
 
 ## [automatic-upgrade-kind.sh](docs/automatic-upgrade-kind.md)
 
@@ -100,6 +104,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [dispatch-github-verified.sh](docs/dispatch-github-verified.md)
 
 ## [verification-results.sh](docs/verification-results.md)
+
+## [results-many-heads.sh](docs/results-many-heads.md)
 
 ## [typed-block-parity.sh](docs/typed-block-parity.md)
 
@@ -138,6 +144,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [busy-relaunch-delivery.sh](docs/busy-relaunch-delivery.md)
 
 ## [live-rig-smoke.sh](docs/live-rig-smoke.md)
+
+## [live-rig-cleanup-order.sh](docs/live-rig-cleanup-order.md)
 
 ## [message-refused-rig.sh](docs/message-refused-rig.md)
 
@@ -200,6 +208,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [review-head-relaunch.sh](docs/review-head-relaunch.md)
 
 ## [owner-steps.sh](docs/owner-steps.md)
+
+## [phase-entry-holds.sh](docs/phase-entry-holds.md)
 
 ## [look-names-its-check.sh](docs/look-names-its-check.md)
 
@@ -332,6 +342,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [lib/h2-settings.ts](docs/lib/h2-settings.md)
 
 ## [lib/dispatch-live-events.ts](docs/lib/dispatch-live-events.md)
+
+## [lib/dispatch-results-rig.ts](docs/lib/dispatch-results-rig.md)
 
 ## [lib/dispatch-keyed-comment.ts](docs/lib/dispatch-keyed-comment.md)
 

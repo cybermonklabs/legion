@@ -3,16 +3,17 @@
 // /v1/messages/publish, POST /v1/interests/unsubscribe, the PUT routes of /v1/legion/agents and PUT
 // /v1/legion/projects/<legion_project>, the answers of those and of GET /v1/sessions, GET
 // /v1/registry/<session_id>, GET /v1/interests/, GET /v1/roles/<role>, the GET routes of
-// /v1/legion/agents and DELETE /v1/sessions/<session_id>, GET /healthz's answer, the hand-off the
-// listener publishes for a stopped Legion agent's daemon (LegionHandoff) and the subject it
-// publishes it on (LegionHandoffSubject), and the envelope and the states they carry. The
-// listener (cmd/listener) writes and reads these types, and so does each of its Go clients: the
-// broker's wake (internal/cipher/wake), Dispatch's client (internal/dispatch/envoy), the load-test
-// harness's listener client (loadtest/listenerclient), the refill rig
-// (internal/testnats/cmd/refillrig), and the Legion daemon's publisher, controller probe and agent
-// registry writer, which are another module and so need this package public. LegionHandoff is not
-// an HTTP body: the listener publishes it on the bus for a prospective daemon hand-off reader;
-// no daemon opens that reader yet.
+// /v1/legion/agents and DELETE /v1/sessions/<session_id>, the refusals those routes share (the
+// starting 503 and the sender limit's 429 among them), GET /healthz's readiness answer, the
+// subscribe answer's uncaptured-topic warning, the hand-off the listener publishes for a stopped
+// Legion agent's daemon (LegionHandoff) and the subject it publishes it on (LegionHandoffSubject),
+// and the envelope and the states they carry. The listener (cmd/listener) writes and reads these
+// types, and so does each of its Go clients: the broker's wake (internal/cipher/wake), Dispatch's
+// client (internal/dispatch/envoy), the load-test harness's listener client
+// (loadtest/listenerclient), the refill rig (internal/testnats/cmd/refillrig), and the Legion
+// daemon's publisher, controller probe and agent registry writer, which are another module and so
+// need this package public. LegionHandoff is not an HTTP body: the listener publishes it on the
+// bus for a prospective daemon hand-off reader; no daemon opens that reader yet.
 //
 // It imports the standard library and httpoutage, which imports nothing else (deps_test.go), so a
 // client links nothing of the server by reading its bodies, and clients_test.go holds each of those
@@ -116,6 +117,11 @@ type APIError struct {
 	Error    string   `json:"error"`
 	Expected []string `json:"expected,omitempty"`
 }
+
+// ServiceStarting is the error of the 503 APIError a listener pod answers while it starts: every
+// /v1 and webhook route until the pod serves them, and a broker access token's check until the pod
+// can introspect one. A caller sends the request again; a client classes it by its status alone.
+const ServiceStarting = "service starting"
 
 // SenderRateLimited is the 429 a send or a publish gets when the sending session's count on the
 // listener pod that took it is empty. Error is what the agent reads: each client shows a refusal's
@@ -497,11 +503,13 @@ type PublishResponse struct {
 	RecipientsConnected *int `json:"recipients_connected,omitempty"`
 	// Duplicate reports that the stream already held another request's copy of this message,
 	// under this one's message id, so it stored nothing new and the envelope comes from the copy it
-	// holds (the listener's publishHeld) as a send's does (SendResponse). Only a
-	// publish whose dedupe key names its event gets a message id
-	// (contracts.DedupeKeyNamesTheUpstreamEvent in the listener's module), so only such a repeat
-	// gets it: the shared transport's, under the idempotency_key it mints once per message, among
-	// them. A role send's 200 carries it for a forward the stream already held for its holder (the
+	// holds (the listener's publishHeld) as a send's does (SendResponse). A publish gets a message
+	// id only where its dedupe key names its event (contracts.DedupeKeyNamesTheUpstreamEvent in
+	// the listener's module) or begins with legion-outbox:, the Legion daemon's outbox key, whose
+	// message id carries the payload_summary and payload too (bus.MsgIDKey), so only such a repeat
+	// gets it: the shared transport's, under the idempotency_key it mints once per message, and
+	// the daemon's republish of a row with the same content, among them. A role send's 200 carries
+	// it for a forward the stream already held for its holder (the
 	// listener's roleSend.deliveredHeld), whatever the key's form, since every forward has a
 	// message id, and its 202 for a repeat whose kept copy is another request's (roleSend.kept).
 	// Beside Recipient it reports that the stream already held the hand-off of a role publish
@@ -1051,9 +1059,10 @@ func LegionHandoffSubject(project, session string) string {
 	return "notifications.legion." + project + ".agents." + session
 }
 
-// The values of Health.Status.
+// The values of Health.Status. A probe that takes any 200 keeps a healthy or degraded pod in
+// service and takes a starting, waiting, not_ready or unhealthy one out.
 const (
-	// HealthStarting: the pod does not serve yet.
+	// HealthStarting (503): the pod does not serve yet.
 	HealthStarting = "starting"
 	// HealthNotReady (503): the pod has not bound its durable because its selection state refuses
 	// every call.
@@ -1068,17 +1077,31 @@ const (
 	HealthWaiting = "waiting"
 )
 
-// Health is the body of every GET /healthz answer. Every answer carries Google and OIDC, which
-// report and never decide its status. A starting answer carries Status beside them alone; an
-// answer about one failed dependency carries Status and Error beside them, and only the fields
-// that name that dependency further (Bucket and Key, ConsumerNames and ConsumerNamesUnknown, or
-// MissingBuckets); a waiting answer carries Status, Error and MissingBuckets; a not_ready answer
-// carries Status, Error, Bucket, ConsumerNames, Reason and, where they apply, Key and Cutover;
-// every other answer carries the fields below that apply to it. The fields are declared in the
+// The values of Health.Role: every pod of a machine id serves /v1, the webhooks and the role
+// lane, and only the active one receives the machine's durable consumer.
+const (
+	// RoleActive is the pod that receives the durable: it holds the delivery lease and is
+	// subscribed, or it runs without a lease and receives.
+	RoleActive = "active"
+	// RoleStandby is every other pod, the lease's holder while it does not receive yet among them.
+	RoleStandby = "standby"
+)
+
+// Health is the body of every GET /healthz answer, the readiness answer of each listener pod of a
+// machine id. Every answer carries Google and OIDC, which report and never decide its status. A
+// 503 starting answer carries Status beside them alone; an answer about one failed dependency
+// carries Status and Error beside them, and only the fields that name that dependency further
+// (Bucket and Key, ConsumerNames and ConsumerNamesUnknown, or MissingBuckets); a 503 waiting
+// answer carries Status, Error and MissingBuckets; a 503 not_ready answer carries Status, Error,
+// Bucket, ConsumerNames, Reason and, where they apply, Key and Cutover; every other answer carries
+// the pod's Role and the fields below that apply to it. The fields are declared in the
 // alphabetical order of their JSON names; a new field keeps that order. A group of fields some
 // answers carry at their zero values is an embedded pointer, set on every answer that carries the
 // group.
 type Health struct {
+	// ActiveInstance is the instance the delivery lease names as its holder, on a standby's answer
+	// when the lease names one.
+	ActiveInstance string `json:"active_instance,omitempty"`
 	// Bucket names the selection bucket on a not_ready start answer or a stalled cutover marker
 	// read.
 	Bucket string `json:"bucket,omitempty"`
@@ -1094,7 +1117,7 @@ type Health struct {
 	// is not done, including an empty string when the sentinel carries no cutover marker yet.
 	Cutover *string `json:"cutover,omitempty"`
 	// Error names what made the answer waiting, degraded, unhealthy or not_ready; a degraded answer
-	// carries each report after the one before it.
+	// that carries the pod's role appends each report after the one before it.
 	Error string `json:"error,omitempty"`
 	// Google is whether the listener has read the discovery document of Google's issuer, which its
 	// Google identity tokens are checked against: false until it has, when it answers each of them
@@ -1103,29 +1126,38 @@ type Health struct {
 	// Key names the selection bucket's sentinel key on a not_ready start answer or a stalled
 	// cutover marker read.
 	Key string `json:"key,omitempty"`
+	// Lease says that the listener's NATS user may not use the listener state bucket, so it
+	// delivers without a lease.
+	Lease string `json:"lease,omitempty"`
 	// MissingBuckets lists the copied KV buckets the listener found missing. A required bucket
 	// holds a start; a running listener reports missing buckets while it continues to serve.
 	MissingBuckets []string `json:"missing_buckets,omitempty"`
-	// DurableLag is the durable consumer's lag, on the healthy answer and every degraded one that
-	// keeps its fields.
+	// DurableLag is the active pod's durable consumer lag, when its read answered.
 	*DurableLag
 	// OIDC is the same for the issuer of the ENVOY_OIDC_ISSUER pair, which the listener's projected
 	// service-account tokens are checked against: null on a listener that takes none.
 	OIDC *bool `json:"oidc"`
 	// Reason names why a fresh start's selection state is not_ready.
 	Reason string `json:"reason,omitempty"`
-	// RoleClaimRepair is the role claim copy's last whole read, on the healthy answer and every
-	// degraded one that keeps its fields.
+	// Receive is what a pod that holds the lease and does not receive yet waits for.
+	Receive string `json:"receive,omitempty"`
+	// ReceiveFailingMS is how long a pod that holds the lease, or runs without one, has failed to
+	// read, create, correct or subscribe to the durable.
+	ReceiveFailingMS *int64 `json:"receive_failing_ms,omitempty"`
+	// Role is RoleActive or RoleStandby.
+	Role string `json:"role,omitempty"`
+	// RoleClaimRepair is the role claim copy's last whole read, on every 200 answer that carries
+	// the pod's role.
 	RoleClaimRepair *RoleClaimRepair `json:"role_claim_repair,omitempty"`
-	// SessionCache is the session cache's state, on the healthy answer and every degraded one that
-	// keeps its fields.
+	// SessionCache is the session cache's state, on every answer that carries the pod's role but
+	// an active pod's unsubscribed one.
 	*SessionCache
 	// Status is one of the Health constants.
 	Status string `json:"status"`
 }
 
-// DurableLag is the durable consumer as its last info read gave it: the messages it has not
-// delivered and those it delivered and waits on an acknowledgement for.
+// DurableLag is the active pod's durable consumer as its last info read gave it: the messages it
+// has not delivered and those it delivered and waits on an acknowledgement for.
 type DurableLag struct {
 	NumAckPending int    `json:"num_ack_pending"`
 	NumPending    uint64 `json:"num_pending"`

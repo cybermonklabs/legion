@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useMemo, useState } from "react";
 
 import { api } from "../../api/client";
+import { Timestamp } from "../../components/list/age";
 import { ScrollingText } from "../../components/ScrollingText";
 import { HANDOFF_DATA_TEXT_LABEL } from "../../components/scroller-labels";
 import { textPrimaryOnSurface } from "../../theme/classes";
@@ -15,7 +16,6 @@ import {
 } from "../../theme/shell-classes";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
-import { Timestamp } from "../refs/Timestamp";
 import type { DwellRef } from "../shell/useDwell";
 import { AvatarTurn, TurnPin, UnreadMark } from "./ConversationCards";
 import { type Conversation, handoffFields } from "./conversation-model";

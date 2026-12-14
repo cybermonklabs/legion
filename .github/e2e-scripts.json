@@ -13,8 +13,10 @@
     "(empty where it takes none and keeps its work directory instead), and `timeout_minutes` the",
     "job's limit, measured from the script's header with headroom. A hosted row may carry",
     "`dispatch_only: true`: a label run and the nightly pass over it, and only a",
-    "`workflow_dispatch` at a branch runs it, on that branch's head, since it runs the image of",
-    "its checkout's own commit, which a merge commit never has and main's head may not have yet.",
+    "`workflow_dispatch` at a branch runs it, on that branch's head, since what it proves is that",
+    "head alone: it runs the image of its checkout's own commit, which a merge commit never has and",
+    "main's head may not have yet, or it holds the head's answer to a frozen baseline commit's, which",
+    "a later intended change of that answer would fail (each row's why_hosted says which).",
     "Such a row may also carry `head_worker_image: true` when its proof reads the worker image of",
     "its checkout's own commit: e2e.yaml then has worker-image.yaml build that image before the",
     "proof starts.",
@@ -268,6 +270,17 @@
       "jj": true
     },
     {
+      "script": "phase-entry-holds.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "PHASE_ENTRY_HOLDS_EVIDENCE_DIR",
+      "timeout_minutes": 25,
+      "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, bun (after bun install), awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/phase-entry-holds.sh; CI's pgvector service is the server it needs, its role creates Dispatch's database there, it builds and starts Dispatch and the daemon itself as owner-steps.sh does, and it reaches no outside service; a run took six minutes in a builds Job, most of it building Dispatch and the driver",
+      "jj": true
+    },
+    {
       "script": "roles.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -419,6 +432,17 @@
       "evidence_variable": "LIVE_RIG_SMOKE_EVIDENCE_DIR",
       "timeout_minutes": 20,
       "why_hosted": "Run it from a checkout on a Linux host with bash, go, git, jj 0.38 or later, awk, tar, python3 and bun (after bun install), as LEGION_OMP_PATH=... LEGION_TEST_PG_DSN=... bash scripts/e2e/live-rig-smoke.sh; install-omp gives it the pinned Oh My Pi, CI's service is the PostgreSQL, the script installs the nats-server it needs with go install, fetches the pinned listener's and grants' commits from the public repository with no credential, since the checkout is one commit deep, and builds that listener itself, and every pane's model is the driver's own scripted stand-in, so it needs no secret, no model route, no tmux and no container",
+      "jj": true
+    },
+    {
+      "script": "live-rig-cleanup-order.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "LIVE_RIG_CLEANUP_ORDER_EVIDENCE_DIR",
+      "timeout_minutes": 20,
+      "why_hosted": "Run it from a checkout on a Linux host with bash, go, git, jj 0.38 or later, awk, tar, python3 and bun (after bun install), as LEGION_OMP_PATH=... LEGION_TEST_PG_DSN=... bash scripts/e2e/live-rig-cleanup-order.sh; install-omp gives it the pinned Oh My Pi, CI's service is the PostgreSQL, the script installs the nats-server it needs with go install, fetches the pinned listener's and grants' commits from the public repository with no credential, since the checkout is one commit deep, and builds that listener itself, and its one pane takes the driver's stand-in model and is held before any turn, so it needs no secret, no model route, no tmux and no container",
       "jj": true
     },
     {
@@ -576,6 +600,18 @@
       "jj": false
     },
     {
+      "script": "results-many-heads.sh",
+      "go_version_file": "packages/envoy/go.mod",
+      "apt": ["postgresql-client"],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "RESULTS_MANY_HEADS_EVIDENCE_DIR",
+      "timeout_minutes": 60,
+      "why_hosted": "DATABASE_URL is required and must name a loopback host whose role creates databases, as the job's postgres role does; its prerequisite loop takes go, bun, curl, psql, openssl, python3, git, tar, jq, nproc, sha256sum and base64, and it starts no container. It builds the head's and the baseline's envoy-dispatch itself, fetching the baseline by name from the public origin, packs this checkout's client and takes four released clients from the npm registry with their integrity checked, and needs no secret; a run builds twice and makes about seventy cold reads of ten to sixty seconds each. It is dispatch_only because it holds the head's whole answer to the answer of one frozen baseline commit, the last that fetched historical commits one at a time, whose timeout under the control delay is its negative control: no later commit can be that baseline, so a run of main's head, or of a pull request's merge commit after the results answer changes on purpose, would fail for a change that is no defect. It proves the head of the branch a dispatch names",
+      "jj": false,
+      "dispatch_only": true
+    },
+    {
       "script": "typed-block-parity.sh",
       "go_version_file": "packages/envoy/go.mod",
       "apt": ["postgresql-client"],
@@ -671,6 +707,32 @@
       "evidence_variable": "ROLE_PROFILE_KIND_EVIDENCE_DIR",
       "timeout_minutes": 340,
       "why_hosted": "Run bash scripts/e2e/role-profile-kind.sh from an amd64 Linux checkout with docker, go, git, bun, jq, kubectl, curl, zstd and a tar with --zstd. The script installs pinned kind, Agent Sandbox and gVisor on its own cluster, which a Legion issue pod cannot create. Five projects cover plain repository role files, replace mode, overlay mode, absent files and this checkout's own role files. It reads each role's first model request on the checkout's worker image. The branch's sha-<first 12 hex> image must exist, so this is dispatch_only and head_worker_image. Every model and GitHub API is a stand-in; no secret is required.",
+      "jj": false,
+      "dispatch_only": true,
+      "head_worker_image": true
+    },
+    {
+      "script": "claude-plugin-layout-kind.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "CLAUDE_PLUGIN_LAYOUT_KIND_EVIDENCE_DIR",
+      "timeout_minutes": 150,
+      "why_hosted": "An amd64 Linux runner with docker, go, git, jq, kubectl, curl, zstd, GNU tar, sha256sum, sha512sum and timeout runs a private kind cluster with pinned Agent Sandbox and gVisor, a static driver and listener, and private Postgres. No bun, Oh My Pi, jj, apt package or secret is needed on the host. The script inspects the exact pinned older image before boot, resolves and loads this checkout's head-built image, and proves five real Claude launches with one shared fixture-tested evidence reader, including configured-role steps on both layouts. It saves every launch verdict before failing; a launch-only control fails all three older-image launches while both current-image launches pass. The driver is bounded at 90 minutes; the whole script has a 140-minute guard, leaving 10 of the job's 150 minutes for workflow setup and upload.",
+      "jj": false,
+      "dispatch_only": true,
+      "head_worker_image": true
+    },
+    {
+      "script": "controller-exchange.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": ["patch"],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "CONTROLLER_EXCHANGE_EVIDENCE_DIR",
+      "timeout_minutes": 300,
+      "why_hosted": "A secret-free amd64 Linux kind proof with Docker, actual cluster-issued identities, real cipherd and Dispatch, and head-image agents calling the real clients. Runs the five configurations, base comparison, resume, replacement, both load refusals and four independent compiled source mutations. Requires kind's privileged node, which an issue pod cannot create.",
       "jj": false,
       "dispatch_only": true,
       "head_worker_image": true

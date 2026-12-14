@@ -188,11 +188,11 @@ func missingBucketHealth(names []string) healthAnswer {
 //   - a Docker or compose health check (curl -f) reads the container unhealthy, so
 //     `docker compose up --wait` fails instead of passing a listener that serves nothing.
 //
-// Until a read finds a bucket missing, /healthz answers as for a start missing no bucket
-// (healthzHandler; 200 "starting" in the fixed naming mode). The start's first read comes after
-// the connect, the spent-proof bucket's open and the durable check, and a read that fails finds
-// nothing missing. A check that passes in that window counts the listener ready or healthy, so
-// each reader above can still let a rollout replace a pod that serves.
+// Before a read finds a bucket missing, /healthz still answers 503 while this start waits.
+// The first bucket read follows the connect, the spent-proof bucket's open, the durable check
+// and, on a listener that is not an edge listener, the lease's open. A failed read finds nothing
+// missing, but it does not release readiness: this window cannot make a health check count a
+// listener ready before its stores open.
 //
 // None of them can repair the wait: only the operator's `envoy-infra buckets create` does, and the
 // ERROR the wait logs for each bucket (missingBuckets.report) pages for it.
