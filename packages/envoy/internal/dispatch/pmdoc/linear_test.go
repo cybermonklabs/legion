@@ -710,6 +710,11 @@ func searchSnippetCostRows() []searchSnippetCostRow {
 	const words = " end one two three four five six seven eight nine ten eleven twelve thirteen fourteen " +
 		"fifteen sixteen seventeen eighteen nineteen twenty"
 	rows := []searchSnippetCostRow{{
+		// Within this row's sizes the verdict cannot see a cost in pairs of the source's
+		// characters: up to one window each call's fixed cost outweighs such a cost, so the
+		// row's quadratic control passes there and is caught only past the window. The row's cost
+		// stays bounded because ts_headline hands SearchSnippet at most searchSnippetWindow
+		// characters, whatever the body holds.
 		name:  "a comment over blank-line paragraphs",
 		reads: 2,
 		full:  searchSnippetWindow,

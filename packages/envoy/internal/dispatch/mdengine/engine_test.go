@@ -478,13 +478,21 @@ var treesBeforeTheRepair = map[string]func(repeats int) string{
 	},
 }
 
+// costGrowth is the most CPU time a cost read may take at four times a number of repeats, as a
+// multiple of its CPU time at that number: about 4 for work in proportion to the input, and 16 for
+// work for each pair of repeats. The verdict spans two doublings because one doubling of a parse
+// whose collector copies the paragraph's live events reads 2.1 to 2.4 times, which is inside the
+// spread of a single reading; over two doublings the collector's phase evens out.
+const costGrowth = 7.6
+
 // TestCostlyInlineReadsStayLinear holds the shared parser's cost repairs
 // (packages/proof-editor/docs/upstream.md) to the bundle's complete answers under Bun, with the
 // real adapter's default limits, and a shape whose tree before the repair is known
-// (treesBeforeTheRepair) to that tree. Each doubling may use at most 2.5 times the previous size's
-// CPU time, and a call past the limit (ErrCPULimit) fails. A window spans enough clock steps to
-// measure even the smallest read; the least of three windows leaves collection and compilation
-// noise out.
+// (treesBeforeTheRepair) to that tree. Each number of repeats may use at most costGrowth times the
+// CPU time of a quarter of it, and a call past the limit (ErrCPULimit) fails. A window spans enough
+// clock steps to measure even the smallest read; the least of three windows leaves collection and
+// compilation noise out. A control reads the first shape's input once for each smallest number of
+// repeats it holds, work that grows with the square of the input, which the same verdict must fail.
 func TestCostlyInlineReadsStayLinear(t *testing.T) {
 	f := readFixture(t)
 	if len(f.CostReads) == 0 {
@@ -492,81 +500,123 @@ func TestCostlyInlineReadsStayLinear(t *testing.T) {
 	}
 	for _, shape := range f.CostReads {
 		t.Run(shape.Name, func(t *testing.T) {
-			if len(shape.Readings) < 4 {
-				t.Fatalf("fixture holds %d sizes, want at least four", len(shape.Readings))
-			}
-			engine := startEngine(t, Config{}, f.Schema)
-			ctx := context.Background()
-			if _, err := engine.Read(ctx, "Warm.\n", strictPolicy, false); err != nil {
-				t.Fatal(err)
-			}
-			var previous time.Duration
-			var previousRepeats int
-			policy := strictPolicy
-			if shape.Policy != nil {
-				policy = *shape.Policy
-			}
-			for _, reading := range shape.Readings {
-				markdown := shape.markdown(reading.Repeats)
-				if len(markdown) != reading.Bytes {
-					t.Fatalf("%s/%d has %d bytes, want %d", shape.Name, reading.Repeats, len(markdown), reading.Bytes)
-				}
-				request, err := json.Marshal(costRequest{Op: "read", Markdown: markdown, Policy: policy, Syntax: shape.Syntax})
-				if err != nil {
-					t.Fatal(err)
-				}
-				var least time.Duration
-				for sample := range 3 {
-					var answer string
-					var elapsed time.Duration
-					cpu := cputest.MeasureThread(func(runs int) func() {
-						return func() {
-							started := time.Now()
-							for range runs {
-								answer, err = engine.call(ctx, request)
-								if err != nil {
-									t.Fatalf("%d bytes: the call answered %v (ErrCPULimit=%t)", len(markdown), err, errors.Is(err, ErrCPULimit))
-								}
-							}
-							elapsed = time.Since(started) / time.Duration(runs)
-						}
-					})
-					t.Logf("%d bytes, sample %d: CPU %v, elapsed %v", len(markdown), sample+1, cpu, elapsed)
-					if least == 0 || cpu < least {
-						least = cpu
-					}
-					decoded, err := decodeAnswer(answer)
-					if err != nil {
-						t.Fatalf("%d bytes: answered %v", len(markdown), err)
-					}
-					if before, ok := treesBeforeTheRepair[shape.Name]; ok && sample == 0 {
-						var doc docOutline
-						if err := json.Unmarshal(decoded.Doc, &doc); err != nil {
-							t.Fatal(err)
-						}
-						if got, want := doc.String(), before(reading.Repeats); got != want {
-							t.Fatalf("%d bytes: read as %.300s, want the tree before the repair, %.300s", len(markdown), got, want)
-						}
-					}
-					digest := fmt.Sprintf("%x", sha256.Sum256([]byte(answer)))
-					if len(answer) != reading.AnswerBytes || digest != reading.AnswerSHA256 {
-						t.Fatalf("%d bytes: answer has %d bytes, SHA-256 %s; Bun answered %d bytes, SHA-256 %s",
-							len(markdown), len(answer), digest, reading.AnswerBytes, reading.AnswerSHA256)
-					}
-				}
-				t.Logf("%d bytes: least CPU %v of the %v limit", len(markdown), least, DefaultCPULimit)
-				if previousRepeats > 0 && reading.Repeats == 2*previousRepeats {
-					ratio := float64(least) / float64(previous)
-					t.Logf("%d -> %d repetitions: %.2fx the CPU time", previousRepeats, reading.Repeats, ratio)
-					if least > previous*5/2 {
-						t.Errorf("%d -> %d repetitions: CPU %v -> %v (%.2fx, at most 2.5x)",
-							previousRepeats, reading.Repeats, previous, least, ratio)
-					}
-				}
-				previous, previousRepeats = least, reading.Repeats
+			for _, failure := range costReadSeries(t, f.Schema, shape, false) {
+				t.Error(failure)
 			}
 		})
 	}
+	t.Run("a quadratic control repeating the whole input", func(t *testing.T) {
+		shape := f.CostReads[0]
+		failures := costReadSeries(t, f.Schema, shape, true)
+		if len(failures) == 0 {
+			t.Fatalf("%s on its whole input once for each smallest number of repeats it holds: the CPU verdict passed work that grows with the square of the input", shape.Name)
+		}
+		t.Logf("the verdict caught the quadratic control: %s", failures[0])
+	})
+}
+
+// costReadSeries reads shape at each of its readings on a fresh engine, the least CPU time of
+// three windows each, checks every answer against Bun's, and answers each number of repeats that
+// cost more than costGrowth times a quarter of it. A control reads the input repeats/smallest
+// times in each window, at the readings that are a whole multiple of the smallest, and stops at
+// its first failure.
+func costReadSeries(t *testing.T, schema json.RawMessage, shape costShape, control bool) []string {
+	t.Helper()
+	if len(shape.Readings) < 4 {
+		t.Fatalf("fixture holds %d sizes, want at least four", len(shape.Readings))
+	}
+	engine := startEngine(t, Config{}, schema)
+	ctx := context.Background()
+	if _, err := engine.Read(ctx, "Warm.\n", strictPolicy, false); err != nil {
+		t.Fatal(err)
+	}
+	policy := strictPolicy
+	if shape.Policy != nil {
+		policy = *shape.Policy
+	}
+	smallest := shape.Readings[0].Repeats
+	leasts := map[int]time.Duration{}
+	var failures []string
+	largest, largestFrom := 0.0, 0
+	for _, reading := range shape.Readings {
+		calls := 1
+		if control {
+			if reading.Repeats%smallest != 0 {
+				continue
+			}
+			calls = reading.Repeats / smallest
+		}
+		markdown := shape.markdown(reading.Repeats)
+		if len(markdown) != reading.Bytes {
+			t.Fatalf("%s/%d has %d bytes, want %d", shape.Name, reading.Repeats, len(markdown), reading.Bytes)
+		}
+		request, err := json.Marshal(costRequest{Op: "read", Markdown: markdown, Policy: policy, Syntax: shape.Syntax})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var least time.Duration
+		for sample := range 3 {
+			var answer string
+			var elapsed time.Duration
+			cpu := cputest.MeasureThread(func(runs int) func() {
+				return func() {
+					started := time.Now()
+					for range runs * calls {
+						answer, err = engine.call(ctx, request)
+						if err != nil {
+							t.Fatalf("%d bytes: the call answered %v (ErrCPULimit=%t)", len(markdown), err, errors.Is(err, ErrCPULimit))
+						}
+					}
+					elapsed = time.Since(started) / time.Duration(runs)
+				}
+			})
+			t.Logf("%d bytes, sample %d: CPU %v, elapsed %v", len(markdown), sample+1, cpu, elapsed)
+			if least == 0 || cpu < least {
+				least = cpu
+			}
+			decoded, err := decodeAnswer(answer)
+			if err != nil {
+				t.Fatalf("%d bytes: answered %v", len(markdown), err)
+			}
+			if before, ok := treesBeforeTheRepair[shape.Name]; ok && sample == 0 {
+				var doc docOutline
+				if err := json.Unmarshal(decoded.Doc, &doc); err != nil {
+					t.Fatal(err)
+				}
+				if got, want := doc.String(), before(reading.Repeats); got != want {
+					t.Fatalf("%d bytes: read as %.300s, want the tree before the repair, %.300s", len(markdown), got, want)
+				}
+			}
+			digest := fmt.Sprintf("%x", sha256.Sum256([]byte(answer)))
+			if len(answer) != reading.AnswerBytes || digest != reading.AnswerSHA256 {
+				t.Fatalf("%d bytes: answer has %d bytes, SHA-256 %s; Bun answered %d bytes, SHA-256 %s",
+					len(markdown), len(answer), digest, reading.AnswerBytes, reading.AnswerSHA256)
+			}
+		}
+		t.Logf("%d bytes, %d calls: least CPU %v of the %v limit", len(markdown), calls, least, DefaultCPULimit)
+		leasts[reading.Repeats] = least
+		quarter, ok := leasts[reading.Repeats/4]
+		if reading.Repeats%4 != 0 || !ok {
+			continue
+		}
+		ratio := float64(least) / float64(quarter)
+		t.Logf("%d -> %d repetitions: %.2fx the CPU time", reading.Repeats/4, reading.Repeats, ratio)
+		if ratio > largest {
+			largest, largestFrom = ratio, reading.Repeats/4
+		}
+		if ratio > costGrowth {
+			failures = append(failures, fmt.Sprintf("%d -> %d repetitions: CPU %v -> %v (%.2fx, at most %.1fx)",
+				reading.Repeats/4, reading.Repeats, quarter, least, ratio, costGrowth))
+			if control {
+				return failures
+			}
+		}
+	}
+	if largestFrom == 0 {
+		t.Fatalf("%s: no reading holds four times the repeats of another, so the series judged no two doublings", shape.Name)
+	}
+	t.Logf("the largest growth over two doublings was %.2fx, from %d repetitions", largest, largestFrom)
+	return failures
 }
 
 func TestContentRunsFindEveryLogicalStart(t *testing.T) {
