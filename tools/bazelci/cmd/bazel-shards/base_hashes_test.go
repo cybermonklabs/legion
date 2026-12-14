@@ -160,8 +160,8 @@ func appendLine(path, line string) error {
 // On a pull request the planner hashes the base commit in a worktree of it, under the job's
 // ~/.bazelrc, which setup-bazel wrote for the head tree: home-rc.sh's lines, then the lines
 // sandbox-rc.sh prints for CI's sandbox. A base from before those lines must still hash. Here the
-// base's .bazelrc holds none of the head's lines, the head's is this checkout's, and the planner
-// must plan from bazel-diff's impacted targets.
+// base's .bazelrc holds none of the head's lines, the head's is this checkout's. A change to
+// .bazelrc's options selects the full population, but base hashing must still succeed.
 func TestRunPlanHashesABaseThatPredatesTheJobsHomeRC(t *testing.T) {
 	headRC, err := os.ReadFile("../../../../.bazelrc")
 	if err != nil {
@@ -206,8 +206,8 @@ func TestRunPlanHashesABaseThatPredatesTheJobsHomeRC(t *testing.T) {
 		map[string]string{"MODULE.bazel": "module(name = \"planned\")\n", ".bazelversion": "8.0.0\n", ".bazelrc": "build:ci --verbose_failures\n"},
 		map[string]string{".bazelrc": string(headRC), "p/BUILD.bazel": "\n"})
 	p := runPlanWith(t, root, base, "pull_request", filepath.Join(bin, "bazel"), dependencies{})
-	if got, want := selectedPopulation(p), map[string][]string{"example-1": {"//p:a_test"}}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("selected population = %v, want %v", got, want)
+	if got := selectedPopulation(p); !reflect.DeepEqual(got, fullPopulation) {
+		t.Fatalf("selected population = %v, want %v", got, fullPopulation)
 	}
 
 	// The base's own commands read the home rc's lines, as the job's do.

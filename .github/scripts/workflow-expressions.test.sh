@@ -683,11 +683,43 @@ class RetainedStepGates(unittest.TestCase):
             self.assertFalse(self.memory_guard_plan(document, event, changes_input("failure")), event)
             self.assertFalse(self.memory_guard_plan(document, event, reached, cancelled=True), event)
         # Broken copy: a step gated on !cancelled() alone reads a failed changes' missing plan. The
-        # step's name picks the memory-guard plan step: the held-merge-close plan step has the same gate.
+        # step's name and proof pick the memory-guard plan step: the workflow-regression and
+        # held-merge-close plan steps have the same gate.
         broken = broken_workflow("ci-job-daemon-go.yaml",
-                                 "        name: Read whether this run selected the memory-guard kill retry tests\n        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}\n        uses: ./.github/actions/ci-unit-result",
-                                 "        name: Read whether this run selected the memory-guard kill retry tests\n        if: ${{ !cancelled() }}\n        uses: ./.github/actions/ci-unit-result")
+                                 "        name: Read whether this run selected the memory-guard kill retry tests\n"
+                                 "        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}\n"
+                                 "        uses: ./.github/actions/ci-unit-result\n        with:\n          proof: memory-guard-kill-retry",
+                                 "        name: Read whether this run selected the memory-guard kill retry tests\n"
+                                 "        if: ${{ !cancelled() }}\n"
+                                 "        uses: ./.github/actions/ci-unit-result\n        with:\n          proof: memory-guard-kill-retry")
         self.assertTrue(self.memory_guard_plan(broken, "merge_group", changes_input("failure")))
+
+    def test_workflow_regression_proof_skips_a_failed_changes(self):
+        # The legs run whole after a failed `changes`, but the native proof's plan step reads no
+        # configured plan then, so its consumer is skipped and supplies no proof.
+        document = yaml.safe_load(workflow_text("ci-job-daemon-go.yaml"))
+        plans = [step for step in document["jobs"]["daemon-go-legs"]["steps"]
+                 if step.get("id") == "workflow-regression-plan"]
+        self.assertEqual(len(plans), 1)
+
+        def plan_runs(doc, result):
+            step = [s for s in doc["jobs"]["daemon-go-legs"]["steps"] if s.get("id") == "workflow-regression-plan"][0]
+            ctx = called_context("merge_group", {"ci-ok-changes": changes_input(result, {"daemon-go": {"legs": [1]}})})
+            return runs(step, Evaluator(ctx), "workflow-regression plan")
+
+        self.assertEqual({result: plan_runs(document, result) for result in ("success", "failure", "cancelled")},
+                         {"success": True, "failure": False, "cancelled": False})
+        consumer = document["jobs"]["unit-workflow-regression"]
+        for state, expected in (("planned", True), ("absent", False), ("", False)):
+            ctx = called_context("merge_group", {"ci-ok-changes": changes_input("success")})
+            ctx["needs"] = {"daemon-go-legs": {"result": "success", "outputs": {"workflow_regression": state}}}
+            self.assertEqual(runs(consumer, Evaluator(ctx), "unit-workflow-regression"), expected, state)
+        broken = broken_workflow("ci-job-daemon-go.yaml",
+                                 "        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}\n"
+                                 "        uses: ./.github/actions/ci-unit-result\n        with:\n          proof: workflow-regression",
+                                 "        if: ${{ !cancelled() }}\n"
+                                 "        uses: ./.github/actions/ci-unit-result\n        with:\n          proof: workflow-regression")
+        self.assertTrue(plan_runs(broken, "failure"))
 
     def test_fail_open_text_checks_sub_job(self):
         document = yaml.safe_load(workflow_text("ci-job-text-checks.yaml"))

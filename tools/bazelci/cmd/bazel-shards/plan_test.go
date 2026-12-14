@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -784,6 +785,40 @@ func TestRunPlanReachesOnlyOnPullRequests(t *testing.T) {
 			}
 			if got := selectedPopulation(p); !reflect.DeepEqual(got, wantPopulation) {
 				t.Fatalf("selected population = %v, want %v", got, wantPopulation)
+			}
+		})
+	}
+}
+
+// An option line of .bazelrc decides what every unit's tests run, and no test's data holds the
+// file, so a pull request that changes one runs every unit whole; a comment or a blank line
+// changes nothing a test runs, so the graph's reach still decides.
+func TestRunPlanRunsEveryUnitWholeWhenABazelrcOptionChanges(t *testing.T) {
+	module := "module(name = \"planned\")\n"
+	rc := "# Options.\ntest --test_output=errors\n"
+	reached := map[string][]string{"example-2": {"//p:b_test"}}
+	for _, tc := range []struct {
+		name       string
+		base, head map[string]string
+		want       map[string][]string
+	}{
+		{"an option line added", map[string]string{".bazelrc": rc}, map[string]string{".bazelrc": rc + "test:ci --test_env=X\n"}, fullPopulation},
+		{"an option line changed", map[string]string{".bazelrc": rc}, map[string]string{".bazelrc": "# Options.\ntest --test_output=all\n"}, fullPopulation},
+		{"an option line removed", map[string]string{".bazelrc": rc}, map[string]string{".bazelrc": "# Options.\n"}, fullPopulation},
+		{"the file added", map[string]string{}, map[string]string{".bazelrc": rc}, fullPopulation},
+		{"a comment line", map[string]string{".bazelrc": rc}, map[string]string{".bazelrc": "# Options of the build.\n  # indented\ntest --test_output=errors\n"}, reached},
+		{"a blank line", map[string]string{".bazelrc": rc}, map[string]string{".bazelrc": rc + "\n \t\n"}, reached},
+		{"another file", map[string]string{".bazelrc": rc}, map[string]string{"p/BUILD.bazel": "\n"}, reached},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := map[string]string{"MODULE.bazel": module, ".bazelversion": "8.0.0\n"}
+			maps.Copy(base, tc.base)
+			root, baseCommit, _ := plannedRepository(t, base, tc.head)
+			p := runPlanFor(t, root, baseCommit, "pull_request", dependencies{reach: func(string, string) (map[string]bool, error) {
+				return map[string]bool{"//p:b_test": true}, nil
+			}})
+			if got := selectedPopulation(p); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("selected population = %v, want %v", got, tc.want)
 			}
 		})
 	}

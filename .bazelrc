@@ -1,5 +1,9 @@
-# Bazel's options for this repository. Every test target holds this file and .bazelversion in its
-# data (//:bazel_pins), so a change here reaches every test.
+# Bazel's options for this repository. No test holds this file through //:bazel_pins:
+# .github/actions/bazel-test hashes its option lines, not its comments or blank lines, into every
+# test's key (LEGION_TEST_RUNTIME_ID), and bazel-shards plan runs every unit whole on a pull request
+# that changes one. So in CI an option edit re-runs every test, and an edit that changes no option,
+# a comment among them, re-runs only the tests that read the file (those that hold the whole tree,
+# //:tree).
 #
 # `bazel test <target>` runs a test as a developer runs it. A CI job adds --config=ci, and a job
 # whose tests need a Go build tag or the race detector adds that configuration too, in the flags of
@@ -74,8 +78,9 @@ test:ci --test_env=GITHUB_ACTIONS
 test:ci --test_env=LEGION_TEST_OMP
 test:ci --test_env=LEGION_TEST_CLAUDE
 test:ci --test_env=LEGION_TEST_UV
-# bazel-test sets this to the pinned service/runtime inputs of the executing job, not just its
-# connection addresses. Changing an image, NATS binary or runtime setup invalidates test results.
+# bazel-test sets this to the hash of .github/ci-images.yaml and .github/ci-tools.yaml, the pins of
+# the service images and runtime tools, and of this file's option lines; a change to any of them
+# invalidates test results.
 test:ci --test_env=LEGION_TEST_RUNTIME_ID
 # Versioned hashes of actual runner executable/shared-library bytes, service image digests and
 # effective service settings. setup-bazel writes LEGION_RUNNER_TOOLS, and the identities of no

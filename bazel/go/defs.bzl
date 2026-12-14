@@ -20,11 +20,12 @@ the module's directory (written by bazel/tree-aggregates.sh), which lists the `g
 package under it outside a Go module of its own below it. A package whose rules are written by hand
 under such a directory calls all_files().
 
-go_test also holds its package's `all_files` and //:bazel_pins (.bazelversion and .bazelrc) in its
-data. rules_go puts no source of the package in a test's runfiles, and a test runs in its package's
-directory of them, so a test that reads a file beside it (its own sources, a fixture, an extract)
-finds it there only through data. Bazel reads neither pin as a label, so this is how a change to
-either reaches every Go test.
+go_test also holds its package's `all_files` and //:bazel_pins (.bazelversion) in its data. rules_go
+puts no source of the package in a test's runfiles, and a test runs in its package's directory of
+them, so a test that reads a file beside it (its own sources, a fixture, an extract) finds it there
+only through data. Bazel reads the pin as no label, so this is how a change to it reaches every Go
+test, and its runfile is where a test that runs in the checkout finds the checkout
+(packages/envoy/testcheckout).
 
 go_test with `services` and no `tools` starts its servers in the target (rules_itest). It writes three targets:
 `<name>_inner`, rules_go's go_test, tagged manual; `<name>_run`, an sh_test tagged manual that runs
