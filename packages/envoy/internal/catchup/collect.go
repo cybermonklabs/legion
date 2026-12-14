@@ -204,8 +204,10 @@ type collectedKey struct {
 }
 
 // collection is one attempt on one context: what step 1 read, the head step 2 decided from, the
-// keys it chose, and the head that holds its collection record. young counts the keys step 1 found
-// holding a value no older than refreshAge, each of which keeps the head key.
+// keys it chose, and the head that holds its collection record. keys are the keys step 1 found
+// older than refreshAge and fresh those no older; young counts every value no older than
+// refreshAge, a key of no known form included, each of which keeps the head key unless the
+// retirement in force has passed.
 type collection struct {
 	c            collector
 	sid, cid     string
@@ -213,6 +215,7 @@ type collection struct {
 	deleteBefore time.Time
 	callerChange string
 	keys         []collectedKey
+	fresh        []collectedKey
 	young        int
 	headKey      *collectedKey
 	h            head
@@ -221,8 +224,7 @@ type collection struct {
 	recorded     *head
 }
 
-// read is step 1: it reads at the leader each key of h's context, keeping those older than
-// refreshAge, and the head key's revision when it is older than deleteAge.
+// read is step 1: it reads at the leader each key of h's context and the head key's revision.
 func (c collector) read(ctx context.Context, h head) (*collection, error) {
 	ckey, err := native.ContextCkey(h.sid, h.cid)
 	if err != nil {
@@ -250,11 +252,15 @@ func (c collector) read(ctx context.Context, h head) (*collection, error) {
 		if markerMessage(msg) {
 			continue
 		}
+		k, known := contextKeyOf(h.sid, h.cid, strings.TrimPrefix(msg.Subject, prefix), msg)
 		if a.now.Sub(msg.Time) <= c.refreshAge {
 			a.young++
+			if known {
+				a.fresh = append(a.fresh, k)
+			}
 			continue
 		}
-		if k, ok := contextKeyOf(h.sid, h.cid, strings.TrimPrefix(msg.Subject, prefix), msg); ok {
+		if known {
 			a.keys = append(a.keys, k)
 		}
 	}
@@ -267,16 +273,19 @@ func (c collector) read(ctx context.Context, h head) (*collection, error) {
 	case errors.Is(err, bus.ErrNoMessage):
 	case err != nil:
 		return nil, fmt.Errorf("read the head key %s: %w", key, err)
-	case !markerMessage(msg) && a.now.Sub(msg.Time) > c.deleteAge:
+	case !markerMessage(msg):
 		a.headKey = &collectedKey{key: key, subject: msg.Subject, revision: msg.Sequence, at: msg.Time, kind: native.ContextHeadKeyToken}
 	}
 	return a, nil
 }
 
 // prepare is step 2: it reads the head key at the leader, waits for its landing, confirms an
-// unconfirmed registration, decides from that head which keys step 1 read are needed, stores
-// again each needed one still older than refreshAge by the fenced store (storeFenced), and chooses
-// each unneeded one older than deleteAge. A head key that a refresh finds deleted is errHeadMoved.
+// unconfirmed registration, and decides from that head which keys step 1 read are needed. A
+// retirement that took effect more than deleteAge ago needs none, and every key goes, whatever
+// its own age, the head key last. Otherwise it stores again each needed key still older than
+// refreshAge by the fenced store (storeFenced), chooses each unneeded one older than deleteAge,
+// and drops the head key only when it too is older than deleteAge and no key is left. A head key
+// that a refresh finds deleted is errHeadMoved.
 func (a *collection) prepare(ctx context.Context, force bool) error {
 	s := a.c.s
 	for {
@@ -301,11 +310,17 @@ func (a *collection) prepare(ctx context.Context, force bool) error {
 		break
 	}
 	a.now = s.now()
-	needed, headNeeded, err := a.needs(ctx, force)
+	needed, headNeeded, passed, err := a.needs(ctx, force)
 	if err != nil {
 		return err
 	}
 	a.chosen = nil
+	headRead := a.headKey != nil && a.headKey.revision == a.h.revision
+	if passed {
+		a.chosen = append(append(a.chosen, a.keys...), a.fresh...)
+		a.dropHead = headRead
+		return nil
+	}
 	for _, k := range a.keys {
 		switch {
 		case needed(k):
@@ -319,28 +334,29 @@ func (a *collection) prepare(ctx context.Context, force bool) error {
 			a.chosen = append(a.chosen, k)
 		}
 	}
-	a.dropHead = !headNeeded && a.headKey != nil && a.headKey.revision == a.h.revision && a.young == 0 && len(a.chosen) == len(a.keys)
+	a.dropHead = !headNeeded && headRead && a.headKey.at.Before(a.deleteBefore) && a.young == 0 && len(a.chosen) == len(a.keys)
 	return nil
 }
 
-// needs is which of the context's keys the head in force needs, and whether it needs its head key.
-// A head with no value names no key: a creation record's change was abandoned or has not
-// committed, and a marker or no message holds no commit. A retirement older than deleteAge needs
-// nothing. Any other head needs its authority parts, the texts of its follows and of its
-// registration's accepted set, and the texts that a commit of the last deleteAge touched.
-func (a *collection) needs(ctx context.Context, force bool) (func(collectedKey) bool, bool, error) {
+// needs is which of the context's keys the head in force needs, whether it needs its head key,
+// and whether the retirement in force took effect more than deleteAge ago, which needs nothing. A
+// head with no value names no key: a creation record's change was abandoned or has not committed,
+// and a marker or no message holds no commit. Any other head needs its authority parts, the texts
+// of its follows and of its registration's accepted set, and the texts that a commit of the last
+// deleteAge touched.
+func (a *collection) needs(ctx context.Context, force bool) (func(collectedKey) bool, bool, bool, error) {
 	none := func(collectedKey) bool { return false }
 	v := a.h.value
 	if v == nil {
-		return none, a.h.creation == nil, nil
+		return none, a.h.creation == nil, false, nil
 	}
 	if v.Status == listenerwire.CatchupStatusRetired {
 		passed, err := a.retirementPassed(ctx, force)
 		if err != nil {
-			return nil, true, err
+			return nil, true, false, err
 		}
 		if passed {
-			return none, false, nil
+			return none, false, true, nil
 		}
 	}
 	keep := map[string]bool{}
@@ -353,7 +369,7 @@ func (a *collection) needs(ctx context.Context, force bool) (func(collectedKey) 
 	for _, k := range a.keys {
 		if k.kind == native.ContextTopicKeyToken && !keep[k.digest] {
 			if err := a.touched(ctx, keep); err != nil {
-				return nil, true, err
+				return nil, true, false, err
 			}
 			break
 		}
@@ -366,7 +382,7 @@ func (a *collection) needs(ctx context.Context, force bool) (func(collectedKey) 
 			return k.part < v.Parts
 		}
 		return false
-	}, true, nil
+	}, true, false, nil
 }
 
 // retirementPassed reports whether the retirement in force took effect more than deleteAge ago: its
