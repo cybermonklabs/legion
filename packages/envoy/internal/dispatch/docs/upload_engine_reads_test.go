@@ -60,6 +60,7 @@ func TestARepeatedUploadOfItsOwnRenderingReadsTheEngineTwice(t *testing.T) {
 }
 
 func TestAnEditVersionsItsAlreadyReadRenderingWithoutAnotherEngineRead(t *testing.T) {
+	// Not parallel: the engine's read count belongs to the process.
 	service, artifactID := newTestService(t)
 	const initial = "# Edits\n\nRevision token r0 beside dispatch://DOC-1.\n"
 	const wanted = "# Edits\n\nRevision token r1 beside dispatch://DOC-1.\n"

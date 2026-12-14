@@ -57,6 +57,7 @@ func TestTheEngineCallMetricRisesByTheCallsARequestMakes(t *testing.T) {
 }
 
 func TestRoundTripsShareTheEngineWorkWithinEachRequest(t *testing.T) {
+	// Not parallel: the engine's call count belongs to the process.
 	handler := newTestHandler(t)
 	engine, err := mdengine.Shared()
 	if err != nil {

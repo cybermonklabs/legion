@@ -73,6 +73,8 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 - `internal/dispatch/text` reads Markdown syntax and references through `internal/dispatch/mdengine`, the editor's engine run in V8.
   `internal/dispatch/text/plain` is its leaf of byte and UTF-16 cuts, PostgreSQL-storable text and component ids: it imports the standard library alone.
   The model, the store's GitHub-read record and the architecture-note reader take those rules from `plain`, so the standalone check and connection-sizing commands link no Markdown engine.
+  The Markdown round-trip checks keep the shared engine answers only until their parse, read-back, render and size check finish.
+  An edit carries its strict read-back into the same transaction's reference index only when the indexed Markdown is byte-identical.
 
 - An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until somebody hands it to another person (`internal/dispatch/api/ask_asked_of.go`).
 
