@@ -115,7 +115,7 @@ STANDIN
   chmod +x "$root/bin/bun"
   cat > "$root/.github/scripts/jobs.dispatch-browser.json" <<'JOBS'
 [
-  {"id": 10, "name": "dispatch-browser / binaries", "conclusion": "success", "leg": null},
+  {"id": 10, "name": "dispatch-browser / multiprocess", "conclusion": "success", "leg": null},
   {"id": 11, "name": "dispatch-browser / shard (1)", "conclusion": "success", "leg": "shard-1"},
   {"id": 12, "name": "dispatch-browser / shard (2)", "conclusion": "success", "leg": "shard-2"},
   {"id": 13, "name": "dispatch-browser / shard (3)", "conclusion": "success", "leg": "shard-3"},
