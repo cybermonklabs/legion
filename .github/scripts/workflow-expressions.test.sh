@@ -143,7 +143,7 @@ def run_changes_prefix(document, event, *, base_sha=MERGE_BASE, select_outputs=N
     outputs = {}
     final_eval = Evaluator(ctx)
     for name in ("ref_is_main", "pull_request", "base", "test", "envoy_go", "envoy_go_race_docs",
-                 "dispatch_two_builds", "dispatch_two_builds_go", "formal_models"):
+                 "dispatch_two_builds", "dispatch_two_builds_go", "formal_models", "lean_cores"):
         outputs[name] = interpolate(changes["outputs"][name], final_eval)
     return {
         "refused": False,
@@ -265,12 +265,25 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
         self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/main", sha=OLD_SHA,
                                           inputs={"two-builds-previous": NEW_SHA}),
                          (f"ci-{OLD_SHA}-{NEW_SHA}", False))
+        # A lean-cores-depth dispatch runs lean-cores alone, so it neither cancels nor is cancelled
+        # by an ordinary dispatch of the same branch, or one of the other depth.
+        for depth in ("ci", "deep"):
+            self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/feature", sha=OLD_SHA,
+                                              inputs={"lean-cores-depth": depth}),
+                             (f"ci-refs/heads/feature-lean-cores-{depth}", True))
+        self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/feature", sha=OLD_SHA,
+                                          inputs={"lean-cores-depth": ""}),
+                         ("ci-refs/heads/feature", True))
 
         # Negative broken-copy controls against real ci.yaml concurrency expressions.
         no_prev = mutate_ci(("}}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}", "}}"))
         self.assertEqual(eval_concurrency(no_prev, "workflow_dispatch", ref="refs/tags/legion-envoy-v1.2.3",
                                           inputs={"two-builds-previous": NEW_SHA}),
                          ("ci-refs/tags/legion-envoy-v1.2.3", True))
+        no_lean = mutate_ci(("${{ inputs.lean-cores-depth && '-lean-cores-' || '' }}${{ inputs.lean-cores-depth }}", ""))
+        self.assertEqual(eval_concurrency(no_lean, "workflow_dispatch", ref="refs/heads/feature",
+                                          inputs={"lean-cores-depth": "deep"}),
+                         ("ci-refs/heads/feature", True))
         no_dispatch = mutate_ci(("github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || ", ""))
         self.assertEqual(eval_concurrency(no_dispatch, "workflow_dispatch", ref="refs/heads/feature", sha=OLD_SHA)[0],
                          f"ci-{OLD_SHA}")
@@ -279,8 +292,9 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
                          (f"ci-{OLD_SHA}", False))
 
     def test_scope_step_admission_refusals_and_broken_copy_controls(self):
-        all_false = {"dispatch_two_builds": "false", "dispatch_two_builds_go": "false", "formal_models": "false"}
-        empty_scope = {"two_builds_alone": "", "formal_models_deep": ""}
+        all_false = {"dispatch_two_builds": "false", "dispatch_two_builds_go": "false", "formal_models": "false",
+                     "lean_cores": "false"}
+        empty_scope = {"two_builds_alone": "", "formal_models_deep": "", "lean_cores_alone": ""}
         # A dispatch of main names the commit main pointed at before the push it tests.
         on_main = run_changes_prefix(CI_DOC, "workflow_dispatch", ref="refs/heads/main",
                                      inputs={"migration-base": NAMED_BASE}, select_outputs=all_false)
@@ -318,7 +332,7 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
             two = run_changes_prefix(CI_DOC, "workflow_dispatch", ref=ref,
                                      inputs={"two-builds-previous": OLD_SHA}, select_outputs=all_false)
             self.assertFalse(two["refused"])
-            self.assertEqual(two["steps"]["scope"]["outputs"], {"two_builds_alone": "true", "formal_models_deep": ""})
+            self.assertEqual(two["steps"]["scope"]["outputs"], {"two_builds_alone": "true", "formal_models_deep": "", "lean_cores_alone": ""})
             self.assertEqual(two["outputs"]["dispatch_two_builds"], "true")
             self.assertEqual(two["outputs"]["dispatch_two_builds_go"], "true")
             for native in ("test", "envoy_go", "envoy_go_race_docs"):
@@ -342,7 +356,7 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
             deep = run_changes_prefix(CI_DOC, "workflow_dispatch", ref=ref,
                                       inputs={"formal-models-deep": True}, select_outputs=all_false)
             self.assertFalse(deep["refused"])
-            self.assertEqual(deep["steps"]["scope"]["outputs"], {"two_builds_alone": "", "formal_models_deep": "true"})
+            self.assertEqual(deep["steps"]["scope"]["outputs"], {"two_builds_alone": "", "formal_models_deep": "true", "lean_cores_alone": ""})
             self.assertFalse(deep["base_ran"])
             self.assertEqual(deep["select_env"]["BASE"], "")
             self.assertEqual(deep["outputs"]["formal_models"], "true")
@@ -356,6 +370,36 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
             self.assertTrue(refused["refused"])
             self.assertEqual(refused["step"], "scope")
             self.assertIn("::error::formal-models-deep runs alone", refused["stderr"])
+
+        # Specialized lean-cores-depth mode on a branch, at either depth, runs the base step (the
+        # planner reads its base), suppresses the native fallbacks and turns on lean_cores alone.
+        for depth in ("ci", "deep"):
+            lean = run_changes_prefix(CI_DOC, "workflow_dispatch", ref="refs/heads/feature",
+                                      inputs={"lean-cores-depth": depth}, select_outputs=all_false)
+            self.assertFalse(lean["refused"], depth)
+            self.assertEqual(lean["steps"]["scope"]["outputs"], {"two_builds_alone": "", "formal_models_deep": "", "lean_cores_alone": "true"})
+            self.assertTrue(lean["base_ran"])
+            self.assertEqual(lean["outputs"]["lean_cores"], "true")
+            for other in ("dispatch_two_builds", "dispatch_two_builds_go", "formal_models"):
+                self.assertEqual(lean["outputs"][other], "false", other)
+            for native in ("test", "envoy_go", "envoy_go_race_docs"):
+                self.assertEqual(lean["outputs"][native], "false", native)
+        # An empty lean-cores-depth on a branch stays an ordinary dispatch.
+        empty_lean = run_changes_prefix(CI_DOC, "workflow_dispatch", ref="refs/heads/feature",
+                                        inputs={"lean-cores-depth": ""}, select_outputs=all_false)
+        self.assertEqual(empty_lean["steps"]["scope"]["outputs"], empty_scope)
+        self.assertEqual(empty_lean["outputs"]["test"], "true")
+        # Refused: main, a tag, every-job, another alone input, a depth other than ci or deep.
+        for ref, inputs in (("refs/heads/main", {"lean-cores-depth": "ci", "migration-base": NAMED_BASE}),
+                            ("refs/tags/v1", {"lean-cores-depth": "ci"}),
+                            ("refs/heads/feature", {"lean-cores-depth": "ci", "every-job": True}),
+                            ("refs/heads/feature", {"lean-cores-depth": "deep", "two-builds-previous": OLD_SHA}),
+                            ("refs/heads/feature", {"lean-cores-depth": "deep", "formal-models-deep": True}),
+                            ("refs/heads/feature", {"lean-cores-depth": "full"})):
+            refused = run_changes_prefix(CI_DOC, "workflow_dispatch", ref=ref, inputs=inputs)
+            self.assertTrue(refused["refused"], (ref, inputs))
+            self.assertEqual(refused["step"], "scope")
+            self.assertIn("::error::lean-cores-depth runs lean-cores alone", refused["stderr"])
 
         # Negative broken-copy controls against the real scope step and specialized outputs.
         no_refusal = mutate_ci(('[ "$IS_MAIN" = true ] && [ -z "$d" ] && [ -z "$MIGRATION_BASE" ]', 'false'))
@@ -377,6 +421,35 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
                                 "steps.select.outputs.dispatch_two_builds_go"))
         self.assertEqual(run_changes_prefix(no_go_term, "workflow_dispatch", ref="refs/tags/legion-envoy-v1.2.3",
                                             inputs={"two-builds-previous": OLD_SHA}, select_outputs=all_false)["outputs"]["dispatch_two_builds_go"], "false")
+        no_lean_term = mutate_ci(("steps.scope.outputs.lean_cores_alone && 'true' || steps.select.outputs.lean_cores",
+                                  "steps.select.outputs.lean_cores"))
+        self.assertEqual(run_changes_prefix(no_lean_term, "workflow_dispatch", ref="refs/heads/feature",
+                                            inputs={"lean-cores-depth": "ci"}, select_outputs=all_false)["outputs"]["lean_cores"], "false")
+        lean_keeps_test = mutate_ci(("      test: ${{ !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && !steps.scope.outputs.lean_cores_alone && 'true' || 'false' }}",
+                                     "      test: ${{ !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}"))
+        self.assertEqual(run_changes_prefix(lean_keeps_test, "workflow_dispatch", ref="refs/heads/feature",
+                                            inputs={"lean-cores-depth": "ci"}, select_outputs=all_false)["outputs"]["test"], "true")
+
+    def test_lean_cores_caller_depth_and_selection(self):
+        job = CI_DOC["jobs"]["lean-cores"]
+        for event, inputs, depth in (("pull_request", None, "ci"), ("merge_group", None, "ci"),
+                                     ("schedule", None, "deep"),
+                                     ("workflow_dispatch", {"migration-base": NAMED_BASE}, "ci"),
+                                     ("workflow_dispatch", {"lean-cores-depth": "ci"}, "ci"),
+                                     ("workflow_dispatch", {"lean-cores-depth": "deep"}, "deep")):
+            ref = "refs/heads/feature" if inputs and "lean-cores-depth" in inputs else None
+            ctx = make_context(CI_DOC, event, ref=ref, inputs=inputs)
+            ctx["needs"] = {"changes": {"result": "success", "outputs": {"lean_cores": "true"}}}
+            self.assertTrue(runs(job, Evaluator(ctx), "lean-cores"), (event, inputs))
+            self.assertEqual(interpolate(job["with"]["depth"], Evaluator(ctx)), depth, (event, inputs))
+            ctx["needs"]["changes"]["outputs"]["lean_cores"] = "false"
+            self.assertFalse(runs(job, Evaluator(ctx), "unselected lean-cores"), (event, inputs))
+        self.assertIn("lean-cores", CI_DOC["jobs"]["ci-ok"]["needs"])
+        # Broken copy: a depth that forgets the schedule runs the daily run at ci.
+        no_schedule = mutate_ci(("      depth: ${{ (github.event_name == 'schedule' || inputs.lean-cores-depth == 'deep') && 'deep' || 'ci' }}",
+                                 "      depth: ${{ inputs.lean-cores-depth == 'deep' && 'deep' || 'ci' }}"))
+        self.assertEqual(interpolate(no_schedule["jobs"]["lean-cores"]["with"]["depth"],
+                                     Evaluator(make_context(no_schedule, "schedule"))), "ci")
 
     def test_comparison_base_and_real_migration_base_handoff(self):
         # Every non-deep event runs base before select and hands steps.base.outputs.sha to select's BASE

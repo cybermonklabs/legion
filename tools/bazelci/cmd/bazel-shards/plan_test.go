@@ -528,6 +528,12 @@ func TestDispatchScopeAndNativeDeepPlan(t *testing.T) {
 		{"not deep", "workflow_dispatch", `{"inputs":{"formal-models-deep":false}}`, "", false, false},
 		{"mutually exclusive", "workflow_dispatch", `{"inputs":{"formal-models-deep":true,"two-builds-previous":"v1"}}`, "", false, true},
 		{"invalid deep", "workflow_dispatch", `{"inputs":{"formal-models-deep":"yes"}}`, "", false, true},
+		{"lean cores at ci", "workflow_dispatch", `{"inputs":{"lean-cores-depth":"ci"}}`, "lean-cores", false, false},
+		{"lean cores at deep", "workflow_dispatch", `{"inputs":{"lean-cores-depth":"deep"}}`, "lean-cores", false, false},
+		{"empty lean cores depth", "workflow_dispatch", `{"inputs":{"lean-cores-depth":""}}`, "", false, false},
+		{"invalid lean cores depth", "workflow_dispatch", `{"inputs":{"lean-cores-depth":"full"}}`, "", false, true},
+		{"lean cores and two builds", "workflow_dispatch", `{"inputs":{"lean-cores-depth":"ci","two-builds-previous":"v1"}}`, "", false, true},
+		{"lean cores and deep models", "workflow_dispatch", `{"inputs":{"lean-cores-depth":"deep","formal-models-deep":true}}`, "", false, true},
 		{"retired label mode", "workflow_dispatch", `{"inputs":{"as-pull-request-labels":"[]"}}`, "", false, true},
 		{"malformed payload", "workflow_dispatch", `{`, "", false, true},
 		{"schedule has no dispatch scope", "schedule", `{`, "", false, false},
@@ -551,7 +557,10 @@ func TestDispatchScopeAndNativeDeepPlan(t *testing.T) {
 			two := catalog.Configurations[0]
 			two.Name = "two-builds"
 			two.PatternSets = []configurations.PatternSet{{From: "dispatch-two-builds/dispatch-two-builds-go", Patterns: []string{"//two:test"}}}
-			catalog.Configurations = append(catalog.Configurations, two)
+			lean := catalog.Configurations[0]
+			lean.Name = "lean-cores"
+			lean.PatternSets = []configurations.PatternSet{{From: "lean-cores/lean-cores", Patterns: []string{"//lean:test"}}}
+			catalog.Configurations = append(catalog.Configurations, two, lean)
 			calls := 0
 			base := testBase
 			if deep {
@@ -569,10 +578,20 @@ func TestDispatchScopeAndNativeDeepPlan(t *testing.T) {
 					t.Fatalf("deep native dispatch acquired configured work: %+v", p)
 				}
 			} else if only != "" {
-				if len(p.Requested) != 1 || len(p.Requested["dispatch-two-builds"]) != 1 || p.Outputs["caller"] != "false" || p.Outputs["dispatch_two_builds_go"] != "true" {
-					t.Fatalf("two-build-only scope leaked another caller: %+v", p)
+				want := map[string]string{"caller": "false", "dispatch_two_builds": "false", "dispatch_two_builds_go": "false", "lean_cores": "false"}
+				want[callerOutput(only)] = "true"
+				if only == "dispatch-two-builds" {
+					want["dispatch_two_builds_go"] = "true"
 				}
-			} else if p.Outputs["caller"] != "true" || p.Outputs["dispatch_two_builds_go"] != "true" {
+				for output, value := range want {
+					if p.Outputs[output] != value {
+						t.Fatalf("%s-only scope gives %s=%q, want %q: %+v", only, output, p.Outputs[output], value, p)
+					}
+				}
+				if len(p.Requested) != 1 || len(p.Requested[only]) != 1 {
+					t.Fatalf("%s-only scope leaked another caller: %+v", only, p)
+				}
+			} else if p.Outputs["caller"] != "true" || p.Outputs["dispatch_two_builds_go"] != "true" || p.Outputs["lean_cores"] != "true" {
 				t.Fatalf("ordinary full dispatch lost eligible populations: %+v", p)
 			}
 		})

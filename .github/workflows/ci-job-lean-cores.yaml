@@ -1,0 +1,310 @@
+name: CI job lean-cores
+
+# The Lean copies of the daemon's pure cores (packages/daemon/internal/core/lean/README.md). Job
+# lean-cores builds and tests the harness every copy links, and reads one entry file per step entry
+# (packages/daemon/internal/core/lean/entries/<id>.json) as the matrix of lean-cores-legs, so a
+# core adds its entry file and no line here.
+
+on:
+  workflow_call:
+    inputs:
+      ci-ok-changes:
+        description: >-
+          `.github/workflows/ci.yaml#toJSON(needs.changes)`: end each job with ci-ok's report
+          (.github/actions/ci-ok-report), as every job of ci.yaml ends.
+        type: string
+        required: true
+      depth:
+        description: >-
+          ci or deep. ci runs each comparison's fixed seeds and a 60 s fuzz, and holds the checks
+          to the entry's limit; deep runs seeds from the run id for LEANCOPY_DURATION and a 30 min
+          fuzz.
+        type: string
+        required: true
+
+env:
+  GOPROXY: https://proxy.golang.org|direct
+
+jobs:
+  lean-cores:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      # The unit ci.yaml's first job answers lean_cores from: the Go test targets of
+      # internal/core and every package below it, the Lake project and its entries
+      # (internal/core/lean's all_files), and the files the steps read. No step runs it with
+      # bazel test: a leg runs every entry once Bazel reaches any of them.
+      CONFIGURED_GROUP: lean-cores/lean-cores
+    outputs:
+      entries: ${{ steps.entries.outputs.entries }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read the step entries
+        id: entries
+        run: |
+          shopt -s nullglob
+          files=(packages/daemon/internal/core/lean/entries/*.json)
+          for file in "${files[@]}"; do
+            id=$(basename "$file" .json)
+            jq -e --arg id "$id" '.id == $id and (.limit | type == "string")
+              and (.lean.modules | type == "array" and length > 0) and (.lean.archive | type == "string")
+              and (.go.packages | type == "array" and length > 0)
+              and (.go.fuzz.package | type == "string") and (.go.fuzz.target | type == "string")
+              and (.theorems | type == "array" and length > 0 and all(.test | type == "string"))
+              and (.faults // [] | all(.kind != "go" or (.test | type == "string")))' "$file" > /dev/null ||
+              { echo "::error file=$file::an entry names its own file's id and has limit, lean.modules, lean.archive, go.packages, go.fuzz.package, go.fuzz.target, at least one theorem, and a test for each theorem and each go fault"; exit 1; }
+          done
+          entries='[]'
+          if ((${#files[@]})); then entries=$(jq -cs . "${files[@]}"); fi
+          echo "${#files[@]} entries: $entries"
+          printf 'entries=%s\n' "$entries" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      # why: .github/ci-notes/ci-caches.md#the-elan-home
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/elan
+          key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/daemon/internal/core/lean/lean-toolchain') }}
+      - uses: ./.github/actions/install-elan
+      - name: Install the Lean toolchain the Lake project pins
+        working-directory: packages/daemon/internal/core/lean
+        run: lake --version
+      - name: Build the harness and the leaf's archive
+        working-directory: packages/daemon/internal/core/lean
+        run: lake build Cores.Codec Cores.Core.Link:archive
+      - name: Set the link flags of the leaf's archive
+        working-directory: packages/daemon/internal/core/lean
+        run: |
+          prefix=$(lean --print-prefix)
+          {
+            echo CGO_ENABLED=1
+            echo "CGO_CFLAGS=-I$prefix/include"
+            echo "CGO_LDFLAGS=$PWD/.lake/build/lib/Cores.Core.Link.a -L$prefix/lib/lean -L$prefix/lib -Wl,--start-group -lInit -lleanrt -Wl,--end-group -l:libc++.a -l:libc++abi.a -l:libgmp.a -l:libuv.a -lpthread -ldl -lm -lrt"
+          } >> "$GITHUB_ENV"
+      - name: Run the harness's tagged Go tests
+        working-directory: packages/daemon
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/go-test-events"
+          go test -tags leancopy -count=1 -json ./internal/core/leancodec ./internal/core/leancopy ./internal/core/leanlink |
+            tee "$RUNNER_TEMP/go-test-events/lean-cores-harness.jsonl" |
+            jq -Rrj 'fromjson? | select(.Action == "output" or .Action == "build-output") | .Output'
+      # No entry means no comparison ran: that is no pass.
+      - name: Refuse an empty population of step entries
+        if: ${{ !cancelled() && steps.entries.outputs.entries == '[]' }}
+        run: |
+          echo "::error::UNKNOWN: no step entry under packages/daemon/internal/core/lean/entries"
+          exit 1
+      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
+      - name: Upload the go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: lean-cores
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
+  lean-cores-legs:
+    needs: lean-cores
+    if: needs.lean-cores.outputs.entries != '[]'
+    name: lean-cores (${{ matrix.entry.id }})
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        entry: ${{ fromJSON(needs.lean-cores.outputs.entries) }}
+    timeout-minutes: ${{ inputs.depth == 'deep' && 90 || 25 }}
+    env:
+      JOB_TIMEOUT_MINUTES: ${{ inputs.depth == 'deep' && 90 || 25 }}
+      ID: ${{ matrix.entry.id }}
+      ARCHIVE: ${{ matrix.entry.lean.archive }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      # A comparison's test binary imports much of the daemon module (a core's step tests build
+      # its states from the packages that make them), which a cold build cache compiles inside the
+      # entry's limit. Restore only: the fill on main keeps the family's one entry per runner.
+      # why: .github/ci-notes/ci-caches.md#what-the-go-daemon-fill-builds-on-each-leg
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
+      # why: .github/ci-notes/ci-caches.md#the-elan-home
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/elan
+          key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/daemon/internal/core/lean/lean-toolchain') }}
+      - uses: ./.github/actions/install-elan
+      - name: Install the Lean toolchain the Lake project pins
+        working-directory: packages/daemon/internal/core/lean
+        run: lake --version
+      - name: Set the link flags of the entry's archive and the deep run's seeds
+        id: entry
+        working-directory: packages/daemon/internal/core/lean
+        env:
+          DEPTH: ${{ inputs.depth }}
+          RUN_ID: ${{ github.run_id }}
+          FUZZ_PACKAGE: ${{ matrix.entry.go.fuzz.package }}
+        run: |
+          prefix=$(lean --print-prefix)
+          {
+            echo CGO_ENABLED=1
+            echo "CGO_CFLAGS=-I$prefix/include"
+            echo "CGO_LDFLAGS=$PWD/.lake/build/lib/$ARCHIVE.a -L$prefix/lib/lean -L$prefix/lib -Wl,--start-group -lInit -lleanrt -Wl,--end-group -l:libc++.a -l:libc++abi.a -l:libgmp.a -l:libuv.a -lpthread -ldl -lm -lrt"
+            if [[ $DEPTH == deep ]]; then
+              echo "LEANCOPY_SEED=$RUN_ID"
+              echo LEANCOPY_DURATION=20m
+              echo "LEANCOPY_FAILURES=$RUNNER_TEMP/lean-cores-failures.txt"
+            fi
+          } >> "$GITHUB_ENV"
+          echo "corpus=packages/daemon/${FUZZ_PACKAGE#./}/testdata/fuzz" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/go-test-events"
+      - name: Build the entry's Lean modules
+        working-directory: packages/daemon/internal/core/lean
+        env:
+          MODULES: ${{ join(matrix.entry.lean.modules, ' ') }}
+        run: |
+          start=$(date +%s)
+          read -r -a modules <<< "$MODULES"
+          lake build "${modules[@]}"
+          printf 'lake build %s\t%s\t%s\n' "$MODULES" "$start" "$(date +%s)" >> "$RUNNER_TEMP/lean-cores-stages.tsv"
+      - name: Build the entry's archive
+        working-directory: packages/daemon/internal/core/lean
+        run: |
+          start=$(date +%s)
+          lake build "$ARCHIVE:archive"
+          printf 'lake build %s:archive\t%s\t%s\n' "$ARCHIVE" "$start" "$(date +%s)" >> "$RUNNER_TEMP/lean-cores-stages.tsv"
+      - name: Run the entry's tagged Go tests
+        id: tests
+        working-directory: packages/daemon
+        env:
+          PACKAGES: ${{ join(matrix.entry.go.packages, ' ') }}
+          # Above LEANCOPY_DURATION at deep; go test's own default at ci.
+          TIMEOUT: ${{ inputs.depth == 'deep' && '30m' || '10m' }}
+        run: |
+          set -o pipefail
+          start=$(date +%s)
+          read -r -a packages <<< "$PACKAGES"
+          go test -tags leancopy -count=1 -timeout "$TIMEOUT" -json "${packages[@]}" |
+            tee "$RUNNER_TEMP/go-test-events/lean-cores-$ID.jsonl" |
+            jq -Rrj 'fromjson? | select(.Action == "output" or .Action == "build-output") | .Output'
+          printf 'go test %s\t%s\t%s\n' "$PACKAGES" "$start" "$(date +%s)" >> "$RUNNER_TEMP/lean-cores-stages.tsv"
+      # A test reads as passed only by a pass event of its own and no fail or skip: a theorem whose
+      # test skipped (leanlink.Available false) proved nothing here.
+      - name: Check that each test the entry names passed
+        if: ${{ !cancelled() && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
+        env:
+          ENTRY: ${{ toJSON(matrix.entry) }}
+        run: |
+          events="$RUNNER_TEMP/go-test-events/lean-cores-$ID.jsonl"
+          [ -s "$events" ] || { echo "::error::$events holds no go test event, so no test the entry names can be read as passed"; exit 1; }
+          mapfile -t names < <(jq -r '.theorems[].test, (.faults // [] | .[] | select(.kind == "go") | .test)' <<< "$ENTRY")
+          ((${#names[@]})) || { echo "::error::entry $ID names no test, so nothing shows its theorems hold"; exit 1; }
+          failed=0
+          for name in "${names[@]}"; do
+            results=$(jq -r --arg test "$name" 'select(.Test == $test and (.Action == "pass" or .Action == "fail" or .Action == "skip")) | .Action' "$events" | sort -u | paste -sd, -)
+            if [[ $results == pass ]]; then
+              echo "$name passed"
+            else
+              echo "::error::$name did not pass in entry $ID's go test events (${results:-no pass, fail or skip event})"
+              failed=1
+            fi
+          done
+          echo "${#names[@]} tests checked"
+          exit "$failed"
+      - name: Fuzz the entry's comparison
+        working-directory: packages/daemon
+        env:
+          FUZZ_PACKAGE: ${{ matrix.entry.go.fuzz.package }}
+          FUZZ_TARGET: ${{ matrix.entry.go.fuzz.target }}
+          FUZZTIME: ${{ inputs.depth == 'deep' && '30m' || '60s' }}
+        run: |
+          start=$(date +%s)
+          go test -tags leancopy -run '^$' -fuzz "^$FUZZ_TARGET\$" -fuzztime "$FUZZTIME" "$FUZZ_PACKAGE"
+          printf 'go test -fuzz %s\t%s\t%s\n' "$FUZZ_TARGET" "$start" "$(date +%s)" >> "$RUNNER_TEMP/lean-cores-stages.tsv"
+      - name: Write each stage's time, and hold the checks to the entry's limit at ci
+        if: always()
+        env:
+          DEPTH: ${{ inputs.depth }}
+          LIMIT: ${{ matrix.entry.limit }}
+        run: |
+          stages="$RUNNER_TEMP/lean-cores-stages.tsv"
+          [ -f "$stages" ] || : > "$stages"
+          {
+            echo "### lean-cores ($ID) at $DEPTH"
+            echo
+            echo '| stage | seconds |'
+            echo '| --- | --- |'
+            while IFS=$'\t' read -r stage start end; do echo "| \`$stage\` | $((end - start)) |"; done < "$stages"
+          } >> "$GITHUB_STEP_SUMMARY"
+          limit=0 rest=$LIMIT
+          while [[ $rest =~ ^([0-9]+)([hms])(.*)$ ]]; do
+            case ${BASH_REMATCH[2]} in
+              h) limit=$((limit + BASH_REMATCH[1] * 3600)) ;;
+              m) limit=$((limit + BASH_REMATCH[1] * 60)) ;;
+              s) limit=$((limit + BASH_REMATCH[1])) ;;
+            esac
+            rest=${BASH_REMATCH[3]}
+          done
+          if [[ -n $rest ]] || ((limit == 0)); then
+            echo "::error::entry $ID's limit \"$LIMIT\" is no duration of h, m and s"
+            exit 1
+          fi
+          if (($(wc -l < "$stages") != 4)); then
+            echo "Only $(wc -l < "$stages") of the 4 timed checks ended, so the limit is not measured: a step before this one failed, and the leg fails on it"
+            exit 0
+          fi
+          elapsed=$(($(tail -n 1 "$stages" | cut -f 3) - $(head -n 1 "$stages" | cut -f 2)))
+          printf '\n%s s from the first check to the last, limit %s (%s s)\n' "$elapsed" "$LIMIT" "$limit" >> "$GITHUB_STEP_SUMMARY"
+          echo "$elapsed s from the first check to the last, limit $LIMIT ($limit s)"
+          # deep runs for LEANCOPY_DURATION and a 30 min fuzz by design, past any entry's limit.
+          if [[ $DEPTH == ci ]] && ((elapsed > limit)); then
+            echo "::error::entry $ID's checks took ${elapsed} s, past its limit of $LIMIT"
+            exit 1
+          fi
+      - name: Keep the failing seeds and the fuzz corpus
+        if: failure() && inputs.depth == 'deep'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: lean-cores-failures-${{ matrix.entry.id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/lean-cores-failures.txt
+            ${{ steps.entry.outputs.corpus }}
+          if-no-files-found: warn
+      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
+      - name: Upload the go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: lean-cores
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
