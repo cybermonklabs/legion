@@ -16,7 +16,8 @@ $TEST_TMPDIR and runs there, so a file the target does not declare is missing wh
 target holds the pinned Bun, .bun-version and //:bazel_pins; a target with the install (install =
 True, the default) also holds the node_modules repository and //:bun_install_inputs (bun.lock, the
 manifests, patches/ and .bun-version), so a change to any of them reaches it. bun_build runs
-bazel/bun/build.sh, which makes the same copy, with the install, for its action.
+bazel/bun/build.sh, which makes the same copy and publishes the install into it from its declared
+archive, @bun_checkout//:install, with bazel/tools/bun-checkout.sh.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
@@ -205,14 +206,18 @@ def _bun_build_impl(ctx):
         executable = ctx.executable._build,
         arguments = [
             ctx.file._bun.path,
-            ctx.file._deps_manifest.path,
+            ctx.file._publisher.path,
+            ctx.file._install_archive.path,
             directory,
             ctx.attr.script,
             ctx.attr.out_dir,
             output.path,
             listing.path,
         ],
-        inputs = [listing, ctx.file._bun, ctx.file._deps_manifest] + sources.values(),
+        inputs = depset(
+            [listing, ctx.file._bun, ctx.file._publisher] + sources.values(),
+            transitive = [ctx.attr._install_archive[DefaultInfo].default_runfiles.files, ctx.attr._install_archive[DefaultInfo].files],
+        ),
         outputs = [output],
         # No PATH of the host's beyond the system directories: build.sh puts the pinned Bun first,
         # as bun, bunx and node.
@@ -236,8 +241,9 @@ bun_build = rule(
         "env": attr.string_dict(doc = "The environment the script reads beyond build.sh's."),
         "_build": attr.label(default = "//bazel/bun:build.sh", executable = True, cfg = "exec", allow_single_file = True),
         "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
-        "_deps_manifest": attr.label(default = "@bun_deps//:package.json", allow_single_file = True),
+        "_install_archive": attr.label(default = "@bun_checkout//:install", allow_single_file = True),
         "_install_inputs": attr.label(default = "//:bun_install_inputs"),
+        "_publisher": attr.label(default = "//bazel/tools:bun-checkout.sh", allow_single_file = True),
     },
     doc = "A package script's output directory, built with the pinned Bun and the workspace's install.",
 )
