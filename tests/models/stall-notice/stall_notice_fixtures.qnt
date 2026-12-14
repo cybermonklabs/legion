@@ -130,4 +130,5 @@ module stall_notice_fixtures {
     deepReopen,
     deepHold,
   ))
+  pure val simScenarios = baseScenarios.union(Set({ issues: Set("A", "B", "C", "D", "E", "F"), line: defaultLine, held: Set(false, true), redeliver: true, maxInflight: 2, phases: allPhases, rules: allRules, conflicts: Set(true, false), limits: { head: 3, base: 30, lost: 1, restarts: 1, ruleFails: 2, back: 2, close: 1, crash: 2, holds: 4, adv: 99 } }))
 }

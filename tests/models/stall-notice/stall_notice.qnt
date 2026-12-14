@@ -37,6 +37,11 @@ module stall_notice {
   /// and the ask, which the claims of delivery read (every other instance): the watch judges every
   /// row as it is queued either way.
   const ALL_ROWS: bool
+  /// The scenarios whose outbox can be interrupted for a stretch of a behaviour: the project pauses
+  /// once (pauseProject) and the listener refuses forwards for one stretch (stopAccepting). Either
+  /// only delays a delivery, which a run can leave untaken anyway, so an instance interrupts only
+  /// the fixtures whose claims, controls or faults read the pause or the refusals.
+  const INTERRUPTIONS: Set[Scenario]
 
   // ---------------------------------------------------------------------------------------------
   // Names.
@@ -244,6 +249,9 @@ module stall_notice {
     // Number of delivered notices, capped at two: enough to witness exactly one, or a repeat.
     deliveries: str -> int,
     rechecked: Set[(str, int)],
+    // The first row the listener refused that is still in the outbox: its later receipt is the run
+    // toldInTimeWithoutAcceptance names. One row is enough for it, and a row that leaves the outbox
+    // leaves this mark, so the mark holds no history of refusals.
     refused: Set[Row],
   }
 
@@ -665,10 +673,10 @@ module stall_notice {
   pure def freeLimits(heads: int): Limits =
     { head: heads, base: 9, lost: 9, restarts: 9, ruleFails: 9, back: 9, close: 9, crash: 9, holds: 9, adv: 99 }
 
-  /// The initial state of a behaviour: each issue's phase, whether each head conflicts, and the
-  /// base's rules. Each pull request is open at head 0, GitHub has not computed it, and
-  /// its opened event is on its way to the daemon.
-  action initScenario(phases: str -> str, conflicts: str -> bool, r: Rules, limits: Limits, line: List[str], held: str -> bool, redeliver: bool, maxInflight: int): bool = all {
+  /// The initial state of a behaviour: each issue's phase, whether each head conflicts, the base's
+  /// rules, and whether the outbox can be interrupted (INTERRUPTIONS). Each pull request is open at
+  /// head 0, GitHub has not computed it, and its opened event is on its way to the daemon.
+  action initScenario(phases: str -> str, conflicts: str -> bool, r: Rules, limits: Limits, line: List[str], held: str -> bool, redeliver: bool, maxInflight: int, interruptions: bool): bool = all {
     maxInflight >= 1 and maxInflight <= 2,
     // issues_held_from_check excludes awaiting_children, even in a seeded state.
     ISSUES.forall(i => not(Set(AWAITING_CHILDREN, AWAITING_PERSON).contains(phases.get(i))) or not(held.get(i))),
@@ -682,7 +690,7 @@ module stall_notice {
     mem' = ISSUES.mapBy(i => { owed: Set(), inflight: List() }),
     outbox' = Set(),
     live' = ISSUES.mapBy(i => if (inWorkflow(phases.get(i))) Set(ARCHITECT, ownerOf(phases.get(i))) else Set()),
-    env' = { rules: r, limits: limits, spent: noSpent, line: line, redeliver: redeliver, maxInflight: maxInflight, paused: false, pauseUsed: false, accepting: true, refusalUsed: false },
+    env' = { rules: r, limits: limits, spent: noSpent, line: line, redeliver: redeliver, maxInflight: maxInflight, paused: false, pauseUsed: not(interruptions), accepting: true, refusalUsed: not(interruptions) },
     watch' = {
       noticed: ISSUES.mapBy(i => Set()), confirmed: ISSUES.mapBy(i => Set()),
       told: ISSUES.mapBy(i => Set()), bad: Set(), seen: Set(),
@@ -697,7 +705,7 @@ module stall_notice {
   }
 
   action initIn(phases: str -> str, conflicts: str -> bool, r: Rules, limits: Limits): bool =
-    initScenario(phases, conflicts, r, limits, LINE, ISSUES.mapBy(i => false), false, 2)
+    initScenario(phases, conflicts, r, limits, LINE, ISSUES.mapBy(i => false), false, 2, true)
 
   /// A start with no limit a hand-written run reaches.
   action initWith(phases: str -> str, conflicts: str -> bool, r: Rules): bool = initIn(phases, conflicts, r, freeLimits(MAX_HEAD))
@@ -709,7 +717,7 @@ module stall_notice {
     nondet conflicts = ISSUES.setOfMaps(sc.conflicts).oneOf()
     nondet held = ISSUES.setOfMaps(sc.held).oneOf()
     val phases = ISSUES.mapBy(i => if (sc.issues.contains(i)) chosen.get(i) else DONE)
-    initScenario(phases, conflicts, r, sc.limits, sc.line, held, sc.redeliver, sc.maxInflight)
+    initScenario(phases, conflicts, r, sc.limits, sc.line, held, sc.redeliver, sc.maxInflight, INTERRUPTIONS.contains(sc))
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -1252,7 +1260,8 @@ module stall_notice {
   }
 
   /// record.pauseHolds holds every modeled notice/merge-forward row, even a stale row.
-  /// One pause is enough to check the hold and the separate eventual-resume assumption.
+  /// One pause, in a scenario that INTERRUPTIONS names, is enough to check the hold and the
+  /// separate eventual-resume assumption.
   action pauseProject: bool = all {
     not(env.paused), not(env.pauseUsed),
     env' = { ...env, paused: true, pauseUsed: true },
@@ -1265,9 +1274,9 @@ module stall_notice {
     gh' = gh, net' = net, rec' = rec, mem' = mem, outbox' = outbox, live' = live, watch' = watch,
   }
 
-  /// The Envoy listener starts refusing forwards to live holders, once in a behaviour: a holder
-  /// that sends no receipt in time, a holder that does not take the delivery mode, or a grant that
-  /// denies the forward.
+  /// The Envoy listener starts refusing forwards to live holders, once in a behaviour of a scenario
+  /// that INTERRUPTIONS names: a holder that sends no receipt in time, a holder that does not take
+  /// the delivery mode, or a grant that denies the forward.
   action stopAccepting: bool = all {
     env.accepting, not(env.refusalUsed),
     env' = { ...env, accepting: false, refusalUsed: true },
@@ -1297,9 +1306,11 @@ module stall_notice {
     else if (m.kind == REVIEW_STUCK) true
     else not(rowStale(m, rec.get(m.issue))),
     Set("receipt-timeout", "delivery-failed", "capability", "publish-denied").contains(answer),
-    outbox' = if (m.kind == REVIEW_STUCK and Set("capability", "publish-denied").contains(answer))
-      outbox.exclude(Set(m)) else outbox,
-    watch' = { ...watch, refused: watch.refused.union(Set(m)) },
+    val ends = m.kind == REVIEW_STUCK and Set("capability", "publish-denied").contains(answer)
+    all {
+      outbox' = if (ends) outbox.exclude(Set(m)) else outbox,
+      watch' = { ...watch, refused: if (watch.refused == Set() and not(ends)) Set(m) else watch.refused },
+    },
     gh' = gh, net' = net, rec' = rec, mem' = mem, live' = live, env' = env,
   }
 
@@ -1366,6 +1377,7 @@ module stall_notice {
         seen: watch.seen
           .union(if (m.kind == NOTICE and not(reached)) Set("noticeDropped") else Set())
           .union(if (reached and watch.refused.contains(m)) Set("acceptedAfterFirstRefusal") else Set()),
+        refused: watch.refused.exclude(Set(m)),
       }, m.issue, x.head, env.spent.restarts, env.limits.restarts),
       rec' =
         if (reached and m.kind == ASK) rec.set(m.issue, { ...x, ask: { ...x.ask,

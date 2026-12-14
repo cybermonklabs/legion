@@ -10,6 +10,7 @@ module stall_notice_deep {
     MAX_INFLIGHT = 2,
     MAIN_RULES = false,
     ALL_ROWS = false,
+    INTERRUPTIONS = deepScenarios,
   ) as S from "./stall_notice"
 
   action init = S::init
@@ -72,11 +73,12 @@ module stall_notice_sim {
   import stall_notice(
     ISSUES = Set("A", "B", "C", "D", "E", "F"),
     LINE = defaultLine,
-    SCENARIOS = baseScenarios.union(Set({ issues: Set("A", "B", "C", "D", "E", "F"), line: defaultLine, held: Set(false, true), redeliver: true, maxInflight: 2, phases: allPhases, rules: allRules, conflicts: Set(true, false), limits: { head: 3, base: 30, lost: 1, restarts: 1, ruleFails: 2, back: 2, close: 1, crash: 2, holds: 4, adv: 99 } })),
+    SCENARIOS = simScenarios,
     MAX_HEAD = 3,
     MAX_INFLIGHT = 2,
     MAIN_RULES = false,
     ALL_ROWS = false,
+    INTERRUPTIONS = simScenarios,
   ) as S from "./stall_notice"
 
   action init = S::init
@@ -148,6 +150,7 @@ module stall_notice_deep_live {
     MAX_INFLIGHT = 2,
     MAIN_RULES = false,
     ALL_ROWS = false,
+    INTERRUPTIONS = deepLiveScenarios,
   ) as S from "./stall_notice"
 
   action init = S::init

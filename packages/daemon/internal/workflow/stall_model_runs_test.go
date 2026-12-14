@@ -67,7 +67,7 @@ var stallScripts = []stallScript{
 	},
 	{
 		name:  "checksRedTellsNonfinalAcceptanceArchitect",
-		start: `initScenario(Map("A" -> ACCEPTING), Map("A" -> true), { unread: false, strict: false, required: true }, freeLimits(3), List(IMPLEMENTING, TESTING, REVIEWING, ACCEPTING, PLANNING, RETRO, MERGING), Map("A" -> false), false, 2)`,
+		start: `initScenario(Map("A" -> ACCEPTING), Map("A" -> true), { unread: false, strict: false, required: true }, freeLimits(3), List(IMPLEMENTING, TESTING, REVIEWING, ACCEPTING, PLANNING, RETRO, MERGING), Map("A" -> false), false, 2, true)`,
 		steps: append(append([]stallScriptStep{}, stallConfirm...),
 			scriptStep(`deliver({ issue: "A", kind: "merge-conflict-notice", role: "architect", head: 0, phase: "accepting" })`, "deliverFor",
 				map[string]any{"m": itfRow("merge-conflict-notice", "architect", 0, "accepting")}),

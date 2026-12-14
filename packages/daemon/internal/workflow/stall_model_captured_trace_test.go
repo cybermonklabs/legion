@@ -23,6 +23,7 @@ import (
 // the same as the former trace_check.py converter, including its historical header.
 // Keep the committed run exact: a changed observation must change its generated run.
 func TestStallNoticeCapturedTraceAgreesWithTheModel(t *testing.T) {
+	t.Parallel()
 	root, err := filepath.Abs("../../../..")
 	if err != nil {
 		t.Fatal(err)
@@ -481,6 +482,9 @@ func (c *capturedConverter) daemon(e capturedEvent) error {
 
 func (c *capturedConverter) github(index int, e capturedEvent) error {
 	for _, answer := range e.Answers {
+		if e.Read == "pull" && c.reviewBaseRead(index, answer.Number) {
+			continue
+		}
 		id, err := c.model("", answer.Number, e.Seq)
 		if err != nil {
 			return err
@@ -526,6 +530,24 @@ func (c *capturedConverter) github(index int, e capturedEvent) error {
 		applied.answer = read.answer
 	}
 	return nil
+}
+
+// reviewBaseRead is whether the REST read of pull request number at index is a reviewer's launch
+// reading the base its diff is taken from (the daemon's readReviewBase), which the daemon applies
+// as no merge state: its log names that reviewer's launch before any merge state of the pull
+// request. Such a read is no read of the model.
+func (c *capturedConverter) reviewBaseRead(index, number int) bool {
+	for next := index + 1; next < len(c.events); next++ {
+		later := &c.events[next]
+		switch {
+		case later.Source != "daemon":
+		case later.Msg == "workflow: GitHub's merge state of a pull request was read" && later.Attrs.PullRequest == number:
+			return false
+		case later.Msg == "supervise: launched" && strings.HasSuffix(later.Attrs.Claim, "-reviewer"):
+			return true
+		}
+	}
+	return false
 }
 
 func (c *capturedConverter) envoy(e capturedEvent) error {

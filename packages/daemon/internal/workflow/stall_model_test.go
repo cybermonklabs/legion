@@ -1841,7 +1841,12 @@ func stallHandoffMergeForwardGuards(t *testing.T) {
 	for _, at := range []string{"planning", "testing", "reviewing", "retro"} {
 		t.Run(at, func(t *testing.T) {
 			r := &stallReplay{t: t, trace: "handoff-fence-" + at, cover: &stallCoverage{}}
-			if err := r.seed(mState{rec: mRecord{phase: at}, line: []string{"implementing", "testing", "reviewing", "accepting", "retro", "merging"}}); err != nil {
+			line := []string{"implementing", "testing", "reviewing", "accepting", "retro", "merging"}
+			if at == "planning" {
+				// A planner step after the implementer, where the task's pull request is open.
+				line = []string{"implementing", "testing", "reviewing", "accepting", "planning", "retro", "merging"}
+			}
+			if err := r.seed(mState{rec: mRecord{phase: at}, line: line}); err != nil {
 				t.Fatal(err)
 			}
 			commits := []string{headOne, ""}
@@ -1872,7 +1877,7 @@ func stallHandoffMergeForwardGuards(t *testing.T) {
 						}
 						refused := result.Refusal != nil && result.Refusal.Code == "HANDOFF_HEAD_MERGED_FORWARD"
 						if want := commit != headTwo; refused != want {
-							t.Fatalf("%s commit %q: head-fence refusal %t, want %t; result %+v", at, commit, refused, want, result)
+							t.Fatalf("%s commit %q: head-fence refusal %t, want %t; refusal %+v, result %+v", at, commit, refused, want, result.Refusal, result)
 						}
 						after, err := r.snapshot(ctx, tx)
 						if err != nil {

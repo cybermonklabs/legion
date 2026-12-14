@@ -9,7 +9,10 @@ module stall_notice_fast_fixtures {
     phases: Set("testing"), rules: Set(required), conflicts: Set(true), limits: none }
   pure val owners = Set("admitted", "awaiting_person", "awaiting_children", "implementing", "testing", "reviewing", "accepting", "retro", "merging")
   pure val stepLine = List("implementing", "step", "step:linter", "accepting", "retro", "merging")
-  pure val steps = { ...basic, line: stepLine, phases: Set("step", "step:linter"), rules: rules, held: Set(false, true), limits: { ...none, adv: 1 } }
+  // The steps ask under a rule that gives a reason (the required check: the fixture's conflicting
+  // head starts no CI run) and tell under one that gives none; standing runs the other six rule
+  // combinations through the same ConflictNeedsMerge.
+  pure val steps = { ...basic, line: stepLine, phases: Set("step", "step:linter"), rules: Set(required, { ...required, required: false }), held: Set(false, true), limits: { ...none, adv: 1 } }
   pure val standing = { ...basic, phases: owners, rules: rules, held: Set(false, true) }
   pure val before = { ...basic, phases: Set("planning", "accepting"), line: first }
   pure val after = { ...basic, phases: Set("planning", "accepting"), line: last }
@@ -25,14 +28,23 @@ module stall_notice_fast_fixtures {
   pure val sessions = { ...basic, limits: { ...none, crash: 1 } }
   pure val safetyCases = Set(standing, before, after, heads, bases, late, duplicate, restart, reentry, merger, rulesFail, implementing, sessions, steps)
   pure val lost = { ...basic, phases: Set("implementing"), conflicts: Set(false), limits: { ...none, base: 1, lost: 1 } }
+  // A clean head in merging whose one base push may conflict it: merging's one read can answer
+  // `unknown` before GitHub computes the conflict.
+  pure val mergingBase = { ...basic, phases: Set("merging"), conflicts: Set(false), limits: { ...none, base: 1 } }
   pure val liveCases = Set({ ...basic, phases: owners }, before, after, heads, sessions, lost,
-    { ...basic, phases: Set("reviewing"), held: Set(true) }, { ...basic, line: stepLine, phases: Set("step") })
+    { ...basic, phases: Set("reviewing"), held: Set(true) }, { ...basic, line: stepLine, phases: Set("step") }, mergingBase)
+  // Accepting before a later planner, whose merge-forward notice alone tells the architect and is
+  // kept through refusals while its conflict is owed: told through a pause and refusals,
+  // toldWithoutListener, toldWithoutResume, toldInTimeWithoutAcceptance, pauseHoldsOutbox and its
+  // fault read the interruptions here. An interruption only delays a delivery that a run can
+  // already leave untaken, so the other fixtures need none.
+  pure val interrupted = Set(after)
 }
 
 module stall_notice_fast {
   import stall_notice_fast_fixtures.* from "./stall_notice_fast"
   import stall_notice(ISSUES = Set("A"), LINE = line, SCENARIOS = safetyCases,
-    MAX_HEAD = 1, MAX_INFLIGHT = 2, MAIN_RULES = false, ALL_ROWS = false) as S from "./stall_notice"
+    MAX_HEAD = 1, MAX_INFLIGHT = 2, MAIN_RULES = false, ALL_ROWS = false, INTERRUPTIONS = interrupted) as S from "./stall_notice"
   action init = S::init
   action step = S::step
   val safety = S::safety
@@ -105,7 +117,7 @@ module stall_notice_fast {
 module stall_notice_fast_live {
   import stall_notice_fast_fixtures.* from "./stall_notice_fast"
   import stall_notice(ISSUES = Set("A"), LINE = line, SCENARIOS = liveCases,
-    MAX_HEAD = 1, MAX_INFLIGHT = 2, MAIN_RULES = false, ALL_ROWS = false) as S from "./stall_notice"
+    MAX_HEAD = 1, MAX_INFLIGHT = 2, MAIN_RULES = false, ALL_ROWS = false, INTERRUPTIONS = interrupted) as S from "./stall_notice"
   action init = S::init
   action step = S::step
   val safety = S::safety

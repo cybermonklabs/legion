@@ -41,7 +41,7 @@ Each daemon action is one fact the daemon applies, one read of GitHub, or one ru
 | `moveTo` via `advance`, `moveBack` | A worker's completion and the move it makes (`workflow.handoff`); `workflow.Engine.mergeForwardOnEntry`, `withdrawUnowed` and `tellConfirmedConflict`, which assigns a notice that reached no session to the new phase's owner; the handoff read (`readHandedOff`), owed only after a worker's handoff. Worker and architect moves may precede a recorded pull request; a reviewer decision requires it. |
 | `review` | A new technical handoff at the head, without a decision (`workflow.handoff`, `technicalReviewReadOwed`). A confirmed conflict with no owed ask sets `ReviewDecision.DeferredStuck`; another handoff at the same head is allowed. |
 | `expireReviews` | `workflow.expireDeferredReviews`: the entry sweep after `classify.NullMergeableTellAfter` consumes pending review deadlines and sends the undecided-review notice unless an owed merge ask covers it. The deadline survives restart. |
-| `stopAccepting`, `acceptForwards` | The Envoy listener, as the environment: for one stretch of a behaviour it refuses each forward to a live holder, then accepts forwards again. |
+| `stopAccepting`, `acceptForwards` | The Envoy listener, as the environment: for one stretch of a behaviour of a scenario that the instance's `INTERRUPTIONS` names, it refuses each forward to a live holder, then accepts forwards again. |
 | `refuseWith` | One outbox run whose forward the listener refuses: `notify.ErrNotDelivered` (`receipt_timeout` or `delivery_failed`), `notify.ErrRefusedByHolder` or `notify.ErrPublishDenied`. `deliverHeld` keeps the retry of a conflict notice and of each merge-forward row; `noticeAnswered` keeps the retry of a merge forward's `checks-red` notice while its conflict is owed, finishes another architect notice that the holder refuses or the grant denies, holds a copy of one the holder did not confirm (`reholdNotice`), and retries one that never reached the server. |
 
 `CONFLICT_NOTICE` (`merge-conflict-notice`) is the architect's `checks-red` notice
@@ -67,9 +67,10 @@ including the merger in merging, but asks for no new reviewer approval. The engi
 `aForwardMergeAfterApprovalAsksNoNewReviewTest` rejects an extra review ask. `MAIN_RULES`
 alone retains the historical review request for the old-rule scenarios.
 
-The three kinds of hold are distinct. `env.paused` is the operator's project pause:
-`record.pauseHolds` still prevents notice, role-message and merge-forward rows from being
-claimed. `rec.held` is an issue hold whose owner comes from `record.StandsAt`.
+The three kinds of hold are distinct. `env.paused` is the operator's project pause, once in a
+behaviour of a scenario that the instance's `INTERRUPTIONS` names: `record.pauseHolds` still
+prevents notice, role-message and merge-forward rows from being claimed. `rec.held` is an issue
+hold whose owner comes from `record.StandsAt`.
 `HOLD` is the merge-forward message to a worker, governed by `record.MergeForwardHolds`.
 None is the removed merge-holds document or its `merge_holds_changed` publication.
 
@@ -204,6 +205,9 @@ Envoy publishes and daemon logs, in order.
 `packages/daemon/internal/workflow/stall_model_captured_trace_test.go` converts these
 observations into a Quint run. After every step it compares each issue's phase, the
 outbox, GitHub's answer, and the logged first read and confirmed conflict.
+A reviewer's launch reads its pull request for the base its diff starts from (`readReviewBase`),
+and the daemon applies no merge state from that read, so the conversion leaves out a REST read
+after which the daemon logs a reviewer's launch before any merge state of that pull request.
 The conversion retains the former Python converter's bytes, including its historical header.
 The test first removes each control's named events. Quint must refuse that run at the
 declared event, and the test prints the step and model state.
@@ -283,10 +287,10 @@ alongside conflict-role notices, asks and holds. Disabling live delivery leaves 
 removing the new owner-path fixtures leaves their controls true too. Neither queues nor
 an unreachable initial phase can satisfy these checks.
 
-The measurements in this section and in "TLC time bounds" are of the draft model of
-cybermonklabs/legion#6416, before the listener's refusals, `awaiting_person`, `step` and the
-merging one-read were added; they are not results of this model, whose runs at the head
-replace them.
+The measurements in this section, and the deep and CI columns of "TLC time bounds", are of the
+draft model of cybermonklabs/legion#6416, before the listener's refusals, `awaiting_person`,
+`step` and the merging one-read were added. This model's `ci` runs are the head column there and
+the legs' times in "Instances, and which tool checks what".
 
 The [paired CI run](https://github.com/cybermonklabs/legion/actions/runs/46493034866/job/142117475817)
 used two TLC workers and a 3 GiB heap, including the replacement-head fixture.
@@ -419,12 +423,12 @@ Percentiles below use nearest rank; medians use the middle pair for an even popu
 | Quantity | Fixed population / method | Result |
 | --- | --- | --- |
 | Merged PRs | all merged in the window, every base | 965, including 190 `legion/*` |
-| Pushes to `main` | distinct `mergedAt` seconds, excluding PRs whose historical base was not `main`; one merge-queue batch is one push | 586; 168 hourly buckets: median 3, p90 6, max 11 |
-| Time between `main` pushes | 585 gaps | median 10.0 min, p90 43.8167 min, max 176.55 min |
+| Pushes to `main` | distinct `mergedAt` seconds, excluding PRs whose historical base was not `main`; one merge-queue batch is one push | 593; 168 hourly buckets: median 3, p90 6, max 11 |
+| Time between `main` pushes | 592 gaps | median 9.825 min, p90 43.4 min, max 176.55 min |
 | Merged `legion/*` PR lifetime | the fixed 190 PRs, all bases; `mergedAt − createdAt` | median 7.9322 h, p90 148.0814 h, max 406.4986 h |
 | Head pushes per merged `legion/*` PR | same 190; commit/force-push history plus head-branch check suites; capped at merge | median 7, p90 64, max 187; 4,175 total |
 | Head pushes while open | same, excluding pushes before `createdAt` | median 5.5, p90 56, max 186; 3,844 total |
-| PRs open on `main` concurrently | all 5,846 PRs created before the window ends; replay close/reopen/base-change events; 1,528 overlap the window on `main` | 168 samples at the start of each hour: median 410, p90 441, max 455; continuous event-sweep peak 462 |
+| PRs open on `main` concurrently | all 5,846 PRs created before the window ends; replay close/reopen/base-change events, GitHub's own retargets among them; 1,530 overlap the window on `main` | 168 samples at the start of each hour: median 393, p90 414, max 435; continuous event-sweep peak 442 |
 | Phases with a PR open | fixed sample: [#3924](https://github.com/cybermonklabs/legion/pull/3924) / dispatch://INFRA-1588, [#5996](https://github.com/cybermonklabs/legion/pull/5996) / dispatch://INFRA-4115, [#5985](https://github.com/cybermonklabs/legion/pull/5985) / dispatch://INFRA-6322, [#6234](https://github.com/cybermonklabs/legion/pull/6234) / dispatch://INFRA-6180; clip each step to the window and PR's opening | 60 instances: implementation 24, testing 22, review 10, acceptance review 2, retro 1, merge 1; per PR 25 / 21 / 12 / 2 |
 
 The phase sample is the four issues in the conflict-case research, not an estimate
@@ -433,9 +437,9 @@ at the window end. The raw Dispatch histories and PR opening times are committed
 Concurrency includes all authors, not only Legion branches, and uses history, not a
 present-day `is:open` search. `capture` checks the historical PR count against a separate
 GitHub search, and checks every event page's `filteredCount`; an empty, capped or unread
-population is UNKNOWN and fails. It then commits the 1,541 histories a number reads: each PR
+population is UNKNOWN and fails. It then commits the 1,540 histories a number reads: each PR
 open on `main` in the window and each merged PR, whose base history decides its push; the
-other 4,305 change no number. Merges into another base do not count as `main`
+other 4,306 change no number. Merges into another base do not count as `main`
 pushes. Distinct merge timestamps are a main-push estimate: they do not recover direct
 pushes or distinguish two batches merged in the same second. Check suites are evidence
 of a pushed head, not a complete GitHub reflog: the
@@ -474,7 +478,7 @@ The bounds represent cases in this traffic, not its whole population:
 - Hundreds of PRs can share `main`. Deep TLC has two active issues; the fast CI
   instances have one. Deep simulation has six, exceeding the scheduler's five-PR
   batch boundary. These are tested finite cases, not a symmetry proof reducing
-  462 PRs to six.
+  442 PRs to six.
 - Main moves repeatedly while a head lives. Deep simulation admits 30 base pushes; CI and
   deep exhaust only their bounded fixtures. `oneNoticeAcrossBasePushes` witnesses
   deduplication across repeated pushes; it does not prove a count beyond two irrelevant.
@@ -496,13 +500,20 @@ a reduction of the scheduler's five-pull-request GraphQL batch.
 The `ci` depth runs in two legs, `quint` (the typecheck, the simulator and the exhaustive check,
 with their faults) and `go` (the Quint tests and the Go tests). On a 4-vCPU runner the draft's
 whole fast check needed 1,268 to 1,382 CPU-seconds (profile-fast, runs R1 to R4), more than the
-1,200 CPU-seconds one runner holds in its 300-second limit (cybermonklabs/legion#6700). That
-measurement is of the draft model; this model's legs are measured by their runs at the head.
+1,200 CPU-seconds one runner holds in its 300-second limit (cybermonklabs/legion#6700). At the
+head, in a build Job of 4 arm64 CPUs with `--jobs 4`, the `quint` leg took 174 s and 655
+CPU-seconds. With the project pause in every fast fixture, refusals in accepting before a later
+planner alone and the steps under all eight rule combinations, it took 234 s and 914
+CPU-seconds: its safety run explored 257,550 states (the two base pushes 89,640 and the steps
+64,347 of them) and `told` 30,825. With refusals in every fixture, in an amd64 Job of 8 CPUs, the
+safety run had passed 321,266 states unfinished at the 300-second limit. The
+`go` leg took 104 s with its Go build cache warm; with an empty cache its six concurrent test
+builds alone took 242 to 345 s.
 
 | Instance | Checked by | Scenarios | What its results establish |
 | --- | --- | --- | --- |
-| `stall_notice_fast` | TLC safety and witnesses, and Quint simulation at CI depth | One issue; all standing owners, `awaiting_person` among them, both planner positions and the two serial deployment-defined steps; all eight unread/strict/required rule combinations in held and unheld states; heads 0..1; separate cases for two base pushes, duplicate base delivery, two in-flight reads, restart, transient rules failure, a session end, backward/forward moves, ask withdrawal and review. Most cases permit one in-flight answer. Every case permits one stretch of listener refusals. | Exhaustive safety and reachable witnesses within the small fixtures; sampled safety over the same fixtures. Duplicate/reordered synchronize deliveries, two active issues and the larger environment bounds remain in deep. |
-| `stall_notice_fast_live` | TLC both Told forms, receipt witnesses, negative controls and temporal faults at CI depth | One issue; stable conflicts for every standing owner, `awaiting_person` and the checker's step among them, and both planner positions; readable/non-strict required-check rules. Separate cases permit a replacement head, a session end, an implementing base conflict with a lost event, or a base push that conflicts a clean head in merging. A held reviewing case retains its standing owner. Every case is single-flight and permits a project pause and resume and one stretch of listener refusals. | Exhaustive liveness for these fixtures, including replacement before or after receipt, not the full rule matrix or combinations of environment moves. |
+| `stall_notice_fast` | TLC safety and witnesses, and Quint simulation at CI depth | One issue; all standing owners, `awaiting_person` among them, and both planner positions, with all eight unread/strict/required rule combinations in held and unheld states; the two serial deployment-defined steps, held and unheld, under the required-check rules (an ask) and the no-reason rules (a notice); heads 0..1; separate cases for two base pushes, duplicate base delivery, two in-flight reads, restart, transient rules failure, a session end, backward/forward moves, ask withdrawal and review. Most cases permit one in-flight answer. Only accepting before a later planner (`interrupted`) permits a project pause and one stretch of listener refusals, for `pauseHoldsOutbox`, its fault and `toldInTimeWithoutAcceptance`: an interruption only delays a delivery that a run of any other case can already leave untaken, and no safety property is broken by an interruption itself. | Exhaustive safety and reachable witnesses within the small fixtures; sampled safety over the same fixtures. Duplicate/reordered synchronize deliveries, two active issues, the steps under the other six rule combinations, interruptions in every case and the larger environment bounds remain in deep. |
+| `stall_notice_fast_live` | TLC both Told forms, receipt witnesses, negative controls and temporal faults at CI depth | One issue; stable conflicts for every standing owner, `awaiting_person` and the checker's step among them, and both planner positions; readable/non-strict required-check rules. Separate cases permit a replacement head, a session end, an implementing base conflict with a lost event, or a base push that conflicts a clean head in merging. A held reviewing case retains its standing owner. Every case is single-flight. Accepting before a later planner alone (`interrupted`) permits a project pause and resume and one stretch of listener refusals: `told` holds through them there, where the kept merge-forward notice alone tells the architect, and `toldWithoutResume` and `toldWithoutListener` take their counterexamples from it. | Exhaustive liveness for these fixtures, including replacement before or after receipt, not the full rule matrix or combinations of environment moves. |
 | `stall_notice_deep` | TLC safety and witnesses at deep depth | The full phase/rule matrix, `awaiting_person` and the deployment-defined steps among them, and separate larger cases: all planner lines; heads 0..2, three base pushes, two active issues on one base, duplicated/late events and reads, rules failure, loss, restart, two session ends, forward/backward moves, ask withdrawal, merger entry, close/reopen and holds. Inactive B is terminal. | Exhaustive safety and reachable witnesses over these finite scenarios, not all combinations of their separately bounded events. The return-to-old-phase case catches the unchanged delivery-fence fault. |
 | `stall_notice_deep_live` | TLC current-head Told, receipt witnesses, negative controls and temporal faults at deep depth | Stable conflicts for every standing owner, `awaiting_person` and the checker's step among them, and both planner positions, plus testing with two session ends or heads 0..2, two clean testing issues sharing one base push, and a base push that conflicts a clean head in merging. Each permits a project pause and resume and one stretch of listener refusals. Rules are readable/non-strict with a required check; shared-base, replacement and stable-owner cases are single-flight; the larger head and session cases permit two answers. | Exhaustive liveness for these fixtures, not the full deep rule matrix, multiple base pushes, duplicates, restart, failed rules reads, phase moves or close/reopen. |
 | `stall_notice_sim` | Quint simulator at deep depth | Six issues on one base (more than one five-PR batch); bounded phase/rule fixtures or a free scenario admitting 30 base pushes, heads 0..3, two failed rule reads, two crashes and moves back, one restart and close, four issue-hold changes, 99 forward moves. | Sampled safety and required reachable witnesses; it does not prove all orders and is not a state-space reduction. |
@@ -513,7 +524,8 @@ same module as the exhaustive witness. `clearedAndReturned` follows this path.
 A deep witness probe (3,000 runs of 400 steps at seed `0x6565`,
 `stall_notice_deep`) did not reach it in 72.757 s of sampling (81.61 s wall).
 That is a sampled miss, not a refutation: the matching-module TLC witness check
-still follows at deep depth.
+still follows at deep depth. At ci the 5,000 runs at `0x6565` of these fixtures miss it too,
+and TLC reaches it in the head's run in 16.8 s.
 
 The manifest routes CI safety, witness probes and simulation to `stall_notice_fast`
 in `stall_notice_fast.qnt`; temporal checks and their faults use
@@ -557,33 +569,39 @@ at both depths. The deep times are from
 [deep run 46523741420](https://github.com/cybermonklabs/legion/actions/runs/46523741420)
 at `57d9cf10453f`, and the CI times from
 [CI timing run 46561036328](https://github.com/cybermonklabs/legion/actions/runs/46561036328)
-at `e6a718d76d73`. The deep and fast instances have not changed since those runs.
+at `e6a718d76d73`, both of the draft model.
 The deep times of `merger-entry-without-an-ask` and `mergeable-keeps-the-mark` are from
 [deep run 46572725918](https://github.com/cybermonklabs/legion/actions/runs/46572725918),
 which checked each fault alone with the deep stage's four workers and 12 GiB heap.
+The head column is this model's `quint` leg at `ci`, run with `--jobs 4` in a build Job of
+4 arm64 CPUs (Neoverse V2), all its checks running side by side: each row's time includes the
+entry's transpile where that run made it. Every bound is more than twice the head time. The
+deep times of this model, whose deep fixtures keep every interruption and the steps' whole rule
+matrix, are not measured yet.
 
-| Run | Deep seconds | CI seconds | Bound |
-| --- | ---: | ---: | ---: |
-| Combined safety (`timeouts.hold`) | 2,274.49 | 78.09 | 57 min |
-| `told` | 3,730.36 | 43.22 | 94 min |
-| `restart-forgets-first-read` | 2,258.35 | 67.74 | 57 min |
-| `merger-entry-without-an-ask` | 2,087.25 | 66.68 | 53 min |
-| `mergeable-keeps-the-mark`, deep only | 92.42 | – | 3 min 5 s |
-| `clearedAndReturned`, after a sampled miss | 1,408.98 | 61.92 | 47 min |
-| `base-push-read-past-implementing` | 87.52 | 38.93 | 3 min |
-| `first-head-only-delivery` | 86.57 | 39.03 | 2 min 55 s |
-| `weak-clock-starved-by-reads` | 26.24 | 38.82 | 1 min 20 s |
-| `no-delivery-fence` | 152.43 | 37.79 | 5 min 5 s |
-| `toldDespiteALostEvent` | 25.89 | 43.33 | 1 min 30 s |
-| `toldWithoutOutbox`, `toldWithoutSessions`, `toldWithoutResume` | 86.56–86.68 | 38.67–39.39 | 2 min 55 s |
-| `toldWithoutHolds`, `toldWithoutConflictNotices` | 150.78–150.79 | 38.81–40.41 | 5 min 5 s |
-| `toldWithoutEvents`, `toldWithoutGitHub`, `toldWithoutReads`, `toldWithoutTicks` | 25.80–26.20 | 19.70–21.25 | 55 s |
-| Each `noReceiptIn*` control other than the two below | 25.74–27.25 | 18.04–20.75 | 55 s |
-| `noReceiptInPlanningFirst` | 28.77 | 19.03 | 1 min |
-| `noReceiptInImplementing` | 30.52 | 18.94 | 1 min 5 s |
-| `toldCurrentHead`, CI only | – | 35.10 | 1 min 15 s |
-| The three `current-head-*` faults, CI only | – | 31.65–32.90 | 1 min 5 s to 1 min 10 s |
-| Another witness after a sampled miss (`timeouts.witness`) | – | – | 57 min |
+| Run | Deep seconds | CI seconds | Head seconds | Bound |
+| --- | ---: | ---: | ---: | ---: |
+| Combined safety (`timeouts.hold`) | 2,274.49 | 78.09 | 28.2 (70,754 states) | 57 min |
+| `told` | 3,730.36 | 43.22 | 22.0 (12,711 states) | 94 min |
+| `restart-forgets-first-read` | 2,258.35 | 67.74 | 33.6 | 57 min |
+| `merger-entry-without-an-ask` | 2,087.25 | 66.68 | 31.1 | 53 min |
+| `mergeable-keeps-the-mark`, deep only | 92.42 | – | – | 3 min 5 s |
+| `clearedAndReturned`, after a sampled miss | 1,408.98 | 61.92 | 16.8 | 47 min |
+| `base-push-read-past-implementing` | 87.52 | 38.93 | 17.9 | 3 min |
+| `first-head-only-delivery` | 86.57 | 39.03 | 27.8 | 2 min 55 s |
+| `weak-clock-starved-by-reads` | 26.24 | 38.82 | 18.2 | 1 min 20 s |
+| `no-delivery-fence` | 152.43 | 37.79 | 15.7 | 5 min 5 s |
+| `toldDespiteALostEvent` | 25.89 | 43.33 | 4.1 | 1 min 30 s |
+| `toldWithoutOutbox`, `toldWithoutSessions`, `toldWithoutResume` | 86.56–86.68 | 38.67–39.39 | 4.2–12.6 | 2 min 55 s |
+| `toldWithoutListener` | – | – | 12.0 | 2 min 55 s |
+| `toldWithoutHolds`, `toldWithoutConflictNotices` | 150.78–150.79 | 38.81–40.41 | 12.4–12.9 | 5 min 5 s |
+| `toldWithoutEvents`, `toldWithoutGitHub`, `toldWithoutReads`, `toldWithoutTicks` | 25.80–26.20 | 19.70–21.25 | 4.3–4.4 | 55 s |
+| Each `noReceiptIn*` control other than the two below | 25.74–27.25 | 18.04–20.75 | 1.9–2.6 | 55 s |
+| `noReceiptInPlanningFirst` | 28.77 | 19.03 | 2.1 | 1 min |
+| `noReceiptInImplementing` | 30.52 | 18.94 | 2.5 | 1 min 5 s |
+| `toldCurrentHead`, CI only | – | 35.10 | 8.7 | 1 min 15 s |
+| The three `current-head-*` faults, CI only | – | 31.65–32.90 | 18.7–22.9 | 1 min 5 s to 1 min 10 s |
+| Another witness after a sampled miss (`timeouts.witness`) | – | – | – | 57 min |
 
 A witness search stops at the first state that shows the witness, so it explores at
 most the whole deep space; its bound is that of the whole-space witness search of
@@ -681,7 +699,7 @@ The model's abstractions and scope limits:
 - A parent held for its children stands at retro (`record.StandsAt`, `record.HeldForChildren`), so it reads its base push as a ladder, not as merging's one read. The model has no child issue, and its hold is the plain hold of `record.StandsAt`'s other cases.
 - A deployment-defined step is two serial roles after the implementer, `checker` and then `linter`. The daemon stands both in phase `step` and tells them apart by the running step's role (`record.Issue.WorkerAt`, `conflictStepLeft`); the model names the linter's place `step:linter`, so the notice's phase field carries that role. Other step layouts (a step before the implementer, more than two steps) are not fixtures.
 - The engine, delivery and read replays run the conformance instances, whose phases are the draft's nine: they seed no `awaiting_person` and no `step`. The step fence is held to the code by `TestAConflictNoticeAtStepFollowsTheRunningStepsRole` and `TestAConflictNoticeAtStepWhoseAddresseeStaysDeliversNothingOnceItsStepEnds` in `internal/workflow`, not by a replay of the model.
-- The listener refuses for one stretch of a behaviour (`env.refusalUsed`). An architect notice other than a merge forward's that the holder did not confirm is kept as one row; the daemon sends at most three copies (`noticeReholdDelays`) and then finishes it undelivered, the same end the model reaches when the holder refuses the delivery mode or the grant denies the forward. A merge forward's notice is retried instead, while its conflict is owed. An earlier listener's report of a forward it could not complete (`reholdNotice` from `noticeExceptionSubjects`) re-holds a copy of any architect notice at most three times; the model states the current listener, whose answer to the publish `noticeAnswered` reads.
+- The listener refuses for one stretch of a behaviour (`env.refusalUsed`) and the project pauses once (`env.pauseUsed`), and only in the scenarios the instance's `INTERRUPTIONS` names: every scenario at deep and in the Go conformance instances, and at ci accepting before a later planner. An architect notice other than a merge forward's that the holder did not confirm is kept as one row; the daemon sends at most three copies (`noticeReholdDelays`) and then finishes it undelivered, the same end the model reaches when the holder refuses the delivery mode or the grant denies the forward. A merge forward's notice is retried instead, while its conflict is owed. An earlier listener's report of a forward it could not complete (`reholdNotice` from `noticeExceptionSubjects`) re-holds a copy of any architect notice at most three times; the model states the current listener, whose answer to the publish `noticeAnswered` reads.
 - Head and base events can be delayed, duplicated and reordered. The head comparison drops stale head events. `baseMoved` suppresses a repeated identical base commit, not a different base commit delivered late.
 - Conflict-role notices, merge-forward's head-bearing architect notices, asks and holds are delivered in every checking module because each can tell an owner about a conflict. Other undecided-review notices, landed and withdrawal rows are retained for full-row Go conformance; they do not establish `told`. A fresh landing queues no review row; the engine's delivery-guard probes also check the code's draining rule for an already-queued `MergeForwardReview`.
 
