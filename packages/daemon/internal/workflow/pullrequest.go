@@ -1859,33 +1859,3 @@ func (e *Engine) pullRequestMissing(ctx context.Context, tx pgx.Tx, fact intake.
 			"When the work should not go on, decide %s's phase as for a pull request closed without merging.",
 			issue.Key, fact.HandoffCommit, fact.Repo, fact.Branch, issue.Key, notify.RoleTopicPrefix, worker, fact.Branch, issue.Key, fact.HandoffCommit, issue.Key)})
 }
-
-// tellPullRequestAtAnotherHead tells issue's architect, under pullRequestMissing's kind, that the
-// completion its implementer's row holds waits on a pull request at its own commit while pr, the
-// pull request the record holds open for the issue, stands at another head: the issue stays in
-// implementing (handoff's hold of a completion applied with GitHub unread). The reason names both
-// heads and the topic of this task's recorded implementer, and
-// says what moves the task on in a way the `legion` tool takes, which
-// holds an implementing round's record to the commit the workspace stands on, `@-`, and that
-// commit to the branch at origin: where the pull request's head holds the completion's commit,
-// the implementer stands on that head and completes there; where the completion's commit is newer,
-// GitHub did not move the pull request onto the push, and the implementer carries it with an empty
-// commit of its own, pushes it and completes there. Its jj commands run in the working copy of the
-// task the pull request's branch is of (Engine.WorkingCopyArg): the issue's for its own branch, and
-// the task's own, as its task text names it, for a branch of its own.
-func (e *Engine) tellPullRequestAtAnotherHead(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pr record.PullRequest) error {
-	issue := s.issue
-	worker, err := e.taskWorkerOf(ctx, tx, s, claim.RoleImplementer)
-	if err != nil {
-		return err
-	}
-	working := e.WorkingCopyArg(issue, pr.Branch)
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("%s's implementer completed at %s, and its pull request #%d on %s %s is open at %s as the daemon records it, so %s stays in implementing: the daemon moves it on only on a pull request at the commit the completion reports. "+
-			"Tell its implementer (envoy_publish to `%s%s`): if %s holds %s, to stand on it (`jj -R %s git fetch`, then `jj -R %s new %s@origin`) and complete again with a report whose `head` is %s; "+
-			"if %s is newer, GitHub did not move the pull request onto the push, so to carry it with an empty commit of its own (`jj -R %s new --no-edit --insert-after @- -m '%s: carry the pull request to the pushed commit'`), push it, and complete there with a report whose `head` is that new `@-`. "+
-			"The daemon moves %s to the next step of its task once the pull request's head is the commit its completion reports. "+
-			"When the work should not go on, decide %s's phase as for a pull request closed without merging.",
-			issue.Key, row.HandoffCommit, pr.Number, pr.Repo, pr.Branch, pr.HeadSHA, issue.Key, notify.RoleTopicPrefix, worker,
-			pr.HeadSHA, row.HandoffCommit, working, working, pr.Branch, pr.HeadSHA, row.HandoffCommit, working, issue.Key, issue.Key, issue.Key)})
-}

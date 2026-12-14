@@ -45,8 +45,8 @@ import (
 //
 // A role the deployment or the issue's plan defines whose step at step is of the type review gets
 // one sentence (reviewround.CommitSentence), ` Last reviewed commit: <sha>.`, naming the commit
-// its row holds (record.PhaseRow.ReviewedHead, written by the workflow's recordStepReview for a
-// review step alone): a deployment role's row holds the commit its step's newest run read
+// its row holds (record.PhaseRow.ReviewedHead, written when the workflow core takes a review
+// step's report): a deployment role's row holds the commit its step's newest run read
 // (keepsOneCommit), and a plan role's row holds its own agent's newest review on the same task
 // and role, kept in the review history of the row's agent (recordReview). It gets that sentence
 // only where the commit is spelled as a head (reviewround.IsHead), and none where its row holds no
