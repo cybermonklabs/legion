@@ -705,23 +705,24 @@ func runCheckStatesLoop(t *testing.T, run func(ctx context.Context, wake <-chan 
 }
 
 // awaitEvents polls for up to within until the check.state_changed events above after hold one
-// that matches, and answers them.
+// that matches, and answers them; a read begun at or past within fails the test with what it read.
+// Each read runs on the test's own context, not on one that within ends: a read that within's end
+// cut short would fail the test with the read's error in place of this one.
 func awaitEvents(t *testing.T, database *store.Store, after int64, within time.Duration, matches func([]checkStatesEvent) bool) []checkStatesEvent {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(testwait.Context(t), within)
-	defer cancel()
+	deadline := time.Now().Add(within)
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		events := checkStateEventsAfterOn(t, ctx, database, after)
-		if matches(events) && ctx.Err() == nil {
+		late := !time.Now().Before(deadline)
+		events := checkStateEventsAfterOn(t, testwait.Context(t), database, after)
+		if late {
+			t.Fatalf("no matching state event arrived within %s: %v", within, eventLines(events))
+		}
+		if matches(events) {
 			return events
 		}
-		select {
-		case <-ctx.Done():
-			t.Fatalf("no matching state event arrived within %s: %v", within, eventLines(events))
-		case <-tick.C:
-		}
+		<-tick.C
 	}
 }
 

@@ -73,6 +73,14 @@ func retirementEndsEpisode(outcome cistore.Retirement) bool {
 	return outcome == cistore.RetirementStopped || outcome == cistore.RetirementEnded
 }
 
+func retirementAnswered(outcome cistore.Retirement) bool {
+	return outcome == cistore.RetirementAnswered
+}
+
+func retirementStopped(outcome cistore.Retirement) bool {
+	return outcome == cistore.RetirementStopped
+}
+
 func streamChanged(err error) bool {
 	return cistore.IsStreamChanged(err)
 }

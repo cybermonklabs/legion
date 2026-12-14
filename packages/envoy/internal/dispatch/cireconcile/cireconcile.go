@@ -1,5 +1,6 @@
 // Package cireconcile fills Envoy's CI records in from GitHub's own answers, for the heads an event
-// says may be behind GitHub, and for no other.
+// or the listener says may be behind GitHub and the current heads whose record the CI bucket
+// expired, and for no other.
 //
 // The listener records a check run and a check suite from the webhook GitHub sends it, and the
 // Legion daemon reads the settlement those records produce. A webhook that reaches no record

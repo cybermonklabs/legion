@@ -1467,10 +1467,11 @@ async function writeAnswer(response: Response, echoed: boolean): Promise<WriteAn
 /** Whether `storedAnswer` (the Envoy module's `internal/dispatch/api/request_keys.go`) keeps an
  *  answer of this status and code under the key, which this mirrors: a 4xx that is neither a 401
  *  nor an outage (`outage`: a 408 or a 429), and `503 CHECK_STATES_UNSETTLED`, a test handoff's
- *  wait that ran out, the one 5xx it keeps, so a repeat under the key is answered it again rather
- *  than writing the handoff after a later settle. An outage does reach it: `answerEvent` hands no
- *  text refusal to `retriesUnderKey`, whatever its status, and the keyed layer answers a text
- *  refusal with the key, as it answers every handler's answer to a keyed write. Such an answer of
+ *  wait that ran out, which it keeps on every route, as it keeps another 5xx only of a run that
+ *  keeps its failure, so a repeat under the key is answered it again rather than writing the
+ *  handoff after a later settle. An outage does reach it: `answerEvent` hands no text refusal to
+ *  `retriesUnderKey`, whatever its status, and the keyed layer answers a text refusal with the
+ *  key, as it answers every handler's answer to a keyed write. Such an answer of
  *  Dispatch's own is its verdict, after which the write stored nothing, whether or not the write
  *  carried a key: so `#send` throws it as the refusal it is, and `writeOutcomeUnknown` reads it as
  *  a write whose outcome is known, `503 CHECK_STATES_UNSETTLED` among them. */

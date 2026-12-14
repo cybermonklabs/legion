@@ -213,8 +213,8 @@ func orders(events []prEvent) [][]prEvent {
 }
 
 // TestASynchronizeEnvelopeRecordsItsBeforeAsAFormerHead holds the intake's record of a pull
-// request's former heads to decision B of INFRA-7090: a `synchronize` envelope's `before` is a
-// former head of the pull request while the push belongs to its current open lifetime, which is
+// request's former heads: a `synchronize` envelope's `before` is a former head of the pull request
+// while the push belongs to its current open lifetime, which is
 // while the push's updated_at is strictly after the later of the pull request's last close and its
 // last reopen (closed_at, opened_at), in every order the events can arrive in. Each case delivers
 // its events in each order that can differ, each order on a pull request of its own:

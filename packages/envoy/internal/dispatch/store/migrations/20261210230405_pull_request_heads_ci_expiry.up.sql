@@ -7,15 +7,16 @@
 -- given up on at their head (ci_gave_up_sha) that hold a deadline (ci_record_expires_at) or a
 -- stamp of their current head (ci_read_sha = head_sha), by deadline, the columns
 -- 20261206090013_pull_request_heads_ci_record_expires_at adds. Each pass reads at most 500 of
--- them whose deadline has passed, or that are stamped with no deadline, the deadline longest
--- passed first (cireconcile's dueHeadsQuery), so through this index it reads the due rows in
--- deadline order and stops. A row leaves it when its pull request closes or merges, or when the
--- reconcile gives its head up.
+-- them whose deadline has passed, or that are stamped with no deadline, those with no deadline
+-- first and then the deadline longest passed first (cireconcile's dueHeadsQuery). Through this
+-- index the read reaches the due rows alone, by deadline, and sorts them: the index keeps a null
+-- deadline last, and the read takes those first. A row leaves it when its pull request closes or
+-- merges, or when the reconcile gives its head up.
 --
--- It is 20261206090013's index, taken out of that migration. There it was built inside the
--- migration's own transaction, under the ACCESS EXCLUSIVE lock that migration's alter takes and
--- holds to its commit, so every read and write of pull_request_heads waited out the build. Here
--- it is built `concurrently`, outside the runner's transaction, because every delivery of a pull
+-- Built inside 20261206090013's own transaction, it would be built under the ACCESS EXCLUSIVE
+-- lock that migration's alter takes and holds to its commit, so every read and write of
+-- pull_request_heads would wait out the build. So it is built `concurrently`, outside the
+-- runner's transaction, because every delivery of a pull
 -- request's webhook and every read-through of a head writes the table: a concurrent build takes
 -- SHARE UPDATE EXCLUSIVE on pull_request_heads, which no ordinary read or write of the table
 -- waits on; what it costs instead is two passes over the table and a wait for every older

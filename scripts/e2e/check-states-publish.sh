@@ -43,9 +43,11 @@
 # envelope, and test-handoff-unsettled's first handoff-write is recorded at once); unset, the
 # script builds ./cmd/dispatch from this checkout.
 #
-# Every process serves on a port the kernel picks. NATS (`-p -1`) and the two fakes, whose port
-# variables (FAKE_ENVOY_PORT, FAKE_GITHUB_PORT) the sweep below drops, bind port 0 themselves and log
-# the port they got, which the script reads back (lib/rig.sh's report_port). envoy-dispatch serves
+# Every process serves on a port the kernel picks. NATS (`-p -1`), on a loopback address natsd
+# claims for itself (never 127.0.0.1 on Linux), logs the address and port it listens on, which the
+# script reads back and dials (lib/rig.sh's report_address). The two fakes, whose port variables
+# (FAKE_ENVOY_PORT, FAKE_GITHUB_PORT) the sweep below drops, bind port 0 on 127.0.0.1 themselves and
+# log the port they got, which the script reads back (lib/rig.sh's report_port). envoy-dispatch serves
 # on a socket the script holds from the kernel's pick until the server serves on it, handed over as
 # DISPATCH_LISTEN_FD (lib/rig.sh's start_held). The work directory, under TMPDIR, holds the
 # binaries, the server's port file and every process's log: removed when the run passes, kept and
@@ -156,6 +158,8 @@ else
 fi
 go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
   fail "./internal/testnats/cmd/natsd did not build"
+go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
+  fail "./internal/testnats/cmd/fixturebuckets did not build"
 pass
 
 begin reset-database
@@ -166,12 +170,18 @@ empty_public_schema "$database_url" || fail "could not empty the database's publ
 pass
 
 begin nats
-# The port is the kernel's pick (`-p -1`), read back from the line the server logs once it listens.
-start_process nats "$work/bin/natsd" -p -1 -store_dir "$work/nats-store"
-await_start nats "$nats_pid" 60 "natsd to be ready" grep -q 'Server is ready' "$work/logs/nats.log"
-nats_port=$(report_port "$work/logs/nats.log" 'Listening for client connections on [^ ]*:') ||
-  fail "natsd logged no client port; see $work/logs/nats.log"
-nats_url=nats://127.0.0.1:$nats_port
+# The port is the kernel's pick (`-p -1`) on the loopback address natsd claims, read back from the
+# line the server logs once it listens. Dispatch makes no stream and no listener makes a bucket it
+# copies, so the run's own server is provisioned as a deployment's is: natsd makes
+# ENVOY_NOTIFICATIONS (`-envoy-stream`), and fixturebuckets the buckets a listener copies, among
+# them the CI record's bucket the check states settler reads.
+start_process nats "$work/bin/natsd" -envoy-stream -p -1 -store_dir "$work/nats-store"
+await_start nats "$nats_pid" 60 "natsd to provision ENVOY_NOTIFICATIONS" \
+  grep -qF 'natsd: provisioned ENVOY_NOTIFICATIONS' "$work/logs/nats.log"
+nats_address=$(report_address "$work/logs/nats.log" 'Listening for client connections on ') ||
+  fail "natsd logged no client address; see $work/logs/nats.log"
+nats_url=nats://$nats_address
+provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$work/logs/fixturebuckets.log"
 note "JetStream on $nats_url"
 pass
 
