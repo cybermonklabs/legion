@@ -424,7 +424,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 		return joinedSchemaError(s.qualifyPlacementRetries(ctx, op.tx, artifactID, before.Node(), opts.refuse, actor, func() (string, error) {
 			err := start()
 			return beforeMarkdown, err
-		}, mutateErr), start)
+		}, func() (*crdt.Doc, error) { return fork, nil }, mutateErr), start)
 	}
 	// A write whose transactions changed nothing made no update and writes nothing. Appended, an
 	// empty update would refresh the anchors and mark the document owing a settlement again
@@ -543,11 +543,12 @@ func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID s
 // qualifyPlacementRetries admits each operation/tree trial against the same transaction and
 // original tree as the final write, so placement cannot hide an earlier or later batch refusal.
 // It returns the original error to preserve its wrappers and operation index. before is the tree
-// the request started from, ahead of the ids an edit stamps (stampAskBlockIDs), so an anchor is
-// named only on an id it holds once (unheldAnchor). Where previous finds the document outside the
-// schema, a write at any anchor is a repair, so each trial is judged as applyLiveOperation judges
-// one: against no previous text and no prior tree.
-func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifactID string, before *pmdoc.Node, write *batchWrite, actor model.Actor, previous func() (string, error), err error) error {
+// the request started from, ahead of the ids an edit stamps (stampAskBlockIDs), against which an
+// anchor's id is judged (withheldAnchor), and fork the request's copy of the live document, which
+// a passing trial's write is weighed over for the decode cap (refuseRetryPastDecodeCap). Where
+// previous finds the document outside the schema, a write at any anchor is a repair, so each trial
+// is judged as applyLiveOperation judges one: against no previous text and no prior tree.
+func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifactID string, before *pmdoc.Node, write *batchWrite, actor model.Actor, previous func() (string, error), fork func() (*crdt.Doc, error), err error) error {
 	var refusal *ErrInsertDoesNotFit
 	if !errors.As(err, &refusal) {
 		return err
@@ -556,22 +557,20 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 	var outside error
 	prior := before
 	rendered := false
-	_, outsideID := refusal.outsideAnchor()
 	for _, candidate := range []struct {
 		retry **placementRetry
 		cause *error
-		id    string
 	}{
-		{retry: &refusal.aheadRetry, cause: &refusal.AheadRefused, id: refusal.ReadingID},
-		{retry: &refusal.outsideRetry, cause: &refusal.OutsideRefused, id: outsideID},
+		{retry: &refusal.aheadRetry, cause: &refusal.AheadRefused},
+		{retry: &refusal.outsideRetry, cause: &refusal.OutsideRefused},
 	} {
 		retry := *candidate.retry
 		*candidate.retry = nil
 		if retry == nil {
 			continue
 		}
-		if unheld := unheldAnchor(before, candidate.id); unheld != nil {
-			*candidate.cause = unheld
+		if withheld := withheldAnchor(before, retry.batch.beforeTree, retry.id); withheld != nil {
+			*candidate.cause = withheld
 			continue
 		}
 		qualify := func() error {
@@ -592,7 +591,16 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 				}
 			}
 			if precondition != nil {
-				start := newBatchTree(retry.batch.beforeTree)
+				// The live write stamps the ids its tree lacks before it judges the guard
+				// (stampAskBlockIDs, editTree), so a removal takes stamped blocks the guard does not
+				// name. The table prevalidation's trial runs on the tree the request read, which
+				// can lack them, so its guard is judged on a copy stamped as the write stamps it.
+				guarded := retry.batch.beforeTree
+				if pmdoc.BlockIDRepairCount(guarded) > 0 {
+					guarded = pmdoc.Clone(guarded)
+					pmdoc.EnsureBlockIDs(guarded)
+				}
+				start := newBatchTree(guarded)
 				if _, checkErr := checkEditPrecondition(start.node, *precondition); checkErr != nil {
 					return checkErr
 				}
@@ -622,12 +630,18 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 				return joinedSchemaError(renderErr, func() error { return outside })
 			}
 			judge := batchWrite{ops: retry.ops, batch: retry.batch, valid: retry.valid}
-			_, checkErr := s.refuseWrittenTree(ctx, tx, artifactID, growth{
+			if _, checkErr := s.refuseWrittenTree(ctx, tx, artifactID, growth{
 				before: beforeMarkdown, after: markdown, unchanged: beforeMarkdown == markdown,
 				anchors:     anchorWatch{before: prior},
 				serverState: func() bool { return prior != nil && retry.valid.Node().EqualOutsideServerState(prior) },
-			}, renderedTree{tree: retry.valid.Node(), markdown: markdown, offsets: offsets}, &judge)
-			return checkErr
+			}, renderedTree{tree: retry.valid.Node(), markdown: markdown, offsets: offsets}, &judge); checkErr != nil {
+				return checkErr
+			}
+			live, forkErr := fork()
+			if forkErr != nil {
+				return forkErr
+			}
+			return refuseRetryPastDecodeCap(live, retry.valid)
 		}
 		if checkErr := qualify(); checkErr != nil {
 			var invalidAsk *ErrInvalidAskBlock
@@ -645,26 +659,56 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 	return err
 }
 
-// unheldAnchor is why no refusal names an anchor on the block id id: before, the tree the request
-// started from, does not hold id on exactly one block. An edit stamps a fresh id on a block with
-// none, as one a browser wrote can be until the closer stamps it, and on the second of two blocks
-// sharing one (stampAskBlockIDs), and keeps that id only if its write lands, so a retry naming it
-// finds no block.
-func unheldAnchor(before *pmdoc.Node, id string) error {
-	held := 0
-	pmdoc.Walk(before, func(node *pmdoc.Node) bool {
-		if node.ID() == id {
-			held++
+// withheldAnchor is why no refusal names an anchor on the block id id, or nil, with ids read as the
+// stamp reads them (pmdoc.StorableBlockID): before, the tree the request started from, holds id on
+// more than one block (ErrSharedAnchorID); or id is no id the document keeps, or start, the tree
+// the trial ran on, holds a block of id that before does not (ErrMintedAnchorID): an edit stamps a
+// fresh id on a block with none, as one a browser wrote can be until the closer stamps it
+// (stampAskBlockIDs), and keeps it only if its write lands, so a retry naming it finds no block.
+// Any other id is the trial's to prove: an earlier operation of the batch writes an id its caller
+// chose on every run, and one the parse chose differs on each, so no trial finds it.
+func withheldAnchor(before, start *pmdoc.Node, id string) error {
+	if !pmdoc.StorableBlockID(id) {
+		return &ErrMintedAnchorID{ID: id}
+	}
+	switch blocksCarrying(before, id) {
+	case 0:
+		if blocksCarrying(start, id) > 0 {
+			return &ErrMintedAnchorID{ID: id}
 		}
-		return held < 2
-	})
-	switch held {
+		return nil
 	case 1:
 		return nil
-	case 0:
-		return fmt.Errorf("block %q has that id only in this refused edit, which keeps no id it gives a block; read the document again once the block has an id of its own", id)
 	}
-	return fmt.Errorf("the document holds the block id %q on more than one block, so no anchor on it names one block", id)
+	return &ErrSharedAnchorID{ID: id}
+}
+
+// blocksCarrying is how many blocks of tree carry the block id id, counted up to 2.
+func blocksCarrying(tree *pmdoc.Node, id string) int {
+	carried := 0
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if node.ID() == id {
+			carried++
+		}
+		return carried < 2
+	})
+	return carried
+}
+
+// ErrMintedAnchorID is why a placement refusal names no anchor on the block id ID: the block had
+// no id the document keeps, and the id the edit's stamp gave it lasts only as long as the request.
+type ErrMintedAnchorID struct{ ID string }
+
+func (e *ErrMintedAnchorID) Error() string {
+	return fmt.Sprintf("the block anchored as %q had no id the document keeps; a read of the document once the block has one shows it", "block:"+e.ID)
+}
+
+// ErrSharedAnchorID is why a placement refusal names no anchor on the block id ID: more than one
+// block of the document carries it.
+type ErrSharedAnchorID struct{ ID string }
+
+func (e *ErrSharedAnchorID) Error() string {
+	return fmt.Sprintf("more than one block of the document carries the block id %q", e.ID)
 }
 
 // excusedBlocksLogged is how many lines one write logs for the blocks its stored-text check
@@ -2339,7 +2383,7 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, tx pgx.Tx, arti
 	if err != nil {
 		return nil, s.qualifyPlacementRetries(ctx, tx, artifactID, tree, &batchWrite{ops: ops, precondition: precondition}, actor, func() (string, error) {
 			return documentMarkdown(tree)
-		}, err)
+		}, func() (*crdt.Doc, error) { return s.joinRead(ctx, artifactID) }, err)
 	}
 	return snapshots, nil
 }

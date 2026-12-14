@@ -99,11 +99,12 @@ the tests it is about.
 
 ## Why the race-impossible step and job have these timeouts
 
-`docs_norace_test`'s allowance adds 103 s of measured other work, 88.6 s for settlement past ygo's queue, 35.9 s for upload past the decode cap, and 28.7 s for the two room-heap tests (`TestAnEditedRoomHoldsOneCopyOfItsDocument` 26.97 s and `TestABlocksReadInstallsAndReusesTheResidentEntry` 1.76 s).
+`docs_norace_test`'s allowance adds 103 s of measured other work, 88.6 s for settlement past ygo's queue, 35.9 s for upload past the decode cap, 28.7 s for the two room-heap tests (`TestAnEditedRoomHoldsOneCopyOfItsDocument` 26.97 s and `TestABlocksReadInstallsAndReusesTheResidentEntry` 1.76 s), and 18.6 s for the placement advice beside that cap (`TestPlacementAdviceNamesNoAnchorWhoseRetryPassesTheDecodeCap`).
 The two room-heap times are per-test times from one build Job with a 4-CPU quota and `GODEBUG=checkfinalizers=1`, not times on a CI runner.
-The sum is about 256 s, not a measured whole-binary duration.
+The placement time is from one run in a gVisor issue pod with 2.5 CPUs, not a time on a CI runner.
+The sum is about 275 s, not a measured whole-binary duration.
 `api_pg_stat_test` measured up to 223 s.
-`--test_timeout=480`, eight minutes, enforces that test allowance and is about 1.87 times the 256 s sum.
+`--test_timeout=480`, eight minutes, enforces that test allowance and is about 1.75 times the 275 s sum.
 
 One measurement of the norace-target step, before the two room-heap tests joined `docs_norace_test`, took 322 s with its longest binary at 128 s, leaving about 194 s, about 3.2 minutes, for compilation; the step allows about 4 minutes for it.
 Beside the Bazel step, the job holds about 2 minutes for setup, the second Postgres's 3-minute bound, 3 minutes for the CPU record and the round-trip probe's 7 (5+2).

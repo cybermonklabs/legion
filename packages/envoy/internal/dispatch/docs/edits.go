@@ -576,8 +576,10 @@ type ErrInsertDoesNotFit struct {
 	pmdoc.OuterBlock
 	// AheadRefused is why the identical batch with this operation anchored before RuleBreak's
 	// reading is refused, and OutsideRefused why it is refused with the anchor outsideAnchor names:
-	// its own trial's refusal (tryPlacementRetries) or the guard's or store's refusal of what that
-	// trial leaves (qualifyPlacementRetries). The refusal names an anchor only where its cause is nil.
+	// its own trial's refusal (tryPlacementRetries); or, for a trial that passed, an anchor id the
+	// edit's stamp made up or more than one block carries (withheldAnchor), or the guard's, the
+	// store's or the decode cap's refusal of what that trial leaves (qualifyPlacementRetries). The
+	// refusal names an anchor only where its cause is nil.
 	AheadRefused, OutsideRefused error
 	// aheadRetry and outsideRetry are the trials that passed the batch's own checks, kept for the
 	// guard and the store checks; tried is whether the anchors were tried at all, since a refusal
@@ -2014,9 +2016,10 @@ func applyBatch(start *batchTree, ops []model.EditOp, validate operationValidato
 }
 
 // placementRetry is the trial of one anchor a placement refusal names that passed the batch's own
-// checks (tryPlacementRetries): the batch with the refused operation anchored there, what that
-// batch wrote, and the written tree validated, as the route stores it.
+// checks (tryPlacementRetries): the block id it anchors on, the batch with the refused operation
+// anchored there, what that batch wrote, and the written tree validated, as the route stores it.
 type placementRetry struct {
+	id    string
 	ops   []model.EditOp
 	batch editBatch
 	valid pmdoc.ValidDocument
@@ -2047,7 +2050,7 @@ func (e *ErrInsertDoesNotFit) tryPlacementRetries(start *batchTree, ops []model.
 		if err != nil {
 			return nil, err
 		}
-		return &placementRetry{ops: retry, batch: batch, valid: valid}, nil
+		return &placementRetry{id: id, ops: retry, batch: batch, valid: valid}, nil
 	}
 	if e.ReadingID != "" {
 		e.aheadRetry, e.AheadRefused = try("before", e.ReadingID)
