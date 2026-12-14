@@ -94,7 +94,7 @@ func TestTheHandoffWriterOfEachPhaseIsTheRoleTheWorkflowStartsOnIt(t *testing.T)
 // reporting a phase of it, and a file-backed phase's completion that carries no report, so names
 // no record the route wrote, which is refused unspent so the same completion with its report
 // applies. A role the issue has moved on without is the other case, and its completion is
-// recorded instead (engine's leftItsPhase).
+// recorded instead (the workflow core's leftItsPhase).
 func TestIgnoredCompletionsAreRefused(t *testing.T) {
 	t.Parallel()
 	// Each completion carries the claim of the worker the seed's runs name (seedAt), so it is
@@ -146,7 +146,7 @@ func TestIgnoredCompletionsAreRefused(t *testing.T) {
 // R2: a worker's completion that arrives while its issue stands at admitted is refused and
 // records nothing, though the daemon started that worker on the issue and its row holds no
 // handoff, which is what records the completion of a worker the issue moved on without
-// (engine's leftItsPhase). Admitted is the architect's own phase, which no step of a task's line
+// (the workflow core's leftItsPhase). Admitted is the architect's own phase, which no step of a task's line
 // before every phase a worker works, so no worker's phase there is one the issue left, and
 // leftItsPhase records no completion while the issue stands there. The control is the same
 // completion with the issue in implementing, a phase the planner has left, where it is recorded.
@@ -207,7 +207,7 @@ func TestArchitectUnchangedByAWorkersCompletionAtAdmitted(t *testing.T) {
 // can hold a record and no commit. Such a role has reported its phase. Once the issue has left
 // that phase, a further completion of the role - here the reviewer's, naming a newer record after
 // the request for changes moved the issue to implementing - is refused HANDOFF_NOT_CURRENT_PHASE,
-// and the row keeps the completion that was taken (engine's leftItsPhase).
+// and the row keeps the completion that was taken (the workflow core's leftItsPhase).
 func TestAFurtherCompletionOfALeftPhaseWhoseTakenCompletionNamedNoCommitIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

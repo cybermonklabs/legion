@@ -532,7 +532,7 @@ func TestAHeldRetroAfterADeploymentStepGetsItsReport(t *testing.T) {
 
 // The reviewer's own report can land after its approval moved a parent with no acceptance step
 // into its hold before the retro. It is the first report of the run the approval ended, so it is
-// taken as such a report is wherever else the issue stands (leftItsPhase): on the reviewer's own
+// taken as such a report is wherever else the issue stands (the workflow core's leftItsPhase): on the reviewer's own
 // row and on its ended step's record, moving nothing, and the parent stays held for its child.
 // The control is the same reviewer's second report, of a run whose report already stands, which
 // is refused HANDOFF_NOT_CURRENT_PHASE as it is in every other phase. Before, a parent held for
