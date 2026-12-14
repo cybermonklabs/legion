@@ -46,7 +46,7 @@ func TestMeaningVectorStalenessDoesNotRewriteGraphRow(t *testing.T) {
 					t.Fatal(err)
 				}
 				const candidates = `select kind,id from meaning_vectors where project_key='LABL'
-					order by subvector(embedding,1,1024)::halfvec(1024) <=>
+					order by embedding_prefix <=>
 					 ('[' || array_to_string(array_fill(0.01::real,array[1024]),',') || ']')::halfvec(1024) limit 10`
 				plan, err := tx.Query(ctx, `explain `+candidates)
 				if err != nil {

@@ -111,7 +111,7 @@ func TestMeaningVectorRepairWaitsForSnapshotBeforeCopyGetsXID(t *testing.T) {
 				t.Fatal(err)
 			}
 			var rawOld, safeOld int
-			if err := db.Pool.QueryRow(ctx, `select count(*),count(*) filter(where meaning_vectors_owner_matches_project(kind,id,project_key)) from meaning_vectors where project_key='LABL' and kind='issue' and id='LABL-1'`).Scan(&rawOld, &safeOld); err != nil {
+			if err := db.Pool.QueryRow(ctx, `select count(*),count(*) filter(where `+ownerInPartition+`) from meaning_vectors where project_key='LABL' and kind='issue' and id='LABL-1'`).Scan(&rawOld, &safeOld); err != nil {
 				t.Fatal(err)
 			}
 			if rawOld != 1 || safeOld != 0 {

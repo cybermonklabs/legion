@@ -95,7 +95,7 @@ func TestMeaningVectorProjectMoveRepairsConcurrentCopy(t *testing.T) {
 				t.Fatal(err)
 			}
 			var rawOld, safeOld int
-			if err := db.Pool.QueryRow(ctx, `select count(*), count(*) filter (where public.meaning_vectors_owner_matches_project(kind,id,project_key))
+			if err := db.Pool.QueryRow(ctx, `select count(*), count(*) filter (where `+ownerInPartition+`)
 				from meaning_vectors where project_key='LABL' and kind='issue' and id='LABL-1'`).Scan(&rawOld, &safeOld); err != nil {
 				t.Fatal(err)
 			}
@@ -111,7 +111,7 @@ func TestMeaningVectorProjectMoveRepairsConcurrentCopy(t *testing.T) {
 			}
 			var oldRows, newRows, safeNew int
 			if err := db.Pool.QueryRow(ctx, `select count(*) filter(where project_key='LABL'), count(*) filter(where project_key='MVTO'),
-				count(*) filter(where project_key='MVTO' and public.meaning_vectors_owner_matches_project(kind,id,project_key))
+				count(*) filter(where project_key='MVTO' and `+ownerInPartition+`)
 				from meaning_vectors where kind='issue' and id='LABL-1'`).Scan(&oldRows, &newRows, &safeNew); err != nil {
 				t.Fatal(err)
 			}

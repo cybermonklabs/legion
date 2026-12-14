@@ -81,7 +81,7 @@ func TestMeaningVectorIndexesWaitForFillAndRepairLeftovers(t *testing.T) {
 	if predicate != nil {
 		t.Fatalf("project HNSW unexpectedly has a row predicate: %s", *predicate)
 	}
-	for _, want := range []string{"USING hnsw", "subvector(embedding, 1, 1024)", "halfvec_cosine_ops", "m='48'", "ef_construction='400'"} {
+	for _, want := range []string{"USING hnsw", "(embedding_prefix halfvec_cosine_ops)", "m='48'", "ef_construction='400'"} {
 		if !strings.Contains(definition, want) {
 			t.Errorf("index definition %q does not contain %q", definition, want)
 		}

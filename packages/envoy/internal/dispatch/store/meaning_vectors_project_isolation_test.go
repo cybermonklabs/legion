@@ -36,7 +36,7 @@ func TestMeaningVectorIndexPrunesOtherProjects(t *testing.T) {
 	if _, err := tx.Exec(ctx, `set local enable_seqscan=off`); err != nil {
 		t.Fatal(err)
 	}
-	const order = ` order by subvector(embedding,1,1024)::halfvec(1024) <=>
+	const order = ` order by embedding_prefix <=>
 		('[1,0,' || array_to_string(array_fill(0::real,array[1022]),',') || ']')::halfvec(1024) limit 1`
 	const scoped = `select id from meaning_vectors where project_key='LABL'`
 	var id string

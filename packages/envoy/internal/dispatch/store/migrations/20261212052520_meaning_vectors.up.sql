@@ -1,4 +1,7 @@
 -- Each project has its own HNSW graph. The full vector keeps the type's default storage.
+-- The graph indexes embedding_prefix, a plain stored column: PostgreSQL treats a concurrent
+-- build of an index on an expression as unsafe, and every other concurrent index build in the
+-- database then waits for it to end; a build on plain columns does not hold them up.
 create table public.meaning_vectors (
   project_key text not null,
   kind text not null,
@@ -7,6 +10,8 @@ create table public.meaning_vectors (
   author_kind text,
   model text not null,
   embedding public.halfvec(1536) not null,
+  embedding_prefix public.halfvec(1024) not null
+    generated always as (public.subvector(embedding, 1, 1024)::public.halfvec(1024)) stored,
   primary key (project_key, kind, id)
 ) partition by list (project_key);
 create index meaning_vectors_owner_idx on public.meaning_vectors (kind, owner_id);
@@ -67,21 +72,25 @@ language sql stable as $$
      and coalesce(i.project_key, a.project_key) is not null
 $$;
 
--- The reader checks this against the candidate's partition before return or re-rank.
-create function public.meaning_vectors_owner_matches_project(p_kind text, p_id text, p_project text)
-returns boolean language sql stable as $$
-  select exists (
-    select 1 from public.meaning_vectors_owner(p_kind, p_id) o where o.project_key = p_project
-  )
-$$;
-
-
-create function public.meaning_vectors_sync(p_kind text, p_id text) returns void
-language plpgsql as $$
-declare v_project text;
+-- p_label is the project the source row's project_key named before this write, where an older
+-- copy most likely sits. The deletes read only the partitions they name: a copy in any other
+-- partition belongs to an owner whose project changed, and that change queued an owner repair,
+-- which removes it. Each partition is named by a scalar, and the function plans every statement
+-- with its values (force_custom_plan), so PostgreSQL prunes the other partitions at plan time and
+-- takes no lock on them; a generic plan would lock every partition before pruning them.
+create function public.meaning_vectors_sync(p_kind text, p_id text, p_label text) returns void
+language plpgsql set plan_cache_mode = force_custom_plan as $$
+declare
+  v_project text;
+  v_owner_project text;
 begin
-  if p_kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')
-     and current_setting('transaction_isolation') <> 'read committed' then
+  if p_kind not in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part') then
+    return;
+  end if;
+  -- The fill holds this key in share mode while it copies it, so a copy it has not committed
+  -- is never missed here; the statements below read after the lock is granted.
+  perform pg_advisory_xact_lock(hashtextextended('meaning_vectors:' || p_kind || '/' || p_id, 0));
+  if current_setting('transaction_isolation') <> 'read committed' then
     if exists (
       select 1 from public.embeddings e where e.kind = p_kind and e.id = p_id
         and e.embedding is not null and e.model is not null
@@ -92,16 +101,28 @@ begin
   select o.project_key into v_project
     from public.embeddings e cross join lateral public.meaning_vectors_owner(e.kind, e.id) o
    where e.kind = p_kind and e.id = p_id and e.embedding is not null and e.model is not null;
-  delete from public.meaning_vectors
-   where kind = p_kind and id = p_id and project_key is distinct from v_project;
   if v_project is null then
-    if p_kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part') and exists (
+    select o.project_key into v_owner_project from public.meaning_vectors_owner(p_kind, p_id) o;
+    if v_owner_project is null and p_label is null then
+      -- Nothing names the partition of an older copy, so every partition is read.
+      delete from public.meaning_vectors where kind = p_kind and id = p_id;
+    end if;
+    if v_owner_project is not null then
+      delete from public.meaning_vectors where project_key = v_owner_project and kind = p_kind and id = p_id;
+    end if;
+    if p_label is distinct from v_owner_project and p_label is not null then
+      delete from public.meaning_vectors where project_key = p_label and kind = p_kind and id = p_id;
+    end if;
+    if exists (
       select 1 from public.embeddings e where e.kind = p_kind and e.id = p_id
         and e.embedding is not null and e.model is not null
     ) then
       perform public.meaning_vectors_sync_owner(p_kind, case when p_kind = 'issue' then p_id else split_part(p_id, '#', 1) end);
     end if;
     return;
+  end if;
+  if p_label is distinct from v_project and p_label is not null then
+    delete from public.meaning_vectors where project_key = p_label and kind = p_kind and id = p_id;
   end if;
   delete from public.meaning_vectors v using public.embeddings e
    where v.project_key = v_project and v.kind = p_kind and v.id = p_id
@@ -122,7 +143,7 @@ $$;
 create function public.meaning_vectors_embedding_insert() returns trigger
 language plpgsql as $$
 begin
-  perform public.meaning_vectors_sync(new.kind, new.id);
+  perform public.meaning_vectors_sync(new.kind, new.id, new.project_key);
   return new;
 end;
 $$;
@@ -130,16 +151,16 @@ create function public.meaning_vectors_embedding_update() returns trigger
 language plpgsql as $$
 begin
   if (old.kind, old.id) is distinct from (new.kind, new.id) then
-    perform public.meaning_vectors_sync(old.kind, old.id);
+    perform public.meaning_vectors_sync(old.kind, old.id, old.project_key);
   end if;
-  perform public.meaning_vectors_sync(new.kind, new.id);
+  perform public.meaning_vectors_sync(new.kind, new.id, old.project_key);
   return new;
 end;
 $$;
 create function public.meaning_vectors_embedding_delete() returns trigger
 language plpgsql as $$
 begin
-  perform public.meaning_vectors_sync(old.kind, old.id);
+  perform public.meaning_vectors_sync(old.kind, old.id, old.project_key);
   return old;
 end;
 $$;
@@ -367,14 +388,17 @@ begin
     from unnest(v_kinds, v_ids) as k(kind, id)
     join public.embeddings e on e.kind = k.kind and e.id = k.id
    where e.embedding is not null and e.model is not null;
+  -- Hold each key in share mode for the rest of the transaction rather than lock its source row:
+  -- a row lock marks the tuple and clears its page's all-frozen bit. A writer's sync takes the
+  -- key in exclusive mode, so it waits for this copy to commit and then corrects or removes it;
+  -- a key a writer holds ends the batch at once, and the copy below reads after these holds.
   if v_valid_kinds is not null then
-    select count(*) into v_locked from (
-      select e.kind, e.id from unnest(v_valid_kinds, v_valid_ids) as k(kind, id)
-      join public.embeddings e on e.kind = k.kind and e.id = k.id
-      order by e.kind, e.id for share of e skip locked
-    ) locked;
+    select count(*) filter (where l.held) into v_locked from (
+      select pg_try_advisory_xact_lock_shared(hashtextextended('meaning_vectors:' || k.kind || '/' || k.id, 0)) as held
+        from unnest(v_valid_kinds, v_valid_ids) as k(kind, id)
+    ) l;
     if v_locked <> array_length(v_valid_kinds, 1) then
-      raise exception 'meaning vector fill span has a locked embedding' using errcode = '55P03';
+      raise exception 'meaning vector fill span has a key a writer holds' using errcode = '55P03';
     end if;
   end if;
   insert into public.meaning_vectors as v (project_key, kind, id, owner_id, author_kind, model, embedding)

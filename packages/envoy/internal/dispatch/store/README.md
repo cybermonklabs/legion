@@ -304,30 +304,47 @@ The local database script refuses a server with `pg_textsearch.compress_segments
 ## Meaning vectors
 
 `meaning_vectors` holds current vectors for issues, ask parts, message blocks, comment blocks and
-document blocks. Each row carries its project, owner, author kind, model and a `halfvec(1536)`
-vector. The table is list-partitioned by project. A background pass creates missing project
-partitions and moves their rows from the default partition before attaching them; project creation
-does not run partition DDL. A project move leaves its vectors in the previous partition until
-repair, so the new project misses them in the meantime. Moves are rare; repair normally runs on
-the next minute's maintenance pass after older transactions end, but a backlog or busy source can
-delay it. No search reads this table yet.
+document blocks. Each row carries its project, owner, author kind, model, a `halfvec(1536)`
+vector, and `embedding_prefix`, a stored generated column with the vector's first 1,024
+dimensions, which the graph indexes. The table is list-partitioned by project. A background pass
+creates missing project partitions and moves their rows from the default partition before
+attaching them; project creation does not run partition DDL. A project move leaves its vectors in
+the previous partition until repair, so the new project misses them in the meantime. Moves are
+rare; repair normally runs on the next minute's maintenance pass after older transactions end, but
+a backlog or busy source can delay it. No search reads this table yet.
 
-Before returning or re-ranking a candidate, the search arm must join its current owner and require
-the owner's current `project_key` to equal the searched partition's key. The
-`meaning_vectors_owner_matches_project` SQL helper expresses that check. It prevents a stale row
-from being returned to a reader of its former project. Until repair removes it, that row can still
-affect which other candidates an approximate graph walk finds. The default partition can hold
-multiple projects and has no HNSW index; a search routed there must use an exact project-filtered
-scan. The arm also applies its existing per-result access filters. The searchable document, comment,
-message and ask block kinds are registered as resolved kinds in `refs/visibility.go`;
-`graphstore/author.go`'s `CheckVisibilityAdmitted` does not admit author-only visibility for them.
+A partition's HNSW graph keeps the entry of every row version it was given until a VACUUM index
+pass removes it; deleting or replacing the table row does not. The sync's delete of a deleted
+source (a soft-deleted comment or message removes its windows' source rows), an owner repair's
+move, and a re-embed's replacement of an older vector each leave the old entry in the graph.
+INFRA-8789's planned maintenance sets `vacuum_index_cleanup = off` on these partitions, so an
+entry then stays until the next rebuild of its graph. PostgreSQL returns no dead row from the
+index scan, but the walk still visits each stale entry, and each takes one of the walk's candidate
+places. A moved row also stays live in its old partition until repair.
+
+The search arm (#9339) must therefore check every graph hit against its live table row before it
+counts the hit, ranks it or re-ranks it: the row's owner's current `project_key`
+(`meaning_vectors_owner`) must be the walked partition's key, its source `embeddings` row must
+have `embedded_hash = content_hash`, and the arm's existing access and delete rules must admit
+it. A stale entry then costs recall, and never returns a row the caller may not read. The default
+partition can hold multiple projects and has no HNSW index; a search routed there must use an
+exact project-filtered scan. The searchable document, comment, message and ask block kinds are
+registered as resolved kinds in `refs/visibility.go`; `graphstore/author.go`'s
+`CheckVisibilityAdmitted` does not admit author-only visibility for them.
 
 The background fill walks existing embeddings in key order and records its cursor in
-`meaning_vectors_fill`. A batch that meets a locked source embedding leaves its cursor unchanged and
-retries; it does not wait while holding an earlier row. It sleeps between batches under
-`DISPATCH_MEANING_FILL_DUTY` (default `0.25`) and `DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND`
-(default `2097152` bytes). WAL is measured for the whole cluster, including other writers. A fresh
-database without existing vectors starts done. A database with existing vectors starts paused.
+`meaning_vectors_fill`. It locks no source row: a row lock marks the tuple and clears its page's
+all-frozen bit, which the next vacuum of `embeddings` would then read again. Each batch instead
+holds each source key with a transaction-level advisory lock in share mode
+(`hashtextextended('meaning_vectors:' || kind || '/' || id, 0)`), and the source triggers' sync
+takes the same key in exclusive mode before it reads. A writer that deletes or re-embeds a source
+while the fill's copy is uncommitted waits for the fill, then removes or replaces the copy; a batch
+that meets a key a writer holds leaves its cursor unchanged and retries at once, without waiting
+(`TestMeaningVectorFillRaceLeavesNoStaleCopy`, `TestMeaningVectorFillLeavesEmbeddingsFrozen`). It
+sleeps between batches under `DISPATCH_MEANING_FILL_DUTY` (default `0.25`) and
+`DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND` (default `2097152` bytes). WAL is measured for the
+whole cluster, including other writers. A fresh database without existing vectors starts done. A
+database with existing vectors starts paused.
 
 Project and effective parent-link moves, and owner deletions whose source rows remain, enqueue
 repair entries in the same transaction. Normal owner inserts and text or author edits do not
@@ -343,6 +360,18 @@ older transaction blocking the drain when no entry is eligible. A busy source lo
 produce this warning.
 This relies on the convention that the Dispatch login writes vectors; an operator's manual vector
 write under another login is not waited for.
+
+The source triggers fire only on writes that can change a copy: an insert or delete of one of the
+five kinds, a write of its `embedding` or `model`, and a change of its key or `project_key` value.
+The enqueue functions list `project_key` on every text change, so a text edit fires nothing. The
+sync's deletes read only the partitions they name: the owner's current project and the project the
+source's `project_key` named before the write, and every partition only when neither is known. A
+copy in any other partition belongs to an owner whose project changed, and the owner repair
+removes it. The sync plans its statements with their values (`plan_cache_mode =
+force_custom_plan`), so PostgreSQL prunes the other partitions at plan time and locks none of
+them; a generic plan would lock every partition. With 31 named partitions, a text edit takes no
+relation lock on `meaning_vectors` or its partitions, and a vector write takes 10, all on the
+table and its own partition (`TestMeaningVectorWritesLockOnlyTheirOwnPartition`).
 
 Vector copies and the search arm's owner check require PostgreSQL `READ COMMITTED` isolation; do
 not run them in `REPEATABLE READ` or `SERIALIZABLE`.
@@ -363,17 +392,31 @@ To run the first fill:
    owner-repair passes still run while paused.
 
 Once the fill is done, a background task builds one unqualified HNSW index per named partition,
-smallest partition first. It indexes `subvector(embedding, 1, 1024)::halfvec(1024)` with cosine
-distance, `m = 48` and `ef_construction = 400`. A hash-only source update leaves the vector row and
-its graph entry untouched. The future search arm must join each candidate to its source
-`embeddings` row and require `embedded_hash = content_hash` before returning or re-ranking it;
-an outdated vector can still influence the approximate walk before this check. A re-embed replaces
-the stored vector. Builds run concurrently, retry failed or invalid indexes, and keep checking for
-new project partitions. The log `dispatch: meaning vector partitions awaiting indexes` names
-unready partitions before a build. Each build goes through the migration runner's concurrent
-build with the statement written from its parts (`pgmigrate.IndexBuild`), not read with
-libpg_query: the parser's first call compiles its WebAssembly module, about 60 MiB of heap the
-serving process would then hold for good.
+smallest partition first. It indexes `embedding_prefix` with cosine distance, `m = 48` and
+`ef_construction = 400`; a reader orders by `embedding_prefix <=> <the query's first 1,024
+dimensions>::halfvec(1024)` to use it. The index is on a plain column with no predicate, so
+PostgreSQL marks its concurrent build safe, and no other concurrent index build in the database
+waits for it; an index on an expression would make every other one, such as a release's index
+migration or the search index build, wait for the whole graph build
+(`TestMeaningVectorIndexBuildLetsOtherConcurrentBuildsFinish`). The stored prefix takes 2,052
+bytes a row beside the full vector's 3,076. A hash-only source update leaves
+the vector row and its graph entry untouched. A re-embed replaces the stored vector. Builds run
+concurrently, retry failed or invalid indexes, and keep checking for new project partitions. Each
+minute's pass first reads, on a pooled connection, whether the fill is done and unpaused and
+whether a partition awaits its graph, and takes its build session only then. The log
+`dispatch: meaning vector partitions awaiting indexes` names unready partitions before a build.
+Each build goes through the migration runner's concurrent build with the statement written from
+its parts (`pgmigrate.IndexBuild`), not read with libpg_query: the parser's first call compiles
+its WebAssembly module, about 60 MiB of heap the serving process would then hold for good.
+
+Once a partition's graph exists, every vector copied into it is also a graph insert inside the
+statement that writes its source, which holds the source rows' locks until it commits. The
+embedding queue therefore commits at most three rows per statement (`embedqueue.commitChunkRows`).
+On the CI Postgres image, with a partition of 149,057 random vectors and its graph (400 MB) built
+as above, on a loaded host, a statement of 96 rows took 26.5 s (median, 276 ms a vector) and one
+of three rows took 0.85 s (median; p90 0.91 s). The production-count prototype measured 59 ms a
+vector on the INFRA graph, about 0.18 s for three. Before any graph exists, the 32 statements of
+a batch of 96 took 1.02 s in all against 0.84 s for one statement.
 
 This release builds first indexes only; it runs no graph rebuild or index-cleanup tuning. The
 meaning arm must not read the graphs before a rebuilder exists. The builder logs partitions

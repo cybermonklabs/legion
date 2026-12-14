@@ -22,9 +22,37 @@ const (
 
 var ErrMeaningVectorIndexBuildHeld = errors.New("another process holds the meaning vector index build lock")
 
+// meaningVectorIndexesPending reads, in one statement, whether the fill is done and unpaused,
+// whether a project's partition still lacks a valid graph, and how many rows the default
+// partition holds (counted only once the fill is done and unpaused).
+const meaningVectorIndexesPending = `select f.done and not f.paused,
+	exists (select 1 from pg_inherits h
+		join pg_class c on c.oid = h.inhrelid join pg_namespace n on n.oid = c.relnamespace
+		join public.projects p on c.relname = public.meaning_vectors_partition_name(p.key)
+		where h.inhparent = 'public.meaning_vectors'::regclass and n.nspname = 'public'
+		  and not exists (select 1 from pg_class x join pg_index i on i.indexrelid = x.oid
+			where x.relnamespace = c.relnamespace and x.relname = c.relname || '_hnsw' and i.indrelid = c.oid
+			  and i.indisvalid and i.indisready and i.indislive)),
+	case when f.done and not f.paused then (select count(*) from public.meaning_vectors_default) else 0 end
+	from public.meaning_vectors_fill f where f.singleton`
+
 // BuildMeaningVectorIndexes builds named partitions' HNSW indexes after the fill.
 // It is safe to call again to discover partitions created since a previous pass.
+// It first reads meaningVectorIndexesPending on a pooled connection, and takes the build
+// session, which pins one connection and closes it at the end, only when a partition awaits
+// its graph: a pass while the fill runs or is paused, or once every graph is built, ends there.
 func (s *Store) BuildMeaningVectorIndexes(ctx context.Context) (built []string, err error) {
+	var ready, pending bool
+	var defaultRows int64
+	if err := s.Pool.QueryRow(ctx, meaningVectorIndexesPending).Scan(&ready, &pending, &defaultRows); err != nil {
+		return nil, fmt.Errorf("read meaning vector fill: %w", err)
+	}
+	if defaultRows != 0 {
+		slog.Warn("dispatch: meaning vector default partition contains rows; use an exact scan", "rows", defaultRows)
+	}
+	if !ready || !pending {
+		return nil, nil
+	}
 	pooled, err := s.acquireIndexBuildSession(ctx, meaningVectorsIndexLockKey, ErrMeaningVectorIndexBuildHeld)
 	if err != nil {
 		return nil, err
@@ -85,13 +113,6 @@ func (s *Store) BuildMeaningVectorIndexes(ctx context.Context) (built []string, 
 	if !foundDefault {
 		return nil, errors.New("meaning vector table has no default partition")
 	}
-	var defaultRows int64
-	if err := conn.QueryRow(ctx, `select count(*) from public.meaning_vectors_default`).Scan(&defaultRows); err != nil {
-		return nil, fmt.Errorf("count default meaning vectors: %w", err)
-	}
-	if defaultRows != 0 {
-		slog.Warn("dispatch: meaning vector default partition contains rows; use an exact scan", "rows", defaultRows)
-	}
 	if len(missing) != 0 {
 		slog.Info("dispatch: meaning vector partitions awaiting indexes", "partitions", missing)
 	}
@@ -138,9 +159,11 @@ func (s *Store) createMeaningVectorIndex(ctx context.Context, pooled *pgxpool.Co
 	if !done || paused {
 		return meaningVectorIndexResult{paused: true}, nil
 	}
+	// A plain column with no predicate: PostgreSQL then sets the build's safe flag, and other
+	// concurrent index builds in the database do not wait for this one.
 	build := pgmigrate.IndexBuild{
 		Name: "meaning vector index " + name, Schema: "public", Table: part, Index: name,
-		Definition: fmt.Sprintf(`using hnsw ((subvector(embedding, 1, 1024)::halfvec(1024)) halfvec_cosine_ops)
+		Definition: fmt.Sprintf(`using hnsw (embedding_prefix halfvec_cosine_ops)
 		with (m = %d, ef_construction = %d)`, meaningVectorsHNSWM, meaningVectorsHNSWEFConstruction),
 	}
 	start := time.Now()

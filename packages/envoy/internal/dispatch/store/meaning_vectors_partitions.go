@@ -92,7 +92,10 @@ func (s *Store) attachMeaningVectorPartition(ctx context.Context, key, table str
 		if _, err := tx.Exec(ctx, `alter table `+child+` add constraint `+constraint+` check (project_key = `+literal+`)`); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `with moved as (delete from public.meaning_vectors_default where project_key=$1 returning *) insert into `+child+` select * from moved`, key); err != nil {
+		// embedding_prefix is generated, so the move names every column it writes.
+		if _, err := tx.Exec(ctx, `with moved as (delete from public.meaning_vectors_default where project_key=$1
+			returning project_key, kind, id, owner_id, author_kind, model, embedding)
+			insert into `+child+` (project_key, kind, id, owner_id, author_kind, model, embedding) select * from moved`, key); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `alter table public.meaning_vectors attach partition `+child+` for values in (`+literal+`)`)

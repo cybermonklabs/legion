@@ -24,7 +24,7 @@ func TestMeaningVectorMoveBeforeReembedKeepsLatestVector(t *testing.T) {
 				t.Fatal(err)
 			}
 			if control {
-				if _, err := db.Pool.Exec(ctx, `create or replace function public.meaning_vectors_sync(p_kind text,p_id text) returns void language plpgsql as $$
+				if _, err := db.Pool.Exec(ctx, `create or replace function public.meaning_vectors_sync(p_kind text,p_id text,p_label text) returns void language plpgsql as $$
 				declare v_project text;
 				begin
 				 select o.project_key into v_project from embeddings e cross join lateral meaning_vectors_owner(e.kind,e.id) o

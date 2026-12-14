@@ -22,7 +22,7 @@ func TestMeaningVectorMoveIsHiddenUntilRepair(t *testing.T) {
 			execFixture(t, ctx, db, "move owner", `update issues set project_key='MVTO' where key='LABL-1'`)
 			var oldRaw, oldVisible, newRows int
 			if err := db.Pool.QueryRow(ctx, `select count(*) filter(where project_key='LABL'),
-				count(*) filter(where project_key='LABL' and meaning_vectors_owner_matches_project(kind,id,project_key)),
+				count(*) filter(where project_key='LABL' and `+ownerInPartition+`),
 				count(*) filter(where project_key='MVTO') from meaning_vectors where kind='issue' and id='LABL-1'`).Scan(&oldRaw, &oldVisible, &newRows); err != nil {
 				t.Fatal(err)
 			}
@@ -50,6 +50,11 @@ func TestMeaningVectorMoveIsHiddenUntilRepair(t *testing.T) {
 		})
 	}
 }
+
+// ownerInPartition is the check a reader makes before it counts a row of meaning_vectors: the
+// row's owner, as it is now, belongs to the project whose partition holds the row.
+const ownerInPartition = `exists (select 1 from public.meaning_vectors_owner(meaning_vectors.kind, meaning_vectors.id) o
+	where o.project_key = meaning_vectors.project_key)`
 
 func TestMeaningVectorSourceBeforeOwnerIsRepaired(t *testing.T) {
 	t.Parallel()
