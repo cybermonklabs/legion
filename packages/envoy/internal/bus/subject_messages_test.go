@@ -247,8 +247,16 @@ func TestAnUndecidedReadAuthorizesNoSecondWrite(t *testing.T) {
 		for _, sub := range writes {
 			heldBefore(t, client.Connection(), sub)
 		}
+		// A server that stops first hands each Raft leadership it holds to a live peer (nats-server
+		// v2.15.1 Shutdown and raft StepDown, server.go:2627-2628, raft.go:2366-2442). The copy left
+		// running, handed the stream's by either stop, wins it with the vote of the other member
+		// before that member is gone, and then leads alone, answering leader reads from its own copy,
+		// until it finds its quorum lost 10 seconds on (lostQuorumInterval). The routes are frozen
+		// across both stops, so no hand-off and no vote reaches it.
+		thawRoutes := cluster.FreezeRoutes(t)
 		cluster.Servers[0].Stop(t)
 		cluster.Servers[1].Stop(t)
+		thawRoutes()
 	}}
 
 	// The send is expected to go unanswered, so its own short bound ends it; the read-back, which no
