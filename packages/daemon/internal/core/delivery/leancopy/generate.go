@@ -135,7 +135,7 @@ func (g *generator) openTask() (delivery.Task, bool) {
 func (g *generator) taskReady(agent string) {
 	g.add(delivery.NewTaskReady(g.at, delivery.TaskReady{Task: g.pick(taskIDs), Agent: agent,
 		Run: g.pick(runs), Role: g.pick(roles), Entry: int64(g.r.IntN(3)), Resend: g.chance(5),
-		NewsOnly: g.chance(5),
+		NewsOnly:   g.chance(5),
 		Assignment: delivery.Assignment{StartAt: g.chance(3), Adopts: g.chance(3)}}))
 }
 
