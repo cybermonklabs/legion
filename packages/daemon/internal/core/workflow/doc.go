@@ -66,7 +66,8 @@
 //     that moved a task.
 //   - Tasks, by ID: each task's Line, its steps in order, place 1 the first; At, the place the task
 //     stands at, 0 before its first; State, "running", "passed" (its steps passed and it waits for
-//     attestation), "stopped", "verifying" or "done"; StoppedReason; Pass, the count of its
+//     attestation), "stopped", "held" (held for another cause than its stop or its children, its
+//     worker's claim failed for one), "verifying" or "done"; StoppedReason; Pass, the count of its
 //     returns; and, from plan_tasks, what attestation reads: Needs, the tasks it needs; PassedHead,
 //     the head of its last own pass; JoinedHead and JoinedInputs (joined_head and joined_inputs,
 //     each key of that map with its head), the join its work stands on and the heads a read proved
@@ -240,7 +241,7 @@
 //     Owner the issue's Owner, WorkLimit core.DeliverBound; or Kind "notice" for the notice of a stop
 //     that a failed step made, Subject "<issue>/<task>", Episode the stop effect's id, Owner the
 //     issue's Owner, WorkLimit core.NoticeBound. Until is 0. Each owe effect is followed by its open,
-//     and that stop by its open.
+//     but an owe_entry of a task Owed still holds (rule 8c), and that stop by its open.
 //   - close: Close tells the composed step an owed task's wait ended in its work: Outcome
 //     "delivered" (its delivery was applied) or "advanced" (its step's report was taken first).
 //   - moot: Moot tells the composed step an owed task's wait was withdrawn, By one of the shared
@@ -309,19 +310,22 @@
 // not, so the same report is judged again. T is the task of r's scope, the engine's completionScope:
 // on an issue with no plan rows its one task, whatever r names; else the task r.Task names; for an r
 // that names none, the task of r.Claim's run of the highest entry; where r.Claim is "", the first
-// running task whose step is r.Role's; else the first stopped task whose step is r.Role's, and else,
-// where OwnClaim, the first task whose line holds the merge. Otherwise r's scope is no task.
+// running task whose step is r.Role's; else the first stopped or held task (held for its children
+// too) whose step is r.Role's, and else, where OwnClaim, the first task whose line holds the merge.
+// Otherwise r's scope is no task.
 //
 // Where a task stands: phase(T) is admitted at place 0, the phase of its place while it runs or
-// waits for attestation, awaiting_children while the wait holds it, held while stopped or held for
-// its children, verifying, or done. stoodAt(T) is the phase of its place while stopped or held for
-// its children, and phase(T) otherwise. runsAt(p, role) says some running task stands at p
-// with role on its place. rolePlace(T, role) is T's place where role works it, else the first place
+// waits for attestation, awaiting_children while the wait holds it, held while stopped or held (for
+// its children or another cause), verifying, or done. stoodAt(T) is the phase of its place while
+// stopped or held for its children, and phase(T) otherwise, so no role works where a task held for
+// another cause stands. runsAt(p, role) says some running task stands at p with role on its place.
+// rolePlace(T, role) is T's place where role works it, else the first place
 // of T whose role is role, else 0. stepOfRole(T, role) is the first step place of T whose role is
 // role, else 0. row is role's row at rolePlace(T, role), the zero row where none is kept, and entry
 // the run there of role with the highest Entry, the zero run where none is; where rolePlace(T, role)
 // is 0, T giving role no place, entry is role's run of its highest entry on the issue, of the later
-// task and then the later place where entries are equal.
+// task and then the later place where entries are equal, and row is role's row at entry's task and
+// place, the step that run ran.
 //
 // Before every rule below, r.ReturnTo below 0 is refused 400 INVALID_RETURN_TO with the words of
 // intake.InvalidReturnTo, unspent, the state as it was: no step has a place below 1, and the route
@@ -355,8 +359,9 @@
 //     b. r.Entry is above entry's: refuse 409 HANDOFF_STALE_ENTRY (an entry no task carried);
 //     unspent.
 //     c. at ends with no handoff record, or entry was raised by a move back, or r.Commit is ""
-//     or is not PullRequest.Head: owe_entry of entry to r.Claim with its open, unless Owed already
-//     holds that claim, task, place and entry; either way refuse 409 HANDOFF_STALE_ENTRY; unspent.
+//     or is not PullRequest.Head: owe_entry of entry to r.Claim, at every such refusal as the engine
+//     re-sends it, with its open unless Owed already holds that claim, task, place and entry; then
+//     refuse 409 HANDOFF_STALE_ENTRY; unspent.
 //     Otherwise the report goes on.
 //  9. reported is the phase of r's run: the first run, in Runs' order, of r.Claim and r.Role at
 //     r.Entry where r.Entry is above 0, else the first run of r.Claim of the highest entry; the
@@ -373,8 +378,8 @@
 //  11. Lingers: refuse 409 TREE_LINGERING; spent.
 //  12. Late: refuse 409 TASK_STOPPED, telling no one, as the engine's lateReport does; spent.
 //  13. r.ReturnTo above 0, judged from site, T's place where current and stepOfRole(T, r.Role)
-//     otherwise: site 0, ReturnTo past T's last step, or ReturnTo not before site: refuse 409
-//     RETURN_REFUSED; spent.
+//     otherwise: T is the one task of an issue with no plan rows, which has no step to name, site 0,
+//     ReturnTo past T's last step, or ReturnTo not before site: refuse 409 RETURN_REFUSED; spent.
 //  14. The merge forward's fence, the inputs of T the step attests, and the late review, which the
 //     rules below read. Each reads attestedInputs(T, p), the work the step at p attests: none
 //     unless Attests and that step Attests; T itself where T implements and p is at or past T's
@@ -507,11 +512,15 @@
 // not given, touches no row, raises no entry and owes no task; the phase-finished notice of the move
 // hands the architect the acceptance. A merging place takes a merge already made where PullRequest
 // merged as the issue's own (not MergedIntoIssueBase) and CloseHeld is false (the engine's
-// mergeClosesAtMove; else the merger is owed as at any place): its role's row there loses its
-// completion; no entry rises and no task is owed; every task still owed for that place and role is
-// mooted as entry superseded; T stands verifying at its merge; MergerOwed is whether a run of the
-// merger given its task stands there, the highest entry (the engine's mergedEntry); the move's
-// phase-finished notice follows; and take_merge asks the runner to take the merge.
+// mergeClosesAtMove; where a link holds the close, the merger is owed as at any place): its role's
+// row there loses its completion; no entry rises and no task is owed; every task still owed for that
+// place and role is mooted as entry superseded; T stands verifying at its merge; MergerOwed is
+// whether a run of the merger given its task stands there, the highest entry (the engine's
+// mergedEntry); the move's phase-finished notice follows; and take_merge asks the runner to take the
+// merge. Where PullRequest merged into another issue's branch (MergedIntoIssueBase), a merging place
+// starts no merger and takes nothing (the engine's startStandingStep): the row loses its completion,
+// a task still owed there is mooted, T stands running at its merge with no entry raised and no task
+// owed, and the move's phase-finished notice follows.
 // A move holds the start of the place it reaches, entering nothing, in two cases, where from is the
 // phase T stood at:
 //   - The place is T's retro and one of the three holds on the issue's acceptance holds it, the

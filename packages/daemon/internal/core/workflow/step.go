@@ -105,7 +105,9 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	row := rowAt(s.Rows, t.ID, place, r.Role)
 	entry, ran := entryRun(s.Runs, t.ID, place, r.Role)
 	if place == 0 {
-		entry, ran = roleEntryRun(s.Runs, r.Role)
+		if entry, ran = roleEntryRun(s.Runs, r.Role); ran {
+			row = rowAt(s.Rows, entry.Task, entry.Place, r.Role)
+		}
 	}
 	worker := entry.Claim
 	if _, ok := stepAt(t, place); ok && !ran {
@@ -123,10 +125,12 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		}
 		word, _ := handoffOf(stands)
 		if clause := behindClause(word != "", r.Commit, s.PullRequest.Head, entry.MovedBack); clause != "" {
-			if !owes(s.Owed, r.Claim, entry) {
-				step, _ := stepAt(t, entry.Place)
-				st.owe(EffectOweEntry, Owe{Claim: r.Claim, Role: entry.Role, Task: entry.Task, Place: entry.Place,
-					Phase: step.Phase, Entry: entry.Entry, MovedBack: entry.MovedBack})
+			step, _ := stepAt(t, entry.Place)
+			owe := Owe{Claim: r.Claim, Role: entry.Role, Task: entry.Task, Place: entry.Place, Phase: step.Phase, Entry: entry.Entry, MovedBack: entry.MovedBack}
+			if owes(s.Owed, r.Claim, entry) {
+				st.emit(Effect{Kind: EffectOweEntry, Owe: owe})
+			} else {
+				st.owe(EffectOweEntry, owe)
 			}
 			return st.refuse(409, "HANDOFF_STALE_ENTRY", staleEntryWords(s.Issue, r.Role, stands, entry.Entry, r.Entry, clause))
 		}
@@ -367,6 +371,10 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string
 		st.takeMerge(t, step, claim, ended)
 		return
 	}
+	if step.Phase == Merging && st.s.PullRequest.State == PullRequestMerged && st.s.PullRequest.MergedIntoIssueBase {
+		st.tellEnded(ended)
+		return
+	}
 	entry := max(highestEntry(st.s.Runs, step.Role), roleEntry(st.s.Entries, step.Role)) + 1
 	st.s.Runs = putRun(st.s.Runs, Run{Task: t.ID, Place: t.At, Role: step.Role, Claim: claim, Entry: entry, MovedBack: movedBack, Given: true})
 	if step.Role == Reviewer {
@@ -380,6 +388,8 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string
 // takesMergeAtMove says whether a move into merging takes a merge already made (the engine's
 // mergeClosesAtMove): the pull request merged as the issue's own, and no link of the issue's set
 // holds its close (CloseHeld), where the engine starts the merger and the issue waits in merging.
+// A merge into another issue's branch starts no merger and takes nothing (the engine's
+// startStandingStep): the task stands at its merge, as enter leaves it.
 func takesMergeAtMove(s State) bool {
 	pr := s.PullRequest
 	return pr.State == PullRequestMerged && !pr.MergedIntoIssueBase && !s.CloseHeld
@@ -492,7 +502,7 @@ func standing(t Task) Phase {
 			return step.Phase
 		}
 		return Admitted
-	case TaskStopped, TaskHeldForChildren:
+	case TaskStopped, TaskHeldForChildren, TaskHeld:
 		return Held
 	case TaskAwaitingChildren:
 		return AwaitingChildren
@@ -575,7 +585,12 @@ func returnTarget(t Task) int64 {
 }
 
 // returnRefusal is why a fail that names step n to return to from site is refused, "" where it may.
+// The one task of an issue with no plan rows (ID "") has no step to name, as the engine's
+// returnStep reads an unstored walk.
 func returnRefusal(issue string, t Task, site int64, reported Phase, n int64) string {
+	if t.ID == "" {
+		return returnNoPlanWords(n, issue)
+	}
 	if site == 0 {
 		var roles []string
 		for p := int64(1); p <= int64(len(t.Line)); p++ {
@@ -720,7 +735,8 @@ func owes(owed []Owed, claim string, run Run) bool {
 // scopeTask is the task r is read on (the engine's completionScope): an issue with no plan rows is
 // its one task; else the task r names; for one that names none, the task of its claim's run of the
 // highest entry; with no claim, the first running task whose step is its role's; with a claim, the
-// first stopped task whose step is its role's, else, for the role's own claim, the task that merges.
+// first stopped or held task whose step is its role's, else, for the role's own claim, the task that
+// merges.
 // "" where none is, which no task of a plan holds.
 func scopeTask(s State, r Report) string {
 	if len(s.Tasks) == 1 && s.Tasks[0].ID == "" {
@@ -747,7 +763,7 @@ func scopeTask(s State, r Report) string {
 		return latest.Task
 	}
 	for _, t := range s.Tasks {
-		if step, ok := stepAt(t, t.At); ok && t.State == TaskStopped && step.Role == r.Role {
+		if step, ok := stepAt(t, t.At); ok && (t.State == TaskStopped || t.State == TaskHeld || t.State == TaskHeldForChildren) && step.Role == r.Role {
 			return t.ID
 		}
 	}
