@@ -2881,10 +2881,12 @@ A catch-up store whose stream did not grow past `xb` accounts nothing and is com
 
 Each stack starts 75 seconds before the listener's next kept-role sweep, from the listener's own phase rule (the host name and the sweep's name), so the sweep's one pass lands inside step 19's wait in every run.
 A start whose first 90 seconds meet UTC minute :59 or :00 moves one sweep interval later, since Dispatch's first webhook-redelivery sweep splits its window into fewer filters there; a run whose two redelivery consumers hold different filter counts is an invalid fixture.
+Dispatch sweeps webhook redeliveries under a lease once per `duty.LeasePeriod` of its one-hour test interval, 54 minutes counted from the Unix epoch, and records the period it swept in its database, so a restart on that database sweeps at boot only in a later period.
+So the base run starts where its own Dispatch and both restarts, each at the next sweep slot, boot in one such period, moving one sweep interval later until they do, and both restarts skip the sweep; a restart planned to boot in another period is an invalid fixture.
 The capture reads `envoy_role_kept_sweep_passes_total` at each step boundary: 0 before step 19, 1 before step 19's send and at stop, and 0 at both restart snapshots.
 A fixture stack stops 150 seconds after its aligned start, between the listener's second and third one-minute re-read of its role-claims bucket, and must have recorded exactly two re-reads.
 A pass, a re-read count or a stop anywhere else stops the run as an invalid fixture, never as a pass or a classified difference.
-Each stack's phase, start, sweep time, fixed stop, re-reads and readings are in `<label>-<store>.phase.json`.
+Each stack's phase, start, sweep time, redelivery lease period, fixed stop, re-reads and readings are in `<label>-<store>.phase.json`.
 
 Before it builds anything, the script runs `TestCursorStatisticsCountsOneQueryAndNoStreamReads` and `TestCursorStatisticsRefusesAResetTable` on `LEGION_TEST_PG_DSN`'s server and fails the capture if either fails.
 After building, `TestCursorCreationProof` runs each commit's own `store.Open` and `Migrate`, built as `wire-capture-migrate` in that commit's worktree, on a fresh database, and records what creating `outbox_kept_expiry_cursor` adds to its statistics.
@@ -2901,6 +2903,8 @@ A missing sequence, a residual or any other change refuses, and `state.bytes` st
 
 `envoy-catchup`'s three read subscriptions (`read.session.*.*`, `read.daemon.*` and `read.>`, queue group `envoy-catchup`, one connection) share one handler, so a delivery compares as one subscription-id class where the receiving subscription's pattern matches the subject.
 Every other part of the delivery and its answer stays strict.
+
+The catch-up step asks each endpoint of `catchuptest.EndpointSubjects` that the catch-up program under test subscribes in queue group `envoy-catchup`, as its own recorded `SUB`s show, so a program built before an endpoint existed is not asked it, and an endpoint keeps its request id whichever others the program serves.
 
 `envoy-catchup`'s micro-service stop and its connection drain can each unsubscribe one service subscription while the programs stop.
 So for each lifetime of a catch-up service subscription (an endpoint under `envoy.catchup.v1.` in queue group `envoy-catchup`, or a `$SRV.PING`, `$SRV.INFO` or `$SRV.STATS` verb subscription), from its recorded `SUB` to the next `SUB` on its connection and SID, two identical client `UNSUB`s of the raw `shutdown` step with no maximum compare as one.
@@ -2929,7 +2933,7 @@ A source's `.active` is the time since its last activity, so it is omitted only 
 
 Creation times use the separate restart rules.
 The projection never removes a matching name inside `.config`.
-Both builds receive `ENVOY_SESSION_REAP_INTERVAL=1h`, `DISPATCH_TEST_HOOKS=1` and `DISPATCH_TEST_REDELIVERY_INTERVAL=1h`; every other Dispatch test hook is unset.
+Both builds receive `ENVOY_SESSION_REAP_INTERVAL=1h`, `DISPATCH_TEST_HOOKS=1` and `DISPATCH_TEST_REDELIVERY_INTERVAL=1h0m0s`; every other Dispatch test hook is unset.
 Both programs of both builds also receive `ENVOY_SESSION_LIVE_WINDOW=1h` and `ENVOY_SESSION_GONE_HORIZON=2h`, so a restart sees the fixture's sessions live however long the alignment waited.
 The listener's start line and Dispatch's process environment must show both, and Dispatch must log no warning naming either; `<label>-<store>.session-windows.json` holds both readings.
 The undeployed-send step allows the deployed-subject cache's full sixty-second refresh interval.

@@ -39,7 +39,7 @@ func (s *store) copy(t *testing.T, name string, fixture inputs) *store {
 	server, address := testnats.StartConfig(t, s.config, []string{"-js"}, true)
 	server.Stop(t)
 	copyDirectory(t, s.server.StoreDir(), server.StoreDir())
-	copied := &store{name: name, url: address, server: server, config: s.config, listenerSeed: s.listenerSeed,
+	copied := &store{name: name, url: address, server: server, config: s.config, listenerSeed: s.listenerSeed, redeliveryLease: s.redeliveryLease,
 		databaseURL: testdb.DatabaseOn(t, os.Getenv(postgresVariable), strings.TrimPrefix(database.Path, "/"), "wire_capture_copy")}
 	if s.catchup != nil {
 		copied.catchup = testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{

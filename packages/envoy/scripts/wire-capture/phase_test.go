@@ -26,23 +26,30 @@ type sweepAlignment struct {
 	RequestedAt time.Time     `json:"requested_at"`
 	StartAt     time.Time     `json:"planned_start_at"`
 	SweepAt     time.Time     `json:"sweep_at"`
-	ReleasedAt  time.Time     `json:"released_at"`
-	RecordingAt time.Time     `json:"recording_at"`
+	// RedeliveryLease is the start of the webhook-redelivery lease period the start falls in
+	// (redeliveryLeaseOf).
+	RedeliveryLease time.Time `json:"redelivery_lease"`
+	ReleasedAt      time.Time `json:"released_at"`
+	RecordingAt     time.Time `json:"recording_at"`
 }
 
-func planSweepAlignment(now time.Time, phase time.Duration) sweepAlignment {
+// planSweepAlignment plans a stack's start keptSweepLead before the listener's next kept-role
+// sweep after now, moved one interval later while Dispatch's first redelivery sweep could meet the
+// hour boundary, or while it and the restarts that follow the stack could boot Dispatch in two
+// redelivery lease periods.
+func planSweepAlignment(now time.Time, phase time.Duration, restarts int) sweepAlignment {
 	wait := phase - time.Duration(now.UnixNano()%int64(keptSweepInterval))
 	if wait <= 0 {
 		wait += keptSweepInterval
 	}
 	sweep := now.Add(wait)
 	start := sweep.Add(-keptSweepLead)
-	for !start.After(now) || meetsHourBoundary(start) {
+	for !start.After(now) || meetsHourBoundary(start) || !restartsKeepRedeliveryLease(start, phase, restarts) {
 		start, sweep = start.Add(keptSweepInterval), sweep.Add(keptSweepInterval)
 	}
 	return sweepAlignment{
 		PhaseNS: phase, IntervalNS: keptSweepInterval, LeadNS: keptSweepLead,
-		RequestedAt: now, StartAt: start, SweepAt: sweep,
+		RequestedAt: now, StartAt: start, SweepAt: sweep, RedeliveryLease: redeliveryLeaseOf(start),
 	}
 }
 
@@ -252,7 +259,7 @@ func TestPhaseAlignmentRollsPastAMissedStart(t *testing.T) {
 		{120 * time.Second, 345 * time.Second, 420 * time.Second},
 	} {
 		epoch := time.Date(2026, 12, 13, 12, 10, 0, 0, time.UTC)
-		got := planSweepAlignment(epoch.Add(tc.now), 2*time.Minute)
+		got := planSweepAlignment(epoch.Add(tc.now), 2*time.Minute, 0)
 		if !got.StartAt.Equal(epoch.Add(tc.start)) || !got.SweepAt.Equal(epoch.Add(tc.sweep)) {
 			t.Errorf("at %s: start %s, sweep %s; want %s, %s", tc.now, got.StartAt.Sub(epoch), got.SweepAt.Sub(epoch), tc.start, tc.sweep)
 		}

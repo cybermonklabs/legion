@@ -108,7 +108,7 @@ func TestWireCapture(t *testing.T) {
 	proof := readCursorProof(t)
 	fixture, deltas := readInputs(t), readDeltas(t)
 
-	first := newStore(t, "S1", fixture, base.catchup != "")
+	first := newStore(t, "S1", fixture, base.catchup != "", restartsAfterBase)
 	baseCursorBefore := cursorStatistics(t, first, false)
 	baseRun := startStack(t, "base", base, first, fixture, out)
 	baseRun.run(t)
@@ -146,7 +146,7 @@ func TestWireCapture(t *testing.T) {
 	writeFile(t, out, "restart.json", wirerecord.Normalize(restartCapture))
 	restart.stop(t)
 
-	second := newStore(t, "S2", fixture, base.catchup != "")
+	second := newStore(t, "S2", fixture, base.catchup != "", 0)
 	headCursorBefore := cursorStatistics(t, second, false)
 	headRun := startStack(t, "head", head, second, fixture, out)
 	headRun.run(t)
@@ -171,7 +171,7 @@ func TestWireCapture(t *testing.T) {
 func TestWireCaptureFailsWithNoBaseline(t *testing.T) {
 	head := programsIn(t, os.Getenv(headBinsVariable), headBinsVariable)
 	fixture := readInputs(t)
-	store := newStore(t, "S", fixture, head.catchup != "")
+	store := newStore(t, "S", fixture, head.catchup != "", 0)
 	run := startStack(t, "head", head, store, fixture, t.TempDir())
 	headCapture := run.stop(t)
 
@@ -296,21 +296,26 @@ func outDir(t *testing.T) string {
 // store is one store the programs run on: a NATS server whose one nkey user, the listener's, may
 // publish to anything but the fixture's denied topic while a client with no credential is its
 // admin, a Dispatch database, the capture's own connection to the server, which no proxy records,
-// and, where the capture runs the catch-up service, a catch-up cluster with its stores.
+// and, where the capture runs the catch-up service, a catch-up cluster with its stores. restarts
+// are the stacks that start again on its state after its first stack stops, and redeliveryLease
+// the webhook-redelivery lease period its first stack's Dispatch swept in, which each of them must
+// boot in (bootsInRedeliveryLease).
 type store struct {
-	name         string
-	url          string
-	listenerSeed string
-	databaseURL  string
-	conn         *natsgo.Conn
-	catchup      *testnats.CatchupCluster
-	server       *testnats.Server
-	config       string
+	name            string
+	url             string
+	listenerSeed    string
+	databaseURL     string
+	conn            *natsgo.Conn
+	catchup         *testnats.CatchupCluster
+	server          *testnats.Server
+	config          string
+	restarts        int
+	redeliveryLease time.Time
 }
 
 // newStore makes a fresh store, with a session stand-in on its server and a catch-up cluster where
-// withCatchup is set.
-func newStore(t *testing.T, name string, fixture inputs, withCatchup bool) *store {
+// withCatchup is set, on whose state restarts stacks start again after its first.
+func newStore(t *testing.T, name string, fixture inputs, withCatchup bool, restarts int) *store {
 	t.Helper()
 	admin := os.Getenv(postgresVariable)
 	if admin == "" {
@@ -341,6 +346,7 @@ func newStore(t *testing.T, name string, fixture inputs, withCatchup bool) *stor
 		conn:         conn,
 		server:       server,
 		config:       config,
+		restarts:     restarts,
 	}
 	s.standIn(t)
 	if withCatchup {
@@ -454,17 +460,31 @@ func keptSweepPhase(host string) time.Duration {
 }
 
 // startStack starts bins on s, the listener first, since it makes the stream, then Dispatch, then
-// the catch-up service where bins holds it, and returns once each serves.
+// the catch-up service where bins holds it, and returns once each serves. The first stack on s is
+// planned so that it and s's restarts boot Dispatch in one webhook-redelivery lease period, and a
+// restart planned outside that period is an invalid fixture.
 func startStack(t *testing.T, label string, bins programs, s *store, fixture inputs, out string) *stack {
 	t.Helper()
 	host, err := os.Hostname()
 	if err != nil || host == "" {
 		t.Fatalf("INVALID FIXTURE: cannot determine the listener's kept-role sweep phase: hostname %q, %v", host, err)
 	}
-	sweep := keptSweepEvidence{Metric: keptSweepMetric, Alignment: planSweepAlignment(time.Now(), keptSweepPhase(host))}
+	first := s.redeliveryLease.IsZero()
+	restarts := 0
+	if first {
+		restarts = s.restarts
+	}
+	sweep := keptSweepEvidence{Metric: keptSweepMetric, Alignment: planSweepAlignment(time.Now(), keptSweepPhase(host), restarts)}
 	phaseFile := label + "-" + s.name + ".phase.json"
 	writeFile(t, out, phaseFile, sweep)
-	err = sweep.Alignment.wait(testnats.Context(t))
+	if first {
+		s.redeliveryLease = sweep.Alignment.RedeliveryLease
+	} else {
+		err = bootsInRedeliveryLease(sweep.Alignment.StartAt, s.redeliveryLease)
+	}
+	if err == nil {
+		err = sweep.Alignment.wait(testnats.Context(t))
+	}
 	if err != nil {
 		sweep.Invalid = append(sweep.Invalid, err.Error())
 	}
@@ -674,7 +694,7 @@ func (st *stack) startDispatch(t *testing.T) {
 		"DISPATCH_APP_PEM_B64="+appKey(t),
 		"DISPATCH_GITHUB_API_BASE="+fakeGitHub(t),
 		"DISPATCH_TEST_HOOKS=1",
-		"DISPATCH_TEST_REDELIVERY_INTERVAL=1h",
+		"DISPATCH_TEST_REDELIVERY_INTERVAL="+redeliveryInterval.String(),
 		sessionWindowSettings[0],
 		sessionWindowSettings[1],
 	)
@@ -1275,8 +1295,9 @@ func (st *stack) sendUndeployed(t *testing.T, step step) {
 }
 
 // catchupEndpoints sends one request to each endpoint of the catch-up service (catchuptest's
-// EndpointSubjects), each from the user its endpoint takes requests from, and requires an answer
-// to each, a refusal among them. A stack with no catch-up service sends none.
+// EndpointSubjects) that the program under test serves (servedCatchupEndpoints), each from the user
+// its endpoint takes requests from, and requires an answer to each, a refusal among them. A stack
+// with no catch-up service sends none.
 func (st *stack) catchupEndpoints(t *testing.T) {
 	t.Helper()
 	cluster := st.store.catchup
@@ -1288,7 +1309,13 @@ func (st *stack) catchupEndpoints(t *testing.T) {
 	session := cluster.Connect(t, 0, cluster.Session(t, c.Session, c.Context))
 	daemon := cluster.Connect(t, 0, cluster.Daemon(t, c.DaemonToken))
 	operator := cluster.Connect(t, 0, cluster.Operator, natsgo.CustomInboxPrefix("_INBOX_envoy.operator."+c.Operator))
-	for i, wildcard := range catchuptest.EndpointSubjects() {
+	endpoints := catchuptest.EndpointSubjects()
+	served := servedCatchupEndpoints(endpoints, st.recorder.Capture().Programs[catchupProgram])
+	if len(served) == 0 {
+		t.Fatalf("%s: the catch-up program subscribed none of the endpoints %v in queue group %s", st.label, endpoints, catchupQueueGroup)
+	}
+	for _, i := range served {
+		wildcard := endpoints[i]
 		conn, subject := session, ""
 		switch {
 		case strings.HasSuffix(wildcard, ".session.*.*"):
