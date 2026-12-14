@@ -6,6 +6,7 @@ go_library(
         "ackprogress.go",
         "attestation.go",
         "consume.go",
+        "copies.go",
         "decode.go",
         "defects.go",
         "event_log.go",
