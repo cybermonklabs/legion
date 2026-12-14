@@ -688,12 +688,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			return
 		}
 	}
-	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		return queueRequestKeyRecovery(r.Context(), b, issueCreateRecovery{Issue: issue})
-	}); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	if err := ledger.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -722,15 +716,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	suggestions.LikelyDuplicate = outcome.LikelyDuplicate
 	suggestions.NearCopyCheck = outcome.NearCopyCheck
 	WriteJSON(w, http.StatusCreated, withSuggestions(issue, advice, suggestions))
-}
-
-// issueCreateRecovery retains the issue as the create's transaction wrote it.
-type issueCreateRecovery struct {
-	Issue model.Issue `json:"issue"`
-}
-
-func (s *server) replayCreatedIssue(w http.ResponseWriter, _ *http.Request, point issueCreateRecovery, _ []byte) {
-	WriteJSON(w, http.StatusCreated, point.Issue)
 }
 
 // readCreateParent reads, under a create's locks, the parent that the create names: the project
