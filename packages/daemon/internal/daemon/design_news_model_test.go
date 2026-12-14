@@ -185,8 +185,8 @@ func TestTheBoundOfAConfirmationARestartLeftInDoubtSendsTheReviewerItsTaskAgain(
 		m.fail("after the restart the reviewer's agent holds %q in a turn and %q not started, and a ladder wait is armed: %t; want nothing but the bound to send the task",
 			rev.turn, rev.next, ladder)
 	}
-	if live := m.clock.liveArmedBy(newsModelRestoredResultArm); live != 1 {
-		m.fail("after the restart %d timers armed by %s are live, want the one the hello armed", live, newsModelRestoredResultArm)
+	if live := m.clock.liveOfKind(supervise.TimerRestoredResult); live != 1 {
+		m.fail("after the restart %d timers of kind %s are live, want the one the hello armed", live, supervise.TimerRestoredResult)
 	}
 	m.quiesce()
 }
@@ -1147,7 +1147,7 @@ func (m *newsModel) quiesce() {
 			if m.clock.armedLadder() {
 				m.do("ladder")
 			}
-			if m.clock.fireArmedBy(newsModelRestoredResultArm) > 0 {
+			if m.clock.fireKind(supervise.TimerRestoredResult) > 0 {
 				m.wait()
 			}
 			// The shim's hello, as the sweep's observation in production: a decision of the
@@ -1213,9 +1213,3 @@ func (c *heldClock) fireLadder() {
 
 // newsModelLadder is every wait a provider error's ladder arms (supervise's promptRetryDelay).
 var newsModelLadder = []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 10 * time.Minute}
-
-// newsModelRestoredResultArm is supervise's function that arms the bound of a confirmation in doubt
-// (TimerRestoredResult) and no other timer, by the name the runtime gives it. The model's clock
-// fires that bound by what armed it (heldClock.fireArmedBy): its moment can be the end of a refused
-// write's window, which supervise's TimerWindowEnd is armed for too.
-const newsModelRestoredResultArm = "github.com/sjawhar/legion/daemon/internal/supervise.(*Machine).armRestoredResult"

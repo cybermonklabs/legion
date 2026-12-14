@@ -1407,6 +1407,16 @@ type Clock interface {
 	Sleep(ctx context.Context, d time.Duration) error
 }
 
+// KindClock is a Clock that is also told the kind of each timer a machine arms on it (arm,
+// armAt), for a test's clock: two kinds can be armed for one wait or one moment, so a clock that
+// fires one kind must be told it. A machine whose Clock is not one arms through AfterFunc and At.
+type KindClock interface {
+	// AfterFuncKind is AfterFunc for a timer of kind.
+	AfterFuncKind(kind TimerKind, d time.Duration, f func()) Cancel
+	// AtKind is At for a timer of kind.
+	AtKind(kind TimerKind, at time.Time, f func()) Cancel
+}
+
 // Cancel stops a scheduled callback.
 type Cancel interface{ Stop() bool }
 
@@ -7359,14 +7369,26 @@ func (m *Machine) armRegistration() {
 // replaced, or after a relaunch, is fenced out even if stopping it came too late.
 func (m *Machine) arm(kind TimerKind, after time.Duration, deliveryID string) {
 	ev := m.nextTimer(kind, deliveryID)
-	cancel := m.deps.Clock.AfterFunc(after, func() { m.fire(ev) })
+	f := func() { m.fire(ev) }
+	var cancel Cancel
+	if clock, ok := m.deps.Clock.(KindClock); ok {
+		cancel = clock.AfterFuncKind(kind, after, f)
+	} else {
+		cancel = m.deps.Clock.AfterFunc(after, f)
+	}
 	m.timers[kind] = armed{seq: ev.Seq, deliveryID: deliveryID, cancel: cancel, due: m.deps.Clock.Now().Add(after)}
 }
 
 // armAt is arm for a timer due at a moment (Clock.At).
 func (m *Machine) armAt(kind TimerKind, at time.Time, deliveryID string) {
 	ev := m.nextTimer(kind, deliveryID)
-	cancel := m.deps.Clock.At(at, func() { m.fire(ev) })
+	f := func() { m.fire(ev) }
+	var cancel Cancel
+	if clock, ok := m.deps.Clock.(KindClock); ok {
+		cancel = clock.AtKind(kind, at, f)
+	} else {
+		cancel = m.deps.Clock.At(at, f)
+	}
 	m.timers[kind] = armed{seq: ev.Seq, deliveryID: deliveryID, cancel: cancel, due: at}
 }
 
