@@ -268,17 +268,18 @@ var (
 	// InternalError is INTERNAL. It is not named after the code alone: the leak guard's
 	// private-host rule (.github/private-names.toml, private_host_rule) reads a selector of that
 	// name followed by a method call as a host under the internal domain, and refuses the push.
-	InternalError    = both("INTERNAL", http.StatusInternalServerError)
-	InvalidAdvances  = both("INVALID_ADVANCES", http.StatusBadRequest)
-	InvalidAnchor    = both("INVALID_ANCHOR", http.StatusBadRequest)
-	InvalidAnswer    = both("INVALID_ANSWER", http.StatusBadRequest)
-	InvalidArtifact  = both("INVALID_ARTIFACT", http.StatusBadRequest)
-	InvalidAsk       = both("INVALID_ASK", http.StatusBadRequest)
-	InvalidAskBlock  = both("INVALID_ASK_BLOCK", http.StatusBadRequest)
-	InvalidAskState  = both("INVALID_ASK_STATE", http.StatusBadRequest)
-	InvalidAskThread = both("INVALID_ASK_THREAD", http.StatusBadRequest)
-	InvalidAuthor    = both("INVALID_AUTHOR", http.StatusBadRequest)
-	InvalidBody      = both("INVALID_BODY", http.StatusBadRequest)
+	InternalError        = both("INTERNAL", http.StatusInternalServerError)
+	InvalidAdvances      = both("INVALID_ADVANCES", http.StatusBadRequest)
+	InvalidAnchor        = both("INVALID_ANCHOR", http.StatusBadRequest)
+	InvalidAnswer        = both("INVALID_ANSWER", http.StatusBadRequest)
+	InvalidArtifact      = both("INVALID_ARTIFACT", http.StatusBadRequest)
+	InvalidAsk           = both("INVALID_ASK", http.StatusBadRequest)
+	InvalidAskBlock      = both("INVALID_ASK_BLOCK", http.StatusBadRequest)
+	InvalidAskState      = both("INVALID_ASK_STATE", http.StatusBadRequest)
+	InvalidAskThread     = both("INVALID_ASK_THREAD", http.StatusBadRequest)
+	InvalidAuthor        = both("INVALID_AUTHOR", http.StatusBadRequest)
+	InvalidBody          = both("INVALID_BODY", http.StatusBadRequest)
+	InvalidCheckBranches = both("INVALID_CHECK_BRANCHES", http.StatusBadRequest)
 	// InvalidCICheck is INVALID_CI_CHECK.
 	//
 	// A document write leaves a check block carrying `ci_check` that breaks one of the four rules of a check CI proves (`docs.CICheckRuleIn`), and the message names the block, its `ci_check` and the rule: `check <id> (ci_check "<name>"): <rule>`.
@@ -291,7 +292,7 @@ var (
 	// Every route that writes a document refuses it - an issue's create, an upload of a document or a version, `POST /edits` and its attribute operations (never wrapped into `INVALID_OP`), and a rebuild from supplied markdown - for each check block the write adds and each one whose `ci_check`, `ci_repo`, `run`, `when` or `negative_control` it changes, compared by block id with the document before the write;
 	// an edit elsewhere in a document never meets another writer's block.
 	// A blank `ci_check` names no run, and a blank `ci_repo` names no repository.
-	// This build keeps `ci_repo` creation staged until block schema version 18 and retains valid ordinary scope already stored in a document; `docs`' `ciRepoRule` names what must hold before a release enables that creation.
+	// This build keeps `ci_repo` creation staged until block schema version 19 and retains valid ordinary scope already stored in a document; `docs`' `ciRepoRule` names what must hold before a release enables that creation.
 	// A browser's edit is never refused: settlement removes a broken `ci_check` without erasing valid scope, removes an invalid `ci_repo`, and posts one `block.invalid` per repaired block naming the rule as `reason` and `block_type: "check"`.
 	InvalidCICheck       = both("INVALID_CI_CHECK", http.StatusBadRequest)
 	InvalidClosedBefore  = both("INVALID_CLOSED_BEFORE", http.StatusBadRequest)
