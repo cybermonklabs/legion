@@ -213,7 +213,7 @@ For a Bazel result, replace `native_command` with this binding and use `format: 
 Declare both members and their actual lengths/hashes in `sources`.
 `data` must equal that `log` reference for `test-log` conversion.
 Use the actual result id and output URI; the example target is not a target selector.
-The shared `bep.ReadFile` parser must find a complete invocation, configured Go test, completed target and the full result id.
+The shared `bep.ReadFile` parser must find a complete invocation, a `TargetConfigured` event of the result's label of kind `go_test rule` or `sh_test rule`, its completed target and the full result id.
 For BEP reports, the declared full import path must match the target's package in the provider's known `packages/daemon`, `packages/envoy`, `packages/envoy/infra` or `tools` module layout.
 Other historical or moved module layouts need their own explicit source binding rather than a guessed `test2json -p` value.
 Aborted, missing, locally cached and remotely cached results are refused, as are BEP statuses other than `PASSED`, `FLAKY` and `FAILED`.
@@ -230,10 +230,17 @@ For original `go-json` events, `bep.executed` must additionally reference the pr
 Events, mapping, BEP and log must belong to the same source run, attempt and job.
 A repeated result cannot supply independent evidence twice.
 
+A result of kind `sh_test rule` is read as a wrapper that execs a Go test binary, such as a `with_tools_test` (`bazel/tools/defs.bzl`), whose binary writes the wrapper's own `test.log`.
+It is accepted only when its report uses `format: "test-log"` and that log, converted as above, yields Go test events of the report's package with exactly one package terminal; every other check in this section still applies.
+A log whose conversion has no package terminal, such as a shell program's output with no `PASS` or `FAIL` line, is refused.
+A `go-json` report of an `sh_test rule` result is refused: the producer keeps `go-json` events for `go_test rule` results alone.
+`test2json -p` labels every event with the declared package, which must be the wrapper label's package; the log text names no package, so this binding does not prove which package's test binary wrote the log.
+
 ### API race model
 
 Use `profile: "race-api-976"`, no `base_sha`, `options: {}`, and head-only individual passing executed API reports (`PASSED` or `FLAKY` BEP status, package terminal `pass` and zero failed tests).
 Each report must have its own BEP binding and an exact `envoy-go-race-api` job-family name: the standalone job or a numbered `share` or `leg`, optionally inside a called-workflow prefix.
+An API result of kind `sh_test rule`, such as the `with_tools_test` wrapper `api_test`, binds under its own label through its own converted `test.log` with `format: "test-log"`, as the BEP binding section says; a `go_test rule` result binds with either format.
 All API results in the supplied BEP streams need individual report bindings.
 Include this top-level `race` field in the manifest, with each referenced artifact member declared and hash-bound:
 

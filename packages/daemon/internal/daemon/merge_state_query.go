@@ -49,7 +49,7 @@ func (w *workflowRuntime) chunkSize() int {
 
 // pullRequestFields is what a read of a base's batch asks GitHub of each pull request: its
 // number, lifecycle state, head and base branches and commits, updatedAt and body for following
-// an open head, and base repository, merge commit and mergedAt for recording GitHub's merge.
+// an open head, and base repository, close time, merge commit and mergedAt for recording its state.
 // It also asks GitHub's lazily computed mergeability and merge state for that head, which a GET
 // /pulls/{number} answers as `mergeable` and `mergeable_state` (graphQLPull.githubPullRequest),
 // and the rest of the answer the round reads for a `blocked` head (classify.MergeOutcomeOf):
@@ -62,7 +62,7 @@ func (w *workflowRuntime) chunkSize() int {
 // MERGEABLE, or CONFLICTING at the head of a conflict whose decision reads the head's checks
 // (readWholeAnswer, readMergeabilityAnswer), and takes the verdict and the count of review requests
 // from this answer too, so all three are one response's.
-const pullRequestFields = "number state headRefOid headRefName baseRefName baseRefOid updatedAt body baseRepository { nameWithOwner } mergeCommit { oid } mergedAt mergeable mergeStateStatus " +
+const pullRequestFields = "number state headRefOid headRefName baseRefName baseRefOid updatedAt closedAt body baseRepository { nameWithOwner } mergeCommit { oid } mergedAt mergeable mergeStateStatus " +
 	"reviewRequests { totalCount } commits(last: 1) { nodes { commit { oid statusCheckRollup { " +
 	"contexts(first: 0) { checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } }"
 
@@ -98,6 +98,7 @@ type graphQLPull struct {
 	BaseRefOid     string    `json:"baseRefOid"`
 	Mergeable      string    `json:"mergeable"`
 	UpdatedAt      time.Time `json:"updatedAt"`
+	ClosedAt       time.Time `json:"closedAt"`
 	Body           string    `json:"body"`
 	MergedAt       time.Time `json:"mergedAt"`
 	BaseRepository struct {
@@ -134,7 +135,7 @@ type stateCount struct {
 // githubPullRequest is p as GET /pulls/{number} answers the same pull request, the shape
 // the authoritative readers and applyMergeabilityAnswer read: GitHub's GraphQL `state` OPEN is
 // the REST `open`, and CLOSED and MERGED are its `closed`, with Merged set only for MERGED.
-// The head, base, repository, body, update clock, merge commit and merge time carry through too.
+// The head, base, repository, body, update and close clocks, merge commit and merge time carry through too.
 // Its `mergeable` MERGEABLE, CONFLICTING and UNKNOWN are the REST `mergeable` true, false and null;
 // and its `mergeStateStatus` is the REST
 // `mergeable_state` in capitals (CLEAN, BLOCKED, BEHIND, DIRTY, DRAFT, HAS_HOOKS, UNSTABLE,
@@ -149,7 +150,7 @@ func (p graphQLPull) githubPullRequest() githubPullRequest {
 		read.reviews = &count
 	}
 	pull := githubPullRequest{Number: p.Number, State: "closed", MergeableState: strings.ToLower(p.MergeStateStatus), Merged: p.State == "MERGED",
-		UpdatedAt: p.UpdatedAt, Body: p.Body, MergeCommitSHA: p.MergeCommit.OID, MergedAt: p.MergedAt, batch: read}
+		UpdatedAt: p.UpdatedAt, ClosedAt: p.ClosedAt, Body: p.Body, MergeCommitSHA: p.MergeCommit.OID, MergedAt: p.MergedAt, batch: read}
 	if p.State == "OPEN" {
 		pull.State = "open"
 	}

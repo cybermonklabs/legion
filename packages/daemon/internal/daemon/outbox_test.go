@@ -269,7 +269,7 @@ func (d *outboxDispatch) HandOver(_ context.Context, issue dispatch.Issue, statu
 	return d.statusErr
 }
 func (d *outboxDispatch) ReleaseClaim(context.Context, string) error { return nil }
-func (d *outboxDispatch) PostMessage(_ context.Context, _ string, body string) error {
+func (d *outboxDispatch) PostMessage(_ context.Context, _ string, body, _ string) error {
 	d.messages = append(d.messages, body)
 	return d.postErr
 }
@@ -3708,8 +3708,9 @@ func TestTheControllersTerminalStatesNeverReachTheWorkflow(t *testing.T) {
 }
 
 // The answer supervise asks for before it sends a queued task: is the issue still in the phase
-// and run the task was queued for. The role is not what is compared — one role runs several
-// phases — and a task of no phase never reaches this answer at all, which is supervise's own rule.
+// and run the task was queued for. Away from the phase step the role is not what is compared — one
+// role runs several phases — and a task of no phase never reaches this answer at all, which is
+// supervise's own rule. The step is TestPhaseHoldsAnswersFromTheRoleOfTheRunningStep's.
 func TestPhaseHoldsAnswersFromTheIssuesCurrentPhase(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

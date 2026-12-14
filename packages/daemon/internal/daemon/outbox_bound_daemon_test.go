@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -154,6 +155,10 @@ func TestTheDaemonRunsItsOutboxLanesWithinTheirBoundAndInOrder(t *testing.T) {
 				postsMu.Lock()
 				posts[issue] = append(posts[issue], body.Body)
 				postsMu.Unlock()
+				// Dispatch's keyed layer names the key back on an answer it took (dispatch.callKeyed).
+				if key := r.Header.Get(dispatch.IdempotencyKeyHeader); key != "" {
+					w.Header().Set(dispatch.IdempotencyKeyHeader, key)
+				}
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}

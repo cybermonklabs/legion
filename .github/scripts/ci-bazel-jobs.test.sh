@@ -815,7 +815,12 @@ def every_test_target_in_a_unit():
     if not expressions:
         problems.append(".github/ci/configurations.json names no configured population")
         return
-    unheld, error = query(f"tests(//...) except ({' + '.join(expressions)})")
+    # A with_tools_test (bazel/tools/defs.bzl), an sh_test whose one src is with-tools.sh, runs the
+    # test in its data, which is tagged manual so that no wildcard runs it alone: a unit that holds
+    # the wrapper holds that test. No other test in a held test's data counts as held.
+    held = " + ".join(expressions)
+    wrappers = r'attr(srcs, "^\[//bazel/tools:with-tools\.sh\]$", $held)'
+    unheld, error = query(f"let held = {held} in tests(//...) except ($held + tests(labels(data, {wrappers})))")
     if unheld is None:
         problems.append(f"the query of the test targets no unit holds fails: {error}")
         return

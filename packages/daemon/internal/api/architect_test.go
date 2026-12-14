@@ -457,7 +457,7 @@ func (r *statusRecorder) ReleaseClaim(context.Context, string) error {
 	return errors.New("the architect routes release no claim")
 }
 
-func (r *statusRecorder) PostMessage(_ context.Context, key, _ string) error {
+func (r *statusRecorder) PostMessage(_ context.Context, key, _, _ string) error {
 	r.taken = append(r.taken, "PostMessage "+key)
 	return nil
 }

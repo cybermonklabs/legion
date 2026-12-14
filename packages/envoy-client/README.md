@@ -532,8 +532,9 @@ named that session as its source and the listener did not drop it more than an h
 listener of an earlier release sends no `keptUntil`. 404 is nothing kept, thrown as an
 `EnvoyApiError`, and the sender's own fallback must run. A sender that
 keeps a queue of its own passes `keep: false` to get the 404. Network failures, timeouts (5 s an
-attempt, the answer's body included), a 408 and 5xx responses retry once after 250 ms, under the
-same idempotency key; a 4xx whose body does not arrive is still a refusal. A send any attempt of
+attempt, the answer's body included), a 408 and 5xx responses retry once after a uniform random
+wait of 125–250 ms, under the same idempotency key; a 4xx whose body does not arrive is still a
+refusal. A send any attempt of
 which got no answer, an unreadable 2xx, a 5xx or a 408 throws `EnvoySendUnconfirmedError`, even
 when a later attempt was refused: the message may or may not have arrived. The listener writes no
 408, so one is a hop's timeout, and a hop can send one after it forwarded the whole request (an
@@ -1917,17 +1918,23 @@ the save holds, so of two logins made at once the one kept second names the othe
 whose `AGENT_SECRETS_MACHINE_IDENTITY` is not `device-login`, it says to set that variable.
 
 With `--scope`, a comma-separated list of the scopes a Dispatch sign-in may hold (contracts'
-`DISPATCH_SIGN_IN_SCOPES`: `person` and `p0`) or `none`, the login is a Dispatch sign-in: the
+`DISPATCH_SIGN_IN_SCOPES`: `person`, `p0` and `issue-create`) or `none`, the login is a Dispatch sign-in: the
 device request asks for the scope `dispatch` and names those scopes, sorted and distinct, as the
 actions of its `launcher_credential` detail, beside `--reason` as the request's reason. A scope no
 sign-in may ask for, or a reason over `BROKER_REQUEST_REASON_MAX` (400) characters, is a usage
 error before any request (`startDeviceLogin`'s `RangeError`). The person ticks some or all of the
-scopes on Dispatch's machine-login page, which starts `person` ticked and `p0` unticked; whatever
-is ticked, the session writes in Dispatch and works on Envoy as its own session within its
-person's projects, `person` adds acting as the person, and `p0` adds making work P0: setting P0,
-or moving, clearing or filing work under a P0 issue. A broker whose `BROKER_DISPATCH_SIGNIN` is
-off answers the request `400 invalid_scope` in its own words, which the command prints as it got
-them:
+scopes on Dispatch's machine-login page, which offers only the requested scopes and starts
+`person` and `issue-create` ticked and `p0` unticked. Whatever is ticked, the session writes in
+Dispatch and works on Envoy as its own session within its person's projects. `person` adds
+acting as the person, and `p0` adds making work P0: setting P0, or moving, clearing or filing work
+under a P0 issue. `--scope issue-create` asks only for issue creation within existing project
+access, without acting as the person on other routes. The machine-login page and personal-token
+APIs can grant `issue-create` whether `DISPATCH_ISSUE_CREATE_SCOPE` is on or off.
+The setting controls enforcement, not grants, and is off by default.
+With it on, issue creation requires `person` or `issue-create`; with it off, existing create behavior
+remains. Neither scope bypasses P0 or parent rules.
+A broker whose `BROKER_DISPATCH_SIGNIN` is off answers the request `400 invalid_scope` in its own
+words, which the command prints as it got them:
 "DISPATCH_SIGNIN_OFF: this broker serves no Dispatch sign-in: BROKER_DISPATCH_SIGNIN is off". A
 broker that predates sign-ins answers `400 invalid_scope` in its OAuth library's words, which
 this client does not know, and the command prints its own sentence in their place: "this broker

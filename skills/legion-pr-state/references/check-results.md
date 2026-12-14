@@ -50,7 +50,7 @@ Also read it before a tester's or reviewer's neutral cleanup, and before you mar
    Use the diff from each check's own qualifying prior pass.
    With no qualifying prior pass, run the check.
    Carry only an unaffected pass to the new head.
-   In `--observed`, identify the earlier pass, its head and why the change cannot affect it.
+   In `--observed`, identify the earlier pass, its head and the diff range or search that shows the change cannot affect it.
    Preserve that pass's exact `negative_control` from the ordinary JSON read in `--negative-control`.
    Do not rerun an unaffected carried check, its control, or its work inside another run.
    A quick or sanity run is still a new run, not a carry.
