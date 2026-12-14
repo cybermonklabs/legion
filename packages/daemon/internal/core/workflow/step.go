@@ -18,6 +18,8 @@ func Step(s State, e Event) (State, []Effect) {
 		st := &stepping{s: s}
 		st.closeOwed(func(o Owed) bool { return o.Effect == e.Effect }, OutcomeDelivered)
 		return st.s, st.effects
+	case EventPullRequest:
+		return pullRequestEvent(s, e.At, e.PullRequest)
 	}
 	return s, nil
 }
@@ -194,9 +196,8 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	case Implementing:
 		switch {
 		case r.GitHubUnread && pr.State == PullRequestOpen && pr.Head != r.Commit:
-			st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: s.Owner, Kind: NoticePullRequestAtOther, Task: t.ID, Place: t.At,
-				Why: pullRequestAtOtherWords(t.ID, s.Issue, r.Commit, pr.Head)}})
-		case pr.State == PullRequestOpen || pr.State == PullRequestMerged:
+			st.tellPullRequestAtAnotherHead(t, r.Commit, pr)
+		case letsImplementationMove(pr):
 			st.moveOn(ti, carried)
 		}
 	case Testing, StepPhase:

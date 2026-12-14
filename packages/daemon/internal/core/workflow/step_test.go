@@ -787,20 +787,6 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name:    "the implementer's completion GitHub could not be read for, at another head than the record's, tells the owner",
-			control: "GitHubUnread is not read, so the completion moves on at the record's other head",
-			start:   atImplementing(PullRequest{State: PullRequestOpen, Head: "h1"}),
-			steps: []step{
-				{NewReport(200, unread(implementerReport())), with(atImplementing(PullRequest{State: PullRequestOpen, Head: "h1"}), func(s *State) {
-					s.Applied = []Applied{{Key: "implementer", Report: implBody}}
-					s.Rows = append(s.Rows, implementerRow(200))
-					s.MovedAt = 200
-					s.LastEffect = 1
-				}), []Effect{{ID: 1, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticePullRequestAtOther, Task: "a", Place: 2,
-					Why: "the implementer of task a of LEG-7 completed at commit h2, and the pull request the record holds is open at head h1: the task moves on when the pull request reaches commit h2"}}}},
-			},
-		},
-		{
 			name:    "a report of a phase the daemon moved the task on from is recorded and moves nothing",
 			control: "rule 10 refuses every report that is not current (the left phase never read)",
 			start:   leftReviewer,

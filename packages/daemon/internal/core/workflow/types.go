@@ -69,6 +69,7 @@ type State struct {
 	MergerOwed  bool
 	Attests     bool
 	PullRequest PullRequest
+	Implementer string
 	MovedAt     core.Time
 	Tasks       []Task
 	Runs        []Run
@@ -81,6 +82,12 @@ type State struct {
 type PullRequest struct {
 	State string
 	Head  string
+
+	Repo                string
+	Number              int64
+	Branch              string
+	MergedIntoIssueBase bool
+	WorkingCopy         string
 }
 
 type Task struct {
@@ -159,6 +166,8 @@ type Event struct {
 	At     core.Time
 	Report Report
 	Effect core.EffectID
+
+	PullRequest PullRequestEvent
 }
 
 // Write is the outcome of the runner's write of a report's handoff record.
@@ -205,6 +214,21 @@ func NewDelivered(at core.Time, effect core.EffectID) Event {
 
 func NewRestart(at core.Time) Event {
 	return Event{Kind: EventRestart, At: at}
+}
+
+const EventPullRequest EventKind = "pull_request"
+
+// PullRequestEvent is an opened, a reopen or a synchronize of a pull request, applied after its
+// handler's write of the record.
+type PullRequestEvent struct {
+	Task        string
+	PullRequest PullRequest
+	Own         bool
+	Tells       bool
+}
+
+func NewPullRequest(at core.Time, p PullRequestEvent) Event {
+	return Event{Kind: EventPullRequest, At: at, PullRequest: p}
 }
 
 // EffectKind names the kind of an Effect; the field of that kind carries its payload.
@@ -260,7 +284,7 @@ type Handoff struct {
 const (
 	NoticeTaskStopped        = "task-stopped"
 	NoticeLateReport         = "late-report"
-	NoticePullRequestAtOther = "pull-request-at-another-head"
+	NoticePullRequestMissing = "pull-request-missing"
 	NoticeReviewStuck        = "review-stuck"
 )
 
