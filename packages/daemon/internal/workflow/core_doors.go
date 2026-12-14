@@ -21,17 +21,17 @@ import (
 // once its move is written, as a move's start does (start): the task its worker is told is composed
 // from where the work stands, the report of the step that ended, handoff, the row that report
 // completed (startReport), and the move's reason; the entry is raised and the run opened (enter),
-// and the start is queued (started). from is the phase the move left and movedBack whether it went
-// back.
+// and the start is queued (started), naming owed, the core's owe_task effect it carries out. from
+// is the phase the move left and movedBack whether it went back.
 func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, handoff record.PhaseRow,
-	from phase.Phase, movedBack bool, reason string,
+	from phase.Phase, movedBack bool, reason string, owed int64,
 ) error {
 	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {
 		return err
 	}
-	return e.start(ctx, tx, s, role, record.WaitedStart{StartReport: startReport(issue, handoff), StartReason: reason, StepWaitFrom: from,
-		StartMovedBack: movedBack}, taskPull{})
+	return e.startWith(ctx, tx, s, role, record.WaitedStart{StartReport: startReport(issue, handoff), StartReason: reason, StepWaitFrom: from,
+		StartMovedBack: movedBack}, startMarks{owedEffect: owed}, taskPull{})
 }
 
 // SendOwedEntryOfStep is SendOwedEntry on the scope of step of issue (ScopeOfStep).

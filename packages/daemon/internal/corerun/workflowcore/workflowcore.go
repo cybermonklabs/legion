@@ -24,9 +24,10 @@ const Name = "workflow"
 // build the runner over their engine; *workflow.Engine satisfies it.
 type Engine interface {
 	// StartStep starts role's step of task as a move's start does, its task composed by the engine
-	// from where the work stands, handoff, the row of the report the step follows, and reason.
+	// from where the work stands, handoff, the row of the report the step follows, and reason; the
+	// start names owed, the owe_task effect it carries out.
 	StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, handoff record.PhaseRow,
-		from phase.Phase, movedBack bool, reason string) error
+		from phase.Phase, movedBack bool, reason string, owed int64) error
 	// SendOwedEntryOfStep sends the claim of run, which is behind its entry, the task of that entry.
 	SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep, run record.Run) error
 	// WriteIssue is the engine's one writer of an issue, which derives where it stands from its tasks.

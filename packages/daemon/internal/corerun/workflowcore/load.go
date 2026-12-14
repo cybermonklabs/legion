@@ -78,7 +78,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if s.Rows, err = c.rows(ctx, tx, subject, lines); err != nil {
 		return workflow.State{}, err
 	}
-	if s.Runs, err = c.runs(ctx, tx, *issue, lines); err != nil {
+	if s.Runs, err = c.runs(ctx, tx, *issue, lines, e.Report.Claim); err != nil {
 		return workflow.State{}, err
 	}
 	if s.Evidence, err = c.evidence(ctx, tx, *issue); err != nil {
@@ -115,7 +115,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	}
 	state, why := l.state(issue)
 	counts := l.task.Counts
-	t := workflow.Task{ID: l.task.Task, Line: steps, At: l.place(l.task.Place), State: state, StoppedReason: why,
+	t := workflow.Task{ID: l.task.Task, Line: steps, At: l.at(issue), State: state, StoppedReason: why,
 		Pass: int64(counts.Pass), Rounds: int64(counts.Rounds), ConflictRounds: int64(counts.ConflictRounds), CapTold: int64(counts.CapTold)}
 	if !l.planned {
 		return t, nil
@@ -313,38 +313,59 @@ func (c Core) rows(ctx context.Context, tx pgx.Tx, issue string, lines []line) (
 }
 
 // runs is each run of issue's generation whose start raised the latest entry of its role at its
-// place (record.Store.EntryRuns), at a place of its task's line, in the order of task, place, role
-// and entry. Given says the run's entry holds the task its start wrote (record.RunEntry.Task);
-// Reviewed is the head the run proves a review read (Engine.ProvenReview); ReviewType that its
-// start kept a step of the type review; BeforeWait that it started before the issue began to wait
-// on its children (issues.children_waited_at).
-func (c Core) runs(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line) ([]workflow.Run, error) {
+// place (record.Store.EntryRuns), and, for a report of claim, the claim's run as the engine's
+// completion reads it (record.Store.RunOfClaim: its open run, else its latest, whatever its entry,
+// entry 0 of a run no start raised among them), at a place of its task's line, in the order of
+// task, place, role and entry.
+func (c Core) runs(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, token string) ([]workflow.Run, error) {
 	entries, err := c.store.EntryRuns(ctx, tx, []string{issue.Key})
 	if err != nil {
 		return nil, err
 	}
 	var runs []workflow.Run
 	for _, run := range entries {
-		if run.Ref.Generation() != issue.Generation || run.Entry.Entry <= 0 {
-			continue
+		if read, ok := c.runOf(issue, lines, run); ok && run.Entry.Entry > 0 {
+			runs = append(runs, read)
 		}
-		l, ok := lineOf(lines, run.Ref.Task().String())
-		if !ok || !l.planned {
-			continue
+	}
+	if token != "" {
+		run, ran, err := c.store.RunOfClaim(ctx, tx, issue.Key, issue.Generation, claim.Token(token))
+		if err != nil {
+			return nil, err
 		}
-		place := l.place(record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()})
-		if place == 0 {
-			continue
+		if read, ok := c.runOf(issue, lines, run); ran && ok && !slices.ContainsFunc(runs, func(held workflow.Run) bool {
+			return held.Task == read.Task && held.Place == read.Place && held.Role == read.Role && held.Entry == read.Entry
+		}) {
+			runs = append(runs, read)
 		}
-		runs = append(runs, workflow.Run{Task: l.task.Task, Place: place, Role: string(run.Role), Claim: string(run.Claim),
-			Entry: run.Entry.Entry, MovedBack: run.Entry.MovedBack, Given: run.Entry.Task != "", Reviewed: c.flow.ProvenReview(run),
-			ReviewType: plan.Type(run.Kept.Type) == plan.TypeReview,
-			BeforeWait: issue.ChildrenWaitedAt != nil && timeOf(run.StartedAt) < timeOf(*issue.ChildrenWaitedAt)})
 	}
 	slices.SortFunc(runs, func(x, y workflow.Run) int {
 		return cmp.Or(cmp.Compare(x.Task, y.Task), cmp.Compare(x.Place, y.Place), cmp.Compare(x.Role, y.Role), cmp.Compare(x.Entry, y.Entry))
 	})
 	return runs, nil
+}
+
+// runOf is run as the core reads it, where it is of issue's generation at a place of its task's
+// line: Given says its entry holds the task its start wrote (record.RunEntry.Task); Reviewed is
+// the head it proves a review read (Engine.ProvenReview); ReviewType that its start kept a step of
+// the type review; BeforeWait that it started before the issue began to wait on its children
+// (issues.children_waited_at).
+func (c Core) runOf(issue record.Issue, lines []line, run record.Run) (workflow.Run, bool) {
+	if run.Ref.Generation() != issue.Generation {
+		return workflow.Run{}, false
+	}
+	l, ok := lineOfRun(lines, run.Ref.Task().String())
+	if !ok {
+		return workflow.Run{}, false
+	}
+	place := l.place(record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()})
+	if place == 0 {
+		return workflow.Run{}, false
+	}
+	return workflow.Run{Task: l.task.Task, Place: place, Role: string(run.Role), Claim: string(run.Claim),
+		Entry: run.Entry.Entry, MovedBack: run.Entry.MovedBack, Given: run.Entry.Task != "", Reviewed: c.flow.ProvenReview(run),
+		ReviewType: plan.Type(run.Kept.Type) == plan.TypeReview,
+		BeforeWait: issue.ChildrenWaitedAt != nil && timeOf(run.StartedAt) < timeOf(*issue.ChildrenWaitedAt)}, true
 }
 
 // pullRequestRow is the pull request of task as the engine's completion reads it: the one the
