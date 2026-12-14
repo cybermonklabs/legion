@@ -266,11 +266,12 @@ func (r *scratchRun) judgeAs(ctx context.Context, f addedFile, login string, rul
 		if err := s.lend(lent); err != nil {
 			return err
 		}
-		if token {
-			err = s.runToken(source)
-		} else {
-			err = s.exec(source)
-		}
+		err = s.inSavepoint(func() error {
+			if token {
+				return s.runToken(source)
+			}
+			return s.exec(source)
+		})
 		if err != nil {
 			return s.postgresRefusal(i+1, err)
 		}

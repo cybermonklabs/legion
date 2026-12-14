@@ -121,7 +121,7 @@ func TestAWriteOfAnotherOwnersTableIsRefusedOnEveryPath(t *testing.T) {
 		{name: "a temporary view made after the body, under the name the body uses", sentinels: "events",
 			sql: box + `create temp view issues_box as select * from public.events;
 				select public.issues_clear();`,
-			refusal: `owner "issues" cannot write or alter table "events", owned by "platform"`},
+			refusal: `cannot attribute write or alter view "issues_box" to one owner`},
 		{name: "a rename followed by a new relation under the same name", sentinels: "events",
 			sql: box + `alter table public.issues_box rename to issues_box_old;
 				create view public.issues_box as select * from public.events;
@@ -264,5 +264,47 @@ func TestAFunctionBehindOneOfItsArgumentTypesIsNoCandidate(t *testing.T) {
 			sql: `create table public.issues_box (id int);
 				create function public.lower(text) returns text language sql as $$ with d as (delete from public.issues_box returning 1) select $1 $$;
 				insert into public.issues (id, title) values (43, 'T');`},
+	})
+}
+
+// A statement that runs another owner's code runs it in the file's session, so the check reads the
+// code's names there as well: platform's trigger function deletes from platform_queue, which the
+// file's temporary security-invoker view over events shadows, so issues' insert that fires it is
+// refused and events keeps its rows; with no such view the insert passes.
+func TestAnotherOwnersCodeIsReadWithTheFilesTemporaryObjects(t *testing.T) {
+	t.Parallel()
+	all := loadTestRecords(t)
+	records := recordSet(all, map[string]string{versionTable: "platform", "issues": "issues", "events": "platform", "platform_queue": "platform"})
+	records.FunctionOwners["platform_sync"] = "platform"
+	base := []string{
+		"create table issues (id int); create table events (id int); create table platform_queue (id int);",
+		"create function platform_sync() returns trigger language plpgsql as $$ begin delete from platform_queue where id = new.id; return new; end $$;",
+		"create trigger platform_sync after insert on issues for each row execute function platform_sync();",
+	}
+	const shadow = "create temp view platform_queue with (security_invoker = true) as select * from public.events;\n"
+	judgeAsOwnersRole(t, base, records, []roleRow{
+		{name: "a temporary view that another owner's trigger writes, granted to every role", sentinels: "events",
+			sql:     shadow + "grant select, insert, update, delete on platform_queue to public;\ninsert into public.issues values (41);",
+			refusal: `"platform_queue"`},
+		{name: "the same view granted by its temporary schema's name", sentinels: "events",
+			sql:     shadow + "grant all on pg_temp.platform_queue to public;\ninsert into public.issues values (41);",
+			refusal: `"platform_queue"`},
+		{name: "the insert with no temporary view", sentinels: "events",
+			sql: "insert into public.issues values (41);"},
+	})
+}
+
+// A trigger runs after the file, so a trigger whose function's body the check cannot read is
+// refused: refint's check_foreign_key deletes from the table its trigger's arguments name.
+func TestATriggerOfAFunctionTheCheckCannotReadIsRefused(t *testing.T) {
+	t.Parallel()
+	all := loadTestRecords(t)
+	records := recordSet(all, map[string]string{versionTable: "platform", "issues": "issues"})
+	judgeAsOwnersRole(t, []string{"create table issues (id int);"}, records, []roleRow{
+		{name: "refint's cascade to another owner's table", owner: "platform",
+			sql: `create extension refint;
+				create table public.platform_box (id int);
+				create trigger platform_box_fk after delete on public.platform_box for each row execute procedure check_foreign_key(1, 'cascade', 'id', 'issues', 'id');`,
+			refusal: `trigger "platform_box_fk" runs function check_foreign_key, which is PostgreSQL's or an extension's`},
 	})
 }

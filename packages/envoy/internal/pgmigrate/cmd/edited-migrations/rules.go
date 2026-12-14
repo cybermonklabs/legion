@@ -431,19 +431,31 @@ func (w *writeReader) createTrigger(n *pg.CreateTrigStmt) error {
 			}
 		}
 	}
-	function, err := w.triggerFunction(qualifiedName(n.Funcname))
+	function, err := w.triggerFunction("trigger", n.Trigname, qualifiedName(n.Funcname))
 	if err != nil {
 		return err
 	}
 	return w.triggerChange(action, trigger, table, function)
 }
 
-// triggerFunction reads the function a trigger runs, which takes no arguments.
-func (w *writeReader) triggerFunction(name relation) (object, error) {
-	if name.catalog != "" {
+// triggerFunction reads the function a trigger or an event trigger named name runs, which takes no
+// arguments. It refuses a function whose body the check cannot read: one of PostgreSQL or of an
+// extension, or one in a language other than SQL and PL/pgSQL. The trigger runs after the file,
+// where its function can write any table its code or the trigger's arguments name.
+func (w *writeReader) triggerFunction(kind, name string, function relation) (object, error) {
+	if function.catalog != "" {
 		return object{}, nil
 	}
-	return w.catalog.function(name, nil)
+	r, err := w.catalog.function(function, nil)
+	switch {
+	case err != nil || !r.found():
+		return r.object, err
+	case r.builtin:
+		return object{}, fmt.Errorf("%s %q runs function %s, which is PostgreSQL's or an extension's: the check cannot read what it writes", kind, name, r.name)
+	case r.language != "sql" && r.language != "plpgsql":
+		return object{}, fmt.Errorf("%s %q runs function %s, whose body is in language %s: the check cannot read what it writes", kind, name, r.name, r.language)
+	}
+	return r.object, nil
 }
 
 // createAction names the action of a CREATE statement, or of CREATE OR REPLACE when replace is set.

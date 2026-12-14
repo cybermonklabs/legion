@@ -162,8 +162,8 @@ func (grammarCatalog) typ(name relation) (object, error) {
 
 func (grammarCatalog) domain(typeRef) (domainUse, error) { return domainUse{}, nil }
 
-func (grammarCatalog) function(name relation, _ []string) (object, error) {
-	return object{kind: pg.ObjectType_OBJECT_FUNCTION, name: name, owner: grammarOwner}, nil
+func (grammarCatalog) function(name relation, _ []string) (routine, error) {
+	return routine{object: object{kind: pg.ObjectType_OBJECT_FUNCTION, name: name, owner: grammarOwner}, language: "sql"}, nil
 }
 
 func (c grammarCatalog) functions(name sqltree.FunctionName) ([]routine, error) {

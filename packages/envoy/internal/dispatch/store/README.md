@@ -147,6 +147,7 @@ On the scratch database such a function belongs to an execution role of its own,
 A body a migration stores reads the triggers of each table its writes reach, including through a foreign-key action, again at the file's end.
 These triggers are judged under the same function-owner and baseline rules.
 The check refuses, by its name, a schema function it reaches this way whose body is in a language other than SQL and PL/pgSQL.
+It refuses a trigger or an event trigger whose function is PostgreSQL's or an extension's, or in a language other than SQL and PL/pgSQL, when the migration creates it: the trigger runs after the migration, and the check cannot read what its function writes, such as the table that `refint`'s `check_foreign_key` takes from the trigger's arguments.
 
 A body that can run after the migration is judged as it will resolve there: a function's body, and each function body that a stored text reaches (a partition key, an index expression, a check, a default, a statistics expression, a view, a policy, a rule or a trigger).
 Its relation names resolve as they do outside the migration's session: the temporary schema is left out, also where the function's own `SET search_path` lists `pg_temp` first, and a name qualified with it is refused.
@@ -154,6 +155,7 @@ A body with no `SET search_path` of its own is judged under the caller's path an
 The check judges each body that a migration stores when it stores it, and again at the end of the file, as the file left the names it reads.
 Such a body may call no function of `pg_temp`, which no later session holds.
 A function of `pg_temp` and a `DO` block run only in the migration's session, so their names keep the session's resolution.
+A body that a statement of the migration runs, a call's or a trigger's, is judged with its names resolved in the migration's session too, the temporary objects included, since it runs there as well.
 
 It refuses a call from a stored body to a function of which a later added migration of the pull request creates, replaces, renames to or moves into `public` an overload, since a database may run that migration before the body's first call.
 A stored body that no function holds once the file has run, because the file dropped or replaced its function, runs nothing later, so the check reads none of its calls; a body that some function still holds, under any name, is read.

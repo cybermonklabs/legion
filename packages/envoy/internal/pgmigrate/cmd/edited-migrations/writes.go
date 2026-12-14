@@ -92,8 +92,9 @@ type catalog interface {
 	// is built on through the element type of an array, a field of a composite type, the subtype of
 	// a range or the range of a multirange, at any depth.
 	domain(ref typeRef) (domainUse, error)
-	// function reads the function of name whose input argument types are args (to_regprocedure).
-	function(name relation, args []string) (object, error)
+	// function reads the function of name whose input argument types are args (to_regprocedure),
+	// with its language and whether it is PostgreSQL's or an extension's.
+	function(name relation, args []string) (routine, error)
 	// functions reads the functions outside pg_catalog and every extension that a call of name can
 	// reach.
 	functions(name sqltree.FunctionName) ([]routine, error)
@@ -142,8 +143,12 @@ type writeReader struct {
 	holder string
 	// lateBound is set while the check reads a body that can run after the file, in another session:
 	// a function's, but one in the temporary schema (readBody). Its relation names resolve as they
-	// will there (catalog.outside), and it may call no function of the temporary schema.
+	// will there (catalog.outside), and, for a body a statement of the file runs, also as they do in
+	// the file's session; it may call no function of the temporary schema.
 	lateBound bool
+	// ended is set once the check reads what the file's end reads (end): the bodies it reads then run
+	// after the file, not in its session.
+	ended bool
 	// stored are the functions the file's CREATE FUNCTION statements stored, by name and argument
 	// types, whose bodies the end of the file reads again (end).
 	stored []storedFunction
@@ -502,6 +507,7 @@ func (w *writeReader) statement(stmt *pg.RawStmt, sql string) (map[string]bool, 
 // file left them.
 func (w *writeReader) end() error {
 	w.forget()
+	w.ended = true
 	if err := w.checkDeferred(); err != nil {
 		return fmt.Errorf("cannot read SQL body: %w", err)
 	}
@@ -688,6 +694,9 @@ func (w *writeReader) nodeRule(node protoreflect.ProtoMessage, mode sqlMode) err
 	case *pg.AlterExtensionStmt:
 		return w.platformChange("alter", "extension", n.Extname)
 	case *pg.CreateEventTrigStmt:
+		if _, err := w.triggerFunction("event trigger", n.Trigname, qualifiedName(n.Funcname)); err != nil {
+			return err
+		}
 		return w.platformChange("create", "event trigger", n.Trigname)
 	case *pg.AlterEventTrigStmt:
 		return w.platformChange("alter", "event trigger", n.Trigname)

@@ -89,6 +89,25 @@ func (s *session) exec(sql string) error {
 	return err
 }
 
+// inSavepoint runs run in a savepoint of the file's transaction, where it has one, and rolls back to
+// it where run fails, so that the session reads the catalog as the earlier statements left it after
+// PostgreSQL refused a statement (postgresRefusal).
+func (s *session) inSavepoint(run func() error) error {
+	if s.tx == nil {
+		return run()
+	}
+	if err := s.exec("savepoint edited_migrations_statement"); err != nil {
+		return err
+	}
+	if err := run(); err != nil {
+		if rollbackErr := s.exec("rollback to savepoint edited_migrations_statement"); rollbackErr != nil {
+			return errors.Join(err, rollbackErr)
+		}
+		return err
+	}
+	return s.exec("release savepoint edited_migrations_statement")
+}
+
 // finish commits the file's transaction where commit is set and it has one, else rolls it back,
 // and closes the connection.
 func (s *session) finish(commit bool) error {
@@ -354,12 +373,12 @@ func (s *session) routines(where string, args ...any) ([]routine, error) {
 	return routines, nil
 }
 
-func (s *session) function(name relation, args []string) (object, error) {
+func (s *session) function(name relation, args []string) (routine, error) {
 	routines, err := s.routines("p.oid = pg_catalog.to_regprocedure($1)", name.quoted()+"("+strings.Join(args, ", ")+")")
 	if err != nil || len(routines) == 0 {
-		return object{}, err
+		return routine{}, err
 	}
-	return routines[0].object, nil
+	return routines[0], nil
 }
 
 // functions reads the functions outside pg_catalog and every extension that a call of name can

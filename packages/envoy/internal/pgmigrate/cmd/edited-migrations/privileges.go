@@ -268,15 +268,19 @@ func (s *session) postgresRefusal(statement int, err error) error {
 	if kind == "relation" {
 		kind = "table"
 	}
-	return fmt.Errorf("owner %q cannot write or alter %s %q, owned by %q; %s", s.login, kind, name, s.run.ownerOfNamed(s.ctx, kind, name), refusal)
+	owner := s.ownerOfNamed(kind, name)
+	if owner == s.login {
+		return fmt.Errorf("owner %q may not run statement %d: it reaches %s %q, the file's own, through code that runs with another owner's rights; %s", s.login, statement, kind, name, refusal)
+	}
+	return fmt.Errorf("owner %q cannot write or alter %s %q, owned by %q; %s", s.login, kind, name, owner, refusal)
 }
 
-// ownerOfNamed reads, on the run's superuser connection, the owner ID of the object of kind named
-// name that PostgreSQL's message names by its bare name: the one of public where more than one schema
-// holds the name. The file's transaction has failed by then, so the read sees the committed objects:
-// another owner's object, which a file of another owner made or the base holds. It answers unowned
-// where it finds none.
-func (r *scratchRun) ownerOfNamed(ctx context.Context, kind, name string) string {
+// ownerOfNamed reads, in the file's session as the statements before the refused one left it, the
+// owner ID of the object of kind named name that PostgreSQL's message names by its bare name: a
+// relation as the session's search_path resolves the name, the file's temporary relations first,
+// and otherwise the object of that name in public, else in another schema. It answers unowned where
+// it finds none.
+func (s *session) ownerOfNamed(kind, name string) string {
 	var query string
 	switch kind {
 	case "function", "procedure":
@@ -290,13 +294,14 @@ func (r *scratchRun) ownerOfNamed(ctx context.Context, kind, name string) string
 	default:
 		query = `select case when c.relkind in ('i', 'I') then t.relowner else c.relowner end from pg_catalog.pg_class c
 			join pg_catalog.pg_namespace n on n.oid = c.relnamespace left join pg_catalog.pg_index i on i.indexrelid = c.oid
-			left join pg_catalog.pg_class t on t.oid = i.indrelid where c.relname = $1 order by n.nspname <> 'public', c.oid limit 1`
+			left join pg_catalog.pg_class t on t.oid = i.indrelid where c.relname = $1
+			order by c.oid is distinct from pg_catalog.to_regclass(pg_catalog.quote_ident($1)), n.nspname <> 'public', c.oid limit 1`
 	}
 	var oid uint32
-	if err := r.super.QueryRow(ctx, query, name).Scan(&oid); err != nil {
+	if err := s.q().QueryRow(s.ctx, query, name).Scan(&oid); err != nil {
 		return unowned
 	}
-	if owner := r.owner(oid); owner != "" {
+	if owner := s.run.owner(oid); owner != "" {
 		return owner
 	}
 	return unowned

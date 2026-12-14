@@ -434,6 +434,17 @@ func (w *writeReader) readBody(stmt *pg.Node, source string, mode sqlMode, searc
 	if w.lateBound && !outerLate {
 		inner := read
 		read = func() error { return w.catalog.outside(inner) }
+		if mode == calledBody && !w.ended {
+			// A body a statement of the file runs, a call's or a trigger's, runs now in the file's
+			// session, where its names can resolve to the file's temporary objects, and later as it
+			// resolves after the file.
+			read = func() error {
+				if err := inner(); err != nil {
+					return err
+				}
+				return w.catalog.outside(inner)
+			}
+		}
 	}
 	var err error
 	switch {

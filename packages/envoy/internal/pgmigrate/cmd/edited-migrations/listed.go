@@ -227,7 +227,8 @@ func (w *writeReader) function(name relation, args *[]string) (object, error) {
 	if args == nil {
 		return w.overloads(name)
 	}
-	return w.catalog.function(name, *args)
+	r, err := w.catalog.function(name, *args)
+	return r.object, err
 }
 
 func (w *writeReader) functionChange(action string, target *pg.ObjectWithArgs) error {
