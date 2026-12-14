@@ -61,7 +61,7 @@ func grantedLifetime(ctx context.Context, c *client, signer Signer, result Reque
 		}
 		return fmt.Errorf("%s, so its grant %s was ended and nothing was run: %s", mismatch, words(*result.GrantID), why)
 	case result.State == "pending":
-		if err := c.CancelRequest(ctx, signer, result.RequestID); err != nil {
+		if err := c.CancelRequest(ctx, signer, result.RequestID, requestSessionID()); err != nil {
 			return fmt.Errorf("%s, and cancelling it failed: %w", mismatch, err)
 		}
 		return fmt.Errorf("%s, so the request was ended and nothing was run: %s", mismatch, why)

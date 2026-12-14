@@ -312,7 +312,7 @@ func TestARequestEndedWithNoAuditDetailLogsAnEmptyObject(t *testing.T) {
 	if err != nil || cancelled.State != "pending" {
 		t.Fatalf("Create(DEEL_API_KEY) = %+v, %v; want a pending request", cancelled, err)
 	}
-	if err := m.Cancel(ctx, cancelled.ID, enr); err != nil {
+	if err := m.Cancel(ctx, cancelled.ID, enr, ""); err != nil {
 		t.Fatalf("Cancel: %v", err)
 	}
 	expired, err := m.Create(ctx, enr, signRequest(t, m, key, "ask alice", "ALICE_KEY"), "")

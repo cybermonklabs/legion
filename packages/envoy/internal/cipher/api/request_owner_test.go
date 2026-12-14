@@ -2,10 +2,11 @@ package api_test
 
 // request_owner_test.go drives who may read and cancel a request over the routes a session calls:
 // any enrollment of the principal that made it — the same person, the same Legion claim within
-// the launcher's service, the same machine — and, for an enrollment that records no owner, that
-// enrollment alone. It also drives what the claim rule hands the next pod
-// of a claim over HTTP: the value a person approved for the pod before it, and the one pending
-// request an equal ask joins.
+// the launcher's service, the same machine — reads it, and, for an enrollment that records no
+// owner, that enrollment alone; of those, only the session that made it cancels it
+// (request_session_test.go). It also drives what the claim rule hands the next pod of a claim over
+// HTTP: the value a person approved for the pod before it, and the one pending request an equal ask
+// joins.
 
 import (
 	"context"
@@ -154,6 +155,18 @@ func (ts *testServer) wantNotYours(t *testing.T, e enrolled, request string) {
 	}
 }
 
+// wantNotThisSession fails t unless e, of the owner that made request but not its session, is
+// refused cancelling it 403 NOT_THIS_SESSION naming session, and the request is still pending.
+func (ts *testServer) wantNotThisSession(t *testing.T, e enrolled, request, session string) {
+	t.Helper()
+	status, body := ts.cancelAs(t, e, request)
+	refusal := decode[wireSessionRefusal](t, body)
+	if status != http.StatusForbidden || refusal.Code != "NOT_THIS_SESSION" || refusal.SessionID == nil || *refusal.SessionID != session {
+		t.Fatalf("POST /v1/requests/%s/cancel as %s = %d %s, want 403 NOT_THIS_SESSION naming session %s", request, e.id, status, body, session)
+	}
+	ts.wantState(t, e, request, "pending")
+}
+
 // wantCancelled fails t unless e cancels request.
 func (ts *testServer) wantCancelled(t *testing.T, e enrolled, request string) {
 	t.Helper()
@@ -172,10 +185,11 @@ func (ts *testServer) serviceLogin(t *testing.T) launcherLogin {
 	return launcherLogin{id: id, key: key}
 }
 
-// TestALaterEnrollmentOfTheSameClaimReadsAndCancels: a request a pod of a claim made is the
-// claim's, so another pod of the claim, under a session of its own, reads it and cancels it while
-// the first pod is still running and holds it, and the first pod reads the cancel.
-func TestALaterEnrollmentOfTheSameClaimReadsAndCancels(t *testing.T) {
+// TestALaterEnrollmentOfTheSameClaimReadsButCannotCancel: a request a pod of a claim made is the
+// claim's, so another pod of the claim, under a session of its own, reads it while the first pod
+// is still running and holds it; but only the first pod's session cancels it: the other pod is
+// refused NOT_THIS_SESSION naming that session, and the first pod's own cancel ends it.
+func TestALaterEnrollmentOfTheSameClaimReadsButCannotCancel(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
 	daemon := ts.serviceLogin(t)
@@ -184,8 +198,9 @@ func TestALaterEnrollmentOfTheSameClaimReadsAndCancels(t *testing.T) {
 
 	next := ts.enrolPod(t, daemon, plannerClaim, "planner-session-2")
 	ts.wantState(t, next, created.RequestID, "pending")
-	ts.wantCancelled(t, next, created.RequestID)
-	ts.wantState(t, first, created.RequestID, "cancelled")
+	ts.wantNotThisSession(t, next, created.RequestID, "planner-session-1")
+	ts.wantCancelled(t, first, created.RequestID)
+	ts.wantState(t, next, created.RequestID, "cancelled")
 }
 
 // TestAnotherClaimOfTheSameServiceCannotCancel: the claim, not the service, is whose a pod's
@@ -203,10 +218,12 @@ func TestAnotherClaimOfTheSameServiceCannotCancel(t *testing.T) {
 	ts.wantState(t, planner, created.RequestID, "pending")
 }
 
-// TestAPersonReadsAndCancelsTheirRequestFromAnotherBox: a request a person's session made is the
-// person's, so their session on another box, under a machine login of its own, reads and cancels
-// it, and another person's session is refused.
-func TestAPersonReadsAndCancelsTheirRequestFromAnotherBox(t *testing.T) {
+// TestAPersonReadsTheirRequestFromAnotherBox: a request a person's session made is the person's,
+// so their session on another box, under a machine login of its own, reads it, and another
+// person's session is refused. Only the session that made it cancels it: the other session of the
+// person is refused NOT_THIS_SESSION, and the same session, registered again on the other box as
+// a session that resumed there is, cancels it.
+func TestAPersonReadsTheirRequestFromAnotherBox(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
 	boxOne, keyOne := ts.mintLauncherCredential(t, testApprover, "example-host-one")
@@ -218,7 +235,9 @@ func TestAPersonReadsAndCancelsTheirRequestFromAnotherBox(t *testing.T) {
 	ts.wantNotYours(t, ts.enrolSession(t, launcherLogin{id: elsewhere, key: keyElsewhere}, "bob-session-1"), created.RequestID)
 	other := ts.enrolSession(t, launcherLogin{id: boxTwo, key: keyTwo}, "person-session-2")
 	ts.wantState(t, other, created.RequestID, "pending")
-	ts.wantCancelled(t, other, created.RequestID)
+	ts.wantNotThisSession(t, other, created.RequestID, "person-session-1")
+	resumed := ts.enrolSession(t, launcherLogin{id: boxTwo, key: keyTwo}, "person-session-1")
+	ts.wantCancelled(t, resumed, created.RequestID)
 	ts.wantState(t, asker, created.RequestID, "cancelled")
 }
 
@@ -267,7 +286,8 @@ func TestAnotherVMOfTheSameServiceCannotReadTheRequest(t *testing.T) {
 // TestAnEqualRequestFromTheNextPodOfTheClaimJoinsThePendingOne: a pod's box ends while its
 // request is pending, and the next pod of its claim, under a session of its own, takes the request
 // with it. Asking for the same names again joins that request: one pending request, and one card
-// in the approver's Inbox.
+// in the approver's Inbox. The move names the next pod's session as the request's, so that pod
+// cancels it.
 func TestAnEqualRequestFromTheNextPodOfTheClaimJoinsThePendingOne(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -293,6 +313,7 @@ func TestAnEqualRequestFromTheNextPodOfTheClaimJoinsThePendingOne(t *testing.T) 
 	if status != http.StatusOK || len(cards) != 1 || cards[0].RecordID != *created.RecordID {
 		t.Fatalf("GET /v1/pending = %d %s, want the one card of record %s", status, body, *created.RecordID)
 	}
+	ts.wantCancelled(t, next, created.RequestID)
 }
 
 // TestTheNextPodOfAClaimReceivesTheValueAPersonApprovedForTheLastOne is this change end to end: a

@@ -174,9 +174,9 @@ var commands = []command{
 	{"request", "agent-secrets request NAME... [--reason TEXT] [--ttl DURATION] [--json]",
 		"Request secrets and print the request's id, state and source, the broker's own detail when\nit denied them, and who approves it and where while it waits; exit 75 while it waits for\napproval and 77 when it is denied. A name a person must approve needs\n--reason; with none the whole request is denied. The\ngrant lasts --ttl, or 15 minutes when any secret is human tier and 12 hours\notherwise (until this session ends when every secret is tagged\ndefault-grant=session)."},
 	{"status", "agent-secrets status <request_id> [--json]",
-		"Print a request's state, the broker and store it is at, who approves it and where while it\nwaits, its grant once granted, who decided it, and the broker's own detail when it was\ndenied."},
+		"Print a request's state, the broker and store it is at, who approves it and where while it\nwaits, the session that made it and whether that is this session, its reason and names, its\ngrant once granted, who decided it, and the broker's own detail when it was denied."},
 	{"cancel", "agent-secrets cancel <request_id>",
-		"Cancel one of this session's pending requests."},
+		"Cancel one of this session's pending requests. The broker refuses a request another\nsession made, naming that session (NOT_THIS_SESSION)."},
 	{"revoke", "agent-secrets revoke <grant_id>",
 		"End one of this session's grants."},
 	{"self", "agent-secrets self [--json]",
@@ -1170,6 +1170,7 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 	if result.State == "pending" {
 		fmt.Fprintln(stdout, waitingOn(c.baseURL, result.Approver, result.ApproveURL, result.JudgeDeciding))
 	}
+	printRequester(stdout, c.baseURL, result)
 	if result.GrantID != nil {
 		fmt.Fprintf(stdout, "grant_id: %s\n", idWords(c.baseURL, *result.GrantID))
 	}
@@ -1178,6 +1179,40 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 	}
 	printDetail(stdout, c.baseURL, result.Detail)
 	return 0
+}
+
+// printRequester prints who made a request a status read answered, and for what, each line only
+// where the broker sent its field (a broker from before them sends none): the session that made
+// it, and whether that is the session this process names (requestSessionID), which, while the
+// request is pending, is the only one whose cancel the broker takes; a process that names no
+// session is told so, since the broker then compares the session its enrollment records, which
+// this process does not know; its reason; and its names. Each value prints as the broker's address
+// lets its answer print (cipheraddr.Address.Words), on one line.
+func printRequester(stdout io.Writer, addr cipheraddr.Address, result RequestStatus) {
+	if result.SessionID != nil {
+		var whose string
+		switch own := requestSessionID(); {
+		case own == "":
+			whose = "this process names no session id; the broker compares the one its enrollment records"
+		case own == *result.SessionID:
+			whose = "this session"
+		case result.State == "pending":
+			whose = "another session; only it can cancel this request"
+		default:
+			whose = "another session"
+		}
+		fmt.Fprintf(stdout, "session: %s (%s)\n", addr.Words(*result.SessionID), whose)
+	}
+	if result.Reason != "" {
+		fmt.Fprintf(stdout, "reason: %s\n", addr.Words(result.Reason))
+	}
+	if len(result.Secrets) > 0 {
+		names := make([]string, len(result.Secrets))
+		for i, s := range result.Secrets {
+			names[i] = addr.Words(s.Name)
+		}
+		fmt.Fprintf(stdout, "secrets: %s\n", strings.Join(names, ", "))
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -1199,7 +1234,7 @@ func cmdCancel(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx := context.Background()
 	c := newClient(base)
-	if err := c.CancelRequest(ctx, signer, positional[0]); err != nil {
+	if err := c.CancelRequest(ctx, signer, positional[0], requestSessionID()); err != nil {
 		refuse(stderr, "agent-secrets cancel", c.source(ctx), err)
 		return 1
 	}

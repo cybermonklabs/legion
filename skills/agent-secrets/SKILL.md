@@ -80,7 +80,8 @@ After a grant the client writes `agent-secrets: <names> from <source>` to stderr
 - **1**: a refusal or a failure that the message names.
   `UNKNOWN_SECRET` is final: do not ask again, and do not try a name of your own.
   `PENDING_VALUE` means its owner is storing the value now: ask again in a few minutes.
-  `REQUEST_PENDING` names a waiting request of this session for the same name, whatever its target: ask again once it is decided.
+  `REQUEST_PENDING` names a waiting request for the same name, whatever its target, the session that made it and its reason: ask again once it is decided.
+  Cancel that request only when the message calls it this session's request: another session is waiting on it, and the broker refuses its cancel `NOT_THIS_SESSION`.
 - **2**: a usage error: no `AGENT_SECRETS_URL`, no `--`, a `--target` refused, or a removed GitHub flag (it names its replacement); or a broker too old to confirm `--target`. Nothing ran.
 - **75**: the request is still undecided when `--wait` runs out, and nothing ran. The message gives the command that reads it.
 - **77**: the request was denied; the message gives the broker's reason when it recorded one. Final: ask for none of it again, and try no name of your own. The exceptions: on a message that says `ask again with --reason`, ask again with `--reason`; on `requester-group-unread`, ask again later.

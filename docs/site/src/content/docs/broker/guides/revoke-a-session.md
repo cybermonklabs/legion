@@ -160,16 +160,21 @@ source: the broker AGENT_SECRETS_URL names (AWS Secrets Manager)
 decided_by: session:2b8627f4-9a2a-4c12-85bf-910144bc0b5c
 ```
 
-The session that cancels need not be the one that asked: a request belongs to the principal that
-made it, so you cancel your own request from another box, the next pod of a Legion role cancels what
-the pod before it asked for, and a machine cancels its request after its helper restarted. Another
-person, another role of the same issue and another machine of the same fleet are refused
-`NOT_YOURS`, as is every session but the one that asked when its broker enrollment records no owner,
-which is any enrollment made before the broker recorded owners
+Only the session that asked cancels its request. `agent-secrets cancel` sends the session id the
+request form sends (`OMP_SESSION_ID`, else `ENVOY_SESSION_ID`, else `CLAUDE_CODE_SESSION_ID`, with
+`CODEX_THREAD_ID` in Claude Code's place under Codex), and
+the broker refuses any other session of the same person, Legion claim or machine
+`NOT_THIS_SESSION`, naming the session that made the request. That holds for the sessions that
+sign as one person's sign-in, which share one broker enrollment: each cancels its own requests and
+none of the others'. The same session cancels its request from another box once it resumed there,
+and the next pod of a Legion role cancels a request it took over from the pod before it once that
+pod is gone. Another person, another role of the same issue and another machine of the same fleet
+are refused `NOT_YOURS`, as is every session but the one that asked when its broker enrollment
+records no owner, which is any enrollment made before the broker recorded owners
 ([Concepts](/legion/broker/concepts/#requests-and-grants)). A request of a private Dispatch project
-is the exception: a session other than the one that holds it cancels it only when its own
-credential names the project for a person still on its list, and any other session, yours
-included, gets `no such request (NOT_FOUND)`, as for an unknown id.
+is answered before either check: a session other than the one that holds it gets `no such request
+(NOT_FOUND)`, as for an unknown id, unless its own credential names the project for a person still
+on its list.
 
 ## End a session
 

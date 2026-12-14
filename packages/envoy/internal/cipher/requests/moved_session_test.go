@@ -229,10 +229,10 @@ func TestTheMovedSessionCancelsItsMovedPendingRequestAndTheBoxItLeftCannot(t *te
 	second, _ := nextBox(t, m)
 	moveSession(t, m, first, second)
 
-	if err := m.Cancel(ctx, req.ID, first); !errors.Is(err, ErrNotYours) {
+	if err := m.Cancel(ctx, req.ID, first, ""); !errors.Is(err, ErrNotYours) {
 		t.Fatalf("the box it left cancelling request %s = %v; want ErrNotYours", req.ID, err)
 	}
-	if err := m.Cancel(ctx, req.ID, second); err != nil {
+	if err := m.Cancel(ctx, req.ID, second, ""); err != nil {
 		t.Fatalf("the moved session cancelling its own request %s: %v", req.ID, err)
 	}
 	var state string

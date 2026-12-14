@@ -876,7 +876,7 @@ func TestOtherEnrollmentCannotUseGrant(t *testing.T) {
 	if _, err := m.Values(ctx, *granted.GrantID, enrB, ReleaseCall{}); !errors.Is(err, ErrNotYours) {
 		t.Fatalf("Values(other enrollment) = %v, want ErrNotYours", err)
 	}
-	if err := m.Cancel(ctx, pending.ID, enrB); !errors.Is(err, ErrNotYours) {
+	if err := m.Cancel(ctx, pending.ID, enrB, ""); !errors.Is(err, ErrNotYours) {
 		t.Fatalf("Cancel(other enrollment) = %v, want ErrNotYours", err)
 	}
 	if err := m.RevokeGrant(ctx, *granted.GrantID, enrB); !errors.Is(err, ErrNotYours) {

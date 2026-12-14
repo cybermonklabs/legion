@@ -279,7 +279,7 @@ func TestTheJudgeSecondsAreTheDecidedKeysAndComeBeforeMaxGrant(t *testing.T) {
 		if err != nil || !req.JudgeDeciding || req.LifetimeSeconds == nil || *req.LifetimeSeconds != 600 {
 			t.Fatalf("a request naming no lifetime for a judge key (600) beside a key got at once (60) = %+v, %v; want it held for the judge, for 600 seconds", req, err)
 		}
-		if err := m.Cancel(t.Context(), req.ID, enr); err != nil {
+		if err := m.Cancel(t.Context(), req.ID, enr, ""); err != nil {
 			t.Fatalf("cancel the first request: %v", err)
 		}
 		req, err = m.Create(t.Context(), enr, signJudgeable(t, m, key, "post the release notes", 300, "DEEL_API_KEY", "AGENT_KEY"), "")

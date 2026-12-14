@@ -338,7 +338,7 @@ func TestASessionsRoutesAnswerAnIDOfAProjectItCannotSeeAsAnIDNothingHas(t *testi
 		}
 	})
 
-	t.Run("a session of the same owner that names the project still reads and cancels", func(t *testing.T) {
+	t.Run("a session of the same owner that names the project still reads, and its cancel reaches the session check", func(t *testing.T) {
 		status, body := ts.session(t, r.sameNaming.key, r.sameNaming.id, http.MethodGet, "/v1/requests/"+r.hiddenRequest, nil)
 		if got := decode[wireRequestStatus](t, body); status != http.StatusOK || got.RecordID == nil {
 			t.Fatalf("the read by testApprover's other session naming PRIV = %d %s; want 200 naming its record", status, body)
@@ -350,17 +350,23 @@ func TestASessionsRoutesAnswerAnIDOfAProjectItCannotSeeAsAnIDNothingHas(t *testi
 			requireAnswered(t, route.name+" of the holder's grant by testApprover's other session naming PRIV",
 				ts.as(t, r.sameNaming, route.method, route.path(r.hiddenGrant)), http.StatusForbidden, "NOT_YOURS")
 		}
-		// A request of its own, so the cancel leaves the ids the other rows read as they are.
+		// A request of its own, so the refused cancel leaves the ids the other rows read as they
+		// are. The project hides nothing from the session that names it, so the cancel is answered
+		// past the hiding and the owner check: 403 NOT_THIS_SESSION, since another session asked.
 		asker := ts.sessionAs(t, "asker", testApprover, "PRIV")
 		pending := ts.askWith(t, asker, privReason, "SHARED_KEY", "pending")
 		status, body = ts.session(t, r.sameNaming.key, r.sameNaming.id, http.MethodPost, "/v1/requests/"+pending.RequestID+"/cancel", nil)
-		if status != http.StatusOK || decode[stateBody](t, body).State != "cancelled" {
-			t.Fatalf("the cancel by testApprover's other session naming PRIV = %d %s; want 200 cancelled", status, body)
+		if status != http.StatusForbidden || decode[wireError](t, body).Code != "NOT_THIS_SESSION" {
+			t.Fatalf("the cancel by testApprover's other session naming PRIV = %d %s; want 403 NOT_THIS_SESSION, not the 404 of a hidden id", status, body)
 		}
+		ts.wantState(t, asker, pending.RequestID, "pending")
 	})
 
-	t.Run("a pod of the same claim whose account maps to PRIV reads and cancels its sibling's request of PRIV", func(t *testing.T) {
+	t.Run("a pod of the same claim whose account maps to PRIV reads its sibling's request of PRIV, and its cancel reaches the session check", func(t *testing.T) {
 		ts.wantState(t, r.podMapped, r.podServed, "pending")
-		ts.wantCancelled(t, r.podMapped, r.podServed)
+		if status, body := ts.cancelAs(t, r.podMapped, r.podServed); status != http.StatusForbidden || decode[wireError](t, body).Code != "NOT_THIS_SESSION" {
+			t.Fatalf("the cancel of its sibling's request of PRIV by the pod mapped to PRIV = %d %s; want 403 NOT_THIS_SESSION, not the 404 of a hidden id", status, body)
+		}
+		ts.wantState(t, r.podMapped, r.podServed, "pending")
 	})
 }

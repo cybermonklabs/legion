@@ -312,7 +312,7 @@ func TestGrantLogLogsEveryDecisionAndEveryGrantEndAndNothingElse(t *testing.T) {
 	if err != nil || cancelled.RecordID == nil {
 		t.Fatalf("Create(DEEL_API_KEY) = %+v, %v; want pending", cancelled, err)
 	}
-	if err := m.Cancel(ctx, cancelled.ID, enr); err != nil {
+	if err := m.Cancel(ctx, cancelled.ID, enr, ""); err != nil {
 		t.Fatalf("Cancel: %v", err)
 	}
 	approved, err := m.Create(ctx, enr, signRequest(t, m, key, "share it", "SHARED_KEY"), "")
@@ -428,28 +428,37 @@ func TestGrantLogLogsOneLinePerAuditRowAndNotOnePerTransaction(t *testing.T) {
 	}
 }
 
-// TestACancelByAnotherEnrollmentOfTheOwnerNamesTheRequestsEnrollment: any enrollment of the
-// owner that made a request cancels it (OwnerAndState), and the request.cancelled audit row names the
+// TestACancelFromAnotherEnrollmentOfTheOwnerNamesTheRequestsEnrollment: the session that made a
+// request cancels it from another enrollment of its owner, naming its session id there, as a
+// session that resumed on another box does, and the request.cancelled audit row names the
 // enrollment the request hangs off. The grant-log line carries the ids that row names, so it names
-// that enrollment too, not the caller's, while the actor on both is the caller's session; and the
-// request's detail says another session of the owner cancelled it. The request's own session's
-// cancel says the requesting session cancelled it.
-func TestACancelByAnotherEnrollmentOfTheOwnerNamesTheRequestsEnrollment(t *testing.T) {
+// that enrollment too, not the caller's, while the actor on both is the caller's enrollment; and
+// the request's detail says the requesting session cancelled it from another enrollment. A cancel
+// from the request's own enrollment says the requesting session cancelled it. Another session on
+// that other enrollment, naming no session, is refused ErrNotThisSession naming the request's
+// session, and cancels nothing.
+func TestACancelFromAnotherEnrollmentOfTheOwnerNamesTheRequestsEnrollment(t *testing.T) {
 	t.Parallel()
-	capture, m, enr, key, _ := newGrantLogFixture(t, "sess-owner-cancel")
+	const session = "sess-owner-cancel"
+	capture, m, enr, key, _ := newGrantLogFixture(t, session)
 	ctx := context.Background()
 	other, _ := newEnrollment(t, m.Store, "session", "box-other-"+t.Name(), new(fixtureOperator), nil)
 	if _, err := m.Store.Pool.Exec(ctx, `update enrollments set owner=$3 where id in ($1,$2)`, enr, other, "person:"+fixtureOperator); err != nil {
 		t.Fatalf("give both enrollments the person's owner: %v", err)
 	}
-	cancelled := func(t *testing.T, caller, wantDetail string) {
+	ask := func(t *testing.T) Request {
 		t.Helper()
 		req, err := m.Create(ctx, enr, signRequest(t, m, key, "never mind", "DEEL_API_KEY"), "")
 		if err != nil || req.RecordID == nil {
 			t.Fatalf("Create(DEEL_API_KEY) = %+v, %v; want pending", req, err)
 		}
-		if err := m.Cancel(ctx, req.ID, caller); err != nil {
-			t.Fatalf("Cancel as %s: %v", caller, err)
+		return req
+	}
+	cancelled := func(t *testing.T, caller, callerSession, wantDetail string) {
+		t.Helper()
+		req := ask(t)
+		if err := m.Cancel(ctx, req.ID, caller, callerSession); err != nil {
+			t.Fatalf("Cancel as %s naming session %q: %v", caller, callerSession, err)
 		}
 		var audited, actor, detail string
 		if err := m.Store.Pool.QueryRow(ctx, `select a.enrollment_id::text, a.actor, r.decision_detail from audit a join requests r on r.id = a.request_id
@@ -467,10 +476,23 @@ func TestACancelByAnotherEnrollmentOfTheOwnerNamesTheRequestsEnrollment(t *testi
 			t.Fatalf("the cancel's detail is %q on the request and %v on the line, want %q", detail, line.attrs["detail"], wantDetail)
 		}
 	}
-	t.Run("another enrollment of the owner", func(t *testing.T) {
-		cancelled(t, other, "cancelled by another session of the owner that made it")
+	t.Run("another session of the owner", func(t *testing.T) {
+		req := ask(t)
+		var refusal *SessionRefusal
+		if err := m.Cancel(ctx, req.ID, other, ""); !errors.Is(err, ErrNotThisSession) || !errors.As(err, &refusal) || refusal.SessionID != session {
+			t.Fatalf("Cancel by another session of the owner = %v; want ErrNotThisSession naming %s", err, session)
+		}
+		if got, err := m.Get(ctx, req.ID); err != nil || got.State != "pending" {
+			t.Fatalf("the request after the refused cancel = %+v, %v; want it pending", got, err)
+		}
+		if err := m.Cancel(ctx, req.ID, enr, ""); err != nil {
+			t.Fatalf("Cancel by the session that made it: %v", err)
+		}
+	})
+	t.Run("the requesting session from another enrollment of the owner", func(t *testing.T) {
+		cancelled(t, other, session, "cancelled by the requesting session from another enrollment of its owner")
 	})
 	t.Run("the request's own enrollment", func(t *testing.T) {
-		cancelled(t, enr, "cancelled by the requesting session")
+		cancelled(t, enr, "", "cancelled by the requesting session")
 	})
 }

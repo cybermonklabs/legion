@@ -192,7 +192,7 @@ func TestADenialAfterAnOwnerChangeReleasesNothingAndClosesTheRecord(t *testing.T
 				}
 			}
 		}
-		if err := m.Cancel(ctx, req.ID, enr); err == nil {
+		if err := m.Cancel(ctx, req.ID, enr, ""); err == nil {
 			t.Errorf("Cancel(denied %s) = nil; want a refusal", req.Secrets[0].Name)
 		}
 		if got, err := m.Get(ctx, req.ID); err != nil || got.State != "denied" {

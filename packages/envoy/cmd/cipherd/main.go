@@ -693,7 +693,11 @@ func main() {
 		fatal(err)
 	}
 
+	// waker nudges a request's session when the sweeper ends it, and sessionTitle names a session
+	// by the title Envoy holds for it in a refusal that says whose request it is; both ask the
+	// Envoy BROKER_ENVOY_URL names, and a broker that names none does neither.
 	var waker func(context.Context, string, string, string)
+	var sessionTitle func(context.Context, string) string
 	if cfg.EnvoyURL != "" {
 		w := wake.Envoy{URL: cfg.EnvoyURL, Account: ciphertoken.NewAccountToken("BROKER_ENVOY_ACCOUNT_TOKEN_FILE", cfg.EnvoyAccountTokenFile), HTTP: &http.Client{Timeout: 10 * time.Second}}
 		waker = func(ctx context.Context, enrollmentID, requestID, state string) {
@@ -705,6 +709,7 @@ func main() {
 				w.Notify(ctx, sid, requestID, state)
 			}
 		}
+		sessionTitle = w.Title
 	}
 	sweeper := newBrokerSweeper(cfg, enr, reqMachine, mach, oauthStore, waker)
 	go sweeper.Run(ctx)
@@ -752,7 +757,7 @@ func main() {
 	deps := api.Deps{PublicURL: cfg.PublicURL, RereadRate: rereadRate, Detached: detached,
 		APIAccounts: cfg.APIAccounts, Callers: identities.Registry.Callers(identity.UseAPI),
 		PodRegistrars: cfg.PodRegistrars, PodRegistrationTokens: identities.PodRegistration,
-		EdgeListeners: edgeListeners, ProjectRepositories: projectRepositories,
+		EdgeListeners: edgeListeners, ProjectRepositories: projectRepositories, SessionTitle: sessionTitle,
 		Enroll: enr, Machine: reqMachine, MachineLogin: mach,
 		OAuth: provider, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
 		Proof:  &proof.Verifier{Skew: time.Duration(cfg.ProofSkewSeconds) * time.Second, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},

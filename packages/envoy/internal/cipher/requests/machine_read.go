@@ -1368,16 +1368,26 @@ const getRequestQuery = `select r.id, r.state, r.enrollment_id, r.lifetime_secon
 		(select g.id::text from grants g where g.request_id=r.id and g.revoked_at is null limit 1), r.state='pending' and coalesce(r.judge_until > now(), false)
 		from requests r left join credential_requests cr on cr.id = r.record_id where r.id=$1`
 
+// requesterQuery is Get's read of who made request $1, why and when: the session id its create's
+// body sent, else the one of the enrollment it hangs off now; its reason; and when it was written.
+const requesterQuery = `select coalesce(r.session_id, e.session_id), coalesce(r.reason, ''), r.created_at
+		from requests r left join enrollments e on e.id = r.enrollment_id where r.id=$1`
+
 // Get reads one request by id. Its Approver is the approver column of its credential-request
 // record, the column PendingForApprover lists the record by, so the request names exactly the
 // person whose list shows it; a request with no record has none. JudgeDeciding is whether the
 // judge holds it now: pending, with its judge_until ahead. Its GrantID is the request's unrevoked
-// grant (getRequestQuery).
+// grant (getRequestQuery), and its SessionID, Reason and CreatedAt who made it, why and when
+// (requesterQuery).
 func (m *Machine) Get(ctx context.Context, id string) (Request, error) {
 	var r Request
 	var enrollmentID string
 	err := m.Store.Pool.QueryRow(ctx, getRequestQuery, id).
 		Scan(&r.ID, &r.State, &enrollmentID, &r.LifetimeSeconds, &r.DecidedAt, &r.DecidedBy, &r.Detail, &r.RecordID, &r.Approver, &r.GrantID, &r.JudgeDeciding)
+	if err != nil {
+		return Request{}, err
+	}
+	err = m.Store.Pool.QueryRow(ctx, requesterQuery, id).Scan(&r.SessionID, &r.Reason, &r.CreatedAt)
 	if err != nil {
 		return Request{}, err
 	}
@@ -1567,6 +1577,9 @@ type pendingRequestRow struct {
 	// which pgx scans into no string and no time.Time.
 	RecordBody      *string
 	RecordCreatedAt *time.Time
+	// SessionID is the session id the request's create's body sent, "" for none, and Reason the
+	// reason its request object gave: whose request Create's ErrRequestPending names.
+	SessionID, Reason string
 }
 
 // pendingRequests returns every pending request of the enrollment for any name sorted names
@@ -1597,7 +1610,7 @@ type pendingRequestRow struct {
 // open.
 func pendingRequests(ctx context.Context, q querier, enrollmentID string, sorted []string) ([]pendingRequestRow, error) {
 	rows, err := q.Query(ctx, `select req.id, req.lifetime_seconds, array_agg(s.name order by s.name), `+writtenBeforeMigration13("req")+`,
-			cr.body, cr.created_at
+			cr.body, cr.created_at, coalesce(req.session_id, ''), coalesce(req.reason, '')
 		from requests req join request_secrets s on s.request_id=req.id
 		left join credential_requests cr on cr.id = req.record_id
 		where req.enrollment_id=$1 and req.state='pending' and `+requestBeforeDeadline+` and exists (
@@ -1608,7 +1621,7 @@ func pendingRequests(ctx context.Context, q querier, enrollmentID string, sorted
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (pendingRequestRow, error) {
 		var p pendingRequestRow
-		err := row.Scan(&p.ID, &p.Lifetime, &p.Names, &p.Legacy, &p.RecordBody, &p.RecordCreatedAt)
+		err := row.Scan(&p.ID, &p.Lifetime, &p.Names, &p.Legacy, &p.RecordBody, &p.RecordCreatedAt, &p.SessionID, &p.Reason)
 		// array_agg orders the names in the database's collation, and Create compares them with
 		// names sorted in Go's.
 		slices.Sort(p.Names)

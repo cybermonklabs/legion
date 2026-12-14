@@ -470,7 +470,7 @@ func TestExpiredRequestWhoseSessionEndedIsListedAndDismissed(t *testing.T) {
 	t.Parallel()
 	ends := map[string]func(t *testing.T, m *Machine, enrollmentID, requestID string){
 		"Cancel": func(t *testing.T, m *Machine, enrollmentID, requestID string) {
-			if err := m.Cancel(context.Background(), requestID, enrollmentID); err != nil {
+			if err := m.Cancel(context.Background(), requestID, enrollmentID, ""); err != nil {
 				t.Fatalf("Cancel: %v", err)
 			}
 		},
@@ -534,7 +534,7 @@ func TestExpiredRequestCancelledBeforeItsDeadlineIsNotListed(t *testing.T) {
 	if err != nil || req.RecordID == nil {
 		t.Fatalf("Create = %+v, %v; want it pending on a record", req, err)
 	}
-	if err := m.Cancel(ctx, req.ID, enr); err != nil {
+	if err := m.Cancel(ctx, req.ID, enr, ""); err != nil {
 		t.Fatalf("Cancel: %v", err)
 	}
 	for _, states := range []PendingStates{bothStates, {Expired: true}, {}} {

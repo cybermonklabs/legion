@@ -1,0 +1,29 @@
+kind: Fixed
+body: |-
+  Cipher's broker lets only the session that made a pending request cancel it. Every session that
+  signs as one person's `agent-secrets login` shares one enrollment, and any of them could cancel
+  another's pending request, so one session cancelled another's renewal. `POST
+  /v1/requests/{id}/cancel` takes an optional body, `{"session_id": "..."}`, and compares that
+  session (else the one the caller's enrollment records) with the session the request was made
+  under (else the one its enrollment records); where neither names one, the enrollment stands for
+  the session. Any other session of the same owner is refused `403 NOT_THIS_SESSION`, whose body
+  names `request_id`, `session_id`, `session_title` (the title Envoy holds, where `BROKER_ENVOY_URL`
+  is set) and `reason`, and the request stays pending; a request no longer pending answers
+  `REQUEST_TERMINAL` as before. The session id is unsigned, so this stops mistakes, not a process
+  that sends another session's id. This changes the owner rule of pull request #4147 for cancel
+  only, and reads keep it: another session of the same person on any box, a claim's next pod while
+  the pod before it still runs, a person's pod that `BROKER_POD_OPERATORS` maps to the person, and
+  a machine's own session under a new enrollment after its helper restarted read the request but no
+  longer cancel it. The same session resumed on another box, and a claim's next pod for a request
+  it took from a dormant pod, still do. `409 REQUEST_PENDING` names the waiting request's session,
+  its title and its reason, says whether it is the asking session's (`this_session`), and carries
+  them in its body. `GET /v1/requests/{id}` answers `session_id`, `reason`, `secrets` and
+  `created_at`. `agent-secrets cancel`, and its cancel after a lifetime mismatch, send the session
+  id the request form sends; `agent-secrets status` prints the session, whether it is this
+  session, the reason and the names. Roll the client out before the broker: a broker of an earlier
+  release ignores the cancel body, but this broker refuses a cancel that sends no session id, as
+  every earlier client's does, of a request made under a session id its caller's enrollment does
+  not record, which is every request a session of a person's sign-in made, its own included.
+time: 2026-12-14T14:35:54Z
+custom:
+    Issue: INFRA-9159
