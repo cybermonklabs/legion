@@ -2275,8 +2275,10 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
   await phase(browser, seedThreads, async (page, seed) => {
     const key = seed.key;
 
-    // The same issue's Plan view, cold, in a tab of its own: what the page sends beside Threads.
+    // The same issue's Plan view, cold, in a tab of its own at the Threads tab's width: what the
+    // page sends beside Threads.
     const plan = await page.context().newPage();
+    await plan.setViewportSize(viewportAt(DESKTOP_WIDTH));
     const planReads = watchApiRequests(plan);
     await gotoIssue(plan, presetPath(key, "plan"));
     await expectLoadSettled(planReads);
@@ -2285,11 +2287,18 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
     );
     await plan.close();
 
-    // `/threads`, cold, in a tab of its own.
+    // `/threads`, cold, in a tab of its own. A new tab opens at the context's 1280 px, where the
+    // body frame B beside the property sidebar is under 64rem and an opened record takes the
+    // list's place, so the list's authors would leave the page's set before the reads below.
     const cold = await page.context().newPage();
+    await cold.setViewportSize(viewportAt(DESKTOP_WIDTH));
     const reads = watchApiRequests(cold);
     await loadThreads(cold, key);
     await expectRowsDrawn(cold, "a cold load of /threads");
+    await expect(
+      threadsMain(cold).getByText(MAIN_LINE, { exact: true }),
+      "a cold load of /threads draws no main column beside the list"
+    ).toBeVisible();
     await expectLoadSettled(reads);
     const all = reads.requests.filter((sent) => sent.method === "GET");
     // The page may read the states of the sessions it draws a registry value for (R6 of the
@@ -2351,6 +2360,17 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
       await threadRow(cold, thread).getByRole("link").click();
       await marked;
       const window = [...reads.requests];
+      await expect(
+        threadsList(cold),
+        `opening row ${at + 1} draws the record in the list's place`
+      ).toBeVisible();
+      await expect(openedRecord(cold)).toBeVisible();
+      const list = await threadsList(cold).boundingBox();
+      const record = await openedRecord(cold).boundingBox();
+      expect(
+        list !== null && record !== null && list.x + list.width <= record.x + 1,
+        `opening row ${at + 1}: the list does not stand at the left of the record`
+      ).toBe(true);
       expect(
         window.filter((sent) => sent.method === "PUT").map((sent) => sent.path),
         `opening row ${at + 1} sends other than its one read mark`
