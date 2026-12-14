@@ -424,6 +424,9 @@ export function useMarginItems(
   const pinnedIds = pinnedEventIds(dismissed);
   const pinned = useQuery({
     enabled: owner?.kind === "issue" && tab === "pinned" && pinnedIds.length > 0,
+    // Only the Pinned tab draws these (`MarginSheet`): on another tab a read of them that lands,
+    // as a Details opening's does under the same key, draws the margin no further time.
+    subscribed: tab === "pinned",
     queryKey: ["events", issueKey, "margin-pinned", pinnedIds],
     queryFn: () => {
       if (owner?.kind !== "issue") {
