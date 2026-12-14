@@ -2147,8 +2147,8 @@ Workflow admission opens a root's epoch in the fact that gives it its slot; the 
 Every claim binds the open epoch in the same short transaction that first writes it, and every spawn, resume or retry binds again before it launches, all under the fact path's one global serializer.
 A reserved epoch refuses those writes with a named wait that keeps the start's outbox row and charges no launch failure;
 a confirmed epoch admits nothing until a fresh root admission opens the next one.
-A workflow root whose key names an open operator tree waits for its slot behind that tree's epoch, and when it leaves the workflow while it waits (a person parks it, or someone moves it to a running tree's status) its record goes to `done` and nothing more:
-the operator's claims and pod carry the root's tokens and names, so the workflow queues no stop, no `issue_suspend` and no linger close for them (`leaveUnderOperator`, `internal/workflow/linger.go`).
+A workflow root whose key names an open operator tree waits for its slot behind that tree's epoch, and when it leaves the workflow while it waits (a person moves it to `backlog`, `icebox` or `triage`, or someone moves it to a running tree's status) its record goes to `done` and nothing more:
+the operator's claims and pod carry the root's tokens and names, so the workflow queues no stop, no `issue_suspend` and no linger close for them, and a `backlog` pauses no such root (`leaveUnderOperator`, `pausesOnBacklog`, `internal/workflow/linger.go`, `internal/workflow/backlog.go`).
 `todo` with the label queues it again.
 
 A workflow close or withdrawal queues a separate `issue_suspend` effect for each affected issue after its per-role stops, unless the close spares a claim: the checking role of a merged child whose close opens a production check or records a wait for one, or the agent of a retro after the close (`leave`, `beginLinger`, `internal/workflow/linger.go`).
@@ -2164,7 +2164,7 @@ The effect checks both workflow generations, later starts, unfinished stop effec
 A held turn, unfinished or uncertain launch, or Kubernetes error keeps the effect pending; a superseded close finishes without acting.
 Once the roles have stopped, the daemon sets that issue's Sandbox to `Suspended` and waits for its pod to disappear, which takes the disk that pod owns.
 Then it deletes the Sandbox, whatever the close was:
-a child set `done`, one set `backlog`, `icebox` or `triage`, and a root leaving the workflow with its tree are one case now, since a Sandbox kept behind would hold nothing (`SuspendIssue`, `internal/runtime/sandbox/issue_suspend.go`), logging `sandbox runtime: deleted the closed issue's
+a child set `done`, one set `backlog`, `icebox` or `triage` (one that a `backlog` pauses once its work is saved), and a root leaving the workflow with its tree are one case, since a Sandbox kept behind would hold nothing (`SuspendIssue`, `internal/runtime/sandbox/issue_suspend.go`), logging `sandbox runtime: deleted the closed issue's
 Sandbox and the role Secrets it owned` — its role Secrets, one for each role its pod was built with, go with it by owner reference.
 Where the Sandbox owns a kept volume, the foreground delete deletes that volume too ([A kept volume on a microVM pod](#a-kept-volume-on-a-microvm-pod)).
 An `issue_close` retires the claim and keeps its whole session, the id (the volume reaping's evidence) and the resume path, so a later admission resumes each role in the session it recorded, or in a new one once supervise's `forgetSession` has dropped it (a session no store holds any more is dropped and reported, R8).
@@ -2200,6 +2200,7 @@ An operator-created tree has no workflow record:
 its stored operator authority, not a zero or sentinel generation, selects the operator cleanup entry point, which then applies the same cleanup without manufacturing a workflow issue.
 A tree closed before any of its Sandboxes was created lists none and confirms its reservation without deleting anything.
 A root that left admission's waiting line before a slot opened its tree (labelled `todo`, then set to `backlog`, `icebox` or `done`) lingers as any root does, but its tree never had a lifecycle and holds nothing a cleanup releases, so its linger's close rows reserve nothing and finish.
+A `backlog` pauses only an issue whose run started, one that holds its slot or has stood in a phase of its run, so it takes such a root out as `icebox` does.
 
 A child of a closed tree re-admitted as a root of its own keeps its key, so its claims and its Sandbox's name.
 Its old tree's cleanup does not wait on a claim of it that runs nothing;
@@ -2229,12 +2230,13 @@ while a claim of the old tree still runs, the launch is refused, naming it.
 That holds whether the new tree's start or the old tree's cleanup comes first:
 a cleanup that reaches the issue first deletes its Sandbox, and the new tree's first launch makes one (above), while the orphan sweep keeps a Sandbox whose home is the tree it is labelled with.
 A Sandbox's home ends when its issue can no longer be admitted into that tree.
-For a tree admission has not opened, a child set to `backlog`, `icebox` or `done`, or to a status only a running tree has (`in_progress`, `testing`, `needs_review`, `retro`), leaves the waiting line and lingers like any root, so its Sandbox stays until its linger expires;
+For a tree admission has not opened, a child set to `icebox` or `done`, to `backlog` before its run started, or to a status only a running tree has (`in_progress`, `testing`, `needs_review`, `retro`), leaves the waiting line and lingers like any root, so its Sandbox stays until its linger expires;
 one whose label is taken off leaves the line with no linger, so its Sandbox goes at the next sweep.
 Taken out by its label, once it is `todo` with the label again it waits in the line and is admitted into the phase it stood in, continuing its run in a pod of its own from the issue's branch:
 its roles' sessions continue from the session table, and whatever the pod it had was working on went with that pod's disk ([The disk dies with its pod](#the-disk-dies-with-its-pod)), or with the kept volume of the Sandbox that the sweep deleted.
 Taken out by a status, it comes back as any root does after its linger:
 a new generation at `admitted`, its design gate and handoffs cleared (`ClearTreeGeneration`), its architect starting over from the issue's branch.
+A move to `backlog` of such a child whose run started, one that holds its slot or has stood in a phase of its run, pauses it instead ([Find the work a pause saved](https://cybermonklabs.github.io/legion/legion/troubleshooting/#find-the-work-a-pause-saved)).
 A hand-over fence counts only while the child's record still names the tree the fence was written for, and a hand-over Dispatch refuses permanently drops its fence with its row (`finishRefused`, `internal/daemon/outbox.go`).
 Past that the Sandbox is an orphan, which the sweep deletes, fenced and logged, taking its pod, the disk that pod owns and a kept volume that the Sandbox owns.
 A child re-admitted after its old tree's cleanup took its Sandbox, one that had left the workflow before the close (a parked child the close does not hand over), finds no Sandbox and makes one at its next launch;
@@ -8651,9 +8653,11 @@ Every end of an issue pod is therefore the end of that pod's disk, and the ends 
 - **an update round replaces the pod**, over drift of a kind that breaks, once every role it asks has answered, no turn runs and each role's report since its last turn names no running background work, or at the round's bound, whatever the read of the issue's workspace finds (`roundKeeps`, below).
   A live pod whose configuration has drifted is never replaced where it is found, because that would end every role's turn in it and delete the disk with everything unpushed on it, and a pod whose drift only drains is not replaced for it at all: it goes at one of the other ends here, its release above all;
 
-- **the issue is stopped**: its close as `done`, or a move to `backlog`, `icebox` or `triage`, runs the durable suspend effect, which sets the Sandbox `Suspended`, waits its pod out and deletes the Sandbox with the role Secrets it owns, one for each role its pod was built with (`SuspendIssue`, `internal/runtime/sandbox/issue_suspend.go`), logging `sandbox runtime: deleted the closed
+- **the issue is stopped**: its close as `done`, or a move to `backlog`, `icebox` or `triage`, runs the durable suspend effect (a `backlog` that pauses the issue runs it only once the pause has saved the issue's work), which sets the Sandbox `Suspended`, waits its pod out and deletes the Sandbox with the role Secrets it owns, one for each role its pod was built with (`SuspendIssue`, `internal/runtime/sandbox/issue_suspend.go`), logging `sandbox runtime: deleted the closed
   issue's Sandbox and the role Secrets it owned`.
-  The pod's disk went with the pod before the Sandbox did;
+  The pod's disk went with the pod before the Sandbox did.
+  A pause saves first, while the issue's roles still run, since only a running role's shim pushes with that role's git credential: each working copy that holds work origin does not hold is pushed to origin as `legion-saved/<KEY>/<copy>` (`workspace.SaveWork`, `internal/workspace/saved.go`).
+  While the save fails, the pod and the issue's slot stay, and the save runs again at the outbox's retry ([Find the work a pause saved](https://cybermonklabs.github.io/legion/legion/troubleshooting/#find-the-work-a-pause-saved));
 
 - **the pod is released**: no role of the issue has a turn in progress or a turn due for the idle period, and the workspace read finds nothing that no branch or tag on origin holds, so the daemon suspends each live claim with the source `released` and runs the stop above's teardown ([Idle release](#idle-release)).
   The issue stays in the workflow, and the next wake for one of its roles brings a new pod, whose workspace provisioning makes from the issue's pushed branch;
@@ -9203,13 +9207,13 @@ Kubernetes' garbage collector then deletes the claim before the Sandbox is gone.
 Where the class's reclaim policy is `Delete`, the disk goes with the claim.
 
 - Each suspension of the issue that the workflow queues (`SuspendIssue`, `internal/runtime/sandbox/issue_suspend.go`).
-  That is a move to `backlog`, `icebox` or `triage`, a close as `done` where no production check opens, and the tree's linger.
+  That is a move to `backlog`, `icebox` or `triage`, a close as `done` where no production check opens, and the tree's linger; a `backlog` that pauses the issue queues it only once the pause has saved the issue's work.
   A close queues none for an issue where it spares a claim: the checking role of a production check that the close opens or waits for, or the agent of a retro after the close.
   A linger queues none for a member whose open production check or retro after a close keeps a claim.
   The close of that issue's last open check then queues it (`checkClosed`, `internal/workflow/check.go`), and the end of the retro queues it where no check is open (`finishRetroAfterClose`, `internal/workflow/retro.go`).
   The end of a look queues none.
   The suspension waits while a claim of the issue can still run, such as the agent of a retro that is still open.
-  A root's leave suspends every issue of its tree.
+  A root's leave suspends every issue of its tree, and a root's pause suspends the root alone.
 
 - The tree's cleanup when its linger ends (`CleanupTree`), and the orphan sweep (`ReconcileOrphans`).
 
@@ -9297,11 +9301,14 @@ So does a local fault that provisioning reports in words that read as GitHub's.
 An out-of-memory kill that something on the volume causes keeps the volume, so only a person's reset clears it.
 
 **A person's reset.**
-To give an issue a new volume, move the issue to `backlog`, and then move it to `todo`.
-The move to `backlog` suspends the issue, and the suspension deletes its Sandbox and its claim.
-After the move to `todo`, the issue's next launch makes a new Sandbox, and its pod provisions on a new, empty volume.
-For a root, the two moves give every issue of its tree a new volume.
-Have each role push its work first, because the reset deletes all the work on the volume that no role pushed.
+To give an issue a new volume, move the issue to `backlog`, and then, once `kubectl -n <namespace> get sandboxes -l 'legion.dev/project=<project>,legion.dev/issue=<KEY>'` lists no Sandbox, move it to `todo`.
+A `todo` that comes before the pause's suspension has deleted the Sandbox keeps the Sandbox and its volume.
+The pause first pushes each working copy's unpushed work to origin as `legion-saved/<KEY>/<copy>`, and its suspension then deletes the issue's Sandbox and its claim.
+After the move to `todo`, the issue's next launch makes a new Sandbox, its pod provisions on a new, empty volume, and its roles put the saved work back.
+A root's pause gives only the root a new volume, so move each issue whose volume you reset.
+Where the save cannot be made, as when no role process runs in the pod, `issues.<KEY>.backlog.saveFailure` says why; then move the issue to `icebox`, and then to `todo`, instead.
+That suspension saves nothing, so it deletes all the work on the volume that no role pushed, and the issue runs over as a new generation; for a root, the two moves give every issue of its tree a new volume.
+Have each role push its work first.
 
 Never delete the claim by hand.
 Agent Sandbox then makes a new, empty claim under the live Sandbox.

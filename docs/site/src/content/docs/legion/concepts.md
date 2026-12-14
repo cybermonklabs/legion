@@ -530,8 +530,9 @@ decision: it stays on the ask for the person who asked, and nothing wakes.
 A held root is not a parked one. Its work stopped because a worker's budget ran out
 ([Supervision](#supervision)), and it is still in the workflow. Setting it to `todo` releases the
 hold: the issue returns to the phase it was held from and that phase's worker starts again, with
-no new run of the tree. A root you parked, by contrast, starts a new run when you set it to
-`todo`.
+no new run of the tree. A root you parked in `icebox`, by contrast, starts a new run when you set
+it to `todo`.
+A root you paused in `backlog` is neither: Legion saved its work and stopped its agents, and a `todo` brings it back at the same generation and step, with the same sessions, once admission gives it a slot ([Pause, stop or rerun](/legion/legion/using-legion/#pause-stop-or-rerun)).
 
 ## The design gate
 
@@ -1241,8 +1242,8 @@ Legion gives the retro to the agent that does the issue's retro, as the `retro` 
 [Phase workers](#phase-workers) names it. That agent works in the session that Legion kept for it.
 Where that agent never started, Legion starts it for the retro. A retro that runs when the issue
 closes keeps its turn and counts as the run's retro. The close keeps the agent and its pod while
-the retro runs. An issue that waited in `backlog`, `icebox` or `triage` has no pod at its close, so
-its retro resumes the kept session in a new pod.
+the retro runs. An issue that waited in `icebox` or `triage`, or paused in `backlog` once its work
+was saved, has no pod at its close, so its retro resumes the kept session in a new pod.
 
 The retro's task says that the issue is closed. The retro moves the closed issue nowhere, and the
 daemon refuses a backward move of a closed issue. A requirement that the retro finds unmet goes to
@@ -1292,7 +1293,7 @@ list it under `wakesWaiting`, which holds only the wakes the pacing lets out in 
 agent's ready, a retry by a person or the controller (`legion claims retry`, with or without
 `--fresh-session`, or the controller's retry or fresh session), or a person's re-admission of the
 issue (a move of it, or of its tree's root, back to `todo`, the controller's restart of a tree
-among them, but not an architect's `rerun_child`) clears the count: each launches the claim at
+among them, but neither the `todo` that ends a `backlog` pause nor an architect's `rerun_child`) clears the count: each launches the claim at
 once, a claim already held for the hour too, and a phase worker, whose retry starts its phase
 again. A re-admission clears each claim's count once, at the first of its starts to reach the
 claim, whatever the claim is doing then: a claim still running when the person moves the issue
@@ -1318,7 +1319,7 @@ that phase and its worker starts again at the same generation, in the same pod a
 in the admission line. Where the pull request's head is red, the issue goes on to implementing
 instead, and a held review whose round is already decided goes where that decision sends it; the
 board then shows the phase the issue ends in. Starting the worker's claim in a fresh session
-does the same at the cost of that session. A restart, the root set to `backlog` and then to
+does the same at the cost of that session. A restart, the root set to `icebox` and then to
 `todo` by a person or an operator, runs the whole tree over as a new generation where its work never
 merged, which is the move for a tree that must start from its architect. Where its work merged, the
 same pair starts one next change of the root ([the close](#the-close)).
@@ -1330,7 +1331,7 @@ new session can claim the issue. It leaves that claim where the operator holds t
 (an operator's root spawn opened the tree under its root's key, and the tree's cleanup is not yet
 confirmed), and the issue's record says why (`operator-tree`). It also leaves the claim, and writes
 nothing, where the workflow does not record the issue: an operator can put a claim on such an
-issue with `legion claims spawn`. A move of an issue out of the workflow, to `backlog`, `icebox` or
+issue with `legion claims spawn`. A move of an issue out of the workflow, to `icebox` or
 `triage`, releases the Dispatch claim that a session of the issue's tree holds: the current
 session of a claim of the tree, or a session that such a claim left behind. Dispatch keeps a claim
 while it reads the holder as live, and refuses the release with 409 `ISSUE_CLAIMED`. The daemon

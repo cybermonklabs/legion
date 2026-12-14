@@ -1239,7 +1239,7 @@ What each part is for:
   bounds the failed launches of one claim within an hour: a claim that reaches it is launched no
   more, and takes no turn of the wake pacing, until the oldest of them is an hour old, whatever the
   workflow retries, unless the agent comes up ready, a person or the controller retries the claim,
-  or a person re-admits its issue, a move of it or its root back to `todo`
+  or a person re-admits its issue, a move of it or its root back to `todo` (not the `todo` that ends a `backlog` pause)
   ([Supervision](/legion/legion/concepts/#supervision)).
   `controller_wake_interval_seconds` also sets the period of the daemon's status repair, which
   puts back the Dispatch status of every issue it works whose status is not the status of the
@@ -1894,7 +1894,7 @@ Closing the terminal leaves the project without one, and the daemon logs
    role at the start of its phase.
    A claim whose session supervise's `forgetSession` has dropped comes back in a new session
    instead.
-   The daemon suspends or ends claims when an issue leaves the workflow, when a claim moves to
+   The daemon suspends or ends claims when an issue leaves the workflow or a move to `backlog` pauses it, when a claim moves to
    another tree, or, for the checking role, when a look of a production check ends.
    Project pauses, task stops, root agent exits, the controller's suspension, boot session-name
    conflicts and `fresh_session` also suspend claims.
@@ -1917,9 +1917,10 @@ Closing the terminal leaves the project without one, and the daemon logs
    (`operator`, `controller`, `daemon`, `exit`, `released` for one whose idle pod the daemon
    released, or `unknown` for one suspended before this release).
    A daemon suspension of a claim whose issue left the workflow waits for its current turn to
-   finish, with no stop timeout: a child parked in Dispatch (`backlog` or `icebox`) stops its
+   finish, with no stop timeout: a child parked in Dispatch (`icebox` or `triage`) stops its
    worker only once the worker's current turn ends, and a lingering tree's claims stay suspended
    until the tree is re-admitted.
+   An issue paused in `backlog` stops each agent the same way once its work is saved, and its claims stay suspended until a `todo` brings it back.
 
    **After the first upgrade to a release that records `suspendedBy`,** every claim already
    suspended reads `unknown`. The next phase start, re-admission and the controller keeper
@@ -1942,8 +1943,8 @@ Closing the terminal leaves the project without one, and the daemon logs
    claim). Otherwise it comes back on a workflow start, for example a start of the phase it owns
    or, for an architect, a start of its issue's run (its tree's admission for a root's, its child's
    first phase start for a child's own), as that page's `needsWorkflowStart` shows. Never resume
-   or retry by hand a claim of a lingering tree or of an issue parked out of the workflow:
-   re-admission or the issue's return to `todo` starts it.
+   or retry by hand a claim of a lingering tree, of an issue parked out of the workflow or of an
+   issue paused in `backlog`: re-admission or the issue's return to `todo` starts it.
 
    **Rolling back across this release.** The earlier daemon boots on this schema but never writes
    `suspendedBy`, so a value this release wrote survives the earlier daemon's own suspends and
@@ -2464,9 +2465,9 @@ Use `--compare <issue>` to check recorded direct links to another issue in the s
 `unknown` means the sources did not establish a wait, not that the issue is clear.
 The command does not infer indirect waits or verify production delivery.
 
-## Take a tree out
+## Pause an issue or take a tree out
 
-From an operator's shell, `legion issue status` sets a root's Dispatch status through the daemon, as
+From an operator's shell, `legion issue status` sets an issue's Dispatch status through the daemon, as
 the controller does through its `legion` tool's `set_status`. Read the issue first, decide on that
 reading, and pass its `last_seq` as `--sequence`:
 
@@ -2482,9 +2483,11 @@ daemon answers `409 ISSUE_CHANGED`, writes nothing, and the command exits 1: rea
 decide again, and run the command with the new `last_seq`. An issue of another Dispatch project is
 refused with `403 ISSUE_OF_ANOTHER_PROJECT`, and nothing is written.
 
-A root on the backlog or in icebox stops its tree: its agents are suspended and the slots
-its issues held go to the next issues in line. `todo` admits a labelled root again, as a new
-generation that starts from its architect.
+`backlog` pauses the issue: Legion saves its unpushed work to origin, then stops its agents with their sessions kept and gives back its pod and its slot ([Pause, stop or rerun](/legion/legion/using-legion/#pause-stop-or-rerun)).
+A root's pause stops the root's own agents alone, and its children run on.
+`todo` brings a paused issue back at the same generation and step once admission gives it a slot ([Find the work a pause saved](/legion/legion/troubleshooting/#find-the-work-a-pause-saved)).
+A root in `icebox` stops its tree: its agents are suspended and the slots its issues held go to the next issues in line.
+`todo` admits a labelled root in `icebox` again, as a new generation that starts from its architect.
 
 ## Confirm the release of a pod no reader can read
 
