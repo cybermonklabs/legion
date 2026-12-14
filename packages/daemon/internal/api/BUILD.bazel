@@ -90,6 +90,7 @@ go_library(
         "contract_20261214072435_declared-wait-line.go",
         "contract_20261214073354_phase-entry-role.go",
         "contract_20261214075937_one-call-completion.go",
+        "contract_20261214110827_wait-id-without-slash.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",
