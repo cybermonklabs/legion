@@ -106,7 +106,8 @@ a backlog allocation whose save failed and whose work is not safe (v51 R36), als
 The sessions core's part: an issue in backlog holds no allocation of its own; the only allocation
 kept for it is its park's, while the park's work is not yet saved (draining to thawing, a failed
 save among them) or saved and its sessions stopping and its pod releasing, until the release gives
-it back, or a replacement in flight that ends in that park. An allocation admitted to an issue
+it back, or an operation in flight (a replacement, or a re-admitted park's restore) that ends in a
+new park, which gives it back. An allocation admitted to an issue
 outside the workflow, an answer that came late, is given back in the same step. The agents of an
 issue in backlog start nothing. The workflow issue's slot (a desired session, an open task) is the
 admission core's part. -/
@@ -118,7 +119,7 @@ def keptPhases : List OpPhase :=
 def backlogSlotJustified (i : Issue) : Bool :=
   i.admission == 0 &&
     (i.op.admission == 0 || i.op.phase == PhaseReleased ||
-      (i.op.kind == OpPark && keptPhases.contains i.op.phase) || (i.op.kind == OpReplace && i.op.then == OpPark))
+      (i.op.kind == OpPark && keptPhases.contains i.op.phase) || i.op.then == OpPark)
 
 def SlotHoldersJustified (f : StepFn) : Prop :=
   ∀ l s e, Reach f l s →
