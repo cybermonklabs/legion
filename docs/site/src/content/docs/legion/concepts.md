@@ -882,9 +882,7 @@ itself ended, ending `cancelled` at or after the removal's time, and a check tha
 cancel ended: neither is a sign of an outside fault. The log of the job that decided each
 remaining check decides the cause. A failure of the change itself sends the issue back. A failure
 the base's newer code causes takes a merge of the base that adapts the change, since a merge whose
-tree is git's own merge of the head and the base's tip gives the tree that already failed. A check
-that fails on the base too is a wait, with nothing pushed and nothing taken out, and once the
-base's fix lands the same head enters the queue again. A cause that is not the entry's fault has
+tree is git's own merge of the head and the base's tip gives the tree that already failed. A cause that is not the entry's fault has
 one of four signs: `runner shutdown`, `lost communication`, `cancelled from outside` (a cancel
 before the job's time limit, with no failed step) or `flaky test`. For it, the merger makes no
 re-run and enters the head the daemon's message names again, once for that removal. It records
@@ -920,7 +918,7 @@ other than `merge-window` that failed on the entry's own merge group, as a check
 status of that commit: the merger takes nothing out, reads the log of the job that decided each
 such check and acts by the cause, as above. A failure of the change itself sends the issue back,
 and one the base's newer code causes gets a merge of the base that adapts the change, the push of
-a new head taking the entry out in either case. A check that fails on the base too is a wait. For
+a new head taking the entry out in either case. For
 any other cause the merger takes nothing out, tells the architect once and watches on: where the
 queue merges every entry ahead of a group that passes (`HEADGREEN` grouping), a later passing group
 can still merge the entry, and a dequeue would lose that merge and make GitHub build every group
@@ -1150,9 +1148,6 @@ not happened yet;
 or `fail`, a requirement observed as not met, or a defect of the change, naming the issue, the pull
 request, the merge commit, what it drove and what failed.
 A `fail` starts the next change of the issue ([the close](#the-close)) and goes to no controller.
-A defect with a clear fix that the look finds outside the issue goes to the controller, which files
-an issue.
-Only one that needs a decision is a Dispatch ask, so you decide whether it needs an issue.
 The record is those results and the pull request.
 Each look's report gives `check_opened_at`, the RFC 3339 opening time its task gives, with the stored microseconds unchanged, and `look_id`, the secret id of that look, which only its task gives.
 The daemon takes the report's look from that id, never from the turn the agent is in, and it refuses a report with no look id, or with an id that is not the current look's, and records nothing.
