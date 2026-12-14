@@ -146,6 +146,9 @@ func actRowRegisterMount(m actRowMount) {
 			if strings.Contains(prefix, "/unchanged") && credential == "broker-own-session" {
 				forms = actRowFormsPerson
 			}
+			if strings.HasSuffix(m.pattern, "/definitions") {
+				forms = actRowCleanFormsFirst(forms)
+			}
 			approve := m.approve || strings.Contains(m.pattern, "credential-requests") && (prefix == "state:approved" || prefix == "state:denied")
 			actRowRegisterDefs([]actRowEntryDef{{
 				ID: actRowID(m.method, m.pattern, field, branch), Method: m.method, Pattern: m.pattern,
@@ -153,6 +156,22 @@ func actRowRegisterMount(m actRowMount) {
 			}}, actRowBuildWrite)
 		}
 	}
+}
+
+// actRowCleanFormsFirst is forms with the ordinary and line-ending forms first. A Define shows the
+// person every word they asked about before (reader_words, definitions.go recordInputs), so a
+// lone-CR form that B accepts and H refuses before either has recorded the word would make B's
+// next answer name a word H's does not.
+func actRowCleanFormsFirst(forms []string) []string {
+	var clean, rest []string
+	for _, form := range forms {
+		if form == "ordinary" || form == "lf" || form == "crlf" {
+			clean = append(clean, form)
+		} else {
+			rest = append(rest, form)
+		}
+	}
+	return append(clean, rest...)
 }
 
 func actRowSetInput(entry identifierInventoryEntry, path string, body map[string]any, session string) identifierBuiltRequest {
