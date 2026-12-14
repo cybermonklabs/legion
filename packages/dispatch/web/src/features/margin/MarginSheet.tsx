@@ -375,10 +375,10 @@ export function MarginSheet({
                   sheetDragMoved.current = false;
                   return;
                 }
-                event.currentTarget.focus({ preventScroll: true });
-                if (sheet.expanded) {
-                  dialog.keepFocusOn(event.currentTarget);
-                }
+                // A pointer click (`detail` above 0) puts the focus on the handle, which Safari's
+                // own click does not, so a sheet the handle opens gives the focus back to it; a
+                // click from a key or from code leaves the focus where it is.
+                if (event.detail > 0) event.currentTarget.focus({ preventScroll: true });
                 sheet.toggle();
               }}
               onPointerDown={(event) => {

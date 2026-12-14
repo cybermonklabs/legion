@@ -1,4 +1,4 @@
-import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { NavigationType, useLocation, useNavigationType } from "react-router-dom";
 
 import { firstFocusableIn, focusableIn } from "../../components/focus-place";
@@ -122,15 +122,14 @@ interface FocusRecord {
 // Every open dialog's focus record, by its element. A dialog's layout effect adds its own entry
 // in the commit that opens it, and its layout cleanup deletes it in the commit that closes it;
 // a commit's layout cleanups run before its passive cleanups, so a closing dialog never finds
-// itself here. A record is written as its dialog opens, its `giveBackTo` by `keepFocusOn` before
-// a control closes the dialog, and by other dialogs only through four functions below, each in
-// one phase: `takeOverTargetOfInner` (layout) and `giveBackToField` (frame) point another
-// dialog's `giveBackTo` at the caller's element or field, `giveBackToEnclosing` (layout) sets the
-// `madeFocusable` of the dialog around the caller as it makes that dialog's element focusable
-// (`makeFocusableFor`), and `handOverFocus` (passive cleanup) gives the closing dialog's target
-// to the dialogs that hold the focus, or, where that target is none, clears every target inside
-// the closing dialog's element. A dialog's own frame clears its `firstFramePending`. `ownField`
-// and `dialogOpenWithin` read the map.
+// itself here. A record is written as its dialog opens, and by other dialogs only through four
+// functions below, each in one phase: `takeOverTargetOfInner` (layout) and `giveBackToField`
+// (frame) point another dialog's `giveBackTo` at the caller's element or field,
+// `giveBackToEnclosing` (layout) sets the `madeFocusable` of the dialog around the caller as it
+// makes that dialog's element focusable (`makeFocusableFor`), and `handOverFocus` (passive
+// cleanup) gives the closing dialog's target to the dialogs that hold the focus, or, where that
+// target is none, clears every target inside the closing dialog's element. A dialog's own
+// frame clears its `firstFramePending`. `ownField` and `dialogOpenWithin` read the map.
 const focusRecords = new Map<HTMLElement, FocusRecord>();
 
 /** Whether an open dialog's element stands inside one of `layers`: a dialog opened from a panel
@@ -290,9 +289,6 @@ export interface UseDialogOptions {
 
 export interface DialogHandle<T extends HTMLElement> {
   containerRef: RefObject<T | null>;
-  /** Sets the element this dialog gives the focus back to when it closes, overriding the element
-   *  that held the focus as it opened. Does nothing while no dialog is open. */
-  keepFocusOn: (element: HTMLElement) => void;
 }
 
 /**
@@ -379,11 +375,6 @@ export function useDialog<T extends HTMLElement>({
   // this ref because the dialog may have no element (no entry in `focusRecords`), and because the
   // passive cleanup runs after the layout cleanup has deleted the entry.
   const focusRecord = useRef<FocusRecord | null>(null);
-  const keepFocusOn = useCallback((element: HTMLElement) => {
-    if (focusRecord.current !== null) {
-      focusRecord.current.giveBackTo = element;
-    }
-  }, []);
 
   // The focus moves to the dialog itself at once, in the commit that opens it, so a key typed
   // before its field takes the focus reaches nothing behind it: a Space on the control that
@@ -427,9 +418,7 @@ export function useDialog<T extends HTMLElement>({
       }
     }
     if (container === null) {
-      return () => {
-        focusRecord.current = null;
-      };
+      return;
     }
     if (!dialogOwnsFocus(container, active)) {
       makeFocusableFor(container, record);
@@ -445,7 +434,6 @@ export function useDialog<T extends HTMLElement>({
     focusRecords.set(container, record);
     return () => {
       focusRecords.delete(container);
-      focusRecord.current = null;
     };
   }, [open]);
 
@@ -563,7 +551,7 @@ export function useDialog<T extends HTMLElement>({
     };
   }, [open, initialFocusRef]);
 
-  return { containerRef, keepFocusOn };
+  return { containerRef };
 }
 
 /** Tracks a media query so mobile-only dialog behaviour does not activate on desktop. */

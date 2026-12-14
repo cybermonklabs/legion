@@ -687,8 +687,8 @@ function CompactSheetHarness({
   );
 }
 
-// D5 (a): handle opens and closes the sheet by pointer clicks that move no focus of their own;
-// after the dialog's cleanup the focus stands on the handle named `Open review panel (...)`.
+// D5 (a): handle opens and closes the sheet by pointer clicks (`detail: 1`) that move no focus of
+// their own; after the dialog's cleanup the focus stands on the handle named `Open review panel (...)`.
 test("D5 (a): fireEvent.click on the handle opens and closes the sheet, leaving focus on the handle named Open review panel", () => {
   const restoreMatchMedia = compactMatchMedia();
   const queryClient = new QueryClient({
@@ -707,14 +707,14 @@ test("D5 (a): fireEvent.click on the handle opens and closes the sheet, leaving 
     expect(document.activeElement).toBe(outside);
 
     const openHandle = screen.getByRole("button", { name: "Open review panel (1 open ask)" });
-    // This Safari-style click moves no focus, so the handle must focus itself while opening the sheet.
-    fireEvent.click(openHandle);
+    // This Safari-style pointer click moves no focus, so the handle must focus itself while opening the sheet.
+    fireEvent.click(openHandle, { detail: 1 });
     expect(screen.getByTestId("margin-sheet")).toHaveAttribute("data-expanded", "true");
     const closeHandle = screen.getByRole("button", { name: "Close review panel (1 open ask)" });
     expect(document.activeElement).toBe(closeHandle);
 
-    // This Safari-style click moves no focus, so the handle must keep focus through the sheet's cleanup.
-    fireEvent.click(closeHandle);
+    // This Safari-style pointer click moves no focus, so the handle must keep focus through the sheet's cleanup.
+    fireEvent.click(closeHandle, { detail: 1 });
     expect(screen.getByTestId("margin-sheet")).toHaveAttribute("data-expanded", "false");
     expect(document.activeElement).toBe(
       screen.getByRole("button", { name: "Open review panel (1 open ask)" })
@@ -725,9 +725,9 @@ test("D5 (a): fireEvent.click on the handle opens and closes the sheet, leaving 
   }
 });
 
-// D5 (b): Comment opens the sheet, then fireEvent.click on the handle closes it, leaving focus on
-// the handle rather than returning it to Comment.
-test("D5 (b): when Comment opens the sheet, fireEvent.click on the handle closes it and leaves focus on the handle", () => {
+// D5 (b): Comment opens the sheet, then a pointer click on the handle closes it, and the focus goes
+// back to Comment, as Escape gives it back to the control that opened the sheet.
+test("D5 (b): when Comment opens the sheet, a pointer click on the handle closes it and gives the focus back to Comment", () => {
   const restoreMatchMedia = compactMatchMedia();
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -753,12 +753,10 @@ test("D5 (b): when Comment opens the sheet, fireEvent.click on the handle closes
     expect(screen.getByTestId("margin-sheet")).toHaveAttribute("data-expanded", "true");
 
     const closeHandle = screen.getByRole("button", { name: "Close review panel (1 open ask)" });
-    // This Safari-style click moves no focus, so the handle must take focus from Comment itself on closing.
-    fireEvent.click(closeHandle);
+    // A Safari-style pointer click moves no focus, so the handle focuses itself before closing.
+    fireEvent.click(closeHandle, { detail: 1 });
     expect(screen.getByTestId("margin-sheet")).toHaveAttribute("data-expanded", "false");
-    expect(document.activeElement).toBe(
-      screen.getByRole("button", { name: "Open review panel (1 open ask)" })
-    );
+    expect(document.activeElement).toBe(comment);
   } finally {
     view.unmount();
     restoreMatchMedia();
