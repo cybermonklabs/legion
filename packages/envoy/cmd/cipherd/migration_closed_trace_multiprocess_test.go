@@ -17,23 +17,26 @@ import (
 
 // closedStatement is one statement of a builder's statement-level record (pgrelay), as the
 // closed-set judgments read it. Version names the closed file a build, cleanup or version record
-// belongs to; Granted is a mixed-key try's answer, nil when none came.
+// belongs to; UnnamedRecord is a version-table insert whose file the record cannot name; Granted is
+// a mixed-key try's answer, nil when none came.
 type closedStatement struct {
-	Conn       int       `json:"conn"`
-	PID        uint32    `json:"pid"`
-	SQL        string    `json:"sql"`
-	Start      time.Time `json:"start"`
-	End        time.Time `json:"end"`
-	Code       string    `json:"sqlstate,omitempty"`
-	Version    int       `json:"closed_version,omitempty"`
-	Change     bool      `json:"build_cleanup_or_version_record,omitempty"`
-	Build      bool      `json:"build,omitempty"`
-	Committed  bool      `json:"version_record_commit,omitempty"`
-	MixedTry   bool      `json:"try_8330002,omitempty"`
-	MixedHold  bool      `json:"blocking_lock_8330002,omitempty"`
-	Granted    *bool     `json:"granted,omitempty"`
-	Unlock     bool      `json:"unlock_8330002,omitempty"`
-	Recorded61 bool      `json:"read_0061_recorded,omitempty"`
+	Conn          int       `json:"conn"`
+	PID           uint32    `json:"pid"`
+	SQL           string    `json:"sql"`
+	Start         time.Time `json:"start"`
+	End           time.Time `json:"end"`
+	Code          string    `json:"sqlstate,omitempty"`
+	Version       int       `json:"closed_version,omitempty"`
+	Change        bool      `json:"build_cleanup_or_version_record,omitempty"`
+	Build         bool      `json:"build,omitempty"`
+	Committed     bool      `json:"version_record_commit,omitempty"`
+	UnnamedRecord bool      `json:"version_insert_file_unknown,omitempty"`
+	MixedTry      bool      `json:"try_8330002,omitempty"`
+	MixedHold     bool      `json:"blocking_lock_8330002,omitempty"`
+	MixedOther    bool      `json:"other_lock_8330002,omitempty"`
+	Granted       *bool     `json:"granted,omitempty"`
+	Unlock        bool      `json:"unlock_8330002,omitempty"`
+	Recorded61    bool      `json:"read_0061_recorded,omitempty"`
 }
 
 func (s closedStatement) refused() bool { return s.MixedTry && s.Granted != nil && !*s.Granted }
@@ -47,30 +50,43 @@ func closedStatements(r *pgrelay.Relay, indexes []closedIndex) []closedStatement
 
 // classifyClosedStatements reads a statement record connection by connection. A version-table
 // insert belongs to the closed file the connection last built or cleaned up, and its COMMIT is that
-// file's record; the version-table preparation that opens each transactional step, or a ROLLBACK,
-// ends that belonging. The predecessor sends its mixed-key try and unlock with the key bound as
-// $1, which the record does not keep: they are its only statements of that text.
+// file's record; after another concurrent file's build or cleanup it belongs to that file. Any
+// other version-table insert is an UnnamedRecord: the relay keeps no bound value, so its file is
+// unknown. The version-table preparation that opens each transactional step, or a ROLLBACK, ends
+// that belonging. The predecessor sends its mixed-key try and unlock with the key bound as $1,
+// which the record does not keep: they are its only statements of that text.
 func classifyClosedStatements(sent []pgrelay.Statement, indexes []closedIndex) []closedStatement {
 	var result []closedStatement
+	// built and recording hold a connection's closed version, or -1 for another concurrent file.
 	built, recording := map[int]int{}, map[int]int{}
 	for _, s := range sent {
 		q := strings.Join(strings.Fields(strings.ReplaceAll(strings.ToLower(s.SQL), `"`, "")), " ")
 		o := closedStatement{Conn: s.Conn, PID: s.PID, SQL: s.SQL, Start: s.Start, End: s.End, Code: s.Code}
 		build, cleanup := strings.Contains(q, "create index concurrently"), strings.Contains(q, "drop index concurrently")
-		for _, index := range indexes {
-			if (build || cleanup) && strings.Contains(q, index.index) {
-				o.Version, o.Change, o.Build = index.Version, true, build
-				built[s.Conn] = index.Version
+		if build || cleanup {
+			built[s.Conn] = -1
+			for _, index := range indexes {
+				if strings.Contains(q, index.index) {
+					o.Version, o.Change, o.Build = index.Version, true, build
+					built[s.Conn] = index.Version
+				}
 			}
 		}
+		versionInsert := strings.Contains(q, "insert into broker_schema_migrations") || strings.Contains(q, "insert into public.broker_schema_migrations")
 		switch {
 		case strings.Contains(q, "create table if not exists broker_schema_migrations"):
 			delete(built, s.Conn)
-		case strings.HasPrefix(q, "insert into broker_schema_migrations") && built[s.Conn] != 0:
-			o.Version, o.Change = built[s.Conn], true
+		case versionInsert && built[s.Conn] == 0:
+			o.UnnamedRecord = true
+		case versionInsert:
+			if built[s.Conn] > 0 {
+				o.Version, o.Change = built[s.Conn], true
+			}
 			recording[s.Conn] = built[s.Conn]
 		case q == "commit" && recording[s.Conn] != 0:
-			o.Version, o.Committed = recording[s.Conn], s.Code == ""
+			if recording[s.Conn] > 0 {
+				o.Version, o.Committed = recording[s.Conn], s.Code == ""
+			}
 			delete(recording, s.Conn)
 			delete(built, s.Conn)
 		case q == "rollback":
@@ -79,6 +95,7 @@ func classifyClosedStatements(sent []pgrelay.Statement, indexes []closedIndex) [
 		o.MixedTry = q == "select pg_try_advisory_lock(8330002)" || q == "select pg_try_advisory_lock($1)"
 		o.MixedHold = q == "select pg_advisory_lock(8330002)"
 		o.Unlock = q == "select pg_advisory_unlock(8330002)" || q == "select pg_advisory_unlock($1)"
+		o.MixedOther = !o.MixedTry && !o.MixedHold && strings.Contains(q, "advisory") && strings.Contains(q, "(8330002") && !strings.Contains(q, "unlock")
 		if o.MixedTry && s.Code == "" && !s.End.IsZero() && len(s.Heads) == 1 {
 			if value, ok := firstColumn(s.Heads[0]); ok && len(value) == 1 {
 				granted := value[0] == 't' || value[0] == 1
@@ -160,6 +177,18 @@ func closedChanges(statements []closedStatement, version int, from, until time.T
 	return n
 }
 
+// closedUnnamedRecords counts the version-table inserts of unknown file that start in
+// [from, until); a zero until has no end. Any of them can be a 0061 record.
+func closedUnnamedRecords(statements []closedStatement, from, until time.Time) int {
+	n := 0
+	for _, s := range statements {
+		if s.UnnamedRecord && !s.Start.Before(from) && (until.IsZero() || s.Start.Before(until)) {
+			n++
+		}
+	}
+	return n
+}
+
 // closedRefused counts refused tries that start at or after from and are answered by until.
 func closedRefused(statements []closedStatement, from, until time.Time) int {
 	n := 0
@@ -171,10 +200,23 @@ func closedRefused(statements []closedStatement, from, until time.Time) int {
 	return n
 }
 
+// closedMixedAttempts counts the statements that take or ask for 8330002, in any lock form.
 func closedMixedAttempts(statements []closedStatement) int {
 	n := 0
 	for _, s := range statements {
-		if s.mixedAttempt() {
+		if s.mixedAttempt() || s.MixedOther {
+			n++
+		}
+	}
+	return n
+}
+
+// closedVersionTableStatements counts the statements that name the version table: a boot's
+// record without one is no record of its migration run.
+func closedVersionTableStatements(statements []closedStatement) int {
+	n := 0
+	for _, s := range statements {
+		if strings.Contains(strings.ReplaceAll(strings.ToLower(s.SQL), `"`, ""), "broker_schema_migrations") {
 			n++
 		}
 	}
@@ -218,9 +260,11 @@ func closedRecheckCauses(explicit, boot []closedStatement, completed bool) (fail
 	_, _, record := closedBuildWindow(explicit, 61)
 	refused := closedRefused(boot, acquired, released)
 	during := closedChanges(boot, 61, acquired, released)
+	unnamed := closedUnnamedRecords(boot, acquired, released)
 	after := 0
 	if !record.IsZero() {
 		after = closedChanges(boot, 61, record, time.Time{})
+		unnamed += closedUnnamedRecords(boot, record, time.Time{})
 	}
 	if during > 0 {
 		failed = append(failed, "the head boot sends a 0061 build, cleanup or version statement while explicit migrate holds 8330002")
@@ -237,11 +281,15 @@ func closedRecheckCauses(explicit, boot []closedStatement, completed bool) (fail
 	if refused == 0 {
 		unknown = append(unknown, "the head boot's record shows no refused try of 8330002 while explicit migrate holds it")
 	}
+	if unnamed > 0 {
+		unknown = append(unknown, "the head boot sends a version-table insert of unknown file while explicit migrate holds 8330002 or after its 0061 record")
+	}
 	if !completed && len(failed) == 0 {
 		unknown = append(unknown, "the processes did not complete the observation")
 	}
 	return failed, unknown, map[string]any{"explicit_holds_8330002_from": acquired, "explicit_releases_8330002_at": released, "explicit_0061_record_at": record,
-		"boot_refused_tries_during_hold": refused, "boot_0061_statements_during_hold": during, "boot_0061_statements_after_record": after}
+		"boot_refused_tries_during_hold": refused, "boot_0061_statements_during_hold": during, "boot_0061_statements_after_record": after,
+		"boot_version_inserts_of_unknown_file": unnamed}
 }
 
 // closedExclusionCauses judges one start order of closed-set-builder-exclusion: the second
@@ -250,12 +298,16 @@ func closedRecheckCauses(explicit, boot []closedStatement, completed bool) (fail
 // after the first recorded it, or nil where that order does not read it.
 func closedExclusionCauses(first, second []closedStatement, completed bool, found *bool) (failed, unknown []string, summary map[string]any) {
 	start, end, record := closedBuildWindow(first, 61)
-	overlap := 0
+	overlap, unnamed := 0, 0
 	if !start.IsZero() {
 		overlap = closedChanges(second, 61, start, end)
+		unnamed = closedUnnamedRecords(second, start, end)
 	}
 	if overlap > 0 {
 		failed = append(failed, "a builder sends a 0061 build, cleanup or version statement while the other builder's 0061 build is active")
+	}
+	if unnamed > 0 {
+		unknown = append(unknown, "a builder sends a version-table insert of unknown file while the other builder's 0061 build is active")
 	}
 	if start.IsZero() || end.IsZero() {
 		unknown = append(unknown, "the first builder's record shows no complete 0061 build")
@@ -267,7 +319,8 @@ func closedExclusionCauses(first, second []closedStatement, completed bool, foun
 			unknown = append(unknown, "the second builder's record shows no read of the recorded 0061")
 		}
 	}
-	return failed, unknown, map[string]any{"first_0061_build_start": start, "first_0061_build_end": end, "first_0061_record": record, "second_0061_statements_during_build": overlap}
+	return failed, unknown, map[string]any{"first_0061_build_start": start, "first_0061_build_end": end, "first_0061_record": record, "second_0061_statements_during_build": overlap,
+		"second_version_inserts_of_unknown_file_during_build": unnamed}
 }
 
 func awaitClosedProgress(t *testing.T, db *pgx.Conn, exited <-chan struct{}, app, index string) closedSession {
@@ -353,6 +406,12 @@ func TestClosedStatementsReadEachBuildersOwnClosedSetWork(t *testing.T) {
 		{Conn: 1, SQL: `select version, name, checksum, applied_checksum from "broker_schema_migrations" order by version`, Start: tick(53), End: tick(54), Heads: row([]byte("61"))},
 		{Conn: 1, SQL: `drop index concurrently if exists "public"."oauth_access_tokens_signin"`, Start: tick(55), End: tick(56)},
 		{Conn: 3, SQL: "select pg_advisory_lock(8330002)", Start: tick(57)},
+		{Conn: 4, SQL: `insert into "public"."broker_schema_migrations" (version, name) values ($1::bigint, $2) on conflict do nothing`, Start: tick(58), End: tick(59)},
+		{Conn: 5, SQL: "create index concurrently if not exists maintenance_probe_index on maintenance_probe_source (id)", Start: tick(60), End: tick(61)},
+		{Conn: 5, SQL: `insert into "broker_schema_migrations" (version, name, checksum, applied_checksum) values ($1::bigint, $2, $3, $4)`, Start: tick(62), End: tick(63)},
+		{Conn: 5, SQL: "commit", Start: tick(64), End: tick(65)},
+		{Conn: 6, SQL: "select pg_advisory_xact_lock(8330002)", Start: tick(66), End: tick(67)},
+		{Conn: 6, SQL: "select pg_advisory_unlock(8330002)", Start: tick(68), End: tick(69)},
 	}
 	got := classifyClosedStatements(sent, indexes)
 	if !got[0].refused() || got[1].refused() || got[1].Granted == nil || !*got[1].Granted {
@@ -361,8 +420,20 @@ func TestClosedStatementsReadEachBuildersOwnClosedSetWork(t *testing.T) {
 	if !got[2].Build || got[2].Version != 61 || !got[3].Change || got[3].Version != 61 || !got[4].Committed || got[4].Version != 61 || !got[5].Unlock {
 		t.Errorf("the 0061 build, its version insert, its commit and the unlock are misread: %+v", got[2:6])
 	}
-	if got[7].Change || got[8].Committed {
-		t.Errorf("a transactional step's insert after the version-table preparation belongs to no closed file: %+v", got[7:9])
+	if got[7].Change || got[8].Committed || !got[7].UnnamedRecord || got[3].UnnamedRecord {
+		t.Errorf("a transactional step's insert after the version-table preparation belongs to no closed file and its file is unknown: %+v", got[7:9])
+	}
+	if !got[12].UnnamedRecord {
+		t.Errorf("a version-table insert on a connection that built nothing has a file the record cannot name: %+v", got[12])
+	}
+	if got[14].UnnamedRecord || got[14].Change || got[15].Committed || got[15].Version != 0 {
+		t.Errorf("a version insert after another concurrent file's build belongs to that file: %+v", got[14:16])
+	}
+	if !got[16].MixedOther || got[17].MixedOther || closedMixedAttempts(got[16:]) != 1 {
+		t.Errorf("a transaction-level lock of 8330002 is a take of that key, and its unlock is none: %+v", got[16:])
+	}
+	if closedVersionTableStatements(got[9:10]) != 1 || closedVersionTableStatements(got[10:12]) != 0 {
+		t.Errorf("a read of the version table is a version-table statement, and a cleanup or a lock is none")
 	}
 	if !got[9].Recorded61 || got[10].Version != 61 || !got[10].Change || got[10].Build {
 		t.Errorf("a read of the recorded 0061 and its cleanup are misread: %+v", got[9:11])
@@ -405,6 +476,8 @@ func TestClosedRecheckIsDecidedByTheBootsStatementRecord(t *testing.T) {
 		{"no refused try", explicit, nil, true, auditUnknown},
 		{"explicit releases before recording", []closedStatement{explicit[0], explicit[1], {Conn: 1, Unlock: true, Start: tick(101), End: tick(102)}, {Conn: 1, Version: 61, Committed: true, Start: tick(103), End: tick(104)}}, []closedStatement{wait}, true, auditFail},
 		{"process failure alone", explicit, []closedStatement{wait}, false, auditUnknown},
+		{"version insert of unknown file during the hold", explicit, []closedStatement{wait, {Conn: 2, UnnamedRecord: true, Start: tick(60)}}, true, auditUnknown},
+		{"version insert of unknown file after the record", explicit, []closedStatement{wait, {Conn: 2, UnnamedRecord: true, Start: tick(120)}}, true, auditUnknown},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			failed, unknown, _ := closedRecheckCauses(c.explicit, c.boot, c.done)
@@ -438,6 +511,8 @@ func TestClosedExclusionIsDecidedByTheSecondBuildersStatementRecord(t *testing.T
 		{"cleans up beside the first", []closedStatement{{Version: 61, Change: true, Start: tick(50)}}, true, &yes, auditFail},
 		{"builds after the first build", []closedStatement{{Version: 61, Change: true, Build: true, Start: tick(150)}}, true, &yes, auditPass},
 		{"process failure alone", nil, false, &yes, auditUnknown},
+		{"version insert of unknown file beside the first", []closedStatement{{UnnamedRecord: true, Start: tick(50)}}, true, &yes, auditUnknown},
+		{"version insert of unknown file after the first build", []closedStatement{{UnnamedRecord: true, Start: tick(150)}}, true, &yes, auditPass},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			failed, unknown, _ := closedExclusionCauses(first, c.second, c.done, c.found)

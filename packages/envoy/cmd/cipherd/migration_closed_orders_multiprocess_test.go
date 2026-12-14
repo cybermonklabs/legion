@@ -33,7 +33,9 @@ func readClosedHeldIndex(t *testing.T, db *pgx.Conn, index string) closedHeldInd
 // pending 0061, the first builder's 0061 build held by a writer on its table until the second has
 // tried 8330002 twice, waited on it, sent a 0061 statement of its own or exited. A second builder
 // that competes for 0061 is stopped before the writer goes, so the record already holds its
-// statement and no deadlock or rebuild follows from it. Each builder's statement-level record
+// statement. Its backend can outlive the process while it waits on a lock, since PostgreSQL does
+// not read the closed socket there, so a deadlock with the first builder stays possible; the
+// verdicts read only the records. Each builder's statement-level record
 // decides closed-set-builder-exclusion; in the boot-first order the samples through the hold also
 // judge closed-set-idle-retry.
 func runClosedBuilderOrder(t *testing.T, module, binary string, prior mixedPredecessor, bootFirst bool, e *auditEvidence, selected map[string]bool) auditStatus {
@@ -138,11 +140,13 @@ func runClosedBuilderOrder(t *testing.T, module, binary string, prior mixedPrede
 		}
 	}
 	changes := closedChanges(second, 61, start, holdEnd)
+	unnamed := closedUnnamedRecords(second, start, holdEnd)
 	if !oldRecord.IsZero() {
 		changes += closedChanges(second, 61, oldRecord, time.Time{})
+		unnamed += closedUnnamedRecords(second, oldRecord, time.Time{})
 	}
 	tableCorrect := held.Table == indexes[0].table && indexes[0].table == "oauth_access_tokens" && held.Invalid
-	failed, unknown := closedIdleCauses(refused, waiting, busy, changes, completed, tableCorrect, reached)
+	failed, unknown := closedIdleCauses(refused, waiting, busy, changes, unnamed, completed, tableCorrect, reached, !oldRecord.IsZero())
 	if held.OID != heldAtEnd.OID {
 		failed = append(failed, "the in-progress INVALID 0061 index was removed during the hold")
 	}
@@ -151,7 +155,8 @@ func runClosedBuilderOrder(t *testing.T, module, binary string, prior mixedPrede
 		unknown = append(unknown, "no progress row of the predecessor's held 0061 build")
 	}
 	observed["idle_retry"] = map[string]any{"refused_tries_during_hold": refused, "waiting_8330002_samples": waiting, "busy_between_tries_samples": busy,
-		"explicit_blocked_by_predecessor_samples": blocked, "explicit_0061_statements_during_hold_or_after_old_record": changes, "old_0061_record": oldRecord,
+		"explicit_blocked_by_predecessor_samples": blocked, "explicit_0061_statements_during_hold_or_after_old_record": changes,
+		"explicit_version_inserts_of_unknown_file_during_hold_or_after_old_record": unnamed, "old_0061_record": oldRecord,
 		"held_0061_indexes_oauth_access_tokens": tableCorrect, "predecessor_holds_no_lock_the_transactional_prefix_needs": reached, "max_gap_ms": closedMaxGap(samples, start, holdEnd)}
 	judgeObservation(e, "closed-set-idle-retry", order, "through the predecessor's database-held 0061 build, sampled at most every 100 ms, explicit migrate records refused idle tries of 8330002, never an ungranted 8330002, no open statement or transaction between tries and no 0061 build or cleanup of the in-progress INVALID index; after the predecessor records 0061 explicit builds nothing for it", failed, unknown, observed)
 	return exclusion

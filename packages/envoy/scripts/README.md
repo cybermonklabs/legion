@@ -530,20 +530,21 @@ Each of those requests runs under that bound, and a failed request is a recorded
 A monitor that stopped while the statement still ran leaves `old-boot-lock-observations` UNKNOWN.
 While the concurrent statement runs, a sample with the builder's granted key `8330001` or the old boot waiting on it fails, as do a change of `pg_stat_database.deadlocks`, a reported `40P01`, and a `55P03` other than a retried version-table step that later succeeds.
 A gap above 100 ms, a failed sample query or no sample of the concurrent statement makes both race properties UNKNOWN, even beside such a failure, so that run never catches a control.
-The closed-set boot holds a database writer on each of `0061` and `0062`, as the explicit-runner hold does, and observes each build after its `pg_stat_progress_create_index` row appears.
+The closed-set boot holds a database writer on each of `0061` and `0062`, as the explicit-runner hold does, and keeps it until a monitor sample reads the build with its `pg_stat_progress_create_index` row.
 Its `pg_locks`/`pg_stat_activity` monitor samples every 20 ms through the first sample after health 200; a gap above 100 ms or no active build sample makes `closed-set-boot-lock` UNKNOWN.
 During each build or cleanup the backend must hold granted `8330002` and no granted `8330001`.
-`closed-set-boot-release` checks every boot backend after the last version record's 100 ms grace, and the first post-health sample without that grace, then captures every statement of another boot on the fully recorded database and requires no try of `8330002`.
+`closed-set-boot-release` checks every boot backend after the last version record's 100 ms grace, and the first post-health sample without that grace, then captures every statement of another boot on the fully recorded database; that record must hold a version-table statement and no advisory-lock statement on `8330002` in any form.
 The separate `closed-set-recheck` run starts a head boot after explicit migrate's held `0061` build has a progress row.
 The boot's statement record must show a refused try during the hold, no `0061` build, cleanup or version statement while the key is held, and none after explicit migrate records `0061`.
 Explicit migrate's record must precede its unlock.
+A version-table insert on a connection that built no file just before it has a file the record cannot name; one inside a recheck, exclusion or idle-retry window makes that property UNKNOWN.
 `closed-set-builder-exclusion` runs both start orders against the predecessor.
 Each first builder's `0061` build is held database-side; the second starts after its progress row.
 Both builders' complete statement records, not samples or final index state, decide exclusion.
-In the boot-first order, `closed-set-idle-retry` requires a refused explicit try, no sampled ungranted `8330002`, no open statement or transaction between tries, no cleanup of the in-progress INVALID index and no `0061` build after the boot's record.
+In the boot-first order, `closed-set-idle-retry` requires a refused explicit try, no sampled ungranted `8330002`, no open statement or transaction between tries, no cleanup of the in-progress INVALID index and no `0061` build after the boot's record; with no committed `0061` record of the boot, it is UNKNOWN.
 It records that `0061` indexes `oauth_access_tokens` and that the old build permits the explicit transactional prefix to reach its mixed-key acquisition; either missing fact makes it UNKNOWN.
 The statement records reuse `ciphertest/pgrelay`, including prepared and short statements and the PostgreSQL result of each try, without recording Bind parameter values.
-`runner-lock-order` samples both Runner B starts of the two-runner scenario and requires no granted or waiting `8330002` while B retries the migration-runner class.
+`runner-lock-order` samples both Runner B starts of the two-runner scenario and requires no granted or waiting `8330002` on any session of B's application while B retries the migration-runner class.
 Runner A's held build is the timestamped fixture, not a closed-set file.
 Separate controls remove each builder's mixed-key hold, bypass recheck, retain the boot's key, block on the mixed key, retain it during the long unrelated build, or take it before the runner class; only the corresponding sampled or statement-recorded cause catches each control.
 It also checks work-pool capacity and authentication, idle context-aware runner retries, exclusion and uncertain-unlock backend disposal.
