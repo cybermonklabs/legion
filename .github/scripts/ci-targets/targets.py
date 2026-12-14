@@ -40,7 +40,7 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      leg job selects nothing here).
   4. The partition of each class across its job's legs, which decides only where a test runs,
      never whether: with .github/ci/test-times.json, longest-processing-time packing over each
-     test's pack_s; a test without a row runs, packed at the nearest-rank 90th percentile of the
+     test's uncached_seconds; a test without a row runs, packed at the nearest-rank 90th percentile of the
      job's selected measurements (or of all rows, or at 60 seconds if there are no measurements).
      A notice names every estimated test. Without the table, sorted labels are dealt to the legs in
      turn.
@@ -61,21 +61,8 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
   leg's timeout-minutes.
 
 slow
-  Checks the tag slow against the table's rows. A row's `slow` is true or false (absent is false): a test
-  tagged slow whose row is not slow, and a slow row whose test lacks the tag, each refuse by name;
-  a slow row whose test is gone only warns, since the change that deletes a test need not rewrite
-  the table.
-  A test measured above 600 seconds at its pull-request p90 runs in the merge group, not on pull
-  requests: a row of placement pull_request whose pr_p90_s is above 600 must be slow, and one that
-  is not refuses by name. A row may become slow at any time from those readings, and its slow names
-  no issue and does not expire. A slow row keeps the evidence it was read from while its test ran on
-  pull requests: a pr_p90_s above 600 seconds, the runs it was read from (pr_runs) and its number of
-  samples (pr_samples). Placement pull_request reads them from the test's own pull-request runs;
-  placement pre-cut, a test with no such run, also needs every owner of its work to have been kept
-  off pull requests before the cut (each owner's `held` is true), and carries those owners' reading
-  from before then. The tag merge-group-placement rests on no reading: such a test needs no slow
-  row, and a test tagged both slow and merge-group-placement refuses. Without the table no test may
-  carry slow.
+  Checks that no test carries both slow and merge-group-placement. Both are placement tags
+  declared on test targets; neither is inferred from the timing table.
 
 Run from the repository's root. BAZEL names the Bazel command (default: bazel). select reads
 GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA, GITHUB_EVENT_NAME and GITHUB_REF from the
@@ -122,8 +109,6 @@ DEFAULT_MINUTES = 360
 MAX_MINUTES = 360
 # A family's setup, before the table measures it: checkout, restores, installs and setup-bazel.
 DEFAULT_SETUP_MINUTES = 15
-# The pull-request 90th percentile above which a test is slow: it runs in the merge group, not on pull requests.
-SLOW_P90_SECONDS = 600
 # How many wrappers deep a test's data is followed for bun_checkout and playwright.
 DATA_DEPTH = 4
 
@@ -318,7 +303,7 @@ def pack(labels, legs, table, job):
     rows = table["targets"]
 
     def measured(label):
-        seconds = (rows.get(label) or {}).get("pack_s")
+        seconds = (rows.get(label) or {}).get("uncached_seconds")
         return seconds if is_seconds(seconds) else None
 
     times = {label: measured(label) for label in labels}
@@ -494,63 +479,15 @@ def is_seconds(value):
     return not isinstance(value, bool) and isinstance(value, (int, float))
 
 
-def row_slow(label, row):
-    """The row's `slow`. A row of placement pull_request read above 600 seconds must be slow, since
-    such a test runs in the merge group. A slow row must carry the pull-request p90 it was read at,
-    above 600 seconds, with the runs it was read from and its number of samples: a slow test runs on
-    no pull request and so gets no later sample, and the row keeps that evidence. A pre-cut row's
-    reading is that of its work's owners before the cut, every one of which must have been kept off
-    pull requests then."""
-    slow = row.get("slow", False)
-    if not isinstance(slow, bool):
-        raise Refusal(f"{TIMES}'s row {label} says slow is {slow!r}, neither true nor false")
-    placement = row.get("placement")
-    p90, runs, samples = row.get("pr_p90_s"), row.get("pr_runs"), row.get("pr_samples")
-    if not slow:
-        if placement == "pull_request" and is_seconds(p90) and p90 > SLOW_P90_SECONDS:
-            raise Refusal(f"{TIMES}'s row {label} reads a pull-request p90 of {p90} s, above {SLOW_P90_SECONDS}, and "
-                          f"is not slow: a test measured above {SLOW_P90_SECONDS} s on pull-request runs runs in the "
-                          f"merge group, so its row's slow is true and the test carries the tag slow")
-        return False
-    if placement == "pre-cut":
-        owners = row.get("owners")
-        if not isinstance(owners, list) or not owners:
-            raise Refusal(f"{TIMES}'s row {label} is slow with placement pre-cut, and names no owner")
-        if not all(isinstance(owner, dict) and owner.get("held") is True for owner in owners):
-            raise Refusal(f"{TIMES}'s row {label} is slow with placement pre-cut, but not every owner of its work "
-                          f"was kept off pull requests before the cut")
-    elif placement != "pull_request":
-        raise Refusal(f"{TIMES}'s row {label} is slow with placement {placement!r}, neither pull_request nor pre-cut")
-    if (not is_seconds(p90) or not isinstance(runs, list) or not runs
-            or isinstance(samples, bool) or not isinstance(samples, int) or samples < 1):
-        raise Refusal(f"{TIMES}'s row {label} is slow with placement {placement}, and names no pr_p90_s, no pr_runs or "
-                      f"no pr_samples it was read from on pull requests")
-    if p90 <= SLOW_P90_SECONDS:
-        raise Refusal(f"{TIMES}'s row {label} is slow, but its pull-request p90, {p90} s, is not "
-                      f"above {SLOW_P90_SECONDS}")
-    return True
-
-
 def check_slow(_args):
-    table = read_table()
-    slow = set() if table is None else {label for label, row in table["targets"].items() if row_slow(label, row)}
     rules = query_xml('attr(tags, "\\bslow\\b", tests(//...))')
     tagged = {label for label, rule in rules.items() if "slow" in rule["tags"]}
     faults = [f"{label} is tagged slow and merge-group-placement: a test takes one of the two placements"
               for label in sorted(tagged) if "merge-group-placement" in rules[label]["tags"]]
-    faults += [f"{label} is tagged slow, and {TIMES} records no slow row for it" +
-               ("" if table is not None else f" (there is no {TIMES}, so no test may carry it)")
-               for label in sorted(tagged - slow)]
-    untagged = slow - tagged
-    gone = untagged - set(population(None)) if untagged else set()
-    for label in sorted(gone):
-        print(f"::warning::{TIMES}'s row {label} is slow, and no such test exists: the next table drops it",
-              file=sys.stderr)
-    faults += [f"{TIMES}'s row {label} is slow, and the test lacks the tag" for label in sorted(untagged - gone)]
     if faults:
         raise Refusal("; ".join(faults))
-    print(f"slow: {len(tagged)} tests carry the tag, one for each slow row of {TIMES} whose test exists"
-          if table is not None else f"slow: no test carries the tag, and there is no {TIMES}", file=sys.stderr)
+    print(f"slow: {len(tagged)} tests carry the tag; placement comes from the graph, not the timing table",
+          file=sys.stderr)
 
 
 def main(argv):

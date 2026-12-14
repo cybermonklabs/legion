@@ -14,12 +14,8 @@
 # release-comparison test outside x86_64, a browser test with no identity or two, a test the times
 # table lacks), the bootstrap's dealt partition and the table's packed one, each leg's flags and
 # daily list, the time limits, and the manifest and part files every leg validates.
-# slow: the tag checked against the table's slow rows both ways, with and without the table; a slow
-# row without the evidence it was read from on pull requests refuses (a pull-request p90 above 600 s
-# with its runs and its samples, on a pre-cut row as on a pull-request one); a pull_request row read
-# above 600 s that is not slow refuses, while one read at 600 s or less, and a pre-cut row whose
-# owners' reading is above 600 s, need not be slow; and merge-group-placement needs no row and
-# refuses beside slow.
+# slow: placement comes from the target's tags, not the timing table. A test cannot carry both
+# slow and merge-group-placement.
 # impacted: bazel-diff's invocation over a worktree of the base, the worktree removed after, and
 # the whole graph where the two commits name different Bazel versions.
 set -euo pipefail
@@ -517,22 +513,15 @@ class Partition(unittest.TestCase):
         for leg in legs.values():
             self.assertEqual(leg["predicted_test_seconds"], 60 * len(leg["labels"]))
 
-    # The reading a slow pre-cut row carries: its work's owners' pull-request p90 from before the
-    # cut, with the runs and the number of samples it was read from.
-    PRE_CUT_READING = {"pr_p90_s": 823, "pr_runs": ["46000000001", "46000000002"], "pr_samples": 3}
-
     def table(self, **overrides):
-        rows = {label: {"pack_s": 10, "placement": "pre-cut", "owners": [{"held": False}], "slow": False}
-                for label in EVERYTHING}
-        rows["//a:slow_test"].update(owners=[{"held": True}], slow=True, **self.PRE_CUT_READING)
-        rows["//x:x86_slow_test"].update(owners=[{"held": True}], slow=True, **self.PRE_CUT_READING)
+        rows = {label: {"uncached_seconds": 10} for label in EVERYTHING}
         rows.update(overrides)
         return {"targets": rows, "limits": {"test-arm64": {"ordinary_minutes": 40, "pair_minutes": 70, "setup_minutes": 10}}}
 
     def test_packed_partition_is_longest_processing_time_first(self):
-        table = self.table(**{"//a:api_test": {"pack_s": 500}, "//a:arm2_test": {"pack_s": 300},
-                              "//a:arm_test": {"pack_s": 250}, "//b:wrapped_test": {"pack_s": 100},
-                              "//.github/scripts:disk_watch_test": {"pack_s": 90}, "//a:slow_test": {"pack_s": 60}})
+        table = self.table(**{"//a:api_test": {"uncached_seconds": 500}, "//a:arm2_test": {"uncached_seconds": 300},
+                              "//a:arm_test": {"uncached_seconds": 250}, "//b:wrapped_test": {"uncached_seconds": 100},
+                              "//.github/scripts:disk_watch_test": {"uncached_seconds": 90}, "//a:slow_test": {"uncached_seconds": 60}})
         graph = Graph(table=table)
         self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main").returncode, 0, graph.stderr)
         legs = graph.selection()["legs"]["test-arm64"]
@@ -544,10 +533,10 @@ class Partition(unittest.TestCase):
 
     def test_a_new_test_with_no_row_is_packed_at_its_jobs_p90(self):
         # //a:arm2_test is a test a change adds: the table holds no row for it. It runs, packed at
-        # the nearest-rank 90th percentile of the pack_s of its job's tests that have rows.
-        table = self.table(**{"//a:api_test": {"pack_s": 500}, "//a:arm_test": {"pack_s": 250},
-                              "//b:wrapped_test": {"pack_s": 100}, "//.github/scripts:disk_watch_test": {"pack_s": 90},
-                              "//a:slow_test": {"pack_s": 60}})
+        # the nearest-rank 90th percentile of the measured times of its job's tests that have rows.
+        table = self.table(**{"//a:api_test": {"uncached_seconds": 500}, "//a:arm_test": {"uncached_seconds": 250},
+                              "//b:wrapped_test": {"uncached_seconds": 100}, "//.github/scripts:disk_watch_test": {"uncached_seconds": 90},
+                              "//a:slow_test": {"uncached_seconds": 60}})
         del table["targets"]["//a:arm2_test"]
         graph = Graph(table=table)
         self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main").returncode, 0, graph.stderr)
@@ -560,8 +549,8 @@ class Partition(unittest.TestCase):
                       "500 s, the 90th percentile of the job's rows this run: //a:arm2_test", graph.stderr)
 
     def test_a_job_with_no_rows_packs_its_new_tests_at_the_tables_p90(self):
-        # Every x86_64 test lacks a row: they pack at the p90 of the whole table's pack_s, and run.
-        table = self.table(**{"//a:api_test": {"pack_s": 500}})
+        # Every x86_64 test lacks a row: they pack at the p90 of the whole table's measurements, and run.
+        table = self.table(**{"//a:api_test": {"uncached_seconds": 500}})
         for label in X86:
             del table["targets"][label]
         del table["targets"]["//x:x86_slow_test"]
@@ -579,15 +568,15 @@ class Partition(unittest.TestCase):
         self.assertIn("default estimate", graph.stderr)
 
     def test_each_leg_records_its_estimated_test_work(self):
-        table = self.table(**{"//a:api_test": {"pack_s": 500}})
+        table = self.table(**{"//a:api_test": {"uncached_seconds": 500}})
         graph = Graph(table=table)
         self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main").returncode, 0, graph.stderr)
         for leg in graph.selection()["legs"]["test-arm64"].values():
             self.assertEqual(leg["predicted_test_seconds"],
-                             sum(table["targets"][label]["pack_s"] for label in leg["labels"]))
+                             sum(table["targets"][label]["uncached_seconds"] for label in leg["labels"]))
 
     def test_a_row_whose_test_is_gone_is_ignored(self):
-        table = self.table(**{"//gone:deleted_test": {"pack_s": 900, "placement": "pre-cut", "owners": [], "slow": False}})
+        table = self.table(**{"//gone:deleted_test": {"uncached_seconds": 900}})
         graph = Graph(table=table)
         self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main").returncode, 0, graph.stderr)
         self.assertNotIn("//gone:deleted_test", json.dumps(graph.selection()))
@@ -650,130 +639,33 @@ class Legs(unittest.TestCase):
 
 
 class Slow(unittest.TestCase):
-    NO_ROW = "is tagged slow, and .github/ci/test-times.json records no slow row for it"
-    MEASURED = {"pack_s": 1, "placement": "pull_request", "pr_runs": ["46000000007"], "pr_samples": 1}
-
     def slow(self, table=None, graph=None):
         result = Graph(graph, table=table)
         status = result.run(["slow"]).returncode
         return status, result.stderr
 
-    def assertRefused(self, table, text, graph=None):
-        status, stderr = self.slow(table, graph)
-        self.assertEqual(status, 1, stderr)
-        self.assertIn(text, stderr)
-
-    def test_no_table_allows_no_slow_tag(self):
-        # Without slow, the graph passes: merge-group-placement needs no table.
-        plain = {label: rule for label, rule in GRAPH.items() if "slow" not in rule.get("tags", [])}
-        self.assertEqual(self.slow(graph=plain)[0], 0)
-        status, stderr = self.slow()
-        self.assertEqual(status, 1)
-        self.assertIn("//a:slow_test " + self.NO_ROW, stderr)
-        self.assertIn("so no test may carry it", stderr)
-
-    def test_a_slow_row_and_its_tag_pass(self):
-        # Two pre-cut rows, every owner of their work kept off pull requests, each read at 823 s.
-        status, stderr = self.slow(Partition().table())
+    def test_existing_slow_tags_do_not_require_timing_rows(self):
+        status, stderr = self.slow(table={"targets": {}})
         self.assertEqual(status, 0, stderr)
-        self.assertIn("2 tests carry the tag, one for each slow row", stderr)
-        # A pull_request row, read above 600 s from the runs it names.
-        slow = Partition().table(**{"//a:slow_test": {**self.MEASURED, "pr_p90_s": 601, "slow": True}})
-        self.assertEqual(self.slow(slow)[0], 0)
+        self.assertIn("2 tests carry the tag", stderr)
+        self.assertEqual(self.slow()[0], 0)
 
-    def test_a_pre_cut_row_read_above_600_s_passes(self):
-        slow = Partition().table(**{"//a:slow_test": {"pack_s": 1, "placement": "pre-cut", "owners": [{"held": True}],
-                                                       "pr_p90_s": 601, "pr_runs": ["46000000007"], "pr_samples": 1,
-                                                       "slow": True}})
-        status, stderr = self.slow(slow)
-        self.assertEqual(status, 0, stderr)
+    def test_the_table_does_not_create_or_remove_placement(self):
+        table = {"targets": {"//a:arm_test": {"uncached_seconds": 900}, "//a:slow_test": {"uncached_seconds": 1}}}
+        graph = Graph(table=table)
+        self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test", "//a:slow_test"]).returncode, 0,
+                         graph.stderr)
+        selected = {label for leg in graph.selection()["legs"]["test-arm64"].values() for label in leg["labels"]}
+        self.assertIn("//a:arm_test", selected)
+        self.assertNotIn("//a:slow_test", selected)
+        self.assertEqual(self.slow(table)[0], 0)
 
-    def test_a_tag_without_a_slow_row_refuses(self):
-        # The evidence alone does not make the row slow: absent is false.
-        for row in ({"slow": False}, {}):
-            table = Partition().table(**{"//a:slow_test": {"pack_s": 1, "placement": "pre-cut",
-                                                            "owners": [{"held": True}], **row}})
-            self.assertRefused(table, "//a:slow_test " + self.NO_ROW)
-
-    def test_a_slow_row_without_its_tag_refuses(self):
-        table = Partition().table(**{"//a:arm_test": {**self.MEASURED, "pr_p90_s": 900, "slow": True}})
-        self.assertRefused(table, ".github/ci/test-times.json's row //a:arm_test is slow, and the test lacks the tag")
-
-    def test_a_slow_row_whose_test_is_gone_warns(self):
-        table = Partition().table(**{"//gone:deleted_test": {**self.MEASURED, "pr_p90_s": 900, "slow": True}})
-        status, stderr = self.slow(table)
-        self.assertEqual(status, 0, stderr)
-        self.assertIn("::warning::.github/ci/test-times.json's row //gone:deleted_test is slow, and no such test "
-                      "exists: the next table drops it", stderr)
-
-    def test_a_slow_row_without_its_evidence_refuses(self):
-        row = ".github/ci/test-times.json's row //a:slow_test "
-        unread = "and names no pr_p90_s, no pr_runs or no pr_samples it was read from on pull requests"
-        pre_cut = {"placement": "pre-cut", "owners": [{"held": True}]}
-        for fields, text in (
-                ({"placement": "pull_request", "pr_p90_s": 600, "pr_runs": ["7"], "pr_samples": 1},
-                 "is slow, but its pull-request p90, 600 s, is not above 600"),
-                ({"placement": "pull_request", "pr_runs": ["7"], "pr_samples": 1},
-                 "is slow with placement pull_request, " + unread),
-                ({"placement": "pull_request", "pr_p90_s": 900, "pr_runs": [], "pr_samples": 1},
-                 "is slow with placement pull_request, " + unread),
-                ({"placement": "pull_request", "pr_p90_s": 900, "pr_runs": ["7"]},
-                 "is slow with placement pull_request, " + unread),
-                # A slow pre-cut row carries its owners' reading from before the cut too.
-                (pre_cut, "is slow with placement pre-cut, " + unread),
-                ({**pre_cut, "pr_runs": ["7"], "pr_samples": 1}, "is slow with placement pre-cut, " + unread),
-                ({**pre_cut, "pr_p90_s": 600, "pr_runs": ["7"], "pr_samples": 1},
-                 "is slow, but its pull-request p90, 600 s, is not above 600"),
-                ({**pre_cut, "pr_p90_s": 601, "pr_samples": 1}, "is slow with placement pre-cut, " + unread),
-                ({**pre_cut, "pr_p90_s": 601, "pr_runs": ["7"], "pr_samples": 0},
-                 "is slow with placement pre-cut, " + unread),
-                ({"placement": "pre-cut", "owners": [{"held": True}, {"held": False}], **Partition.PRE_CUT_READING},
-                 "is slow with placement pre-cut, but not every owner of its work was kept off pull requests"),
-                ({"placement": "pre-cut", "owners": [], **Partition.PRE_CUT_READING},
-                 "is slow with placement pre-cut, and names no owner"),
-                ({"placement": "later"}, "is slow with placement 'later', neither pull_request nor pre-cut")):
-            table = Partition().table(**{"//a:slow_test": {"pack_s": 1, "slow": True, **fields}})
-            self.assertRefused(table, row + text)
-        table = Partition().table(**{"//a:slow_test": {"pack_s": 1, "placement": "pre-cut", "owners": [{"held": True}],
-                                                        "slow": "yes"}})
-        self.assertRefused(table, row + "says slow is 'yes', neither true nor false")
-
-    def test_a_test_measured_above_600_s_on_pull_requests_must_be_slow(self):
-        # R4: a test whose pull-request p90 is above 600 s runs in the merge group. Its row refuses
-        # until it is slow, whenever the reading came, and the refusal names the reading.
-        for row in ({"slow": False}, {}):
-            table = Partition().table(**{"//a:arm_test": {**self.MEASURED, "pr_p90_s": 900, **row}})
-            self.assertRefused(table, ".github/ci/test-times.json's row //a:arm_test reads a pull-request p90 of 900 s, "
-                                      "above 600, and is not slow")
-        # The same row slow, with its tag, passes: a row may become slow at any time from its readings.
-        tagged = dict(GRAPH)
-        tagged["//a:arm_test"] = {"kind": "go_test", "tags": ["slow"]}
-        table = Partition().table(**{"//a:arm_test": {**self.MEASURED, "pr_p90_s": 900, "slow": True}})
-        status, stderr = self.slow(table, tagged)
-        self.assertEqual(status, 0, stderr)
-
-    def test_a_row_read_at_600_s_or_less_and_a_pre_cut_reading_need_not_be_slow(self):
-        # A pull_request row read at 600 s runs on pull requests.
-        table = Partition().table(**{"//a:arm_test": {**self.MEASURED, "pr_p90_s": 600, "slow": False}})
-        status, stderr = self.slow(table)
-        self.assertEqual(status, 0, stderr)
-        # A pre-cut row's reading is its owners' before the cut, not the test's own on pull requests.
-        table = Partition().table(**{"//a:arm_test": {"pack_s": 1, "placement": "pre-cut", "owners": [{"held": True}],
-                                                       **Partition.PRE_CUT_READING, "slow": False}})
-        status, stderr = self.slow(table)
-        self.assertEqual(status, 0, stderr)
-
-    def test_merge_group_placement_needs_no_row(self):
-        # The slow check needs no row of a placed test: it reads only the slow rows and the slow tags.
-        table = Partition().table()
-        for label in PLACED:
-            del table["targets"][label]
-        status, stderr = self.slow(table)
-        self.assertEqual(status, 0, stderr)
-        # A slow test is not placed too.
+    def test_slow_and_merge_group_placement_cannot_both_be_set(self):
         both = dict(GRAPH)
         both["//x:x86_slow_test"] = {"kind": "go_test", "tags": ["x86_64", "merge-group-placement", "slow"]}
-        self.assertRefused(Partition().table(), "//x:x86_slow_test is tagged slow and merge-group-placement", both)
+        status, stderr = self.slow(graph=both)
+        self.assertEqual(status, 1, stderr)
+        self.assertIn("//x:x86_slow_test is tagged slow and merge-group-placement", stderr)
 
 
 class Impacted(unittest.TestCase):

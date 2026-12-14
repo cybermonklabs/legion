@@ -10,7 +10,6 @@ go_library(
     name = "test-times_lib",
     srcs = [
         "main.go",
-        "placement.go",
         "runs.go",
         "table.go",
     ],
@@ -18,7 +17,6 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//tools/bazelci/bep",
-        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
 

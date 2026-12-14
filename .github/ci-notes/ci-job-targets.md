@@ -65,7 +65,7 @@ Bazel's test cache still decides whether a selected test executes.
 
 Tags choose machine classes: `browser` first, then `x86_64` without `browser`, otherwise arm64.
 Class selection precedes partitioning, which changes where a test runs, never whether it runs.
-With `.github/ci/test-times.json`, longest-processing-time packing uses each test's `pack_s`.
+With `.github/ci/test-times.json`, longest-processing-time packing uses each test's `uncached_seconds`, the measured sum of its uncached test-attempt times.
 A selected test with no row still runs: its estimate is the selected job's nearest-rank 90th percentile, or the whole table's where the job has no measured test, or 60 seconds where the table has no measurements.
 The `targets` job names every such test in a notice.
 Without the table, sorted labels are dealt to the fixed legs in turn, each estimated at 60 seconds and named in a notice.
@@ -81,25 +81,13 @@ A measured family limit includes setup, and a longer target deadline plus setup 
 
 ## Slow tests and placements
 
-Pull requests run the fast checks and merge groups run the slow ones.
-A test whose pull-request 90th percentile is above 600 seconds is `slow`: it runs in merge groups, not on pull requests.
-That is its placement, not a stopgap: `slow` names no fix issue and does not expire.
-Its table row must carry `slow: true` with the readings it was measured at while it still ran on pull requests: a `pr_p90_s` above 600 seconds, the source `pr_runs` and `pr_samples`, which the row keeps as evidence.
-`.github/scripts/ci-targets/targets.py#check_slow` refuses a `slow` tag whose row is not slow, a slow row whose test lacks the tag, a slow row missing that evidence, and a `pull_request` row read above 600 seconds that is not slow.
+The graph's `slow` tag keeps a test out of pull requests; merge groups and the daily run still request it.
+The tag is declared on the test target, not generated from the timing table.
+A single uncached measurement gives no pull-request percentile and does not change a test's placement.
+The selector refuses a target tagged both `slow` and `merge-group-placement`.
 
-A row may become slow at any time from its pull-request readings: the change that marks it adds the tag and sets the row's `slow` together.
-`bazel run //tools/bazelci/cmd/test-times -- table` marks every `pull_request` row read above 600 seconds slow, in the first table and in every later one, and keeps each slow row of the table it follows with its readings, since a slow test runs on no pull request and gets no new sample.
-Making a slow test fast moves it back: that change brings readings at or under 600 seconds, sets the row's `slow` to false and removes the tag together.
-A `pre-cut` row has no pull-request readings of its own: its `pr_p90_s` is its work's owners' reading from before the cut.
-It is slow only when every prior owner was kept off pull requests at a qualifying reading and the target's own uncached `pack_s` exceeds 600 seconds.
-Before the first table, no test may carry `slow`; reached tests run on the draft and supply measurements.
-A pull-request sample must come from a completed success or failure leg in the current job form, not a cancellation, timeout or skipped job.
-
-`merge-group-placement` is not a measured slow placement and needs no table row evidence.
-It preserves the placement of the two-build work and the worker image build.
-The real-cluster sandbox rigs that need a head-built image also keep their merge-group and daily placement.
-Nine targets have that placement; `slow` and `merge-group-placement` together are refused.
-The worker image is not a pull-request build; other image targets keep their own graph reach and any slow rows.
+The `merge-group-placement` tag keeps the two-build work, the worker image build, and the real-cluster sandbox rigs that need a head-built image on the merge group and daily run rather than on pull requests.
+Other image targets keep their own graph reach and any `slow` tag on their targets.
 
 `graph-audit` marks a graph audit that `.github/scripts/graph-checks.sh` runs itself; no route puts it in a test population, so no leg's part holds one.
 The repository-cache fill still fetches it, and no target carries it yet.
