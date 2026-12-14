@@ -609,7 +609,8 @@ test("the controls are toggles with an address each, one line at every width, an
     // focus onto its tab-stop row once that row is drawn, after the view's reads have answered,
     // and while nothing holds the focus it takes it again (`ViewStage`, `slots/stage.tsx`), so a
     // row that left the focus for the page before then would have the view take it back: each
-    // chord's view takes the focus first (`expectViewTookFocus`).
+    // chord's view that draws a row takes the focus first (`expectViewTookFocus`). Plan and
+    // Decisions draw none for this seed (`SEEDED_COUNTS`), so nothing takes the focus there.
     for (const [second, view] of [
       ["s", "spec"],
       ["k", "verification"],
@@ -624,7 +625,7 @@ test("the controls are toggles with an address each, one line at every width, an
         addressOf(key, view)
       );
       await expect(presetToggle(page, view)).toHaveAttribute("aria-pressed", "true");
-      await expectViewTookFocus(page);
+      if (view === "conversation" || SEEDED_COUNTS[view] > 0) await expectViewTookFocus(page);
     }
     // A chord on the view that is on turns it off: `t s` twice comes back to Conversation.
     await focusThePage(page);
