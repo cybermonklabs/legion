@@ -227,14 +227,17 @@ func NewRestart(at core.Time) Event {
 type EffectKind string
 
 const (
-	EffectOweTask  EffectKind = "owe_task"
-	EffectOweEntry EffectKind = "owe_entry"
-	EffectStop     EffectKind = "stop"
-	EffectNotice   EffectKind = "notice"
-	EffectRefuse   EffectKind = "refuse"
-	EffectOpen     EffectKind = "open"
-	EffectClose    EffectKind = "close"
-	EffectMoot     EffectKind = "moot"
+	EffectOweTask    EffectKind = "owe_task"
+	EffectOweEntry   EffectKind = "owe_entry"
+	EffectStop       EffectKind = "stop"
+	EffectNotice     EffectKind = "notice"
+	EffectRefuse     EffectKind = "refuse"
+	EffectOpen       EffectKind = "open"
+	EffectClose      EffectKind = "close"
+	EffectMoot       EffectKind = "moot"
+	EffectEndStep    EffectKind = "end_step"
+	EffectReportStep EffectKind = "report_step"
+	EffectRateRetro  EffectKind = "rate_retro"
 )
 
 type Effect struct {
@@ -246,6 +249,33 @@ type Effect struct {
 	Open   core.Open
 	Close  core.Close
 	Moot   core.Moot
+	Step   StepRecord
+}
+
+// The results a move ends a run with.
+const (
+	ResultPassed = "passed"
+	ResultFailed = "failed"
+)
+
+// StepRecord is a write to the Dispatch step record of one run, named by its Task, Place, Role,
+// Claim and Entry. end_step carries the Result of the move that ended the run, the place the work
+// returns to (ReturnedTo, 0 for none), the handoff Record the run's completion wrote and the Commit
+// the run ends at ("" where the runner reads the head of the run's pull request); report_step
+// carries the Record of a report of a run a move already ended; rate_retro carries the retro's
+// Rating of the plan and its Reason.
+type StepRecord struct {
+	Task       string
+	Place      int64
+	Role       string
+	Claim      string
+	Entry      int64
+	Result     string
+	ReturnedTo int64
+	Record     string
+	Commit     string
+	Rating     int64
+	Reason     string
 }
 
 type Owe struct {

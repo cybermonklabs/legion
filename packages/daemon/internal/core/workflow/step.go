@@ -180,6 +180,10 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		if r.Role == Merger && stands == Verifying && s.MergerOwed {
 			st.s.MergerOwed = false
 		}
+		if row.Record != "" {
+			st.emit(Effect{Kind: EffectReportStep, Step: StepRecord{Task: t.ID, Place: place, Role: r.Role, Claim: row.Claim,
+				Entry: entry.Entry, Record: row.Record}})
+		}
 		return st.s, st.effects
 	}
 	if !takes {
@@ -190,42 +194,55 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	ending, _ := stepAt(t, t.At)
 	ended := Notice{To: s.Owner, Kind: NoticePhaseFinished, Task: t.ID, Place: t.At, Role: ending.Role, Phase: stands,
 		Summary: row.Summary, Verdict: row.Verdict}
+	// A review decision ends its step at the head the decision names, over the commit the completion
+	// reported and over the pull request's head then (the engine's reviewedCommitOf).
+	endCommit := row.Commit
+	if stands == Reviewing && row.Decision != "" {
+		endCommit = row.DecisionHead
+	}
+	worked := StepRecord{Task: t.ID, Place: t.At, Role: ending.Role, Claim: row.Claim, Entry: entry.Entry,
+		Record: row.Record, Commit: endCommit}
 	pr := s.PullRequest
 	switch stands {
 	case Planning, Retro:
-		st.moveOn(ti, carried, ended)
+		st.moveOn(ti, carried, ended, worked)
 	case Implementing:
 		switch {
 		case r.GitHubUnread && pr.State == PullRequestOpen && pr.Head != r.Commit:
 			st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: s.Owner, Kind: NoticePullRequestAtOther, Task: t.ID, Place: t.At,
 				Why: pullRequestAtOtherWords(t.ID, s.Issue, r.Commit, pr.Head)}})
 		case pr.State == PullRequestOpen || pr.State == PullRequestMerged:
-			st.moveOn(ti, carried, ended)
+			st.moveOn(ti, carried, ended, worked)
 		}
 	case Testing, StepPhase:
 		switch r.Verdict {
 		case VerdictPass:
-			st.moveOn(ti, carried, ended)
+			st.moveOn(ti, carried, ended, worked)
 		case VerdictFail:
-			st.returnWork(ti, r.ReturnTo, carried, ended)
+			st.returnWork(ti, r.ReturnTo, carried, ended, worked)
 		}
 	case Reviewing:
 		switch {
 		case row.Decision == DecisionChangesRequested:
-			st.returnWork(ti, 0, carried, ended)
+			st.returnWork(ti, 0, carried, ended, worked)
 		case row.Decision == DecisionApproved && row.DecisionHead == pr.Head:
-			st.moveOn(ti, carried, ended)
+			st.moveOn(ti, carried, ended, worked)
 		default:
 			st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: s.Owner, Kind: NoticeReviewStuck, Task: t.ID, Place: t.At,
 				Why: reviewStuckWords(t.ID, s.Issue, row.Decision, row.DecisionHead, pr.Head)}})
 		}
 	}
+	if stands == Retro && r.Rating != 0 {
+		st.emit(Effect{Kind: EffectRateRetro, Step: StepRecord{Task: t.ID, Place: t.At, Role: ending.Role, Claim: row.Claim,
+			Entry: entry.Entry, Rating: r.Rating, Reason: r.Reason}})
+	}
 	return st.s, st.effects
 }
 
 // moveOn moves the task at index ti to its next place and enters it, or finishes the task past its
-// last place, and tells the owner the step it left finished (ended).
-func (st *stepping) moveOn(ti int, carried Handoff, ended Notice) {
+// last place, tells the owner the step it left finished (ended), and ends that step's run passed
+// (worked).
+func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRecord) {
 	t := st.s.Tasks[ti]
 	if t.At+1 > int64(len(t.Line)) {
 		t.State = TaskDone
@@ -236,17 +253,21 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice) {
 		st.enter(t, false, carried)
 	}
 	st.emit(Effect{Kind: EffectNotice, Notice: ended})
+	worked.Result = ResultPassed
+	st.emit(Effect{Kind: EffectEndStep, Step: worked})
 }
 
 // returnWork sends the work of the task at index ti back to returnTo, or where it names none to the
-// first step before it that implements, and tells the owner the step it left finished (ended); with
-// neither, the task stops and its owner is told that instead.
-func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, ended Notice) {
+// first step before it that implements, tells the owner the step it left finished (ended), and ends
+// that step's run failed, returning to the place it sends the work to (worked); with neither place
+// the task stops and its owner is told that instead, the run ending failed, returning nowhere.
+func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, ended Notice, worked StepRecord) {
 	t := st.s.Tasks[ti]
 	target := returnTo
 	if target == 0 {
 		target = returnTarget(t)
 	}
+	worked.Result, worked.ReturnedTo = ResultFailed, target
 	if target == 0 {
 		why := unreturnedReason(t.At, t.Line[t.At-1].Role)
 		t.State, t.StoppedReason = TaskStopped, why
@@ -256,12 +277,14 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, ended No
 			Why: stoppedSentence(st.s.Issue, t.ID, why)}})
 		st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: ObligationNotice, Subject: st.s.Issue + "/" + t.ID, Episode: int64(stop),
 			Owner: st.s.Owner, WorkLimit: core.NoticeBound}})
+		st.emit(Effect{Kind: EffectEndStep, Step: worked})
 		return
 	}
 	t.At, t.Pass = target, t.Pass+1
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.enter(t, true, carried)
 	st.emit(Effect{Kind: EffectNotice, Notice: ended})
+	st.emit(Effect{Kind: EffectEndStep, Step: worked})
 }
 
 // enter starts t's step at the place it stands at: a new entry of its role, given, its row's last
