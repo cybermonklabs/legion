@@ -787,16 +787,17 @@ func unchangedSince(ctx context.Context, q store.Queryer, texts *VersionTexts, a
 }
 
 // LatestHolder is, for block blockID of document artifactID, which the block index holds and its
-// owed version does not, the latest version below owed that holds it: so the block-index
-// reconciliation, which indexes each owed version in order, records the block deleted in the
-// version after that one, and the block part of that one. It reads the versions between the one
-// the index holds and owed from the newest down, each by its write's listing
-// (document_version_listings) where it recorded one and otherwise by its stored markdown (texts),
-// as the reconciliation reads a version with no listing, and stops at the first that holds the
-// block; where none does, it is the version the index holds. Where the index records no version
-// it holds (IndexedThrough), the reconciliation compares the owed version with the rows directly,
-// so there is no history to read, and recorded is false.
-func LatestHolder(ctx context.Context, q store.Queryer, texts *VersionTexts, artifactID, blockID string, owed int) (holder int, recorded bool, err error) {
+// owed version does not, where the block-index reconciliation records its deletion once it indexes
+// the owed versions in order: removed, the first version it indexes that does not hold the block
+// after the latest that does, and holder, that latest one, which a removed block is part of. The
+// reconciliation indexes the version the index holds and each version whose write recorded its
+// listing (document_version_listings), and carries the index's rows through a version with no
+// listing without indexing it (CarryRows), so it records no deletion there and a removed block is
+// part of no such version: LatestHolder reads the listings alone and parses nothing. Where no
+// listed version follows the holder below owed, removed is owed. Where the index records no
+// version it holds (IndexedThrough), the reconciliation compares the owed version with the rows
+// directly, and recorded is false.
+func LatestHolder(ctx context.Context, q store.Queryer, artifactID, blockID string, owed int) (holder, removed int, recorded bool, err error) {
 	var indexed *int
 	var listed []byte
 	if err := q.QueryRow(ctx, `
@@ -804,41 +805,35 @@ func LatestHolder(ctx context.Context, q store.Queryer, texts *VersionTexts, art
 			select max(i.version) as version from document_indexed_versions i where i.artifact_id = $1::uuid
 		)
 		select held.version, coalesce((
-			select jsonb_agg(jsonb_build_array(l.version, jsonb_path_exists(l.blocks, '$[*] ? (@.id == $id)', jsonb_build_object('id', $2::text))))
+			select jsonb_agg(jsonb_build_array(l.version, jsonb_path_exists(l.blocks, '$[*] ? (@.id == $id)', jsonb_build_object('id', $2::text))) order by l.version)
 			from document_version_listings l
-			where l.artifact_id = $1::uuid and l.version > held.version and l.version < $3
+			where l.artifact_id = $1::uuid and not l.carried and l.version > held.version and l.version < $3
 		), '[]'::jsonb)
 		from held`, artifactID, blockID, owed).Scan(&indexed, &listed); err != nil {
-		return 0, false, fmt.Errorf("read the versions of %s that may hold block %s: %w", artifactID, blockID, err)
+		return 0, 0, false, fmt.Errorf("read the listed versions of %s that may hold block %s: %w", artifactID, blockID, err)
 	}
 	if indexed == nil {
-		return 0, false, nil
+		return 0, 0, false, nil
 	}
 	var rows [][2]json.RawMessage
 	if err := json.Unmarshal(listed, &rows); err != nil {
-		return 0, false, fmt.Errorf("decode the listings of %s after version %d: %w", artifactID, *indexed, err)
+		return 0, 0, false, fmt.Errorf("decode the listings of %s after version %d: %w", artifactID, *indexed, err)
 	}
-	holds := make(map[int]bool, len(rows))
+	holder, removed = *indexed, owed
 	for _, row := range rows {
 		var version int
-		var held bool
-		if err := errors.Join(json.Unmarshal(row[0], &version), json.Unmarshal(row[1], &held)); err != nil {
-			return 0, false, fmt.Errorf("decode a listing of %s: %w", artifactID, err)
+		var holds bool
+		if err := errors.Join(json.Unmarshal(row[0], &version), json.Unmarshal(row[1], &holds)); err != nil {
+			return 0, 0, false, fmt.Errorf("decode a listing of %s: %w", artifactID, err)
 		}
-		holds[version] = held
-	}
-	for version := owed - 1; version > *indexed; version-- {
-		held, known := holds[version]
-		if !known {
-			if _, held, err = texts.BlockText(ctx, q, artifactID, version, blockID); err != nil {
-				return 0, false, err
-			}
-		}
-		if held {
-			return version, true, nil
+		switch {
+		case holds:
+			holder, removed = version, owed
+		case removed == owed:
+			removed = version
 		}
 	}
-	return *indexed, true, nil
+	return holder, removed, true, nil
 }
 
 // planTextSince is the step of a pass that dates the texts planBlockTexts recorded: a changed
