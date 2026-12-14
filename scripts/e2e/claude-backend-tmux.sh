@@ -6,21 +6,21 @@
 # testing, where the daemon starts an Oh My Pi tester. The proof holds that the Claude Code
 # implementer registers its transcript as its session and takes its phase, is reminded by Claude
 # Code's own `Stop` hook when a turn of its ends with that phase still open, completes the phase
-# through the `legion` MCP tool's handoff_complete naming the Dispatch handoff record it wrote with
-# `dispatch handoff-write` under that session, beside its pushed code commit, which carries no
-# `.legion/` path, and, once its pane is killed, comes back with `--resume` into the same Claude
-# Code session, its transcript's earlier turns intact and in its context. The run then sends the
-# issue back from testing once (claude-implementer-second-step): the Oh My Pi tester's verdict fail
-# names one correction and returns the issue to implementing for a second implementer step, which
-# starts with the Claude Code implementer live in its relaunched pane, so the daemon reads its calls
-# at that step's start (it read none at the first step's, which began before the claim launched);
-# the implementer ends that step by pushing the correction to the same pull request and completing
-# its phase again. Before its teardown the run reads its own Claude Code step's record
-# (step-models-c-real), which judges that second step: scripts/e2e/step-models-check.sh, against the
-# run's own Dispatch, with the daemon's log and an agents file the run writes from its claims,
-# transcripts and settings, prints `PASS: c-real: harness claude: …`, and the same reading with
-# --lower-one, its negative control, prints `FAIL: c-real: harness claude: …`; the notes and the
-# evidence directory hold both outputs.
+# through the `legion` MCP tool's handoff_complete carrying its handoff report, which the daemon
+# writes as the Dispatch handoff record under that session, beside its pushed code commit, which
+# carries no `.legion/` path, and, once its pane is killed, comes back with `--resume` into the
+# same Claude Code session, its transcript's earlier turns intact and in its context. The run then
+# sends the issue back from testing once (claude-implementer-second-step): the Oh My Pi tester's
+# verdict fail names one correction and returns the issue to implementing for a second implementer
+# step, which starts with the Claude Code implementer live in its relaunched pane, so the daemon
+# reads its calls at that step's start (it read none at the first step's, which began before the
+# claim launched); the implementer ends that step by pushing the correction to the same pull
+# request and completing its phase again. Before its teardown the run reads its own Claude Code
+# step's record (step-models-c-real), which judges that second step:
+# scripts/e2e/step-models-check.sh, against the run's own Dispatch, with the daemon's log and an
+# agents file the run writes from its claims, transcripts and settings, prints `PASS: c-real:
+# harness claude: …`, and the same reading with --lower-one, its negative control, prints `FAIL:
+# c-real: harness claude: …`; the notes and the evidence directory hold both outputs.
 #
 # It runs in two places. On a devbox, from the operator's own Oh My Pi session, on either GitHub
 # route below, with that session's gh as the proof human. In a Legion issue pod, on the proxy route,
@@ -1384,7 +1384,7 @@ note "the design gate is off: the architect's registration started planning"
 pass
 
 begin planner-handoff
-send_agent "$issue" planner "Claude backend proof planning operation: write the required plan handoff for the one-file smoke change, then call the legion tool's handoff_complete with a concise summary. Do not start another role."
+send_agent "$issue" planner "Claude backend proof planning operation: call the legion tool's handoff_complete with a concise summary and, as its report, the required plan handoff for the one-file smoke change. Do not start another role."
 wait_for_phase "$issue" implementing
 assert_handoff_record "$issue" planner planning 0
 pass
@@ -1419,8 +1419,8 @@ pass
 # same session. The instruction is
 # what makes the turn settle that way: it arrives as a delivery, which puts the run of reminders back
 # at zero, so the reminder this settle earns is the hook's own continuation rather than a later
-# timer's; it forbids the `legion` tool, so the phase is still open when the turn ends; and it
-# forbids a WAITING line, which would buy a quiet wait in place of the block. The run moves no
+# timer's; and it forbids the `legion` tool, so the phase is still open when the turn ends and no
+# declared wait quiets the reminder in place of the block. The run moves no
 # LEGION_STALL_* number: every wait of this step is on that first reminder, which the machine hands
 # back to the hook as the turn settles. The reminded turn's own settle earns the stall's second
 # reminder, which the server arms on the default five-minute timer instead; the next step's
@@ -1428,7 +1428,7 @@ pass
 # test and the worker answers it as it answered this one.
 begin stop-hook-reminds-the-open-phase
 stall_offset=$(stat -c %s "$transcript")
-send_agent "$issue" implementer "Claude backend proof stall operation: reply with one line of plain prose saying you are standing by for your implementation instruction, and end your turn there. Change nothing, do not call the legion tool in this turn, call no other tool either, and do not begin any line with WAITING. Legion will then remind you that your phase is not complete: answer that reminder with one more line of plain prose saying the proof will instruct you next, under these same rules — no legion tool, no other tool, no WAITING line."
+send_agent "$issue" implementer "Claude backend proof stall operation: reply with one line of plain prose saying you are standing by for your implementation instruction, and end your turn there. Change nothing, do not call the legion tool in this turn, and call no other tool either. Legion will then remind you that your phase is not complete: answer that reminder with one more line of plain prose saying the proof will instruct you next, under these same rules — no legion tool and no other tool."
 timeout_hook=report_stall_entries
 until_true 600 "the implementer's turn to end with its phase open and the reminder to reach it as Stop hook feedback" \
   reminded_or_completed "$stall_offset"
@@ -1442,10 +1442,10 @@ pass
 
 begin claude-implementer-handoff
 marker="claude-proof-marker-$ptoken-$RANDOM$RANDOM"
-send_agent "$issue" implementer "Claude backend proof implementation operation ($marker): make the smallest one-file change this issue's spec describes in your $repo workspace, commit it on legion/$issue, push the branch to origin, write the required implementation handoff with dispatch handoff-write, open a pull request from legion/$issue to the repository's default branch, then call the legion tool's handoff_complete with a concise summary. Do not merge."
+send_agent "$issue" implementer "Claude backend proof implementation operation ($marker): make the smallest one-file change this issue's spec describes in your $repo workspace, commit it on legion/$issue, push the branch to origin, open a pull request from legion/$issue to the repository's default branch, then call the legion tool's handoff_complete with a concise summary and, as its report, the required implementation handoff. Do not merge."
 assert_implementer_handoff 900
 until_true 300 "the implementer's turn to end" issue_worker_state "$issue" implementer idle
-note "handoff_complete through mcp__legion__legion named the implementer's Dispatch handoff record, written under its Claude Code session $session, and its pushed commit $commit on $repo, which changes nothing under .legion/, with one pull request open on legion/$issue"
+note "handoff_complete through mcp__legion__legion carried the implementer's report, which the daemon wrote as its Dispatch handoff record under its Claude Code session $session, and its pushed commit $commit on $repo, which changes nothing under .legion/, with one pull request open on legion/$issue"
 pass
 
 # Background work on the Claude Code backend. The runtime sets no
@@ -1514,7 +1514,7 @@ cc=$(claude_pid "$(claim_incarnation "$issue" implementer)") || fail "the relaun
 argv=$(claude_argv "$cc")
 argv_has_pair "$argv" --resume "$session" || fail "the relaunched claude was not started with --resume $session: $(tr '\n' ' ' <<<"$argv" | cut -c1-300)"
 [ "$(head -c "$size" "$transcript" | sha256sum)" = "$prefix" ] || fail "the transcript's first $size bytes changed across the relaunch"
-send_agent "$issue" implementer "Claude backend proof after a relaunch: reply with one line starting WAITING that quotes the proof marker your implementation instruction in this session carried. Change nothing and call no tool."
+send_agent "$issue" implementer "Claude backend proof after a relaunch: reply with one line of plain prose that quotes the proof marker your implementation instruction in this session carried. Change nothing and call no tool."
 until_true 600 "the resumed implementer to quote its first instruction's marker" resumed_reply_names "$size" "$marker"
 note "killed pane $pane (generation $generation): generation $(jq -r .generation <<<"$claim") runs claude --resume $session; the transcript kept its $turns earlier turns ($size bytes unchanged) and the resumed session quoted $marker"
 pass
@@ -1542,7 +1542,7 @@ if [ -z "$smoke_file" ] || [ "$(wc -l <<<"$smoke_file")" != 1 ]; then
 fi
 correction="claude-proof-correction-$ptoken-$RANDOM$RANDOM"
 task_offset=$(stat -c %s "$transcript")
-send_agent "$issue" tester "Claude backend proof test operation: inspect the implementer's one-file change to $smoke_file on pull request #$pr_number, then fail it with one correction. Record the required test handoff with verdict fail, naming as its one correction: append the line \`$correction\` to the end of $smoke_file, below the lines already there, and change nothing else. The spec permits one more line in that file, so this correction is in scope. Then call the legion tool's handoff_complete with verdict fail and no return_to. Change no file yourself, and do not start another role."
+send_agent "$issue" tester "Claude backend proof test operation: inspect the implementer's one-file change to $smoke_file on pull request #$pr_number, then fail it with one correction. Call the legion tool's handoff_complete with verdict fail, no return_to, and, as its report, the required test handoff with verdict fail, naming as its one correction: append the line \`$correction\` to the end of $smoke_file, below the lines already there, and change nothing else. The spec permits one more line in that file, so this correction is in scope. Change no file yourself, and do not start another role."
 wait_for_phase "$issue" implementing 1200
 assert_handoff_record "$issue" tester testing 0
 verdict=$(db_value "select verdict from phases where issue = '$issue' and role = 'tester'")
@@ -1561,9 +1561,9 @@ until_true 300 "the implementer's answer to that task to end" implementer_at_res
 # So the instruction asks for a closing reply of about 800 words, which ends well past that margin,
 # as the Go live proof's stand-ins wait 3 s before each answer (stepModelsAnswerDelay,
 # packages/daemon/internal/daemon/step_models_live_test.go).
-send_agent "$issue" implementer "Claude backend proof correction operation: the tester failed your change and names one correction: append the line \`$correction\` to the end of $smoke_file in your $repo workspace, below the lines already there, and change nothing else. Commit it on legion/$issue, push the branch to origin, which updates the existing pull request #$pr_number, write the required implementation handoff with dispatch handoff-write, then call the legion tool's handoff_complete with a concise summary: a push alone does not complete the phase. Do not merge. Once handoff_complete answers, call no other tool, and end your turn with a plain-prose reply of about 800 words that says what the correction changed, how you checked it, and what the legion tool answered."
-# The correction runs the implementer's whole loop (the edit, the push, the handoff record, the
-# completion), as a Stage 3 correction round does: 1200 s.
+send_agent "$issue" implementer "Claude backend proof correction operation: the tester failed your change and names one correction: append the line \`$correction\` to the end of $smoke_file in your $repo workspace, below the lines already there, and change nothing else. Commit it on legion/$issue, push the branch to origin, which updates the existing pull request #$pr_number, then call the legion tool's handoff_complete with a concise summary and, as its report, the required implementation handoff: a push alone does not complete the phase. Do not merge. Once handoff_complete answers, call no other tool, and end your turn with a plain-prose reply of about 800 words that says what the correction changed, how you checked it, and what the legion tool answered."
+# The correction runs the implementer's whole loop (the edit, the push, the completion with its
+# report), as a Stage 3 correction round does: 1200 s.
 wait_for_phase "$issue" testing 1200
 assert_handoff_record "$issue" implementer implementing 0
 second_commit=$(implementer_handoff)

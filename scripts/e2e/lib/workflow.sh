@@ -317,11 +317,11 @@ close_run_pull_requests() {
 # The record keeps a phases row for each step a role runs of an issue's plan, and one for the
 # implementer's retro, and one row for each role of an issue with no plan rows: what the role's
 # `handoff_complete` reported at the completion the daemon accepted — for a file-backed phase
-# (planning, implementing, testing, reviewing) the Dispatch handoff record the role wrote with
-# `dispatch handoff-write` under its own session, its id and version, which the daemon read back
-# from Dispatch and held to the claim's session, and the head that record's body names, which the
-# `legion` tool holds to be the commit the workspace stands on, pushed to `legion/<issue>@origin`,
-# for the implementer's implementing round and which a planner's, a tester's or a reviewer's record
+# (planning, implementing, testing, reviewing) the Dispatch handoff record the daemon wrote from
+# the report that completion carried, under the session the role's claim registered, its id and
+# version, and the head that report names, which the `legion` tool holds to be the commit the
+# workspace stands on, pushed to `legion/<issue>@origin`,
+# for the implementer's implementing round and which a planner's, a tester's or a reviewer's report
 # naming none leaves out; for retro and the merger the commit the workspace stands on — emptied
 # when that row's step runs again (for an issue with no plan rows, when the role's next phase
 # starts on its one row), and, on the implementer's one row of an issue with no plan rows, the
@@ -382,9 +382,9 @@ role_handoff_record() {
 # assert_handoff_record ISSUE ROLE PHASE ROUND: ROLE's completion of that phase round named a
 # Dispatch handoff record, and Dispatch holds that record (GET /api/v1/handoffs/<id>) as ISSUE's
 # handoff of the phase's word at the version the completion reported, written by the session ROLE's
-# claim registered — no other pane wrote another role's handoff, and none was committed. The
-# implementer's completion also reports its pushed tip, which is authored and committed by its own
-# App, read from the issue's workspace (the implementer pushed it from there).
+# claim registered — the daemon wrote no role's record under another role's session, and none was
+# committed. The implementer's completion also reports its pushed tip, which is authored and
+# committed by its own App, read from the issue's workspace (the implementer pushed it from there).
 assert_handoff_record() {
   local issue=$1 role=$2 phase=$3 round=$4 word handoff id version session record commit identity want
   [ "$(review_round "$issue")" = "$round" ] || fail "$issue is at review round $(review_round "$issue"), not $round, at its $role $phase handoff"
