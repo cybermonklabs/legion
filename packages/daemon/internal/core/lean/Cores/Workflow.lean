@@ -4,7 +4,12 @@ import Cores.Workflow.Words
 import Cores.Workflow.Step
 import Cores.Workflow.Link
 import Cores.Workflow.Proofs
+import Cores.Workflow.C5
 import Cores.Workflow.Faults.L15
+import Cores.Workflow.Faults.OpenTwice
+import Cores.Workflow.Faults.CloseEarly
+import Cores.Workflow.Faults.MootAnyBy
+import Cores.Workflow.Faults.WorkPointCloses
 import Cores.Workflow.Faults.Compare
 
 /-!
