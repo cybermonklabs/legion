@@ -542,10 +542,12 @@ func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID s
 
 // qualifyPlacementRetries admits each operation/tree trial against the same transaction and
 // original tree as the final write, so placement cannot hide an earlier or later batch refusal.
-// It returns the original error to preserve its wrappers and operation index. before is the tree
-// the request started from, ahead of the ids an edit stamps (stampAskBlockIDs), against which an
-// anchor's id is judged (withheldAnchor), and fork the request's copy of the live document, which
-// a passing trial's write is weighed over for the decode cap (refuseRetryPastDecodeCap). Where
+// It returns the original error to preserve its wrappers and operation index. Each trial ran the
+// batch on the tree as the live write stamps it (stampAskBlockIDs), and every check after the batch
+// runs on that tree here too. before is the tree the request started from, ahead of that stamp,
+// against which the guard's tokens are checked, as the write checks them before it stamps, and an
+// anchor's id is judged (withheldAnchor). fork is the request's copy of the live document, which a
+// passing trial's write is weighed over for the decode cap (refuseRetryPastDecodeCap). Where
 // previous finds the document outside the schema, a write at any anchor is a repair, so each trial
 // is judged as applyLiveOperation judges one: against no previous text and no prior tree.
 func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifactID string, before *pmdoc.Node, write *batchWrite, actor model.Actor, previous func() (string, error), fork func() (*crdt.Doc, error), err error) error {
@@ -591,20 +593,13 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 				}
 			}
 			if precondition != nil {
-				// The live write checks the guard's tokens on its tree before it stamps the ids that
-				// tree lacks (checkEditPrecondition, stampAskBlockIDs), and the guard's coverage after
-				// the stamp, so a removal takes stamped blocks the guard does not name. The table
-				// prevalidation's trial runs on the tree the request read, which can lack those ids,
-				// so only its coverage is judged on a copy stamped as the write stamps it.
-				if _, checkErr := checkEditPrecondition(retry.batch.beforeTree, *precondition); checkErr != nil {
+				// The live write checks the guard's tokens on the tree the request read, before it
+				// stamps the ids that tree lacks (checkEditPrecondition), and the guard's coverage on
+				// the stamped tree the batch ran on.
+				if _, checkErr := checkEditPrecondition(before, *precondition); checkErr != nil {
 					return checkErr
 				}
-				guarded := retry.batch.beforeTree
-				if pmdoc.BlockIDRepairCount(guarded) > 0 {
-					guarded = pmdoc.Clone(guarded)
-					pmdoc.EnsureBlockIDs(guarded)
-				}
-				if _, checkErr := requirePreconditionCoverage(newBatchTree(guarded), retry.ops, *precondition, retry.batch.before); checkErr != nil {
+				if _, checkErr := requirePreconditionCoverage(newBatchTree(retry.batch.beforeTree), retry.ops, *precondition, retry.batch.before); checkErr != nil {
 					return checkErr
 				}
 			}

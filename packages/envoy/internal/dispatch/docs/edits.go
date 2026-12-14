@@ -2272,16 +2272,29 @@ func tableAnchorCheck(tree *batchTree, op model.EditOp) (tableAnchorSnapshot, []
 	}, marks, true, nil
 }
 
+// prevalidateOperations runs ops over tree, the document as a conditional edit's table check reads
+// it, keeping a snapshot of each table operation's anchor marks. The live write stamps the ids its
+// tree lacks before it runs the batch (stampAskBlockIDs), so a placement refusal tries its anchors
+// on a copy of tree stamped so, the tree each anchor's retry runs on.
 func (s *Service) prevalidateOperations(ctx context.Context, artifactID string, tree *pmdoc.Node, ops []model.EditOp) ([]tableAnchorSnapshot, error) {
 	snapshots := make([]tableAnchorSnapshot, 0)
-	_, err := applyBatch(newBatchTree(tree), ops, func(current *batchTree, op model.EditOp) error {
+	_, err := runBatch(newBatchTree(tree), ops, func(current *batchTree, op model.EditOp) error {
 		snapshot, table, err := s.prevalidateTableEditAnchor(ctx, artifactID, current, op)
 		if err != nil || !table {
 			return err
 		}
 		snapshots = append(snapshots, snapshot)
 		return nil
-	}, "")
+	}, "", blockReadBacks{})
+	var refusal *ErrInsertDoesNotFit
+	if errors.As(err, &refusal) && refusal.operation != nil {
+		stamped := tree
+		if pmdoc.BlockIDRepairCount(tree) > 0 {
+			stamped = pmdoc.Clone(tree)
+			stampAskBlockIDs(stamped)
+		}
+		refusal.tryPlacementRetries(newBatchTree(stamped), ops, *refusal.operation, "")
+	}
 	if err != nil {
 		return nil, err
 	}
