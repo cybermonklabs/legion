@@ -209,6 +209,12 @@ fresh() {
     printf '%s' "$dir"
 }
 
+fixture_claim_commit() {
+    local dir="$1" commit="$2" claims="$1/repo/docs/research/internet-of-cognition/claims.jsonl"
+    jq -c --arg c "$commit" 'if .id == "f-our-1" then .evidence.commit = $c else . end' \
+        "$claims" >"$dir/claims.jsonl" && mv "$dir/claims.jsonl" "$claims"
+}
+
 NOT_LANDED_RECORD='dispatch://INFRA-1484/ask/b426938b-404d-4044-8231-49e7147aba8f'
 not_landed_plant() {
     local sources="$1/repo/docs/research/internet-of-cognition/sources.json"
@@ -236,6 +242,7 @@ symbol_plant() {
     fi
     sed -i "/\"id\":\"f-our-1\"/s#\"file\":\"packages/daemon/internal/api/handoff.go\",\"symbol\":\"TesterVerdictRequired\"#\"file\":\"$file\",\"symbol\":\"$symbol\"#" \
         "$evidence/claims.jsonl"
+    [ -z "$named" ] || fixture_claim_commit "$dir" "$named" || return 1
     grep -F '"id":"f-our-1"' "$evidence/claims.jsonl" | grep -qF "\"file\":\"$file\",\"symbol\":\"$symbol\"" || return 1
     printf '%s' "$dir"
 }
@@ -340,6 +347,31 @@ case_result "a project citation whose quoted text the file does not hold is refu
 dir="$(fresh published-bytes)"
 printf 'a byte the fetched page did not carry\n' >>"$dir/repo/docs/research/internet-of-cognition/published/page.txt"
 case_result "a committed copy whose bytes changed fails its checksum" citation-published "$(fixture_run "$dir" --citations)"
+
+for form in honest changed wrong-fetched; do
+    dir="$(fresh "published-redacted-$form")"
+    evidence_copy="$dir/repo/docs/research/internet-of-cognition"
+    page="$evidence_copy/published/page.txt"
+    printf 'the quoted sentence of a published page\n[redacted]\n' >"$page"
+    redacted_commit="$(git -C "$dir/repo" add docs/research/internet-of-cognition/published/page.txt && git -C "$dir/repo" commit --quiet -m 'redact published page' && git -C "$dir/repo" rev-parse HEAD)" || exit 1
+    redacted_sum="$(sha256sum "$page" | cut -d' ' -f1)"
+    jq --arg sum "$redacted_sum" --arg commit "$redacted_commit" \
+        '(.published[] | select(.id == "page")) += {redacted_sha256: $sum, redacted_by: {commit: $commit, pull_request: 1}}' \
+        "$evidence_copy/sources.json" >"$dir/sources.json" && mv "$dir/sources.json" "$evidence_copy/sources.json" || exit 1
+    case "$form" in
+    changed) printf 'one changed byte\n' >>"$page" ;;
+    wrong-fetched)
+        jq '(.published[] | select(.id == "page")).sha256 = "0000000000000000000000000000000000000000000000000000000000000000"' \
+            "$evidence_copy/sources.json" >"$dir/sources.json" && mv "$dir/sources.json" "$evidence_copy/sources.json" || exit 1
+        ;;
+    esac
+    out="$(fixture_run "$dir" --citations)"
+    case "$form" in
+    honest) honest_result "a redacted published copy passes when its fetched parent matches" citation-published "$out" ;;
+    changed) case_result "a byte changed after redaction fails the redacted checksum" citation-published "$out" ;;
+    wrong-fetched) case_result "a redacted page whose fetched hash is wrong fails" citation-published "$out" ;;
+    esac
+done
 
 # 6. An absence search over two reads in one brace group, the first of which failed. The
 # group's status is its last command's, so PIPESTATUS reports 0 for the stage that holds
@@ -4334,6 +4366,32 @@ for form in hyphen dash honest; do
     honest) honest_result "a symbol part 1-3 beside a name, a line range inside its file, passes citation-our-code" citation-our-code "$out" ;;
     esac
 done
+# A cited file added after the pin and removed at HEAD still resolves at its own commit.
+# A later version's symbol must not make a false historical citation pass.
+for form in historical wrong-symbol; do
+    dir="$(fresh "citation-own-commit-$form")"
+    cited="$dir/repo/.github/CODEOWNERS"
+    mkdir -p "$(dirname "$cited")"
+    printf 'skills/ @historical-owner\n' >"$cited"
+    cited_commit="$(git -C "$dir/repo" add .github/CODEOWNERS && git -C "$dir/repo" commit --quiet -m 'add historical owner' && git -C "$dir/repo" rev-parse HEAD)" || exit 1
+    printf 'skills/ @current-owner\n' >"$cited"
+    git -C "$dir/repo" add .github/CODEOWNERS && git -C "$dir/repo" commit --quiet -m 'change owner' || exit 1
+    git -C "$dir/repo" rm -q .github/CODEOWNERS && git -C "$dir/repo" commit --quiet -m 'remove owner' || exit 1
+    case "$form" in
+    historical) symbol='historical-owner' ;;
+    wrong-symbol) symbol='current-owner' ;;
+    esac
+    claims_copy="$dir/repo/docs/research/internet-of-cognition/claims.jsonl"
+    jq -c --arg commit "$cited_commit" --arg symbol "$symbol" \
+        'if .id == "f-our-1" then .evidence.file = ".github/CODEOWNERS" | .evidence.commit = $commit | .evidence.symbol = $symbol else . end' \
+        "$claims_copy" >"$dir/claims.jsonl" && mv "$dir/claims.jsonl" "$claims_copy" || exit 1
+    out="$(fixture_run "$dir" --citations)"
+    case "$form" in
+    historical) honest_result "a deleted owner file resolves at its cited commit" citation-our-code "$out" ;;
+    wrong-symbol) case_result "a later owner's name fails at the cited commit" citation-our-code "$out" ;;
+    esac
+done
+
 
 dir="$(fresh citation-file-two-paths)"
 claims_copy="$dir/repo/docs/research/internet-of-cognition/claims.jsonl"
@@ -4399,6 +4457,7 @@ for form in mistyped honest; do
         mv "$dir/sources.json" "$evidence_copy/sources.json"
     sed -i "/\"id\":\"f-our-1\"/s#\"file\":\"packages/daemon/internal/api/handoff.go\",\"symbol\":\"TesterVerdictRequired\"#\"file\":\"packages/daemon/internal/api/engine.py\",\"symbol\":\"$owner.match\"#" \
         "$evidence_copy/claims.jsonl"
+    fixture_claim_commit "$dir" "$engine" || exit 1
     [ -n "$engine" ] && [ "$(jq -r '.our_repository.commit' "$evidence_copy/sources.json")" = "$engine" ] &&
         grep -F '"id":"f-our-1"' "$evidence_copy/claims.jsonl" | grep -qF "\"file\":\"packages/daemon/internal/api/engine.py\",\"symbol\":\"$owner.match\"" || {
         printf 'FAIL the symbol %s.match and its file could not be planted in the fixture row f-our-1\n' "$owner"
@@ -4462,6 +4521,7 @@ for form in short honest; do
         mv "$dir/sources.json" "$evidence_copy/sources.json"
     sed -i "/\"id\":\"f-our-1\"/s#\"file\":\"packages/daemon/internal/api/handoff.go\",\"symbol\":\"TesterVerdictRequired\"#\"file\":\"packages/daemon/internal/api/engine.py\",\"symbol\":\"Engine.$local_part\"#" \
         "$evidence_copy/claims.jsonl"
+    fixture_claim_commit "$dir" "$engine" || exit 1
     [ -n "$engine" ] && [ "$(jq -r '.our_repository.commit' "$evidence_copy/sources.json")" = "$engine" ] &&
         grep -F '"id":"f-our-1"' "$evidence_copy/claims.jsonl" | grep -qF "\"file\":\"packages/daemon/internal/api/engine.py\",\"symbol\":\"Engine.$local_part\"" || {
         printf 'FAIL the symbol Engine.%s and its file could not be planted in the fixture row f-our-1\n' "$local_part"
@@ -4815,6 +4875,7 @@ for form in colon dot other; do
         mv "$dir/sources.json" "$evidence_copy/sources.json"
     sed -i "/\"id\":\"f-our-1\"/s#\"file\":\"packages/daemon/internal/api/handoff.go\",\"symbol\":\"TesterVerdictRequired\"#\"file\":\"packages/daemon/internal/api/a.go, packages/daemon/internal/api/b.go\",\"symbol\":\"$symbol\"#" \
         "$evidence_copy/claims.jsonl"
+    fixture_claim_commit "$dir" "$named" || exit 1
     [ -n "$named" ] && [ "$(jq -r '.our_repository.commit' "$evidence_copy/sources.json")" = "$named" ] &&
         grep -F '"id":"f-our-1"' "$evidence_copy/claims.jsonl" | grep -qF "\"file\":\"packages/daemon/internal/api/a.go, packages/daemon/internal/api/b.go\",\"symbol\":\"$symbol\"" &&
         ! grep -qwE 'a|b|go' "$api/a.go" "$api/b.go" || {
@@ -4979,6 +5040,7 @@ for form in module package mistyped; do
         mv "$dir/sources.json" "$evidence_copy/sources.json"
     sed -i "/\"id\":\"f-our-1\"/s#\"file\":\"packages/daemon/internal/api/handoff.go\",\"symbol\":\"TesterVerdictRequired\"#\"file\":\"packages/daemon/internal/api/engine.py\",\"symbol\":\"$symbol\"#" \
         "$evidence_copy/claims.jsonl"
+    fixture_claim_commit "$dir" "$named" || exit 1
     [ -n "$named" ] && [ "$(jq -r '.our_repository.commit' "$evidence_copy/sources.json")" = "$named" ] &&
         grep -F '"id":"f-our-1"' "$evidence_copy/claims.jsonl" | grep -qF "\"file\":\"packages/daemon/internal/api/engine.py\",\"symbol\":\"$symbol\"" &&
         ! grep -qwE 'engine|api|engin' "$api/engine.py" || {
@@ -5425,6 +5487,7 @@ for form in gen-ai-other gen-ai-dot-other gen-ai-honest gen-ai-dot-honest; do
         mv "$dir/sources.json" "$evidence_copy/sources.json"
     jq -c --arg s "$symbol" 'if .id == "f-our-1" then .evidence.file = "packages/daemon/internal/api/x.go" | .evidence.symbol = $s else . end' \
         "$evidence_copy/claims.jsonl" >"$dir/claims.jsonl" && mv "$dir/claims.jsonl" "$evidence_copy/claims.jsonl"
+    fixture_claim_commit "$dir" "$named" || exit 1
     [ -n "$named" ] && jq -e --arg s "$symbol" 'select(.id == "f-our-1") | .evidence.symbol == $s and .evidence.file == "packages/daemon/internal/api/x.go"' "$evidence_copy/claims.jsonl" >/dev/null || {
         printf 'FAIL the pattern %s and its file could not be planted in the fixture row f-our-1\n' "$symbol"
         exit 1

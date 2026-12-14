@@ -937,7 +937,7 @@ triage-named|shape|every repository the triage dropped is named on the front pag
 order-of-work|shape|the commit that adds the question list is an ancestor of every commit that adds a deep-read evidence file|a question-list commit that is not an ancestor
 citation-our-code|citations|every path the file field of a citation into our own repository names stands at the commit it names, and every part of its symbol is read by its form of the symbol grammar (check.sh's header above resolve_symbol) and holds in its own file, the file the part names or else the file before it, a part in no form of the grammar failing by name; a part written in words that no reading of its form finds, and every part of a citation whose file is written in words, is reported as not checked|a cited symbol no file holds
 citation-project-code|citations|every citation into one of the projects names, read whole, a repository sources.json pins, by its name or the owner and name of its url, every path its file field names is one the clone holds at the pinned commit, and every part of its symbol is read by its form of the symbol grammar (check.sh's header above resolve_symbol) and holds in its own file, the file the part names or else the file before it, a part in no form of the grammar failing by name; a part written in words that no reading of its form finds, and every part of a citation whose file is written in words, is reported as not checked|a cited identifier the file does not hold
-citation-published|citations|every citation of a published document names a committed copy whose checksum is the one sources.json recorded and whose text holds the sentence quoted|a byte appended to a committed copy
+citation-published|citations|every citation of a published document names a committed copy whose checksum is the one sources.json recorded, or, for a redacted copy, whose redacted checksum is recorded and whose redacting commit's parent holds the fetched checksum, and whose text holds the sentence quoted|a byte appended to a committed copy
 citation-dispatch|citations|every dispatch:// reference resolves to a node Dispatch holds|a reference that resolves to no node
 citation-kinds|citations|every line of claims.jsonl is a row the one parse reads, and the extraction rule reads a citation of every kind it names, a number written in words among them|an extractor that reads digits alone
 citation-figures|citations|every figure the judgement states in a sentence that cites a row of claims.jsonl, a date among them, is printed by the recorded output or the command of a row that sentence cites, unless its clause marks it as an estimate by our estimate, and no such sentence writes a number as a fraction or with a decimal comma outside a code span|a figure no row its sentence cites prints
@@ -7049,23 +7049,17 @@ mode_citations() {
         our-code)
             file="$(printf '%s' "$row" | jq -r '.evidence.file // ""')"
             symbol="$(printf '%s' "$row" | jq -r '.evidence.symbol // ""')"
-            # A path, a directory or a glob: git reads all three as a pathspec, and the
-            # citation resolves when the commit holds at least one path it names. A file
-            # this pull request adds is read at the head instead, since the base has none.
-            # The field is read whole, every path it names, each with the line after its
-            # colon taken off by paths_at, and never cut at its first colon, which read
-            # "a.md:45 and b.md:50" as a.md alone and left b.md unread.
-            if [ -z "$file" ] || ! paths_at "$ROOT" "$commit" "$file"; then
-                if [ -n "$file" ] && paths_at "$ROOT" HEAD "$file"; then
-                    :
-                else
-                    bad_ours=$((bad_ours + 1))
-                    fail citation-our-code "$id cites $file, which this repository does not hold at $commit"
-                    continue
-                fi
+            rcommit="$(printf '%s' "$row" | jq -r '.evidence.commit // ""')"
+            [ -n "$rcommit" ] || rcommit="$commit"
+            # Read every path and symbol at the row's commit, not the current tree.
+            # paths_at reads the whole field, including each path after its first colon.
+            if [ -z "$file" ] || ! paths_at "$ROOT" "$rcommit" "$file"; then
+                bad_ours=$((bad_ours + 1))
+                fail citation-our-code "$id cites $file, which this repository does not hold at $rcommit"
+                continue
             fi
             if [ -n "$symbol" ] && [ "$symbol" != "null" ]; then
-                resolve_symbol "$id" "$ROOT" "$commit" "$file" "$symbol" || bad_ours=$((bad_ours + 1))
+                resolve_symbol "$id" "$ROOT" "$rcommit" "$file" "$symbol" || bad_ours=$((bad_ours + 1))
             fi
             ;;
         project-code)
@@ -7101,15 +7095,55 @@ mode_citations() {
                 fail citation-published "$id cites $address and names no committed copy this directory holds"
                 continue
             fi
-            # The checksum sources.json recorded of that copy, against the copy as it
-            # stands: a page is evidence of what it said when it was fetched, so a copy
-            # whose bytes moved since is no longer the page the claim was read at.
-            local recorded_sum read_sum
-            recorded_sum="$(jq -r --arg c "$copy" '.published[] | select(.copy==$c) | .sha256 // empty' "$EVIDENCE/sources.json")"
+            # A copy must match its fetched hash unless sources.json records a redaction.
+            # A redacted copy must match its redacted hash, and the redacting commit's parent
+            # must still hold the fetched copy.
+            local fields recorded_sum redacted_sum redacted_commit read_sum relative held
+            fields="$(jq -r --arg c "$copy" '.published[] | select(.copy==$c) | [.sha256 // "", .redacted_sha256 // "", .redacted_by.commit // ""] | @tsv' "$EVIDENCE/sources.json")"
+            IFS=$'\t' read -r recorded_sum redacted_sum redacted_commit <<<"$fields"
             if [ -z "$recorded_sum" ]; then
                 bad_published=$((bad_published + 1))
                 fail citation-published "$id cites the copy $copy, and sources.json records no checksum of it"
                 continue
+            fi
+            if [ -n "$redacted_sum$redacted_commit" ]; then
+                if [ -z "$redacted_sum" ] || [ -z "$redacted_commit" ]; then
+                    bad_published=$((bad_published + 1))
+                    fail citation-published "$id cites the redacted copy $copy, and sources.json does not record both its redacted checksum and redacting commit"
+                    continue
+                fi
+                case "$EVIDENCE" in
+                "$ROOT"/*) relative="${EVIDENCE#"$ROOT"/}/$copy" ;;
+                *)
+                    bad_published=$((bad_published + 1))
+                    fail citation-published "$id cites the redacted copy $copy, which is outside the repository at $ROOT"
+                    continue
+                    ;;
+                esac
+                held="$RUN_SCRATCH/fetched-copy"
+                if ! git -C "$ROOT" show "$redacted_commit^:$relative" >"$held" 2>/dev/null; then
+                    bad_published=$((bad_published + 1))
+                    fail citation-published "$id cites the redacted copy $copy, and $redacted_commit^ does not hold its fetched copy"
+                    continue
+                fi
+                read_sum="$(sha256sum "$held" | cut -d' ' -f1)"
+                if [ "$read_sum" != "$recorded_sum" ]; then
+                    bad_published=$((bad_published + 1))
+                    fail citation-published "the fetched copy of $copy at $redacted_commit^ hashes $read_sum, and sources.json records $recorded_sum"
+                    continue
+                fi
+                if ! git -C "$ROOT" show "$redacted_commit:$relative" >"$held" 2>/dev/null; then
+                    bad_published=$((bad_published + 1))
+                    fail citation-published "$id cites the redacted copy $copy, and $redacted_commit does not hold it"
+                    continue
+                fi
+                read_sum="$(sha256sum "$held" | cut -d' ' -f1)"
+                if [ "$read_sum" != "$redacted_sum" ]; then
+                    bad_published=$((bad_published + 1))
+                    fail citation-published "the redacted copy of $copy at $redacted_commit hashes $read_sum, and sources.json records $redacted_sum"
+                    continue
+                fi
+                recorded_sum="$redacted_sum"
             fi
             read_sum="$(sha256sum "$EVIDENCE/$copy" | cut -d' ' -f1)"
             if [ "$read_sum" != "$recorded_sum" ]; then
@@ -7141,7 +7175,7 @@ mode_citations() {
         esac
         fail "citation-$kind" "claims.jsonl holds no $kind row, so no such citation is checked"
     done
-    [ "$bad_ours" -eq 0 ] && pass citation-our-code "every citation into our own repository names a path that stands at $commit, and every symbol part, read by its form of the symbol grammar, stands in it or is reported as not checked"
+    [ "$bad_ours" -eq 0 ] && pass citation-our-code "every citation into our own repository names a path that stands at its cited commit, and every symbol part, read by its form of the symbol grammar, stands in it or is reported as not checked"
     [ "$bad_theirs" -eq 0 ] && pass citation-project-code "every citation into one of the projects names a path the clone holds at its pinned commit, and every symbol part, read by its form of the symbol grammar, stands in it or is reported as not checked"
     [ "$bad_published" -eq 0 ] && pass citation-published "every citation of a published document names a committed copy that holds the sentence quoted"
 
