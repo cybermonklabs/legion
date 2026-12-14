@@ -66,29 +66,39 @@ type writerTransitionWritings struct {
 	Headless *string `json:"headless"`
 }
 
+type writerTransitionVersionBaseline struct {
+	Commit   string          `json:"commit"`
+	Input    string          `json:"input"`
+	Markdown *string         `json:"markdown"`
+	Expected json.RawMessage `json:"expected"`
+
+	tree *pmdoc.Node
+}
+
 type writerTransitionInput struct {
-	Name             string                              `json:"name"`
-	Seed             json.RawMessage                     `json:"seed"`
-	Inline           *writerTransitionInline             `json:"inline"`
-	Expected         json.RawMessage                     `json:"expected"`
-	Allowed          []json.RawMessage                   `json:"allowed"`
-	Delete           []int                               `json:"delete"`
-	DeleteCount      int                                 `json:"delete_count"`
-	Deleted          json.RawMessage                     `json:"deleted"`
-	RoomExpected     json.RawMessage                     `json:"room_expected"`
-	RoomDeleted      json.RawMessage                     `json:"room_deleted"`
-	RoomAllowed      []writerTransitionRoomAllowance     `json:"room_allowed"`
-	Approve          bool                                `json:"approve"`
-	PCase            bool                                `json:"p_case"`
-	FallbackCase     bool                                `json:"fallback_case"`
-	RecordedControl  bool                                `json:"recorded_control"`
-	DeletionVersion  map[string]string                   `json:"deletion_version"`
-	FallbackEarlier  map[string]string                   `json:"fallback_earlier"`
-	OwnLoss          map[string][]string                 `json:"own_loss"`
-	OwnCopyLineFeed  string                              `json:"own_copy_line_feed"`
-	POpen            string                              `json:"p_open"`
-	PreviousWritings map[string]writerTransitionWritings `json:"previous_writings"`
-	CurrentWritings  map[string]writerTransitionWritings `json:"current_writings"`
+	Name             string                                     `json:"name"`
+	Seed             json.RawMessage                            `json:"seed"`
+	Inline           *writerTransitionInline                    `json:"inline"`
+	Expected         json.RawMessage                            `json:"expected"`
+	Allowed          []json.RawMessage                          `json:"allowed"`
+	Delete           []int                                      `json:"delete"`
+	DeleteCount      int                                        `json:"delete_count"`
+	Deleted          json.RawMessage                            `json:"deleted"`
+	RoomExpected     json.RawMessage                            `json:"room_expected"`
+	RoomDeleted      json.RawMessage                            `json:"room_deleted"`
+	RoomAllowed      []writerTransitionRoomAllowance            `json:"room_allowed"`
+	Approve          bool                                       `json:"approve"`
+	PCase            bool                                       `json:"p_case"`
+	FallbackCase     bool                                       `json:"fallback_case"`
+	RecordedControl  bool                                       `json:"recorded_control"`
+	DeletionVersion  map[string]string                          `json:"deletion_version"`
+	VersionBaselines map[string]writerTransitionVersionBaseline `json:"version_baselines"`
+	FallbackEarlier  map[string]string                          `json:"fallback_earlier"`
+	OwnLoss          map[string][]string                        `json:"own_loss"`
+	OwnCopyLineFeed  string                                     `json:"own_copy_line_feed"`
+	POpen            string                                     `json:"p_open"`
+	PreviousWritings map[string]writerTransitionWritings        `json:"previous_writings"`
+	CurrentWritings  map[string]writerTransitionWritings        `json:"current_writings"`
 
 	seed, expected, roomExpected, deleted, roomDeleted *pmdoc.Node
 	allowed                                            []*pmdoc.Node
@@ -331,8 +341,15 @@ func writerTransitionLoad(t *testing.T) writerTransitionFile {
 				t.Fatalf("%s: input %s: deleted as a plain item: %v", path, input.Name, err)
 			}
 			input.afterOnly = plain
-		} else if len(input.Delete) > 0 || len(input.RoomDeleted) > 0 || input.DeletionVersion != nil {
-			t.Fatalf("%s: input %s names delete, room_deleted or deletion_version without deleted", path, input.Name)
+			for key, baseline := range input.VersionBaselines {
+				if len(baseline.Commit) != 40 || baseline.Input != input.Name || (key != baseline.Commit && key != "carrying") || baseline.Markdown == nil || len(baseline.Expected) == 0 {
+					t.Fatalf("%s: input %s: version_baselines entry %q needs its full producer commit, exact input, markdown and expected reading", path, input.Name, key)
+				}
+				baseline.tree = decode("version_baselines "+key+" expected", baseline.Expected)
+				input.VersionBaselines[key] = baseline
+			}
+		} else if len(input.Delete) > 0 || len(input.RoomDeleted) > 0 || input.DeletionVersion != nil || input.VersionBaselines != nil {
+			t.Fatalf("%s: input %s names delete, room_deleted, deletion_version or version_baselines without deleted", path, input.Name)
 		}
 		if (input.PCase && input.FallbackCase) || (input.RecordedControl && (input.PCase || input.FallbackCase)) || (input.FallbackEarlier != nil && (input.PCase || input.RecordedControl)) || ((input.PCase || input.FallbackCase) && input.deleted == nil) {
 			t.Fatalf("%s: input %s: p_case, fallback_case and recorded_control exclude each other, p_case and fallback_case need deleted, and fallback_earlier excludes p_case and recorded_control", path, input.Name)
@@ -696,12 +713,13 @@ type writerTransitionDocument struct {
 	approval *bool
 	versions int
 	deletion *writerTransitionDeletion
+	retained *writerTransitionDeletion
 	// kept marks a kept outcome's upload, which the earlier build's own-loss rule never excuses.
 	kept bool
 }
 
-// writerTransitionDeletion is the saved version a deletion control's document held before the
-// deletion on build, and that version's authored tree.
+// writerTransitionDeletion captures a deletion control's saved version, whose reading is checked
+// against an independently pinned producer fixture before the edit, not an authored preservation tree.
 type writerTransitionDeletion struct {
 	build   string
 	number  int
@@ -1107,11 +1125,17 @@ func (input *writerTransitionInput) deletionExpectation(commit, route, pairing s
 func (run *writerTransitionRun) deletionVersion(doc *writerTransitionDocument) {
 	deletion := doc.deletion
 	doc.deletion = nil
+	doc.retained = nil
 	commit := run.currentCommit
 	if deletion.build == "earlier" {
 		commit = run.builds.build.commit
 	}
-	requireRoute := run.currentCommit == "8d26bf9c73068d797d594ec9899c0e6901d83fb9" && doc.input.Name == "hard-break-first"
+	requireRoute := false
+	if run.currentCommit == "8d26bf9c73068d797d594ec9899c0e6901d83fb9" {
+		for routed := range doc.input.DeletionVersion {
+			requireRoute = requireRoute || strings.HasPrefix(routed, commit+"/")
+		}
+	}
 	key, value, found := doc.input.deletionExpectation(commit, doc.route, run.pairing(), requireRoute)
 	if !found {
 		if requireRoute {
@@ -1142,6 +1166,7 @@ func (run *writerTransitionRun) deletionVersion(doc *writerTransitionDocument) {
 		}
 	case number == deletion.number:
 		doc.want.version = deletion.version
+		doc.retained = deletion
 		if stored != deletion.bytes {
 			outcome = "the saved version kept its number and changed its bytes"
 		}
@@ -1257,6 +1282,10 @@ func (run *writerTransitionRun) read(doc *writerTransitionDocument, build, mode 
 	if err != nil {
 		run.add(doc, mode, build, "version", "not observed: "+err.Error(), "")
 		return
+	}
+	if retained := doc.retained; retained != nil {
+		run.cell(writerTransitionCell{phase: doc.phase, route: doc.route, input: doc.input.Name, group: doc.group, copy: doc.copy,
+			mode: mode, build: build, read: "retained-version", outcome: writerTransitionRetainedOutcome(retained, number, stored)})
 	}
 	if doc.versions != 0 {
 		outcome := ""
@@ -2192,8 +2221,123 @@ func (run *writerTransitionRun) deleting(doc *writerTransitionDocument, build st
 		run.add(doc, "once", build, "version-number", "not observed: "+err.Error(), "")
 		return false
 	}
-	doc.deletion = &writerTransitionDeletion{build: build, number: number, bytes: stored, version: writerTransitionWritten(doc.input, nil, nil).markdown}
+	baseline, selector, found := doc.input.versionBaseline(run.builds.build.commit, run.earlierCarries)
+	if !found {
+		run.cell(writerTransitionCell{phase: doc.phase, route: doc.route, input: doc.input.Name, group: doc.group, copy: doc.copy,
+			mode: "once", build: build, read: "version-baseline", outcome: "version_baselines holds no independently pinned baseline for " + selector})
+		return false
+	}
+	outcome := writerTransitionBaselineOutcome(baseline, stored)
+	run.cell(writerTransitionCell{phase: doc.phase, route: doc.route, input: doc.input.Name, group: doc.group, copy: doc.copy,
+		mode: "once", build: build, read: "version-baseline", outcome: outcome,
+		detail: fmt.Sprintf("capture producer %s for %s, %q; seeded version writer %s; deleting %s build %s; initial version %d, %q",
+			baseline.Commit, doc.input.Name, *baseline.Markdown, run.builds.build.commit, build, map[string]string{"earlier": run.builds.build.commit, "current": run.currentCommit}[build], number, stored)})
+	if outcome != "" {
+		return false
+	}
+	doc.deletion = &writerTransitionDeletion{build: build, number: number, bytes: stored, version: []*pmdoc.Node{baseline.tree}}
+	doc.retained = doc.deletion
 	return true
+}
+
+// versionBaseline selects the pinned baseline by the build that wrote the seeded version. A
+// missing historical entry never borrows the carrying capture.
+func (input *writerTransitionInput) versionBaseline(writer string, carries bool) (writerTransitionVersionBaseline, string, bool) {
+	if baseline, found := input.VersionBaselines[writer]; found {
+		return baseline, writer, true
+	}
+	if !carries {
+		return writerTransitionVersionBaseline{}, writer, false
+	}
+	baseline, found := input.VersionBaselines["carrying"]
+	return baseline, "carrying", found
+}
+
+func writerTransitionBaselineOutcome(baseline writerTransitionVersionBaseline, stored string) string {
+	if stored != *baseline.Markdown {
+		return fmt.Sprintf("the pre-deletion version's bytes are %q, not the pinned baseline %q", stored, *baseline.Markdown)
+	}
+	initial, err := pmdoc.Parse(stored)
+	if err != nil {
+		return "the pre-deletion version does not read: " + err.Error()
+	}
+	return writerTransitionMatch([]*pmdoc.Node{baseline.tree}, initial)
+}
+
+func writerTransitionRetainedOutcome(retained *writerTransitionDeletion, number int, stored string) string {
+	if number == retained.number && stored == retained.bytes {
+		return ""
+	}
+	return fmt.Sprintf("the retained version changed: version %d (%q) became %d (%q)", retained.number, retained.bytes, number, stored)
+}
+
+func writerTransitionVersionBaselineControls(t *testing.T) {
+	pinned := "- After\n"
+	baselineTree, err := pmdoc.Parse(pinned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := pmdoc.Parse("Unrelated.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const historical = "497e31d84cba23496552152d7d30d45b53b01400"
+	const producer = "0bc4fc6f60c671b5408ba0da84ef370a694de4e0"
+	carryingMarkdown := "- \n\n  After\n"
+	input := writerTransitionInput{VersionBaselines: map[string]writerTransitionVersionBaseline{
+		historical: {Commit: historical, Input: "class-tight", Markdown: &pinned, tree: baselineTree},
+		"carrying": {Commit: producer, Input: "class-tight", Markdown: &carryingMarkdown, tree: baselineTree},
+	}}
+	for _, test := range []struct {
+		name, writer, selector string
+		carries, found         bool
+	}{
+		{"historical", historical, historical, false, true},
+		{"carrying-by-version-writer", "1111111111111111111111111111111111111111", "carrying", true, true},
+		{"no-historical-fallback", "2222222222222222222222222222222222222222", "2222222222222222222222222222222222222222", false, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, selector, found := input.versionBaseline(test.writer, test.carries)
+			if selector != test.selector || found != test.found {
+				t.Fatalf("selector %q, found %t; want %q, %t", selector, found, test.selector, test.found)
+			}
+		})
+	}
+	baseline := input.VersionBaselines[historical]
+	t.Run("deleted-outcome-pending-old-version-matches-baseline", func(t *testing.T) {
+		if outcome := writerTransitionBaselineOutcome(baseline, pinned); outcome != "" {
+			t.Fatal(outcome)
+		}
+	})
+	t.Run("changed-historical-bytes", func(t *testing.T) {
+		if outcome := writerTransitionBaselineOutcome(baseline, "- After  \n"); !strings.Contains(outcome, "not the pinned baseline") {
+			t.Fatalf("changed bytes passed: %q", outcome)
+		}
+	})
+	t.Run("reading-mismatch", func(t *testing.T) {
+		mismatch := baseline
+		mismatch.tree = other
+		if outcome := writerTransitionBaselineOutcome(mismatch, pinned); outcome == "" {
+			t.Fatal("a reading unlike the literal baseline passed")
+		}
+	})
+	retained := &writerTransitionDeletion{number: 2, bytes: pinned}
+	for _, test := range []struct {
+		name   string
+		number int
+		stored string
+		ok     bool
+	}{
+		{"fixed-retained-baseline", 2, pinned, true},
+		{"retained-number-changed", 3, pinned, false},
+		{"retained-bytes-changed", 2, "- After  \n", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if outcome := writerTransitionRetainedOutcome(retained, test.number, test.stored); (outcome == "") != test.ok {
+				t.Fatalf("outcome %q, want ok %t", outcome, test.ok)
+			}
+		})
+	}
 }
 
 // versionCount holds a write of doc on build to exactly one version after before, and answers the
@@ -2213,18 +2357,23 @@ func (run *writerTransitionRun) versionCount(doc *writerTransitionDocument, buil
 
 // oldCopy records the earlier build's old copy of doc's input, its bytes and its reading, and
 // names it as evidence where it does not read as the item holding only After (as a plain item for
-// a task), the writing of P's named case that the root's rule rests on.
+// a task), the writing of P's named case that the root's rule rests on. An earlier build that
+// carries the change writes no such loss, so there its copy is held to the input's authored tree.
 func (run *writerTransitionRun) oldCopy(doc *writerTransitionDocument, build, text string) {
 	cell := writerTransitionCell{phase: doc.phase, route: doc.route, input: doc.input.Name, group: doc.group, copy: doc.copy, mode: "once", build: build, read: "old-copy",
 		detail: fmt.Sprintf("the earlier build's old copy %q", text)}
+	want, wanted := []*pmdoc.Node{doc.input.afterOnly}, "the item holding only After"
+	if run.earlierCarries {
+		want, wanted = writerTransitionWritten(doc.input, nil, nil).markdown, "the input's authored tree"
+	}
 	difference := ""
 	if tree, err := pmdoc.Parse(text); err != nil {
 		difference = "it does not read: " + err.Error()
 	} else {
-		difference = writerTransitionMatch([]*pmdoc.Node{doc.input.afterOnly}, tree)
+		difference = writerTransitionMatch(want, tree)
 	}
 	if difference != "" {
-		cell.outcome, cell.evidence = "the old copy does not read as the item holding only After: "+difference, true
+		cell.outcome, cell.evidence = "the old copy does not read as "+wanted+": "+difference, !run.earlierCarries
 	}
 	run.cell(cell)
 }
@@ -2874,6 +3023,7 @@ func TestAWriterChangeCrossesWhileBothBuildsServe(t *testing.T) {
 	t.Run("blocks-read-holds-footnote-calls", writerTransitionFootnoteBlocks)
 	t.Run("deletion-version-uses-running-build-and-route", writerTransitionDeletionVersionUsesTheRunningBuildAndRoute)
 	t.Run("prerequisite-evidence-does-not-hide-unrelated-failures", writerTransitionPrerequisiteEvidenceDoesNotHideAnUnrelatedFailure)
+	t.Run("version-baselines-select-and-retain-the-pre-deletion-version", writerTransitionVersionBaselineControls)
 	run := writerTransitionNewRun(t, file)
 	defer run.report()
 	both := []string{"earlier", "current"}
