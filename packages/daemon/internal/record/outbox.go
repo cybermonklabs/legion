@@ -4936,9 +4936,7 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // the merged head holds, and does not hold the base, which the daemon left where it stands
 // (internal/daemon's startBranchAtBase, branchLeftNotice); a start of the change that knows no head
 // of the merge its branch starts from, which waits until that head is recorded or read
-// (internal/daemon's noStartMergedHead); and a task of the change, written before the generation's
-// start at the branch ran, whose start of the working copy at the branch the shim refused
-// (internal/daemon's startAtRefused, once for each claim and task), which waits. No earlier release
+// (internal/daemon's noStartMergedHead). No earlier release
 // decodes it, so block A of the done-by-checks migration deletes its unsent rows.
 //
 // `close-waits`, `check-failed`, `check-unknown`, `defect-reported`, `next-change`,

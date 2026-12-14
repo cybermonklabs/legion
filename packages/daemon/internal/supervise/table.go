@@ -151,10 +151,13 @@ type StreamLateRefusal struct {
 // carried of news of the approved design is the pending delivery's own news, read where the
 // acknowledgement is decided (acked): the fence passes only an acknowledgement of the pending id
 // (fenceOutcome), and every rendering of the news takes a new id (currentNews, currentRootTask).
+// CarriedStart is whether the prompt carried the command that starts the working copy at the
+// issue's branch (keepCarried).
 type PromptAcked struct {
-	Claim      claim.Token
-	Generation uint64
-	DeliveryID string
+	Claim        claim.Token
+	Generation   uint64
+	DeliveryID   string
+	CarriedStart bool
 }
 
 // PromptRefused is a send's prompt refused, or lost to the transport, posted by the send's own

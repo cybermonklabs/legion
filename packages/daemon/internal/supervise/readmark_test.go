@@ -487,7 +487,8 @@ func TestAnOldProcessesRefusalLeavesTheNewSendsMark(t *testing.T) {
 func TestAnUnacknowledgedResendLeavesTheGivenUpPromptsRefusalToClearTheMark(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		// mark is the task's start at the branch, whose mark the re-send cannot read.
+		// mark is the task's start at the branch, which another task of its generation carried, so
+		// each send of it reads the issue's mark; the re-send cannot read it.
 		mark bool
 		// confirmed is the re-send's turn starting while it is in flight, which the given-up
 		// prompt still outstanding keeps confirmed until that prompt's refusal.
@@ -534,7 +535,7 @@ func TestAnUnacknowledgedResendLeavesTheGivenUpPromptsRefusalToClearTheMark(t *t
 					if failReads {
 						return false, errBoom
 					}
-					return false, nil
+					return true, nil
 				}
 				h.restart()
 			}

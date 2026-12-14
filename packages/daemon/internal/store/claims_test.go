@@ -439,6 +439,7 @@ func TestADeliveryKeepsItsStartAtItsBranchThroughARestart(t *testing.T) {
 	queued := at(1)
 	for _, put := range []supervise.Delivery{
 		{ID: "outbox:7", Task: "Implement the next change.", Phase: phase.Implementing, QueuedAt: queued, StartAt: supervise.StartAt{StartAt: branch}},
+		{ID: "outbox:9", Task: "Implement the next change.", Phase: phase.Implementing, QueuedAt: queued, StartAt: supervise.StartAt{StartAt: branch, Carried: true}},
 		{ID: "outbox:8", Task: "Continue. Phase: implementing.", Phase: phase.Implementing, QueuedAt: queued},
 	} {
 		if err := store.PutDelivery(ctx, c.Token, put); err != nil {

@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 // nextChangeAt is where the role of a next change's task starts the working copy of the
@@ -305,6 +306,56 @@ func TestARestartNeverConfirmsAPhaseTaskNoPromptCarriedByATurnOfTheAgentsOwn(t *
 			h.must(StreamTurnStart{Claim: testToken})
 			if stored, ok := h.store.delivery(testToken); !ok || stored.ConfirmedAt.IsZero() {
 				t.Fatalf("stored delivery after the turn its send started = %+v (held %t), want it confirmed", stored, ok)
+			}
+		})
+	}
+}
+
+// The task whose send raised the issue's mark carries the start command at every send of it, not
+// only at the one that raised the mark: Oh My Pi can acknowledge a prompt and then run no turn of
+// it, and the task goes again, read by nobody until then. The task keeps that its send carried the
+// command (StartAt.Carried), so the mark, which stands now, holds back no send of it; another task
+// of the generation still goes without the command (TestOnlyTheSendThatRaisesTheBranchStartMarkCarriesTheStartCommand).
+func TestEverySendOfTheTaskThatCarriedTheStartCommandCarriesItAgain(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// ranNothing is how Oh My Pi ends the acknowledged prompt with no turn of it.
+		ranNothing func(id string) Event
+	}{
+		{name: "a busy result after the acknowledgement", ranNothing: func(id string) Event {
+			return StreamPromptResult{Claim: testToken, DeliveryID: id, AgentInvoked: false, Code: shimwire.CodeSessionBusy, Outcome: runtime.OutcomeAgentBusy}
+		}},
+		{name: "a late busy refusal after the acknowledgement", ranNothing: func(id string) Event {
+			return StreamLateRefusal{Claim: testToken, DeliveryID: id, Error: "busy", Outcome: runtime.OutcomeAgentBusy}
+		}},
+		{name: "a result that ran no turn", ranNothing: func(id string) Event {
+			return StreamPromptResult{Claim: testToken, DeliveryID: id, AgentInvoked: false, Outcome: runtime.OutcomeNoTurnRun}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mark := &branchMark{}
+			h := markedHarness(t, queuedClaim(), mark)
+			h.must(nextChangeTask())
+			first := h.wantPrompts(1)[0]
+			if !opensWith(first.Message, startCommand) {
+				t.Fatalf("the first send was %q, want it to open with %s", first.Message, startCommand)
+			}
+
+			h.conn.SetStreaming(true)
+			h.must(tc.ranNothing(first.DeliveryID))
+			h.conn.SetStreaming(false)
+			h.mustQuiet(StreamTurnEnd{Claim: testToken})
+			h.observe(runtime.Alive)
+
+			prompts := h.prompts()
+			if len(prompts) < 2 {
+				t.Fatalf("prompts %+v, want the task sent again", prompts)
+			}
+			if again := prompts[len(prompts)-1]; !opensWith(again.Message, startCommand) || !strings.HasSuffix(again.Message, "implement the next change") {
+				t.Fatalf("the task was sent again as %q, want it to open with %s", again.Message, startCommand)
+			}
+			if len(mark.writes) != 1 {
+				t.Fatalf("the mark was written %d times, want once: it stands", len(mark.writes))
 			}
 		})
 	}

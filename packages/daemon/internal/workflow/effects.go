@@ -1413,15 +1413,15 @@ type startMarks struct {
 // (record.Issue.BranchStartedGeneration), and names none from then on; a change whose run before
 // merged nothing in the issue's own repository names none at all.
 // The mark is the one fact read, not the door, the claim or the other phases rows: the supervisor
-// writes it once the shim has started the working copy at the branch and before the task reaches
-// the agent (record.Store.MarkBranchStarted), so a start written before it — the change's first
-// start, a retry or an owed send of an entry whose start never ran, the return out of
+// writes it once a prompt that carried the start command went (record.Store.MarkBranchStarted),
+// so a start written before it — the change's first
+// start, a retry or an owed send of an entry whose start no task carried, the return out of
 // awaiting_children of a parent whose start the pass ended or retired — names the branch, and a
 // start written after it — a later entry of any role, on a working copy that holds the change's
 // work — names none. A copy of the issue read before the mark names the branch once more, which
-// costs nothing: the supervisor reads the mark before it asks the shim and skips a start that
-// has run, and the shim changes nothing where the working copy already stands at the branch's
-// commit (workspace.StartAtBranch).
+// costs nothing: the supervisor reads the mark before it composes the start command and carries
+// none where it stands, and `legion working-copy` changes nothing where the working copy already
+// stands at the branch's commit (workspace.StartAtBranch).
 // A task with a branch of its own starts from its needs' work instead, through the join of those
 // branches.
 //

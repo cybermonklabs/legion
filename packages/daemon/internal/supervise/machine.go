@@ -4307,6 +4307,7 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			return false, nil
 		}
 	case PromptAcked:
+		m.keepCarried(ev)
 		return m.fenceOutcome(ctx, "PromptAcked", ev.Generation, ev.DeliveryID)
 	case PromptRefused:
 		return m.fenceOutcome(ctx, "PromptRefused", ev.Generation, ev.DeliveryID)
@@ -4430,6 +4431,20 @@ func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uin
 		m.dropStale(event, "delivery", deliveryID, pendingID(p))
 	}
 	return false, nil
+}
+
+// keepCarried marks the pending task carried (StartAt.Carried) where an acknowledged prompt of it
+// carried the start command, whatever the fence then does with the acknowledgement: the issue's
+// mark stands from that prompt on, so a send that read it would carry the command no more, and a
+// task of the same generation pending on this claim is the task the prompt carried, under its id
+// or one a re-queue gave it. It reaches the store with the delivery's next write (unsaved).
+func (m *Machine) keepCarried(ev PromptAcked) {
+	p := m.claim.Pending
+	if !ev.CarriedStart || p == nil || !p.StartAt.Set() || p.StartAt.Carried || ev.Generation != m.claim.Generation {
+		return
+	}
+	p.StartAt.Carried = true
+	m.unsaved = true
 }
 
 // fenceRequest is the fence on an agent's own request: it must come from the claim's current

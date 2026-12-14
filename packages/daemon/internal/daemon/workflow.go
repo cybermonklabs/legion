@@ -4063,8 +4063,8 @@ func (w *workflowRuntime) branchStarted(ctx context.Context, c supervise.Claim, 
 // change, written before the generation's start at the branch was sent, carried that start to its
 // role (supervise's Deps.MarkBranchStarted, record.Store.MarkBranchStarted). It answers nil only
 // once the mark has committed, in its own transaction under ctx, the machine's claim-write bound.
-// The store's statement only raises the mark, so the write each later send of the task makes
-// again, and a late one of an earlier generation, changes nothing. A claim of the controller and
+// The store's statement only raises the mark, so a second task of the generation that raced the
+// first to it, and a late one of an earlier generation, change nothing. A claim of the controller and
 // one of no issue write no mark.
 func (w *workflowRuntime) markBranchStarted(ctx context.Context, c supervise.Claim, d supervise.Delivery) error {
 	if c.Issue == "" || c.Role == claim.RoleController {

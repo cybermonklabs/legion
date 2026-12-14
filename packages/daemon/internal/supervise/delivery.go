@@ -384,8 +384,12 @@ type Delivery struct {
 
 // StartAt is where a task's role starts the working copy it shares, at its issue's branch
 // (Delivery.StartAt): the branch and its base (runtime.StartAt). A Bookmark of "" is no start.
+// Carried is whether a prompt of this task that carried the start command was acknowledged
+// (keepCarried): Oh My Pi can acknowledge a prompt and run no turn of it, so every later send of
+// the task carries the command again, though the issue's mark that it raised now stands.
 type StartAt struct {
 	runtime.StartAt
+	Carried bool `json:"carried,omitempty"`
 }
 
 // Set is whether s names a start at all.
@@ -2497,7 +2501,9 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 // may have worked in the copy since. The mark is read before the prompt, and a read that failed
 // sends nothing: the outcome is that failure (runtime.OutcomeBranchStartMarkUnavailable), and the
 // next send reads again. The mark is raised only once the prompt that carried the command went, so
-// a send the agent refused or the transport lost leaves the command to the task's next send.
+// a send the agent refused or the transport lost leaves the command to the task's next send. A task
+// whose acknowledged prompt carried the command carries it at every later send (StartAt.Carried)
+// and reads no mark.
 //
 // The news of the approved design this prompt carries is the pending delivery's own (d.News, as
 // sendPending's render and currentWorkingCopy left it), and nothing keeps a second copy of it:
@@ -2537,7 +2543,10 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		working := m.worker()
 		var err error
 		starts := false
-		if d.StartAt.Set() {
+		switch {
+		case d.StartAt.Carried:
+			prompt = workingCopyLine(d, true) + prompt
+		case d.StartAt.Set():
 			var marked bool
 			if marked, err = m.branchStarted(working, holder, d); err == nil && !marked {
 				starts = true
@@ -2552,7 +2561,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		if err == nil && starts {
 			m.markBranchStarted(working, holder, d)
 		}
-		var ev Event = PromptAcked{Claim: token, Generation: generation, DeliveryID: d.ID}
+		var ev Event = PromptAcked{Claim: token, Generation: generation, DeliveryID: d.ID, CarriedStart: starts}
 		if err != nil {
 			ev = PromptRefused{Claim: token, Generation: generation, DeliveryID: d.ID, Err: err}
 		}

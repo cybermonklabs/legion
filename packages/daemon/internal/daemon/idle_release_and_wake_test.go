@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -218,6 +219,28 @@ func TestIdleReleaseAndWake(t *testing.T) {
 			}
 			if wake.issue.name != idleRigDelivery && !strings.Contains(prompts[0].Text, idleRigWakePreamble) {
 				t.Errorf("%s's task does not say its pod was released and brought back: %q", wake.issue.name, prompts[0].Text)
+			}
+		}
+	})
+
+	// Each role was given a task at the rig's start, but for one issue: a parent starts no phase
+	// while a Dispatch child of it is open (awaiting_children), so the root of s27, whose child is
+	// open in implementing, is moved there by the first admission pass and given no start task. It
+	// is held to that instead: it stands in awaiting_children.
+	t.Run("EachRoleGetsItsStartTaskAndTheParentOfAnOpenChildWaits", func(t *testing.T) {
+		for _, issue := range rig.issues {
+			if idleRigIsParent(issue.name) {
+				var at string
+				if err := rig.pool.QueryRow(context.Background(), "select phase from issues where key = $1", issue.key).Scan(&at); err != nil {
+					t.Fatalf("read the phase of %s: %v", issue.name, err)
+				}
+				if at != string(phase.AwaitingChildren) {
+					t.Errorf("%s, the parent of an open child, stands in %s, want %s", issue.name, at, phase.AwaitingChildren)
+				}
+				continue
+			}
+			if prompts := rig.agents.prompts(issue.key, string(issue.role)); len(prompts) == 0 {
+				t.Errorf("%s's role was given no task at the rig's start", issue.name)
 			}
 		}
 	})

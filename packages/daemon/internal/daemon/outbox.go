@@ -7758,8 +7758,8 @@ func (r *outbox) createBranch(ctx context.Context, issue record.Issue) error {
 // base GitHub no longer has, or one the start merge does not name, is the recorded default branch.
 // Any other tip is left where it stands: its commits are someone's work. The
 // owning architect is told so (`next-change-workspace`), and has the base merged forward before the
-// change's work goes on, which the start of the working copy at the branch also says to the role
-// whose task's send runs it, where the branch is behind the base (supervise's startedNote). Only a
+// change's work goes on, which the role's `legion working-copy` also says where the branch is
+// behind the base (cmd/legion's startWorkingCopy). Only a
 // write GitHub took (Moved, Made) clears the issue's refusals (branchWritten): a branch left or
 // already at the base was written by nobody, so a refusal of its write still stands. Each outcome
 // writes in one transaction at most: the clear, or the notice. An outcome Reset gains later is the
