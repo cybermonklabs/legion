@@ -109,7 +109,7 @@ func (s *server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	var fields map[string]json.RawMessage
+	var fields map[string]jsonMember
 	if err := json.Unmarshal(body, &fields); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
