@@ -120,6 +120,8 @@ type rigOptions struct {
 	// headListener builds the listener from this checkout for a proof of an unreleased listener.
 	// The production-pin proofs leave this false.
 	headListener bool
+	// daemonProxy installs a proxy for the panes' daemon requests.
+	daemonProxy func(string) string
 }
 
 // rig is one run of the rig.
@@ -266,7 +268,11 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 
 	r.relay = newRigRelay(t)
 	local := newLocalRuntime(t, r.cfg.StateDir, r.legion, omp, r.home, r.profile)
-	local.daemonURL, local.envoyURL, local.natsURLs = r.cfg.DaemonURL, r.front.url, r.cfg.NatsURLs
+	daemonURL := r.cfg.DaemonURL
+	if opts.daemonProxy != nil {
+		daemonURL = opts.daemonProxy(daemonURL)
+	}
+	local.daemonURL, local.envoyURL, local.natsURLs = daemonURL, r.front.url, r.cfg.NatsURLs
 	if r.scratch != nil {
 		// Panes reach the rig's own Dispatch where the rig runs one, as a pod's roles reach the
 		// deployment's (DISPATCH_URL, DISPATCH_TOKEN_FILE); the stand-in the daemon reads otherwise
