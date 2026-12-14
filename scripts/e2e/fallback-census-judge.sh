@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Judges the fallback census of INFRA-9065's c-exclusive-by-type check:
-#   fallback-census-judge.sh --mode pre-r6|kept-fact --migrations NAMES --results FILE < CENSUS
+#   fallback-census-judge.sh --mode pre-r6|kept-facts --migrations NAMES --results FILE < CENSUS
 # CENSUS holds one line for each fact that intake.ApplyFact committed in a test binary of
 # ./internal/daemon, ./internal/workflow, ./internal/admit or ./internal/api of packages/daemon:
 # the package, then the line store.TransactScoped writes (store/census.go): the fact's type,
@@ -23,11 +23,11 @@
 #
 # The mode is the caller's, never the judge's guess (INFRA-6726's architect,
 # dispatch://INFRA-9065/comment/f1c9c3b7-b65f-4bc2-84be-054a8d1b163c point 4): `pre-r6` for a head
-# that does not run the kept facts of R6, `kept-fact` for one that does. NAMES lists the migration
-# files of the census's head, one a line; a head runs the kept facts when it holds the migration
-# `*_kept_pull_request_facts.up.sql`. Where that detection disagrees with the mode given, the
-# verdict is FAIL, naming both, rather than judging under the wrong exemptions. The first line
-# printed is the mode and the detection.
+# that does not run the kept facts of R6, `kept-facts` for one that does (Verification v41's run
+# line). NAMES lists the migration files of the census's head, one a line; a head runs the kept
+# facts when it holds the migration `*_kept_pull_request_facts.up.sql`. Where that detection
+# disagrees with the mode given, the verdict is FAIL, naming both, rather than judging under the
+# wrong exemptions. The first line printed is the mode and the detection.
 #
 # The types the spec makes exclusive may begin exclusive: the admission pass and the facts that run
 # one (CatchUpApplied and ProjectUpdated among them), the moves and adoption of issues between
@@ -65,11 +65,11 @@ while [ "$#" -gt 0 ]; do
 done
 [ -n "$results" ] || { echo 'FAIL: --results is required' >&2; exit 2; }
 [ -f "$results" ] || { echo "FAIL: no results file at $results" >&2; exit 2; }
-case "$mode" in pre-r6|kept-fact) ;; *) echo 'FAIL: --mode must be pre-r6 or kept-fact' >&2; exit 2 ;; esac
+case "$mode" in pre-r6|kept-facts) ;; *) echo 'FAIL: --mode must be pre-r6 or kept-facts' >&2; exit 2 ;; esac
 [ -n "$migrations" ] || { echo 'FAIL: --migrations is required' >&2; exit 2; }
 [ -s "$migrations" ] || { echo "FAIL: no migration names at $migrations" >&2; exit 2; }
 detected=pre-r6
-if awk '/_kept_pull_request_facts\.up\.sql$/ { found = 1 } END { exit !found }' "$migrations"; then detected=kept-fact; fi
+if awk '/_kept_pull_request_facts\.up\.sql$/ { found = 1 } END { exit !found }' "$migrations"; then detected=kept-facts; fi
 echo "MODE $mode (the head's migrations show $detected)"
 output=$(jq -R -n -r --rawfile results "$results" --arg mode "$mode" --arg detected "$detected" '
   def packages: ["./internal/daemon", "./internal/workflow", "./internal/admit", "./internal/api"];
@@ -155,7 +155,7 @@ output=$(jq -R -n -r --rawfile results "$results" --arg mode "$mode" --arg detec
      (if $shared == 0 then "-" else $fell * $day / $shared | round end)] | map(tostring) | join("\t")),
   "",
   ([if $mode != $detected then
-      "the census was given the \($mode) mode, and the head'"'"'s migrations show \($detected) (a kept-fact head holds *_kept_pull_request_facts.up.sql)"
+      "the census was given the \($mode) mode, and the head'"'"'s migrations show \($detected) (a kept-facts head holds *_kept_pull_request_facts.up.sql)"
     else empty end] +
    [$types[] |
      (if .unexplained > 0 then

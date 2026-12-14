@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs INFRA-9065's c-exclusive-by-type census at a commit and judges it:
-#   fallback-census.sh --ref H --mode pre-r6|kept-fact --out DIR [--exclude TEST,...] [--timeout 150m]
+#   fallback-census.sh --ref H --mode pre-r6|kept-facts --out DIR [--exclude TEST,...] [--timeout 150m]
 #     [--deadline 12000] [--step-bytes 48000]
 # It lists every test of ./internal/daemon, ./internal/workflow, ./internal/admit and ./internal/api
 # of packages/daemon at H (go test -list, in a temporary worktree of H), and runs each package
@@ -21,7 +21,7 @@
 #
 # DIR receives tests/<package>.txt (the tests run), excluded.tsv, migrations.txt (the migration files
 # at H, from which the judge detects whether H runs R6's kept facts, and fails where that disagrees
-# with --mode, which the caller names: pre-r6 for a head without them, kept-fact for one with them),
+# with --mode, which the caller names: pre-r6 for a head without them, kept-facts for one with them),
 # jobs/<package>-<n>/ and jobs/<package>-<n>.log (each Job's output and log), results.tsv and
 # census.tsv (what the judge read), and judge.txt (its mode, table and verdict). It prints the
 # judge's output, then
@@ -43,7 +43,7 @@ while [ "$#" -gt 0 ]; do
   shift 2
 done
 [ -n "$ref" ] && [ -n "$out" ] || refuse '--ref and --out are required'
-case "$mode" in pre-r6|kept-fact) ;; *) refuse '--mode must be pre-r6 or kept-fact' ;; esac
+case "$mode" in pre-r6|kept-facts) ;; *) refuse '--mode must be pre-r6 or kept-facts' ;; esac
 [[ $step_bytes =~ ^[1-9][0-9]*$ ]] && [ "$step_bytes" -le 100000 ] || refuse '--step-bytes must be a whole number up to 100000'
 for name in "${excludes[@]}"; do [[ $name =~ ^Test[A-Za-z0-9_]*$ ]] || refuse "--exclude takes test names: $name"; done
 here=$(cd "$(dirname "$0")" && pwd)
