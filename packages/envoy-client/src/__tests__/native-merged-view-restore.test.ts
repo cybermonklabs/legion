@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   agentSubject,
   sessionMailboxSubject,
@@ -41,11 +41,14 @@ import type { AgentStreamControl, NativeSession } from "../native/session";
 
 // A context's activation point after a restore of ENVOY_MAILBOXES, on the three-server cluster:
 // its registration marker in force when that marker is stored above the restore's
-// `restored_through`, and otherwise the first `rebuild_complete` above it. The contracts' tail
-// answer names no `restored_through`, so the catch-up stand-in keeps each restore's boundary and
-// the library reads it through its test seam (`setRestoredThroughReaderForTests`). The stand-in
-// stores no registration marker on its own: each row stores the markers fan-out would, where its
-// case puts them. Every row replaces the stream. Run it alone:
+// `restored_through`, and otherwise the first `rebuild_complete` above it; when the tail answer
+// leaves `restored_through` out, its registration marker in force. The contracts' tail answer
+// names no `restored_through`, so the catch-up stand-in keeps each restore's boundary and a row
+// reads it through the library's test seam (`setRestoredThroughReaderForTests`), set before each
+// row. Row (5)'s case is an answer that leaves the boundary out, so it reads the answer through
+// the library's own reader. The stand-in stores no registration marker on its own: each row
+// stores the markers fan-out would, where its case puts them. Every row replaces the stream. Run
+// it alone:
 // `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-merged-view-restore.test.ts`.
 
 const clusterDirectory = useNativeClusterDirectory();
@@ -72,6 +75,9 @@ const N2 = scoped(LATE, ALPHA);
 const LOST = "sess-restore-lost-marker";
 const C3 = scoped(LOST, ALPHA, BRAVO);
 const W3 = scoped(LOST, BRAVO);
+const OMITTED = "sess-restore-omitted-boundary";
+const N5 = scoped(OMITTED, ALPHA, BRAVO);
+const W5 = scoped(OMITTED, BRAVO);
 
 function direct(sid: string, project: string, label: string): CopyOptions {
   return {
@@ -84,7 +90,7 @@ function direct(sid: string, project: string, label: string): CopyOptions {
 
 describe.skipIf(!nativeClusterEnabled)("activation after a restore", () => {
   const cluster = nativeCluster(clusterDirectory, {
-    sessions: [O1, W1, N2, C3, W3].map((each) => each.user),
+    sessions: [O1, W1, N2, C3, W3, N5, W5].map((each) => each.user),
   });
   const periods = nativePeriods();
   const sessions: NativeSession[] = [];
@@ -94,18 +100,20 @@ describe.skipIf(!nativeClusterEnabled)("activation after a restore", () => {
   const open = clusterHooks(cluster, {
     async ready(store) {
       harness = await store("harness");
-      const stand = await catchupStandIn({
+      catchup = await catchupStandIn({
         connection: await store("catchup"),
         markRegistrations: false,
       });
-      catchup = stand;
-      setRestoredThroughReaderForTests((tail) => stand.restoredThroughOf(tail.mailbox_stream_id));
     },
     async close() {
       resetRestoredThroughReaderForTests();
       await Promise.all(sessions.splice(0).map((session) => session.close()));
       await catchup?.close().catch(() => {});
     },
+  });
+
+  beforeEach(() => {
+    setRestoredThroughReaderForTests((tail) => catchup.restoredThroughOf(tail.mailbox_stream_id));
   });
 
   afterEach(async () => {
@@ -182,6 +190,7 @@ describe.skipIf(!nativeClusterEnabled)("activation after a restore", () => {
     );
     expect(started.session.counters().frames.before_activation).toBe(before);
     expect(readForms(context).slice(reads)).not.toContain(true);
+    return copy;
   }
 
   test("(1) O's registration marker, which the restore kept below restored_through, activates nothing: O reads its merged view, a sibling's rebuilt copy included, to the first rebuild_complete above it and handles no live copy before it; the new identity voids its watermark", async () => {
@@ -280,5 +289,34 @@ describe.skipIf(!nativeClusterEnabled)("activation after a restore", () => {
     await until("A2 handled", () => called(c.host, LOST, from).includes(a2.digest));
     expect(called(c.host, LOST, from)).toEqual([first.digest, rebuiltB1.digest, a2.digest]);
     await takenLive(C3, c, direct(LOST, ALPHA, "A3"));
+  });
+
+  test("(5) first run: a successful tail answer for the new identity leaves restored_through out, so N has no boundary: N gets the owed sibling copy through its merged view, activates at its registration marker and takes a later copy of its own subject live by its predecessor", async () => {
+    resetRestoredThroughReaderForTests();
+    const n = await begin(N5);
+    await storeMarker(N5);
+    const a1 = await storeCopy(cluster, harness, N5.user, direct(OMITTED, ALPHA, "A1"));
+    await positionWhen(harness, N5.user, "A1 durable", (p) => p.mailbox_seq === a1.seq);
+    const seen = await observe(cluster, open, N5.user);
+    catchup.hold("tail");
+    // The tail answer for the new identity leaves restored_through out, as for a stream no
+    // recorded restore kept a copy of: the new stream holds W's B1, which N's merged view owes,
+    // and then N's marker.
+    const identity = await cluster.replaceMailboxes();
+    const from = n.host.events().length;
+    const b1 = await storeCopy(cluster, harness, W5.user, direct(OMITTED, BRAVO, "B1"));
+    const marker = await storeMarker(N5);
+    expect(marker).toBeGreaterThan(b1.seq);
+    await decideLive(N5, n, seen, 1);
+    await until("B1 handled", () => called(n.host, OMITTED, from).includes(b1.digest));
+    await positionWhen(
+      harness,
+      N5.user,
+      "N's merged read through its marker",
+      (p) => p.mailbox_stream_id === identity && p.read_seq === marker
+    );
+    const a2 = await takenLive(N5, n, direct(OMITTED, ALPHA, "A2"));
+    expect(a2.previous).toBe(marker);
+    expect(called(n.host, OMITTED, from)).toEqual([b1.digest, a2.digest]);
   });
 });
