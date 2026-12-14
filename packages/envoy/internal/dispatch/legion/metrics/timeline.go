@@ -53,7 +53,8 @@ var childWorkingPhases = []string{
 }
 
 // parkedStatuses are the statuses whose time the work time subtracts: the daemon writes `backlog`
-// when it parks a root, and the gate treats both as parked (daemon workflow/gate.go).
+// when it parks a root, and it holds a tree whose root stands in either as parked (daemon
+// record/held.go, dispatch.ParkedStatuses).
 var parkedStatuses = []string{"backlog", "icebox"}
 
 // The statuses the workflow writes with the phases a fallback timeline reads: the implementer's
