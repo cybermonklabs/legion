@@ -513,7 +513,7 @@ func TestAnAssignmentRetriesTheIssuesFailedReviewer(t *testing.T) {
 // not emptied, nothing is launched, and the claim stays failed on the failure it had, for the
 // retries every failed worker has. Each assignment is still recorded. The controls: the route
 // that retried a reviewer failed for any cause relaunches all three, and the route that read the
-// failure's text for the clause (round 4's) relaunches the third.
+// failure's text for the clause relaunches the third.
 func TestAnAssignmentLeavesAReviewerThatFailedForAnotherCause(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -631,7 +631,7 @@ func TestAnAssignmentAnswersWhileTheReviewersStartRuns(t *testing.T) {
 // route answers 503 DAEMON_STOPPING naming the stop's refusal, as the controller's retry answers
 // it, so the architect knows the retry did not run and assigns again once the daemon is back. The
 // controls: the route that posted the retry past that check launches the reviewer while the daemon
-// stops; the route that answered 200 for the refused retry (round 4's) fails the answer.
+// stops; the route that answered 200 for the refused retry fails the answer.
 func TestAStoppingDaemonRefusesTheAssignmentsRetry(t *testing.T) {
 	stopping, stop := context.WithCancel(context.Background())
 	t.Cleanup(stop)

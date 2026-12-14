@@ -103,7 +103,7 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 			req.Repo, issue.Key, issue.Repo, issue.Key))
 		return
 	}
-	if refused, ok := s.assignmentRefused(w, r, issue.Key, repository, req.PullRequest); !ok || refused {
+	if s.assignmentRefused(w, r, issue.Key, repository, req.PullRequest) {
 		return
 	}
 	if !s.pullRequestAt(w, r, repository, req.PullRequest, req.Head) {
@@ -278,9 +278,9 @@ func (s *server) assignmentRefusalOf(ctx context.Context, tx pgx.Tx, issue strin
 }
 
 // assignmentRefused answers the refusal the record gives an assignment of pull request number of
-// repository to the reviewer of issue (assignmentRefusalOf) and says whether it refused; ok is
-// false where the read failed, which it answers itself.
-func (s *server) assignmentRefused(w http.ResponseWriter, r *http.Request, issue string, repository ghrepo.Repository, number int) (refused, ok bool) {
+// repository to the reviewer of issue (assignmentRefusalOf), or RECORD_UNAVAILABLE where the read
+// failed, and says whether it answered.
+func (s *server) assignmentRefused(w http.ResponseWriter, r *http.Request, issue string, repository ghrepo.Repository, number int) bool {
 	var refusal *assignmentRefusal
 	err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -290,13 +290,13 @@ func (s *server) assignmentRefused(w http.ResponseWriter, r *http.Request, issue
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read the records of a pull request a review is assigned", "repo", repository.String(), "pullRequest", number)
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the records of the pull request; nothing was recorded")
-		return false, false
+		return true
 	}
-	if refusal != nil {
-		s.writeFailure(w, r, http.StatusConflict, refusal.code, refusal.message)
-		return true, true
+	if refusal == nil {
+		return false
 	}
-	return false, true
+	s.writeFailure(w, r, http.StatusConflict, refusal.code, refusal.message)
+	return true
 }
 
 // pullRequestAt reads pull request number of repository from GitHub, on the review App's
