@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
 // Attestation is one step's evidence about one implementation input, as task_attestations holds
@@ -914,7 +916,7 @@ func (st *stepping) rejoinAttester(ti int) {
 		return
 	}
 	from := standing(t)
-	st.mootOwed(func(o Owed) bool { return o.Task == t.ID }, MootEntrySuperseded)
+	st.mootOwed(func(o Owed) bool { return o.Task == t.ID }, core.EntrySuperseded)
 	t.At, t.State, t.Wait, t.Pass, t.JoinAttempt = place, TaskRunning, WaitJoin, t.Pass+1, t.JoinAttempt+1
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.emit(Effect{Kind: EffectJoin, Join: Join{Task: t.ID, Attempt: t.JoinAttempt, Role: step.Role, Place: place, Phase: step.Phase,

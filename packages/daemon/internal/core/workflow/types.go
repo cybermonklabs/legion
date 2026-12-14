@@ -438,13 +438,11 @@ type Refusal struct {
 	Words  string
 }
 
-// The obligation words the composed step reads: the two kinds of wait this core opens, its two
-// outcomes and its two withdrawals.
+// The obligation words the composed step reads: the two kinds of wait this core opens and its two
+// outcomes. Its withdrawals are the shared leaf's core.TaskStopped and core.EntrySuperseded.
 const (
-	ObligationStep      = "step"
-	ObligationNotice    = "notice"
-	OutcomeDelivered    = "delivered"
-	OutcomeAdvanced     = "advanced"
-	MootTaskStopped     = "task stopped"
-	MootEntrySuperseded = "entry superseded"
+	ObligationStep   = "step"
+	ObligationNotice = "notice"
+	OutcomeDelivered = "delivered"
+	OutcomeAdvanced  = "advanced"
 )

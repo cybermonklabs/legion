@@ -245,8 +245,9 @@
 //     and that stop by its open.
 //   - close: Close tells the composed step an owed task's wait ended in its work: Outcome
 //     "delivered" (its delivery was applied) or "advanced" (its step's report was taken first).
-//   - moot: Moot tells the composed step an owed task's wait was withdrawn: By "task stopped" (a
-//     failed step stopped its task) or "entry superseded" (its place was entered again).
+//   - moot: Moot tells the composed step an owed task's wait was withdrawn, By one of the shared
+//     leaf's withdrawals: core.TaskStopped (a failed step stopped its task, "task stopped" below) or
+//     core.EntrySuperseded (its place was entered again, "entry superseded" below).
 //   - read_merge_state: Read names the pull request (Repo, Number) whose merge state the runner asks
 //     GitHub for once the step commits (the engine's Config.ReadMergeState): the read a deferred
 //     technical review waits for.
@@ -309,7 +310,8 @@
 //
 // Before every rule below, r.ReturnTo below 0 is refused 400 INVALID_RETURN_TO with the words of
 // intake.InvalidReturnTo, unspent, the state as it was: no step has a place below 1, and the route
-// refuses such a report before the fact.
+// refuses such a report before the fact. r.ReturnTo 0 names no step: a fail returns to the first
+// step before it that implements (To return, below).
 //
 //  1. Applied holds r.Key: with r.Body, no effect; with another body, refuse 409
 //     HANDOFF_RETRY_CHANGED, the state as it was.

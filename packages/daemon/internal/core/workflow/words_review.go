@@ -13,16 +13,6 @@ const byCompletion = "the reviewer's completion"
 // stalledWorkWords ends a pr-blocked notice: the skill the owner follows when work stops converging.
 const stalledWorkWords = "The work is not converging: load skill://legion-stalled-work and diagnose why before you act."
 
-func clarifyKey(issue string, generation int64, task string, entry, attempt int64, head string) string {
-	return fmt.Sprintf("%s:%d:%s:%d:%d:%s", issue, generation, task, entry, attempt, head)
-}
-
-func clarifyWords(task, head string, inputs []string) string {
-	return fmt.Sprintf("Your review of task %s at head %s requested changes. It reads implementation tasks %v. "+
-		"Complete the review with failed_tasks listing every failed input. Reuse the handoff record if its report is unchanged. "+
-		"No input returned because the failure identifies no tasks.", task, head, inputs)
-}
-
 func prName(repo string, number int64) string {
 	return fmt.Sprintf("%s#%d", repo, number)
 }

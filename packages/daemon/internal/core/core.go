@@ -55,5 +55,28 @@ type Moot struct {
 	Kind    string
 	Subject string
 	Episode int64
-	By      string
+	By      Withdrawal
 }
+
+// Withdrawal names why a producer withdrew an obligation. The composed step ends a Moot's entry by
+// it, so each core maps its own reasons onto these words and on no other.
+type Withdrawal string
+
+const (
+	// TaskStopped: the task's step was stopped.
+	TaskStopped Withdrawal = "task_stopped"
+	// EntrySuperseded: a later entry of the same work took the task's place.
+	EntrySuperseded Withdrawal = "entry_superseded"
+	// TaskWithdrawn: the producer withdrew the task or the notice.
+	TaskWithdrawn Withdrawal = "task_withdrawn"
+	// NoLongerWanted: the agent the obligation is owed to is no longer wanted for it.
+	NoLongerWanted Withdrawal = "no_longer_wanted"
+	// Backlog: the issue moved to backlog.
+	Backlog Withdrawal = "backlog"
+	// ProjectPause: the project was paused.
+	ProjectPause Withdrawal = "project_pause"
+	// RunEnd: the run the obligation belongs to ended.
+	RunEnd Withdrawal = "run_end"
+	// NothingToTell: the task's render found nothing left to say.
+	NothingToTell Withdrawal = "nothing_to_tell"
+)

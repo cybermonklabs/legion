@@ -281,6 +281,13 @@ func attestSequences() []sequence {
 	leftH1 := reviewerReport()
 	leftH1.Commit = "h1"
 
+	// needsUnimplemented is attesting with task c also needing d, a running step of no implementation:
+	// d is a direct need c's join reads, and no input c attests.
+	needsUnimplemented := func(s *State) {
+		s.Tasks = append(s.Tasks, Task{ID: "d", Line: []LineStep{{Phase: Testing, Role: Tester, Claim: cTester}}, At: 1, State: TaskRunning})
+		s.Tasks[2].Needs = []string{"a", "b", "d"}
+	}
+
 	return []sequence{
 		named(sequence{start: fenced(landed), steps: []step{{NewReport(200, atH1), spent(fenced(landed), 1, atH1),
 			[]Effect{refuse(1, 409, "HANDOFF_HEAD_MERGED_FORWARD", defaultWords)}}}},
@@ -356,6 +363,10 @@ func attestSequences() []sequence {
 			func(s *State) { s.Tasks[1].State = TaskRunning }, cReport(nil)),
 			"a completion while an input runs again is refused unspent",
 			"the inputs a completion must have read are taken while one has not passed"),
+		named(refusedC("ATTESTATION_INPUT_RUNNING", "An implementation input has not passed at a recorded head. Nothing was recorded.",
+			needsUnimplemented, cReport(nil)),
+			"a completion while a direct need that implements nothing runs is refused unspent",
+			"the join's inputs are taken while a need has not passed"),
 		named(refusedC("ATTESTATION_STALE_READ", "the ancestry read belongs to another entry, attempt or source head; nothing was recorded",
 			none, cReport(func(r *Report) { r.Read.Attempt = 0 })),
 			"a completion whose ancestry read is of another join attempt is refused unspent",
