@@ -61,9 +61,9 @@ func requireDueAt(t *testing.T, fake *clocktest.Fake, what string, due time.Time
 // Deps.Clock left nil is the real clock, and the reference excerpt reconciliation hands its
 // statements no moment, so the database's now() stamps and judges every retry; a settle delay left
 // zero is DefaultSettle. A clock a test hands is the one the service's timers run on, and the
-// reconciliation's moment is its reading; two moments stay the wall clock's whatever the clock
-// (the drain deadline and the excerpt retry's due time, the last two rows of this file), and so do
-// the timers duty runs until it takes a clock.
+// reconciliation's moment is its reading. The drain deadline and the excerpt retry's due time
+// stay on the wall clock. The excerpt runner leaves duty.WokenLoop.Clock unset, so its timers
+// use the wall clock too.
 func TestDepsClockIsTheRealClockUnlessATestHandsOne(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

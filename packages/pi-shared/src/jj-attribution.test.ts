@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { LEGION_ROLES } from "@legion/contracts";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
+import { memoryRoot } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { jjBinary } from "@legion/test-fixtures/version-control-tools";
 import { LONGEST_TIMER_MS, settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import {
   exportJjSessionAttribution,
@@ -23,8 +25,9 @@ const ROOT_ID = "01a050c7-b4a9-7000-a539-240e20271441";
 const OTHER_ID = ROOT_ID.replace("b4a9", "dead");
 /** The duplicate template's test for a source holding a `Legion-Role` line, whatever its value. */
 const HOLDS_ROLE_LINE = 'trailers.any(|t| t.key() == "Legion-Role")';
-/** The real jj on PATH, if any, and whether this run is on GitHub Actions (`GITHUB_ACTIONS`, not
- * `CI`, which agent harnesses on the devbox export), as `ompNatsGuard` reads them. */
+/** The jj on PATH, if any, and whether this run is on GitHub Actions (`GITHUB_ACTIONS`, not
+ * `CI`, which agent harnesses on the devbox export), as `ompNatsGuard` reads them. The cases that
+ * run jj run the binary that one runs (`jjBinary`), never a wrapper. */
 const JJ = Bun.which("jj");
 const ON_ACTIONS = process.env.GITHUB_ACTIONS === "true";
 
@@ -578,7 +581,11 @@ describe("exportJjSessionAttribution", () => {
     "the overlay's three templates give each jj command the running pair",
     async () => {
       if (JJ === null) throw new Error("no jj on PATH on GitHub Actions (install-jj installs one)");
-      const root = await stateDir("jj-attribution-jj-");
+      // On the memory root (`memoryRoot`): the repository below leaves about 230 entries, which
+      // the afterEach removes under Bun's 5 s for a hook, and on a dev box's shared disk at a load
+      // near 1,500 that removal timed out.
+      const root = await mkdtemp(path.join(memoryRoot(), "jj-attribution-jj-"));
+      dirs.push(root);
       // A base chain and a home of the test's own, so no jj or git configuration of the host
       // reaches the repository, and the identity jj needs comes from JJ_USER and JJ_EMAIL. The
       // writer gets that JJ_EMAIL as the pane's own identity, as `paneAttributionOptions` passes it.
@@ -602,7 +609,10 @@ describe("exportJjSessionAttribution", () => {
       expect(chain).toBe(`${base}:${path.join(state, `omp-attribution-${ROOT_ID}.toml`)}`);
       const repo = path.join(root, "repo");
       await mkdir(repo);
-      const counted = countedJj(JJ, env, TEMPLATE_ROW_JJ_COMMANDS);
+      // The binary itself, not the first `jj` on PATH: a wrapper there may change what jj does,
+      // as the dotfiles jj shim drops the commit trailers in a repository under a temporary root.
+      const binary = await jjBinary(root);
+      const counted = countedJj(binary, env, TEMPLATE_ROW_JJ_COMMANDS);
       const jj = (...args: string[]): Promise<string> => counted.run(repo, ...args);
       const description = (revision: string) =>
         jj("log", "--no-graph", "-r", revision, "-T", "description");
@@ -696,14 +706,15 @@ describe("exportJjSessionAttribution", () => {
     "the issue key is in a commit of each working copy of the issue's clone",
     async () => {
       if (JJ === null) throw new Error("no jj on PATH on GitHub Actions (install-jj installs one)");
-      const root = await stateDir("jj-attribution-copies-");
+      const root = await mkdtemp(path.join(memoryRoot(), "jj-attribution-copies-"));
+      dirs.push(root);
       // The pane's JJ_CONFIG is the suite's own jj configuration, the base the overlay layers on.
       const env: NodeJS.ProcessEnv = {
         PATH: process.env.PATH ?? "",
         ...versionControlEnvironment(path.join(root, "home")),
       };
       const base = env.JJ_CONFIG;
-      const { run: jj, ran } = countedJj(JJ, env, COPIES_ROW_JJ_COMMANDS);
+      const { run: jj, ran } = countedJj(await jjBinary(root), env, COPIES_ROW_JJ_COMMANDS);
 
       // The issue's clone, the issue's working copy and a task's beside it, both jj workspaces of
       // that clone, another issue's working copy of that clone, as the tmux runtime's shared clone
@@ -1029,8 +1040,8 @@ describe("userConfigChain", () => {
       };
       void call().then(end, end);
       await turnsUntil(
-        () => done || Date.now() - began >= capMs,
         "the call to settle, or the fake clock to reach its cap",
+        () => done || Date.now() - began >= capMs,
         { each: () => jest.advanceTimersByTime(1) }
       );
       return Date.now() - began;

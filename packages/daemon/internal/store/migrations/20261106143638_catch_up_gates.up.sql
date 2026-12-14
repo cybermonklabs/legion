@@ -20,6 +20,8 @@
 -- whose architect has still to register its gate; and the old `open` said the latest version was
 -- the approved one, so an open entry's approved version is that version. A row written without
 -- the key is untouched.
+--
+-- It carries no way back.
 update outbox
 set payload = jsonb_set(payload, '{catch_up}', ((payload -> 'catch_up') - 'gate') ||
   jsonb_build_object('gates', jsonb_build_array(jsonb_build_object(

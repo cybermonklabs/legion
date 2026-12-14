@@ -189,8 +189,6 @@ async function runSessionChild(config: ChildConfig): Promise<never> {
       },
       gap: (notice) => say({ event: "gap", message: notice.message }),
       log: (message, error) => say({ event: "failed", what: message, error: String(error) }),
-      // The scenario's session serves no Legion claim, so a task frame is dropped.
-      onTaskValue: () => undefined,
     },
     publish: (reply, body) => nats.publish(reply, codec.encode(body)),
     persist: () => true,
@@ -514,10 +512,10 @@ describe.skipIf(!envoyStackEnabled)("a session its box stalls", () => {
       },
     });
     stopStack = start.stop;
-    // What can hang is the stack's start, which builds natsd and the listener or starts them from
-    // the directory `LEGION_ENVOY_STACK_BIN` names, and waits for each to serve: the start the live
-    // describes of pi-envoy and claude-envoy make. Then the stalled session's start and the NATS
-    // connection after it.
+    // What can hang is the stack's start, which builds natsd, fixturebuckets and the listener or
+    // uses them from the directory `LEGION_ENVOY_STACK_BIN` names, and waits for natsd and the
+    // listener to serve: the start the live describes of pi-envoy and claude-envoy make. Then the
+    // stalled session's start and the NATS connection after it.
     const started = await settled("the Envoy stack's start", start.started);
     stack = started;
     client = createEnvoyClient({ baseUrl: started.envoyUrl, fetch });

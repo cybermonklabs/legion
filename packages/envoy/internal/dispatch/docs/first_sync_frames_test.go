@@ -188,7 +188,7 @@ func TestEveryFrameOfTheAnswerToABrowsersSyncStep1FitsTheFrameCap(t *testing.T) 
 
 	peers := make([]*docstest.Peer, 4)
 	for number := range peers {
-		peers[number] = connectPeer(t, server.URL, artifactID, "alice")
+		peers[number] = connectWriter(t, server.URL, artifactID, "alice")
 	}
 	waitForTheRoomAndItsPeersToAgree(t, service, artifactID, peers)
 	for round := range 3 {

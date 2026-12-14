@@ -114,7 +114,12 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			ctx := t.Context()
 			records := record.NewStore()
-			if err := records.MarkRetroStarted(ctx, tx, key, issue.Generation, issue.Tree, retroOpened); err != nil {
+			// A run the record holds no row of gets its start at the retro's first, on the line of
+			// the release before, as the workflow's markRunStartedAtRetro writes it.
+			if err := records.MarkRunStarted(ctx, tx, key, issue.Generation, issue.Tree, retroOpened, false); err != nil {
+				return err
+			}
+			if err := records.MarkRetroStarted(ctx, tx, key, issue.Generation, retroOpened); err != nil {
 				return err
 			}
 			return records.OpenRetroAfterClose(ctx, tx, key, issue.Generation, issue.Tree, retroOpened, retroOpened.Add(time.Hour), agent, 0)

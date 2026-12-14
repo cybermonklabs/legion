@@ -1,0 +1,67 @@
+name: Install the pinned native Codex
+description: >-
+  Installs the @openai/codex Linux ARM64 package that .codex-pin pins into the runner's temporary
+  directory. .codex-pin is the repository's one copy of the default release, one line ended by a
+  newline: the version, one space, and the npm integrity (sha512-<base64>) of that version's
+  linux-arm64 tarball, which is the dist.integrity the npm registry gives for
+  @openai/codex@<version>-linux-arm64, read once when the pin is written. This action and the
+  manual smoke packages/claude-envoy/scripts/smoke-codex-shared.sh each read it with one shell
+  read. Downloads the tarball from the registry's address for that version with ci_tools_curl of
+  .github/scripts/ci-tools.sh, under that function's retry ladder and the 60 s attempt bound
+  every row of .github/ci-tools.yaml carries, and asks the registry for nothing else. Checks the
+  tarball's bytes against the integrity .codex-pin holds before extracting or executing anything,
+  checks the native binary's exact version, and exports its absolute path as LEGION_TEST_CODEX.
+  A refusal names its cause: a first line of .codex-pin that cannot be read up to its newline or
+  whose integrity is not sha512-<base64>, a download that fails, a tarball whose
+  integrity is not the pinned one (naming .codex-pin, the expected value and the value it got), a
+  package with no executable native Codex at vendor/*/bin/codex, or a binary that prints another
+  version. Needs the repository checked out, curl, OpenSSL and tar on PATH.
+runs:
+  using: composite
+  steps:
+    - name: Install the pinned native Codex
+      shell: bash
+      run: |
+        set -euo pipefail
+        # shellcheck source=.github/scripts/ci-tools.sh
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
+        if ! read -r pin integrity <.codex-pin || [[ -z $pin || ! $integrity =~ ^sha512-[A-Za-z0-9+/]{86}==$ ]]; then
+          echo "::error::install-codex: the first line of .codex-pin cannot be read up to its newline or is not the version followed by the npm integrity (sha512-<base64>) of that version's linux-arm64 tarball, so nothing is installed" >&2
+          exit 1
+        fi
+        package="@openai/codex@$pin-linux-arm64"
+        started=$(date +%s)
+        directory="$RUNNER_TEMP/codex-$pin"
+        mkdir -p "$directory"
+        # npm serves a scoped package's tarball under the package name without its scope.
+        tarball="https://registry.npmjs.org/@openai/codex/-/codex-$pin-linux-arm64.tgz"
+        archive="$directory/codex.tgz"
+        status=0
+        ci_tools_curl "$archive" 60 "$tarball" || status=$?
+        if [ "$status" -ne 0 ]; then
+          echo "::error::install-codex: the tarball of $package did not download from $tarball (curl exit $status), so nothing is installed" >&2
+          rm -f "$archive"
+          exit 1
+        fi
+        actual="sha512-$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)"
+        if [[ $actual != "$integrity" ]]; then
+          echo "::error::install-codex: the tarball of $package from $tarball does not match .codex-pin: expected $integrity, got $actual, so it is neither extracted nor run" >&2
+          rm -f "$archive"
+          exit 1
+        fi
+        tar -xzf "$archive" -C "$directory" --strip-components=1 --no-same-owner
+        rm -f "$archive"
+        installed=("$directory"/vendor/*/bin/codex)
+        codex=${installed[0]}
+        if [[ ! -f $codex || ! -x $codex ]]; then
+          echo "::error::install-codex: $package holds no executable native Codex at vendor/*/bin/codex, so it is not run" >&2
+          exit 1
+        fi
+        printed=$("$codex" --version)
+        if [[ $printed != "codex-cli $pin" ]]; then
+          echo "::error::install-codex: expected 'codex-cli $pin', got '$printed'" >&2
+          exit 1
+        fi
+        echo "$printed"
+        echo "installed $package in $(( $(date +%s) - started ))s"
+        echo "LEGION_TEST_CODEX=$codex" >> "$GITHUB_ENV"

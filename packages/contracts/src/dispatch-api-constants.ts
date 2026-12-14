@@ -34,7 +34,7 @@ import type { MyReplyAgentRow, MyReplyThreadRow } from "./dispatch-api-inbox";
 import { outage } from "./http-status";
 
 /** The OAuth scopes a Dispatch credential can hold, mirroring Go's `model.ScopePerson`,
- *  `model.ScopeApprove` and `model.ScopeP0` and the `agent_tokens.scopes` check that stores them.
+ *  `model.ScopeApprove`, `model.ScopeP0` and `model.ScopeIssueCreate` and the agent token check.
  *  `person` acts as the credential's own person on every route a person reaches through the
  *  dashboard. `approve` settles what a person settles: a document review, a decision's Keep, the
  *  answer of an approval ask, a machine-login decision, a credential-grant, machine-login or
@@ -47,37 +47,47 @@ import { outage } from "./http-status";
  *  The project's registered Legion controller can make all four writes in its own project
  *  without `p0` when its broker credential proves the registered session.
  *  A move that sets no parent, and a status change's `unlink_children`, need no `p0`.
- *  A browser sign-in holds all three. A personal token holds `p0` only where its maker gave it, and
- *  may hold it alone: no mint gives `p0` by default. A credential holding `approve` holds `person`
- *  too. Of the broker-issued tokens, only a Dispatch sign-in's holds `p0`, where its person ticked
- *  it (`DISPATCH_SIGN_IN_SCOPES`). A confirmed box sign-in's token holds `approve` but creates and
- *  approves no credential. The approve-only token calls only the approve list's routes, spent by
- *  the broker's proxy and never given to the box. No shared or service-account token holds `p0`. */
-export const DISPATCH_SCOPES = ["person", "approve", "p0"] as const;
+ *  `issue-create` permits issue creation when `DISPATCH_ISSUE_CREATE_SCOPE` is on; `person` also
+ *  permits it, and every existing access, P0 and parent rule still applies.
+ *  A browser sign-in holds them all. A personal token holds `p0` or `issue-create` only where its
+ *  maker gave it, and may hold either alone: no mint gives either scope by default. A credential
+ *  holding `approve` holds `person` too. Of the broker-issued tokens, only a Dispatch sign-in's
+ *  holds `p0`, where its person approved it (`DISPATCH_SIGN_IN_SCOPES`). A Dispatch sign-in's holds
+ *  `issue-create` where its person approved it too, and so does a project controller's own token
+ *  whose account entry the broker's `BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS` marks. The
+ *  consent page starts `p0` unticked. A confirmed box sign-in's token holds `approve` but creates and
+ *  approves no credential. The approve-only token calls the approve list's routes and
+ *  caller-introspection routes. The broker's proxy spends it and never gives it to the box.
+ *  No shared or service-account token holds `p0`. */
+export const DISPATCH_SCOPES = ["person", "approve", "p0", "issue-create"] as const;
 
 /** The scopes of `DISPATCH_SCOPES` a person may approve for a Dispatch sign-in (a device login
  *  its person approves for Dispatch alone), in the order a page lists them: `person`, which lets
- *  the sign-in act as its person on the routes a person's own credential reaches, and `p0`, which
- *  lets it make work P0 as `DISPATCH_SCOPES` says: set P0, or move, clear or file work under a P0
- *  issue. The consent page starts `p0` unticked, so the sign-in holds it only where its person
- *  ticks it. `approve` is never among them, since it settles what only the person settles. The
- *  broker (`oauthwire.ConsentableScopes`), the token verifier (`ciphertoken`'s `shapeOf`), the
- *  clients and the machine-login page each read this one list; `scripts/gen-go.ts` emits it as
+ *  the sign-in act as its person on the routes a person's own credential reaches; `p0`, which
+ *  lets it make work P0 as `DISPATCH_SCOPES` says; and `issue-create`, which lets it create issues
+ *  within its existing project access when `DISPATCH_ISSUE_CREATE_SCOPE` is on. Either narrow
+ *  scope may be requested without `person`. The consent page starts `p0` unticked, so the
+ *  sign-in holds it only where its person ticks it. `approve` is never among them, since it
+ *  settles what only the person settles. The broker (`oauthwire.ConsentableScopes`), the clients
+ *  and the machine-login page each read this list; `scripts/gen-go.ts` emits it as
  *  `contracts.DispatchSignInScopes`. */
-export const DISPATCH_SIGN_IN_SCOPES = ["person", "p0"] as const satisfies readonly DispatchScope[];
+export const DISPATCH_SIGN_IN_SCOPES = [
+  "person",
+  "p0",
+  "issue-create",
+] as const satisfies readonly DispatchScope[];
 export type DispatchSignInScope = (typeof DISPATCH_SIGN_IN_SCOPES)[number];
 
-/** The scope words a personal token can carry, which the agent token list names and `scopes` in
- *  `GET /api/v1/whoami` names for it: the three of `DISPATCH_SCOPES` and `read`. A token that
- *  holds `read` is read-only (`DISPATCH_READ_ONLY_TOKEN`): a personal token holds it alone or
- *  beside `person`, never beside `approve` or `p0`. No mint gives `p0` by default. `read` is a
- *  mark on the token and not a scope a credential acts under, so no act records it, and
- *  `DISPATCH_SCOPES` and `ActorActSchema` keep `person`, `approve` and `p0` alone.
+/** The scope words the personal token APIs accept: `person`, `approve`, `p0`, `issue-create`
+ *  and `read`. A token that holds `read` is read-only (`DISPATCH_READ_ONLY_TOKEN`): a personal
+ *  token holds it alone or beside `person`, never beside `approve`, `p0` or `issue-create`.
+ *  Default mints omit both `p0` and `issue-create`, leaving `person` and `approve` for a browser.
+ *  `read` is a mark on the token and not a scope a credential acts under, so no act records it.
  *  `GET /api/v1/whoami` also names `legion-status` for a Legion daemon's own
- *  broker token, which holds it alone (`WhoamiResponse`): it is that token's leave to write a
- *  Legion issue's status where Dispatch runs with `DISPATCH_LEGION_STATUS_SCOPE` on, so no act
- *  records it either, and no personal token can hold it. */
-export const DISPATCH_TOKEN_SCOPES = ["person", "approve", "p0", "read"] as const;
+ *  broker token, which holds it alone (`WhoamiResponse`): it proves that token for the daemon's
+ *  step records, its plans and its role-holder publications, so no act records it either, and
+ *  no personal token can hold it. */
+export const DISPATCH_TOKEN_SCOPES = ["person", "approve", "p0", "issue-create", "read"] as const;
 
 /**
  * How long an issue claim is held for a holder the Envoy registry calls `unresponsive`: a
@@ -315,6 +325,20 @@ export const INBOX_DISMISSED_PAGE = 200;
  *  that it answered. */
 export const INBOX_THREAD_KINDS = ["reply", "agent"] as const;
 
+/** The types the Inbox draws a thread row as, which `POST /api/v1/me/inbox/read-by-type` and
+ *  `POST /api/v1/me/inbox/dismiss-by-type` narrow by in `type`: the thread of an ask is its ask's
+ *  type (`MyReplyRow.ask_type`: a question, a decision block's ask or an approval request), a
+ *  comment thread and an issue message thread are their kinds, and an Agent row is `agent`. Every
+ *  type but `agent` is a Reply row's. */
+export const INBOX_THREAD_TYPES = [
+  "question",
+  "decision",
+  "approval",
+  "comment",
+  "message",
+  "agent",
+] as const;
+
 /** A row id `POST /api/v1/me/inbox/dismiss` names a thread by, as the Inbox draws its rows: a Reply
  *  row is `reply:<thread id>` and an Agent row `agent:<root message id>`, each id a uuid. An Ask
  *  row, the third kind the Inbox draws, has no Dismiss at all, and naming `ask:<id>` is
@@ -394,16 +418,6 @@ export const KNOWN_SESSIONS_MAX = 100;
 export const REFERENCE_TARGETS_MAX = 256;
 
 /**
- * The most handoff ids one `GET /api/v1/issues/{key}/handoffs/bodies` names in `ids`; past it the
- * server answers `400 INVALID_QUERY`. It is the most entries the issue page's history asks for
- * in one request: the entries within one screen of the view on its first load, and the next ones
- * as the reader scrolls. Generated into Go as `contracts.HandoffBodiesMaxIDs`, which the route
- * enforces, and the page's loader reads it, so the server's refusal and the page's batches are
- * one number.
- */
-export const HANDOFF_BODIES_MAX_IDS = 20;
-
-/**
  * The request header that names one write's intent: the same on every retry of that write, and
  * different for every new press. Dispatch accepts it, optionally, on every `POST` and `PATCH`
  * route (`PUT` and `DELETE` are idempotent already): a repeat with the same key and the same
@@ -413,8 +427,10 @@ export const HANDOFF_BODIES_MAX_IDS = 20;
  * `IDEMPOTENCY_LEASE_MS`) is `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client
  * asks again after. A 5xx, 401, 408 or 429 is not stored, so the next attempt runs the request
  * again - unless the first attempt's write committed before its answer was lost, which a repeat
- * is answered `409 IDEMPOTENCY_KEY_COMMITTED` for. Keys belong to the signed-in login that sent
- * them and are kept `IDEMPOTENCY_KEY_TTL_MS`.
+ * is answered `409 IDEMPOTENCY_KEY_COMMITTED` for, or the first attempt was a `POST
+ * /api/v1/definitions` that had called its model, whose 5xx is stored, so a repeat is answered it,
+ * or the definition it committed, and the model is not called again. Keys belong to the signed-in
+ * login that sent them and are kept `IDEMPOTENCY_KEY_TTL_MS`.
  * Five routes answer a repeat from the record they made rather than the stored body: `POST
  * /api/v1/agents/{session_id}/messages`, `POST /api/v1/broadcasts`, `POST
  * /api/v1/issues/{key}/messages`, `POST /api/v1/issues/{key}/comments` and `POST
@@ -480,11 +496,12 @@ export const DISPATCH_LOGIN_CHANGED = "LOGIN_CHANGED";
 /**
  * Whether an attempt Dispatch answered with `status` (and `code`, its error body's) ended without
  * Dispatch's verdict on the key, so a client asks again under the same key: an outage (`outage`: a
- * 5xx, a 408 or a 429, none of which Dispatch stores, `IDEMPOTENCY_KEY_HEADER`), or
+ * 5xx, a 408 or a 429, which Dispatch does not store, `IDEMPOTENCY_KEY_HEADER`), or
  * `409 IDEMPOTENCY_KEY_IN_FLIGHT` (the first request under the key is still running), which is
  * Dispatch's keyed-write layer rather than an outage. Any other answer is Dispatch's verdict, and
  * the same key would be answered with it again. The page and the `dispatch` command both retry by
- * this one rule.
+ * this one rule, but for the one 5xx Dispatch stores, a Define's after its model call, which the
+ * page reads as Dispatch's refusal before it asks this rule.
  */
 export function retriesUnderKey(status: number, code: string | undefined): boolean {
   return outage(status) || (status === 409 && code === IDEMPOTENCY_KEY_IN_FLIGHT);
@@ -642,11 +659,25 @@ export const POSSIBLY_DELIVERED_CAUSES: readonly string[] = [
  *  as a plain string, and this is the closed list it means. */
 export const SEARCH_RESULT_KINDS = ["issue", "document", "comment", "ask", "message"] as const;
 
-/** `SearchResponse.degraded` when search could not obtain a query embedding. */
+/** `SearchResponse.degraded` when the meaning half did not run for this request, because no
+ *  query embedding came back or because every meaning-search slot stayed held through the
+ *  search's short wait for one, and the search answered by keywords alone. A busy search shares
+ *  this value rather than having one of its own because every released client already reads it
+ *  as keyword-only and drops a value it does not know, which then warns of nothing (envoy-client's
+ *  search-answer.test.ts, "a busy search's answer prints the keyword-only warning that released
+ *  clients print"). Where a busy search's keywords found nothing, Dispatch answers
+ *  `503 SEARCH_BUSY` instead, since an empty page would not show that nothing matches. */
 export const SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE = "embedder_unavailable";
 
 /** `SearchResponse.degraded` when the meaning statement timed out and keyword search found hits. */
 export const SEARCH_DEGRADED_MEANING_TIMEOUT = "meaning_timeout";
+
+/** `SearchResponse.degraded` when a search of the present ran while one or more of the search
+ *  indexes it reads was missing or still being built, as after a deploy that adds or changes
+ *  one: the search answered from the indexes that were built, so its keyword half may lack the
+ *  items of a kind whose own index was missing, the title list, the exact count or the ranking
+ *  across kinds. An answer already marked for its meaning half keeps that mark. */
+export const SEARCH_DEGRADED_INDEXES_BUILDING = "indexes_building";
 
 /** The operator forms `GET /api/v1/search` reads in the words a person wrote: a `"phrase"` in
  *  quotes, the `OR` between two words, and a `-word` the search leaves out. Each is generated
@@ -700,34 +731,37 @@ export const AUTH_NO_IDENTITY = "NO_IDENTITY";
 
 /**
  * The code of the `403` for a request by a read-only token to a route outside Dispatch's read
- * class. Every token that holds `read` is read-only: one the secrets broker minted from a read
- * entry or narrowed when its trade asked for `read`, and a personal token minted with `read`.
- * Dispatch serves such a token on the GET routes it classes as reads and refuses it on every
- * other route and on `GET /ws/live`, before the route's handler runs and before its idempotency
- * key is read. So the refused request claims no key, and writes nothing but the record of the
- * token's use: a broker token's spent DPoP proof, or a personal token's last use. No sign-in and
- * no other scope makes the request possible for that token.
+ * class and its caller-introspection routes. Every token that holds `read` is read-only: one
+ * the secrets broker minted from a read entry or narrowed when its trade asked for `read`,
+ * and a personal token minted with `read`.
+ * Dispatch admits such a token on the GET routes it classes as reads and on caller-introspection
+ * routes. It refuses the token on every other route and on `GET /ws/live`, before the handler
+ * runs and before the idempotency key is read. The refused request claims no key and writes
+ * only the record of the token's use: a broker token's spent DPoP proof or a personal token's
+ * last use. No sign-in or other scope makes the refused request possible for that token.
  */
 export const DISPATCH_READ_ONLY_TOKEN = "READ_ONLY_TOKEN";
 
 /**
  * The code of the `403` for a request by an approve-only token - the token the secrets broker
  * mints for a person's approve grant and spends through Cipher's proxy, of the OAuth scope
- * `approve` alone - to a route whose declaration does not state `ApproveOnly`, and
- * for its answer of an ask that is not an approval request. The route ran nothing and nothing was
- * recorded. No sign-in and no other scope makes the request possible for that token.
+ * `approve` alone - to a route outside both the approve list (the routes whose declaration
+ * states `ApproveOnly` and their `/api/v2` successors) and the caller-introspection routes,
+ * and for its answer of an ask that is not an approval request. The route ran nothing
+ * and nothing was recorded. No sign-in or other scope makes the request possible for that token.
  */
 export const DISPATCH_APPROVE_ONLY_TOKEN = "APPROVE_ONLY_TOKEN";
 
 /**
  * The code of the `403` for a request by a read-only token that carries a cut (the broker's
- * `as_of`: the past time the token reads at) to a read that holds no past answer: `GET /ws/live`,
- * and each read route that does not answer `as_of` except `GET /api/v1/whoami` and `GET
- * /api/v2/me`. A route that answers `as_of` answers such a token as of its cut, whatever `as_of`
- * the request sends, and `GET /api/v1/whoami` and `GET /api/v2/me` name the cut. No `/api/v2`
- * route answers `as_of`. Dispatch refuses the request before the route's handler runs, and names
- * the cut, rather than answer it with the present. On a route outside the read class the same
- * token is refused `DISPATCH_READ_ONLY_TOKEN`.
+ * `as_of`: the past time the token reads at) to `GET /ws/live` or to a read that holds no past
+ * answer, except `GET /api/v1/whoami`, `GET /api/v2/me` and the caller-introspection routes.
+ * A route that answers `as_of` answers such a token as of its cut, whatever `as_of` the request
+ * sends. `GET /api/v1/whoami` and `GET /api/v2/me` name the cut; caller-introspection routes,
+ * currently `GET /api/v2/openapi`, answer with no cut. No `/api/v2` route answers `as_of`.
+ * Dispatch refuses the request before the handler runs and names the cut rather than answering
+ * with the present. Outside the read class and the caller-introspection routes, it refuses
+ * the same token with `DISPATCH_READ_ONLY_TOKEN`, except on `GET /ws/live` as above.
  */
 export const DISPATCH_AS_OF_TOKEN_NOT_SERVED = "AS_OF_TOKEN_NOT_SERVED";
 

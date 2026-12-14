@@ -15,22 +15,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// wireIntrospection is the route's answer as a caller reads it: RFC 7662's active flag and, for a
-// live token, the claims the broker knows.
-type wireIntrospection struct {
-	Active       bool     `json:"active"`
-	Session      string   `json:"session"`
-	Person       string   `json:"person"`
-	Projects     []string `json:"projects"`
-	ProjectScope string   `json:"project_scope"`
-	Scope        string   `json:"scope"`
-	SignIn       string   `json:"sign_in"`
-	ExpiresAt    int64    `json:"exp"`
-	ClientID     string   `json:"client_id"`
-	Thumbprint   string   `json:"jkt"`
-}
+// wireIntrospection is the canonical answer, including optional validity metadata.
+type wireIntrospection = oauthwire.Introspection
 
 // introspect posts token to the introspection route as the listed caller does, answering the
 // status and the decoded body.
@@ -45,6 +34,7 @@ func introspect(t *testing.T, rig *ciphertest.Rig, token, bearer string) (int, w
 	if bearer != "" {
 		request.Header.Set("Authorization", "Bearer "+bearer)
 	}
+	sent := time.Now()
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		t.Fatalf("POST /v1/oauth/introspect: %v", err)
@@ -55,6 +45,7 @@ func introspect(t *testing.T, rig *ciphertest.Rig, token, bearer string) (int, w
 		if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
 			t.Fatalf("decode introspection: %v", err)
 		}
+		ciphertest.RequireValidFor(t, answer, sent, time.Now())
 	}
 	return response.StatusCode, answer
 }

@@ -188,9 +188,12 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   installation tokens a minter outside the broker stores again every few minutes, which a
   deployment writes and no person types ([Concepts](/legion/broker/concepts/#requests-and-grants)),
   `google-login` for an
-  authorized-user Google login, `azure-login` for the Entra ids of the one secret the deployment
-  names in `BROKER_AZURE_LOGIN_SECRET`, whose stored value is
-  `{"tenant_id": "<tenant>", "client_id": "<client>"}` and which is `--tier human` alone,
+  authorized-user Google login, `azure-login` for the Entra ids of an Azure identity, whose stored
+  value is `{"tenant_id": "<tenant>", "client_id": "<client>"}`, and which signs in as the
+  Kubernetes ServiceAccount named after the secret, so the identity's federated credential names
+  the subject `system:serviceaccount:cipher-azure:<NAME>` and `NAME` is lowercase (letters,
+  digits, `-` and `.`); the one secret the deployment names in `BROKER_AZURE_LOGIN_SECRET`
+  releases the broker's own projected token instead and is `--tier human` alone,
   `google-service-account` for one Google service account the
   broker mints an access token as, whose stored value names that account:
   `{"service_account": "<id>@<project>.iam.gserviceaccount.com"}`, and `anthropic-federation` for
@@ -198,7 +201,11 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   stored value names the Anthropic organization's ids and that account:
   `{"organization_id": "<uuid>", "federation_rule_id": "fdrl_…", "service_account_id": "svac_…", "service_account": "<id>@<project>.iam.gserviceaccount.com"}`,
   with `"workspace_id": "wrkspc_…"` where the federation rule is enabled for more than one
-  workspace ([Concepts](/legion/broker/concepts/#requests-and-grants)). An `anthropic-federation`
+  workspace ([Concepts](/legion/broker/concepts/#requests-and-grants)). When you delete an
+  `azure-login` secret, also delete the federated credential that trusts its subject,
+  `system:serviceaccount:cipher-azure:<NAME>`, unless you mean to make a secret of that name again:
+  a secret made later with that name mints the same subject, so it signs in wherever that subject
+  is still trusted. An `anthropic-federation`
   secret is `--tier human` alone, a person approves every release of it (the model judge decides
   none, whatever the profiles file says), and its federation rule's `token_lifetime_seconds` must be
   3600 or less, or the broker refuses its tokens. A `google-service-account` and an
@@ -978,17 +985,27 @@ curl -s -X POST -H "Proof: $(agent-secrets sign --method POST --url "$AGENT_SECR
   "$AGENT_SECRETS_URL/v1/secrets/DEMO_DEPLOY_TOKEN/reread"
 ```
 
+After a write whose outcome is open, where the broker could not be asked, the CLI prints the first
+of these in a form of its own:
+`u=${AGENT_SECRETS_URL:?…} && curl -sSf -o /dev/null -X POST "${u%"${u##*[!/]}"}/v1/secrets/NAME/reread"`.
+It strips the slashes an address typed by hand may end in, so the path is the broker's own whatever
+curl does with a doubled slash. It prints nothing of the broker's `202`, whose `reason` says the
+write stands, and it exits non-zero on a refusal.
+
+A write can also end with an error that is no refusal: a service fault, an outage, a lost
+connection, or an AWS call one of whose attempts ended another way before the SDK retried it.
+Such an error may follow a write the store carried out, so the form says
+`the store's answer leaves open whether this write landed`, exits 1, and prints the broker's
+answer to the reread without judging it, since the store may hold the write or not. It says what
+to do next: after a `set`, run it again, since `secret show` reads no value; after a `delete`,
+`restore` or `retag`, read the secret with the `secret show` it names.
+
 On a local stack, a `set`, `delete`, `restore` or `retag` replaces the memory store's file whole,
 then syncs the file's directory and reads the file back. When that sync or that read fails, the
-file may already hold the write, so the error says
-`the store's answer leaves open whether this write landed`, and the command exits 1.
-After a `set`, run the same `set` again to ensure the value is stored, since `secret show` reads
-no values. After a `delete`, `restore` or `retag`, read the state with
-`agent-secrets secret show NAME` and repeat the write if needed.
-A `retag` asks the broker to reread the secret, as after any retag whose outcome is open.
-A `set`, `delete` or `restore` asks for no reread: once the file holds what you want, ask for it
-with a call above. A write that fails before it replaces the file wrote nothing, and its error
-does not say that the outcome is open.
+file may already hold the write, so the form answers it as above: it says
+`the store's answer leaves open whether this write landed`, exits 1, asks the broker to reread
+the secret and says what to do next. A write that fails before it replaces the file wrote
+nothing, and its error does not say that the outcome is open.
 
 [Troubleshooting](/legion/broker/guides/troubleshooting/#managing-a-secret) lists the messages the
 `secret` forms print and what to do about each.

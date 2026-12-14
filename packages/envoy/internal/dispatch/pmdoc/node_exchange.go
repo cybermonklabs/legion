@@ -46,14 +46,17 @@ import (
 // opening line.
 //
 // So an exchange carries every block, its id and every attribute as its typed attributes hold it,
-// a null apart from an attribute left out, and code and front matter byte for byte, but a
-// paragraph's or a heading's inline content only as its canonical inline projection: what the
-// canonical rendering writes of it (asWritten), which is all ParseExchange reads back. Four
-// distinctions inside such a block do not survive it: a hard break marked isInline, written as a
-// space; a line feed inside a text node, written as a hard break, or as nothing where only white
-// space follows it in its block; adjacent text runs under the same marks, written as one run; and
-// the anchor and record marks, which the rendering does not write (renderedMarkTypes). A tree
-// holding any of them reads back as its projection, which is then written again to the same bytes.
+// a null apart from an attribute left out, and code and front matter byte for byte, a lone carriage
+// return among them, but a paragraph's or a heading's inline content only as its canonical inline
+// projection: what the canonical rendering writes of it (asWritten), which is all ParseExchange
+// reads back. Six distinctions inside such a block do not survive it: a hard break marked
+// isInline, written as a space; a line feed inside a text node, written as a hard break, or as
+// nothing where only white space follows it in its block; a paragraph's or a heading's final run
+// of hard breaks, written as nothing; a lone carriage return in a code span or raw HTML, written
+// as a line feed (literalLineFeeds); adjacent text runs under the same marks, written as one run;
+// and the anchor and record marks, which the rendering does not write (renderedMarkTypes). A tree
+// holding any of them reads back as its projection, which is then written again to the same
+// bytes.
 //
 // Canonical JSON writes object keys in byte order and escapes a string as encoding/json does with
 // HTML escaping off. A reader takes a header only in that spelling, so one exchange has one
@@ -120,13 +123,15 @@ type exchangeEnvelopeHeader struct {
 // RenderExchange writes doc, a valid tree whose every block holds an id of its own, as the
 // exchange ExchangeFormat describes, under header. It calls revision once for each block, in
 // document order, with the block's id, and writes what it answers as that block's base revision.
-// Every id, attribute and code or front matter text is written as the tree holds it, and every
-// inline body as its block's canonical inline projection (ExchangeFormat). So a tree holding U+0000
-// or a string that is not UTF-8, which no stored value holds and which canonical JSON and the
-// rendering would write as another character, is refused, as is a block with no id (storedBlockID)
-// or one whose id another block holds. So is a built-in block holding an attribute outside the
-// names and shapes ParseExchange reads (exchangeBuiltInAttributes): its export is refused
-// (ErrSchema, naming the block), rather than its exchange at import. doc itself is not changed.
+// Every id, attribute and code or front matter text is written as the tree holds it, a lone
+// carriage return among them, and every inline body as its block's canonical inline projection
+// (ExchangeFormat). So a tree holding U+0000 or a string that is not UTF-8, which no stored value
+// holds and which canonical JSON and the rendering would write as another character, is refused,
+// as is a block with no id (storedBlockID) or one whose id another block holds. So is a built-in
+// block holding an attribute outside the names and shapes ParseExchange reads
+// (exchangeBuiltInAttributes), a code language holding a carriage return among them: its export is
+// refused (ErrSchema, naming the block), rather than its exchange at import. doc itself is not
+// changed.
 func RenderExchange(doc *Node, header ExchangeHeader, revision func(blockID string) string) (exchange string, err error) {
 	defer recoverPanic(&exchange, &err, "rendering an exchange")
 	if revision == nil {
@@ -147,8 +152,14 @@ func RenderExchange(doc *Node, header ExchangeHeader, revision func(blockID stri
 	if err := exchangeTreeError(doc); err != nil {
 		return "", err
 	}
-	written := asWritten(doc)
-	writer := exchangeWriter{labels: definedFootnoteLabels(written), revision: revision}
+	// The tree as the rendering writes it (asWritten), but with each code block and front matter
+	// as the tree holds it, since the exchange writes their text and attributes byte for byte: a
+	// lone carriage return in code is kept, and one in a code language is refused below
+	// (fenceLanguageReadsBack) rather than split into the code as the rendering splits it
+	// (codeBlockLineFeeds).
+	var ends runEnds
+	written := charactersWrittenTree(writtenTreeRecording(doc, true, true, &ends), false, &ends)
+	writer := exchangeWriter{labels: definedFootnoteLabels(written), revision: revision, runEnds: ends}
 	for _, block := range written.Children {
 		if err := writer.collect(block, 1); err != nil {
 			return "", err
@@ -187,6 +198,10 @@ type exchangeWriter struct {
 	longest  int
 	deepest  int
 	size     int
+
+	// runEnds is the written tree's, recorded as asWrittenWithRunEnds records the rendering's
+	// (RenderExchange), so that each inline body is written as the document's rendering writes it.
+	runEnds runEnds
 }
 
 type exchangeBlock struct {
@@ -254,7 +269,7 @@ func (w *exchangeWriter) body(block *Node) (string, error) {
 		// nodes (RenderExchange), where a line feed in text is a hard break, so the HTML after it
 		// is written so too.
 		paragraph := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: block.Children}}}
-		r := renderBlocks(paragraph, w.labels, htmlOnBreakLines(paragraph, paragraph), false, 0, false)
+		r := renderBlocks(paragraph, w.labels, htmlOnBreakLines(paragraph, paragraph), w.runEnds, false, 0, false)
 		if r.err != nil {
 			return "", r.err
 		}
@@ -646,7 +661,8 @@ func (p *exchangeReader) refusal(format string, args ...any) error {
 // definition (writeStandInDefinition) of each label of keys it calls, so a call of a label the
 // document defines reads as a reference, as it does in the document's rendering. Markdown that
 // reads as anything but one paragraph is refused, since a paragraph's text is all a body of inline
-// Markdown holds, and so is markdown that a stand-in takes any line of.
+// Markdown holds, and so is markdown that a stand-in takes any line of. body is a piece of the
+// exchange, so a U+FEFF it starts with is the paragraph's first character (keepLeadingMark).
 func readExchangeInline(body string, keys FootnoteLabelKeys, line int, budget *WriteBudget) ([]*Node, error) {
 	labels := keys.Written(body)
 	var standIns strings.Builder
@@ -655,7 +671,7 @@ func readExchangeInline(body string, keys FootnoteLabelKeys, line int, budget *W
 		standIns.WriteString("\n\n")
 	}
 	prefix := standIns.String()
-	doc, err := parseMarkdown(blockReader, prefix+body, origin{line: line - strings.Count(prefix, "\n"), server: len(prefix)}, false, "", budget, nil)
+	doc, err := parseMarkdown(blockReader, prefix+body, origin{line: line - strings.Count(prefix, "\n"), server: len(prefix)}, keepLeadingMark, false, "", budget, nil)
 	if err != nil {
 		return nil, err
 	}

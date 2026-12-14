@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -278,7 +279,7 @@ func TestCountedWorkOfOneWalkOfTheList(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open the parent's test database: %v", err)
 		}
-		t.Cleanup(db.Pool.Close)
+		testcleanup.Add(t, db.Pool.Close)
 		roots := strings.Split(os.Getenv(countedWalkRootsEnv), ",")
 		root := os.Getenv(countedWalkRootEnv)
 		if root == "" || !slices.Contains(roots, root) {
