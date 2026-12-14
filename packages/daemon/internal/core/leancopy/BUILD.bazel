@@ -16,4 +16,5 @@ go_test(
     name = "leancopy_test",
     srcs = ["lean_test.go"],
     embed = [":leancopy"],
+    deps = ["//packages/daemon/internal/core/leanlink"],
 )
