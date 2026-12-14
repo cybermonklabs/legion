@@ -172,11 +172,13 @@ func (a *operation) applyOwedPass(ctx context.Context, tx pgx.Tx, fact intake.Ow
 // holdTodoWake records the first unlabelled todo event's wake in the event's transaction, with no due
 // moment until a pass judges it (wakeForOwedTodo). A held or publishable todo already pending for
 // the project covers this event too. Its one caller is a Dispatch issue fact of an issue with no
-// record, whose scope (intake.ScopeOf) raises LGT03 at its take, so it runs under the exclusive
-// barrier, and two events cannot both find none; the check is also a fenced project read, and the
-// held row's issue has no tree the write fence would let a shared fact write. CreatedAt is the
-// event's clock, not the database's insertion clock: the paying pass makes the row due
-// todoWakeDelay after this event even across a stop.
+// record. That fact's scope (intake.ScopeOf) holds the issue's own key (issue/<key>), under which
+// the write fence passes the held row, so the fence does not keep two events from both finding
+// none: the check does, a fenced project read (record's ControllerNoticePending, ProjectRead), which
+// under that shared scope answers ErrNeedsExclusive, so the fact runs again under the exclusive
+// barrier, where two events cannot both find none. CreatedAt is the event's clock, not the
+// database's insertion clock: the paying pass makes the row due todoWakeDelay after this event even
+// across a stop.
 func (a *Admission) holdTodoWake(ctx context.Context, tx pgx.Tx, issue string, now time.Time) error {
 	pending, err := a.store.ControllerNoticePending(ctx, tx, a.project, record.TodoNotice, "", "", "")
 	if err != nil || pending {
