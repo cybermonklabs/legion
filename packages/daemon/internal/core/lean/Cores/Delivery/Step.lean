@@ -217,13 +217,19 @@ def St.unneed (st : St) (n : Notice) : St :=
   let st := st.onSession n.route fun x => { x with needs := removeFirst (· == n.id) x.needs }
   st.emit (noNeedEffect ⟨n.route, n.id⟩)
 
-/-- `controllerKey`: the project's controller, `""` where the core knows of none. -/
-def St.controllerKey (st : St) : String :=
-  ((st.s.sessions.find? fun x => x.known && x.facts.controller).map (·.agent)).getD ""
+/-- `operator`: the route of a notice for a person, the word the sessions core gives as the owner of
+what no agent owns. A notice routed there is never published or needed. -/
+def operator : String := "operator"
 
-/-- `route`: where a notice to `to` goes: the controller where `to` is blocked or unknown, else the
-first of `to` and its owners that takes notices, else the controller. -/
+/-- `controllerKey`: the project's controller, `operator` where no known session says Controller. -/
+def St.controllerKey (st : St) : String :=
+  ((st.s.sessions.find? fun x => x.known && x.facts.controller).map (·.agent)).getD operator
+
+/-- `route`: where a notice to `to` goes: operator for a notice to operator; the controller where
+`to` is blocked or unknown; else the first of `to` and its owners that takes notices, else the
+controller. -/
 def St.route (st : St) (to : String) : String :=
+  if to == operator then operator else
   match st.knownFacts to with
   | none => st.controllerKey
   | some f =>
@@ -348,8 +354,8 @@ def St.taskWithdrawn (st : St) (w : Withdrawn) : St :=
   match st.taskOfID w.id with
   | none => st
   | some u =>
-    let st := st.onTask u.id fun v => { v with withdrawn := w.why }
-    let st := st.mootCarried u.id w.why
+    let st := st.onTask u.id fun v => { v with withdrawn := Core.TaskWithdrawn }
+    let st := st.mootCarried u.id Core.TaskWithdrawn
     if u.phase == TaskQueued then st.removeTask u.id
     else if u.phase == TaskRendering || u.phase == TaskPreparing || u.phase == TaskPrompting then
       let (st, settled) := st.cancel u.effect
@@ -400,8 +406,8 @@ def St.rendered (st : St) (ev : Rendered) : St :=
   | some u =>
     let st := st.onTask u.id fun v => { v with effect := 0, phase := TaskQueued }
     if ev.nothing then
-      let st := st.onTask u.id fun v => { v with withdrawn := "nothing left to say" }
-      (st.mootCarried u.id "nothing left to say").removeTask u.id
+      let st := st.onTask u.id fun v => { v with withdrawn := Core.NothingToTell }
+      (st.mootCarried u.id Core.NothingToTell).removeTask u.id
     else
       let st := st.onTask u.id fun v => { v with inv := { v.inv with rendered := true, digest := ev.digest } }
       (st.dropWithdrawn u.id).1
@@ -424,7 +430,9 @@ def St.prepared (st : St) (ev : Prepared) : St :=
         let st := st.onTask u.id fun v => { v with sendAt := now + st.l.probeInterval }
         let id := "refused:" ++ u.id ++ ":" ++ toString u.inv.id
         let cause := "the working copy holds work; its start at the branch was refused"
-        st.addNotice id (st.sess u.agent).facts.owner "" cause false
+        if u.inv.refusalTold then st else
+        let st := st.addNotice id (st.sess u.agent).facts.owner "" cause false
+        st.onTask u.id fun v => { v with inv := { v.inv with refusalTold := true } }
       else st
     (st.dropWithdrawn u.id).1
 
@@ -447,7 +455,7 @@ def St.promptAnswer (st : St) (ev : PromptAnswer) : St :=
       let st := st.onTask u.id fun v => { v with inv := { v.inv with accepted := true } }
       if u.phase != TaskPrompting then st
       else if u.inv.sawStart then
-        let st := st.onTask u.id fun v => { v with phase := TaskRunning }
+        let st := st.onTask u.id fun v => { v with phase := TaskRunning, deadline := now + st.l.resultBound }
         st.confirm u.id
       else st.onTask u.id fun v => { v with phase := TaskAccepted, deadline := now + st.l.turnBound }
     else
@@ -613,6 +621,13 @@ def St.down (st : St) (ev : Down) : St :=
       else st
     st.downNotices ev.agent ev.launch
 
+/-- `blockWithdrawal`: the word a block moots the agent's deliver obligations by; `task_stopped`
+takes every word but the first two. -/
+def blockWithdrawal (blocked : String) : Core.Withdrawal :=
+  if blocked == BlockedBacklog then Core.Backlog
+  else if blocked == BlockedPaused then Core.ProjectPause
+  else Core.TaskStopped
+
 /-- `facts`: what the sessions core told. A block ends the agent's deliver waits; the unblock, and
 the agent's first facts when it is not blocked, owe again each task still waiting, in new
 episodes. -/
@@ -621,7 +636,7 @@ def St.facts (st : St) (ev : AgentFacts) : St :=
   let known := (st.sess ev.agent).known
   let was := (st.sess ev.agent).facts.blocked
   let st := st.onSession ev.agent fun x => { x with facts := ev.facts, known := true }
-  if known && was == "" && ev.facts.blocked != "" then st.mootAgent ev.agent ev.facts.blocked
+  if known && was == "" && ev.facts.blocked != "" then st.mootAgent ev.agent (blockWithdrawal ev.facts.blocked)
   else if (!known || was != "") && ev.facts.blocked == "" then
     let one := fun (st : St) (id : String) =>
       match st.taskOfID id with
@@ -766,7 +781,7 @@ def St.noticeWithdrawn (st : St) (w : Withdrawn) : St :=
   | none => st
   | some n =>
     let st := st.unneed n
-    let st := st.endOwed (noticeWait n.id) (mooting w.why)
+    let st := st.endOwed (noticeWait n.id) (mooting Core.TaskWithdrawn)
     let st := if n.phase == NoticePublishing then (st.cancel n.attempt.effect).1 else st
     st.removeNotice n.id
 
@@ -790,7 +805,7 @@ def St.noticeShown (st : St) (ev : NoticeShown) : St :=
   match st.noticeOf ev.notice with
   | none => st
   | some n =>
-    if n.phase != NoticeAccepted || n.attempt.n != ev.attempt || n.attempt.recipient != ev.agent ||
+    if n.phase == NoticeWaiting || n.attempt.n != ev.attempt || n.attempt.recipient != ev.agent ||
         n.attempt.launch != ev.launch then st else
     let st := st.unneed n
     let st := st.endOwed (noticeWait n.id) (closing "carried")
@@ -903,7 +918,7 @@ def St.expiring (st : St) (d : Due) : Bool :=
       if u.deadline != d.time || !isDue u.deadline st.s.now then false
       else if d.order == expireNoTurn then u.phase == TaskAccepted && !u.doubt
       else if d.order == expireNoResult then
-        u.phase == TaskRunning && (st.sess u.agent).activity != ActivityTurn
+        u.phase == TaskRunning && !u.doubt && (st.sess u.agent).activity != ActivityTurn
       else if d.order == expireDoubt then u.doubt
       else false
 
@@ -1048,7 +1063,7 @@ def St.noticeSend (st : St) (i : Nat) : St × Bool :=
   match st.s.notices[i]? with
   | none => (st, false)
   | some n =>
-    if n.phase != NoticeWaiting then (st, false) else
+    if n.phase != NoticeWaiting || n.route == operator then (st, false) else
     let earlier := (st.s.notices.take i).any fun m =>
       m.route == n.route && (m.phase == NoticeWaiting || m.phase == NoticePublishing)
     if earlier then (st, false) else
