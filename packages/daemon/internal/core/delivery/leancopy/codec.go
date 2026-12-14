@@ -99,8 +99,8 @@ func Decode[T any](b []byte) (T, error) {
 	return v, r.Done()
 }
 
-// Mark is Cores/Codec.lean's Mark of v at place: each field of a struct marked at its place, the
-// first place 1, and a struct field by its own fields.
+// Mark is Cores/Codec.lean's Mark of v at place: a struct at place p marks its field j (the first
+// is 1) at p+j, and a list at place p its element k (the first is 0) at p+k.
 func Mark(place int64, v any) any {
 	return mark(place, reflect.ValueOf(v)).Interface()
 }
@@ -119,13 +119,13 @@ func mark(place int64, v reflect.Value) reflect.Value {
 			return out
 		}
 		s := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
-		for i := range v.Len() {
-			s.Index(i).Set(mark(place, v.Index(i)))
+		for k := range v.Len() {
+			s.Index(k).Set(mark(place+int64(k), v.Index(k)))
 		}
 		out.Set(s)
 	case reflect.Struct:
-		for i := range v.NumField() {
-			out.Field(i).Set(mark(int64(i+1), v.Field(i)))
+		for j := range v.NumField() {
+			out.Field(j).Set(mark(place+int64(j)+1, v.Field(j)))
 		}
 	default:
 		panic(fmt.Sprintf("leancopy: Mark has no %s", v.Type()))

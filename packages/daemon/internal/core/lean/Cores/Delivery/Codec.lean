@@ -23,8 +23,8 @@ instance : Wire Obs where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark Obs where
-  mark _ x := ⟨Mark.mark 1 x.conn,
-    Mark.mark 2 x.frame⟩
+  mark p x := ⟨Mark.mark (p + 1) x.conn,
+    Mark.mark (p + 2) x.frame⟩
 
 instance : Wire RoleEntry where
   put x rest :=
@@ -39,9 +39,9 @@ instance : Wire RoleEntry where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark RoleEntry where
-  mark _ x := ⟨Mark.mark 1 x.role,
-    Mark.mark 2 x.given,
-    Mark.mark 3 x.served⟩
+  mark p x := ⟨Mark.mark (p + 1) x.role,
+    Mark.mark (p + 2) x.given,
+    Mark.mark (p + 3) x.served⟩
 
 instance : Wire Facts where
   put x rest :=
@@ -72,17 +72,17 @@ instance : Wire Facts where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark Facts where
-  mark _ x := ⟨Mark.mark 1 x.launch,
-    Mark.mark 2 x.ready,
-    Mark.mark 3 x.sendable,
-    Mark.mark 4 x.recipient,
-    Mark.mark 5 x.blocked,
-    Mark.mark 6 x.frozen,
-    Mark.mark 7 x.controller,
-    Mark.mark 8 x.owner,
-    Mark.mark 9 x.owners,
-    Mark.mark 10 x.waiting,
-    Mark.mark 11 x.role⟩
+  mark p x := ⟨Mark.mark (p + 1) x.launch,
+    Mark.mark (p + 2) x.ready,
+    Mark.mark (p + 3) x.sendable,
+    Mark.mark (p + 4) x.recipient,
+    Mark.mark (p + 5) x.blocked,
+    Mark.mark (p + 6) x.frozen,
+    Mark.mark (p + 7) x.controller,
+    Mark.mark (p + 8) x.owner,
+    Mark.mark (p + 9) x.owners,
+    Mark.mark (p + 10) x.waiting,
+    Mark.mark (p + 11) x.role⟩
 
 instance : Wire Work where
   put x rest :=
@@ -99,10 +99,10 @@ instance : Wire Work where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark Work where
-  mark _ x := ⟨Mark.mark 1 x.busy,
-    Mark.mark 2 x.owes,
-    Mark.mark 3 x.queued,
-    Mark.mark 4 x.quiet⟩
+  mark p x := ⟨Mark.mark (p + 1) x.busy,
+    Mark.mark (p + 2) x.owes,
+    Mark.mark (p + 3) x.queued,
+    Mark.mark (p + 4) x.quiet⟩
 
 instance : Wire Session where
   put x rest :=
@@ -155,28 +155,28 @@ instance : Wire Session where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark Session where
-  mark _ x := ⟨Mark.mark 1 x.agent,
-    Mark.mark 2 x.known,
-    Mark.mark 3 x.facts,
-    Mark.mark 4 x.launch,
-    Mark.mark 5 x.up,
-    Mark.mark 6 x.activity,
-    Mark.mark 7 x.turnBy,
-    Mark.mark 8 x.turn,
-    Mark.mark 9 x.turnAt,
-    Mark.mark 10 x.lastStep,
-    Mark.mark 11 x.seen,
-    Mark.mark 12 x.background,
-    Mark.mark 13 x.asked,
-    Mark.mark 14 x.compact,
-    Mark.mark 15 x.promptFailures,
-    Mark.mark 16 x.promptRetires,
-    Mark.mark 17 x.endToTell,
-    Mark.mark 18 x.endOOM,
-    Mark.mark 19 x.abandoned,
-    Mark.mark 20 x.entries,
-    Mark.mark 21 x.needs,
-    Mark.mark 22 x.told⟩
+  mark p x := ⟨Mark.mark (p + 1) x.agent,
+    Mark.mark (p + 2) x.known,
+    Mark.mark (p + 3) x.facts,
+    Mark.mark (p + 4) x.launch,
+    Mark.mark (p + 5) x.up,
+    Mark.mark (p + 6) x.activity,
+    Mark.mark (p + 7) x.turnBy,
+    Mark.mark (p + 8) x.turn,
+    Mark.mark (p + 9) x.turnAt,
+    Mark.mark (p + 10) x.lastStep,
+    Mark.mark (p + 11) x.seen,
+    Mark.mark (p + 12) x.background,
+    Mark.mark (p + 13) x.asked,
+    Mark.mark (p + 14) x.compact,
+    Mark.mark (p + 15) x.promptFailures,
+    Mark.mark (p + 16) x.promptRetires,
+    Mark.mark (p + 17) x.endToTell,
+    Mark.mark (p + 18) x.endOOM,
+    Mark.mark (p + 19) x.abandoned,
+    Mark.mark (p + 20) x.entries,
+    Mark.mark (p + 21) x.needs,
+    Mark.mark (p + 22) x.told⟩
 
 instance : Wire Assignment where
   put x rest :=
@@ -201,14 +201,14 @@ instance : Wire Assignment where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark Assignment where
-  mark _ x := ⟨Mark.mark 1 x.phase,
-    Mark.mark 2 x.generation,
-    Mark.mark 3 x.entry,
-    Mark.mark 4 x.planTask,
-    Mark.mark 5 x.phaseAssignment,
-    Mark.mark 6 x.revision,
-    Mark.mark 7 x.startAt,
-    Mark.mark 8 x.adopts⟩
+  mark p x := ⟨Mark.mark (p + 1) x.phase,
+    Mark.mark (p + 2) x.generation,
+    Mark.mark (p + 3) x.entry,
+    Mark.mark (p + 4) x.planTask,
+    Mark.mark (p + 5) x.phaseAssignment,
+    Mark.mark (p + 6) x.revision,
+    Mark.mark (p + 7) x.startAt,
+    Mark.mark (p + 8) x.adopts⟩
 
 instance : Wire Invocation where
   put x rest :=
@@ -233,14 +233,14 @@ instance : Wire Invocation where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark Invocation where
-  mark _ x := ⟨Mark.mark 1 x.id,
-    Mark.mark 2 x.lastSend,
-    Mark.mark 3 x.launch,
-    Mark.mark 4 x.rendered,
-    Mark.mark 5 x.digest,
-    Mark.mark 6 x.prepared,
-    Mark.mark 7 x.accepted,
-    Mark.mark 8 x.sawStart⟩
+  mark p x := ⟨Mark.mark (p + 1) x.id,
+    Mark.mark (p + 2) x.lastSend,
+    Mark.mark (p + 3) x.launch,
+    Mark.mark (p + 4) x.rendered,
+    Mark.mark (p + 5) x.digest,
+    Mark.mark (p + 6) x.prepared,
+    Mark.mark (p + 7) x.accepted,
+    Mark.mark (p + 8) x.sawStart⟩
 
 instance : Wire Task where
   put x rest :=
@@ -293,28 +293,28 @@ instance : Wire Task where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark Task where
-  mark _ x := ⟨Mark.mark 1 x.id,
-    Mark.mark 2 x.agent,
-    Mark.mark 3 x.seq,
-    Mark.mark 4 x.run,
-    Mark.mark 5 x.role,
-    Mark.mark 6 x.entry,
-    Mark.mark 7 x.newsOnly,
-    Mark.mark 8 x.wait,
-    Mark.mark 9 x.assignment,
-    Mark.mark 10 x.phase,
-    Mark.mark 11 x.sends,
-    Mark.mark 12 x.inv,
-    Mark.mark 13 x.closed,
-    Mark.mark 14 x.effect,
-    Mark.mark 15 x.started,
-    Mark.mark 16 x.doubt,
-    Mark.mark 17 x.sendAt,
-    Mark.mark 18 x.deadline,
-    Mark.mark 19 x.providerErrors,
-    Mark.mark 20 x.interrupted,
-    Mark.mark 21 x.note,
-    Mark.mark 22 x.withdrawn⟩
+  mark p x := ⟨Mark.mark (p + 1) x.id,
+    Mark.mark (p + 2) x.agent,
+    Mark.mark (p + 3) x.seq,
+    Mark.mark (p + 4) x.run,
+    Mark.mark (p + 5) x.role,
+    Mark.mark (p + 6) x.entry,
+    Mark.mark (p + 7) x.newsOnly,
+    Mark.mark (p + 8) x.wait,
+    Mark.mark (p + 9) x.assignment,
+    Mark.mark (p + 10) x.phase,
+    Mark.mark (p + 11) x.sends,
+    Mark.mark (p + 12) x.inv,
+    Mark.mark (p + 13) x.closed,
+    Mark.mark (p + 14) x.effect,
+    Mark.mark (p + 15) x.started,
+    Mark.mark (p + 16) x.doubt,
+    Mark.mark (p + 17) x.sendAt,
+    Mark.mark (p + 18) x.deadline,
+    Mark.mark (p + 19) x.providerErrors,
+    Mark.mark (p + 20) x.interrupted,
+    Mark.mark (p + 21) x.note,
+    Mark.mark (p + 22) x.withdrawn⟩
 
 instance : Wire Attempt where
   put x rest :=
@@ -333,11 +333,11 @@ instance : Wire Attempt where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark Attempt where
-  mark _ x := ⟨Mark.mark 1 x.n,
-    Mark.mark 2 x.recipient,
-    Mark.mark 3 x.launch,
-    Mark.mark 4 x.effect,
-    Mark.mark 5 x.acceptedAt⟩
+  mark p x := ⟨Mark.mark (p + 1) x.n,
+    Mark.mark (p + 2) x.recipient,
+    Mark.mark (p + 3) x.launch,
+    Mark.mark (p + 4) x.effect,
+    Mark.mark (p + 5) x.acceptedAt⟩
 
 instance : Wire Notice where
   put x rest :=
@@ -368,17 +368,17 @@ instance : Wire Notice where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark Notice where
-  mark _ x := ⟨Mark.mark 1 x.id,
-    Mark.mark 2 x.to,
-    Mark.mark 3 x.issue,
-    Mark.mark 4 x.seq,
-    Mark.mark 5 x.route,
-    Mark.mark 6 x.phase,
-    Mark.mark 7 x.attempt,
-    Mark.mark 8 x.attempts,
-    Mark.mark 9 x.retryAt,
-    Mark.mark 10 x.telling,
-    Mark.mark 11 x.cause⟩
+  mark p x := ⟨Mark.mark (p + 1) x.id,
+    Mark.mark (p + 2) x.to,
+    Mark.mark (p + 3) x.issue,
+    Mark.mark (p + 4) x.seq,
+    Mark.mark (p + 5) x.route,
+    Mark.mark (p + 6) x.phase,
+    Mark.mark (p + 7) x.attempt,
+    Mark.mark (p + 8) x.attempts,
+    Mark.mark (p + 9) x.retryAt,
+    Mark.mark (p + 10) x.telling,
+    Mark.mark (p + 11) x.cause⟩
 
 instance : Wire Owed where
   put x rest :=
@@ -395,10 +395,10 @@ instance : Wire Owed where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark Owed where
-  mark _ x := ⟨Mark.mark 1 x.kind,
-    Mark.mark 2 x.subject,
-    Mark.mark 3 x.episode,
-    Mark.mark 4 x.carrier⟩
+  mark p x := ⟨Mark.mark (p + 1) x.kind,
+    Mark.mark (p + 2) x.subject,
+    Mark.mark (p + 3) x.episode,
+    Mark.mark (p + 4) x.carrier⟩
 
 instance : Wire Pending where
   put x rest :=
@@ -415,10 +415,10 @@ instance : Wire Pending where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark Pending where
-  mark _ x := ⟨Mark.mark 1 x.id,
-    Mark.mark 2 x.kind,
-    Mark.mark 3 x.begun,
-    Mark.mark 4 x.cancel⟩
+  mark p x := ⟨Mark.mark (p + 1) x.id,
+    Mark.mark (p + 2) x.kind,
+    Mark.mark (p + 3) x.begun,
+    Mark.mark (p + 4) x.cancel⟩
 
 instance : Wire State where
   put x rest :=
@@ -447,16 +447,16 @@ instance : Wire State where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark State where
-  mark _ x := ⟨Mark.mark 1 x.now,
-    Mark.mark 2 x.alarm,
-    Mark.mark 3 x.lastEffect,
-    Mark.mark 4 x.lastSeq,
-    Mark.mark 5 x.lastEpisode,
-    Mark.mark 6 x.sessions,
-    Mark.mark 7 x.tasks,
-    Mark.mark 8 x.notices,
-    Mark.mark 9 x.owed,
-    Mark.mark 10 x.pending⟩
+  mark p x := ⟨Mark.mark (p + 1) x.now,
+    Mark.mark (p + 2) x.alarm,
+    Mark.mark (p + 3) x.lastEffect,
+    Mark.mark (p + 4) x.lastSeq,
+    Mark.mark (p + 5) x.lastEpisode,
+    Mark.mark (p + 6) x.sessions,
+    Mark.mark (p + 7) x.tasks,
+    Mark.mark (p + 8) x.notices,
+    Mark.mark (p + 9) x.owed,
+    Mark.mark (p + 10) x.pending⟩
 
 instance : Wire RoleBound where
   put x rest :=
@@ -469,8 +469,8 @@ instance : Wire RoleBound where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark RoleBound where
-  mark _ x := ⟨Mark.mark 1 x.role,
-    Mark.mark 2 x.bound⟩
+  mark p x := ⟨Mark.mark (p + 1) x.role,
+    Mark.mark (p + 2) x.bound⟩
 
 instance : Wire Limits where
   put x rest :=
@@ -505,19 +505,19 @@ instance : Wire Limits where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark Limits where
-  mark _ x := ⟨Mark.mark 1 x.startBound,
-    Mark.mark 2 x.deliverBound,
-    Mark.mark 3 x.noticeBound,
-    Mark.mark 4 x.turnBound,
-    Mark.mark 5 x.resultBound,
-    Mark.mark 6 x.probeInterval,
-    Mark.mark 7 x.publishRetry,
-    Mark.mark 8 x.promptFailureLimit,
-    Mark.mark 9 x.promptRetireLimit,
-    Mark.mark 10 x.providerRetryFirst,
-    Mark.mark 11 x.providerRetryMax,
-    Mark.mark 12 x.stallBounds,
-    Mark.mark 13 x.controllerTurnBound⟩
+  mark p x := ⟨Mark.mark (p + 1) x.startBound,
+    Mark.mark (p + 2) x.deliverBound,
+    Mark.mark (p + 3) x.noticeBound,
+    Mark.mark (p + 4) x.turnBound,
+    Mark.mark (p + 5) x.resultBound,
+    Mark.mark (p + 6) x.probeInterval,
+    Mark.mark (p + 7) x.publishRetry,
+    Mark.mark (p + 8) x.promptFailureLimit,
+    Mark.mark (p + 9) x.promptRetireLimit,
+    Mark.mark (p + 10) x.providerRetryFirst,
+    Mark.mark (p + 11) x.providerRetryMax,
+    Mark.mark (p + 12) x.stallBounds,
+    Mark.mark (p + 13) x.controllerTurnBound⟩
 
 instance : Wire TaskReady where
   put x rest :=
@@ -544,15 +544,15 @@ instance : Wire TaskReady where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark TaskReady where
-  mark _ x := ⟨Mark.mark 1 x.task,
-    Mark.mark 2 x.agent,
-    Mark.mark 3 x.run,
-    Mark.mark 4 x.role,
-    Mark.mark 5 x.entry,
-    Mark.mark 6 x.resend,
-    Mark.mark 7 x.newsOnly,
-    Mark.mark 8 x.wait,
-    Mark.mark 9 x.assignment⟩
+  mark p x := ⟨Mark.mark (p + 1) x.task,
+    Mark.mark (p + 2) x.agent,
+    Mark.mark (p + 3) x.run,
+    Mark.mark (p + 4) x.role,
+    Mark.mark (p + 5) x.entry,
+    Mark.mark (p + 6) x.resend,
+    Mark.mark (p + 7) x.newsOnly,
+    Mark.mark (p + 8) x.wait,
+    Mark.mark (p + 9) x.assignment⟩
 
 instance : Wire Withdrawn where
   put x rest :=
@@ -565,8 +565,8 @@ instance : Wire Withdrawn where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark Withdrawn where
-  mark _ x := ⟨Mark.mark 1 x.id,
-    Mark.mark 2 x.why⟩
+  mark p x := ⟨Mark.mark (p + 1) x.id,
+    Mark.mark (p + 2) x.why⟩
 
 instance : Wire NoticeReady where
   put x rest :=
@@ -585,11 +585,11 @@ instance : Wire NoticeReady where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark NoticeReady where
-  mark _ x := ⟨Mark.mark 1 x.notice,
-    Mark.mark 2 x.to,
-    Mark.mark 3 x.issue,
-    Mark.mark 4 x.cause,
-    Mark.mark 5 x.telling⟩
+  mark p x := ⟨Mark.mark (p + 1) x.notice,
+    Mark.mark (p + 2) x.to,
+    Mark.mark (p + 3) x.issue,
+    Mark.mark (p + 4) x.cause,
+    Mark.mark (p + 5) x.telling⟩
 
 instance : Wire CompactAsked where
   put x rest :=
@@ -604,9 +604,9 @@ instance : Wire CompactAsked where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark CompactAsked where
-  mark _ x := ⟨Mark.mark 1 x.agent,
-    Mark.mark 2 x.request,
-    Mark.mark 3 x.«by»⟩
+  mark p x := ⟨Mark.mark (p + 1) x.agent,
+    Mark.mark (p + 2) x.request,
+    Mark.mark (p + 3) x.«by»⟩
 
 instance : Wire Connected where
   put x rest :=
@@ -621,9 +621,9 @@ instance : Wire Connected where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark Connected where
-  mark _ x := ⟨Mark.mark 1 x.agent,
-    Mark.mark 2 x.launch,
-    Mark.mark 3 x.conn⟩
+  mark p x := ⟨Mark.mark (p + 1) x.agent,
+    Mark.mark (p + 2) x.launch,
+    Mark.mark (p + 3) x.conn⟩
 
 instance : Wire Turn where
   put x rest :=
@@ -642,11 +642,11 @@ instance : Wire Turn where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark Turn where
-  mark _ x := ⟨Mark.mark 1 x.agent,
-    Mark.mark 2 x.launch,
-    Mark.mark 3 x.obs,
-    Mark.mark 4 x.replay,
-    Mark.mark 5 x.task⟩
+  mark p x := ⟨Mark.mark (p + 1) x.agent,
+    Mark.mark (p + 2) x.launch,
+    Mark.mark (p + 3) x.obs,
+    Mark.mark (p + 4) x.replay,
+    Mark.mark (p + 5) x.task⟩
 
 instance : Wire Background where
   put x rest :=
@@ -661,9 +661,9 @@ instance : Wire Background where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark Background where
-  mark _ x := ⟨Mark.mark 1 x.agent,
-    Mark.mark 2 x.launch,
-    Mark.mark 3 x.running⟩
+  mark p x := ⟨Mark.mark (p + 1) x.agent,
+    Mark.mark (p + 2) x.launch,
+    Mark.mark (p + 3) x.running⟩
 
 instance : Wire PromptResult where
   put x rest :=
@@ -692,16 +692,16 @@ instance : Wire PromptResult where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark PromptResult where
-  mark _ x := ⟨Mark.mark 1 x.agent,
-    Mark.mark 2 x.launch,
-    Mark.mark 3 x.obs,
-    Mark.mark 4 x.task,
-    Mark.mark 5 x.send,
-    Mark.mark 6 x.agentInvoked,
-    Mark.mark 7 x.failed,
-    Mark.mark 8 x.completed,
-    Mark.mark 9 x.httpStatus,
-    Mark.mark 10 x.code⟩
+  mark p x := ⟨Mark.mark (p + 1) x.agent,
+    Mark.mark (p + 2) x.launch,
+    Mark.mark (p + 3) x.obs,
+    Mark.mark (p + 4) x.task,
+    Mark.mark (p + 5) x.send,
+    Mark.mark (p + 6) x.agentInvoked,
+    Mark.mark (p + 7) x.failed,
+    Mark.mark (p + 8) x.completed,
+    Mark.mark (p + 9) x.httpStatus,
+    Mark.mark (p + 10) x.code⟩
 
 instance : Wire LateRefusal where
   put x rest :=
@@ -722,12 +722,12 @@ instance : Wire LateRefusal where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark LateRefusal where
-  mark _ x := ⟨Mark.mark 1 x.agent,
-    Mark.mark 2 x.launch,
-    Mark.mark 3 x.obs,
-    Mark.mark 4 x.task,
-    Mark.mark 5 x.send,
-    Mark.mark 6 x.code⟩
+  mark p x := ⟨Mark.mark (p + 1) x.agent,
+    Mark.mark (p + 2) x.launch,
+    Mark.mark (p + 3) x.obs,
+    Mark.mark (p + 4) x.task,
+    Mark.mark (p + 5) x.send,
+    Mark.mark (p + 6) x.code⟩
 
 instance : Wire TurnOutcome where
   put x rest :=
@@ -748,12 +748,12 @@ instance : Wire TurnOutcome where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark TurnOutcome where
-  mark _ x := ⟨Mark.mark 1 x.agent,
-    Mark.mark 2 x.launch,
-    Mark.mark 3 x.obs,
-    Mark.mark 4 x.refused,
-    Mark.mark 5 x.httpStatus,
-    Mark.mark 6 x.code⟩
+  mark p x := ⟨Mark.mark (p + 1) x.agent,
+    Mark.mark (p + 2) x.launch,
+    Mark.mark (p + 3) x.obs,
+    Mark.mark (p + 4) x.refused,
+    Mark.mark (p + 5) x.httpStatus,
+    Mark.mark (p + 6) x.code⟩
 
 instance : Wire NoticeShown where
   put x rest :=
@@ -770,10 +770,10 @@ instance : Wire NoticeShown where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark NoticeShown where
-  mark _ x := ⟨Mark.mark 1 x.agent,
-    Mark.mark 2 x.launch,
-    Mark.mark 3 x.notice,
-    Mark.mark 4 x.attempt⟩
+  mark p x := ⟨Mark.mark (p + 1) x.agent,
+    Mark.mark (p + 2) x.launch,
+    Mark.mark (p + 3) x.notice,
+    Mark.mark (p + 4) x.attempt⟩
 
 instance : Wire Rendered where
   put x rest :=
@@ -788,9 +788,9 @@ instance : Wire Rendered where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark Rendered where
-  mark _ x := ⟨Mark.mark 1 x.effect,
-    Mark.mark 2 x.nothing,
-    Mark.mark 3 x.digest⟩
+  mark p x := ⟨Mark.mark (p + 1) x.effect,
+    Mark.mark (p + 2) x.nothing,
+    Mark.mark (p + 3) x.digest⟩
 
 instance : Wire Prepared where
   put x rest :=
@@ -807,10 +807,10 @@ instance : Wire Prepared where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark Prepared where
-  mark _ x := ⟨Mark.mark 1 x.effect,
-    Mark.mark 2 x.obs,
-    Mark.mark 3 x.outcome,
-    Mark.mark 4 x.moved⟩
+  mark p x := ⟨Mark.mark (p + 1) x.effect,
+    Mark.mark (p + 2) x.obs,
+    Mark.mark (p + 3) x.outcome,
+    Mark.mark (p + 4) x.moved⟩
 
 instance : Wire PromptAnswer where
   put x rest :=
@@ -825,9 +825,9 @@ instance : Wire PromptAnswer where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark PromptAnswer where
-  mark _ x := ⟨Mark.mark 1 x.effect,
-    Mark.mark 2 x.obs,
-    Mark.mark 3 x.outcome⟩
+  mark p x := ⟨Mark.mark (p + 1) x.effect,
+    Mark.mark (p + 2) x.obs,
+    Mark.mark (p + 3) x.outcome⟩
 
 instance : Wire AgentState where
   put x rest :=
@@ -842,9 +842,9 @@ instance : Wire AgentState where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark AgentState where
-  mark _ x := ⟨Mark.mark 1 x.effect,
-    Mark.mark 2 x.obs,
-    Mark.mark 3 x.streaming⟩
+  mark p x := ⟨Mark.mark (p + 1) x.effect,
+    Mark.mark (p + 2) x.obs,
+    Mark.mark (p + 3) x.streaming⟩
 
 instance : Wire Published where
   put x rest :=
@@ -857,8 +857,8 @@ instance : Wire Published where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark Published where
-  mark _ x := ⟨Mark.mark 1 x.effect,
-    Mark.mark 2 x.outcome⟩
+  mark p x := ⟨Mark.mark (p + 1) x.effect,
+    Mark.mark (p + 2) x.outcome⟩
 
 instance : Wire Up where
   put x rest :=
@@ -873,9 +873,9 @@ instance : Wire Up where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark Up where
-  mark _ x := ⟨Mark.mark 1 x.agent,
-    Mark.mark 2 x.launch,
-    Mark.mark 3 x.abandoned⟩
+  mark p x := ⟨Mark.mark (p + 1) x.agent,
+    Mark.mark (p + 2) x.launch,
+    Mark.mark (p + 3) x.abandoned⟩
 
 instance : Wire Down where
   put x rest :=
@@ -894,11 +894,11 @@ instance : Wire Down where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark Down where
-  mark _ x := ⟨Mark.mark 1 x.agent,
-    Mark.mark 2 x.launch,
-    Mark.mark 3 x.cause,
-    Mark.mark 4 x.oom,
-    Mark.mark 5 x.cut⟩
+  mark p x := ⟨Mark.mark (p + 1) x.agent,
+    Mark.mark (p + 2) x.launch,
+    Mark.mark (p + 3) x.cause,
+    Mark.mark (p + 4) x.oom,
+    Mark.mark (p + 5) x.cut⟩
 
 instance : Wire AgentFacts where
   put x rest :=
@@ -911,8 +911,8 @@ instance : Wire AgentFacts where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark AgentFacts where
-  mark _ x := ⟨Mark.mark 1 x.agent,
-    Mark.mark 2 x.facts⟩
+  mark p x := ⟨Mark.mark (p + 1) x.agent,
+    Mark.mark (p + 2) x.facts⟩
 
 instance : Wire WorkPoint where
   put x rest :=
@@ -927,9 +927,9 @@ instance : Wire WorkPoint where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark WorkPoint where
-  mark _ x := ⟨Mark.mark 1 x.kind,
-    Mark.mark 2 x.subject,
-    Mark.mark 3 x.episode⟩
+  mark p x := ⟨Mark.mark (p + 1) x.kind,
+    Mark.mark (p + 2) x.subject,
+    Mark.mark (p + 3) x.episode⟩
 
 instance : Wire Event where
   put x rest :=
@@ -986,30 +986,30 @@ instance : Wire Event where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark Event where
-  mark _ x := ⟨Mark.mark 1 x.kind,
-    Mark.mark 2 x.«at»,
-    Mark.mark 3 x.effect,
-    Mark.mark 4 x.taskReady,
-    Mark.mark 5 x.withdrawn,
-    Mark.mark 6 x.noticeReady,
-    Mark.mark 7 x.compactAsked,
-    Mark.mark 8 x.connected,
-    Mark.mark 9 x.turn,
-    Mark.mark 10 x.background,
-    Mark.mark 11 x.promptResult,
-    Mark.mark 12 x.lateRefusal,
-    Mark.mark 13 x.turnOutcome,
-    Mark.mark 14 x.noticeShown,
-    Mark.mark 15 x.rendered,
-    Mark.mark 16 x.prepared,
-    Mark.mark 17 x.promptAnswer,
-    Mark.mark 18 x.agentState,
-    Mark.mark 19 x.published,
-    Mark.mark 20 x.compactOK,
-    Mark.mark 21 x.up,
-    Mark.mark 22 x.down,
-    Mark.mark 23 x.facts,
-    Mark.mark 24 x.workPoint⟩
+  mark p x := ⟨Mark.mark (p + 1) x.kind,
+    Mark.mark (p + 2) x.«at»,
+    Mark.mark (p + 3) x.effect,
+    Mark.mark (p + 4) x.taskReady,
+    Mark.mark (p + 5) x.withdrawn,
+    Mark.mark (p + 6) x.noticeReady,
+    Mark.mark (p + 7) x.compactAsked,
+    Mark.mark (p + 8) x.connected,
+    Mark.mark (p + 9) x.turn,
+    Mark.mark (p + 10) x.background,
+    Mark.mark (p + 11) x.promptResult,
+    Mark.mark (p + 12) x.lateRefusal,
+    Mark.mark (p + 13) x.turnOutcome,
+    Mark.mark (p + 14) x.noticeShown,
+    Mark.mark (p + 15) x.rendered,
+    Mark.mark (p + 16) x.prepared,
+    Mark.mark (p + 17) x.promptAnswer,
+    Mark.mark (p + 18) x.agentState,
+    Mark.mark (p + 19) x.published,
+    Mark.mark (p + 20) x.compactOK,
+    Mark.mark (p + 21) x.up,
+    Mark.mark (p + 22) x.down,
+    Mark.mark (p + 23) x.facts,
+    Mark.mark (p + 24) x.workPoint⟩
 
 instance : Wire TaskInvocation where
   put x rest :=
@@ -1024,9 +1024,9 @@ instance : Wire TaskInvocation where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark TaskInvocation where
-  mark _ x := ⟨Mark.mark 1 x.agent,
-    Mark.mark 2 x.task,
-    Mark.mark 3 x.invocation⟩
+  mark p x := ⟨Mark.mark (p + 1) x.agent,
+    Mark.mark (p + 2) x.task,
+    Mark.mark (p + 3) x.invocation⟩
 
 instance : Wire Prepare where
   put x rest :=
@@ -1043,10 +1043,10 @@ instance : Wire Prepare where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark Prepare where
-  mark _ x := ⟨Mark.mark 1 x.agent,
-    Mark.mark 2 x.launch,
-    Mark.mark 3 x.task,
-    Mark.mark 4 x.invocation⟩
+  mark p x := ⟨Mark.mark (p + 1) x.agent,
+    Mark.mark (p + 2) x.launch,
+    Mark.mark (p + 3) x.task,
+    Mark.mark (p + 4) x.invocation⟩
 
 instance : Wire Prompt where
   put x rest :=
@@ -1077,17 +1077,17 @@ instance : Wire Prompt where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark Prompt where
-  mark _ x := ⟨Mark.mark 1 x.agent,
-    Mark.mark 2 x.launch,
-    Mark.mark 3 x.task,
-    Mark.mark 4 x.invocation,
-    Mark.mark 5 x.send,
-    Mark.mark 6 x.digest,
-    Mark.mark 7 x.interrupted,
-    Mark.mark 8 x.note,
-    Mark.mark 9 x.endToTell,
-    Mark.mark 10 x.endOOM,
-    Mark.mark 11 x.abandoned⟩
+  mark p x := ⟨Mark.mark (p + 1) x.agent,
+    Mark.mark (p + 2) x.launch,
+    Mark.mark (p + 3) x.task,
+    Mark.mark (p + 4) x.invocation,
+    Mark.mark (p + 5) x.send,
+    Mark.mark (p + 6) x.digest,
+    Mark.mark (p + 7) x.interrupted,
+    Mark.mark (p + 8) x.note,
+    Mark.mark (p + 9) x.endToTell,
+    Mark.mark (p + 10) x.endOOM,
+    Mark.mark (p + 11) x.abandoned⟩
 
 instance : Wire AgentLaunch where
   put x rest :=
@@ -1100,8 +1100,8 @@ instance : Wire AgentLaunch where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark AgentLaunch where
-  mark _ x := ⟨Mark.mark 1 x.agent,
-    Mark.mark 2 x.launch⟩
+  mark p x := ⟨Mark.mark (p + 1) x.agent,
+    Mark.mark (p + 2) x.launch⟩
 
 instance : Wire Compact where
   put x rest :=
@@ -1116,9 +1116,9 @@ instance : Wire Compact where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark Compact where
-  mark _ x := ⟨Mark.mark 1 x.agent,
-    Mark.mark 2 x.launch,
-    Mark.mark 3 x.request⟩
+  mark p x := ⟨Mark.mark (p + 1) x.agent,
+    Mark.mark (p + 2) x.launch,
+    Mark.mark (p + 3) x.request⟩
 
 instance : Wire Publish where
   put x rest :=
@@ -1139,12 +1139,12 @@ instance : Wire Publish where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark Publish where
-  mark _ x := ⟨Mark.mark 1 x.notice,
-    Mark.mark 2 x.attempt,
-    Mark.mark 3 x.recipient,
-    Mark.mark 4 x.launch,
-    Mark.mark 5 x.telling,
-    Mark.mark 6 x.cause⟩
+  mark p x := ⟨Mark.mark (p + 1) x.notice,
+    Mark.mark (p + 2) x.attempt,
+    Mark.mark (p + 3) x.recipient,
+    Mark.mark (p + 4) x.launch,
+    Mark.mark (p + 5) x.telling,
+    Mark.mark (p + 6) x.cause⟩
 
 instance : Wire TaskEnded where
   put x rest :=
@@ -1163,11 +1163,11 @@ instance : Wire TaskEnded where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark TaskEnded where
-  mark _ x := ⟨Mark.mark 1 x.agent,
-    Mark.mark 2 x.task,
-    Mark.mark 3 x.invocation,
-    Mark.mark 4 x.completed,
-    Mark.mark 5 x.assignment⟩
+  mark p x := ⟨Mark.mark (p + 1) x.agent,
+    Mark.mark (p + 2) x.task,
+    Mark.mark (p + 3) x.invocation,
+    Mark.mark (p + 4) x.completed,
+    Mark.mark (p + 5) x.assignment⟩
 
 instance : Wire NoticeCarried where
   put x rest :=
@@ -1182,9 +1182,9 @@ instance : Wire NoticeCarried where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark NoticeCarried where
-  mark _ x := ⟨Mark.mark 1 x.notice,
-    Mark.mark 2 x.agent,
-    Mark.mark 3 x.launch⟩
+  mark p x := ⟨Mark.mark (p + 1) x.notice,
+    Mark.mark (p + 2) x.agent,
+    Mark.mark (p + 3) x.launch⟩
 
 instance : Wire Need where
   put x rest :=
@@ -1197,8 +1197,8 @@ instance : Wire Need where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark Need where
-  mark _ x := ⟨Mark.mark 1 x.agent,
-    Mark.mark 2 x.ref⟩
+  mark p x := ⟨Mark.mark (p + 1) x.agent,
+    Mark.mark (p + 2) x.ref⟩
 
 instance : Wire ReplaceAsked where
   put x rest :=
@@ -1215,10 +1215,10 @@ instance : Wire ReplaceAsked where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark ReplaceAsked where
-  mark _ x := ⟨Mark.mark 1 x.agent,
-    Mark.mark 2 x.launch,
-    Mark.mark 3 x.when,
-    Mark.mark 4 x.reason⟩
+  mark p x := ⟨Mark.mark (p + 1) x.agent,
+    Mark.mark (p + 2) x.launch,
+    Mark.mark (p + 3) x.when,
+    Mark.mark (p + 4) x.reason⟩
 
 instance : Wire Fail where
   put x rest :=
@@ -1233,9 +1233,9 @@ instance : Wire Fail where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark Fail where
-  mark _ x := ⟨Mark.mark 1 x.agent,
-    Mark.mark 2 x.launch,
-    Mark.mark 3 x.cause⟩
+  mark p x := ⟨Mark.mark (p + 1) x.agent,
+    Mark.mark (p + 2) x.launch,
+    Mark.mark (p + 3) x.cause⟩
 
 instance : Wire WaitEnded where
   put x rest :=
@@ -1250,9 +1250,9 @@ instance : Wire WaitEnded where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark WaitEnded where
-  mark _ x := ⟨Mark.mark 1 x.agent,
-    Mark.mark 2 x.cause,
-    Mark.mark 3 x.task⟩
+  mark p x := ⟨Mark.mark (p + 1) x.agent,
+    Mark.mark (p + 2) x.cause,
+    Mark.mark (p + 3) x.task⟩
 
 instance : Wire Effect where
   put x rest :=
@@ -1303,27 +1303,28 @@ instance : Wire Effect where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark Effect where
-  mark _ x := ⟨Mark.mark 1 x.id,
-    Mark.mark 2 x.kind,
-    Mark.mark 3 x.agent,
-    Mark.mark 4 x.render,
-    Mark.mark 5 x.prepare,
-    Mark.mark 6 x.prompt,
-    Mark.mark 7 x.askState,
-    Mark.mark 8 x.compact,
-    Mark.mark 9 x.publish,
-    Mark.mark 10 x.task,
-    Mark.mark 11 x.taskEnded,
-    Mark.mark 12 x.«at»,
-    Mark.mark 13 x.«open»,
-    Mark.mark 14 x.close,
-    Mark.mark 15 x.moot,
-    Mark.mark 16 x.noticeCarried,
-    Mark.mark 17 x.need,
-    Mark.mark 18 x.replace,
-    Mark.mark 19 x.fail,
-    Mark.mark 20 x.work,
-    Mark.mark 21 x.waitEnded⟩
+  mark p x := ⟨Mark.mark (p + 1) x.id,
+    Mark.mark (p + 2) x.kind,
+    Mark.mark (p + 3) x.agent,
+    Mark.mark (p + 4) x.render,
+    Mark.mark (p + 5) x.prepare,
+    Mark.mark (p + 6) x.prompt,
+    Mark.mark (p + 7) x.askState,
+    Mark.mark (p + 8) x.compact,
+    Mark.mark (p + 9) x.publish,
+    Mark.mark (p + 10) x.task,
+    Mark.mark (p + 11) x.taskEnded,
+    Mark.mark (p + 12) x.«at»,
+    Mark.mark (p + 13) x.«open»,
+    Mark.mark (p + 14) x.close,
+    Mark.mark (p + 15) x.moot,
+    Mark.mark (p + 16) x.noticeCarried,
+    Mark.mark (p + 17) x.need,
+    Mark.mark (p + 18) x.replace,
+    Mark.mark (p + 19) x.fail,
+    Mark.mark (p + 20) x.work,
+    Mark.mark (p + 21) x.waitEnded⟩
+
 
 /-! ## Decode after encode is the identity, for each value that crosses the link -/
 
