@@ -55,10 +55,7 @@ func init() {
 	}
 }
 
-const (
-	r4PreparedLastErrorLimit = 4000
-	r4PreparedDeployRepo     = "acme/deploy"
-)
+const r4PreparedDeployRepo = "acme/deploy"
 
 // r4PreparedDeliveryKeys are the stand-in endpoints a delivery reconcile pass reads, whose answers
 // a case counts. The installation token's mints are left out: each process caches its token and
@@ -767,26 +764,18 @@ func r4PreparedLegacyLastError(raw string) string {
 	return raw[:r4PreparedLastErrorLimit] + fmt.Sprintf(" ... (truncated from %d bytes)", len(raw))
 }
 
-// r4PreparedStorable reports whether Postgres stores value in a text column: valid UTF-8 without NUL.
-func r4PreparedStorable(value string) bool {
-	return utf8.ValidString(value) && strings.IndexByte(value, 0) < 0
-}
-
 // r4PreparedPreparedLastError is spec v9 P10's value for raw, written from the spec: the legacy
 // text where Postgres stores it; otherwise raw repaired by text.StorableReplacement and, when
 // longer than the budget, cut there to whole characters with the marker naming the repaired
-// length; and then each lone CR written as LF.
+// length (r4PreparedStoredBounds); and then each lone CR written as LF.
 func r4PreparedPreparedLastError(raw string) string {
-	value := r4PreparedLegacyLastError(raw)
-	if !r4PreparedStorable(value) {
+	repaired, kept := r4PreparedStoredBounds(raw)
+	value := raw
+	if repaired {
 		value = text.StorableReplacement(raw)
-		if len(value) > r4PreparedLastErrorLimit {
-			cut := r4PreparedLastErrorLimit
-			for cut > 0 && !utf8.RuneStart(value[cut]) {
-				cut--
-			}
-			value = value[:cut] + fmt.Sprintf(" ... (truncated from %d bytes)", len(value))
-		}
+	}
+	if kept < len(value) {
+		value = value[:kept] + fmt.Sprintf(" ... (truncated from %d bytes)", len(value))
 	}
 	return r4PreparedLineFeeds(value)
 }
@@ -1084,12 +1073,24 @@ func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, labe
 			if rejected != wantRejected {
 				t.Errorf("%s %s/%s: the pass logged %d rejected writes of last_error, want %d", role.Name, label, sub.name, rejected, wantRejected)
 			}
-			actualRaw := r4PreparedReconcileRawFromLogs(t, process)
+			failures, actualRaw := r4PreparedReconcileFailures(t, process)
 			if err := sub.reaches(actualRaw); err != nil {
 				t.Fatalf("%s %s/%s: actual pass missed its store-safety branch: %v", role.Name, label, sub.name, err)
 			}
 			if prepared {
 				want = r4PreparedPreparedLastError(actualRaw)
+				for index, failure := range failures {
+					if !r4PreparedContributionSteps[failure.Step] {
+						continue
+					}
+					relation, err := r4PreparedStoredEntryError(stored, failures, index)
+					if err != nil {
+						t.Errorf("%s %s/%s: the %s line's error is not its entry of last_error: %v", role.Name, label, sub.name, failure.Step, err)
+						continue
+					}
+					r4PreparedEvidence(t, []string{"D19"}, fmt.Sprintf("role=%s case=%s sub=%s step=%q", role.Name, label, sub.name, failure.Step),
+						"last_error_entry="+relation)
+				}
 			} else if stores {
 				want = r4PreparedLegacyLastError(actualRaw)
 			}
@@ -1143,6 +1144,9 @@ func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, labe
 	}
 	bToH := r4ComparisonConfig{Permitted: permitted}
 	if bObs != nil {
+		for _, sub := range subs {
+			r4PreparedPermitContributionLines(&bToH, bObs, hObs, sub.name+"|error-log")
+		}
 		for prefix, repairs := range safety {
 			if repairs {
 				r4PreparedPermitSafetyCopies(&bToH, bObs, prefix,
@@ -1309,9 +1313,12 @@ func r4PreparedLastErrorHubVerdict(t *testing.T, h *identifierRefusalsHarness) {
 	r4PreparedCompare(t, "last-error/hub-verdict", wObs, nil, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{Permitted: permitted})
 }
 
-func r4PreparedReconcileRawFromLogs(t *testing.T, process *dispatchProcess) string {
+// r4PreparedReconcileFailures rebuilds a pass's raw failure message from its log: each failed step
+// and the error its ERROR line carries, in the order runOnce joins them, and the message. A failed
+// permission check ends the pass, and its error alone is the message.
+func r4PreparedReconcileFailures(t *testing.T, process *dispatchProcess) ([]r4PreparedStepFailure, string) {
 	t.Helper()
-	var joined []string
+	var failures []r4PreparedStepFailure
 	for _, step := range []string{
 		"GitHub App permission check", "reconcile merged pull requests", "reconcile partial pull requests",
 		"reconcile pull request heads", "close pull requests", "reconcile deploy workflow runs",
@@ -1324,17 +1331,16 @@ func r4PreparedReconcileRawFromLogs(t *testing.T, process *dispatchProcess) stri
 			if attrs["msg"] != "dispatch delivery: "+step {
 				continue
 			}
-			value := attrs["error"]
 			if step == "GitHub App permission check" {
-				return value
+				return nil, attrs["error"]
 			}
-			joined = append(joined, step+": "+value)
+			failures = append(failures, r4PreparedStepFailure{Step: step, Error: attrs["error"]})
 		}
 	}
-	if len(joined) == 0 {
+	if len(failures) == 0 {
 		t.Fatal("reconcile pass recorded no semantic step error")
 	}
-	return strings.Join(joined, "; ")
+	return failures, r4PreparedJoinFailures(failures)
 }
 
 func r4PreparedObserveFreshnessAnswers(t *testing.T, obs *r4Observation, prefix string, stack *r4PreparedStack) {
