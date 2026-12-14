@@ -1166,7 +1166,10 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 // handler inside every layer the route runs, in the one order every route runs them. It is the one
 // place that order is written, so register, a test that mounts a made-up row to meet the chain a
 // real one meets, and a test that walks the table with each row's handler replaced
-// (read_only_token_test.go) build the same chain.
+// (read_only_token_test.go) build the same chain. A layer whose closure holds its apiRoute
+// parameter moves that kilobyte to the heap on every call, a call that answers the handler
+// unwrapped included, so refuseLimitedToken, which wraps every route, and the state gates and the
+// session check, which wrap few, hold the facts their closures read instead.
 func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	// The route itself rides the request too, for the code behind the layers
 	// that reads a fact of it.
@@ -2090,21 +2093,23 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 	// whoami and GET /api/v2/me (asOfCaller) name the cut, and a row of kind answers answers at it.
 	refusesACut := name == liveSocketRoute || (read && route.Read.AsOf == asOfNoHistory)
 	noPastAnswer := "; " + name + " holds no past answer"
+	introspection, resultsScope, approveOnly := route.CallerIntrospection, route.ResultsScope, route.ApproveOnly
+	createsCredential, refuseReadOnly := route.CreatesCredential, route.Read.RefuseReadOnly
 	return func(w http.ResponseWriter, r *http.Request) {
 		r = s.resolvePersonalToken(r)
-		if route.CallerIntrospection {
+		if introspection {
 			next(w, r)
 			return
 		}
-		if !route.ResultsScope && resultsOnlyRequest(r) {
+		if !resultsScope && resultsOnlyRequest(r) {
 			writeError(w, r, apicode.ResultsOnlyToken, s.resultsRefusal)
 			return
 		}
-		if !route.ApproveOnly && approveOnlyRequest(r) {
+		if !approveOnly && approveOnlyRequest(r) {
 			writeError(w, r, apicode.ApproveOnlyToken, s.approveRefusal)
 			return
 		}
-		if route.CreatesCredential && signInApproveRequest(r) {
+		if createsCredential && signInApproveRequest(r) {
 			writeCredentialNeedsBrowser(w, r)
 			return
 		}
@@ -2117,7 +2122,7 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 			writeError(w, r, apicode.AsOfTokenNotServed, "this token reads Dispatch as of "+cutText(credential.Cut)+noPastAnswer)
 			return
 		}
-		if !read || route.Read.RefuseReadOnly {
+		if !read || refuseReadOnly {
 			writeError(w, r, apicode.ReadOnlyToken, readOnlyRefusal)
 			return
 		}
