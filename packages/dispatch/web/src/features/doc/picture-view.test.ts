@@ -1,12 +1,18 @@
 import { afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
-import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
+import type { ProseMirrorNode, ViewMutationRecord } from "@legion/proof-editor";
 import { createHeadlessProof, type HeadlessProofEditor } from "@legion/proof-editor/headless";
-import { EditorState, NodeSelection, type Transaction } from "@milkdown/kit/prose/state";
-import { dropPoint } from "@milkdown/kit/prose/transform";
-import { DecorationSet, EditorView, type ViewMutationRecord } from "@milkdown/kit/prose/view";
+import {
+  DecorationSet,
+  dropPoint,
+  EditorState,
+  EditorView,
+  NodeSelection,
+  prosemirrorToYXmlFragment,
+  Schema,
+  type Transaction,
+  Y,
+} from "@legion/proof-editor/testing";
 import type { Window as HappyDOMWindow } from "happy-dom";
-import { prosemirrorToYXmlFragment } from "y-prosemirror";
-import * as Y from "yjs";
 import { fixture } from "../../__tests__/pmdoc-fixtures";
 import { pictureClassName } from "../refs/DispatchPicture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -386,7 +392,8 @@ test("a picture from elsewhere, or a reference the grammar refuses, is drawn by 
 });
 
 // The rows of the editor picture state table that draw and press a picture's Move up and Move
-// down in an editor (P1-P7, P12); `picture-move.test.ts` holds the rows that read a move alone.
+// down in an editor (P1-P7, P12); `packages/proof-editor/tests/picture-move.test.ts` holds the rows
+// that read a move alone.
 
 const SHOT_SRC = "dispatch://CORE-1/artifact/shot-png@v1";
 const SHOT = `![shot.png](${SHOT_SRC})`;

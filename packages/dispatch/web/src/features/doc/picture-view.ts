@@ -4,10 +4,10 @@ import {
   type NodeView,
   type NodeViewConstructor,
   type ProseMirrorNode,
+  pictureMove,
   TextSelection,
   type ViewMutationRecord,
 } from "@legion/proof-editor";
-import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
 
 import { artifactVersionPath } from "../../api/client";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -22,7 +22,6 @@ import {
   referenceHref,
   shortForm,
 } from "../refs/routes";
-import { pictureMove } from "./picture-move";
 
 /** The link a picture falls back to: the reference's short form, with the real SPA path as its
  * `href` (in the read-only version view the click is taken by proof-editor's
@@ -365,17 +364,8 @@ export function pictureNodeView(view: EditorView, watchPicture: WatchPicture): N
   };
 }
 
-/** Keeps every live picture view's move controls as its editor stands (`PictureView.sync`):
- *  ProseMirror calls a plugin's view after each state update and each `setProps`, which is how the
- *  editor's access (`setAccess` in `@legion/proof-editor`) turns `editable` on and off. Installed
- *  beside `askBlockEditingPlugin` by `installTypedBlocks`. */
-export const pictureControlsPlugin = new Plugin({
-  key: new PluginKey("dispatch-picture-controls"),
-  view: (view) => {
-    const syncAll = (current: EditorView) => {
-      for (const picture of liveViews.get(current) ?? []) picture.sync();
-    };
-    syncAll(view);
-    return { update: syncAll };
-  },
-});
+/** Updates the move controls of this editor's live picture views. The editor plugin calls it
+ *  after each transaction and access change, while the views retain their DOM and focus rules. */
+export function syncPictureControls(view: EditorView): void {
+  for (const picture of liveViews.get(view) ?? []) picture.sync();
+}

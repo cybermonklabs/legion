@@ -1,20 +1,19 @@
 import { beforeAll, expect, test } from "bun:test";
-import { createHeadlessProof, type HeadlessProofEditor } from "@legion/proof-editor/headless";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { EditorState, NodeSelection } from "@milkdown/kit/prose/state";
 import { dropPoint } from "@milkdown/kit/prose/transform";
-
-import { pictureMove } from "./picture-move";
-import { compiledBlockSchema } from "./schema";
+import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless";
+import { pictureMove } from "../src/picture-move";
+import { serverBlockSchema } from "./block-schema-fixture";
 
 // The rows of the editor picture state table that read a press's move alone (P8-P11, P13-P15);
-// `picture-view.test.ts` holds the rows that press a picture's controls in an editor. Each row
-// parses its document with Dispatch's own schema - the GFM preset's tables, the commonmark lists,
-// quotes and headings, and the block schema's asks - and reads its picture back as the editor's
-// serializer writes it.
+// Dispatch's `web/src/features/doc/picture-view.test.ts` holds the rows that press a picture's
+// controls in an editor. Each row parses its document with the server's block schema, the GFM
+// preset's tables and the commonmark lists, quotes and headings, and reads its picture back as
+// the editor's serializer writes it.
 let proof: HeadlessProofEditor;
 beforeAll(async () => {
-  proof = await createHeadlessProof({ blockSchema: compiledBlockSchema });
+  proof = await createHeadlessProof({ blockSchema: serverBlockSchema });
 });
 
 const SRC = "https://example.test/x.png";

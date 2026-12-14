@@ -257,6 +257,7 @@ export type {
   PendingPicture,
   RetryPlace,
 } from "./file-insertion";
+export { pictureControlsPlugin, pictureMove } from "./picture-move";
 export { createProofDoc } from "./proof-doc";
 export type {
   RemarkOutcome,

@@ -15,6 +15,8 @@
 
 - `src/block-schema.ts`: the typed-block grammar, whose shape is the one the server declares in `packages/contracts/schemas/block-schema.schema.json`; `src/editor/schema/block-ids.ts`: the block ids.
 
+- `src/picture-move.ts`: the picture move and boundary search shared by its Move up and Move down controls, and `pictureControlsPlugin(sync)`, which calls the host's control updater after editor transactions and access changes.
+
 - There is no build step: `exports` serves `src/*.ts`, which Bun runs and Vite compiles, and `./sync-wire` serves plain JavaScript (`src/sync-wire.mjs`, its declarations beside it), which Node loads for the browser suite.
 
 ## Consumers

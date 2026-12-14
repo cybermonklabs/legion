@@ -1,7 +1,14 @@
-import { inBrokenAsk } from "@legion/proof-editor/ask-content";
 import { Fragment, type Node as ProseMirrorNode, Slice } from "@milkdown/kit/prose/model";
-import { type EditorState, NodeSelection, type Transaction } from "@milkdown/kit/prose/state";
+import {
+  type EditorState,
+  NodeSelection,
+  Plugin,
+  PluginKey,
+  type Transaction,
+} from "@milkdown/kit/prose/state";
 import { dropPoint } from "@milkdown/kit/prose/transform";
+import type { EditorView } from "@milkdown/kit/prose/view";
+import { inBrokenAsk } from "./ask-content-plugin";
 
 /** A picture's move by one press: the transaction, and where the moved `image` node stands in its
  *  document. */
@@ -65,11 +72,11 @@ function leafBefore(
 }
 
 /** Whether a drop of `slice` at `b` lands there as a block of its own: `b` is between blocks, in
- *  no table, in no ask a concurrent edit broke (`inBrokenAsk`,
- *  `packages/proof-editor/src/ask-content.ts`: a drop inside one can split it in two asks of one
- *  block id), and the drop point ProseMirror finds for it is `b` itself. A press passes a broken
- *  ask whole, as it passes a table. A drop point that throws (a node whose children a concurrent
- *  edit left off its content rule) makes `b` no boundary, and the search goes on. */
+ *  no table, in no ask a concurrent edit broke (`inBrokenAsk`, `./ask-content-plugin.ts`: a drop
+ *  inside one can split it in two asks of one block id), and the drop point ProseMirror finds
+ *  for it is `b` itself. A press passes a broken ask whole, as it passes a table. A drop point
+ *  that throws (a node whose children a concurrent edit left off its content rule) makes `b` no
+ *  boundary, and the search goes on. */
 function isBoundary(doc: ProseMirrorNode, b: number, slice: Slice): boolean {
   const $b = doc.resolve(b);
   if ($b.parent.isTextblock || inBrokenAsk($b)) return false;
@@ -131,7 +138,7 @@ function targetOf(
  * The move of the picture (`image` node) at `pos` one step up (`-1`) or down (`1`), as the press of
  * its Move up or Move down control makes it: the transaction ProseMirror's own drop builds for a
  * drag of that picture dropped at the boundary the press targets (`handleDrop`, prosemirror-view's
- * `input.ts`, as `packages/proof-editor/src/ask-content.ts` replays it). The dragged selection is
+ * `input.ts`, as `./ask-content-plugin.ts` replays it). The dragged selection is
  * the picture's node selection, which ProseMirror makes on the press a drag starts with, and the
  * slice is the same `image` node, so its `src`, `alt`, `title` and marks are unchanged. The
  * deletion leaves the picture's textblock in place, empty when it held only the picture, as a drag
@@ -168,4 +175,17 @@ export function pictureMove(
   } catch {
     return undefined;
   }
+}
+
+/** Keeps the host's live picture controls in sync after each transaction and `setProps`, which
+ *  changes `editable` when the editor's access changes. The host owns the picture node views and
+ *  passes the function that updates their controls. */
+export function pictureControlsPlugin(sync: (view: EditorView) => void): Plugin {
+  return new Plugin({
+    key: new PluginKey("dispatch-picture-controls"),
+    view: (view) => {
+      sync(view);
+      return { update: sync };
+    },
+  });
 }

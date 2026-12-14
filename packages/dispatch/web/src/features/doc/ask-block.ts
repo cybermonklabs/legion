@@ -9,6 +9,7 @@ import {
   type NodeView,
   type NodeViewConstructor,
   type ProseMirrorNode,
+  pictureControlsPlugin,
   portalSlot,
   readingsInOpenAsksPlugin,
   SlottedBlockView,
@@ -16,7 +17,7 @@ import {
 } from "@legion/proof-editor";
 
 import type { BlockSchema, BlockTypeSchema } from "../../api/types";
-import { pictureControlsPlugin, pictureNodeView, type WatchPicture } from "./picture-view";
+import { pictureNodeView, syncPictureControls, type WatchPicture } from "./picture-view";
 import {
   type AskBlockHost,
   applyAskBlockShell,
@@ -306,7 +307,11 @@ export function installTypedBlocks(
   }
   view.setProps({
     nodeViews,
-    plugins: [...(view.props.plugins ?? []), askBlockEditingPlugin, pictureControlsPlugin],
+    plugins: [
+      ...(view.props.plugins ?? []),
+      askBlockEditingPlugin,
+      pictureControlsPlugin(syncPictureControls),
+    ],
   });
   // A transaction filter is a state plugin's, so the refusal joins the state's plugins.
   if (askStateOf !== undefined) {
