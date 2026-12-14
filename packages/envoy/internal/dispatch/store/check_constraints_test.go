@@ -345,6 +345,31 @@ var checkKinds = map[string]checkClass{
 	"write_suggestions.write_suggestions_outcome_check":                               onlySQL("the outcome sweeper's SQL derives and writes the outcomes, not a Go enum"),
 	"write_suggestions.write_suggestions_role_check":                                  onlySQL("the check admits related, decision and other_project; persistSuggestions writes related and other_project as literals. decision remains for rows from releases before 20261111212235_write_suggestions_other_project"),
 	"write_suggestions.write_suggestions_source_kind_check":                           onlySQL("persistSuggestions writes rows only for the issue and ask callers; no Go enum decides the stored kinds"),
+	// The capture records (migration 20261214090207).
+	"artifact_review_capture.artifact_review_capture_compared_version":                     captureRecord,
+	"artifact_review_capture.artifact_review_capture_mechanism_cases":                      captureRecord,
+	"artifact_review_capture.artifact_review_capture_mechanism_check":                      words("store.CarryMechanisms", goWords(&store.CarryMechanisms), false),
+	"artifact_review_capture.artifact_review_capture_structural_cases_check":               words("store.CarryCases", goWords(&store.CarryCases), true),
+	"artifact_review_carry_witness.artifact_review_carry_witness_object":                   captureRecord,
+	"artifact_review_carry_witness.artifact_review_carry_witness_revision":                 captureRecord,
+	"artifact_version_sources.artifact_version_sources_basis_check":                        words("store.SourceBases", goWords(&store.SourceBases), false),
+	"artifact_version_sources.artifact_version_sources_basis_evidence":                     captureRecord,
+	"artifact_version_sources.artifact_version_sources_evidence_object":                    captureRecord,
+	"artifact_version_sources.artifact_version_sources_hash_lengths":                       captureRecord,
+	"artifact_version_sources.artifact_version_sources_payload":                            captureRecord,
+	"artifact_version_sources.artifact_version_sources_revisions":                          captureRecord,
+	"decision_keep_inputs.decision_keep_inputs_basis_check":                                words("store.KeepInputBases", goWords(&store.KeepInputBases), false),
+	"decision_keep_inputs.decision_keep_inputs_basis_input":                                captureRecord,
+	"decision_keep_inputs.decision_keep_inputs_digest":                                     captureRecord,
+	"decision_keep_inputs.decision_keep_inputs_input_shape":                                captureRecord,
+	"decision_keep_inputs.decision_keep_inputs_matched_input":                              captureRecord,
+	"decision_keep_inputs.decision_keep_inputs_original_keep":                              captureRecord,
+	"decision_keep_inputs.decision_keep_inputs_source":                                     captureRecord,
+	"decision_keep_inputs.decision_keep_inputs_transfer_outcome_check":                     words("store.KeepTransferOutcomes", goWords(&store.KeepTransferOutcomes), true),
+	"version_source_classifications.version_source_classifications_attempts":               captureRecord,
+	"version_source_classifications.version_source_classifications_bucket_check":           words("store.ClassificationBuckets", goWords(&store.ClassificationBuckets), false),
+	"version_source_classifications.version_source_classifications_markdown_sha256_length": captureRecord,
+	"version_source_classifications.version_source_classifications_observation":            captureRecord,
 }
 
 var (
@@ -353,6 +378,7 @@ var (
 	numericInvariant = onlySQL("the check bounds an internal count, sequence or identifier; no matching Go bound governs the stored value")
 	singleton        = onlySQL("the schema restricts the primary key to one value to keep a single state row")
 	sourceQueueKinds = onlySQL("migrations and their triggers supply the kinds. Go drains the queue")
+	captureRecord    = onlySQL("the check holds a capture record to what its basis, mechanism or outcome means; the store's reader refuses a stored row that breaks it as ErrMalformedCaptureRecord, and no Go predicate decides what a writer stores")
 )
 
 func onlySQL(reason string) checkClass {

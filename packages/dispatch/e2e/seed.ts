@@ -98,6 +98,18 @@ const tables = [
   "doc_updates",
   "artifact_versions",
   "artifacts",
+  // The capture records of a document's versions, Keeps and carried reviews (migration
+  // 20261214090207_capture_records). They carry no foreign key, so that a physical removal of their
+  // owner leaves them for the orphan cleanup, and the closure below does not find them: a row a
+  // scenario left would outlive the owner this reset deletes, as an orphan a later scenario reads.
+  // The delete below takes each in the statement that takes its owner, so their lifetime guards
+  // (migration 20261214090324_capture_lifetime_guards), which judge at the commit, find the owner
+  // gone. decision_keep_owed is reached through its foreign key into decision_keeps.
+  "artifact_version_sources",
+  "version_source_classifications",
+  "decision_keep_inputs",
+  "artifact_review_capture",
+  "artifact_review_carry_witness",
   "issue_external_links",
   "issues",
   "projects",

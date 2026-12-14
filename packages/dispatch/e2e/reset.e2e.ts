@@ -27,6 +27,13 @@ import { expect, test } from "./test";
 // `events` holds, grouped, after each. After the reset the table has to hold no row, since a pair a
 // reset left would stand for a session of an issue the next row writes again under the same key.
 //
+// The row holds the reset to the capture records too (migration 20261214090207): before the reset
+// it writes, with raw SQL as a seed would, a document of the issue with its versions, two reviews
+// and two Keeps, and on them a version source, a classification, a Keep input, a review capture
+// and a carry witness, and leaves the second Keep owed its input. Each capture row's lifetime
+// guard refuses its delete at the commit while its owner stands, so the reset returns only where
+// it deletes each capture row with its owner; after it, each table of the records holds no row.
+//
 // And the row holds the reset to every table of the schema the server migrated: each base or
 // partitioned table of `public` has to be in one of the reset's four groups (the comment above
 // `tables`, e2e/seed.ts), and the row fails naming each table in none, whether or not it holds a
@@ -84,6 +91,61 @@ async function expectPairsOfTheLog(when: string, pairs: string): Promise<void> {
   ).toBe(pairs);
 }
 
+const captureDocument = "5e7c3c1a-6b2d-4f8e-9a1b-2c3d4e5f6a7b";
+const captureReview = "8f1e2d3c-4b5a-4968-8776-655443322110";
+const witnessReview = "9a8b7c6d-5e4f-4a3b-9c2d-1e0f2a3b4c5d";
+
+/** The statements that write the captured document of the pairs' issue, its owner rows and its
+ *  capture rows: the first Keep's input settles what its Keep owed, and the second Keep stays
+ *  owed. */
+const captureStatements = [
+  `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
+    values ('${captureDocument}', '${pairsIssue}', 'RSET', 'captured', 'captured.md', 'doc', '{"kind":"user","id":"alice"}')`,
+  `insert into artifact_versions (artifact_id, number, markdown)
+    values ('${captureDocument}', 1, '# One'), ('${captureDocument}', 2, '# Two')`,
+  `insert into artifact_reviews (id, artifact_id, version, state, kind, actor) values
+    ('${captureReview}', '${captureDocument}', 2, 'approved', 'person', '{"kind":"user","id":"alice"}'),
+    ('${witnessReview}', '${captureDocument}', 2, 'approved', 'person', '{"kind":"user","id":"alice"}')`,
+  `insert into decision_keeps (artifact_id, block_id, text_sha256, changed_version, kept_by) values
+    ('${captureDocument}', 'decision-1', encode(sha256('The decision.'), 'hex'), 2, 'alice'),
+    ('${captureDocument}', 'decision-2', encode(sha256('Another decision.'), 'hex'), 2, 'alice')`,
+  `insert into artifact_version_sources (artifact_id, version_number, markdown_sha256, codec_revision, source_bytes,
+      content_digest, content_revision_p, content_revision_s, basis, recording_build)
+    values ('${captureDocument}', 2, sha256('# Two'), 1, convert_to('source', 'UTF8'), sha256('two'), 1, 1, 'written', 'e2e')`,
+  `insert into version_source_classifications (artifact_id, version_number, markdown_sha256, bucket, cut_state, attempts,
+      display_binding_status, classifying_build, display_mode, observer_context)
+    values ('${captureDocument}', 1, sha256('# One'), 'pre_migration', 'no retained cut',
+      '[{"route":"auth_direct_cut","failure":"no retained cut"}]', 'bound', 'e2e', 'version', '{}')`,
+  `insert into decision_keep_inputs (artifact_id, block_id, changed_version, kept_by, kept_at, text_sha256, basis,
+      consumed_bytes, reader_identity, renderer_identity, selector, content_digest, content_revision_p, content_revision_s)
+    select artifact_id, block_id, changed_version, kept_by, kept_at, text_sha256, 'native',
+      convert_to('The decision.', 'UTF8'), 'e2e', 'e2e', '{"blocks":["decision-1"]}', sha256('the decision'), 1, 1
+    from decision_keeps where artifact_id = '${captureDocument}' and block_id = 'decision-1'`,
+  `insert into artifact_review_capture (review_id, mechanism, structural_cases, compared_version)
+    values ('${captureReview}', 'structural', '{answerCase}', 1)`,
+  `insert into artifact_review_carry_witness (review_id, witness_revision, witness)
+    values ('${witnessReview}', 1, '{"cases":["answerCase"]}')`,
+];
+
+/** Each table of the capture records, with the rows `captureStatements` leave in it. */
+const captureTables: Readonly<Record<string, string>> = {
+  artifact_version_sources: "1",
+  version_source_classifications: "1",
+  decision_keep_inputs: "1",
+  decision_keep_owed: "1",
+  artifact_review_capture: "1",
+  artifact_review_carry_witness: "1",
+};
+
+/** Requires each table of the capture records to hold its rows, `captureTables`' or none. */
+async function expectCaptureRows(when: string, none: boolean): Promise<void> {
+  for (const [table, rows] of Object.entries(captureTables)) {
+    expect(await sql(`select count(*) from ${table}`), `${when}, the rows ${table} holds`).toBe(
+      none ? "0" : rows
+    );
+  }
+}
+
 test("a reset ends the backend of a reset its row gave up on, then empties the database", async () => {
   const holderName = "dispatch-e2e-reset-row-holder";
   const holder = spawnPsql(holderName);
@@ -108,6 +170,8 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
       await sql("select count(*) from issue_sessions where first_at > now() - interval '12 hours'"),
       "after dateIssueBack, the pairs whose first time is within the 12 hours it moved them out of"
     ).toBe("0");
+    await sql(...captureStatements);
+    await expectCaptureRows("before the reset", false);
     holder.stdin.write(`select pg_advisory_lock(${key});\n`);
     await expect
       .poll(
@@ -177,6 +241,7 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
       "the reset took the events of the issue the row wrote"
     ).toBe("0");
     await expectPairsOfTheLog("after the reset", "0");
+    await expectCaptureRows("after the reset", true);
     expect(
       await tablesTheResetMisses(),
       "the tables of the migrated schema the reset neither empties, reaches through a foreign key, deletes a scenario's rows from, writes back nor keeps with a reason"
