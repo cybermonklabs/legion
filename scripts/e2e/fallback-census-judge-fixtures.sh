@@ -56,14 +56,15 @@ mode_line=$(printf '%s\n' "$table" | head -n 1)
 echo "PASS table rows"
 
 # Without --results, --mode or --migrations the judge refuses to judge.
-args=(--mode pre-r6 --migrations "$fixtures/default.migrations" --results "$fixtures/default.results")
-for drop in 0 2 4; do
-  set -- "${args[@]}"
-  kept=("${@:1:drop}" "${@:drop+3}")
-  output=$(printf '' | bash "$judge" "${kept[@]}" 2>&1) && status=0 || status=$?
-  [ "$status" = 2 ] || { echo "FAIL without ${args[drop]}: exit $status: $output" >&2; exit 1; }
-  echo "PASS without ${args[drop]}: exit 2"
-done
+output=$(printf '' | bash "$judge" --migrations "$fixtures/default.migrations" --results "$fixtures/default.results" 2>&1) && status=0 || status=$?
+[ "$status" = 2 ] || { echo "FAIL without --mode: exit $status: $output" >&2; exit 1; }
+echo "PASS without --mode: exit 2"
+output=$(printf '' | bash "$judge" --mode pre-r6 --results "$fixtures/default.results" 2>&1) && status=0 || status=$?
+[ "$status" = 2 ] || { echo "FAIL without --migrations: exit $status: $output" >&2; exit 1; }
+echo "PASS without --migrations: exit 2"
+output=$(printf '' | bash "$judge" --mode pre-r6 --migrations "$fixtures/default.migrations" 2>&1) && status=0 || status=$?
+[ "$status" = 2 ] || { echo "FAIL without --results: exit $status: $output" >&2; exit 1; }
+echo "PASS without --results: exit 2"
 output=$(printf '' | bash "$judge" --mode r6 --migrations "$fixtures/default.migrations" --results "$fixtures/default.results" 2>&1) && status=0 || status=$?
 [ "$status" = 2 ] || { echo "FAIL --mode r6: exit $status: $output" >&2; exit 1; }
 echo "PASS --mode r6: exit 2"
