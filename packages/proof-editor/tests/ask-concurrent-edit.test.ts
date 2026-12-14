@@ -5,17 +5,18 @@
  * edits on it still hold to the rule, and every other check y-prosemirror relies on is as before.
  */
 
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { pendingPictureAddress } from "@legion/contracts";
 import { Fragment, type Node as ProseMirrorNode, Slice } from "@milkdown/kit/prose/model";
-import { TextSelection, type Transaction } from "@milkdown/kit/prose/state";
+import { NodeSelection, TextSelection, type Transaction } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import * as Y from "yjs";
 import { PENDING_PICTURE_SETTLE_META } from "../src/file-insertion";
 import { BLOCK_ID_ATTR } from "../src/lib-headless.js";
 import { serverBlockSchema as blockSchema, blocks } from "./block-schema-fixture";
 import { typeText, withMarksEditor } from "./marks-editor";
+import { drag } from "./paste";
 import { SHARED_UNDO, withTwoEditors } from "./two-editors";
 
 const ASK_DOC = "Intro\n\n:::ask{#a1}\nWhich one?\n\n- Option A\n- After\n:::\n";
@@ -686,6 +687,110 @@ test("deleting an image-only paragraph of a broken ask the selection does not to
       expect(view.state.doc).toBe(before);
       expect(requireAsk(view.state.doc).lastChild?.firstChild?.type.name).toBe("image");
       expect(yAskChildren(ydoc)).toEqual(["paragraph", "bullet_list", "paragraph"]);
+    },
+    { blockSchema }
+  );
+});
+
+function asksIn(doc: ProseMirrorNode): string[][] {
+  const asks: string[][] = [];
+  doc.descendants((node) => {
+    if (node.type.name !== "ask") return true;
+    asks.push([String(node.attrs[BLOCK_ID_ATTR]), ...blocks(node).map(([type]) => type)]);
+    return true;
+  });
+  return asks;
+}
+
+function yAsks(ydoc: Y.Doc): string[][] {
+  return ydoc
+    .getXmlFragment("prosemirror")
+    .toArray()
+    .filter(
+      (child): child is Y.XmlElement => child instanceof Y.XmlElement && child.nodeName === "ask"
+    )
+    .map((ask) => [
+      String(ask.getAttribute(BLOCK_ID_ATTR)),
+      ...ask.toArray().map((child) => (child instanceof Y.XmlElement ? child.nodeName : "#text")),
+    ]);
+}
+
+test("a picture dropped on the option-list gap inside a broken ask is declined, and the ask stays whole", async () => {
+  const src = "https://example.test/x.png";
+  await withMarksEditor(
+    `Intro\n\n![x](${src})\n\n:::ask{#a1}\nWhich one?\n\n- Option A\n:::\n`,
+    ({ view, ydoc }) => {
+      const peer = peerOf(ydoc);
+      try {
+        const paragraph = new Y.XmlElement("paragraph");
+        paragraph.setAttribute(BLOCK_ID_ATTR, crypto.randomUUID());
+        const image = new Y.XmlElement("image");
+        image.setAttribute("src", "https://example.com/x.png");
+        image.setAttribute("alt", "alt");
+        paragraph.insert(0, [image]);
+        const yAsk = requireYAsk(peer);
+        yAsk.insert(yAsk.length, [paragraph]);
+        deliver(peer, ydoc);
+      } finally {
+        peer.destroy();
+      }
+      const ask = requireAsk(view.state.doc);
+      expect(ask.type.contentMatch.matchFragment(ask.content)?.validEnd ?? false).toBe(false);
+      expect(yAsks(ydoc)).toEqual([["a1", "paragraph", "bullet_list", "paragraph"]]);
+
+      let picture = -1;
+      view.state.doc.descendants((node, pos) => {
+        if (node.type.name === "image" && node.attrs.src === src) picture = pos;
+        return picture === -1;
+      });
+      expect(picture).toBeGreaterThanOrEqual(0);
+      view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, picture)));
+      // A picture's Move down chose this gap before a press passed a broken ask whole.
+      const gap = textblockStart(view.state.doc, "Option A") - 2;
+      const $gap = view.state.doc.resolve(gap);
+      expect({
+        after: $gap.nodeAfter?.type.name,
+        ask: $gap.node(-1).attrs[BLOCK_ID_ATTR],
+        before: $gap.nodeBefore?.type.name ?? null,
+        parent: $gap.parent.type.name,
+      }).toEqual({ after: "list_item", ask: "a1", before: null, parent: "bullet_list" });
+      const itemDom = view.nodeDOM(gap);
+      expect(itemDom?.nodeName).toBe("LI");
+      // The cursor plugin chooses the nearest block edge, independently of posAtCoords.
+      // Only this item's top edge is at the pointer; every other block edge is far below it.
+      const layout = spyOn(window.Element.prototype, "getBoundingClientRect").mockImplementation(
+        function (this: Element) {
+          return new window.DOMRect(0, this === itemDom ? 0 : 500, 100, 20);
+        }
+      );
+      try {
+        const dataTransfer = new window.DataTransfer();
+        drag(view, "dragstart", dataTransfer, { inside: picture, pos: picture });
+        expect(view.dragging?.move).toBe(true);
+        // The indicator shows the edge the drop then reuses for the same pointer.
+        view.dom.dispatchEvent(
+          new window.MouseEvent("dragover", { bubbles: true, cancelable: true })
+        );
+        const indicator = view.dom.parentElement?.querySelector<HTMLElement>(
+          ".milkdown-drop-indicator"
+        );
+        expect(indicator?.style.display).toBe("block");
+        expect(indicator?.style.transform).toBe("translate(0px, -1px)");
+        const before = view.state.doc;
+        const storedBefore = ydoc.getXmlFragment("prosemirror").toString();
+        const drop = drag(view, "drop", dataTransfer, { inside: -1, pos: gap });
+        expect({ editor: asksIn(view.state.doc), stored: yAsks(ydoc) }).toEqual({
+          editor: [["a1", "paragraph", "bullet_list", "paragraph"]],
+          stored: [["a1", "paragraph", "bullet_list", "paragraph"]],
+        });
+        expect(requireAsk(view.state.doc).eq(ask)).toBe(true);
+        expect(view.state.doc.eq(before)).toBe(true);
+        expect(ydoc.getXmlFragment("prosemirror").toString()).toBe(storedBefore);
+        expect(drop.defaultPrevented).toBe(true);
+      } finally {
+        Reflect.deleteProperty(view, "posAtCoords");
+        layout.mockRestore();
+      }
     },
     { blockSchema }
   );
