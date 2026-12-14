@@ -254,6 +254,10 @@ test("lists in footnotes and quotes keep every list and item's spread", () => {
     "> Text[^f].\n>\n> [^f]: - a\n>\n>\n>     para\n",
     "> - [^d]: d\n>\n>\n> para\n",
     '> :::callout{#c1 kind="note" title="T"}\n> - a\n>   - n\n>\n>\n> :::\n',
+    // A spread item in a definition keeps the blank line after its list before a block that
+    // opens on its own: the line spreads the item.
+    "x[^f]\n\n[^f]: 1. - >\n\n       b\n",
+    'x[^f]\n\n[^f]: 1. - a\n\n       :::callout{#c1 kind="note" title="T"}\n       x\n       :::\n',
   ]) {
     roundTrip(markdown);
   }

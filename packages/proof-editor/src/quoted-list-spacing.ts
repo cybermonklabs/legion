@@ -272,20 +272,22 @@ function spacingAfterList(scope: Scope, list: Block, next: Block): [Block | unde
   return [spaced, blanks];
 }
 
-/** The blank lines after `list`, before `next`, where the reader's count decides them; undefined
- *  where any count spaces nothing and the other rules decide. */
-function afterList(scope: Scope, list: Block, next: Block): number | undefined {
+/** The blank lines after `list`, before `next`, in `parent`, where the reader's count decides
+ *  them; undefined where any count spaces nothing and the other rules decide. */
+function afterList(scope: Scope, list: Block, next: Block, parent: Block): number | undefined {
   const last = lastChild(list);
   if (definitionEndsItem(scope, last)) return afterDefinitionItem(scope, last as Block, next);
   const [spaced, spacing] = spacingAfterList(scope, list, next);
   if (spaced?.spread === true) return spacing;
   // A blank line inside a definition can spread the list item around it even when the next
-  // block interrupts its list. No such line is needed to separate those blocks.
+  // block interrupts its list. No such line is needed to separate those blocks, but a spread item
+  // holding both keeps the one that spreads it.
   const blankSpreads =
     (spaced !== undefined && spacing === 1) ||
     (scope.definition &&
       (scope.typed || scope.nested) &&
       scope.quotes === 0 &&
+      !(parent.type === "listItem" && parent.spread === true) &&
       spacedAfter(list, false).spread !== true);
   const opens = isList(next) || opensAfterParagraph(next) || !endsInParagraph(list);
   if (opens && blankSpreads) return 0;
@@ -334,7 +336,7 @@ export const quotedListSpacingJoin: Join = (left, right, parent, state) => {
       return betweenItems(scope, leftBlock, rightBlock);
     }
     if (left.type === "list") {
-      const after = afterList(scope, leftBlock, rightBlock);
+      const after = afterList(scope, leftBlock, rightBlock, parent as Block);
       if (after !== undefined) return after;
     }
   }
