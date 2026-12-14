@@ -211,6 +211,9 @@ The test seeds one isolated database (`storetest.Empty`), which it drops at its 
 - The recovery container runs `versions` once against that database.
   A nonzero exit, or a `/healthz` commit other than `--recovery-commit`, fails the run.
 
+The `W` and `H` processes whose answers the image replays run without `DISPATCH_TEST_HOOKS`.
+Only the second process that each abandoned status change starts, and kills after its first step, runs with it, because only then does `writeIssue` name the transaction that the seed waits to see queued behind its row lock.
+
 Against the recovery image the test asserts:
 
 - Each replay of each `W` and `H` key, with no `Prefer`, with `return=minimal` and with the recipients preference, so with a preference change on retry: exact status, headers and body bytes, trailing newline included.
@@ -247,6 +250,7 @@ Once the recovery container runs, the launcher reads its `imageID` on the worker
 The harness uploads `<--out>/<run>/evidence.tar.gz`.
 It holds the inputs, the image record and index membership, both source archives' digests, both builds' `go version -m`, the `versions` output and exit code, the recovery, `W` and `H` process logs, the `go test -v` output, `recovery-exercise-report.json`, every request and response (`recovery-raw-exchanges.json`) and every stored request key (`recovery-request-keys.json`).
 The launcher uploads `<--out>/<run>/submitter.tar.gz`: the Job, the pod status with the running `imageID`, the followed harness log and the Job's final conditions.
+It follows the harness log again from the last line's timestamp when the stream ends while the harness still runs, and keeps its record in its scratch directory, naming that directory, when the upload fails.
 Neither upload replaces an object.
 The run passes only when `TestIdentifierRefusalsRecoveryLive` prints `--- PASS` with no `FAIL` or `SKIP` line, the report holds each passed assertion, the Job completes, the running image is bound, and both uploads succeed.
 Its last line comes from [`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh).
