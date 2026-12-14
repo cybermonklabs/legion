@@ -406,8 +406,8 @@ For each change it reads the protected refresh's answer and confirms through `/_
 B's window omits the root after a withdrawal and a rename, so the pane must show `NO_ROUTE_ROLLING_RELEASE_MESSAGE`, with no cached or empty conversation.
 After a reply, B's window holds the root again, so the pane must draw that row exactly as B's authoritative read gives it.
 While the API is on B, no read mark and no completed `dispatch.inbox.open` mark may be sent.
-The rename row holds the candidate page's actual `/api/v1/agents/states?id=...` read and checks B's missing-route response and release-in-progress presentation, then probes B's root read.
+The rename row holds the candidate page's actual `/api/v1/agents/states?id=...` read; the frozen base serves that route, so the row checks that B answers it with 200 and the new title, that the pane still shows the release-in-progress presentation, and then probes B's root read.
 Before that check it attaches `registry-routing`: the held read's status, proxy attribution and pin header, the context's page and API pin cookies, the proxy's records of every states read, and each states response the page received with its attribution.
-It does not interpret the unsupported registry route as an ended session.
+It does not take B's window leaving out the root as an ended session.
 With the API back on A, it waits for the renamed session in a successful registry response and in the pane; the reopened conversation must equal A's authoritative read, including the change.
 The single-build registry stage accepts the base page's `/api/v1/agents` list or the candidate page's scoped states response, but only when it contains the selected session's new title.

@@ -3,10 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { DatadogRum } from "@datadog/browser-rum-slim";
-import {
-  NO_ROUTE_MESSAGE_PREFIX,
-  NO_ROUTE_ROLLING_RELEASE_MESSAGE,
-} from "@legion/contracts/dispatch-api-constants";
+import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts/dispatch-api-constants";
 import type { Browser, BrowserContext, Page, Request, Response, TestInfo } from "@playwright/test";
 import {
   type CalibrationPair,
@@ -28,6 +25,7 @@ import {
   type SelectedConversationProof,
   selectedProofPartDifferences,
   summarizeCalibration,
+  threadRegistryHasTitle,
 } from "./acceptance/inbox-thread-parity-compare";
 import { pollAgentListEvery, setLiveSessions } from "./agents";
 import { baseUrl, replyToMessageDelivery, rotateLiveSockets } from "./api";
@@ -452,10 +450,11 @@ for (const change of ["withdrawal", "registry rename", "reply"] as const) {
           ),
           reads: registryReads,
         });
-        expect(refreshed.status()).toBe(404);
-        const refusal = await refreshed.json();
-        expect(refusal.code).toBe("NOT_FOUND");
-        expect(refusal.error).toBe(`${NO_ROUTE_MESSAGE_PREFIX}GET /api/v1/agents/states`);
+        // The frozen base serves the scoped states read, so B answers the held read itself.
+        expect(refreshed.status()).toBe(200);
+        expect(
+          threadRegistryHasTitle(await refreshed.json(), THREAD_SESSION.session_id, renamed)
+        ).toBe(true);
         const registryUrl = new URL(refreshed.url());
         const registryPath = `${registryUrl.pathname}${registryUrl.search}`;
         expect(
@@ -468,13 +467,12 @@ for (const change of ["withdrawal", "registry rename", "reply"] as const) {
           path: registryPath,
           upstream: "b",
           status: refreshed.status(),
-          code: refusal.code,
         });
         await expect(
           inboxPane(page).getByRole("status").filter({ hasText: NO_ROUTE_ROLLING_RELEASE_MESSAGE })
         ).toBeVisible();
-        // B's missing states route says nothing of the conversation: its actual root answer
-        // must still show whether this selected root is outside the old window.
+        // B's states answer says nothing of the conversation: its actual root answer must still
+        // show whether this selected root is outside the old window.
         const probe = await whileObservingResponse(
           page,
           (response) => isRootRead(new URL(response.url())),
