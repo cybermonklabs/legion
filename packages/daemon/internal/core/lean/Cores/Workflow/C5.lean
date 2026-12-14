@@ -945,23 +945,26 @@ theorem Ok.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : Ste
   ok_unfold [Workflow.moveOn]
   repeat' ok_step2
 
-theorem Ok.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Ok s e A st) :
-    Ok s e A (returnAttested st ti c).2 := by
-  show OkP s e A _
-  ok_unfold [Workflow.returnAttested]
-  repeat' ok_step2
-
 theorem tells_quiet {c : Prop} [Decidable c] {s' : State} {t : Task} {pr : PullRequest} {place : Int64} {f : Effect}
     (h : f ∈ if c then (countRound s' t pr place).2 else []) : quietKind f.kind = true := by
   split at h
   · exact countRound_quiet s' t pr place f h
   · simp at h
 
+theorem Ok.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} {round : Bool} (h : Ok s e A st) :
+    Ok s e A (returnAttested st ti c round).2 := by
+  show OkP s e A _
+  ok_unfold [Workflow.returnAttested]
+  repeat' ok_step2
+  all_goals exact ok_emit' (by assumption) (tells_quiet (by assumption))
+
 theorem Ok.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String} {round : Bool}
     {n : Notice} {w : StepRecord} (h : Ok s e A st) : Ok s e A (returnWork st ti rt c reason round n w) := by
   ok_unfold [Workflow.returnWork]
   repeat' ok_step2
-  all_goals exact ok_emit' (by assumption) (tells_quiet (by assumption))
+  all_goals first
+    | exact ok_emit' (by assumption) (tells_quiet (by assumption))
+    | exact ok_emit' (by assumption) (countRound_quiet _ _ _ _ _ (by assumption))
 
 theorem Ok.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {at' : Core.Time} {c : Handoff}
     {n : Notice} {w : StepRecord} (h : Ok s e A st) : Ok s e A (settleRound st ti row before at' c n w) := by

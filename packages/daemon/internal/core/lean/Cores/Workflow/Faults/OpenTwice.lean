@@ -11,9 +11,47 @@ not hold of this `step`, by the failed step of v-live-n3: the second `Open` foll
 
 namespace Workflow.Faults.OpenTwice
 
+def returnAttested (st : Stepping) (ti : Nat) (carried : Handoff) (round : Bool) : Bool × Stepping := Id.run do
+  let mut st := st
+  let t := st.s.tasks.getD ti default
+  if !st.s.attests || implements t || (attestedInputs st.s t t.«at»).length == 0 then
+    return (false, st)
+  let role := (stepAt t t.«at»).1.role
+  let row := rowAt st.s.rows t.id t.«at» role
+  let (entry, _) := entryRun st.s.runs t.id t.«at» role
+  let failed := failedInputs st.s t t.«at» entry.entry
+  if failed.length == 0 then
+    return (true, st)
+  st := waitAttestation st ti
+  for id in failed do
+    let (a, _) := evidenceOf st.s.evidence id t.id t.«at»
+    st := tellInputHead st id a.sourceHead "failed" a.readHead
+  for id in failed do
+    let (ii, _) := taskIndex st.s.tasks id
+    let mut input := st.s.tasks.getD ii default
+    let place := lastImplementation input
+    if input.state != TaskPassed || place == 0 then
+      continue
+    let why : FailedInput := { task := t.id, place := t.«at», input := id, head := input.passedHead,
+                               reviewHead := row.decision.head, reviewBody := row.decision.body }
+    let «from» := input.«at»
+    input := { input with «at» := place, state := TaskRunning, wait := "", pass := input.pass + 1 }
+    let mut tells : List Effect := []
+    if round then
+      let (counted, told) := countRound st.s input (ownPull input) «from»
+      input := counted
+      tells := told
+    st := { st with s.tasks := putTask st.s.tasks ii input }
+    let owed := st.effects.length
+    st := enter st input true carried "" default
+    st := { st with effects := oweFailedFrom st.effects owed id why }
+    for e in tells do
+      st := (emit st e).2
+  return (true, st)
+
 def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String) (round : Bool)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
-  let (returned, st) := returnAttested st ti carried
+  let (returned, st) := returnAttested st ti carried round
   if returned then
     return st
   let mut st := st
@@ -136,6 +174,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   let place := rolePlace t r.role
   let mut row := rowAt s.rows t.id place r.role
   let (entry, ran) := entryRun s.runs t.id place r.role
+  let (entry, ran) := if place == 0 then roleEntryRun s.runs r.role else (entry, ran)
   let mut worker := entry.claim
   let (_, ok) := stepAt t place
   if ok && !ran then
@@ -215,8 +254,8 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     row := { row with decision.deferred := deferredStuck s.pullRequest row }
   st := { st with s.rows := putRow st.s.rows row }
   st := { st with s.movedAt := «at» }
-  st := closeOwed st (fun o => o.task == t.id && o.place == place && o.role == r.role && o.entry == entry.entry)
-    OutcomeAdvanced
+  st := closeOwed st (fun o => o.task == entry.task && o.place == entry.place && o.role == r.role &&
+    o.entry == entry.entry) OutcomeAdvanced
   if current && s.attests then
     st := keepAttestations st ti r kept
   if !current then
@@ -227,7 +266,8 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
       st := (emit st { (default : Effect) with
         kind := EffectReportStep
         step := { (default : StepRecord) with
-          task := t.id, place, role := r.role, claim := row.claim, entry := entry.entry, record := row.record } }).2
+          task := entry.task, place := entry.place, role := r.role, claim := row.claim, entry := entry.entry,
+          record := row.record } }).2
     return settleStep st
   if !takes then
     word := ""

@@ -33,11 +33,17 @@ abbrev task (s : State) (r : Report) : Task := s.tasks.getD (index s r) default
 abbrev stands (s : State) (r : Report) : Phase := standing (task s r)
 abbrev place (s : State) (r : Report) : Int64 := rolePlace (task s r) r.role
 abbrev row (s : State) (r : Report) : Row := rowAt s.rows (task s r).id (place s r) r.role
-abbrev entry (s : State) (r : Report) : Run := (entryRun s.runs (task s r).id (place s r) r.role).1
+/-- `entry`: the role's run at the task's place, or where the role runs no place of the task
+(`place` is 0), its run of the highest entry on the issue. -/
+abbrev entryAt (s : State) (r : Report) : Run × Bool := entryRun s.runs (task s r).id (place s r) r.role
+
+abbrev entryOf (s : State) (r : Report) : Run × Bool :=
+  if (place s r == 0) = true then roleEntryRun s.runs r.role else ((entryAt s r).1, (entryAt s r).2)
+
+abbrev entry (s : State) (r : Report) : Run := (entryOf s r).1
 
 def worker (s : State) (r : Report) : String :=
-  if (stepAt (task s r) (place s r)).2 && !(entryRun s.runs (task s r).id (place s r) r.role).2 then
-    claimOf s (task s r) (place s r)
+  if (stepAt (task s r) (place s r)).2 && !(entryOf s r).2 then claimOf s (task s r) (place s r)
   else (entry s r).claim
 
 abbrev reported (s : State) (r : Report) : Phase := reportedPhase s r (stands s r)
@@ -506,12 +512,10 @@ theorem worker_bool {i w c : String} (h : i = "" ∨ w = "" ∨ c = "" ∨ c = w
   rcases h with h | h | h | h <;> simp only [h, bne_self_eq_false, Bool.and_false, Bool.false_and]
 
 theorem OfTheWorker.bools {s : State} {r : Report} (h : OfTheWorker s r) :
-    (((stepAt (Case.task s r) (Case.place s r)).snd &&
-        !(entryRun s.runs (Case.task s r).id (Case.place s r) r.role).snd) = true →
+    (((stepAt (Case.task s r) (Case.place s r)).snd && !(Case.entryOf s r).snd) = true →
       ((Case.task s r).id != "" && claimOf s (Case.task s r) (Case.place s r) != "" && r.claim != "" &&
         r.claim != claimOf s (Case.task s r) (Case.place s r)) = false) ∧
-    (¬ ((stepAt (Case.task s r) (Case.place s r)).snd &&
-        !(entryRun s.runs (Case.task s r).id (Case.place s r) r.role).snd) = true →
+    (¬ ((stepAt (Case.task s r) (Case.place s r)).snd && !(Case.entryOf s r).snd) = true →
       ((Case.task s r).id != "" && (Case.entry s r).claim != "" && r.claim != "" &&
         r.claim != (Case.entry s r).claim) = false) := by
   obtain ⟨-, hw⟩ := h
@@ -623,9 +627,9 @@ theorem RefusedLater.bools {s : State} {r : Report} (h : ¬ RefusedLater s r) :
 
 /-! ## A taken report -/
 
-/-- `o` is the owed task of `r`'s run: the task, place, role and entry `r` reports for. -/
+/-- `o` is the owed task of `r`'s run: the task, place, role and entry of the run `r` reports for. -/
 def runMatch (s : State) (r : Report) (o : Owed) : Bool :=
-  o.task == (Case.task s r).id && o.place == Case.place s r && o.role == r.role &&
+  o.task == (Case.entry s r).task && o.place == (Case.entry s r).place && o.role == r.role &&
     o.entry == (Case.entry s r).entry
 
 /-- The step once rule 17 took `r` with the completed row `row`: the key spent, the row written, `movedAt`
@@ -750,6 +754,8 @@ elab "reach_step" : tactic => do
     | _ => throwError "reach_step: no constructor for {x.getAppFn}" : TacticM (TSyntax `tactic))
   evalTactic ctor
 
+-- The second unfolding of `report` carries the first's facts into a longer term; it needs the room.
+set_option maxHeartbeats 1000000 in
 theorem report_taken {s : State} {t : Core.Time} {r : Report} (h : Taken s r) : Finishes s t r (report s t r) := by
   obtain ⟨hJ, hR⟩ := h
   obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hJ.1.1.1.1

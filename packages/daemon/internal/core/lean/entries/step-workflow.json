@@ -9,8 +9,8 @@
     "archive": "Cores.Workflow.Link"
   },
   "go": {
-    "packages": ["./internal/core/workflow/..."],
-    "fuzz": { "package": "./internal/core/workflow", "target": "FuzzStepAgreesWithLean" }
+    "packages": ["./internal/core/workflow/leancopy/..."],
+    "fuzz": { "package": "./internal/core/workflow/leancopy", "target": "FuzzStepAgreesWithLean" }
   },
   "theorems": [
     {
