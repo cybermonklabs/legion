@@ -108,31 +108,37 @@ var cutReadsCounts = asOfSyntheticCounts{
 // A figure for each window checked, beyond the walk, does not see a regression that only adds
 // windows checked, each read as before, or only adds blocks to the walk: neither moves it. So the
 // test also holds each arm's windows checked to the count its corpus sets (cutReadsChecked) and
-// its walk to cutReadsWalk, all three in cutReadsArm.problems.
+// its walk to cutReadsWalkBeyondPages, all three in cutReadsArm.problems.
 var cutReadsPerWindow = map[string]float64{"issue": 14.4, "document": 9.7, "comment": 14.5, "ask": 4.2, "message": 5.2}
 
-// cutReadsWalk is the blocks each meaning arm's walk at the cut may read, its scan of embeddings
-// (cutReadsArm.walk), which cutReadsPerWindow leaves out. Each walk reads every window of the
-// arm's kind that the project searched holds, by a Bitmap Heap Scan of embeddings, and sorts
-// them, about 3.1 blocks a window: the corpus sets the walk. The ask and message walks also test
-// the reader's sight of each window's item before they read its distance (searchAsOfPostWindows),
-// through one hashed read of the item kind's nodes that searchAsOfVisibleItem holds: an Index Scan
-// of graph_nodes_hidden, under the walk's Bitmap Heap Scan of embeddings, 2 blocks on this corpus,
-// whose graph_nodes holds no node that index holds. The rest of each of those two walks reads
-// what the oracle's walk (cutMainMeaningQuery) reads, block for block. No plan of graph_nodes
-// moves the other walks.
+// cutReadsWalkBeyondPages is the blocks each meaning arm's walk at the cut may read, its scan of
+// embeddings (cutReadsArm.walk), which cutReadsPerWindow leaves out, beyond the heap pages that hold
+// the arm's windows (cutReadsWindowPages). Each walk reads every window of the arm's kind that the
+// project searched holds, by a Bitmap Heap Scan of embeddings, and sorts them, about 3.1 blocks a
+// window: the corpus sets the walk. The Bitmap Heap Scan reads each heap page that holds a window
+// of the kind once, and the kinds share pages where their windows meet, so which kind a shared page
+// counts for follows the order the corpus's windows were stored in, which differs from run to run:
+// with the same windows on the same 611 pages, the comment windows stood on 182 pages in some runs
+// and 185 in others, the message windows on 103 and 100, and each walk moved by those 3 pages
+// alone. The bound therefore adds the pages the corpus at hand stores the arm's windows on, read
+// after the counted runs. The ask and message walks also test the reader's sight of each
+// window's item before they read its distance (searchAsOfPostWindows), through one hashed read of
+// the item kind's nodes that searchAsOfVisibleItem holds: an Index Scan of graph_nodes_hidden,
+// under the walk's Bitmap Heap Scan of embeddings, 2 blocks on this corpus, whose graph_nodes holds
+// no node that index holds. The rest of each of those two walks reads what the oracle's walk
+// (cutMainMeaningQuery) reads, block for block. No plan of graph_nodes moves the other walks.
 //
-// Measured on this corpus, the same in each of 30 runs: on CI's PostgreSQL 18.6 image, 3,481
-// blocks for the issue arm, 6,674 for the document arm, 6,413 for the comment arm, 3,800 for the
-// ask arm and 3,981 for the message arm, where the oracle's walks of the ask and message arms read
-// 3,798 and 3,979 in the same runs: the 2 blocks more of each are that Index Scan of
-// graph_nodes_hidden; and on PostgreSQL 18.7, under each plan of graph_nodes, 3,481, 6,674 and
-// 6,403 blocks for the issue, document and comment arms. Each bound is the arm's largest measure,
-// with nothing on it, since no walk moved from run to run on either server: the bound is the
-// smallest that holds every measured run. A change of the corpus, of the walk's plan or of the
-// server that moves a walk changes it on purpose and must set the bound again from new runs, as a
-// change of the window limit must set cutReadsChecked again.
-var cutReadsWalk = map[string]float64{"issue": 3481, "document": 6674, "comment": 6413, "ask": 3800, "message": 3981}
+// Measured on this corpus, the same in each of 30 runs on CI's PostgreSQL 18.6 image: 3,481 blocks
+// for the issue arm, 6,674 for the document arm, 6,413 for the comment arm, 3,800 for the ask arm
+// and 3,981 for the message arm, where the oracle's walks of the ask and message arms read 3,798
+// and 3,979 in the same runs: the 2 blocks more of each are that Index Scan of graph_nodes_hidden.
+// A run that read the same walks found the windows of those arms on 71, 188, 182, 97 and 103 heap
+// pages, and each bound is the walk less those pages, with nothing on it. On
+// PostgreSQL 18.7 the issue, document and comment walks read 3,481, 6,674 and 6,403 blocks. A
+// change of the corpus, of the walk's plan or of the server that moves a walk beyond its pages
+// changes it on purpose and must set the bound again from new runs, as a change of the window
+// limit must set cutReadsChecked again.
+var cutReadsWalkBeyondPages = map[string]float64{"issue": 3410, "document": 6486, "comment": 6231, "ask": 3703, "message": 3878}
 
 // cutReadsChecked is the windows each meaning arm checks on the corpus of
 // TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent, where every window of the project
@@ -155,10 +161,11 @@ const cutReadsWindowStream = 3 << 32
 
 // TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent holds each meaning arm of a search at a
 // past time to checking as many windows as its corpus sets (cutReadsChecked), to a walk of at most
-// cutReadsWalk blocks, and to reading at most cutReadsPerWindow blocks beyond its walk for each
-// window its test checks (that map says why the bound is the arm's own reads, and why the windows
-// checked and the walk have bounds of their own). The corpus is newCutReadsCorpus's at
-// cutReadsCounts: the synthetic corpus's (newAsOfSyntheticCorpus), its present tables derived from
+// its windows' heap pages and cutReadsWalkBeyondPages blocks more, and to reading at most
+// cutReadsPerWindow blocks beyond its walk for each window its test checks (that map says why the
+// bound is the arm's own reads, and why the windows checked and the walk have bounds of their
+// own). The corpus is newCutReadsCorpus's at cutReadsCounts: the synthetic corpus's
+// (newAsOfSyntheticCorpus), its present tables derived from
 // its event log and its keyword table filled as TestAsOfMeaningCostOnASyntheticCorpus builds it,
 // with every window embedded before the cut, an hour after the corpus's newest event, so no item
 // changed after the cut. Each window's vector is at a cosine of 0.3 to 0.95 with the query's
@@ -194,65 +201,8 @@ func TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent(t *testing.T) {
 		t.Fatalf("the search of %s at the cut ran a meaning statement other than searchAsOfMeaningScopedQuery, the statement the read path picks at a cut for one project once the fill is done", project)
 	}
 
-	arms := cutReadsArmBlocks(t, database, atCut, func(run int, raw []byte) {
-		t.Logf("counted run %d raw EXPLAIN JSON, including both comment and message arms:\n%s", run, raw)
-		tree := newSearchPlanTree(t, explaintest.OnePlan(t, raw))
-		catalog := newPlanIndexCatalog(database)
-		byKind, found := tree.meaningArms(t, catalog)
-		if !found {
-			t.Fatal("the meaning statement's plan holds no kinds union")
-		}
-		for _, kind := range []string{"comment", "message"} {
-			nodes, found := byKind[searchMeaningArmKinds[kind]]
-			if !found {
-				t.Fatalf("the meaning statement's plan holds no %s arm", kind)
-			}
-			var accounting strings.Builder
-			writer := tabwriter.NewWriter(&accounting, 0, 0, 2, ' ', 0)
-			fmt.Fprintln(writer, "node\tparent\twalk root\tinclusive hit\tinclusive read\tchild hit\tchild read\town hit\town read\tloops\trows/loop\tchildren\talias\tstarts\tunder\tnode")
-			for _, at := range nodes {
-				node := tree.nodes[at]
-				var childHit, childRead float64
-				for _, child := range tree.children[at] {
-					childHit += tree.nodes[child].SharedHitBlocks
-					childRead += tree.nodes[child].SharedReadBlocks
-				}
-				walkRoot := tree.relationOf(t, at, catalog) == "embeddings" && !tree.underRelation(t, at, "embeddings", catalog)
-				fmt.Fprintf(writer, "%d\t%d\t%t\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%g\t%v\t%s\t%s\t%s\t%s\n",
-					at, node.Parent, walkRoot, node.SharedHitBlocks, node.SharedReadBlocks, childHit, childRead,
-					node.SharedHitBlocks-childHit, node.SharedReadBlocks-childRead, node.Loops, node.Rows,
-					tree.children[at], node.Alias, node.SubplanName, node.Subplan, node.String())
-			}
-			_ = writer.Flush()
-			t.Logf("counted run %d %s arm shared-buffer accounting; own is inclusive minus direct structural children, without clipping negatives. CTE work can appear at both its producer and its consumer, so these columns are not additive attribution:\n%s",
-				run, kind, accounting.String())
-		}
-	})
-	t.Logf("the tables the cut's plan weighs: %s", cutReadsTableStates(t, database))
-	var storage string
-	if err := database.Pool.QueryRow(t.Context(), `
-		select jsonb_build_object(
-			'server', current_setting('server_version'),
-			'server_build', version(),
-			'block_size', current_setting('block_size')::int,
-			'extensions', (select jsonb_object_agg(extname, extversion) from pg_extension where extname in ('vector', 'pg_textsearch')),
-			'evals_documents', (select count(*) from artifacts where slug = 'evals-md'),
-			'window_heap_pages', (select jsonb_object_agg(kind, jsonb_build_object('windows', windows, 'pages', pages, 'vector_bytes', vector_bytes)) from (
-				select kind, count(*) as windows, count(distinct split_part(ctid::text, ',', 1)) as pages, sum(pg_column_size(embedding)) as vector_bytes
-				from embeddings where project_key = $1 group by kind) w),
-			'embedding_relations', (select jsonb_object_agg(c.oid::regclass::text, jsonb_build_object(
-				'main_bytes', pg_relation_size(c.oid), 'fsm_bytes', pg_relation_size(c.oid, 'fsm'), 'vm_bytes', pg_relation_size(c.oid, 'vm'),
-				'planner_pages', c.relpages, 'access_method', (select amname from pg_am where oid = c.relam),
-				'index_definition', case when c.relkind = 'i' then pg_get_indexdef(c.oid) end)) from pg_class c
-				where c.oid = 'embeddings'::regclass
-				   or c.oid = (select reltoastrelid from pg_class where oid = 'embeddings'::regclass)
-				   or c.oid in (select indexrelid from pg_index
-					where indrelid in ('embeddings'::regclass,
-						(select reltoastrelid from pg_class where oid = 'embeddings'::regclass)))))
-		::text`, project).Scan(&storage); err != nil {
-		t.Fatalf("read the window corpus's physical storage: %v", err)
-	}
-	t.Logf("the window corpus's physical storage: %s", storage)
+	arms := cutReadsArmBlocks(t, database, atCut)
+	pages := cutReadsWindowPages(t, database, project)
 	var table strings.Builder
 	writer := tabwriter.NewWriter(&table, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(writer, "arm\tblocks\trows\twalk\twalk bound\twindows checked\twindows expected\tper window\tper-window bound")
@@ -262,10 +212,15 @@ func TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent(t *testing.T) {
 		if !bounded {
 			t.Fatalf("cutReadsPerWindow holds no bound for the %s arm", kind)
 		}
-		walkBound, walkBounded := cutReadsWalk[kind]
+		beyond, walkBounded := cutReadsWalkBeyondPages[kind]
 		if !walkBounded {
-			t.Fatalf("cutReadsWalk holds no bound for the %s arm", kind)
+			t.Fatalf("cutReadsWalkBeyondPages holds no bound for the %s arm", kind)
 		}
+		kindPages, stored := pages[kind]
+		if !stored {
+			t.Fatalf("%s stores no window of the %s arm's kind", project, kind)
+		}
+		walkBound := beyond + kindPages
 		want, counted := cutReadsChecked[kind]
 		if !counted {
 			t.Fatalf("cutReadsChecked holds no count for the %s arm", kind)
@@ -312,14 +267,14 @@ var cutReadsSharedIssuesCounts = func() asOfSyntheticCounts {
 var cutReadsChangedIssuePerWindow = map[string]float64{"comment": 13.8, "document": 10.2}
 
 // cutReadsChangedIssueWalk is the blocks the comment and document arms' walks at the cut may read
-// on the corpus of TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows, as cutReadsWalk is
-// on TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent's. Each walk reads every window of the
-// arm's kind that the project searched holds, here by an Index Scan of embeddings using
-// embeddings_vector_model, and sorts them, about 3.3 blocks a window: the corpus sets the walk, and
-// no plan of graph_nodes moves it. Measured on this corpus, the same in each of 30 runs under each
-// plan of graph_nodes on PostgreSQL 18.7: 5,779 blocks for the comment arm and 5,938 for the
-// document arm; and 5,777 and 5,936 on CI's PostgreSQL 18.6 image. Each bound is the arm's larger
-// measure of the two servers, with nothing on it, as cutReadsWalk's are.
+// on the corpus of TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows. Each walk reads
+// every window of the arm's kind that the project searched holds, here by an Index Scan of
+// embeddings using embeddings_vector_model, and sorts them, about 3.3 blocks a window: the corpus
+// sets the walk, and no plan of graph_nodes moves it. Measured on this corpus, the same in each
+// of 30 runs under each plan of graph_nodes on PostgreSQL 18.7: 5,779 blocks for the comment arm
+// and 5,938 for the document arm; and 5,777 and 5,936 on CI's PostgreSQL 18.6 image. Each bound is
+// the arm's larger measure of the two servers, with nothing on it, as cutReadsWalkBeyondPages's
+// are.
 var cutReadsChangedIssueWalk = map[string]float64{"comment": 5779, "document": 5938}
 
 // cutReadsChangedIssueChecked is the windows the comment and document arms check on the corpus of
@@ -372,9 +327,9 @@ var cutReadsChangedIssueChecked = map[string]int{"comment": 1000, "document": 10
 // holds; and every ask is of an issue, which the test requires too, since the ask map reads the
 // project of an ask of no issue at the cut, from its document (searchAsOfAskDocumentProject).
 //
-// The bounds are the arm's own reads at the cut, as cutReadsPerWindow's and cutReadsWalk's are,
-// and not a ratio with the same arm at the present, whose blocks move with its plan on this
-// corpus.
+// The bounds are the arm's own reads at the cut, as cutReadsPerWindow's and
+// cutReadsWalkBeyondPages's are, and not a ratio with the same arm at the present, whose blocks
+// move with its plan on this corpus.
 func TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -908,6 +863,38 @@ func cutReadsWindowCounts(t *testing.T, database *store.Store, project string) s
 	return strings.Join(counts, ", ")
 }
 
+// cutReadsWindowPages is, for each meaning arm, the heap pages of embeddings that hold a window of
+// its kind in project: the pages its walk's Bitmap Heap Scan reads. It reads them after the counted
+// runs, so its reads move none of theirs.
+func cutReadsWindowPages(t *testing.T, database *store.Store, project string) map[string]float64 {
+	t.Helper()
+	arms := make(map[string]string, len(searchMeaningArmKinds))
+	for arm, kind := range searchMeaningArmKinds {
+		arms[kind] = arm
+	}
+	rows, err := database.Pool.Query(t.Context(), `
+		select kind, count(distinct (ctid::text::point)[0]) from public.embeddings where project_key = $1 group by kind`, project)
+	if err != nil {
+		t.Fatalf("count the heap pages of %s's windows: %v", project, err)
+	}
+	defer rows.Close()
+	pages := map[string]float64{}
+	for rows.Next() {
+		var kind string
+		var count int64
+		if err := rows.Scan(&kind, &count); err != nil {
+			t.Fatalf("scan the heap pages of %s's windows: %v", project, err)
+		}
+		if arm, known := arms[kind]; known {
+			pages[arm] = float64(count)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("count the heap pages of %s's windows: %v", project, err)
+	}
+	return pages
+}
+
 // searchStatementSent sends GET target as alice and answers the one statement, of those recorded
 // from before it, that match holds of (what names such statements in a failure): at the present
 // as the pool sends it and at a cut as the store binds it (asof.Bind). The query mode the store
@@ -1108,9 +1095,7 @@ const explainSearchStatement = "explain_search_statement"
 // catalogs are the difference of the reads on either side of it, and while the fence keeps a
 // detoast from taking a reset, a run that parses such an SQL function's body can still take one,
 // which those reads show.
-// Diagnostics run only after the whole message finishes, so their catalog reads and log writes
-// cannot change a counted run's buffers.
-func explainSearchSamples(t *testing.T, database *store.Store, statement explaintest.Statement, scan []string, options, what string, warmups, countedRuns int, diagnose ...func(run int, raw []byte)) (json.RawMessage, []int64) {
+func explainSearchSamples(t *testing.T, database *store.Store, statement explaintest.Statement, scan []string, options, what string, warmups, countedRuns int) (json.RawMessage, []int64) {
 	t.Helper()
 	ctx := t.Context()
 	connection, err := database.Pool.Acquire(ctx)
@@ -1204,12 +1189,8 @@ func explainSearchSamples(t *testing.T, database *store.Store, statement explain
 	var chosen json.RawMessage
 	var work []explaintest.Node
 	fewest := math.Inf(1)
-	for run, answer := range explained {
-		raw := explainMessageValue(t, results[answer], what)
-		for _, log := range diagnose {
-			log(run+1, raw)
-		}
-		plan := explaintest.OnePlan(t, raw)
+	for _, answer := range explained {
+		plan := explaintest.OnePlan(t, explainMessageValue(t, results[answer], what))
 		if countedRuns == 1 {
 			chosen = plan
 			continue
@@ -1436,10 +1417,10 @@ func planWorkDifferences(first, second []explaintest.Node) string {
 // reads of its own version and do not count. Arms absent from cutReadsVersionTables count no
 // version reads. The reads of the ask and message arms' item maps are those of the nodes under
 // the plan named cutReadsItemMap in the arm (cutReadsArm).
-func cutReadsArmBlocks(t *testing.T, database *store.Store, statement explaintest.Statement, diagnose ...func(run int, raw []byte)) map[string]cutReadsArm {
+func cutReadsArmBlocks(t *testing.T, database *store.Store, statement explaintest.Statement) map[string]cutReadsArm {
 	t.Helper()
 	const warmups, countedRuns = 1, 2
-	plan, catalogReads := explainSearchSamples(t, database, statement, searchMeaningScan, "analyze, buffers", "meaning statement", warmups, countedRuns, diagnose...)
+	plan, catalogReads := explainSearchSamples(t, database, statement, searchMeaningScan, "analyze, buffers", "meaning statement", warmups, countedRuns)
 	tree := newSearchPlanTree(t, plan)
 	catalog := newPlanIndexCatalog(database)
 	arms, found := tree.meaningArms(t, catalog)

@@ -580,8 +580,7 @@ type stagedMember struct {
 // another day staged before outranks). It records progress (where it is not nil) and drops
 // verified, the days it built again, from the queue of days to verify. The refresher writes the computation's
 // rows and members one pass at a time (RefresherLease), so what it reads before the transaction is
-// what stands at its commit, but for what a writer outside it writes meanwhile, as the boot's
-// rename pass renames an owner key (store.RewriteRenamedRepositories) and a project's delete
+// what stands at its commit, but for what a writer outside it writes meanwhile: a project's delete
 // deletes the project's rows (eval_days_project_deleted, migration 20261117100006).
 func (r *refresh) stageDays(ctx context.Context, rb *rebuildState, family dayFamily, days []ProjectDay, progress *walkProgress, verified []projectDay) error {
 	began := time.Now()

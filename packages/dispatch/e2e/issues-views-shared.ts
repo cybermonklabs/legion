@@ -99,6 +99,10 @@ export interface LiveRules {
   readonly block?: boolean;
   /** Called with every frame the server sends, whether it passes or not. */
   readonly seen?: (frame: BoardFrame, board: boolean) => void;
+  /** While this answers true, a Legion board subscribe goes without its resume, so Dispatch
+   *  answers it a snapshot, as it answers a page that applied nothing since its oldest kept
+   *  change: a resume with nothing to catch up is answered no board frame at all. */
+  readonly fresh?: () => boolean;
 }
 
 /** Passes every frame of the page's live sockets on, under `rules`, where it is a frame of a
@@ -118,8 +122,14 @@ export async function routeLive(page: Page, rules: LiveRules): Promise<void> {
         readonly sub?: string;
         readonly view?: { readonly kind?: string };
       };
-      if (frame.type === "subscribe" && frame.view?.kind === "legion" && frame.sub !== undefined)
+      if (frame.type === "subscribe" && frame.view?.kind === "legion" && frame.sub !== undefined) {
         boards.add(frame.sub);
+        if (rules.fresh?.() === true) {
+          const { resume: _, ...fresh } = frame as Record<string, unknown>;
+          server.send(JSON.stringify(fresh));
+          return;
+        }
+      }
       server.send(message);
     });
     const deliver = async (message: string | Buffer) => {
