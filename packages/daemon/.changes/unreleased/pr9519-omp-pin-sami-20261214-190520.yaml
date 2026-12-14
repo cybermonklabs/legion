@@ -6,7 +6,8 @@ body: |-
   Anthropic Messages, OpenAI chat completions, OpenAI Responses, Azure OpenAI Responses and GitLab
   Duo, where the provider used to send the request again first, up to 10 times (about a minute) on
   Anthropic Messages. A session whose chain has no model it could switch to keeps the provider's
-  retries.
+  retries, and a 429 that Anthropic Messages answers by changing the request (dropping fast mode,
+  or the subscription's slow lane) still sends that changed request.
 
   The release also carries two catalogue changes. GPT-6.2 and later at a Responses proxy get the
   system prompt as leading `developer` input items, which they prompt-cache, in place of the
@@ -19,8 +20,8 @@ body: |-
   `path COLLATE "C"` indexes where its login may make them, and adds no column. A deployment whose
   database owner makes the store's tables makes these before pods run this pin; a store that may
   not make the id table runs without it. Sessions that `legion sessions import` and the Claude Code
-  keeper write get no id row, so Oh My Pi finds them by id in their own directory, by file name,
-  and not from another directory.
+  keeper write get no id row, so where the store uses its id table Oh My Pi finds them by id in
+  their own directory, by file name, and not from another directory.
 time: 2026-12-14T19:43:32Z
 custom:
   Issue: pr9519
