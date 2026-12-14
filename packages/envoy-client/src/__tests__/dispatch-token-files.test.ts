@@ -474,6 +474,11 @@ function shownOf({ method, url }: Presented): string {
   return `${method} ${url.pathname}${url.search}`;
 }
 
+/** `asked` as a route: its method and path, without the query a read may add. */
+function routeOf({ method, url }: Presented): string {
+  return `${method} ${url.pathname}`;
+}
+
 /** What a row of DISPATCH_PUBLIC_URL beside the token files must hold. */
 type PublicUrlHolds =
   /** The command starts: each request goes to DISPATCH_URL's origin, and its proof names
@@ -1148,7 +1153,7 @@ describe("the dispatch command's token files", () => {
       const issueRead = `GET ${mount}/api/v1/issues/DSP-1`;
       seen.push(
         `${row} exits ${read.code}`,
-        ...(reads.map(shownOf).includes(issueRead) ? [`${row} asks for ${issueRead}`] : [])
+        ...(reads.some((one) => routeOf(one) === issueRead) ? [`${row} asks for ${issueRead}`] : [])
       );
       wanted.push(`${row} exits 0`, `${row} asks for ${issueRead}`);
       if (holds.query === true) {
@@ -1179,7 +1184,9 @@ describe("the dispatch command's token files", () => {
         const comment = `POST ${mount}/api/v1/issues/DSP-1/comments`;
         seen.push(
           `${row} write exits ${write.code}`,
-          ...(writes.map(shownOf).includes(comment) ? [`${row} write asks for ${comment}`] : [])
+          ...(writes.some((one) => routeOf(one) === comment)
+            ? [`${row} write asks for ${comment}`]
+            : [])
         );
         wanted.push(`${row} write exits 1`, `${row} write asks for ${comment}`);
         noteRequests(`${row} write`, writes);

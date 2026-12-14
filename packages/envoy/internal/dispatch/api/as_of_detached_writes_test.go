@@ -58,9 +58,9 @@ func TestACountedAsOfReadReturnsAfterTheWorkItDetaches(t *testing.T) {
 
 	rig.statements.take()
 	answer := rig.read(t, caller, "/api/v1/search?q=detachedwrites", true)
-	rig.served.detached.mu.Lock()
-	running := rig.served.detached.running
-	rig.served.detached.mu.Unlock()
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	stillRunning := rig.served.detached.WaitContext(ended) != nil
 	statements := rig.statements.take()
 	if err := testwait.Receive(t, "the share lock's release", released); err != nil {
 		t.Fatalf("the record's insert never waited on the share lock: %v", err)
@@ -70,8 +70,8 @@ func TestACountedAsOfReadReturnsAfterTheWorkItDetaches(t *testing.T) {
 	if answer.status != http.StatusOK {
 		t.Fatalf("the search answered %d %s, want 200", answer.status, answer.body)
 	}
-	if running != 0 {
-		t.Errorf("the counted read returned with %d of the server's detached work still running: the statements the harness takes for it close before that work writes", running)
+	if stillRunning {
+		t.Errorf("the counted read returned with the server's detached work still running: the statements the harness takes for it close before that work writes")
 	}
 	for _, statement := range statements {
 		if strings.Contains(strings.ToLower(statement), "insert into search_records") {
