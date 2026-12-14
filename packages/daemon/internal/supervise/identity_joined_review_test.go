@@ -18,7 +18,9 @@ import (
 // A review role takes its phase task without adoption beside the tester's turn. It works in the
 // issue's one workspace, as every role does, so its own turn holds the adoption a writer's phase
 // task makes, as the daemon's claimInTurn reads every non-architect turn and every send in flight.
-// Every other role still adopts and holds other adoptions while working.
+// Every other role still adopts and holds other adoptions while working. The test's issueInTurn
+// copies that rule of the daemon's, since supervise cannot import the daemon package; the daemon's
+// own rule is held by internal/daemon's TestReviewProcessesProtectTheSharedCheckout.
 func TestAJoinedReviewerTakesItsTaskWhileTheTesterIsInATurn(t *testing.T) {
 	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
 	deployment.Roles["security-reviewer"] = plan.RoleDef{Name: "security-reviewer", Type: plan.TypeReview}
