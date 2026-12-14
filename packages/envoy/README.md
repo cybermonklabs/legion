@@ -95,9 +95,9 @@ questions for Dispatch: `POST /v1/conflicts` asks whether landing a pull request
 the layer below it in a stack, adds a conflict to another pull request's head, by the method of
 `.github/scripts/priority-conflicts.sh` at `MethodVersion`; `POST /v1/forward-merges` asks
 whether a head's new commits only merge the base in; `GET /livez` answers while it serves.
-A request carries at most `maxQuestions` questions or pairs (each value this section names in that form is a constant of `conflicts`), and
+A request carries at most `maxQuestions` questions or pairs, and
 the Go client sends any number of forward-merge pairs `maxQuestions` at a time; a repository that is not
-`<owner>/<name>` in GitHub's characters, or a commit that is not a full 40-digit SHA, is refused
+`<owner>/<name>` in GitHub's characters, or a commit that `shaRule` refuses, is refused
 `400` before any git runs.
 Dispatch's `GET /api/v2/repositories/{owner}/{repo}/forward-merge` route shares the same production `conflicts.Client` instance as the merge window evaluator to answer one pair against a freshly resolved base branch commit.
 
@@ -141,6 +141,7 @@ The method needs git 2.43 or later.
 Each request carries the token the fetch uses, and git gets it only through its environment, lazy blob reads included: no argument, configuration file or answer holds it.
 The worker has no authentication of its own, so its deployment admits Dispatch's pods alone.
 
+`maxQuestions`, `shaRule`, `deadlineMargin`, `gitWaitDelay`, `maxAnswerFiles`, `maxAnswerFileBytes`, `cacheSize`, `maintainEvery` and `keepFetchedRefs` are in `internal/dispatch/mergewindow/conflicts`.
 `run` in `cmd/merge-window/main.go` reads the settings `MERGE_WINDOW_LISTEN`, `MERGE_WINDOW_GIT_DIR`, `MERGE_WINDOW_ORIGIN` and `MERGE_WINDOW_PARALLEL` (the comparisons that run at once), and gives each its default.
 
 The release publishes it as `ghcr.io/cybermonklabs/legion/envoy-merge-window`, built from
