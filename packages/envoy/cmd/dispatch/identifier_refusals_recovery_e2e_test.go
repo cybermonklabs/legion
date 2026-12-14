@@ -1335,6 +1335,13 @@ func recoveryCheckStoredReplay(
 			wantHeaders[canon] = slices.Clone(vals)
 		}
 	}
+	// A /api/v1 replay runs no handler but records the stored successor values again, so linkSuccessor
+	// links what the first answer linked, not the router fallback a later build's stored headers copied.
+	if strings.HasPrefix(stored.Path, "/api/v1/") {
+		if link, linked := firstAns.header["Link"]; linked {
+			wantHeaders["Link"] = slices.Clone(link)
+		}
+	}
 	if stored.CanonicalHeader == "" && (len(stored.PublicHeaders.Values("Vary")) > 0 || stored.Recipients != nil || *stored.Status == http.StatusNoContent || bytes.HasPrefix(bytes.TrimSpace(stored.Response), []byte("["))) {
 		if strings.Contains(stored.Path, "/status-change") {
 			wantHeaders["Vary"] = []string{"Accept-Encoding", "Dispatch-Trees"}
