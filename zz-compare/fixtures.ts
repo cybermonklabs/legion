@@ -5220,6 +5220,9 @@ for (const [name, text, caret, operation, form, after, afterCaret] of [
   ["v40 line 37: a destination's run holds the lifted item's new place", "- Z\n  - \n    1. A\n       1. \n          1. C", 27, "O4", 3, "- Z\n\n  - \n    1. A\n    1. \n       1. C", 26],
   ["v41 line 37: no blank line under the empty item the lift leaves markers in", "- A\n   2. \n       - - \n   1. ", 22, "O5", 3, "- A\n\n   2. \n       -\n       - \n   1. ", 30],
   ["v41 line 37: no blank line under an empty item that Dispatch reads as words (audit/219)", "- a\n   1. -\n        - -\n2.\n    b\n   a", 23, "O5", 3, "- a\n\n   1. -\n        -\n        - \n2.\n    b\n   a", 33],
+  ["v42 line 37: the line a lift leaves is a run wherever it stands (audit/334)", "      +\n* a\n\t- \n        b\n  - 1.", 31, "O5", 3, "      +\n* a\n\n\t- \n        b\n\n  -\n  1. ", 37],
+  ["v42 line 37: the line a lift leaves keeps a tab after a quote's marker", "> 1. A\n>   - - \n>     * b\n>        2. \n>        \t- -\n>       1. -\n>", 52, "O5", 3, "> 1. A\n>   - - \n>     * b\n>\n>        2. \n>        \t-\n>           - \n>       1. -\n>", 67],
+  ["v42 line 37: the run an item stands right after holds a lift's place", ">- A\n>    1. -\n>        - -\n>            - - \n>          - [ ] ", 45, "O5", 3, ">- A\n>\n>    1. -\n>        - -\n>            -\n>            - \n>          - [ ] ", 60],
 ] as const) {
   const plan = adHoc(text);
   const spec = enterAt(text, caret);

@@ -2229,17 +2229,34 @@ function paddedLines(reading: BoxReading): { readonly lines: string[]; readonly 
   return { items, lines };
 }
 
+/** `moved` with its first line, where that is the line of list markers alone that a lift's split
+ *  of a line of two markers leaves (`shift`, an unchanged start of `placed` that ends in a list
+ *  marker), written with the bytes of `original` that stand at the same columns. */
+function keptOuterMarkers(original: string, placed: string, moved: string): string {
+  const cut = moved.indexOf("\n");
+  const left = moved.slice(0, cut);
+  if (cut <= 0 || !placed.startsWith(left) || !/(?:[-+*]|\d{1,9}[.)])$/.test(left)) return moved;
+  const width = widthOf(left);
+  let end = 0;
+  while (end < original.length && widthOf(original.slice(0, end)) < width) end++;
+  const kept = original.slice(0, end);
+  return widthOf(kept) === width && kept.replace(/[ \t]/g, "") === left.replace(/[ \t]/g, "") ? `${kept}${moved.slice(cut)}` : moved;
+}
+
 /** Spec v84 and v86 R2, plan v136: the bytes of line `index`, which a key moved to `line` from
  *  `placed` (`paddedLines`). A line whose column, marker and words the key leaves as they were is
  *  not a moved line and keeps every byte, empty or not (an empty later sibling Shift+Tab puts
- *  under the lifted item at its own columns). On a line the key moves to a new place, a list
- *  marker that nothing follows, as an empty item's, gets one space after it, a tab replaced too;
- *  on an empty quote line outside the literal content of a code or HTML block, the whitespace
+ *  under the lifted item at its own columns), and so does the line of list markers alone that a
+ *  lift leaves where it splits a line of two markers (`shift`), up to its outer marker, a tab after
+ *  a quote's `>` included (table v42 line 37, plan v245). On a line the key moves to a new place, a
+ *  list marker that nothing follows, as an empty item's, gets one space after it, a tab replaced
+ *  too; on an empty quote line outside the literal content of a code or HTML block, the whitespace
  *  after the last `>` is written as spaces of its width before the key. A line of code or HTML
  *  content keeps its bytes past its block's boundary. */
-function movedLine(reading: BoxReading, originalLines: readonly string[], placed: readonly string[], line: string, index: number): string {
-  if (line === placed[index]) return originalLines[index];
-  if (reading.literalLines.has(index)) return line;
+function movedLine(reading: BoxReading, originalLines: readonly string[], placed: readonly string[], moved: string, index: number): string {
+  if (moved === placed[index]) return originalLines[index];
+  if (reading.literalLines.has(index)) return moved;
+  const line = keptOuterMarkers(originalLines[index], placed[index], moved);
   const empty = reading.items.find((item) => item.startLine === index && originalLines[index].slice(item.markerIndex + item.token.length).trim() === "");
   if (empty !== undefined) {
     // An empty marker that ends the line at its own column with its own bytes did not move, as
@@ -2611,10 +2628,14 @@ function intentView(form: NewlineForm, parse: (text: string) => MdNode, boxed: b
   return { definitions: definitionsOf(tree), lists, locations, text, units };
 }
 
-/** The topmost line of the difference-(2) run that holds `item`: the first line of difference-(2)
- *  items that the walk up through its empty holders meets. That line stands directly under words,
- *  which end any run above it, so `"    - "` under `"    1. X"` in `"- A\n  - \n    1. X\n    - "`
- *  tops its own run and is not part of the run at `"  - "`. */
+/** The topmost line of the difference-(2) run that holds `item`, or that it stands right after:
+ *  the first line of difference-(2) items that the walk up through its empty holders meets. That
+ *  line stands directly under words, which end any run above it, so `"    - "` under `"    1. X"`
+ *  in `"- A\n  - \n    1. X\n    - "` tops its own run and is not part of the run at `"  - "`. An
+ *  item whose marker line holds more than markers and whose first block is no paragraph, as the
+ *  outer item of `"  - 1."`, stands right after the run of the item just before it in its holder,
+ *  so the walk goes on from that item, or from its holder where none is before it: the run that
+ *  stands just before an affected item in its holder (table v42 line 37). */
 function runBefore(reading: BoxReading, item: Pick<ListItem, "node">): number | undefined {
   const byNode = new Map(reading.units.map((unit) => [unit.node, unit]));
   const byId = new Map(reading.units.map((unit) => [unit.id, unit]));
@@ -2626,7 +2647,13 @@ function runBefore(reading: BoxReading, item: Pick<ListItem, "node">): number | 
   let unit = byNode.get(item.node);
   while (unit !== undefined) {
     if (unit.kind === "item") {
-      if (!markerOnly(unit)) return undefined;
+      if (!markerOnly(unit)) {
+        const held = unit;
+        if (reading.units.find((each) => each.container === held.id)?.kind === "paragraph") return undefined;
+        const prior = unitBefore(reading, held);
+        unit = prior?.kind === "item" ? prior : held.container === null ? undefined : byId.get(held.container);
+        continue;
+      }
       if (reading.ownLines.has(unit.line)) return unit.line;
     }
     unit = unit.container === null ? undefined : byId.get(unit.container);
@@ -2824,14 +2851,13 @@ function formRunLines(
       if (reading.ownLines.has(taken + 1) && !absorbed.has(taken) && ownBlockAt(taken, after)) add(taken + 1);
   };
   for (const run of relevantRuns(model, operation, spanOf)) add(run);
-  // Table v36 line 37 (plan v233): for a lift, a line of list markers alone that the lift leaves
-  // directly under words is a run too, as rows F4 are for a run that stood before the key.
+  // Table v42 line 37 (plans v233 and v245): for a lift, a line of list markers alone that the lift
+  // leaves is a run too, wherever it stands, as rows F4 are for a run that stood before the key.
   if (operation === "O4" || operation === "O5") {
     const source = reading.sourceLines[item.startLine];
     const left = source === undefined ? -1 : form.sources.indexOf(source);
     const leftText = form.text.split("\n")[left] ?? "";
-    if (left > 0 && left !== form.markerLine && /^(?:[ \t]*>[ \t]?)*[ \t]*(?:[-+*]|\d{1,9}[.)])(?:[ \t]+(?:[-+*]|\d{1,9}[.)]))*[ \t]*$/.test(leftText) &&
-      spanOf(form.sources[left - 1] ?? -1) !== undefined)
+    if (left > 0 && left !== form.markerLine && /^(?:[ \t]*>[ \t]?)*[ \t]*(?:[-+*]|\d{1,9}[.)])(?:[ \t]+(?:[-+*]|\d{1,9}[.)]))*[ \t]*$/.test(leftText))
       add(source!);
   }
   for (const unit of affectedUnits(model, operation)) under(unit.line, unit.line);
