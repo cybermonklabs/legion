@@ -1114,7 +1114,8 @@ func TestDocumentMarkRepairsAForeignHiddenAskAtomically(t *testing.T) {
 		}
 	}
 	makeRLSPrivate(t, database, deps.Events, "PRIV")
-	awaitQuietDatabase(t, database, true)
+	// The malformed covered document must stay pending; waiting for every settlement would wait an hour.
+	awaitQuietDatabase(t, database, false)
 	before := documentMutationState(t, database, document.ID)
 	if _, err := database.Pool.Exec(t.Context(), `
 		create function refuse_document_mark() returns trigger language plpgsql as $$
