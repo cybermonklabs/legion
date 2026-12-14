@@ -744,8 +744,9 @@ func compareOpenAPILiveRefusals(t *testing.T, client *http.Client, head, base *d
 	}
 }
 
-// proveOpenAPIIndexDocs compares the full head and base v1 JSON, allowing only the committed
-// scope mapping and permission-description changes, with the same settings and mounts.
+// proveOpenAPIIndexDocs compares the full head and base v1 JSON, allowing only the scopes and
+// description substitutions openapi_index_description_test.go lists, with the same settings
+// and mounts.
 // If the base lacks GET /api/v2/openapi, it also checks the old docs name and absence of the
 // service-desc link. Once the base serves the route, there are no old answers to check.
 func proveOpenAPIIndexDocs(t *testing.T, head, base string) {

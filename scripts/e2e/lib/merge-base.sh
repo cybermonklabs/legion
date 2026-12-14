@@ -31,3 +31,16 @@ fetch_base_commit() {
     fi
   }
 }
+
+# refuse_head_base ROOT SHA returns 1, naming both on stderr, when commit SHA is the checkout
+# ROOT's HEAD: a proof that compares the head with a base proves nothing against itself.
+# Otherwise it returns 0 and prints nothing.
+refuse_head_base() {
+  local root=$1 sha=$2 head
+  head=$(git -C "$root" rev-parse HEAD) || return 1
+  if [ "$sha" = "$head" ]; then
+    printf 'the base %s is HEAD %s: comparing the head with itself proves nothing; name the commit the change sits on\n' \
+      "$sha" "$head" >&2
+    return 1
+  fi
+}

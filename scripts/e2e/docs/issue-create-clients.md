@@ -87,7 +87,7 @@ The person restores `issue-create` through each token-edit API, verifies stored 
 
 6. In the real Settings editor on `/settings`, the person starts with an `issue-create`-only token, keeps `Create issues` selected, ticks `Messages` and then unticks `Messages`.
 The driver captures both real PATCH responses and verifies stored scopes after each autosave (`["messages", "issue-create"]` then `["issue-create"]`).
-The person then unticks `Create issues`: the saved and stored set is empty, and both issue APIs return 403 `ISSUE_CREATE_SCOPE_REQUIRED` with a challenge naming `issue-create` and unchanged state.
+The person then unticks `Create issues`: the saved and stored set is empty, and both issue APIs return 403 `ISSUE_CREATE_SCOPE_REQUIRED` whose refusal names `issue-create`, with unchanged state.
 The person ticks `Create issues` again: the stored set is `["issue-create"]`, and both issue APIs create once.
 
 7. Through both token APIs, requesting `["read", "issue-create"]` must return 400 `TOKEN_SCOPES_INPUT` and leave both `agent_tokens` and `agent_read_tokens` collections and counts unchanged.

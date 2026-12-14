@@ -8,6 +8,9 @@ It does not parse a non-`200` body.
 Otherwise it fetches SHA from `origin`: `--depth=1` into a shallow checkout, and with its history into a full one, which stays full.
 It returns the fetch's status, so each caller prints its own refusal.
 
+`refuse_head_base ROOT SHA` returns 1, naming both commits on stderr, when SHA is the checkout's `HEAD`, and 0 with no output otherwise.
+`dispatch-openapi-document.sh` refuses a `BASE_COMMIT` that resolves to `HEAD` through it, since a comparison of the head with itself proves nothing.
+
 [`lib/merge-base.test.ts`](../../lib/merge-base.test.ts) reads the [captured comparisons](../../testdata/github-compare/) for a branch head one empty commit ahead of its merge base with `main`, and for an unknown commit:
 
 ```sh

@@ -97,6 +97,7 @@ if [ -z "$base_bin" ]; then
       fetch_base_commit "$root" "$base_commit" || fail "could not fetch BASE_COMMIT $base_commit from origin"
       base_sha=$base_commit
     fi
+    refuse_head_base "$root" "$base_sha" || fail "BASE_COMMIT '$base_commit' resolves to HEAD; set it to the commit the change sits on"
   fi
   printf 'Base commit: %s\n' "$base_sha"
 fi

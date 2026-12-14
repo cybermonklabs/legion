@@ -300,10 +300,11 @@ func openAPIDescriptionChanged(method, path, base, head string) bool {
 }
 
 // compareRouteIndexes returns the first difference between the head's and the base's
-// GET /api/v1 route index that no listed expectation approves. A route whose base scopes hold
-// person must hold exactly its openAPIIndexScopes entry, a changed description must pass
-// openAPIDescriptionChanged, and every other field, unknown metadata included, must equal the
-// base's.
+// GET /api/v1 route index that no listed expectation approves. A route openAPIIndexScopes lists
+// must hold exactly its entry, whatever the base holds, so the comparison still reads a base
+// that already carries the mapping; a route whose base holds person must be listed. A changed
+// description must pass openAPIDescriptionChanged, and every other field, unknown metadata
+// included, must equal the base's.
 func compareRouteIndexes(head, base []byte) error {
 	current, err := decodeRouteIndex(head)
 	if err != nil {
@@ -340,8 +341,8 @@ func compareRouteIndexes(head, base []byte) error {
 			return fmt.Errorf("base %s: %w", key, err)
 		}
 		want, listed := openAPIIndexScopes[key]
-		if listed != slices.Contains(was, "person") {
-			return fmt.Errorf("%s: base scopes %q, but openAPIIndexScopes lists it: %t", key, was, listed)
+		if !listed && slices.Contains(was, "person") {
+			return fmt.Errorf("%s: base scopes %q hold person, and openAPIIndexScopes does not list it", key, was)
 		}
 		if listed {
 			if !slices.Equal(got, []string{want}) {
@@ -442,11 +443,15 @@ func TestTheRouteIndexComparisonAdmitsOnlyTheListedChanges(t *testing.T) {
 			{"method": "GET", "path": "/api/v1/projects/{key}", "auth": "any", "description": "Read a project."},
 		}
 	}
-	head := func(edit func([]route)) []route {
-		routes := base()
+	// mapped applies the listed changes: the head's scopes and descriptions for these routes.
+	mapped := func(routes []route) {
 		routes[0]["scopes"] = []any{"inbox"}
 		routes[1]["description"] = strings.Replace(claimBase, "person scope", "claims scope", 1)
 		routes[2]["description"] = "Record a deploy. This field records audit attribution and grants no scope."
+	}
+	head := func(edit func([]route)) []route {
+		routes := base()
+		mapped(routes)
 		if edit != nil {
 			edit(routes)
 		}
@@ -461,34 +466,49 @@ func TestTheRouteIndexComparisonAdmitsOnlyTheListedChanges(t *testing.T) {
 		return body
 	}
 	for _, row := range []struct {
-		name  string
-		edit  func([]route)
-		admit bool
+		name   string
+		edit   func([]route)
+		before func([]route)
+		admit  bool
 	}{
-		{"the listed scopes and descriptions", nil, true},
+		{"the listed scopes and descriptions", nil, nil, true},
+		{"a base that already carries them, as every base after this change does", nil, mapped, true},
+		{"a listed route's other scope against a base that already carries the mapping", func(routes []route) {
+			routes[0]["scopes"] = []any{"asks"}
+		}, mapped, false},
+		{"an unlisted route whose base holds person", func(routes []route) {
+			routes[3]["scopes"] = []any{"people"}
+		}, func(routes []route) { routes[3]["scopes"] = []any{"person"} }, false},
 		{"an unrelated description edit on a route whose base held person", func(routes []route) {
 			routes[0]["description"] = strings.Replace(inbox, "ordered by", "sorted by", 1)
-		}, false},
-		{"a route whose base held person with its scope removed", func(routes []route) { delete(routes[0], "scopes") }, false},
-		{"that route with an empty scope list", func(routes []route) { routes[0]["scopes"] = []any{} }, false},
-		{"that route still holding person beside its scope", func(routes []route) { routes[0]["scopes"] = []any{"inbox", "person"} }, false},
-		{"that route holding another scope", func(routes []route) { routes[0]["scopes"] = []any{"asks"} }, false},
+		}, nil, false},
+		{"a route whose base held person with its scope removed", func(routes []route) { delete(routes[0], "scopes") }, nil, false},
+		{"that route with an empty scope list", func(routes []route) { routes[0]["scopes"] = []any{} }, nil, false},
+		{"that route still holding person beside its scope", func(routes []route) { routes[0]["scopes"] = []any{"inbox", "person"} }, nil, false},
+		{"that route holding another scope", func(routes []route) { routes[0]["scopes"] = []any{"asks"} }, nil, false},
 		{"a handler check's description naming another scope", func(routes []route) {
 			routes[1]["description"] = strings.Replace(claimBase, "person scope", "comments scope", 1)
-		}, false},
+		}, nil, false},
+		{"a handler check's scope named with another edit", func(routes []route) {
+			routes[1]["description"] = strings.Replace(claimBase, "person scope", "claims scope", 1) + " It needs nothing else."
+		}, nil, false},
 		{"a listed rewrite with another edit", func(routes []route) {
 			routes[2]["description"] = "Record a deploy now. This field records audit attribution and grants no scope."
-		}, false},
-		{"a scope on a route whose base held none", func(routes []route) { routes[3]["scopes"] = []any{"people"} }, false},
+		}, nil, false},
+		{"a scope on a route whose base held none", func(routes []route) { routes[3]["scopes"] = []any{"people"} }, nil, false},
 		{"a description edit on a route with no listed substitution", func(routes []route) {
 			routes[3]["description"] = "Read one project."
-		}, false},
-		{"an authentication class change", func(routes []route) { routes[3]["auth"] = "bearer" }, false},
-		{"a method change", func(routes []route) { routes[3]["method"] = "PUT" }, false},
+		}, nil, false},
+		{"an authentication class change", func(routes []route) { routes[3]["auth"] = "bearer" }, nil, false},
+		{"a method change", func(routes []route) { routes[3]["method"] = "PUT" }, nil, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			err := compareRouteIndexes(index(head(row.edit)), index(base()))
+			before := base()
+			if row.before != nil {
+				row.before(before)
+			}
+			err := compareRouteIndexes(index(head(row.edit)), index(before))
 			if (err == nil) != row.admit {
 				t.Fatalf("compareRouteIndexes = %v, want admitted %t", err, row.admit)
 			}

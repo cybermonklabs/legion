@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-const { test } = hostGate({ programs: ["bash", "jq"] });
+const { test } = hostGate({ programs: ["bash", "git", "jq"] });
 const fixtures = join(import.meta.dir, "../testdata/github-compare");
 const lib = join(import.meta.dir, "merge-base.sh");
 const scratch = temporaryDirectories("merge-base-test");
@@ -95,4 +95,49 @@ test("reports a non-200 status before parsing the SHA", () => {
   ]);
   expect(noJQ.exitCode).toBe(1);
   expect(noJQ.stderr.toString()).not.toContain("unexpected JSON parse");
+});
+
+/** A base that is the checkout's HEAD is refused, naming it; its parent passes silently. */
+test("refuses a base that is HEAD and admits the commit HEAD sits on", () => {
+  const repo = scratch();
+  const git = (...args: string[]) => {
+    const run = Bun.spawnSync(["git", "-C", repo, ...args], {
+      env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", HOME: repo },
+    });
+    expect(run.exitCode).toBe(0);
+    return run.stdout.toString().trim();
+  };
+  git("init", "-q");
+  for (const message of ["base", "head"]) {
+    git(
+      "-c",
+      "user.name=t",
+      "-c",
+      "user.email=t@example.test",
+      "commit",
+      "-q",
+      "--allow-empty",
+      "-m",
+      message
+    );
+  }
+  const head = git("rev-parse", "HEAD");
+  const parent = git("rev-parse", "HEAD^");
+  const refuse = (sha: string) => {
+    const run = Bun.spawnSync([
+      "bash",
+      "-c",
+      'set -euo pipefail; . "$1"; refuse_head_base "$2" "$3"',
+      "bash",
+      lib,
+      repo,
+      sha,
+    ]);
+    return { code: run.exitCode, out: run.stdout.toString(), err: run.stderr.toString() };
+  };
+  const self = refuse(head);
+  expect(self.code).toBe(1);
+  expect(self.out).toBe("");
+  expect(self.err).toContain(`the base ${head} is HEAD ${head}`);
+  expect(refuse(parent)).toEqual({ code: 0, out: "", err: "" });
 });
