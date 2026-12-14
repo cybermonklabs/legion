@@ -357,7 +357,7 @@ func TestAKilledReplicasRequestFinishesOnTheOtherWithin15Seconds(t *testing.T) {
 	replicas := map[string]*replica{}
 	var killed *killRecord
 	starts := map[string]time.Time{}
-	answered := map[string]bool{}
+	answered := &recorder[string]{}
 	hooks := func(name string) catchup.Hooks {
 		return catchup.Hooks{
 			Started: func(_ context.Context, request listenerwire.CatchupQueuedRequest) {
@@ -385,9 +385,7 @@ func TestAKilledReplicasRequestFinishesOnTheOtherWithin15Seconds(t *testing.T) {
 				if request.Request.RequestID != id {
 					return
 				}
-				mu.Lock()
-				defer mu.Unlock()
-				answered[name] = true
+				answered.add(name)
 			},
 		}
 	}
@@ -401,6 +399,11 @@ func TestAKilledReplicasRequestFinishesOnTheOtherWithin15Seconds(t *testing.T) {
 	c.send(own(id, 0))
 	answer, _ := c.answerOf(id)
 	result := resultOf(t, "the killed replica's request", id, answer)
+	// The Answered hook runs once the flush after the answer has returned, so the client can take
+	// the answer before the replica that published it has recorded it.
+	by := waitFor(t, "the Answered hook of the replica whose answer the client took", answered, func(names []string) ([]string, bool) {
+		return names, len(names) > 0
+	})
 	mu.Lock()
 	defer mu.Unlock()
 	if killed == nil {
@@ -417,8 +420,8 @@ func TestAKilledReplicasRequestFinishesOnTheOtherWithin15Seconds(t *testing.T) {
 	if took := started.Sub(killed.at); took > 15*time.Second {
 		t.Errorf("the surviving replica started the request %s after the other was cut off, want within 15s", took)
 	}
-	if !answered[survivor] || answered[killed.name] {
-		t.Errorf("the request was answered by %v, want the surviving replica %s alone", answered, survivor)
+	if !slices.Contains(by, survivor) || slices.Contains(by, killed.name) {
+		t.Errorf("the request was answered by %v, want the surviving replica %s alone", by, survivor)
 	}
 	if result.LastFrameSeq == 0 {
 		t.Errorf("the surviving replica's answer names no frame: %+v", result)
