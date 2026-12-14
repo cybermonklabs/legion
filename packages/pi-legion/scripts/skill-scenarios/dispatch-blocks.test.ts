@@ -75,9 +75,7 @@ import { ReplayWrites } from "./replay-writes";
 import { PARSER_BUILD, rowWithLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
 const fresh = temporaryDirectories("skill-scenarios-dispatch-blocks");
-const servedCheckouts = temporaryDirectory("skill-scenarios-served-checkouts", {
-  removeInBackground: true,
-});
+const servedCheckouts = temporaryDirectory("skill-scenarios-served-checkouts");
 
 /** The import path of Dispatch's packages in a planted module. */
 const DISPATCH = "github.com/sjawhar/envoy/internal/dispatch";

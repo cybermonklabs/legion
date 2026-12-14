@@ -61,9 +61,7 @@ import { PLAN_PARSER_CASES } from "./scored-run-fixtures";
 import { PARSER_BUILD, rowWithLimit } from "./test-limit";
 
 const fresh = temporaryDirectories("skill-scenarios-replay-writes");
-const servedDirectory = temporaryDirectory("skill-scenarios-replay-writes-served", {
-  removeInBackground: true,
-});
+const servedDirectory = temporaryDirectory("skill-scenarios-replay-writes-served");
 
 /** The replay's Dispatch parser's build in these tests: dispatch-blocks.go built once, from this
  *  repository's packages/envoy at its commit (dispatch-fixtures.ts repositoryParser). */

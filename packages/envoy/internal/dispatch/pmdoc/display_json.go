@@ -6,21 +6,32 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"unsafe"
 
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
+	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 )
 
-// DisplayCacheBytes is how much memory the display trees one process keeps may hold. Each tree is
-// charged what keeping it costs the heap - its whole array, its key and the cache's entry for it
-// (displayCacheEntrySize) - so a full cache holds about this much and no more. The markdown the
-// trees were read from is not counted. 64 MiB holds the stored text a busy dashboard reads over
-// and over - an issue's comment list re-read on every event, an inbox's asks - and is a bound a
-// server can carry beside its pools, not a target to fill.
+// DisplayCacheBytes is the minimum memory bound for display trees and the bound when the
+// process's memory limit is unknown. Each tree is charged what keeping it costs the
+// heap - its whole array, its key and the cache's entry for it (displayCacheEntrySize) - so a full
+// cache holds about its bound and no more. The markdown the trees were read from is not counted.
+// The bound itself is a share of the process's memory (displayCacheBound): the trees of the
+// comment list of one large issue run to megabytes, and a tree the cache has dropped is read
+// again from the database on the list's next build.
 const DisplayCacheBytes = 64 << 20
 
-const DisplayTreeLongestKept = DisplayCacheBytes - int(unsafe.Sizeof(displayCacheKey{})) - displayCacheEntryBytes
+var displayCacheBound = sync.OnceValue(func() int64 {
+	return memorybudget.Share(memorybudget.Limit(), DisplayCacheBytes, memorybudget.Ceiling)
+})
+
+// DisplayTreeLongestKept is the longest tree array that fits with its key and entry in the cache
+// in force.
+func DisplayTreeLongestKept() int {
+	return int(displayCacheBound()) - int(unsafe.Sizeof(displayCacheKey{})) - displayCacheEntryBytes
+}
 
 func TextSum(text string) [32]byte { return sha256.Sum256([]byte(text)) }
 
@@ -63,7 +74,7 @@ func (g DisplayGrammar) DisplayJSONOf(sum [32]byte, markdown string, mode Displa
 		return nil
 	}
 	key := displayCacheKey{sum: sum, mode: mode, grammar: g}
-	if tree, held := displayCache.Get(key); held {
+	if tree, held := displayCache().Get(key); held {
 		return tree
 	}
 	displayTreeBuilds.Add(1)
@@ -124,7 +135,7 @@ func encodeDisplayTree(markdown string, mode DisplayMode, grammar DisplayGrammar
 // stored trees a request's display tree reader runs - so the answer is about this process alone
 // and says nothing about the table. It marks the entry used, as the shaping that follows does.
 func (g DisplayGrammar) HeldDisplayTree(sum [32]byte, mode DisplayMode) (json.RawMessage, bool) {
-	return displayCache.Get(displayCacheKey{sum: sum, mode: mode, grammar: g})
+	return displayCache().Get(displayCacheKey{sum: sum, mode: mode, grammar: g})
 }
 
 // PutStoredDisplayTree puts a tree this process did not read - the text_trees row of the text
@@ -416,10 +427,10 @@ type displayCacheKey struct {
 
 // displayCache is the process's one display-tree cache, held for the process's life: a tree is
 // the reading of the text its key hashes, so nothing in it ever goes stale, and an entry leaves
-// only to make room for another (DisplayCacheBytes). Every tree is put through keepDisplayTree,
-// which charges it what it holds, so the bound is on the heap the cache holds, which is what a
-// reader of DisplayCacheBytes is promised.
-var displayCache = bytelru.New[displayCacheKey, json.RawMessage](DisplayCacheBytes)
+// only to make room for another (displayCacheBound).
+var displayCache = sync.OnceValue(func() *bytelru.Cache[displayCacheKey, json.RawMessage] {
+	return bytelru.New[displayCacheKey, json.RawMessage](displayCacheBound())
+})
 
 // displayCacheEntryBytes is what one entry costs beyond its tree's array and its key's own bytes:
 // bytelru's entry (which holds the key again, the tree's slice header and the charge), its list
@@ -440,7 +451,7 @@ var displayCache = bytelru.New[displayCacheKey, json.RawMessage](DisplayCacheByt
 const displayCacheEntryBytes = 320
 
 func keepDisplayTree(key displayCacheKey, tree json.RawMessage) {
-	displayCache.PutSize(key, tree, displayCacheEntrySize(tree))
+	displayCache().PutSize(key, tree, displayCacheEntrySize(tree))
 }
 
 // displayCacheEntrySize is what keeping tree costs this process: the tree's whole array, not
