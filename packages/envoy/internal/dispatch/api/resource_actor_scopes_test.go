@@ -220,29 +220,37 @@ func TestEachFollowerPersonFallbackNeedsItsResourceScope(t *testing.T) {
 				if row.version == "/api/v2" && method == http.MethodPut {
 					putStatus = http.StatusOK
 				}
-				check := func(session string, following bool) {
+				follows := func(session string) bool {
 					t.Helper()
-					var got bool
 					if row.resource == "asks" {
-						got = slices.Contains(readAskFollowers(t, tour.handler, id), session)
-					} else if err := tour.database.Pool.QueryRow(t.Context(),
+						return slices.Contains(readAskFollowers(t, tour.handler, id), session)
+					}
+					var got bool
+					if err := tour.database.Pool.QueryRow(t.Context(),
 						`select coalesce((select follows from comment_thread_follows where comment_id = $1 and session_id = $2), false)`, id, session).Scan(&got); err != nil {
 						t.Fatalf("read thread follow: %v", err)
 					}
-					if got != following {
+					return got
+				}
+				check := func(session string, following bool) {
+					t.Helper()
+					if got := follows(session); got != following {
 						t.Fatalf("session %s following=%v, want %v", session, got, following)
 					}
 				}
 				// follow sets a session's follow through the v1 routes as that named session, so
-				// each write below starts from the state it must change.
+				// each write below starts from the state it must change. An ask answers the removal
+				// of a follow it does not hold 404, so the write is sent only to change the state.
 				follow := func(session string, following bool) {
 					t.Helper()
-					seeding := put
-					if !following {
-						seeding = unfollow
+					if follows(session) != following {
+						seeding := put
+						if !following {
+							seeding = unfollow
+						}
+						probeStatus(t, tour.send(t, seeding, tourRequest{Path: map[string]string{"id": id, "session_id": session},
+							Body: map[string]any{"actor": answersActor(session)}, As: tourBearer(tour.scopelessToken)}, ""), http.StatusNoContent)
 					}
-					probeStatus(t, tour.send(t, seeding, tourRequest{Path: map[string]string{"id": id, "session_id": session},
-						Body: map[string]any{"actor": answersActor(session)}, As: tourBearer(tour.scopelessToken)}, ""), http.StatusNoContent)
 					check(session, following)
 				}
 				if method == http.MethodDelete {
