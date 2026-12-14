@@ -899,7 +899,8 @@
               }
             },
             "pluginContract": 46,
-            "updateState": "none"
+            "updateState": "none",
+            "lastTurnStart": "2126-09-22T09:10:00Z"
           },
           "pass": 0,
           "rounds": 0
@@ -1542,5 +1543,5 @@
       "dueAt": "2126-09-22T09:18:11Z"
     }
   ],
-  "claimsToRefresh": 0
+  "claimsToRefresh": 1
 }
