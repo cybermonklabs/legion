@@ -32,6 +32,7 @@ import {
 import { itemsOf, judgedItemsOf, OWNER_CASES_ITEMS } from "./owner-cases-items";
 import { planTaskBlocks } from "./owner-walk";
 import { parseSteps } from "./plan-refusal";
+import { parseInstant } from "./production-dispatch";
 import { OWNER_CASES, runFields } from "./run-names";
 import { planOf } from "./scored-run-fixtures";
 import { SCRIPT_RUN } from "./test-limit";
@@ -103,17 +104,33 @@ describe("the cases", () => {
 
   // Catches: a case whose entry names its served commit but not when the next successful apply
   // ended (`until`), which owner-cases-run.ts refuses before any session starts ("served.until is
-  // missing"), so the case never runs; or an until at or before its own apply's end, which no next
-  // apply is. The windows come from the deployment's deploy records (README.md, "The served
-  // commit").
-  test("each case that names its served commit names when the next successful apply ended, after its own", () => {
-    const unwindowed = SCENARIO_CASES.flatMap(({ case: name, served }) =>
-      served === undefined ||
-      served.until === null ||
-      (served.until !== undefined && Date.parse(served.until) > Date.parse(served.appliedAt))
-        ? []
-        : [`${name}: until ${served.until ?? "(none)"}, applied ${served.appliedAt}`]
-    );
+  // missing"), so the case never runs; an until at or before its own apply's end, which no next
+  // apply is; a case of twelve, B2 or B3 that names no moment; and a moment outside its window
+  // [appliedAt, until), the apply in force at the turn's start rather than at the moment, which the
+  // launcher refuses at the case's time ("served.until … not after at"), as infra5908's was. The
+  // windows come from the deployment's deploy records, the moments from each case's act (README.md,
+  // "The served commit").
+  test("each case that names its served commit names when the next successful apply ended, and each case of twelve, B2 and B3 its moment, inside that window", () => {
+    const instant = (text: string) => {
+      const at = parseInstant(text);
+      if (at === undefined) throw new Error(`${text} is no RFC 3339 time`);
+      return at;
+    };
+    const unwindowed = SCENARIO_CASES.flatMap(({ case: name, set, moment, served }) => {
+      if (served === undefined) return [];
+      const faults: string[] = [];
+      if (served.until === undefined) faults.push(`${name}: until (none)`);
+      else if (served.until !== null && instant(served.until) <= instant(served.appliedAt))
+        faults.push(`${name}: until ${served.until}, applied ${served.appliedAt}`);
+      if (moment === undefined) {
+        if (set !== "split") faults.push(`${name}: no moment`);
+      } else if (
+        instant(moment) < instant(served.appliedAt) ||
+        (typeof served.until === "string" && instant(moment) >= instant(served.until))
+      )
+        faults.push(`${name}: moment ${moment} outside [${served.appliedAt}, ${served.until})`);
+      return faults;
+    });
     expect(unwindowed).toEqual([]);
   });
 
