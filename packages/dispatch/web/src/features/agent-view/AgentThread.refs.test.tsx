@@ -4,7 +4,7 @@ import {
   type ThreadMessageLike,
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
-import type { AgentStreamCommand } from "@legion/contracts";
+import type { AgentConversationRead, AgentStreamCommand } from "@legion/contracts";
 // biome-ignore lint/style/noRestrictedImports: the plain Enter goes the way the input method's Enters went (`pressInputMethodKey`), so only the composition mark differs
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -18,12 +18,7 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { plannerAgent, searchResponse } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
-import type {
-  ArtifactWithTrees,
-  GraphReferences,
-  MessageRead,
-  SearchResult,
-} from "../../api/types";
+import type { ArtifactWithTrees, GraphReferences, SearchResult } from "../../api/types";
 import { NO_SESSION_SENDS } from "../conversation/useSessionSends";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { REF_PICKER_PARTS_WORDS, REF_PICKER_WORDS, type RefPickerKind } from "../refs/ref-picker";
@@ -661,7 +656,7 @@ test("a stored Dispatch reply on the live view draws from body_tree with zero en
   if (userTree === undefined || replyTree === undefined) {
     throw new Error("the warmed engine read no tree for the test message");
   }
-  const stored: MessageRead[] = [
+  const stored: AgentConversationRead[] = [
     {
       message: {
         author: { id: "alice@example.com", kind: "user" },
@@ -705,7 +700,9 @@ test("a stored Dispatch reply on the live view draws from body_tree with zero en
           commands={undefined}
           conversation={EMPTY_CONVERSATION}
           empty="Nothing yet."
+          firstScreenReady
           front
+          history={{ control: undefined, gaps: [], pages: 0 }}
           modes={[]}
           notice={undefined}
           onPickMode={() => {}}
@@ -713,11 +710,16 @@ test("a stored Dispatch reply on the live view draws from body_tree with zero en
           ownSendCount={0}
           placeholder="Message the session…"
           replayCount={0}
+          replayedIds={new Set()}
           resetKey={sessionId}
+          sendAgain={{ pending: new Set(), press: () => {} }}
           sendDisabled={false}
           sends={NO_SESSION_SENDS}
           sessionId={sessionId}
+          stop={{ control: undefined, outcome: undefined, unavailable: undefined }}
           stored={stored}
+          storedPending={false}
+          streamStatus="unavailable"
           viewer="alice@example.com"
         />
       </MemoryRouter>

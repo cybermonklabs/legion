@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -29,7 +30,7 @@ const (
 // searchBothPaths answers one query on both paths: first GET /api/v1/search/results, where a
 // member is declared, then GET /api/v1/search, where the handler still reads it for a page
 // served by a release before this one. Each must be 200.
-func searchBothPaths(t *testing.T, handler http.Handler, query string) (results, old model.SearchResponse) {
+func searchBothPaths(t *testing.T, handler http.Handler, query string) (results, old displaymodel.SearchResponse) {
 	t.Helper()
 	return searchResponseOn(t, handler, searchResultsPath, query),
 		searchResponseOn(t, handler, searchPath, query)
@@ -39,7 +40,7 @@ func searchBothPaths(t *testing.T, handler http.Handler, query string) (results,
 // row below that fails if anyone takes the five reads out of the handler: the declaration moved
 // to GET /api/v1/search/results, the reads did not, so a page of an earlier release that still
 // sends ?status= to GET /api/v1/search is still answered narrowed.
-func requireTheSameAnswer(t *testing.T, query string, results, old model.SearchResponse) {
+func requireTheSameAnswer(t *testing.T, query string, results, old displaymodel.SearchResponse) {
 	t.Helper()
 	if got, want := searchRowsOf(old), searchRowsOf(results); !slices.Equal(got, want) {
 		t.Fatalf("GET /api/v1/search?%s answered %v, want %v, the rows GET /api/v1/search/results answered",
@@ -221,7 +222,7 @@ func TestSearchResultsRouteAppliesEveryMemberAndTheOldPathAnswersTheSame(t *test
 		// it: the keyword leg alone makes no embedding call, and the same query without it
 		// makes exactly one. Both paths are counted, since both must apply it.
 		query := url.Values{"q": {"astrolabe"}, "keywords_only": {"true"}}.Encode()
-		answers := map[string]model.SearchResponse{}
+		answers := map[string]displaymodel.SearchResponse{}
 		for _, path := range []string{searchResultsPath, searchPath} {
 			before := embedderCalls(embedder)
 			answers[path] = searchResponseOn(t, handler, path, query)

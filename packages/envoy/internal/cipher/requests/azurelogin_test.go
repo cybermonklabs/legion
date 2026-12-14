@@ -1,6 +1,7 @@
 package requests
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -16,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-func TestAzureLoginReleaseIsDisabledWithoutConfiguredSecret(t *testing.T) {
+func TestAzureLoginReleasesNoProjectedTokenWithoutAConfiguredSecret(t *testing.T) {
 	t.Parallel()
 	file := filepath.Join(t.TempDir(), "azure-token")
 	const token = "ey" + "JhbGciOiJSUzI1NiJ9.ey" + "JleHAiOjQxMDI0NDQ4MDB9.c2lnbmF0dXJl"
@@ -96,6 +97,8 @@ func TestAzureLoginReleaseUsesThePolicySecretNameAndTier(t *testing.T) {
 				Policy:  policytest.Current(t, local, fixtureService),
 				Secrets: local,
 				Minters: map[string]Minter{policy.TypeAzureLogin: (secrets.AzureLogin{TokenFile: file, SecretName: "AZURE_LOGIN"}).Mint},
+				// As main wires it, beside the minter's SecretName.
+				AzureLoginSecret: "AZURE_LOGIN",
 			}
 			value, _, err := machine.release(t.Context(), granted, secret)
 			if row.allowed {
@@ -105,6 +108,71 @@ func TestAzureLoginReleaseUsesThePolicySecretNameAndTier(t *testing.T) {
 				}
 			} else if value.Value != "" || !errors.Is(err, ErrMintFailed) || secrets.MintErrorClass(err) != "refused" {
 				t.Fatalf("release returned class %s, value present %t; want refused mint and no token", secrets.MintErrorClass(err), value.Value != "")
+			}
+		})
+	}
+}
+
+// TestOnlyTheConfiguredAzureSecretNeedsAPersonsApproval: the azure-login secret
+// BROKER_AZURE_LOGIN_SECRET names (Machine.AzureLoginSecret) releases the broker's own projected
+// token, so a release of it on an automatic grant is refused before its minter is asked anything,
+// and a person's approval releases it. Every other azure-login secret mints a token of its own
+// ServiceAccount and releases at the tier its owner chose: an agent-tier secret of the requester's
+// own releases on the policy's automatic grant, and its minter is asked for that stored secret.
+func TestOnlyTheConfiguredAzureSecretNeedsAPersonsApproval(t *testing.T) {
+	t.Parallel()
+	const minted = "stand-in-azure-document"
+	// operator asks for and owns every row's secret. Its email's local part is the namespace of
+	// azure.example.probe, so the policy serves that dotted name as its own rather than refusing
+	// it (policy.ReasonNamespaceOwnerMismatch).
+	const operator = "example@example.com"
+	for _, row := range []struct {
+		name, secret, tier, decision string
+		released                     bool
+	}{
+		{"another secret on an automatic grant", "azure.example.probe", policy.TierAgent, policy.Automatic, true},
+		{"the configured secret on an automatic grant", "AZURE_ADMIN", policy.TierAgent, policy.Automatic, false},
+		{"the configured secret on a person's approval", "AZURE_ADMIN", policy.TierHuman, policy.Approval, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			local := memory.New(policytest.TypeSecret(row.secret, operator, row.tier, policy.TypeAzureLogin, policytest.TypeValue(policy.TypeAzureLogin)))
+			set, err := policytest.Loader(local).Load(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			secret, ok := set.Secrets[row.secret]
+			if !ok {
+				t.Fatalf("policy did not serve the Azure login fixture %s", row.secret)
+			}
+			decision, err := set.Evaluate(row.secret, policy.Requester{Operator: operator})
+			if err != nil || decision.Outcome != row.decision {
+				t.Fatalf("policy decision for %s = %+v, %v; want %s", row.secret, decision, err, row.decision)
+			}
+			var asked []secrets.MintRequest
+			machine := &Machine{
+				Policy:  policytest.Current(t, local),
+				Secrets: local,
+				Minters: map[string]Minter{policy.TypeAzureLogin: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+					asked = append(asked, req)
+					return secrets.Minted{Value: minted}, nil
+				}},
+				AzureLoginSecret: "AZURE_ADMIN",
+			}
+			value, _, err := machine.release(t.Context(), requestedSecret{name: secret.Name, source: secret.Source, decision: decision.Outcome}, secret)
+			if row.released {
+				if err != nil || value.Value != minted {
+					t.Fatalf("release of %s on decision %s = value %q, %v; want the minter's value", row.secret, row.decision, value.Value, err)
+				}
+				if len(asked) != 1 || asked[0].Source != row.secret {
+					t.Fatalf("release of %s asked the minter %+v; want one request of source %s", row.secret, asked, row.secret)
+				}
+				return
+			}
+			if value.Value != "" || !errors.Is(err, ErrMintFailed) || secrets.MintErrorClass(err) != "refused" || !strings.Contains(err.Error(), "Azure login requires a person's approval") {
+				t.Fatalf("release of %s on decision %s = class %s, %v, value present %t; want a refused mint that says a person must approve it", row.secret, row.decision, secrets.MintErrorClass(err), err, value.Value != "")
+			}
+			if len(asked) != 0 {
+				t.Fatalf("release of %s on decision %s asked the minter %d times; want none", row.secret, row.decision, len(asked))
 			}
 		})
 	}

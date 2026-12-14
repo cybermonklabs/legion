@@ -19,6 +19,8 @@
 -- its first wait would find the old tree's mark and tell nobody. A child filed later during one
 -- wait finds the row already there and tells nobody twice. Nothing deletes a row: the issues
 -- table's own cascade does, when a record goes.
+--
+-- It carries no way back.
 create table children_first_notices (
     issue text not null references issues (key) on delete cascade,
     tree text not null,

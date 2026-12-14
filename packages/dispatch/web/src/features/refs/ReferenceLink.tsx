@@ -1,9 +1,9 @@
 import type { ReactNode } from "react";
-import { Link } from "react-router-dom";
 
 import { linkHoverText, linkText } from "../../theme/shell-classes";
 import { referenceTriggerProps } from "./reference-trigger";
 import { parseNodeReference, referenceHref, shortForm } from "./routes";
+import { WorkspaceLink } from "./WorkspaceLink";
 
 /**
  * A `dispatch://` reference drawn as a link to what it names, with the preview the whole app
@@ -36,8 +36,13 @@ export function ReferenceLink({
     return <span data-testid={testId}>{words}</span>;
   }
   return (
-    <Link {...referenceTriggerProps(route)} className={className} data-testid={testId} to={href}>
+    <WorkspaceLink
+      {...referenceTriggerProps(route)}
+      className={className}
+      data-testid={testId}
+      to={href}
+    >
       {words}
-    </Link>
+    </WorkspaceLink>
   );
 }

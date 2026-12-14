@@ -1,6 +1,13 @@
-import type { Artifact, Comment, Decision, IssueDecisions } from "../../api/types";
+import type { Comment, DecisionEntry, IssueDecisions } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
-import { decisionsDocumentId, decisionWords, flat } from "../decision-card/change-anchor";
+import {
+  type DecisionDocuments,
+  decisionBlockId,
+  decisionDocumentId,
+  decisionWords,
+  flat,
+} from "../decision-card/change-anchor";
+import { isPersonDecision } from "../issue/decision-entries";
 import { postDeletion } from "../refs/post-marks";
 import type { DocumentBlocks } from "./issue-tree";
 
@@ -12,35 +19,44 @@ import type { DocumentBlocks } from "./issue-tree";
  * the tree (`tree-drafts.ts`), the Decisions filter (`decisions-filter/decisions-parts.ts`) and
  * the header's count of what waits on the reader (`dashboard/useWaitingItems.ts`'s
  * `waitingItems`) read one rule each. Given the same reads they agree. The count reads no block
- * of the decisions document, though, so where the tree reads the blocks it places a Change by the
- * block its anchor names, and the count places it by its quote, the first decision whose words
- * hold it: the two then differ, as `waiting.test.ts` pins.
+ * of the documents the decisions stand in, though, so where the tree reads the blocks it places a
+ * Change by the decision whose block holds the block its anchor names, and the count places it by
+ * its quote, the first decision of that document whose words hold it: the two then differ, as
+ * `waiting.test.ts` pins.
  *
- * A Change is a comment of the issue anchored to the decision's own words in the decisions
- * document (`DecisionActions.tsx`), which is the write the old Decisions tab made; `changeAnchor`
- * gives the quote and the occurrence it is written with, counted over the decisions document's
- * own reading, so it lands on the decision's first block below its heading though an earlier
- * decision, or the document's text above its first decision, holds the same words. The decisions
- * read holds no state for it. So the page reads it from the comments it already reads: every
- * comment a person anchored in a decision's section of the decisions document, on that
- * decision's words, since that decision last changed is a change they asked for, and is drawn
- * under it (`decisionChangeComments`); the newest is the change the decision waits on
- * (`decisionChanges`). The decision then waits on its agent, not on the reader: it says it was
- * changed, and it leaves the review list and every count of what waits on the reader. Once the
- * agent edits the decision, every change is older than its words and the decision waits for
- * review again. A change its author deleted is no longer asked for: it stays drawn under the
- * decision, as the deleted line (`tree-drafts.ts`'s `addTurns`), but no decision waits on it
- * (`decisionChanges`), so a decision whose every change was deleted waits for review again.
+ * An agent's decision is a `decision` block of one of the issue's documents, the spec's or
+ * another's (`decisionread`): the decisions read's entry for it (`DecisionEntry`) names it by that
+ * block's address (`DecisionEntry.ref`) and answers its text as that one block, whose own content
+ * is what the decision says (`decisionContent`). A person's decision is the answered ask itself,
+ * whose address is the ask's, or a `decision` block whose `decided_by` names a person
+ * (`isPersonDecision`): no Change is written on it, and it is on no review list.
+ *
+ * A Change is a comment of the issue anchored to the decision's own words in the document its
+ * block stands in (`DecisionActions.tsx`, and the decision card's `useDecisionWrites.ts`);
+ * `changeAnchor` gives the quote and the occurrence it is written with, counted over that
+ * document's own reading, so it lands on the decision's first block that is no heading though
+ * another decision, or the document's text around it, holds the same words. The decisions read
+ * holds no state for it. So the page reads it from the comments it already reads: every comment
+ * a person anchored inside a decision's block, on that decision's words, since that decision
+ * last changed is a change they asked for, and is drawn under it (`decisionChangeComments`); the
+ * newest is the change the decision waits on (`decisionChanges`). The decision then waits on its
+ * agent, not on the reader: it says it was changed, and it leaves the review list and every count
+ * of what waits on the reader. Once the agent edits the decision, every change is older than its
+ * words and the decision waits for review again. A change its author deleted is no longer asked
+ * for: it stays drawn under the decision, as the deleted line (`tree-drafts.ts`'s `addTurns`), but
+ * no decision waits on it (`decisionChanges`), so a decision whose every change was deleted waits
+ * for review again.
  *
  * A decision the read sent no reading of is read by the stored-text reader, which loads lazily
  * (`change-anchor.ts`'s `decisionWords`). Until it has, which of its Changes a decision holds is
  * not known, so it is `unread`: placed nothing, it is counted neither waiting nor reviewed, by the
  * tree, the Decisions filter and the header's count alike, until they read it again.
  *
- * A decision's section is its own block (`Decision.block_id`, its heading) and every block after
- * it up to the next decision's, in the decisions document's blocks (`DocumentBlocks`). The block
- * an anchor was written in (`Anchor.block_id`) names the section, and so the decision: the quote
- * alone cannot, since two decisions can hold the same words.
+ * What a decision's block holds is every block of its document whose markdown range lies inside
+ * the decision's own (`ArtifactBlock.from`, `to`), the decision's block itself among them, in the
+ * document's blocks (`DocumentBlocks`). The block an anchor was written in (`Anchor.block_id`) is
+ * the lowest block holding the quote that carries an id (`pmdoc.BlockIDForRange`), so it names
+ * the decision: the quote alone cannot, since two decisions can hold the same words.
  */
 
 /** The fields of a comment this module reads, and when its author last edited it, which the
@@ -50,10 +66,10 @@ export type ChangeComment = Pick<
   "anchor" | "author" | "body" | "created_at" | "deleted_at" | "edited_at" | "id"
 >;
 
-/** The fields of a decision this module reads. */
+/** The fields of a decision this module reads: an entry of the decisions read. */
 type ChangedDecision = Pick<
-  Decision,
-  "block_id" | "changed_at" | "kept" | "ref" | "replaced" | "text" | "text_tree"
+  DecisionEntry,
+  "changed_at" | "document" | "kept" | "node" | "ref" | "replaced" | "text" | "text_tree"
 >;
 
 /**
@@ -70,14 +86,14 @@ type ChangedDecision = Pick<
  * the list.
  */
 export function inReviewList(
-  decision: Pick<Decision, "links" | "waiting_review">,
+  decision: Pick<DecisionEntry, "shaped" | "waiting_review">,
   isCoverageStatement: (reference: string) => boolean,
   changed = false
 ): boolean {
   return (
     !changed &&
     decision.waiting_review &&
-    (decision.links ?? []).some(
+    (decision.shaped ?? []).some(
       (link) => link.to.ref !== undefined && isCoverageStatement(link.to.ref)
     )
   );
@@ -95,64 +111,112 @@ export interface ChangePlacements {
 }
 
 /**
+ * Each of the issue's decisions a Change can be asked of, by the document its block stands in
+ * (`decisionDocumentId`), replaced ones included: their blocks hold blocks too, and a comment
+ * anchored in one changes no other decision. Those are the decisions an agent made: an agent's
+ * `decision` block and an agent's section of the release before. A person's decision
+ * (`isPersonDecision`) is none - an answered ask, though the read names the document its block
+ * stands in, a `decision` block whose `decided_by` names a person, and a section of the release
+ * before that cites an ask - since what a person decided is theirs and every view places it as
+ * its decider's, and no Change is written on it. Nor is an ask that is open or declined, which
+ * decided nothing.
+ */
+function changeableByDocument(
+  issue: DecisionDocuments,
+  decisions: Pick<IssueDecisions, "entries"> | undefined
+): ReadonlyMap<string, readonly ChangedDecision[]> {
+  const byDocument = new Map<string, ChangedDecision[]>();
+  for (const row of decisions?.entries ?? []) {
+    const document =
+      row.node.kind === "ask" || isPersonDecision(row) ? undefined : decisionDocumentId(issue, row);
+    if (document === undefined) continue;
+    const held = byDocument.get(document);
+    if (held === undefined) byDocument.set(document, [row]);
+    else held.push(row);
+  }
+  return byDocument;
+}
+
+/**
+ * The documents a Change of one of the issue's decisions can be anchored in
+ * (`changeableByDocument`). A caller reads the blocks of those of them the tree reads, which name
+ * the decision whose block holds a Change's anchor (`decisionChangeComments`): the Decisions
+ * filter reads them so, and the tree reads them all. Dashboard's list reads the comments of each
+ * (`dashboard/useWaitingItems.ts`).
+ */
+export function changeDocumentIds(
+  issue: DecisionDocuments,
+  decisions: Pick<IssueDecisions, "entries"> | undefined
+): ReadonlySet<string> {
+  return new Set(changeableByDocument(issue, decisions).keys());
+}
+
+/**
  * Each change a person asked of a decision, by the comment's id, to the decision's own address
- * (`Decision.ref`): every comment a person wrote, anchored in the decisions document (the issue's
- * document at the read's address, `decisionsDocumentId`) on the words of the decision whose
- * section holds the anchor's block (`sectionsOf`), made after the decision last changed and
- * after it was last kept. A decision that was replaced takes no change: nothing waits on it any
- * longer. A quote is matched against the decision's words as the server matches quotes
- * (`pmdoc.FindQuote`), on its text and not its markdown: the words of its text's reading
- * (`decisionWords`).
+ * (`DecisionEntry.ref`): every comment a person wrote, anchored in the document a decision's block
+ * stands in (`decisionDocumentId`) on the words of the decision whose block holds the anchor's
+ * block (`sectionsOf`), made after the decision last changed and after it was last kept. A
+ * decision that was replaced takes no change: nothing waits on it any longer. A quote is matched
+ * against the decision's words as the server matches quotes (`pmdoc.FindQuote`), on its text and
+ * not its markdown: the words of its own reading (`decisionWords`).
  *
- * The section is read from `documents`, the blocks of the issue's documents the page has read.
- * Only where the anchor stores no block, or the decisions document's blocks are not read or do not
- * hold the anchor's block yet, does the quote alone decide: the change is the first decision's
- * whose words hold it. A block above the first decision belongs to no decision, and a comment
- * anchored there is no change. Every comment it holds is drawn under its decision; one older than
- * the decision's words is no change and is not held.
+ * The decision is read from `documents`, the blocks of the issue's documents the page has read.
+ * Only where the anchor stores no block, or that document's blocks are not read or do not hold
+ * the anchor's block yet, does the quote alone decide: the change is the first decision of that
+ * document whose words hold it. A block no decision's block holds belongs to no decision, and a
+ * comment anchored there is no change. Every comment it holds is drawn under its decision; one
+ * older than the decision's words is no change and is not held.
  *
  * A decision whose words are not read yet is `unread`, and a change whose decision those words
- * decide is placed under none: neither under it nor under a later decision whose words hold the
- * quote, which is `unread` too, since the change may be of either.
+ * decide is placed under none: neither under it nor under a later decision of that document
+ * whose words hold the quote, which is `unread` too, since the change may be of either.
  */
 export function decisionChangeComments(
-  decisions: Pick<IssueDecisions, "decisions" | "document"> | undefined,
+  decisions: Pick<IssueDecisions, "entries"> | undefined,
   comments: readonly ChangeComment[] | undefined,
-  artifacts: readonly Pick<Artifact, "id" | "slug">[] | null | undefined,
+  issue: DecisionDocuments,
   documents: readonly DocumentBlocks[] | undefined
 ): ChangePlacements {
   const placed = new Map<string, string>();
   const unread = new Set<string>();
-  const rows = (decisions?.decisions ?? []).filter((row) => !row.replaced);
-  const document = decisionsDocumentId(artifacts, decisions);
-  if (rows.length === 0 || document === undefined) return { placed, unread };
-  // A decision's whole words as a quote is matched against them (`decisionWords`).
+  const byDocument = changeableByDocument(issue, decisions);
+  // A decision's whole words as a quote is matched against them (`decisionWords`), for each one a
+  // change can be asked of; none yet for one whose words are not read, which is `unread`.
   const words = new Map<string, string | undefined>();
-  for (const row of rows) {
+  for (const row of [...byDocument.values()].flat()) {
+    if (row.replaced) continue;
     const read = decisionWords(row);
     words.set(row.ref, read === undefined ? undefined : flat(read));
     if (read === undefined) unread.add(row.ref);
   }
-  const sections = sectionsOf(
-    decisions?.decisions ?? [],
-    documents?.find((one) => one.artifactId === document)?.blocks
-  );
+  if (words.size === 0) return { placed, unread };
+  const holds = (row: ChangedDecision, quote: string): boolean =>
+    words.get(row.ref)?.includes(quote) === true;
+  // The decision each block sits in, by document, read once for the first comment of each.
+  const sections = new Map<string, ReadonlyMap<string, string | null>>();
   for (const comment of comments ?? []) {
     const anchor = comment.anchor;
-    if (anchor === null || anchor.artifact_id !== document || comment.author.kind !== "user") {
-      continue;
-    }
+    if (anchor === null || comment.author.kind !== "user") continue;
+    const rows = byDocument.get(anchor.artifact_id);
+    if (rows === undefined) continue;
     const quote = flat(anchor.quote);
     if (quote === "") continue;
-    const holds = (row: ChangedDecision): boolean => words.get(row.ref)?.includes(quote) === true;
-    const section = anchor.block_id ? sections.get(anchor.block_id) : undefined;
+    let documentSections = sections.get(anchor.artifact_id);
+    if (documentSections === undefined) {
+      documentSections = sectionsOf(
+        rows,
+        documents?.find((one) => one.artifactId === anchor.artifact_id)?.blocks
+      );
+      sections.set(anchor.artifact_id, documentSections);
+    }
+    const section = anchor.block_id ? documentSections.get(anchor.block_id) : undefined;
     const candidates = section === undefined ? rows : rows.filter((one) => one.ref === section);
     // The first decision that holds the quote, unless one before it is not read yet.
-    const at = candidates.findIndex((one) => unread.has(one.ref) || holds(one));
+    const at = candidates.findIndex((one) => unread.has(one.ref) || holds(one, quote));
     const row = candidates[at];
     if (row === undefined) continue;
     if (unread.has(row.ref)) {
-      const later = candidates.slice(at).find(holds);
+      const later = candidates.slice(at).find((one) => holds(one, quote));
       if (later !== undefined) unread.add(later.ref);
       continue;
     }
@@ -162,21 +226,29 @@ export function decisionChangeComments(
 }
 
 /**
- * The decision each block of the decisions document sits in, by the block's id, to the
- * decision's own address: the decision whose own block (`Decision.block_id`, its heading) is the
- * last decision block at or before it in document order, a replaced decision's included, and
- * `null` for a block above the first decision. Empty where the blocks are not read.
+ * The decision each block of one document sits in, by the block's id, to the decision's own
+ * address: the decision whose own block (`decisionBlockId`) is that block or holds it - its
+ * markdown range covers the block's - a replaced decision's included, and `null` for a block no
+ * decision's block holds. Empty where the document's blocks are not read.
  */
 function sectionsOf(
   decisions: readonly ChangedDecision[],
   blocks: DocumentBlocks["blocks"] | undefined
 ): ReadonlyMap<string, string | null> {
-  const headings = new Map(decisions.map((row) => [row.block_id, row.ref]));
+  const own = new Map(
+    decisions.flatMap((row) => {
+      const block = decisionBlockId(row);
+      return block === undefined ? [] : [[block, row.ref] as const];
+    })
+  );
+  const spans = (blocks ?? []).flatMap((block) => {
+    const ref = own.get(block.id);
+    return ref === undefined ? [] : [{ from: block.from, ref, to: block.to }];
+  });
   const sections = new Map<string, string | null>();
-  let section: string | null = null;
   for (const block of blocks ?? []) {
-    section = headings.get(block.id) ?? section;
-    sections.set(block.id, section);
+    const holder = spans.find((span) => span.from <= block.from && block.to <= span.to);
+    sections.set(block.id, holder?.ref ?? null);
   }
   return sections;
 }
@@ -189,23 +261,23 @@ export interface DecisionChanges<Change extends ChangeComment> {
 }
 
 /**
- * The change each decision waits on, by the decision's own address (`Decision.ref`): the newest
- * of the changes a person asked of it (`decisionChangeComments`, which `placement` holds where
- * the caller has read it already) that its author has not deleted. A deleted change keeps its
- * place under the decision (`decisionChangeComments` still holds it), but asks nothing any more:
- * a decision whose every change was deleted waits for review again, as it did before the first.
- * `documents` are the blocks of the issue's documents the page has read, `undefined` where it
- * has read none. A decision with none is not held. Each change is the comment as `comments`
- * holds it, so a caller reads whatever else its read gave of it. Beside them go the decisions
- * whose changes cannot be told yet (`unread`), which a caller counts neither waiting nor
- * reviewed.
+ * The change each decision waits on, by the decision's own address (`DecisionEntry.ref`): the
+ * newest of the changes a person asked of it (`decisionChangeComments`, which `placement` holds
+ * where the caller has read it already) that its author has not deleted. A deleted change keeps
+ * its place under the decision (`decisionChangeComments` still holds it), but asks nothing any
+ * more: a decision whose every change was deleted waits for review again, as it did before the
+ * first. `documents` are the blocks of the issue's documents the page has read, `undefined`
+ * where it has read none. A decision with none is not held. Each change is the comment as
+ * `comments` holds it, so a caller reads whatever else its read gave of it. Beside them go the
+ * decisions whose changes cannot be told yet (`unread`), which a caller counts neither waiting
+ * nor reviewed.
  */
 export function decisionChanges<Change extends ChangeComment>(
-  decisions: Pick<IssueDecisions, "decisions" | "document"> | undefined,
+  decisions: Pick<IssueDecisions, "entries"> | undefined,
   comments: readonly Change[] | undefined,
-  artifacts: readonly Pick<Artifact, "id" | "slug">[] | null | undefined,
+  issue: DecisionDocuments,
   documents: readonly DocumentBlocks[] | undefined,
-  placement: ChangePlacements = decisionChangeComments(decisions, comments, artifacts, documents)
+  placement: ChangePlacements = decisionChangeComments(decisions, comments, issue, documents)
 ): DecisionChanges<Change> {
   const changes = new Map<string, Change>();
   for (const comment of comments ?? []) {

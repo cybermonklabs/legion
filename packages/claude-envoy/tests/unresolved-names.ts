@@ -12,13 +12,10 @@ import { readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 
 export interface UnresolvedNames {
-  /** The file to give the child as `--preload`. */
   readonly preload: string
-  /** The names the stand-in answered, in order. */
   readonly asked: () => Promise<string[]>
 }
 
-/** Writes the preload and its log into `directory`, a directory of the row's own. */
 export async function unresolvedNames(directory: string): Promise<UnresolvedNames> {
   const log = join(directory, "unresolved-names.log")
   const preload = join(directory, "unresolved-names.preload.ts")

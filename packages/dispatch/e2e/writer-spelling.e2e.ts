@@ -1,3 +1,4 @@
+/** @stack real asserts the readings inside the live document editor */
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { createProject, createProjectDocument } from "./api";
 import { connectedDot, documentEditor, expectParagraphReadings } from "./editor";

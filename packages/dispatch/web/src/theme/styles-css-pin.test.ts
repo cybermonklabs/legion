@@ -7,9 +7,12 @@ import { type ColorNotation, type ColorUse, findColors } from "./css-colors";
 import * as P from "./palette";
 
 /**
- * `styles.css` only uses hand-written color literals for the pre-hydration `:root` fallback,
- * outside components' `dark:`-className mechanism. Each literal is annotated with the matching
- * palette swatch so a manual fallback change cannot silently drift from the rendered theme.
+ * `styles.css` writes its hand-written colour literals as the values of its `--color-*` tokens:
+ * those of its `@theme` blocks (the classes' shadows and scrim, Markdown's link blue, the colours
+ * of the file's own rules and the issue page's palette), those of its `@theme static` block,
+ * which a script reads, and the dark values the dark scheme's `:root` gives them. Each literal
+ * is annotated with the matching palette swatch so a token's value cannot silently drift from
+ * the rendered theme.
  * The reader checks 3-, 4-, 6- and 8-digit hex, escaped hex, `rgb()`, `rgba()`, `hsl()`,
  * `hsla()`, `oklch()`, `oklab()` and CSS named colours in colour declarations and SVG paints.
  * It also checks six-digit hex and `rgb()` in other declarations. It ignores data URIs
@@ -27,7 +30,7 @@ for (const value of Object.values(P)) {
 }
 
 /** The notations the pin can check against a swatch. Every other notation fails, however it is
- * annotated: the fallback is read by a human against `palette.ts`, and a second notation for the
+ * annotated: each literal is read by a human against `palette.ts`, and a second notation for the
  * same colour is a second thing to keep in sync. */
 const PINNED_NOTATIONS: readonly ColorNotation[] = ["hex6", "rgb"];
 

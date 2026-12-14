@@ -24,8 +24,14 @@
  * The renderer (`features/refs/useRenderedMarkdown.tsx`, `useMarkdownHeadline`) and the read-only
  * editors (`doc/VersionView.tsx`, `priorities/PriorityDescription.tsx`) take only the choice from
  * this module and keep their own engine's parse for a `{ markdown }` choice, which is also the
- * parse of a text Dispatch never stores. A reference target's name carries its tree
- * (`ReferenceTarget.name_tree`) under `Dispatch-Trees: 1`.
+ * parse of a text Dispatch never stores. Comment mention titles
+ * (`features/conversation/ConversationCards.tsx`) take only the choice from this module and read
+ * the chosen tree or Markdown through the renderer's own engine.
+ * Decision names and doubts (`issue/decision-text.ts`), the Decisions tab's blocks
+ * (`issue/DecisionsPanel.tsx`) and the text below a card's heading (`decision-card/adapters.ts`)
+ * also take only the choice: they read the chosen tree, or split the chosen Markdown into lines
+ * and pieces with no parse, and the renderer parses a piece only when it draws it. A reference
+ * target's name carries its tree (`ReferenceTarget.name_tree`) under `Dispatch-Trees: 1`.
  *
  * Files that may still parse Markdown outside this module:
  * - the stored-text reader: `features/decision-card/stored-reading.ts`
@@ -43,7 +49,7 @@
  * no CI job enforces the two rules.
  */
 
-import type { Node as ProseMirrorNode } from "prosemirror-model";
+import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import type { DisplayTree } from "../../api/types";
@@ -77,12 +83,6 @@ type StoredTextChoice =
   | { readonly tree: DisplayTree }
   | { readonly none: true }
   | { readonly markdown: string };
-
-/** What `storedTextBlocks` returns for a decision's text: either the tree's non-heading blocks or
- *  the blank-line-split Markdown blocks. */
-type StoredTextBlocks =
-  | { readonly blocks: readonly DisplayTree[]; readonly kind: "tree"; readonly tree: DisplayTree }
-  | { readonly blocks: readonly string[]; readonly kind: "markdown" };
 
 /** The minimal shape of the lazily loaded stored-text reader module. */
 interface StoredTextReaderModule {
@@ -164,7 +164,11 @@ export function storedTextReaderState(): StoredTextReaderState {
 /** Subscribes a component or hook to the lazy stored-text reader's load state so memos that read
  *  through `storedTextReading` re-run when the chunk resolves or fails. */
 export function useStoredTextReader(): StoredTextReaderState {
-  return useSyncExternalStore(subscribeStoredTextReader, storedTextReaderState);
+  return useSyncExternalStore(
+    subscribeStoredTextReader,
+    storedTextReaderState,
+    storedTextReaderState
+  );
 }
 
 /** Starts loading the stored-text reader chunk once and settles when it resolves or fails. A failed
@@ -241,30 +245,6 @@ export function storedTextChoice(
   if (markdown === undefined) return { none: true };
   if (markdown === "") return { tree: EMPTY_READING };
   return { markdown };
-}
-
-/** The top-level non-heading blocks of a decision's text: taken from its display tree when valid,
- *  or split by blank lines with headings removed when read from Markdown. */
-export function storedTextBlocks(
-  markdown: string,
-  tree: DisplayTree | undefined
-): StoredTextBlocks {
-  const choice = storedTextChoice(markdown, tree);
-  if ("tree" in choice) {
-    const content = choice.tree.content;
-    const blocks = Array.isArray(content)
-      ? (content as DisplayTree[]).filter((node) => node.type !== "heading")
-      : [];
-    return { blocks, kind: "tree", tree: choice.tree };
-  }
-  if ("none" in choice) {
-    return { blocks: [], kind: "markdown" };
-  }
-  const blocks = choice.markdown
-    .split(/\n\s*\n/)
-    .map((block) => block.trim())
-    .filter((block) => block !== "" && !block.startsWith("#"));
-  return { blocks, kind: "markdown" };
 }
 
 /**

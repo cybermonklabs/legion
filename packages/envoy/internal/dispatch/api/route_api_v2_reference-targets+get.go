@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -32,10 +32,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"A caller that sent Dispatch-Trees: 1 is also given text_tree "+
 			"on each member whose kind is block: the block's whole text as the tree a reader is shown, links and references "+
 			"kept and nothing cut, a typed block's being of what stands between its opening line and its closing one, read "+
-			"by the block's kind as GET /api/v1/reference-targets reads it. Such a caller is also given name_tree on each "+
-			"member whose kind is ask, comment or message and which is not gone: its name as it stands, as the tree a "+
-			"reader is shown, read as GET /api/v1/reference-targets reads it; a deleted post's member, named \"\", carries "+
-			"none, and a member of any other kind carries none. No ref is 400 INVALID_REFERENCE, as is a "+
+			"by the block's kind as GET /api/v1/reference-targets reads it. A member naming an interaction, a lens, a "+
+			"risk, a constraint, a lens kind, an ask, a comment or a message that is not gone is also given name_tree, its "+
+			"name as the tree a reader is shown, an ask's question read in the latest mode and a comment's or a message's "+
+			"body in the body mode. No ref is 400 INVALID_REFERENCE, as is a "+
 			"reference the grammar cannot read, naming it, and so is a reference to a party (a person, an agent's "+
 			"session or a role), which the grammar reads but the reference graph holds no node for; any other "+
 			"reference that reads but names nothing is answered gone, never refused. An item id or a "+
@@ -49,12 +49,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"edges: GET /api/v2/references reads one node's edges.", referenceTargetsMax, referenceTargetsMax, referenceTargetsMax),
 		Handler:  s.listReferenceTargetsV2,
 		Resource: "reference-targets", Kind: kindCollection,
-		Query: referenceTargetsV2Query{},
-		List:  listBounds{Default: referenceTargetsMax, Max: referenceTargetsMax},
-		Shape: routeShape{
-			Status: http.StatusOK, Response: page[model.ReferenceTarget]{},
-			Also: []routeAnswer{{Status: http.StatusNotModified}},
-		},
+		Query:    referenceTargetsV2Query{},
+		List:     listBounds{Default: referenceTargetsMax, Max: referenceTargetsMax},
+		Shape:    routeShape{Status: http.StatusOK, Response: page[displaymodel.ReferenceTarget]{}},
 		Refusals: listRefusals(referenceInvalidRefusal, valuePastBoundRefusal),
 	}
 })

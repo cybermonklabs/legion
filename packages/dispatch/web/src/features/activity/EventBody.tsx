@@ -69,6 +69,7 @@ function AskEventBody({
         source={source}
         surface="activity-event-body"
         tree={payloadTree(event, "payload.question")}
+        wholeText
       />
       <AskOptionList options={optionsWithTrees} selected={answer?.selected ?? []} source={source} />
       <p className={`mt-2 text-xs ${textMutedOnSurface}`}>
@@ -87,6 +88,7 @@ function AskEventBody({
                 source={source}
                 surface="activity-event-body"
                 tree={payloadTree(event, "payload.answer.text")}
+                wholeText
               />
             </div>
           )}
@@ -108,6 +110,7 @@ function AskEventBody({
                       surface="earlier-chosen-option"
                       tree={payloadTree(event, `payload.previous_answer.selected.${index}`)}
                       variant="inline"
+                      wholeText
                     />
                   </Fragment>
                 ))}
@@ -120,6 +123,7 @@ function AskEventBody({
                     surface="activity-event-body"
                     tree={payloadTree(event, "payload.previous_answer.text")}
                     variant="inline"
+                    wholeText
                   />
                 )}
               </s>
@@ -141,6 +145,7 @@ function AskEventBody({
                 surface="activity-event-body"
                 tree={payloadTree(event, "payload.resolution.reason")}
                 variant="inline"
+                wholeText
               />
             </>
           )}{" "}
@@ -228,6 +233,7 @@ export function EventBody({
           source={textSourceOf(message ? "message" : "comment", event.payload.id, event.issue_key)}
           surface="activity-event-body"
           tree={payloadTree(event, "payload.body")}
+          wholeText
         />
         {whole === undefined ? null : (
           <p className="mt-1 text-xs">

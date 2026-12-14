@@ -5,9 +5,7 @@ import { readdir, readFile, readlink } from "node:fs/promises"
 import { endianness } from "node:os"
 import { join } from "node:path"
 
-/** One socket of a /proc/net/tcp or /proc/net/tcp6 table. */
 export interface SocketRow {
-  /** The table's line, trimmed: what an owner nobody holds is reported by. */
   readonly row: string
   /** The socket's inode, which each fd that holds it links to as `socket:[<inode>]`. */
   readonly inode: string
@@ -25,8 +23,6 @@ const LISTED_STATES: Readonly<Record<string, true>> = {
   "0B": true,
 }
 
-/** The far end of a connection: an IPv4 address, such as a loopback address of 127.0.0.0/8, and
- *  a port. */
 export interface Endpoint {
   readonly host: string
   readonly port: number
@@ -90,14 +86,10 @@ export function connectionRows(table: string, localPort: number, remote: Endpoin
   return rows
 }
 
-/** What `socketOwner` takes besides the connection's local port and far end. */
 export interface OwnerOptions {
   /** The procfs root: a stand-in's for a test. */
   readonly proc?: string
-  /** The process the caller expects to hold the connection, such as the server it started. Its
-   *  fds are read first, before the tables, and it is the owner when it held the connection. */
   readonly expected?: number
-  /** How many processes' fds one step of the scan reads at once. */
   readonly batchSize?: number
 }
 
@@ -191,7 +183,6 @@ async function highestHolder(
   return undefined
 }
 
-/** The targets of the fd links under `fdDirectory`; none when it cannot be read. */
 async function fdTargets(fdDirectory: string): Promise<string[]> {
   const fds = await readdir(fdDirectory).catch(() => [])
   return Promise.all(fds.map((fd) => readlink(join(fdDirectory, fd)).catch(() => "")))

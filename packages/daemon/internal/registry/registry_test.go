@@ -178,13 +178,13 @@ func TestRemoveIfLeavesTheEntryAnotherProcessOwns(t *testing.T) {
 func TestClaimLeavesNoTemporaryFileBehind(t *testing.T) {
 	path := registryFile(t)
 	mustClaim(t, path, entry("LEGION", 4321))
-	names, err := filepath.Glob(filepath.Join(filepath.Dir(path), "*"))
+	entries, err := os.ReadDir(filepath.Dir(path))
 	if err != nil {
-		t.Fatalf("glob the state directory: %v", err)
+		t.Fatalf("read the state directory: %v", err)
 	}
-	for _, name := range names {
-		if strings.HasPrefix(filepath.Base(name), ".legions-") {
-			t.Errorf("a temporary registry file survived the write: %s", name)
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".legions-") {
+			t.Errorf("a temporary registry file survived the write: %s", filepath.Join(filepath.Dir(path), entry.Name()))
 		}
 	}
 }

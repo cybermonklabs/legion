@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -26,9 +27,16 @@ const capturedAnswersDir = "testdata/publish"
 
 // capturedAnswersDirVariable names a directory of fixtures that
 // TestEveryAnswerOfThePublishRouteHasACapturedFixture judges in place of capturedAnswersDir, read
-// only when it is set. capture.sh sets it to judge each fixture it writes by capturedAnswerRules,
-// so the rules of an answer have one copy, this one.
+// only when it is set, with capturedListenerRevisionVariable beside it. capture.sh sets both to
+// judge each fixture it writes by capturedAnswerRules, so the rules of an answer have one copy,
+// this one; judgedFixtures says which values the test takes.
 const capturedAnswersDirVariable = "LEGION_TEST_PUBLISH_FIXTURES"
+
+// capturedListenerRevisionVariable names the commit of the listener every fixture of the
+// directory capturedAnswersDirVariable names was captured from: capture.sh sets it to the listener
+// commit it was given. The test reads it only with that directory, and refuses it without one, so
+// it never changes the listener a fixture of capturedAnswersDir is held to.
+const capturedListenerRevisionVariable = "LEGION_TEST_PUBLISH_LISTENER_REVISION"
 
 // The listeners the answers were captured from: every answer of the listener at
 // capturedListener, which confirms a role message before it answers, and the receipt_timeout of
@@ -119,6 +127,36 @@ var capturedAnswerRules = map[string]capturedAnswerRule{
 
 var capturedCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
+// capturedFixtures is the fixtures a run judges: dir, the directory that holds them, and listener,
+// the commit every fixture there must name as its listener and in its command. listener is empty
+// for capturedAnswersDir, whose fixtures are each held to the listener its rule pins
+// (capturedAnswerRules), and is the commit capture.sh was given for a directory capture.sh wrote.
+// judgedFixtures makes it.
+type capturedFixtures struct {
+	dir      string
+	listener string
+}
+
+// judgedFixtures is the fixtures TestEveryAnswerOfThePublishRouteHasACapturedFixture judges, by
+// the values of capturedAnswersDirVariable (dir) and capturedListenerRevisionVariable (revision):
+// with neither, capturedAnswersDir, each fixture held to the listener its rule pins; with both,
+// dir, every fixture held to revision, which must be a full commit. It refuses either alone: a
+// revision is never the listener of the committed fixtures, and a directory of captures is never
+// judged without the listener commit it was captured from.
+func judgedFixtures(dir, revision string) (capturedFixtures, error) {
+	switch {
+	case dir == "" && revision == "":
+		return capturedFixtures{dir: capturedAnswersDir}, nil
+	case dir == "":
+		return capturedFixtures{}, fmt.Errorf("%s names the listener %q, but %s names no directory: the fixtures of %s are each held to the listener its rule pins, which no revision changes",
+			capturedListenerRevisionVariable, revision, capturedAnswersDirVariable, capturedAnswersDir)
+	case !capturedCommit.MatchString(revision):
+		return capturedFixtures{}, fmt.Errorf("%s names the directory %s, but %s names %q, not the full commit of the listener its fixtures were captured from",
+			capturedAnswersDirVariable, dir, capturedListenerRevisionVariable, revision)
+	}
+	return capturedFixtures{dir: dir, listener: revision}, nil
+}
+
 // capturedUnlistedProblems is every file of dir that no answer of the list owns: a fixture that
 // names no answer of the list, and a gzipped request body that no listed fixture's body_gzip
 // names, such as one beside a fixture whose body is inline.
@@ -152,29 +190,31 @@ func capturedUnlistedProblems(dir string) []string {
 	return problems
 }
 
-// capturedFixtureProblems is every way dir's fixture of id is missing, or is not that answer to a
-// role publish request, or does not say where it came from.
-func capturedFixtureProblems(dir, id string) []string {
-	if _, err := os.Stat(filepath.Join(dir, id+".json")); errors.Is(err, fs.ErrNotExist) {
+// capturedFixtureProblems is every way the fixture of id in fixtures.dir is missing, or is not that
+// answer to a role publish request, or does not say where it came from: a capture of the listener
+// fixtures holds it to, or of the one its rule pins where fixtures names none.
+func capturedFixtureProblems(fixtures capturedFixtures, id string) []string {
+	if _, err := os.Stat(filepath.Join(fixtures.dir, id+".json")); errors.Is(err, fs.ErrNotExist) {
 		return []string{fmt.Sprintf("%s has no captured fixture (%s.json)", id, id)}
 	}
 	var problems []string
 	fail := func(format string, args ...any) {
 		problems = append(problems, id+": "+fmt.Sprintf(format, args...))
 	}
-	fixture, body, err := publishfixture.Read(dir, id)
+	fixture, body, err := publishfixture.Read(fixtures.dir, id)
 	if err != nil {
 		fail("%v", err)
 		return problems
 	}
 	rule := capturedAnswerRules[id]
+	listener := cmp.Or(fixtures.listener, rule.listener)
 	if fixture.Answer != id {
 		fail("names the answer %q", fixture.Answer)
 	}
-	if fixture.Listener != rule.listener {
-		fail("was captured from the listener at %q, not at %s", fixture.Listener, rule.listener)
+	if fixture.Listener != listener {
+		fail("was captured from the listener at %q, not at %s", fixture.Listener, listener)
 	}
-	if !capturedCommit.MatchString(fixture.Base) || !strings.HasPrefix(fixture.Command, "capture.sh "+rule.listener) || fixture.Run == "" {
+	if !capturedCommit.MatchString(fixture.Base) || !strings.HasPrefix(fixture.Command, "capture.sh "+listener) || fixture.Run == "" {
 		fail("names no capture that made it: base %q, command %q, run %q", fixture.Base, fixture.Command, fixture.Run)
 	}
 	problems = append(problems, capturedRequestProblems(id, fixture.Request, body)...)
@@ -263,21 +303,22 @@ func capturedRequestProblems(id string, request publishfixture.Request, body []b
 // the list of the answers the listener's publish route gives a role publish request
 // (capturedAnswerRules): no fixture names an answer the list does not hold, and each answer, in a
 // subtest of its id, has a fixture captured from the listener the list names, holding that answer
-// and a captured role publish request. With capturedAnswersDirVariable set it judges the
-// directory that names instead; capture.sh runs the subtest of one id over a directory that holds
-// that fixture alone.
+// and a captured role publish request. With capturedAnswersDirVariable and
+// capturedListenerRevisionVariable set it judges the directory the first names instead, each
+// fixture held to the listener commit the second names (judgedFixtures); capture.sh runs the
+// subtest of one id over a directory that holds that fixture alone.
 func TestEveryAnswerOfThePublishRouteHasACapturedFixture(t *testing.T) {
 	t.Parallel()
-	dir := capturedAnswersDir
-	if judged := os.Getenv(capturedAnswersDirVariable); judged != "" {
-		dir = judged
-	}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("%s/README.md describes the fixtures and how capture.sh makes them", capturedAnswersDir)
 		}
 	})
-	for _, problem := range capturedUnlistedProblems(dir) {
+	fixtures, err := judgedFixtures(os.Getenv(capturedAnswersDirVariable), os.Getenv(capturedListenerRevisionVariable))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, problem := range capturedUnlistedProblems(fixtures.dir) {
 		t.Error(problem)
 	}
 	// Every id names its answer's status first, so a fixture is never filed under another status.
@@ -289,7 +330,7 @@ func TestEveryAnswerOfThePublishRouteHasACapturedFixture(t *testing.T) {
 	for _, id := range slices.Sorted(maps.Keys(capturedAnswerRules)) {
 		t.Run(id, func(t *testing.T) {
 			t.Parallel()
-			for _, problem := range capturedFixtureProblems(dir, id) {
+			for _, problem := range capturedFixtureProblems(fixtures, id) {
 				t.Error(problem)
 			}
 		})
@@ -319,5 +360,146 @@ func TestAGzippedBodyNoFixtureNamesIsUnlisted(t *testing.T) {
 	want := []string{"200-holder.request.json.gz is the request body of no fixture"}
 	if got := capturedUnlistedProblems(dir); !slices.Equal(got, want) {
 		t.Errorf("capturedUnlistedProblems = %q, want %q", got, want)
+	}
+}
+
+// capturedLaterListener stands for the listener commit of a capture made after the committed
+// fixtures were: a full commit that neither pin names.
+const capturedLaterListener = "0123456789abcdef0123456789abcdef01234567"
+
+// capturedRewritten writes the committed fixture of id, as change leaves it, with the bytes of its
+// captured request body, into a directory of the test's own, and returns the directory and the
+// fixture as written.
+func capturedRewritten(t *testing.T, id string, change func(*publishfixture.Fixture)) (string, publishfixture.Fixture) {
+	t.Helper()
+	fixture, body, err := publishfixture.Read(capturedAnswersDir, id)
+	if err != nil {
+		t.Fatalf("read the fixture %s: %v", id, err)
+	}
+	change(&fixture)
+	dir := t.TempDir()
+	if err := publishfixture.Write(dir, fixture, body); err != nil {
+		t.Fatalf("write the fixture %s: %v", id, err)
+	}
+	return dir, fixture
+}
+
+// The committed fixtures stay held to the listener each one's rule pins, whatever revision a run
+// names. A revision named without a directory of captures is refused, not read as their listener.
+// Judged as the committed fixtures are, a copy of 200-holder or of 504-receipt-timeout that names
+// another commit, a later capture's or the other answer's pin, as its listener or in its command
+// is refused for that alone. The control: each copy as it was captured, of its own pin, passes.
+func TestThePinnedFixturesRefuseAnotherListenerRevision(t *testing.T) {
+	t.Parallel()
+	if fixtures, err := judgedFixtures("", capturedLaterListener); err == nil {
+		t.Errorf("judgedFixtures with the revision %s and no directory = %+v, want it refused", capturedLaterListener, fixtures)
+	}
+	pinned, err := judgedFixtures("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// judged is the problems of the committed fixture of id, as change leaves it, judged as the
+	// committed fixtures are, and the fixture as written.
+	judged := func(t *testing.T, id string, change func(*publishfixture.Fixture)) ([]string, publishfixture.Fixture) {
+		t.Helper()
+		dir, written := capturedRewritten(t, id, change)
+		committed := pinned
+		committed.dir = dir
+		return capturedFixtureProblems(committed, id), written
+	}
+	for _, id := range []string{"200-holder", "504-receipt-timeout"} {
+		t.Run(id, func(t *testing.T) {
+			t.Parallel()
+			pin := capturedAnswerRules[id].listener
+			if got, _ := judged(t, id, func(*publishfixture.Fixture) {}); len(got) != 0 {
+				t.Errorf("the fixture as captured, of %s: problems %q, want none", pin, got)
+			}
+			for _, other := range []string{capturedLaterListener, capturedListener, capturedReceiptListener} {
+				if other == pin {
+					continue
+				}
+				got, _ := judged(t, id, func(fixture *publishfixture.Fixture) { fixture.Listener = other })
+				want := []string{fmt.Sprintf("%s: was captured from the listener at %q, not at %s", id, other, pin)}
+				if !slices.Equal(got, want) {
+					t.Errorf("the listener %s: problems %q, want %q", other, got, want)
+				}
+				got, written := judged(t, id, func(fixture *publishfixture.Fixture) { fixture.Command = "capture.sh " + other })
+				want = []string{fmt.Sprintf("%s: names no capture that made it: base %q, command %q, run %q", id, written.Base, written.Command, written.Run)}
+				if !slices.Equal(got, want) {
+					t.Errorf("the command %q: problems %q, want %q", written.Command, got, want)
+				}
+			}
+		})
+	}
+}
+
+// A directory of captures is held to the listener revision named beside it, as capture.sh names
+// the commit it was given. A capture of that revision passes every rule of its answer. One that
+// names another commit as its listener or in its command is refused for that, the committed
+// capture of capturedListener among them, and one of that revision whose answer is not the one its
+// rules hold is refused as a committed fixture would be. A directory named with no revision, or
+// with one that is no full lowercase commit, is refused.
+func TestACaptureIsHeldToItsExpectedListenerRevision(t *testing.T) {
+	t.Parallel()
+	for _, revision := range []string{"", capturedLaterListener[:12], strings.ToUpper(capturedLaterListener)} {
+		if fixtures, err := judgedFixtures("captures", revision); err == nil {
+			t.Errorf("judgedFixtures with a directory and the revision %q = %+v, want it refused", revision, fixtures)
+		}
+	}
+	const id = "200-holder"
+	ofRevision := func(fixture *publishfixture.Fixture) {
+		fixture.Listener, fixture.Command = capturedLaterListener, "capture.sh "+capturedLaterListener
+	}
+	ofAnotherListener := func(fixture *publishfixture.Fixture) {
+		ofRevision(fixture)
+		fixture.Listener = capturedListener
+	}
+	ofAnotherCommand := func(fixture *publishfixture.Fixture) {
+		ofRevision(fixture)
+		fixture.Command = "capture.sh " + capturedListener
+	}
+	ofAnotherAnswer := func(fixture *publishfixture.Fixture) {
+		ofRevision(fixture)
+		fixture.Response.Status = 500
+	}
+	asCommitted := func(*publishfixture.Fixture) {}
+	// A problem is one that capturedFixtureProblems names of the fixture as written, held to the
+	// revision.
+	type problem func(publishfixture.Fixture) string
+	wrongListener := func(written publishfixture.Fixture) string {
+		return fmt.Sprintf("%s: was captured from the listener at %q, not at %s", id, written.Listener, capturedLaterListener)
+	}
+	wrongCommand := func(written publishfixture.Fixture) string {
+		return fmt.Sprintf("%s: names no capture that made it: base %q, command %q, run %q", id, written.Base, written.Command, written.Run)
+	}
+	wrongAnswer := func(written publishfixture.Fixture) string {
+		return fmt.Sprintf("%s: answered %d, not 200: %s", id, written.Response.Status, written.Response.Body)
+	}
+	for _, row := range []struct {
+		name   string
+		change func(*publishfixture.Fixture)
+		want   []problem
+	}{
+		{"of the revision", ofRevision, nil},
+		{"of another listener", ofAnotherListener, []problem{wrongListener}},
+		{"of another command", ofAnotherCommand, []problem{wrongCommand}},
+		{"as committed", asCommitted, []problem{wrongListener, wrongCommand}},
+		{"of the revision with another answer", ofAnotherAnswer, []problem{wrongAnswer}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			dir, written := capturedRewritten(t, id, row.change)
+			fixtures, err := judgedFixtures(dir, capturedLaterListener)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want []string
+			for _, wrong := range row.want {
+				want = append(want, wrong(written))
+			}
+			if got := capturedFixtureProblems(fixtures, id); !slices.Equal(got, want) {
+				t.Errorf("capturedFixtureProblems = %q, want %q", got, want)
+			}
+		})
 	}
 }

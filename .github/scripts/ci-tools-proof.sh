@@ -6,15 +6,17 @@
 # Those two jobs are this script's only callers, and it is this script's own exercise: every
 # verb below either prints a reading a job is judged on or refuses the job itself, so a rig that
 # misbehaves is a job that fails, and both jobs run on every change that touches what they prove
-# (the `tool_fallback` filter of the `changes` job names this file among them, and that one
-# filter selects both jobs).
+# (the step files of both, //.github/ci/jobs:tool-fallback_steps and tool-fallback-arm_steps, hold
+# this file, and the `changes` job's one tool_fallback output selects both jobs).
 # A second source nothing exercises rots, and this repository's own principle is that testing
 # means booting and running it, so the rig is part of the proof rather than a test beside it.
 #
 # THE VERBS, in the order the `tool-fallback` job runs them; `tool-fallback-arm` runs
 # `installed-bun` and `version-answers` before the fault, then `start-fault`, `probe`,
 # `installed-bun`, `shorten-ladder`, and one `probe`, `version-answers` and `refusals` per
-# faulted install, then `stop-fault`.
+# faulted install, then `stop-fault`; its second job, `tool-fallback-arm-bazel`, runs
+# `version-answers` before the fault, then `start-fault`, `probe`, `shorten-ladder`, `probe`,
+# `version-answers`, `refusals` and `stop-fault`.
 #
 #   origin-start
 #       Writes a small python3 HTTP origin to $RUNNER_TEMP/ci-tools-proof/origin.py, starts it on

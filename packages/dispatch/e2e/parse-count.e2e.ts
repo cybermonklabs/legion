@@ -9,9 +9,15 @@
  * same pages, served with every tree stripped from their answers, draw the same words by parsing
  * the markdown themselves, and the counter sees those parses. The last row holds the counter's
  * record of the scripts each page asks for, which the first row reads.
+ *
+ * @stack real every row that walks the pages counts what the browser parsed while the page drew a
+ * text the live server stored, which is the whole claim: a recording would answer the trees a
+ * recording holds rather than the trees this server sends, and its first row seeds the texts the
+ * rest of the file counts over, which only a live server does
  */
 import { type BrowserContext, expect, type Locator, type Page, test } from "@playwright/test";
 
+import { pane } from "./agent-workspace";
 import { listedSession, plannerSession, reviewerSession, setLiveSessions } from "./agents";
 import {
   answerAsk,
@@ -43,7 +49,7 @@ import {
 } from "./api";
 import { documentEditor } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
-import { HEAD_SHA } from "./issue-layout-seed-support";
+import { awaitBlockAsk, HEAD_SHA } from "./issue-layout-seed-support";
 import { specBlockRef } from "./issue-layout-seed-text";
 import { asRecorder } from "./issue-page-v";
 import { modKey } from "./keyboard-palette";
@@ -57,6 +63,7 @@ import {
   storedReaderRequests,
 } from "./parse-counting";
 import { sql } from "./psql";
+import { searchable } from "./search";
 import { resetDatabase } from "./seed";
 import { type StoredTextSurface, storedTextSurfaces } from "./stored-text-pages";
 import { serveWithoutDisplayTrees } from "./strip-trees";
@@ -106,13 +113,14 @@ const statements = {
   r3: "The chart is kept dry.",
 } as const;
 
-/** The first block under the agent's decision, which its Change quotes, and its second, bold. */
-const courseWords = "The course is held at the mast.";
+/** The first block under the agent's decision, which the decisions panel draws and its Change
+ *  quotes, and its second, bold. */
+const decidedWords = "A **decided** thing.";
 const courseBold = "The **helm** stays true while the mast turns.";
 
 /** The option of an ask answered with no words of its own, which the Spec view quotes in place of
- *  an answer. */
-const brassLabel = "The **brass** sextant";
+ *  an answer. An ask block holds its options' labels as plain text. */
+const brassLabel = "The brass sextant";
 
 /** The open ask handed on to bob, so it is no turn of alice's and her Dashboard's questions tile
  *  counts it. Its link there is its plain projection. */
@@ -146,6 +154,9 @@ const wordingReason = "Tighten the **wording** first.";
  *  Dispatch, which its live page draws as the turns it holds. */
 const backfillMessage = "Did the **backfill** finish?";
 const finishedReply = "Yes, **finished** at noon.";
+
+/** A comment alice writes on the issue, which her own page lists by its first line. */
+const logbookComment = "The **logbook** opens at dawn.";
 
 /** A comment longer than `markdownWorkerThreshold` (2,000 characters,
  *  `web/src/features/refs/markdown-worker-threshold.ts`): served no tree, the renderer posts it to
@@ -240,30 +251,8 @@ async function seedStoredTexts(): Promise<Seeded> {
     "drop table twin_comment"
   );
   await createMessage(issue.key, { body: "A **message** body." }, session);
-  // An open ask, which the Inbox and the Dashboard's waiting list draw, and an answered one,
-  // whose answer the Answers page draws and the Spec view quotes beside the statement it shaped.
+  // An open ask, which the Inbox and the Dashboard's waiting list draw.
   const openAsk = await createAsk(issue.key, { question: "An **open** question?" }, session);
-  const ask = await createAsk(
-    issue.key,
-    { options: [{ label: "Ship" }, { label: "Hold" }], question: "An **ask** question?" },
-    session
-  );
-  await answerAsk(ask.id, {
-    expected_edited_at: null,
-    selected: ["Ship"],
-    text: "An **answer** of mine.",
-  });
-  // An ask answered with an option alone, whose label is markdown: the Spec view quotes the label
-  // as its plain words, from the label's tree or, served none, from the label parsed.
-  const brass = await createAsk(
-    issue.key,
-    {
-      options: [{ label: brassLabel }, { label: "The steel sextant" }],
-      question: "Which sextant goes aboard?",
-    },
-    session
-  );
-  await answerAsk(brass.id, { expected_edited_at: null, selected: [brassLabel], text: "" });
   // An open ask handed on to bob: no turn of alice's, so the new page's Dashboard counts it in its
   // questions tile and links it by the plain words of its question, the target's `name_tree`.
   const compass = await createAsk(issue.key, { question: compassQuestion }, session);
@@ -318,6 +307,8 @@ async function seedStoredTexts(): Promise<Seeded> {
     session
   );
   await createComment(issue.key, { body: untitledReference, reply_to: thread.id }, session);
+  // Alice's page lists what she wrote, each node by its first line and that line's tree.
+  await createComment(issue.key, { body: logbookComment });
   // A comment whose second paragraph another comment cites by its block id: a block reference
   // reads `GET /api/v1/references`, and its hover card draws the text that read's node carries.
   const quoted = await createComment(
@@ -393,19 +384,34 @@ async function seedStoredTexts(): Promise<Seeded> {
     { login: "alice" }
   );
 
-  // The issue's decisions.md, which the Decisions tab draws block by block: its first decision
-  // holds a paragraph of its own and links no spec block, so the issue page above draws no
-  // margin card for it. The agent's decision under it shapes `r1` and waits for a review, which
-  // the Dashboard lists, the new page's Decisions view offers a Change on and the Spec view
-  // quotes. The last two name an answered ask each, which makes each a person's, and shape the
-  // other two statements: the Spec view quotes each by that answer.
-  await createIssueArtifact(issue.key, {
-    content:
-      "## Store the notices\n\nA **decided** thing.\n\n" +
-      `## Hold the course\n\n${courseWords}\n\n${courseBold}\n\nShapes ${statement("r1")}.\n\n` +
-      `## Ship it\n\nAnswered in dispatch://${issue.key}/ask/${ask.id}. Shapes ${statement("r2")}.\n\n` +
-      `## Take the brass sextant\n\nAnswered in dispatch://${issue.key}/ask/${brass.id}. Shapes ${statement("r3")}.\n`,
-    name: "decisions.md",
+  // A decision of the issue, which the Decisions tab draws block by block: a `decision` block of
+  // a document of its own, holding a paragraph so the tab has a stored text to draw. The planner
+  // writes it, so it is the agent's, and it shapes `r1`, so it waits for a review, which the
+  // Dashboard lists, the new page's Decisions view offers a Change on and the Spec view quotes.
+  // Beside it are two ask blocks that alice answers, which makes each a person's decision, and
+  // each shapes one of the other two statements: the Spec view quotes each by that answer.
+  await createIssueArtifact(
+    issue.key,
+    {
+      content:
+        `:::decision{#d1 shaped="${statement("r1")}"}\n### Store the notices\n\n${decidedWords}\n\n` +
+        `${courseBold}\n\nShapes ${statement("r1")}.\n:::\n\n` +
+        `:::ask{#q-ship urgency="med" shaped="${statement("r2")}"}\nAn ask question?\n\n- Ship\n- Hold\n:::\n\n` +
+        `:::ask{#q-brass urgency="med" shaped="${statement("r3")}"}\nWhich sextant goes aboard?\n\n` +
+        `- ${brassLabel}\n- The steel sextant\n:::\n`,
+      name: "choices.md",
+    },
+    session
+  );
+  await answerAsk(await awaitBlockAsk(issue.key, "q-ship"), {
+    expected_edited_at: null,
+    selected: ["Ship"],
+    text: "An **answer** of mine.",
+  });
+  await answerAsk(await awaitBlockAsk(issue.key, "q-brass"), {
+    expected_edited_at: null,
+    selected: [brassLabel],
+    text: "",
   });
 
   // The issue's Verification document: one check, which serves `r1`, and one result of it whose
@@ -496,6 +502,10 @@ async function seedStoredTexts(): Promise<Seeded> {
 
   // A priority whose description is markdown, which its closed row draws as plain words.
   await createPriority({ description: priorityDescription, owner: "alice", title: "Winter fleet" });
+  // The palette's hits for the term are the document and the ask that chose it, so each is
+  // searchable before the palette's row types the term.
+  await searchable(searchTerm, "document", document.artifact.id);
+  await searchable(searchTerm, "ask", instrument.id);
 
   return {
     approvalAskID: approval.ask.id,
@@ -652,7 +662,7 @@ function surfaces(seeded: Seeded): Surface[] {
     },
     {
       name: "the decisions panel",
-      seeds: [plain("A **decided** thing.")],
+      seeds: [plain(decidedWords)],
       show: async (page) => {
         await page.goto(`/issues/${key}/decisions`);
         // The panel lays a decision out block by block, so what it draws is the decision's own
@@ -913,9 +923,9 @@ function surfaces(seeded: Seeded): Surface[] {
       name: "the spec filter",
       seeds: [
         plain(statements.r1),
-        courseWords,
+        plain(decidedWords),
         plain("An **answer** of mine."),
-        plain(brassLabel),
+        brassLabel,
       ],
       show: async (page) => {
         // The statement's words are plain in both walks: served no tree, the row reads the
@@ -924,24 +934,25 @@ function surfaces(seeded: Seeded): Surface[] {
         await expect(specStatement(page)).toBeVisible();
         await expect(agentQuote(page)).toBeVisible();
         await expect(specQuote(page, plain("An **answer** of mine."))).toBeVisible();
-        await expect(specQuote(page, plain(brassLabel))).toBeVisible();
+        await expect(specQuote(page, brassLabel)).toBeVisible();
       },
       words: async (page) => [
         await wordsOf(specStatement(page)),
         await wordsOf(agentQuote(page)),
         await wordsOf(specQuote(page, plain("An **answer** of mine."))),
-        await wordsOf(specQuote(page, plain(brassLabel))),
+        await wordsOf(specQuote(page, brassLabel)),
       ],
     },
     {
       name: "a decision's Change",
-      seeds: [courseWords],
+      seeds: [plain(decidedWords)],
       show: async (page) => {
         // The agent's decision waits for a review, since it shapes a statement: its row offers a
-        // Change, whose form quotes the words of the decision's first block as plain words.
+        // Change, whose form quotes the words of the decision's first block that is no heading
+        // as plain words.
         await page.goto(`/issues/${key}/decisions?issue_page=new`);
         await page.locator('button[data-row-action="change"]').first().click();
-        await expect(page.getByTestId("decision-quote")).toContainText(courseWords);
+        await expect(page.getByTestId("decision-quote")).toContainText(plain(decidedWords));
       },
       words: async (page) => [await wordsOf(page.getByTestId("decision-quote"))],
     },
@@ -1200,6 +1211,28 @@ function surfaces(seeded: Seeded): Surface[] {
       },
       words: async (page) => [await wordsAround(bold(page.getByRole("tooltip"), "target"))],
     },
+    {
+      name: "a person's page",
+      seeds: [plain(logbookComment)],
+      show: async (page) => {
+        await page.goto("/people/alice");
+        await expect(bold(personLine(page), "logbook")).toBeVisible();
+      },
+      words: async (page) => [await wordsOf(personLine(page))],
+    },
+    {
+      name: "the agent workspace",
+      seeds: [plain(backfillMessage)],
+      show: async (page) => {
+        // The workspace draws the sessions this tab opened, so the stored session is opened
+        // first; the workspace's own address then brings it back in its pane.
+        await page.goto(`/agents/${keeperSessionID}/live`);
+        await expect(bold(page, "backfill")).toBeVisible();
+        await page.goto("/agents/workspace");
+        await expect(bold(pane(page, "left"), "backfill")).toBeVisible();
+      },
+      words: async (page) => [await wordsAround(bold(pane(page, "left"), "backfill"))],
+    },
     landmarkPage(
       "the Machines page",
       "/machines",
@@ -1336,7 +1369,7 @@ function specStatement(page: Page): Locator {
 /** The Spec view's quote of the agent's decision. */
 function agentQuote(page: Page): Locator {
   return page.locator('[data-spec-cell][data-said="agent"] [data-spec-quote]').filter({
-    hasText: courseWords,
+    hasText: plain(decidedWords),
   });
 }
 
@@ -1367,6 +1400,14 @@ function hangarReference(page: Page): Locator {
     .getByRole("link", { exact: true, name: hangarQuestion });
 }
 
+/** Alice's comment in her page's list, the line its node is drawn by. */
+function personLine(page: Page): Locator {
+  return page
+    .getByRole("list", { name: "Person nodes" })
+    .locator(RENDERED)
+    .filter({ hasText: plain(logbookComment) });
+}
+
 /** One surface's counts, under its own name: a walk compares whole objects, so the page that
  *  parsed is named in the comparison rather than found by its place in the list. A surface whose
  *  showing failed carries what it failed with beside the counts its page made. */
@@ -1389,7 +1430,7 @@ interface SurfaceWalk {
  * Opens a page of `context`, shows `surface` on it and answers what it parsed and drew.
  *
  * The surface names itself in whatever showing it fails with, and the walk goes on past it: each
- * walk below is one test over forty-eight pages, so the surface that drew nothing has to be in the
+ * walk below is one test over fifty pages, so the surface that drew nothing has to be in the
  * failure itself and not only in the line number under it, and a page that drew nothing must not
  * hide what the pages after it did. And the stored text has to stand in place of the document
  * rather than beside an apology for it: a view that gave up and drew its error can still leave the
@@ -1436,7 +1477,8 @@ async function walk(context: BrowserContext, pages: readonly Surface[]): Promise
 /** How long one page of a walk may take on a two-core box: its load, its reads and its waits. */
 const PAGE_DEADLINE_MS = 20_000;
 
-/** How long the seed may take: fifty-eight writes, one wait on the coverage read among them. */
+/** How long the seed may take: fifty-seven writes, and five waits on the server's indexing among
+ *  them (the coverage read, the two ask blocks and the two search hits). */
 const SEED_DEADLINE_MS = 60_000;
 
 /** The deadline of a row that seeds once and walks every surface `walks` times. */
@@ -1448,8 +1490,7 @@ test.beforeEach(async () => {
   await resetDatabase();
 });
 
-// SLOW(>=2s): the seed's fifty-eight writes and forty-eight page loads, each waiting for what it
-// draws.
+// SLOW(>=2s): the seed's fifty-seven writes and fifty page loads, each waiting for what it draws.
 test("no page that draws stored text parses markdown in either browser engine", async ({
   browser,
 }, testInfo) => {
@@ -1464,11 +1505,11 @@ test("no page that draws stored text parses markdown in either browser engine", 
     // its page, or a surface dropped from `surfaces`, leaves the comparison below green over
     // what remains, so the count the claim rests on is pinned here and moves only deliberately,
     // and the names are the inventory's, which holds every route and view to a surface.
-    expect(pages).toHaveLength(48);
+    expect(pages).toHaveLength(50);
     expect(pages.map((surface) => surface.name)).toEqual([...storedTextSurfaces]);
     const walked = await walk(alice, pages);
-    // One comparison over all forty-eight, so a page that parses, or that drew nothing, is named
-    // beside the forty-seven that do not rather than stopping the walk at the first.
+    // One comparison over all fifty, so a page that parses, or that drew nothing, is named
+    // beside the forty-nine that do not rather than stopping the walk at the first.
     expect(walked.map((one) => one.parses)).toEqual(
       pages.map((surface) => ({
         display: 0,
@@ -1494,7 +1535,7 @@ test("no page that draws stored text parses markdown in either browser engine", 
   }
 });
 
-// SLOW(>=2s): the seed's fifty-eight writes and two walks of forty-eight page loads, one of them
+// SLOW(>=2s): the seed's fifty-seven writes and two walks of fifty page loads, one of them
 // parsing every stored text it draws.
 test("the counter sees the parse a text served with no reading costs", async ({
   browser,
@@ -1506,7 +1547,7 @@ test("the counter sees the parse a text served with no reading costs", async ({
   // The same list the row above walks, pinned the same way: the control is what says each of
   // those pages falls back to the markdown, so a surface missing from one list is missing from
   // both.
-  expect(pages).toHaveLength(48);
+  expect(pages).toHaveLength(50);
   expect(pages.map((surface) => surface.name)).toEqual([...storedTextSurfaces]);
   const servedContext = await asUser(browser, "alice");
   await countParses(servedContext);

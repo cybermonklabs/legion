@@ -9,7 +9,6 @@ import {
   forgetStoredTextReader,
   loadStoredTextReader,
   type ReadingSurface,
-  storedTextBlocks,
   storedTextChoice,
   storedTextDocument,
   storedTextParses,
@@ -457,41 +456,6 @@ test("S16: storedTextDocument returns undefined before warm, draws trees without
     "spec-decided-by": 0,
     "target-name": 0,
   });
-});
-
-// S17: storedTextBlocks drops headings from a valid tree or splits markdown by blank lines dropping headings.
-test("S17: storedTextBlocks returns non-heading blocks from a tree or blank-line markdown blocks", () => {
-  const before = storedTextParses();
-  const firstParagraph: DisplayTree = {
-    content: [{ text: "First paragraph.", type: "text" }],
-    type: "paragraph",
-  };
-  const secondParagraph: DisplayTree = {
-    content: [{ text: "Second paragraph.", type: "text" }],
-    type: "paragraph",
-  };
-  const tree: DisplayTree = {
-    content: [
-      { attrs: { level: 2 }, content: [{ text: "Decision title", type: "text" }], type: "heading" },
-      firstParagraph,
-      secondParagraph,
-    ],
-    type: "doc",
-  };
-  const markdown = "## Decision title\n\nFirst paragraph.\n\nSecond paragraph.";
-
-  const fromTree = storedTextBlocks(markdown, tree);
-  expect(fromTree.kind).toBe("tree");
-  if (fromTree.kind === "tree") {
-    expect(fromTree.blocks).toEqual([firstParagraph, secondParagraph]);
-  }
-
-  const fromMarkdown = storedTextBlocks(markdown, undefined);
-  expect(fromMarkdown).toEqual({
-    blocks: ["First paragraph.", "Second paragraph."],
-    kind: "markdown",
-  });
-  expect(storedTextParses() - before).toBe(0);
 });
 
 // S18: useDrawnStoredText with a valid tree returns ready without starting an engine load or parsing.

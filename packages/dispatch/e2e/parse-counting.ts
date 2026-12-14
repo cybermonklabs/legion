@@ -4,8 +4,8 @@
  *
  * How the counter reaches the built page: the dashboard the server serves is a Vite build, so no
  * hook of this suite is inside it. This rewrites every JavaScript asset the browser asks for as
- * it is served (`context.route`), turning each call of a reader into the same call through a
- * counting property name:
+ * it is served (`rewriteScripts`, `e2e/rewrite-scripts.ts`), turning each call of a reader into
+ * the same call through a counting property name:
  *
  *   engine.parseMarkdown(markdown, softBreaks)  ->  engine[count("display")](markdown, softBreaks)
  *   editor.setMarkdown(markdown)                ->  editor[count("editor")](markdown)
@@ -34,13 +34,15 @@
  * `rewrittenStoredReaderCallSites` how many of the stored-text reader: a build that renames them
  * leaves each at zero, so a row that asserts it is above zero cannot pass vacuously.
  *
- * Every `/assets/<file>.js` request each page makes is recorded too (`readScriptRequests`):
- * `context.route` turns the browser's HTTP cache off for the context, so each page asks for every
- * script it runs, a chunk another page of the context loaded first included. A page that asked
- * for `stored-reading-<hash>.js`, the file Rollup names the dynamically imported reader's chunk,
- * loaded the stored-text reader (`storedReaderRequests`).
+ * Every `/assets/<file>.js` request each page makes is recorded too (`readScriptRequests`): the
+ * route `rewriteScripts` installs (`context.route`) turns the browser's HTTP cache off for the
+ * context, so each page asks for every script it runs, a chunk another page of the context loaded
+ * first included. A page that asked for `stored-reading-<hash>.js`, the file Rollup names the
+ * dynamically imported reader's chunk, loaded the stored-text reader (`storedReaderRequests`).
  */
 import type { BrowserContext, Page } from "@playwright/test";
+
+import { rewriteScripts } from "./rewrite-scripts";
 
 /** The parses one page made, by the reader that made them. */
 export interface ParseCounts {
@@ -106,7 +108,8 @@ export function counted(source: string): { code: string; rewritten: RewrittenCal
   return { code: total === 0 ? source : `${prelude}\n${code}`, rewritten };
 }
 
-/** How many call sites of each kind the rewrite replaced in the assets each context was served. */
+/** How many call sites of each kind the rewrite has replaced so far in the assets each context
+ *  was served. */
 const rewrittenCallSites = new WeakMap<BrowserContext, RewrittenCallSites>();
 
 /** The `/assets/<file>.js` paths each page of a counted context asked for, in the order asked. */
@@ -165,21 +168,14 @@ export async function countParses(context: BrowserContext): Promise<void> {
       }
     };
   });
-  await context.route(/\.js(\?|$)/, async (route) => {
-    const response = await route.fetch();
-    const { code, rewritten } = counted(await response.text());
-    const headers = { ...response.headers() };
-    // The body is the decoded one, so what the response said about its encoding and its length
-    // no longer holds.
-    delete headers["content-encoding"];
-    delete headers["content-length"];
-    const before = rewrittenCallSites.get(context) ?? { display: 0, editor: 0, stored: 0 };
-    rewrittenCallSites.set(context, {
-      display: before.display + rewritten.display,
-      editor: before.editor + rewritten.editor,
-      stored: before.stored + rewritten.stored,
-    });
-    await route.fulfill({ body: code, headers, status: response.status() });
+  const sites = { display: 0, editor: 0, stored: 0 };
+  rewrittenCallSites.set(context, sites);
+  await rewriteScripts(context, (source) => {
+    const { code, rewritten } = counted(source);
+    sites.display += rewritten.display;
+    sites.editor += rewritten.editor;
+    sites.stored += rewritten.stored;
+    return { code, rewritten: rewritten.display + rewritten.editor + rewritten.stored };
   });
 }
 

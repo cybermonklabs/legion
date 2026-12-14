@@ -9,16 +9,14 @@
  *  History). `e2e/__tests__/stored-text-pages.test.ts` holds the inventory to those lists both
  *  ways, and `e2e/parse-count.e2e.ts` walks `storedTextSurfaces`, in this order.
  *
- *  An exclusion is one of three kinds: a text Dispatch does not store (a live turn's streamed
- *  frames); an edit path, where the writer's editor takes the stored text in as Markdown; and a
- *  page whose answer carries no tree at this head (`/people/:login`, until
- *  cybermonklabs/legion#6887 adds the person-node tree), which is excluded until it does.
+ *  An exclusion is one of two kinds: a text Dispatch does not store (a live turn's streamed
+ *  frames); and an edit path, where the writer's editor takes the stored text in as Markdown.
  *
  *  This module holds data only, and imports types alone, so the bun test reads it without
  *  Playwright and the browser spec reads it without the web build. */
 import type { Preset } from "../web/src/features/issue-page/page-words";
 import type { IssueTab } from "../web/src/features/refs/page-routes";
-import type { WalkRoutePath } from "./two-builds-routes";
+import type { walkRoutes } from "./two-builds-routes";
 
 /** The surfaces of `e2e/parse-count.e2e.ts`, in the order it walks them, each named for the page
  *  or view it opens and what it waits for there. The last eight open pages that draw no stored
@@ -65,6 +63,8 @@ export const storedTextSurfaces = [
   "today's Collaborators tab",
   "a project's documents list, into a document's reviews",
   "a project's issues board, into an issue preview",
+  "a person's page",
+  "the agent workspace",
   "the Machines page",
   "a machine's page",
   "a project's page",
@@ -167,6 +167,12 @@ export const storedTextRoutes = {
   },
   "/agents/broadcasts": { surfaces: ["the Broadcasts page"] },
   "/agents/broadcasts/:id": { surfaces: ["a broadcast's page"] },
+  "/agents/workspace": {
+    excluded:
+      "The streamed frames of a live turn and their reasoning, as for /agents/:sessionId/live, " +
+      "whose view this route draws.",
+    surfaces: ["the agent workspace"],
+  },
   "/answers": { surfaces: ["the Answers page"] },
   // It draws `InboxPage`, as `/` does (`app.tsx`; `e2e/review-routes.ts`'s `credentials` entry).
   "/credentials/*": { surfaces: ["the Inbox"] },
@@ -177,13 +183,7 @@ export const storedTextRoutes = {
   },
   "/machines": { drawsNoStoredText: true, surfaces: ["the Machines page"] },
   "/machines/:machine": { drawsNoStoredText: true, surfaces: ["a machine's page"] },
-  "/people/:login": {
-    excluded:
-      "The person nodes read sends each node's first line with no tree until " +
-      "cybermonklabs/legion#6887 adds it, so the page parses it " +
-      "(web/src/features/people/PersonPage.tsx, `UNTREED_ROWS`' `person-node-title`).",
-    surfaces: [],
-  },
+  "/people/:login": { surfaces: ["a person's page"] },
   "/pipeline": { drawsNoStoredText: true, surfaces: ["the Pipeline page"] },
   "/priorities": {
     excluded:
@@ -219,4 +219,4 @@ export const storedTextRoutes = {
   },
   "/projects/:key/issues": { surfaces: ["a project's issues board, into an issue preview"] },
   "/settings": { drawsNoStoredText: true, surfaces: ["the Settings page"] },
-} as const satisfies Readonly<Record<WalkRoutePath, PageEntry>>;
+} as const satisfies Readonly<Record<(typeof walkRoutes)[number]["path"], PageEntry>>;

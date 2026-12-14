@@ -40,9 +40,11 @@ import { type RefObject, useLayoutEffect } from "react";
  *     thread's and a phone reply's in the Conversation, and a phone margin thread's (`ThreadCard`'s
  *     composer frame), all through `MentionComposer`. From `sm` up the docked composer sticks to
  *     the top and counts nothing.
- *   - The shared selection bar from `sm` up (`SelectionBar`), over the issues table's and the
- *     Inbox's marked rows, and the phone Inbox's at every width. Below `sm` any other bar sits
- *     under the header and counts nothing. Each bar publishes its band's upper edge too
+ *   - The shared selection bar from `sm` up (`SelectionBar`), over the issues table's marked
+ *     rows, and over the Inbox's from the Inbox's phone width up. Below `sm` any other bar sits
+ *     under the header and counts nothing, and below the Inbox's phone width the Inbox's stands at
+ *     the top, in the place of its list's bar or an opened item's strip, and counts nothing
+ *     either. Each bar publishes its band's upper edge too
  *     (`useFootInset`'s `topProperty`), under the property the list it stands over reads
  *     (`SelectionBar`'s `roomProperty`): the room the table keeps at its end for its own bar, and
  *     the Inbox after its list for its own.
@@ -377,9 +379,10 @@ export const DOCUMENT_SCROLL_ATTRIBUTE = "data-document-scroll";
 /** The bound of a frame that fixes a composer at the foot of the screen: a phone thread's and a
  *  phone reply's in the Conversation, and a phone margin thread's. The frame leaves 6rem of the
  *  screen above it, the shell's status corner and the 1rem it keeps clear, so the band above it
- *  holds the floats; a composer taller than that scrolls inside its frame. Unbounded, the field's
- *  hint line, a four-line draft and a refusal's row filled a 320x568 screen to its top, and the
- *  connection pill fell back over the composer. */
+ *  holds the floats; a composer taller than that scrolls inside its frame, which takes no Tab
+ *  stop of its own (`MentionComposer` draws the frame). Unbounded, the field's hint line, a
+ *  four-line draft and a refusal's row filled a 320x568 screen to its top, and the connection
+ *  pill fell back over the composer. */
 export const FOOT_COMPOSER_FRAME_BOUND = "max-h-[calc(100dvh-6rem)] overflow-y-auto";
 
 /** The kind of box each computed `display` makes, of those where a spacer can land below the

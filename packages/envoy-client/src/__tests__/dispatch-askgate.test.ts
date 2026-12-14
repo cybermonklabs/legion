@@ -895,20 +895,15 @@ describe("AskGate at the dispatch entry, across processes", () => {
   /**
    * Each child's environment: the session's, `path` as its PATH, and no transpiler cache. Its HOME
    * is the row's folder (`makeDirectory`), where Bun keeps that cache, about 156 files, and the
-   * folder is removed by an afterEach hook under Bun's 5 s hook limit, which no row's own limit
-   * covers. With the cache off the hook removes what the children themselves wrote.
+   * fixture's afterEach removes the folder. With the cache off the removal reads only what the
+   * children themselves wrote.
    */
   const childEnvironment = (path = process.env.PATH ?? ""): Record<string, string> => ({
     ...(environment(omp) as Record<string, string>),
     PATH: path,
     BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
   });
-  // The row spawns two child processes that each start the dispatch entry, and bun's unwritten
-  // 5,000 ms per-test default is a limit on that work rather than on a hang: under 16 busy loops
-  // (8 x nproc) in a 2-CPU pod it timed out, 3 runs of 3, at 5,104 to 5,202 ms with this file
-  // alone. Measured there: 0.71 s idle in a whole-suite run and 3.00 s with this file alone; under
-  // those loops, 8.78 s at most in a whole-suite run and 5.20 s with this file alone. A child that
-  // never exits fails the wait for the two exits by name.
+  // A child that never exits fails the wait for the two exits by name.
   test("one marker and two concurrent calls of its argv: exactly one posts", async () => {
     writeRecord();
     mint(MESSAGE, null);
@@ -934,8 +929,8 @@ describe("AskGate at the dispatch entry, across processes", () => {
     expect(readdirSync(markers())).toEqual([]);
   });
 
-  // The row's folder is each child's HOME, and the file's afterEach removes it under Bun's 5 s hook
-  // limit, which no row's own limit covers: what the children leave there is all that removal reads.
+  // The row's folder is each child's HOME, and the fixture's afterEach removes it: what the
+  // children leave there is all that removal reads.
   test("a child leaves no Bun cache in the row's folder, which is its HOME", async () => {
     const child = Bun.spawn([process.execPath, ENTRY, ...MESSAGE], {
       env: childEnvironment(),

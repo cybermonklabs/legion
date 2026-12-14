@@ -1,0 +1,24 @@
+kind: Changed
+body: |-
+  The public worker image ships no Chrome browser or Chrome archive, only a `chromium` launcher,
+  its exact version and SHA-256 pin, and the browser's shared libraries. On first real use the
+  launcher downloads that Chrome for Testing release from Google, verifies the archive before
+  unpacking or executing anything, removes WidevineCdm and atomically installs it into the pod's
+  shared reusable cache. Concurrent launches serialize with flock; later calls in the same pod
+  reuse the install even when a command overrides XDG_CACHE_HOME. Each installer first removes the
+  staging a killed installer left, under the same lock, and drops the archive before its rename, so
+  a kill after the rename leaves at most an empty directory. A download or checksum failure
+  fails the call without starting a browser, with no Debian or latest-version fallback. The
+  launcher passes caller arguments unchanged and adds no sandbox flag. `chromium --version`
+  reports the pin without downloading or loading Chrome, so neither image builds nor the browser
+  capability probe download the browser or prove its shared libraries load. The first real browser
+  launch proves that. The pin moves from Chrome for Testing 158.0.8117.2 to 158.0.8127.107, the
+  stable release in Google's Chrome for Testing manifest on 2026-12-07. Its SHA-256 is
+  `6cd5523dce2a8fe69e1578f36602afcee2ddda3d89ca8030abe25d60929353f7`.
+  A root-only assertion after all image copies, setup and probes rejects Chrome ELF
+  payloads even under renamed paths, browser resources, Chrome ZIP archives and downloaded
+  browser caches before the existing workflow can publish. It then restores uid 1000.
+  No new workflow input or separate build route is required.
+time: 2026-12-07T01:55:00Z
+custom:
+  Issue: pr7332

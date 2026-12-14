@@ -1,3 +1,6 @@
+/** @stack real each row writes a record through the API and reads it back in the Inbox: the server
+ *  lists the Reply rows, builds the approval's question around the summary, and answers each
+ *  reference's title and the session's name as they are now */
 import {
   createAsk,
   createComment,

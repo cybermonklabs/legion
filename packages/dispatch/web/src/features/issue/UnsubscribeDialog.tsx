@@ -50,7 +50,7 @@ export function UnsubscribeDialog({
           <p className={`text-sm ${textPrimaryOnSurface}`}>{message}</p>
           <div className="flex justify-end gap-2">
             <button
-              className={`rounded border px-3 py-1.5 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${textMutedHoverToSecondary}`}
+              className={`rounded border px-3 py-1.5 text-sm font-medium ${secondaryButtonBorder} ${textMutedHoverToSecondary}`}
               onClick={onCancel}
               type="button"
             >

@@ -1,6 +1,6 @@
 import { beforeAll, expect, test } from "bun:test";
+import { DOMSerializer } from "@legion/proof-editor/display";
 import type { ParagraphReading } from "@legion/proof-editor/reading";
-import { DOMSerializer } from "prosemirror-model";
 
 import { fixture, type PmdocFixture, pmdocFixtures } from "../../__tests__/pmdoc-fixtures";
 import {

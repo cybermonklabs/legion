@@ -79,6 +79,7 @@ export function AskHitStatus({
                       surface="search-ask-chosen-options"
                       tree={answer.selected_trees?.[index]}
                       variant="inline"
+                      wholeText
                     />
                   </Fragment>
                 ))}
@@ -99,6 +100,7 @@ export function AskHitStatus({
               ? undefined
               : treeHead(answer.text_tree, ANSWER_PREVIEW_CHARS)
           }
+          wholeText
         />
       )}
     </div>

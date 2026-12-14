@@ -7,7 +7,7 @@ import { classTokens, utilityOf } from "../__tests__/pill-shape-utilities";
 import { stripComments } from "../__tests__/strip-comments";
 
 /**
- * One shape for every pill, defined under `components/` (INFRA-7677, F-dispatch-web-133).
+ * One shape for every pill, defined under `components/` (F-dispatch-web-133).
  *
  * A pill is the full-radius shape with its words inside it: a label, a status, a count, a mark, a
  * toggle. `components/Pill.tsx` and `components/Chip.tsx` define its shapes once, so every pill
@@ -25,13 +25,16 @@ import { stripComments } from "../__tests__/strip-comments";
  * over several lines; a literal inside a `${…}` is read on its own (`classLiterals`). A literal
  * that holds `rounded-full` and a horizontal padding (`px-`, `pl-`, `pr-`, `ps-`, `pe-`), each
  * with any variant, important mark, negative sign or arbitrary value, is a pill written by hand
- * (`isPillClasses`), refused at the line where the literal starts. A round shape that is no pill
- * and still takes a horizontal padding is left alone by its exact text in its own file, with its
- * reason (`PILL_EXEMPTIONS`).
+ * (`isPillClasses`). So is a template that holds one of the two while the literals its `${…}`s
+ * can evaluate to (a branch of a `?:`, a side of `&&`, `||` or `??`) hold the other, as a host
+ * that picks its padding by a condition writes it, unless one of those literals is a pill on its
+ * own and refused as one (`drawsPill`). Each is refused at the line where its literal starts. A
+ * round shape that is no pill and still takes a horizontal padding is left alone by its exact
+ * text in its own file, with its reason (`PILL_EXEMPTIONS`).
  *
- * Its one known limit: it reads each literal alone, so a pill whose `rounded-full` and padding
- * come from two separate literals or variables, joined where it is drawn, is not seen.
- * `e2e/pill-shapes.e2e.ts` reads the drawn page for that case.
+ * Its one known limit: it follows no name and no call, so a pill whose `rounded-full` and padding
+ * come from two separate variables or from a function's answer, joined where it is drawn, is not
+ * seen. `e2e/pill-shapes.e2e.ts` reads the drawn page for that case.
  */
 
 const WEB_SRC = join(import.meta.dir, "..");
@@ -57,7 +60,19 @@ interface SourceFile {
  * `components/Chip.tsx` instead. An entry covers one class string of its own file, and an entry
  * that covers none is refused.
  */
-const PILL_EXEMPTIONS: readonly PillExemption[] = [];
+const PILL_EXEMPTIONS: readonly PillExemption[] = [
+  {
+    file: "features/threads/SelectedWordsBar.tsx",
+    reason: "a floating toolbar of buttons, not a pill",
+    text: [
+      `fixed z-[190] flex items-center gap-1.5 rounded-full border px-2 py-1.5 text-xs \${selectionBarBg} \${selectionBarShadow} \${selectionBarText} \${`,
+      "        touch",
+      '          ? "bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] left-1/2 max-w-[calc(100vw-24px)] -translate-x-1/2"',
+      '          : ""',
+      "      }",
+    ].join("\n"),
+  },
+];
 
 const PILL_REFUSAL =
   "writes a pill by hand (`rounded-full` with a horizontal padding) — take its shape from `components/Pill.tsx` or `components/Chip.tsx`";
@@ -89,25 +104,58 @@ const SOURCE_PATHS = collectSourcePaths(WEB_SRC).sort();
 
 /** One string or template literal of a file: its text as written between its delimiters, which
  *  an exemption names; the class string it holds, a template's parts joined with a space across
- *  each `${…}`; and the line it starts on, counted from 1. */
+ *  each `${…}`; the class strings of the literals a template's `${…}`s can evaluate to
+ *  (`outcomes`), none for a string; and the line it starts on, counted from 1. */
 interface ClassLiteral {
   readonly written: string;
   readonly classes: string;
+  readonly branches: readonly string[];
   readonly line: number;
+}
+
+/** The class string a string or template literal holds on its own, a template's parts joined
+ *  with a space across each `${…}`; undefined for any other node. */
+function ownClasses(node: ts.Node): string | undefined {
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text;
+  if (ts.isTemplateExpression(node)) {
+    return [node.head.text, ...node.templateSpans.map(({ literal }) => literal.text)].join(" ");
+  }
+  return undefined;
+}
+
+const LOGICAL_OPERATORS: ReadonlySet<ts.SyntaxKind> = new Set([
+  ts.SyntaxKind.AmpersandAmpersandToken,
+  ts.SyntaxKind.BarBarToken,
+  ts.SyntaxKind.QuestionQuestionToken,
+]);
+
+/** What `expression` can evaluate to: itself, or each branch of a `?:` and each side of `&&`,
+ *  `||` and `??`, through parentheses. A name or a call is not followed. */
+function outcomes(expression: ts.Expression): ts.Expression[] {
+  if (ts.isParenthesizedExpression(expression)) return outcomes(expression.expression);
+  if (ts.isConditionalExpression(expression)) {
+    return [...outcomes(expression.whenTrue), ...outcomes(expression.whenFalse)];
+  }
+  if (ts.isBinaryExpression(expression) && LOGICAL_OPERATORS.has(expression.operatorToken.kind)) {
+    return [...outcomes(expression.left), ...outcomes(expression.right)];
+  }
+  return [expression];
 }
 
 /** Every string literal, JSX attribute string and template literal of `source`, in the order
  *  they start, its comments stripped first. A template's `${…}` is no part of its class string:
- *  a literal inside one is a literal of its own. */
+ *  a literal inside one is a literal of its own, and the template's branch where the `${…}` can
+ *  evaluate to it. */
 function classLiterals(path: string, source: string): ClassLiteral[] {
   const file = ts.createSourceFile(path, stripComments(source, path), {
     jsDocParsingMode: ts.JSDocParsingMode.ParseNone,
     languageVersion: ts.ScriptTarget.Latest,
   });
   const literals: ClassLiteral[] = [];
-  const add = (node: ts.Node, classes: string): void => {
+  const add = (node: ts.Node, classes: string, branches: readonly string[]): void => {
     const start = node.getStart(file);
     literals.push({
+      branches,
       classes,
       line: file.getLineAndCharacterOfPosition(start).line + 1,
       // Stripping keeps every offset, so the text as written is read off the file on disk.
@@ -115,19 +163,20 @@ function classLiterals(path: string, source: string): ClassLiteral[] {
     });
   };
   const visit = (node: ts.Node): void => {
-    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
-      add(node, node.text);
+    const classes = ownClasses(node);
+    if (classes === undefined) {
+      ts.forEachChild(node, visit);
       return;
     }
-    if (ts.isTemplateExpression(node)) {
-      add(
-        node,
-        [node.head.text, ...node.templateSpans.map(({ literal }) => literal.text)].join(" ")
-      );
-      for (const { expression } of node.templateSpans) visit(expression);
+    if (!ts.isTemplateExpression(node)) {
+      add(node, classes, []);
       return;
     }
-    ts.forEachChild(node, visit);
+    const branches = node.templateSpans
+      .flatMap(({ expression }) => outcomes(expression))
+      .flatMap((outcome) => ownClasses(outcome) ?? []);
+    add(node, classes, branches);
+    for (const { expression } of node.templateSpans) visit(expression);
   };
   visit(file);
   return literals;
@@ -141,6 +190,25 @@ function isPillClasses(classes: string): boolean {
   return (
     utilities.includes("rounded-full") &&
     utilities.some((utility) => HORIZONTAL_PADDING.test(utility))
+  );
+}
+
+/** Whether a class string holds `rounded-full` or a horizontal padding: one part of a pill. */
+function holdsPillPart(classes: string): boolean {
+  return classTokens(classes)
+    .map(utilityOf)
+    .some((utility) => utility === "rounded-full" || HORIZONTAL_PADDING.test(utility));
+}
+
+/** Whether a literal draws a pill: its own class string does, or a template's own class string
+ *  holds one part and the literals its `${…}`s can evaluate to supply the other, where none of
+ *  those draws a pill alone, which is refused on its own. */
+function drawsPill({ branches, classes }: ClassLiteral): boolean {
+  return (
+    isPillClasses(classes) ||
+    (holdsPillPart(classes) &&
+      !branches.some(isPillClasses) &&
+      isPillClasses([classes, ...branches].join(" ")))
   );
 }
 
@@ -160,7 +228,7 @@ function pillRefusals(
   const pills = files.flatMap(({ path, source }) =>
     // A pill literal holds the text `rounded-full`, so this skips no pill and most files' parse.
     (source.includes("rounded-full") ? classLiterals(path, source) : [])
-      .filter(({ classes }) => isPillClasses(classes))
+      .filter(drawsPill)
       .map((literal) => ({ ...literal, path }))
   );
   const covered = new Set<(typeof pills)[number]>();
@@ -232,6 +300,10 @@ describe("no file outside components/ and theme/ writes a pill of its own", () =
       ["a dot", probeSpan('"size-2 rounded-full"')],
       ["a round shape with no horizontal padding", probeSpan('"rounded-full py-1"')],
       ["a padded shape that is not round", probeSpan('"rounded-lg px-2"')],
+      [
+        "a template whose round and padded shapes are mutually exclusive",
+        probeSpan(`{\`inline-flex \${round ? "rounded-full" : "px-2"}\`}`),
+      ],
       [
         "the radius and the padding in two separate literals",
         [
@@ -355,6 +427,18 @@ describe("no file outside components/ and theme/ writes a pill of its own", () =
           ");",
         ].join("\n"),
         4,
+      ],
+      [
+        "a template whose radius is its own and whose padding is its branches'",
+        "features/inbox/ProbeBranches.tsx",
+        probeSpan(`{\`flex rounded-full \${touch ? "min-h-11 px-3.5" : "px-1.5 py-0.5"}\`}`),
+        3,
+      ],
+      [
+        "a template whose padding is its own and whose radius is a branch's",
+        "features/inbox/ProbeRadiusBranch.tsx",
+        probeSpan(`{\`px-2 \${round && "rounded-full"}\`}`),
+        3,
       ],
       [
         "a module const",

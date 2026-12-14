@@ -1,8 +1,5 @@
 import type { Comment, CommentDraft, Pair, Receipt } from "./inputs.ts";
 
-/** Pairs each comments.csv pair with its one listed receipts.tsv row; refuses a pair with none,
- *  a listed row with no pair, a row whose comment, listed and target repeat, and a row whose event
- *  is not its comment's. */
 export function join(
   drafts: readonly CommentDraft[],
   receipts: readonly Receipt[],

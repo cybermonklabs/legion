@@ -1,0 +1,11 @@
+kind: Added
+body: >-
+  The worker image ships `legion-carry` at `/opt/legion/bin/legion-carry`, on every worker's
+  `PATH`, built statically from the `tools` module at the image's own commit, so a worker carries a
+  branch across a structural move without building the tool first. The image build runs that binary
+  on a scratch repository across a file split and a rename, and fails when its exit status, its
+  merge parents or the carried tree differ. A change to the carry's source now builds the image in
+  its merge group and starts a legion release.
+time: 2026-12-09T18:03:23Z
+custom:
+    Issue: INFRA-6474

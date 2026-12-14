@@ -14,6 +14,8 @@
 -- but first_turn_at, which is the turn the daemon observed: the release records serve it as
 -- firstTurnAt and the plugin measures each wake's wait by it, so closing a resume that way
 -- reported a first turn that never happened.
+--
+-- It carries no way back.
 alter table pod_resumes add column closed_at timestamptz;
 
 -- A database upgrading can hold open resumes the new index refuses, of two kinds, and each is

@@ -3,7 +3,9 @@ import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { shellQuote } from "../../../packages/dispatch/scripts/shell-quote";
 import { approvalAsk, edited, handedBack, opened, recordedAt } from "./approval-events.ts";
+import { censusBun, censusChildEnvironment } from "./census-child-environment.ts";
 
 const script = join(import.meta.dir, "..", "ask-census.ts");
 const makeDirectory = temporaryDirectories("ask-census");
@@ -43,16 +45,14 @@ describe("ask census since #1671", () => {
     });
     servers.push(server);
 
-    // DISPATCH_TOKEN_FILE outranks DISPATCH_TOKEN, so a pane's own token file would reach the stub.
-    const { DISPATCH_TOKEN_FILE: _paneTokenFile, ...environment } = process.env;
+    const home = makeDirectory();
     const census = Bun.spawn(
-      ["bun", script, "--from", recordedAt(2), "--to", recordedAt(7), "--project", "TEST"],
+      [censusBun, script, "--from", recordedAt(2), "--to", recordedAt(7), "--project", "TEST"],
       {
-        env: {
-          ...environment,
+        env: censusChildEnvironment(home, {
           DISPATCH_URL: `http://127.0.0.1:${server.port}`,
           DISPATCH_TOKEN: "token",
-        },
+        }),
         stdout: "pipe",
         stderr: "pipe",
       }
@@ -66,7 +66,6 @@ describe("ask census since #1671", () => {
     expect(stderr).toBe("");
     expect(exitCode).toBe(0);
     const flagged = stdout.slice(stdout.indexOf("Approval rounds above the human-turn budget"));
-    // No ask opened in the window, two arrivals (the hand-backs), no human turn.
     expect(flagged).toMatch(/│ TEST-1\s*│ artifact-1\s*│ 0\s*│ 2\s*│ 0\s*│ true\s*│/);
   });
   test("refuses while only the OpenCode-era user file is there, naming the move and sending nothing", async () => {
@@ -91,26 +90,15 @@ describe("ask census since #1671", () => {
         dispatch: {
           enabled: true,
           serverUrl: `http://127.0.0.1:${server.port}`,
-          token: `!touch ${marker}; echo token`,
+          token: `!touch ${shellQuote(marker)}; echo token`,
         },
       })
     );
-    const {
-      CLAUDE_CONFIG_DIR: _claudeConfigDir,
-      DISPATCH_TOKEN: _dispatchToken,
-      DISPATCH_TOKEN_FILE: _dispatchTokenFile,
-      DISPATCH_URL: _dispatchUrl,
-      ENVOY_CONFIG_FILE: _envoyConfigFile,
-      OMP_PROFILE: _ompProfile,
-      PI_CODING_AGENT_DIR: _piCodingAgentDir,
-      XDG_CONFIG_HOME: _xdgConfigHome,
-      ...environment
-    } = process.env;
     const census = Bun.spawn(
-      ["bun", script, "--from", recordedAt(2), "--to", recordedAt(7), "--project", "TEST"],
+      [censusBun, script, "--from", recordedAt(2), "--to", recordedAt(7), "--project", "TEST"],
       {
         cwd: home,
-        env: { ...environment, HOME: home },
+        env: censusChildEnvironment(home),
         stdout: "pipe",
         stderr: "pipe",
       }
@@ -157,22 +145,11 @@ describe("ask census since #1671", () => {
         dispatch: { enabled: true, serverUrl: "http://127.0.0.1:1", token: "checkout-token" },
       })
     );
-    const {
-      CLAUDE_CONFIG_DIR: _claudeConfigDir,
-      DISPATCH_TOKEN: _dispatchToken,
-      DISPATCH_TOKEN_FILE: _dispatchTokenFile,
-      DISPATCH_URL: _dispatchUrl,
-      ENVOY_CONFIG_FILE: _envoyConfigFile,
-      OMP_PROFILE: _ompProfile,
-      PI_CODING_AGENT_DIR: _piCodingAgentDir,
-      XDG_CONFIG_HOME: _xdgConfigHome,
-      ...environment
-    } = process.env;
     const census = Bun.spawn(
-      ["bun", script, "--from", recordedAt(2), "--to", recordedAt(7), "--project", "TEST"],
+      [censusBun, script, "--from", recordedAt(2), "--to", recordedAt(7), "--project", "TEST"],
       {
         cwd: checkout,
-        env: { ...environment, HOME: home },
+        env: censusChildEnvironment(home),
         stdout: "pipe",
         stderr: "pipe",
       }
