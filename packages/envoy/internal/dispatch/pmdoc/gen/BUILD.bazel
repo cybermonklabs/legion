@@ -64,17 +64,12 @@ exports_files(
 )
 
 # Job envoy-go-build (unit envoy-go-build/envoy-go-build): differential.sh's refusals of the
-# no-base fact. The script asks git for the repository before it reads its arguments, so the
-# harness runs the checkout's copy of it, outside the sandbox. Every case is refused before that
-# repository is used, so a pass is reused.
+# no-base fact, before it needs a checkout.
 harness_test(
     name = "differential_test",
     src = "differential.test.sh",
-    checkout = True,
     data = ["differential.sh"],
-    cacheable = True,
     tags = [
-        "no-sandbox",
         "x86_64",
     ],
 )

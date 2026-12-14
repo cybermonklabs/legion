@@ -8,9 +8,6 @@
 # harness's own keep a script that read past its arguments from building or writing anything
 # else.
 #
-# The script asks git for the repository before it reads its arguments, so the harness runs the
-# checkout's copy of it (harness_test's checkout = True, gen/BUILD.bazel).
-#
 # Run from anywhere: bash packages/envoy/internal/dispatch/pmdoc/gen/differential.test.sh
 set -euo pipefail
 
@@ -19,6 +16,9 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 base=no-such-revision-of-this-test
 failures=0
+mkdir -p "$work/bin"
+printf '#!/usr/bin/env bash\nexit 97\n' > "$work/bin/git"
+chmod +x "$work/bin/git"
 
 # refuses <fact> <refusal> [<argument>...]: runs the script with CI_COMPARISON_KIND=<fact>, or with
 # no CI_COMPARISON_KIND where <fact> is -, an --out of its own and the arguments; wants exit 2, no
@@ -31,7 +31,7 @@ refuses() {
   else
     environment=(CI_COMPARISON_KIND="$fact")
   fi
-  env "${environment[@]}" bash "$script" --out "$(mktemp -d "$work/out.XXXXXX")" "$@" \
+  env "${environment[@]}" "PATH=$work/bin:$PATH" bash "$script" --out "$(mktemp -d "$work/out.XXXXXX")" "$@" \
     >"$work/stdout" 2>"$work/stderr" || status=$?
   if [ "$status" = 2 ] && [ ! -s "$work/stdout" ] && printf '%s\n' "$refusal" | cmp -s - "$work/stderr"; then
     printf 'PASS: %s differential.sh %s\n' "${environment[*]}" "$*"

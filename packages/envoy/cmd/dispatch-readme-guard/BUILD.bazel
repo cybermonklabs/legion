@@ -20,12 +20,7 @@ go_test(
         "//packages/envoy/cmd/dispatch:README.md",  # keep
     ],
     embed = [":dispatch-readme-guard_lib"],
-    # Its Git tests copy HEAD's README through the real checkout (testcheckout), outside the
-    # runfiles tree; that read can only fail a run, so a pass is reused.
-    cacheable = True,
     tags = [
-        "no-sandbox",
         "x86_64",
     ],  # keep
-    deps = ["//packages/envoy/testcheckout"],
 )

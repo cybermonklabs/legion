@@ -9,8 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // Fixture capture commands (run from packages/envoy with base and head set to
@@ -240,7 +238,8 @@ func TestMethodCaseAndPathMetadataDoNotAddRoutes(t *testing.T) {
 func gitForTest(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", args...)
-	cmd.Dir = testcheckout.In(t, dir)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
@@ -250,18 +249,21 @@ func gitForTest(t *testing.T, dir string, args ...string) string {
 
 func scratchRepository(t *testing.T) string {
 	t.Helper()
-	base := gitForTest(t, "", "rev-parse", "HEAD")
-	objects := gitForTest(t, "", "rev-parse", "--path-format=absolute", "--git-path", "objects")
-	root := t.TempDir()
-	gitForTest(t, root, "init", "--quiet")
-	// Reuse the existing commit without copying its objects or relying on a
-	// branch or on history beyond the shallow checkout CI provides.
-	alternates := filepath.Join(root, ".git/objects/info/alternates")
-	if err := os.WriteFile(alternates, []byte(objects+"\n"), 0o644); err != nil {
+	contents, err := os.ReadFile(filepath.Join("..", "dispatch", "README.md"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	gitForTest(t, root, "read-tree", base)
-	gitForTest(t, root, "checkout-index", "--", readme)
+	root := t.TempDir()
+	gitForTest(t, root, "init", "--quiet")
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(root, readme)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, readme), contents, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitForTest(t, root, "add", "--", readme)
+	gitForTest(t, root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--quiet", "-m", "base")
+	base := gitForTest(t, root, "rev-parse", "HEAD")
 	if err := os.WriteFile(filepath.Join(root, readme), []byte("Edited README.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
