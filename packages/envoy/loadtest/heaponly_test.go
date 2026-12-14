@@ -393,12 +393,15 @@ func TestTheHeapOnlyTablesGiveTheMixedWindowBesideTheBases(t *testing.T) {
 
 // TestTheHeapOnlyTablesGiveTheSeparateAppendPhase holds the report of each phase of the kinds
 // phase to its exact LSN range, its operations and the measured autovacuum and analyze runs and
-// time of issues and of issue_last_event (- for a build without that table), and of the append
-// phase to its updates and HOT updates of issues per append and its records by record type over
-// its range (- for a run that read none).
+// time of issues and of issue_last_event (- for a build without that table), to its records by
+// record type over its range (- for a run that read none of that phase), and of the append phase
+// to its updates and HOT updates of issues per append.
 func TestTheHeapOnlyTablesGiveTheSeparateAppendPhase(t *testing.T) {
 	runs := heapOnlyRuns(t)
 	runs[1].object(t, "kinds", "append")["by_record_type"] = nil
+	runs[2].object(t, "kinds", "create")["by_record_type"] = []any{
+		map[string]any{"record_type": "Btree/INSERT_LEAF", "count": 1400.0, "record_size": 0.0, "fpi_size": 0.0, "combined_size": 0.0},
+	}
 	v := judgeHeapOnly(t, runs)
 	if v.code != 0 {
 		t.Fatalf("heap-only-judge exited %d, want 0:\n%s%s", v.code, v.out, v.refusal)
@@ -407,8 +410,9 @@ func TestTheHeapOnlyTablesGiveTheSeparateAppendPhase(t *testing.T) {
 		{"heap-only-head-1", "append", "0/70010000", "0/702A3E98", "200", "1", "0", "140.50 ms", "0.00 ms", "0", "0", "0.00", "0.00"},
 		{"heap-only-base-1", "append", "0/70010000", "0/70074D48", "200", "0", "0", "0.00 ms", "0.00 ms", "-", "-", "-", "-"},
 		{"heap-only-head-1", "0/70010000", "0/702A3E98", "200", "1.00", "1.00"},
-		{"`Heap/UPDATE`", "0", "-", "200", "200"},
-		{"`Heap2/PRUNE_VACUUM_SCAN`", "0", "-", "400", "400"},
+		{"append", "`Heap/UPDATE`", "0", "-", "200", "200"},
+		{"append", "`Heap2/PRUNE_VACUUM_SCAN`", "0", "-", "400", "400"},
+		{"create", "`Btree/INSERT_LEAF`", "-", "-", "1,400", "-"},
 	} {
 		v.row(t, cells...)
 	}

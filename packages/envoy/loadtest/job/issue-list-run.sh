@@ -67,8 +67,8 @@
 #                 its LSN range and operation count. Records, full-page images and bytes per
 #                 operation are raw and corrected by subtracting the quiet-window rate over the
 #                 kind's span. With pg_walinspect, a replication slot keeps the phase's WAL and
-#                 pg_get_wal_stats reads every span by resource manager, and the separate append
-#                 span by record type too. Neither grouping identifies the emitting process.
+#                 pg_get_wal_stats reads every span by resource manager and by record type.
+#                 Neither grouping identifies the emitting process.
 #                 A write not answered 2xx fails the run, naming its kind. From the snapshots, the step's
 #                 dispatch.log and the kinds phase it writes heap-only.json, one object: the run,
 #                 the side, the commits, the PostgreSQL version, the
@@ -85,7 +85,7 @@
 #                 on, the quiet window, and each kind's request, issues, writes, answers, span,
 #                 LSN range, WAL, resource-manager counts, and measured autovacuum and autoanalyze
 #                 counts and time of issues and of issue_last_event, read after its requests stop,
-#                 with the append's record types and its updates and HOT updates of issues per
+#                 with each phase's record types and the append's updates and HOT updates of issues per
 #                 append); and heap-only.md, the same as tables. It passes once both are in the
 #                 bucket; heap-only-judge, below, gives the check's verdict.
 #   v2-explain    R7's measurement, before c-v2-tenfold's run. load's setup at ISSUE_LIST_SIDE's
@@ -2199,8 +2199,8 @@ kinds_measure() {
   done
 }
 
-# A slot retains each phase's WAL until its resource-manager counts have been read. The append
-# phase also keeps the record-type breakdown; neither breakdown identifies the emitting process.
+# A slot retains each phase's WAL until its resource-manager and record-type counts have been read;
+# neither breakdown identifies the emitting process.
 kinds_wal_stats() {
   local dir=$1 phase from to typed
   $kinds_walinspect || return 0
@@ -2209,12 +2209,9 @@ kinds_wal_stats() {
       | "\([$r[] | select(.when == "before")][0].lsn) \([$r[] | select(.when == "after")][0].lsn)"' "$dir/readings.jsonl") || true
     [[ $from =~ ^[0-9A-F]+/[0-9A-F]+$ && $to =~ ^[0-9A-F]+/[0-9A-F]+$ ]] ||
       fail "the kinds phase's readings name no LSNs before and after its $phase (kinds/readings.jsonl): '$from' and '$to'"
-    typed=null::json
-    if [ "$phase" = append ]; then
-      typed="(select coalesce(json_agg(json_build_object('record_type', \"resource_manager/record_type\", 'count', count,
-          'record_size', record_size, 'fpi_size', fpi_size, 'combined_size', combined_size)
-          order by \"resource_manager/record_type\"), '[]'::json) from pg_get_wal_stats('$from', '$to', true))"
-    fi
+    typed="(select coalesce(json_agg(json_build_object('record_type', \"resource_manager/record_type\", 'count', count,
+        'record_size', record_size, 'fpi_size', fpi_size, 'combined_size', combined_size)
+        order by \"resource_manager/record_type\"), '[]'::json) from pg_get_wal_stats('$from', '$to', true))"
     stack_psql dispatch -c "select json_build_object('phase', '$phase', 'from_lsn', '$from', 'to_lsn', '$to',
         'by_record_type', $typed, 'rows', coalesce(json_agg(json_build_object(
         'resource_manager', \"resource_manager/record_type\", 'count', count, 'record_size', record_size,
@@ -2564,12 +2561,13 @@ heap_only_tables() {
     (.[] | .run as $run | .kinds.append | select(. != null)
       | "| \($run) | \(.from_lsn // "-") | \(.to_lsn // "-") | \(.writes | num) | \(.issues_updates_per_append | dec2) | \(.issues_hot_updates_per_append | dec2) |"),
     "",
-    "The separate append phase by record type over that LSN range, any background writes in it included (- without pg_walinspect):",
+    "Each phase of the kinds phase by record type over its LSN range, any background writes in it included (- for a run that read no record types of the phase):",
     "",
-    "| record type | \(map(.run) | join(" | ")) |",
-    "| --- |\(map(" --- |") | join(""))",
-    (. as $runs | [.[] | .kinds.append.by_record_type // [] | .[].record_type] | unique[] as $type
-      | "| `\($type)` | \([$runs[] | .kinds.append.by_record_type | if . == null then "-" else [.[] | select(.record_type == $type) | .count] | add // 0 | num end] | join(" | ")) |")'
+    "| phase | record type | \(map(.run) | join(" | ")) |",
+    "| --- | --- |\(map(" --- |") | join(""))",
+    (. as $runs | ("quiet", ($kinds | split(" ")[])) as $p
+      | [$runs[] | .kinds[$p].by_record_type // [] | .[].record_type] | unique[] as $type
+      | "| \($p) | `\($type)` | \([$runs[] | .kinds[$p].by_record_type | if . == null then "-" else [.[] | select(.record_type == $type) | .count] | add // 0 | num end] | join(" | ")) |")'
 }
 
 # heap_only_report: heap-only.json (heap_only_summary, with the kinds phase's kinds.json and the

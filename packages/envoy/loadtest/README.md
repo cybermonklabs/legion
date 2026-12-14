@@ -4473,8 +4473,7 @@ mode, which the script's header describes in full:
     A kind's records, full-page images and bytes for each operation are raw,
     and corrected: less the quiet window's rate over the kind's span, divided by its operations.
     With `pg_walinspect`, a physical replication slot keeps the phase's WAL,
-    and `pg_get_wal_stats` reads the records of the quiet window and of each kind by resource manager,
-    and of the separate append phase by record type too.
+    and `pg_get_wal_stats` reads the records of the quiet window and of each kind by resource manager and by record type.
     The autovacuum and autoanalyze counts and time of `issues` and of `issue_last_event` are read before each kind
     and after it, once its requests have stopped and the flush pause has passed.
     No resource manager or record type names the operation or the process that wrote a record:
@@ -4491,8 +4490,8 @@ mode, which the script's header describes in full:
   and its heap's, its indexes' and each index's size at both snapshots and each index's definition,
   and `kinds`, the kinds phase's object (`kinds.json`: the quiet gate, whether `pg_walinspect` read the phase,
   the tables it turned autovacuum off on, the quiet window, and each kind's request, issues, operations, answers, span, LSN range and WAL,
-  with the records by resource manager and the measured autovacuum and autoanalyze counts and time of `issues` and of `issue_last_event`,
-  and for the append phase its records by record type and the updates and HOT updates of `issues` per append in its range).
+  with the records by resource manager and by record type and the measured autovacuum and autoanalyze counts and time of `issues` and of `issue_last_event`,
+  and for the append phase the updates and HOT updates of `issues` per append in its range).
   It passes once both files are in the bucket; `heap-only-judge`, below, gives the check's verdict.
 - `v2-explain`, R7's measurement of the `/api/v2` list at ten times the data,
   before c-v2-tenfold's run, at the base or at the head (`ISSUE_LIST_SIDE`, as for `load`):
