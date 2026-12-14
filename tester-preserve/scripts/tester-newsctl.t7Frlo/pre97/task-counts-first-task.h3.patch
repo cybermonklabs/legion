@@ -1,0 +1,21 @@
+diff --git a/packages/daemon/internal/record/plan.go b/packages/daemon/internal/record/plan.go
+--- a/packages/daemon/internal/record/plan.go
++++ b/packages/daemon/internal/record/plan.go
+@@ -1528,7 +1528,7 @@
+ 	var counts ReturnCounts
+ 	var moves []byte
+ 	err = tx.QueryRow(ctx, `select pass, rounds, conflict_rounds, backward_moves, cap_told from plan_tasks
+-		where issue = $1 and generation = $2 and task = $3`, issue, int64(generation), task).
++		where issue = $1 and generation = $2 and task = least($3::text, (select min(p.task) from plan_tasks p where p.issue = $1 and p.generation = $2))`, issue, int64(generation), task).
+ 		Scan(&counts.Pass, &counts.Rounds, &counts.ConflictRounds, &moves, &counts.CapTold)
+ 	if errors.Is(err, pgx.ErrNoRows) {
+ 		return ReturnCounts{}, fmt.Errorf("%s: the plan holds no such task", describe)
+@@ -1576,7 +1576,7 @@
+ 		return fmt.Errorf("%s: %w", describe, err)
+ 	}
+ 	tag, err := tx.Exec(ctx, `update plan_tasks set pass = $4, rounds = $5, conflict_rounds = $6, backward_moves = $7, cap_told = $8
+-		where issue = $1 and generation = $2 and task = $3`,
++		where issue = $1 and generation = $2 and task = least($3::text, (select min(p.task) from plan_tasks p where p.issue = $1 and p.generation = $2))`,
+ 		issue, int64(generation), task, c.Pass, c.Rounds, c.ConflictRounds, moves, c.CapTold)
+ 	if err != nil {
+ 		return fmt.Errorf("%s: %w", describe, err)

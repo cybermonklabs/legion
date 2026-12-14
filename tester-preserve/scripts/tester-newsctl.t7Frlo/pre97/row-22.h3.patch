@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/store/release_cancel.go
++++ b/packages/daemon/internal/store/release_cancel.go
+@@ -704,7 +704,7 @@
+ 		return nil, nil
+ 	}
+ 	rows, err := tx.Query(ctx, `select token, tree, role, generation from claims where project = $1 and issue = $2
+-		and token = any($3) and state = 'suspended' and suspended_by = 'released' order by token`,
++		and token = any($3) and token = `+ownTokenSQL("project", "issue", "role")+` and state = 'suspended' and suspended_by = 'released' order by token`,
+ 		project, issue, suspended)
+ 	if err != nil {
+ 		return nil, err

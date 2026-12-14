@@ -1,0 +1,17 @@
+diff --git a/packages/daemon/internal/daemon/tasks_one_task_release_test.go b/packages/daemon/internal/daemon/tasks_one_task_release_test.go
+--- a/packages/daemon/internal/daemon/tasks_one_task_release_test.go
++++ b/packages/daemon/internal/daemon/tasks_one_task_release_test.go
+@@ -42,7 +42,12 @@
+ // which then names that branch.
+ func TestAnIssueThatRunsAtTheReleaseKeepsItsWorkingCopy(t *testing.T) {
+ 	t.Parallel()
+-	r := newLeftIssueRig(t, defaultStepsAtTesting)
++	r := seedLeftIssueRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), defaultStepsAtTesting)
++	// The control's wrong branch exists so adoption cannot mask the reviewer assertion.
++	r.hub(r.left.task, http.MethodPost, "/repos/"+liveRepo+"/git/refs", map[string]string{
++		"ref": "refs/heads/" + claim.TaskBranch(r.key, "default"), "sha": r.repo.Head(t, claim.IssueBranch(r.key)),
++	}, http.StatusCreated, nil)
++	r.boot()
+ 	tester, test := r.nextStep("the tester's step that " + r.key + " stood at")
+ 	if test.phase != string(phase.Testing) || test.place != 2 || tester.token != r.token(claim.RoleTester) {
+ 		t.Fatalf("the first step %s was given after the boot is %s step %d by %s, want its tester's step 2, which the release before left it at",

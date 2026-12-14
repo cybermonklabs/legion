@@ -1,0 +1,39 @@
+diff --git a/packages/daemon/internal/daemon/completion_rollback_live_test.go b/packages/daemon/internal/daemon/completion_rollback_live_test.go
+index 3d12a09e006..9176d1b3d8a 100644
+--- a/packages/daemon/internal/daemon/completion_rollback_live_test.go
++++ b/packages/daemon/internal/daemon/completion_rollback_live_test.go
+@@ -222,6 +222,20 @@ func proveCompletionRollbackTrace(t *testing.T, backend runtime.Backend, input *
+ 			r.testRecord = r.writeRecord(held.Session, "test")
+ 			r.rollbackRecord(claim.RoleTester, phase.Testing, "r-served-test-record")
+ 			r.rollbackReleaseCompletion(r.testerCall, claim.RoleTester, r.testRecord, phase.Reviewing, claim.RoleReviewer)
++			reviewerToken := r.token(claim.RoleReviewer)
++			// Native pacing precedes registration; a queued launch can outlast its registration bound.
++			if !testwait.Holds(testwait.Remaining(t), time.Second, func() bool {
++				select {
++				case <-r.twoTree.exited:
++					t.Fatalf("r-served-next-start: R exited before launching %s\n%s", reviewerToken, r.twoTree.logs.String())
++				default:
++				}
++				return slices.ContainsFunc(daemonMessages(t, r.twoTree.logs.String(), "supervise: launched"), func(line map[string]any) bool {
++					return line["claim"] == string(reviewerToken)
++				})
++			}) {
++				t.Fatalf("r-served-next-start: R never launched the reviewer its tester completion started\n%s", r.twoTree.logs.String())
++			}
+ 			r.heldTurn(claim.RoleReviewer, phase.Reviewing, r.reviewerCall)
+ 			r.rollbackDelivered(claim.RoleReviewer, phase.Reviewing)
+ 			reviewer := r.twoTree.pane(r.token(claim.RoleReviewer))
+diff --git a/scripts/e2e/docs/completion-rollback.md b/scripts/e2e/docs/completion-rollback.md
+index bd809214ba2..e36f003e0ea 100644
+--- a/scripts/e2e/docs/completion-rollback.md
++++ b/scripts/e2e/docs/completion-rollback.md
+@@ -155,6 +155,9 @@ Its real registration and native H-to-R stale-plugin relaunch are recorded separ
+ After the retained H implementation completes under R, the R tester takes its own testing task.
+ It writes its own Dispatch test handoff, reads its real R-served record and completes through the shipped R tool while that same R boot still serves it.
+ R must queue the reviewer start, and the actual R reviewer turn must confirm that delivery and reach the model endpoint.
++The proof waits for R's actual `supervise: launched` event for that reviewer before starting the existing registration wait.
++Native pacing may keep this launch queued longer than the registration wait; its queue wait uses the test binary's deadline with the existing cleanup margin, not a sleep until an estimated due time.
++The reviewer must still register on R's contract, confirm its queued task and reach the real model endpoint under that same R boot.
+ This trace never reapplies H; a tester that completes only after H returns cannot satisfy it.
+ 
+ ### Receipt identities

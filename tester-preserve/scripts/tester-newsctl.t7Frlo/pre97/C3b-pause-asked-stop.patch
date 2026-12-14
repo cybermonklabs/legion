@@ -1,0 +1,21 @@
+--- a/packages/daemon/internal/store/pause.go
++++ b/packages/daemon/internal/store/pause.go
+@@ -280,9 +280,17 @@
+ 	}
+ 	var asked []PauseStopClaim
+ 	for _, stop := range claims {
++		project, err := claim.ProjectToken(held.Project)
++		if err != nil {
++			return nil, err
++		}
++		own, err := claim.NewToken(project, stop.Issue, stop.Role)
++		if err != nil {
++			return nil, err
++		}
+ 		var stopped bool
+ 		if err := tx.QueryRow(ctx, `select exists (select 1 from project_pause_stops where pause_id = $1 and claim = $2)`,
+-			held.ID, string(stop.Claim)).Scan(&stopped); err != nil {
++			held.ID, string(own)).Scan(&stopped); err != nil {
+ 			return nil, fmt.Errorf("read pause %d's stop of %s: %w", held.ID, stop.Claim, err)
+ 		}
+ 		if stopped {

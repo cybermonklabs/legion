@@ -1,0 +1,215 @@
+# H a333d6299332533f9ccb6caeea5634ea771b8a4b -> f6c80a57a3deb08568dc38a98e2123e7a5db8865
+diff --git a/packages/daemon/internal/admit/owned_child_wait_test.go b/packages/daemon/internal/admit/owned_child_wait_test.go
+index ed64a873f80..dd0b056df3b 100644
+--- a/packages/daemon/internal/admit/owned_child_wait_test.go
++++ b/packages/daemon/internal/admit/owned_child_wait_test.go
+@@ -223,7 +223,7 @@ func owAdmitted(t *testing.T, rule record.SlotRule) (*pgxpool.Pool, *Admission,
+ // running at implementing on an agent of its own, the phase of a's held start among them: each
+ // starts once through the admission pass, the issue stands in implementing, where they put it, and
+ // holds the one slot the slot rule gives an issue there, counted once, while a's wait stands
+-// unchanged and a starts nothing (owAdmitted). Three subcases go on from there:
++// unchanged and a starts nothing (owAdmitted).
+ //
+ //   - sibling-completion: c's implementer completes c, a free task, as the completion route
+ //     applies a completion (the pull request open on c's branch at the completion's commit, then
+@@ -250,6 +250,77 @@ func TestAnUnrelatedTaskKeepsAdmissionWhileItsSiblingWaitsForChildren(t *testing
+ 			pool, admission, wait := owAdmitted(t, rule)
+ 			keeps := func(at phase.Phase) int { return owKept(t, pool, rule, at) }
+ 
++			t.Run("later-independent-task", func(t *testing.T) {
++				pool, admission, wait := owAdmitted(t, rule)
++				applyOwnersCall(t, pool, admission, "version-3", intake.PlanGiven{Issue: spParent, Generation: 1,
++					GivenBy: architectClaim(t, spParent), Plan: plan.Plan{ArtifactID: owArtifact, Version: 3,
++						Tasks: []plan.Task{
++							{ID: "a", Text: "Do a.", Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}},
++							{ID: "b", Text: "Do b.", Steps: []plan.Step{{Role: "implementer", Key: "b"}}},
++							{ID: "c", Text: "Do c.", Steps: []plan.Step{{Role: "implementer", Key: "c"}}},
++							{ID: "d", Text: "Do d.", Steps: []plan.Step{{Role: "implementer", Key: "d"}}},
++							{ID: "z", Text: "Do z.", Needs: []string{"a", "b", "c", "d"}, Steps: []plan.Step{{Role: "tester"}}},
++						}}})
++				owJoinsEnd(t, pool, admission, "d")
++
++				t.Run("running-place", func(t *testing.T) {
++					if d := owTask(t, pool, "d"); d.State != record.TaskRunning ||
++						d.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) ||
++						d.StepWait != record.StepWaitNone || d.StepWaitSince != nil {
++						t.Fatalf("task d of %s after its join = %+v, want it running at step 1 with no step wait", spParent, d)
++					}
++				})
++				t.Run("queued-starts", func(t *testing.T) {
++					if starts := owStarts(t, pool); starts["a"] != 0 || starts["b"] != 1 || starts["c"] != 1 || starts["d"] != 1 {
++						t.Fatalf("the implementer's starts of each task of %s after version 3 = %v, want a0/b1/c1/d1", spParent, starts)
++					}
++				})
++				var request record.SuperviseRequest
++				for _, start := range workerStartsOf(t, pool, spParent) {
++					if start.PlanTask == "d" {
++						request = start
++					}
++				}
++				t.Run("implementing-request", func(t *testing.T) {
++					if request.PlanTask != "d" || request.Role != claim.RoleImplementer ||
++						request.Phase != phase.Implementing || !request.NeedsSlot {
++						t.Fatalf("task d's start of %s = %+v, want its own implementer's implementing request marked NeedsSlot", spParent, request)
++					}
++				})
++				t.Run("owned-wait", func(t *testing.T) {
++					if got := issue(t, pool, spParent); !owSameWait(got.ChildrenWait, wait) {
++						t.Fatalf("%s after version 3 holds %+v, want a's unchanged owned wait: %+v", spParent, got.ChildrenWait, wait)
++					}
++					if a := owTask(t, pool, "a"); a.State != record.TaskRunning || a.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
++						t.Fatalf("task a of %s after version 3 = %+v, want it running at its held step 1", spParent, a)
++					}
++				})
++				t.Run("aggregate", func(t *testing.T) {
++					if got := issue(t, pool, spParent); got.Phase != phase.Implementing {
++						t.Fatalf("%s after version 3 = phase %s, want implementing, where b, c and d put it", spParent, got.Phase)
++					}
++				})
++				t.Run("slots", func(t *testing.T) {
++					if held, want := owSlots(t, pool), owKept(t, pool, rule, phase.Implementing); held != want {
++						t.Fatalf("the slots %s holds after version 3 under %q = %d, want %d, the rule's in implementing", spParent, rule.Name, held, want)
++					}
++				})
++				var startID int64
++				for _, start := range convergeStarts(t, pool, spParent) {
++					if start.role == request.Role && start.task == request.Task && start.entry == request.Entry {
++						startID = start.id
++					}
++				}
++				t.Run("start-due", func(t *testing.T) {
++					if startID == 0 || !keptDue(t, pool, spParent, startID) {
++						t.Fatalf("task d's implementing start row %d of %s is not due", startID, spParent)
++					}
++				})
++				t.Run("start-claimable", func(t *testing.T) {
++					keptClaimsStartOf(t, pool, startID, claim.RoleImplementer, phase.Implementing)
++				})
++			})
++
+ 			t.Run("sibling-completion", func(t *testing.T) {
+ 				// c's completion ends c, which the two subcases after this one stop and read on the
+ 				// pool they share, so this one goes on from the same state on a pool of its own.
+diff --git a/packages/daemon/internal/record/store.go b/packages/daemon/internal/record/store.go
+index 702f5b06f3b..c0c88b4232a 100644
+--- a/packages/daemon/internal/record/store.go
++++ b/packages/daemon/internal/record/store.go
+@@ -2144,13 +2144,8 @@ func ownOfTask(ctx context.Context, tx pgx.Tx, issue, task, readBy string) (*Pul
+ 	return &pr, nil
+ }
+ 
+-// ownOnBranch reads the own pull request of issue on branch, chosen by the ownPullRequest ranking
+-// among its rows in the issue's own repository (ownRepo), marked with readBy ("" loads settled
+-// heads), nil where that repository has none on branch: a row of another repository, linked or
+-// not, is no task's (ofTask), and a reader waiting for the issue's own pull request on that branch
+-// must not take it for one. The reads of a branch by its name
+-// (PullRequestOnBranch, PullRequestRowOnBranch) read it, and so do the start of a run and a write
+-// that names a run's pull request (insertRun, nameRunsPullRequest).
++// Linked rows can share a branch name with an own pull request, so repository ownership
++// must constrain the ranking.
+ func ownOnBranch(ctx context.Context, tx pgx.Tx, issue, branch, describe, readBy string) (*PullRequest, error) {
+ 	rows, err := tx.Query(ctx, "select "+pullRequestColumns+" from pull_requests where issue = $1 and branch = $2 order by number", issue, branch)
+ 	if err != nil {
+diff --git a/packages/daemon/internal/workflow/effects.go b/packages/daemon/internal/workflow/effects.go
+index b1e5f524234..0b26d325c2b 100644
+--- a/packages/daemon/internal/workflow/effects.go
++++ b/packages/daemon/internal/workflow/effects.go
+@@ -678,17 +678,9 @@ func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role c
+ // resume task each hand a role the work of a phase the issue already stands in, and the owed-entry
+ // sweep runs every minute, so none of them revives the architect.
+ //
+-// begun composes the start's task from where the work stands (standingPart), which start reads
+-// only for a worker it starts or an owner it tells: a phase that starts nobody is told no task, and
+-// done, which holds no place in the line of an issue's plan, has no standing to name. s is the
+-// scope of the started task as its caller read it, after any move of its task (moveTask), which the
+-// standing and the entry read in place of a read of their own: a transition reads its walk once.
+-// pull is a decision for this start, the caller's historical read, none named at a task's first
+-// start (firstStartPull), or none read. startPull keeps a decision and otherwise chooses the own
+-// pull request of the task's branch once. A first start is resolved at its actual start, after any
+-// wait and before its task is composed (resolvedFirst), so its text still names none. The given
+-// task's snapshot, start commit and new run's identity all use one decision, rather than a read of
+-// an ended run at the destination.
++// One selection must govern the given text, start commit and new run; an ended run at the
++// destination cannot select the restart's pull request. A deferred first start resolves after
++// its wait without adding an own-pull-request line to its text.
+ //
+ // It is the one place a phase worker's step starts, and an agent does one step at a time: where
+ // the step's agent does a step of another task, or a step of another task has waited for it since
+diff --git a/packages/daemon/internal/workflow/pullrequest.go b/packages/daemon/internal/workflow/pullrequest.go
+index 0badc05111d..803db5cf291 100644
+--- a/packages/daemon/internal/workflow/pullrequest.go
++++ b/packages/daemon/internal/workflow/pullrequest.go
+@@ -1762,22 +1762,10 @@ func leftMergingAt(issue record.Issue, lingers bool, pr *record.PullRequest, rep
+ 	return ""
+ }
+ 
+-// pullRequestMissing tells the architect that the issue's implementer completed and GitHub shows
+-// no open pull request on its branch (intake.PullRequestMissing, the daemon's per-issue read of
+-// GitHub): the issue waits in implementing for a pull request recorded open at the handoff commit
+-// (heldImplementationReady), and nothing else tells anybody it is missing - the implementer's
+-// completion was applied with GitHub unread, or the pull request it read was closed without
+-// merging since. The notice names the issue, the repository, the branch and the handoff commit,
+-// and the topic of the implementer to tell: the claim that works the implementer's step
+-// (taskWorkerOf, on its stored task's run). It says what to do. It tells
+-// nothing when the issue has left implementing, its implementer's handoff is another commit, or an
+-// open or merged pull request is recorded: the read asked GitHub before the record changed, or the
+-// merge told the architect (merged) and a completion moves the issue on it. A pull request
+-// recorded open at another head than the handoff commit is told where the workflow records it
+-// (tellPullRequestAtAnotherHead). The fact is of the task whose branch it names
+-// (issueOfPullRequest), read where that task stands (TaskScope.at), so a held task is told
+-// nothing; the pull request that lets it move is the one scopePullRequestRow reads: its applicable
+-// run's, else its task's own by TaskID, else the issue's merge pull request.
++// GitHub is read before this fact is applied, so the task or its handoff may have changed.
++// An applicable run's recorded pull request, including none, remains authoritative.
++// Only the absence of an applicable run permits the task-level lookup; the issue's merge
++// lookup is reserved for scopes without a task row.
+ func (e *Engine) pullRequestMissing(ctx context.Context, tx pgx.Tx, fact intake.PullRequestMissing) (intake.Result, error) {
+ 	s, ok, err := e.issueOfPullRequest(ctx, tx, record.PullRequest{Issue: fact.Issue, Repo: fact.Repo, Branch: fact.Branch})
+ 	if err != nil || !ok || s.at() != phase.Implementing {
+diff --git a/packages/daemon/internal/workflow/standing.go b/packages/daemon/internal/workflow/standing.go
+index abb6accfb45..52928877ef9 100644
+--- a/packages/daemon/internal/workflow/standing.go
++++ b/packages/daemon/internal/workflow/standing.go
+@@ -488,11 +488,8 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, rows
+ 	return at, nil
+ }
+ 
+-// taskPull keeps a pull request read for a task's text. decided marks a read that also chooses
+-// the pull request of a new run: the own pull request of its branch (startPull), or a handler's
+-// read of the task's open run (startPullFrom), which names that same own pull request.
+-// A historical read stays useful for judging and resuming its run, but cannot decide a new run.
+-// A task's first start names none in its text; its actual start resolves the row its run works.
++// A historical pull-request read can judge or resume its run, but cannot select a new run.
++// First starts omit the own-pull-request line without implying a known absence.
+ type taskPull struct {
+ 	row     *record.PullRequest
+ 	read    bool
+@@ -505,8 +502,6 @@ type taskPull struct {
+ 	first bool
+ }
+ 
+-// readPull is the pull request of a step's task as its caller read it, nil where the task has
+-// none (taskPull).
+ func readPull(row *record.PullRequest) taskPull { return taskPull{row: row, read: true} }
+ 
+ // decidedPull is one decision shared by a start's text, commit and recorded pull request.
+@@ -514,8 +509,6 @@ func decidedPull(row *record.PullRequest) taskPull {
+ 	return taskPull{row: row, read: true, decided: true}
+ }
+ 
+-// startPullFrom reuses a handler's read of the task's open run. Only open runs name today's
+-// own pull request of their branch; an ended run keeps its historical identity.
+ func startPullFrom(s TaskScope, row *record.PullRequest) taskPull {
+ 	if s.run != (record.StepRef{}) {
+ 		return decidedPull(row)
+@@ -523,9 +516,7 @@ func startPullFrom(s TaskScope, row *record.PullRequest) taskPull {
+ 	return taskPull{}
+ }
+ 
+-// startPull decides which pull request a new run works: the current own pull request of the
+-// scope's stored task, read by its TaskID (record.Store.PullRequestRowOfTask), independently of
+-// ended runs at its place. A branch that no one task holds gives no task a pull request.
++// A restart must select the task's current pull request, not inherit an ended run's selection.
+ func (e *Engine) startPull(ctx context.Context, tx pgx.Tx, s TaskScope, pull taskPull) (taskPull, error) {
+ 	if pull.decided || pull.first || pull.legacy {
+ 		return pull, nil

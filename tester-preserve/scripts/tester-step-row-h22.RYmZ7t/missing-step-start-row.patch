@@ -1,0 +1,24 @@
+--- a/packages/daemon/internal/workflow/steps.go
++++ b/packages/daemon/internal/workflow/steps.go
+@@ -355,6 +355,21 @@
+ 	if err != nil {
+ 		return err
+ 	}
++	// Negative control: the production start retains no row; fixture store writes are unchanged.
++	deleted, err := tx.Exec(ctx, `delete from step_starts
++		where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`,
++		run.Ref.Issue(), int64(run.Ref.Generation()), run.Ref.Task().String(), run.Ref.Kind(), run.Ref.Position(), run.Ref.Starts())
++	if err != nil {
++		return err
++	}
++	// Read-only observation of the exact run the production writer just returned.
++	var remaining int64
++	observed := tx.QueryRow(ctx, `select count(*) from step_starts
++		where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`,
++		run.Ref.Issue(), int64(run.Ref.Generation()), run.Ref.Task().String(), run.Ref.Kind(), run.Ref.Position(), run.Ref.Starts()).Scan(&remaining)
++	e.log.Info("H22_STEP_START_ROW_OBSERVATION", "issue", run.Ref.Issue(), "generation", run.Ref.Generation(),
++		"task", run.Ref.Task().String(), "kind", run.Ref.Kind(), "place", run.Ref.Position(), "starts", run.Ref.Starts(),
++		"claim", agent, "removed_rows", deleted.RowsAffected(), "remaining_rows", remaining, "read_error", observed)
+ 	s.run = run.Ref
+ 	if step.place.Kind == record.PlaceRetro {
+ 		if err := e.markRunStartedAtRetro(ctx, tx, issue, now); err != nil {

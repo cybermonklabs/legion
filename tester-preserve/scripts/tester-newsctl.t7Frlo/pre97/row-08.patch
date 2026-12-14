@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/workflow/engine.go
++++ b/packages/daemon/internal/workflow/engine.go
+@@ -4884,7 +4884,7 @@
+ 		return err
+ 	}
+ 	for _, target := range targets {
+-		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: op, Tree: issue.Tree, Role: target.role, Claim: target.token,
++		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: op, Tree: issue.Tree, Role: target.role,
+ 			Generation: issue.Generation, Reason: reason}); err != nil {
+ 			return err
+ 		}

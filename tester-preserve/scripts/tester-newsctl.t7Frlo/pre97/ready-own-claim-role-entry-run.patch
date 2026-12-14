@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/workflow/catch_up.go b/packages/daemon/internal/workflow/catch_up.go
+--- a/packages/daemon/internal/workflow/catch_up.go
++++ b/packages/daemon/internal/workflow/catch_up.go
+@@ -106,6 +106,9 @@
+ 		if !works {
+ 			return intake.Result{}, nil
+ 		}
++		if roleRun, found := record.RoleEntryRun(runs, issue.Key, fact.Role); found && roleRun.Claim != "" && roleRun.Claim != ready {
++			return intake.Result{}, nil
++		}
+ 		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, stored, fact, ready); err != nil {
+ 			return intake.Result{}, err
+ 		}

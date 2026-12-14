@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/daemon/outbox_task_copy_remove.go b/packages/daemon/internal/daemon/outbox_task_copy_remove.go
+index 22ce333..b6a85ed 100644
+--- a/packages/daemon/internal/daemon/outbox_task_copy_remove.go
++++ b/packages/daemon/internal/daemon/outbox_task_copy_remove.go
+@@ -76,7 +76,7 @@ func (r *outbox) removeTaskCopy(ctx context.Context, row record.OutboxRow, paylo
+ 		return wait.Errorf("the removal of task %s's working copy of %s waits for the stop of the step a stopped task ran, which is still queued", payload.Task, issue.Key)
+ 	}
+ 	for _, machine := range r.supervisor.supervised() {
+-		if machine.Published().Issue != issue.Key {
++		if p := machine.Published(); p.Issue != issue.Key || func() bool { named, _ := p.Token.NamedForRole(r.project, issue.Key, p.Role); return named != "" }() {
+ 			continue
+ 		}
+ 		held := machine.Claim()

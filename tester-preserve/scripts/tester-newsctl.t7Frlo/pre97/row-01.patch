@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/workflow/effects.go
++++ b/packages/daemon/internal/workflow/effects.go
+@@ -527,7 +527,7 @@
+ 		}
+ 		found = true
+ 		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "suspend", Tree: issue.Tree, Role: role,
+-			Claim: target.token, Generation: issue.Generation, Reason: reason}); err != nil {
++			Generation: issue.Generation, Reason: reason}); err != nil {
+ 			return err
+ 		}
+ 	}

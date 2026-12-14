@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/workflow/agent_wait_test.go b/packages/daemon/internal/workflow/agent_wait_test.go
+--- a/packages/daemon/internal/workflow/agent_wait_test.go
++++ b/packages/daemon/internal/workflow/agent_wait_test.go
+@@ -160,7 +160,7 @@
+ 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+ 	seedKeyed(t, pool, root.Key, root.Generation,
+ 		keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskWaiting},
+-		keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskWaiting},
++		keyedTask{id: "y", steps: []string{"implementer"}, state: record.TaskWaiting},
+ 		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
+ 
+ 	firstStep(t, pool, engine, root.Key)

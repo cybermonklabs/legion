@@ -1,0 +1,11 @@
+diff --git a/packages/daemon/internal/daemon/tasks_test.go b/packages/daemon/internal/daemon/tasks_test.go
+--- a/packages/daemon/internal/daemon/tasks_test.go
++++ b/packages/daemon/internal/daemon/tasks_test.go
+@@ -37,6 +37,7 @@
+ 	t.Parallel()
+ 	r := newTasksRig(t, false)
+ 	r.giveExamplePlan()
++	r.exec(`update plan_tasks set needs = '{}' where issue = $1 and task = 'c'`, r.key)
+ 	r.openGate(phase.Implementing)
+ 	r.afterStep = func(_ *stepClaimant, step taskStep) {
+ 		if step.task != "c" || step.phase != string(phase.Implementing) || step.place != 1 {

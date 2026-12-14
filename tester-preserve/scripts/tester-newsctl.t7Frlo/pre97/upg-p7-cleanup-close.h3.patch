@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/store/migrations/20261207052831_step_runs.up.sql
++++ b/packages/daemon/internal/store/migrations/20261207052831_step_runs.up.sql
+@@ -269,7 +269,7 @@
+ -- and writes a marked count-0 ended placeholder only where no real run remains.
+ --
+ -- begin;
+--- delete from outbox where kind in ('task_pull_requests_close', 'task_copy_remove');
++-- delete from outbox where kind = 'task_copy_remove';
+ -- do $$ begin
+ --   if exists (select 1 from information_schema.columns where table_schema = current_schema() and table_name = 'step_starts'
+ --       and column_name = 'role') then

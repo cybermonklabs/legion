@@ -1,0 +1,21 @@
+--- a/packages/daemon/internal/daemon/behind_entry_fence_live_test.go
++++ b/packages/daemon/internal/daemon/behind_entry_fence_live_test.go
+@@ -199,6 +199,18 @@
+ 	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
+ 	r.note("the implementer is registered and ready on the launch this boot made for the claim the fixture left mid-launch")
+ 	r.imp.startTurn("")
++	observeRows := func(when string) {
++		var testerRows int64
++		var rows string
++		err := r.st.Pool().QueryRow(context.Background(), `select count(*) filter (where claim = $2),
++			coalesce(jsonb_agg(jsonb_build_object('generation', generation, 'task', task, 'kind', kind,
++				'place', place, 'starts', starts, 'claim', claim, 'run', run)
++				order by task, kind, place, starts), '[]'::jsonb)::text
++			from step_starts where issue = $1`, r.key, string(r.token(claim.RoleTester))).Scan(&testerRows, &rows)
++		fmt.Printf("H22_COMMITTED_STEP_RUNS_%s issue=%s tester_rows=%d rows=%s read_error=%v\n", when, r.key, testerRows, rows, err)
++	}
++	observeRows("BEFORE_HANDOFF")
++	defer observeRows("AFTER_HANDOFF_RETURN")
+ 	if status, failure := r.imp.complete("implemented it", behindFenceFirstHead, "", r.imp.handoff("implement")); status != http.StatusOK {
+ 		t.Fatalf("the implementer's completion = %d %s %s, want 200", status, failure.Code, failure.Error)
+ 	}

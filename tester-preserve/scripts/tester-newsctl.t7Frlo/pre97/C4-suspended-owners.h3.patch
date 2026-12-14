@@ -1,0 +1,15 @@
+--- a/packages/daemon/internal/workflow/resume.go
++++ b/packages/daemon/internal/workflow/resume.go
+@@ -272,7 +272,11 @@
+ 	open := OpenStepsOf(issue)
+ 	var keys []record.RoleRunKey
+ 	for _, held := range claims {
+-		if slices.ContainsFunc(open, func(step record.RunningStep) bool { return step.Role == held.Role }) {
++		own, err := claim.NewToken(project, issue.Key, held.Role)
++		if err != nil {
++			return nil, err
++		}
++		if held.Token == own && slices.ContainsFunc(open, func(step record.RunningStep) bool { return step.Role == held.Role }) {
+ 			keys = append(keys, record.RunKey(held.Token, issue, held.Role))
+ 		}
+ 	}

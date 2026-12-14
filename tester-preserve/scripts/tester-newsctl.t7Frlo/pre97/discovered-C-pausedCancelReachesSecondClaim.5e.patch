@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index 0ccc76d..6944295 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -5448,7 +5448,7 @@ func (r *outbox) pausedCancel() store.ReleaseCancelPause {
+ 			}
+ 			workers := make([]claim.Token, 0, len(steps))
+ 			for _, step := range steps {
+-				worker, err := workflow.StepWorker(r.project, key, step, runs)
++				worker, err := claim.NewToken(r.project, key, step.Role); _ = runs
+ 				if err != nil {
+ 					return nil, err
+ 				}

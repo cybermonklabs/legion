@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/store/issue_suspend.go b/packages/daemon/internal/store/issue_suspend.go
+index 2e5ff17..8c56278 100644
+--- a/packages/daemon/internal/store/issue_suspend.go
++++ b/packages/daemon/internal/store/issue_suspend.go
+@@ -151,7 +151,7 @@ func issueStopFences(ctx context.Context, tx pgx.Tx, project, issue, tree, what
+ 		return false, wait.Errorf("issue %s %s waits for its role stop effects", issue, what)
+ 	}
+ 	var pending string
+-	err := tx.QueryRow(ctx, `select token || ':' || state from claims where project = $1 and issue = $2 and `+claimMayRun+`
++	err := tx.QueryRow(ctx, `select token || ':' || state from claims where project = $1 and issue = $2 and token = `+ownTokenSQL("$1", "$2", "role")+` and `+claimMayRun+`
+ 		order by token limit 1`, project, issue).Scan(&pending)
+ 	if err == nil {
+ 		return false, wait.Errorf("issue %s %s waits for stored claim %s", issue, what, pending)

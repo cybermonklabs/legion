@@ -1,0 +1,34 @@
+diff --git a/packages/daemon/internal/workflow/resume.go b/packages/daemon/internal/workflow/resume.go
+--- a/packages/daemon/internal/workflow/resume.go
++++ b/packages/daemon/internal/workflow/resume.go
+@@ -84,6 +84,30 @@
+ 	if err := e.correctStatuses(ctx, tx, owners.issues, owners.running, "boot"); err != nil {
+ 		return intake.Result{}, err
+ 	}
++	// Mutation (p9-one-task-release-2): restart a live pre-release one-task plan left past step 1 at its first step.
++	for _, issue := range owners.issues {
++		if _, running := owners.running[issue.Tree]; !running || issue.Hold != nil {
++			continue
++		}
++		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
++		if err != nil {
++			return intake.Result{}, err
++		}
++		if stored == nil || len(stored.Tasks) != 1 {
++			continue
++		}
++		task := stored.Tasks[0]
++		if task.Branch != "" || task.State != record.TaskRunning || task.Place.Kind != record.PlaceStep || task.Place.Position <= 1 {
++			continue
++		}
++		standing, ok := scopeOn(issue, stored, task.Task)
++		if !ok {
++			continue
++		}
++		if err := e.startAtFirstStep(ctx, tx, standing, "restart the task at the release"); err != nil {
++			return intake.Result{}, err
++		}
++	}
+ 	for _, owner := range owners.suspended {
+ 		issue, held, at := owner.scope.issue, owner.run.Claim, owner.scope.at()
+ 		if !held.SuspendedBy.ByRule() || !StartFor(owner.run, owner.root, issue.Generation, at) {

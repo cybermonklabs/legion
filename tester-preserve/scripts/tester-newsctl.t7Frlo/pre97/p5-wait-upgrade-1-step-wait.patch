@@ -1,0 +1,8 @@
+diff --git a/packages/daemon/internal/store/migrations/20261204000201_waited_starts.up.sql b/packages/daemon/internal/store/migrations/20261204000201_waited_starts.up.sql
+--- a/packages/daemon/internal/store/migrations/20261204000201_waited_starts.up.sql
++++ b/packages/daemon/internal/store/migrations/20261204000201_waited_starts.up.sql
+@@ -63,3 +63,4 @@
+   add column start_report text not null default '',
+   add column start_task text not null default '',
+   add column start_moved_back boolean not null default false;
++alter table plan_tasks alter column start_task drop default;

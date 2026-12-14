@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/admit/admit.go b/packages/daemon/internal/admit/admit.go
+index c1e6f75..dc79b0c 100644
+--- a/packages/daemon/internal/admit/admit.go
++++ b/packages/daemon/internal/admit/admit.go
+@@ -1168,7 +1168,7 @@ func (a *Admission) phaseWorkersOf(project string, issue, root record.Issue, run
+ 		if !found {
+ 			continue
+ 		}
+-		token, ours := run.ClaimOf(project)
++		token, err := claim.NewToken(project, issue.Key, run.Role); ours := err == nil
+ 		if !ours || slices.ContainsFunc(workers, func(worker phaseWorker) bool { return worker.token == token }) {
+ 			continue
+ 		}

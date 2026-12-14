@@ -1,0 +1,40 @@
+From be31bde991f6aa0fa6bdadfff1494d11d4a9fb36 Mon Sep 17 00:00:00 2001
+From: Legion Tester <legion-reviewer[bot]@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 16:45:00 +0000
+Subject: [PATCH] INFRA-4113 tester control v-key-messages-2-merge-forward at
+ dcd5cb50
+
+---
+ packages/daemon/internal/workflow/merge_forward.go | 13 ++++++++++++-
+ 1 file changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/packages/daemon/internal/workflow/merge_forward.go b/packages/daemon/internal/workflow/merge_forward.go
+index 735f1417cc5..30df44290cc 100644
+--- a/packages/daemon/internal/workflow/merge_forward.go
++++ b/packages/daemon/internal/workflow/merge_forward.go
+@@ -109,10 +109,21 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
+ 		steps[claim.RoleImplementer] = record.MergeForwardWithdrawn
+ 		recipients = append(recipients, roleRecipient{issue: issue.Key, role: claim.RoleImplementer, row: issue.Key, worker: told})
+ 	}
+-	addressed, err := e.addressRoles(ctx, tx, issue.Project, recipients, nil, runs)
++	projectToken, err := claim.ProjectToken(issue.Project)
+ 	if err != nil {
+ 		return err
+ 	}
++	addressed := make([]addressedRole, 0, len(recipients))
++	for _, recipient := range recipients {
++		tok := recipient.worker
++		if tok == "" {
++			tok, err = RoleWorker(projectToken, recipient.issue, recipient.role, runs)
++			if err != nil {
++				return err
++			}
++		}
++		addressed = append(addressed, addressedRole{token: tok, role: recipient.role, agent: recipient.agent, issue: recipient.row})
++	}
+ 	next := &record.MergeForward{Head: pr.HeadSHA, Base: pr.Base, Role: asker, Phase: at, Why: why, Checks: checks, AskedAt: e.now()}
+ 	if before := pr.MergeForward; before != nil {
+ 		next.Earlier = before.Earlier
+-- 
+2.47.3
+

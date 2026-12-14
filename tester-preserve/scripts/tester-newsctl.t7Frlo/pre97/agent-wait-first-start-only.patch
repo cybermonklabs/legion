@@ -1,0 +1,37 @@
+diff --git a/packages/daemon/internal/workflow/effects.go b/packages/daemon/internal/workflow/effects.go
+--- a/packages/daemon/internal/workflow/effects.go
++++ b/packages/daemon/internal/workflow/effects.go
+@@ -633,7 +633,10 @@
+ 		}
+ 		return e.tellOwnersAcceptance(ctx, tx, s, pull, func(at Standing) string { return startTaskOf(begun, s.issue, at) })
+ 	}
+-	waits, err := e.waitForAgent(ctx, tx, &s, role)
++	waits, err := false, error(nil)
++	if ctx.Value(firstStartOfTask{}) != nil {
++		waits, err = e.waitForAgent(ctx, tx, &s, role)
++	}
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -654,6 +657,9 @@
+ 	}
+ 	return e.started(ctx, tx, s, role, sent, entry, marks)
+ }
++
++// firstStartOfTask marks startReady for the first-start-only wait control.
++type firstStartOfTask struct{}
+ 
+ // waitForJoin queues the join of the needs of s's task, the task_branch row of the attempt its step
+ // waits for (record.TaskBranch, Walk.JoinAttempt), and keeps begun, what the start that waits would
+diff --git a/packages/daemon/internal/workflow/tasks.go b/packages/daemon/internal/workflow/tasks.go
+--- a/packages/daemon/internal/workflow/tasks.go
++++ b/packages/daemon/internal/workflow/tasks.go
+@@ -187,7 +187,7 @@
+ 		// one, and no report (firstStartPull), though its step's record still starts at the task's
+ 		// head; its reason names what a next change carries (startReason, changing), and is empty for
+ 		// every other start.
+-		if err := e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: from, StartReason: startReason, Readmission: readmission}, firstStartPull); err != nil {
++		if err := e.start(context.WithValue(ctx, firstStartOfTask{}, true), tx, s, role, record.WaitedStart{StepWaitFrom: from, StartReason: startReason, Readmission: readmission}, firstStartPull); err != nil {
+ 			return err
+ 		}
+ 		if err := e.queueMovedNews(ctx, tx, s.issue); err != nil {

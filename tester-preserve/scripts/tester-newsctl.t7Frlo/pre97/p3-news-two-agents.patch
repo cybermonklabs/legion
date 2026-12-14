@@ -1,0 +1,26 @@
+diff --git a/packages/daemon/internal/record/design_news_store.go b/packages/daemon/internal/record/design_news_store.go
+--- a/packages/daemon/internal/record/design_news_store.go
++++ b/packages/daemon/internal/record/design_news_store.go
+@@ -122,6 +122,8 @@ func (s *Postgres) BaselineTold(ctx context.Context, tx pgx.Tx, issue, root stri
+ // the credit becomes final. The entry writes no opening of its own: a record written from the gate
+ // owes none, at mark 0.
+ func (s *Postgres) BaselineAgentTold(ctx context.Context, tx pgx.Tx, issue string, agent ToldAgent, root string, at time.Time) error {
++	// Mutation (key-by-issue-and-audience): write the issue's one shared holder record (agent ""), as on the base.
++	agent = ToldAgent{}
+ 	var session string
+ 	err := tx.QueryRow(ctx, `select session from design_news_told where issue = $1 and audience = 'holder' and agent = $2 for update`,
+ 		issue, string(agent.Name)).Scan(&session)
+diff --git a/packages/daemon/internal/store/migrations/20261201070351_design_news_agents.up.sql b/packages/daemon/internal/store/migrations/20261201070351_design_news_agents.up.sql
+--- a/packages/daemon/internal/store/migrations/20261201070351_design_news_agents.up.sql
++++ b/packages/daemon/internal/store/migrations/20261201070351_design_news_agents.up.sql
+@@ -246,9 +246,7 @@ create index design_news_inherited_confirmation on design_news_inherited (claim_
+ -- (record.Postgres.BaselineAgentTold). The architect's audience holds the one row of agent "".
+ create function design_news_recipient(told_issue text, told_audience text, told_agent text)
+   returns text language sql stable as $$
+-  select case when told_audience = 'holder' and told_agent <> '' and not exists (select 1 from design_news_told told
+-      where told.issue = told_issue and told.audience = told_audience and told.agent = told_agent)
+-    then '' else told_agent end
++  select case when told_audience = 'holder' then '' else told_agent end
+ $$;
+ 
+ -- design_news_folded is 20261119203047's one write of a final credit into a told row, on the record

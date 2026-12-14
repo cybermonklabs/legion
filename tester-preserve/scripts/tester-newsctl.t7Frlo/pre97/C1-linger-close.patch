@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/workflow/linger.go
++++ b/packages/daemon/internal/workflow/linger.go
+@@ -901,7 +901,7 @@
+ 			return err
+ 		}
+ 		for _, target := range targets {
+-			closeRow := record.SuperviseRequest{Op: "tree_close", Tree: member.Tree, Role: target.role, Claim: target.token,
++			closeRow := record.SuperviseRequest{Op: "tree_close", Tree: member.Tree, Role: target.role,
+ 				Generation: member.Generation, Linger: root.Generation}
+ 			if err := e.enqueue(ctx, tx, member.Key, closeRow); err != nil {
+ 				return err

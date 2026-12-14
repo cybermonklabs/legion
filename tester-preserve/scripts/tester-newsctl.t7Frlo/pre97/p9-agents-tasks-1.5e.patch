@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/daemon/tasks_keyed_agents_test.go b/packages/daemon/internal/daemon/tasks_keyed_agents_test.go
+--- a/packages/daemon/internal/daemon/tasks_keyed_agents_test.go
++++ b/packages/daemon/internal/daemon/tasks_keyed_agents_test.go
+@@ -31,7 +31,8 @@
+ // head does not carry, so the plan holds none (the check's words).
+ var keyedAgentsPlan = tasksPlan{order: []string{"c", "d", "a", "x", "y", "e"},
+ 	needs: map[string][]string{"c": nil, "d": {"c"}, "a": nil, "x": nil, "y": nil, "e": {"a", "d", "x", "y"}},
+-	steps: map[string]string{"c": "implementer:cd reviewer:r", "d": "implementer:cd reviewer:r", "a": "implementer reviewer",
++	// Mutation (p9-agents-tasks-1 / v-agents-tasks): take the key off the implementer of d.
++	steps: map[string]string{"c": "implementer:cd reviewer:r", "d": "implementer reviewer:r", "a": "implementer reviewer",
+ 		"x": "implementer:k", "y": "implementer:k", "e": "reviewer"}}
+ 
+ // Check p9-agents-tasks (v-agents-tasks). The plan runs, the first review of a requesting changes,

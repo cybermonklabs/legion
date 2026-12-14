@@ -1,0 +1,10 @@
+--- a/packages/daemon/internal/workflow/awaiting_children.go
++++ b/packages/daemon/internal/workflow/awaiting_children.go
+@@ -696,6 +696,7 @@
+ 					return false, err
+ 				}
+ 			}
++			named = "" // the control: the retire_task row names the role's own token
+ 			hold.Cause, hold.Ended, hold.EndedClaim = fmt.Sprintf("the admission pass stopped the %s's %s phase", role, stands), role, worker
+ 			if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "retire_task", Tree: issue.Tree, Role: role, Claim: named,
+ 				Generation: issue.Generation, Phase: stands, Entry: entry.Entry.Entry}); err != nil {

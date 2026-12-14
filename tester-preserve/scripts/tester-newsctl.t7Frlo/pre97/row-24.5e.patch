@@ -1,0 +1,12 @@
+--- a/packages/daemon/internal/store/release_cancel.go
++++ b/packages/daemon/internal/store/release_cancel.go
+@@ -579,7 +579,8 @@
+ func unrecordedStops(ctx context.Context, tx pgx.Tx, issue string, first, last int64, suspended []string) ([]string, error) {
+ 	rows, err := tx.Query(ctx, `select distinct t.token from outbox o
+ 		cross join lateral (select o.payload->>'claim' as token where coalesce(o.payload->>'claim', '') <> ''
+-			union all select `+ownTokenSQL(`lower(split_part(o.issue, '-', 1))`, "o.issue", `coalesce(o.payload->>'role', '')`)+` where coalesce(o.payload->>'claim', '') = '') t
++			union all select c.token from claims c where c.project = lower(split_part(o.issue, '-', 1)) and c.issue = o.issue
++				and c.role = coalesce(o.payload->>'role', '') and coalesce(o.payload->>'claim', '') = '') t
+ 		where o.issue = $1 and o.id between $2 and $3 and o.kind = 'supervise' and o.payload->>'op' = 'release'
+ 			and not (t.token = any(coalesce($4::text[], '{}')))
+ 		order by 1`, issue, first, last, suspended)

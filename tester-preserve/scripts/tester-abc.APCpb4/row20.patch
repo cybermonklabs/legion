@@ -1,0 +1,15 @@
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -3989,6 +3989,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
+ 	if err != nil {
+ 		return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
+ 	}
++	// The control: the executor reads a release row's claim as its role's own token.
++	if payload.Op == "release" {
++		if token, err = claim.NewToken(r.project, row.Issue, payload.Role); err != nil {
++			return err
++		}
++	}
+ 	if err := r.waitForMarkedMergerStart(ctx, row, issue, payload, token); err != nil {
+ 		return err
+ 	}

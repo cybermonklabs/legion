@@ -1,0 +1,12 @@
+--- a/packages/daemon/internal/workflow/review.go
++++ b/packages/daemon/internal/workflow/review.go
+@@ -2192,6 +2192,9 @@
+ 			}
+ 			continue
+ 		}
++		if own, err := claim.NewToken(project, issue.Key, role); err == nil {
++			token = own // the control: each step's worker is read as its role's own token
++		}
+ 		if slices.ContainsFunc(agents, func(to capAgent) bool { return to.token == token }) {
+ 			continue
+ 		}

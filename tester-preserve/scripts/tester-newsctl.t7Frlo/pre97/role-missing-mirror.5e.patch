@@ -1,0 +1,9 @@
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20261203183106_issue_role_holders_by_session.up.sql b/packages/envoy/internal/dispatch/store/migrations/20261203183106_issue_role_holders_by_session.up.sql
+--- a/packages/envoy/internal/dispatch/store/migrations/20261203183106_issue_role_holders_by_session.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261203183106_issue_role_holders_by_session.up.sql
+@@ -103,5 +103,3 @@
+   end if;
+   return new;
+ end $$;
+-create trigger role_holders_mirror after insert or update or delete on issue_role_holders
+-  for each row execute function role_holders_mirror();

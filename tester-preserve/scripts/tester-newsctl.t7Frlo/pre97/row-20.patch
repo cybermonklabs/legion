@@ -1,0 +1,15 @@
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -3607,6 +3607,12 @@
+ 	if err != nil {
+ 		return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
+ 	}
++	// The control: the executor reads a release row's claim as its role's own token.
++	if payload.Op == "release" {
++		if token, err = claim.NewToken(r.project, row.Issue, payload.Role); err != nil {
++			return err
++		}
++	}
+ 	// A close row of the issue's own tree runs through that tree's cleanup reservation. A suspend
+ 	// or tree close of a tree the issue has since left runs through stopInLeftTree; the checks below
+ 	// decide every other row.

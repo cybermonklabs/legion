@@ -1,0 +1,15 @@
+diff --git a/packages/daemon/internal/workflow/awaiting_children.go b/packages/daemon/internal/workflow/awaiting_children.go
+index 8331b29..3ac9252 100644
+--- a/packages/daemon/internal/workflow/awaiting_children.go
++++ b/packages/daemon/internal/workflow/awaiting_children.go
+@@ -313,9 +313,7 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, s TaskScope, from
+ 		return err
+ 	}
+ 	ended := record.PhaseEnded{Role: hold.Ended, Claim: named, From: from, To: phase.AwaitingChildren, Reason: reason, MergeForward: dropped}
+-	if oneAgent {
+-		ended.MergeForward = nil
+-	}
++	_ = oneAgent
+ 	return e.enqueue(ctx, tx, issue.Key, ended)
+ }
+ 

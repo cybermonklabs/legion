@@ -1,0 +1,19 @@
+diff --git a/packages/daemon/internal/workflow/plan_stop.go b/packages/daemon/internal/workflow/plan_stop.go
+--- a/packages/daemon/internal/workflow/plan_stop.go
++++ b/packages/daemon/internal/workflow/plan_stop.go
+@@ -83,6 +83,15 @@
+ 	if err := e.store.StopTask(ctx, tx, s.taskID, why); err != nil {
+ 		return nil, err
+ 	}
++	if s.plan != nil {
++		for _, other := range s.plan.Tasks {
++			if other.Task != s.walk.Task && other.State == record.TaskRunning {
++				if err := e.store.StopTask(ctx, tx, other.ID, why); err != nil {
++					return nil, err
++				}
++			}
++		}
++	}
+ 	// Where the issue stood before the stop, which holdBegan reads: the copy the one writer last
+ 	// wrote (putStanding), read again, since a write of this fact can have moved it.
+ 	stood, err := e.store.Issue(ctx, tx, s.issue.Key)

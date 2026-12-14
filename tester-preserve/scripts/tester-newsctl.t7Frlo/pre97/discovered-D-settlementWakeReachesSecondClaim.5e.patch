@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/workflow/wake.go b/packages/daemon/internal/workflow/wake.go
+index ac51c7b..800385a 100644
+--- a/packages/daemon/internal/workflow/wake.go
++++ b/packages/daemon/internal/workflow/wake.go
+@@ -657,7 +657,7 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
+ 				if !ok {
+ 					return nil, fmt.Errorf("read the settlement worker of task %s of %s: the plan holds no such task", task, issue.Key)
+ 				}
+-				worker, err = mergeForwardAskedWorker(s, role, runs)
++				worker, err = claim.NewToken(project, s.issue.Key, role)
+ 			}
+ 			if err != nil {
+ 				return nil, err

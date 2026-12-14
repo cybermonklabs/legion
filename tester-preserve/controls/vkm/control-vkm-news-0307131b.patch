@@ -1,0 +1,27 @@
+From bc0b251b099cac1ca970dae8fcc87d2685e130fc Mon Sep 17 00:00:00 2001
+From: Legion Tester <legion-reviewer[bot]@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 20:25:51 +0000
+Subject: [PATCH] test(daemon): negative control drops the keyed news recipient
+
+Omp-Session: 01a23460-fa37-74b2-be29-41a29de49db3
+Legion-Role: tester
+---
+ packages/daemon/internal/daemon/design_news.go | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/packages/daemon/internal/daemon/design_news.go b/packages/daemon/internal/daemon/design_news.go
+index fcfb77714a3..3707d59bff7 100644
+--- a/packages/daemon/internal/daemon/design_news.go
++++ b/packages/daemon/internal/daemon/design_news.go
+@@ -561,7 +561,7 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
+ 			if err != nil {
+ 				return err
+ 			}
+-			request.Claim = named
++			_ = named
+ 			queue, err := workflow.StartRow(ctx, tx, r.records, start.Issue.Key, request, now)
+ 			if err != nil {
+ 				return err
+-- 
+2.47.3
+

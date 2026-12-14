@@ -1,0 +1,15 @@
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -4699,7 +4699,11 @@
+ func (r *outbox) stopElsewhere(ctx context.Context, issue record.Issue) error {
+ 	var running []string
+ 	var left []string
+-	for _, machine := range r.claimsOfIssue(issue.Key) {
++	// The control: the issue's claims are read by the role's own token alone.
++	for _, machine := range r.claimsOfIssueWhere(issue.Key, func(held supervise.Claim) bool {
++		own, err := claim.NewToken(r.project, issue.Key, held.Role)
++		return err == nil && held.Token == own
++	}) {
+ 		tree := machine.View().Claim.Tree
+ 		if tree == issue.Tree {
+ 			continue

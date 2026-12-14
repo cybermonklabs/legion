@@ -1,0 +1,10 @@
+--- a/packages/daemon/internal/workflow/check.go
++++ b/packages/daemon/internal/workflow/check.go
+@@ -989,6 +989,7 @@
+ 			if err != nil {
+ 				return err
+ 			}
++			named = "" // the control: the check's issue_close names the role's own token
+ 			if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "issue_close", Tree: issue.Tree, Role: check.Role, Claim: named,
+ 				Generation: issue.Generation, Reason: fmt.Sprintf("%s's production check closed as %s", issue.Key, outcome)}); err != nil {
+ 				return err

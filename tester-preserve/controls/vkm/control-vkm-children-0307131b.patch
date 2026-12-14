@@ -1,0 +1,30 @@
+From d9e2f87ad7de84a60cd897a7f35740c08d5e3e45 Mon Sep 17 00:00:00 2001
+From: Legion Tester <legion-reviewer[bot]@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 20:26:08 +0000
+Subject: [PATCH] test(workflow): negative control keeps merge hold on the
+ asked agent
+
+Omp-Session: 01a23460-fa37-74b2-be29-41a29de49db3
+Legion-Role: tester
+---
+ packages/daemon/internal/workflow/awaiting_children.go | 4 +---
+ 1 file changed, 1 insertion(+), 3 deletions(-)
+
+diff --git a/packages/daemon/internal/workflow/awaiting_children.go b/packages/daemon/internal/workflow/awaiting_children.go
+index 790074f8440..dfc12271115 100644
+--- a/packages/daemon/internal/workflow/awaiting_children.go
++++ b/packages/daemon/internal/workflow/awaiting_children.go
+@@ -321,9 +321,7 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, s TaskScope, from
+ 		return err
+ 	}
+ 	ended := record.PhaseEnded{Role: hold.Ended, Claim: named, From: from, To: phase.AwaitingChildren, Reason: reason, MergeForward: dropped}
+-	if oneAgent {
+-		ended.MergeForward = nil
+-	}
++	_ = oneAgent
+ 	return e.enqueue(ctx, tx, issue.Key, ended)
+ }
+ 
+-- 
+2.47.3
+

@@ -1,0 +1,15 @@
+--- a/packages/daemon/internal/record/outbox.go
++++ b/packages/daemon/internal/record/outbox.go
+@@ -3872,12 +3872,6 @@
+ 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+ 		}
+ 		payload = value
+-	case OutboxKindTaskCopyRemove:
+-		value := TaskCopyRemove{}
+-		if err := decoder.Decode(&value); err != nil {
+-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+-		}
+-		payload = value
+ 	case OutboxKindCheckWake:
+ 		value := CheckWakeDue{}
+ 		if err := decoder.Decode(&value); err != nil {

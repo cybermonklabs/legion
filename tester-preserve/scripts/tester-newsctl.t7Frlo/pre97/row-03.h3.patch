@@ -1,0 +1,17 @@
+--- a/packages/daemon/internal/workflow/awaiting_children.go
++++ b/packages/daemon/internal/workflow/awaiting_children.go
+@@ -740,6 +740,14 @@
+ 	if !recordsSteps(issue) {
+ 		return nil, nil
+ 	}
++	project, err := claim.ProjectToken(issue.Project)
++	if err != nil {
++		return nil, err
++	}
++	// The control: the held start is read by the role's own token, not by the step's worker.
++	if worker, err = claim.NewToken(project, issue.Key, role); err != nil {
++		return nil, err
++	}
+ 	run, err := e.store.RoleRun(ctx, tx, worker, issue, role)
+ 	if err != nil {
+ 		return nil, err

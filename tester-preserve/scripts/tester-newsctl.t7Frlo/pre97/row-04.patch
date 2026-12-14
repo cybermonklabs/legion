@@ -1,0 +1,10 @@
+--- a/packages/daemon/internal/workflow/plan_stop.go
++++ b/packages/daemon/internal/workflow/plan_stop.go
+@@ -127,6 +127,7 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	named = "" // the control: the step_stop row names the role's own token
+ 	return nil, e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "step_stop", Tree: issue.Tree, Role: role, Claim: named,
+ 		Generation: issue.Generation, Reason: said})
+ }

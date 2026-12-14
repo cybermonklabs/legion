@@ -1,0 +1,11 @@
+diff --git a/packages/daemon/internal/store/migrations/20261204000201_waited_starts.up.sql b/packages/daemon/internal/store/migrations/20261204000201_waited_starts.up.sql
+--- a/packages/daemon/internal/store/migrations/20261204000201_waited_starts.up.sql
++++ b/packages/daemon/internal/store/migrations/20261204000201_waited_starts.up.sql
+@@ -56,7 +56,6 @@
+ -- begin;
+ -- alter table if exists plan_tasks drop column if exists step_wait_from, drop column if exists start_report,
+ --   drop column if exists start_task, drop column if exists start_moved_back;
+--- delete from schema_version where version = 20261204000201;
+ -- commit;
+ alter table plan_tasks
+   add column step_wait_from text not null default '',

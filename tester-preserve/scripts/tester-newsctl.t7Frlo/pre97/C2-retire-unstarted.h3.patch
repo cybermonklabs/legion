@@ -1,0 +1,14 @@
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -4577,7 +4577,10 @@
+ // (record.OpenRetroOfIssue, RunRetro.Agent), which the retro's own start brings back. left is
+ // whether the issue was read and stands no longer; an issue with no such claim is not read.
+ func (r *outbox) retireUnstartedOfLeftIssue(ctx context.Context, row record.OutboxRow, issue string) (left bool, err error) {
+-	unstarted := r.claimsOfIssueWhere(issue, supervise.Claim.Unstarted)
++	unstarted := r.claimsOfIssueWhere(issue, func(held supervise.Claim) bool {
++		own, err := claim.NewToken(r.project, issue, held.Role)
++		return err == nil && held.Token == own && held.Unstarted()
++	})
+ 	if len(unstarted) == 0 {
+ 		return false, nil
+ 	}

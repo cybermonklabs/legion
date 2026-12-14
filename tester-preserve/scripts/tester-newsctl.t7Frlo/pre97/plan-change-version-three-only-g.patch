@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/workflow/plan_change_tasks_test.go b/packages/daemon/internal/workflow/plan_change_tasks_test.go
+--- a/packages/daemon/internal/workflow/plan_change_tasks_test.go
++++ b/packages/daemon/internal/workflow/plan_change_tasks_test.go
+@@ -284,7 +284,7 @@
+ 	}
+ 
+ 	result := apply("version-3", laterVersion(t, root.Key, root.Generation, 3,
+-		keyed(t, "a", "", []string{"implementer:a", "tester:at"}), fBlock, gChanged, zBlock))
++		aBlock, fBlock, keyed(t, "g", "", []string{"implementer:g"}, "a"), zBlock))
+ 
+ 	if want := intake.PlanRefused([]plan.Refusal{plan.RunningTaskChanged("a")}); !reflect.DeepEqual(result.Refusal, want) {
+ 		t.Fatalf("version 3, which changes the steps of the running a, = %+v, want refused with the one reason of a, %+v", result.Refusal, want)

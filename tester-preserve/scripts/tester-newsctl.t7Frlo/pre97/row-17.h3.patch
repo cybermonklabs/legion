@@ -1,0 +1,10 @@
+--- a/packages/daemon/internal/pause/pause.go
++++ b/packages/daemon/internal/pause/pause.go
+@@ -521,6 +521,7 @@
+ 	if err != nil {
+ 		return store.PauseRow{}, fmt.Errorf("the claim %s a pause of %s stops: %w", stop.Claim, pause.Project, err)
+ 	}
++	named = "" // the control: the pause_stop row names the role's own token
+ 	request := record.SuperviseRequest{Op: "pause_stop", Tree: stop.Tree, Role: stop.Role, Claim: named,
+ 		Generation: stop.Generation, Pause: pause.ID,
+ 		Reason: fmt.Sprintf("project %s is paused (pause %d): %s", pause.Project, pause.ID, pause.Reason)}

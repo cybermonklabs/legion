@@ -1,0 +1,10 @@
+--- a/packages/daemon/internal/daemon/idle.go
++++ b/packages/daemon/internal/daemon/idle.go
+@@ -1093,6 +1093,7 @@
+ 		if err != nil {
+ 			return store.IdleReleaseMark{}, fmt.Errorf("name the claim %s's close suspends for its %s: %w", view.Issue, c.Role, err)
+ 		}
++		named = "" // the control: the close's suspend row names the role's own token
+ 		if err := rows.add(record.SuperviseRequest{Op: "suspend", Tree: view.Tree, Role: c.Role, Claim: named,
+ 			Generation: view.Generation, Reason: reason, TurnStart: fence}, false); err != nil {
+ 			return store.IdleReleaseMark{}, err

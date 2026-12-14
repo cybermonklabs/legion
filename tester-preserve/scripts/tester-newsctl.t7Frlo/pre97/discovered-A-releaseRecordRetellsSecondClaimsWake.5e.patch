@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/store/release_records.go b/packages/daemon/internal/store/release_records.go
+index aeaf3f5..b02390b 100644
+--- a/packages/daemon/internal/store/release_records.go
++++ b/packages/daemon/internal/store/release_records.go
+@@ -431,7 +431,7 @@ func retellWakesUnderRelease(ctx context.Context, tx pgx.Tx, issue string, claim
+ 		return nil
+ 	}
+ 	return retellStarts(ctx, tx, issue, retell, `where outbox.issue = $1 and outbox.id > $2 and `+wakeStartRow+`
+-		and `+startNamesClaimIn("$3::text[]"), issue, last, claims)
++		and coalesce(outbox.payload->>'claim', '') = '' and `+string(startOwnTokenSQL)+` = any($3::text[])`, issue, last, claims)
+ }
+ 
+ // retellStarts rewrites, through tx, the task of each start of issue's wakes that it reads, for

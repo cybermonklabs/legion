@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/record/store.go b/packages/daemon/internal/record/store.go
+--- a/packages/daemon/internal/record/store.go
++++ b/packages/daemon/internal/record/store.go
+@@ -3085,7 +3085,7 @@
+ 			coalesce(d.queued_at, h.handshake_queued_at), h.starting_since, s.queued_at, r.at, d.claim_token is not null, h.stopped
+ 		from held h left join pending_task_deliveries d on d.claim_token = h.token
+ 		left join starts s on s.token = h.token
+-		left join pod_resumes r on r.project = $1 and r.issue = h.issue and r.claim = h.token
++		left join pod_resumes r on r.project = $1 and r.issue = h.issue and r.claim = 'legion-' || $1 || '-' || lower(h.issue) || '-' || h.role
+ 			and r.first_turn_at is null and r.closed_at is null and not r.stuck
+ 		union all
+ 		select '', s.issue, s.role, '', '', '', null, null, null, null, s.queued_at, null, false, null

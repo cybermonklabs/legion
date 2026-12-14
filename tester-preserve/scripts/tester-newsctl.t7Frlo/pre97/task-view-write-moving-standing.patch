@@ -1,0 +1,11 @@
+diff --git a/packages/daemon/internal/workflow/scope.go b/packages/daemon/internal/workflow/scope.go
+--- a/packages/daemon/internal/workflow/scope.go
++++ b/packages/daemon/internal/workflow/scope.go
+@@ -933,6 +933,7 @@
+ // standing before the write (arrive) reads it once and hands it here, so the write reads the plan
+ // no second time.
+ func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at phase.Phase, hold *record.Hold, stored *record.StoredPlan) (record.Issue, error) {
++	at, hold = s.standing()
+ 	issue := s.issue
+ 	if at != s.issue.Phase {
+ 		if status := PhaseStatus(at); status != "" && status != issue.Status {

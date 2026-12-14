@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/workflow/engine.go b/packages/daemon/internal/workflow/engine.go
+--- a/packages/daemon/internal/workflow/engine.go
++++ b/packages/daemon/internal/workflow/engine.go
+@@ -4306,7 +4306,7 @@
+ 	// is the first: the task that merges is the last task of its plan to be done. A merge already
+ 	// made enters merging, never done, so the move that takes it (startMove, closeMerged) is the end
+ 	// of its move.
+-	if written.Phase == phase.Done {
++	if w.State.StepsPassed() {
+ 		return e.leave(ctx, tx, written, "done", "Legion (at its merge)")
+ 	}
+ 	if w.State.StepsPassed() {

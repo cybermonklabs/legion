@@ -1,0 +1,12 @@
+--- a/packages/daemon/internal/workflow/check.go
++++ b/packages/daemon/internal/workflow/check.go
+@@ -1082,7 +1082,8 @@
+ 	if err != nil {
+ 		return err
+ 	}
+-	return e.enqueue(ctx, tx, check.Issue, record.SuperviseRequest{Op: "retire_look", Tree: check.Tree, Role: check.Role, Claim: named,
++	_ = named // the control: the one enqueue names the role's own token on every retire_look row
++	return e.enqueue(ctx, tx, check.Issue, record.SuperviseRequest{Op: "retire_look", Tree: check.Tree, Role: check.Role,
+ 		CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt, Reported: reported})
+ }
+ 

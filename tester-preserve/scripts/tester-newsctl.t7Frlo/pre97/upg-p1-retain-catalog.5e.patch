@@ -1,0 +1,9 @@
+--- a/packages/daemon/internal/store/migrations/20261207062440_drop_outbox_kinds.up.sql
++++ b/packages/daemon/internal/store/migrations/20261207062440_drop_outbox_kinds.up.sql
+@@ -60,5 +60,4 @@
+ -- alter table outbox add constraint outbox_kind_fkey foreign key (kind) references outbox_kinds (kind);
+ -- delete from schema_version where version = 20261207062440;
+ -- commit;
+-alter table outbox drop constraint outbox_kind_fkey;
+-drop table outbox_kinds;
++select 1;

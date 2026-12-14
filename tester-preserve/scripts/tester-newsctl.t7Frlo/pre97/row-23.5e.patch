@@ -1,0 +1,17 @@
+--- a/packages/daemon/internal/store/wake_take.go
++++ b/packages/daemon/internal/store/wake_take.go
+@@ -465,8 +465,13 @@
+ 			return false, err
+ 		}
+ 	}
++	// The control: the wake records its resume under the role's own token.
++	own, err := claim.NewToken(p.project, issue, role)
++	if err != nil {
++		return false, err
++	}
+ 	_, taken, err := RecordPodWakeTx(ctx, tx, PodResume{Release: release, Project: p.project, Issue: issue,
+-		Role: string(role), Claim: string(token), Kind: kind, At: at, Pause: pause})
++		Role: string(role), Claim: string(own), Kind: kind, At: at, Pause: pause})
+ 	if err != nil || !taken {
+ 		return false, err
+ 	}

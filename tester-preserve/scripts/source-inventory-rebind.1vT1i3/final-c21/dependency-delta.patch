@@ -1,0 +1,1551 @@
+diff --git a/.github/scripts/BUILD.bazel b/.github/scripts/BUILD.bazel
+index 228de06fa29..e4a8f9e50d2 100644
+--- a/.github/scripts/BUILD.bazel
++++ b/.github/scripts/BUILD.bazel
+@@ -30,7 +30,6 @@ _WORKFLOW_CHECK_MODULES = [
+     "postgres_service_steps.py",
+     "workflow_paths.py",
+     "//:github_workflows",
+-    "//bazel:cache-fill.sh",
+     "//bazel:bazel_patterns.py",
+     "//:.github/ci/configurations.json",
+     "//:.github/ci/pull-request-held-back.json",
+@@ -1007,9 +1006,8 @@ harness_test(
+     ],
+ )
+ 
+-# Job test: cache-superseded.sh's commit-batch mode over shared per-platform repository caches and
+-# per-job disk caches, and its build mode over the Dispatch builds' keys, using a stand-in gh on
+-# PATH.
++# Job test: cache-superseded.sh's commit mode over shared per-platform repository caches, and its
++# build mode over the Dispatch builds' keys, using a stand-in gh on PATH.
+ harness_test(
+     name = "cache_superseded_test",
+     src = "cache-superseded.test.sh",
+diff --git a/BUILD.bazel b/BUILD.bazel
+index c31ed6d3e8b..b56bc4c2e4a 100644
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -767,6 +767,8 @@ filegroup(
+         "//packages/daemon/internal/ompdirs:all_files",
+         "//packages/daemon/internal/omplaunch:all_files",
+         "//packages/daemon/internal/ompsessions:all_files",
++        "//packages/daemon/internal/paneuser:all_files",
++        "//packages/daemon/internal/paneuser/paneusertest:all_files",
+         "//packages/daemon/internal/pause:all_files",
+         "//packages/daemon/internal/phase:all_files",
+         "//packages/daemon/internal/plan:all_files",
+@@ -838,6 +840,7 @@ filegroup(
+         "//packages/daemon/internal/wakepace:all_files",
+         "//packages/daemon/internal/workflow:all_files",
+         "//packages/daemon/internal/workspace:all_files",
++        "//packages/daemon/internal/xdgstate:all_files",
+         "//packages/daemon/internal/yamlerr:all_files",
+         "//packages/dispatch:all_files",
+         "//packages/envoy:all_files",
+@@ -1206,6 +1209,7 @@ filegroup(
+         "//packages/envoy/listenfd:all_files",
+         "//packages/envoy/loadtest:all_files",
+         "//packages/envoy/loadtest/browsertype:all_files",
++        "//packages/envoy/loadtest/cmd/webhook-corpus:all_files",
+         "//packages/envoy/loadtest/listenerclient:all_files",
+         "//packages/envoy/lockwaittest:all_files",
+         "//packages/envoy/mergegroupcancel:all_files",
+diff --git a/bazel/BUILD.bazel b/bazel/BUILD.bazel
+index b24daa3b3b3..7f4bac9ab12 100644
+--- a/bazel/BUILD.bazel
++++ b/bazel/BUILD.bazel
+@@ -43,9 +43,8 @@ harness_test(
+     ]),
+ )
+ 
+-# Job test: bazel/cache-fill.sh's matrix, platforms, repository and build verbs over fixture units
+-# and a stand-in Bazel, holding one shared repository cache per OS and architecture and per-job
+-# disk caches.
++# Job test: bazel/cache-fill.sh's platforms and repository verbs over fixture units and a stand-in
++# Bazel, holding one shared repository cache per OS and architecture.
+ harness_test(
+     name = "cache_fill_test",
+     src = "cache-fill.test.sh",
+diff --git a/packages/daemon/BUILD.bazel b/packages/daemon/BUILD.bazel
+index 4c7a7c7b3a3..8e1474d21fe 100644
+--- a/packages/daemon/BUILD.bazel
++++ b/packages/daemon/BUILD.bazel
+@@ -313,6 +313,8 @@ filegroup(
+         "//packages/daemon/internal/ompdirs:all_files",
+         "//packages/daemon/internal/omplaunch:all_files",
+         "//packages/daemon/internal/ompsessions:all_files",
++        "//packages/daemon/internal/paneuser:all_files",
++        "//packages/daemon/internal/paneuser/paneusertest:all_files",
+         "//packages/daemon/internal/pause:all_files",
+         "//packages/daemon/internal/phase:all_files",
+         "//packages/daemon/internal/plan:all_files",
+@@ -384,6 +386,7 @@ filegroup(
+         "//packages/daemon/internal/wakepace:all_files",
+         "//packages/daemon/internal/workflow:all_files",
+         "//packages/daemon/internal/workspace:all_files",
++        "//packages/daemon/internal/xdgstate:all_files",
+         "//packages/daemon/internal/yamlerr:all_files",
+     ],
+     visibility = ["//visibility:public"],
+@@ -450,6 +453,8 @@ filegroup(
+         "//packages/daemon/internal/ompdirs:context_files",
+         "//packages/daemon/internal/omplaunch:context_files",
+         "//packages/daemon/internal/ompsessions:context_files",
++        "//packages/daemon/internal/paneuser:context_files",
++        "//packages/daemon/internal/paneuser/paneusertest:context_files",
+         "//packages/daemon/internal/pause:context_files",
+         "//packages/daemon/internal/phase:context_files",
+         "//packages/daemon/internal/plan:context_files",
+@@ -521,6 +526,7 @@ filegroup(
+         "//packages/daemon/internal/wakepace:context_files",
+         "//packages/daemon/internal/workflow:context_files",
+         "//packages/daemon/internal/workspace:context_files",
++        "//packages/daemon/internal/xdgstate:context_files",
+         "//packages/daemon/internal/yamlerr:context_files",
+     ],
+     visibility = ["//visibility:public"],
+diff --git a/packages/daemon/cmd/legion/BUILD.bazel b/packages/daemon/cmd/legion/BUILD.bazel
+index f54a2aa1495..c02ff3a7d67 100644
+--- a/packages/daemon/cmd/legion/BUILD.bazel
++++ b/packages/daemon/cmd/legion/BUILD.bazel
+@@ -62,6 +62,7 @@ go_library(
+         "status.go",
+         "tree_waits.go",
+         "worker_shim.go",
++        "worker_shim_host.go",
+         "workspace_cache.go",
+         "workspace_init.go",
+         "workspace_process.go",
+@@ -93,6 +94,7 @@ go_library(
+         "//packages/daemon/internal/natsauth",
+         "//packages/daemon/internal/omplaunch",
+         "//packages/daemon/internal/ompsessions",
++        "//packages/daemon/internal/paneuser",
+         "//packages/daemon/internal/pause",
+         "//packages/daemon/internal/phase",
+         "//packages/daemon/internal/plan",
+@@ -106,9 +108,11 @@ go_library(
+         "//packages/daemon/internal/registry",
+         "//packages/daemon/internal/repocache",
+         "//packages/daemon/internal/reviewround",
++        "//packages/daemon/internal/rolefile",
+         "//packages/daemon/internal/runtime",
+         "//packages/daemon/internal/runtime/sandbox",
+         "//packages/daemon/internal/runtime/shellprefix",
++        "//packages/daemon/internal/runtime/tmux",
+         "//packages/daemon/internal/runtime/workerbin",
+         "//packages/daemon/internal/shim",
+         "//packages/daemon/internal/shimwire",
+@@ -116,6 +120,7 @@ go_library(
+         "//packages/daemon/internal/supervise",
+         "//packages/daemon/internal/workflow",
+         "//packages/daemon/internal/workspace",
++        "//packages/daemon/internal/xdgstate",
+         "//packages/envoy/cipheraddr",
+         "//packages/envoy/cipherclient",
+         "//packages/envoy/listenfd",
+@@ -153,6 +158,7 @@ go_test(
+         "claude_bridge_test.go",
+         "cli_stderr_test.go",
+         "cli_test.go",
++        "config_check_boot_names_test.go",
+         "config_example_test.go",
+         "controller_dispatch_token_test.go",
+         "controller_test.go",
+@@ -250,6 +256,10 @@ go_test(
+         "troubleshooting_refusals_test.go",
+         "waiting_line_reason_test.go",
+         "waiting_reported_test.go",
++        "worker_shim_host_clone_lock_test.go",
++        "worker_shim_host_credential_test.go",
++        "worker_shim_host_end_test.go",
++        "worker_shim_host_test.go",
+         "worker_shim_reap_test.go",
+         "worker_shim_test.go",
+         "workspace_cache_test.go",
+@@ -309,6 +319,8 @@ go_test(
+         "//packages/daemon/internal/leakguard/leakguardtest",
+         "//packages/daemon/internal/lookpath",
+         "//packages/daemon/internal/ompsessions",
++        "//packages/daemon/internal/paneuser",
++        "//packages/daemon/internal/paneuser/paneusertest",
+         "//packages/daemon/internal/pause",
+         "//packages/daemon/internal/phase",
+         "//packages/daemon/internal/pods",
+@@ -327,6 +339,7 @@ go_test(
+         "//packages/daemon/internal/runtime/fake",
+         "//packages/daemon/internal/runtime/sandbox",
+         "//packages/daemon/internal/runtime/shellprefix",
++        "//packages/daemon/internal/runtime/tmux",
+         "//packages/daemon/internal/runtime/workerbin",
+         "//packages/daemon/internal/shimwire",
+         "//packages/daemon/internal/store",
+diff --git a/packages/daemon/go.mod b/packages/daemon/go.mod
+index 6e1f4d283b4..c712177798c 100644
+--- a/packages/daemon/go.mod
++++ b/packages/daemon/go.mod
+@@ -11,6 +11,7 @@ require (
+ 	github.com/aws/smithy-go v1.28.6
+ 	github.com/go-jose/go-jose/v4 v4.1.6
+ 	github.com/google/uuid v1.6.0
++	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761
+ 	github.com/jackc/pgx/v5 v5.13.0
+ 	github.com/jackc/puddle/v2 v2.2.3
+ 	github.com/nats-io/nats.go v1.55.0
+@@ -150,7 +151,6 @@ require (
+ 	github.com/ianlancetaylor/demangle v0.0.0-20251118225945-96ee0021ea0f // indirect
+ 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
+ 	github.com/jackc/pgpassfile v1.0.0 // indirect
+-	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
+ 	github.com/json-iterator/go v1.1.12 // indirect
+ 	github.com/klauspost/compress v1.20.1 // indirect
+ 	github.com/klauspost/pgzip v1.2.6 // indirect
+diff --git a/packages/daemon/internal/api/BUILD.bazel b/packages/daemon/internal/api/BUILD.bazel
+index c8259a0f752..fa2889dad0a 100644
+--- a/packages/daemon/internal/api/BUILD.bazel
++++ b/packages/daemon/internal/api/BUILD.bazel
+@@ -42,6 +42,7 @@ go_library(
+         "contract_20261130065724_architect-escalation.go",
+         "contract_20261130090804_stall-stopped.go",
+         "contract_20261130093045_owner-acts-task.go",
++        "contract_20261130223940_tmux-pane-environment.go",
+         "contract_20261130235917_verifying.go",
+         "contract_20261201103851_review-shared-workspace.go",
+         "contract_20261201105125_retro-beside-merge.go",
+diff --git a/packages/daemon/internal/capabilities/BUILD.bazel b/packages/daemon/internal/capabilities/BUILD.bazel
+index 56a50f7c62a..5e3e773adef 100644
+--- a/packages/daemon/internal/capabilities/BUILD.bazel
++++ b/packages/daemon/internal/capabilities/BUILD.bazel
+@@ -17,6 +17,7 @@ go_library(
+         "//packages/daemon/internal/lookpath",
+         "//packages/daemon/internal/ompdirs",
+         "//packages/daemon/internal/omplaunch",
++        "//packages/daemon/internal/paneuser",
+         "//packages/daemon/internal/podsafety",
+         "//packages/daemon/internal/procgroup",
+         "//packages/daemon/internal/redact",
+@@ -31,6 +32,7 @@ go_test(
+         "deployment_test.go",
+         "image_test.go",
+         "overlays_test.go",
++        "paneuser_bound_test.go",
+     ],
+     data = [
+         "//packages/contracts:fixtures/capability-redaction.json",  # keep
+@@ -44,6 +46,8 @@ go_test(
+         "//packages/daemon/internal/capabilities/capabilitiestest",
+         "//packages/daemon/internal/claim",
+         "//packages/daemon/internal/omplaunch",
++        "//packages/daemon/internal/paneuser",
++        "//packages/daemon/internal/paneuser/paneusertest",
+         "//packages/daemon/internal/procgroup",
+         "//packages/daemon/internal/runtime",
+         "//packages/daemon/internal/runtime/shellprefix",
+diff --git a/packages/daemon/internal/config/BUILD.bazel b/packages/daemon/internal/config/BUILD.bazel
+index 6c6594bd97b..fec606ed9ba 100644
+--- a/packages/daemon/internal/config/BUILD.bazel
++++ b/packages/daemon/internal/config/BUILD.bazel
+@@ -7,6 +7,7 @@ go_library(
+         "capabilities.go",
+         "config.go",
+         "controller.go",
++        "daemonkeys.go",
+         "experiments.go",
+         "files.go",
+         "git_origin.go",
+@@ -37,6 +38,7 @@ go_library(
+         "//packages/daemon/internal/leakguard",
+         "//packages/daemon/internal/lookpath",
+         "//packages/daemon/internal/ompsessions",
++        "//packages/daemon/internal/paneuser",
+         "//packages/daemon/internal/phase",
+         "//packages/daemon/internal/plan",
+         "//packages/daemon/internal/procgroup",
+@@ -51,6 +53,7 @@ go_library(
+         "//packages/envoy/fileerr",
+         "//packages/envoy/natsurl",
+         "//packages/envoy/pgdsn",
++        "@com_github_jackc_pgservicefile//:pgservicefile",
+         "@in_gopkg_yaml_v3//:yaml_v3",
+         "@io_k8s_api//core/v1:core",
+         "@io_k8s_apimachinery//pkg/api/resource",
+@@ -70,6 +73,7 @@ go_test(
+         "controller_p0_test.go",
+         "controller_replacement_test.go",
+         "controller_test.go",
++        "daemonkeys_test.go",
+         "default_steps_test.go",
+         "deployment_backends_test.go",
+         "deployment_role_keys_test.go",
+@@ -129,6 +133,7 @@ go_test(
+         "//packages/daemon/internal/ghrepo",
+         "//packages/daemon/internal/leakguard",
+         "//packages/daemon/internal/ompsessions",
++        "//packages/daemon/internal/paneuser",
+         "//packages/daemon/internal/phase",
+         "//packages/daemon/internal/plan",
+         "//packages/daemon/internal/record",
+diff --git a/packages/daemon/internal/daemon/BUILD.bazel b/packages/daemon/internal/daemon/BUILD.bazel
+index f5b2faa0c62..43319f11346 100644
+--- a/packages/daemon/internal/daemon/BUILD.bazel
++++ b/packages/daemon/internal/daemon/BUILD.bazel
+@@ -68,6 +68,8 @@ go_library(
+         "outbox_task_copy_remove.go",
+         "owed_pass.go",
+         "owner_step_notice.go",
++        "paneacts.go",
++        "paneuserprobe.go",
+         "parked_decision.go",
+         "pause.go",
+         "podkeep.go",
+@@ -94,6 +96,7 @@ go_library(
+         "review_reads.go",
+         "secrets.go",
+         "session_conflicts.go",
++        "sharedgate.go",
+         "silence.go",
+         "specs.go",
+         "stallbackstop.go",
+@@ -146,12 +149,14 @@ go_library(
+         "//packages/daemon/internal/notify",
+         "//packages/daemon/internal/ompdirs",
+         "//packages/daemon/internal/omplaunch",
++        "//packages/daemon/internal/paneuser",
+         "//packages/daemon/internal/pause",
+         "//packages/daemon/internal/phase",
+         "//packages/daemon/internal/plan",
+         "//packages/daemon/internal/pods",
+         "//packages/daemon/internal/podsafety",
+         "//packages/daemon/internal/procgroup",
++        "//packages/daemon/internal/programbound",
+         "//packages/daemon/internal/projection",
+         "//packages/daemon/internal/promptrefs",
+         "//packages/daemon/internal/prompts",
+@@ -216,6 +221,7 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
+     "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
+     "//packages/daemon/internal/intake:testdata/github/pr-opened.json",  # keep
+     "//packages/daemon/internal/runtime/sandbox:all_files",  # keep
++    "//packages/daemon/internal/runtime/tmux:testdata/launch_spec_names.txt",  # keep
+     "//packages/daemon/internal/stream:files_any_go_but_all_any_test_go",  # keep
+     "//packages/daemon/internal/supervise:all_files",  # keep
+     "//packages/daemon/internal/workflow:all_files",  # keep
+@@ -267,6 +273,7 @@ go_test(
+         "awaiting_catchup_hold_test.go",
+         "awaiting_catchup_test.go",
+         "awaiting_children_backstop_test.go",
++        "backfill_paneuser_test.go",
+         "backfill_spelling_test.go",
+         "backfill_test.go",
+         "backstop_claim_test.go",
+@@ -291,8 +298,10 @@ go_test(
+         "boot_slots_test.go",
+         "boot_start_left_test.go",
+         "boot_state_event_published_test.go",
++        "bootgate_paneuser_test.go",
+         "bootgate_test.go",
+         "bootreads_overlay_test.go",
++        "bootreads_test.go",
+         "branch_reread_test.go",
+         "branch_started_mark_test.go",
+         "branch_unknown_start_test.go",
+@@ -348,6 +357,7 @@ go_test(
+         "claims_trace_test.go",
+         "clean_session_stop_test.go",
+         "cleared_link_read_test.go",
++        "clonecredential_paneuser_test.go",
+         "clonecredential_test.go",
+         "close_notice_test.go",
+         "close_scratch_dispatch_test.go",
+@@ -437,6 +447,7 @@ go_test(
+         "done_by_checks_rig_test.go",
+         "done_by_checks_test.go",
+         "earlier_consumer_boot_test.go",
++        "earlierclone_entries_test.go",
+         "entry_run_test.go",
+         "every_claim_walk_test.go",
+         "experiments_test.go",
+@@ -533,6 +544,7 @@ go_test(
+         "late_completion_live_test.go",
+         "late_person_handover_prepare_test.go",
+         "launch_profile_runs_test.go",
++        "launch_spec_names_test.go",
+         "launch_took_test.go",
+         "leak_check_source_test.go",
+         "leak_check_url_credential_test.go",
+@@ -598,6 +610,7 @@ go_test(
+         "next_change_write_rig_test.go",
+         "next_change_write_scratch_dispatch_test.go",
+         "no_repository_scratch_dispatch_test.go",
++        "nopaneuser_layout_modes_test.go",
+         "notice_exceptions_envelope_test.go",
+         "notice_exceptions_forms_test.go",
+         "notice_exceptions_no_reader_order_test.go",
+@@ -616,6 +629,7 @@ go_test(
+         "outbox_check_backoff_test.go",
+         "outbox_check_test.go",
+         "outbox_claim_release_test.go",
++        "outbox_clone_lock_test.go",
+         "outbox_close_pull_requests_test.go",
+         "outbox_close_read_change_test.go",
+         "outbox_close_read_retry_test.go",
+@@ -630,6 +644,7 @@ go_test(
+         "outbox_issue_suspend_test.go",
+         "outbox_lane_bound_test.go",
+         "outbox_lanes_test.go",
++        "outbox_layout_symlink_test.go",
+         "outbox_lease_renewal_beside_a_transaction_test.go",
+         "outbox_lifecycle_test.go",
+         "outbox_merge_read_test.go",
+@@ -663,6 +678,7 @@ go_test(
+         "outbox_worker_claim_test.go",
+         "outbox_workflow_agent_test.go",
+         "outbox_writes_test.go",
++        "outdated_triage_view_test.go",
+         "outofmemory_test.go",
+         "outside_wake_test.go",
+         "owed_pass_test.go",
+@@ -676,6 +692,15 @@ go_test(
+         "owner_steps_rig_test.go",
+         "p0_start_live_test.go",
+         "pane_launcher_test.go",
++        "paneact_error_bound_test.go",
++        "paneact_plainlog_test.go",
++        "paneacts_bound_test.go",
++        "paneacts_test.go",
++        "paneacts_untrusted_test.go",
++        "panelog_bound_test.go",
++        "paneuserboot_test.go",
++        "paneuserowner_test.go",
++        "paneuserprobe_test.go",
+         "parent_waits_close_live_test.go",
+         "parent_waits_echo_order_live_test.go",
+         "parent_waits_every_start_test.go",
+@@ -824,6 +849,7 @@ go_test(
+         "repository_refresh_test.go",
+         "repository_rename_test.go",
+         "repository_role_test.go",
++        "repository_scoped_checks_test.go",
+         "restart_spelling_test.go",
+         "restore_normalize_test.go",
+         "result_totals_test.go",
+@@ -940,6 +966,7 @@ go_test(
+         "state_pod_hold_test.go",
+         "state_route_deadline_test.go",
+         "state_route_statement_bound_scope_test.go",
++        "statedir_entries_test.go",
+         "status_repair_test.go",
+         "status_routes_scratch_dispatch_test.go",
+         "status_row_acceptance_test.go",
+@@ -1081,6 +1108,8 @@ go_test(
+         "//packages/daemon/internal/notify",
+         "//packages/daemon/internal/omplaunch",
+         "//packages/daemon/internal/ompsessions",
++        "//packages/daemon/internal/paneuser",
++        "//packages/daemon/internal/paneuser/paneusertest",
+         "//packages/daemon/internal/pause",
+         "//packages/daemon/internal/phase",
+         "//packages/daemon/internal/plan",
+diff --git a/packages/daemon/internal/ghconfig/BUILD.bazel b/packages/daemon/internal/ghconfig/BUILD.bazel
+index 13603bdb8f4..542eff046ac 100644
+--- a/packages/daemon/internal/ghconfig/BUILD.bazel
++++ b/packages/daemon/internal/ghconfig/BUILD.bazel
+@@ -11,6 +11,7 @@ go_library(
+     visibility = ["//packages/daemon:__subpackages__"],
+     deps = [
+         "//packages/daemon/internal/ghrepo",
++        "//packages/daemon/internal/paneuser",
+         "//packages/daemon/internal/rolefile",
+         "//packages/daemon/internal/yamlerr",
+         "@in_gopkg_yaml_v3//:yaml_v3",
+@@ -27,6 +28,7 @@ go_test(
+     tags = ["x86_64"],
+     deps = [
+         "//packages/daemon/internal/ghrepo",
++        "//packages/daemon/internal/paneuser",
+         "//packages/daemon/internal/testfifo",
+         "//packages/daemon/internal/testwait",
+     ],
+diff --git a/packages/daemon/internal/ghroute/ghroutetest/BUILD.bazel b/packages/daemon/internal/ghroute/ghroutetest/BUILD.bazel
+index 8a47fa75a22..0078f358133 100644
+--- a/packages/daemon/internal/ghroute/ghroutetest/BUILD.bazel
++++ b/packages/daemon/internal/ghroute/ghroutetest/BUILD.bazel
+@@ -19,6 +19,7 @@ go_library(
+         "//packages/daemon/internal/ghconfig",
+         "//packages/daemon/internal/ghrepo",
+         "//packages/daemon/internal/leakguard",
++        "//packages/daemon/internal/paneuser",
+         "//packages/daemon/internal/runtime/shellprefix",
+     ] + select({
+         "@rules_go//go/platform:android": [
+diff --git a/packages/daemon/internal/intake/BUILD.bazel b/packages/daemon/internal/intake/BUILD.bazel
+index 42fe248c487..83cfc4aa11e 100644
+--- a/packages/daemon/internal/intake/BUILD.bazel
++++ b/packages/daemon/internal/intake/BUILD.bazel
+@@ -64,8 +64,10 @@ go_test(
+         "checks_skipped_test.go",
+         "checks_statuses_test.go",
+         "commit_outcome_test.go",
++        "consumer_lag_judge_test.go",
+         "consumer_lag_test.go",
+         "cutcontext_test.go",
++        "daemon_handlers_test.go",
+         "decode_merged_test.go",
+         "decode_result_test.go",
+         "dedupe_test.go",
+@@ -100,6 +102,8 @@ go_test(
+         "no_transaction_test.go",
+         "nul_consume_test.go",
+         "opened_read_test.go",
++        "outdated_issue_fact_test.go",
++        "outdated_redelivery_test.go",
+         "parallel_rule_test.go",
+         "person_actor_test.go",
+         "plan_refusals_test.go",
+@@ -135,6 +139,7 @@ go_test(
+         "//packages/daemon/internal/dispatch:files_testdata_resolved_any",  # keep
+         "//packages/daemon/internal/dispatch:testdata/reviews/prekind-artifact.json",  # keep
+         "//packages/envoy:dispatch_listener_go_srcs",  # keep
++        "//scripts:e2e/consumer-lag-judge.sh",  # keep
+     ],
+     embed = [":intake"],
+     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+diff --git a/packages/daemon/internal/leakguard/BUILD.bazel b/packages/daemon/internal/leakguard/BUILD.bazel
+index 0d26f5cb73e..07f5ee3041d 100644
+--- a/packages/daemon/internal/leakguard/BUILD.bazel
++++ b/packages/daemon/internal/leakguard/BUILD.bazel
+@@ -52,6 +52,7 @@ go_library(
+         "//packages/daemon/internal/store/storetext",
+         "//packages/daemon/internal/termsafe",
+         "//packages/daemon/internal/workspace",
++        "//packages/daemon/internal/xdgstate",
+         "//packages/envoy/cipheraddr",
+         "//packages/envoy/githubrate",
+         "//packages/envoy/programfile",
+@@ -140,6 +141,7 @@ go_test(
+         "//packages/daemon/internal/githubrest",
+         "//packages/daemon/internal/githubtest",
+         "//packages/daemon/internal/leakguard/leakguardtest",
++        "//packages/daemon/internal/paneuser",
+         "//packages/daemon/internal/procgroup",
+         "//packages/daemon/internal/redact",
+         "//packages/daemon/internal/runtime/sandbox",
+diff --git a/packages/daemon/internal/paneuser/BUILD.bazel b/packages/daemon/internal/paneuser/BUILD.bazel
+new file mode 100644
+index 00000000000..0ee0b869337
+--- /dev/null
++++ b/packages/daemon/internal/paneuser/BUILD.bazel
+@@ -0,0 +1,63 @@
++load("//bazel/go:defs.bzl", "go_library", "go_test")
++
++go_library(
++    name = "paneuser",
++    srcs = [
++        "deployment.go",
++        "end_linux.go",
++        "end_other.go",
++        "logbound.go",
++        "modes.go",
++        "nofollow.go",
++        "nofollow_linux.go",
++        "nofollow_other.go",
++        "paneuser.go",
++        "statedir.go",
++        "switch.go",
++        "wire.go",
++    ],
++    importpath = "github.com/sjawhar/legion/daemon/internal/paneuser",
++    visibility = ["//packages/daemon:__subpackages__"],
++    deps = [
++        "//packages/daemon/internal/procgroup",
++        "//packages/daemon/internal/programbound",
++        "//packages/daemon/internal/redact",
++        "//packages/daemon/internal/rolefile",
++        "//packages/daemon/internal/shimwire",
++        "@org_golang_x_sys//unix",
++    ] + select({
++        "@rules_go//go/platform:android": [
++            "//packages/daemon/internal/backoff",
++        ],
++        "@rules_go//go/platform:linux": [
++            "//packages/daemon/internal/backoff",
++        ],
++        "//conditions:default": [],
++    }),
++)
++
++go_test(
++    name = "paneuser_test",
++    srcs = [
++        "bound_test.go",
++        "deployment_test.go",
++        "logbound_test.go",
++        "makedir_test.go",
++        "modes_test.go",
++        "nofollow_test.go",
++        "statedir_aside_test.go",
++        "statedir_race_test.go",
++        "statedir_symlink_test.go",
++        "switch_test.go",
++        "writefile_forklock_test.go",
++        "writefile_symlink_test.go",
++    ],
++    embed = [":paneuser"],
++    deps = [
++        "//packages/daemon/internal/paneuser/paneusertest",
++        "//packages/daemon/internal/redact",
++        "//packages/daemon/internal/runtime/shellprefix",
++        "//packages/daemon/internal/testwait",
++        "//packages/envoy/testexec",
++    ],
++)
+diff --git a/packages/daemon/internal/paneuser/paneusertest/BUILD.bazel b/packages/daemon/internal/paneuser/paneusertest/BUILD.bazel
+new file mode 100644
+index 00000000000..f655b196f5e
+--- /dev/null
++++ b/packages/daemon/internal/paneuser/paneusertest/BUILD.bazel
+@@ -0,0 +1,15 @@
++load("//bazel/go:defs.bzl", "go_library")
++
++go_library(
++    name = "paneusertest",
++    srcs = ["paneusertest.go"],
++    importpath = "github.com/sjawhar/legion/daemon/internal/paneuser/paneusertest",
++    visibility = ["//packages/daemon:__subpackages__"],
++    deps = [
++        "//packages/daemon/internal/execfile",
++        "//packages/daemon/internal/paneuser",
++        "//packages/daemon/internal/procgroup",
++        "//packages/daemon/internal/runtime/shellprefix",
++        "//packages/daemon/internal/testwait",
++    ],
++)
+diff --git a/packages/daemon/internal/record/BUILD.bazel b/packages/daemon/internal/record/BUILD.bazel
+index 7be3054f9e1..fbefa5a305a 100644
+--- a/packages/daemon/internal/record/BUILD.bazel
++++ b/packages/daemon/internal/record/BUILD.bazel
+@@ -74,6 +74,7 @@ go_library(
+     deps = [
+         "//packages/daemon/internal/claim",
+         "//packages/daemon/internal/dispatch",
++        "//packages/daemon/internal/ghconfig",
+         "//packages/daemon/internal/ghrepo",
+         "//packages/daemon/internal/phase",
+         "//packages/daemon/internal/plan",
+@@ -267,6 +268,7 @@ go_test(
+         "//packages/daemon/internal/blockers",
+         "//packages/daemon/internal/claim",
+         "//packages/daemon/internal/dispatch",
++        "//packages/daemon/internal/ghrepo",
+         "//packages/daemon/internal/phase",
+         "//packages/daemon/internal/plan",
+         "//packages/daemon/internal/pods",
+diff --git a/packages/daemon/internal/registry/BUILD.bazel b/packages/daemon/internal/registry/BUILD.bazel
+index 98175ec3e12..6dc68f9e699 100644
+--- a/packages/daemon/internal/registry/BUILD.bazel
++++ b/packages/daemon/internal/registry/BUILD.bazel
+@@ -5,6 +5,7 @@ go_library(
+     srcs = ["registry.go"],
+     importpath = "github.com/sjawhar/legion/daemon/internal/registry",
+     visibility = ["//packages/daemon:__subpackages__"],
++    deps = ["//packages/daemon/internal/xdgstate"],
+ )
+ 
+ go_test(
+diff --git a/packages/daemon/internal/runtime/BUILD.bazel b/packages/daemon/internal/runtime/BUILD.bazel
+index da3a6018100..15fcfc5ca62 100644
+--- a/packages/daemon/internal/runtime/BUILD.bazel
++++ b/packages/daemon/internal/runtime/BUILD.bazel
+@@ -25,8 +25,10 @@ go_library(
+         "//packages/daemon/internal/ghconfig",
+         "//packages/daemon/internal/ghrepo",
+         "//packages/daemon/internal/ompdirs",
++        "//packages/daemon/internal/paneuser",
+         "//packages/daemon/internal/redact",
+         "//packages/daemon/internal/shimwire",
++        "//packages/envoy/pgdsn",
+     ],
+ )
+ 
+@@ -42,6 +44,7 @@ go_test(
+         "paneenv_test.go",
+         "podlacks_test.go",
+         "runtime_test.go",
++        "secretfiles_paneuser_test.go",
+         "secretfiles_test.go",
+         "secretname_test.go",
+         "spawnspec_test.go",
+@@ -56,6 +59,7 @@ go_test(
+         "//packages/daemon/internal/ghrepo",
+         "//packages/daemon/internal/ompdirs",
+         "//packages/daemon/internal/ompsessions",
++        "//packages/daemon/internal/paneuser",
+         "//packages/daemon/internal/podsafety",
+     ],
+ )
+diff --git a/packages/daemon/internal/runtime/tmux/BUILD.bazel b/packages/daemon/internal/runtime/tmux/BUILD.bazel
+index 0b41a2e3474..9d04952f175 100644
+--- a/packages/daemon/internal/runtime/tmux/BUILD.bazel
++++ b/packages/daemon/internal/runtime/tmux/BUILD.bazel
+@@ -8,12 +8,16 @@ go_library(
+         "environment.go",
+         "ghcredential.go",
+         "launcher.go",
++        "launcherpath.go",
+         "observe.go",
++        "paneowner.go",
+         "prompt.go",
+         "scrub.go",
+         "sessionfile.go",
+         "spawn.go",
++        "statedir.go",
+         "tmux.go",
++        "tracking.go",
+         "verify.go",
+     ],
+     importpath = "github.com/sjawhar/legion/daemon/internal/runtime/tmux",
+@@ -29,6 +33,7 @@ go_library(
+         "//packages/daemon/internal/lookpath",
+         "//packages/daemon/internal/ompdirs",
+         "//packages/daemon/internal/omplaunch",
++        "//packages/daemon/internal/paneuser",
+         "//packages/daemon/internal/procgroup",
+         "//packages/daemon/internal/runtime",
+         "//packages/daemon/internal/runtime/shellprefix",
+@@ -44,6 +49,8 @@ go_test(
+         "claude_agent_test.go",
+         "claude_test.go",
+         "controller_test.go",
++        "deployment_block_test.go",
++        "environment_inventory_test.go",
+         "environment_test.go",
+         "experiments_test.go",
+         "foreign_test.go",
+@@ -51,26 +58,42 @@ go_test(
+         "ghcredential_test.go",
+         "launch_baseline_test.go",
+         "launcher_test.go",
++        "launcherpath_test.go",
++        "launchgate_test.go",
+         "memory_test.go",
+         "model_omp_test.go",
++        "nopaneuser_modes_test.go",
+         "observe_test.go",
+         "operator_config_real_test.go",
+         "paneenv_test.go",
++        "paneenv_urlquery_test.go",
++        "paneowner_test.go",
++        "paneuser_real_test.go",
++        "paneuser_symlink_test.go",
++        "paneuser_test.go",
+         "prompt_test.go",
+         "promptfile_test.go",
+         "refresh_relaunch_test.go",
+         "release_test.go",
+         "resume_by_id_test.go",
++        "resume_nopaneuser_test.go",
+         "resume_omp_test.go",
+         "rolesession_omp_test.go",
+         "runtmux_test.go",
++        "serverenv_real_test.go",
++        "sessionbound_test.go",
++        "sessioncarry_unreadable_test.go",
++        "sessioncarry_untrusted_test.go",
+         "sessionfile_test.go",
++        "sessionlog_bound_test.go",
++        "sessionswitch_test.go",
+         "shared_review_live_test.go",
+         "spawn_review_test.go",
+         "spawn_test.go",
+         "spendattrs_test.go",
+         "start_at_branch_test.go",
+         "tmux_real_test.go",
++        "tmuxpath_test.go",
+         "verify_test.go",
+         "workspace_dir_test.go",
+     ],
+@@ -99,6 +122,8 @@ go_test(
+         "//packages/daemon/internal/ghrepo",
+         "//packages/daemon/internal/leakguard",
+         "//packages/daemon/internal/leakguard/leakguardtest",
++        "//packages/daemon/internal/paneuser",
++        "//packages/daemon/internal/paneuser/paneusertest",
+         "//packages/daemon/internal/podsafety",
+         "//packages/daemon/internal/runtime",
+         "//packages/daemon/internal/runtime/fake",
+@@ -111,5 +136,16 @@ go_test(
+         "//packages/daemon/internal/testwait",
+         "//packages/daemon/internal/workspace",
+         "//packages/envoy/testcheckout",
++        "//packages/envoy/testexec",
++    ],
++)
++
++# keep
++exports_files(
++    [
++        "testdata/launch_spec_names.txt",
++    ],
++    visibility = [
++        "//packages/daemon/internal/daemon:__pkg__",
+     ],
+ )
+diff --git a/packages/daemon/internal/runtime/workerbin/BUILD.bazel b/packages/daemon/internal/runtime/workerbin/BUILD.bazel
+index 86bb118ada4..a7f654a1e57 100644
+--- a/packages/daemon/internal/runtime/workerbin/BUILD.bazel
++++ b/packages/daemon/internal/runtime/workerbin/BUILD.bazel
+@@ -7,8 +7,8 @@ go_library(
+     visibility = ["//packages/daemon:__subpackages__"],
+     deps = [
+         "//packages/daemon/internal/lookpath",
++        "//packages/daemon/internal/paneuser",
+         "//packages/daemon/internal/runtime/shellprefix",
+-        "//packages/envoy/programfile",
+     ],
+ )
+ 
+@@ -24,6 +24,7 @@ go_test(
+     embed = [":workerbin"],
+     tags = ["x86_64"],
+     deps = [
++        "//packages/daemon/internal/paneuser",
+         "//packages/daemon/internal/runtime/shellprefix",
+         "//packages/envoy/testexec",
+     ],
+diff --git a/packages/daemon/internal/stream/BUILD.bazel b/packages/daemon/internal/stream/BUILD.bazel
+index 8b90f14af94..3b0e68162b8 100644
+--- a/packages/daemon/internal/stream/BUILD.bazel
++++ b/packages/daemon/internal/stream/BUILD.bazel
+@@ -11,6 +11,7 @@ go_library(
+     visibility = ["//packages/daemon:__subpackages__"],
+     deps = [
+         "//packages/daemon/internal/claim",
++        "//packages/daemon/internal/paneuser",
+         "//packages/daemon/internal/runtime",
+         "//packages/daemon/internal/shimwire",
+     ],
+@@ -24,6 +25,7 @@ go_test(
+         "integration_test.go",
+         "listener_test.go",
+         "outcome_test.go",
++        "paneuser_test.go",
+     ],
+     data = [
+         "//packages/daemon:legion_go_srcs",  # keep
+@@ -40,12 +42,15 @@ go_test(
+         "//packages/daemon/internal/execfile",
+         "//packages/daemon/internal/fixtureenv",
+         "//packages/daemon/internal/fixturegit",
++        "//packages/daemon/internal/paneuser",
++        "//packages/daemon/internal/paneuser/paneusertest",
+         "//packages/daemon/internal/runtime",
+         "//packages/daemon/internal/shimwire",
+         "//packages/daemon/internal/supervise",
+         "//packages/daemon/internal/testlog",
+         "//packages/daemon/internal/testtmp",
+         "//packages/daemon/internal/testwait",
++        "//packages/daemon/internal/workspace",
+         "//packages/envoy/testcheckout",
+     ],
+ )
+diff --git a/packages/daemon/internal/supervise/BUILD.bazel b/packages/daemon/internal/supervise/BUILD.bazel
+index 3530a564aa1..58b5d30c0bd 100644
+--- a/packages/daemon/internal/supervise/BUILD.bazel
++++ b/packages/daemon/internal/supervise/BUILD.bazel
+@@ -134,6 +134,7 @@ go_test(
+         "outside_restart_walk_test.go",
+         "owedreports_test.go",
+         "owedwrite_test.go",
++        "paneregistration_test.go",
+         "pause_holds_test.go",
+         "pause_outside_test.go",
+         "pause_test.go",
+diff --git a/packages/daemon/internal/xdgstate/BUILD.bazel b/packages/daemon/internal/xdgstate/BUILD.bazel
+new file mode 100644
+index 00000000000..a9a9faf9ea5
+--- /dev/null
++++ b/packages/daemon/internal/xdgstate/BUILD.bazel
+@@ -0,0 +1,14 @@
++load("//bazel/go:defs.bzl", "go_library", "go_test")
++
++go_library(
++    name = "xdgstate",
++    srcs = ["xdgstate.go"],
++    importpath = "github.com/sjawhar/legion/daemon/internal/xdgstate",
++    visibility = ["//packages/daemon:__subpackages__"],
++)
++
++go_test(
++    name = "xdgstate_test",
++    srcs = ["xdgstate_test.go"],
++    embed = [":xdgstate"],
++)
+diff --git a/packages/envoy/BUILD.bazel b/packages/envoy/BUILD.bazel
+index 112c12cdf86..422f361916a 100644
+--- a/packages/envoy/BUILD.bazel
++++ b/packages/envoy/BUILD.bazel
+@@ -425,6 +425,7 @@ filegroup(
+         "//packages/envoy/listenfd:all_files",
+         "//packages/envoy/loadtest:all_files",
+         "//packages/envoy/loadtest/browsertype:all_files",
++        "//packages/envoy/loadtest/cmd/webhook-corpus:all_files",
+         "//packages/envoy/loadtest/listenerclient:all_files",
+         "//packages/envoy/lockwaittest:all_files",
+         "//packages/envoy/mergegroupcancel:all_files",
+@@ -835,6 +836,7 @@ filegroup(
+         "//packages/envoy/listenfd:context_files",
+         "//packages/envoy/loadtest:context_files",
+         "//packages/envoy/loadtest/browsertype:context_files",
++        "//packages/envoy/loadtest/cmd/webhook-corpus:context_files",
+         "//packages/envoy/loadtest/listenerclient:context_files",
+         "//packages/envoy/lockwaittest:context_files",
+         "//packages/envoy/mergegroupcancel:context_files",
+@@ -1683,6 +1685,7 @@ go_srcs(
+         "//packages/envoy/listenfd",
+         "//packages/envoy/loadtest",
+         "//packages/envoy/loadtest/browsertype",
++        "//packages/envoy/loadtest/cmd/webhook-corpus",
+         "//packages/envoy/loadtest/listenerclient",
+         "//packages/envoy/lockwaittest",
+         "//packages/envoy/mergegroupcancel",
+@@ -2072,6 +2075,7 @@ filegroup(
+         "//packages/envoy/listenfd:go_files",
+         "//packages/envoy/loadtest:go_files",
+         "//packages/envoy/loadtest/browsertype:go_files",
++        "//packages/envoy/loadtest/cmd/webhook-corpus:go_files",
+         "//packages/envoy/loadtest/listenerclient:go_files",
+         "//packages/envoy/lockwaittest:go_files",
+         "//packages/envoy/mergegroupcancel:go_files",
+diff --git a/packages/envoy/cmd/dispatch-seed/BUILD.bazel b/packages/envoy/cmd/dispatch-seed/BUILD.bazel
+index a3395df8052..a64d5250242 100644
+--- a/packages/envoy/cmd/dispatch-seed/BUILD.bazel
++++ b/packages/envoy/cmd/dispatch-seed/BUILD.bazel
+@@ -69,6 +69,7 @@ go_test(
+         "refusal_test.go",
+         "seed_shapes_test.go",
+         "seed_test.go",
++        "seeded_times_test.go",
+         "write_deliveries_lock_steps_test.go",
+         "write_docs_lock_steps_test.go",
+         "write_follower_lock_steps_test.go",
+diff --git a/packages/envoy/cmd/dispatch/BUILD.bazel b/packages/envoy/cmd/dispatch/BUILD.bazel
+index b2ea68d8e6c..424fde4efc7 100644
+--- a/packages/envoy/cmd/dispatch/BUILD.bazel
++++ b/packages/envoy/cmd/dispatch/BUILD.bazel
+@@ -49,7 +49,7 @@ go_library(
+         "settings_envoy.go",
+         "settings_github.go",
+         "settings_identity.go",
+-        "settings_legion.go",
++        "settings_issue_create.go",
+         "settings_local.go",
+         "settings_merge_window.go",
+         "settings_nats.go",
+@@ -266,6 +266,7 @@ go_test(
+         "one_answer_test.go",
+         "openapi_document_e2e_test.go",
+         "operating_limits_test.go",
++        "ordinary_ci_repo_settlement_test.go",
+         "outbox_load_steps_test.go",
+         "parallel_rule_memory_test.go",
+         "parallelism_memory_test.go",
+@@ -305,7 +306,7 @@ go_test(
+         "settings_envoy_test.go",
+         "settings_github_test.go",
+         "settings_identity_test.go",
+-        "settings_legion_test.go",
++        "settings_issue_create_test.go",
+         "settings_local_test.go",
+         "settings_merge_window_test.go",
+         "settings_nats_test.go",
+diff --git a/packages/envoy/infra/gcp/BUILD.bazel b/packages/envoy/infra/gcp/BUILD.bazel
+index 1a9eec9bbee..7897bd1efe0 100644
+--- a/packages/envoy/infra/gcp/BUILD.bazel
++++ b/packages/envoy/infra/gcp/BUILD.bazel
+@@ -110,7 +110,6 @@ go_test(
+         "dispatch_existing_database_test.go",
+         "dispatch_frontdoor_test.go",
+         "dispatch_issue_create_scope_test.go",
+-        "dispatch_legion_status_scope_test.go",
+         "dispatch_merge_bot_sizes_test.go",
+         "dispatch_merge_group_cancel_test.go",
+         "dispatch_merge_window_test.go",
+diff --git a/packages/envoy/internal/cipher/store/BUILD.bazel b/packages/envoy/internal/cipher/store/BUILD.bazel
+index 67b0c7a00fd..d76390accad 100644
+--- a/packages/envoy/internal/cipher/store/BUILD.bazel
++++ b/packages/envoy/internal/cipher/store/BUILD.bazel
+@@ -28,6 +28,7 @@ go_library(
+         "//packages/envoy/internal/cipher/oauthwire",
+         "//packages/envoy/internal/cipher/record",
+         "//packages/envoy/internal/cipher/secretstore",
++        "//packages/envoy/internal/clock",
+         "//packages/envoy/internal/pgmigrate",
+         "//packages/envoy/pgdsn",
+         "@com_github_jackc_pgx_v5//:pgx",
+@@ -50,7 +51,9 @@ go_test(
+         "iam_test.go",
+         "identity_test.go",
+         "migrate_guard_test.go",
++        "nontransactional_runner_test.go",
+         "person_signin_fold_test.go",
++        "person_signin_plan_test.go",
+         "person_signin_test.go",
+         "person_standing_test.go",
+         "person_subject_test.go",
+diff --git a/packages/envoy/internal/cistore/BUILD.bazel b/packages/envoy/internal/cistore/BUILD.bazel
+index ac0e1b2a888..9bf52b6e46b 100644
+--- a/packages/envoy/internal/cistore/BUILD.bazel
++++ b/packages/envoy/internal/cistore/BUILD.bazel
+@@ -40,6 +40,7 @@ go_test(
+     srcs = [
+         "burst_test.go",
+         "cistore_test.go",
++        "claim_takeover_test.go",
+         "e2e_test.go",
+         "empty_suite_test.go",
+         "expiry_test.go",
+@@ -51,6 +52,7 @@ go_test(
+         "legacy_test.go",
+         "loop_test.go",
+         "marks_test.go",
++        "merge_window_test.go",
+         "read_requests_test.go",
+         "record_bound_test.go",
+         "record_fields_test.go",
+@@ -91,6 +93,7 @@ go_test(
+         "//packages/envoy/internal/clock",
+         "//packages/envoy/internal/clock/clocktest",
+         "//packages/envoy/internal/contracts",
++        "//packages/envoy/internal/id",
+         "//packages/envoy/internal/kvwatch",
+         "//packages/envoy/internal/logging",
+         "//packages/envoy/internal/logtest",
+diff --git a/packages/envoy/internal/contracts/BUILD.bazel b/packages/envoy/internal/contracts/BUILD.bazel
+index e1d14a994e9..cc236696b2f 100644
+--- a/packages/envoy/internal/contracts/BUILD.bazel
++++ b/packages/envoy/internal/contracts/BUILD.bazel
+@@ -6,12 +6,14 @@ go_library(
+         "dedupe.go",
+         "dispatch_frame.go",
+         "dispatch_frame_generated.go",
++        "dispatch_tool_dispatch_accept_suggestion_generated.go",
+         "dispatch_tool_dispatch_answer_generated.go",
+         "dispatch_tool_dispatch_answers_generated.go",
+         "dispatch_tool_dispatch_api_generated.go",
+         "dispatch_tool_dispatch_architecture_source_generated.go",
+         "dispatch_tool_dispatch_architecture_sync_generated.go",
+         "dispatch_tool_dispatch_artifact_generated.go",
++        "dispatch_tool_dispatch_artifact_rename_generated.go",
+         "dispatch_tool_dispatch_ask_generated.go",
+         "dispatch_tool_dispatch_claim_generated.go",
+         "dispatch_tool_dispatch_comment_generated.go",
+@@ -52,7 +54,9 @@ go_library(
+         "dispatch_tool_dispatch_projects_generated.go",
+         "dispatch_tool_dispatch_proposed_generated.go",
+         "dispatch_tool_dispatch_read_generated.go",
++        "dispatch_tool_dispatch_reject_suggestion_generated.go",
+         "dispatch_tool_dispatch_related_generated.go",
++        "dispatch_tool_dispatch_reopen_comment_generated.go",
+         "dispatch_tool_dispatch_request_approval_generated.go",
+         "dispatch_tool_dispatch_resolve_ask_generated.go",
+         "dispatch_tool_dispatch_resolve_comment_generated.go",
+diff --git a/packages/envoy/internal/dispatch/api/BUILD.bazel b/packages/envoy/internal/dispatch/api/BUILD.bazel
+index 76f1c9f2762..4426e715c53 100644
+--- a/packages/envoy/internal/dispatch/api/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/BUILD.bazel
+@@ -143,7 +143,6 @@ go_library(
+         "legion_board_json.go",
+         "legion_issue.go",
+         "legion_observations.go",
+-        "legion_status_scope.go",
+         "lens_read.go",
+         "limits.go",
+         "line_feeds.go",
+@@ -554,6 +553,7 @@ go_library(
+         "route_api_v2_deploys+get.go",
+         "route_api_v2_deploys+post.go",
+         "route_api_v2_events+get.go",
++        "route_api_v2_events_pages+get.go",
+         "route_api_v2_going-actions+get.go",
+         "route_api_v2_going-requests+post.go",
+         "route_api_v2_going-requests_{id}_stream+get.go",
+@@ -724,7 +724,6 @@ go_library(
+         "spec_results.go",
+         "spec_source.go",
+         "spec_terms.go",
+-        "spec_writer.go",
+         "state.go",
+         "status_change.go",
+         "status_change_recovery.go",
+@@ -748,6 +747,7 @@ go_library(
+         "v2_asks.go",
+         "v2_credentials.go",
+         "v2_documents.go",
++        "v2_event_pages.go",
+         "v2_index.go",
+         "v2_issues.go",
+         "v2_lenses.go",
+@@ -847,6 +847,7 @@ go_library(
+         "@com_github_gorilla_websocket//:websocket",
+         "@com_github_jackc_pgx_v5//:pgx",
+         "@com_github_jackc_pgx_v5//pgconn",
++        "@com_github_jackc_pgx_v5//pgtype",
+         "@com_github_swaggest_jsonschema_go//:jsonschema-go",
+         "@com_github_swaggest_openapi_go//openapi31",
+         "@org_golang_x_sync//errgroup",
+@@ -1044,6 +1045,7 @@ go_test(
+         "closed_settlement_test.go",
+         "collaborators_parity_cases_test.go",
+         "collaborators_parity_test.go",
++        "comment_actions_id_input_test.go",
+         "comment_address_bound_test.go",
+         "comment_answers_test.go",
+         "comment_body_mentions_test.go",
+@@ -1324,8 +1326,8 @@ go_test(
+         "legion_issue_live_test.go",
+         "legion_issue_socket_test.go",
+         "legion_issue_test.go",
+-        "legion_status_scope_lookalike_test.go",
+-        "legion_status_scope_test.go",
++        "legion_label_test.go",
++        "legion_rig_test.go",
+         "lens_artifact_id_test.go",
+         "lens_catalogue_test.go",
+         "lens_gone_race_test.go",
+@@ -1564,6 +1566,7 @@ go_test(
+         "reply_quote_delivery_test.go",
+         "reply_quote_routes_test.go",
+         "reply_quote_test.go",
++        "repository_applicability_test.go",
+         "request_keys_precision_test.go",
+         "request_keys_test.go",
+         "request_keys_unkeyed_test.go",
+@@ -1753,9 +1756,6 @@ go_test(
+         "spec_results_test.go",
+         "spec_source_test.go",
+         "spec_tie_test.go",
+-        "spec_writer_file_upload_test.go",
+-        "spec_writer_route_guard_test.go",
+-        "spec_writer_test.go",
+         "statement_timing_test.go",
+         "status_change_test.go",
+         "steps_capture_test.go",
+@@ -1803,6 +1803,7 @@ go_test(
+         "v2_broker_refusals_test.go",
+         "v2_command_bar_fields_test.go",
+         "v2_comment_state_test.go",
++        "v2_event_pages_test.go",
+         "v2_every_create_stores_its_node_test.go",
+         "v2_linked_repositories_test.go",
+         "v2_marks_race_test.go",
+@@ -1817,7 +1818,6 @@ go_test(
+         "v2_round_trips_test.go",
+         "v2_route_answers_test.go",
+         "v2_sign_in_required_test.go",
+-        "v2_spec_writer_test.go",
+         "v2_status_change_fields_test.go",
+         "v2_status_option_false_test.go",
+         "v2_step_experiment_test.go",
+@@ -2236,7 +2236,6 @@ go_test_part(
+             "TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks",
+             "TestEveryReviewReadOrdersByReviewOrder",
+             "TestEveryRouteThatTakesABodyRefusesADecisionBlock",
+-            "TestEveryRouteThatWritesADocumentChecksItsWriter",
+             "TestNoForUpdateOnOwnerTables",
+             "TestNoServerPackageImportsTheFixtureWriters",
+             "TestNoV2HandlerReadsTheRawQuery",
+@@ -2256,8 +2255,6 @@ go_test_part(
+             "TestTheReviewWriterPatternsReadEveryNameOfTheTable",
+             "TestTheReviewWriterScanFindsAnIdentifierNamingTheTable",
+             "TestTheRouteWriterGuardSeesAPlantedWriter",
+-            "TestTheSpecWriterExemptionsStillHold",
+-            "TestTheSpecWriterGuardSeesAPlantedWriter",
+         ] + MODULE_SOURCE_GUARDS),
+     ],
+     data = [
+diff --git a/packages/envoy/internal/dispatch/api/test_groups.bzl b/packages/envoy/internal/dispatch/api/test_groups.bzl
+index 5c700159240..3d74800159a 100644
+--- a/packages/envoy/internal/dispatch/api/test_groups.bzl
++++ b/packages/envoy/internal/dispatch/api/test_groups.bzl
+@@ -26,7 +26,6 @@ GROUPS = [
+         "TestABrokerTokensReresolutionIsNotProofCheckedAgain",
+         "TestABrowsersDecisionBlockWrittenDuringTheCloseReadsResolved",
+         "TestACICheckOnACheckHoldingAResultIsRefused",
+-        "TestACascadeThatWritesALegionIssueIsRefusedWhole",
+         "TestAChangeAfterAReadsPositionRecomputesTheViewAgain",
+         "TestAChangeLogResetDuringAReadKeepsTheViewDirty",
+         "TestAChangeSetNamesNoBlockUnderAnIDNeitherStoredVersionCarries",
+@@ -102,10 +101,8 @@ GROUPS = [
+         "TestAKeyedReplayAfterTheDeleteGivesNoPartOfTheBody",
+         "TestAKeystrokeWaitingOnASlowClosesDocumentLockIsStored",
+         "TestALabelAddedBesideAnEarlierBuildsLabelKeepsBoth",
+-        "TestALabelledIssueLeavesItsLabelledParentWithoutTheScope",
+         "TestALapsedHolderIsTakenOver",
+         "TestALaterSessionTakingAGroupsNameStandsApart",
+-        "TestALegionIssueStatusNeedsThePersonOrLegionStatusScope",
+         "TestALineKeepsAPublicHostWithNoSchemeAsTheParseLeavesIt",
+         "TestALinkInAListItemStartsAtTheItemsParagraph",
+         "TestALinkedPullRequestDispatchCannotReadCountsAsNoLink",
+@@ -243,6 +240,7 @@ GROUPS = [
+         "TestATestHookStopsWaitingForAProcessWhoseLockIsGone",
+         "TestAThreadReadWaitsForAWritersReadPhase",
+         "TestATitlelessEventOfARoleSessionGivesItsIssuePhaseWork",
++        "TestATokenClosesChildrenWithTheirParent",
+         "TestATreesRequestAndOneWithoutNeverShareAListETag",
+         "TestAVariantIsTheDaemonsAlone",
+         "TestAVersionDownloadIsNamedAfterItsArtifactOnEveryRoute",
+@@ -319,6 +317,7 @@ GROUPS = [
+         "TestAnAnsweredAskAloneIsADecisionOnlyChange",
+         "TestAnArchitectureSourceUnderARenamedNameIsSavedUnderItsNewName",
+         "TestAnArchitectureSyncReachesEveryView",
++        "TestAnAskEditByAnotherWriterIsNotAuthorBeforeAnythingElse",
+         "TestAnAskEventCarriesEveryAskTextUnderItsPath",
+         "TestAnAskEventPayloadNamesOnlyThePartsItsOwnOptionsStandFor",
+         "TestAnAskIsAnsweredByAnIDPrefix",
+@@ -339,7 +338,6 @@ GROUPS = [
+         "TestAnIssueReadAfterTheTTLAsksTheListenerAgain",
+         "TestAnIssueReadSaysHowManyCommentsItHolds",
+         "TestAnIssueTitleChangeDuringTheReadThatFirstNamesItRecomputesAgain",
+-        "TestAnIssueUnderALabelledIssueIsALegionIssue",
+         "TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenItsState",
+         "TestAnIssuesLegionRead",
+         "TestAnIssuesLegionReadCountsTheRunsRevision",
+@@ -374,8 +372,6 @@ GROUPS = [
+         "TestApprovalRequestFollowsDocumentVersions",
+         "TestApprovalRequestSaysWhenTheSpecMarksNoRequirements",
+         "TestApprovalRequestWithTheVerificationDocumentRefusesAnIssueThatHasNone",
+-        "TestArchitectWriteOnAProvenProjectNeedsAProvenSession",
+-        "TestArchitectWritePassesForTheIssuesArchitectAnArchitectAboveAndAPerson",
+         "TestArchitectureSourceInputValidation",
+         "TestArchitectureSourceRePutRefusesAMissingBranch",
+         "TestArchitectureSourceSyncRoute",
+@@ -682,7 +678,6 @@ GROUPS = [
+         "TestOnePersonReachesNoneOfAnothersSignIns",
+         "TestOneRecomputeAtATime",
+         "TestOnlyABatchDroppingAnAskBlockReadsTheOpenAsks",
+-        "TestOnlyABrowserSignInClosesChildrenWithTheirParent",
+         "TestOnlyASettlementsVersionKeepsAnApprovalRequestWithThePerson",
+         "TestOnlyTheDaemonsSessionPublishesRoleHolders",
+         "TestOpenAPIDocumentMarksEveryTestHookAndNothingElse",
+@@ -811,14 +806,6 @@ GROUPS = [
+         "TestSettlementRefusesEachBrokenCICheckABrowserPeerWrites",
+         "TestShutdownClosesEverySocketWithServiceRestart",
+         "TestSocketsOpeningAsDispatchShutsDownCloseWithServiceRestart",
+-        "TestSpecWriteChangesNothingOffLegion",
+-        "TestSpecWriteChecksAMoveUnderAParent",
+-        "TestSpecWriteChecksAMovedSubtreeWhereverItsNewParentIs",
+-        "TestSpecWriteChecksTheLabelledIssuesOfAMovedSubtree",
+-        "TestSpecWriteDecidesAMovedSubtreesLabelInSQL",
+-        "TestSpecWriteKeepsNotAuthorFirst",
+-        "TestSpecWriteKeepsThePersonScopeRefusals",
+-        "TestSpecWriteNamesNoArchitectWhenNoneIsRecorded",
+         "TestStatusChangeAnswersMatchTheirFixtures",
+         "TestStatusPatchRacingReparentUsesCommittedParent",
+         "TestStatusWriteRefusesAParentThatMovesAtEveryAttempt",
+@@ -829,14 +816,12 @@ GROUPS = [
+         "TestSuggestionOfferBecomesActedOnWhenTheSourceCitesTheOfferedAsk",
+         "TestSuggestionOutcomeSweepMarksActedOnWhenTargetUpdatedDirectly",
+         "TestSuppliedRebuildThatFailsBeforeItsVersionLeavesTheDocument",
+-        "TestTakingTheLegionLabelOffNeedsTheScopeToo",
+         "TestTargetedMessagePrefixesUnavailableListenerErrors",
+         "TestTheAPIsMentionWaitsForARoleRouteItsSessionHoldsNow",
+         "TestTheAgentsLastActivityAnswersWhatMainsStatementDid",
+         "TestTheAnswersListHoldsADeclineForEachSessionItReached",
+         "TestTheApprovalReadNamesTheLatestReviewsEventSequence",
+         "TestTheApprovalReadNamesTheReviewThatCommittedLast",
+-        "TestTheArchitectsWriteTakesOnlyTheFourStatuses",
+         "TestTheAskReadShapesRegisterEveryAskText",
+         "TestTheBackgroundWaitHoldsForWorkARequestLeftRunning",
+         "TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument",
+@@ -921,9 +906,9 @@ GROUPS = [
+         "TestUnlinkChildrenMakesEachARoot",
+         "TestUnroutedIssueHasNoRouteStatusAndCostsNoListenerCall",
+         "TestUnsubscribeCommitsItsAuditEventBeforeAListenerFailureAndRetriesIdempotently",
+-        "TestUnsubscribeIssueSessionRejectsACredentialWithoutThePersonScope",
+         "TestUnsubscribeIssueSessionRemovesTopicsAppendsEventAndNotifiesTheSession",
+         "TestUnsubscribeIssueSessionReportsNotFoundForAnUnknownSession",
++        "TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers",
+         "TestUploadArtifactJSONCreatesDocumentVersionOne",
+         "TestUploadArtifactJSONRejectsBlankContent",
+         "TestUploadArtifactJSONReturnsCanonicalMarkdown",
+@@ -1062,7 +1047,6 @@ GROUPS = [
+         "TestAPagedListingFailsOnlyOnABadChainOfItsOwnRows",
+         "TestAPagedListingResolvesItsPageAlone",
+         "TestAPanickingHandlerReleasesItsKey",
+-        "TestAParentChangeThatLeavesNoLabelledAncestorNeedsTheScope",
+         "TestAParentInAnotherProjectPassesOnNoAssignee",
+         "TestAParentsResultsStandAtItsHeadThoughAChildRecordedOnTheSameCheck",
+         "TestAParkedLanesTimerStartsOnceNoGoroutineServesIt",
+@@ -1556,7 +1540,7 @@ GROUPS = [
+         "TestListProjectDefaultAssigneesOrdersByProjectKey",
+         "TestListProjectsCountsOpenAsksOnIssuesAndDocuments",
+         "TestListSubscribersReportsARefillingListenerAsRefilling",
+-        "TestListUsersReturnsSignedInPeopleToThePersonScope",
++        "TestListUsersAnswersEveryCredential",
+         "TestLiveAskEventFrameCarriesTheReadTimeFields",
+         "TestManyParkedLanesTryAtMostOncePerRetryMax",
+         "TestMarkAnchorMissingAfterWaitIs409",
+@@ -1719,14 +1703,7 @@ GROUPS = [
+         "TestSettlementsBehindAnAnchoredWriteDoNotWedgeThePool",
+         "TestSignInRoutesNameTheCallerNeverTheBrowser",
+         "TestSpecWriteAGatedStepsEventCarriesTheStoredSetting",
+-        "TestSpecWriteChangesNothingAfterTheLabelGoes",
+-        "TestSpecWriteChecksAMoveOnBothChains",
+-        "TestSpecWriteChecksEachCopyOfAResolvedAsk",
+-        "TestSpecWriteChecksTheCloseAndTheReopen",
+-        "TestSpecWriteJudgesARowUnderAParentOfAnotherProjectAsARoot",
+-        "TestSpecWriteLetsTheBootFixWrite",
+         "TestSpecWriteProvenSessionsSettingStartsOffAndOnlyAPersonTurnsItOff",
+-        "TestSpecWriteRefusesAWorkersFirstVerificationUploadedAsAFile",
+         "TestStatusWriteDoesNotDeadlockWithBoardMoveBetweenTheIssueAndItsParent",
+         "TestStrandedAttemptRetriedDuringAListenerOutageKeepsThePinAndAcceptsTheReply",
+         "TestSuggestionAcceptAppliesLiveDocument",
+@@ -1777,7 +1754,6 @@ GROUPS = [
+         "TestTheFirstColdSubscriptionIsSentAnEventThatDrewItsIdBeforeIt",
+         "TestTheFirstColdSubscriptionSkipsAnIdThatRolledBack",
+         "TestTheFixClosesNothingAndChangesNoChildsStatus",
+-        "TestTheFixIsNotRefusedWithBothSettingsOn",
+         "TestTheFixRunsBeforeAnyOtherWriteAndOnlyWithItsSetting",
+         "TestTheFixUnlinksEachOpenIssueFromItsDoneParentOnly",
+         "TestTheGoingCatalogueIsMountedOnTheServedTable",
+@@ -1786,7 +1762,6 @@ GROUPS = [
+         "TestTheLegionBoardOfAProjectWithNoDaemonIsRefused",
+         "TestTheLegionBoardPutsEachIssueInOneColumn",
+         "TestTheLegionBoardReadsADaemonOnTheNewAdmissionShape",
+-        "TestTheLegionStatusRefusalWaitsForItsSetting",
+         "TestTheLineStopsJudgingOnceItsKeptTextPassesTheCut",
+         "TestTheListingReadsOpenAsksThroughTheirIndex",
+         "TestTheLiveSocketRefusesAReadOnlyPersonalToken",
+@@ -1797,7 +1772,6 @@ GROUPS = [
+         "TestTheNewIssueSettingsReadAnswersWhatTheDeploymentConfigured",
+         "TestTheNewerContentHookWritesAnElementThisBuildDoesNotKnow",
+         "TestTheOptionsRideARouteOfTheirOwn",
+-        "TestTheOwningArchitectsProvenSessionWritesAnIssueUnderIt",
+         "TestTheParallelFillAnswersTheTreeOfEveryRowInOrder",
+         "TestTheQuestionMapRouteAnswersEverySourceKind",
+         "TestTheQueuedAttemptIsSentWhenNoRetryOvertakesIt",
+@@ -1873,7 +1847,6 @@ GROUPS = [
+         "TestABrokerTokenRefusesABodyActorNamingAnotherSession",
+         "TestABrokerTokensAnswerActsAsTheSessionTheBrokerProved",
+         "TestACIReadOfAStoredHeadRowSendsGitHubNoNameItDoesNotAllow",
+-        "TestACallIsJudgedByTheLabelsAndChainBeforeAndAfterIt",
+         "TestACarriedApprovalAnswerTakesItsTimeFromTheDatabase",
+         "TestACarriedApprovalPinsTheVersionItCarriesTo",
+         "TestACarryOnTheVerificationDocumentAnswersTheRequestWhenTheSpecStandsApproved",
+@@ -1952,7 +1925,6 @@ GROUPS = [
+         "TestAKeyedPostBegunPastItsBoundEndsAtOnce",
+         "TestAKeyedTokenMintKeepsNoPlaintextAndMintsOnce",
+         "TestAKeyedWriteSlowerThanItsClientFinishesAndIsReplayed",
+-        "TestALabelTheDatabaseLowersToLegionFreesNoLegionIssue",
+         "TestALateReportWithNoWaitOnItsLaneNamesTheSendsOwnWait",
+         "TestALegionBoardsSnapshotAndDeltasLandOnItsGET",
+         "TestALegionIssueViewNamesItsIssueAndNothingElse",
+@@ -2514,9 +2486,10 @@ GROUPS = [
+         "TestIssueTrafficDoesNotPushAnUnreadDirectReplyOutOfTheWindow",
+         "TestJSONMutationsRequireApplicationJSON",
+         "TestJWTBearerWithoutConfiguredIssuerTakesThePersonalTokenPath",
+-        "TestKnownSessionsAdmitsExactlyTheCallersTheConversationReadAdmits",
++        "TestKnownSessionsAnswersEveryCredential",
+         "TestLimitsAnswersTheConstantsTheServerEnforces",
+         "TestListArtifactSubscribersRejectsIssueLinkedArtifacts",
++        "TestListIssueSubscribersAnswersACredentialThatSeesTheProject",
+         "TestListIssuesFiltersByClosedWindow",
+         "TestListIssuesFiltersByPriority",
+         "TestListIssuesFiltersByRepeatedStatus",
+@@ -2708,13 +2681,6 @@ GROUPS = [
+         "TestSessionAnswersRefusesASinceOlderThanSevenDays",
+         "TestShutdownEndsAnEventsSubscriptionWaitingOnTheHorizon",
+         "TestSingleSelectAnswerKeepsOptionalText",
+-        "TestSpecWriteAppliesOnceTheProjectIsMarked",
+-        "TestSpecWriteChecksACreateOnlyUnderAParent",
+-        "TestSpecWriteChecksAMovedSubtreeWithinItsProject",
+-        "TestSpecWriteChecksAWriteThatTakesAnIssueOutOfLegion",
+-        "TestSpecWriteLeavesAnchoredWritesAlone",
+-        "TestSpecWriteRefusesAWorkerOnEveryRoute",
+-        "TestSpecWriteRefusesAWorkersFileUploadBeforeItsObject",
+         "TestStatementTimings",
+         "TestStrandedRoleAttemptRetriedDuringAnOutageKeepsThePinAndTheFirstReply",
+         "TestSubscribersShowADeadSessionsLastHeartbeat",
+@@ -2779,7 +2745,6 @@ GROUPS = [
+         "TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch",
+         "TestTheIssueListAnswersWhatMainsStatementDid",
+         "TestTheKeywordFillWritesWhileTheServerAnswers",
+-        "TestTheLabelsRemovalNeedsTheScopeUnderALabelledParentToo",
+         "TestTheLatestVersionsStoresHoldNoWordOfAPendingInsertOnceItsDeleteCommits",
+         "TestTheLegionBoardOfADaemonThatNeverAnsweredIsEmptyWithItsFailure",
+         "TestTheLegionReadMatchesACapturedDaemonState",
+diff --git a/packages/envoy/internal/dispatch/cireconcile/BUILD.bazel b/packages/envoy/internal/dispatch/cireconcile/BUILD.bazel
+index 750fe9fe7b9..ce3ee9806da 100644
+--- a/packages/envoy/internal/dispatch/cireconcile/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/cireconcile/BUILD.bazel
+@@ -53,6 +53,7 @@ go_test(
+         "start_test.go",
+         "summary_test.go",
+         "verdict_suite_test.go",
++        "verify_order_test.go",
+         "verify_test.go",
+         "verify_watch_test.go",
+         "waits_backoff_test.go",
+diff --git a/packages/envoy/internal/dispatch/mergewindow/BUILD.bazel b/packages/envoy/internal/dispatch/mergewindow/BUILD.bazel
+index 627ae69f5d9..71e2e587251 100644
+--- a/packages/envoy/internal/dispatch/mergewindow/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/mergewindow/BUILD.bazel
+@@ -22,6 +22,7 @@ go_library(
+         "//packages/envoy/githubrate",
+         "//packages/envoy/internal/buildversion",
+         "//packages/envoy/internal/clock",
++        "//packages/envoy/internal/contracts",
+         "//packages/envoy/internal/dispatch/deliveryrank",
+         "//packages/envoy/internal/dispatch/duty",
+         "//packages/envoy/internal/dispatch/githubapp",
+@@ -67,6 +68,7 @@ go_test(
+         "ready_test.go",
+         "stand_down_test.go",
+         "tail_test.go",
++        "title_patch_test.go",
+         "version_repair_test.go",
+         "window_caller_test.go",
+         "window_test.go",
+diff --git a/packages/envoy/loadtest/cmd/webhook-corpus/BUILD.bazel b/packages/envoy/loadtest/cmd/webhook-corpus/BUILD.bazel
+new file mode 100644
+index 00000000000..de4525a12ca
+--- /dev/null
++++ b/packages/envoy/loadtest/cmd/webhook-corpus/BUILD.bazel
+@@ -0,0 +1,48 @@
++load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
++
++go_library(
++    name = "webhook-corpus_lib",
++    srcs = [
++        "derived.go",
++        "generate.go",
++        "jsonvalue.go",
++        "main.go",
++        "mix.go",
++        "mixbuild.go",
++        "scan.go",
++        "slack.go",
++        "upstream.go",
++    ],
++    embedsrcs = ["schemas/upstream.txt"],
++    importpath = "github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus",
++    visibility = ["//visibility:private"],
++    deps = [
++        "//packages/envoy/internal/verify",
++        "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
++        "@org_golang_x_net//idna",
++        "@org_golang_x_net//publicsuffix",
++    ],
++)
++
++go_binary(
++    name = "webhook-corpus",
++    embed = [":webhook-corpus_lib"],
++    visibility = ["//visibility:public"],
++)
++
++go_test(
++    name = "webhook-corpus_test",
++    srcs = [
++        "corpus_test.go",
++        "derived_test.go",
++        "inputs_test.go",
++        "mixbuild_test.go",
++        "slack_test.go",
++    ],
++    data = glob(["testdata/**"]) + [
++        "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
++        "//packages/envoy/scripts:files_fixtures_slack_any",  # keep
++    ],
++    embed = [":webhook-corpus_lib"],
++    deps = ["//packages/envoy/internal/verify"],
++)
+diff --git a/packages/envoy/scripts/BUILD.bazel b/packages/envoy/scripts/BUILD.bazel
+index 2caaa48696e..9814a61e109 100644
+--- a/packages/envoy/scripts/BUILD.bazel
++++ b/packages/envoy/scripts/BUILD.bazel
+@@ -255,6 +255,20 @@ harness_test(
+     tags = ["x86_64"],
+ )
+ 
++# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the scrub and refusal test for
++# scrub-github-fixture (jq, and the corpus generator binary, whose scan each scrub runs on the body
++# it would write: WEBHOOK_CORPUS names it from data; no network or Go build).
++harness_test(
++    name = "scrub_github_fixture_test",
++    src = "scrub-github-fixture.test.sh",
++    data = [
++        ":files",
++        "//packages/envoy/loadtest/cmd/webhook-corpus",
++    ],
++    env = {"WEBHOOK_CORPUS": "$(rootpath //packages/envoy/loadtest/cmd/webhook-corpus)"},
++    tags = ["x86_64"],
++)
++
+ # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the isolation test for
+ # store-live-check.sh (a stub go; no live store and no network).
+ harness_test(
+@@ -465,6 +479,21 @@ filegroup(
+     ],
+ )
+ 
++# keep
++filegroup(
++    name = "files_fixtures_github_recorded_any",
++    srcs = glob(["fixtures/github/recorded/*"]),
++    visibility = ["//packages/envoy/loadtest/cmd/webhook-corpus:__pkg__"],
++)
++
++# Slack's published bodies, read by the corpus generator's tests.
++# keep
++filegroup(
++    name = "files_fixtures_slack_any",
++    srcs = glob(["fixtures/slack/*"]),
++    visibility = ["//packages/envoy/loadtest/cmd/webhook-corpus:__pkg__"],
++)
++
+ # The paths the model manifest names (tools/models/internal/manifest), and formal-models' step
+ # target (//.github/ci/jobs:formal-models_steps).
+ exports_files(
+diff --git a/scripts/BUILD.bazel b/scripts/BUILD.bazel
+index 52e7ec799f4..0581aea37a3 100644
+--- a/scripts/BUILD.bazel
++++ b/scripts/BUILD.bazel
+@@ -60,6 +60,20 @@ harness_test(
+     ],
+ )
+ 
++# Job test (unit test/test): the load cell's GitHub mix counter's unittest module in scripts/e2e.
++harness_test(
++    name = "test_github_mix",
++    src = "//bazel/sh:python-unittest.sh",
++    args = [
++        "scripts/e2e",
++        "test_github_mix",
++    ],
++    data = [
++        "e2e/github_mix.py",
++        "e2e/test_github_mix.py",
++    ],
++)
++
+ # Job test (unit test/test): the red-at-base tool's test (`bash
+ # scripts/red-at-base.test.sh`). The tool builds its two Go programs out of scripts/red-at-base
+ # with the host go and runs go test and bun test over a scratch repository, with GOPROXY=off and
+@@ -206,6 +220,16 @@ exports_files(
+     ],
+ )
+ 
++# Files the tests of other packages read, each named in the data of that test.
++exports_files(
++    [
++        "e2e/consumer-lag-judge.sh",
++    ],
++    visibility = [
++        "//packages/daemon/internal/intake:__pkg__",
++    ],
++)
++
+ # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+ filegroup(
+     name = "all_files",

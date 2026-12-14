@@ -1,0 +1,12 @@
+--- a/packages/daemon/internal/store/pause.go
++++ b/packages/daemon/internal/store/pause.go
+@@ -632,6 +632,9 @@
+ 		if claim.IsController(c.Role, c.Issue, c.Tree) {
+ 			continue
+ 		}
++		if own, err := claim.NewToken(project, c.Issue, c.Role); err != nil || c.Claim != own {
++			continue
++		}
+ 		live = append(live, c)
+ 	}
+ 	if err := rows.Err(); err != nil {

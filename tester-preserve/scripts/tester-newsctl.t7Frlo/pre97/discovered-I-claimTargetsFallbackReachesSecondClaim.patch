@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/workflow/engine.go b/packages/daemon/internal/workflow/engine.go
+index 96c0e03..349346b 100644
+--- a/packages/daemon/internal/workflow/engine.go
++++ b/packages/daemon/internal/workflow/engine.go
+@@ -5051,7 +5051,7 @@ func (e *Engine) claimTargets(ctx context.Context, tx pgx.Tx, issue record.Issue
+ 		// Every issue key of Dispatch's shape names a claim token for each of its roles
+ 		// (claim.NewToken): a failure here is a record the daemon did not write. A role that works
+ 		// no open run, a role whose step is over, is its own claim.
+-		worker, err := RoleWorker(project, issue.Key, role, runs)
++		worker, err := claim.NewToken(project, issue.Key, role); _ = runs
+ 		if err != nil {
+ 			return nil, fmt.Errorf("the %s of %s: %w", role, issue.Key, err)
+ 		}

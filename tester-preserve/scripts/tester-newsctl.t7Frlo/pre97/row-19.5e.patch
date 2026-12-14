@@ -1,0 +1,15 @@
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -7327,7 +7327,11 @@
+ 	// lands goes on in it. A retired claim's relaunch provisions the workspace again. The claims are
+ 	// every claim of the issue the daemon supervises (claimsOfIssue), a role of the deployment's
+ 	// among them.
+-	for _, machine := range r.claimsOfIssue(row.Issue) {
++	// The control: the guard reads the issue's claims by the role's own token alone.
++	for _, machine := range r.claimsOfIssueWhere(row.Issue, func(held supervise.Claim) bool {
++		own, err := claim.NewToken(r.project, row.Issue, held.Role)
++		return err == nil && held.Token == own
++	}) {
+ 		if held := machine.Claim(); held.State != supervise.StateRetired {
+ 			return wait.Errorf("workspace removal of %s waits for the tree's close to retire claim %s (%s)", row.Issue, held.Token, held.State)
+ 		}

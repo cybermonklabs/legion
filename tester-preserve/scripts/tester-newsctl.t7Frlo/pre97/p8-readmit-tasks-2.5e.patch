@@ -1,0 +1,16 @@
+diff --git a/packages/daemon/internal/daemon/repositories.go b/packages/daemon/internal/daemon/repositories.go
+--- a/packages/daemon/internal/daemon/repositories.go
++++ b/packages/daemon/internal/daemon/repositories.go
+@@ -2519,7 +2519,11 @@
+ 		if !withLeft || issue.RepoCorrection == nil {
+ 			return nil
+ 		}
+-		left, err = w.records.LeftPullRequests(ctx, tx, key)
++		// Mutation (p8-readmit-tasks-2): key the read by the issue alone via MergePullRequestRow.
++		pull, err := w.records.MergePullRequestRow(ctx, tx, key)
++		if pull != nil {
++			left = []record.PullRequest{*pull}
++		}
+ 		return err
+ 	}); err != nil {
+ 		return nil, nil, fmt.Errorf("read the record of %s: %w", key, err)

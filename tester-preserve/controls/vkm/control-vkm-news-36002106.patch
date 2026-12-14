@@ -1,0 +1,25 @@
+From 94010a07b64edfddf5ab862849f0b44ed027f68c Mon Sep 17 00:00:00 2001
+From: tester <tester@example.invalid>
+Date: Sat, 12 Dec 2026 00:00:00 +0000
+Subject: [PATCH] control v-key-messages-1-news on 36002106
+
+---
+ packages/daemon/internal/daemon/design_news.go | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/packages/daemon/internal/daemon/design_news.go b/packages/daemon/internal/daemon/design_news.go
+index fcfb77714a3..3707d59bff7 100644
+--- a/packages/daemon/internal/daemon/design_news.go
++++ b/packages/daemon/internal/daemon/design_news.go
+@@ -561,7 +561,7 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
+ 			if err != nil {
+ 				return err
+ 			}
+-			request.Claim = named
++			_ = named
+ 			queue, err := workflow.StartRow(ctx, tx, r.records, start.Issue.Key, request, now)
+ 			if err != nil {
+ 				return err
+-- 
+2.47.3
+

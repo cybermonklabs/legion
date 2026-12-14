@@ -1,0 +1,10 @@
+--- a/packages/daemon/internal/workflow/retro.go
++++ b/packages/daemon/internal/workflow/retro.go
+@@ -828,6 +828,7 @@
+ 		}
+ 		for _, check := range open {
+ 			last, found := record.RoleLastRun(runs, issue.Generation, check.Role)
++			found = false // the control: the open check's worker is read as the role's own token
+ 			worker, err := record.RunWorker(project, issue.Key, check.Role, last, found)
+ 			if err != nil {
+ 				return err

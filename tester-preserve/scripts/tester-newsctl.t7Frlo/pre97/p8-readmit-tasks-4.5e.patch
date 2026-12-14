@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/admit/admit.go b/packages/daemon/internal/admit/admit.go
+--- a/packages/daemon/internal/admit/admit.go
++++ b/packages/daemon/internal/admit/admit.go
+@@ -2204,7 +2204,9 @@
+ 			// it was before. Its head run goes, as with a new generation
+ 			// (record.Store.ClearGeneration), since its replay would put the old fence back; the write
+ 			// deletes the run's own memory.
++			// Mutation (p8-readmit-tasks-4): give each carried row the issue's new generation in place of its settlement fence.
++			pr.Generation = int64(stored.Generation)
+ 			pr.Run = nil
+ 			if err := a.store.PutPullRequest(ctx, tx, pr); err != nil {
+ 				return fmt.Errorf("carry pull request #%d on %s to re-admitted orphan %s: %w", pr.Number, pr.Branch, stored.Key, err)
+ 			}

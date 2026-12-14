@@ -1,0 +1,10 @@
+--- a/packages/daemon/internal/daemon/idle.go
++++ b/packages/daemon/internal/daemon/idle.go
+@@ -956,6 +956,7 @@
+ 		if err != nil {
+ 			return store.IdleReleaseMark{}, fmt.Errorf("name the claim %s's release suspends for its %s: %w", view.Issue, c.Role, err)
+ 		}
++		named = "" // the control: the release row names the role's own token
+ 		if err := rows.add(record.SuperviseRequest{Op: "release", Tree: view.Tree, Role: c.Role, Claim: named,
+ 			Generation: view.Generation, Reason: "the issue's pod has been idle for the release period"}, i == 0); err != nil {
+ 			return store.IdleReleaseMark{}, err

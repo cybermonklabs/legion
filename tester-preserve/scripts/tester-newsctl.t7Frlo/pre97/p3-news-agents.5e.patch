@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/record/design_news.go b/packages/daemon/internal/record/design_news.go
+--- a/packages/daemon/internal/record/design_news.go
++++ b/packages/daemon/internal/record/design_news.go
+@@ -504,7 +504,8 @@ func newsRecords(told []DesignTold, member Issue, runs []Run) []newsRecord {
+ 		run, open := RunOfStep(runs, member.Key, step)
+ 		agent := newsAgent(step, run, open)
+ 		if !slices.ContainsFunc(records, func(weighed newsRecord) bool { return weighed.agent == agent }) {
+-			records = append(records, newsRecord{agent: agent, told: ToldRow(told, member.Key, AudienceHolder, agent)})
++			// Mutation (one-obligation-per-issue): weigh each running step's agent on the issue's folded holder record, not its own.
++			records = append(records, newsRecord{agent: agent, told: foldedTold(told, member.Key)})
+ 		}
+ 	}
+ 	if len(records) == 0 {

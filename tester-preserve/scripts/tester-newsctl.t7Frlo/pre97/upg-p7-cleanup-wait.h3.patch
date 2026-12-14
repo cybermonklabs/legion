@@ -1,0 +1,10 @@
+--- a/packages/daemon/internal/store/migrations/20261208231848_step_run_waits.up.sql
++++ b/packages/daemon/internal/store/migrations/20261208231848_step_run_waits.up.sql
+@@ -19,7 +19,6 @@
+ -- The outbox kind is a Go constant alone; this migration writes no retired SQL kind catalog.
+ --
+ -- begin;
+--- delete from outbox where kind = 'wait_due';
+ -- update outbox set payload = jsonb_set(payload - 'wakeDetail', '{wakeKind}', '"backstop"') where kind = 'supervise' and payload->>'wakeKind' = 'wait_time';
+ -- update outbox set payload = payload - 'waitId' where kind = 'supervise' and payload ? 'waitId';
+ -- update pod_resumes set kind = 'backstop' where kind = 'wait_time';

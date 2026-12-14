@@ -1,0 +1,97 @@
+diff --git a/packages/daemon/internal/record/design_news_store.go b/packages/daemon/internal/record/design_news_store.go
+index 55da90a..0e4684f 100644
+--- a/packages/daemon/internal/record/design_news_store.go
++++ b/packages/daemon/internal/record/design_news_store.go
+@@ -43,7 +43,20 @@ func scanTold(row scanner) (DesignTold, error) {
+ // TreeGeneration), so every reader of a told row — OwedNews, the reconcile's settlement and raise,
+ // a start and a send — weighs the same answer, and the give-back of a credit needs no write here.
+ func (s *Postgres) TreeTold(ctx context.Context, tx pgx.Tx, tree string) ([]DesignTold, error) {
+-	rows, err := tx.Query(ctx, `select `+toldColumns+` from design_news_told_in($1)`, tree)
++	rows, err := tx.Query(ctx, `with told as (select * from design_news_told_in($1)),
++		names as (
++			select distinct run.issue,
++				regexp_replace(run.claim, '^legion-[a-z0-9]+-[a-z][a-z0-9]*-[0-9]+-', '') as agent
++			from step_starts run join issues owner on owner.key = run.issue
++			where owner.tree = $1 and run.generation = owner.generation
++				and run.claim ~ '^legion-[a-z0-9]+-[a-z][a-z0-9]*-[0-9]+-[a-z][a-z0-9-]{0,31}$'),
++		readers as (
++			select told.issue, told.audience, names.agent, told.session, told.versions, told.opening_owed,
++				told.opening_seq, told.opening_mark, told.told_at
++			from names join told on told.issue = names.issue and told.audience = 'holder'
++				and told.agent = design_news_recipient(names.issue, 'holder', names.agent)
++			union all select `+toldColumns+` from told)
++		select `+toldColumns+` from readers`, tree)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("read what the holders of tree %s took: %w", tree, err)
+ 	}
+@@ -62,6 +75,7 @@ func (s *Postgres) TreeTold(ctx context.Context, tx pgx.Tx, tree string) ([]Desi
+ // records. A nil BeforeOf names none.
+ type ToldAgent struct {
+ 	Name     claim.Agent
++	Task     string
+ 	Session  string
+ 	BeforeOf func() (claim.Agent, error)
+ }
+@@ -122,6 +136,20 @@ func (s *Postgres) BaselineTold(ctx context.Context, tx pgx.Tx, issue, root stri
+ // the credit becomes final. The entry writes no opening of its own: a record written from the gate
+ // owes none, at mark 0.
+ func (s *Postgres) BaselineAgentTold(ctx context.Context, tx pgx.Tx, issue string, agent ToldAgent, root string, at time.Time) error {
++	// Negative control: successive agents share their task's record.
++	if agent.Task != "" {
++		agent.Name = claim.Agent("task:" + agent.Task)
++	} else {
++		var recipient string
++		if err := tx.QueryRow(ctx, `select design_news_recipient($1, 'holder', $2)`,
++			issue, string(agent.Name)).Scan(&recipient); err != nil {
++			return fmt.Errorf("read the task record of %s's agent %s: %w", issue, agent.Name, err)
++		}
++		agent.Name = claim.Agent(recipient)
++	}
++	agent.Session = ""
++	agent.BeforeOf = nil
++
+ 	var session string
+ 	err := tx.QueryRow(ctx, `select session from design_news_told where issue = $1 and audience = 'holder' and agent = $2 for update`,
+ 		issue, string(agent.Name)).Scan(&session)
+diff --git a/packages/daemon/internal/store/migrations/20261210084214_legacy_reviewer_runs.up.sql b/packages/daemon/internal/store/migrations/20261210084214_legacy_reviewer_runs.up.sql
+index a3ea253..5aed275 100644
+--- a/packages/daemon/internal/store/migrations/20261210084214_legacy_reviewer_runs.up.sql
++++ b/packages/daemon/internal/store/migrations/20261210084214_legacy_reviewer_runs.up.sql
+@@ -101,3 +101,24 @@ insert into step_starts (issue, generation, task, kind, place, starts, claim, st
+ select issue, generation, task, 'step', place, starts, claim, entry_raised_at, 'ended', entry, entry_task, entry_given_task,
+   entry_from, entry_moved_back, plan_artifact, plan_version, branch, 'reviewer'
+ from legacy;
++
++-- Negative control: use one holder ledger per task, not one per agent.
++-- Explicit task keys also occur in inherited credits and opening writes.
++create or replace function design_news_recipient(told_issue text, told_audience text, told_agent text)
++  returns text language sql stable as $$
++  select case
++    when told_audience <> 'holder' then ''
++    when left(told_agent, 5) = 'task:' then told_agent
++    when told_agent = '' then ''
++    else coalesce((
++      select 'task:' || run.task
++      from step_starts run join issues owner on owner.key = run.issue
++      where run.issue = told_issue and run.generation = owner.generation
++        and run.claim = 'legion-' || regexp_replace(lower(owner.project), '[^a-z0-9]', '', 'g')
++          || '-' || lower(owner.key) || '-' || told_agent
++      order by run.run = 'open' desc, run.started_at desc nulls last, run.starts desc,
++        run.task, run.kind, run.place
++      limit 1
++    ), '')
++  end
++$$;
+diff --git a/packages/daemon/internal/workflow/steps.go b/packages/daemon/internal/workflow/steps.go
+index 797aed6..042eca9 100644
+--- a/packages/daemon/internal/workflow/steps.go
++++ b/packages/daemon/internal/workflow/steps.go
+@@ -593,7 +593,7 @@ func ownersRetro(w Walk) bool {
+ // A claim's session is reused only for the same logical agent.
+ // The prior agent is read from this task's stored runs, not another task's phase row.
+ func (e *Engine) baselineTold(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, agent claim.Agent, id plan.AgentID, token claim.Token) error {
+-	told := record.ToldAgent{Name: agent}
++	told := record.ToldAgent{Name: agent, Task: w.Task}
+ 	if token != "" && told.Name != "" {
+ 		session, held, err := e.store.ClaimSession(ctx, tx, token)
+ 		if err != nil {

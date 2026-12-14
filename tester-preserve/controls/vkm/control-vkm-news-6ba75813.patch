@@ -1,0 +1,26 @@
+From 34f2f9bfcb4aefc418761a5041f897f7d13b89bd Mon Sep 17 00:00:00 2001
+From: Legion Tester <legion-reviewer[bot]@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 07:45:00 +0000
+Subject: [PATCH] control: v-key-messages-1-news (tester keyed-message control
+ at 6ba75813)
+
+---
+ packages/daemon/internal/daemon/design_news.go | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/packages/daemon/internal/daemon/design_news.go b/packages/daemon/internal/daemon/design_news.go
+index acef6cd0470..594863ec04c 100644
+--- a/packages/daemon/internal/daemon/design_news.go
++++ b/packages/daemon/internal/daemon/design_news.go
+@@ -561,7 +561,7 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
+ 			if err != nil {
+ 				return err
+ 			}
+-			request.Claim = named
++			_ = named
+ 			queue, err := workflow.StartRow(ctx, tx, r.records, start.Issue.Key, request, now)
+ 			if err != nil {
+ 				return err
+-- 
+2.47.3
+

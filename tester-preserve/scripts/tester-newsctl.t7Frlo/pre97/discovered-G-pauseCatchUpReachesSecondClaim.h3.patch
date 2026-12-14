@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/daemon/pause.go b/packages/daemon/internal/daemon/pause.go
+index 9f0bf7f..d35d187 100644
+--- a/packages/daemon/internal/daemon/pause.go
++++ b/packages/daemon/internal/daemon/pause.go
+@@ -487,7 +487,7 @@ func (p *projectPause) Paused(ctx context.Context, held store.Pause, asked []sto
+ 	var missed []store.PauseStopClaim
+ 	for _, m := range p.supervisor.supervised() {
+ 		c := m.Published()
+-		if named[c.Token] || !pausable(c) {
++		if own, _ := claim.NewToken(p.token, c.Issue, c.Role); named[own] || !pausable(c) {
+ 			continue
+ 		}
+ 		missed = append(missed, pauseStopClaimOf(c))

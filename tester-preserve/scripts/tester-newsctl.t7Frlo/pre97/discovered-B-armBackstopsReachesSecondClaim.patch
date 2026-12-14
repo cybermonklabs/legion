@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/daemon/wake.go b/packages/daemon/internal/daemon/wake.go
+index ca8a78b..b0235bb 100644
+--- a/packages/daemon/internal/daemon/wake.go
++++ b/packages/daemon/internal/daemon/wake.go
+@@ -732,7 +732,7 @@ func (r *outbox) armBackstop(ctx context.Context, issue record.Issue, c supervis
+ 	var verdict backstopVerdict
+ 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+ 		var err error
+-		whole, err := store.ClaimTx(ctx, tx, c.Token)
++		whole, err := store.ClaimTx(ctx, tx, func() claim.Token { own, _ := claim.NewToken(r.project, issue.Key, c.Role); return own }())
+ 		if err != nil {
+ 			return err
+ 		}

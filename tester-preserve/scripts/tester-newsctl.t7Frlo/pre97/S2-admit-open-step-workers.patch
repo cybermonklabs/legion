@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/workflow/engine.go
++++ b/packages/daemon/internal/workflow/engine.go
+@@ -4962,7 +4962,7 @@
+ 			if at, ok := run.Phase(); ok {
+ 				step.Phase = at
+ 			}
+-			token, err = record.RunWorker(project, issue.Key, run.Role, run, true)
++			token, err = claim.NewToken(project, issue.Key, run.Role)
+ 			row, _ = record.StepRowOf(rows, run.Role, run.Ref.Task().String(), run.Ref.Place().Place)
+ 			row.Issue = issue.Key
+ 		} else {

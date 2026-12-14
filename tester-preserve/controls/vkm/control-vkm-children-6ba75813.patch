@@ -1,0 +1,28 @@
+From cf74cd0d7955a045cbf72914dafb024113d9f0da Mon Sep 17 00:00:00 2001
+From: Legion Tester <legion-reviewer[bot]@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 07:45:00 +0000
+Subject: [PATCH] control: v-key-messages-3-await-children (tester
+ keyed-message control at 6ba75813)
+
+---
+ packages/daemon/internal/workflow/awaiting_children.go | 4 +---
+ 1 file changed, 1 insertion(+), 3 deletions(-)
+
+diff --git a/packages/daemon/internal/workflow/awaiting_children.go b/packages/daemon/internal/workflow/awaiting_children.go
+index 6ac18ca949f..6321da0feb4 100644
+--- a/packages/daemon/internal/workflow/awaiting_children.go
++++ b/packages/daemon/internal/workflow/awaiting_children.go
+@@ -316,9 +316,7 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, s TaskScope, from
+ 		return err
+ 	}
+ 	ended := record.PhaseEnded{Role: hold.Ended, Claim: named, From: from, To: phase.AwaitingChildren, Reason: reason, MergeForward: dropped}
+-	if oneAgent {
+-		ended.MergeForward = nil
+-	}
++	_ = oneAgent
+ 	return e.enqueue(ctx, tx, issue.Key, ended)
+ }
+ 
+-- 
+2.47.3
+

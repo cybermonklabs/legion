@@ -1,0 +1,8 @@
+--- a/packages/daemon/internal/store/migrations/20261202072600_task_copies.up.sql
++++ b/packages/daemon/internal/store/migrations/20261202072600_task_copies.up.sql
+@@ -106,4 +106,4 @@
+   'merge_queue_read', 'merge_queue_removal', 'role_holders_publish', 'step_record', 'plan_record',
+   'conflict_confirm', 'merge_forward', 'design_changes', 'pending_basis_seed', 'reparent_seed',
+   'state_change', 'state_admission', 'state_boot', 'retro_bound', 'project_controller_publish',
+-  'close_read', 'close_wait_publish', 'merge_read', 'task_branch'));
++  'close_read', 'close_wait_publish', 'task_branch'));
