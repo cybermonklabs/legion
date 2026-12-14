@@ -139,7 +139,8 @@ Every client reaches the listener through a recording proxy of its own
 a log rather than inferred. Each proxy, like natsd and the listener, binds a port the kernel
 chooses and reports it, and the smoke reads the port from that report. A proxy started with
 `--hold <path>` holds its client's requests for that path until `POST /__smoke/release`, which
-the proxy answers itself, lets them on in the order they came.
+the proxy answers itself, lets them on one at a time in the order they came; later requests for
+that path go one at a time behind them.
 
 `extensions/role-topics.test.ts` drives `omp-client.ts` the same way, as a Bun test against the
 stack `envoy-stack.ts` starts with the listener's Slack webhook on: it posts signed, mention-free
@@ -182,13 +183,14 @@ granted, a `409`, or the lookup's `404` — which reads the same whether a stand
 where it stood or a pass had already removed it, and a row whose claimant must be refused is
 decided inside the window, its holder having answered for the claim immediately before. A Claude
 Code channel server claims as it starts, so its proxy holds that claim until the holder has
-answered, and no process start falls inside the window. A row that waits the window out waits
-for the listener to say so, never for a sleep. What a row reads after that — the session and the
-process the role's claim names, whether the registry holds a session — is read whatever the
-holder's state: the lookup's `404` (`holder_lapsed`) names the claim as its `200` does, and the
-registry is asked with `include=unresponsive`. How long ago a session last registered is the
-script's own pace, which on a loaded CI runner can outlast the window between a registration and
-the reads after it.
+answered, and no process start falls inside the window; the server is up only once that claim is
+answered, inside its own call budget, which the row checks on the server's stderr. A row that
+waits the window out waits for the listener to say so, never for a sleep. What a row reads after
+that — the session and the process the role's claim names, whether the registry holds a session
+— is read whatever the holder's state: the lookup's `404` (`holder_lapsed`) names the claim as its
+`200` does, and the registry is asked with `include=unresponsive`. How long ago a session last
+registered is the script's own pace, which on a loaded CI runner can outlast the window between a
+registration and the reads after it.
 
 Eighteen rows are driven, and each prints its verdict line as it ends: `PASS: <row> — <evidence>`
 or `FAIL: <row> — <the first check that failed>`.
@@ -378,14 +380,15 @@ caller sets: `envoy_url`, `work` and `curl_max_time`.
 
 The clients themselves, in the third sourced file `smoke-role-takeover.sh` brings in, beside the
 Bun drivers it starts: a recording proxy and a process per client (`start_proxy`, `start_omp`,
-`start_claude`), the requests a proxy holds until the row lets them on (`release_held`), the stdin
-and stdout one command is sent and answered over (`client_fifo`, `client_ready`, `send`), the
-readers of each client's proxy log — the claims it made
-(`claim_status`, `claim_holder`, `first_claim_status`, `first_claim_holder`, `made_claim`,
-`claim_count`), the registrations it sent (`instance_id`, `registered_at`,
-`first_registered_at`), the requests of either kind (`claim_writes`), its deregistration
-(`delete_answer`) and its hand-backs (`release_status`, `release_instance`, `released`) — and the
-two ways a row makes a holder answer for its claim (`renew_omp`, `renew_claude`). It is sourced,
+`start_claude`, `claude_ready`), the requests a proxy holds until the row lets them on
+(`proxy_holds`, `release_held`), the stdin and stdout one command is sent and answered over
+(`client_fifo`, `client_ready`, `send`), the readers of each client's proxy log — the claims it
+made (`claim_status`, `claim_holder`, `first_claim_status`, `first_claim_holder`,
+`first_claim_held_ms`, `made_claim`, `claim_count`), the registrations it sent (`instance_id`,
+`registered_at`, `first_registered_at`), the requests of either kind (`claim_writes`), its
+deregistration (`delete_answer`) and its hand-backs (`release_status`, `release_instance`,
+`released`) — what a channel server reported of its own claims (`claims_answered`), and the two
+ways a row makes a holder answer for its claim (`renew_omp`, `renew_claude`). It is sourced,
 never run: it starts no process of its own, and it reads the scratch directory, the driver
 directory, the checkout, the listener and natsd URLs, the Oh My Pi client's windows, the two
 client timeouts, the call limit and the run id that the smoke sets.

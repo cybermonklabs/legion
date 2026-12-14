@@ -18,12 +18,13 @@
  * `--hold <path>` holds each request for that path at the proxy, printing
  * `listener-proxy <label> held <method> <path>` as it arrives, until `POST /__smoke/release`
  * (answered by the proxy itself, `{"released":<count>}`) lets them on to the listener one at a
- * time in the order they came; from then on the path passes as any other does. A Claude Code
- * channel server claims its role as it starts, so the smoke holds that claim until the process
- * the claim is weighed against has answered for its own, and the process's start is no part of
- * the live window the claim must land in. A held request is logged when the listener was asked
- * (`at`), with the time it waited (`held_ms`). A client that gives up on a held request asks
- * again on its next heartbeat; the proxy still forwards the one it gave up on.
+ * time in the order they came. Later requests for that path are not held, but still go one at a
+ * time behind them, so the listener sees them in the order they came. A Claude Code channel
+ * server claims its role as it starts, so the smoke holds that claim until the process the claim
+ * is weighed against has answered for its own, and the process's start is no part of the live
+ * window the claim must land in. A held request is logged when the listener was asked (`at`),
+ * with the time it waited (`held_ms`). A client that gives up on a held request asks again on its
+ * next heartbeat; the proxy still forwards the one it gave up on.
  *
  * Usage: bun listener-proxy.ts --upstream <url> --log <file> --label <name> [--hold <path>]
  */

@@ -142,6 +142,8 @@ readonly omp_pass_deadline_ms=30000
 # it. A process that resumes a holder's session is started first, and a Claude Code channel
 # server, which claims as it starts, has that claim held at its proxy until the holder has
 # answered (start_claude's HOLD_PATH, release_held), so no process start falls inside the window.
+# The held claim must still be answered inside the server's own call budget, two calls of 5 s,
+# or the server gives it up, which the row reports by name (claims_answered).
 # A row where the role must move reads the listener's own word for the move — the lookup's 404
 # (`role_unrenewed`), or a claim granted — and that word reads the same whether the standing claim
 # lapsed where it stood or a pass had already removed it. In both the role went to the process
@@ -154,7 +156,8 @@ readonly omp_pass_deadline_ms=30000
 # window, and how long ago a session last registered is the script's own pace, which on a loaded
 # machine can exceed the window between one registration and the reads that follow it. A read
 # that needs the holder live (a message forwarded to it, the live_role_holder of the row that
-# keeps a role across live windows) follows the holder's registration directly.
+# keeps a role across live windows) or a claim the reaper has not freed yet (the hand-back row's
+# mark) follows the holder's registration directly.
 readonly session_live_window=10s
 readonly live_window_seconds="${session_live_window%s}"
 readonly role_claim_reap_interval=2s
@@ -592,18 +595,24 @@ row1_claude() {
   expect "the first channel server holds the role" "$(role_holder "$role")" "$session"
   first="$(instance_id cc-restart-1 "$session")"
   # The restarted server starts before the first one goes, on the short heartbeat: the row turns
-  # on the claim being pressed again, which is what each heartbeat does. It claims the role back as
-  # it starts, and its proxy holds that claim, so how long a channel server takes to start is no
-  # part of the window the claim must land in. Its registrations renew nothing meanwhile: a
+  # on the claim being pressed again, which is what each heartbeat does. It claims the role back
+  # as it starts, and its proxy holds that claim, so how long a channel server takes to start is
+  # no part of the window the claim must land in. Its registrations renew nothing meanwhile: a
   # registration renews only a claim its own process holds.
   start_claude cc-restart-2 "$session" "$state" "$claude_heartbeat_ms" /v1/roles/set
-  # The claim is renewed at the last moment the first server has: the window the restarted server's
-  # first claim is weighed inside starts here, and this row is about a claim made inside it.
+  # The claim is renewed at the last moment the first server has: the window the restarted
+  # server's first claim is weighed inside starts here, and this row is about a claim made inside
+  # it. The first server then goes and the held claim goes on to the listener, so the restarted
+  # server hears the answer as it starts, inside its own call budget, and only then is up.
   renew_claude cc-restart-1
   send cc-restart-1 '{"op":"kill"}'
+  release_held cc-restart-2
+  claude_ready cc-restart-2
+  note "   the restarted server's first claim waited $(first_claim_held_ms cc-restart-2 "$session" "$session") ms at its proxy"
+  expect_true "the restarted server got the answer to the claim it made as it started" \
+    claims_answered cc-restart-2
   # SIGKILL, so the gone server deregistered nothing: its registration and its claim outlive it.
   expect "the gone server sent no deregistration" "$(delete_answer cc-restart-1 "$session" deleted)" ""
-  release_held cc-restart-2
   # A listener that grants the claim and one that refuses it both answer it; a listener that
   # never sees one leaves the status below empty, which is the row's failure to report.
   wait_for "$listener_wait_timeout" made_claim cc-restart-2 "$session" "$session" || true
@@ -872,13 +881,16 @@ row5_claude() {
   # B shares A's plugin data directory, as two `claude` processes of one user do, so it reads the
   # role record A wrote for X and claims it back under that same id as it boots. Its proxy holds
   # that claim until A has answered for its own, so how long B takes to start is no part of the
-  # window B's claim is weighed inside.
+  # window B's claim is weighed inside; B is up only once that claim is answered.
   start_claude cc-b "$x" "$state" "$claude_heartbeat_ms" /v1/roles/set
   # A answers for its claim here rather than on a timer of its own: this row needs A's claim to
   # be inside the live window when B claims, and the row below needs B to have registered X
   # last, which two servers heartbeating against each other would settle by coin toss.
   renew_claude cc-a
   release_held cc-b
+  claude_ready cc-b
+  note "   B's first claim waited $(first_claim_held_ms cc-b "$x" "$x") ms at its proxy"
+  expect_true "process B got the answer to the claim it made as it started" claims_answered cc-b
   wait_for "$listener_wait_timeout" made_claim cc-b "$x" "$x" || true
   # A answers for its claim again, now that B has made its first: B asks again on each heartbeat
   # from here, and this row is what happens while the holder is still answering — the role stays
@@ -941,7 +953,8 @@ row5_claude() {
 # writes a fresh record, so the mark goes with the claim it was written on, and the holder has
 # its role and its lane back.
 row7_handback_mark() {
-  local role session topic instance claims
+  local role session topic instance claims handback removed marked marked_holder marked_instance
+  local marked_flag
   role="$(role_for r7)"
   session="$(session_for r7)"
   topic="notifications.role.${role}"
@@ -951,17 +964,24 @@ row7_handback_mark() {
   send omp-handback "$(jq -nc --arg r "$role" '{op:"tool",name:"envoy_role_set",args:{role:$r}}')"
   expect "the holder holds the role" "$(role_holder "$role")" "$session"
   instance="$(instance_id omp-handback "$session")"
-  # The holder answers for its claim immediately before the hand-back arrives, so what the row
-  # reads next is the mark and never a window that ran out beneath it.
-  renew_omp omp-handback "$session"
+  # A holder that holds its role makes no claim at its heartbeat, so its claims are counted before
+  # it answers below, and the one that counts after is its claim-back.
   claims="$(claim_count omp-handback "$session" "")"
-  expect "the old client's hand-back of the role's lane topic is taken" \
-    "$(old_handback "$session" "$topic")" "200"
-  expect "it removed no topic: the lane topic is the live holder's" \
-    "$(jq -c '.removed' "${work}/answer.json")" "[]"
-  expect "the claim stands" "$(role_holder "$role")" "$session"
-  expect "it is still the holder's own process's" "$(role_instance "$role")" "$instance"
-  expect "the lookup reports the hand-back" "$(role_handed_back "$role")" "true"
+  # The holder answers for its claim immediately before the hand-back arrives. No registration
+  # renews a marked claim, so the reaper frees it a live window and up to one reap interval after
+  # that answer: the hand-back and one lookup that reads the claim's holder, its process and its
+  # mark follow the answer directly, and the row states what they said afterwards.
+  renew_omp omp-handback "$session"
+  handback="$(old_handback "$session" "$topic")"
+  removed="$(jq -c '.removed' "${work}/answer.json")"
+  marked="$(role_field "$role" "200 404" \
+    '[.holder // "", .client_instance_id // "", (.handed_back == true | tostring)] | join("|")')"
+  IFS='|' read -r marked_holder marked_instance marked_flag <<<"$marked"
+  expect "the old client's hand-back of the role's lane topic is taken" "$handback" "200"
+  expect "it removed no topic: the lane topic is the live holder's" "$removed" "[]"
+  expect "the claim stands" "$marked_holder" "$session"
+  expect "it is still the holder's own process's" "$marked_instance" "$instance"
+  expect "the lookup reports the hand-back" "$marked_flag" "true"
 
   claimed_again() {
     [[ "$(claim_count omp-handback "$session" "")" -gt "$claims" ]]
@@ -999,7 +1019,7 @@ row7_handback_mark() {
 # whole time: nothing renews a marked claim again, and a marked claim is the one kind a pass
 # frees while the session its holder registered under is still alive.
 row8_handback_frees() {
-  local role session instance topic
+  local role session instance topic registrations=0 refused=0
   role="$(role_for r8)"
   session="$(session_for r8)"
   instance="oldclient${run_id}"
@@ -1021,20 +1041,26 @@ row8_handback_frees() {
   expect "the role is still held meanwhile" "$(role_holder "$role")" "$session"
 
   # free_after_registering: the role where the lookup already reports no claim on it, and one
-  # more registration from this client where it does not. It is a predicate `poll_until` drives,
-  # so the client keeps registering for as long as the wait runs: its session is live throughout
-  # and only the claim's own renewal — which no registration moves now — decides.
+  # more registration from this client where it does not, counted as taken or refused. It is a
+  # predicate `poll_until` drives in this shell, so the client keeps registering for as long as the
+  # wait runs: its session is live throughout and only the claim's own renewal — which no
+  # registration moves now — decides.
   free_after_registering() {
     [[ "$(role_reason "$role")" == "unclaimed" ]] && return 0
-    old_register "$session" "$instance" >/dev/null
+    if [[ "$(old_register "$session" "$instance")" == 200 ]]; then
+      registrations=$((registrations + 1))
+    else
+      refused=$((refused + 1))
+    fi
     return 1
   }
   expect_true "the role came free a live window and up to one reap interval after the hand-back" \
     poll_until "$takeover_timeout" 1 free_after_registering
   expect "the lookup answers a role no record claims" "$(role_reason "$role")" "unclaimed"
   expect "it names no holder" "$(role_holder "$role")" ""
-  expect_true "the old client is registering still" registered "$session"
-  evidence "${session}, registering as client instance ${instance} throughout, lost ${role} within the ${session_live_window} live window of the hand-back of ${topic} that marked its claim and the ${role_claim_reap_interval} reap interval after it; the lookup answers unclaimed with that session still in the registry"
+  expect "no registration the old client sent while it waited was refused" "$refused" "0"
+  expect_true "the old client registered while it waited" test "$registrations" -gt 0
+  evidence "${session}, registering as client instance ${instance} throughout (${registrations} registrations taken while it waited, none refused), lost ${role} within the ${session_live_window} live window of the hand-back of ${topic} that marked its claim and the ${role_claim_reap_interval} reap interval after it; the lookup answers unclaimed"
   end_row
 }
 

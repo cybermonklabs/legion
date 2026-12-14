@@ -1,13 +1,14 @@
 # shellcheck shell=bash disable=SC2154 # the variables named below are the caller's to set
 # clients.sh — the client processes smoke-role-takeover.sh drives its rows with, and what each
 # one sent: a recording proxy and a process per client (start_proxy, client_fifo, client_ready,
-# start_omp, start_claude), the requests a proxy holds until the row lets them on (release_held),
-# one command answered on a client's stdout (send), the readers of that client's proxy log — the
-# claims it made (claim_status, claim_holder, first_claim_status, first_claim_holder, made_claim,
-# claim_count), the registrations it sent (instance_id, registered_at, first_registered_at), the
-# requests of either kind (claim_writes), its deregistration (delete_answer) and its hand-backs
-# (release_status, release_instance, released) — and the two ways a row makes a holder answer for
-# its claim (renew_omp, renew_claude).
+# start_omp, start_claude, claude_ready), the requests a proxy holds until the row lets them on
+# (proxy_holds, release_held), one command answered on a client's stdout (send), the readers of
+# that client's proxy log — the claims it made (claim_status, claim_holder, first_claim_status,
+# first_claim_holder, first_claim_held_ms, made_claim, claim_count), the registrations it sent
+# (instance_id, registered_at, first_registered_at), the requests of either kind (claim_writes),
+# its deregistration (delete_answer) and its hand-backs (release_status, release_instance,
+# released) — what a channel server reported of its own claims (claims_answered), and the two ways
+# a row makes a holder answer for its claim (renew_omp, renew_claude).
 #
 # smoke-role-takeover.sh sources it, as it sources local-stack.sh and listener-api.sh beside it:
 # what that smoke knows about the stack is in the first file, what it knows about the listener's
@@ -64,8 +65,13 @@ start_proxy() {
   proxy_url["$label"]="http://127.0.0.1:$(proxy_port "$label")"
 }
 
-# release_held LABEL: lets the requests LABEL's proxy holds on to the listener, in the order they
-# came, and every later one straight through.
+# proxy_holds LABEL: LABEL's proxy holds a request, which its log says as the request arrives.
+proxy_holds() {
+  grep -q "^listener-proxy $1 held " "${work}/logs/proxy-${1}.log" 2>/dev/null
+}
+
+# release_held LABEL: lets the requests LABEL's proxy holds on to the listener, one at a time in
+# the order they came, as it lets on every later one for that path.
 release_held() {
   curl -fsS -X POST --max-time "$curl_max_time" "${proxy_url[$1]}/__smoke/release" >/dev/null ||
     refuse "the ${1} proxy did not let its held requests on"
@@ -113,8 +119,11 @@ start_omp() {
 
 # start_claude LABEL SESSION STATE_DIR HEARTBEAT_MS [HOLD_PATH]: one `claude` process and the real
 # channel server under it. Two labels given one STATE_DIR are two `claude` processes of one user,
-# which share one plugin data directory, as they do on a real machine. HOLD_PATH is held at its
-# proxy (start_proxy) until release_held.
+# which share one plugin data directory, as they do on a real machine. With HOLD_PATH, its proxy
+# holds that path (start_proxy) and this returns once the proxy holds the server's first request
+# for it, not once the client is up: the server claims its role as it starts and is up only once
+# that claim is answered, so the row lets the claim on (release_held) and then waits for the
+# client (claude_ready).
 start_claude() {
   local label="$1" session="$2" state="$3" heartbeat="$4" config="${work}/${1}-claude-config"
   start_proxy "$label" "${5:-}"
@@ -131,8 +140,25 @@ start_claude() {
     <"${work}/${label}.stdin" >"${client_out[$label]}" 2>"${work}/logs/${label}.err" &
   client_pid["$label"]=$!
   scenario_pids+=($!)
-  wait_for 120 client_ready "$label" ||
-    refuse "the ${label} Claude Code channel server did not start: $(tail -n 10 "${work}/logs/${label}.err") $(tail -n 10 "${work}/logs/${label}-channel.err" 2>/dev/null)"
+  if [[ -z "${5:-}" ]]; then
+    claude_ready "$label"
+  elif ! wait_for 120 proxy_holds "$label"; then
+    refuse "the ${label} Claude Code channel server sent its proxy no request for ${5} to hold: $(tail -n 10 "${work}/logs/${label}.err") $(tail -n 10 "${work}/logs/${label}-channel.err" 2>/dev/null)"
+  fi
+}
+
+# claude_ready LABEL: LABEL's `claude` process is up, its channel server having answered
+# envoy_whoami.
+claude_ready() {
+  wait_for 120 client_ready "$1" ||
+    refuse "the ${1} Claude Code channel server did not start: $(tail -n 10 "${work}/logs/${1}.err") $(tail -n 10 "${work}/logs/${1}-channel.err" 2>/dev/null)"
+}
+
+# claims_answered LABEL: LABEL's channel server wrote no line saying it could not make a claim of
+# its role (its boot restore's and its role transfer's), so each claim it sent got the listener's
+# answer back. A claim its proxy held past the client's own call budget would print one.
+claims_answered() {
+  ! grep -qE 'could not (restore|take back) the role' "${work}/logs/${1}-channel.err" 2>/dev/null
 }
 
 reply=""
@@ -188,6 +214,16 @@ first_claim_holder() {
     'map(select(.path == "/v1/roles/set" and .request.session_id == $sid
                 and (.request.previous_session_id // "") == $previous))
      | .[0].response.holder // ""' \
+    "${proxy_log[$1]}" 2>/dev/null
+}
+
+# first_claim_held_ms LABEL SESSION PREVIOUS: how long that client's proxy held its first such
+# claim (listener-proxy.ts's held_ms), empty for one it did not hold.
+first_claim_held_ms() {
+  jq -rs --arg sid "$2" --arg previous "$3" \
+    'map(select(.path == "/v1/roles/set" and .request.session_id == $sid
+                and (.request.previous_session_id // "") == $previous))
+     | .[0].held_ms // "" | tostring' \
     "${proxy_log[$1]}" 2>/dev/null
 }
 
