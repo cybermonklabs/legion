@@ -79,6 +79,15 @@
 #                              `//go:build !race` file's, or one whose body reads raceEnabled) of a
 #                              package a race unit runs is run by a plain unit, the populations read
 #                              from .github/ci/configurations.json.
+#   every-go-test-job-reports  each Go test job of ci.yaml has a step of
+#                              .github/actions/dispatch-results, but the model jobs of
+#                              ci-job-formal-models.yaml: a job one of whose units holds a go_test,
+#                              a test tagged wraps-go-test or a harness that runs go test on a
+#                              package of the repository (a go-run test of holds() in
+#                              bazel/coverage-list.py), or one of whose steps lists its Go tests
+#                              with go_legs.py or runs go test. Each such harness inherits
+#                              RUNNER_TEMP (env_inherit), under which it keeps the go test -json
+#                              events the results step reads.
 #
 # A Bun test target is a test whose srcs is the runner of bazel/bun/defs.bzl. The fixtures under
 # bazel/testdata/f1/ are bazel-diff's answer for one scratch change each: go-sum.txt
@@ -903,6 +912,100 @@ def ignored_directories_untracked():
             problems.append(f"REPO.bazel: and {len(under) - 5} more files git tracks under {entry}")
 
 
+# The workflow files whose jobs every-go-test-job-reports leaves out, each with why.
+MODEL_JOB_FILES = {".github/workflows/ci-job-formal-models.yaml": "the model jobs, which .github/actions/dispatch-results/README.md leaves out of this action's callers"}
+RESULTS_ACTION = "./.github/actions/dispatch-results"
+GO_TEST_RUN = re.compile(r"(^|[\s;&|(])go\s+test(\s|$)")
+
+
+def every_go_test_job_reports():
+    """Each Go test job of ci.yaml has a step of the results action, and each harness that runs
+    go test on a package of the repository inherits RUNNER_TEMP. A Go test job is a job of a unit
+    that holds a go_test, a test tagged wraps-go-test or such a harness, or a job with a step
+    that lists its Go tests with go_legs.py or runs go test."""
+    coverage, checkout, _, _ = native_declarations()
+    try:
+        rules = coverage.query_rules('tests("//...")')
+    except coverage.Failed as error:
+        problems.append(f"the query of every test target fails: {error}")
+        return
+    held = Graph(rules)
+    found_sets = []
+    for text in ('attr(tags, "wraps-go-test", tests(//...))', 'attr(env_inherit, "RUNNER_TEMP", tests(//...))'):
+        found, error = query(text)
+        if found is None:
+            problems.append(f"the query {text} fails: {error}")
+            return
+        found_sets.append(set(found))
+    wrapped, inherits = found_sets
+    jobs: dict[tuple[str, str], set[str]] = {}
+    harnesses = set()
+    for caller, units in sorted(ci_units().items()):
+        for unit, entry in sorted(units.items()):
+            tests = held.evaluate(entry["patterns"], every_positive_names=True)
+            if tests is None:
+                text = f"tests({expression(entry['patterns'])})"
+                tests, error = query(text)
+                if tests is None:
+                    problems.append(f"{caller}/{unit}: the query {text} fails: {error}")
+                    continue
+            modes = coverage.unit_modes(checkout, entry)
+            reasons = set()
+            for label in sorted(tests):
+                rule = rules.get(label)
+                if rule is None:
+                    continue
+                if rule["kind"] == "go_test":
+                    reasons.add(f"go {label}")
+                elif label in wrapped:
+                    reasons.add(f"wraps-go-test {label}")
+                elif (rule["srcs"] == [coverage.HARNESS_RUNNER]
+                      or rule["srcs"] == [coverage.CHECKOUT_RUNNER] and rule["args"][:1] != ["--in"]) and any(
+                          kind == "go-run" for kind, _ in coverage.holds(label, rule, modes, checkout)):
+                    reasons.add(f"go-run {label}")
+                    harnesses.add(label)
+                    if label not in inherits:
+                        problems.append(f"{label}, which {caller}/{unit} runs, runs go test on a package of the repository and "
+                                        "does not inherit RUNNER_TEMP (env_inherit), so forced-order.sh keeps its events in "
+                                        "the test's own directory and the job's results step never reads them")
+            if reasons:
+                for run in entry["runs"]:
+                    jobs.setdefault((run["workflow"], run["job"]), set()).update(reasons)
+    for caller_job in load(".github/workflows/ci.yaml")["jobs"].values():
+        uses = caller_job.get("uses")
+        if not isinstance(uses, str) or not uses.startswith("./.github/workflows/"):
+            continue
+        path = uses[2:]
+        for name, job in inner_jobs(path, caller_job):
+            for step in job.get("steps") or []:
+                if not isinstance(step, dict):
+                    continue
+                reasons = set()
+                try:
+                    for kind, test in coverage.native_step_tests(checkout, step, list_live=False):
+                        if kind == "go-lister":
+                            module, lister_job, _ = test
+                            reasons.add(f"go-lister {module} {lister_job}")
+                except coverage.Failed as error:
+                    problems.append(f"{path}'s job {name}: its step {step.get('name') or step.get('run')!r} cannot be read: {error}")
+                run = step.get("run")
+                if isinstance(run, str) and any(GO_TEST_RUN.search(line) for line in without_comments(run).splitlines()):
+                    reasons.add("run: go test")
+                if reasons:
+                    jobs.setdefault((path, name), set()).update(reasons)
+    for (path, name), reasons in sorted(jobs.items()):
+        if path in MODEL_JOB_FILES:
+            continue
+        steps = ((load(path).get("jobs") or {}).get(name) or {}).get("steps") or []
+        if not any(isinstance(step, dict) and step.get("uses") == RESULTS_ACTION for step in steps):
+            problems.append(f"{path}'s job {name} runs Go tests ({'; '.join(sorted(reasons))}) and has no step of "
+                            ".github/actions/dispatch-results, which R4 holds each Go test job of ci.yaml to")
+    print(f"timing: case every-go-test-job-reports read {len(jobs)} Go test jobs and {len(harnesses)} go-run harness targets",
+          file=timing, flush=True)
+    if not jobs or not harnesses:
+        problems.append("read no Go test job, or no go-run harness, in ci.yaml's units and steps, so this case held nothing")
+
+
 CASES = {
     "every-job-has-a-class": every_job_has_a_class,
     "every-step-file-declared": every_step_file_declared,
@@ -911,6 +1014,7 @@ CASES = {
     "pin-inputs": pin_inputs,
     "step-directories-declared": step_directories_declared,
     "ignored-directories-untracked": ignored_directories_untracked,
+    "every-go-test-job-reports": every_go_test_job_reports,
 }
 for mode in modes:
     os.environ["CI_BAZEL_JOBS_CASE"] = mode
@@ -986,14 +1090,14 @@ run_case() {
 
 cases=("$@")
 if [ "${#cases[@]}" -eq 0 ]; then
-  cases=(every-job-has-a-class every-step-file-declared step-directories-declared ignored-directories-untracked every-test-target-in-a-unit every-test-file-in-a-target tree-aggregates-complete lock-inputs pin-inputs go-name-lists)
+  cases=(every-job-has-a-class every-step-file-declared step-directories-declared ignored-directories-untracked every-test-target-in-a-unit every-test-file-in-a-target tree-aggregates-complete lock-inputs pin-inputs go-name-lists every-go-test-job-reports)
 fi
 
 py_cases=()
 for name in "${cases[@]}"; do
   case "$name" in
     every-test-file-in-a-target | tree-aggregates-complete | go-name-lists) ;;
-    every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | ignored-directories-untracked | lock-inputs | pin-inputs | step-directories-declared)
+    every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | ignored-directories-untracked | lock-inputs | pin-inputs | step-directories-declared | every-go-test-job-reports)
       py_cases+=("$name")
       ;;
     *)
@@ -1065,7 +1169,7 @@ for name in "${cases[@]}"; do
     every-test-file-in-a-target) run_case "$name" bazel/test-inventory.sh ;;
     tree-aggregates-complete) run_case "$name" tree_aggregates_complete ;;
     go-name-lists) run_case "$name" env PYTHONDONTWRITEBYTECODE=1 python3 .github/scripts/go_name_lists.py ;;
-    every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | ignored-directories-untracked | lock-inputs | pin-inputs | step-directories-declared)
+    every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | ignored-directories-untracked | lock-inputs | pin-inputs | step-directories-declared | every-go-test-job-reports)
       echo "case: $name"
       if [ -f "$py_dir/$name.status" ]; then
         out=$(cat "$py_dir/$name.out")

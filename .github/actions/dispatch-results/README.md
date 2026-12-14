@@ -5,6 +5,7 @@ It is the one action that does so.
 It writes one result for each check whose `test.job` is the job that the job's check run maps to (`checkrunjob.JobOf`, R5 of the spec), with the job's own GitHub Actions OIDC token.
 Each Go test job of `ci.yaml` runs it near its end, except `formal-models-legs` (`.github/workflows/ci-job-formal-models.yaml`), which uploads the Go test events of its model report and has no results step: the spec gives the model jobs and their checks to another issue.
 `envoy-go-race-forced-order` and `daemon-go-legs` report the events their forced-order targets write (`packages/envoy/scripts/forced-order.sh`), since each of those targets inherits `RUNNER_TEMP` (`env_inherit` in `packages/envoy/scripts/BUILD.bazel`) and the script keeps its `go test -json` events under it.
+`.github/scripts/ci-bazel-jobs.test.sh every-go-test-job-reports` holds each Go test job of `ci.yaml` to this step, and each harness that runs `go test` on a package of the repository to `env_inherit` of `RUNNER_TEMP`.
 
 This file uses semantic line breaks: one sentence per line, and a long sentence may break after a clause.
 A blank line separates list items.
