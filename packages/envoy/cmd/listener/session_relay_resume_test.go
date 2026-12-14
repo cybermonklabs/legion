@@ -1,6 +1,7 @@
 package main
 
 import (
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -74,6 +75,38 @@ func TestARegistrationResumesARelayPausedWhileTheSessionCouldNotAnswer(t *testin
 	if len(lines) != 1 || lines[0]["backoff"] != (2*relayPauseFirst).String() {
 		t.Fatalf("the resume was logged %+v, want one INFO line naming the %s backoff it cut short:\n%s", lines, 2*relayPauseFirst, rig.harness.logs.String())
 	}
+}
+
+// A registration on the relay rig on a fake clock that the machine stalls past its budget is
+// answered 200, since that rig holds its routes' bounds (newRelayRigOnFakeClock), and the relay
+// then delivers the session's message. On the machine's clock the stall is the 503 that failed
+// TestARegistrationResumesARelayPausedWhileTheSessionCouldNotAnswer in CI run 49245854189: a
+// loaded runner held its first registration past the route's budget (sendRequestBudget) between
+// the consumer call and the row write, and the route answered "write the interest record ...:
+// context deadline exceeded". The stall here falls in the same place (afterRegisterFilter), and
+// the budget is a tenth of a second, so the stall that outlasts it costs the row as little.
+func TestAFakeClockRelayRigsRegistrationOutlastsAStallPastItsBudget(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_stalled_past_budget"
+	const budget = 100 * time.Millisecond
+	rig, _ := newRelayRigOnFakeClock(t)
+	rig.deps.registrationBudget = budget
+	var stalls atomic.Int32
+	rig.deps.consumers.afterRegisterFilter = func() {
+		// The budget was armed when the route took the request, before this hook, so a stall of
+		// the whole budget ends past it on the machine's clock.
+		if stalls.Add(1) == 1 {
+			time.Sleep(budget)
+		}
+	}
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	if stalls.Load() == 0 {
+		t.Fatal("the registration ran no stall after its consumer call, so this row stalled nothing past the budget")
+	}
+	stored, seq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	requireFrames(t, standIn.receive(t, 1), stored)
+	awaitAcked(t, rig.consumers, sessionID, seq)
 }
 
 // A registration earns a paused relay one probe, not one each receipt wait: a session that

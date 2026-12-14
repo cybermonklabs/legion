@@ -63,11 +63,20 @@ func newRelayRigReceipt(t *testing.T, first, max, receipt time.Duration) *relayR
 
 // newRelayRigOnFakeClock keeps the relay's production durations without waiting
 // for the wall clock. Only the test advances the clock.
+//
+// Its routes' bounds and its consumer calls' bounds are held as well (holdRouteBounds): the
+// budget each registration runs within (sendRequestBudget) and the bound of each of its consumer
+// calls would otherwise run on the machine's clock, and a row on this rig asserts what the relay
+// does, not how soon a route answers. A loaded runner once stretched a registration of
+// TestARegistrationResumesARelayPausedWhileTheSessionCouldNotAnswer past its 3.5 s between its
+// consumer call and its row write, and the route's 503 failed the row
+// (TestAFakeClockRelayRigsRegistrationOutlastsAStallPastItsBudget).
 func newRelayRigOnFakeClock(t *testing.T) (*relayRig, *clocktest.Fake) {
 	t.Helper()
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 	fake := clocktest.New(time.Unix(0, 0))
 	rig.relays.clock = fake
+	holdRouteBounds(rig.deps)
 	rig.relays.setOwned(true)
 	return rig, fake
 }
