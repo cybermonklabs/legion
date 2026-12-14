@@ -657,7 +657,7 @@ test("a box is fitted to the committed layout before its end can clamp the reade
     height =
       VIEWPORT_HEIGHT - (document.querySelector("[data-banner]") === null ? 0 : BANNER_HEIGHT);
     const scroller = scrollerRef.current;
-    if (scroller !== null) scroller.scrollTop = scroller.scrollTop;
+    if (scroller !== null) scroller.scrollTop = offset;
   };
   const draw = (banner = false) => (
     <List banner={banner} fit={fit} rows={ids(40)} scroller={scrollerRef} />

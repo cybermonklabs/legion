@@ -40,6 +40,7 @@ import { settledScrollTop } from "./frames";
 import {
   ACME,
   type BoardFrame,
+  type BoardParts,
   boardFacts,
   cardsOf,
   type Facts,
@@ -1810,13 +1811,19 @@ test("a failed hourly Closed-window read keeps the table and the reader's scroll
     await page.clock.install({ time: start });
     await page.clock.setFixedTime(start);
     let pushBoard = false;
-    let pushedSnapshots = 0;
+    let pushedFrames = 0;
     await routeLive(page, {
       hold: true,
       edit: (frame) => {
-        if (!pushBoard || frame.type !== "snapshot" || frame.body === undefined) return;
-        frame.body.issues = { ...frame.body.issues, [oldest]: pushedFact };
-        pushedSnapshots += 1;
+        if (!pushBoard) return;
+        if (frame.type === "snapshot" && frame.body !== undefined)
+          frame.body.issues = { ...frame.body.issues, [oldest]: pushedFact };
+        else if (frame.type === "delta") {
+          // A reconnecting page resumes from its last change, so Dispatch answers a delta.
+          const delta = frame as { maps?: BoardParts | null };
+          delta.maps = { ...delta.maps, issues: { ...delta.maps?.issues, [oldest]: pushedFact } };
+        } else return;
+        pushedFrames += 1;
       },
     });
     let first: string | null = null;
@@ -1988,11 +1995,11 @@ test("a failed hourly Closed-window read keeps the table and the reader's scroll
     ).toBe(true);
     await retained("the failed hourly items read");
 
-    // The reconnect supplies a real board snapshot; only its oldest retained issue's entry is
+    // The reconnect supplies a real board frame; only its oldest retained issue's entry is
     // added, so the retained rows now need different items windows without an items answer.
     pushBoard = true;
     await disconnectLiveSockets();
-    await expect.poll(() => pushedSnapshots).toBeGreaterThan(0);
+    await expect.poll(() => pushedFrames).toBeGreaterThan(0);
     await expect
       .poll(async () => (await factsCells(table, oldest))["Work time"])
       .toBe("text:9 d 0 h");
