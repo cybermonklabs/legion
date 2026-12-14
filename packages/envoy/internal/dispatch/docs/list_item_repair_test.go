@@ -910,11 +910,11 @@ func (f *failingAppends) AppendRoomFlush(ctx context.Context, room string, flush
 	return f.VersionedStore.AppendRoomFlush(ctx, room, flush, through, credit)
 }
 
-// A catch-up's repair the room cannot store fails the room, as any of its updates whose append
-// fails does: the store holds neither the repair nor a record of it, and the room reloads from the
-// store. The page that received the repair with the catch-up's batch sends it back when it
-// reconnects, and the store then holds the repaired item.
-func TestARepairWhoseStoreFailsFailsTheRoomAndThePageThatHeldItStoresIt(t *testing.T) {
+// A catch-up's repair the room cannot store is relayed to no page: the catch-up waits for the
+// repair's append before it relays its batch, and the append's failure fails the room, as the
+// failure of any of its appends does. The page never receives the repair, and the store holds
+// neither the repair nor a record of it.
+func TestARepairTheRoomCannotStoreIsRelayedToNoPage(t *testing.T) {
 	t.Parallel()
 	seed := repairSeed("")
 	database := storetest.Open(t)
@@ -948,9 +948,14 @@ func TestARepairWhoseStoreFailsFailsTheRoomAndThePageThatHeldItStoresIt(t *testi
 	appendUpdates(t, NewPgVersioned(storetest.SecondProcess(t, database)), room, itemChildDeletion(t, base, 902, 1))
 
 	appends.fail.Store(true)
-	catchUp(t, s, room)
+	if _, err := s.catchUpRoom(context.Background(), s.store.Pool, room, s.srv.GetDoc(room)); !errors.Is(err, ErrServiceUnavailable) {
+		t.Fatalf("the catch-up whose repair the room could not store answered %v", err)
+	}
 	page.readToTheEnd("the close of the room whose repair could not be stored")
-	requireRepairedItem(t, "the page that received the catch-up", page.doc, nil, 1)
+	item := listItemOf(t, page.doc.GetXmlFragment(fragmentName), 0)
+	if text, _ := elementText(item.Children()[0].(*crdt.YXmlElement)); text != "BRAVO" {
+		t.Fatalf("the page's item starts with %q, want BRAVO: the room relayed the batch it could not store the repair of", text)
+	}
 	stored := storedCopy(t, s, room)
 	if children := len(listItemOf(t, stored.GetXmlFragment(fragmentName), 0).Children()); children != 1 {
 		t.Fatalf("the store holds %d children of the item, want the sublist alone: no repair it could not store", children)
@@ -958,15 +963,4 @@ func TestARepairWhoseStoreFailsFailsTheRoomAndThePageThatHeldItStoresIt(t *testi
 	if records := storedRepairRecords(t, database, room); len(records) != 0 {
 		t.Fatalf("the store records repairs %v it does not hold", records)
 	}
-
-	appends.fail.Store(false)
-	if err := s.awaitRoomRecovery(context.Background(), room); err != nil {
-		t.Fatal(err)
-	}
-	reconnected := dialWritableStatusFramePage(t, server.URL, room)
-	reconnected.handshake()
-	sendAnswered(t, reconnected, crdt.EncodeStateAsUpdateV1(page.doc, reconnected.doc.StateVector()))
-	waitForLandedAppends(t, s, room)
-	requireRepairedItem(t, "the reloaded room", roomCopy(t, s, room), nil, 1)
-	requireRepairedItem(t, "the stored document", storedCopy(t, s, room), nil, 1)
 }
