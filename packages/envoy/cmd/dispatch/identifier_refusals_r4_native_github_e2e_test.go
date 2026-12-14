@@ -25,8 +25,10 @@ import (
 	"unicode/utf8"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -1895,33 +1897,60 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 
 func r4NativeCaseGitHubUnlistedMergeBot(t *testing.T, h *identifierRefusalsHarness) {
 	const (
-		repo = "acme/r4unlisted"
-		path = "/api/v2/merge-bot/shadow?repo=" + repo + "&day=2026-12-01"
+		repo    = "acme/r4unlisted"
+		day     = "2026-12-01"
+		path    = "/api/v2/merge-bot/shadow?repo=" + repo + "&day=" + day
+		created = day + "T00:00:00Z.." + day + "T23:59:59Z"
 	)
+	installPath := "/repos/" + repo + "/installation"
+	runsPath := "/repos/" + repo + "/actions/workflows/.github/workflows/ci.yaml/runs"
+	// Only the route asks for page 1 of the day's merge_group runs, and the merge window's loops,
+	// the other readers of the repository's installation, are held off their leases.
+	routeRead := func(stage, method, target string) bool {
+		parsed, err := url.ParseRequestURI(target)
+		if err != nil || method != http.MethodGet {
+			return false
+		}
+		if stage == "installation-lookup" {
+			return parsed.Path == installPath
+		}
+		query := parsed.Query()
+		return parsed.Path == runsPath && query.Get("event") == "merge_group" && query.Get("page") == "1" && query.Get("created") == created
+	}
 	observe := func(t *testing.T, role string, input identifierRoleInput, stage, body string) r4Observation {
 		t.Helper()
 		start := time.Now()
 		gh := r4NativeStartGitHubStandIn(t, repo)
-		installPath := "/repos/" + repo + "/installation"
-		failedPath := installPath
-		if stage == "workflow-page-response" {
-			failedPath = "/repos/" + repo + "/actions/workflows/.github/workflows/ci.yaml/runs"
-		}
-		var failedRequests atomic.Int64
+		var mu sync.Mutex
+		var inRequest bool
+		var supplied, outside int64
 		gh.SetHandler(func(w http.ResponseWriter, r *http.Request) bool {
-			if r.Method != http.MethodGet || r.URL.Path != failedPath {
+			if !routeRead(stage, r.Method, r.URL.RequestURI()) {
 				return false
 			}
-			failedRequests.Add(1)
+			mu.Lock()
+			during := inRequest
+			if during {
+				supplied++
+			} else {
+				outside++
+			}
+			mu.Unlock()
+			if !during {
+				return false
+			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusUnprocessableEntity)
 			_, _ = io.WriteString(w, body)
 			return true
 		})
+		databaseURL := storetest.Empty(t)
+		r4NativeHoldMergeWindowLeases(t, role, databaseURL)
 		eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
 			Role:            role + "-d15-merge-bot-" + stage,
 			Input:           input,
 			Rig:             h.Rig,
+			DatabaseURL:     databaseURL,
 			CustomGitHubURL: gh.URL,
 			ExtraEnv: map[string]string{
 				"DISPATCH_MERGE_WINDOW_REPOS":      repo,
@@ -1929,10 +1958,17 @@ func r4NativeCaseGitHubUnlistedMergeBot(t *testing.T, h *identifierRefusalsHarne
 			},
 		})
 		defer eph.stop(t)
+		mu.Lock()
+		inRequest = true
+		mu.Unlock()
 		ans, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
 			Method: http.MethodGet, Path: path, Credential: credPersonCookie,
 			UserAgent: h.nextUserAgent("d15-merge-bot-" + role + "-" + stage),
 		})
+		mu.Lock()
+		inRequest = false
+		routeSupplied, unattributed := supplied, outside
+		mu.Unlock()
 		code, message := r4NativeJSONErrorField(t, ans.body)
 		if role == "W" {
 			t.Logf("w-absent case=r4/github/unlisted-merge-bot-workflow route=%q status=%d code=%q", path, ans.status, code)
@@ -1941,6 +1977,10 @@ func r4NativeCaseGitHubUnlistedMergeBot(t *testing.T, h *identifierRefusalsHarne
 			}
 			return r4Observation{Role: role}
 		}
+		routeExchange := func(call r4NativeGitHubExchange) bool {
+			return routeRead(stage, call.method, call.target) && call.status == http.StatusUnprocessableEntity && string(call.body) == body
+		}
+		probes := map[string]int64{"supplied_failures": routeSupplied}
 		wrapping := strings.HasPrefix(message, "read the .github/workflows/ci.yaml merge_group runs of "+repo+": ") &&
 			strings.Contains(message, ".github/workflows/ci.yaml merge_group runs for "+repo+" in [")
 		switch stage {
@@ -1948,14 +1988,44 @@ func r4NativeCaseGitHubUnlistedMergeBot(t *testing.T, h *identifierRefusalsHarne
 			underlying := "GET " + gh.URL + installPath + ": status 422: " + body
 			wrapping = wrapping && strings.HasSuffix(message, "page 1: mint installation token: "+underlying)
 		case "workflow-page-response":
-			wrapping = wrapping && strings.Contains(message, "page 1 (") && strings.HasSuffix(message, ": status 422: "+body)
-			if got := gh.mints.Load(); got != 1 {
-				t.Errorf("%s merge-bot workflow-page fixture minted %d tokens, want 1 successful token setup", role, got)
+			// The route names a JSON refusal by its message member, not its body (api's gitHubErrorText).
+			var refusal struct {
+				Message string `json:"message"`
+			}
+			if err := json.Unmarshal([]byte(body), &refusal); err != nil {
+				t.Fatalf("decode the supplied workflow page refusal: %v", err)
+			}
+			wrapping = wrapping && strings.Contains(message, "page 1 (") && strings.HasSuffix(message, ": status 422: "+refusal.Message)
+			var bearer string
+			for _, call := range gh.exchanges() {
+				if routeExchange(call) {
+					bearer = call.headers.Get("Authorization")
+				}
+			}
+			var setups int64
+			for _, call := range gh.exchanges() {
+				target, err := url.ParseRequestURI(call.target)
+				if err != nil || call.method != http.MethodPost || call.status != http.StatusCreated ||
+					!strings.HasPrefix(target.Path, "/app/installations/") || !strings.HasSuffix(target.Path, "/access_tokens") {
+					continue
+				}
+				var minted struct {
+					Token string `json:"token"`
+				}
+				if json.Unmarshal(call.body, &minted) == nil && minted.Token != "" && bearer == "Bearer "+minted.Token {
+					setups++
+				}
+			}
+			probes["route_token_setups"] = setups
+			if setups != 1 {
+				t.Errorf("%s merge-bot workflow page carried a token of %d successful stand-in mints, want its one token setup", role, setups)
 			}
 		}
-		if ans.status != http.StatusBadGateway || code != "GITHUB_UNREADABLE" || !wrapping || failedRequests.Load() != 1 {
-			t.Errorf("%s merge-bot %s changed the unlisted failure or did not reach its one supplied response (status=%d code=%q failed_requests=%d error_sha256=%s)",
-				role, stage, ans.status, code, failedRequests.Load(), sha256HexString(message))
+		t.Logf("r4/github/unlisted-merge-bot-workflow/%s role=%s merge_window_leases_held_before_boot=true supplied_during_request=%d route_reads_outside_request=%d route_token_setups=%d",
+			stage, role, routeSupplied, unattributed, probes["route_token_setups"])
+		if ans.status != http.StatusBadGateway || code != "GITHUB_UNREADABLE" || !wrapping || routeSupplied != 1 || unattributed != 0 {
+			t.Errorf("%s merge-bot %s changed the unlisted failure or did not reach its one supplied response (status=%d code=%q supplied_during_request=%d route_reads_outside_request=%d error_sha256=%s)",
+				role, stage, ans.status, code, routeSupplied, unattributed, sha256HexString(message))
 		}
 		var decoded map[string]any
 		if err := json.Unmarshal(ans.body, &decoded); err != nil {
@@ -1968,12 +2038,9 @@ func r4NativeCaseGitHubUnlistedMergeBot(t *testing.T, h *identifierRefusalsHarne
 				"unlisted": {{Key: "consumer=merge-bot-shadow", Columns: map[string]any{
 					"status": float64(ans.status), "content_type": ans.header.Get("Content-Type"), "body": decoded,
 				}}},
-				"github_wire": r4NativeGitHubWireRows(t, gh, start, time.Now(), func(call r4NativeGitHubExchange) bool {
-					target, err := url.ParseRequestURI(call.target)
-					return err == nil && call.method == http.MethodGet && target.Path == failedPath && call.status == http.StatusUnprocessableEntity
-				}),
+				"github_wire": r4NativeGitHubWireRows(t, gh, start, time.Now(), routeExchange),
 			},
-			Probes: map[string]int64{"supplied_failures": failedRequests.Load(), "successful_token_mints": gh.mints.Load()},
+			Probes: probes,
 		}
 	}
 	for _, stage := range []string{"installation-lookup", "workflow-page-response"} {
@@ -1994,6 +2061,27 @@ func r4NativeCaseGitHubUnlistedMergeBot(t *testing.T, h *identifierRefusalsHarne
 				})
 			}
 		})
+	}
+}
+
+// r4NativeHoldMergeWindowLeases takes, before Dispatch starts on databaseURL, the duty leases of
+// the merge window's reconcile (delivery.WindowReconcile.Run) and evaluator (mergewindow.Run).
+// Each makes its GitHub calls in passes under its lease and skips a pass whose lease another
+// session holds (duty.Exclusive), so neither reads this case's repository beside the route.
+func r4NativeHoldMergeWindowLeases(t *testing.T, role, databaseURL string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, databaseURL)
+	if err != nil {
+		t.Fatalf("%s open the merge window lease holder: %v", role, err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	for _, name := range []string{"merge-window-reconcile", "merge-window"} {
+		var held bool
+		if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1, hashtext($2))`, int32(0x4C4F4F50), name).Scan(&held); err != nil || !held {
+			t.Fatalf("%s hold the %s lease: held=%t error=%v", role, name, held, err)
+		}
 	}
 }
 
