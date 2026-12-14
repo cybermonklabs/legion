@@ -541,6 +541,24 @@ func (p *SessionPull) WaitConnected(ctx context.Context) bool {
 	return p.watch.client.ensureConnWithContext(ctx) == nil && p.Connected()
 }
 
+// Lost is what a caller that gave up waiting for the pull's connection (WaitConnected) waits out
+// before it tries again (Reconnected): the pull's loss of its connection (lostErr), naming the
+// running client whose reconnect subscribes the pull's inbox again. It is nil on a stopped client
+// and once that connection was closed, since no reconnect subscribes a closed connection's inbox
+// again. A read of the connection's state that cannot take nats.go's lock within ConnLockWait is
+// treated as a loss, so a held reconnect handshake cannot hold the caller.
+func (p *SessionPull) Lost() error {
+	if c := p.watch.client; c == nil || c.stopped() {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), ConnLockWait)
+	defer cancel()
+	if closed, answered := readWithin(ctx, p.watch.conn.IsClosed); answered && closed {
+		return nil
+	}
+	return p.lostErr()
+}
+
 // Detach takes the pull's subscription away on the connection it is on, without answering
 // anything: nats-server drops a waiting pull request once no subscription on its reply subject is
 // left (nats-server v2.15.1 server/consumer.go, nextWaiting and processWaiting), so with no other

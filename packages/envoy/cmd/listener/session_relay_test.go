@@ -1574,13 +1574,12 @@ func TestARelayWhosePullEndedThenRestartedHandsOverOnlyWhatTheNewPullHeld(t *tes
 // listener's main connection and then its session-consumer connection off NATS through their
 // proxies. Let go, the relay gives the role message back and pulls again, and nats.go refuses the
 // unsent renewal (bus.ErrReconnecting). The run keeps that pull and the unanswered frame
-// (relayRun.lost). Its next restart returns for the main connection's loss and waits in the relay
-// loop holding no lock or turn. The row observes that wait while both connections are down, then
-// restores the session-consumer connection before it takes the session away. A run that detached
-// the kept pull while its connection was down kept that detach's failure across the reconnect
-// (bus.SessionPull.Connected), so its hand-over after the reconnect wrote the failed line, naming
-// a drain that failed, although it gave the frame
-// back.
+// (relayRun.lost). Its next restart returns for the session-consumer connection's loss, then, once
+// that connection is back and the pull detached, returns for the main connection's loss. The row
+// observes both waits in the relay loop holding no lock or turn before it takes the session away.
+// A run that detached the kept pull while its connection was down kept that detach's failure
+// across the reconnect (bus.SessionPull.Connected), so its hand-over after the reconnect wrote the
+// failed line, naming a drain that failed, although it gave the frame back.
 func TestARelayWhosePullEndedWhileItsConnectionWasDownHandsOverWholeAfterTheReconnect(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
@@ -1605,11 +1604,23 @@ func TestARelayWhosePullEndedWhileItsConnectionWasDownHandsOverWholeAfterTheReco
 	// it holds, before the row takes the session away. It is set before the relay starts.
 	rig.relays.receiptWait = 10 * time.Minute
 	sessionID := "ses_relay_pull_down_handover_" + id.New()
-	waiting := make(chan struct{}, 1)
+	waitingConsumer := make(chan struct{}, 1)
+	waitingMain := make(chan struct{}, 1)
 	rig.relays.beforeReconnectWait = func(id string) {
-		if id == sessionID {
+		if id != sessionID {
+			return
+		}
+		logs := rig.harness.logs.String()
+		fields := map[string]any{"session_id": sessionID}
+		switch {
+		case len(linesIn(logs, "session relay lost its NATS connection to read the session's interests; it restarts at the ack floor once the connection is back", fields)) > 0:
 			select {
-			case waiting <- struct{}{}:
+			case waitingMain <- struct{}{}:
+			default:
+			}
+		case len(linesIn(logs, "session relay lost its NATS connection to detach the pull the restart keeps; it restarts at the ack floor once the connection is back", fields)) > 0:
+			select {
+			case waitingConsumer <- struct{}{}:
 			default:
 			}
 		}
@@ -1697,15 +1708,19 @@ func TestARelayWhosePullEndedWhileItsConnectionWasDownHandsOverWholeAfterTheReco
 	if failure, _ := ended[0]["error"].(string); !strings.Contains(failure, bus.ErrReconnecting.Error()) {
 		t.Fatalf("the pull of session %s ended with error %q, want the publish of its next pull request refused while its connection reconnects (%q):\n%v", sessionID, failure, bus.ErrReconnecting, ended[0])
 	}
-	// relayNATS has returned and the next restart waits for the main connection holding nothing,
-	// while the session-consumer connection is still down.
-	testwait.Receive(t, "the relay to wait for the main connection after its restart", waiting)
+	testwait.Receive(t, "the relay to wait for the session-consumer connection after its detach wait", waitingConsumer)
+	if held := len(rig.relays.restarts); held != 0 {
+		t.Fatalf("the relay holds %d restart turn(s) while waiting for the session-consumer connection, want 0", held)
+	}
+	testwait.Returns(t, "the session lock to be free while waiting for the session-consumer connection", func() {
+		rig.deps.consumers.locks.lock(sessionID)()
+	})
+	link.Restore()
+	waitFor(t, "the listener's session-consumer connection to reconnect", func() bool { return consumerCall() == nil })
+	testwait.Receive(t, "the relay to wait for the main connection after its restart", waitingMain)
 	if held := len(rig.relays.restarts); held != 0 {
 		t.Fatalf("the relay holds %d restart turn(s) while waiting for the main connection, want 0", held)
 	}
-
-	link.Restore()
-	waitFor(t, "the listener's session-consumer connection to reconnect", func() bool { return consumerCall() == nil })
 	testwait.Returns(t, "the session lock to be free before ownership is withdrawn", func() {
 		rig.deps.consumers.locks.lock(sessionID)()
 	})

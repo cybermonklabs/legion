@@ -1375,18 +1375,27 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	// it in NumAckPending and creates the consumer again at its floor, which delivers it again at
 	// once; and at the read this connection's subscription reaches no request of the pull. The
 	// detach takes away only that subscription, not the old connection's, so the restart below is
-	// bus.SessionConsumers.RestartAtFloorDroppingRequests, as restart's doc says. A pull whose
-	// connection does not come back within the budget, or was closed, is not detached: a restart
-	// whose read answers the loss then returns relayReconnected, and the next one detaches it; no
-	// reconnect subscribes a closed connection's inbox again. The detach's error is not read here: a
-	// hand-over's Release answers it. The keep of a listed consumer above needs none of this: it is
-	// the run's first restart, before any pull of it ended.
+	// bus.SessionConsumers.RestartAtFloorDroppingRequests, as restart's doc says. A wait that gives
+	// up while that connection is still reconnecting reads nothing: the restart returns
+	// relayReconnected with the pull's loss (SessionPull.Lost), so the relay's loop waits for that
+	// connection holding nothing and the next restart detaches the pull, rather than reading the
+	// consumer on a connection that may come back between the wait and the read with the pull
+	// subscribed there again. A pull whose connection was closed, or whose client stopped, is not
+	// detached and is no reason to wait: no reconnect subscribes a closed connection's inbox again.
+	// The detach's error is not read here: a hand-over's Release answers it. The keep of a listed
+	// consumer above needs none of this: it is the run's first restart, before any pull of it ended.
 	if run.lost != nil {
 		detachCtx, cancelDetach := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
-		if run.lost.WaitConnected(detachCtx) {
+		connected := run.lost.WaitConnected(detachCtx)
+		if connected {
 			_ = run.lost.Detach(detachCtx)
 		}
 		cancelDetach()
+		if !connected && ctx.Err() == nil {
+			if lost := run.lost.Lost(); lost != nil {
+				return bus.SessionConsumerStart{}, nil, m.connectionLost(run, "detach the pull the restart keeps", lost, false)
+			}
+		}
 	}
 	// The restart takes a turn (relayRestartLimit) first and its session's lock second, and only
 	// then starts its calls' timeout, so the time it waited in line times nothing out. A
