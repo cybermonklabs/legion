@@ -123,9 +123,9 @@ func queuedStartActs(run record.RoleRun, stop int64, current phase.Phase) bool {
 // still acts (actingStop), which is a start that will reach the claim. queuedStartActs and
 // ArchitectRelaunchOf both read it, so they count the same starts. A start queued for news alone
 // is no such start (startsWork): it finishes without acting at a claim that failed or retired, so
-// it is no relaunch of an architect's claim either.
+// it is no relaunch of an architect's claim either. An unreadable row above stop may be a start.
 func startActs(queued record.QueuedSupervise, stop int64, current phase.Phase) bool {
-	return startsWork(queued.Request) && queued.Request.Phase == current && queued.ID > stop
+	return queued.ID > stop && (queued.Unreadable != nil || (startsWork(queued.Request) && queued.Request.Phase == current))
 }
 
 // startsWork says whether a queued supervise row is a start that brings its role the work it names:
@@ -182,7 +182,7 @@ func OwedEntry(run record.RoleRun, root record.Issue, entry int64) bool {
 	}
 	stop := actingStop(run, root)
 	for _, queued := range run.Queued {
-		if queued.Request.Op == "start" && queued.Request.Entry >= entry && queued.ID > stop {
+		if queued.ID > stop && (queued.Unreadable != nil || (queued.Request.Op == "start" && queued.Request.Entry >= entry)) {
 			return false
 		}
 	}
@@ -204,10 +204,11 @@ func GivenEntry(run record.RoleRun) int64 {
 // queuedStart says whether a start of the role that brings it work still waits in the outbox
 // (startsWork), which is one arm of owed and the only one the sweep's own reading keeps for a role
 // with no claim at all (ArchitectStartPending). A start queued for news alone is not one: it
-// reaches no claim that does not exist, and it hands no entry's work to one that does.
+// reaches no claim that does not exist, and it hands no entry's work to one that does. An unreadable
+// row may be such a start.
 func queuedStart(run record.RoleRun) bool {
 	for _, queued := range run.Queued {
-		if startsWork(queued.Request) {
+		if queued.Unreadable != nil || startsWork(queued.Request) {
 			return true
 		}
 	}

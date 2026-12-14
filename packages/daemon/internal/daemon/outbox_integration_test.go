@@ -1049,9 +1049,9 @@ func TestAMigratedStatusRowRunsUnderItsOwnRule(t *testing.T) {
 			t.Fatalf("read %s after the migration: %v", row.name, err)
 		}
 		stored := record.OutboxRow{Kind: record.OutboxKindDispatchStatus, Issue: row.issue, Payload: payload}
-		decoded, err := record.DecodeOutboxPayload(stored)
-		if err != nil {
-			t.Fatalf("%s does not decode after the migration (%s): %v", row.name, payload, err)
+		decoded, unreadable := record.DecodeOutboxPayload(stored)
+		if unreadable != nil {
+			t.Fatalf("%s does not decode after the migration (%s): %v", row.name, payload, unreadable)
 		}
 		write := decoded.(record.StatusWrite)
 		if write.Kind != row.want {

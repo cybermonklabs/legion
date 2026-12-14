@@ -557,9 +557,9 @@ func finishesItsOwnRow(row record.OutboxRow) bool {
 	if row.Kind != record.OutboxKindIssueBundle {
 		return false
 	}
-	payload, err := record.DecodeOutboxPayload(row)
+	payload, unreadable := record.DecodeOutboxPayload(row)
 	check, ok := payload.(record.IssueWorkspaceCheck)
-	return err == nil && ok && check.LeftPodClose()
+	return unreadable == nil && ok && check.LeftPodClose()
 }
 
 // warnHeld is one tick's look at the lifecycle rows of the row's issue held behind it

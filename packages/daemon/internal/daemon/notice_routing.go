@@ -254,8 +254,8 @@ func (r *outbox) readNoticeRoute(ctx context.Context, tx pgx.Tx, key string, rou
 // estimate of that place instead (deliverNotice).
 func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.Token) bool) (earlier int64, due time.Time, held bool) {
 	for _, other := range tree.earlier {
-		payload, err := record.DecodeOutboxPayload(other)
-		if err != nil {
+		payload, unreadable := record.DecodeOutboxPayload(other)
+		if unreadable != nil {
 			continue
 		}
 		notice, ok := payload.(record.Notice)

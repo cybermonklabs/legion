@@ -3,7 +3,6 @@ package daemon
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -71,13 +70,11 @@ func ownerStepOfRow(row record.OutboxRow) *record.NoticeStep {
 	if row.Kind != record.OutboxKindNotice || !bytes.Contains(row.Payload, ownerStepKey) {
 		return nil
 	}
-	var notice struct {
-		OwnerStep *record.NoticeStep `json:"ownerStep"`
-	}
-	if err := json.Unmarshal(row.Payload, &notice); err != nil {
+	payload, unreadable := record.DecodeOutboxPayload(row)
+	if unreadable != nil {
 		return nil
 	}
-	return notice.OwnerStep
+	return payload.(record.Notice).OwnerStep
 }
 
 // finishOwnerStep finishes row, an owner-step of the run step names, in tx, and records the

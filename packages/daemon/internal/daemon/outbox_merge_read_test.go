@@ -312,9 +312,9 @@ func (r *mergeReadRig) pending() (record.MergeReadProgress, time.Time, bool) {
 	if err != nil {
 		r.t.Fatalf("read the merge_read row: %v", err)
 	}
-	decoded, err := record.DecodeOutboxPayload(record.OutboxRow{Kind: record.OutboxKindMergeRead, Issue: mergeReadIssue, Payload: payload})
-	if err != nil {
-		r.t.Fatalf("decode the merge_read row: %v", err)
+	decoded, unreadable := record.DecodeOutboxPayload(record.OutboxRow{Kind: record.OutboxKindMergeRead, Issue: mergeReadIssue, Payload: payload})
+	if unreadable != nil {
+		r.t.Fatalf("decode the merge_read row: %v", unreadable)
 	}
 	return decoded.(record.MergeRead).Progress, due.UTC(), true
 }

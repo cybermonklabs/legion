@@ -21,8 +21,10 @@ func TestATaskBranchRowNamesItsTask(t *testing.T) {
 	if row.Kind != OutboxKindTaskBranch || string(row.Kind) != "task_branch" {
 		t.Fatalf("row kind = %q, want task_branch", row.Kind)
 	}
-	payload, err := DecodeOutboxPayload(row)
-	must(t, err)
+	payload, unreadable := DecodeOutboxPayload(row)
+	if unreadable != nil {
+		t.Fatal(unreadable)
+	}
 	if want := (TaskBranch{Generation: 2, Task: "b"}); !reflect.DeepEqual(payload, want) {
 		t.Fatalf("decoded %#v, want %#v", payload, want)
 	}

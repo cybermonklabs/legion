@@ -197,6 +197,7 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/contracts:files_fixtures_daemon_api_any",  # keep
     "//packages/contracts:files_fixtures_hash_gate_all",  # keep
     "//packages/contracts:fixtures/capability-redaction.json",  # keep
+    "//packages/daemon:tree",  # keep
     "//packages/daemon/internal/api:state_golden_test.go",  # keep
     "//packages/daemon/internal/dispatch:testdata/issue-row/no-route-status-writes-v2.json",  # keep
     "//packages/daemon/internal/intake:files_testdata_dispatch_readback_any",  # keep
@@ -574,6 +575,7 @@ go_test(
         "outbox_owed_entry_agent_test.go",
         "outbox_pod_wait_test.go",
         "outbox_provisions_test.go",
+        "outbox_readers_test.go",
         "outbox_rename_test.go",
         "outbox_replaced_start_test.go",
         "outbox_retro_test.go",
@@ -1065,7 +1067,6 @@ go_test_part(
     ],
     data = _DAEMON_TEST_DATA + [
         "//:go_work",
-        "//packages/daemon:tree",
         "//packages/envoy:tree",
     ],
 )

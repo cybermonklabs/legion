@@ -377,11 +377,9 @@ func (ClaimRelease) OutboxKind() OutboxKind { return OutboxKindClaimRelease }
 // marker. Artifact, when set, is a document the body links (dispatch://<issue>/artifact/<name>):
 // the runner puts it on the issue before it posts the body, so the link never comes before its
 // document. No message of this release sets Artifact: its one producer was the pod rescue's
-// message, removed with the rescue (INFRA-2848). The field stays because the outbox decodes a
-// payload strictly and refuses an unknown field, so a row an older daemon queued with an artifact
-// must still decode and still put its document up. It, MessageArtifact and the outbox's upload
-// can go once no daemon of a release before this one shares the database and no unsent
-// dispatch_message row holds an artifact.
+// message, removed with the rescue (INFRA-2848). The field stays so a queued message still puts
+// its document up. It, MessageArtifact and the outbox's upload can go once no daemon of a release
+// before this one shares the database and no unsent dispatch_message row holds an artifact.
 //
 // HookPrompts, when set, makes the message the one that names the undelivered hook prompts to one
 // role of the issue (UndeliveredHookPrompts), and Body is the text the daemon rendered from it at
@@ -1515,9 +1513,8 @@ type SuperviseRequest struct {
 	// at send (workflow.ResumeAwaitedRootTask, through the daemon's rootTask), because the gate
 	// may move between the moment the row is written and the moment the task is sent, and the
 	// delivery carries the wait on to every send of it (supervise.Delivery.Resume), since the
-	// issue's record clears its wait when the root resumes. The field is decoded strictly, as
-	// every field is (DecodeOutboxPayload), so a daemon of an earlier release refuses a row this
-	// one wrote and retries it on its backoff until this release runs again; a row an earlier
+	// issue's record clears its wait when the root resumes. A daemon of an earlier release refuses a
+	// row with this field and retries it on its backoff until this release runs again; a row an earlier
 	// release wrote has no Awaiting and carries its Task, which this release delivers as it was
 	// written.
 	Awaiting *Awaiting `json:"awaiting,omitempty"`
@@ -1647,11 +1644,8 @@ type SuperviseRequest struct {
 	// worker's start used to be, before a start became one row that carries its task
 	// (workflow.StartOrOwe); the outbox decodes it now and acts on it nowhere.
 	//
-	// It is kept for one release because the outbox decodes strictly
-	// (DecodeOutboxPayload, DisallowUnknownFields) and a row the previous release wrote may
-	// still be in the table when this one deploys: a payload the decoder refuses is a row that
-	// retries for ever. The validation rule below is kept with it, so such a row still passes
-	// the check the decode makes. The release after this one may delete both.
+	// The validation rule stays with it so a row the preceding release queued still passes the
+	// check the decode makes.
 	Relaunch bool `json:"relaunch,omitempty"`
 	// Assignment is written by nothing. It carried the token the release before the phase entry
 	// minted for a start and wrote on the role's phases row, which Entry above replaced
@@ -1661,11 +1655,8 @@ type SuperviseRequest struct {
 	// migration's own header gives (migrations/20261111225552_phase_entry.up.sql): a rollback is
 	// followed by a roll-forward, and the release before this one mints that token again at each
 	// role's next start, so rows carrying assignment are written after any strip of the key has
-	// run and are read again by this release. A decoder that refuses the field leaves such a row
-	// retrying for ever and fails every admission pass of its issue besides, since
-	// record.Postgres.RoleRuns strictly decodes every supervise row of the issues it reads. No
-	// validation rule names it: the start it rides on passes the checks above as it stands. The
-	// release after this one may delete it, and the strip of the key belongs there beside it.
+	// run and are read again by this release. No validation rule names it: the start it rides on
+	// passes the checks above as it stands.
 	Assignment string `json:"assignment,omitempty"`
 	// FreshSession marks a start that must not resume the session its claim recorded: the
 	// operator's `legion claims retry --fresh-session` (api's retryClaim). The runner passes it
@@ -3380,9 +3371,8 @@ func ConflictNotice(pr *PullRequest) string {
 // Checks is the required checks that had no pass on the head when the ask was made
 // (MergeForward.Checks), for why ConflictCheckNotGreen, and empty for every other why: the ask
 // and the hold name each of them (mergeForwardReason). A row of that why that names none, as
-// every row a release before Checks queued does, gives the reason without the names. A row is
-// decoded strictly (DecodeOutboxPayload, DisallowUnknownFields), so a release before Checks
-// refuses a row that carries `checks`, and its rollback takes that key off the queued
+// every row a release before Checks queued does, gives the reason without the names. A release
+// before Checks refuses a row that carries `checks`, and its rollback takes that key off the queued
 // merge_forward rows first (docs/kubernetes.md, "Rolling back the release that names the checks a
 // merge forward waits on").
 //
@@ -3684,24 +3674,26 @@ func NewOutboxRow(issue string, payload OutboxPayload, nextAt time.Time) (Outbox
 	return OutboxRow{Kind: payload.OutboxKind(), Issue: issue, Payload: encoded, NextAt: nextAt}, nil
 }
 
-// DecodeOutboxPayload strictly decodes a row's typed payload.
-func DecodeOutboxPayload(row OutboxRow) (OutboxPayload, error) {
+// DecodeOutboxPayload decodes a stored row or explains why this build cannot read it.
+func DecodeOutboxPayload(row OutboxRow) (OutboxPayload, *Unreadable) {
 	payload, err := decodeOutboxJSON(row)
 	if err != nil {
-		return nil, err
-	}
-	if err := validateOutboxPayload(row.Issue, payload); err != nil {
-		return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		if unreadable, ok := err.(*Unreadable); ok {
+			return nil, unreadable
+		}
+		return nil, &Unreadable{Why: UnreadableShape, Detail: err.Error()}
 	}
 	if payload.OutboxKind() != row.Kind {
-		return nil, fmt.Errorf("decode outbox row %d: kind %q does not match payload kind %q", row.ID, row.Kind, payload.OutboxKind())
+		return nil, &Unreadable{Why: UnreadableShape, Detail: fmt.Sprintf("row %d: kind %q does not match payload kind %q", row.ID, row.Kind, payload.OutboxKind())}
+	}
+	if err := validateOutboxPayload(row.Issue, payload); err != nil {
+		return nil, &Unreadable{Why: UnreadableValue, Detail: fmt.Sprintf("row %d: %v", row.ID, err)}
 	}
 	return payload, nil
 }
 
 func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
-	decoder := json.NewDecoder(bytes.NewReader(row.Payload))
-	decoder.DisallowUnknownFields()
+	decoder := &outboxJSONDecoder{decoder: json.NewDecoder(bytes.NewReader(row.Payload))}
 	var payload OutboxPayload
 	switch row.Kind {
 	case OutboxKindDispatchStatus:
@@ -3808,7 +3800,7 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		// A row the release before queued may name its `decisions` step, which the enqueue of this
 		// release refuses; the rest of the set is what Dispatch takes, so the row sends that.
 		value.Gates = slices.DeleteFunc(value.Gates, func(gate DesignGateDocument) bool {
-			return !gate.Step.Valid() // kept for one release: design-gate-rows
+			return gate.Step == removedDesignStep
 		})
 		payload = value
 	case OutboxKindRoleHoldersPublish:
@@ -3974,14 +3966,10 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		}
 		payload = value
 	default:
-		return nil, fmt.Errorf("decode outbox row %d: unknown kind %q", row.ID, row.Kind)
+		return nil, &Unreadable{Why: UnreadableKind, Detail: fmt.Sprintf("row %d: unknown kind %q", row.ID, row.Kind)}
 	}
 	if row.Kind == OutboxKindDispatchMessage {
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(row.Payload, &fields); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		if _, ok := fields["body"]; !ok {
+		if _, ok := decoder.fields["body"]; !ok {
 			return nil, fmt.Errorf("decode outbox row %d: payload has no body", row.ID)
 		}
 	}
@@ -3990,6 +3978,9 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: payload has trailing JSON", row.ID)
 		}
 		return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+	}
+	if unreadable := decoder.checkCrit(row); unreadable != nil {
+		return nil, unreadable
 	}
 	return payload, nil
 }

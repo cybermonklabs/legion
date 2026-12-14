@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"reflect"
@@ -16,12 +17,8 @@ import (
 // through everything before it whatever lands beside it.
 const catchUpGatesVersion = 20261106143638
 
-// A database can hold catch-up notices the previous release queued with a `gate` key when this
-// migration arrives. The design gate is a list of steps now, so a catch-up states one entry for
-// each step and record.CatchUp has no such field; the payload decodes strictly
-// (record.DecodeOutboxPayload), so a row still carrying the key would fail to decode on every
-// attempt, telling its architect nothing of its tree and releasing no notice waiting behind it.
-// The negative control is that failure read before the migration.
+// The prior strict reader refuses a catch-up carrying gate. The migration replaces it with the
+// current steps entry, so the same reader can read the migrated row.
 //
 // After it, each catch-up decodes as the gate it already stated, read as this release reads a
 // stored gate row: the one step spec, gated under `root-issues` and not under `off`, and an open
@@ -53,11 +50,10 @@ func TestTheCatchUpMigrationRewritesTheGateKeyAsTheSpecStepsEntry(t *testing.T) 
 		t.Fatalf("queue the notice that carries no catch-up: %v", err)
 	}
 
-	before, err := decodeNotice(t, store, registered)
+	err := strictDecodeNotice(t, store, registered)
 	if err == nil || !strings.Contains(err.Error(), `unknown field "gate"`) {
-		t.Fatalf("the catch-up carrying gate decoded as %#v, %v before the migration, want the refusal that names the field: it is the row the migration exists for", before, err)
+		t.Fatalf("strict reader before migration: %v; want refusal naming gate", err)
 	}
-	t.Logf("before the migration the catch-up carrying gate is refused: %v", err)
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through the catch-up gate rewrite: %v", err)
 	}
@@ -77,6 +73,9 @@ func TestTheCatchUpMigrationRewritesTheGateKeyAsTheSpecStepsEntry(t *testing.T) 
 				Issues: []record.CatchUpIssue{{Key: "LEGION-300", Title: "a root with no gate", Phase: phase.Planning, Status: "in_progress"}}}}}},
 		{plain, record.Notice{Kind: "phase-finished", Role: claim.RoleArchitect, Phase: phase.Testing, Summary: "the tests are green"}},
 	} {
+		if err := strictDecodeNotice(t, store, want.id); err != nil {
+			t.Fatalf("strict reader after migration: %v", err)
+		}
 		got, err := decodeNotice(t, store, want.id)
 		if err != nil {
 			t.Fatalf("decode row %d after the migration: %v", want.id, err)
@@ -92,6 +91,18 @@ func TestTheCatchUpMigrationRewritesTheGateKeyAsTheSpecStepsEntry(t *testing.T) 
 	}
 }
 
+func strictDecodeNotice(t *testing.T, store *Store, id int64) error {
+	t.Helper()
+	var payload []byte
+	if err := store.pool.QueryRow(context.Background(), "select payload from outbox where id = $1", id).Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	var notice record.Notice
+	return decoder.Decode(&notice)
+}
+
 // decodeNotice decodes the notice row id holds, as the outbox runner does.
 func decodeNotice(t *testing.T, store *Store, id int64) (any, error) {
 	t.Helper()
@@ -99,5 +110,9 @@ func decodeNotice(t *testing.T, store *Store, id int64) (any, error) {
 	if err := store.pool.QueryRow(context.Background(), "select payload from outbox where id = $1", id).Scan(&payload); err != nil {
 		t.Fatalf("read row %d: %v", id, err)
 	}
-	return record.DecodeOutboxPayload(record.OutboxRow{ID: id, Kind: record.OutboxKindNotice, Payload: payload})
+	decoded, unreadable := record.DecodeOutboxPayload(record.OutboxRow{ID: id, Kind: record.OutboxKindNotice, Payload: payload})
+	if unreadable != nil {
+		return decoded, unreadable
+	}
+	return decoded, nil
 }
