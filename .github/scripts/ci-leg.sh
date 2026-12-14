@@ -643,8 +643,10 @@ cmd_service() {
 # machine_line: one line of what the runner has left: its available memory, the swap in use, the
 # root file system's free disk, the one-minute load and the three largest processes by resident
 # memory, each with what it belongs to where that is readable: the Bazel test it runs under
-# (TEST_TARGET, which Bazel sets in a test's environment) and, for a Go compiler, the package it
-# compiles (its -p), so a compile Bazel runs and one a test's host go runs are told apart.
+# (TEST_TARGET, which Bazel sets in a test's environment, read from the process or the nearest
+# ancestor that carries it, since a test's own go runs its compiles through processes of its own)
+# and, for a Go compiler, the package it compiles (its -p), so a compile Bazel runs and one a
+# test's host go runs are told apart.
 machine_line() {
   local memory swap disk load largest="" pid rss comm target package where
   memory=$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)
@@ -652,7 +654,7 @@ machine_line() {
   disk=$(df -Pk / | awk 'NR == 2 { print $4 }')
   load=$(cut -d ' ' -f 1 /proc/loadavg)
   while read -r pid rss comm; do
-    target=$(awk -v RS='\0' 'sub(/^TEST_TARGET=/, "") { print; exit }' "/proc/$pid/environ" 2> /dev/null) || target=""
+    target=$(test_target_of "$pid")
     package=""
     if [ "$comm" = compile ]; then
       package=$(awk -v RS='\0' 'next_is_package { print; exit } $0 == "-p" { next_is_package = 1 }' "/proc/$pid/cmdline" 2> /dev/null) || package=""
@@ -661,6 +663,22 @@ machine_line() {
     largest+="${largest:+, }$comm $((rss / 1024)) MB${where:+ ($where)}"
   done < <(ps -eo pid=,rss=,comm= --sort=-rss | head -n 3)
   echo "ci-leg: machine $(date -u +%H:%M:%SZ): available memory ${memory:-unknown} kB, swap used ${swap:-unknown} kB, free disk ${disk:-unknown} kB, load ${load:-unknown}; largest: ${largest:-unknown}"
+}
+
+# test_target_of <pid>: the TEST_TARGET of the process or of the nearest ancestor that carries one,
+# empty where none does. It reads at most eight ancestors, which covers a test's go, its tool and
+# the shells between, and stops at pid 1.
+test_target_of() {
+  local pid=$1 target
+  for _ in $(seq 8); do
+    [ -n "$pid" ] && [ "$pid" != 0 ] && [ "$pid" != 1 ] || return 0
+    target=$(awk -v RS='\0' 'sub(/^TEST_TARGET=/, "") { print; exit }' "/proc/$pid/environ" 2> /dev/null) || target=""
+    if [ -n "$target" ]; then
+      printf '%s' "$target"
+      return 0
+    fi
+    pid=$(awk '/^PPid:/ { print $2 }' "/proc/$pid/status" 2> /dev/null) || return 0
+  done
 }
 
 cmd_ordinary() {
