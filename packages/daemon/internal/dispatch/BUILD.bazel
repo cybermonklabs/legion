@@ -7,7 +7,6 @@ go_library(
         "forward_merges.go",
         "keyed.go",
         "keyed_generated.go",
-        "markdown.go",
         "types.go",
         "wire.go",
     ],
@@ -16,10 +15,8 @@ go_library(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/redact",
-        "//packages/daemon/internal/tlsalert",
-        "//packages/envoy/dispatchblocks",
-        "//packages/envoy/dispatchbody",
         "//packages/envoy/httpoutage",
+        "//packages/envoy/tlsalert",
     ],
 )
 
@@ -75,8 +72,6 @@ go_test(
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/ciphertest",
-        "//packages/envoy/dispatchblocks",
-        "//packages/envoy/dispatchbody",
     ],
 )
 
