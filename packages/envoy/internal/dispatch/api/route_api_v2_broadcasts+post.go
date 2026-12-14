@@ -26,6 +26,7 @@ var _ = declareRow(func(s *server) routeRow {
 		OAuthScopes: v2PersonScope,
 		Scope:       scopeDeployment,
 		Replay:      replayRecovered(s, s.replayBroadcast),
+		LoneCRs:     loneCRV2BroadcastRule,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, messageInvalidRefusal, valuePastBoundRefusal, bodyDecisionBlockRefusal,
 			envoyUnreachableRefusal,

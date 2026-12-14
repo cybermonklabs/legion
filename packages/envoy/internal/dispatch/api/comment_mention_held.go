@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/lonecr"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -23,7 +24,7 @@ func (m *mentionSender) warnHeld(send mentionSend, wait heldWait, now time.Time)
 	m.log().Warn("dispatch: a comment mention's send waits behind an earlier event of its owner",
 		"owner", send.owner(), "comment", send.comment.ID, "target", send.mention.Target,
 		"session", wait.recipient.session, "kept_role", wait.recipient.keptRole,
-		"event_id", wait.by.EventID, "publish_error", deref(wait.by.PublishError),
+		"event_id", wait.by.EventID, "publish_error", lonecr.Diagnostic(deref(wait.by.PublishError)),
 		"held_for", now.Sub(send.heldSince).Round(time.Second))
 }
 

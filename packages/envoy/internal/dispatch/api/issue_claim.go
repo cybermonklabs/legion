@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // An issue's claim is the session that intends to implement it, so two sessions never take
@@ -79,9 +80,9 @@ func claimHolder(actor model.Actor, liveTitle string) string {
 		title = strings.TrimSpace(actor.Origin.SessionTitle)
 	}
 	if title == "" {
-		return "session " + actor.ID
+		return "session " + lonecr.Diagnostic(actor.ID)
 	}
-	return "session " + actor.ID + " (" + title + ")"
+	return "session " + lonecr.Diagnostic(actor.ID) + " (" + lonecr.LoneCRLineFeeds(title) + ")"
 }
 
 // claimConflict refuses to take or clear a claim its holder still holds. It carries the claim

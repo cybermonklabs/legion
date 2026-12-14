@@ -52,6 +52,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // The caller kinds the line names, one per way Dispatch authenticates a request.
@@ -777,6 +778,17 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 			status = http.StatusInternalServerError
 		}
 	}
+	path := Clip(r.URL.EscapedPath())
+	if lonecr.HoldsALoneCR(r.URL.Path) {
+		path = "-"
+		if strings.HasPrefix(rec.route, "/") {
+			path = rec.route
+		}
+	}
+	caller := Clip(id)
+	if lonecr.HoldsALoneCR(id) {
+		caller = lonecr.LoneCRWords
+	}
 	// The four timings come right after bytes and before every field a line may leave out, on
 	// every line: a production look reads user_agent, status, elapsed_ms and bytes as one run of
 	// adjacent fields (packages/dispatch/e2e/acceptance/priorities-production.sh), so nothing goes
@@ -784,9 +796,9 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	attrs := []any{
 		"method", Clip(r.Method),
 		"route", rec.route,
-		"path", Clip(r.URL.EscapedPath()),
+		"path", path,
 		"caller_kind", kind,
-		"caller", Clip(id),
+		"caller", caller,
 		"host", Clip(r.Host),
 		"address", Clip(address),
 		"peer", peerAddress(r),

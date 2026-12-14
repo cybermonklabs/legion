@@ -26,6 +26,7 @@ var _ = declareRow(func(s *server) routeRow {
 		OAuthScopes:       v2SettlesScope,
 		Scope:             scopeSession,
 		AnswerHoldsSecret: true,
+		LoneCRs:           loneCRActQueryRule,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, tokenScopesInvalidRefusal,
 			{Condition: apicode.AgentTokenNameBlank, Code: apicode.AgentTokenInput},

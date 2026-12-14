@@ -209,6 +209,7 @@
     ],
     "x-refusal-codes": {
       "ACTOR_SESSION_MISMATCH": 403,
+      "ACT_SESSION_INPUT": 400,
       "ANSWER_NOT_KEPT": "*",
       "ARTIFACT_DELETED": 410,
       "ARTIFACT_NOT_FOUND": 404,

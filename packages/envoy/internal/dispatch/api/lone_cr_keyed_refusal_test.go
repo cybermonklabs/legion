@@ -43,6 +43,7 @@ func TestALoneCRIdentifierRefusalClaimsNoKey(t *testing.T) {
 	// (t.Setenv), so the keyed layer spools their bodies where the test reads them.
 	inventory := readIdentifierInventory(t)
 	rig := newKeyedRefusalRig(t)
+	t.Run("snapshot-control", func(t *testing.T) { rig.snapshotControl(t) })
 	t.Run("fresh-key", func(t *testing.T) { rig.freshKeys(t, inventory) })
 	t.Run("key-state", func(t *testing.T) { rig.keyStates(t) })
 	t.Run("parsers", func(t *testing.T) { rig.parsers(t) })
@@ -146,7 +147,55 @@ func (rig *keyedRefusalRig) quiet(t *testing.T) map[string]string {
 	t.Helper()
 	awaitBackgroundWrites(t, rig.served)
 	awaitNoSettlementOwed(t, rig.database)
-	return databaseFingerprint(t, rig.database)
+	tables := databaseFingerprint(t, rig.database)
+	// Authentication records token use before routing and before any pre-claim refusal:
+	// decideBrokerToken/Verify (broker_token.go:44,215 -> store/dpop_proofs.go:44) inserts the
+	// spent DPoP proof into dpop_proofs, and personalTokenActor (agent_tokens.go:442-448)
+	// updates agent_tokens.last_used_at. As cmd/dispatch/README.md:160 states, a refused
+	// request writes nothing but the record of the token's use. Every other table and every
+	// other column of agent_tokens stays compared.
+	delete(tables, "dpop_proofs")
+	if _, present := tables["agent_tokens"]; present {
+		var digest string
+		if err := rig.database.Pool.QueryRow(t.Context(),
+			`select count(*) || ':' || coalesce(md5(string_agg((to_jsonb(t) - 'last_used_at')::text, ',' order by t.id::text)), '') from agent_tokens t`,
+		).Scan(&digest); err != nil {
+			t.Fatalf("fingerprint agent_tokens without last_used_at: %v", err)
+		}
+		tables["agent_tokens"] = digest
+	}
+	return tables
+}
+
+func (rig *keyedRefusalRig) snapshotControl(t *testing.T) {
+	before := rig.quiet(t)
+	key := rig.key()
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		insert into request_keys (login, idempotency_key, request_digest, method, path) values ('alice', $1, 'control', 'POST', '/api/v1/issues')
+	`, key); err != nil {
+		t.Fatalf("insert control request_keys row: %v", err)
+	}
+	afterKey := rig.quiet(t)
+	if _, err := rig.database.Pool.Exec(t.Context(), `delete from request_keys where idempotency_key = $1`, key); err != nil {
+		t.Fatalf("clean control request_keys row: %v", err)
+	}
+	if before["request_keys"] == afterKey["request_keys"] {
+		t.Fatalf("quiet snapshot missed an added request_keys row")
+	}
+	var tokenID, oldName string
+	if err := rig.database.Pool.QueryRow(t.Context(), `select id::text, name from agent_tokens order by id limit 1`).Scan(&tokenID, &oldName); err != nil {
+		t.Fatalf("read control agent_tokens row: %v", err)
+	}
+	if _, err := rig.database.Pool.Exec(t.Context(), `update agent_tokens set name = $2 where id = $1::uuid`, tokenID, oldName+"-control"); err != nil {
+		t.Fatalf("update control agent_tokens name: %v", err)
+	}
+	afterToken := rig.quiet(t)
+	if _, err := rig.database.Pool.Exec(t.Context(), `update agent_tokens set name = $2 where id = $1::uuid`, tokenID, oldName); err != nil {
+		t.Fatalf("restore control agent_tokens name: %v", err)
+	}
+	if before["agent_tokens"] == afterToken["agent_tokens"] {
+		t.Fatalf("quiet snapshot missed a non-last_used_at change on agent_tokens")
+	}
 }
 
 // keyedStatements sees every statement the traced server sends while a key is watched, alone or in

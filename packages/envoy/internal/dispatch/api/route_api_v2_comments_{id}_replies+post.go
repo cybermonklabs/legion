@@ -36,8 +36,9 @@ var _ = declareRow(func(s *server) routeRow {
 			},
 		},
 		Scope: scopeProject, ProjectOf: projectPathComment,
-		IDs:    v2CommentIDs(),
-		Reread: (*server).rereadCommentReply,
+		IDs:     v2CommentIDs(),
+		Reread:  (*server).rereadCommentReply,
+		LoneCRs: loneCRV2BodyActorRule(func(in commentReplyInput) *model.Actor { return in.Actor }),
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, commentMissingRefusal, replyNotRecipientRefusal, envoyUnreachableRefusal,
 			mentionInvalidRefusal, commentInvalidRefusal, valuePastBoundRefusal, bodyDecisionBlockRefusal, postDeletedRefusal,

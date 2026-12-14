@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -18,6 +19,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape:    routeShape{Status: http.StatusNoContent},
 		Scope:    scopeDeployment,
 		IDs:      v2SessionGroupIDs(),
+		LoneCRs:  loneCRV2BodyActorRule(func(in actorInput) *model.Actor { return in.Actor }),
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, sessionGroupMissingRefusal},
 	}
 })

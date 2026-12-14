@@ -92,6 +92,82 @@ func TestCauseLeavesOutWholeAMultibyteCharacterAcrossTheCut(t *testing.T) {
 	}
 }
 
+func TestCauseConvertsOnlyAfterItsBound(t *testing.T) {
+	const total = 4096
+	marker := cutMarker(total)
+	at := CauseLimit - len(marker)
+	cases := []struct {
+		name  string
+		value string
+		want  string
+	}{{
+		name:  "an interior lone CR",
+		value: "status 502: SIDEAAA\rSIDEBBB",
+		want:  "status 502: SIDEAAA\nSIDEBBB",
+	}, {
+		name:  "a leading and a trailing lone CR",
+		value: "\rstatus 502: SIDEAAA\r",
+		want:  "\nstatus 502: SIDEAAA\n",
+	}, {
+		name:  "a CRLF, an LF and a literal backslash-r",
+		value: "status 502: SIDECCC\r\nSIDEDDD\nSIDE\\rEEE",
+		want:  "status 502: SIDECCC\r\nSIDEDDD\nSIDE\\rEEE",
+	}, {
+		name:  "a lone CR before a CRLF",
+		value: "status 502: SIDEAAA\r\r\nSIDEBBB",
+		want:  "status 502: SIDEAAA\n\r\nSIDEBBB",
+	}, {
+		name:  "a lone CR after a U+0000",
+		value: "status 502: a\x00\rb",
+		want:  "status 502: a\uFFFD\nb",
+	}, {
+		name:  "a CRLF across the cut",
+		value: strings.Repeat("a", at-1) + "\r\n" + strings.Repeat("b", total-at-1),
+		want:  strings.Repeat("a", at-1) + "\n" + marker,
+	}, {
+		name:  "a lone CR in the kept head",
+		value: "SIDEAAA\rSIDEBBB" + strings.Repeat("b", total-len("SIDEAAA\rSIDEBBB")),
+		want:  "SIDEAAA\nSIDEBBB" + strings.Repeat("b", at-len("SIDEAAA\rSIDEBBB")) + marker,
+	}, {
+		name:  "a CRLF in the kept head and a lone CR past the cut",
+		value: "SIDECCC\r\n" + strings.Repeat("b", at) + "\r" + strings.Repeat("b", total-at-len("SIDECCC\r\n")-1),
+		want:  "SIDECCC\r\n" + strings.Repeat("b", at-len("SIDECCC\r\n")) + marker,
+	}}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Cause(tc.value)
+			if got != tc.want {
+				t.Fatalf("Cause = …%q (%d bytes), want …%q (%d bytes)", got[max(0, len(got)-60):], len(got), tc.want[max(0, len(tc.want)-60):], len(tc.want))
+			}
+			if len(got) > CauseLimit {
+				t.Fatalf("Cause is %d bytes, past the %d-byte limit", len(got), CauseLimit)
+			}
+		})
+	}
+
+	failure := errors.New("POST https://api.github.com/graphql: status 502: SIDEAAA\rSIDEBBB")
+	const recorded = "POST https://api.github.com/graphql: status 502: SIDEAAA\nSIDEBBB"
+	t.Run("a failure noted on the attempt", func(t *testing.T) {
+		ctx, attempt := Begin(context.Background(), DeliveryReconcile)
+		NoteFailure(ctx, failure)
+		if _, failed, cause := attempt.Outcome(); !failed || cause != recorded {
+			t.Fatalf("failed %v, cause %q; want %q", failed, cause, recorded)
+		}
+	})
+	t.Run("a failure a held scope kept", func(t *testing.T) {
+		ctx, attempt := Begin(context.Background(), ArchitectureImport)
+		held, scope := Hold(ctx)
+		NoteFailure(held, failure)
+		scope.Keep()
+		if _, failed, cause := attempt.Outcome(); !failed || cause != recorded {
+			t.Fatalf("failed %v, cause %q; want %q", failed, cause, recorded)
+		}
+	})
+	if failure.Error() != "POST https://api.github.com/graphql: status 502: SIDEAAA\rSIDEBBB" {
+		t.Fatalf("the noted error's text became %q", failure.Error())
+	}
+}
+
 // The cause is the first failure noted, however many follow, and a nil error is no failure. A
 // sent request is marked apart from the failures, and a context with no attempt takes every note
 // and changes nothing.

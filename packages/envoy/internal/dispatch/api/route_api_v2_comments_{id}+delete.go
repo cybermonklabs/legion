@@ -35,8 +35,9 @@ var _ = declareRow(func(s *server) routeRow {
 		// A pending suggestion is rejected out of the document and the margin record projected
 		// again (RejectDeletedCommentSuggestion, projectThreadMark); an orphaned mark is recorded,
 		// not refused.
+		LoneCRs: loneCRV2CorrectionRule(func(in actorInput) *model.Actor { return in.Actor }),
 		Refusals: documentRefusals(
-			undeclaredKeyRefusal, commentMissingRefusal, notAuthorRefusal, postDeletedRefusal, deleteRacedSendRefusal,
+			undeclaredKeyRefusal, commentMissingRefusal, notAuthorRefusal, postDeletedRefusal, deleteRacedSendRefusal, actSessionInputRefusal,
 		),
 	}
 })

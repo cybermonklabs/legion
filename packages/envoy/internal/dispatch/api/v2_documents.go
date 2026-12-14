@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // The refusals of the objects a document route's path names (dispatch://INFRA-4071/spec R7).
@@ -1105,7 +1106,7 @@ func (s *server) getArtifactVersionV2(w http.ResponseWriter, r *http.Request) {
 	}
 	number, err := strconv.Atoi(r.PathValue("number"))
 	if err != nil || !slices.ContainsFunc(artifact.Versions, func(version model.Version) bool { return version.Number == number }) {
-		s.writeHandlerError(w, r, errorf(apicode.VersionNotFound, "%s has no version %s", artifact.Name, r.PathValue("number")))
+		s.writeHandlerError(w, r, errorf(apicode.VersionNotFound, "%s has no version %s", lonecr.Diagnostic(artifact.Name), r.PathValue("number")))
 		return
 	}
 	query := v2Query[artifactVersionV2Query](r)
@@ -1189,10 +1190,16 @@ func (s *server) uploadAgentArtifactV2(w http.ResponseWriter, r *http.Request) {
 // holds carries no approval, and an artifact it found only the versions before it.
 func (s *server) uploadArtifactV2(w http.ResponseWriter, r *http.Request, target artifactTarget) {
 	body := v2Body[jsonArtifactUpload](r)
-	warnOfALoneCR(r, "name", body.Name)
 	var input artifactUploadInput
 	var err error
-	if mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mediaType == "multipart/form-data" {
+	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if mediaType == "multipart/form-data" || target.Session == "" {
+		if err := loneCRArtifactNameRefusal(body.Name); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	if mediaType == "multipart/form-data" {
 		input, err = formUploadInput(body, v2Upload(r))
 	} else {
 		input, err = jsonUploadInput(body)

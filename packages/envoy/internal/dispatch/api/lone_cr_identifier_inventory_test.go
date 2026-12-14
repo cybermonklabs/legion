@@ -148,6 +148,49 @@ func TestEveryRouteThatReadsAnIdentifierIsInTheInventory(t *testing.T) {
 		t.Errorf("refuses entries whose write path does not reach their loneCR<Field>Refusal helper (%d):\n\t%s",
 			len(unrefused), strings.Join(unrefused, "\n\t"))
 	}
+
+	t.Run("deleting a field entry fails the missing check", func(t *testing.T) {
+		const targetRoute = "POST /api/v1/agents/{session_id}/interrupts"
+		trimmed := inventory
+		trimmed.Entries = slices.DeleteFunc(slices.Clone(inventory.Entries), func(e identifierEntry) bool {
+			return e.ID == "r18-post-api-v1-agents-session-id-interrupts-turn-id"
+		})
+		got := identifierMissing(trimmed, mounted, reaches)
+		if !slices.ContainsFunc(got, func(msg string) bool {
+			return strings.Contains(msg, targetRoute) && strings.Contains(msg, "api.loneCRInterruptTurnIDRefusal")
+		}) {
+			t.Fatalf("expected missing failure for %s and api.loneCRInterruptTurnIDRefusal, got %v", targetRoute, got)
+		}
+	})
+
+	t.Run("dropping a helper from a route fails the unrefused check", func(t *testing.T) {
+		const targetRoute = "POST /api/v1/agents/{session_id}/interrupts"
+		dropped := maps.Clone(reaches)
+		r := dropped[targetRoute]
+		r.helpers = maps.Clone(r.helpers)
+		delete(r.helpers, "api.loneCRInterruptTurnIDRefusal")
+		dropped[targetRoute] = r
+		got := identifierUnrefused(inventory, graph, dropped)
+		if !slices.ContainsFunc(got, func(msg string) bool {
+			return strings.Contains(msg, "r18-post-api-v1-agents-session-id-interrupts-turn-id")
+		}) {
+			t.Fatalf("expected unrefused failure for r18-post-api-v1-agents-session-id-interrupts-turn-id, got %v", got)
+		}
+	})
+
+	t.Run("an unmapped refusal helper fails the missing check", func(t *testing.T) {
+		const targetRoute = "POST /api/v1/agents/{session_id}/interrupts"
+		extra := maps.Clone(reaches)
+		r := extra[targetRoute]
+		r.sites = append(slices.Clone(r.sites), identifierSite{helper: "api.loneCRUnmappedRefusal", where: "test:1"})
+		extra[targetRoute] = r
+		got := identifierMissing(inventory, mounted, extra)
+		if !slices.ContainsFunc(got, func(msg string) bool {
+			return strings.Contains(msg, targetRoute) && strings.Contains(msg, "api.loneCRUnmappedRefusal")
+		}) {
+			t.Fatalf("expected missing failure for unmapped helper, got %v", got)
+		}
+	})
 }
 
 type identifierRouteFacts struct {

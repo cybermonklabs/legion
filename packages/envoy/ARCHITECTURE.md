@@ -34,6 +34,14 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 - `internal/contracts`: envelopes and NATS subject names, whose topics and payloads for subscribers are in `docs/site/src/content/docs/dispatch/envoy.md` at the repository root;
   `listenerwire` holds the bodies of the listener's `/v1` API, which every Go client of the listener uses.
 
+- `internal/lonecr`: the shared scalar policy for lone carriage returns in identifier diagnostics and display text.
+  It imports only the standard library, replaces a lone-CR identifier with fixed diagnostic words, and converts lone CR to LF in text without changing CRLF pairs.
+  Native interest and chunk-manifest errors prepare decoded identifiers before formatting; a checksum and a listener delivery title remain text, so their diagnostic copies convert only lone CR to LF.
+  A role-holder refusal and a target read that did not answer show a lone-CR identifier as those words, while typed holders, lookup keys and error chains stay exact.
+  Dispatch shows a refusal a key stored under an earlier build with the same words (`internal/dispatch/api/lone_cr_replay.go`), and the delivery reconciliation shows its GitHub failures through the client's per-call views (`githubapp.PreparedError`, `githubapp.PathFailure`, `githubreads.WithView`), while every other caller keeps the client's own error text.
+  `githubreads.Cause` and `delivery.RecordReconcileError` own final conversion after their length bounds; storage and read-side consumers add no second policy.
+  Architecture import, CI-results reads and the API's broadcast, fresh-roster and claim-title boundaries prepare their new display values before downstream copies, while historical rows and transient freshness cuts retain their existing behavior.
+
 - `internal/cistore`: each pull-request head's CI record, whose settlement publishes the pull request's `checks` event.
   Dispatch's `internal/dispatch/cireconcile` records commit statuses from GitHub; the listener drops GitHub's `status` event, which names no pull request.
   A commit status is a separate entry from a check run with the same name, so a check run cannot retire that status (`internal/cistore/cistore.go`).
@@ -111,6 +119,8 @@ The notes in `.dispatch/architecture/` at the repository root that describe this
 - `.dispatch/architecture/envoy.md`: Envoy, with the packages no child note claims.
 
 - `.dispatch/architecture/envoy-listener.md`: the Envoy listener.
+
+- `.dispatch/architecture/lone-cr-diagnostics.md`: the shared lone-carriage-return display policy.
 
 - `.dispatch/architecture/mcp-bridge.md`: the generic MCP ingestion bridge.
 

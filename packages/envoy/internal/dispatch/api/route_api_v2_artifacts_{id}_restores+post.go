@@ -30,6 +30,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{Status: http.StatusOK, Response: model.Artifact{}},
 		Scope: scopeProject, ProjectOf: projectPathArtifact,
 		IDs:      v2DocumentIDs(),
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, documentMissingRefusal, deletedKindRefusal},
+		LoneCRs:  loneCRV2CorrectionRule(func(in actorInput) *model.Actor { return in.Actor }),
+		Refusals: []apicode.Refusal{undeclaredKeyRefusal, documentMissingRefusal, deletedKindRefusal, actSessionInputRefusal},
 	}
 })

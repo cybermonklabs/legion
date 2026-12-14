@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvchunk"
+	"github.com/sjawhar/envoy/internal/lonecr"
 	"github.com/sjawhar/envoy/internal/routing"
 )
 
@@ -41,11 +42,11 @@ func boundInterest(key string, value []byte) (Interest, error) {
 	}
 	switch {
 	case item.SessionID != key:
-		return Interest{}, fmt.Errorf("%w: stored under %s, it names session %q", ErrInterestUnbound, key, item.SessionID)
+		return Interest{}, fmt.Errorf("%w: stored under %s, it names session %q", ErrInterestUnbound, key, lonecr.Diagnostic(item.SessionID))
 	case item.MachineID == "" && !item.Stopped:
 		return Interest{}, fmt.Errorf("%w: stored under %s, it names no machine", ErrInterestUnbound, key)
 	case item.Stopped && item.MachineID != "":
-		return Interest{}, fmt.Errorf("%w: stored under %s, it is marked stopped but names machine %q", ErrInterestUnbound, key, item.MachineID)
+		return Interest{}, fmt.Errorf("%w: stored under %s, it is marked stopped but names machine %q", ErrInterestUnbound, key, lonecr.Diagnostic(item.MachineID))
 	case item.UpdatedAt <= 0:
 		return Interest{}, fmt.Errorf("%w: stored under %s, it names no update time", ErrInterestUnbound, key)
 	}
@@ -221,7 +222,7 @@ func (r *Registry) readInterest(ctx context.Context, sessionID string, read inte
 			return bus.LatestEntry{Entry: entry}, err
 		})
 		if !answered {
-			return storedRow{}, 0, fmt.Errorf("read %s's interest record: %w", sessionID, err)
+			return storedRow{}, 0, fmt.Errorf("read %s's interest record: %w", lonecr.Diagnostic(sessionID), err)
 		}
 		if err != nil {
 			return storedRow{}, stored.Revision, err

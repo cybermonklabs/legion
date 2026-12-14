@@ -24,9 +24,11 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: renameArtifactInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: artifactV2{}},
 		Scope: scopeProject, ProjectOf: projectPathArtifact,
-		IDs: v2DocumentIDs(),
+		IDs:     v2DocumentIDs(),
+		LoneCRs: loneCRV2ArtifactRenameRule,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, documentMissingRefusal, issueClosedRefusal, documentDeletedRefusal, roleDocumentNameRefusal,
+			actSessionInputRefusal,
 			{Condition: apicode.ArtifactNameHeld, Code: apicode.ArtifactNameTaken},
 			{Condition: apicode.SpecRenamed, Code: apicode.ArtifactPrimary},
 			{Condition: apicode.RenamedNotDocument, Code: apicode.ArtifactKindMismatch},
