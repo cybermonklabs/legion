@@ -570,6 +570,10 @@ func TestPrepushRecorderRequiresAbsoluteTool(t *testing.T) {
 	if res := r.push(t, repo, prepushPush{args: []string{"/bin/sh", "-c", "echo pushed"}}); res.code != 0 || res.stdout != "pushed\n" {
 		t.Errorf("a push that records nothing, with %s unset, exited %d and printed %q; want exit 0 and %q", leakguard.PrepushStraceVar, res.code, res.stdout, "pushed\n")
 	}
+	t.Setenv(leakguard.PrepushStraceVar, explicit)
+	if value, ok := prepushLookup(r.environment(t, r.kit, t.TempDir(), prepushPush{record: true}), leakguard.PrepushStraceVar); ok {
+		t.Errorf("a recorded push's environment holds %s=%s, which only the test process reads", leakguard.PrepushStraceVar, value)
+	}
 }
 
 // This native smoke proves install/parser compatibility, not the stale-stop correction.
@@ -611,9 +615,6 @@ func TestPushStepRecorderRecordsExecs(t *testing.T) {
 	for _, program := range programs {
 		if value, ok := prepushLookup(program.env, marker); !ok || value != mark {
 			t.Errorf("%q started with the environment %q, want %s=%s in it", program.argv[0], program.env, marker, mark)
-		}
-		if _, ok := prepushLookup(program.env, leakguard.PrepushStraceVar); ok {
-			t.Errorf("%q started with the environment %q, want no %s in it", program.argv[0], program.env, leakguard.PrepushStraceVar)
 		}
 	}
 }

@@ -11,7 +11,7 @@ It runs only after [Stage 1](./prepush-strace-experiment.md) distinguished the a
 The dispatch takes a branch, not a commit, so `revisions.env` binds the run's `HEAD` and the hosted run's `GITHUB_SHA` to the head it ran at.
 `.github/e2e-scripts.json` lists it as a hosted proof with `dispatch_only: true`, for Stage 1's reason; its 90-minute limit is a first-run ceiling, not a measurement, and each run's own time is in its `seconds` file.
 
-It readies everything as Stage 1 does (`ps_setup`, [the helpers' document](./prepush-strace-helpers.md)): the base recipe derived from the checkout's with only the correction taken out, both recorders built by their own recipes' `install.sh`, the helpers compiled, the overlay written and the test environment fixed.
+It readies everything as Stage 1 does (`ps_setup`, [the helpers' document](./prepush-strace-helpers.md)): the base recipe derived from the checkout's with `source.json`'s `patches` emptied, both recorders built by their own recipes' `install.sh`, the corrected recipe built again into another directory to the same SHA-256, the helpers compiled, the overlay written and the test environment fixed.
 Then it freezes the commands, the environment, both binaries, the helper, the launcher and the supervisor before its first run (`frozen.sha256`), and runs, one at a time, three base fault arms and then three corrected fault arms (`run-order.txt`).
 Each run is the same command with the same overlay bytes and that arm's launcher in `LEGION_PREPUSH_STRACE`:
 

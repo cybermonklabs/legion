@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Stage 1 of the prepush strace control: feasibility only, and it counts nothing
-# (scripts/e2e/docs/prepush-strace-experiment.md). On the branch's head and the base tag it builds
-# both recorders and the native helpers (lib/prepush-strace/common.sh), then runs, in this order:
+# (scripts/e2e/docs/prepush-strace-experiment.md). It builds the corrected recorder from the
+# checkout's recipe and the base recorder from that recipe with the correction taken out
+# (ps_setup in lib/prepush-strace/common.sh), and the native helpers, then runs, in this order:
 # the mechanics-only arm, the supervisor, outer tracer and disposable helper against the helper
 # alone with no legion kit; the rig's unit test, its smoke and both compatibility checks on the
 # corrected recorder; the kill-only, no-fault baseline on the base recorder; one base fault arm;
@@ -201,8 +202,8 @@ else:
         stop("base arm failed another way", f"no failure at the original destination assertion, prepush_step_test.go:{lines[0]}")
     else:
         facts["base_push_exit"] = assertion.group(1)
-        # strace 6.8 exits 1 after the failed PTRACE_LISTEN (strace/strace#433); CI's push got -1
-        # at the rig's five-minute bound. Any other code is not this fault's.
+        # The base arm's push exit counts as 1, strace 6.8's exit after the failed PTRACE_LISTEN
+        # (strace/strace#433), or -1, the rig's exit for a push it kills at its five-minute bound.
         if assertion.group(1) not in ("1", "-1"):
             stop("base arm failed another way", f"the push exited {assertion.group(1)}, neither 1 nor -1")
 if base_target is not None:

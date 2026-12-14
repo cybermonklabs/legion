@@ -2,9 +2,10 @@
 # Stage 2 of the prepush strace control: the counted series, recorded and not classified
 # (scripts/e2e/docs/prepush-strace-control.md). It runs only after Stage 1
 # (prepush-strace-experiment.sh) distinguished the arms. On the pull request's frozen final head
-# and the base tag it builds both recorders and the native helpers (lib/prepush-strace/common.sh)
-# and freezes them, the overlay and the environment before its first run; then it runs three base
-# fault arms and three corrected fault arms, one at a time, each
+# it builds the corrected recorder from the checkout's recipe and the base recorder from that
+# recipe with the correction taken out (ps_setup in lib/prepush-strace/common.sh), and the native
+# helpers, and freezes them, the overlay and the environment before its first run; then it runs
+# three base fault arms and three corrected fault arms, one at a time, each
 #   go test -json -count=1 -timeout 20m -overlay <overlay> -run <the served-destination case> ./internal/leakguard
 # from packages/daemon with that arm's launcher in LEGION_PREPUSH_STRACE. Each run keeps its
 # command, native stream and exit (FORCED_GO_EVENTS and FORCED_GO_EXIT for forced-go.sh v3, which

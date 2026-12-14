@@ -2,6 +2,11 @@
   "version": "6.8",
   "archive_url": "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/strace/6.8-0ubuntu2/strace_6.8.orig.tar.xz",
   "archive_size": 2457948,
-  "next_event_patch_sha256": "c1e3f6e9f020b011295592d28b6b271bc65e85e4b001b35eccbe79d619567098",
-  "archive_sha256": "ba6950a96824cdf93a584fa04f0a733896d2a6bc5f0ad9ffe505d9b41e970149"
+  "archive_sha256": "ba6950a96824cdf93a584fa04f0a733896d2a6bc5f0ad9ffe505d9b41e970149",
+  "patches": [
+    {
+      "file": "next-event.patch",
+      "sha256": "c1e3f6e9f020b011295592d28b6b271bc65e85e4b001b35eccbe79d619567098"
+    }
+  ]
 }

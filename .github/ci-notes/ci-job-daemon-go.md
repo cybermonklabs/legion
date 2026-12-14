@@ -15,14 +15,14 @@ The race jobs do not consume the recording harness and keep their setup unchange
 
 The action restores an exact source/recipe/platform key and checks `install-identity.json` against the actual binary on a hit.
 A miss builds before the tests, so a pull request works before main has filled a new key.
-The platform includes compiler and libc version lines and the hosted image identity.
+The platform is in the key ([its fields](ci-caches.md#the-prepush-strace-recorder)), and the build is reproducible within one platform, so every cold leg of one image puts the same binary hash into `LEGION_RUNNER_TOOLS`.
 Each image rollout therefore builds from source until main's fill saves that platform's key.
 There is one Launchpad archive source, using the verified Ubuntu-download pattern rather than a `.github/ci-tools.yaml` release-asset row.
 See [the cache fill](ci-caches.md#the-prepush-strace-recorder) and [the local prerequisite](../../docs/testing/prepush-strace-recorder.md).
 
 The action runs once per selected plain leg and adds no test job.
 Pull-request placement admits plain leg 2, while merge-group, scheduled and full dispatch runs can request all three plain legs.
-Cold build time, warm restore/check time and their added gross runner cost are unmeasured until native execution.
+Cold: 48 s build, 49 s step (run 49158445475, job 151222215157). The warm restore and `--check` are unmeasured until `main`'s fill saves the key.
 Standard `ubuntu-24.04` runners on this public repository bill $0/day.
 
 ## Why tmux setup checks the runner first

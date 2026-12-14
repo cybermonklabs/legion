@@ -15,14 +15,14 @@ Its 45-minute limit is a first-run ceiling, not a measurement.
 
 The two arms differ in the inner recorder alone.
 The corrected recorder is the checkout's `install.sh` build.
-The base recorder is the build of the base recipe (`BASE_DIR`) that `ps_setup` derives from the checkout's: the same recipe with only the recorder correction taken out, a constructed arm and not an untouched `main`.
+The base recorder is the build of the base recipe (`BASE_DIR`) that `ps_setup` derives from the checkout's: the same `install.sh`, and `source.json` with its `patches` list emptied, a constructed arm and not an untouched `main`.
 Both arms run the same head tree, helper, overlay, launcher, supervisor, outer tracer and `LEGION_PREPUSH_STRACE` interface; [the helpers' document](./prepush-strace-helpers.md) gives the process tree, the filter, the selected query and its witness.
 
 |step|what it runs|
 |:---|:---|
 |`prerequisites`|the tools, on native Linux, and a fresh evidence directory|
-|`base`|the base recipe derived from the checkout's with only the correction taken out, in `BASE_DIR`, and its difference in `base-to-head.diff`|
-|`recorders`|both `install.sh` builds, their two lines of standard output, `install-identity.json` files and SHA-256s; for each, a second run that reuses the build unchanged, `install.sh --check` accepting it, and `--check` refusing a copy whose binary gained one byte|
+|`base`|the base recipe derived from the checkout's with `source.json`'s `patches` emptied, in `BASE_DIR`, and its difference, the `source.json` lines and each patch, in `base-to-head.diff`|
+|`recorders`|both `install.sh` builds, their two lines of standard output, `install-identity.json` files and SHA-256s; for each, a second run that reuses the build unchanged, `install.sh --check` accepting it, and `--check` refusing a copy whose binary gained one byte; then the corrected recipe built again into another directory, which must give the same SHA-256, since that hash is in every `daemon-go-legs` test's cache key|
 |`helpers`|the three C helpers, compiled with the runner's gcc, the overlay, and the frozen test environment|
 |`mechanics`|the mechanics-only arm: the corrected recorder in the fault mode on the disposable helper alone, with no legion kit, under the launcher, supervisor and outer tracer|
 |`corrected-recorder`|on the corrected recorder, with no overlay: `TestPrepushRecorderRequiresAbsoluteTool`, `TestPushStepRecorderRecordsExecs`, and the two named compatibility checks, the served-destination case and `TestPushStepRunsNothingForALocalPush/jj_git_push/a_push_by_path_to_the_listed_local_repository`|
@@ -42,8 +42,7 @@ The stop gate ends the run non-zero and prints a `STOP <condition>: <detail>` li
 - `base arm failed another way`: no failure at the original destination assertion, `r.landed`'s `the push exited <exit>, want it to reach its destination` at the line of `untouched(t, without)`, found in the source and not taken as a fixed line number; an exit other than `1` or `-1` there; or no `ptrace(PTRACE_LISTEN,pid:<child>,sig:0): Input/output error` from the base recorder.
 
 A base fault arm qualifies with the witness, the real kernel `PTRACE_LISTEN` `EIO` and the consumer's own failure at that assertion; a corrected fault arm with the witness and a whole pass, which holds the destination, its refs, `noStep`, no sentinel, `leftOf` and `samePrograms`.
-strace 6.8 exits `1` after the failed `PTRACE_LISTEN`, as [strace/strace#433](https://github.com/strace/strace/issues/433) reports; CI's push got `-1` at the rig's five-minute bound, after a hang that stays an inference.
-So the base arm's push exit counts as either, and the run records the code it observed (dispatch://INFRA-8089/comment/7b1bff32-ed9b-490b-b45a-8edba05a0e22).
+The base arm's push exit counts as `1`, strace 6.8's exit after the failed `PTRACE_LISTEN` ([strace/strace#433](https://github.com/strace/strace/issues/433)), or `-1`, the rig's exit for a push it kills at its five-minute bound; the run records the code it observed.
 A failed gate is never retried with the same inputs: the method changes first, on a new head.
 
 `PREPUSH_STRACE_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the transcript, `revisions.env` (`HEAD`, the hosted run's head and `BASE_DIR`), `base-to-head.diff`, both recorders with their commands, logs, standard output, `install-identity.json` and `sha256.txt`, the helpers with their build commands and SHA-256, the overlay and its one-line diff, `test-environment.env`, `frozen.sha256` and its check, and under `runs/<name>/` each command, native `go test -json` stream (`events.jsonl`), standard error, exit status and time, each launch's `launcher.log`, `supervisor.log` and `outer.trace`, and the helper's wait status, with the gate's own `stage1-result.json`.

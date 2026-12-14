@@ -126,9 +126,11 @@ jobs:
     # forced-order steps adds its compile of a hooked nats-server under the detector, up to 5
     # minutes, and forced-order.sh's 10-minute -timeout, so 75. The session client's left-setting
     # step adds its run, 2.7 minutes (161 s in run 46069045387, its first green run), its pull of
-    # PostgreSQL 16, 13 s there, and its 10-minute -timeout, so 88. A leg runs a share of the plain
-    # step, so no leg needs more.
-    timeout-minutes: 88
+    # PostgreSQL 16, 13 s there, and its 10-minute -timeout, so 88. The prepush strace recorder's
+    # install adds its cold build, 49 s (run 49158445475, job 151222215157; a cache hit only checks
+    # the binary), counted like the other setup steps by its measured duration, so 89. A leg runs a
+    # share of the plain step, so no leg needs more.
+    timeout-minutes: 89
     # Every matrix leg reads the same complete unit plan, so each writes the same state.
     # held_merge_close says whether this run selected the tests of the held-merge-close proof
     # (//packages/daemon/internal/workflow:workflow_test), for the job `unit-held-merge-close` below.
@@ -153,7 +155,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 88 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 89 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # One service for all three: the Go daemon's unit tests' Postgres, the broker rig its
       # cipher contract tests drive (ciphertest.NewRig skips without
       # BROKER_TEST_DATABASE_URL; internal/cipher runs in the plain step), and the Stage 1
@@ -252,6 +254,7 @@ jobs:
       # hashes this exact strace into LEGION_RUNNER_TOOLS.
       # why: .github/ci-notes/ci-job-daemon-go.md#why-the-push-recorder-is-built-before-bazel-setup
       - name: Install the prepush strace recorder
+        timeout-minutes: 5
         uses: ./.github/actions/install-strace
 
       - &setup_bazel

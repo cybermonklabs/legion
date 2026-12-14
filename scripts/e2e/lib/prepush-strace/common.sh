@@ -40,9 +40,9 @@ ps_cleanup() {
 
 # ps_setup readies everything both stages run before their first test: it checks the tools,
 # derives the base recipe from the checkout's with only the recorder correction taken out, builds
-# each arm's recorder with its own recipe's install.sh, compiles the three helpers with this
-# runner's gcc, writes the control-only overlay of prepushCheck and fixes the environment every go
-# test runs with.
+# each arm's recorder with its own recipe's install.sh and the corrected one a second time into
+# another directory, compiles the three helpers with this runner's gcc, writes the control-only
+# overlay of prepushCheck and fixes the environment every go test runs with.
 ps_setup() {
   ps_begin prerequisites
   local tool
@@ -61,18 +61,20 @@ ps_setup() {
 
   ps_begin base
   # Derived at run time, so the two arms are one change apart at whatever head the run is at.
-  local recipe=.github/actions/install-strace file
+  local recipe=.github/actions/install-strace patch
   ps_base_dir=$ps_work/base
   mkdir -p "$ps_base_dir/$recipe" "$ps_base_dir/.github/scripts"
   cp "$root/.github/scripts/ci-tools.sh" "$ps_base_dir/.github/scripts/"
-  for file in install.sh source.json; do
-    awk '!/next[-_]event/' "$root/$recipe/$file" >"$ps_base_dir/$recipe/$file"
-    ! cmp -s "$ps_base_dir/$recipe/$file" "$root/$recipe/$file" ||
-      ps_fail "the checkout's $recipe/$file has no line that names next-event"
-    diff -u "$ps_base_dir/$recipe/$file" "$root/$recipe/$file" >>"$evidence/base-to-head.diff" || :
-  done
-  jq -e . "$ps_base_dir/$recipe/source.json" >/dev/null || ps_fail "the base's source.json is no JSON"
-  echo "the base recipe is the checkout's without next-event.patch, its source.json hash, its place in the inputs hash and its apply step"
+  cp "$root/$recipe/install.sh" "$ps_base_dir/$recipe/"
+  [ "$(jq '.patches | length' "$root/$recipe/source.json")" -gt 0 ] ||
+    ps_fail "the checkout's $recipe/source.json lists no patch to take out"
+  jq '.patches = []' "$root/$recipe/source.json" >"$ps_base_dir/$recipe/source.json" ||
+    ps_fail "could not write the base's source.json"
+  diff -u "$ps_base_dir/$recipe/source.json" "$root/$recipe/source.json" >"$evidence/base-to-head.diff" || :
+  while read -r patch; do
+    diff -u /dev/null "$root/$recipe/$patch" >>"$evidence/base-to-head.diff" || :
+  done < <(jq -r '.patches[].file' "$root/$recipe/source.json")
+  echo "the base recipe is the checkout's with source.json's patches list emptied"
   printf 'BASE_DIR=%s\n' "$ps_base_dir" >>"$evidence/revisions.env"
   ps_end
 
@@ -82,6 +84,7 @@ ps_setup() {
   [ "$ps_corrected_hash" != "$ps_base_hash" ] || ps_fail 'the base and corrected recorders are one binary'
   cmp -s "$evidence/recorders/corrected/install-identity.json" "$evidence/recorders/base/install-identity.json" &&
     ps_fail 'the base and corrected recorders have one install identity'
+  ps_rebuild
   ps_end
 
   ps_begin helpers
@@ -146,6 +149,22 @@ ps_install() {
   else
     ps_base_recorder=$dest/bin/strace ps_base_hash=$hash
   fi
+}
+
+# ps_rebuild builds the corrected recipe again into another directory and holds it to the first
+# build's SHA-256. The binary's hash is in every daemon-go-legs test's cache key
+# (LEGION_RUNNER_TOOLS), so a build that depends on its directory would give each leg that builds
+# it keys no other run shares.
+ps_rebuild() {
+  local dest=$ps_work/rebuild/prepush-strace hash
+  bash "$root/.github/actions/install-strace/install.sh" "$dest" >"$evidence/recorders/rebuild.stdout" 2>"$evidence/recorders/rebuild.log" ||
+    ps_fail "the corrected recipe's second build failed (recorders/rebuild.log)"
+  hash=$(sha256sum "$dest/bin/strace") || ps_fail "the corrected recipe's second build made no bin/strace"
+  hash=${hash%% *}
+  printf '%s  rebuild\n' "$hash" >>"$evidence/recorders/sha256.txt"
+  [ "$hash" = "$ps_corrected_hash" ] ||
+    ps_fail "the corrected recipe built into $dest is $hash, not the first build's $ps_corrected_hash"
+  printf 'the corrected recipe built again into %s: the same binary, sha256 %s\n' "$dest" "$hash"
 }
 
 # ps_arm NAME INNER MODE makes the arm directory the launcher reads: its own copies of the

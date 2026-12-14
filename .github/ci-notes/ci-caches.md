@@ -47,7 +47,8 @@ A release is tagged minutes after its push to main, after release-envoy-listener
 The push's own fill resolves the preceding release.
 Pull requests and merge groups after the tag ask dispatch-two-builds for the new one.
 That workflow's release_publish job dispatches ci-caches.yaml on main with `only: dispatch-builds`.
-The dispatch runs the Dispatch build jobs and the prepush-strace lookup, which builds only on an exact-key miss.
+The dispatch runs the Dispatch build jobs and the prepush-strace lookup; every other job's `if:` leaves that run out, since a release changes none of their keys.
+A release changes no prepush-strace key either: that job shares the Dispatch build jobs' condition, so the run spends one exact-key lookup on it and builds only when main's entry is gone.
 
 A dispatch with `only: bazel` runs the Bazel fill alone: the bazel-units, bazel-repository and bazel-superseded jobs, which save only the Bazel repository cache.
 It fills that cache on a branch other than main before a measured run of ci.yaml on that branch, such as a run that times the jobs Bazel selects on a scratch branch.
@@ -1241,8 +1242,8 @@ Its 20-minute ceiling is a first-run allowance, not a measured duration.
 
 Both the action and the fill read the same platform and inputs hashes from `install.sh --identity`.
 Their key is `prepush-strace-<os>-<arch>-<platform-hash>-<inputs-hash>`.
-The inputs hash covers the action's three recipe files: the source pin `source.json`, the patch `next-event.patch` and the installer `install.sh`.
-The platform includes `uname -s`, `uname -m`, the first GCC and libc version lines, and `ImageOS` and `ImageVersion` when set.
+The inputs hash covers the action's recipe files: the source pin `source.json`, the installer `install.sh` and each patch the source pin lists (`next-event.patch`).
+The platform includes `uname -s`, `uname -m`, the first GCC and libc version lines, and `ImageOS` and `ImageVersion` when set; the other notes and guides point here for it.
 The platform hash uses 32 hex digits of SHA-256.
 The inputs hash uses all 64.
 The shorter platform field keeps the existing `cache-superseded.sh hash` mode from treating a different runner image as a replaced input hash.
@@ -1261,11 +1262,13 @@ Other image keys remain available during an image rollout and expire under GitHu
 The cache directory is `${{ runner.temp }}/prepush-strace` on both sides.
 No consumer runs in a container.
 The installer verifies the exact archive size and SHA-256 before extraction, applies only the upstream C correction with zero fuzz, and publishes a complete identity and binary through same-parent staging.
+It compiles with `CFLAGS=-O2` and no `-g`: debug info would record the run's random build directory and the build-id would hash it, so each cold leg would build a binary of its own, and that binary's hash is in every `daemon-go-legs` test's key through `LEGION_RUNNER_TOOLS` ([the daemon-go notes](ci-job-daemon-go.md#why-the-push-recorder-is-built-before-bazel-setup)).
+Two builds of one recipe into different directories on one platform give one SHA-256; the hosted proofs' `recorders` step checks it.
 See [the recorder guide](../../docs/testing/prepush-strace-recorder.md).
 
 The fill runs once per main push and once per non-Bazel dispatch on main.
 The cleanup runs at most once per fill, only when the fill saves a missing key.
-Cold build, warm lookup and consumer restore/check times are unmeasured before the first native run.
+Cold: 48 s build, 49 s step (run 49158445475, job 151222215157). The warm restore and `--check` are unmeasured until `main`'s fill saves the key.
 The net hosted runner bill is $0/day for these standard public-repository runners.
 That does not make their runner minutes free in a gross-cost comparison.
 

@@ -69,14 +69,14 @@ It never runs the stand-in check the case forbids (`bazel/prepush.sh` or `check.
 
 The helper takes no argument, reads no standard input and writes nothing on success, so both pushes start the same programs with the same argument vectors and `cat` still appends git's update lines.
 In the push through the kit with the step (its PATH names no directory ending in `/stepless/bin`) it exits 0 at once.
-In the push through the stepless kit, `untouched(t, without)`'s push, where the CI failure was, it forks one child that execs nothing, leaves the push's session, puts `/dev/null` on its standard streams, installs a `SIGUSR1` handler that returns, writes its pid whole to `disposable.pid` by a rename, raises `SIGUSR1`, and waits for the kill.
+In the push through the stepless kit, `untouched(t, without)`'s push, it forks one child that execs nothing, leaves the push's session, puts `/dev/null` on its standard streams, installs a `SIGUSR1` handler that returns, writes its pid whole to `disposable.pid` by a rename, raises `SIGUSR1`, and waits for the kill.
 The parent waits for the child and writes the wait status to `records/<child pid>.status` beside its own file, which outlives the push's directory, and exits 0 only when the child died of `SIGKILL`, so the push leaves no process for `leftOf`.
 If no kill comes within 60 s it kills the child itself, records that, and exits 1, which fails the leak check: a missing kill is never a pass.
 
 ## The shared shell
 
-`common.sh`'s `ps_setup` checks the tools and derives the base recipe in the scratch (`BASE_DIR`): the checkout's `.github/actions/install-strace/install.sh` and `source.json` with exactly their lines that match `next[-_]event` taken out, no `next-event.patch`, and the `.github/scripts/ci-tools.sh` the installer sources.
-It refuses a recipe file with no such line, keeps the difference in `base-to-head.diff`, and so holds the two arms one change apart at any head.
-It builds the corrected recorder with the checkout's `install.sh` and the base recorder with `BASE_DIR`'s, each into the evidence, refuses two recorders with one binary or one identity, compiles the helpers, writes the overlay, and fixes the environment every `go test` runs with (`env -i` and the variables `test-environment.env` lists).
+`common.sh`'s `ps_setup` checks the tools and derives the base recipe in the scratch (`BASE_DIR`): the checkout's `.github/actions/install-strace/install.sh`, its `source.json` with the `patches` list emptied (`jq '.patches = []'`), and the `.github/scripts/ci-tools.sh` the installer sources.
+It refuses a checkout whose `source.json` lists no patch, writes the difference, the `source.json` lines and each listed patch, to `base-to-head.diff`, and so holds the two arms one change apart at any head.
+It builds the corrected recorder with the checkout's `install.sh` and the base recorder with `BASE_DIR`'s, each into the evidence, refuses two recorders with one binary or one identity, builds the corrected recipe again into another directory and refuses a second binary that differs from the first, compiles the helpers, writes the overlay, and fixes the environment every `go test` runs with (`env -i` and the variables `test-environment.env` lists).
 `ps_freeze` hashes every input the runs share before the first run, and each entry script checks the hashes again after the last.
 `ps_go` runs one `go test -json` from `packages/daemon` and keeps its command, native stream, standard error, exit status and time under `runs/<name>/`; `ps_collect` moves the launches and the helper's wait status of that run beside them.

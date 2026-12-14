@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Version 6.8 alone cannot identify the corrected recorder.
-# next-event.patch contains only the upstream C fix, so the parser sees no unrelated output changes.
+# source.json's patches hold only the upstream C fix, so the parser sees no unrelated output changes.
 set -euo pipefail
 
 mode=install
@@ -41,11 +41,18 @@ sha256() {
 verify_sha256() {
   [[ -n $2 && $(sha256 "$1") == "$2" ]] || fail "SHA-256 verification failed for $1; expected $2"
 }
-next_event_patch="$script_dir/next-event.patch"
-verify_sha256 "$next_event_patch" "$(field next_event_patch_sha256)"
-
+# One "<file> <sha256>" line for each entry of source.json's patches, in their order.
+listed=$(python3 -B -c 'import json, sys; [print(p["file"], p["sha256"]) for p in json.load(open(sys.argv[1]))["patches"]]' "$script_dir/source.json") ||
+  fail "$script_dir/source.json holds no patches list"
 input_files=(source.json install.sh)
-input_files+=(next-event.patch)
+patches=()
+while read -r file hash; do
+  [[ -n $file ]] || continue
+  [[ $file != */* ]] || fail "source.json names a patch outside its own directory: $file"
+  verify_sha256 "$script_dir/$file" "$hash"
+  patches+=("$script_dir/$file")
+  input_files+=("$file")
+done <<<"$listed"
 inputs_hash=$(cd -- "$script_dir" && sha256sum -- "${input_files[@]}" | sha256sum)
 inputs_hash=${inputs_hash%% *}
 recipe_hash=$(sha256 "$script_dir/install.sh")
@@ -119,16 +126,20 @@ if [[ $reused == false ]]; then
   archive_sha256=$(field archive_sha256)
   source_dir="$work/source/strace-$(field version)"
   printf 'install-strace: building %s\n' "$archive_url" >&2
-  ci_tools_curl "$archive" 60 "$archive_url" --proto '=https' --proto-redir '=https' ||
+  ci_tools_curl "$archive" 60 "$archive_url" --proto '=https' --proto-redir '=https' --max-filesize "$archive_size" ||
     fail "could not download $archive_url (curl exit $?)"
   [[ $(stat -c %s -- "$archive") == "$archive_size" ]] || fail "$archive_url is not $archive_size bytes"
   verify_sha256 "$archive" "$archive_sha256"
   tar -xJf "$archive" -C "$work/source" >&2
-  patch --directory="$source_dir" -p1 --batch --forward --fuzz=0 <"$next_event_patch" >&2
+  for patch in ${patches[@]+"${patches[@]}"}; do
+    patch --directory="$source_dir" -p1 --batch --forward --fuzz=0 <"$patch" >&2
+  done
   (
     cd -- "$source_dir"
-    # The compiler whose version the identity records.
-    CC=gcc ./configure --prefix="$stage" --enable-mpers=no --enable-stacktrace=no --with-libselinux=no
+    # The compiler whose version the identity records. No -g: debug info would hold this run's
+    # random build directory, and the build-id hashes it, so two builds of one recipe would differ
+    # and change every daemon-go-legs test's key (LEGION_RUNNER_TOOLS hashes this binary).
+    CC=gcc CFLAGS=-O2 ./configure --prefix="$stage" --enable-mpers=no --enable-stacktrace=no --with-libselinux=no
     make -j2 SUBDIRS="bundled src"
     install -D -m 0755 src/strace "$stage/bin/strace"
     "$stage/bin/strace" -V

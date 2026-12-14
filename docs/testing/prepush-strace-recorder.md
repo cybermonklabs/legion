@@ -33,7 +33,7 @@ Run the install/parser smoke:
 go -C packages/daemon test ./internal/leakguard -run '^TestPushStepRecorderRecordsExecs$' -count=1
 ```
 
-The smoke checks the rig's recorder flags, argv, child environment and exec-output parser with the installed binary.
+The smoke checks the rig's recorder flags, argv, the `-v` environment print and the exec-output parser with the installed binary.
 It does not prove the `ESRCH` correction.
 The named push compatibility checks are:
 
@@ -48,16 +48,14 @@ The hosted causal experiment and its counted series are documented under [`scrip
 ## Source and build identity
 
 [The source manifest](../../.github/actions/install-strace/source.json) pins Ubuntu's original strace 6.8 archive from Launchpad by URL, exact size and SHA-256.
-It also pins [the C-only backport](../../.github/actions/install-strace/next-event.patch) of [the upstream `next_event` correction](https://github.com/strace/strace/commit/3a4f0c7c3969ec6e25e729ed6b36a0391764a375).
+Its `patches` list pins [the C-only backport](../../.github/actions/install-strace/next-event.patch) of [the upstream `next_event` correction](https://github.com/strace/strace/commit/3a4f0c7c3969ec6e25e729ed6b36a0391764a375) by SHA-256.
 Only `EINVAL` identifies a group stop.
 `ESRCH` selects `TE_NEXT` so strace waits for the next event instead of issuing `PTRACE_LISTEN` for the stale stop.
 Other errors fail with the upstream diagnostic.
 No upstream build-system or regression-test changes are imported.
 
-The checked-in [installer](../../.github/actions/install-strace/install.sh) verifies the archive before extraction and applies the patch with zero fuzz.
-It configures with `--enable-mpers=no --enable-stacktrace=no --with-libselinux=no`, builds with `make -j2 SUBDIRS="bundled src"`, and publishes the complete installation by a same-parent staging rename.
-The identity records the source manifest, installer SHA-256, combined inputs hash, platform and resulting binary SHA-256.
-The platform includes the kernel OS and architecture, GCC and libc version lines, and `ImageOS` and `ImageVersion` when set.
+The checked-in [installer](../../.github/actions/install-strace/install.sh) verifies the archive before extraction, applies each listed patch with zero fuzz, builds without debug info so the binary does not depend on its build directory, and publishes the complete installation by a same-parent staging rename.
+The identity records the source manifest, installer SHA-256, combined inputs hash, platform and resulting binary SHA-256; [the cache notes](../../.github/ci-notes/ci-caches.md#the-prepush-strace-recorder) list the platform's fields.
 Version `6.8` alone never identifies the corrected binary.
 
 ## Hosted CI
