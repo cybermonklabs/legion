@@ -2,7 +2,7 @@ import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test 
 import type { BlockReadiness } from "@legion/contracts/dispatch-api-v2";
 import type { ChangeDecorations } from "@legion/proof-editor";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a file pasted, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -11,6 +11,8 @@ import { MemoryRouter } from "react-router-dom";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { type HeldNotifications, holdNotifications } from "../../__tests__/commits";
+import { correction, correctionFeed } from "../../__tests__/correction-feed";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { pickIn } from "../../__tests__/issue-picks";
@@ -19,7 +21,8 @@ import { statesOf } from "../../__tests__/registry-states";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerAskAnswers, answerAskHandOns, answerAskSnoozes } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import { myAsksKey } from "../../api/queries";
+import { useEventFeed } from "../../api/event-feed";
+import { inboxThreadsQuery, myAsksKey } from "../../api/queries";
 import type {
   Agent,
   Anchor,
@@ -34,6 +37,7 @@ import type {
   IssueDetails,
   Message,
   MessageRead,
+  MyRepliesResponse,
   MyReplyRow,
   MyReplyThreadRow,
   Version,
@@ -5160,6 +5164,105 @@ test("a comment thread's column drawn again with the same row makes no second co
     ).toBeTruthy();
   } finally {
     view.unmount();
+    getComment.mockRestore();
+  }
+});
+
+/** The Inbox's column as the Inbox draws it under the page's event feed: the row read from the
+ *  Inbox's own thread read, so a live event's write of that read reaches the column as the
+ *  read's notification. */
+function LiveColumn(): ReactNode {
+  useEventFeed();
+  const row = useQuery(inboxThreadsQuery()).data?.rows?.[0];
+  return row === undefined ? null : (
+    <ReadingPane onAnswered={() => {}} row={{ kind: "thread", thread: row }} viewer="alice" />
+  );
+}
+
+// One delete writes both the Inbox's thread read (the row's latest reply) and the comment's read
+// (the thread's turns). A browser tells each write's observers at a timer of its own
+// (`holdNotifications`), and the document body under the column's owner draws again only for a
+// pane handed anew, which its host hands in a commit after its own. So the thread drawn in that
+// body shows the delete in the first commit after the event only where the feed tells both
+// writes' observers together.
+test("a live delete of a reply in a comment thread anchored in a document is drawn in the first commit after the event", async () => {
+  const getComment = mockMissingCommentReads();
+  const thread = threadRow({
+    anchor: anchor(),
+    document: { name: "spec.md", project: "CORE", slug: "spec" },
+    ref: "/projects/CORE/documents/spec?comment=comment-1",
+  });
+  const threads: MyRepliesResponse = {
+    as_of: "2026-10-12T02:00:00Z",
+    limit: 0,
+    offset: 0,
+    rows: [thread],
+    total: 1,
+  };
+  const client = createQueryClient();
+  // The Inbox's thread read is in the cache before the comment's, as the page reads its list
+  // before the reader opens a thread of it.
+  client.setQueryData(inboxThreadsQuery().queryKey, threads);
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  seedDocument(client, document({ issue_key: null, versions: [version(1)] }));
+  client.setQueryData(["comment", "comment-1"], {
+    comment: { ...rootComment("comment-1", "CORE-1"), artifact_id: "artifact-1" },
+    replies: [
+      {
+        ...rootComment("comment-2", "CORE-1"),
+        artifact_id: "artifact-1",
+        body: "Three attempts is right.",
+        created_at: "2026-10-12T01:00:00Z",
+        reply_to: "comment-1",
+      },
+    ],
+  });
+  const reply = () => {
+    const turn = globalThis.document.querySelector('[data-inbox-thread-turn="comment-2"]');
+    if (turn === null) return "not drawn";
+    if (turn.querySelector("[data-post-deleted]") !== null) return "deleted";
+    return turn.textContent?.includes("Three attempts is right.") ? "its words" : "neither";
+  };
+  /** What each commit that drew anything in the column left of the reply. */
+  const commits: string[] = [];
+  const feed = correctionFeed(client);
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <DocumentRuntime.Provider
+          value={fakeDocumentRuntime({ text: "The live document" }).runtime}
+        >
+          <MarginProvider>
+            <Profiler id="reading-pane" onRender={() => commits.push(reply())}>
+              <LiveColumn />
+            </Profiler>
+          </MarginProvider>
+        </DocumentRuntime.Provider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  let notifications: HeldNotifications | undefined;
+  try {
+    await paneBody();
+    await waitFor(() => expect(reply()).toBe("its words"));
+    await act(async () => {});
+    feed.start();
+    notifications = holdNotifications();
+    const before = commits.length;
+    feed.receive(
+      correction("comment", "comment-2", false, {
+        anchor: { artifact_id: "artifact-1" },
+        reply_to: "comment-1",
+        thread_logins: ["alice"],
+      })
+    );
+    notifications.tell();
+    expect(commits.slice(before, before + 1)).toEqual(["deleted"]);
+  } finally {
+    notifications?.tell();
+    view.unmount();
+    feed.restore();
+    client.clear();
     getComment.mockRestore();
   }
 });
