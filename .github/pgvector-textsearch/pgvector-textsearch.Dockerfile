@@ -18,15 +18,37 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb
 # The headers are the base server's own version ($PG_VERSION): a module built against an older
 # minor release works on a newer server, not the reverse. When pgdg drops that version, this build
 # fails and the base row moves.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends build-essential postgresql-server-dev-18="$PG_VERSION" git ca-certificates \
+# The index read and the package set retry through the inline retry() of
+# packages/daemon/docker/worker.Dockerfile's paragraph THE INLINE retry(), on the bounds
+# .github/docker/browser.Dockerfile gives the same reads: 120 s for the index read and 300 s for
+# the package set. The index read carries `-o APT::Update::Error-Mode=any`, so a failed index read
+# fails the attempt instead of warning past it, and sends its stdout to stderr, where retry()
+# reads the status of a signed source's Release file (worker.Dockerfile's paragraph on apt-get
+# update says why). `rm -rf` fetches nothing and stays bare.
+RUN permanent='^E: Failed to fetch [^ ]+ +(401|403|404|410) |^  (401|403|404|410)  [^[]*\[IP: '; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; } \
+    && retry 120 "apt-get update" sh -c 'exec apt-get update -o APT::Update::Error-Mode=any >&2' \
+    && retry 300 "apt-get install" apt-get install -y --no-install-recommends build-essential postgresql-server-dev-18="$PG_VERSION" git ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src/pg_textsearch
 # v1.5.1, the commit its annotated tag points to. Fetch the commit directly so a moved tag cannot
-# change the source.
-RUN git init \
-    && git fetch --depth 1 https://github.com/timescale/pg_textsearch.git fa142d049d08eac45a263f5abc250c8877ae076e \
+# change the source. The fetch retries as browser.Dockerfile's fetch of the same commit does, under
+# its 60 s bound; checkout and compilation stay outside the retry.
+RUN permanent='^fatal: repository [^ ]+ not found$|^fatal: unable to access [^ ]+: The requested URL returned error: (401|403|404|410)$|^fatal: (Authentication failed for|could not read (Username|Password) for) |^fatal: remote error: upload-pack: not our ref [0-9a-f]+$'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; } \
+    && git init \
+    && retry 60 "pg_textsearch source" git fetch --depth 1 https://github.com/timescale/pg_textsearch.git fa142d049d08eac45a263f5abc250c8877ae076e \
     && git checkout --detach FETCH_HEAD \
     && make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no \
     && make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config install with_llvm=no DESTDIR=/install

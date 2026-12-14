@@ -452,8 +452,9 @@ WORKDIR /repo
 # retry() reads stderr alone: a Release answered 404 and one answered 503 after an InRelease 404
 # print the same stderr line (.github/scripts/ci-retry.sh's apt piece says which).
 # THE INLINE retry(), the same text in every network RUN of this file and of
-# packages/envoy/docker/Dockerfile, packages/envoy/infra/host/heldportwrapper/Dockerfile and
-# .github/docker/browser.Dockerfile (.github/scripts/ci-retry.test.sh extracts each copy and
+# packages/envoy/docker/Dockerfile, packages/envoy/infra/host/heldportwrapper/Dockerfile,
+# .github/docker/browser.Dockerfile and .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
+# (.github/scripts/ci-retry.test.sh extracts each copy and
 # drives it): five attempts of the command under `timeout -k 5 <bound>`, the fifth starting 150 s
 # after the first, so a transient fault is retried at the floor of at least five attempts, the last
 # at least 120 s after the first, and a

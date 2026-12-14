@@ -1207,8 +1207,9 @@ done
 
 # ------------------------------------------------------------------------------------------------
 # THE DOCKERFILES' INLINE retry(). Each network RUN of packages/daemon/docker/worker.Dockerfile,
-# packages/envoy/docker/Dockerfile, packages/envoy/infra/host/heldportwrapper/Dockerfile and
-# .github/docker/browser.Dockerfile opens with a copy of one function and a `permanent` pattern of
+# packages/envoy/docker/Dockerfile, packages/envoy/infra/host/heldportwrapper/Dockerfile,
+# .github/docker/browser.Dockerfile and .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
+# opens with a copy of one function and a `permanent` pattern of
 # its own (worker.Dockerfile's paragraph THE INLINE retry()). Every copy is read off its file as
 # Docker reads the RUN — continued lines joined, comment lines inside it dropped — and each copy's
 # function text must be the first copy's, so a copy that drifts fails here. Then each copy is run,
@@ -1244,7 +1245,8 @@ import sys
 repository, out = sys.argv[1:3]
 os.makedirs(out)
 files = ["packages/daemon/docker/worker.Dockerfile", "packages/envoy/docker/Dockerfile",
-         "packages/envoy/infra/host/heldportwrapper/Dockerfile", ".github/docker/browser.Dockerfile"]
+         "packages/envoy/infra/host/heldportwrapper/Dockerfile", ".github/docker/browser.Dockerfile",
+         ".github/pgvector-textsearch/pgvector-textsearch.Dockerfile"]
 # Each RUN must hold exactly its tools' pieces of the helper's default, in the same order.
 with open(os.path.join(repository, ".github/scripts/ci-retry.sh")) as handle:
     pieces = [(tool.split()[0].lower(), pattern.removeprefix("|")) for tool, pattern in re.findall(
@@ -1303,9 +1305,10 @@ for name in files:
 print(copy)
 PY
 copies=$(find "$work/copies" -name '*.where' | wc -l | tr -d ' ')
-echo "  measured: $copies copies of retry() in the four Dockerfiles"
+echo "  measured: $copies copies of retry() in the five Dockerfiles"
 for file in packages/daemon/docker/worker.Dockerfile packages/envoy/docker/Dockerfile \
-  packages/envoy/infra/host/heldportwrapper/Dockerfile .github/docker/browser.Dockerfile; do
+  packages/envoy/infra/host/heldportwrapper/Dockerfile .github/docker/browser.Dockerfile \
+  .github/pgvector-textsearch/pgvector-textsearch.Dockerfile; do
   check "$file holds a copy of retry()" \
     "$([ "$(grep -lx "$file:[0-9]*" "$work/copies"/*.where | wc -l)" -ge 1 ] && echo true || echo false)"
 done
@@ -1647,7 +1650,8 @@ import sys
 
 repository, out = sys.argv[1:3]
 files = ["packages/daemon/docker/worker.Dockerfile", "packages/envoy/docker/Dockerfile",
-         "packages/envoy/infra/host/heldportwrapper/Dockerfile", ".github/docker/browser.Dockerfile"]
+         "packages/envoy/infra/host/heldportwrapper/Dockerfile", ".github/docker/browser.Dockerfile",
+         ".github/pgvector-textsearch/pgvector-textsearch.Dockerfile"]
 # The words of a retried command that name each tool, read after `retry <bound> "<what>"`.
 marks = [("apk", re.compile(r"^apk$")), ("uv", re.compile(r"(^|/)uv$")),
          ("playwright", re.compile(r"playwright-core/cli\.js$")),
