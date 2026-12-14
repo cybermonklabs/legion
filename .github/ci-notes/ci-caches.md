@@ -1039,7 +1039,7 @@ With no strategy named, it then runs sandboxed actions under processwrapper-sand
 The pin turns that fallback into a refusal: Bazel 8.9.0 stops before the build with `'linux-sandbox' was requested for explicit default strategies but no strategy with that identifier was registered`.
 `setup-bazel` fails earlier still, in every job where `unshare --user` fails, a container job's included.
 A container job, the browser shards and alone legs, cannot set the host's sysctl, and Docker's defaults refuse it a user namespace and mask parts of `/proc`.
-Their `container.options` in `dispatch-browser.yaml` therefore add `--security-opt seccomp=unconfined`, `--security-opt apparmor=linux-sandbox`, the profile Ubuntu 24.04's `apparmor` package ships for Bazel's linux-sandbox, which allows user namespaces, and `--security-opt systempaths=unconfined`, which leaves `/proc` whole for the sandbox's own procfs.
+Their container options in `.github/workflows/dispatch-browser.yaml` therefore add `--security-opt seccomp=unconfined`, `--security-opt apparmor=linux-sandbox`, the profile Ubuntu 24.04's `apparmor` package ships for Bazel's linux-sandbox, which allows user namespaces, and `--security-opt systempaths=unconfined`, which leaves `/proc` whole for the sandbox's own procfs.
 
 `//tools/testservices/sandboxcanary:sandboxcanary_test` is tagged `block-network` and fails where its action shares a network namespace or reaches a socket of the host.
 It fails when an interface other than loopback is up, when it reaches an address or a resolver outside the runner, when one of those sockets accepts a connection, and when 127.0.0.1:5432 answers before it listens there itself; that last row can fail only in a job that runs a Postgres on the runner's loopback.
