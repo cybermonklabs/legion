@@ -107,9 +107,10 @@ bun_test(
 # Playwright, whose Node resolution reads contracts' built dist/, so the lane builds contracts in
 # its copy first (`bun run build:contracts`, the first command of the test script). Two files run
 # a row under zsh, which skips where zsh is missing from PATH; the database cases of
-# psql-session.test.ts, harness-stacks.test.ts and replace-blocks-guard.test.ts skip where
-# LEGION_TEST_PG_DSN names no server, as they do in that job. e2e/__tests__/reading-walk.test.ts
-# reads the web lane's test files as text (each reading surface's proof is a test one declares).
+# psql-session.test.ts, harness-stacks.test.ts, replace-blocks-guard.test.ts and
+# migration-tables.test.ts skip where LEGION_TEST_PG_DSN names no server, as they do in that job.
+# e2e/__tests__/reading-walk.test.ts reads the web lane's test files as text (each reading surface's
+# proof is a test one declares).
 # e2e/__tests__/program-membership.test.ts asks git which files of the package it tracks and which
 # it ignores, so the copy is a repository whose index holds what the checkout's does, with the
 # root's .gitignore; editor-import-rule.test.ts copies biome.json into each tree it lints;
@@ -135,6 +136,7 @@ bun_test(
         "//packages/envoy/internal/dispatch/githubapi:reads_dispatch",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies:reads_dispatch",
         "//packages/envoy/internal/dispatch/specgraph:reads_dispatch",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
         "//packages/envoy/scripts:reads_dispatch",
         "//scripts/e2e/lib:reads_dispatch",
         # Biome's configuration with the .gitignore git reads, and pmdoc's generator's
@@ -229,7 +231,10 @@ _E2E_UNREAD = ["*.md"]
 # What the browser legs read of this package, every file but _E2E_UNREAD's (the web app's build
 # inputs, :build_inputs, and every test file among them), and the files of other packages that
 # every target reads. :all_files and :build_inputs hold the guides too, so the legs' data
-# (:e2e_data) name this and neither of them.
+# (:e2e_data) name this and neither of them. Unlike _LANE_DATA, it keeps web/dist/**: the dist a
+# job's dashboard step builds before Bazel runs is a declared input of each browser leg, whose
+# digests Bazel records, and those digests bind the bytes this tree's server serves
+# (e2e/browser-consumption.ts, sourceBindingOf).
 filegroup(
     name = "e2e_inputs",
     srcs = glob(
@@ -273,6 +278,16 @@ filegroup(
     ],
 )
 
+# Forward the five CI identity fields to the browser targets with an early timing preload.
+# The reader refuses CI evidence if any field is missing.
+_CI_IDENTITY = [
+    "GITHUB_RUN_ID",
+    "GITHUB_RUN_ATTEMPT",
+    "GITHUB_JOB",
+    "RUNNER_NAME",
+    "GITHUB_SHA",
+]
+
 # The shard job's legs: six a lane (its matrix, `shard: [1, 2, 3, 4, 5, 6]`), each running
 # .github/scripts/dispatch-browser-shard-suite.sh <shard> <lane> <connections> <legs> with four
 # Playwright workers, whose own --shard=<shard>/<legs> splits the lane's rows, so a spec added
@@ -301,7 +316,9 @@ _SHARDS = 6
             "//.github/scripts:dispatch-browser-shard-suite.sh",
         ],
         directory = "packages/dispatch",
+        env_inherit = _CI_IDENTITY,
         tags = [
+            "browser",
             "cpu:4",
             "no-sandbox",
         ],
@@ -321,7 +338,8 @@ _SHARDS = 6
 [
     step_test(
         name = "e2e_" + project.replace("-", "_"),
-        timeout = "moderate",
+        # why: .github/ci-notes/dispatch-browser.md#alone-budget
+        timeout = "long" if project == "chromium-alone" else "moderate",
         command = [
             "../../.github/scripts/dispatch-browser-alone-suite.sh",
             project,
@@ -333,7 +351,11 @@ _SHARDS = 6
             "//.github/scripts:dispatch-browser-samples.sh",
         ],
         directory = "packages/dispatch",
-        tags = ["no-sandbox"],
+        env_inherit = _CI_IDENTITY,
+        tags = [
+            "browser",
+            "no-sandbox",
+        ],
     )
     for project in [
         "chromium-alone",
@@ -359,13 +381,17 @@ step_test(
         "DISPATCH_E2E_WEB_DIST_B=\"$${RUNNER_TEMP}/dispatch-previous/web\" " +
         "bun run e2e:multiprocess:run -- two-builds.multiprocess && " +
         "bun run e2e:multiprocess:run && " +
-        "DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc bunx playwright test --config e2e/playwright.config.ts",
+        "DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc " +
+        "NODE_OPTIONS=\"$${NODE_OPTIONS:+$$NODE_OPTIONS }--require \\\"$$PWD/e2e/tools/module-timing-preload.cjs\\\"\" " +
+        "bunx playwright test --config e2e/playwright.config.ts",
     ],
     data = [":e2e_data"],
     directory = "packages/dispatch",
+    env_inherit = _CI_IDENTITY,
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -392,9 +418,11 @@ step_test(
     ],
     data = [":e2e_data"],
     directory = "packages/dispatch",
+    env_inherit = _CI_IDENTITY,
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -412,9 +440,11 @@ step_test(
     ],
     data = [":e2e_data"],
     directory = "packages/dispatch",
+    env_inherit = _CI_IDENTITY,
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -430,13 +460,15 @@ step_test(
     ],
     data = [":e2e_data"],
     directory = "packages/dispatch",
+    env_inherit = _CI_IDENTITY,
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
-# Prepared ask-card target; CI runs this suite as a separate complete native job.
+# Selects CI's ask-card unit; the job executes the suite natively.
 # It writes e2e/test-results in the checkout, so this target runs alone.
 step_test(
     name = "e2e_ask_card",
@@ -452,6 +484,7 @@ step_test(
         "exclusive",
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -469,9 +502,11 @@ step_test(
         "//.github/scripts:dispatch-browser-visual-suite.sh",
     ],
     directory = "packages/dispatch",
+    env_inherit = _CI_IDENTITY,
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -508,6 +543,7 @@ filegroup(
 # @legion/dispatch-e2e, the workspace e2e/ is.
 exports_files(
     [
+        "ARCHITECTURE.md",
         "e2e/package.json",
         "package.json",
     ],
@@ -540,6 +576,27 @@ filegroup(
         "web/src/**/*.tsx",
     ]),
     visibility = ["//.github/scripts:__pkg__"],
+)
+
+# The web app's sources outside its tests, with the manifest and the TypeScript settings Bun reads
+# for them, which the count-filters HTTP driver (//packages/envoy/scripts:count_filters and its
+# typecheck) runs and compiles: it imports the Inbox's and the agents page's count rules from
+# web/src, so a change to them or to what they import reaches its two targets.
+filegroup(
+    name = "count_filters_reads",
+    srcs = glob(
+        [
+            "package.json",
+            "tsconfig*.json",
+            "web/src/**",
+            "web/tsconfig*.json",
+        ],
+        exclude = [
+            "**/*.test.ts",
+            "**/*.test.tsx",
+        ],
+    ),
+    visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
 # Files the step targets of //.github/ci/jobs read: the leg rows the browser job's merge reads,

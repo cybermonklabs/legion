@@ -22,3 +22,10 @@
 export const JJ_BASE_CHAIN_TIMEOUT_MS = 3_000
 
 export const OPEN_ASKS_TIMEOUT_MS = 3_000
+
+/** The variables that name a shorter jj bound and a shorter read bound than the two above, each a
+ *  whole number of milliseconds from 1 to its default (`shorterInterval` in
+ *  `../src/shorter-interval.ts`): tests/open-asks-hook.test.ts's rows that run the hook's waits to
+ *  their ends name short ones, so each still meets its bound, sooner. */
+export const JJ_BASE_CHAIN_TIMEOUT_VARIABLE = "CLAUDE_ENVOY_JJ_CHAIN_TIMEOUT_MS"
+export const OPEN_ASKS_TIMEOUT_VARIABLE = "CLAUDE_ENVOY_OPEN_ASKS_TIMEOUT_MS"

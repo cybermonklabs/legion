@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  TestPodUpdateHoldsTheReplacementWhileAClaimIsWorking waits for the implementer's update round
+  to be recorded before the implementer answers it. Before, an answer sent before the round was
+  recorded carried no round, the round's record cleared it, and the test waited until the test
+  binary's deadline (job 150093126920 took 1,667.79 s).
+time: 2026-12-11T20:30:00Z
+custom:
+  Issue: INFRA-8089

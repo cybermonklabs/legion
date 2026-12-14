@@ -405,22 +405,23 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 			t.Fatalf("the admission slots are held by %v after the tree closed, want %s alone: a lingering tree's members give their slots back", held, other)
 		}
 
-		// Dispatch takes the tree back. Admission re-admits the root, promotes it into the free
-		// slot and writes the member's start as the one row every start of a phase worker is: it
-		// carries the phase's task and waits for the member's own slot, and so waits for the cap
-		// (admit's startMidPhaseMembers through workflow.StartOrOwe).
+		// Dispatch takes the tree back. Its fact records the re-admission; the daemon's next
+		// pass promotes the root into the free slot and writes the member's start as the one
+		// row every start of a phase worker is: it carries the phase's task and waits for the
+		// member's own slot (admit's startMidPhaseMembers through workflow.StartOrOwe).
 		engine := startedAgainEngine(cfg)
 		handlers := []intake.Handler{engine, admit.New(record.NewStore(), engine, cfg.AdmissionCap, cfg.Project, quietLogger())}
-		applyFact(t, pool, "dispatch", "todo-again:"+root, intake.DispatchIssue{Key: root, ResolvedRepo: startedAgainRepo,
-			Seq: 6, Type: "issue.updated", Status: "todo", Title: root, Rank: root, HandedOver: true}, handlers...)
+		if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "todo-again:"+root, intake.DispatchIssue{Key: root, ResolvedRepo: startedAgainRepo,
+			Seq: 6, Type: "issue.updated", Status: "todo", Title: root, Rank: root, HandedOver: true}, handlers...); err != nil {
+			t.Fatalf("apply the root's re-admission: %v", err)
+		}
 		// The row the promotion wrote, spelled as startRowsOf spells a start row: the
 		// implementer's, in the phase the member stands in, waiting for the member's own
 		// admission slot.
 		const owed = "implementer implementing needsSlot=true"
-		if rows := startRowsOf(t, pool, member); !slices.Contains(rows, owed) {
-			t.Fatalf("after the re-admission %s owes the start rows %v, want %q among them: the promotion writes the member's start as the row that carries its task",
-				member, rows, owed)
-		}
+		testwait.Eventually(t, "the live daemon's promotion to queue the member's start", func() bool {
+			return slices.Contains(startRowsOf(t, pool, member), owed)
+		})
 
 		// Three passes over what the re-admission left, with the member's claim still retired and
 		// its row still waiting for a slot: that is the state the stop rule weighs, and the row

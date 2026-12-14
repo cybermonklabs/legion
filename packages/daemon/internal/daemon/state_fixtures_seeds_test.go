@@ -83,8 +83,9 @@ func seedOperatorClaim(s *seeding) composition {
 	_, err = s.st.OpenOperatorTreeLifecycle(s.ctx, "ac91849371", "AC91849371-900", func(context.Context, pgx.Tx) error { return nil })
 	s.must("the operator's tree", err)
 	token := s.token(project, "AC91849371-900", claim.RoleArchitect)
+	// Its launch ran the legacy roles, which its claim_launches row names (supervise.Claim.LaunchProfile).
 	s.claimAs(supervise.Claim{Token: token, Project: "ac91849371", Tree: "AC91849371-900", Issue: "AC91849371-900", Role: claim.RoleArchitect,
-		Generation: 1, State: supervise.StateIdle, Session: "01a0d71d-aace-7448-a0d4-e401d736438f",
+		Generation: 1, State: supervise.StateIdle, Session: "01a0d71d-aace-7448-a0d4-e401d736438f", LaunchProfile: "legacy",
 		Locator: &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "1618075:268131172", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}})
 	return composition{cfg: cfg, now: spawnedAt.Add(5 * time.Minute), startedAt: spawnedAt}
 }
@@ -183,11 +184,13 @@ func seedDaemonController(s *seeding) composition {
 		s.must("a boot", err)
 	}
 	// The architect is ready in its issue's pod, in a `dispatch` call whose start the daemon
-	// received and whose end it has not.
+	// received and whose end it has not. Its launch ran the rebuilt roles, which its
+	// claim_launches row names (supervise.Claim.LaunchProfile).
 	architect := s.token("LEGION", "LEGION-208", claim.RoleArchitect)
 	architectLocator := controllerClaimPodLocator(architect, "legion-legion-legion-208", "4b7e1c2a-0d93-4f6e-8a51-3c2f9e7d1b04", runtime.IssuePodContainer)
 	s.claimAs(supervise.Claim{Token: architect, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleArchitect,
 		Generation: 1, State: supervise.StateReady, Session: "ses_architect_208", Locator: architectLocator, PluginContract: api.ServingFloor,
+		LaunchProfile: "rebuilt",
 		Step: supervise.StepRecord{At: admitted.Add(50 * time.Second), TurnStartedAt: admitted.Add(40 * time.Second), Tool: "dispatch",
 			CallID: "toolu_arch_7", ArgsBytes: 96, ArgsHash: "5a1c7e03b94d26f8", StartedAt: admitted.Add(50 * time.Second)}})
 	// The architect's session sent its live rows on a `claims/ready` of its own (LEGION-663,
@@ -205,11 +208,11 @@ func seedDaemonController(s *seeding) composition {
 			{Name: capabilities.GitHub, Detail: "gh api user: HTTP 401: Bad credentials"},
 		},
 	}))
-	// The daemon's controller is ready in its own pod, in a `bash` call. Its claim is on no issue,
-	// so no claim view carries its call (`legion claims list` does).
+	// The daemon's controller is ready in its own pod, in a `bash` call, on the rebuilt roles. Its
+	// claim is on no issue, so no claim view carries its call (`legion claims list` does).
 	controller := claim.ControllerToken("legion")
 	s.claimAs(supervise.Claim{Token: controller, Project: "legion", Role: claim.RoleController, Generation: 1,
-		State: supervise.StateReady, Session: "ses_controller",
+		State: supervise.StateReady, Session: "ses_controller", LaunchProfile: "rebuilt",
 		Locator: controllerClaimPodLocator(controller, "legion-legion-controller", "9d2a6f13-7c48-4e0b-b5a9-1f8e3d6c2a57", runtime.ControllerPodContainer),
 		Step: supervise.StepRecord{At: admitted.Add(55 * time.Second), TurnStartedAt: admitted.Add(52 * time.Second), Tool: "bash",
 			CallID: "toolu_ctl_2", ArgsBytes: 40, ArgsHash: "8d30be61f7c2904a", StartedAt: admitted.Add(55 * time.Second)}})

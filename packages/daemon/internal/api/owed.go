@@ -48,10 +48,10 @@ type OwedResponse struct {
 // the issue's phase: a process restarted or replaced asks again and reads the same answer, which
 // a reminder state held in the process cannot give (dispatch://INFRA-2746).
 //
-// It authenticates as claims/activity does — a blank field by its name with 400, a claim this
-// daemon does not hold or a wrong secret with claim.InvalidSecret, a stale plugin with the
-// stale-contract 409 — and holds the session to the one the claim records as well, which activity
-// reads no further than its field. A session the claim does not record gets claim.InvalidSecret
+// It refuses a blank field by its name with 400, an unknown claim or a wrong secret with
+// claim.InvalidSecret, and a stale plugin with the stale-contract 409. Unlike activity, it does
+// not name a retired claim. It holds the session to the one the claim records; activity reads the
+// session no further than its field. A session the claim does not record gets claim.InvalidSecret
 // too: the answer names the claim's work, and the route tells it to no process but the one whose
 // turn it is for, nor to a caller that cannot prove it holds the claim.
 //
@@ -226,15 +226,15 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 //     left serving no run serves none, confirmed or not; and a wake's task names no phase, so a
 //     claim that holds one unconfirmed and has served no run serves none either.
 //   - The claim's role works the phase the issue stands on (a running step of the role there,
-//     record.Issue.RunningAt), the tree does not linger,
-//     where a completion moves nothing, and the phase is not merging with its pull request
-//     merged (record.MergedInMerging), which is what finishes merging (workflow.PhaseFinished)
-//     until the merge moves the issue on to verifying (closeMerged), or for good where the merge
-//     went into another issue's branch, which moves nothing (record.PullRequest.MergedIntoIssueBase). So a role whose
-//     phase has ended owes nothing, whatever it was handed: the issue moved to another role's
-//     phase, to one no role works (awaiting_person, awaiting_children, done, held), or its tree
-//     closed. A merger in merging whose pull request is not merged owes the merge, since the
-//     merger merges.
+//     record.Issue.RunningAt, which at step is the role the plan names), the tree does not linger,
+//     where a completion moves nothing, and the phase is not merging with its pull request merged
+//     (record.MergedInMerging), which is what finishes merging (workflow.PhaseFinished) until the
+//     merge moves the issue on to verifying (closeMerged), or for good where the merge went into
+//     another issue's branch, which moves nothing (record.PullRequest.MergedIntoIssueBase). So a
+//     role whose phase has ended owes nothing, whatever it was handed: the issue moved to another
+//     role's phase or another step's role, to one no role works (awaiting_person,
+//     awaiting_children, done, held), or its tree closed. A merger in merging whose pull request is
+//     not merged owes the merge, since the merger merges.
 //   - The claim is neither behind nor above the entry its role's phases row stands on
 //     (record.PhaseRow.Entry), where both are set; where either is 0 nothing is compared. The
 //     route's entry fence (intake.EntryFence) compares them the same way (record.EntriesDiffer).

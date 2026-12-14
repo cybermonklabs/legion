@@ -26,8 +26,7 @@ import { asUser } from "./users";
  */
 
 /** The sessions these rows read, by id. Each is a UUID, which Dispatch's agent routes require,
- *  and each is this file's own: the relay's replay is process-global, so a session another spec
- *  seeded would carry that spec's frames into these rows. */
+ *  and each is this file's own. */
 const RING_ID = "01a0e812-0003-7000-8000-000000000001";
 const ZERO_ID = "01a0e812-0003-7000-8000-000000000002";
 const SILENT_ID = "01a0e812-0003-7000-8000-000000000003";

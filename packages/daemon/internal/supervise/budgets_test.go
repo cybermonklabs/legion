@@ -674,6 +674,31 @@ func TestALaunchWhoseSpecCannotBeBuiltIsALaunchFailure(t *testing.T) {
 	h.wantCalls("Spawn", 0)
 }
 
+// A spec that waits for what it reads (ErrLaunchWaits: a reviewer's GitHub read that got no
+// answer, or a head the store has not recorded yet) starts nothing and charges nothing, where the
+// refusal above is charged at every try until the claim fails: the claim stays launching with the
+// wait on it, and the same launch is tried again at the probe interval and starts once the read
+// answers.
+func TestALaunchWhoseSpecWaitsChargesNothingAndIsTriedAgain(t *testing.T) {
+	h := newHarness(t)
+	h.specs.err = errors.Join(errors.New("GitHub answered pull request #42 at another head than the record's"), ErrLaunchWaits)
+
+	if err := h.handle(RequestSpawn{Claim: testToken}); !errors.Is(err, ErrLaunchWaits) {
+		t.Fatalf("spawn whose spec waits = %v, want the spec's wait", err)
+	}
+	h.wantState(StateLaunching)
+	h.wantBudgets(Budgets{})
+	h.wantCalls("Spawn", 0)
+	if c := h.claim(); !strings.Contains(c.LastStartFailure, "another head than the record's") {
+		t.Errorf("the waiting claim records %q as its last start failure, want the spec's wait", c.LastStartFailure)
+	}
+
+	h.specs.err = nil
+	h.advance(testProbe)
+	h.wantCalls("Spawn", 1)
+	h.wantBudgets(Budgets{})
+}
+
 func TestAResumeTheRuntimeRefusesIsALaunchFailure(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateReady)
