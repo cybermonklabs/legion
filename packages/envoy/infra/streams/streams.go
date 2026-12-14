@@ -69,8 +69,8 @@ type Finding struct {
 	What string
 	// Err is the error a failure came from, kept whole so a caller can read the hub's own answer
 	// with errors.As, and nil for a finding no error made. An update's failure holds one of the
-	// types Report.stop takes as one: *nats.APIError, *reconcile.APIError or *reconcile.Refusal.
-	// What already holds its text; String prints What alone.
+	// types answered reads: *nats.APIError, *reconcile.APIError or *reconcile.Refusal. What already
+	// holds its text; String prints What alone.
 	Err error
 }
 
@@ -280,7 +280,11 @@ func Update(ctx context.Context, conn *nats.Conn, settings streamset.Settings, p
 			}
 		}
 		if err := streamset.Ensure(ctx, conn, js, stream); err != nil {
-			report.stop(stream.Name, err)
+			var again *reread
+			if answered(err) {
+				again = readAgain(ctx, conn, stream, reading{missing: missing, drift: differences(raise)})
+			}
+			report.stop(stream.Name, err, again)
 			return report, nil
 		}
 		what := "made"
@@ -303,25 +307,82 @@ func applyRow(ctx context.Context, conn *nats.Conn, row topology.Store, report *
 		report.Changes = append(report.Changes, Finding{Stream: change.Stream, What: change.String()})
 	}
 	for _, failure := range reconcile.Errors(err) {
-		report.stop(row.Name(), failure)
+		report.stop(row.Name(), failure, nil)
 	}
 	return err == nil
 }
 
-// stop adds err, an error that stopped update on stream, to r: a failure when the write made
-// nothing, because the hub answered refusing a request (*nats.APIError from streamset.Ensure,
-// *reconcile.APIError from Apply) or Apply refused a difference (*reconcile.Refusal); and UNKNOWN
-// for any other error, such as a request that drew no answer, since a write whose answer was lost
-// may have landed.
-func (r *Report) stop(stream string, err error) {
+// reading is how update reads a stream: missing from the account's stream names, or present with
+// drift, its differences from the declared stream (differences of streamset.Drift).
+type reading struct {
+	missing bool
+	drift   string
+}
+
+// reread is a stream as update read it before streamset.Ensure's write (before) and once more
+// after Ensure's error (now), or unread, naming why that second read failed.
+type reread struct {
+	before, now reading
+	unread      string
+}
+
+// readAgain reads stream once more as update read it before its write (before).
+func readAgain(ctx context.Context, conn *nats.Conn, stream streamset.Stream, before reading) *reread {
+	again := &reread{before: before}
+	present, unknown := presentStreams(ctx, conn)
+	if unknown != "" {
+		again.unread = unknown
+		return again
+	}
+	if !present[stream.Name] {
+		again.now = reading{missing: true}
+		return again
+	}
+	info, unknown := presentInfo(ctx, conn, stream.Name)
+	if unknown != "" {
+		again.unread = unknown
+		return again
+	}
+	again.now = reading{drift: differences(streamset.Drift(stream, info))}
+	return again
+}
+
+// answered reports whether err holds the hub's own answer refusing a request (*nats.APIError from
+// streamset.Ensure, *reconcile.APIError from Apply) or Apply's refusal of a difference
+// (*reconcile.Refusal).
+func answered(err error) bool {
 	var legacy *nats.APIError
 	var answer *reconcile.APIError
 	var refusal *reconcile.Refusal
-	if errors.As(err, &legacy) || errors.As(err, &answer) || errors.As(err, &refusal) {
+	return errors.As(err, &legacy) || errors.As(err, &answer) || errors.As(err, &refusal)
+}
+
+// stop adds err, an error that stopped update on stream, to r. It is a failure only when the write
+// made nothing: err is answered, and, for streamset.Ensure's error, again reads the stream as
+// update read it before the write. Ensure's error can hold the answer to a read made after its
+// write landed (bus waits for a new stream's leader and its copies, and wraps that read's answer),
+// so a stream that reads otherwise now was changed: stop records the change, "made" for a stream
+// that was missing, and the stop is UNKNOWN. An error that is not answered, such as a request that
+// drew no answer, and a stream that cannot be read again are UNKNOWN, since a write whose answer
+// was lost may have landed. Apply's errors are its own writes' answers and reads before them, so
+// applyRow reads nothing again (again is nil).
+func (r *Report) stop(stream string, err error, again *reread) {
+	switch {
+	case !answered(err):
+		r.Unknown = append(r.Unknown, stream+": "+err.Error())
+	case again == nil || (again.unread == "" && again.now == again.before):
 		r.Failures = append(r.Failures, Finding{Stream: stream, What: err.Error(), Err: err})
-		return
+	case again.unread != "":
+		r.Unknown = append(r.Unknown, stream+": "+err.Error()+"; reading it again: "+again.unread)
+	default:
+		switch {
+		case again.before.missing && !again.now.missing:
+			r.Changes = append(r.Changes, Finding{Stream: stream, What: "made"})
+		case !again.before.missing && !again.now.missing:
+			r.Changes = append(r.Changes, Finding{Stream: stream, What: "raised: " + again.before.drift})
+		}
+		r.Unknown = append(r.Unknown, stream+": "+err.Error()+"; read again it is changed, so the write landed")
 	}
-	r.Unknown = append(r.Unknown, stream+": "+err.Error())
 }
 
 func differences(drift []streamset.Difference) string {

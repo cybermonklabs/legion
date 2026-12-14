@@ -69,19 +69,19 @@ func (h *heldStack) updateHold(deleted ...string) (string, nats.JetStreamContext
 
 // JetStream refusing to place a three-copy create (code 10005, JSClusterNoPeersErrF) makes `streams
 // update` send its run again (RetryPlacement), and the update in its hold is done once placement is
-// possible again: for ENVOY_NOTIFICATIONS, deleted inside the hold, which update makes by a start's
-// rules (streamset.Ensure), and for the topology table's first stream, which the stack does not
-// seed and update makes by the topology service's rules (internal/topology.Apply), whose refusal
-// is that package's own API error. The refusal is the real server's, planted on one member by a
-// config reload with the server tag "!jetstream" (jsExcludePlacement), which takes the member out
-// of placement; a three-copy create of the row's stream as the operator, refused with that code,
-// shows the plant took before the command runs, and one placed before the plant took is deleted
-// again. When the command prints its first retry, the tag is lifted by another reload, and the
-// update must then make the stream and be done. The retry's line is printed just before the next
-// attempt, and the write holding it returns only once the lift's reload has returned
-// (signalWriter's released), so that attempt never runs while the member reloads: a STREAM.NAMES
-// sent during the reload went unanswered for its whole 10 s in 5 of 10 runs here, and the update
-// then stopped UNKNOWN.
+// possible again: for ENVOY_NOTIFICATIONS, which update makes by a start's rules (streamset.Ensure),
+// and for the topology table's first stream, which update makes by the topology service's rules
+// (internal/topology.Apply), whose refusal is that package's own API error. Each row's stream,
+// which the seed made, is deleted inside the hold, as a lost stream would be. The refusal is the
+// real server's, planted on one member by a config reload with the server tag "!jetstream"
+// (jsExcludePlacement), which takes the member out of placement; a three-copy create of the row's
+// stream as the operator, refused with that code, shows the plant took before the command runs,
+// and one placed before the plant took is deleted again. When the command prints its first retry,
+// the tag is lifted by another reload, and the update must then make the stream and be done. The
+// retry's line is printed just before the next attempt, and the write holding it returns only once
+// the lift's reload has returned (signalWriter's released), so that attempt never runs while the
+// member reloads: a STREAM.NAMES sent during the reload went unanswered for its whole 10 s in 5 of
+// 10 runs here, and the update then stopped UNKNOWN.
 //
 // Controls: an update that does not go through RetryPlacement, whose one attempt fails with that
 // code (exit 1); and a PlacementRefused that reads nats.go's and jsm.go's errors alone, whose table
@@ -97,7 +97,7 @@ func TestHoldAnUpdateJetStreamCannotPlaceYetIsMadeOncePlacementIsPossible(t *tes
 		deleted []string
 	}{
 		{"the notification stream", declared[0], []string{bus.Stream}},
-		{"a stream of the topology table", declared[firstRow], nil},
+		{"a stream of the topology table", declared[firstRow], []string{declared[firstRow].Name}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			h := newHeldStack(t)

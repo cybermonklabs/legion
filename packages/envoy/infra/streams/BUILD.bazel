@@ -33,6 +33,7 @@ go_test(
         "command_test.go",
         "export_test.go",
         "forcedorder_test.go",
+        "stop_test.go",
         "streams_test.go",
     ],
     embed = [":streams"],
