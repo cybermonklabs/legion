@@ -1,0 +1,13 @@
+-- 20261214095008_no_mid_phase_stop.up.sql — delete the queued rows of the admission pass's
+-- mid-phase stop of a parent, which this release no longer makes: an open Dispatch child holds the
+-- parent's next start, not the work under way.
+--
+-- The stop wrote two rows: a phase_ended message, which told the worker its phase ended, and a
+-- supervise row whose op is retire_task, which took back the task its claim held. This release
+-- decodes neither (record.OutboxKind, record.SuperviseRequest), so a queued one would fail every
+-- attempt. No SQL names the kind or the op since 20261207062440_drop_outbox_kinds, so nothing else
+-- changes.
+--
+-- It carries no way back: the rows it deletes are messages and retirements of a stop of a worker
+-- that the release before had already ended, and that release runs without them.
+delete from outbox where kind = 'phase_ended' or (kind = 'supervise' and payload->>'op' = 'retire_task');
