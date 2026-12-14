@@ -1041,6 +1041,42 @@ type DispatchClaim struct {
 
 func (f DispatchClaim) namedIssue() (string, bool) { return f.Key, true }
 
+// DispatchCheckState is a check.state_changed event of a check's issue, with each field of its
+// payload (Dispatch's model.CheckStateChangedEventPayload): the state of Check, one of the issue's
+// `before_merge` checks at its version CheckVersion, at Head of Repo, an open head or one an open
+// pull request has left, with the head's whole set of checks (Checks).
+// In the set form, which tells a head's set of checks where no check's own event tells it (a head
+// with no check, a check removed), Check and State are "" and CheckVersion is 0. State is `yes`,
+// `no` or `unknown`; Reason is why it is not yes (`fail`, `no_result`, `pass_and_fail`,
+// `read_failed`), "" for yes, the closed list the decoder holds it to; Roles are the roles whose
+// pass counts there; Results are the ids of the results that decide the state; CICase is the
+// `ci.case` of a check CI proves (`not_completed` while its run goes on), one of the closed list
+// github.com/sjawhar/envoy/cicase reads, which the decoder holds it to, and "" for every other
+// check. CheckArtifactID is the issue's Verification document, "" where it has none;
+// PullRequests are the open pull requests at the head, or that were at it; Serial counts the
+// issue's check.state_changed events from 1, 0 for an event Dispatch wrote before it counted
+// them. Mark places the event in the issue's Dispatch event log: the store keeps the state of the
+// newest sequence (record.Store.PutCheckState). The workflow reads Key, Mark, Repo, Head, Checks,
+// Check, State, Reason, Roles and CICase.
+type DispatchCheckState struct {
+	Key             string
+	Mark            record.EventMark
+	CheckArtifactID string
+	Repo, Head      string
+	PullRequests    []int
+	Checks          []string
+	Check           string
+	CheckVersion    int
+	State           string
+	Reason          string
+	Roles           []string
+	Results         []string
+	CICase          string
+	Serial          int64
+}
+
+func (f DispatchCheckState) namedIssue() (string, bool) { return f.Key, true }
+
 // DispatchResultChanged is a change of what Dispatch computes for the checks of Key's
 // Verification document, at Seq in Key's event log: a result recorded against one of them
 // (result.recorded, with its id, its check's block id and its verdict), a retraction of one

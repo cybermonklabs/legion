@@ -70,12 +70,14 @@ var _ intake.Reader = (*Engine)(nil)
 // controller of a fail. Only a step's start and its end use a read (keepStartTotals, writeCounts).
 // The read of the checks it asks for applies later as a fact of its own (intake.CloseChecksRead),
 // which reads the totals as every other fact does. So an agent that answers no read does not hold
-// such a change for the read's bound, nor the facts the Dispatch consumer delivers behind it.
+// such a change for the read's bound, nor the facts the Dispatch consumer delivers behind it. A
+// check's state (intake.DispatchCheckState) reads nothing either: its handler (checkState) holds
+// the state and starts and ends no step.
 func (e *Engine) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fact) context.Context {
 	switch fact.(type) {
 	// An actual start has no agent connection to read yet. Its boundary uses the old launch's
 	// final totals and starts the new generation from zero; reading sibling agents adds nothing.
-	case intake.ClaimLaunched, intake.DispatchResultChanged:
+	case intake.ClaimLaunched, intake.DispatchResultChanged, intake.DispatchCheckState:
 		return withAppliedFact(ctx, fact, nil)
 	}
 	var reads FactReads

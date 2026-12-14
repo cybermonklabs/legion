@@ -145,3 +145,32 @@ source when it plans (`tools/bazelci/configurations/tagged.go#TaggedFilter`), an
 is spelled here.
 A package of the unit with no test of the bare tag, or a file whose constraint names the tag in
 any other shape, fails planning, so the step never runs a filter that matches every test.
+
+## Why the check-states tests run in a job of their own
+
+A Verification check can name a CI job through `ci_check`.
+Its proof is that job's check run at the current head.
+The fixed-name `envoy-go-check-states` job, named `envoy-go (check states)`, runs `envoy-go/check-states` on one runner.
+It uses the ordinary legs' build, flags and Postgres, with three `go_test_part` targets:
+
+- `//packages/envoy/internal/dispatch/model:model_check_states_test` runs `TestCheckStateChangedEventPayloadGolden`, `TestCheckStateChangedEventPayloadWritesEachListAsAList` and `TestTheCICaseTagIsContractsList`.
+  These hold the payload bytes to the shared fixture, require arrays rather than null lists, and hold its CI cases to the contracts' lists.
+- `//packages/envoy/cicase:cicase_check_states_test` runs `TestEachCaseIsEndedOrNotEndedAndAnyOtherIsUnknown`.
+- `//packages/envoy/internal/dispatch/mergewindow:mergewindow_check_states_test` runs `TestForwardMergeOnly`.
+
+The configuration's `.github/ci/configurations.json#run_under` sends each Bazel test binary through `.github/scripts/go-cpu-exec.py` to record its CPU time.
+
+Each part has an anchored `-test.run` and removes no test from its package's target.
+The complete native unit legs still run these tests through their package assignments in `.github/go-legs.yaml`.
+
+The outer `envoy-go` caller retains main's native admission policy, including its event, lane and draft rules.
+Inside it, the job runs when `bazel_units` lists `envoy-go/check-states`, as each modelled job of the file runs on its own units.
+`.github/ci/configurations.json` marks the unit `whole_once_selected`, and it is the only unit so marked in this executor job.
+The plan groups such units by executor workflow and job under the [same selection rules as the daemon proof](ci-job-daemon-go.md#why-the-check-states-tests-run-in-a-job-of-their-own).
+With no other such unit beside it, reach selects this one as it selects any unit.
+Once selected, it runs all three declared targets, not the reached subset.
+A head that reaches none of them skips the job.
+
+A skipped job or a pass at an earlier head proves nothing at the current head.
+Its setup omits only what none of these tests reads: test images, Quint and the connections sampler.
+

@@ -816,39 +816,68 @@ func (c *HTTPClient) UploadArtifactOver(ctx context.Context, key, name, content,
 // spellings change together.
 const preconditionFailed = "PRECONDITION_FAILED"
 
-// EventsAfter reads the issue's Dispatch event log after sequence after, oldest first, through GET
-// /api/v1/issues/{key}/events?after=…, every page of it: each event as Dispatch serves it, which is
-// the shape its durable stream carries, so the boot catch-up applies each through the live
-// decoder, with its own sequence. A page that holds an event that does not decode, or whose seq is
-// not above the sequence read before it, fails the read with an *EventLogError naming that event.
+// EventsAfter reads the issue's Dispatch event log after sequence after, oldest first, every page
+// of it (EventsPage): each event as Dispatch serves it, which is the shape its durable stream
+// carries, so the boot catch-up applies each through the live decoder, with its own sequence. A
+// page that holds an event that does not decode, or whose seq is not above the sequence read before
+// it, fails the read with an *EventLogError naming that event by its place in the whole read.
 func (c *HTTPClient) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
 	events := []json.RawMessage{}
 	for {
-		query := url.Values{}
-		query.Set("after", fmt.Sprint(after))
-		query.Set("limit", fmt.Sprint(eventPageLimit))
-		var page []json.RawMessage
-		if err := c.request(ctx, http.MethodGet, "/api/v1/issues/"+url.PathEscape(key)+"/events?"+query.Encode(), nil, &page); err != nil {
+		page, err := c.EventsPage(ctx, key, after)
+		if err != nil {
+			var unread *EventLogError
+			if errors.As(err, &unread) {
+				unread.Event += len(events)
+			}
 			return nil, err
 		}
-		for _, raw := range page {
-			var event struct {
-				Seq int64 `json:"seq"`
-			}
-			if err := json.Unmarshal(raw, &event); err != nil {
-				return nil, &EventLogError{Event: len(events) + 1, Err: fmt.Errorf("page issue events for %s: %w", key, err)}
-			}
-			if event.Seq <= after {
-				return nil, &EventLogError{Event: len(events) + 1, Seq: event.Seq,
-					Err: fmt.Errorf("page issue events for %s: non-ascending sequence %d after %d", key, event.Seq, after)}
-			}
-			after = event.Seq
-			events = append(events, raw)
-		}
-		if len(page) < eventPageLimit {
+		events = append(events, page.Events...)
+		if !page.More {
 			return events, nil
 		}
+		after = page.Last
 	}
+}
+
+// EventsPage reads one page of the issue's Dispatch event log after sequence after, through GET
+// /api/v1/issues/{key}/events?after=…&limit=…: at most eventPageLimit events, oldest first, each as
+// Dispatch serves it. A page that holds an event that does not decode, or whose seq is not above
+// the sequence read before it, fails the read with an *EventLogError naming that event by its place
+// in the page.
+func (c *HTTPClient) EventsPage(ctx context.Context, key string, after int64) (EventPage, error) {
+	query := url.Values{}
+	query.Set("after", fmt.Sprint(after))
+	query.Set("limit", fmt.Sprint(eventPageLimit))
+	var events []json.RawMessage
+	if err := c.request(ctx, http.MethodGet, "/api/v1/issues/"+url.PathEscape(key)+"/events?"+query.Encode(), nil, &events); err != nil {
+		return EventPage{}, err
+	}
+	last := after
+	for i, raw := range events {
+		var event struct {
+			Seq int64 `json:"seq"`
+		}
+		if err := json.Unmarshal(raw, &event); err != nil {
+			return EventPage{}, &EventLogError{Event: i + 1, Err: fmt.Errorf("page issue events for %s: %w", key, err)}
+		}
+		if event.Seq <= last {
+			return EventPage{}, &EventLogError{Event: i + 1, Seq: event.Seq,
+				Err: fmt.Errorf("page issue events for %s: non-ascending sequence %d after %d", key, event.Seq, last)}
+		}
+		last = event.Seq
+	}
+	return EventPage{Events: events, Last: last, More: len(events) == eventPageLimit}, nil
+}
+
+// EventPage is one page of an issue's Dispatch event log (Client.EventsPage): its events, oldest
+// first, each as Dispatch serves it; Last, the sequence of its last event, or the sequence the page
+// was read after where it holds none; and More, whether the page was full, so the log may hold
+// events after Last.
+type EventPage struct {
+	Events []json.RawMessage
+	Last   int64
+	More   bool
 }
 
 // IssueEvent reads the event id of issue key's Dispatch event log through GET
@@ -1451,8 +1480,8 @@ func attachment(header http.Header) bool {
 // dispatchBase's scheme check (internal/config) catches a typo in the scheme itself before boot,
 // but not a correct https:// whose port does not serve TLS. transportFailure keeps each of these
 // out of TransientError, Unreachable reads it first so it wins over an outage it is joined with,
-// and the boot's catch-up of the roots that run or wait on a person (internal/daemon's
-// catchUpWithRetries) stops the start on one rather than skip the root.
+// and the boot's catch-ups, of the roots that run or wait on a person and of check states
+// (internal/daemon's readWithRetries), stop the start on one rather than skip the root or the issue.
 func TransportRefusal(err error) bool {
 	var certErr *tls.CertificateVerificationError
 	var record tls.RecordHeaderError

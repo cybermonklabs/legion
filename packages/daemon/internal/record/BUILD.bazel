@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "record",
@@ -9,6 +9,7 @@ go_library(
         "agents.go",
         "attestations.go",
         "branch_refusals.go",
+        "check_states.go",
         "check_worker.go",
         "children_first.go",
         "close_wait.go",
@@ -112,6 +113,7 @@ go_test(
         "branch_from_test.go",
         "branch_refusals_test.go",
         "branch_started_test.go",
+        "check_states_test.go",
         "child_in_backlog_elsewhere_test.go",
         "children_close_echo_test.go",
         "children_wait_test.go",
@@ -302,5 +304,17 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+# The check-states job's plain unit (daemon-go/check-states): the store test a check names that
+# job for, under one name at every head. record_test runs it too.
+# keep
+go_test_part(
+    name = "record_check_states_test",
+    of = "record_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead"]),
     ],
 )
