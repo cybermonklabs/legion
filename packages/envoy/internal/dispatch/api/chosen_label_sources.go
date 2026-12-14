@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -118,6 +119,9 @@ func (r *displayTreeReader) resolveLabelSources() error {
 		r.registerChosenSources(read, labels)
 	}
 	if r.sources == nil {
+		for _, read := range r.nativeOptions {
+			r.retainedOptionTrees(read.options)
+		}
 		return nil
 	}
 	for _, read := range r.nativeOptions {
@@ -133,6 +137,11 @@ func (r *displayTreeReader) resolveLabelSources() error {
 		} else {
 			options, err = r.sources.deps.Docs.AskOptionRenderings(r.ctx, read.artifactID, read.blockID)
 		}
+		if errors.Is(err, pmdoc.ErrTargetNotFound) {
+			// A retracted ask keeps its block pointer after its block leaves the document.
+			r.retainedOptionTrees(read.options)
+			continue
+		}
 		if err != nil {
 			return fmt.Errorf("read native option labels: %w", err)
 		}
@@ -147,7 +156,9 @@ func (r *displayTreeReader) resolveLabelSources() error {
 			}
 		}
 		if !matching {
-			return fmt.Errorf("native option labels do not match the ask's options")
+			// The row follows the document only when settlement writes it.
+			r.retainedOptionTrees(read.options)
+			continue
 		}
 		for index := range read.options {
 			option := &read.options[index]
@@ -157,6 +168,14 @@ func (r *displayTreeReader) resolveLabelSources() error {
 		}
 	}
 	return nil
+}
+
+func (r *displayTreeReader) retainedOptionTrees(options []askOptionRead) {
+	for index := range options {
+		option := &options[index]
+		r.text(&option.LabelTree, option.Label)
+		r.text(&option.DescriptionTree, option.Description)
+	}
 }
 
 func (r *displayTreeReader) readChosenSources() (map[chosenAnswerKey][]chosenLabelSource, error) {

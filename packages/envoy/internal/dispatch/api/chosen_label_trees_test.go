@@ -678,3 +678,26 @@ func TestNativeLabelExtractionFailureKeepsTheInternalErrorMapping(t *testing.T) 
 	}
 	treesRequest(t, handler, "/api/v1/asks/"+askID, false)
 }
+
+// A retracted block ask keeps its block pointer after a person removes the block, so its row's
+// option labels are the only input a read has.
+func TestARemovedBlockAsksOptionsReadTheirRetainedLabels(t *testing.T) {
+	t.Parallel()
+	handler, _, documentService := blockAskHandlerWithDocuments(t)
+	issue, askID := seedBlockAsk(t, handler, "Removed native options", "decision", transportAsk, "Which transport?")
+	removeBlockAsABrowserDoes(t, documentService, issue.PrimaryArtifactID, "decision")
+	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-native-option-removal")
+	for _, target := range []string{"/api/v1/asks/" + askID, "/api/v1/issues/" + issue.Key + "/asks"} {
+		read := treesRequest(t, handler, target, true)
+		if read.Code != http.StatusOK {
+			t.Fatalf("%s returned %d %s", target, read.Code, read.Body)
+		}
+	}
+	read := treesRequest(t, handler, "/api/v1/asks/"+askID, true)
+	for index, label := range []string{"REST", "gRPC"} {
+		tree, held := valueAt(t, read, "ask.options."+strconv.Itoa(index)+".label_tree")
+		if !held || !bytes.Equal(tree, pmdoc.DisplayJSON(label, pmdoc.DisplayLatest)) {
+			t.Fatalf("removed option %d drew %s, want its retained label %q", index, tree, label)
+		}
+	}
+}

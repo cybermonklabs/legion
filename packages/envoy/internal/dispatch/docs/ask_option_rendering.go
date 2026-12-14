@@ -43,7 +43,7 @@ func (s *Service) AskOptionRenderings(ctx context.Context, artifactID, blockID s
 		}
 	}
 	if tree == nil {
-		return nil, fmt.Errorf("the document %s holds no ask block %s", artifactID, blockID)
+		return nil, fmt.Errorf("%w: the document %s holds no ask block %s", pmdoc.ErrTargetNotFound, artifactID, blockID)
 	}
 	return askOptionRenderings(tree, blockID)
 }

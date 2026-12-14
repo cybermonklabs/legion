@@ -315,7 +315,7 @@ function AnsweredAsk({
   );
   const { answer } = ask;
   const chosen = answer?.selected ?? [];
-  // Current positions locate chosen rows, but only the answer supplies their content.
+  // Current positions locate chosen rows and keep their descriptions; the answer supplies labels.
   const remaining = chosen.map((label, index) => ({
     key: `answer:${index}`,
     option: { label, label_tree: answer?.selected_trees?.[index] },
@@ -325,7 +325,7 @@ function AnsweredAsk({
     const snapshot = remaining.find((row) => row.option.label === option.label);
     if (snapshot !== undefined) {
       remaining.splice(remaining.indexOf(snapshot), 1);
-      return snapshot;
+      return { ...snapshot, option: { ...option, ...snapshot.option } };
     }
     return { key: `option:${index}`, option, selected: false };
   });

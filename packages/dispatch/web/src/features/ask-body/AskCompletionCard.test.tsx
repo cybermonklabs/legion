@@ -160,8 +160,8 @@ test("chosen labels without snapshots keep the ask consumer's rich rendering and
 });
 
 test.each([
-  ["Ship", ["✓Ship", "Hold", "Later"], ["Later", "Hold", "✓Ship"]],
-  ["Hold", ["Ship", "✓Hold", "Later"], ["Later", "✓Hold", "Ship"]],
+  ["Ship", ["✓ShipRelease after review", "Hold", "Later"], ["Later", "Hold", "✓ShipRelease after review"]],
+  ["Hold", ["ShipRelease after review", "✓Hold", "Later"], ["Later", "✓Hold", "ShipRelease after review"]],
 ] as const)(
   "ordinary option rows keep their current order when %s is chosen",
   async (label, before, after) => {
@@ -179,7 +179,7 @@ test.each([
         text: null,
         user: "alice",
       },
-      options: [{ label: "Ship" }, { label: "Hold" }, { label: "Later" }],
+      options: [{ label: "Ship", description: "Release after review" }, { label: "Hold" }, { label: "Later" }],
       state: "answered",
     };
     const { rerender, view } = renderCard(
@@ -197,7 +197,14 @@ test.each([
       rerender(
         <AskCompletionCard
           artifactSlug={undefined}
-          ask={{ ...ask, options: [{ label: "Later" }, { label: "Hold" }, { label: "Ship" }] }}
+          ask={{
+            ...ask,
+            options: [
+              { label: "Later" },
+              { label: "Hold" },
+              { label: "Ship", description: "Release after review" },
+            ],
+          }}
           edits={[]}
         />
       );
