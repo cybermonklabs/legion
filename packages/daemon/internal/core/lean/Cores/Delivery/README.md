@@ -61,7 +61,20 @@ its holds maps to a theorem here, to another core's copy, or to the decision tha
 | Theorem | Module | Fault that refutes it |
 | --- | --- | --- |
 | `send_not_held_by_other_claim` (L14) | `SendProofs.lean` | `Faults/L14.lean` (`refutes`, with `valid` on the unchanged copy) |
-| The core's part of C5 (`OpensOnce`, `CloseAtOutcome`, `MootAtWithdrawing`, `NoticeCarriedOnCarry`, `WorkPointKeeps` in `Spec.lean`) | `C5Proofs.lean`: the `Ext` relation and the lemmas of every primitive, `confirm` and the rows that end no obligation are proved; the rows that close or moot (`promptAnswer`, `promptResult`, `turnStarted`, `replayedStart`, `taskWithdrawn`, `rendered`, `facts`, `noticeWithdrawn`, `noticeShown`), `taskReady`, `down`, the expiry, the dispatch and the step's theorems are not yet | not yet |
+| `delivery_opens_shaped`: every Open is a deliver obligation under the deliver or start bound, or a notice obligation under the notice bound, with no `until`, and the Opens name the next episodes one after another | `C5Proofs.lean` | `Faults/OpenUnderNoticeBound.lean` |
+| `delivery_close_at_outcome`: a Close only at a work outcome (a turn of the task started; a turn showed the notice), of an obligation the core held | `C5Proofs.lean` | `Faults/CloseAtWithdrawal.lean` |
+| `delivery_moot_at_withdrawing`: a Moot only at a withdrawing event (`task_withdrawn`, `notice_withdrawn`, a block, an empty render), by its `core.Withdrawal` word, of an obligation the core held | `C5Proofs.lean` | `Faults/MootAtDown.lean` |
+| `delivery_carried_only_at_show`: `notice_carried` only for a recipient's report that a turn showed the notice | `C5Proofs.lean` | `Faults/CarriedAtAcceptance.lean` (the L19 rule: Envoy's acceptance counted as told) |
+| `delivery_work_point_keeps`: at a work point no Close and no Moot, and every obligation stays held | `C5Proofs.lean` | `Faults/CloseAtWorkPoint.lean` |
+
+The five C5 theorems rest on one lemma, `step_ext`: the step from any state under any `Limits` only
+appends effects, each allowed at its event given what the state held, the Opens naming the next
+episodes, and every obligation the state held is kept by its key or ended by a Close or Moot that
+names it. Each function of the copy has its lemma, from the primitives up through every row of
+`apply`, the expiry, the dispatch, `tellWork` and `updateAlarm`. Each fault module refutes its
+theorem on a concrete sequence by `decide +kernel`, and its `valid` shows the unchanged copy keeping
+the theorem at the same event, in the same build. The composed step's instance of these lemmas is
+`Cores/Daemon/DeliveryC5.lean`.
 
 What `send_not_held_by_other_claim` does not show: it constrains the state after each step (one of the agent's tasks is past the queue), not that the step emitted the send effect itself; a copy that marked a task sent without emitting its effect would pass it, and the comparison with the Go is what rules that out.
 
