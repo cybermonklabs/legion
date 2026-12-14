@@ -27,7 +27,7 @@ import (
 
 // daemonNoticeFixture is the path of a published controller notice golden from this package's
 // directory: packages/contracts/fixtures/daemon-notice, which pi-envoy's tests read, so the
-// controller's inbound filter and the daemon check one text.
+// controller's plugin and the daemon check one text.
 func daemonNoticeFixture(name string) string {
 	return filepath.Join("..", "..", "..", "contracts", "fixtures", "daemon-notice", name)
 }

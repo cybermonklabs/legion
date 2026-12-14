@@ -495,9 +495,18 @@ export default defineConfig({
     actionTimeout,
     baseURL: baseUrl,
     headless: true,
-    // Retains the first failed attempt's trace so flaky CI rows keep failure evidence instead of
-    // a passing retry's trace (e2e/README.md, "The Playwright configuration").
-    trace: "retain-on-first-failure",
+    // Retains the first failed attempt's trace, without the screencast or DOM snapshots that every
+    // row would pay to record, so flaky CI rows keep failure evidence instead of a passing retry's
+    // trace (e2e/README.md, "The Playwright configuration").
+    trace: {
+      mode: "retain-on-first-failure",
+      screenshots: false,
+      snapshots: false,
+      sources: true,
+    },
+    // Keeps a picture of each page open when a failed row's context closes, the view of the page
+    // the trace leaves out (e2e/README.md, "The Playwright configuration").
+    screenshot: "only-on-failure",
   },
   // Declares setup and teardown hooks on every run so the hooks themselves decide when to start
   // or skip stacks (e2e/README.md, "The Playwright configuration").

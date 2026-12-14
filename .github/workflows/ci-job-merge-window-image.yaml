@@ -45,7 +45,6 @@ jobs:
     timeout-minutes: 15
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      MERGE_WINDOW_IMAGE: legion-merge-window:${{ github.sha }}
       CONFIGURED_GROUP: merge-window-image/merge-window-image
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -61,6 +60,14 @@ jobs:
           cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+      # The image's tag is the digest of its image target's declared inputs (image-input-tag.sh says
+      # which files those are).
+      - name: Tag the image by the digest of its declared inputs
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          tag=$(.github/scripts/image-input-tag.sh legion-merge-window //packages/envoy:merge_window_image)
+          echo "MERGE_WINDOW_IMAGE=$tag" | tee -a "$GITHUB_ENV"
       # The image target is the build of packages/envoy/docker/merge-window.Dockerfile from the
       # checkout (its command is `docker buildx build --load --provenance=false`, tagged
       # MERGE_WINDOW_IMAGE), with every file it copies in its data; the job publishes nothing.
