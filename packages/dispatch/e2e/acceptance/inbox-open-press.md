@@ -401,9 +401,15 @@ No verdict reads it: it shows whether the Inbox-open paint renewal ran on an upd
 With `DISPATCH_E2E_THREAD_PAINT_TRACE=1`, the selected-conversation retention row traces each side's browser from its draft step until its first measured update completes, or until the row fails, and attaches `retention-trace-selected.json.gz` and `retention-trace-control.json.gz`.
 Each reply-pair update is traced the same way, from before its write until its measurement ends, as `<update>-trace-selected.json.gz` and `<update>-trace-control.json.gz`.
 Chromium stops recording when its 64 MiB trace buffer fills.
+The traces include V8's sampled JavaScript stacks (`disabled-by-default-v8.cpu_profiler`), and a reply-pair row with the trace on copies each build's scripts and hidden source maps into `source-maps/a/` and `source-maps/b/` of its output, so the script positions in a trace can be named offline.
 Each reply-pair update also attaches `<update>-read-timing.json`: for every API read either page starts after the release, Playwright's request timing, the page's own Resource Timing phases (`fetchStart`, `connectStart`, `connectEnd`, `requestStart`, `responseStart`, `responseEnd`, matched by URL and start), the proxy's attribution, the `X-Dispatch-E2E-Process` pin, and how many of the page's fetches were open when the app called it, together with the reads still open when recording began.
 A wait before `requestStart` is the browser's own queue (six connections per origin over HTTP/1.1); a wait after it is the proxy's or the server's.
-No verdict reads the traces or the read timing: they show why a native frame command got no answer, or where a later read spent its time.
+Each reply-pair update also attaches `<update>-scroll-census.json`, recorded on both pages from just before the witness's install until the measurement ends.
+It holds the pane scroller's position and top turn at the install, at every witness read (one per commanded frame) and at the end, every scroll event inside the pane with the turn then at its top, and every `scrollIntoView`, `scrollTo`, `scroll`, `scrollBy` or `scrollTop` write on an element inside the pane with its caller's stack; when the measurement fails, it also holds each side's last witness state.
+Each reply-pair update also attaches `<update>-react-commits.json`, recorded on both pages from before the write until the measurement ends, through a React DevTools hook installed before navigation, which production React calls at every commit.
+For each commit it lists the components that rendered or mounted, with their key and id-like props; a component is named by its minified name and the start of its function's source, which the copied source maps name.
+These records and the sampled stacks add work to both pages, so a traced run's timings are evidence of where time goes, not a result.
+No verdict reads the traces, the read timing or the censuses: they show why a native frame command got no answer, where a later read spent its time, what moved the pane and what rendered.
 
 For the old-client rows, `dispatch-e2e-page=b` takes each page and asset from the frozen base, and `dispatch-e2e-api=a` takes its API, sockets and `/auth` from the candidate.
 The spec checks those assignments in the proxy's request and socket records.

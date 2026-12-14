@@ -1,4 +1,5 @@
-import { writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type {
   Browser,
   BrowserContext,
@@ -39,6 +40,7 @@ import {
   pagePinCookie,
   processPinHeader,
   responseAttributionHeader,
+  webDistOf,
 } from "./harness-processes";
 import { observePairPage, readEventReceipt } from "./inbox-thread-pair-observations";
 import {
@@ -235,6 +237,337 @@ async function installReadTiming(pages: readonly [Page, Page]): Promise<{
         })
       ),
   };
+}
+
+/** Whether the reply pairs record their diagnostic traces and censuses. No verdict reads them. */
+const TRACING = process.env.DISPATCH_E2E_THREAD_PAINT_TRACE === "1";
+
+interface ScrollCensusWindow extends Window {
+  __scrollCensus?: {
+    census: {
+      installedAt: number;
+      installed: unknown;
+      frames: unknown[];
+      scrolls: unknown[];
+      calls: unknown[];
+    };
+    sample: () => unknown;
+    stop: () => void;
+  };
+}
+
+/** Records, on both pages from now until `read`, how the Inbox pane's scroller moves: its
+ *  position and top turn at each witness read (one per commanded frame, once `followWitness`
+ *  wraps the witness), every scroll event inside the pane with the turn then at its top, and every
+ *  `scrollIntoView`, `scrollTo`, `scroll`, `scrollBy` or `scrollTop` write on an element inside the
+ *  pane with its caller's stack. `read` adds each side's last witness state when asked. */
+async function installScrollCensus(pages: readonly [Page, Page]): Promise<{
+  followWitness: () => Promise<void>;
+  read: (witness: boolean) => Promise<unknown[]>;
+}> {
+  await Promise.all(
+    pages.map((page) =>
+      page.evaluate(() => {
+        const pane = () => document.querySelector('[data-testid="inbox-pane"]');
+        const scroller = () => pane()?.querySelector("[data-inbox-pane-scroller]") ?? null;
+        const inPane = (node: unknown): node is Element =>
+          node instanceof Element && (pane()?.contains(node) ?? false);
+        const describe = (node: Element) => {
+          if (node === scroller()) return "scroller";
+          const turn = node.closest("[data-inbox-thread-turn]");
+          if (turn !== null) return `turn:${turn.getAttribute("data-inbox-thread-turn")}`;
+          const id = node.getAttribute("data-testid");
+          return `${node.tagName.toLowerCase()}${id === null ? "" : `[${id}]`}`;
+        };
+        const top = () => {
+          const column = scroller();
+          if (column === null) return null;
+          const edge = column.getBoundingClientRect().top;
+          for (const turn of pane()?.querySelectorAll("[data-inbox-thread-turn]") ?? []) {
+            const rect = turn.getBoundingClientRect();
+            if (rect.height > 0 && rect.bottom > edge + 1)
+              return {
+                turn: turn.getAttribute("data-inbox-thread-turn"),
+                offset: Math.round(rect.top - edge),
+              };
+          }
+          return null;
+        };
+        const sample = () => {
+          const column = scroller();
+          return {
+            at: Date.now(),
+            scrollTop: column?.scrollTop ?? null,
+            scrollHeight: column?.scrollHeight ?? null,
+            clientHeight: column?.clientHeight ?? null,
+            top: top(),
+          };
+        };
+        const census = {
+          installedAt: Date.now(),
+          installed: sample(),
+          frames: [] as unknown[],
+          scrolls: [] as unknown[],
+          calls: [] as unknown[],
+        };
+        const onScroll = (event: Event) => {
+          const target = event.target;
+          if (!inPane(target)) return;
+          census.scrolls.push({
+            at: Date.now(),
+            target: describe(target),
+            scrollTop: target.scrollTop,
+            top: top(),
+          });
+        };
+        document.addEventListener("scroll", onScroll, { capture: true, passive: true });
+        // The first three lines are the error, this stack reader and the wrapper.
+        const stack = () =>
+          (new Error().stack ?? "")
+            .split("\n")
+            .slice(3, 15)
+            .map((line) => line.trim());
+        const restores: (() => void)[] = [];
+        for (const method of ["scrollIntoView", "scrollTo", "scroll", "scrollBy"]) {
+          const original = Reflect.get(Element.prototype, method) as (
+            this: Element,
+            ...args: unknown[]
+          ) => unknown;
+          Reflect.set(Element.prototype, method, function (this: Element, ...args: unknown[]) {
+            if (inPane(this))
+              census.calls.push({
+                at: Date.now(),
+                method,
+                target: describe(this),
+                args: JSON.stringify(args)?.slice(0, 200) ?? null,
+                scrollTopBefore: scroller()?.scrollTop ?? null,
+                stack: stack(),
+              });
+            return Reflect.apply(original, this, args);
+          });
+          restores.push(() => Reflect.set(Element.prototype, method, original));
+        }
+        const scrollTop = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
+        const { get, set } = scrollTop ?? {};
+        if (scrollTop !== undefined && get !== undefined && set !== undefined) {
+          Object.defineProperty(Element.prototype, "scrollTop", {
+            ...scrollTop,
+            set(this: Element, value: number) {
+              if (inPane(this))
+                census.calls.push({
+                  at: Date.now(),
+                  method: "scrollTop=",
+                  target: describe(this),
+                  args: String(value),
+                  scrollTopBefore: get.call(this),
+                  stack: stack(),
+                });
+              set.call(this, value);
+            },
+          });
+          restores.push(() => Object.defineProperty(Element.prototype, "scrollTop", scrollTop));
+        }
+        Object.defineProperty(window, "__scrollCensus", {
+          configurable: true,
+          value: {
+            census,
+            sample,
+            stop: () => {
+              document.removeEventListener("scroll", onScroll, { capture: true });
+              for (const restore of restores) restore();
+            },
+          },
+        });
+      })
+    )
+  );
+  return {
+    followWitness: async () => {
+      await Promise.all(
+        pages.map((page) =>
+          page.evaluate(() => {
+            const host = window as ScrollCensusWindow & ReplyWitnessWindow;
+            const census = host.__scrollCensus;
+            const witness = host.__paintWitness;
+            if (census === undefined || witness === undefined)
+              throw new Error("the scroll census follows a witness that is not installed");
+            const read = witness.read;
+            witness.read = () => {
+              census.census.frames.push(census.sample());
+              return read();
+            };
+          })
+        )
+      );
+    },
+    read: (witness) =>
+      Promise.all(
+        pages.map((page) =>
+          page.evaluate((witness) => {
+            const host = window as ScrollCensusWindow & ReplyWitnessWindow;
+            const census = host.__scrollCensus;
+            if (census === undefined) throw new Error("the scroll census is not installed");
+            census.stop();
+            return {
+              ...census.census,
+              ended: census.sample(),
+              witness: witness ? (host.__paintWitness?.read() ?? null) : undefined,
+            };
+          }, witness)
+        )
+      ),
+  };
+}
+
+interface ReactCommitWindow extends Window {
+  __reactCommits?: {
+    start: () => void;
+    read: () => {
+      types: { name: string; source: string }[];
+      commits: {
+        at: number;
+        unmounted: number;
+        total: number;
+        rendered: [number, string | null, Record<string, string | number>, 0 | 1][];
+      }[];
+    };
+  };
+}
+
+/** Installs, before the page's first navigation, a React DevTools hook (`__REACT_DEVTOOLS_
+ *  GLOBAL_HOOK__`, which production React calls at each commit) that, once started, records each
+ *  commit's components that rendered: their type (by index into a table of minified names and the
+ *  start of each function's source, which the build's source maps name), key, id-like props and
+ *  whether they mounted. A subtree React left untouched is skipped, as React DevTools skips it. */
+async function installReactCommitCensus(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    interface Fiber {
+      tag: number;
+      type: unknown;
+      key: string | null;
+      flags: number;
+      alternate: Fiber | null;
+      child: Fiber | null;
+      sibling: Fiber | null;
+      memoizedProps: unknown;
+    }
+    type Read = ReturnType<NonNullable<ReactCommitWindow["__reactCommits"]>["read"]>;
+    // Function, class, forwardRef, memo and simple memo components.
+    const COMPONENTS = new Set([0, 1, 11, 14, 15]);
+    const PERFORMED_WORK = 1;
+    const LIMIT = 3_000;
+    const ID_PROPS = /^(item|askId|ask|blockId|artifactId|threadId|id|row|root|kind)$/;
+    const indices = new Map<unknown, number>();
+    const types: Read["types"] = [];
+    let commits: Read["commits"] = [];
+    let recording = false;
+    let unmounted = 0;
+    const component = (type: unknown): unknown =>
+      type !== null && typeof type === "object"
+        ? component(Reflect.get(type, "render") ?? Reflect.get(type, "type"))
+        : type;
+    const indexOf = (type: unknown) => {
+      const known = indices.get(type);
+      if (known !== undefined) return known;
+      const index = types.length;
+      indices.set(type, index);
+      types.push(
+        typeof type === "function"
+          ? {
+              name: String(Reflect.get(type, "displayName") ?? type.name),
+              source: Function.prototype.toString.call(type).slice(0, 160),
+            }
+          : { name: String(type), source: "" }
+      );
+      return index;
+    };
+    const idProps = (props: unknown) => {
+      const out: Record<string, string | number> = {};
+      if (props !== null && typeof props === "object")
+        for (const [name, value] of Object.entries(props))
+          if (ID_PROPS.test(name) && (typeof value === "string" || typeof value === "number"))
+            out[name] = typeof value === "string" ? value.slice(0, 80) : value;
+      return out;
+    };
+    const walk = (first: Fiber | null, rendered: Read["commits"][number]["rendered"]) => {
+      for (let fiber = first; fiber !== null; fiber = fiber.sibling) {
+        const mounted = fiber.alternate === null;
+        if (COMPONENTS.has(fiber.tag) && (mounted || (fiber.flags & PERFORMED_WORK) !== 0))
+          rendered.push([
+            indexOf(component(fiber.type)),
+            fiber.key,
+            idProps(fiber.memoizedProps),
+            mounted ? 1 : 0,
+          ]);
+        if (mounted || fiber.child !== fiber.alternate?.child) walk(fiber.child, rendered);
+      }
+    };
+    const renderers = new Map<number, unknown>();
+    Object.defineProperty(window, "__REACT_DEVTOOLS_GLOBAL_HOOK__", {
+      configurable: true,
+      value: {
+        supportsFiber: true,
+        isDisabled: false,
+        renderers,
+        inject: (internals: unknown) => {
+          renderers.set(renderers.size + 1, internals);
+          return renderers.size;
+        },
+        onCommitFiberRoot: (_renderer: number, root: { current: Fiber }) => {
+          if (!recording) return;
+          const rendered: Read["commits"][number]["rendered"] = [];
+          walk(root.current, rendered);
+          commits.push({
+            at: Date.now(),
+            unmounted,
+            total: rendered.length,
+            rendered: rendered.slice(0, LIMIT),
+          });
+          unmounted = 0;
+        },
+        onCommitFiberUnmount: () => {
+          if (recording) unmounted += 1;
+        },
+        onPostCommitFiberRoot: () => undefined,
+        setStrictMode: () => undefined,
+        checkDCE: () => undefined,
+      },
+    });
+    const census: NonNullable<ReactCommitWindow["__reactCommits"]> = {
+      start: () => {
+        commits = [];
+        unmounted = 0;
+        recording = true;
+      },
+      read: () => {
+        recording = false;
+        return { types: structuredClone(types), commits };
+      },
+    };
+    Object.defineProperty(window, "__reactCommits", { value: census });
+  });
+}
+
+function onReactCommits<A extends "start" | "read">(page: Page, action: A) {
+  return page.evaluate((action) => {
+    const census = (window as ReactCommitWindow).__reactCommits;
+    if (census === undefined) throw new Error("the React commit census is not installed");
+    return action === "start" ? census.start() : census.read();
+  }, action);
+}
+
+/** Copies each build's entry and chunk scripts with their hidden source maps (`build.sourcemap`
+ *  "hidden") into the test's output, so a trace's script positions and the React commit census's
+ *  function sources can be named offline. */
+async function keepSourceMaps(info: TestInfo): Promise<void> {
+  for (const build of ["a", "b"] as const) {
+    const assets = join(webDistOf(build), "assets");
+    const into = info.outputPath("source-maps", build);
+    await mkdir(into, { recursive: true });
+    for (const name of await readdir(assets))
+      if (name.endsWith(".js") || name.endsWith(".js.map"))
+        await copyFile(join(assets, name), join(into, name));
+  }
 }
 
 /** The paths of the page's read-mark writes: a thread's mark, Mark all read, a document's last
@@ -618,12 +951,15 @@ async function measureReplyUpdate(
             captureRetiredQuestion(pair.pages[0], thread, aliases, await retiredReadiness.read()),
           15_000
         );
-  const readTiming =
-    process.env.DISPATCH_E2E_THREAD_PAINT_TRACE === "1"
-      ? await pair.stages.run(`${stage}/read-timing-install`, () => installReadTiming(pair.pages))
-      : undefined;
-  if (readTiming !== undefined)
+  const readTiming = TRACING
+    ? await pair.stages.run(`${stage}/read-timing-install`, () => installReadTiming(pair.pages))
+    : undefined;
+  if (readTiming !== undefined) {
     await pair.stages.run(`${stage}/trace-start`, () => pair.startTrace(info, `${key}-trace`));
+    await pair.stages.run(`${stage}/react-commits-start`, () =>
+      Promise.all(pair.pages.map((page) => onReactCommits(page, "start")))
+    );
+  }
   for (const hold of events) hold.hold();
   let released = false;
   try {
@@ -665,6 +1001,11 @@ async function measureReplyUpdate(
     );
     const held = events.map((hold) => hold.events());
     const receiptIds = events.map((hold, side) => matching(hold, side).map((event) => event.id));
+    const scrolls = TRACING
+      ? await pair.stages.run(`${stage}/scroll-census-install`, () =>
+          installScrollCensus(pair.pages)
+        )
+      : undefined;
     const focus = await Promise.all(
       pair.pages.map((page, side) =>
         pair.stages.run(`${stage}/${side}/witness-install`, () =>
@@ -683,6 +1024,8 @@ async function measureReplyUpdate(
         )
       )
     );
+    if (scrolls !== undefined)
+      await pair.stages.run(`${stage}/scroll-census-follow`, () => scrolls.followWitness());
     const censuses =
       process.env.DISPATCH_E2E_THREAD_PAINT_CENSUS === "1"
         ? await Promise.all(
@@ -737,6 +1080,50 @@ async function measureReplyUpdate(
         releasedAt,
         sides: await pair.stages.run(`${stage}/read-timing`, () => readTiming.read(releasedAt)),
       });
+      const failed = await measuring.then(
+        () => false,
+        () => true
+      );
+      const censusAliases = {
+        ...aliases,
+        [ids[0]]: `${opened.kind}/paired-${opened.fixture}`,
+        [ids[1]]: `${opened.kind}/paired-${opened.fixture}`,
+      };
+      const recorded = (operation: () => Promise<unknown>) =>
+        operation().catch((error: unknown) => ({ error: String(error) }));
+      if (scrolls !== undefined)
+        await attachJson(
+          info,
+          `${key}-scroll-census`,
+          normalizedJson(
+            {
+              releasedAt,
+              failed,
+              sides: await recorded(() =>
+                pair.stages.run(`${stage}/scroll-census`, () => scrolls.read(failed), 10_000, true)
+              ),
+            },
+            censusAliases
+          )
+        );
+      await attachJson(
+        info,
+        `${key}-react-commits`,
+        normalizedJson(
+          {
+            releasedAt,
+            sides: await recorded(() =>
+              pair.stages.run(
+                `${stage}/react-commits`,
+                () => Promise.all(pair.pages.map((page) => onReactCommits(page, "read"))),
+                10_000,
+                true
+              )
+            ),
+          },
+          censusAliases
+        )
+      );
     }
     const measured = await measuring;
     await writeFile(
@@ -950,6 +1337,11 @@ async function withReplyFixture<T>(
       if (process.env.DISPATCH_E2E_THREAD_SEND_READ_MARKS !== "1")
         await stages.run(`${name}/${side}/read-marks`, () => leaveReadMarksUnanswered(page));
     }
+    if (TRACING)
+      for (const [side, page] of pages.entries())
+        await stages.run(`${name}/${side}/react-commit-census`, () =>
+          installReactCommitCensus(page)
+        );
     await Promise.all(pages.map((page) => observePairPage(page)));
     await Promise.all(
       pages.map((page, side) =>
@@ -1024,6 +1416,7 @@ export async function recordReplyPairs(
   kind: ReplyPairKind,
   updates: readonly ReplyUpdate[] = REPLY_PAIR_UPDATES[kind]
 ): Promise<ParityRecord[]> {
+  if (TRACING) await keepSourceMaps(info);
   const stages = paintStages(info, "native-paint-stages", 150_000);
   const records: ParityRecord[] = [];
   try {
