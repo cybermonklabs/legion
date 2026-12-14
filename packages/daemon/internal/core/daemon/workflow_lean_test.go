@@ -290,12 +290,18 @@ func (g *wfGen) issue(key string) workflow.State {
 				continue
 			}
 			high[step.Role]++
-			runs = append(runs, workflow.Run{Task: id, Place: p, Role: step.Role, Claim: step.Claim,
-				Entry: high[step.Role], Given: true})
+			u := workflow.Run{Task: id, Place: p, Role: step.Role, Claim: step.Claim, Entry: high[step.Role], Given: true}
+			if r.IntN(2) == 0 {
+				// A run the runner started with its phase recorded: the report's phase is read from it.
+				u.Phase = step.Phase
+			}
+			runs = append(runs, u)
 		}
 		s.Runs = append(s.Runs, runs...)
 		cur := runs[len(runs)-1]
-		if t.At > 1 && r.IntN(2) == 0 && runs[0].Given {
+		// A first step that implements nothing gives a later fail no step to return to: the stop then
+		// withdraws this task, so it is kept owed there every time.
+		if t.At > 1 && runs[0].Given && (!line[0].Implements || r.IntN(2) == 0) {
 			owe(runs[0])
 		}
 		if cur.Given && r.IntN(4) != 0 {
@@ -627,70 +633,69 @@ func wfRequireLean(tb testing.TB) {
 }
 
 // The routed step (workflow.go) and its Lean copy (Cores/Daemon/Workflow.lean) agree on the whole
-// next state and every effect after each event of the planted faults' run and of the fixed seeds, and
-// the fixed seeds reach every route of wfRules.
+// next state and every effect after each event of the fixed cases and the fixed seeds, and together
+// they reach every route of wfRules.
 func TestWorkflowStepAgreesWithLean(t *testing.T) {
 	t.Parallel()
 	wfRequireLean(t)
-	t.Run("the planted faults' run", func(t *testing.T) {
-		t.Parallel()
-		l, start, evs := wfFaultRun()
-		d, err := wfCompare(leancopy.Workflow, daemon.StepWorkflow, l, start, evs, nil)
+	plan, err := wfSeeds()
+	if err != nil {
+		t.Fatal(err)
+	}
+	failures := os.Getenv("LEANCOPY_FAILURES")
+	seen := map[string]bool{}
+	witness := wfReached(seen)
+	seeds, events := 0, 0
+	agreed := func(before daemon.WorkflowState, e daemon.WorkflowEvent, after daemon.WorkflowState, effects []daemon.WorkflowEffect) {
+		events++
+		witness(before, e, after, effects)
+	}
+	for name, run := range map[string]func() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent){
+		"the planted faults' run": wfFaultRun, "a fail that stops its task": wfStopRun,
+	} {
+		l, start, evs := run()
+		d, err := wfCompare(leancopy.Workflow, daemon.StepWorkflow, l, start, evs, agreed)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("%s: %v", name, err)
 		}
 		if d != nil {
-			t.Fatal(d)
+			t.Fatalf("%s: %v", name, d)
 		}
-	})
-	t.Run("seeds", func(t *testing.T) {
-		t.Parallel()
-		plan, err := wfSeeds()
-		if err != nil {
-			t.Fatal(err)
+	}
+	began := time.Now()
+	for seed := plan.base; ; seed++ {
+		if plan.duration > 0 && time.Since(began) >= plan.duration || plan.duration == 0 && seeds == wfSeedCount {
+			break
 		}
-		failures := os.Getenv("LEANCOPY_FAILURES")
-		seen := map[string]bool{}
-		witness := wfReached(seen)
-		seeds, events := 0, 0
-		agreed := func(before daemon.WorkflowState, e daemon.WorkflowEvent, after daemon.WorkflowState, effects []daemon.WorkflowEffect) {
-			events++
-			witness(before, e, after, effects)
+		l, start, evs := generateWorkflow(seed)
+		d, err := wfCompare(leancopy.Workflow, daemon.StepWorkflow, l, start, evs, agreed)
+		seeds++
+		if err == nil && d == nil {
+			continue
 		}
-		began := time.Now()
-		for seed := plan.base; ; seed++ {
-			if plan.duration > 0 && time.Since(began) >= plan.duration || plan.duration == 0 && seeds == wfSeedCount {
-				break
-			}
-			l, start, evs := generateWorkflow(seed)
-			d, err := wfCompare(leancopy.Workflow, daemon.StepWorkflow, l, start, evs, agreed)
-			seeds++
-			if err == nil && d == nil {
-				continue
-			}
-			if d != nil {
-				t.Errorf("seed %d: %v", seed, d)
-			} else {
-				t.Errorf("seed %d: %v", seed, err)
-			}
-			if err := wfRecordFailure(failures, seed); err != nil {
-				t.Errorf("LEANCOPY_FAILURES: %v", err)
-			}
+		if d != nil {
+			t.Errorf("seed %d: %v", seed, d)
+		} else {
+			t.Errorf("seed %d: %v", seed, err)
 		}
-		t.Logf("compared %d seeds from %d: %d events agreed, in %s", seeds, plan.base, events, time.Since(began))
-		if !plan.fixed {
-			return
+		if err := wfRecordFailure(failures, seed); err != nil {
+			t.Errorf("LEANCOPY_FAILURES: %v", err)
 		}
-		var missed []string
-		for _, rule := range wfRules {
-			if !seen[rule] {
-				missed = append(missed, rule)
-			}
+	}
+	t.Logf("compared %d seeds from %d and the fixed cases: %d events agreed, in %s", seeds, plan.base, events,
+		time.Since(began))
+	if !plan.fixed {
+		return
+	}
+	var missed []string
+	for _, rule := range wfRules {
+		if !seen[rule] {
+			missed = append(missed, rule)
 		}
-		if len(missed) > 0 {
-			t.Errorf("no fixed seed reaches these routes: %q", missed)
-		}
-	})
+	}
+	if len(missed) > 0 {
+		t.Errorf("no fixed case or seed reaches these routes: %q", missed)
+	}
 }
 
 // The deep run's target. For each seed it runs the table's comparison over sequence(seed, start)
@@ -731,6 +736,22 @@ func wfFaultRun() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) 
 		daemon.WorkflowCoreEvent(wfIssue, workflow.NewReport(5_000, wfReport(workflow.Implementer, "", `{"head":"h2"}`))),
 		daemon.WorkflowTableEvent(daemon.PointEvent(5_000+l.WorkDeliver, tester, daemon.PointWork)),
 		daemon.WorkflowCoreEvent(wfIssue, workflow.NewDelivered(5_000+l.WorkDeliver+1, 4)),
+	}
+}
+
+// wfStopRun is an auditor's fail at the second of two steps neither of which implements, with the
+// first step's task still owed and its obligation in the table: the fail stops the task, and the
+// stop withdraws that task, whose obligation then leaves the table.
+func wfStopRun() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) {
+	l := daemon.DefaultLimits()
+	issue := wfAt(2, []workflow.LineStep{{Phase: workflow.StepPhase, Role: "builder", Claim: wfClaim("builder")},
+		{Phase: workflow.StepPhase, Role: "auditor", Claim: wfClaim("auditor")}})
+	issue.Runs = append([]workflow.Run{{Task: "a", Place: 1, Role: "builder", Claim: wfClaim("builder"), Entry: 1,
+		Given: true}}, issue.Runs...)
+	issue.Owed = append([]workflow.Owed{{Effect: 1, Claim: wfClaim("builder"), Task: "a", Place: 1, Role: "builder",
+		Entry: 1}}, issue.Owed...)
+	return l, wfOpened(l, issue), []daemon.WorkflowEvent{
+		daemon.WorkflowCoreEvent(wfIssue, workflow.NewReport(5_000, wfReport("auditor", workflow.VerdictFail, ""))),
 	}
 }
 
