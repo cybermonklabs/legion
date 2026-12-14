@@ -101,6 +101,7 @@ go_test(
         "person_order_coverage_test.go",
         "person_order_group_test.go",
         "person_order_test.go",
+        "person_order_wait_test.go",
         "print_writes_test.go",
         "queue_test.go",
         "ready_test.go",

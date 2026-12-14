@@ -48,9 +48,13 @@ func (b *Bot) stagingReadyAtConclusion(ctx context.Context, s Staging) (ready, j
 		if !found {
 			return false, true
 		}
-		admission, err = b.personOrderAdmission(ctx, s.Repo, seen, admission)
-		if err != nil {
-			return false, true
+		// An order lifts only the window's hold, so a member the window does not hold reads none. An
+		// unread order is no fact against the member: the staging waits for the next step.
+		if admission.Kind == mergewindow.Held {
+			if admission, err = b.personOrderAdmission(ctx, s.Repo, seen, admission); err != nil {
+				b.log().Warn("dispatch: merge bot: read person orders at staging conclusion", "repo", s.Repo, "number", member.Number, "head", member.Head, "error", err)
+				return false, false
+			}
 		}
 		if !Ready(s.Repo, pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
 			return false, true

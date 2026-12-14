@@ -13,6 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
+// errLandingWaits marks a member recheck that read no fact against the member, so the landing
+// waits for the next step instead of failing.
+var errLandingWaits = errors.New("the landing waits for the next step")
+
 func (b *Bot) landStaging(ctx context.Context, s Staging) (bool, error) {
 	store, ok := b.Stagings.(QueueStore)
 	if !ok || b.QueueLease == nil {
@@ -138,6 +142,9 @@ func (b *Bot) landUnderLease(ctx context.Context, store QueueStore, reads QueueR
 			return b.failLanding(ctx, store, reads, writes, s, "member head, state or base changed")
 		}
 		if err := b.landingMemberReady(ctx, s, seen, member, i < len(queue)); err != nil {
+			if errors.Is(err, errLandingWaits) {
+				return err
+			}
 			return b.failLanding(ctx, store, reads, writes, s, err.Error())
 		}
 	}
@@ -196,6 +203,9 @@ func (b *Bot) landUnderLease(ctx context.Context, store QueueStore, reads QueueR
 			return err
 		}
 		if err := b.landingMemberReady(ctx, s, seen, member, false); err != nil {
+			if errors.Is(err, errLandingWaits) {
+				return err
+			}
 			return b.failLanding(ctx, store, reads, writes, s, err.Error())
 		}
 		node, head, base, closed, merged, err := reads.QueuePull(ctx, s.Repo, member.Number)
@@ -245,9 +255,13 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 		admission.Kind = mergewindow.Free
 		pr.Queued = false
 	}
-	admission, err := b.personOrderAdmission(ctx, s.Repo, seen, admission)
-	if err != nil {
-		return fmt.Errorf("member #%d person order is unreadable: %w", member.Number, err)
+	// An order lifts only the window's hold, so a member the window does not hold reads none. An
+	// unread order is no fact against the member: the landing waits for the next step.
+	if admission.Kind == mergewindow.Held {
+		var err error
+		if admission, err = b.personOrderAdmission(ctx, s.Repo, seen, admission); err != nil {
+			return fmt.Errorf("member #%d person order is unreadable: %w: %w", member.Number, errLandingWaits, err)
+		}
 	}
 	if !Ready(s.Repo, pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
 		return fmt.Errorf("member #%d is not ready", member.Number)
