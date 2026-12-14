@@ -184,7 +184,7 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 			want: keyNames("LEGION_LEAK_CHECKER_BYTECODE_SHA256", byLauncher)},
 		// DISPATCH_TOKEN_BROKER is Legion's word to a role only under dispatch_token_broker, or to
 		// the controller under controller_only_exchange: a deployment with neither tells no role
-		// it, so it stays the operator's to set, as it was before the settings existed.
+		// it, so it stays the operator's to set.
 		{name: "the Dispatch broker's word under dispatch_token_broker", pod: env("DISPATCH_TOKEN_BROKER", "1"), exchange: ExchangeAndBroker,
 			want: envSets("DISPATCH_TOKEN_BROKER", byBroker)},
 		{name: "a provider key for the Dispatch broker's word under dispatch_token_broker", keys: map[string]string{"DISPATCH_TOKEN_BROKER": "broker"},

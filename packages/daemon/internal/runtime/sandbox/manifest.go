@@ -157,9 +157,10 @@ var runtimeOwnedComposedOrExchange = func() map[string]bool {
 	return names
 }()
 
-// Kept out of runtimeOwned so deployments without dispatch_token_broker leave the variable to the
-// operator's pod env and launch specs. It is no handed address: a role started under another value
-// holds its credential for its life and is never relaunched for it.
+// Kept out of runtimeOwned so a deployment that sets neither dispatch_token_broker nor
+// controller_only_exchange leaves the variable to the operator's pod env and launch specs. It is
+// no handed address: a role started under another value holds its credential for its life and is
+// never relaunched for it.
 var brokerOwned = map[string]bool{shimwire.DispatchTokenBrokerVariable: true}
 
 var runtimeOwnedComposedExchangeOrBroker = func() map[string]bool {

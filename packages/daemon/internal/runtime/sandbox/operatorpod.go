@@ -68,7 +68,10 @@ const (
 	ControllerExchange
 )
 
-// ExchangeOf gives the global broker precedence over controller-only exchange.
+// ExchangeOf is the PodExchange of a deployment that names exchangeAudience ("" for none), sets
+// dispatch_token_broker where broker is true and controller_only_exchange where controllerOnly is
+// true. A broker or controllerOnly beside no audience is NoExchange, which is what a pod carrying no
+// identity to trade reserves.
 func ExchangeOf(exchangeAudience string, broker, controllerOnly bool) PodExchange {
 	switch {
 	case exchangeAudience == "":
@@ -120,11 +123,11 @@ const agentDirVariable = "PI_CODING_AGENT_DIR"
 // operator's own pod env. The
 // exchange identity's two variables (exchangeOwned) are the runtime's only where exchange carries
 // that identity (ExchangeIdentity, ExchangeAndBroker or ControllerExchange); otherwise nothing of
-// Legion's sets them, and the operator's pod env may, as it could before the key existed.
+// Legion's sets them, and the operator's pod env may.
 // DISPATCH_TOKEN_BROKER (brokerOwned) is the runtime's in the same way, only under
 // ExchangeAndBroker, where the deployment sets dispatch_token_broker, or ControllerExchange, where
 // it sets controller_only_exchange and the runtime sets it in the controller's pod: a deployment
-// that sets neither keeps the name the operator's, as it was before the settings existed.
+// that sets neither keeps the name the operator's.
 // OMP_CONFIG_ROOT (ompdirs.ConfigRootVariable) and PI_CODING_AGENT_DIR (agentDirVariable) are
 // named beside the session store's variables though nothing of Legion's sets either: from the
 // pinned Oh My Pi on the first replaces the config root the agent directory and a session's path
