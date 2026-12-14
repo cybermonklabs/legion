@@ -12,7 +12,6 @@ import type { LayoutRoute, LayoutSeed, LayoutState } from "./layout-routes";
 import {
   type RouteAnsweredRequests,
   trackDocumentRequests,
-  waitForInboxCountQuiet,
   waitForRouteSettled,
 } from "./review-routes";
 
@@ -611,6 +610,32 @@ type LayoutWidth = (typeof LAYOUT_WIDTHS)[number];
  *  and the first wide one are each read on a cold load. */
 const RESIZED_WIDTHS: ReadonlySet<LayoutWidth> = new Set<LayoutWidth>([1440, 1920]);
 
+/**
+ * Waits until the page has drawn a resize to `width` and done what drawing it starts: the first
+ * rendering step at the new width, which delivers every size observer's and `resize` listener's
+ * callback, and then one animation frame, which runs every frame callback those callbacks queued.
+ * The step is read through a size observer of this wait's own, made after the page's, so in that
+ * step its callback runs after theirs; the frame is asked for after it, so its callback runs after
+ * every one they asked for. Under the clock `checkLayout` pins (`setFixedTime`) the page's
+ * `requestAnimationFrame` is Playwright's own timer, which runs frame callbacks in the order they
+ * were asked for, so the frame keeps that order without being a frame the browser draws.
+ */
+async function resizeDrawn(page: Page, width: number): Promise<void> {
+  await page.evaluate(async (width) => {
+    const drawn = Promise.withResolvers<void>();
+    const observer = new ResizeObserver(() => {
+      if (window.innerWidth !== width) return;
+      observer.disconnect();
+      drawn.resolve();
+    });
+    observer.observe(document.documentElement);
+    await drawn.promise;
+    const frame = Promise.withResolvers<void>();
+    requestAnimationFrame(() => frame.resolve());
+    await frame.promise;
+  }, width);
+}
+
 /** Reads the settled page: the pinned faces it draws loaded in the document that is current now
  *  (`expectDrawnInPinnedFaces`), then `measureLayout`. */
 async function measureSettledPage(page: Page): Promise<LayoutReading> {
@@ -679,17 +704,13 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
     await page.mouse.move(0, 0);
     await page.setViewportSize({ height: HEIGHT, width });
     if (resized) {
-      // `waitForInboxCountQuiet`'s window of at least 500 ms is the time a page that redraws for
-      // the new width - in a size observer or a `resize` listener - has to draw before the
-      // reading. Not `resizeSettled` of `e2e/frames.ts`, which waits out the new issue page's
-      // resize, nor any wait on animation frames: under the clock pinned above (`setFixedTime`),
-      // the page's `requestAnimationFrame` is Playwright's own timer, which fires every 16 ms, so
-      // a frame wait counts its ticks and no frame the browser draws. The row "checkLayout reads
-      // a resized width only once the page has redrawn for it" of `e2e/layout-measure.stub.e2e.ts`
-      // holds this wait: its page's size observer redraws 250 ms after a resize, and with this
-      // wait taken out the row reads each resized width before that redraw and fails.
+      // The page draws the new width, and what its observers and listeners draw for it
+      // (`resizeDrawn`), before it settles again. The row "checkLayout reads a resized width only
+      // once the page has redrawn for it" of `e2e/layout-measure.stub.e2e.ts` holds this wait: its
+      // page's size observer redraws in the frame after it sees the new width, and with this wait
+      // taken out the row reads each resized width before that redraw and fails.
+      await resizeDrawn(page, width);
       await waitForRouteSettled(page, route, requests);
-      await waitForInboxCountQuiet(page, requests.inFlight);
     } else {
       await loadSettled(page, route, address, requests);
     }

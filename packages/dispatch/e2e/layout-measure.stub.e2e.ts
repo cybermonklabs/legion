@@ -835,33 +835,28 @@ test("the settle wait of a page answered from routes waits on the Inbox mark and
 /** Where the resize row's page is served from. */
 const REDRAWING_ORIGIN = "http://layout-resize.test";
 
-/** How long the resize row's page waits, once its size observer sees a new width, to redraw. */
-const REDRAW_DELAY_MS = 250;
-
 /** How far past the viewport the resize row's page draws its box when it redraws. */
 const REDRAWN_PAST_PX = 40;
 
 /** The heading the resize row's route waits for. */
 const REDRAWING_HEADING = "A page that redraws after a resize";
 
-/** A page whose size observer redraws it once the window's width has changed: `REDRAW_DELAY_MS`
- *  after the observer sees a new width, and then in an animation frame, it makes one box
- *  `REDRAWN_PAST_PX` wider than the viewport. Loaded at any width, it draws nothing past it. Its
- *  120 entries lift its own region over a reading's floor (`MIN_ELEMENTS`). */
+/** A page whose size observer redraws it once the window's width has changed, as a page whose
+ *  layout reads its own width does: in the animation frame after the observer sees a new width, it
+ *  makes one box `REDRAWN_PAST_PX` wider than the viewport. Loaded at any width, it draws nothing
+ *  past it. Its 120 entries lift its own region over a reading's floor (`MIN_ELEMENTS`). */
 const redrawingPage = `<!doctype html><html><body style="margin: 0">
 <main data-testid="main-content"><h1>${REDRAWING_HEADING}</h1>
 <div data-testid="redrawn" style="height: 20px"></div>${entries(120)}</main>
 <script>
 let seen;
-let redraw;
 new ResizeObserver(() => {
   const width = document.documentElement.clientWidth;
   if (seen !== undefined && width !== seen) {
-    clearTimeout(redraw);
-    redraw = setTimeout(() => requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
       const box = document.querySelector('[data-testid="redrawn"]');
       box.style.width = width + ${REDRAWN_PAST_PX} + "px";
-    }), ${REDRAW_DELAY_MS});
+    });
   }
   seen = width;
 }).observe(document.documentElement);
@@ -880,21 +875,12 @@ const redrawingRoute: LayoutRoute = {
 };
 
 // `checkLayout` reads a `reuseWide` route at 1440 and 1920 px by resizing the page it read at the
-// width before, and before it reads a resized width it waits for the page to settle again
-// (`waitForRouteSettled`) and then for the Inbox number's quiet window (`waitForInboxCountQuiet`),
-// which is the time the page has to redraw for the new width. This row holds that wait. Its
-// page's size observer redraws after a resize, and each resized reading must report what it drew,
-// a page `REDRAWN_PAST_PX` wider than the viewport, while no width loaded fresh reports it. A
-// reading taken without the wait reads the page as it was before the redraw, and reports nothing.
-//
-// The delay. `waitForInboxCountQuiet` holds the Inbox number's quiet window, 500 ms, before it
-// lets the reading be taken; the page's observer runs in the first frame drawn at the new
-// width, and the redraw comes 250 ms after it, in an animation frame. So a reading taken after
-// the wait comes about 250 ms after the redraw. One taken without it comes after
-// `waitForRouteSettled` (the ready heading, no pending mark, and two unmarked readings of the
-// Inbox number at least 20 ms apart) and then the reading's evaluations: on a quiet
-// runner, tens of milliseconds after the resize and about 250 ms before the redraw.
-// SLOW(>=2s): five readings, two of them after `waitForInboxCountQuiet`'s 500 ms window.
+// width before, and before it reads a resized width it waits for the page to draw the resize and
+// what that starts (`resizeDrawn`: the rendering step at the new width, which runs the page's size
+// observers, and the animation frame after it) and then to settle again (`waitForRouteSettled`).
+// This row holds that wait. Its page's size observer redraws in the frame after it sees a new
+// width, and each resized reading must report what it drew, a page `REDRAWN_PAST_PX` wider than
+// the viewport, while no width loaded fresh reports it.
 test("checkLayout reads a resized width only once the page has redrawn for it @pr", async ({
   page,
 }) => {
