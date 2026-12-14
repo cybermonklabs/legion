@@ -12,4 +12,4 @@ body: >-
   included, still ends its reads.
 time: 2026-12-14T07:12:46Z
 custom:
-    Issue: infra-8022-merging-unknown-read-followed
+    Issue: INFRA-8022

@@ -513,14 +513,15 @@ The `ci` depth runs in two legs, `quint` (the typecheck, the simulator and the e
 with their faults) and `go` (the Quint tests and the Go tests). On a 4-vCPU runner the draft's
 whole fast check needed 1,268 to 1,382 CPU-seconds (profile-fast, runs R1 to R4), more than the
 1,200 CPU-seconds one runner holds in its 300-second limit (cybermonklabs/legion#6700). At the
-head, in a build Job of 4 arm64 CPUs with `--jobs 4`, the `quint` leg took 174 s and 655
-CPU-seconds. With the project pause in every fast fixture, refusals in accepting before a later
+head, in a build Job of 4 arm64 CPUs with `--jobs 4`, the `quint` leg took 195 s and 738
+CPU-seconds, its eleven current-head controls among them. With the project pause in every fast
+fixture, refusals in accepting before a later
 planner alone and the steps under all eight rule combinations, it took 234 s and 914
 CPU-seconds: its safety run explored 257,550 states (the two base pushes 89,640 and the steps
 64,347 of them) and `told` 30,825. With refusals in every fixture, in an amd64 Job of 8 CPUs, the
 safety run had passed 321,266 states unfinished at the 300-second limit. The
-`go` leg took 104 s with its Go build cache warm; with an empty cache its six concurrent test
-builds alone took 242 to 345 s.
+`go` leg took 95 s after `models build-go` built its test binaries (140 s from an empty cache);
+with an empty cache and no build step its six concurrent test builds alone took 242 to 345 s.
 
 | Instance | Checked by | Scenarios | What its results establish |
 | --- | --- | --- | --- |
@@ -612,6 +613,7 @@ matrix, are not measured yet.
 | `noReceiptInPlanningFirst` | 28.77 | 19.03 | 2.1 | 1 min |
 | `noReceiptInImplementing` | 30.52 | 18.94 | 2.5 | 1 min 5 s |
 | `toldCurrentHead`, CI only | – | 35.10 | 8.7 | 1 min 15 s |
+| `toldDespiteALostEventCurrentHead`, `toldWithout*CurrentHead`, CI only | – | – | 4.1–9.6 | That of the per-head control of the same premise, 55 s to 5 min 5 s |
 | The three `current-head-*` faults, CI only | – | 31.65–32.90 | 18.7–22.9 | 1 min 5 s to 1 min 10 s |
 | Another witness after a sampled miss (`timeouts.witness`) | – | – | – | 57 min |
 

@@ -182,8 +182,8 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 // finds the conflict no longer owed (deliverNotice). Later notices to that architect wait behind
 // it meanwhile: ended at a refusal, it would leave the conflict untold. A holder only
 // unresponsive — its session past the listener's live window and still inside its gone horizon —
-// holds the role yet, so its notice
-// is kept whole: no copy is spent and no slot of the re-hold schedule with it, and the row waits
+// holds the role yet, so its notice is kept whole: no copy is spent and no slot of the re-hold
+// schedule with it, and the row waits
 // (wait.ErrWaiting), tried again on the outbox's backoff until the session's heartbeats land,
 // which is what reaches a session stalled under box load once it answers again
 // (dispatch://INFRA-392). That answer is logged as the wait it is, naming the holder and the
