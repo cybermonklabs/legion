@@ -6,8 +6,9 @@
 # One pod, no Kubernetes API credential. The driver checks out the harness commit (from the staged
 # git bundle, or from the repository), builds loadgen, writes /work/bin/ready, and runs the attempt;
 # each nats-<n> container starts `loadgen envoy-node` once that file exists and ends at the stop
-# file. Each deadline holds the run and its 300-second reserve, which holds the 120-second
-# finalization; the Job's holds two attempts.
+# file. Each nats-<n> container runs at the run file's nats.memory, production's 10Gi by default,
+# under the clustered hub's GOMEMLIMIT for it (job.go natsGoMemLimit). Each deadline holds the run
+# and its 300-second reserve, which holds the 120-second finalization; the Job's holds two attempts.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -166,13 +167,15 @@ spec:
         - name: {{.}}
           image: {{q $.Image}}
           resources:
-            requests: {cpu: "2", memory: 2Gi, ephemeral-storage: 4Gi}
-            limits: {cpu: "2", memory: 2Gi, ephemeral-storage: 4Gi}
+            requests: {cpu: "2", memory: {{q $.NATSMemory}}, ephemeral-storage: 4Gi}
+            limits: {cpu: "2", memory: {{q $.NATSMemory}}, ephemeral-storage: 4Gi}
           volumeMounts:
             - {name: work, mountPath: /work}
           env:
             - {name: HOME, value: /work/home-{{.}}}
             - {name: TMPDIR, value: /work/tmp-{{.}}}
+            # envoy-node starts nats-server with its own environment.
+            - {name: GOMEMLIMIT, value: {{q $.NATSGoMemLimit}}}
           command: [/bin/bash, -c]
           args:
             - |

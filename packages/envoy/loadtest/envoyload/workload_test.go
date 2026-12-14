@@ -4087,6 +4087,140 @@ func TestServerSamplesRejectUnexpectedDeathAndLiveCorruption(t *testing.T) {
 	}
 }
 
+// natsContainerAnswer is a node's read-cgroup answer of a live server whose container reads give
+// memory.max, memory.events counting oomKills, and GOMEMLIMIT.
+func natsContainerAnswer(command string, at time.Time, oomKills uint64) nodeAnswer {
+	return nodeAnswer{Command: command, At: at, PID: 41, Running: true,
+		Cgroup: &CgroupSnapshot{MemoryCurrent: 9 << 30, MemoryMax: new("10737418240"),
+			MemoryEvents: map[string]uint64{"high": 0, "max": 37, "oom": oomKills, "oom_kill": oomKills}},
+		Proc: &ProcSnapshot{Status: ProcStatus{Pid: 41}, Stat: ProcStat{Pid: 41, StartTime: 100, UTime: 10}, GoMemLimit: new("8192MiB")}}
+}
+
+// natsContainerWorkload is a workload whose servers' nodes answer each request with answers[i].
+// Each node serves until ctx ends.
+func natsContainerWorkload(t *testing.T, ctx context.Context, serving *sync.WaitGroup, answers ...func(command string) nodeAnswer) *loadWorkload {
+	t.Helper()
+	w := &loadWorkload{oc: &ObserverContext{Recorder: startedRecorder(t, newMemoryStore(), "nats-container", "pod-1", time.Now().UTC(), ExecutorLoad)},
+		children: map[string]*ProcessSpool{}, resources: map[string]*R3Process{}, hz: 100}
+	for i, answer := range answers {
+		node := &workloadTestNode{dir: t.TempDir(), answer: answer}
+		w.opts.Servers = append(w.opts.Servers, WorkloadServer{Name: fmt.Sprintf("nats-%d", i), ControlDir: node.dir})
+		serving.Go(func() { node.serve(ctx, nil) })
+	}
+	return w
+}
+
+// A process sample keeps each NATS container's memory.max, memory.events and GOMEMLIMIT from its
+// node's answer, and a value the node did not read as null, never as a value.
+func TestAProcessSampleKeepsEachNATSContainersMemoryAndGoMemLimit(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	var serving sync.WaitGroup
+	defer serving.Wait()
+	defer cancel()
+	at := time.Date(2026, 12, 14, 7, 0, 0, 0, time.UTC)
+	w := natsContainerWorkload(t, ctx, &serving,
+		func(command string) nodeAnswer { return natsContainerAnswer(command, at, 0) },
+		func(command string) nodeAnswer {
+			a := natsContainerAnswer(command, at, 0)
+			a.Cgroup.MemoryMax, a.Cgroup.MemoryEvents, a.Proc.GoMemLimit = nil, nil, nil
+			return a
+		})
+	if err := w.sampleProcesses(ctx); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"nats-0": `{"read_at":"2026-12-14T07:00:00Z","memory_current":9663676416,"memory_max":"10737418240","memory_events":{"high":0,"max":37,"oom":0,"oom_kill":0},"gomemlimit":"8192MiB","lost_at":null}`,
+		"nats-1": `{"read_at":"2026-12-14T07:00:00Z","memory_current":9663676416,"memory_max":null,"memory_events":null,"gomemlimit":null,"lost_at":null}`,
+	}
+	schema := resultsSchema(t, "#/$defs/process_resources")
+	for name, want := range want {
+		resource := w.resources[name]
+		if got := string(workloadRaw(resource.Container)); got != want {
+			t.Errorf("%s's container is %s, want %s", name, got, want)
+		}
+		value, err := jsonschema.UnmarshalJSON(bytes.NewReader(workloadRaw(resource)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := schema.Validate(value); err != nil {
+			t.Errorf("%s's process record %s violates the schema: %v", name, workloadRaw(resource), err)
+		}
+	}
+}
+
+// An OOM kill that a NATS container's memory.events counts fails the sample, as a dead server does,
+// naming the container's state, which the record keeps.
+func TestANATSOOMKillFailsTheSampleNamingTheContainersState(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		edit func(*nodeAnswer)
+		want []string
+	}{
+		{"with its server", func(a *nodeAnswer) { a.PID, a.Running, a.Proc, a.Error = 0, false, nil, "the server is not running" },
+			[]string{"nats-0 was OOM-killed", "memory.current 9663676416", "memory.max 10737418240", "oom=1 oom_kill=1", "GOMEMLIMIT not read", "server running false", "the server is not running"}},
+		{"beside its running server", func(*nodeAnswer) {},
+			[]string{"nats-0 was OOM-killed", "memory.max 10737418240", "oom_kill=1", "GOMEMLIMIT 8192MiB", "server running true"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(context.Background())
+			var serving sync.WaitGroup
+			defer serving.Wait()
+			defer cancel()
+			w := natsContainerWorkload(t, ctx, &serving, func(command string) nodeAnswer {
+				a := natsContainerAnswer(command, time.Now().UTC(), 1)
+				row.edit(&a)
+				return a
+			})
+			err := w.sampleProcesses(ctx)
+			for _, want := range row.want {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("the sample fails with %v, want it to name %q", err, want)
+				}
+			}
+			if c := w.resources["nats-0"].Container; c == nil || c.MemoryEvents["oom_kill"] != 1 {
+				t.Errorf("the record keeps the container %+v, want its oom_kill 1", c)
+			}
+		})
+	}
+}
+
+// A NATS container whose node stops answering is lost: the sample fails naming its last read, which
+// the record keeps with the time it was lost. A sample that its caller ends loses no server.
+func TestANATSContainerWhoseNodeStopsAnsweringIsLost(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	nodeCtx, endNode := context.WithCancel(ctx)
+	var serving sync.WaitGroup
+	defer serving.Wait()
+	at := time.Date(2026, 12, 14, 7, 0, 0, 0, time.UTC)
+	w := natsContainerWorkload(t, nodeCtx, &serving, func(command string) nodeAnswer { return natsContainerAnswer(command, at, 0) })
+	w.opts.NodeLostAfter = 200 * time.Millisecond
+	if err := w.sampleProcesses(ctx); err != nil {
+		t.Fatal(err)
+	}
+	endNode()
+	serving.Wait()
+
+	ended, end := context.WithCancel(ctx)
+	end()
+	if err := w.sampleProcesses(ended); !errors.Is(err, context.Canceled) || w.resources["nats-0"].Container.LostAt != nil {
+		t.Errorf("a sample its caller ended: %v, lost at %v; want the caller's end and no lost server", err, w.resources["nats-0"].Container.LostAt)
+	}
+	err := w.sampleProcesses(ctx)
+	for _, want := range []string{"nats-0 is lost", "answered no read-cgroup within 200ms", "read at 2026-12-14T07:00:00Z", "memory.max 10737418240", "oom_kill=0", "GOMEMLIMIT 8192MiB"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("the sample fails with %v, want it to name %q", err, want)
+		}
+	}
+	if c := w.resources["nats-0"].Container; c == nil || c.LostAt == nil || c.ReadAt == nil || !c.ReadAt.Equal(at) || c.MemoryMax == nil || c.GoMemLimit == nil {
+		t.Errorf("the record keeps the container %+v, want its last read and the time it was lost", c)
+	}
+}
+
 type timingTestTransport struct{}
 
 func (timingTestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
