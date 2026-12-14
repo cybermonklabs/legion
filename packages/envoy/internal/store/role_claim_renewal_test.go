@@ -98,9 +98,9 @@ func TestARecordWithNoProcessOrRenewalDecodesWithBothZeroAndIsReadAtItsClaimTime
 // No reader of the role bucket reports a record of either older shape unreadable: the registry's
 // own read answers the holder each one names, the watched copy RolesHeldBy and the session
 // listing answer from gives that holder the role, and nothing is logged at WARN, which is how a
-// claim this build cannot read is reported (roleCache.Apply). The registry, its role claim scan
-// and its watchers log to a logger of the test's own (WithLogger); the lines of the bucket's open
-// (bus.EnsureKeyValue) go where slog.Default() points, and read no record a claim is stored in.
+// claim this build cannot read is reported (roleCache.Apply). The registry and its watchers log
+// to a logger of the test's own (WithLogger); the lines of the bucket's open (bus.EnsureKeyValue)
+// go where slog.Default() points, and read no record a claim is stored in.
 func TestNoReaderOfTheRoleBucketReportsARecordWithNoProcessOrRenewalUnreadable(t *testing.T) {
 	t.Parallel()
 	logs, logger := ownLogs()

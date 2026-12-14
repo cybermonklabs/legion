@@ -4,7 +4,7 @@ package agent
 // the value as the result holds it: an issue's priority as the one the issue works at, its own, 0
 // to 3, as P0 to P3, else the one it takes from an issue above it with that issue, "P0 · from
 // ACME-1", else "No priority", and a time, an RFC 3339 string, relative to the run's time now, as
-// the web's relativeTimeLabel (packages/dispatch/web/src/features/refs/Timestamp.tsx) writes it.
+// the web's relativeTimeLabel (packages/dispatch/web/src/components/list/relative-time.ts) writes it.
 // The answer writes that form, so the answer and the page say each value alike and the model does
 // no sum of its own. The time itself stays beside its words, as the result holds it: the answer
 // writes a time as a link whose words are these and whose address is that time
@@ -45,7 +45,7 @@ const (
 
 // priorityFromWords joins a priority an issue takes from an issue above it to that issue's key,
 // as the issue page draws the two (PrioritySource in
-// packages/dispatch/web/src/features/issue/PrioritySource.tsx): "P0 · from ACME-1".
+// packages/dispatch/web/src/components/list/priority.tsx): "P0 · from ACME-1".
 const priorityFromWords = " · from "
 
 // The lengths, in milliseconds, of the units relativeTime writes in.

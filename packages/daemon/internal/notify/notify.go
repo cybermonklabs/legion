@@ -174,6 +174,10 @@ func StateTopic(token string) string {
 	return "notifications.legion." + token + ".state"
 }
 
+func WorkerTopic(token string) string {
+	return "notifications.legion." + token + ".worker"
+}
+
 // Publisher delivers a notice to one listener topic. Publish asks the listener to keep nothing
 // for a role no live session holds, and answers the session the listener stored the message for:
 // the holder its 200 names (listenerwire.PublishResponse.Holder), "" where the answer names none -

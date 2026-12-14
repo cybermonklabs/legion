@@ -52,22 +52,37 @@ func (key bucketRequestKey) scheduled() bool {
 	return key.kind == bucketStreamInfo || key.kind == bucketStreamUpdate
 }
 
+// tracksBucket reports whether bucket is a copied bucket (CopiedBuckets) or one the client keeps
+// (WithKeptBuckets, KeepBucket). It reads the kept list under c.mu (buckets), so its caller holds
+// neither c.mu nor bucketGrantMu.
 func (c *Client) tracksBucket(bucket string) bool {
-	return slices.Contains(CopiedBuckets(), bucket) || slices.Contains(c.keptBuckets, bucket)
+	return tracksBucketIn(c.buckets(), bucket)
 }
 
-// bucketSubjectKey leaves keys and consumer names out of the refusal record.
+// tracksBucketIn is tracksBucket against kept, a snapshot of the client's kept buckets (buckets).
+func tracksBucketIn(kept []string, bucket string) bool {
+	return slices.Contains(CopiedBuckets(), bucket) || slices.Contains(kept, bucket)
+}
+
+// bucketSubjectKey leaves keys and consumer names out of the refusal record. It reads the client's
+// kept buckets under c.mu (buckets), so its caller holds neither c.mu nor bucketGrantMu.
 func (c *Client) bucketSubjectKey(subject string) (bucketRequestKey, bool) {
+	return bucketSubjectKeyIn(c.buckets(), subject)
+}
+
+// bucketSubjectKeyIn is bucketSubjectKey against kept, a snapshot of the client's kept buckets
+// (buckets), for a caller that holds bucketGrantMu and so took the snapshot before it.
+func bucketSubjectKeyIn(kept []string, subject string) (bucketRequestKey, bool) {
 	if rest, ok := strings.CutPrefix(subject, "$KV."); ok {
 		bucket, key, _ := strings.Cut(rest, ".")
-		if key != "" && c.tracksBucket(bucket) {
+		if key != "" && tracksBucketIn(kept, bucket) {
 			return bucketRequestKey{bucket, "KV"}, true
 		}
 	} else if rest, ok := strings.CutPrefix(subject, "$JS.API."); ok {
 		for offset := 0; ; {
 			token, next, more := strings.Cut(rest[offset:], ".")
 			if bucket, ok := strings.CutPrefix(token, "KV_"); ok {
-				if offset > 0 && bucket != "" && c.tracksBucket(bucket) {
+				if offset > 0 && bucket != "" && tracksBucketIn(kept, bucket) {
 					key := bucketRequestKey{bucket, rest[:offset-1]}
 					if !key.scheduled() || !more {
 						return key, true
@@ -173,12 +188,14 @@ func (c *Client) setBucketBackoff(key bucketRequestKey, until time.Time) {
 
 // clearBucketRefusals drops the logged refusal and the backoff of the bucket and kind of each of
 // subjects, requests the server answered. hasBucketRefusalLog stays set while a mark of a kind
-// that is not scheduled remains, so marks of scheduled kinds alone leave it unset.
+// that is not scheduled remains, so marks of scheduled kinds alone leave it unset. It reads the
+// client's kept buckets under c.mu before it takes bucketGrantMu, so it never holds the two at once.
 func (c *Client) clearBucketRefusals(subjects []string) {
+	kept := c.buckets()
 	c.bucketGrantMu.Lock()
 	defer c.bucketGrantMu.Unlock()
 	for _, subject := range subjects {
-		if key, ok := c.bucketSubjectKey(subject); ok {
+		if key, ok := bucketSubjectKeyIn(kept, subject); ok {
 			delete(c.bucketRefusalLogged, key)
 			delete(c.bucketRefusedUntil, key)
 		}

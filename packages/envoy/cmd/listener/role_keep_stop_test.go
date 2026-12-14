@@ -71,7 +71,7 @@ func TestTheListenersStopEndsTheRoleHandoversAndWaitsForThem(t *testing.T) {
 						}
 					}},
 					handovers: h.guards,
-				}, listenerLoops{stop: stopSweep})
+				}, listenerLoops{stop: stopSweep, receiver: &durableReceiver{}})
 			}()
 
 			select {

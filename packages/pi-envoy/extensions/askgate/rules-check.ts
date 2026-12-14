@@ -15,7 +15,7 @@ import {
   type DocumentBlocks,
   type DocumentTarget,
   readDocumentBlocks,
-} from "@legion/envoy-client/dispatch-execute";
+} from "@legion/envoy-client/dispatch-commands/document-targets";
 import type { DispatchSession } from "../../src/dispatch-session";
 import requestTemplate from "./rule-check-request.md" with { type: "text" };
 import {

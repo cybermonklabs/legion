@@ -168,7 +168,7 @@ func (r *productionCounterRig) registrationDeps(t *testing.T) *listenerDeps {
 
 func productionCounterSamples(t *testing.T, met *metrics.Registry, atStart bool) map[string]int64 {
 	t.Helper()
-	text := metricsScrape(t, met.Handler())
+	text := registryBody(t, met)
 	values := make(map[string]int64, len(productionCounterNames))
 	for field, name := range productionCounterNames {
 		if !strings.Contains(text, "# TYPE "+name+" counter\n") {

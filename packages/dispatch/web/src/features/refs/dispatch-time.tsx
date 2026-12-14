@@ -1,8 +1,8 @@
 import { Fragment, type ReactNode } from "react";
 
+import { timeTitle } from "../../components/list/age";
 import { ItemChip } from "./ItemChip";
 import { buildReferencePath } from "./routes";
-import { timeTitle } from "./Timestamp";
 import { instantOf, timeLinkIssue } from "./time-link";
 
 /**

@@ -4,13 +4,13 @@ import { createContext, type ReactNode, useContext } from "react";
 type Words<Key extends string> = { readonly [key in Key]: string };
 
 /**
- * The words and marks a shared control draws on a surface with no tooltips: the tables of the
- * issue page's word list (`features/issue-page/page-words.ts` and `page-structure.ts`) and its
- * property labels (`features/issue-page/property-labels.ts`) by the keys the controls read, and
- * the two marks that divide the page's own words from what a person or an agent wrote. This
- * module names the keys and imports nothing of those tables, so the word list loads with the
- * issue page alone; `features/issue-page/NoTooltips.tsx` fills it, and a key the tables lack
- * fails the type check there.
+ * The issue page's words and marks for shared controls and list marks: the tables and status
+ * formatter of its word list (`features/issue-page/page-words.ts` and `page-structure.ts`), its
+ * property labels (`features/issue-page/property-labels.ts`), and the two marks that divide the
+ * page's own words from what a person or an agent wrote. This module declares their types and
+ * imports nothing of those tables, so the word list loads with the issue page alone;
+ * `features/issue-page/NoTooltips.tsx` fills it, and a key the tables lack fails the type check
+ * there.
  */
 export interface PageWords {
   readonly ANSWER_LINES: Words<
@@ -63,6 +63,8 @@ export interface PageWords {
   >;
   readonly PROPERTY_LABELS: Words<"advances" | "claim" | "components" | "priority" | "repository">;
   readonly STATE_LINES: Words<"advances_at_cap" | "github_unreadable" | "subscription_wider">;
+  /** The page's status words, including its handling of an unknown status. */
+  readonly issueStatusWord: (token: string) => string;
   /** The mark of an element whose text is the page's own words (`data-page-chrome`). */
   readonly pageChrome: Readonly<Record<string, string>>;
   /** The mark of an element whose text a person or an agent wrote (`data-author-text`). */

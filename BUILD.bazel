@@ -17,7 +17,7 @@ load("//bazel/sh:defs.bzl", "step_test")
 # the srcs of its target: rules_go compiles such a file only where its tag is set, by .bazelrc's
 # --config=<tag> for each tag a unit's bazel test runs under and --config=race for race and !race;
 # .bazelrc names the tags a go vet target or the host go sets instead.
-# gazelle:build_tags basebuild,cipher_no_aws,cipher_no_gcp,cipher_no_memory,cipher_no_onepassword,e2e,farm,gcplive,memory,modellive,moto,multiprocess,natslive,odatrace,onepasswordlive,pulumilive,race,serverchange,smoke,twobuild
+# gazelle:build_tags basebuild,cipher_no_aws,cipher_no_gcp,cipher_no_memory,cipher_no_onepassword,e2e,envoy_twobuild,farm,gcplive,memory,modellive,moto,multiprocess,natslive,odatrace,onepasswordlive,pulumilive,race,serverchange,smoke,twobuild
 #
 # A testdata directory holds fixtures, Go sources among them: leaving its Go files out keeps the
 # directory in its test's data and makes no package of it.
@@ -30,12 +30,15 @@ load("//bazel/sh:defs.bzl", "step_test")
 # read, and scripts/red-at-base, which its harness builds (scripts/red-at-base/BUILD.bazel holds
 # its sources for it). Bazel still reads their files, as source files of the package that holds
 # them, so a step or a test that reads them can hold them (REPO.bazel says why).
-# gazelle:exclude .github/scripts
 # gazelle:exclude docs/research
 # gazelle:exclude packages/envoy-client/test/fixtures
 # gazelle:exclude packages/pi-legion/scripts/skill-scenarios
 # gazelle:exclude scripts/nats-census
 # gazelle:exclude scripts/red-at-base
+#
+# .github/scripts holds no Go source; its BUILD.bazel is written by hand, and Gazelle would rewrite
+# the order of that file's lists.
+# gazelle:exclude .github/scripts
 gazelle(name = "gazelle")
 
 # The pins no rule reads as a label: every test target holds them through its macro.
@@ -470,9 +473,9 @@ exports_files(
 )
 
 # What the dispatch-ui job's census of the Dispatch web package's guides and scripts (its step
-# "Check the web package's guides and scripts", //.github/ci/jobs:dispatch-ui_steps) reads in this
-# package where a place or a citation now stands: the workflows whose steps run a script of
-# packages/dispatch (the scripts group's first kind), docs/testing.md and its per-rule
+# "Check the web package's guides, scripts and list parts", //.github/ci/jobs:dispatch-ui_steps)
+# reads in this package where a place or a citation now stands: the workflows whose steps run a
+# script of packages/dispatch (the scripts group's first kind), docs/testing.md and its per-rule
 # guides, whose commands are places of the fourth kind, and the files that cite a section
 # of packages/dispatch/README.md (the guidance group). The daily run finds a new one.
 # keep
@@ -906,6 +909,7 @@ filegroup(
         "//packages/envoy/infra/nats:all_files",
         "//packages/envoy/infra/provider:all_files",
         "//packages/envoy/infra/render:all_files",
+        "//packages/envoy/infra/roles:all_files",
         "//packages/envoy/infra/routes:all_files",
         "//packages/envoy/infra/scripts:all_files",
         "//packages/envoy/infra/seed:all_files",
@@ -1226,6 +1230,8 @@ filegroup(
         "//packages/envoy/oplimit:all_files",
         "//packages/envoy/pgdsn:all_files",
         "//packages/envoy/programfile:all_files",
+        "//packages/envoy/rolegeneration:all_files",
+        "//packages/envoy/rolegeneration/rolegenerationtest:all_files",
         "//packages/envoy/roleholder:all_files",
         "//packages/envoy/scripts:all_files",
         "//packages/envoy/scripts/approve:all_files",

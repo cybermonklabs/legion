@@ -105,6 +105,8 @@ The broker reads each typed secret’s value once for each new version or type, 
 
 - `cmd/listener` — per-machine listener service, which serves the webhook routes
 
+- `rolegeneration` — a role's holder generation in one Cloud Storage object, raised by `envoy-infra roles generation` (`infra/`); it sits outside `internal/` so that the `infra/` CLI and the role service can import one implementation, and its fake of Cloud Storage is `rolegeneration/rolegenerationtest`
+
 - `docker/Dockerfile` — the one Envoy image, holding the listener, Dispatch, the broker and `agent-secrets`; `docker/merge-window.Dockerfile` — the merge window's conflict worker, `envoy-merge-window`
 
 - `deploy` — compose files and deploy scripts
@@ -277,8 +279,9 @@ The header of `cmd/listener/project_scope.go` lists the rules and the function t
 - **Health**: every listener serves `GET /readyz`, which answers whether /v1 can serve; the edge's load balancer health check reads it, and the deployment's health-check policy for the edge names the path.
   It answers `503 {"status":"starting"}` until the /v1 gate opens, `503 {"status":"unavailable","error":"nats unavailable"}` while the bus does not answer after that, the same check that turns `/healthz` `503` (`busAnswers`), and `200 {"status":"serving"}` otherwise, again as soon as the bus answers. It takes no credential and reads no store (`readyzHandler`).
   So the load balancer's check drops a replica whose bus is cut, whose `/v1` answers bus-unavailable `503`s, and takes it back when the bus returns. The pod's readiness does not do that: GKE's standalone NEGs keep a NOT-READY endpoint, since ingress-gce's `EndpointsDataFromEndpointSlices` drops only terminating endpoints and records Ready without reading it (`pkg/neg/types/types.go:394-417` at `ba5195c`), and `toZoneNetworkEndpointMap` adds every address with no Ready check (`pkg/neg/syncers/utils.go:254`).
-  `/healthz` is unchanged for its other callers: while the start waits for a required copied bucket it answers `503 {"status":"waiting"}` naming the bucket in `missing_buckets` (`waitingForBuckets`); otherwise, in the fixed naming mode it answers `200 {"status":"starting"}` from the listener's first answer, before `/v1` serves, and so does the fresh mode once its selection state admits calls; a fresh start whose bucket is missing, whose sentinel is absent, malformed or of another family, or whose cutover is not done answers `503 {"status":"not_ready"}` instead (`healthzHandler`, `startingSelectionHealth`; `/healthz` under the consumer names below).
-  So a balancer that read it would send requests to a starting pod whose `/v1` answers them `503`.
+  `/healthz` stays the pods' readiness probe: while the start waits for a required copied bucket it answers `503 {"status":"waiting"}` naming the bucket in `missing_buckets` (`waitingForBuckets`).
+  Otherwise it answers `503 {"status":"starting"}` until the pod can serve and its interest copy has completed its first read, or in the fresh naming mode `503 {"status":"not_ready"}` in its place while the selection state refuses every call (`startingHealth`, `startingSelectionHealth`; `/healthz` under the consumer names below).
+  It also reads what `/v1` does not need, such as the active pod's durable consumer, so the balancer reads `/readyz` (a listener from before #2404 answers `/healthz` `200 {"status":"starting"}` from its first answer).
 
 - **A `503` and the balancer's retry**: Google's balancer sends a request that carries no body once more after a `502`, `503` or `504`, with the same headers, its DPoP proof among them, and a proof is good for one request.
   So the listener answers every `503` it can before it checks or records the proof: the closed `/v1` gate answers before any credential is read (`startingGate.ahead`, `v1API`), on every listener, and a broker or a spent-proof store that did not answer ends the check before the proof is recorded.
@@ -481,6 +484,9 @@ are in [`consumernames/README.md`](consumernames/README.md).
   `envoy_session_consumers`. The start's bind, the monitor's rebuild, the probe, the bound wait and
   `/healthz` all read the durable through its record. The sweep lists only `session~` names that
   carry `envoy.session_id`.
+  Consumer listings keep usable answered records from every page, but exclude records also named missing or offline.
+  Missing or offline consumers, or nil or unnamed records, make the scan incomplete even if later pages answer normally.
+  Relays can keep usable consumers from an incomplete startup list; the sweep keeps its cleanup cause and does not end selection replay until a complete scan.
 - **The mode setting.** `ENVOY_CONSUMER_NAMES` is `fixed` (also when unset) or `fresh`, read once
   at the start and exactly: any other value, a padded one among them, refuses the start. The start
   logs `session consumer naming mode` with `consumer_names` and `streams_operator_made` (the raw

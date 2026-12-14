@@ -14,11 +14,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The state topic is the subject the contract builds for a project token (legionStateSubject,
-// packages/contracts/src/subject.ts), byte for byte: every row of the shared fixture that the
-// contract's own test and Envoy's Go test run for that builder is held here too, so the daemon
-// publishes on the subject Dispatch's durable filters on.
-func TestStateTopicIsTheContractsStateSubject(t *testing.T) {
+func TestLegionTopicsMatchTheirContractSubjects(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "subject-project.json"))
 	if err != nil {
 		t.Fatalf("read the subject fixture: %v", err)
@@ -33,21 +29,26 @@ func TestStateTopicIsTheContractsStateSubject(t *testing.T) {
 	if err := json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatalf("decode the subject fixture: %v", err)
 	}
-	rows := 0
+	builders := map[string]func(string) string{
+		"legionStateSubject":  StateTopic,
+		"legionWorkerSubject": WorkerTopic,
+	}
+	seen := make(map[string]bool, len(builders))
 	for _, row := range fixture.Builders {
-		if row.Fn != "legionStateSubject" {
+		build, ok := builders[row.Fn]
+		if !ok {
 			continue
 		}
-		rows++
+		seen[row.Fn] = true
 		if len(row.Args) != 1 {
-			t.Fatalf("the fixture's legionStateSubject row takes %d arguments %q, want the one project token", len(row.Args), row.Args)
+			t.Fatalf("%s takes %d arguments, want one", row.Fn, len(row.Args))
 		}
-		if got := StateTopic(row.Args[0]); got != row.Want {
-			t.Errorf("StateTopic(%q) = %q, want the contract's %q", row.Args[0], got, row.Want)
+		if got := build(row.Args[0]); got != row.Want {
+			t.Errorf("%s(%q) = %q, want %q", row.Fn, row.Args[0], got, row.Want)
 		}
 	}
-	if rows == 0 {
-		t.Fatal("the subject fixture has no legionStateSubject row to hold StateTopic to")
+	if len(seen) != len(builders) {
+		t.Fatalf("subject fixture covers %d of %d Legion builders", len(seen), len(builders))
 	}
 }
 

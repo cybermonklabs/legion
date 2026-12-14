@@ -2,9 +2,10 @@ import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
 import type { Artifact, IssueChild, IssueDetails } from "../../api/types";
+import { HeaderLabelChip } from "../../components/list/labels";
+import { PriorityEditor } from "../../components/list/priority";
 import { approvalPillClassName } from "../../components/Pill";
 import {
-  pageLabelChip,
   pageSegmentBg,
   pageSegmentProgressBg,
   pageWaitingBg,
@@ -24,10 +25,10 @@ import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl } from "../issue/AssigneeControl";
 import { gatedStepEntries } from "../issue/gated-steps";
-import { PriorityEditor } from "../issue/PriorityControl";
 import { UnreachableRouteMarker } from "../issue/RouteReach";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { issueStatuses, openIssueStatuses } from "../project/board-model";
+import { PAGE_WORDS } from "./NoTooltips";
 import { PullRequestLink } from "./PullRequestLink";
 import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
@@ -109,7 +110,7 @@ export function IssuePropertiesRow({
           the line nor its other controls. */}
       <WaitingPressHold />
       {/* The prototype's `.pill`: the status's shape and word inside a rule of its colour, the
-          select filling the pill's box (`StatusMenu`). */}
+          select filling the pill's box (`StatusMenu`, drawn in the shared `StatusOutline`). */}
       <StatusMenu
         disabled={isClosed}
         label={PROPERTY_LABELS.status}
@@ -511,14 +512,7 @@ function HeaderLabels({
       >
         <span aria-hidden="true" className="-mr-1.5 h-[20px] w-0 shrink-0" />
         {labels.slice(0, drawn?.shown ?? labels.length).map((label) => (
-          <span
-            className={`inline-flex shrink-0 items-center rounded-md border px-[7px] text-xs leading-[18px] font-medium whitespace-nowrap ${pageLabelChip}`}
-            data-header-label=""
-            key={label}
-            {...authorText}
-          >
-            {label}
-          </span>
+          <HeaderLabelChip key={label} label={label} words={PAGE_WORDS} />
         ))}
       </div>
       {left === 0 ? null : (

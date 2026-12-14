@@ -1084,6 +1084,12 @@ func LegionStateSubject(token string) string {
 	return "notifications.legion." + token + ".state"
 }
 
+const LegionWorkerSuffix = ".worker"
+
+func LegionWorkerSubject(token string) string {
+	return "notifications.legion." + token + ".worker"
+}
+
 // GithubRepositoryPrefix begins every GitHub subject with its repository's owner and name, each one
 // segment: a name may hold a dot, which a NATS subject splits on. Mirrored on the TS side as
 // `githubRepositoryPrefix`.

@@ -33,7 +33,7 @@ type shownRow struct {
 // TestTheModelIsGivenEachValueInTheWebsWords: packages/contracts/fixtures/shown-values.json holds
 // the words the web writes for each priority, 0 to 3 and null, and one an issue with none of its
 // own takes from an issue above it, and for a time relative to now across each threshold of its
-// relativeTimeLabel; the web's Timestamp.test.tsx holds the web to it. The agent gives its model
+// relativeTimeLabel; the web's age.test.tsx holds the web to it. The agent gives its model
 // the same words beside each such value of a result, in the field after it named for it with
 // _shown, so the answer the model writes from them and the page say each value alike: a priority
 // of 1, 0 and null reads P1, P0 and "No priority", a null one beside a resolved_priority of 0

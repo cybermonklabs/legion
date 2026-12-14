@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 
-import { StatusGlyph } from "../../components/StatusGlyph";
-import { statusGlyph, statusTone } from "../../components/status-glyph";
+import { StatusOutline } from "../../components/list/status";
 import { bgTransparent } from "../../theme/classes";
 import { focusVisibleRing } from "../../theme/shell-classes";
 import { type IssueStatus, statusLabel } from "../project/board-model";
@@ -13,10 +12,10 @@ import { type IssueStatus, statusLabel } from "../project/board-model";
  * writes, so both show and pick a status the same way. A pick calls `onPick` with the status
  * picked; the menu draws `status` until its host draws another.
  *
- * The rule is drawn inside the pill's box, so the select can fill that box: 24 px tall at every
- * width, the least a target may be (WCAG 2.5.8). The shape is an svg and not text, since the
- * page's typeface lacks ◐; it hides itself from assistive technology and holds no words, so its
- * span only centres it on the pill while the select stretches.
+ * The pill is the shared list part's outlined status (`StatusOutline`), which draws the rule
+ * inside the pill's box, so the select can fill that box: 24 px tall at every width, the least a
+ * target may be (WCAG 2.5.8). Its shape is an svg and not text, since the page's typeface lacks
+ * ◐, and holds no words, so the select beside it carries the status's word.
  */
 export function StatusMenu({
   disabled = false,
@@ -33,12 +32,7 @@ export function StatusMenu({
   readonly statuses: readonly IssueStatus[];
 }): ReactNode {
   return (
-    <label
-      className={`inline-flex min-h-6 shrink-0 items-stretch gap-1 rounded-full px-2 text-xs leading-[18px] font-semibold shadow-[inset_0_0_0_1px_currentColor] ${statusTone(status)}`}
-    >
-      <span className="self-center">
-        <StatusGlyph glyph={statusGlyph(status)} />
-      </span>
+    <StatusOutline status={status}>
       {/* Sized to the status it shows, as the prototype's pill is; a browser with no
           `field-sizing` draws the select at its longest option, which is its own width. */}
       <select
@@ -54,6 +48,6 @@ export function StatusMenu({
           </option>
         ))}
       </select>
-    </label>
+    </StatusOutline>
   );
 }

@@ -2,7 +2,7 @@ import { type ReactNode, useContext, useRef } from "react";
 import { flushSync } from "react-dom";
 
 import { badged } from "../../components/bar-look";
-import type { PhoneRowParts } from "../../components/ControlRow";
+import type { PhoneRowParts } from "../../components/list/ControlRow";
 import { ShellNavigationButton, ShellNavigationContext } from "../shell/shell-navigation";
 import { InboxCountBadge } from "./InboxCountBadge";
 import { PhoneShape, phoneControl } from "./phone-controls";

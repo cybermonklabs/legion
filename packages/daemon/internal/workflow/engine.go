@@ -2149,7 +2149,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	// when the phase stopped and why: the cause the failed claim names, or
 	// unrecorded for a fact that names none (noticeFailure), which a phase changed line does not
 	// carry.
-	e.logOnCommit(ctx, phaseHeldLine, "issue", issue.Key, "tree", issue.Tree, "from", from,
+	e.logOnCommitAt(ctx, phaseHeldLine, "issue", issue.Key, "tree", issue.Tree, "from", from,
 		"role", fact.Role, "reason", cmp.Or(string(fact.Cause), string(supervise.CauseUnrecorded)))
 	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "held", Role: fact.Role, Phase: from,
 		Failure: failure, Summary: heldSummary(s)}); err != nil {
@@ -3164,7 +3164,7 @@ func (e *Engine) escalateHold(ctx context.Context, tx pgx.Tx, s TaskScope, why s
 	if err != nil {
 		return err
 	}
-	e.logOnCommit(ctx, phaseHeldLine, "issue", s.issue.Key, "tree", s.issue.Tree, "from", held.Phase,
+	e.logOnCommitAt(ctx, phaseHeldLine, "issue", s.issue.Key, "tree", s.issue.Tree, "from", held.Phase,
 		"role", held.Role, "reason", held.Reason)
 	// The architect's own words where it named any, beside the cause the hold already names: the
 	// controller must act on this hold, and why the architect escalated it is what it acts on.
@@ -4331,11 +4331,12 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// release of a held parent enters only the retro or the merge, and reads its role by phase
 	// (StartHeldRetro). Where the step's agent does a step of another task, the step waits for it
 	// (waitForAgent) and keeps this start whole: the report of the step that ended and the pull
-	// request, the move's reason, and its mark of a move back with the phase it left, which the
-	// start after the wait tells and raises in its turn. The gate's opening of a next change starts
-	// its first phase, whose task names each reason the change carries, whatever its kind
-	// (carriedByChange, D7), and a move back out of the retro or the merge names the defects it
-	// carries (withCarried).
+	// request (only the commit of a deployment step whose verdict and summary the standing names,
+	// which the start after the wait reads again: deploymentReportInStanding), the move's reason,
+	// and its mark of a move back with the phase it left, which the start after the wait tells and
+	// raises in its turn. The gate's opening of a next change starts its first phase, whose task
+	// names each reason the change carries, whatever its kind (carriedByChange, D7), and a move
+	// back out of the retro or the merge names the defects it carries (withCarried).
 	starting := w.endingRole(issue.Phase)
 	changing, err := e.carriedByChange(ctx, tx, trigger, issue)
 	if err != nil {
@@ -4383,13 +4384,13 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 
 // moveStart is what a caller of startMove says of its move: into, the phase the move entered;
 // role, the role whose handoff startMove clears and whose worker start starts there with start,
-// what the start tells and raises (record.WaitedStart: the report of the step that ended with the
-// pull request, the move's reason, the phase the move left and whether it went back,
-// Walk.MovesBack), which a step that waits for its agent keeps whole for the start after the wait;
-// notice, the notice of the move, which Engine.notice sends after the news and which the zero
-// Notice leaves unsent; and skipsMergeForward, a move that leaves the record's merge forward as it
-// stands, where every other move applies the merge policy of the phase it entered
-// (mergeForwardOnEntry).
+// what the start tells and raises (record.WaitedStart: the report of the step that ended as
+// startReport writes it, with the pull request, the move's reason, the phase the move left and
+// whether it went back, Walk.MovesBack), which a step that waits for its agent keeps whole for the
+// start after the wait; notice, the notice of the move, which Engine.notice sends after the news
+// and which the zero Notice leaves unsent; and skipsMergeForward, a move that leaves the record's
+// merge forward as it stands, where every other move applies the merge policy of the phase it
+// entered (mergeForwardOnEntry).
 type moveStart struct {
 	into              phase.Phase
 	role              claim.Role
@@ -4672,9 +4673,9 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 	// the plan holds a choice of tasks (textNamesTask): a plan of one task, and a run with no plan
 	// rows, name neither.
 	if !textNamesTask(*s) {
-		e.logOnCommit(ctx, "workflow: phase changed", "issue", issue.Key, "tree", issue.Tree, "from", from, "to", to, "trigger", trigger, "status", written.Status)
+		e.logOnCommitAt(ctx, "workflow: phase changed", "issue", issue.Key, "tree", issue.Tree, "from", from, "to", to, "trigger", trigger, "status", written.Status)
 	} else {
-		e.logOnCommit(ctx, "workflow: phase changed", "issue", issue.Key, "tree", issue.Tree, "task", w.Task, "from", from, "to", to, "trigger", trigger,
+		e.logOnCommitAt(ctx, "workflow: phase changed", "issue", issue.Key, "tree", issue.Tree, "task", w.Task, "from", from, "to", to, "trigger", trigger,
 			"status", written.Status, "issuePhase", written.Phase)
 	}
 	return from, written, nil
@@ -4767,7 +4768,7 @@ func (e *Engine) holdBeforeRetro(ctx context.Context, tx pgx.Tx, s TaskScope, tr
 		return err
 	}
 	issue, w := s.issue, s.walk
-	e.logOnCommit(ctx, "workflow: a parent is held before its retro", "issue", issue.Key, "tree", issue.Tree,
+	e.logOnCommitAt(ctx, "workflow: a parent is held before its retro", "issue", issue.Key, "tree", issue.Tree,
 		"task", w.Task, "hold", held.code, "holding", held.names)
 	if err := e.notice(ctx, tx, issue.Key, noticeFor(trigger, issue, from, to, handoff, reason, ended)); err != nil {
 		return err

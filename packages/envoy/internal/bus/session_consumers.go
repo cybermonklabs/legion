@@ -292,8 +292,9 @@ type SessionConsumers struct {
 // decides on a version the connection reports and waits out one that reports none): every session
 // consumer filters on its agent subject in both forms, notifications.agent.<session> beside
 // notifications.agent.*.<session>, and on such a server it would lose the session's old-form
-// messages behind other sessions' traffic with no error. The listener calls this at its start and
-// ends the process on the error, so it refuses to start against such a server.
+// messages behind other sessions' traffic with no error. The listener calls this at its start and,
+// on the refusal (natsversion.RefusedRelease), stays unready and tries again, serving nothing, so
+// it never delivers from such a server.
 func ConnectSessionConsumers(urls []string, inactiveThreshold time.Duration, logger *slog.Logger, options ...ConnectOption) (*SessionConsumers, error) {
 	client, err := Connect(urls, append([]ConnectOption{WithName("envoy-session-consumers")}, options...)...)
 	if err != nil {
@@ -440,12 +441,26 @@ func (s *SessionConsumers) NewInbox() string { return s.client.Connection().NewI
 // replace a closed one (Client.SubscribeCore). It is the connection's one core subscription: a
 // second call on another subject is refused with ErrSubscriptionHeld. It returns once the server
 // holds the subscription: its flush waits up to the client's request wait, nats.go's 10 s for a
-// client that set none (flushWithinRequestWait).
+// client that set none (flushWithinRequestWait). A subscription the server refuses under the NATS
+// user's grant is refused before the flush's PONG and recorded only as the connection's last
+// error, so a last error that changed across the flush to a refusal of subject is returned,
+// wrapping the server's violation (nats.ErrPermissionViolation); the listener's start then tries
+// it again on a new connection (cmd/listener startSessionRelays).
 func (s *SessionConsumers) SubscribeReplies(subject string, handler nats.MsgHandler) error {
+	before := s.client.Connection().LastError()
 	if _, err := s.client.SubscribeCore(subject, handler); err != nil {
 		return err
 	}
-	return s.client.flushWithinRequestWait(s.client.Connection(), "the reply subscription to "+subject)
+	conn := s.client.Connection()
+	if err := s.client.flushWithinRequestWait(conn, "the reply subscription to "+subject); err != nil {
+		return err
+	}
+	if after := conn.LastError(); !sameError(after, before) {
+		if refusal, ok := readSubscriptionRefusal(after); ok && refusal.subject == subject {
+			return fmt.Errorf("bus: NATS refused the reply subscription %q: %w", subject, after)
+		}
+	}
+	return nil
 }
 
 // SessionConsumerStart is what Ensure or RestartAtFloor did to a session's consumer.
@@ -1187,24 +1202,23 @@ func (s *SessionConsumers) listConsumerPage(ctx context.Context, offset int) (co
 // names it passed before the 256th), so a listener that starts relaying every session at once
 // reads them in a few requests rather than one info each (KeepListed). A consumer a page reports
 // missing or offline (eachListedConsumer) is not listed: a relay restarts such a session's consumer
-// with its own read (RestartAtFloor), and the listener's sweep reaches it only at a pass whose list
-// the server answers it in, which never comes for a consumer a server reports offline for a config
-// it does not support (server/jetstream.go:1354-1367). A list the NATS user may not make is
-// ErrConsumerNotGranted.
-func (s *SessionConsumers) ListSessionConsumers(ctx context.Context) (map[string]*jetstream.ConsumerInfo, error) {
+// with its own read (RestartAtFloor). complete is false if any page names missing or offline
+// consumers or answers an unusable record, so the usable entries of a partial list cannot prove
+// that an unlisted consumer is absent. A list the NATS user may not make is ErrConsumerNotGranted.
+func (s *SessionConsumers) ListSessionConsumers(ctx context.Context) (listed map[string]*jetstream.ConsumerInfo, complete bool, err error) {
 	if s.fresh != nil {
 		return s.freshList(ctx)
 	}
-	listed := map[string]*jetstream.ConsumerInfo{}
-	err := s.eachListedConsumer(ctx, func(info *jetstream.ConsumerInfo) {
+	listed = map[string]*jetstream.ConsumerInfo{}
+	complete, err = s.eachListedConsumer(ctx, func(info *jetstream.ConsumerInfo) {
 		if sessionID, ok := strings.CutPrefix(info.Name, sessionConsumerPrefix); ok {
 			listed[sessionID] = info
 		}
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return listed, nil
+	return listed, complete, nil
 }
 
 // eachListedConsumer hands each consumer of the stream to each, in the order the paged consumer
@@ -1221,14 +1235,19 @@ func (s *SessionConsumers) ListSessionConsumers(ctx context.Context) (map[string
 // clustered server's empty page reports a total of 0, server/jetstream_cluster.go:12049-12053, and
 // a single server clamps the offset to the total it reports, server/jetstream_api.go:5517-5520), or
 // at a page that names no consumer at all, which a single server answers when every consumer of the
-// page closed between its listing and their info, while its total still counts them. A list the
-// NATS user may not make is ErrConsumerNotGranted (consumerRequest).
-func (s *SessionConsumers) eachListedConsumer(ctx context.Context, each func(*jetstream.ConsumerInfo)) error {
+// page closed between its listing and their info, while its total still counts them. complete is
+// false if any page reports missing or offline consumers or an unusable record, or a request
+// fails. A list the NATS user may not make is ErrConsumerNotGranted (consumerRequest).
+func (s *SessionConsumers) eachListedConsumer(ctx context.Context, each func(*jetstream.ConsumerInfo)) (complete bool, err error) {
+	complete = true
 	positions := map[string]struct{}{}
 	for offset := 0; ; {
 		page, err := s.listConsumerPage(ctx, offset)
 		if err != nil {
-			return err
+			return false, err
+		}
+		if len(page.Missing) > 0 || len(page.Offline) > 0 {
+			complete = false
 		}
 		clear(positions)
 		for _, name := range page.Missing {
@@ -1243,6 +1262,7 @@ func (s *SessionConsumers) eachListedConsumer(ctx context.Context, each func(*je
 		}
 		for _, info := range page.Consumers {
 			if info == nil || info.Name == "" {
+				complete = false
 				continue
 			}
 			if _, counted := positions[info.Name]; counted {
@@ -1253,7 +1273,7 @@ func (s *SessionConsumers) eachListedConsumer(ctx context.Context, each func(*je
 		}
 		offset += len(positions)
 		if len(positions) == 0 || offset >= page.Total {
-			return nil
+			return complete, nil
 		}
 	}
 }

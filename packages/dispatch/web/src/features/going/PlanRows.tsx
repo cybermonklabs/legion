@@ -16,6 +16,7 @@ import { Link, useInRouterContext } from "react-router-dom";
 import { api } from "../../api/client";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
 import type { GoingPlanAnswer, GoingPlanRow, GoingUndoLine } from "../../api/types";
+import { PriorityEditor, PriorityValue } from "../../components/list/priority";
 import { Pill, pillShapeClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { issueProject } from "../../lib/issue-key";
@@ -54,7 +55,6 @@ import { moveTheBox } from "../doc/readers-place";
 import { AssigneeEditor } from "../issue/AssigneeControl";
 import { IssueLabels } from "../issue/IssueLabels";
 import { issuePriorityOf, type PriorityView } from "../issue/issue-priority";
-import { PriorityEditor } from "../issue/PriorityControl";
 import { StatusMenu } from "../issue-page/StatusMenu";
 import { issueStatuses } from "../project/board-model";
 import { AgentName, useAgentText } from "../refs/AgentName";
@@ -62,7 +62,6 @@ import { TimedWords } from "../refs/dispatch-time";
 import { ItemChip } from "../refs/ItemChip";
 import { objectOf, textOf } from "./fields";
 import { draftOf, type PlanDraft, setDraft, useGoing, useGoingValue } from "./going-store";
-import { PriorityValue } from "./PriorityValue";
 import {
   approvable,
   argumentsOf,

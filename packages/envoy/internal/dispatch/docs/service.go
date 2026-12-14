@@ -1308,13 +1308,13 @@ func New(deps Deps) *Service {
 	// awareness.Awareness.SetMaxClients). Unbounded, ygo's default, one peer's frame can claim
 	// client ids each with a state of up to 1 MiB, and a frame of thousands of ids with
 	// cursor-sized states - or of nulls for ids the room has never held, which cost no bytes at
-	// all - grows the room's map by every id it names, which the byte bound does not stop. What
-	// keeps a room to its readers is the bound each socket is held to before ygo reads its
-	// frames (maxAwarenessClientsPerSocket, awareness_limit.go) and the entry a client gives
-	// back as it leaves (reclaimAwarenessSlots); the client bound stands above every client
-	// those sockets can hold - maxRoomConnections of them, each holding
-	// maxAwarenessClientsPerSocket - so it refuses no reader of a room, here or on another
-	// process, only a path that reaches a room's awareness without passing either.
+	// all - grows the room's map by every id it names, which the byte bound does not stop.
+	// The per-socket filter (maxAwarenessClientsPerSocket, awareness_limit.go) bounds its own
+	// tracked live-id set to four, while reclaimAwarenessSlots frees departed clients' entries
+	// rather than retaining their tombstones for two expiries.
+	// Local clients, relayed clients and tombstones share a fixed 4,000-entry budget; it does
+	// not grow with configured socket capacity or the number of processes and can refuse new
+	// client ids even for legitimate readers when full.
 	srv.MaxAwarenessClientsPerRoom = maxAwarenessClientsPerRoom
 	srv.MaxAwarenessBytesPerRoom = maxAwarenessBytesPerRoom
 

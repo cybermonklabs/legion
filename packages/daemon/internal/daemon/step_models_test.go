@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -393,13 +394,13 @@ func TestATotalsReadEndsAtItsBoundWhileItsAgentsWriterIsHeld(t *testing.T) {
 		if err != nil {
 			t.Fatalf("get_state on the connection of %s: %v", planner.token, err)
 		}
-		delivery := "held-writer-" + randomSuffix(t)[:6]
+		send := runtime.NewSend("held-writer-" + randomSuffix(t)[:6])
 		message := strings.Repeat("x", shimwire.MaxFrameBytes-4096)
-		if size, err := shimwire.FrameLen(shimwire.Prompt{ID: delivery, DeliveryID: delivery, Message: message}); err != nil || size >= shimwire.MaxFrameBytes {
+		if size, err := shimwire.FrameLen(shimwire.Prompt{ID: send.ID, DeliveryID: send.Delivery, Message: message}); err != nil || size >= shimwire.MaxFrameBytes {
 			t.Fatalf("the prompt's frame is %d bytes (%v), want one under the limit of %d", size, err, shimwire.MaxFrameBytes)
 		}
 		ctx := t.Context()
-		go func() { _ = conn.Prompt(ctx, delivery, message) }()
+		go func() { _ = conn.Prompt(ctx, send, message) }()
 		planner.mu.Lock()
 		held := planner.held
 		planner.mu.Unlock()

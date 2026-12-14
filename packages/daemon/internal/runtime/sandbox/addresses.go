@@ -486,16 +486,17 @@ func sameTokenProjection(held, want *corev1.ServiceAccountTokenProjection) bool 
 // (exchangeTokenProjection, for AgentSecrets.ExchangeAudience) with what pod carries; ok is whether
 // pod lacks it. A role started now in a pod that lacks it is told no identity (tradesIn), and so
 // trades nothing for as long as it runs there; a pod's volumes are fixed when it is created, so
-// turning the exchange on, or moving its audience, leaves every enrolled pod lacking it until the
-// pod is replaced, which is its update round's to do once its workers have pushed, as the
-// enrollment's is (movedEnrollment). It compares the three fields the token file depends on, as
-// movedEnrollment does. A runtime that names no exchange audience, or enrolls no pod, lacks
-// nothing: a pod that still carries a token is no pod to replace for a generation told of none.
-func (r *Runtime) movedExchangeIdentity(pod *corev1.Pod) (movedAddress, bool) {
-	broker := r.agentSecrets
-	if broker == nil || broker.ExchangeAudience == "" {
+// turning the exchange on, or moving its audience, leaves each pod the exchange reaches (exchangeIn)
+// lacking it until the pod is replaced, which is its update round's to do once its workers have
+// pushed, as the enrollment's is (movedEnrollment). It compares the three fields the token file
+// depends on, as movedEnrollment does. A runtime that names no exchange audience, enrolls no pod,
+// or does not reach the role's pod lacks nothing: a pod that still carries a token is no pod to
+// replace for a generation told of none.
+func (r *Runtime) movedExchangeIdentity(pod *corev1.Pod, role claim.Role) (movedAddress, bool) {
+	if !r.exchangeIn(podKindFor(role)) {
 		return movedAddress{}, false
 	}
+	broker := r.agentSecrets
 	want := exchangeTokenProjection(broker)
 	held := heldExchangeToken(pod.Spec, want)
 	if sameTokenProjection(held, want) {
@@ -632,7 +633,7 @@ func (r *Runtime) driftedFacets(pod *corev1.Pod, role claim.Role, lacked bool) [
 	if enrollment, ok := r.movedEnrollment(pod, role, lacked); ok {
 		facets = append(facets, driftedFacet{runtime.DriftEnrollment, enrollment})
 	}
-	if exchange, ok := r.movedExchangeIdentity(pod); ok {
+	if exchange, ok := r.movedExchangeIdentity(pod, role); ok {
 		kind := runtime.DriftExchangeIdentityServed
 		if !lacked && r.awaitsPodRound(r.tradesIn(&pod.Spec, role)) {
 			kind = runtime.DriftExchangeIdentity

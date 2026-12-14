@@ -3,6 +3,7 @@ import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState 
 
 import { goingConversationsQuery } from "../../api/queries";
 import type { GoingConversation } from "../../api/types";
+import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { SearchBox } from "../../components/SearchBox";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -13,7 +14,6 @@ import {
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { Timestamp } from "../refs/Timestamp";
 import {
   openConversation,
   runWithdrawal,

@@ -101,7 +101,7 @@ function spawnOmpClient(
     [
       process.execPath,
       "--preload",
-      path.join(DRIVERS, "host-stub.ts"),
+      Bun.resolveSync("@legion/pi-shared/test/host-stub", import.meta.dir),
       path.join(DRIVERS, "omp-client.ts"),
     ],
     {

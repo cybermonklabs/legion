@@ -114,6 +114,7 @@ jobs:
       dispatch_memory: ${{ steps.select.outputs.dispatch_memory }}
       dispatch_memory_group: ${{ steps.select.outputs.dispatch_memory_group }}
       dispatch_multiprocess: ${{ steps.select.outputs.dispatch_multiprocess }}
+      listener_multiprocess: ${{ steps.select.outputs.listener_multiprocess }}
       dispatch_two_builds: ${{ steps.scope.outputs.two_builds_alone && 'true' || steps.select.outputs.dispatch_two_builds }}
       dispatch_two_builds_go: ${{ steps.scope.outputs.two_builds_alone && 'true' || steps.select.outputs.dispatch_two_builds_go }}
       listener_server_change: ${{ steps.select.outputs.listener_server_change }}
@@ -248,6 +249,10 @@ jobs:
       LEGION_CACHE_BUCKET: ${{ secrets.LEGION_CACHE_BUCKET }}
       LEGION_CACHE_REGION: ${{ secrets.LEGION_CACHE_REGION }}
       LEGION_CACHE_WRITER_ROLE: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+      LEGION_CACHE_R2_ENDPOINT: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+      LEGION_CACHE_R2_BUCKET: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+      LEGION_CACHE_R2_ACCESS_KEY_ID: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+      LEGION_CACHE_R2_SECRET_ACCESS_KEY: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
     uses: ./.github/workflows/ci-job-lint.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -662,6 +667,17 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
+  # Its measured p90 of 18.9 minutes exceeds the 10-minute pull-request placement limit.
+  listener-multiprocess:
+    needs: changes
+    if: github.event_name != 'pull_request' && needs.changes.outputs.listener_multiprocess == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    permissions: *bazel-cache
+    secrets: *cache-secrets
+    uses: ./.github/workflows/ci-job-broker-multiprocess.yaml
+    with:
+      job: listener-multiprocess
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+
   dispatch-two-builds:
     needs: changes
     if: github.event_name != 'pull_request' && needs.changes.outputs.dispatch_two_builds == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
@@ -689,6 +705,7 @@ jobs:
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-broker-multiprocess.yaml
     with:
+      job: broker-multiprocess
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   formal-models:
@@ -786,15 +803,11 @@ jobs:
     permissions: &image-build
       contents: read
       packages: write
-      actions: read
-      checks: write
       id-token: write
       attestations: write
     with:
       dockerfile: .github/docker/browser.Dockerfile
       context: .github/docker
-      job: browser-image
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   pgvector-textsearch-image:
     needs: changes
@@ -804,8 +817,6 @@ jobs:
     with:
       dockerfile: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
       context: .github/pgvector-textsearch
-      job: pgvector-textsearch-image
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   merge-window-image:
     needs: changes
@@ -950,6 +961,7 @@ jobs:
       - dispatch-memory
       - dispatch-memory-group
       - dispatch-multiprocess
+      - listener-multiprocess
       - dispatch-two-builds
       - listener-server-change
       - broker-multiprocess
@@ -982,17 +994,13 @@ jobs:
 
       - name: Refuse a draft pull request
         if: ${{ github.event.pull_request.draft }}
-        run: |
-          echo "::error::ci-ok is failure because this pull request is a draft: the jobs required by ci-ok did not run. Mark the pull request ready for review: that starts a run which selects by the same diff and concludes a real verdict over it."
-          exit 1
+        run: .github/scripts/ci-ok-refuse.sh draft
 
       - name: Refuse a re-run attempt of a merge-group run
         if: ${{ github.event_name == 'merge_group' && github.run_attempt != '1' }}
         env:
           RUN_ATTEMPT: ${{ github.run_attempt }}
-        run: |
-          echo "::error::ci-ok is failure on attempt $RUN_ATTEMPT of this merge-group run, whatever the jobs of it did: a merge group is tested once, the queue builds a new group rather than re-running one, and this attempt judges a tree the queue is no longer waiting on."
-          exit 1
+        run: .github/scripts/ci-ok-refuse.sh rerun
 
       - name: Read ci-ok's classes off each job's condition
         id: classes

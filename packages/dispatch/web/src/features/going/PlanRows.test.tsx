@@ -13,10 +13,10 @@ import { answerRoute } from "../../__tests__/send-answers";
 import { ApiError, api, type WriteBounds } from "../../api/client";
 import { goingPlanQuery } from "../../api/queries";
 import type { GoingPlanAnswer, GoingPlanRow, GoingRun, GoingUndoAnswer } from "../../api/types";
+import { PriorityEditor } from "../../components/list/priority";
 import { quoteAccentBorder } from "../../theme/classes";
 import { borderStrong, linkText, textMutedOnSurface } from "../../theme/shell-classes";
 import { issuePriority } from "../issue/issue-priority";
-import { PriorityEditor } from "../issue/PriorityControl";
 import { issue as issueFixture } from "../margin/margin-fixture";
 import { clockWords } from "../search/blocks/block-cells";
 import {

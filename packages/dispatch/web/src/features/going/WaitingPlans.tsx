@@ -4,6 +4,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { api, apiErrorCodeIn, apiErrorMessage, goingPlanApproveRequest } from "../../api/client";
 import { goingConversationsQuery, goingPlanQuery, goingWaitingPlansQuery } from "../../api/queries";
 import type { GoingConversation, GoingPlanAnswer, GoingWaitingPlan } from "../../api/types";
+import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { primaryButton, textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -15,7 +16,6 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { TimedWords } from "../refs/dispatch-time";
-import { Timestamp } from "../refs/Timestamp";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { openConversation } from "./going-store";
 import { planTitle } from "./plan-rows";

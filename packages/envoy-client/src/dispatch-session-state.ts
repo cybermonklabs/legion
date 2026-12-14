@@ -15,7 +15,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { askgateState, recordNamesStore, sweepStores } from "./askgate-marker";
-import { adviceMemory } from "./dispatch-execute";
+import { adviceMemory } from "./dispatch-commands/advice";
 import { shownPictures } from "./dispatch-picture-tools";
 import type { PictureType, ToolImage } from "./dispatch-pictures";
 import { writeAtomically } from "./dispatch-session-directory";

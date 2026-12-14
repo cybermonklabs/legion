@@ -177,6 +177,7 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 
 - Idle release checks that no unpushed work remains, then ends every role process while keeping its session, phase and pending task (`internal/daemon/idle.go`).
   It deletes the pod, disk and Sandbox unless the microVM configuration keeps the volume; durable work therefore belongs in pushed commits or Dispatch, not on an unkept pod's disk.
+  Worker launches, prompts, releases and ends go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
   The next wake for a released role resumes its claim and brings its pod back (`internal/supervise`, `Claim.Released`).
 
 - `OMP_SESSION_SQL_DSN_FILE` names the live Oh My Pi SQL sessions database shared by the pods, not a database for tests or migrations (`internal/ompsessions`).

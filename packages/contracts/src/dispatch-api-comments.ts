@@ -21,23 +21,29 @@ import {
   threadLoginsFields,
   WrittenReplyBlockSchema,
 } from "./dispatch-api-refs";
+import { lazySchema } from "./lazy-schema";
 
 /**
  * The comment: the row, who it mentions, how each mention was delivered, and the payloads of
  * every `comment.*`, `suggestion.*` and `thread.*` event.
  */
 
-export const commentMentionFields = {
+export const commentMentionFields = /* @__PURE__ */ lazySchema("commentMentionFields", () => ({
   target: z.string(),
   delivery: z.enum(DELIVERY_CAPABILITIES),
   session_id: z.string().nullable(),
-};
+}));
 
-export const WrittenCommentMentionSchema = z.strictObject(commentMentionFields).readonly();
+export const WrittenCommentMentionSchema = /* @__PURE__ */ lazySchema(
+  "WrittenCommentMentionSchema",
+  () => z.strictObject(commentMentionFields).readonly()
+);
 
-export const CommentMentionSchema = z.object(commentMentionFields);
+export const CommentMentionSchema = /* @__PURE__ */ lazySchema("CommentMentionSchema", () =>
+  z.object(commentMentionFields)
+);
 
-export const commentDeliveryFields = {
+export const commentDeliveryFields = /* @__PURE__ */ lazySchema("commentDeliveryFields", () => ({
   comment_id: z.string(),
   target: z.string(),
   attempt: z.number().int().positive(),
@@ -56,25 +62,32 @@ export const commentDeliveryFields = {
   resolve_error: z.string().nullable(),
   reply_id: z.string().nullable(),
   created_at: z.string(),
-};
+}));
 
-export const WrittenCommentDeliverySchema = z.strictObject(commentDeliveryFields).readonly();
+export const WrittenCommentDeliverySchema = /* @__PURE__ */ lazySchema(
+  "WrittenCommentDeliverySchema",
+  () => z.strictObject(commentDeliveryFields).readonly()
+);
 
 /** One delivery attempt as a bus frame carries it. A stripping object: without `duplicate`
  *  declared the flag is dropped from every agent-bound comment frame, since this schema is
  *  nested inside the passthrough payload schemas. */
-export const CommentDeliverySchema = z.object(commentDeliveryFields);
+export const CommentDeliverySchema = /* @__PURE__ */ lazySchema("CommentDeliverySchema", () =>
+  z.object(commentDeliveryFields)
+);
 
-export const suggestionFields = {
+export const suggestionFields = /* @__PURE__ */ lazySchema("suggestionFields", () => ({
   replace_with: z.string(),
   accepted: z.boolean().nullable(),
-};
+}));
 
-export const SuggestionSchema = z.strictObject(suggestionFields).readonly();
+export const SuggestionSchema = /* @__PURE__ */ lazySchema("SuggestionSchema", () =>
+  z.strictObject(suggestionFields).readonly()
+);
 
 export type Suggestion = z.output<typeof SuggestionSchema>;
 
-export const commentFields = {
+export const commentFields = /* @__PURE__ */ lazySchema("commentFields", () => ({
   ...anchorPositionFields,
   id: z.string(),
   issue_key: z.string().nullable(),
@@ -109,9 +122,11 @@ export const commentFields = {
    *  or, with `ask_id`, a part of that ask; null on every other comment, and absent from a
    *  Dispatch older than the field. */
   reply_block: WrittenReplyBlockSchema.nullable().optional(),
-};
+}));
 
-export const CommentSchema = z.strictObject(commentFields).readonly();
+export const CommentSchema = /* @__PURE__ */ lazySchema("CommentSchema", () =>
+  z.strictObject(commentFields).readonly()
+);
 
 /**
  * The payload of every `comment.*` event. It is the comment row as it stood when the event was
@@ -125,70 +140,74 @@ export const CommentSchema = z.strictObject(commentFields).readonly();
  * root) is carried by `comment.created`, `comment.answered`, `comment.edited` and
  * `comment.deleted`.
  */
-export const commentEventPayloadFields = {
-  ...commentFields,
-  mentions: z.array(WrittenCommentMentionSchema).optional(),
-  deliveries: z.array(WrittenCommentDeliverySchema).optional(),
-  /** The comment's body, and a suggestion's replacement text with it. Every comment row has
-   *  both, but a deleted comment's events carry neither: the read of the event takes `body`,
-   *  `body_truncated` and `suggestion` out of the payload (`attachPostMarks` in
-   *  `api/events.go`), so both are optional here. */
-  body: commentFields.body.optional(),
-  suggestion: commentFields.suggestion.optional(),
-  /** When the comment's author deleted it, and who they are; both null on a comment nobody
-   *  deleted, and absent on every event written before the post corrections. The read of a deleted
-   *  comment's event stamps these two where the body was. */
-  deleted_at: commentFields.deleted_at.optional(),
-  deleted_by: commentFields.deleted_by.optional(),
-  artifact_name: z.string(),
-  /** The document owner for an artifact comment, including direct author routes. */
-  project_key: z.string().optional(),
-  artifact_slug: z.string().optional(),
-  /** The question text of the ask this comment replies to (Comment.ask_id); empty otherwise. */
-  ask_question: z.string().optional(),
-  /** The state of that ask when the comment was posted. A human reply while it is still `open`
-   *  is a request for clarification: the asker answers in the thread or rewords the question. */
-  ask_state: askFields.state.optional(),
-  /** The open ask's `waiting_on` once this comment is its newest reply, so a stream consumer can
-   *  move the ask between "waiting on you" and "waiting on the agent" without re-reading it.
-   *  Absent when the comment does not reply to an open ask. */
-  ask_waiting_on: z.enum(ASK_TURNS).optional(),
-  /** The sessions that own the ask this comment replies in, read when the comment was written:
-   *  the ask's author when a session wrote it, then each session that follows it, ordered by its
-   *  follow time and then session id, then the replying session when neither of those names it,
-   *  each once. Every copy of the event carries the same list, so a reader that knows its own
-   *  session tells from it whether the reply is on that session's own ask. `[]` when no session
-   *  owns the ask. Carried by `comment.created` alone; absent on a comment outside an ask's thread
-   *  and from a Dispatch older than the field. */
-  ask_sessions: z.array(z.string()).optional(),
-  /** The id of the root comment of the thread the comment replies in, which its `reply_to` names
-   *  too. Carried by `comment.created`, the `comment.answered` a delivery callback appends,
-   *  `comment.edited` and `comment.deleted`, so a reader routes a correction as it routes the
-   *  post; absent on a root comment, on a reply to an ask and on every other comment event. */
-  thread_root_id: z.string().optional(),
-  /** Carried by `comment.deleted` alone, of a comment whose accepted suggestion named a document
-   *  version after the comment's body: that version as the delete renamed it - its document, its
-   *  number, and the name (`summary`) every read of the document's versions now gives it, which
-   *  quotes the suggestion's quote and replacement, the document's own text since the accept, and
-   *  none of the comment's body. A reader holding the document's versions gives that version this
-   *  name. Absent on every other comment event, on a delete that renamed no version, and from a
-   *  Dispatch older than the field. */
-  renamed_version: z
-    .strictObject({
-      artifact_id: z.string(),
-      number: z.number().int().positive(),
-      summary: z.string(),
-    })
-    .readonly()
-    .optional(),
-  ...referenceChangesFields,
-  ...threadLoginsFields,
-  ...carriedBodyFields,
-};
+export const commentEventPayloadFields = /* @__PURE__ */ lazySchema(
+  "commentEventPayloadFields",
+  () => ({
+    ...commentFields,
+    mentions: z.array(WrittenCommentMentionSchema).optional(),
+    deliveries: z.array(WrittenCommentDeliverySchema).optional(),
+    /** The comment's body, and a suggestion's replacement text with it. Every comment row has
+     *  both, but a deleted comment's events carry neither: the read of the event takes `body`,
+     *  `body_truncated` and `suggestion` out of the payload (`attachPostMarks` in
+     *  `api/events.go`), so both are optional here. */
+    body: commentFields.body.optional(),
+    suggestion: commentFields.suggestion.optional(),
+    /** When the comment's author deleted it, and who they are; both null on a comment nobody
+     *  deleted, and absent on every event written before the post corrections. The read of a deleted
+     *  comment's event stamps these two where the body was. */
+    deleted_at: commentFields.deleted_at.optional(),
+    deleted_by: commentFields.deleted_by.optional(),
+    artifact_name: z.string(),
+    /** The document owner for an artifact comment, including direct author routes. */
+    project_key: z.string().optional(),
+    artifact_slug: z.string().optional(),
+    /** The question text of the ask this comment replies to (Comment.ask_id); empty otherwise. */
+    ask_question: z.string().optional(),
+    /** The state of that ask when the comment was posted. A human reply while it is still `open`
+     *  is a request for clarification: the asker answers in the thread or rewords the question. */
+    ask_state: askFields.state.optional(),
+    /** The open ask's `waiting_on` once this comment is its newest reply, so a stream consumer can
+     *  move the ask between "waiting on you" and "waiting on the agent" without re-reading it.
+     *  Absent when the comment does not reply to an open ask. */
+    ask_waiting_on: z.enum(ASK_TURNS).optional(),
+    /** The sessions that own the ask this comment replies in, read when the comment was written:
+     *  the ask's author when a session wrote it, then each session that follows it, ordered by its
+     *  follow time and then session id, then the replying session when neither of those names it,
+     *  each once. Every copy of the event carries the same list, so a reader that knows its own
+     *  session tells from it whether the reply is on that session's own ask. `[]` when no session
+     *  owns the ask. Carried by `comment.created` alone; absent on a comment outside an ask's thread
+     *  and from a Dispatch older than the field. */
+    ask_sessions: z.array(z.string()).optional(),
+    /** The id of the root comment of the thread the comment replies in, which its `reply_to` names
+     *  too. Carried by `comment.created`, the `comment.answered` a delivery callback appends,
+     *  `comment.edited` and `comment.deleted`, so a reader routes a correction as it routes the
+     *  post; absent on a root comment, on a reply to an ask and on every other comment event. */
+    thread_root_id: z.string().optional(),
+    /** Carried by `comment.deleted` alone, of a comment whose accepted suggestion named a document
+     *  version after the comment's body: that version as the delete renamed it - its document, its
+     *  number, and the name (`summary`) every read of the document's versions now gives it, which
+     *  quotes the suggestion's quote and replacement, the document's own text since the accept, and
+     *  none of the comment's body. A reader holding the document's versions gives that version this
+     *  name. Absent on every other comment event, on a delete that renamed no version, and from a
+     *  Dispatch older than the field. */
+    renamed_version: z
+      .strictObject({
+        artifact_id: z.string(),
+        number: z.number().int().positive(),
+        summary: z.string(),
+      })
+      .readonly()
+      .optional(),
+    ...referenceChangesFields,
+    ...threadLoginsFields,
+    ...carriedBodyFields,
+  })
+);
 
-export const WrittenCommentEventPayloadSchema = z
-  .strictObject(commentEventPayloadFields)
-  .readonly();
+export const WrittenCommentEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "WrittenCommentEventPayloadSchema",
+  () => z.strictObject(commentEventPayloadFields).readonly()
+);
 
 export type CommentEventPayload = z.output<typeof WrittenCommentEventPayloadSchema>;
 
@@ -203,76 +222,84 @@ export type CommentEventPayload = z.output<typeof WrittenCommentEventPayloadSche
  * vanishing when a consumer that reads it is added later, as `ask_waiting_on` and `turn` would
  * vanish from a `comment.created` reply with no test to catch it.
  */
-export const CommentEventPayloadSchema = z
-  .object({
-    id: commentFields.id.optional(),
-    /** The project document the comment is on, null on an issue comment: with `anchor`'s
-     *  `artifact_id` and the issue key, what tells a comment on a document from one on an issue. */
-    artifact_id: commentFields.artifact_id,
-    artifact_name: commentEventPayloadFields.artifact_name.optional(),
-    project_key: commentEventPayloadFields.project_key,
-    artifact_slug: commentEventPayloadFields.artifact_slug,
-    body: commentFields.body.optional(),
-    reply_to: commentFields.reply_to.optional(),
-    ask_id: commentFields.ask_id.optional(),
-    ask_question: commentEventPayloadFields.ask_question,
-    ask_state: commentEventPayloadFields.ask_state,
-    ask_waiting_on: commentEventPayloadFields.ask_waiting_on,
-    /** Whose ask the reply is on, as `commentEventPayloadFields.ask_sessions` says. A stand-in
-     *  (`payload_omitted`) keeps it whole, whatever its size. */
-    ask_sessions: commentEventPayloadFields.ask_sessions,
-    turn: commentFields.turn.optional(),
-    anchor: z
+export const CommentEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "CommentEventPayloadSchema",
+  () =>
+    z
       .object({
-        artifact_id: anchorFields.artifact_id.optional(),
-        block_id: anchorFields.block_id.optional(),
-        mark_id: anchorFields.mark_id.optional(),
-        orphaned: anchorFields.orphaned.optional(),
-        quote: anchorFields.quote.optional(),
-        version: anchorFields.version.optional(),
+        id: commentFields.id.optional(),
+        /** The project document the comment is on, null on an issue comment: with `anchor`'s
+         *  `artifact_id` and the issue key, what tells a comment on a document from one on an issue. */
+        artifact_id: commentFields.artifact_id,
+        artifact_name: commentEventPayloadFields.artifact_name.optional(),
+        project_key: commentEventPayloadFields.project_key,
+        artifact_slug: commentEventPayloadFields.artifact_slug,
+        body: commentFields.body.optional(),
+        reply_to: commentFields.reply_to.optional(),
+        ask_id: commentFields.ask_id.optional(),
+        ask_question: commentEventPayloadFields.ask_question,
+        ask_state: commentEventPayloadFields.ask_state,
+        ask_waiting_on: commentEventPayloadFields.ask_waiting_on,
+        /** Whose ask the reply is on, as `commentEventPayloadFields.ask_sessions` says. A stand-in
+         *  (`payload_omitted`) keeps it whole, whatever its size. */
+        ask_sessions: commentEventPayloadFields.ask_sessions,
+        turn: commentFields.turn.optional(),
+        anchor: z
+          .object({
+            artifact_id: anchorFields.artifact_id.optional(),
+            block_id: anchorFields.block_id.optional(),
+            mark_id: anchorFields.mark_id.optional(),
+            orphaned: anchorFields.orphaned.optional(),
+            quote: anchorFields.quote.optional(),
+            version: anchorFields.version.optional(),
+          })
+          .nullish(),
+        suggestion: z.object({ replace_with: suggestionFields.replace_with.optional() }).nullish(),
+        author: InboundActorSchema.optional(),
+        created_at: commentFields.created_at.optional(),
+        // The mark of a post its author deleted: null on a live post, absent on every event written
+        // before the post corrections, and set on each event of a deleted one, whose body the read
+        // of the event takes out of the payload.
+        deleted_at: commentFields.deleted_at.optional(),
+        deleted_by: InboundActorSchema.nullish(),
+        mentions: z.array(CommentMentionSchema).optional(),
+        deliveries: z.array(CommentDeliverySchema).optional(),
+        reply_block: ReplyBlockSchema.nullish(),
+        thread_logins: threadLoginsFields.thread_logins,
+        body_truncated: carriedBodyFields.body_truncated,
+        payload_omitted: carriedBodyFields.payload_omitted,
       })
-      .nullish(),
-    suggestion: z.object({ replace_with: suggestionFields.replace_with.optional() }).nullish(),
-    author: InboundActorSchema.optional(),
-    created_at: commentFields.created_at.optional(),
-    // The mark of a post its author deleted: null on a live post, absent on every event written
-    // before the post corrections, and set on each event of a deleted one, whose body the read
-    // of the event takes out of the payload.
-    deleted_at: commentFields.deleted_at.optional(),
-    deleted_by: InboundActorSchema.nullish(),
-    mentions: z.array(CommentMentionSchema).optional(),
-    deliveries: z.array(CommentDeliverySchema).optional(),
-    reply_block: ReplyBlockSchema.nullish(),
-    thread_logins: threadLoginsFields.thread_logins,
-    body_truncated: carriedBodyFields.body_truncated,
-    payload_omitted: carriedBodyFields.payload_omitted,
-  })
-  .passthrough();
+      .passthrough()
+);
 
 /** The durable result of one mention-delivery attempt in the issue event log. */
-export const CommentDeliveryEventPayloadSchema = z
-  .strictObject({
-    comment_id: z.string(),
-    /** The ask whose thread holds the comment, so a consumer keyed on the ask sees a receipt
-     *  that changes the thread it renders; null when the comment belongs to no ask, and absent
-     *  on a receipt a server older than the field wrote. */
-    ask_id: z.string().nullable().optional(),
-    target: z.string(),
-    attempt: z.number().int().positive(),
-    delivery: z.enum(DELIVERY_CAPABILITIES),
-    session_id: z.string().nullable(),
-    /** A receipt is only ever appended with a settled outcome: the sender that records it holds
-     *  the attempt's claim, and both reply handlers settle the row in the statement that appends
-     *  theirs. The attempt row itself reads `pending` between its commit and that outcome. */
-    state: z.enum(SETTLED_DELIVERY_STATES),
-    /** The stream already held this message: an earlier attempt landed, so this one is recognised
-     *  as a repeat and not handed to the mentioned session again
-     *  (`DELIVERY_DUPLICATE_WINDOW_MS`). Absent means false. */
-    duplicate: z.boolean().optional(),
-    error: z.string().optional(),
-    reply_id: z.string().nullable(),
-  })
-  .readonly();
+export const CommentDeliveryEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "CommentDeliveryEventPayloadSchema",
+  () =>
+    z
+      .strictObject({
+        comment_id: z.string(),
+        /** The ask whose thread holds the comment, so a consumer keyed on the ask sees a receipt
+         *  that changes the thread it renders; null when the comment belongs to no ask, and absent
+         *  on a receipt a server older than the field wrote. */
+        ask_id: z.string().nullable().optional(),
+        target: z.string(),
+        attempt: z.number().int().positive(),
+        delivery: z.enum(DELIVERY_CAPABILITIES),
+        session_id: z.string().nullable(),
+        /** A receipt is only ever appended with a settled outcome: the sender that records it holds
+         *  the attempt's claim, and both reply handlers settle the row in the statement that appends
+         *  theirs. The attempt row itself reads `pending` between its commit and that outcome. */
+        state: z.enum(SETTLED_DELIVERY_STATES),
+        /** The stream already held this message: an earlier attempt landed, so this one is recognised
+         *  as a repeat and not handed to the mentioned session again
+         *  (`DELIVERY_DUPLICATE_WINDOW_MS`). Absent means false. */
+        duplicate: z.boolean().optional(),
+        error: z.string().optional(),
+        reply_id: z.string().nullable(),
+      })
+      .readonly()
+);
 
 export type CommentDeliveryEventPayload = z.output<typeof CommentDeliveryEventPayloadSchema>;
 
@@ -281,20 +308,28 @@ export type CommentDeliveryEventPayload = z.output<typeof CommentDeliveryEventPa
 // comment_id is the thread's root comment, whichever comment of the thread the request named.
 // Each event also reaches the named session's own topic directly, unless that session is the
 // actor.
-export const threadFollowerEventPayloadFields = {
-  comment_id: z.string(),
-  session_id: z.string(),
-  by: ActorSchema,
-};
+export const threadFollowerEventPayloadFields = /* @__PURE__ */ lazySchema(
+  "threadFollowerEventPayloadFields",
+  () => ({
+    comment_id: z.string(),
+    session_id: z.string(),
+    by: ActorSchema,
+  })
+);
 
-export const WrittenThreadFollowerEventPayloadSchema = z
-  .strictObject(threadFollowerEventPayloadFields)
-  .readonly();
+export const WrittenThreadFollowerEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "WrittenThreadFollowerEventPayloadSchema",
+  () => z.strictObject(threadFollowerEventPayloadFields).readonly()
+);
 
 export type ThreadFollowerEventPayload = z.output<typeof WrittenThreadFollowerEventPayloadSchema>;
 
-export const ThreadFollowerEventPayloadSchema = z.object({
-  comment_id: threadFollowerEventPayloadFields.comment_id.optional(),
-  session_id: threadFollowerEventPayloadFields.session_id.optional(),
-  by: InboundBySchema.optional(),
-});
+export const ThreadFollowerEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "ThreadFollowerEventPayloadSchema",
+  () =>
+    z.object({
+      comment_id: threadFollowerEventPayloadFields.comment_id.optional(),
+      session_id: threadFollowerEventPayloadFields.session_id.optional(),
+      by: InboundBySchema.optional(),
+    })
+);

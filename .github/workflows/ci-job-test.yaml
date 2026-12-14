@@ -48,6 +48,14 @@ on:
         required: false
       LEGION_CACHE_WRITER_ROLE:
         required: false
+      LEGION_CACHE_R2_ENDPOINT:
+        required: false
+      LEGION_CACHE_R2_BUCKET:
+        required: false
+      LEGION_CACHE_R2_ACCESS_KEY_ID:
+        required: false
+      LEGION_CACHE_R2_SECRET_ACCESS_KEY:
+        required: false
     inputs:
       job:
         description: >-
@@ -115,6 +123,8 @@ jobs:
         run: .github/scripts/bun_test_run.py scripts-third-party-notices bun test scripts/third-party-notices.test.ts scripts/bundled-dependencies.test.ts
       - name: Test the semantic line-break checker
         run: .github/scripts/bun_test_run.py scripts-semantic-line-breaks bun test scripts/semantic-line-breaks.test.ts
+      - name: Test the plugin start memory five-set aggregator
+        run: .github/scripts/bun_test_run.py scripts-plugin-start-memory-combine-sets bun test scripts/plugin-start-memory/combine-sets.test.ts
       - name: Test the Bun pin check
         run: .github/scripts/harness-pool.sh start .github/scripts/check-bun-version.test.sh .github/scripts/check-bun-version.test.sh
       - name: Test the Playwright version check
@@ -303,6 +313,10 @@ jobs:
         run: .github/scripts/harness-pool.sh start bazel/coverage-list.test.sh bash bazel/coverage-list.test.sh
       - name: Test the Bazel cache fill
         run: .github/scripts/harness-pool.sh start bazel/cache-fill.test.sh bash bazel/cache-fill.test.sh
+      # The pinned Bazel this setup installs, on fixture workspaces with a fixture home's rc that
+      # home-rc.sh writes.
+      - name: Test setup-bazel's downloader config with the pinned Bazel and a stand-in mirror and GitHub
+        run: .github/scripts/harness-pool.sh start --minutes 12 .github/actions/setup-bazel/downloader-config.test.sh .github/actions/setup-bazel/downloader-config.test.sh
 
       - id: e2e-lib-tests
         name: Test the live proofs' libraries (the proof human's check, the held-port helper)
@@ -361,6 +375,10 @@ jobs:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
       # The Claude Code plugin's build, check and pack as release.yaml's claude_envoy_build runs
       # it (packages/claude-envoy/scripts/verify-build.sh), so a source that job would refuse fails
       # here and not every release; its build input list against what the build reads

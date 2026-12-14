@@ -29,8 +29,9 @@ import type {
   SearchOperator,
   SearchResult,
 } from "../../api/types";
-import { ControlRow } from "../../components/ControlRow";
 import type { FilterChip } from "../../components/filter-chips";
+import { ControlRow } from "../../components/list/ControlRow";
+import { StatusBadge } from "../../components/list/status";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import { SearchBox, type SearchBoxProps } from "../../components/SearchBox";
@@ -357,11 +358,10 @@ function ItemRow({
         {under}
       </div>
       {status === undefined ? null : (
-        <span
-          className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${badgeLow.bg} ${badgeLow.text}`}
-          data-testid="search-hit-status"
-        >
-          {statusText(status)}
+        // The shared status badge (`StatusBadge`), at the size of the row's key and kept whole
+        // beside a long name. The wrapper is a flex box, so the badge keeps its padded box.
+        <span className="flex shrink-0 text-xs" data-testid="search-hit-status">
+          <StatusBadge status={status} />
         </span>
       )}
     </div>
@@ -2069,11 +2069,7 @@ function PaletteDialog({
                             {header.name}
                           </span>
                           {header.status === undefined ? null : (
-                            <span
-                              className={`rounded-full px-2 py-0.5 font-medium ${badgeLow.bg} ${badgeLow.text}`}
-                            >
-                              {statusText(header.status)}
-                            </span>
+                            <StatusBadge status={header.status} />
                           )}
                         </div>
                         {/* The hits of one owner are a group named by the row above them, so a

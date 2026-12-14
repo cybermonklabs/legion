@@ -412,7 +412,7 @@ SESSION_LABEL=theorem.dev/omp-session
 LEGION_REPO=cybermonklabs/legion
 ENVOY_IMAGE_REPO=ghcr.io/cybermonklabs/legion/envoy
 # PostgreSQL 18 with pgvector and pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml).
-PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:d017b4a77419f359708a84a21a3af0bd0866da27f3a30d49a6fca0550ede86a5
+PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
 SOCAT_IMAGE=mirror.gcr.io/alpine/socat:1.8.0.3
 RUNNER_IMAGE=mirror.gcr.io/library/debian:bookworm-slim
 # Dispatch's identity token at the copy's listener (mint_identity): its audience, the listener's
@@ -2033,14 +2033,19 @@ IDENTITY_PROBE_SCRIPT='printf "Authorization: Bearer %s\n" "$(cat "$ENVOY_ACCOUN
 # refuseRoleMark, main's #4387 on) then refuses another principal's mark 403 and, only once it has
 # taken the mark from Dispatch's principal, the role's name 400, naming the field role. A build
 # from before role marks reads no mark: it refuses the missing target 400, naming target_session,
-# which says it admitted the token and neither takes nor refuses the mark. A 503 is a listener
-# still starting (its readiness probe passes on /healthz's "starting", before /v1 serves) or one
-# that cannot read its issuer, so the send is made again every 3 s for IDENTITY_CHECK_SECONDS
-# before it counts. A listener whose Deployment names no ENVOY_DISPATCH_PRINCIPAL takes a send's
-# source dispatch from no one, so it refuses every send Dispatch makes, and Dispatch sends no direct
-# message through its send route (a message to a session that no store of the listener knows still
-# goes, since Dispatch publishes it on the session's subject itself, queueForUnknownSession): up
-# stops there, naming the setting and why, and makes no send.
+# which says it admitted the token and neither takes nor refuses the mark. The send goes through
+# the listener's Service, which sends nothing to a pod whose readiness probe fails, and a listener
+# with the delivery lease fails it while it starts (its /healthz answers 503 "starting" until
+# NATS is connected, its webhook and /v1 routes are open, its receive loop has started and its
+# interest copy has read its bucket, which may come after /v1 opens). So a 503 is a listener that
+# cannot read its issuer, or a pre-lease listener still starting, whose /healthz answers 200
+# "starting" before its /v1 opens, so it is Ready while /v1 answers 503 "service starting"; the
+# send is made again every 3 s for IDENTITY_CHECK_SECONDS before it counts. A listener whose
+# Deployment names no ENVOY_DISPATCH_PRINCIPAL takes a send's source dispatch from no one, so it
+# refuses every send Dispatch makes, and Dispatch sends no direct message through its send route
+# (a message to a session that no store of the listener knows still goes, since Dispatch publishes
+# it on the session's subject itself, queueForUnknownSession): up stops there, naming the setting
+# and why, and makes no send.
 IDENTITY_CHECK_SECONDS=120
 check_dispatch_identity() {
   local principal pod answer status body ran deadline=$(($(now) + IDENTITY_CHECK_SECONDS))
@@ -2069,7 +2074,7 @@ check_dispatch_identity() {
   elif [ "$status" = 400 ] && jq -e '.expected == ["target_session"]' <<<"$body" >/dev/null 2>&1; then
     note "the listener admits Dispatch's token ($principal, issued by $(state .oidc_issuer)); its build reads no send's role mark, so the replay's role-routed sends reach their targets unmarked"
   else
-    die "the listener does not take a send's role mark from Dispatch's token: a send marked with the role -identity-probe, which no claim can name, on the token Dispatch's ENVOY_ACCOUNT_TOKEN_FILE holds was answered $status $body. A 400 naming the role means the mark was taken from $principal, and one naming target_session a listener that admitted the token and reads no mark; a 401 is a token the listener did not verify against $(state .oidc_issuer), a 403 another principal, and a 503 for all of $IDENTITY_CHECK_SECONDS s a listener still starting or one that cannot read its issuer. The replay's role-routed issues need it; kubectl -n $NS logs deployment/listener says why"
+    die "the listener does not take a send's role mark from Dispatch's token: a send marked with the role -identity-probe, which no claim can name, on the token Dispatch's ENVOY_ACCOUNT_TOKEN_FILE holds was answered $status $body. A 400 naming the role means the mark was taken from $principal, and one naming target_session a listener that admitted the token and reads no mark; a 401 is a token the listener did not verify against $(state .oidc_issuer), a 403 another principal, and a 503 for all of $IDENTITY_CHECK_SECONDS s a listener that cannot read its issuer or a listener from before #2404 still starting. The replay's role-routed issues need it; kubectl -n $NS logs deployment/listener says why"
   fi
 }
 

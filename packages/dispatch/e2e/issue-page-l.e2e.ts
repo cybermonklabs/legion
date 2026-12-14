@@ -108,7 +108,8 @@ import { asUser } from "./users";
  * the reader causes, beside the row of `issue-page-i.e2e.ts` for the other half. A reading that a
  * check owes on a part not yet under this part's head is a row of its own beside its check's
  * rows, skipped with an annotation naming that part and tagged `@owed`: two of c-replies, one
- * of c-mark, two of c-statement-reply, (9) among them, and one of the current point.
+ * of c-mark, one of c-statement-reply, which reads the statement's author on its target line,
+ * and one of the current point.
  *
  * The rows are on the real stack, each through `phase` (a reset database, alice signed in,
  * the new page turned on with `withIssuePage`): every row but (11), which writes nothing, writes
@@ -554,6 +555,8 @@ test("a reply on a resolved ask is drawn under the ask", async ({ browser }) => 
 // as a person does. Dispatch stores those words as the reply, and the outline draws it under the
 // agent's reply, with no refusal in the box. A send that `fill`s the field writes over the
 // mention, so the rows above never type after it.
+// SLOW(>=2s): an agent's comment is written, every branch of the outline unfolds, and the reply
+// typed after the mention is read back from the server and the outline.
 test("a reply typed at once after the mention the box writes for an agent is stored and drawn under the agent's reply", async ({
   browser,
 }) => {
@@ -778,6 +781,8 @@ async function replyToMessage(key: string, turn: string, words: string): Promise
 // turn of a thread the Legion daemon began lands in the history, under that turn, on screen and
 // focused, and the outline draws no row of it. The daemon writes as the session of its project
 // (`daemonOf`), which is what puts its thread in the history (`agents-only.ts`).
+// SLOW(>=2s): Details opens its history, and the reply sent from it is read back from the server
+// and from the history.
 test("what the reader sends from the box as a reply to a turn of the daemon's thread is drawn in the panel's history under that turn", async ({
   browser,
 }) => {
@@ -817,6 +822,8 @@ test("what the reader sends from the box as a reply to a turn of the daemon's th
 // panel's history to an agent's comment tied to no text, in a thread no person wrote in, makes
 // that thread a person's, so the outline draws the comment with the reply under it, on screen
 // and focused.
+// SLOW(>=2s): Details opens its history, and the reply sent from it is read back from the server
+// and from the outline.
 test("what the reader sends from the box as a reply to an agent's comment in the panel's history is drawn in the conversation under it", async ({
   browser,
 }) => {
@@ -1623,6 +1630,8 @@ test("the box at the foot is never drawn in Threads, and Conversation draws it a
 // so it is a row of the outline and no turn of the history. Threads draws no outline, so the focus
 // is put on that row in Conversation, Threads is opened with the focus still on it, and the facts
 // keep it. INFRA-3948's history and focused node in Details are under this part's head.
+// SLOW(>=2s): at two window sizes, the page loads, opens Threads and Details, and opens
+// Conversation again.
 test("the box at the foot is never drawn in Threads, and under Threads Details draws no Reply or Edit, so nothing sets a target @phone", async ({
   browser,
 }) => {
@@ -1697,6 +1706,7 @@ test("the box at the foot is never drawn in Threads, and under Threads Details d
 // ellipsis cuts, so on the issue page a row of the box's picker draws its whole detail, wrapped
 // (`RefPickerList`'s `WRAPPED_LINE`). So when such a row is listed, the list stays inside the box,
 // the page stays one screen wide, and no part of the row cuts its detail.
+// SLOW(>=2s): a document is written and found by the picker's search at a phone's width.
 test("the box's picker keeps the page one screen wide when a row's detail is long @phone", async ({
   browser,
 }) => {
@@ -1969,9 +1979,20 @@ function statementCases(seeded: StatementsSeed): {
   };
 }
 
+/** Puts the focus on statement `id`'s row of the Spec view and waits until the row holds it. A
+ *  statement row of the Spec view draws its words whole and no body under them
+ *  (`SpecFilterBody.tsx`), so the focus is all there is to wait for, as `issue-page-j.e2e.ts`
+ *  focuses one. */
+async function focusSpecStatement(page: Page, id: string): Promise<void> {
+  const row = nodeRow(page, id).first();
+  await row.focus();
+  await expect(row, `the Spec view's row of ${id} does not hold the focus`).toBeFocused();
+}
+
 /**
  * Writes `one.words` as a comment on the statement `one` names, with the keys alone, from the
- * stage the page draws now - the outline or the Spec view. Fails unless `r` on the statement's
+ * stage the page draws now - the outline or the Spec view - once `focus` has put the focus on the
+ * statement's row as that stage's rows take it. Fails unless `r` on the statement's
  * row puts the caret in the box; the target line says "Replying to:" and the page's word for a
  * statement, and draws none of `one.drawsNone` and no address, since the statement stands whole
  * in its own row; the placeholder is the statement's own; the box sends the statement's whole
@@ -1986,11 +2007,12 @@ async function commentOnStatement(
   page: Page,
   seeded: StatementsSeed,
   one: StatementCase,
-  blocks: readonly ArtifactBlock[]
+  blocks: readonly ArtifactBlock[],
+  focus: (page: Page, id: string) => Promise<unknown>
 ): Promise<void> {
   const statement = blockNode(seeded.specSlug, one.block);
   await expect(nodeRow(page, statement), `${one.what} draws no row`).toHaveCount(1);
-  await focusRow(page, statement);
+  await focus(page, statement);
   await page.keyboard.press("r");
   await expect(composerField(page), `r on ${one.what} put no caret in the box`).toBeFocused();
   const target = composerTarget(page);
@@ -2082,8 +2104,8 @@ async function commentOnStatement(
 // is back on the statement's row, and the box then writes on the issue again. A statement of two
 // paragraphs is anchored to the statement itself, and one whose words the spec holds twice is
 // refused, in the page's words and with no Retry, the draft and the target kept. The row after
-// this one reads the statement's author on the target line, and the one after that the Spec
-// view's half, each owed on another part.
+// this one reads the statement's author on the target line, owed on part T, and the one after
+// that the Spec view's half.
 // SLOW(>=2s): five writes from the box, each read back from the server and the outline.
 test("r on a statement writes a comment on its text", async ({ browser }) => {
   test.setTimeout(180_000);
@@ -2093,7 +2115,7 @@ test("r on a statement writes a comment on its text", async ({ browser }) => {
     const { cites, two } = statementCases(seeded);
     const blocks = await getArtifactBlocks(seeded.specArtifactId);
     for (const one of [cites, two]) {
-      await commentOnStatement(page, seeded, one, blocks);
+      await commentOnStatement(page, seeded, one, blocks, focusRow);
 
       // The box's next send is a comment on the issue, with no anchor.
       await expect(composerTarget(page), "the box still names the statement").toHaveCount(0);
@@ -2195,20 +2217,11 @@ test.skip("r on a statement writes a comment on its text, and its target line na
 });
 
 // c-statement-reply, its Spec view half (R11): `r` on a focused statement of the Spec view aims
-// the box at it as on the outline, and what is sent is a comment on the statement's text, read as
-// the outline's half reads it. Owed on part J (decision 74 of the parts: J passes the writer to
-// the view's keymap; decision 61: the check names an owed reading and the part it waits on).
-// Until J is under this part's head the Spec view draws no rows (`issue-page-switch.e2e.ts`), so
-// the reading is skipped with an annotation naming J and those decisions (decision 127) and
-// tagged `@owed`, which the check's run leaves out (decision 135). The round that brings J under
-// the head takes the skip and the tag off.
-test.skip("r on a statement in the Spec view writes a comment on its text @owed", {
-  annotation: {
-    description:
-      "Owed on part J (decisions 74 and 61): the Spec view's rows take the writer's r only once J passes the writer to the view's keymap, so this reading is skipped until then.",
-    type: "owed",
-  },
-}, async ({ browser }) => {
+// the box at it as on the outline, through the writer the view passes to the outline's keymap,
+// and what is sent is a comment on the statement's text, read as the outline's half reads it.
+// SLOW(>=2s): the spec's statements are seeded, the Spec view loads, and the comment is read back
+// from the server.
+test("r on a statement in the Spec view writes a comment on its text", async ({ browser }) => {
   await phase(browser, seedStatements, async (page, seeded) => {
     await gotoIssue(page, `/issues/${seeded.key}/spec`);
     await expectActivePreset(page, PRESET_NAMES.spec);
@@ -2220,7 +2233,8 @@ test.skip("r on a statement in the Spec view writes a comment on its text @owed"
         what: "the Spec view's statement of two paragraphs",
         words: "A comment on the statement from the Spec view.",
       },
-      await getArtifactBlocks(seeded.specArtifactId)
+      await getArtifactBlocks(seeded.specArtifactId),
+      focusSpecStatement
     );
   });
 });
@@ -2230,6 +2244,8 @@ test.skip("r on a statement in the Spec view writes a comment on its text @owed"
 // up, and keeps the 64 px `bottom` of its fixed look below 640 px, so a wide window whose foot
 // meets its bottom edge counted it, published its whole height and drew the shell's status corner
 // above the screen's top edge, which `main` never does (R10).
+// SLOW(>=2s): the seeded page loads, and its viewport is resized until its foot meets the
+// docked composer.
 test("today's docked composer lifts nothing at the foot of a short wide window", async ({
   browser,
 }) => {

@@ -26,11 +26,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// registryClockStart is where a fake clock a case hands the registry (WithClock, WithTimerClock),
-// or the role claim scan (openOnScanClock, role_claim_scan_test.go,
-// TestOpenFailsWhenTheRoleRevisionScanStalls), stands until the case moves it. The moment means
-// nothing of its own: a case states a row's age, a loop its tick and the scan its deadline against
-// that clock and never against the machine's.
+// registryClockStart is where a fake clock a case hands the registry (WithClock, WithTimerClock,
+// openOnScanClock) stands until the case moves it. The moment means nothing of its own: a case
+// states a row's age and a loop its tick against that clock and never against the machine's.
 var registryClockStart = time.Date(2026, time.November, 22, 9, 0, 0, 0, time.UTC)
 
 // A loop's done channel closes only once a pass in flight when its context ends has finished, and
