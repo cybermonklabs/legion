@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Retained expression/matrix reader regressions and real ci.yaml workflow-field behaviors
 # (concurrency, scope step refusals/admission, specialized outputs, and base/MIGRATION_BASE handoff)
-# evaluated directly through workflow_expressions.py over actual .github/workflows/ci.yaml.
+# evaluated directly through workflow_expressions.py over actual .github/workflows/ci.yaml, and
+# release.yaml's floor-gated publication conditions.
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
@@ -16,7 +17,7 @@ import yaml
 
 sys.path.insert(0, sys.argv[1])
 from workflow_expressions import (Evaluator, Refused, Skipped, Succeeded, Unknown, evaluated_env, input_enabled,
-                                  interpolate, matrix_rows, resolved_matrix, runs, truthy)
+                                  interpolate, matrix_rows, resolved_matrix, runs, text_of, truthy)
 
 SCRIPTS = Path(sys.argv[1])
 REPO = SCRIPTS.parent.parent
@@ -785,6 +786,116 @@ class BrowserProducerAdmission(unittest.TestCase):
         refs = self.context("pull-request", "references")
         self.assertNotIn("merge", self.admitted(self.document, refs))
         self.assertIn("merge", self.admitted(no_selection, refs))
+
+
+# legion's publication chain in release.yaml's publish job, in order: the step ids, then the
+# changelog step, which has no id.
+LEGION_CHAIN = ("legion_pair", "legion_download", "legion_assets", "legion_tag", "legion_attest",
+                "legion_release", "legion_notes", "legion: Write the changelog into the release body")
+LINKED = {"pi_envoy_version": "3.4.5", "pi_legion_version": "6.7.8"}
+LEGION_VERSION = "26.200.0"
+LEGION_TAG = "legion-v26.200.0"
+
+
+def publish_needs(floor):
+    """Every job publish needs, each eligible except the Dispatch floor, whose result is given."""
+    plugin = {"result": "success", "outputs": {"skip": "false", "notes": "true", "version": "1.0.0"}}
+    named = {"result": "success", "outputs": {}}
+    return {
+        "pi_envoy_build": plugin, "pi_envoy_names": named,
+        "pi_legion_build": plugin, "pi_legion_names": named,
+        "claude_envoy_build": plugin, "claude_envoy_names": {"result": "success", "outputs": {"codex_scan": "success"}},
+        "legion_build": {"result": "success",
+                         "outputs": {"skip": "false", "notes": "true", "version": LEGION_VERSION, **LINKED}},
+        "legion_names": named,
+        "legion_floor": {"result": floor, "outputs": {
+            "job": "https://github.com/cybermonklabs/legion/actions/runs/1/job/2" if floor == "success" else ""}},
+    }
+
+
+# The outputs a selected step writes, where a later condition or a job output reads one. The
+# pair step answers with the versions legion_build linked.
+SELECTED_OUTPUTS = {
+    "pair": {"ok": "true", **LINKED},
+    "legion_assets": {"tag": LEGION_TAG},
+    "legion_release": {"version": LEGION_VERSION, "tag": LEGION_TAG},
+}
+
+
+class FloorGatedPublication(unittest.TestCase):
+    """release.yaml's committed publish conditions, read as data and evaluated through the same
+    reader: only a successful Dispatch floor admits legion's publication chain. Each step's `if:`
+    is evaluated in order over the outcomes of the steps before it; no step body or action runs."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.document = yaml.safe_load(workflow_text("release.yaml"))
+
+    def publish(self, document, floor):
+        job = document["jobs"]["publish"]
+        ctx = {"github": {"event_name": "push", "ref": "refs/heads/main", "sha": OLD_SHA, "run_attempt": "1"},
+               "needs": publish_needs(floor), "steps": {}}
+        self.assertEqual(set(job["needs"]), set(ctx["needs"]))
+        self.assertTrue(runs(job, Evaluator(ctx), "publish"))
+        ran = {}
+        for step in job["steps"]:
+            name = step.get("id") or step.get("name") or step.get("uses") or step.get("run")
+            ran[name] = runs(step, Evaluator(ctx), f"publish step {name}")
+            if step.get("id"):
+                ctx["steps"][step["id"]] = ({"outcome": "success", "conclusion": "success",
+                                             "outputs": dict(SELECTED_OUTPUTS.get(step["id"], {}))}
+                                            if ran[name] else Skipped())
+        outputs = {key: text_of(interpolate(value, Evaluator(ctx))) for key, value in job["outputs"].items()}
+        return ran, outputs
+
+    def worker_image_release(self, document, publish_result, publish_outputs):
+        job = document["jobs"]["worker_image_release"]
+        ctx = {"needs": {
+            "worker_image": {"result": "success", "outputs": {"kept": "false", "image": "ghcr.io/cybermonklabs/legion-worker",
+                                                              "digest": "sha256:" + "a" * 64, "ref": "ref"}},
+            "worker_image_attest": {"result": "success", "outputs": {}},
+            "publish": {"result": publish_result, "outputs": publish_outputs},
+        }}
+        self.assertEqual(set(job["needs"]), set(ctx["needs"]))
+        return runs(job, Evaluator(ctx), "worker_image_release")
+
+    def assertOtherPublicationEligible(self, ran, outputs):
+        for step in ("pi_envoy_npm", "pi_envoy_release", "pi_legion_npm", "pi_legion_release",
+                     "claude_envoy_npm", "claude_envoy_release", "codex_envoy_handed", "pair"):
+            self.assertTrue(ran[step], step)
+        self.assertEqual(outputs["pair_ok"], "true")
+
+    def assertRefused(self, document, floor):
+        ran, outputs = self.publish(document, floor)
+        self.assertEqual({name: ran[name] for name in LEGION_CHAIN}, dict.fromkeys(LEGION_CHAIN, False))
+        self.assertEqual((outputs["version"], outputs["tag"]), ("", ""))
+        for result in ("success", "failure"):
+            self.assertFalse(self.worker_image_release(document, result, outputs), f"publish {result}")
+        self.assertOtherPublicationEligible(ran, outputs)
+
+    def test_floor_success_admits_the_legion_publication_chain(self):
+        ran, outputs = self.publish(self.document, "success")
+        self.assertEqual({name: ran[name] for name in LEGION_CHAIN}, dict.fromkeys(LEGION_CHAIN, True))
+        self.assertEqual((outputs["version"], outputs["tag"]), (LEGION_VERSION, LEGION_TAG))
+        self.assertTrue(self.worker_image_release(self.document, "success", outputs))
+        self.assertOtherPublicationEligible(ran, outputs)
+
+    def test_floor_failure_refuses_the_legion_publication_chain(self):
+        self.assertRefused(self.document, "failure")
+
+    def test_floor_cancelled_refuses_the_legion_publication_chain(self):
+        self.assertRefused(self.document, "cancelled")
+
+    def test_floor_skipped_refuses_the_legion_publication_chain(self):
+        self.assertRefused(self.document, "skipped")
+
+    def test_control_without_the_floor_requirement_a_failed_floor_publishes(self):
+        mutant = broken_workflow("release.yaml", " && needs.legion_floor.result == 'success' }}", " }}")
+        ran, outputs = self.publish(mutant, "failure")
+        self.assertEqual({name: ran[name] for name in LEGION_CHAIN}, dict.fromkeys(LEGION_CHAIN, True))
+        self.assertEqual((outputs["version"], outputs["tag"]), (LEGION_VERSION, LEGION_TAG))
+        with self.assertRaises(AssertionError):
+            self.assertRefused(mutant, "failure")
 
 
 unittest.main(argv=[sys.argv[0]], verbosity=2)
