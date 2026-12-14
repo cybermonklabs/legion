@@ -1,0 +1,76 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "advances": {
+      "items": {
+        "$ref": "#/components/schemas/IssueAdvance"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "assignee": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "changed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "claim": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/IssueClaim"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "key": {
+      "type": "string"
+    },
+    "moved_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "moved_by": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "project": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "title",
+    "project",
+    "status",
+    "assignee",
+    "claim",
+    "changed_at",
+    "advances",
+    "moved_at",
+    "moved_by"
+  ],
+  "type": "object"
+}

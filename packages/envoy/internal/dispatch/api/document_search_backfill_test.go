@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -35,8 +34,11 @@ func countRows(t *testing.T, database *store.Store, statement string, args ...an
 	return count
 }
 
-// Writes after migration keep the latest version in document_search, and search answers the
-// same as the previous statement over that data without a boot fill.
+// Writes after migration keep the latest version in document_search, and the weighted keyword
+// statement, which reads document_search for a document's words, answers the same as the previous
+// statement over that data without a boot fill. It is the statement a search at a cut and the
+// related-item check build on (searchQueryBody over searchKeywordLegsSQL); a search of the present
+// reads search_items instead.
 func TestDocumentSearchAnswersWhatMainsStatementDoesAfterWrites(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -56,16 +58,16 @@ func TestDocumentSearchAnswersWhatMainsStatementDoesAfterWrites(t *testing.T) {
 		t.Fatalf("analyze the database: %v", err)
 	}
 
+	weighted := searchQOpener(9, false) + searchQueryBody(searchKeywordLegsSQL, searchFusedSQL, "", searchSeenParam)
 	for _, word := range []string{"zebra", "plateau", "quagga"} {
 		t.Run(word, func(t *testing.T) {
-			// main's text takes the eight parameters it knew; search's own binds the bar's
-			// filters and the issues a query names by key beside them (searchQueryArguments),
-			// which this subject leaves empty.
-			arguments := []any{word, "FILL", searchDefaultLimit, firstTerm(word), headlineOptions,
-				0, contracts.SearchKindDepth, searchFusionK}
-			want := documentSearchRows(t, ctx, database, mainSearchQuery, arguments, nil)
-			got := documentSearchRows(t, ctx, database, searchQuery, searchQueryArguments(
-				searchParameters{text: word, project: "FILL", limit: searchDefaultLimit}), nil)
+			subject := searchParameters{text: word, project: "FILL", limit: searchDefaultLimit, viewer: everyProjectViewer}
+			arguments := searchQueryArguments(subject)
+			// main's text takes the eight parameters it knew, the first eight of this build's.
+			want := readStatementAnswer(t, ctx, database, mainSearchQuery, arguments[:8], nil).rows
+			// This build's page carries total_capped last (searchPageAndTailReading), which main's
+			// text predates, so the rows are compared without it.
+			got := readStatementAnswer(t, ctx, database, weighted, arguments, nil).uncapped
 			if !slices.Equal(got, want) {
 				t.Fatalf("search for %q answered\n%v\nwant main's rows\n%v", word, got, want)
 			}

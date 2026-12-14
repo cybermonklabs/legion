@@ -22,6 +22,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // loggingGh is a stand-in real gh that writes one line to log for every process `legion gh` runs
@@ -35,7 +38,7 @@ func loggingGh(t *testing.T) (stub, log string) {
 	}
 	dir := t.TempDir()
 	stub, log = filepath.Join(dir, "gh"), filepath.Join(dir, "processes.log")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >>'" + log + "'\n" +
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >>" + shellprefix.Literal(log) + "\n" +
 		strings.TrimPrefix(ghStandInPrefix(help), "#!/bin/sh\n") + "echo 'gh ran'\n"
 	if err := execfile.Write(stub, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
@@ -224,9 +227,11 @@ func TestGhHelpKeepAnswersEveryPathAsEachEditedHelp(t *testing.T) {
 
 // savedHelpPaths is every path TestGhHelpKeepAnswersEveryPathAsGhsSavedHelp reads in dir, a
 // directory of gh's saved help, as that test says, and how many of them, the first, are a file's.
+// It lists the checkout's copy of dir: under Bazel each file of the runfiles tree is a link, which
+// no saved help is.
 func savedHelpPaths(t *testing.T, dir string) (paths [][]string, files int) {
 	t.Helper()
-	entries, err := os.ReadDir(dir)
+	entries, err := os.ReadDir(testcheckout.In(t, dir))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -417,6 +422,48 @@ func TestGhHelpKeepReadsEachHelpOnce(t *testing.T) {
 		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 || !ghOwnedBy(info, os.Getuid()) {
 			t.Errorf("the copy %s is %v, %v; want a file of mode 0600 owned by %d", name, info, err, os.Getuid())
 		}
+	}
+}
+
+// With no role volume, as in a tmux pane, a call whose environment names no XDG_STATE_HOME keeps
+// the helps under the home's own state directory, `$HOME/.local/state` (xdgstate.StateHome),
+// rather than keeping none: a tmux pane inherits the operator's environment, which need name no
+// state home, and a pane that kept nothing would start gh for every help of every call. A call
+// told a relative XDG_STATE_HOME keeps them there too, since a relative value is no state home,
+// and a call that is told neither variable still keeps nothing and reads each help from gh again.
+func TestTheGhHelpCacheFallsBackToHomeLocalState(t *testing.T) {
+	t.Parallel()
+	stub, log := loggingGh(t)
+	home, none := t.TempDir(), filepath.Join(t.TempDir(), "missing")
+	env := map[string]string{"HOME": home, "GH_CONFIG_DIR": t.TempDir(), "XDG_DATA_HOME": t.TempDir()}
+
+	first := readHelps(t, stub, none, env)
+	if got := processes(t, log); !slices.Equal(got, []string{"--help", "api --help"}) {
+		t.Fatalf("the first call ran gh as %q, want both helps read", got)
+	}
+	if second := readHelps(t, stub, none, env); !slices.Equal(second, first) {
+		t.Errorf("the second call read other helps than the first")
+	}
+	if got := processes(t, log); len(got) != 0 {
+		t.Errorf("the second call ran gh as %q, want no gh process: the helps are kept", got)
+	}
+	dir := filepath.Join(home, ".local", "state", "legion-gh", "help")
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		t.Fatalf("the keep's directory %s = %v, %v; want a directory of mode 0700", dir, info, err)
+	}
+	relative := maps.Clone(env)
+	relative["XDG_STATE_HOME"] = "relative/state"
+	if keep := newGhHelpKeep(context.Background(), stub, none, relative, nil); keep.dir != dir {
+		t.Errorf("a call told the relative XDG_STATE_HOME %q keeps its helps in %q, want %s", relative["XDG_STATE_HOME"], keep.dir, dir)
+	}
+
+	homeless := map[string]string{"GH_CONFIG_DIR": env["GH_CONFIG_DIR"], "XDG_DATA_HOME": env["XDG_DATA_HOME"]}
+	readHelps(t, stub, none, homeless)
+	processes(t, log)
+	readHelps(t, stub, none, homeless)
+	if got := processes(t, log); !slices.Equal(got, []string{"--help", "api --help"}) {
+		t.Errorf("a call told no state home ran gh as %q, want both helps read again, none of them kept", got)
 	}
 }
 
@@ -726,7 +773,7 @@ func TestGhHelpKeepKeepsNothingForAMultiplexer(t *testing.T) {
 	}
 	bin := t.TempDir()
 	current, mise := filepath.Join(bin, "current"), filepath.Join(bin, "mise")
-	if err := execfile.Write(mise, []byte("#!/bin/sh\nexec \"$(cat '"+current+"')\" \"$@\"\n"), 0o700); err != nil {
+	if err := execfile.Write(mise, []byte("#!/bin/sh\nexec \"$(cat "+shellprefix.Literal(current)+")\" \"$@\"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	shim := filepath.Join(t.TempDir(), "gh")

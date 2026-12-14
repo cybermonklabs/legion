@@ -38,7 +38,7 @@ go_test(
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
     ],
     embed = [":storetest"],
-    # Its tests run the host go, with the runner's module cache.
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -49,6 +49,7 @@ go_test(
         "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/testcheckout",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

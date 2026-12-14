@@ -1,0 +1,4 @@
+place decl DocumentCreditsSQL sites=1 writes=
+place decl LeavesQuery sites=1 writes=
+place decl PrimaryDocumentAuthorsQuery sites=1 writes=
+place decl RecipientsQuery sites=1 writes=

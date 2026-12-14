@@ -6,6 +6,7 @@
 # testdata/citations/repo) are therefore read: their files are source files of the package that
 # holds them, and the gazelle:exclude directives of //:BUILD.bazel keep Gazelle from writing Go
 # rules for them.
+# .github/scripts/ci-bazel-jobs.test.sh's ignored-directories-untracked case holds this.
 ignore_directories([
     # Version control: no package lives there, and a walk of //... would read every object.
     ".git",

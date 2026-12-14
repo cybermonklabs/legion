@@ -7,7 +7,6 @@ import (
 	"go/version"
 	"io"
 	"maps"
-	"os"
 	"path"
 	"regexp"
 	"slices"
@@ -39,8 +38,10 @@ func migrationsAddedTo(base, head []pgmigrate.Migration) []pgmigrate.Migration {
 }
 
 type addedMigrations struct {
-	paths, tags, admitted []string
-	refusals              []error
+	// passed are the judged files the check passed, and admitted the files of a pull request opened
+	// before the lint, which it runs and does not judge.
+	passed, tags, admitted []string
+	refusals               []error
 	// records are the refusals of the head's records and owner files against the database the added
 	// files left (checkRecords).
 	records []error
@@ -107,7 +108,7 @@ func checkAddedMigrations(ctx context.Context, dir string, baseSet, migrations [
 		case f.admitted:
 			result.admitted = append(result.admitted, f.path)
 		default:
-			result.paths = append(result.paths, f.path)
+			result.passed = append(result.passed, f.path)
 		}
 		result.tags = append(result.tags, f.tags...)
 	}
@@ -335,7 +336,7 @@ func (r *scratchRun) runAdmitted(ctx context.Context, migration pgmigrate.Migrat
 
 func (a addedMigrations) report(out io.Writer, pr uint) {
 	for _, file := range a.admitted {
-		fmt.Fprintf(out, "edited-migrations: PR #%d admits %s without an owner line or Squawk\n", pr, file)
+		fmt.Fprintf(out, "edited-migrations: PR #%d admits %s without an owner line\n", pr, file)
 	}
 	for _, err := range a.refusals {
 		fmt.Fprintf(out, "edited-migrations: %v\n", err)
@@ -345,21 +346,10 @@ func (a addedMigrations) report(out io.Writer, pr uint) {
 	}
 }
 
-func (a addedMigrations) write(addedFile string, printTags bool, stdout io.Writer) error {
-	if addedFile != "" {
-		var text string
-		if len(a.paths) > 0 {
-			text = strings.Join(a.paths, "\n") + "\n"
-		}
-		if err := os.WriteFile(addedFile, []byte(text), 0o644); err != nil {
-			return fmt.Errorf("write added migration paths: %w", err)
-		}
-	}
-	if printTags {
-		for _, tag := range a.tags {
-			if _, err := fmt.Fprintln(stdout, tag); err != nil {
-				return fmt.Errorf("write contract tags: %w", err)
-			}
+func (a addedMigrations) printTags(stdout io.Writer) error {
+	for _, tag := range a.tags {
+		if _, err := fmt.Fprintln(stdout, tag); err != nil {
+			return fmt.Errorf("write contract tags: %w", err)
 		}
 	}
 	return nil
@@ -403,7 +393,7 @@ func readContracts(sql string) ([]string, error) {
 			previousContractLine = line
 			continue
 		}
-		// Squawk v2.74.0 trims a trailing comment and accepts both SQL comment forms.
+		// Squawk trims a trailing comment and accepts both SQL comment forms.
 		body, _, _ = strings.Cut(body, "--")
 		switch {
 		case strings.HasPrefix(body, "squawk-ignore-file"):

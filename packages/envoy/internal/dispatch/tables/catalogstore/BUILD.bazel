@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "catalogstore",
+    srcs = [
+        "body.go",
+        "catalog.go",
+        "connect.go",
+        "objects.go",
+        "ownership.go",
+        "plpgsql.go",
+        "schema.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/tables/catalogstore",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/tables",
+        "//packages/envoy/internal/dispatch/tables/sqltree",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
+        "@com_github_wasilibs_go_pgquery//:go-pgquery",
+        "@org_golang_google_protobuf//reflect/protoreflect",
+    ],
+)

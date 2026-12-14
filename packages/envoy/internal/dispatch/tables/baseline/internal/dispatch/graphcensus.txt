@@ -56,7 +56,7 @@ place decl askFollowerBatchRead sites=1 writes=
 place decl askFollowerRowsRead sites=1 writes=
 place decl askRowsLock sites=1 writes=
 place decl backfillIndexesNotUsable sites=1 writes=
-place decl backfillMarkHeldQuery sites=1 writes=
+place decl backlogSchemaQuery sites=1 writes=
 place decl owedFrameRunsRead sites=1 writes=
 place decl owedRunsRead sites=1 writes=
 place decl priorityMemberFieldsDifferingQuery sites=1 writes=

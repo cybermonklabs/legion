@@ -1,19 +1,5 @@
 package textcheck
 
-//ci:reads packages/envoy/internal/cipher/api/routes_table.go keySetRoutePaths parses it with go/parser (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-//ci:reads packages/**/*.go !**/*_test.go !packages/**/testdata/** !packages/**/node_modules/** scanPackages walks ../../../../packages, the directories it passes over aside, and parses each .go file but the test files (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-//ci:reads packages/**/*.ts !**/*.test.ts !packages/**/__tests__/** !packages/**/node_modules/** scanPackages reads each .ts file of that walk but the test files (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-//ci:reads packages/**/*.tsx !**/*.test.tsx !packages/**/__tests__/** !packages/**/node_modules/** scanPackages reads each .tsx file of that walk but the test files (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-//ci:reads packages/envoy/internal/cipherclient/*_test.go goTestNames parses the test files of each package the tables name a Go test in (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-//ci:reads packages/daemon/internal/cipher/*_test.go goTestNames parses the test files of each package the tables name a Go test in (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-//ci:reads packages/envoy/cmd/cipher/*_test.go goTestNames parses the test files of each package the tables name a Go test in (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-//ci:reads packages/envoy/internal/ciphertoken/*_test.go goTestNames parses the test files of each package the tables name a Go test in (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-//ci:reads packages/envoy/internal/dispatch/cipher/*_test.go goTestNames parses the test files of each package the tables name a Go test in (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-//ci:reads packages/envoy/internal/dispatch/api/*_test.go goTestNames parses the test files of each package the tables name a Go test in (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-//ci:reads packages/envoy/cmd/listener/*_test.go goTestNames parses the test files of each package the tables name a Go test in (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-//ci:reads packages/envoy/internal/holdrecord/*_test.go goTestNames parses the test files of each package the tables name a Go test in (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-//ci:reads packages/cipher-client/src/__tests__/*.test.ts typeScriptText reads each TypeScript test file the tables name a test in (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-
 import (
 	"go/ast"
 	"go/parser"

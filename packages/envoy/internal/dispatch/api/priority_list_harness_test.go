@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The harness the listing's tests share: the request that reads back the listing statement it
@@ -27,8 +28,9 @@ import (
 // TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart.
 
 // listingStatements are the present listing texts: each API version's four walking shapes
-// and four resolved shapes (listingTextsV1, listingTextsV2).
-var listingStatements = slices.Concat(listingTextsV1.statements(), listingTextsV2.statements())
+// and four resolved shapes (listingTextsV1, listingTextsV2), and the three of a listing of one
+// priority's issues (priorityPageTexts): the complete listing and its two page starts.
+var listingStatements = slices.Concat(listingTextsV1.statements(), listingTextsV2.statements(), priorityPageTexts.statements())
 
 // statements lists the four shapes of each source.
 func (texts listingTexts) statements() []string {
@@ -37,6 +39,22 @@ func (texts listingTexts) statements() []string {
 		all = append(all, shapes.unpaged, shapes.pinned, shapes.paged, shapes.pinnedPaged)
 	}
 	return all
+}
+
+// statements are sources' three texts: the complete listing and its two page starts.
+func (sources priorityPageSources) statements() []string {
+	return []string{sources.resolved.unpaged, sources.resolved.atOffset, sources.resolved.after}
+}
+
+// isPriorityListingText answers whether statement is one of the indexed single-priority listing
+// texts (priorityPageTexts), complete or paged, which scanPriorityPage reads.
+func isPriorityListingText(statement string) bool {
+	return slices.Contains(priorityPageTexts.statements(), statement)
+}
+
+// isPriorityPageText answers whether statement is an offset or cursor page of one priority.
+func isPriorityPageText(statement string) bool {
+	return statement == priorityPageTexts.resolved.atOffset || statement == priorityPageTexts.resolved.after
 }
 
 // listingRequest makes one GET of target as alice on a context trace counts, holds it to 200 OK,
@@ -60,6 +78,32 @@ func listingRequest(t *testing.T, handler http.Handler, trace *speedTrace, targe
 	return response, listings[0]
 }
 
+// newGeneralListingServer keeps every request on the general listing statement.
+func newGeneralListingServer(t *testing.T, database *store.Store) (http.Handler, *speedTrace) {
+	t.Helper()
+	trace := &speedTrace{}
+	handler, _, _, general := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
+	general.priorityPageOff = true
+	return handler, trace
+}
+
+// archivePriorityMembers gives three members a status outside the lifecycle.
+func archivePriorityMembers(t *testing.T, database *store.Store, priority string, openOnly bool) {
+	t.Helper()
+	open := ""
+	failure := "move three of %s's members outside the lifecycle: %d rows (%v)"
+	if openOnly {
+		open = " and m.closed_at is null"
+		failure = "move three open members of %s outside the lifecycle: %d rows (%v)"
+	}
+	if tag, err := database.Pool.Exec(context.Background(), `
+		update issues set status = 'archived'
+		where key in (select m.issue_key from priority_members m
+			where m.priority_id = $1`+open+` order by m.issue_key limit 3)`, priority); err != nil || tag.RowsAffected() != 3 {
+		t.Fatalf(failure, priority, tag.RowsAffected(), err)
+	}
+}
+
 // planCacheStore opens a pool of at most connections on database whose every connection runs
 // under plan_cache_mode = mode with JIT off, as production's Cloud SQL runs, closed when t ends.
 func planCacheStore(t *testing.T, database *store.Store, mode string, connections int32) *store.Store {
@@ -73,7 +117,7 @@ func planCacheStore(t *testing.T, database *store.Store, mode string, connection
 		t.Fatalf("open a pool under plan_cache_mode = %s: %v", mode, err)
 	}
 	planned := &store.Store{Pool: store.NewPool(opened)}
-	t.Cleanup(planned.Pool.Close)
+	testcleanup.Add(t, planned.Pool.Close)
 	return planned
 }
 

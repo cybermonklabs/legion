@@ -1,0 +1,11 @@
+{
+  "event_id": "dispatch-68",
+  "source": "dispatch",
+  "source_event_id": "68",
+  "topic": "notifications.dispatch.issue.ACME-14.artifact.approved",
+  "dedupe_key": "dispatch-68",
+  "issued_at": 1796124077639,
+  "payload_summary": "ACME-14 artifact approved",
+  "payload": "{\"id\":68,\"issue_key\":\"ACME-14\",\"artifact_id\":null,\"project\":\"ACME\",\"seq\":5,\"type\":\"artifact.approved\",\"actor\":{\"kind\":\"user\",\"id\":\"smoke\",\"proven\":true},\"notify\":true,\"created_at\":\"2026-12-01T11:21:17.639056Z\",\"payload\":{\"actor\":{\"id\":\"smoke\",\"kind\":\"user\",\"proven\":true},\"artifact_id\":\"50f1a99f-0932-43bb-994f-f0fe7f39721e\",\"ask_id\":null,\"carries_version\":1,\"content_sha256\":\"d683053c5afe69e1a88298966b00b38018268bcf07398359d39ee60b07ff175f\",\"content_sha256_source\":\"insert\",\"kind\":\"person\",\"name\":\"spec.md\",\"reason\":\"Carried forward from the approval of version 1: the server-owned attributes of its ask blocks, which hold no answer, were the whole change since it.\",\"version\":2},\"quiet\":false}",
+  "trace_id": "dispatch-68"
+}

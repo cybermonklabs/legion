@@ -22,8 +22,8 @@ go_test(
 
 # The airlock model's comparison rows over the Lean model's binary, which AIRLOCK_MODEL names;
 # without it they skip, as proxyrules_test's run of them does. They hold the model's build in their
-# data, so a change to the Lean sources reaches them. Job formal-models runs them through the models
-# command (`models run airlock`), not through bazel test.
+# data, so a change to the Lean sources reaches them. They are targets of formal-models' unit, whose
+# job runs them through the models command (`models run airlock`), not through bazel test.
 # keep
 go_test_part(
     name = "proxyrules_airlock_test",
@@ -40,8 +40,8 @@ go_test_part(
     data = glob(["testdata/**"]) + [":airlock_model"],
 )
 
-# The airlock model's 120 s fuzz of the model, which job formal-models runs through the models
-# command, as it does the rows above. go test names the fuzz cache itself; a test binary needs
+# The airlock model's 120 s fuzz of the model, a target of formal-models' unit as the rows above
+# are. go test names the fuzz cache itself; a test binary needs
 # -test.fuzzcachedir, here under the sandbox's own /tmp.
 # keep
 go_test_part(
@@ -66,8 +66,8 @@ go_test_part(
 # sandbox, with the elan and the toolchain install-elan put on PATH (lake downloads the toolchain
 # lean-toolchain names when the cache missed it), and leaves the binary in lean/.lake, which
 # REPO.bazel keeps out of this package. Its data are the Lean project: the sources, lakefile.toml,
-# lean-toolchain, and Axioms.lean. Job formal-models builds the model and prints its theorems'
-# axioms through the models command (`models run airlock`).
+# lean-toolchain, and Axioms.lean. It is a target of formal-models' unit, whose job builds the model
+# and prints its theorems' axioms through the models command (`models run airlock`).
 # keep
 step_test(
     name = "airlock_model",
@@ -89,7 +89,8 @@ step_test(
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list.
+# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
+# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
 # keep
 filegroup(
     name = "tree",

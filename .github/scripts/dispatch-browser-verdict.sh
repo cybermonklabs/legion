@@ -5,8 +5,8 @@
 #
 # Who runs it, and what it takes:
 #
-#   .github/scripts/dispatch-browser-verdict.sh <binaries> <dashboard> <shard> <alone>
-#       <multiprocess> <visual>
+#   .github/scripts/dispatch-browser-verdict.sh [--no-reading-three] <binaries> <dashboard>
+#       <shard> <alone> <multiprocess> <visual>
 #
 # The six are the results of six of the eight jobs the merge job needs, in that order:
 # `${{ needs.binaries.result }}`, `${{ needs.dashboard.result }}`, `${{ needs.shard.result }}`,
@@ -27,8 +27,7 @@
 #
 # They are arguments rather than keys of the step's `env:`, for the reason
 # .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
-# gives: a step `env:` key outside ci_filter_coverage.py's ENV_ALLOWED drops that job out of
-# check-ci-filters.sh's reduction of what a go command compiles.
+# gives.
 #
 # It reads $RUNNER_TEMP/report.json, the report the merge step wrote, for the failed rows of the
 # run. The third of the job's failures, a leg that owed a blob report and uploaded none, is
@@ -37,19 +36,23 @@
 #
 # Run from anywhere, with $RUNNER_TEMP set:
 #   .github/scripts/dispatch-browser-verdict.sh success success success skipped skipped success
-# CI runs it in dispatch-browser.yaml's merge job, at the step "Fail when a leg failed or the
-# merged report holds a failed row".
+# CI runs it in dispatch-browser.yaml's merge job (and, with --no-reading-three, its
+# merge-references job, which runs no reading three).
 set -euo pipefail
 
 usage() {
   echo "::error::dispatch-browser-verdict.sh takes the results of the six jobs it reports on:" \
-    ".github/scripts/dispatch-browser-verdict.sh <binaries> <dashboard> <shard> <alone>" \
-    "<multiprocess> <visual>. It was given: $*"
+    ".github/scripts/dispatch-browser-verdict.sh [--no-reading-three] <binaries> <dashboard>" \
+    "<shard> <alone> <multiprocess> <visual>. It was given: $*"
   exit 1
 }
 
+reading_three=true
+if [ "${1:-}" = "--no-reading-three" ]; then
+  reading_three=false
+  shift
+fi
 [ "$#" -eq 6 ] || usage "$@"
-
 failed=0
 case "$2" in
   success) ;;
@@ -74,8 +77,12 @@ report="$RUNNER_TEMP/report.json"
 if [ -f "$report" ]; then
   unexpected=$(jq '.stats.unexpected' "$report")
   if [ "$unexpected" -gt 0 ]; then
-    echo "::error::the merged report holds $unexpected failed rows;" \
-      "reading three above says which legs they came from"
+    if [ "$reading_three" = true ]; then
+      echo "::error::the merged report holds $unexpected failed rows;" \
+        "reading three above says which legs they came from"
+    else
+      echo "::error::the merged report holds $unexpected failed rows"
+    fi
     failed=1
   fi
 fi

@@ -1,9 +1,5 @@
 package main
 
-//ci:reads packages/envoy/internal/dispatch/embedqueue/testdata/main_coverage_query.sql readCoverageOracles reads it for TestTheServerReadsCoverageCountsBeforeItsFirstRecountEnds
-//ci:reads packages/envoy/internal/dispatch/embedqueue/testdata/main_route_coverage_statement.sql readCoverageOracles reads it for TestTheServerReadsCoverageCountsBeforeItsFirstRecountEnds
-//ci:reads packages/envoy/internal/dispatch/embedqueue/testdata/main_route_coverage_settings.sql readCoverageOracles reads it for TestTheServerReadsCoverageCountsBeforeItsFirstRecountEnds
-
 import (
 	"context"
 	"encoding/json"

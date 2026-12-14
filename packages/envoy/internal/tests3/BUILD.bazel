@@ -20,11 +20,6 @@ go_test(
     srcs = [
         "one_collection_test.go",
         "request_test.go",
-        "storesteps_test.go",
-    ],
-    data = [
-        "//:.github/workflows/dispatch-browser.yaml",  # keep
-        "//.github/scripts:dispatch-browser-wait-for-store.sh",  # keep
     ],
     embed = [":tests3"],
     # Its tests start SeaweedFS containers through testcontainers.
@@ -32,8 +27,18 @@ go_test(
         "no-sandbox",
         "requires-network",
     ],  # keep
-    deps = [
-        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
-        "@in_gopkg_yaml_v3//:yaml_v3",
+    deps = ["@com_github_testcontainers_testcontainers_go//:testcontainers-go"],
+)
+
+# Files the step targets of //.github/ci/jobs read: the file store's check the browser legs' steps
+# run, and the image pin the pull step reads.
+# keep
+exports_files(
+    [
+        "one-collection.sh",
+        "seaweedfs.go",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
     ],
 )

@@ -6,6 +6,7 @@ as_of: refused-under-cut
 triggers: []
 functions: []
 written_by:
+  - artifact_deletions_question_revisions
   - artifact_versions_question_revisions
   - artifacts_question_revisions
   - asks_question_revisions

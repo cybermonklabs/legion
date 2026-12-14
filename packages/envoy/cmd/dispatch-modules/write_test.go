@@ -1,8 +1,5 @@
 package main
 
-//ci:reads .dispatch/architecture/** TestNoRuleIsWrittenWithoutAFile builds write's model from the real module notes.
-//ci:reads packages/envoy/** TestNoRuleIsWrittenWithoutAFile walks packages/envoy through tables.TreePackages and tables.LintPackages, and reads packages/envoy/go.mod and cmd/dispatch-modules/baseline.txt; TestWriteKeepsEveryLineOutsideItsMarkers copies packages/envoy/.golangci-boundaries.yml into its fixture.
-
 import (
 	"fmt"
 	"maps"
@@ -13,10 +10,16 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// realEnvoy is packages/envoy of this checkout, from the test's package directory.
-const realEnvoy = "../.."
+// realEnvoy is packages/envoy of this checkout, the checkout's own directory (testcheckout): under
+// Bazel the runfiles tree holds only the files the target declares, each a link, and the notes'
+// reader refuses a link.
+func realEnvoy(t testing.TB) string {
+	t.Helper()
+	return testcheckout.In(t, "../..")
+}
 
 func TestTwoOwnersInOnePackage(t *testing.T) {
 	t.Parallel()
@@ -406,7 +409,7 @@ func TestNoRuleIsWrittenWithoutAFile(t *testing.T) {
 
 	t.Run("the real notes", func(t *testing.T) {
 		t.Parallel()
-		repo, err := findRepository(realEnvoy)
+		repo, err := findRepository(realEnvoy(t))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -461,7 +464,7 @@ func TestNoRuleIsWrittenWithoutAFile(t *testing.T) {
 
 func TestWriteKeepsEveryLineOutsideItsMarkers(t *testing.T) {
 	t.Parallel()
-	real, err := os.ReadFile(filepath.Join(realEnvoy, lintFile))
+	real, err := os.ReadFile(filepath.Join(realEnvoy(t), lintFile))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -18,5 +18,6 @@ functions:
   - pull_request_heads_unread_write
   - pull_request_texts_keys
 sequences:
+  - merge_window_judgements
   - merge_window_queue_requests
   - pull_request_link_read_generations

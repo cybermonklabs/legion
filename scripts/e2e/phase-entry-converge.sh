@@ -7,18 +7,20 @@
 # role over the daemon's own worker stream as `legion worker-shim` does. Each check prints
 # `== <name>`, what it observed and `ok <name>`; the first that fails ends the run non-zero,
 # naming it:
-#   - run one, in three checks: the boot's relaunch of the implementer spends the burst, so the
-#     daemon's wake pacing has not let the tester's launch run and that role's start waits for it,
-#     its claim queued entry 1's task; the pace then lets the launch run while the implementer is
-#     still in the turn its completion was made from, so the tester comes up holding that task
-#     unsent, since the daemon sends no role a task that adopts the issue's working copy while
-#     another role of the issue is in a turn; the issue's phase changes twice while the claim
-#     holds it — the tester asks for the work back with its own backward move, from a turn of its
-#     own, and the implementer, still in its turn, pushes a second head and completes there — which
-#     raises the tester's phases row to entry 2 and writes that entry's own task; once both turns
-#     end the tester is sent the task it held, the completion it reports for that work is refused
-#     409 HANDOFF_STALE_ENTRY naming both entries and recording nothing, and the entry the phase is
-#     on then reaches the same connection as a task of its own, whose completion the daemon takes;
+#   - run one has three checks. The boot's implementer relaunch spends the wake burst. The
+#     implementer takes and confirms its initial task over the worker stream before completing,
+#     and keeps that task's turn open. The tester's start waits for its paced launch with entry
+#     1's task queued, and the launch runs while the implementer's task turn keeps it unsent.
+#     The tester starts its own turn and moves back to implementing. The driver matches the
+#     pending task to the raised entry and generation. It waits for that start row to be consumed
+#     before taking the issue-lane advisory transaction lock. Under that lock, the
+#     implementer's second push and completion create testing entry 2. The tester still holds
+#     entry 1's task unconfirmed and undelivered, with ServingGeneration=0, phaseEntry=2 and
+#     givenEntry=1. Its old-head completion is attributed to that held task and refused
+#     409 HANDOFF_STALE_ENTRY, naming both entries and recording no verdict or handoff. Both turns
+#     end under the lock, and both obsolete tasks must retire unsent before the lock is released.
+#     Entry 2's task then reaches the same tester connection and its completion is accepted.
+#     The driver rejects the obsolete delivery ID. It never requires delivery of obsolete work.
 #   - run two: the driver holds the advisory lock a lane takes before it claims a lifecycle row,
 #     drives the reviewer's own backward move to implementing, which writes the implementer's next
 #     start row, and deletes that row before any lane has run it; with no fact of the project

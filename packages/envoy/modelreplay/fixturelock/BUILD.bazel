@@ -18,3 +18,15 @@ go_test(
         "//packages/envoy/modelreplay",
     ],
 )
+
+# The all_files of every package under this directory, for the tests that read the whole tree:
+# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
+# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# keep
+filegroup(
+    name = "tree",
+    srcs = [
+        ":all_files",
+    ],
+    visibility = ["//visibility:public"],
+)

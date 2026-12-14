@@ -85,7 +85,7 @@ func TestACommentAskedForAuthorIsRefusedNamingItsKind(t *testing.T) {
 		{"project", map[string]any{"body": "For everyone, said so.", "visibility": "project"}},
 	} {
 		created := createThreadComment(t, handler, issue.Key, written.body, "alice")
-		node, found, err := graphstore.ReadNode(context.Background(), database.Pool, graphstore.KindComment, created.ID)
+		node, found, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, graphstore.KindComment, created.ID)
 		if err != nil || !found || node.Visibility != graphstore.VisibilityProject {
 			t.Errorf("the comment written with %s reads %+v (found %t, %v), want it project-visible", written.name, node, found, err)
 		}
@@ -150,7 +150,7 @@ func TestAPersonPageAnswersOnlyWhereThePersonHoldsANodeTheReaderMaySee(t *testin
 	if nobody.Code != http.StatusNotFound {
 		t.Fatalf("a login nobody holds answers %d %s, want 404, so the comparison proves nothing", nobody.Code, nobody.Body.String())
 	}
-	if _, found, err := graphstore.ReadNode(context.Background(), database.Pool, graphstore.KindPerson, "carol"); err != nil || !found {
+	if _, found, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, graphstore.KindPerson, "carol"); err != nil || !found {
 		t.Fatalf("the store holds no person node of carol (%v), so her page would be a 404 for that alone and the comparison would prove nothing", err)
 	}
 	hidden := page("carol", "bob")
@@ -227,7 +227,7 @@ func writeAuthorOnlyLens(t *testing.T, database *store.Store, issue string, auth
 	writeReasoningAs(t, database, issue, author, reasoningNode{
 		kind: graphstore.KindLens, id: id, visibility: graphstore.VisibilityAuthor,
 		parentKind: graphstore.KindIssue, parentID: issue,
-		attributes: map[string]any{graphstore.AttributeVerdict: verdict},
+		attributes: graphstore.LensAttributes{Verdict: verdict},
 		tuples: []graphstore.Tuple{{FromKind: graphstore.KindLens, FromID: id, Kind: graphstore.TupleHasKind,
 			ToKind: graphstore.KindLensKind, ToID: "trade-off"}},
 	})

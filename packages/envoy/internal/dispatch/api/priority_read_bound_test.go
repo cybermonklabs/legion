@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -21,9 +21,9 @@ import (
 // them, which the bound of 200 ms is on. The bound is a time, which the race detector stretches,
 // so this file is out of the race build, and envoy-go-race-impossible's step "Test what the race
 // build cannot run at all or at full size" runs it, on the Postgres its step "Start a Postgres
-// that preloads pg_stat_statements" starts (ci_job_reads.py derives the test step's -run list from
-// this tag). The test holds no time: c-both-forms' step holds the bound, on the median of three
-// build Jobs' readings.
+// that preloads pg_stat_statements" starts (go_name_lists.py holds that a plain unit runs it).
+// The test holds no time: c-both-forms' step holds the bound, on the median of three build Jobs'
+// readings.
 const (
 	prioritiesReadReads    = 200
 	prioritiesReadQuantile = 0.9
@@ -63,10 +63,9 @@ const (
 // events_issue_key_seq_key in the read's plans (prioritiesStatementPlan.eventProbes). fields and
 // pair say where the form's statement takes its member issues' fields and their newest-event pair
 // from, priority_members or issues, as a write of them onto priority_members alone shows
-// (prioritiesReadSources). The projections match their sources, so this is the steady
-// state. The test fails where a form sends other than 2 statements in 2 round trips, where it
-// probes an event, and where it takes a member issue's fields or its pair from anything but
-// priority_members.
+// (prioritiesReadSources). This is the steady state: the test fails where a form sends other than
+// 2 statements in 2 round trips, where it probes an event, and where it takes a member issue's
+// fields or its pair from anything but priority_members.
 //
 // Last, it holds each form's own statement to the two plans reading alike, the rule this read is
 // held under wherever its plans are read (planBuffersRatio), which this test holds for the
@@ -137,7 +136,7 @@ func measurePrioritiesRead(t *testing.T, corpus readCorpus, served prioritiesRea
 	target := form.target(nil)
 	described := form.called + " under " + served.plan.called
 	answer, statements, roundTrips := served.warm(t, target)
-	if faults := readCorpusAnswerFaults(decodeBody[model.Priorities](t, answer), form.summary); len(faults) > 0 {
+	if faults := readCorpusAnswerFaults(decodeBody[displaymodel.Priorities](t, answer), form.summary); len(faults) > 0 {
 		t.Fatalf("%s answers what the corpus was not built to answer, so its time would show nothing: %v", described, faults)
 	}
 
@@ -295,9 +294,10 @@ func (s prioritiesReadSourced) hold(t *testing.T, described string) {
 // it reads target, writes the value otherwise onto every row of priority_members of one member
 // issue and nowhere else, reads target again, writes the issue's own values back onto those rows,
 // and reads target a third time. A statement that takes the value from priority_members answers
-// otherwise after the write. A read that takes it from issues, as main's text does, answers
-// the same. The third read must answer as the first, or another value moved and the test stops.
-// The member issue is the first by key, of the live priorities' rows, that the probes move: for the
+// otherwise after the write, and one that takes it from issues, as main's text does
+// (priorityReadIssuesQuery, prioritySummaryIssuesQuery), answers the same. The third read must
+// answer as the first, or a value moved that the probe did not write, and the test stops. The
+// member issue is the first by key, of the live priorities' rows, that the probes move: for the
 // full read an open issue out of todo whose pair names its last_seq, for the summary an open issue
 // in backlog or icebox that states a live priority and inherits none. The probes run after the
 // form's readings and plans, and vacuum priority_members after them, so the readings after them

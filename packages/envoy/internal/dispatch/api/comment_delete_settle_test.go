@@ -147,7 +147,7 @@ func latencySpec() string {
 // build Job without -race; on 2026-11-21 15:02Z, that this is a measurement and not a CI
 // assertion, since a wall-clock bound on a shared runner is a test defect (the class
 // dispatch://INFRA-3904 removes). Nothing here asserts a time, and no CI step runs it: none passes
-// -bench, and .github/scripts/go-test-step-expansion.py refuses a step that would (:732-734).
+// -bench.
 // Run it from packages/envoy against the Postgres DISPATCH_TEST_DATABASE_URL names (storetest.Open
 // skips without it):
 //

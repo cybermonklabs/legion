@@ -1,5 +1,6 @@
 owner: graph
 functions:
+  - artifact_deletions_question_revisions
   - artifact_versions_question_revisions
   - artifacts_question_revisions
   - asks_question_revisions
@@ -17,6 +18,7 @@ functions:
   - issues_priority_members_delete
   - issues_priority_members_fields
   - issues_priority_members_pair
+  - issues_priority_members_rank
   - issues_priority_members_recompute
   - item_blocks_owe
   - moved_to_reach
@@ -48,6 +50,7 @@ functions:
   - refs_grammar_owe
   - refs_grammar_owe_ask_scope
   - refs_grammar_owe_version
+  - refs_result_forms_relay
   - refs_store_forms_relay
 views:
   - graph_edges

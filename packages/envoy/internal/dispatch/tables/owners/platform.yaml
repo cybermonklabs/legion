@@ -7,3 +7,4 @@ functions:
   - owner_lock_fleet_read
   - owner_lock_legacy_arrival
   - owner_lock_legacy_registration
+  - request_keys_wire_answer

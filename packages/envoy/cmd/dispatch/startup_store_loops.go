@@ -38,8 +38,16 @@ func (startup *startupState) startStoreLoops() {
 		},
 	}).Run(store.WithTransactionTracking(ctx))
 	// The worker drains the search items queue in every process. Each batch takes the
-	// transaction lock before reading, so workers write one batch at a time.
+	// transaction lock before reading, so workers write one batch at a time. A search of the
+	// present reads search_items through its bm25 and GIN indexes (api/search_bm25.go), reading
+	// around any of those indexes still being built (api's searchIndexesMissing, and the build
+	// below).
 	go api.RunSearchItemsWorker(ctx, database)
+	// The search indexes, where the boot did not build them before serving
+	// (buildSearchIndexesAtBoot): the task takes no lease, since the build's own advisory key keeps
+	// a second process from building beside it, and it tries again every minute until every index
+	// is built, by this process or another, and then stops.
+	startup.startSearchIndexBuild()
 	// A settlement a shutdown cut short, here or in the task this one replaces, runs without
 	// anyone opening its document. One process per period arms them (docs.RunSettlementResumption).
 	go documentService.RunSettlementResumption(ctx, settlementResumptionLeases)
@@ -96,11 +104,11 @@ func (startup *startupState) startStoreLoops() {
 	// predates an issue's tab addresses and a document's dashboard URLs indexed without them
 	// (refs_forms_owed), each one the release before settled that reads an issue's Decisions
 	// page as no more than its document (refs_decisions_forms_owed, and refs_decisions_forms_seed_owed
-	// for the text stored before it), and each one the release before indexed without the
-	// reference forms of this release's node kinds (refs_store_forms_owed). A loop of its own under a
-	// lease of its own, on the block index's interval: a period a process of the previous release
-	// served under the block index's lease would otherwise drain none of it, and a document's row
-	// is settled only by this build's own index of the document.
+	// for the text stored before it), and each one an older build indexed without the
+	// reference forms of the store's node kinds (refs_store_forms_owed) or of a check result
+	// (refs_result_forms_owed). A loop of its own under a lease of its own, on the block index's
+	// interval: a period a process of the previous release served under the block index's lease
+	// would otherwise drain none of it, and a document's row is settled only by this build's own index.
 	go documentService.RunRefsFormsReconciliation(ctx, refsFormsLeases)
 	// The decisions step's tick, for as long as the process runs: the backfill while a row the
 	// release before wrote stands unmarked, the catch-up of what a process of another build

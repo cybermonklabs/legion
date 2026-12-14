@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -308,11 +309,13 @@ func asOfCostTargetsAt(t *testing.T, database *store.Store, cut asof.Cut) asOfCo
 // copy into public.events (testdata/asof_corpus_derive.test.sql), and vacuums them. A later run
 // refuses a copy whose issue_sessions holds no pair or whose issue_sessions_fill holds the fill's
 // progress row, as a copy that a build before 20261204124950 derived does (reusedAsOfCorpusRefusal).
-// Each run then fills the keyword table to the copy's newest event (textversions.FillToHorizon),
-// which the first run does from the start of the log. What a copy derived from the event log
-// cannot give, the output says: no event holds a document's text, so each document version is
-// empty, and no event holds an embedding, so a search with meaning is not timed. A database that
-// holds no corpus.events, such as a restored dump, is read as it stands, with no such notes.
+// It then fills search_items, which the present searches read (fillAsOfSearchItems). Each run then
+// fills the keyword table to the copy's newest event (textversions.FillToHorizon), which the first
+// run does from the start of the log. What a copy derived from the event log cannot give, the
+// output says: no event holds a document's text, so each document version is empty, and no event
+// holds an embedding, so a search with meaning is not timed. A database that holds no
+// corpus.events, such as a restored dump, is read as it stands, with no such notes, its
+// search_items filled where it holds none (fillAsOfSearchItems).
 func TestAsOfCostOnACorpusCopy(t *testing.T) {
 	// Not parallel: it times reads with a wall clock and holds each run to its bound (asOfCostBound,
 	// or a search's present median and asOfCostSearchMargin: a run over it is the last), and the
@@ -329,7 +332,7 @@ func TestAsOfCostOnACorpusCopy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the corpus copy: %v", err)
 	}
-	t.Cleanup(database.Pool.Close)
+	testcleanup.Add(t, database.Pool.Close)
 	database = storetest.Reopened(t, database, asOfJITOff)
 	if !asOfCorpusHoldsTheCopy(t, database) {
 		t.Skip("the database " + asOfCorpusURLEnv + " names holds no copy of the event log: corpus.events and public.events " +
@@ -341,6 +344,7 @@ func TestAsOfCostOnACorpusCopy(t *testing.T) {
 	}
 	t.Logf("migrated the copy in %v", time.Since(started).Round(time.Millisecond))
 	derived, _ := deriveAsOfCorpus(t, database)
+	t.Logf("search_items: %s", strings.Join(fillAsOfSearchItems(t, database).steps, "; "))
 
 	var newest time.Time
 	if err := database.Pool.QueryRow(ctx, `select max(created_at) from public.events`).Scan(&newest); err != nil {
@@ -538,6 +542,77 @@ func reusedAsOfCorpusRefusal(t testing.TB, database *store.Store) string {
 		name, pairs.stored, pairs.owed)
 }
 
+// asOfSearchItemsPrepared is what fillAsOfSearchItems did: whether it filled the table, the search
+// indexes it built, and each step it took with its time.
+type asOfSearchItemsPrepared struct {
+	filled bool
+	built  []string
+	steps  []string
+}
+
+// asOfSearchItemsQueue queues every stored item, the row the insert of each one queues
+// (20261201082432's triggers): an issue by its key, and an artifact, an ask, a comment and a
+// message on an issue by its id. The worker's batch reads each from its kind's source and writes
+// no row for an artifact that is no document.
+const asOfSearchItemsQueue = `
+	insert into public.search_items_queue (kind, item_id)
+	select 'issue', key from public.issues
+	union all select 'document', id::text from public.artifacts
+	union all select 'ask', id::text from public.asks
+	union all select 'comment', id::text from public.comments
+	union all select 'message', id::text from public.messages where issue_key is not null`
+
+// fillAsOfSearchItems fills search_items on a corpus and builds the search indexes on the filled
+// table, as a production database holds them. The derivation writes the present tables with their
+// triggers off (testdata/asof_corpus_derive.test.sql), so nothing queued a row: the table a search
+// of the present reads is empty, and a present row would time a read of nothing. Where
+// search_items holds no row and issues holds one, it drops the search indexes, which a build on the
+// empty table may have made, queues every item (asOfSearchItemsQueue) and drains the queue with the
+// worker's batch (drainSearchItems), so that store.BuildSearchIndexes builds each on the filled
+// table, the order 20261201082431's header gives: the drain does not keep an index up to date row by
+// row only to have it dropped. A corpus an earlier run filled skips the fill. It then builds each
+// missing index, and analyzes the table where it filled or built anything, so a corpus an earlier
+// run filled and indexed is read as it stands.
+func fillAsOfSearchItems(t *testing.T, database *store.Store) asOfSearchItemsPrepared {
+	t.Helper()
+	ctx := t.Context()
+	var empty, items bool
+	if err := database.Pool.QueryRow(ctx, `select not exists (select from public.search_items), exists (select from public.issues)`).Scan(&empty, &items); err != nil {
+		t.Fatalf("read whether search_items is filled: %v", err)
+	}
+	var prepared asOfSearchItemsPrepared
+	if empty && items {
+		started := time.Now()
+		for _, index := range store.SearchIndexes() {
+			if _, err := database.Pool.Exec(ctx, "drop index if exists "+index.Name); err != nil {
+				t.Fatalf("drop %s to build it on the filled table: %v", index.Name, err)
+			}
+		}
+		queued, err := database.Pool.Exec(ctx, asOfSearchItemsQueue)
+		if err != nil {
+			t.Fatalf("queue every item for search_items: %v", err)
+		}
+		drainSearchItems(t, ctx, database)
+		prepared.filled = true
+		prepared.steps = append(prepared.steps, fmt.Sprintf("fill %v (%d items queued and drained)", time.Since(started).Round(time.Millisecond), queued.RowsAffected()))
+	}
+	started := time.Now()
+	built, err := database.BuildSearchIndexes(ctx)
+	if err != nil {
+		t.Fatalf("build the search indexes: %v", err)
+	}
+	prepared.built = built
+	if !prepared.filled && len(built) == 0 {
+		return prepared
+	}
+	if _, err := database.Pool.Exec(ctx, `vacuum analyze public.search_items`); err != nil {
+		t.Fatalf("vacuum search_items: %v", err)
+	}
+	prepared.steps = append(prepared.steps, fmt.Sprintf("search indexes built (%s) and the table analyzed in %v",
+		strings.Join(built, ", "), time.Since(started).Round(time.Millisecond)))
+	return prepared
+}
+
 // countAsOfCorpus counts the rows of each table of asOfCorpusDerived, logs them, and answers them by
 // table.
 func countAsOfCorpus(t testing.TB, database *store.Store) map[string]int64 {
@@ -615,7 +690,7 @@ func mainsAsOfCorpusDerivation(t *testing.T) string {
 	return strings.Replace(statements, analyzed, "", 1)
 }
 
-// firstIssueSessionsMigration is the first of dispatch://INFRA-7766's migrations,
+// firstIssueSessionsMigration is the first migration of the issue_sessions table and its fill,
 // 20261204124950_issue_sessions.up.sql.
 const firstIssueSessionsMigration = 20261204124950
 
@@ -847,6 +922,70 @@ func TestAsOfCorpusDerivePopulatesIssueSessions(t *testing.T) {
 	})
 }
 
+// asOfCorpusSearchItems is what search_items holds of asOfCorpusFixture's issue and its comments:
+// each row's kind, id and name, in that order, a row to a line.
+const asOfCorpusSearchItems = `select coalesce(string_agg(kind || ' ' || id || ' ' || name, E'\n' order by kind, id), '')
+	from public.search_items where issue_key = 'ACORP-1' and kind in ('issue', 'comment')`
+
+// checkAsOfSearchItems fails t unless search_items holds asOfCorpusFixture's issue, named by its key
+// and the title its creation gives it, and its four comments. Each failure is an Errorf, so a
+// control's run of it can be held to failing it (explaintest.RequireControlFails).
+func checkAsOfSearchItems(t testing.TB, database *store.Store) {
+	t.Helper()
+	var held string
+	if err := database.Pool.QueryRow(t.Context(), asOfCorpusSearchItems).Scan(&held); err != nil {
+		t.Fatalf("read search_items: %v", err)
+	}
+	want := strings.Join([]string{
+		"comment 0b5c1a52-7a4e-4c1e-9f0e-1c1d2a3b4c01 ",
+		"comment 0b5c1a52-7a4e-4c1e-9f0e-1c1d2a3b4c02 ",
+		"comment 0b5c1a52-7a4e-4c1e-9f0e-1c1d2a3b4c03 ",
+		"comment 0b5c1a52-7a4e-4c1e-9f0e-1c1d2a3b4c04 ",
+		"issue ACORP-1 " + store.SearchNameOfIssue("ACORP-1", "The corpus issue"),
+	}, "\n")
+	if held != want {
+		t.Errorf("search_items holds of the derived issue and its comments:\n%s\nwant:\n%s", held, want)
+	}
+}
+
+// TestAsOfCorpusFillsSearchItemsAfterTheDerivation derives asOfCorpusFixture's copy on a database
+// migrated to this head and fills search_items after it (fillAsOfSearchItems): the table must hold
+// the issue and its four comments, the rows a search of the present reads (checkAsOfSearchItems).
+// A second call on the filled corpus runs no fill and builds no index: the queue's sequence stays
+// where the first call left it, so the second queued nothing. Control: the same derivation without
+// the fill, which the check must fail.
+func TestAsOfCorpusFillsSearchItemsAfterTheDerivation(t *testing.T) {
+	t.Parallel()
+	database, control := storetest.Open(t), storetest.Open(t)
+	for _, corpus := range []*store.Store{database, control} {
+		asOfCorpusFixture(t, corpus)
+		if derived, _ := deriveAsOfCorpus(t, corpus); !derived {
+			t.Fatalf("deriveAsOfCorpus derived no present table from corpus.events")
+		}
+	}
+	fillAsOfSearchItems(t, database)
+	checkAsOfSearchItems(t, database)
+	lastQueued := func() int64 {
+		t.Helper()
+		var id int64
+		if err := database.Pool.QueryRow(t.Context(),
+			`select coalesce(pg_sequence_last_value(pg_get_serial_sequence('public.search_items_queue', 'id')::regclass), 0)`).Scan(&id); err != nil {
+			t.Fatalf("read the search items queue's last id: %v", err)
+		}
+		return id
+	}
+	first := lastQueued()
+	if again := fillAsOfSearchItems(t, database); again.filled || len(again.built) != 0 {
+		t.Errorf("a second fillAsOfSearchItems on the filled corpus filled: %t and built %q; want no fill and no index built", again.filled, again.built)
+	}
+	if now := lastQueued(); now != first {
+		t.Errorf("after a second fillAsOfSearchItems the queue's last id is %d; want %d, unchanged, since the filled corpus needs no fill", now, first)
+	}
+	explaintest.RequireControlFails(t, "the derivation without fillAsOfSearchItems", "the control",
+		"a corpus whose search_items is filled after the derivation from one left as the derivation leaves it", nil,
+		func(tb testing.TB) { checkAsOfSearchItems(tb, control) })
+}
+
 // asOfCostTable is rows as a table of aligned columns.
 func asOfCostTable(rows []asOfCostRow) string {
 	var table strings.Builder
@@ -890,8 +1029,9 @@ func asOfCostAnswers(answers []int) string {
 	return strings.Join(statuses, ", ")
 }
 
-// asOfCorpusSizes is the size of events with its indexes, of each index of events, and of the
-// keyword table with its indexes.
+// asOfCorpusSizes is the size of events with its indexes, of each index of events, of the keyword
+// table with its indexes, and of search_items, which a search of the present reads, with its
+// indexes.
 func asOfCorpusSizes(t *testing.T, database *store.Store) string {
 	t.Helper()
 	return asOfSizes(t, database, `
@@ -904,6 +1044,8 @@ func asOfCorpusSizes(t *testing.T, database *store.Store) string {
 		 where x.indrelid = 'public.events'::regclass
 		union all
 		select 'search_text_versions, its indexes and its TOAST (pg_total_relation_size)', pg_total_relation_size('public.search_text_versions'), 3
+		union all
+		select 'search_items, its indexes and its TOAST (pg_total_relation_size)', pg_total_relation_size('public.search_items'), 4
 		order by 3, 1`)
 }
 

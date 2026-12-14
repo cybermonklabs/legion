@@ -1,0 +1,35 @@
+kind: Fixed
+body: |-
+  A session relay's hand-over (`bus.SessionPull.Release`) on a link that is live but slow
+  returns every message its pull held. It gave the drain of the pull's inbox at most 1 s, then
+  read what the pull held while nats.go still held more, and those messages reached the session's
+  next owner only after the consumer's 60 s ack wait. The hand-over now confirms the drain's UNSUB
+  with the server and waits for nats.go to finish the inbox drain.
+  Detach's confirmation flush always ends by 10 s after the drain began, even with a later caller
+  deadline or none. This is nats.go's initial-flush bound, not a deadline for the subsequent
+  pending-callback wait. nats.go ignores its initial Flush error, then waits for pending
+  callbacks with no deadline of its own.
+
+  A hand-over the server did not confirm is logged as failed, not whole. A connection
+  that closes before the drain completes also reports a failed hand-over, even after the
+  unsubscribe was confirmed: messages still queued in nats.go may not reach the pull.
+  A connection that reconnects during the drain also reports a failed hand-over: the server
+  may still deliver into the pull's inbox.
+  A hand-over whose drain the server confirmed only after nats.go's 10 s initial-flush bound from
+  the drain's start also reports a failed hand-over, because nats.go may by then have dropped a
+  message the server delivered into the pull's inbox.
+
+  A relay restart that drains a pull which ended waits for that drain within the restart's
+  own 5 s call budget.
+  A caller whose context ends while a detach waits gets its own cancellation back; a later
+  detach or Release resumes the drain from where it stopped, confirming the unsubscribe if still
+  unconfirmed or finishing the wait without another flush.
+  Detaches of one pull that end together answer the one outcome the first of them recorded, as
+  every later detach does: once a detach has recorded a completed drain, a connection that closes
+  afterwards does not turn another caller's answer into a failed hand-over.
+  When the listener stops, every relay hand-over still waiting 1 s after the stop began ends then,
+  whether the stop began it or another cancellation did, and is logged as failed, so a stop on a
+  hub that answers nothing spends no more than that on them.
+time: 2026-11-22T00:23:35Z
+custom:
+    Issue: pr4927

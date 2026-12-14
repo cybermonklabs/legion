@@ -70,7 +70,19 @@ runs:
       shell: bash
       env:
         VERSION: ${{ steps.version.outputs.version }}
+      # The install takes the quality report's cache key, golangci-lint-<version>-<goversion>, and
+      # its Go context, GOWORK=off and an empty GOFLAGS in a staging directory renamed into place
+      # once the build succeeds (`tools/quality/internal/tools/golangci.go#golangciInstall`), so the
+      # report later in the job runs this binary and builds none.
       run: |
-        dir="$RUNNER_TEMP/quality-cache/golangci-lint-$VERSION"
-        GOBIN="$dir" go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$VERSION"
+        quality_cache="$RUNNER_TEMP/quality-cache"
+        mkdir -p "$quality_cache"
+        staging=$(mktemp -d "$quality_cache/golangci-lint-install-XXXXXX")
+        trap 'rm -rf "$staging"' EXIT
+        go_version=$(cd "$staging" && GOBIN="$staging" GOWORK=off GOFLAGS='' go env GOVERSION) || true
+        [ -n "$go_version" ] || { echo "::error::go env GOVERSION printed nothing"; exit 1; }
+        dir="$quality_cache/golangci-lint-$VERSION-$go_version"
+        (cd "$staging" && GOBIN="$staging" GOWORK=off GOFLAGS='' go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$VERSION")
+        rm -rf "$dir"
+        mv "$staging" "$dir"
         "$dir/golangci-lint" custom -v --destination "$RUNNER_TEMP"

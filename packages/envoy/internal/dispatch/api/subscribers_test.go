@@ -3,13 +3,17 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -18,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/routing"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -76,6 +82,7 @@ type fakeListener struct {
 	sessions        []map[string]any
 	calls           []unsubscribeCall
 	failUnsubscribe bool
+	filterInterests bool
 	// refuseList, when set, answers a list read (its path: /v1/interests/ or /v1/sessions) in
 	// place of the rows when it returns true.
 	refuseList func(w http.ResponseWriter, path string) bool
@@ -137,6 +144,18 @@ func newFakeListener(t *testing.T, interests map[string][]string, sessions []map
 			}
 			rows := make([]map[string]any, 0, len(state.interests))
 			for id, topics := range state.interests {
+				if state.filterInterests {
+					matched := make([]string, 0, len(topics))
+					for _, topic := range topics {
+						if routing.Match(topic, r.URL.Query().Get("subject")) {
+							matched = append(matched, topic)
+						}
+					}
+					if len(matched) == 0 {
+						continue
+					}
+					topics = matched
+				}
 				row := map[string]any{"session_id": id, "topics": topics, "updated_at": 1700000000000}
 				if lastSeen, ok := state.lastSeen[id]; ok {
 					row["last_seen"] = lastSeen
@@ -162,7 +181,7 @@ func newFakeListener(t *testing.T, interests map[string][]string, sessions []map
 		WriteJSON(w, http.StatusOK, state.sessions)
 	})
 	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	return server.URL, state
 }
 
@@ -184,11 +203,7 @@ func newSubscribersHandler(t *testing.T, database *store.Store, envoyURL string)
 	documentService := docs.New(docs.Deps{
 		Store: database, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond,
 	})
-	t.Cleanup(func() {
-		if err := documentService.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	shutDownAtEnd(t, documentService)
 	deps, err := NewDeps(DepsInput{
 		Store:       database,
 		Identity:    headerIdentity(database),
@@ -202,7 +217,7 @@ func newSubscribersHandler(t *testing.T, database *store.Store, envoyURL string)
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), deps).Wait)
+	testcleanup.Add(t, Register(mux, t.Context(), deps).Wait)
 	return mux
 }
 
@@ -257,6 +272,106 @@ func TestListIssueSubscribersFiltersEnrichesAndSortsByLastSeen(t *testing.T) {
 	}
 }
 
+func TestPublicIssueSubscribersIncludeProjectOnlyInterests(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	bootstrap := newSubscribersHandler(t, database, "")
+	key := createTestIssue(t, bootstrap, "TEST", "Issue")
+	created := dispatchRequest(t, bootstrap, http.MethodPost, "/api/v1/projects", map[string]string{"key": "REAL", "name": "Stored project"}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create stored project: status=%d body=%s", created.Code, created.Body.String())
+	}
+	seedExec(t, database, "an issue whose stored project differs from its key prefix", `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ('PREFIX-1', 'REAL', 1, 'Stored issue', '{"kind":"user","id":"alice"}', 'U')
+	`)
+	for _, owner := range []struct {
+		name, key, project, wrongProject string
+	}{{"matching", key, "TEST", "OTHER"}, {"differing", "PREFIX-1", "REAL", "PREFIX"}} {
+		t.Run(owner.name, func(t *testing.T) {
+			legacy := "notifications.dispatch.issue." + owner.key + ".>"
+			project := "notifications.dispatch.issue." + owner.project + "." + owner.key + ".>"
+			broad := "notifications.dispatch.issue." + owner.project + ".>"
+			for _, listener := range []struct {
+				name    string
+				filters bool
+			}{{"whole", false}, {"filtered", true}} {
+				t.Run(listener.name, func(t *testing.T) {
+					envoyURL, state := newFakeListener(t, map[string][]string{
+						"project-only":  {broad},
+						"project-exact": {project},
+						"legacy-only":   {legacy},
+						"both":          {legacy, project},
+						"wide":          {"notifications.dispatch.>"},
+						"wrong-project": {"notifications.dispatch.issue." + owner.wrongProject + ".>"},
+					}, nil)
+					state.mu.Lock()
+					state.filterInterests = listener.filters
+					state.mu.Unlock()
+					handler := newSubscribersHandler(t, database, envoyURL)
+					for _, version := range []string{"v1", "v2"} {
+						t.Run(version, func(t *testing.T) {
+							target := "/api/" + version + "/issues/" + owner.key + "/subscribers"
+							response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+							if response.Code != http.StatusOK {
+								t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+							}
+							var rows []subscriber
+							if version == "v2" {
+								rows = decodeBody[page[subscriber]](t, response).Items
+							} else {
+								rows = decodeBody[[]subscriber](t, response)
+							}
+							counts := map[string]int{}
+							for _, row := range rows {
+								counts[row.SessionID]++
+							}
+							if len(rows) != 5 || counts["project-only"] != 1 || counts["project-exact"] != 1 ||
+								counts["legacy-only"] != 1 || counts["both"] != 1 || counts["wide"] != 1 {
+								t.Fatalf("public subscriber audience = %#v", rows)
+							}
+							for _, row := range rows {
+								switch row.SessionID {
+								case "project-only", "wide":
+									via := broad
+									if row.SessionID == "wide" {
+										via = "notifications.dispatch.>"
+									}
+									if row.Removable || row.Via != via {
+										t.Errorf("broad subscriber = %#v, want non-removable via %q", row, via)
+									}
+								case "project-exact", "legacy-only", "both":
+									if !row.Removable || row.Via != "" {
+										t.Errorf("issue-specific subscriber = %#v, want removable", row)
+									}
+								}
+								if row.SessionID == "both" && !slices.Equal(row.Topics, []string{legacy, project}) {
+									t.Errorf("dual-form subscriber topics = %v, want both registered forms", row.Topics)
+								}
+							}
+							refused := dispatchRequest(t, handler, http.MethodDelete, target+"/project-only", nil, "alice")
+							if refused.Code != http.StatusConflict {
+								t.Fatalf("remove project-wide subscription: status=%d body=%s", refused.Code, refused.Body.String())
+							}
+							removed := dispatchRequest(t, handler, http.MethodDelete, target+"/project-exact", nil, "alice")
+							if removed.Code != http.StatusNoContent {
+								t.Fatalf("remove exact project subscription: status=%d body=%s", removed.Code, removed.Body.String())
+							}
+							calls := state.unsubscribeCalls()
+							if len(calls) == 0 || calls[len(calls)-1].sessionID != "project-exact" || !slices.Equal(calls[len(calls)-1].topics, []string{project}) {
+								t.Fatalf("exact project unsubscribe calls = %#v", calls)
+							}
+							state.mu.Lock()
+							state.interests["project-exact"] = []string{project}
+							state.mu.Unlock()
+						})
+					}
+				})
+			}
+		})
+	}
+}
+
 // A subscriber whose session is no longer live is shown with the last heartbeat the listener still
 // knows for it, which is later than its interest row's updated_at, and with that updated_at when
 // the listener sends none. A live subscriber keeps its session's own last_seen. The list is read
@@ -298,27 +413,181 @@ func TestSubscribersShowADeadSessionsLastHeartbeat(t *testing.T) {
 	}
 }
 
-// The subscriber list needs the person scope: the deployment's shared token holds none and is
-// turned away, and a person's own token reads the list their browser reads.
-func TestListIssueSubscribersRejectsACredentialWithoutThePersonScope(t *testing.T) {
+// A subscriber list belongs to its issue's or its document's project, so every credential that
+// sees the project reads it, on both versions, as the person's browser reads it: the deployment's
+// shared token, which holds no scope, and a personal token holding none. A private project's issue
+// and document are another matter: the person who owns the project reads their lists, and a
+// credential that does not see the project - the shared token, which lists no project, and the
+// person's own token listing none - is answered 404 ISSUE_NOT_FOUND or ARTIFACT_NOT_FOUND, as for
+// an issue or a document that does not exist, with the listener never asked. So is an issue's
+// document of that project: its owner is told 400 ARTIFACT_LINKED naming the issue, and a
+// credential that does not see the project 404 ARTIFACT_NOT_FOUND, which names nothing.
+func TestListIssueSubscribersAnswersACredentialThatSeesTheProject(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	bootstrap := newSubscribersHandler(t, database, "")
+	key := createTestIssue(t, bootstrap, "TEST", "Issue")
+	hiddenKey := createTestIssue(t, bootstrap, "HIDE", "Hidden issue")
+	hiddenDocument := createProjectDocument(t, bootstrap, "HIDE", "Hidden notes", "# Hidden notes\n")
+	hiddenIssueDocument := uploadDocument(t, bootstrap, "/api/v1/issues/"+hiddenKey, "notes.md", "# Notes\n").Artifact.ID
+	seedExec(t, database, "the second project made private", `
+		update projects set owner = 'alice', visibility = 'private' where key = 'HIDE'
+	`)
+	envoyURL, listener := newFakeListener(t, map[string][]string{
+		"planner": {
+			issueSubscriberBase(key) + ".>", issueSubscriberBase(hiddenKey) + ".>",
+			documentSubscriberBase(hiddenDocument.Project, hiddenDocument.Slug) + ".>",
+		},
+	}, nil)
+	handler := newSubscribersHandler(t, database, envoyURL)
+	sessionsOf := func(t *testing.T, response *httptest.ResponseRecorder, v2 bool) []string {
+		t.Helper()
+		rows := []subscriber(nil)
+		if v2 {
+			rows = decodeBody[page[subscriber]](t, response).Items
+		} else {
+			rows = decodeBody[[]subscriber](t, response)
+		}
+		sessions := make([]string, 0, len(rows))
+		for _, row := range rows {
+			sessions = append(sessions, row.SessionID)
+		}
+		return sessions
+	}
+	scopeless := personalTokenHolding(t, database)
+
+	for _, version := range []string{"v1", "v2"} {
+		target := "/api/" + version + "/issues/" + key + "/subscribers"
+		v2 := version == "v2"
+		browser := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		if browser.Code != http.StatusOK || !slices.Equal(sessionsOf(t, browser, v2), []string{"planner"}) {
+			t.Fatalf("the browser reads %s: status=%d body=%s, want 200 listing planner", target, browser.Code, browser.Body.String())
+		}
+		for name, token := range map[string]string{"the shared token": "agent-token", "a personal token holding no scope": scopeless} {
+			read := agentRequest(t, handler, http.MethodGet, target, nil, token)
+			if read.Code != http.StatusOK || read.Body.String() != browser.Body.String() {
+				t.Fatalf("%s reads %s: status=%d body=%s, want 200 with the browser's answer %s",
+					name, target, read.Code, read.Body.String(), browser.Body.String())
+			}
+		}
+	}
+
+	listReads := 0
+	listener.mu.Lock()
+	listener.refuseList = func(http.ResponseWriter, string) bool {
+		listReads++
+		return false
+	}
+	listener.mu.Unlock()
+	readsSoFar := func() int {
+		listener.mu.Lock()
+		defer listener.mu.Unlock()
+		return listReads
+	}
+	for _, hidden := range []struct {
+		target, missing string
+		code            apicode.Code
+	}{
+		{"/api/v1/issues/" + hiddenKey + "/subscribers", "/api/v1/issues/NOPE-1/subscribers", apicode.IssueNotFound},
+		{"/api/v2/issues/" + hiddenKey + "/subscribers", "/api/v2/issues/NOPE-1/subscribers", apicode.IssueNotFound},
+		{"/api/v1/artifacts/" + hiddenDocument.ID + "/subscribers", "/api/v1/artifacts/" + uuid.NewString() + "/subscribers", apicode.ArtifactNotFound},
+		{"/api/v2/artifacts/" + hiddenDocument.ID + "/subscribers", "/api/v2/artifacts/" + uuid.NewString() + "/subscribers", apicode.ArtifactNotFound},
+	} {
+		owner := dispatchRequest(t, handler, http.MethodGet, hidden.target, nil, "alice")
+		if owner.Code != http.StatusOK || !slices.Equal(sessionsOf(t, owner, strings.HasPrefix(hidden.target, "/api/v2/")), []string{"planner"}) {
+			t.Fatalf("the private project's owner reads %s: status=%d body=%s, want 200 listing planner",
+				hidden.target, owner.Code, owner.Body.String())
+		}
+		code := hidden.code.Name()
+		missing := agentRequest(t, handler, http.MethodGet, hidden.missing, nil, "agent-token")
+		if got, _ := refusalOf(t, missing); missing.Code != http.StatusNotFound || got != code {
+			t.Fatalf("the shared token reads %s: status=%d body=%s, want 404 %s", hidden.missing, missing.Code, missing.Body.String(), code)
+		}
+		for name, token := range map[string]string{"the shared token": "agent-token", "a personal token listing no project": scopeless} {
+			before := readsSoFar()
+			refused := agentRequest(t, handler, http.MethodGet, hidden.target, nil, token)
+			if got, _ := refusalOf(t, refused); refused.Code != http.StatusNotFound || got != code {
+				t.Fatalf("%s reads %s: status=%d body=%s, want 404 %s, the answer of an object that does not exist",
+					name, hidden.target, refused.Code, refused.Body.String(), code)
+			}
+			if asked := readsSoFar() - before; asked != 0 {
+				t.Fatalf("%s reads %s: the listener was asked %d times, want none before the refusal", name, hidden.target, asked)
+			}
+		}
+	}
+
+	for _, target := range []string{
+		"/api/v1/artifacts/" + hiddenIssueDocument + "/subscribers",
+		"/api/v2/artifacts/" + hiddenIssueDocument + "/subscribers",
+	} {
+		owner := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		if code, _ := refusalOf(t, owner); owner.Code != http.StatusBadRequest || code != apicode.ArtifactLinked.Name() {
+			t.Fatalf("the private project's owner reads %s: status=%d body=%s, want 400 ARTIFACT_LINKED", target, owner.Code, owner.Body.String())
+		}
+		for name, token := range map[string]string{"the shared token": "agent-token", "a personal token listing no project": scopeless} {
+			refused := agentRequest(t, handler, http.MethodGet, target, nil, token)
+			if code, _ := refusalOf(t, refused); refused.Code != http.StatusNotFound || code != apicode.ArtifactNotFound.Name() ||
+				strings.Contains(refused.Body.String(), hiddenKey) {
+				t.Fatalf("%s reads %s: status=%d body=%s, want 404 ARTIFACT_NOT_FOUND naming no issue",
+					name, target, refused.Code, refused.Body.String())
+			}
+		}
+	}
+}
+
+// An agent's token reads an issue's subscribers on both versions: the deployment's shared token,
+// which holds no scope, reads the list of an issue of a project it reads. Once that project is
+// private and the token does not read it, the issue answers exactly as an issue that does not
+// exist, 404 ISSUE_NOT_FOUND on both versions, and the project's owner still reads the list.
+func TestAnAgentsTokenReadsTheSubscribersOfAnIssueOfAProjectItReads(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	key := createTestIssue(t, newSubscribersHandler(t, database, ""), "TEST", "Issue")
-	envoyURL, _ := newFakeListener(t, nil, nil)
+	envoyURL, _ := newFakeListener(t, map[string][]string{
+		"listening": {"notifications.dispatch.issue." + key + ".>"},
+	}, nil)
 	handler := newSubscribersHandler(t, database, envoyURL)
+	v1, v2 := "/api/v1/issues/"+key+"/subscribers", "/api/v2/issues/"+key+"/subscribers"
 
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+key+"/subscribers", nil)
-	request.Header.Set("Authorization", "Bearer agent-token")
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-
-	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
-		t.Fatalf("the shared token: status=%d body=%s, want 403 %s", response.Code, response.Body.String(), apicode.OAuthScopeRequired.V1Name())
+	listed := dispatchRequestBearer(t, handler, v1)
+	if listed.Code != http.StatusOK {
+		t.Fatalf("GET %s under the shared token: status=%d body=%s, want 200", v1, listed.Code, listed.Body.String())
 	}
-	own := agentRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/subscribers", nil,
-		personalTokenHolding(t, database, model.ScopePerson))
-	if own.Code != http.StatusOK {
-		t.Fatalf("a person's own token: status=%d body=%s", own.Code, own.Body.String())
+	if rows := decodeBody[[]subscriber](t, listed); len(rows) != 1 || rows[0].SessionID != "listening" {
+		t.Fatalf("GET %s under the shared token lists %+v, want the one session listening", v1, rows)
+	}
+	paged := dispatchRequestBearer(t, handler, v2)
+	if paged.Code != http.StatusOK {
+		t.Fatalf("GET %s under the shared token: status=%d body=%s, want 200", v2, paged.Code, paged.Body.String())
+	}
+	if rows := decodeBody[page[subscriber]](t, paged).Items; len(rows) != 1 || rows[0].SessionID != "listening" {
+		t.Fatalf("GET %s under the shared token lists %+v, want the one session listening", v2, rows)
+	}
+
+	if _, err := database.Pool.Exec(context.Background(), `
+		update projects set owner = 'alice', visibility = 'private' where key = 'TEST'
+	`); err != nil {
+		t.Fatalf("make the issue's project private: %v", err)
+	}
+	for _, read := range []struct {
+		target, missing string
+		code            string
+	}{
+		{target: v1, missing: "/api/v1/issues/NONE-1/subscribers", code: apicode.IssueNotFound.V1Name()},
+		{target: v2, missing: "/api/v2/issues/NONE-1/subscribers", code: apicode.IssueNotFound.Name()},
+	} {
+		hidden := dispatchRequestBearer(t, handler, read.target)
+		absent := dispatchRequestBearer(t, handler, read.missing)
+		if want := strings.ReplaceAll(absent.Body.String(), "NONE-1", key); hidden.Code != http.StatusNotFound ||
+			responseCode(t, hidden) != read.code || hidden.Code != absent.Code || hidden.Body.String() != want {
+			t.Fatalf("GET %s of a project the shared token cannot read: status=%d body=%s, want 404 %s as an issue that does not exist answers: status=%d body=%s",
+				read.target, hidden.Code, hidden.Body.String(), read.code, absent.Code, want)
+		}
+		owner := dispatchRequest(t, handler, http.MethodGet, read.target, nil, "alice")
+		if owner.Code != http.StatusOK || !strings.Contains(owner.Body.String(), `"session_id":"listening"`) {
+			t.Fatalf("GET %s as the project's owner: status=%d body=%s, want 200 listing the session listening",
+				read.target, owner.Code, owner.Body.String())
+		}
 	}
 }
 
@@ -625,23 +894,181 @@ func TestUnsubscribeIssueSessionReportsNotFoundForAnUnknownSession(t *testing.T)
 	}
 }
 
-// Unsubscribing a session needs the person scope, which the deployment's shared token, holding
-// none, does not.
-func TestUnsubscribeIssueSessionRejectsACredentialWithoutThePersonScope(t *testing.T) {
+// A session removes its own subscription with no scope: the deployment's shared token, which
+// holds none, naming the session in actor, removes it on both versions, and the removal is recorded
+// as that session. Removing another session's subscription is the person's act: the same token
+// naming a session other than the path's is refused 403 OAUTH_SCOPE_REQUIRED naming the person
+// scope, with nothing removed, a bearer that names no session is told so (400 ACTOR_KIND), and a
+// personal token holding the person scope, sending no body, removes it as its person. An issue of
+// a private project the shared token does not see answers it 404 ISSUE_NOT_FOUND before anything
+// else, whichever session it names and whichever it removes, with nothing removed, while the
+// project's owner removes a subscription there as before, and so does a personal token holding the
+// person scope that lists no project, on both versions, each removal reaching the listener.
+func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	bootstrap := newSubscribersHandler(t, database, "")
 	key := createTestIssue(t, bootstrap, "TEST", "Issue")
-	envoyURL, _ := newFakeListener(t, map[string][]string{}, nil)
+	hiddenKey := createTestIssue(t, bootstrap, "HIDE", "Hidden issue")
+	seedExec(t, database, "the second project made private", `
+		update projects set owner = 'alice', visibility = 'private' where key = 'HIDE'
+	`)
+	topic := issueSubscriberBase(key) + ".>"
+	hiddenTopic := issueSubscriberBase(hiddenKey) + ".>"
+	envoyURL, listener := newFakeListener(t, map[string][]string{
+		"planner": {topic, hiddenTopic}, "watcher": {topic, hiddenTopic}, "reviewer": {topic}, "scribe": {hiddenTopic},
+	}, nil)
 	handler := newSubscribersHandler(t, database, envoyURL)
+	naming := func(session string) map[string]any {
+		return map[string]any{"actor": map[string]any{"kind": "session", "id": session}}
+	}
+	removed := func(t *testing.T, session string) bool {
+		t.Helper()
+		return slices.ContainsFunc(listener.unsubscribeCalls(), func(call unsubscribeCall) bool {
+			return call.sessionID == session && slices.Equal(call.topics, []string{topic})
+		})
+	}
+	removedBy := func(t *testing.T, session string) model.Actor {
+		t.Helper()
+		events := carryEvents(t, handler, key)
+		for index := len(events) - 1; index >= 0; index-- {
+			if events[index].Type != "subscription.removed" {
+				continue
+			}
+			removal := decodePayload[struct {
+				SessionID string      `json:"session_id"`
+				By        model.Actor `json:"by"`
+			}](t, events[index])
+			if removal.SessionID == session {
+				return removal.By
+			}
+		}
+		t.Fatalf("no subscription.removed of %s among the issue's events: %+v", session, events)
+		return model.Actor{}
+	}
 
-	request := httptest.NewRequest(http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", nil)
-	request.Header.Set("Authorization", "Bearer agent-token")
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
+	for _, own := range []struct{ version, session, other string }{
+		{"v1", "planner", "watcher"},
+		{"v2", "watcher", "reviewer"},
+	} {
+		base := "/api/" + own.version + "/issues/" + key + "/subscribers/"
+		refused := agentRequest(t, handler, http.MethodDelete, base+own.other, naming(own.session), "agent-token")
+		if code, _ := refusalOf(t, refused); refused.Code != http.StatusForbidden || code != apicode.OAuthScopeRequired.Name() ||
+			refused.Header().Get("WWW-Authenticate") != insufficientScopeChallenge(model.ScopePerson) {
+			t.Fatalf("%s removing %s's subscription on %s: status=%d challenge=%q body=%s, want 403 OAUTH_SCOPE_REQUIRED naming the person scope",
+				own.session, own.other, own.version, refused.Code, refused.Header().Get("WWW-Authenticate"), refused.Body.String())
+		}
+		if removed(t, own.other) {
+			t.Fatalf("the refused removal of %s's subscription on %s reached the listener", own.other, own.version)
+		}
 
-	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
-		t.Fatalf("the shared token: status=%d body=%s, want 403 %s", response.Code, response.Body.String(), apicode.OAuthScopeRequired.V1Name())
+		taken := agentRequest(t, handler, http.MethodDelete, base+own.session, naming(own.session), "agent-token")
+		if taken.Code != http.StatusNoContent {
+			t.Fatalf("%s removing its own subscription on %s: status=%d body=%s, want 204", own.session, own.version, taken.Code, taken.Body.String())
+		}
+		if !removed(t, own.session) {
+			t.Fatalf("%s's removal of its own subscription on %s reached no listener unsubscribe: %#v", own.session, own.version, listener.unsubscribeCalls())
+		}
+		if by := removedBy(t, own.session); by.Kind != "session" || by.ID != own.session {
+			t.Fatalf("%s's removal of its own subscription on %s is recorded as %#v, want the session", own.session, own.version, by)
+		}
+	}
+
+	for _, version := range []string{"v1", "v2"} {
+		for _, removal := range []struct{ named, path string }{{"planner", "planner"}, {"planner", "watcher"}} {
+			target := "/api/" + version + "/issues/" + hiddenKey + "/subscribers/" + removal.path
+			hidden := agentRequest(t, handler, http.MethodDelete, target, naming(removal.named), "agent-token")
+			if code, _ := refusalOf(t, hidden); hidden.Code != http.StatusNotFound || code != apicode.IssueNotFound.Name() {
+				t.Fatalf("the shared token naming %s at %s: status=%d body=%s, want 404 ISSUE_NOT_FOUND",
+					removal.named, target, hidden.Code, hidden.Body.String())
+			}
+		}
+	}
+	hiddenRemovals := func() int {
+		return len(slices.DeleteFunc(listener.unsubscribeCalls(), func(call unsubscribeCall) bool {
+			return !slices.Contains(call.topics, hiddenTopic)
+		}))
+	}
+	if calls := hiddenRemovals(); calls != 0 {
+		t.Fatalf("the refused removals at %s reached the listener %d times, want none", hiddenKey, calls)
+	}
+	owner := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+hiddenKey+"/subscribers/watcher", nil, "alice")
+	if owner.Code != http.StatusNoContent || hiddenRemovals() != 1 {
+		t.Fatalf("the private project's owner removing watcher's subscription to %s: status=%d body=%s, want 204 and one removal",
+			hiddenKey, owner.Code, owner.Body.String())
+	}
+
+	unnamed := agentRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/reviewer", nil, "agent-token")
+	if code, _ := refusalOf(t, unnamed); unnamed.Code != http.StatusBadRequest || code != apicode.ActorKind.Name() {
+		t.Fatalf("the shared token naming no session: status=%d body=%s, want 400 ACTOR_KIND", unnamed.Code, unnamed.Body.String())
+	}
+	personToken := personalTokenHolding(t, database, model.ScopePerson)
+	person := agentRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/reviewer", nil, personToken)
+	if person.Code != http.StatusNoContent || !removed(t, "reviewer") {
+		t.Fatalf("a personal token holding the person scope removing reviewer's subscription: status=%d body=%s, want 204",
+			person.Code, person.Body.String())
+	}
+	if by := removedBy(t, "reviewer"); by.Kind != "user" || by.ID != "alice" {
+		t.Fatalf("the person's removal of reviewer's subscription is recorded as %#v, want alice", by)
+	}
+
+	for _, removal := range []struct{ version, session string }{{"v1", "planner"}, {"v2", "scribe"}} {
+		target := "/api/" + removal.version + "/issues/" + hiddenKey + "/subscribers/" + removal.session
+		taken := agentRequest(t, handler, http.MethodDelete, target, map[string]any{}, personToken)
+		if taken.Code != http.StatusNoContent {
+			t.Fatalf("a personal token holding the person scope and listing no project at %s: status=%d body=%s, want 204",
+				target, taken.Code, taken.Body.String())
+		}
+		if !slices.ContainsFunc(listener.unsubscribeCalls(), func(call unsubscribeCall) bool {
+			return call.sessionID == removal.session && slices.Equal(call.topics, []string{hiddenTopic})
+		}) {
+			t.Fatalf("the person's removal at %s reached no listener unsubscribe of %s: %#v",
+				target, removal.session, listener.unsubscribeCalls())
+		}
+	}
+}
+
+// A /api/v2 subscriber DELETE reads its optional body once, in the /api/v2 decoder: a session's own
+// broker token removing that session's subscription with an empty JSON body of no stated length,
+// as a client that streams its body sends it (chunked), is answered 204, on an issue and on a
+// project document, and each removal reaches the listener.
+func TestUnsubscribeOnV2ReadsAnEmptyChunkedBodyOnce(t *testing.T) {
+	t.Parallel()
+	envoyURL, listener := newFakeListener(t, nil, nil)
+	rig := newBrokerTokenRigOn(t, testServerOptions{envoyURL: envoyURL})
+	fixture := seedProject(t, rig, brokerTestProject, "Chunked removals")
+	read := rig.asPerson(t, http.MethodGet, "/api/v1/artifacts/"+fixture.document, nil)
+	if read.Code != http.StatusOK {
+		t.Fatalf("read the project document %s: status=%d body=%s", fixture.document, read.Code, read.Body.String())
+	}
+	document := decodeBody[model.Artifact](t, read)
+	issueTopic := issueSubscriberBase(fixture.issue) + ".>"
+	documentTopic := documentSubscriberBase(document.Project, document.Slug) + ".>"
+	listener.mu.Lock()
+	listener.interests[brokerTestSession] = []string{issueTopic, documentTopic}
+	listener.mu.Unlock()
+	caller := newBrokerCaller(t)
+	const token = "a-session-token"
+	rig.broker.Says(token, liveNamedToken(caller.jkt))
+
+	for _, removal := range []struct{ path, topic string }{
+		{"/api/v2/issues/" + fixture.issue + "/subscribers/" + brokerTestSession, issueTopic},
+		{"/api/v2/artifacts/" + fixture.document + "/subscribers/" + brokerTestSession, documentTopic},
+	} {
+		request := caller.presenting(t, http.MethodDelete, removal.path, token, nil)
+		request.Body = io.NopCloser(strings.NewReader(""))
+		request.ContentLength = -1
+		request.TransferEncoding = []string{"chunked"}
+		request.Header.Set("Content-Type", "application/json")
+		if removed := rig.serve(request); removed.Code != http.StatusNoContent {
+			t.Fatalf("DELETE %s by its session with an empty chunked body: status=%d body=%s, want 204",
+				removal.path, removed.Code, removed.Body.String())
+		}
+		if !slices.ContainsFunc(listener.unsubscribeCalls(), func(call unsubscribeCall) bool {
+			return call.sessionID == brokerTestSession && slices.Equal(call.topics, []string{removal.topic})
+		}) {
+			t.Fatalf("DELETE %s reached no listener unsubscribe of %s: %#v", removal.path, removal.topic, listener.unsubscribeCalls())
+		}
 	}
 }
 

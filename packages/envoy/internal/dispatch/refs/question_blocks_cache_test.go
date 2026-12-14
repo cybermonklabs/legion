@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -103,7 +104,7 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 	sent := &storetest.SentStatements{}
 	watched := storetest.SentStore(t, database, sent)
 
-	readMap := func(c *QuestionBlocksCache, q Queryer, docID string) (QuestionMapMeta, int64, int64, []storetest.SentStatement) {
+	readMap := func(c *QuestionBlocksCache, q store.Queryer, docID string) (QuestionMapMeta, int64, int64, []storetest.SentStatement) {
 		t.Helper()
 		beforeMD := c.MarkdownReads()
 		beforeParse := c.BlockParses()

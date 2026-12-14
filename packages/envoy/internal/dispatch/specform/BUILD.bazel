@@ -49,7 +49,7 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":specform"],
-    # Its tests run the host go, with the runner's module cache.
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -58,6 +58,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/testcheckout",
         "@com_github_reearth_ygo//crdt",
     ],
 )

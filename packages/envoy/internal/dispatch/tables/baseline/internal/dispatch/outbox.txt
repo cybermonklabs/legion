@@ -5,8 +5,8 @@ dynamic func mentionComment.holdFallbackCopy sites=1 writes=
 dynamic func mentionComment.settleAbandoned sites=2 writes=
 dynamic func recordBatch sites=1 writes=
 dynamic func recordFallbackCopies sites=1 writes=
-place decl commentRecipientsQuery sites=1 writes=
-place decl documentCreditsSQL sites=1 writes=
+owner func keptCommentAttempts sites=1 writes=comment_deliveries
+owner func keptMessageAttempts sites=1 writes=message_deliveries
 place decl documentSessionAuthorsQuery sites=1 writes=
 place decl expiryClaimQuery sites=1 writes=outbox_role_copy_expiries
 place decl expiryRecordQuery sites=1 writes=outbox_role_copy_expiries
@@ -16,11 +16,10 @@ place decl fallbackRecordAnswer sites=1 writes=
 place decl fallbackRecordQuery sites=1 writes=comment_fallback_copies
 place decl fallbackWithdrawnQuery sites=1 writes=
 place decl mentionFallbackHoldsQuery sites=1 writes=
-place decl primaryDocumentAuthorsQuery sites=1 writes=
 place decl readBatchSQL sites=1 writes=
-place decl threadLeavesQuery sites=1 writes=
 place decl undeliveredWindowsQuery sites=1 writes=
 place func Outbox.nextRetry sites=1 writes=
+place func SelectWriteDestinations sites=1 writes=
 place func appendUndelivered sites=1 writes=
 place func backOffUndeliveredWindow sites=1 writes=outbox_role_undelivered_notes
 place func claimExpiredCopies sites=1 writes=outbox_role_copy_expiries
@@ -29,7 +28,9 @@ place func dueUndeliveredWindows sites=1 writes=
 place func endRoleDelivery sites=2 writes=outbox_role_copy_expiries
 place func fallbackCopyWithdrawn sites=1 writes=
 place func holdsPublisherHold sites=1 writes=
+place func keptCommentAttempts sites=2 writes=comment_deliveries
 place func keptExpiryStart sites=2 writes=outbox_kept_expiry_cursor
+place func keptMessageAttempts sites=2 writes=message_deliveries
 place func loadCommentRecipients sites=1 writes=
 place func loadDocumentSessionAuthors sites=1 writes=
 place func loadFallbackEvents sites=1 writes=

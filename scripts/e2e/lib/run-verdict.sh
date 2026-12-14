@@ -46,7 +46,9 @@ run_status() {
 }
 
 # run_verdict STATUS PASSED FAILED prints the run's last line and ends the shell. The EXIT trap
-# calls it as its last command, with the status the trap was given:
+# calls it with the status the trap was given, as its last command, or, where the trap still waits
+# for its transcript after the line (lib/live-daemon-proof.sh's cleanup), as the last command of a
+# subshell of the trap:
 #   - a run that passed (run_passed) prints PASSED on stdout and exits 0;
 #   - a run that ended with status 0 before its end prints a line that says so, then FAILED, on
 #     stderr, and exits 1;

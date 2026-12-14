@@ -25,8 +25,10 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":notes"],
+    tags = ["x86_64"],
     deps = [
         "//packages/envoy/internal/runnerlog",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testparallel",
     ],
 )

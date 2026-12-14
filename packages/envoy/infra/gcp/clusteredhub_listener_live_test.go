@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -40,7 +41,7 @@ import (
 // not what these tests read — they read the listener's own behaviour against a bus with
 // JetStream — and the versions the hub actually deploys are TestClusteredNatsHubChart's and
 // TestClusteredNatsHubCluster's to prove. The listener is built from packages/envoy/cmd/listener
-// in the workspace of packages/envoy/go.work, as core/permissions_live_test.go's buildEnvoyCommand
+// under the repository's root go.work, as core/permissions_live_test.go's buildEnvoyCommand
 // builds it, and a build that fails fails the test the same way.
 const (
 	// clusteredHubListenerLiveHost is the one name ENVOY_ALLOWED_HOSTS carries here: the tailnet
@@ -110,8 +111,14 @@ func liveListenerEnv(t *testing.T, port int, natsURL string, allowUnauthenticate
 	return env
 }
 
+// startLiveListener starts a listener of the pod's environment and waits for its /healthz to
+// answer 200, returning the process and its port (startReservedListener).
+// The server is provisioned first (bustest.ProvisionURL): no listener creates a bucket it copies,
+// and one started without them waits at its start. Provisioning acts once per server, so a second
+// listener's start leaves the first one's buckets as they are.
 func startLiveListener(t *testing.T, name, binary, natsURL string) (*cmdtest.Process, int) {
 	t.Helper()
+	bustest.ProvisionURL(t, natsURL, 1)
 	return startReservedListener(t, name, binary, func(port int) []string {
 		return liveListenerEnv(t, port, natsURL, true)
 	})
@@ -358,6 +365,9 @@ func TestClusteredNatsHubListenerRefusesAnInClusterCallWithoutAToken(t *testing.
 	t.Parallel()
 	binary := buildLiveListener(t)
 	_, natsURL := testnats.Start(t)
+	// No listener creates a bucket it copies, so the server holds them before the listener starts,
+	// as startLiveListener's does; without them the start waits and /healthz answers 503.
+	bustest.ProvisionURL(t, natsURL, 1)
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "clustered-hub-listener")
 

@@ -46,12 +46,18 @@ const (
 	bodyFromCut     = "cut"
 )
 
+// BodySources are the ways the keyword version writer can obtain a version's body.
+var BodySources = []string{bodyFromEvent, bodyFromRow, bodyFromHistory, bodyFromBlocks, bodyFromCut}
+
 const (
 	kindIssue   = "issue"
 	kindComment = "comment"
 	kindMessage = "message"
 	kindAsk     = "ask"
 )
+
+// ItemKinds are the items for which the keyword version writer stores body versions.
+var ItemKinds = []string{kindIssue, kindComment, kindMessage, kindAsk}
 
 // versionRules holds the rule of each event type that can start a version (rules version 2).
 // Every other type is in unchangingTypes: TestEveryEventTypeIsSortedForTheKeywordFill holds each
@@ -109,10 +115,12 @@ var unchangingTypes = map[string]string{
 	"artifact.created":                          "no primary document is created by it: an issue's spec rides issue.created",
 	"artifact.renamed":                          "an issue's primary document is refused a rename (ARTIFACT_PRIMARY), and a name is no text the search reads",
 	"artifact.removed":                          "it changes no issue's title or primary document version",
+	"artifact.restored":                         "it changes no issue's title or primary document version: a primary document is never deleted, so never restored",
 	"artifact.human_edited":                     "it changes no issue's title or primary document version",
 	"artifact.approved":                         "it changes no issue's title or primary document version",
 	"artifact.changes_requested":                "it changes no issue's title or primary document version",
 	"document.retired":                          "a retirement writes no version of the document, so it changes no issue's title or primary document version",
+	"references.published":                      "a late index publishes mentions without changing searchable text",
 	"ask.resolved":                              "it leaves the ask's question, options and answer alone",
 	"ask.handed_back":                           "it leaves the ask's question, options and answer alone: a reword before a hand-back is its own ask.edited",
 	"ask.asked_of":                              "it leaves the ask's question, options and answer alone",

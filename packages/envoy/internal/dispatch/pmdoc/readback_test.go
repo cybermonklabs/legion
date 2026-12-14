@@ -3,9 +3,13 @@ package pmdoc
 import (
 	"errors"
 	"fmt"
+	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // A document a caller writes is stored as its rendering, so one whose rendering does not read back
@@ -31,6 +35,56 @@ func TestParseForWriteRefusesADocumentItsRenderingReadsBackOtherwise(t *testing.
 		if want == ErrRenderingRefused && !strings.Contains(err.Error(), "an empty list item followed by a blank line") {
 			t.Errorf("ParseForWrite(%q) = %v, want it to name the shape its rendering holds", markdown, err)
 		}
+	}
+}
+
+// Read-back refusals keep the writer's quoted text but log only a block and difference kind
+// or a refusal class, never the document text.
+func TestARefusedWriteIsLoggedWithNoTextOfTheDocument(t *testing.T) {
+	// Not parallel: it replaces the default logger with logtest.SetDefault.
+	const address = "person-7@example.com"
+	logs := &logtest.Recorder{}
+	logtest.SetDefault(t, logs)
+	doc := &Node{Type: "doc", Children: []*Node{{
+		Type:     "paragraph",
+		Attrs:    Attrs{BlockID: Some("b1")},
+		Children: []*Node{{Type: "text", Text: "Registered by " + address + "."}},
+	}}}
+	back, err := ParseRendering("Registered by " + address + " twice.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := misreads(doc, back, skip{})
+	if len(found) != 1 {
+		t.Fatalf("the paragraph has %d misreads, want one", len(found))
+	}
+	if err := refuseMisread(found[0], nil, nil); !errors.Is(err, ErrMisreadRendering) || !strings.Contains(err.Error(), address) {
+		t.Fatalf("a paragraph stored as other words = %v; want ErrMisreadRendering quoting the text", err)
+	}
+	_, refusal := ParseRendering(":::callout{kind=\"" + address + "\"}\nRegistered.\n:::\n")
+	if err := refuseMisread(misread{}, refusal, nil); !errors.Is(err, ErrRenderingRefused) || !strings.Contains(err.Error(), address) {
+		t.Fatalf("a callout whose kind is an address = %v; want ErrRenderingRefused quoting the kind", err)
+	}
+	lines := map[string]map[string]string{}
+	for _, record := range logs.Records() {
+		if strings.Contains(record.Message, address) {
+			t.Errorf("a log message holds document text: %q", record.Message)
+		}
+		attributes := map[string]string{}
+		record.Attrs(func(attribute slog.Attr) bool {
+			attributes[attribute.Key] = attribute.Value.String()
+			if strings.Contains(attribute.Value.String(), address) {
+				t.Errorf("the line %q holds document text in %s: %q", record.Message, attribute.Key, attribute.Value.String())
+			}
+			return true
+		})
+		lines[record.Message] = attributes
+	}
+	if got, want := lines["pmdoc: refused a write whose markdown reads back otherwise"], map[string]string{"block": "b1", "difference": "paragraph text"}; !maps.Equal(got, want) {
+		t.Errorf("the misread's line holds %v, want %v", got, want)
+	}
+	if got, want := lines["pmdoc: refused a write whose markdown cannot be read back"], map[string]string{"refusal": ErrUnknownElement.Error()}; !maps.Equal(got, want) {
+		t.Errorf("the refusal's line holds %v, want %v", got, want)
 	}
 }
 
@@ -339,5 +393,101 @@ func TestAStoredTextReadsAsAnotherSpellingOfTheSameTree(t *testing.T) {
 		if rendering, read, err := RenderingOf(stored); read || err == nil || rendering != "" {
 			t.Errorf("RenderingOf(%q) = %q, read %t, %v; want nothing read and the refusal", stored, rendering, read, err)
 		}
+	}
+}
+
+// Marker attributes are not written, but link addresses still are.
+func TestAMarksMarkerIsLeftOutOfTheReadBack(t *testing.T) {
+	t.Parallel()
+	text := func(value string, marks ...Mark) *Node { return &Node{Type: "text", Text: value, Marks: marks} }
+	marked := func(kind string, marker Attr[string]) Mark {
+		var core CoreMarkAttrs = StrongAttrs{Marker: marker}
+		if kind == "emphasis" {
+			core = EmphasisAttrs{Marker: marker}
+		}
+		return Mark{Type: kind, Attrs: MarkAttrs{Core: core}}
+	}
+	for _, row := range []struct {
+		name  string
+		nodes []*Node
+		want  string
+	}{
+		{"bold control", []*Node{text("Theta "), text("beta", marked("strong", Some("*"))), text(" kappa.")}, "Theta **beta** kappa.\n"},
+		{"bold without marker", []*Node{text("Theta "), text("beta", marked("strong", Attr[string]{})), text(" kappa.")}, "Theta **beta** kappa.\n"},
+		{"bold underscore", []*Node{text("Theta "), text("beta", marked("strong", Some("_"))), text(" kappa.")}, "Theta **beta** kappa.\n"},
+		{"italic without marker", []*Node{text("Theta "), text("beta", marked("emphasis", Attr[string]{})), text(" kappa.")}, "Theta *beta* kappa.\n"},
+		{"italic underscore", []*Node{text("Theta "), text("beta", marked("emphasis", Some("_"))), text(" kappa.")}, "Theta *beta* kappa.\n"},
+		{"unmarked bold beside star", []*Node{text("Theta "), text("beta", marked("strong", Attr[string]{})), text("iota", marked("strong", Some("*"))), text(" kappa.")}, "Theta **betaiota** kappa.\n"},
+		{"underscore bold beside star", []*Node{text("Theta "), text("beta", marked("strong", Some("_"))), text("iota", marked("strong", Some("*"))), text(" kappa.")}, "Theta **betaiota** kappa.\n"},
+		{"underscore italic beside star", []*Node{text("Theta "), text("beta", marked("emphasis", Some("_"))), text("iota", marked("emphasis", Some("*"))), text(" kappa.")}, "Theta *betaiota* kappa.\n"},
+	} {
+		doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: row.nodes}}}
+		marker := row.nodes[1].Marks[0]
+		rendered, err := Render(doc)
+		if err != nil || rendered != row.want {
+			t.Errorf("%s: Render = %q, %v, want %q", row.name, rendered, err, row.want)
+			continue
+		}
+		if err := RefuseMisreadDocument(doc); err != nil {
+			t.Errorf("%s: the rendering does not read back: %v", row.name, err)
+		}
+		// Rendering must not normalize the marker attributes in the caller's tree.
+		if !sameMark(doc.Children[0].Children[1].Marks[0], marker) {
+			t.Errorf("%s: rendering changed the caller's marker", row.name)
+		}
+	}
+	linked := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
+		text("beta", Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://a.example"), Title: Null[string]()}}}),
+	}}}}
+	if verdict, err := RefuseMisreadStored(nil, "", linked, "[beta](https://b.example)\n"); err != nil || verdict.Refusal == nil {
+		t.Errorf("another link address was judged %v, %v, want refusal", verdict.Refusal, err)
+	}
+}
+
+func TestAnEditsTableCellsTakeTheAlignmentTheirMarkdownReadsBackWith(t *testing.T) {
+	t.Parallel()
+	cellIn := func(row *Node) *Node { return row.Children[0] }
+	before, err := Parse("| h |\n| :- |\n| old |\n| kept |\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	EnsureBlockIDs(before)
+	table := before.Children[0]
+	browserAligned := cellIn(table.Children[2])
+	aligned := attrsOf[TableCellAttrs](browserAligned.Attrs.Core)
+	aligned.Alignment = Some("center")
+	browserAligned.Attrs.Core = aligned
+	previous, err := Render(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := cloneNode(before)
+	added := cloneNode(doc.Children[0].Children[1])
+	added.Attrs = Attrs{}
+	cellIn(added).Attrs = Attrs{Core: TableCellAttrs{Alignment: Null[string](), Colspan: Some(float64(1)), Rowspan: Some(float64(1)), Colwidth: Null[[]float64]()}}
+	cellIn(added).Children[0].Children = []*Node{{Type: "text", Text: "new"}}
+	doc.Children[0].Children = append(doc.Children[0].Children, added)
+	EnsureBlockIDs(doc)
+	settled := SettleDerived(before, doc, nil)
+	rows := settled.Children[0].Children
+	if alignment := attrsOf[TableCellAttrs](cellIn(rows[3]).Attrs.Core).Alignment.Value(); alignment != "left" {
+		t.Errorf("the new cell's alignment = %v, want left", alignment)
+	}
+	if alignment := attrsOf[TableCellAttrs](cellIn(rows[2]).Attrs.Core).Alignment.Value(); alignment != "center" {
+		t.Errorf("the untouched cell's alignment = %v, want center", alignment)
+	}
+	if alignment := attrsOf[TableCellAttrs](cellIn(doc.Children[0].Children[3]).Attrs.Core).Alignment; alignment != Null[string]() {
+		t.Errorf("SettleDerived changed its input's new cell to %v", alignment)
+	}
+	rendered, err := Render(settled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verdict, err := RefuseMisreadStored(before, previous, settled, rendered)
+	if err != nil || verdict.Refusal != nil {
+		t.Fatalf("the settled text %q was refused: %v, %v", rendered, verdict.Refusal, err)
+	}
+	if want := []StoredMisread{{Block: browserAligned.ID(), Kind: "table_cell alignment"}}; !slices.Equal(verdict.Excused, want) {
+		t.Errorf("excused %+v, want only the old alignment %+v", verdict.Excused, want)
 	}
 }

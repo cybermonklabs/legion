@@ -10,9 +10,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// search_items (migration 20261201082431) holds one row for every item today's five keyword
-// arms search (api/search.go, buildSearchKeywordLegs), and nothing in this release reads it: a
-// later release builds its bm25 indexes on the filled table and moves search onto it.
+// search_items (migration 20261201082431) holds one row for every item the five keyword arms
+// search (api/search.go, buildSearchKeywordLegs), and a search of the present reads it through its
+// bm25 and GIN indexes (api/search_bm25.go).
 // The worker drains the queue that 20261201082432's triggers fill inside each person's write
 // (DrainSearchItemsQueue). It reads each kind through searchItemSources, computes names in Go,
 // and writes through upsertSearchItems.
@@ -250,7 +250,7 @@ func readSearchItems(ctx context.Context, tx pgx.Tx, source searchItemSource, qu
 // upsertSearchItemsQuery writes a batch of items, one array a column, as one statement. An item
 // whose row holds every value already writes nothing - the `where` refuses the update - so a
 // worker that reads an item again after a write that changed none of its values leaves the tuple
-// alone. Each rewrite will cost an entry in the bm25 index a later release builds on this table.
+// alone. Each rewrite costs an entry in the bm25 indexes on this table.
 const upsertSearchItemsQuery = `
 	insert into search_items (kind, id, project_key, issue_key, author, written_at, node_kind, node_id, name, text, search)
 	select u.kind, u.id, u.project_key, u.issue_key, u.author::jsonb, u.written_at, u.node_kind, u.node_id, u.name, u.text,

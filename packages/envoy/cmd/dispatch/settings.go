@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/url"
 	"os"
 	"regexp"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -111,6 +113,14 @@ var removedSettings = []struct{ Name, Replacement string }{
 	{"DISPATCH_TEST_COVERAGE_FILL_TIMEOUT", "the one-time coverage fill no longer runs"},
 	{"DISPATCH_TEST_COVERAGE_FILL_FAILURES", "the one-time coverage fill no longer runs"},
 	{"DISPATCH_TEST_COVERAGE_FILL_BACKOFF", "the one-time coverage fill no longer runs"},
+	{"DISPATCH_LEGION_STATUS_SCOPE", "Dispatch no longer refuses a status write of a Legion issue for its credential's scope; the scope legion-status still proves a daemon's own token for its step records, plans and role-holder publications"},
+}
+
+// retiredSettings are no longer read, but an older deployment may still set them when a
+// new binary starts. Warn without refusing so the configuration and the image can change
+// independently.
+var retiredSettings = []struct{ Name, Replacement string }{
+	{"ENVOY_STREAM_MAX_BYTES", "the stream's byte limit is the listener's setting"},
 }
 
 // noSharedBrokerBearer is why the secrets broker's shared bearer and its file are gone: the
@@ -129,13 +139,21 @@ func refuseRemovedSettings(env settingValues) error {
 	return nil
 }
 
+func warnRetiredSettings(env settingValues) {
+	for _, retired := range retiredSettings {
+		if _, set := env.lookup(retired.Name); set {
+			slog.Warn(retired.Name + " is no longer read by Dispatch: " + retired.Replacement)
+		}
+	}
+}
+
 // fileVariable is the _FILE form of a setting that has one.
 func (s setting) fileVariable() string {
 	return s.Name + "_FILE"
 }
 
 // settingValues is the environment as the table read it: each row's variable, the _FILE form of a
-// row that has one, and each removed setting, with whether it was set.
+// row that has one, and each removed or retired setting, with whether it was set.
 type settingValues map[string]settingValue
 
 type settingValue struct {
@@ -143,10 +161,10 @@ type settingValue struct {
 	set   bool
 }
 
-// readSettings looks up every variable the table lists, and every removed setting, once.
+// readSettings looks up every variable the table lists, including removed and retired settings, once.
 func readSettings(lookup func(string) (string, bool)) settingValues {
 	rows := settings()
-	values := make(settingValues, len(rows)+len(removedSettings))
+	values := make(settingValues, len(rows)+len(removedSettings)+len(retiredSettings))
 	read := func(name string) {
 		value, set := lookup(name)
 		values[name] = settingValue{value: value, set: set}
@@ -160,6 +178,9 @@ func readSettings(lookup func(string) (string, bool)) settingValues {
 	for _, removed := range removedSettings {
 		read(removed.Name)
 	}
+	for _, retired := range retiredSettings {
+		read(retired.Name)
+	}
 	return values
 }
 
@@ -169,9 +190,9 @@ func processSettings() settingValues {
 	return readSettings(os.LookupEnv)
 }
 
-// lookup answers as os.LookupEnv does, for a variable the table lists or a removed setting. Any
-// other name panics: a reader of a variable missing from the table is a bug the settings tests
-// catch, never a value.
+// lookup answers as os.LookupEnv does for a variable the table lists, including removed and
+// retired settings. Any other name panics: a reader of a variable missing from the table is a bug
+// the settings tests catch, never a value.
 func (values settingValues) lookup(name string) (string, bool) {
 	value, ok := values[name]
 	if !ok {
@@ -218,6 +239,7 @@ type settingEntry struct {
 
 // writeSettings writes the table as `envoy-dispatch settings` prints it: {"settings": [...]}, in
 // table order.
+// The settings subcommand connects to no database and opens no listener.
 func writeSettings(w io.Writer) error {
 	rows := settings()
 	entries := make([]settingEntry, len(rows))
@@ -277,6 +299,26 @@ func mergeWindowQueueCaps(env settingValues, repos []string) (mergewindow.QueueC
 		return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_QUEUE_CAPS: %w", err)
 	}
 	return caps, nil
+}
+
+// mergeBotModes is DISPATCH_MERGE_BOT_MODES as the boot takes it, each repository one of repos,
+// DISPATCH_MERGE_WINDOW_REPOS as mergeWindowRepos takes it (mergebot.ParseModes): unset, every
+// repository's bot is off, and a refused entry refuses the start, naming the setting.
+func mergeBotModes(env settingValues, repos []string) (mergebot.Modes, error) {
+	modes, err := mergebot.ParseModes(env.get("DISPATCH_MERGE_BOT_MODES"), repos)
+	if err != nil {
+		return nil, fmt.Errorf("DISPATCH_MERGE_BOT_MODES: %w", err)
+	}
+	return modes, nil
+}
+
+// mergeBotGroupSizes requires a fixed N for each repository in print mode.
+func mergeBotGroupSizes(env settingValues, repos []string, modes mergebot.Modes) (mergebot.GroupSizes, error) {
+	sizes, err := mergebot.ParseGroupSizes(env.get("DISPATCH_MERGE_BOT_GROUP_SIZES"), repos, modes)
+	if err != nil {
+		return nil, fmt.Errorf("DISPATCH_MERGE_BOT_GROUP_SIZES: %w", err)
+	}
+	return sizes, nil
 }
 
 // mergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and

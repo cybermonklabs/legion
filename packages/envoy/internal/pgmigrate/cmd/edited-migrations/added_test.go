@@ -124,12 +124,12 @@ func checkRows(t *testing.T, rows []fileRow) {
 func judgeFile(t *testing.T, result addedMigrations, wantRefusal string) {
 	t.Helper()
 	if wantRefusal == "" {
-		if len(result.refusals) != 0 || len(result.paths) != 1 || result.paths[0] != testDir+"/"+testFile {
-			t.Fatalf("paths = %v, refusals = %v, want %s accepted", result.paths, result.refusals, testFile)
+		if len(result.refusals) != 0 || len(result.passed) != 1 || result.passed[0] != testDir+"/"+testFile {
+			t.Fatalf("passed = %v, refusals = %v, want %s accepted", result.passed, result.refusals, testFile)
 		}
-	} else if len(result.paths) != 0 || len(result.refusals) != 1 ||
+	} else if len(result.passed) != 0 || len(result.refusals) != 1 ||
 		!strings.Contains(result.refusals[0].Error(), testFile+":") || !strings.Contains(result.refusals[0].Error(), wantRefusal) {
-		t.Fatalf("paths = %v, refusals = %v, want a refusal naming %s and saying %q", result.paths, result.refusals, testFile, wantRefusal)
+		t.Fatalf("passed = %v, refusals = %v, want a refusal naming %s and saying %q", result.passed, result.refusals, testFile, wantRefusal)
 	}
 }
 
@@ -161,7 +161,7 @@ func TestAnAddedMigrationNamesAKnownOwner(t *testing.T) {
 	checkRows(t, rows)
 }
 
-func TestAnOlderPullRequestOwnMigrationNeedsNoOwnerOrSquawk(t *testing.T) {
+func TestAnOlderPullRequestOwnMigrationNeedsNoOwner(t *testing.T) {
 	t.Parallel()
 	// The head records what the database holds, so the check reports nothing of the records, and the
 	// table the admitted file creates needs no record.
@@ -176,16 +176,11 @@ func TestAnOlderPullRequestOwnMigrationNeedsNoOwnerOrSquawk(t *testing.T) {
 	}
 	var log strings.Builder
 	result.report(&log, 42)
-	if want := "edited-migrations: PR #42 admits " + testDir + "/" + testFile + " without an owner line or Squawk\n"; log.String() != want {
+	if want := "edited-migrations: PR #42 admits " + testDir + "/" + testFile + " without an owner line\n"; log.String() != want {
 		t.Fatalf("admission log = %q, want %q", &log, want)
 	}
-	added := filepath.Join(t.TempDir(), "added.txt")
-	if err := result.write(added, false, &log); err != nil {
-		t.Fatal(err)
-	}
-	paths, err := os.ReadFile(added)
-	if want := testDir + "/" + normal + "\n"; err != nil || string(paths) != want {
-		t.Fatalf("Squawk paths = %q, %v; want %q", paths, err, want)
+	if want := []string{testDir + "/" + normal}; !slices.Equal(result.passed, want) {
+		t.Fatalf("passed = %q, want %q", result.passed, want)
 	}
 }
 
@@ -919,8 +914,8 @@ func TestEveryStatementReadsTheOwnerOfARelationThroughOneLookup(t *testing.T) {
 	for i, result := range checkEach(t, fixtures) {
 		if len(result.refusals) == 1 {
 			_, verdicts[keys[i]], _ = strings.Cut(result.refusals[0].Error(), ": ")
-		} else if len(result.paths) != 1 {
-			t.Fatalf("%v: paths = %v, refusals = %v, want one verdict", keys[i], result.paths, result.refusals)
+		} else if len(result.passed) != 1 {
+			t.Fatalf("%v: passed = %v, refusals = %v, want one verdict", keys[i], result.passed, result.refusals)
 		}
 	}
 	for _, shape := range shapes {
@@ -968,7 +963,7 @@ func TestEveryStatementReadsTheOwnerOfARelationThroughOneLookup(t *testing.T) {
 func judgeFiles(t *testing.T, result addedMigrations, want map[string]string) {
 	t.Helper()
 	got := map[string]string{}
-	for _, file := range append(append([]string(nil), result.paths...), result.admitted...) {
+	for _, file := range append(append([]string(nil), result.passed...), result.admitted...) {
 		got[filepath.Base(file)] = ""
 	}
 	for _, refusal := range result.refusals {
@@ -1281,19 +1276,11 @@ func TestContractTagsPrintsEachDistinctTagOnce(t *testing.T) {
 		t.Fatalf("added migrations were refused: %v, %v", result.err, result.refusals)
 	}
 	var stdout strings.Builder
-	file := filepath.Join(t.TempDir(), "added.txt")
-	if err := result.write(file, true, &stdout); err != nil {
+	if err := result.printTags(&stdout); err != nil {
 		t.Fatal(err)
 	}
 	if want := "legion-envoy-v30.11.0\nlegion-envoy-v35.69.0\n"; stdout.String() != want {
 		t.Fatalf("printed tags = %q, want %q", stdout.String(), want)
-	}
-	paths, err := os.ReadFile(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := testDir + "/" + first + "\n" + testDir + "/" + second + "\n"; string(paths) != want {
-		t.Fatalf("written paths = %q, want %q", paths, want)
 	}
 }
 

@@ -79,7 +79,7 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":cipherclient"],
-    # Its tests run the host go, with the runner's module cache.
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -98,6 +98,7 @@ go_test(
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testparallel",
         "@com_github_go_jose_go_jose_v4//:go-jose",

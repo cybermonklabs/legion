@@ -22,6 +22,9 @@ triggers:
   - name: asks_normalize_approval_documents
     function: asks_normalize_approval_documents
     owner: asks
+  - name: asks_normalize_approved_carries_version
+    function: asks_normalize_approved_carries_version
+    owner: asks
   - name: asks_question_revisions_changed
     function: asks_question_revisions
     owner: graph
@@ -87,8 +90,10 @@ triggers:
       - user_threads
 functions:
   - ask_search_suffix
+  - asks_approved_review_identity_readable
   - asks_default_approval_requested_version
   - asks_normalize_approval_documents
+  - asks_normalize_approved_carries_version
   - asks_question_revisions
   - asks_search
   - asks_search_term_queue

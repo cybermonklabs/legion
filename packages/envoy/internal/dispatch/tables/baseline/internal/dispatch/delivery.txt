@@ -13,6 +13,7 @@ dynamic func ListUnownedP0 sites=1 writes=
 dynamic func NewestPullRequestHead sites=1 writes=
 dynamic func OpenP0Keys sites=1 writes=
 dynamic func ReadDaysDeploys sites=1 writes=
+dynamic func RecordProductionDeploys sites=1 writes=
 dynamic func WindowReconcile.answerApprovalCheckAsks sites=1 writes=
 dynamic func WindowReconcile.markApprovalsUnread sites=1 writes=
 dynamic func WindowReconcile.markReviewsUnread sites=1 writes=
@@ -58,7 +59,6 @@ place decl newestPullRequestHeadQuery sites=1 writes=
 place decl parkableLinkReads sites=1 writes=
 place decl pullRequestsWaitingAtQuery sites=1 writes=
 place decl resolveSessionTitlesQuery sites=1 writes=
-place decl runJobsFailedForRunsQuery sites=1 writes=
 place decl runJobsNamedForRunsQuery sites=1 writes=
 place decl sessionGroupByID sites=1 writes=
 place decl stampPullRequestHeadChecked sites=1 writes=pull_request_heads
@@ -147,9 +147,10 @@ place func WindowReconcile.readChecks sites=1 writes=pull_request_window_checks
 place func WindowReconcile.readLinkedHeads sites=2 writes=
 place func WindowReconcile.readQueue sites=8 writes=merge_window_merge_groups,pull_request_window_facts
 place func WindowReconcile.readRetained sites=3 writes=
-place func WindowReconcile.readReviewDismissals sites=1 writes=
+place func WindowReconcile.readStaleMergeability sites=1 writes=
 place func WindowReconcile.repository sites=3 writes=merge_window_repositories,pull_request_window_checks
 place func WindowReconcile.windowClock sites=1 writes=
+place func WindowReconcile.writeMergeableTarget sites=3 writes=
 place func WindowReconcile.writePull sites=5 writes=pull_request_reviews,pull_request_window_facts
 place func askFencedApprovalCheckRead sites=1 writes=pull_request_window_facts
 place func askWindowApprovalCheckRead sites=1 writes=pull_request_window_facts
@@ -175,7 +176,6 @@ place func listEveryRunJobForRuns sites=1 writes=
 place func listPullRequests sites=1 writes=
 place func listPullRequestsInWindows sites=1 writes=
 place func listPullRequestsMergedBefore sites=2 writes=
-place func listRunJobsFailedForRuns sites=1 writes=
 place func listRuns sites=1 writes=
 place func listRunsStartedIn sites=1 writes=
 place func listRunsStartedOnDays sites=1 writes=
@@ -196,6 +196,7 @@ place func readMerged sites=1 writes=
 place func readWindow sites=3 writes=
 place func readWindowPullRequests sites=2 writes=
 place func recordDeployedEvent sites=1 writes=delivery_pull_requests
+place func recordQueueRead sites=2 writes=merge_bot_queue_reads
 place func recordWindowMergeGroup sites=3 writes=merge_window_merge_groups
 place func recordWindowObservation sites=3 writes=pull_request_window_checks
 place func recordWindowPullRequestEvent sites=3 writes=pull_request_window_facts
@@ -207,9 +208,10 @@ place func refuseTakenName sites=1 writes=
 place func stampRefusedWindowHead sites=1 writes=pull_request_heads,pull_request_link_reads
 place func storeCommitHolds sites=1 writes=commit_holds
 place func upsertHeadRow sites=1 writes=
-place func upsertHeadUnderCanonicalName sites=1 writes=pull_request_heads
+place func windowLinkedFrom sites=1 writes=
 place func writeBranchCommit sites=1 writes=branch_commits
 place func writeHeadAttributionAndLinkRead sites=1 writes=pull_request_link_reads
 place func writeSessionGroup sites=2 writes=
 place func writeWindowFacts sites=1 writes=
+place func writeWindowMergeableRead sites=1 writes=pull_request_window_facts
 place func writeWindowReview sites=1 writes=pull_request_reviews

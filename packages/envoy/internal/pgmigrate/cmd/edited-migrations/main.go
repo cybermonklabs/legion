@@ -8,15 +8,16 @@
 // the base's file is or names. A base file whose version the head has no file for is refused.
 // For added Dispatch migrations it also checks the owner, SQL write targets and Squawk contract
 // comments. Put the contract line immediately before the comment that ignores its rule.
-// --added writes repository-relative paths for Squawk, excluding any migration admitted by
-// --admit-pr and --admit-files. The list accepts one repository-relative path per
-// nonempty line. --contract-tags writes only distinct release tags to stdout, one
-// per line, and moves the check report to stderr. --postgres names a Postgres server whose role is a
+// --admit-pr and --admit-files name the migrations of a pull request opened before the lint, which
+// need no owner line; the list holds one repository-relative path per nonempty line.
+// --contract-tags writes only distinct release tags to stdout, one per line, and moves the check
+// report to stderr. --postgres names a Postgres server whose role is a
 // superuser: the owner check runs the added migrations there, on a copy of the base's migrations
 // (checkAddedMigrations). A run whose head adds a Dispatch migration that is judged needs it; any
 // other run needs no server.
 //
 //	go build -o edited-migrations ./internal/pgmigrate/cmd/edited-migrations && ./edited-migrations --base <commit> [--postgres <url>]
+//	CI_COMPARISON_KIND=none ./edited-migrations
 //
 // The base is the commit the change is merged onto: its merge base with main, or, in CI, the first
 // parent of the commit the run checked out, or the bypass run's migration-base. The command reads
@@ -24,6 +25,11 @@
 // exits 0 when both stores compared at least one file and refused none, 1 when a file was refused
 // or a store compared nothing, and 2 when the check could not be taken. Built and run, as above,
 // it keeps those codes; `go run` reports every failure as exit 1.
+//
+// With the no-base fact CI_COMPARISON_KIND=none no migration can be compared
+// and none is invented: it loads this tree's set of each store, as a comparison does, prints that
+// the store has no base to compare with and exits 0, or 2 where a set does not load. Each refusal
+// of the fact exits 2, and so does a blank --base without the fact, as ever.
 package main
 
 import (
@@ -66,7 +72,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("edited-migrations", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	base := flags.String("base", "", "the commit the change is merged onto")
-	addedFile := flags.String("added", "", "write the added Dispatch migration paths to this file")
 	contractTags := flags.Bool("contract-tags", false, "print the distinct contract release tags")
 	admitPR := flags.Uint("admit-pr", 0, "number of a pull request CI found opened before the lint")
 	admitFiles := flags.String("admit-files", "", "file listing the migrations added by the qualifying pull request")
@@ -74,10 +79,22 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	if strings.TrimSpace(*base) == "" || flags.NArg() != 0 {
-		fmt.Fprintln(stderr, "usage: edited-migrations --base <commit> [--added <file>] [--contract-tags] [--admit-pr <number> --admit-files <file>] [--postgres <url>]")
+	comparison, comparisonSet := os.LookupEnv("CI_COMPARISON_KIND")
+	baseGiven := false
+	flags.Visit(func(f *flag.Flag) { baseGiven = baseGiven || f.Name == "base" })
+	switch {
+	case comparisonSet && comparison != "none":
+		fmt.Fprintf(stderr, "edited-migrations: CI_COMPARISON_KIND is %q: a run with no base passes none, and a run with a base passes no CI_COMPARISON_KIND\n", comparison)
+		return 2
+	case comparisonSet && baseGiven:
+		fmt.Fprintf(stderr, "edited-migrations: --base %q names a base, and CI_COMPARISON_KIND=none says this run has none\n", *base)
+		return 2
+	case flags.NArg() != 0 || (!comparisonSet && strings.TrimSpace(*base) == ""):
+		fmt.Fprintln(stderr, "usage: edited-migrations --base <commit> [--contract-tags] [--admit-pr <number> --admit-files <file>] [--postgres <url>], or CI_COMPARISON_KIND=none edited-migrations")
 		return 2
 	}
+	// The switch refused every value of a set CI_COMPARISON_KIND but none.
+	noBase := comparisonSet
 	if *postgres != "" {
 		scratch.configure(*postgres)
 	}
@@ -99,6 +116,18 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	report := stdout
 	if *contractTags {
 		report = stderr
+	}
+	if noBase {
+		for _, store := range stores {
+			head, err := loadHead(repository, store.dir)
+			if err != nil {
+				fmt.Fprintf(stderr, "edited-migrations: %s: %v\n", store.name, err)
+				return 2
+			}
+			fmt.Fprintf(report, "edited-migrations: %s: NO BASE: this run has no base (CI_COMPARISON_KIND=none), so none of this tree's %d migrations is compared\n", store.name, len(head))
+		}
+		fmt.Fprintln(report, "edited-migrations: no base: nothing compared")
+		return 0
 	}
 	var added addedMigrations
 	failed := false
@@ -146,9 +175,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(report, "edited-migrations: NOT OK")
 		return 1
 	}
-	if err := added.write(*addedFile, *contractTags, stdout); err != nil {
-		fmt.Fprintf(stderr, "edited-migrations: %v\n", err)
-		return 2
+	if *contractTags {
+		if err := added.printTags(stdout); err != nil {
+			fmt.Fprintf(stderr, "edited-migrations: %v\n", err)
+			return 2
+		}
 	}
 	fmt.Fprintln(report, "edited-migrations: ok")
 	return 0
@@ -219,6 +250,8 @@ func loadFunctionBaselines(ctx context.Context, repository, base string) (functi
 
 // loadStore uses pgmigrate.Load to read the migration sets from the base commit and this tree.
 // It reads the base's fallback directory when the base lacks dir and a fallback is set.
+// Historical census companions are left out before Load reads the base, since they are no longer
+// valid migration files.
 func loadStore(ctx context.Context, repository, base, dir, former string) (baseSet, head []pgmigrate.Migration, err error) {
 	baseDir := dir
 	if former != "" {
@@ -232,6 +265,9 @@ func loadStore(ctx context.Context, repository, base, dir, former string) (baseS
 	}
 	files := fstest.MapFS{}
 	for _, name := range strings.Split(strings.TrimRight(string(listing), "\x00"), "\x00") {
+		if strings.HasSuffix(name, ".census.sql") {
+			continue
+		}
 		text, err := git(ctx, "-C", repository, "cat-file", "blob", base+":"+path.Join(baseDir, name))
 		if err != nil {
 			return nil, nil, fmt.Errorf("read %s at %s: %w", name, base, err)
@@ -242,11 +278,21 @@ func loadStore(ctx context.Context, repository, base, dir, former string) (baseS
 	if err != nil {
 		return nil, nil, fmt.Errorf("load the base's %s: %w", dir, err)
 	}
-	head, err = pgmigrate.Load(os.DirFS(repository), dir)
+	head, err = loadHead(repository, dir)
 	if err != nil {
-		return nil, nil, fmt.Errorf("load this tree's %s: %w", dir, err)
+		return nil, nil, err
 	}
 	return baseSet, head, nil
+}
+
+// loadHead loads this tree's set of dir, as the repository's working tree holds it, with
+// pgmigrate.Load.
+func loadHead(repository, dir string) ([]pgmigrate.Migration, error) {
+	head, err := pgmigrate.Load(os.DirFS(repository), dir)
+	if err != nil {
+		return nil, fmt.Errorf("load this tree's %s: %w", dir, err)
+	}
+	return head, nil
 }
 
 // git runs git with args and answers its standard output, or an error carrying its standard error.

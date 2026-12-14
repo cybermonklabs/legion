@@ -9,34 +9,43 @@ import "fmt"
 // runs them (suggestions.go), so that each can be read, measured and compared with search's own
 // statements (search.go) on its own.
 
+const (
+	relatedKeywordSeen          = 11
+	relatedKeywordExcludingSeen = 12
+	relatedMeaningSeen          = 14
+	relatedMeaningExcludingSeen = 15
+)
+
 var (
 	// relatedKeywordLegs is search's keyword legs (searchKeywordLegs) ranked by the chosen
 	// lexemes' weights (relatedCoordinationRank).
 	relatedKeywordLegs = searchKeywordLegs(relatedCoordinationRank)
 	// relatedKeywordQuery is the check's stage 1: search's keyword query (searchQueryBody) over the
 	// chosen lexemes, with relatedKeywordLegs and relatedFusedSQL. Parameters: searchQueryBody's
-	// $1-$8, then $9 the lexemes, $10 their idf and $11 the acting credential
-	// (refs.VisibilityArg).
-	relatedKeywordQuery = relatedQOpener + relatedTermWeights(9) + searchQueryBody(relatedKeywordLegs, relatedFusedSQL, "", 11)
+	// $1-$8, then $9 the lexemes, $10 their idf, $11 the acting credential (refs.VisibilityArg)
+	// and $12 the caller's viewer (q.viewer, access.VisibilityArgument).
+	relatedKeywordQuery = relatedQOpener(relatedKeywordSeen) + relatedTermWeights(9) + searchQueryBody(relatedKeywordLegs, relatedFusedSQL, "", relatedKeywordSeen)
 	// relatedKeywordExcludingQuery is relatedKeywordQuery with the exclusion filter over one more
 	// parameter, $11 the owners the check leaves out (relatedExcludedOwners), which moves the
-	// acting credential to $12.
-	relatedKeywordExcludingQuery = relatedQOpener + relatedTermWeights(9) +
-		searchQueryBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(11), 12)
+	// acting credential to $12 and the viewer to $13.
+	relatedKeywordExcludingQuery = relatedQOpener(relatedKeywordExcludingSeen) + relatedTermWeights(9) +
+		searchQueryBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(11), relatedKeywordExcludingSeen)
 	// relatedMeaningQuery is the check's stage 2: search's meaning query, which fuses the same
 	// keyword legs with the meaning arms, over the same lexemes and the text's embedding.
-	// Parameters: searchQueryMeaningBody's $1-$11, then $12 the lexemes, $13 their idf and $14
-	// the acting credential. Its scoped counterpart reads the candidate's `e.project_key = $2`.
-	relatedMeaningQuery = relatedQOpener + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", 14, meaningEveryProject)
-	relatedMeaningScopedQuery = relatedQOpener + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", 14, meaningOneProject)
+	// Parameters: searchQueryMeaningBody's $1-$11, then $12 the lexemes, $13 their idf, $14
+	// the acting credential and $15 the caller's viewer. Its scoped counterpart reads the
+	// candidate's `e.project_key = $2`.
+	relatedMeaningQuery = relatedQOpener(relatedMeaningSeen) + relatedTermWeights(12) +
+		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningEveryProject)
+	relatedMeaningScopedQuery = relatedQOpener(relatedMeaningSeen) + relatedTermWeights(12) +
+		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningOneProject)
 	// relatedMeaningExcludingQuery is relatedMeaningQuery with the same filter, here over $14,
-	// which moves the acting credential to $15. The scoped statement has the same form.
-	relatedMeaningExcludingQuery = relatedQOpener + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(14), 15, meaningEveryProject)
-	relatedMeaningScopedExcludingQuery = relatedQOpener + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(14), 15, meaningOneProject)
+	// which moves the acting credential to $15 and the viewer to $16. The scoped statement has the
+	// same form.
+	relatedMeaningExcludingQuery = relatedQOpener(relatedMeaningExcludingSeen) + relatedTermWeights(12) +
+		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(14), relatedMeaningExcludingSeen, meaningEveryProject)
+	relatedMeaningScopedExcludingQuery = relatedQOpener(relatedMeaningExcludingSeen) + relatedTermWeights(12) +
+		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(14), relatedMeaningExcludingSeen, meaningOneProject)
 	relatedKeywordStatement       = relatedStatement{plain: relatedKeywordQuery, excluding: relatedKeywordExcludingQuery}
 	relatedMeaningStatement       = relatedStatement{plain: relatedMeaningQuery, excluding: relatedMeaningExcludingQuery}
 	relatedMeaningScopedStatement = relatedStatement{plain: relatedMeaningScopedQuery, excluding: relatedMeaningScopedExcludingQuery}
@@ -85,7 +94,7 @@ func relatedTermWeights(lexemes int) string {
 // lexemes' BM25 idf - about 2.3 for one matched lexeme of a small project and higher for more -
 // while a meaning leg's r is a cosine similarity, at most 1 and so at most searchMeaningWeight
 // (0.4) once weighted. searchMeaningWeight was fitted against search's own keyword rank,
-// ts_rank_cd with the length normalisation that maps it onto [0, 1) (searchKeywordLegsSQL),
+// ts_rank_cd with the length normalisation that maps it onto [0, 1) (searchKeywordRank),
 // never against a sum of idf. Summed that way, every keyword match outscores every meaning-only
 // match by a factor of five or more, and the check's page is only suggestionSearchDepth rows
 // deep: ten items each holding one chosen word fill it, and an item that means the same but

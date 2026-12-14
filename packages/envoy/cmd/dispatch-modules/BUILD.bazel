@@ -55,14 +55,27 @@ go_test(
         "//packages/envoy:tree",  # keep
     ],
     embed = [":dispatch-modules_lib"],
-    # Its tests run the host go (go list) and git over fixture trees outside the runfiles,
-    # with the runner's module cache.
+    # Its tests read the checkout (testcheckout), and run the host go (go list) and git over fixture
+    # trees outside the runfiles, with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/tables",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
+    ],
+)
+
+# The baseline that check and prove read, for the step target of lint's boundary step
+# (//.github/ci/jobs:lint_boundary_steps).
+# keep
+exports_files(
+    [
+        "baseline.txt",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
     ],
 )

@@ -1,4 +1,5 @@
 dynamic func searchFillTableHoldsRow sites=1 writes=
 place func logExtensionVersions sites=1 writes=
+place func mergeBotReadSince sites=1 writes=
 place func runDecisionsStep sites=1 writes=
 place func searchFillTableHoldsRow sites=2 writes=

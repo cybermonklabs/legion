@@ -31,7 +31,6 @@ place decl sweepBoundsQuery sites=1 writes=
 place decl sweepFromQuery sites=1 writes=
 place decl sweepKeysQuery sites=1 writes=
 place decl sweepStaleMarksQuery sites=1 writes=search_text_versions_spec
-place func RestoreSpecVectors sites=1 writes=search_text_versions_spec
 place func decider.redo sites=1 writes=
 place func filler.batch sites=3 writes=search_text_versions_fill
 place func filler.checkHoldAndLog sites=1 writes=
@@ -42,6 +41,7 @@ place func filler.readEvents sites=1 writes=
 place func filler.readLog sites=1 writes=
 place func filler.rereadBatch sites=3 writes=search_text_versions_fill
 place func filler.restoreBatch sites=3 writes=
+place func filler.restoreSpecVectors sites=1 writes=search_text_versions_spec
 place func filler.restoreTx sites=1 writes=
 place func filler.sweep sites=2 writes=search_text_versions_spec
 place func filler.sweepFrom sites=1 writes=

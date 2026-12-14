@@ -63,6 +63,11 @@ triggers:
   - name: issues_priority_members_parent_exclusive
     function: priority_members_mark_exclusive
     owner: graph
+  - name: issues_priority_members_rank
+    function: issues_priority_members_rank
+    owner: graph
+    writes:
+      - priority_members
   - name: issues_search
     function: issues_search
     owner: issues
@@ -101,6 +106,7 @@ functions:
   - issues_priority_members_delete
   - issues_priority_members_fields
   - issues_priority_members_pair
+  - issues_priority_members_rank
   - issues_priority_members_recompute
   - issues_search
   - issues_search_items_queue

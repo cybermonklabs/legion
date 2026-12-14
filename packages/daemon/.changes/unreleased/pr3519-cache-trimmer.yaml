@@ -51,8 +51,9 @@ body: |-
   episode's reports, which come at most one an hour; what fills of a given shape cost a pod in a
   day is measured in docs/kubernetes.md, in the paragraph on `runtime.kubernetes.volume_trim`,
   under "Configuration" of "Kubernetes runtime: the Go daemon on Agent Sandbox". The
-  switched-off notice is sent whatever the bounds stand at. A rollback below this release has the operator
-  delete the queued notices first, as docs/kubernetes.md says.
+  switched-off notice is sent whatever the bounds stand at. A rollback below this release deletes
+  the queued notices first, by the way back of `20261111090000_volume_trim_notices`, the last
+  paragraph of its header.
 
   A `worker-died` notice of the tree architect, and of a held phase, now names the pod end of the
   process the notice is about — `Evicted: The node was low on resource: ephemeral-storage. ...`

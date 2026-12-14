@@ -4,6 +4,7 @@ go_library(
     name = "githubapp",
     srcs = [
         "artifact.go",
+        "cancel_client.go",
         "check_run.go",
         "client.go",
         "commits.go",
@@ -20,6 +21,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/githubapp",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/cievidence",
         "//packages/envoy/githubrate",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/clock",
@@ -39,12 +41,12 @@ go_test(
     srcs = [
         "artifact_test.go",
         "branch_test.go",
+        "cancel_client_test.go",
         "check_run_test.go",
         "client_statuses_test.go",
         "client_test.go",
         "close_token_test.go",
         "commits_test.go",
-        "conclusion_test.go",
         "contents_token_test.go",
         "deliveries_link_test.go",
         "deliveries_test.go",
@@ -55,11 +57,13 @@ go_test(
         "issue_close_events_test.go",
         "limit_record_context_test.go",
         "limits_test.go",
+        "native_receipts_test.go",
         "poll_test.go",
         "pull_request_writes_test.go",
         "ratereading_test.go",
         "real_github_test.go",
         "repository_token_cancel_test.go",
+        "request_counter_test.go",
         "request_endpoint_test.go",
         "shared_fetch_deadline_test.go",
         "shown_body_test.go",
@@ -67,6 +71,9 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":githubapp"],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
+    tags = ["external"],  # keep
     deps = [
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/clock",
@@ -79,6 +86,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "@in_gopkg_yaml_v3//:yaml_v3",

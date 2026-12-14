@@ -16,8 +16,9 @@ import (
 )
 
 // The issue fields priority_members stores on each row (migrations 20261206010100 to
-// 20261206010102): the triggers keep them in each write transaction, and the census names
-// a row whose fields differ from its issue's.
+// 20261206010102, and the rank and creation time of 20261206095642 and 20261206095643): the
+// triggers keep them in each write transaction, and the census names a row whose fields differ
+// from its issue's.
 
 // requireStoredFields stops the test unless issueKey has rows rows in priority_members and each
 // stores the issue's values as the issue holds them now (PriorityMemberFields), so a census that
@@ -26,8 +27,8 @@ func requireStoredFields(t *testing.T, database *store.Store, issueKey string, r
 	t.Helper()
 	read, err := database.Pool.Query(context.Background(), `
 		select m.priority_id,
-		       m.project_key, m.status, m.closed_at, m.claimed, m.last_seq::bigint, m.last_event_at, m.last_event_at_seq,
-		       i.project_key, i.status, i.closed_at, i.claimed_by is not null, i.last_seq::bigint, i.last_event_at, i.last_event_at_seq
+		       m.project_key, m.status, m.closed_at, m.claimed, m.last_seq::bigint, m.last_event_at, m.last_event_at_seq, m.rank, m.created_at,
+		       i.project_key, i.status, i.closed_at, i.claimed_by is not null, i.last_seq::bigint, i.last_event_at, i.last_event_at_seq, i.rank, i.created_at
 		from priority_members m
 		join issues i on i.key = m.issue_key
 		where m.issue_key = $1
@@ -63,14 +64,16 @@ func execIssues(t *testing.T, database *store.Store, what, sql string, args ...a
 }
 
 // TestPriorityMembersKeepTheirIssueFieldsAfterEveryWriteKind proves that each row of
-// priority_members stores its issue's project, status, close and claim after every kind of write
-// that moves one of them or the membership: a status move, a close, a reopen, a claim, a claim
-// handed to another session, a release, a project move, several fields in one statement, a new
-// issue under a priority, a parent move, a parent move and a status move in one transaction, and a
-// priority tuple added and removed. After each, the census (CensusPriorityMembers) reads no
-// difference, the fields each row stores included, and the moved issue has the rows the write
-// leaves, each with its fields (requireStoredFields). A write of a field under REPEATABLE READ is
-// refused at its commit with an error that names READ COMMITTED, as a parent move is. An event
+// priority_members stores its issue's project, status, close, claim, rank and creation time after
+// every kind of write that moves one of them or the membership: a status move, a close, a reopen,
+// a claim, a claim handed to another session, a release, a project move, a rank move
+// (issues_priority_members_rank, 20261206095643), a rank and a status moved in one statement,
+// several fields in one statement, a new issue under a priority, a parent move, a parent move and
+// a status move in one transaction, and a priority tuple added and removed. After each, the census
+// (CensusPriorityMembers) reads no difference, the fields each row stores included, and the moved
+// issue has the rows the write leaves, each with its fields (requireStoredFields). A write of a
+// field under REPEATABLE READ is refused at its commit with an error that names READ COMMITTED, as
+// a parent move is. An event
 // append's update of issues fires the pair's trigger: its rows take the append's pair at its
 // commit, and under REPEATABLE READ the commit is refused, naming READ COMMITTED. An update that
 // names no stored value fires no trigger.
@@ -104,6 +107,8 @@ func TestPriorityMembersKeepTheirIssueFieldsAfterEveryWriteKind(t *testing.T) {
 		{"a claim handed to another session", `update issues set claimed_by = '{"kind":"user","id":"bob"}', claimed_at = now() where key = $1`},
 		{"a release", `update issues set claimed_by = null, claimed_at = null where key = $1`},
 		{"a project move", `update issues set project_key = 'FLDB', number = 902 where key = $1`},
+		{"a rank move", `update issues set rank = '00000009' where key = $1`},
+		{"a rank and a status moved in one statement", `update issues set rank = '0000000A', status = 'todo' where key = $1`},
 		{"several fields in one statement", `update issues set status = 'testing', claimed_by = '{"kind":"user","id":"alice"}', claimed_at = now(), project_key = 'FLD', number = 2 where key = $1`},
 	} {
 		execIssues(t, database, write.what, write.sql, child)

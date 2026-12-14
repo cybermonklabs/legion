@@ -19,9 +19,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"when none lacks). not_indexed names every kind of node neither leg of search holds a row of - component, " +
 			"session, document_version, result and handoff - items being how many of it the " +
 			"database holds. Every number comes from counts the writes keep, read in one statement, so they all read " +
-			"one snapshot, under a 10 s statement_timeout. A statement that runs past it counts nothing and answers " +
-			"503 SEARCH_COVERAGE_TIMEOUT; with more than 100,000 rows of writes not yet " +
-			"folded into the counts it answers 503 SEARCH_COVERAGE_FOLD_BEHIND. Each is to be asked again later.",
+			"one snapshot, under a 10 s statement_timeout. A statement that runs past it does not finish, so its " +
+			"counts are unknown, and answers 503 SEARCH_COVERAGE_TIMEOUT, which is no count of zero; and with " +
+			"more than 100,000 rows of writes not yet " +
+			"folded into the counts it answers 503 SEARCH_COVERAGE_FOLD_BEHIND. Each is to be asked again later. " +
+			"The report counts the items of every project, so it is answered only to a caller that may read every " +
+			"project; any other caller is answered 404 NOT_FOUND, as a read nobody holds, and counts nothing.",
 		Handler:  s.searchCoverage,
 		Resource: "search-coverage", Kind: kindReport,
 		Shape: routeShape{
@@ -30,6 +33,7 @@ var _ = declareRow(func(s *server) routeRow {
 				"lacks a vector to the read's now() (embedqueue's coverageReadStatement), so it moves each second " +
 				"while any item waits.",
 		},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, searchCoverageTimedOutRefusal, searchCoverageFoldBehindRefusal},
+		Refusals: []apicode.Refusal{undeclaredKeyRefusal, searchCoverageTimedOutRefusal, searchCoverageFoldBehindRefusal,
+			{Condition: apicode.SearchCoverageOutOfReach, Code: apicode.NotFound}},
 	}
 })

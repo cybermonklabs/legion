@@ -9,11 +9,10 @@ dynamic func Pool.queryRowAtCut sites=1 writes=
 dynamic func QueueExec sites=1 writes=
 dynamic func RecordReachedProjects sites=2 writes=
 dynamic func Store.AsksOutsideAnchorArtifactIndex sites=1 writes=
-dynamic func Store.prepareVersionTable sites=1 writes=
+dynamic func Store.prepareVersionTableWith sites=1 writes=
 dynamic func WriteBatch.Queue sites=1 writes=
 dynamic func WriteBatch.QueueBuilt sites=1 writes=
 dynamic func argumentReleaser.TraceRelease sites=1 writes=
-dynamic func countRepoRenamesLeft sites=1 writes=
 dynamic func cutBatchResults.Exec sites=1 writes=
 dynamic func cutBatchResults.Query sites=1 writes=
 dynamic func cutTx.Exec sites=1 writes=
@@ -22,12 +21,11 @@ dynamic func cutTx.QueryRow sites=1 writes=
 dynamic func lockOwnerRows sites=2 writes=
 dynamic func lockOwnersAt sites=3 writes=
 dynamic func readSearchItems sites=1 writes=
-dynamic func returnedKeys sites=1 writes=
-dynamic func rewriteRepoRenameLine sites=3 writes=
 dynamic func tryMachineLoginApprovals sites=1 writes=
 owner decl deleteSearchItemsQuery sites=1 writes=search_items
 owner decl drainSearchItemsQueueQuery sites=1 writes=search_items_queue
 owner decl revokeSessionsSQL sites=1 writes=user_sessions
+owner decl searchIndexes sites=11 writes=search_items
 owner decl upsertSearchItemsQuery sites=1 writes=search_items
 owner func DPoPProofs.CheckAndSetDPoPProofUsed sites=1 writes=dpop_proofs
 owner func DPoPProofs.Sweep sites=1 writes=dpop_proofs

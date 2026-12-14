@@ -1,6 +1,6 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 
-# Job sessions-script: the session message-wait script's
+# Job sessions-script (unit sessions-script/sessions-script): the session message-wait script's
 # test (`bun test scripts/sessions` from the root). The suite creates a session-store database on
 # the server LEGION_TEST_PG_DSN names
 # (the job's postgres service; --config=ci passes it) and refuses without one, and spawns
@@ -20,7 +20,7 @@ bun_test(
     tags = ["requires-network"],
 )
 
-# Job tooling-checks: the session message-wait script's lint
+# Job tooling-checks (unit tooling-checks/tooling-checks): the session message-wait script's lint
 # (`bunx biome check --error-on-warnings --diagnostic-level=warn --max-diagnostics=none
 # scripts/sessions` from the root).
 bun_script_test(
@@ -39,7 +39,7 @@ bun_script_test(
     directory = "",
 )
 
-# Job tooling-checks: the session message-wait script's
+# Job tooling-checks (unit tooling-checks/tooling-checks): the session message-wait script's
 # typecheck (`bunx tsc --noEmit -p scripts/sessions` from the root).
 bun_script_test(
     name = "typecheck",

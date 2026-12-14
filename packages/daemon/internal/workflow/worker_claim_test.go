@@ -318,7 +318,7 @@ func TestTheStoredIdleViewGivesEachClaimOfARoleItsOwnServingRun(t *testing.T) {
 	if _, err := st.ReleaseIdleIssue(ctx, wakeProjectToken(t), "LEGION-208", func(read pods.IdleView) (store.IdleReleaseMark, error) {
 		view = read
 		return store.IdleReleaseMark{}, nil
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("read the idle view: %v", err)
 	}
 	read := 0

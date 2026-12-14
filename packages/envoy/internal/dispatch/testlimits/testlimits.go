@@ -42,8 +42,7 @@ const SuiteHeadroom = 20
 
 // ServerConnections is RequiredConnections beside SuiteHeadroom, the test hooks' listeners left
 // out: the size of a pod's test server beyond its superuser reserve
-// (packages/daemon/docker/legion-testpg, whose literal testlimits_test.go holds to it plus
-// Postgres's default reserve). It is FullSizeServerConnections less one connection per process,
+// (packages/daemon/docker/legion-testpg). It is FullSizeServerConnections less one connection per process,
 // so PoolBudget answers one connection under store.ConnectionsPerTestProcess there.
 const ServerConnections = RequiredConnections + SuiteHeadroom
 

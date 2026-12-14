@@ -7,7 +7,7 @@
  * while the write is out, on a form drawn again meanwhile too, and no commit after the landing
  * draws it.
  */
-import { beforeAll, expect, jest, test } from "bun:test";
+import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { onlineManager, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -21,9 +21,11 @@ import {
   recordCommits,
 } from "../../__tests__/commits";
 import { jump, onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
+import { nextFrame } from "../../__tests__/frames";
 import { heldNotDisabled } from "../../__tests__/held-press";
+import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, REQUEST_DEADLINE_MS, requestTimeoutMessage } from "../../api/client";
+import { ApiError, api, REQUEST_DEADLINE_MS, requestTimeoutMessage } from "../../api/client";
 import {
   dismissedThreadsQuery,
   inboxQuery,
@@ -32,6 +34,7 @@ import {
 } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
+  AgentStateRow,
   AnswerAskInput,
   Ask,
   Comment,
@@ -39,10 +42,13 @@ import type {
   InboxRow,
   MyRepliesResponse,
 } from "../../api/types";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { MentionComposer } from "../conversation/MentionComposer";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
 import { AskCard } from "./AskCard";
-import { AskThread, type AskThreadQuery, type CreateReply } from "./AskThread";
+import { AskThread, type AskThreadQuery } from "./AskThread";
+import { answerDraftsSignedIn } from "./answer-drafts";
 import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
 import { issueAsk } from "./inbox-fixture";
 import { type InboxListRow, rowId } from "./list-row";
@@ -55,6 +61,7 @@ import {
 } from "./outstanding-answers";
 import { InboxOwnSendContext, useInboxOwnSend } from "./own-send-landing";
 import type { PlacedRow } from "./pane-selection";
+import { threadSendKey } from "./ThreadBody";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -69,10 +76,12 @@ function OwnSendHold({
   children,
   onLanded,
   subject,
+  viewStop,
 }: {
   children: ReactNode;
   onLanded?: (askId: string) => void;
   subject: InboxListRow;
+  viewStop?: () => HTMLElement | null;
 }): ReactNode {
   const [, setReleased] = useState(0);
   const renders = useRef(0);
@@ -87,7 +96,7 @@ function OwnSendHold({
     retained: () => subject,
     shownId: rowId(subject),
     threads: subject.kind === "thread" ? [subject] : [],
-    viewStop: () => null,
+    viewStop: () => viewStop?.() ?? null,
   });
   useEffect(() => ownSend.afterSelection());
   const host = ownSend.contextFor(subject);
@@ -112,10 +121,12 @@ function InboxWrites({
   children,
   onLanded,
   subject,
+  viewStop,
 }: {
   children: ReactNode;
   onLanded?: (askId: string) => void;
   subject: InboxListRow;
+  viewStop?: () => HTMLElement | null;
 }): ReactNode {
   const answers = useOutstandingAnswerWrites();
   const declines = useOutstandingAnswerWrites();
@@ -126,7 +137,7 @@ function InboxWrites({
       <AskDeclineWritesContext value={declines}>
         <AskClarificationWritesContext value={clarifications}>
           <AskReplyWritesContext value={replies}>
-            <OwnSendHold onLanded={onLanded} subject={subject}>
+            <OwnSendHold onLanded={onLanded} subject={subject} viewStop={viewStop}>
               {children}
             </OwnSendHold>
           </AskReplyWritesContext>
@@ -144,7 +155,8 @@ function InboxAnswerRead({ read }: { read: () => Promise<InboxRow[]> }) {
 }
 
 /** Draws `open`'s card in the Inbox's reading column, on the row the reader is on, picks or types
- *  an answer, and presses Answer with Enter. */
+ *  an answer, and presses Answer with Enter. `answerAsk` is what Dispatch answers the answer's
+ *  request with (`answerAskAnswers`). */
 async function answerWithEnter(
   answerAsk: (id: string, input: AnswerAskInput) => Promise<Ask>,
   user: UserEvent,
@@ -152,13 +164,9 @@ async function answerWithEnter(
   Recorded?: Commits<null>["Recorded"],
   open = answeredAsk({ answer: null, state: "open" })
 ) {
+  answerAskAnswers().mockImplementation((id, input) => answerAsk(id, input));
   const card = (
-    <AskCard
-      answerAsk={answerAsk}
-      ask={open}
-      getAskThread={async () => thread(open)}
-      initialThread={thread(open)}
-    />
+    <AskCard ask={open} getAskThread={async () => thread(open)} initialThread={thread(open)} />
   );
   const content = Recorded === undefined ? card : <Recorded host={null}>{card}</Recorded>;
   const subject: InboxListRow = { ask: issueAsk({ id: open.id }), kind: "ask" };
@@ -267,6 +275,95 @@ test("a press on the held Send sends nothing once its answer has landed", async 
     await waitFor(() => expect(heldNotDisabled(send, "Answer")).toBe(false));
     expect(reads).toBe(2);
     expect(sent).toHaveLength(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+// An answer that landed is no unsent draft. The card the Inbox keeps drawn while its read after
+// the answer is out, and until that read drops the row, still reads Answer, from the pick beside
+// the cleared words; when the card leaves the pick goes too, and the tab keeps no draft of the
+// answered ask.
+test("an answered ask's pick goes when its card leaves after the Inbox's read, and the card reads Answer until then", async () => {
+  answerDraftsSignedIn("alice");
+  const user = userEvent.setup();
+  const out = Promise.withResolvers<Ask>();
+  const nextRead = Promise.withResolvers<InboxRow[]>();
+  let reads = 0;
+  const kept = () => window.sessionStorage.getItem("dispatch.draft:answer:ask-1");
+  const { send, setAnswerVisible, view } = await answerWithEnter(
+    () => out.promise,
+    user,
+    () => (reads++ === 0 ? Promise.resolve([]) : nextRead.promise)
+  );
+  try {
+    await act(async () => out.resolve(null as unknown as Ask));
+    await waitFor(() => expect(reads).toBe(2));
+    expect(send.textContent).toBe("Answer");
+    expect(heldNotDisabled(send, "Answer")).toBe(true);
+    expect(kept()).not.toBeNull();
+
+    await act(async () => nextRead.resolve([]));
+    await waitFor(() => expect(heldNotDisabled(send, "Answer")).toBe(false));
+    expect(send.textContent).toBe("Answer");
+    // The read the Inbox adopted drops the answered ask's row, and its card with it.
+    act(() => setAnswerVisible(false));
+    expect(kept()).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("words typed after a bodyless answer lands survive leaving and returning to the card", async () => {
+  const user = userEvent.setup();
+  const out = Promise.withResolvers<Ask>();
+  const nextRead = Promise.withResolvers<InboxRow[]>();
+  let reads = 0;
+  const { send, setAnswerVisible, view } = await answerWithEnter(
+    () => out.promise,
+    user,
+    () => (reads++ === 0 ? Promise.resolve([]) : nextRead.promise)
+  );
+  try {
+    await act(async () => out.resolve(null as unknown as Ask));
+    await waitFor(() => expect(reads).toBe(2));
+    await act(async () => nextRead.resolve([]));
+    await waitFor(() => expect(heldNotDisabled(send, "Answer")).toBe(false));
+    const box = view.getByLabelText("Your answer");
+    await user.click(box);
+    await user.type(box, "Words typed after landing");
+    expect(box).toHaveValue("Words typed after landing");
+    act(() => setAnswerVisible(false));
+    act(() => setAnswerVisible(true));
+    expect(view.getByLabelText("Your answer")).toHaveValue("Words typed after landing");
+  } finally {
+    view.unmount();
+  }
+});
+
+// The reader moves to another row once the answer has landed and comes back before the Inbox's
+// read after it is adopted: the card is drawn anew, and the Inbox's own hold on the ask, which
+// outlives the card, keeps its action at Answer, never an offer to ask back on an answered ask.
+test("an Inbox Answer drawn again after its write landed and before the Inbox's read is adopted still reads Answer", async () => {
+  const user = userEvent.setup();
+  const out = Promise.withResolvers<Ask>();
+  const nextRead = Promise.withResolvers<InboxRow[]>();
+  let reads = 0;
+  const { send, setAnswerVisible, view } = await answerWithEnter(
+    () => out.promise,
+    user,
+    () => (reads++ === 0 ? Promise.resolve([]) : nextRead.promise)
+  );
+  try {
+    await act(async () => out.resolve(null as unknown as Ask));
+    await waitFor(() => expect(reads).toBe(2));
+    expect(send.textContent).toBe("Answer");
+    act(() => setAnswerVisible(false));
+    act(() => setAnswerVisible(true));
+    const again = view.getByRole("button", { name: "Answer" });
+    expect(again).not.toBe(send);
+    expect(view.queryByRole("button", { name: "Ask back" })).toBeNull();
+    await act(async () => nextRead.resolve([]));
   } finally {
     view.unmount();
   }
@@ -484,16 +581,23 @@ const emptyReplies: MyRepliesResponse = {
   total: 0,
 };
 
+/** What Dispatch answers a reply to the ask with (`answerIssueComments`), called with the ask's
+ *  issue and the comment the reply posts. */
+type ReplyAnswer = (issueKey: string, input: CreateCommentInput) => Promise<Comment>;
+
 /** Draws the settled ask's thread in the Inbox's reading column, on the row of the ask's thread,
  *  with the Inbox's reads a Send reads again (`readInboxAfterSend`): its asks, its threads, and
  *  the replies reads beside them. The first read of each answers at once; the asks' second read
  *  waits on `askRead` and every later one on `followUp`, and the threads' second waits on
- *  `threadRead`. `outside`, where given, is drawn beside the Inbox, under none of its writes. */
+ *  `threadRead`. `outside`, where given, is drawn beside the Inbox, under none of its writes.
+ *  `createReply` answers every reply to the ask that a composer posts, the Inbox's and the one
+ *  `outside` draws alike. */
 function renderInboxReply(
-  createReply: CreateReply,
+  createReply: ReplyAnswer,
   Recorded?: Commits<null>["Recorded"],
   outside?: ReactNode
 ) {
+  answerIssueComments().mockImplementation((issueKey, input) => createReply(issueKey, input));
   const askRead = Promise.withResolvers<InboxRow[]>();
   const followUp = Promise.withResolvers<InboxRow[]>();
   const threadRead = Promise.withResolvers<MyRepliesResponse>();
@@ -535,9 +639,7 @@ function renderInboxReply(
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const askThread = { data: thread(settledAsk) } as unknown as AskThreadQuery;
-  const composer = (
-    <AskThread ask={settledAsk} createReply={createReply} order="oldest" thread={askThread} />
-  );
+  const composer = <AskThread ask={settledAsk} order="oldest" thread={askThread} />;
   const content = Recorded === undefined ? composer : <Recorded host={null}>{composer}</Recorded>;
   const subject: InboxListRow = {
     kind: "thread",
@@ -796,6 +898,142 @@ test.each(["read completes", "read deadline expires"] as const)(
     })
 );
 
+test.each(["initial Send", "retry via Send"] as const)(
+  "an Inbox composer reply keeps its press through agent-state preparation and the write (%s)",
+  (mode) =>
+    onFakeClock(async () => {
+      const retry = mode === "retry via Send";
+      const user = userOnFakeClock();
+      const statesAnswer = Promise.withResolvers<AgentStateRow[]>();
+      const states = spyOn(api, "listAgentStates").mockReturnValue(statesAnswer.promise);
+      const post = Promise.withResolvers<Comment>();
+      let writePress: WritePress = null;
+      const createComment = spyOn(api, "createComment").mockImplementation(() => {
+        writePress = pressOfWrite();
+        return post.promise;
+      });
+      if (retry) {
+        createComment.mockRejectedValueOnce(
+          new ApiError(400, { code: "COMMENT_INPUT", error: "The reply was refused" })
+        );
+      }
+      const parent = "preparing-reply";
+      const subject: InboxListRow = { kind: "thread", thread: replyRow(parent) };
+      function Reply() {
+        const [landed, setLanded] = useState(false);
+        const next = useRef<HTMLButtonElement>(null);
+        return (
+          <InboxWrites subject={subject} viewStop={() => next.current}>
+            <div data-testid="inbox-pane">
+              {landed ? null : (
+                <MentionComposer
+                  box="inbox-thread-reply"
+                  inline
+                  kind="comment"
+                  mutationKey={threadSendKey(parent)}
+                  onClose={() => {}}
+                  onSent={() => setLanded(true)}
+                  owner={{ issueKey: "CORE-1", kind: "issue" }}
+                  replyTo={{
+                    actor: { id: "alice", kind: "user" },
+                    excerpt: "Please take a look.",
+                    id: parent,
+                    parentKind: "comment",
+                  }}
+                  standing
+                />
+              )}
+            </div>
+            <button ref={next} type="button">
+              Next thread
+            </button>
+          </InboxWrites>
+        );
+      }
+      const { view } = renderCard(<Reply />);
+      try {
+        const field = view.getByRole("textbox", { name: "Reply" }) as HTMLTextAreaElement;
+        const send = view.getByRole("button", { name: "Send" }) as HTMLButtonElement;
+        let refusedPress: WritePress = null;
+        if (retry) {
+          await user.click(field);
+          await user.paste("Shipping it today.");
+          await user.click(send);
+          refusedPress = pressOfWrite();
+          await tick(20);
+          expect(view.getByRole("alert")).toHaveTextContent("The reply was refused");
+          expect(view.getByRole("button", { name: "Retry" })).toBeVisible();
+          expect(field.readOnly).toBe(false);
+          await act(nextFrame);
+          await tick(20);
+          expect(pressOfWrite()).toBeNull();
+          expect(states).not.toHaveBeenCalled();
+        }
+        await user.click(field);
+        await user.paste("[@Planner](dispatch://agent/preparing-planner) please look.");
+        const body = field.value;
+        // Send retries the refused reply with the edited draft, through the same send handler as
+        // Retry. The held clock leaves its new recipient unknown until this press asks for states.
+        await user.click(send);
+        const press = pressOfWrite();
+        expect(press).not.toBeNull();
+        if (retry) expect(press).not.toBe(refusedPress);
+        expect(states).toHaveBeenCalledWith(["preparing-planner"], []);
+        expect(createComment).toHaveBeenCalledTimes(retry ? 1 : 0);
+        expect(field.readOnly).toBe(true);
+        expect(heldNotDisabled(send, "Send")).toBe(true);
+        expect(send).toHaveFocus();
+        await act(nextFrame);
+        await tick(200);
+        expect(pressOfWrite()).toBe(press);
+
+        await act(async () =>
+          statesAnswer.resolve([
+            {
+              capabilities: ["aside"],
+              dir: "/workspaces/planner",
+              host: "host-a",
+              last_seen: null,
+              machine_id: "host-a",
+              roles: [],
+              session_id: "preparing-planner",
+              state: "live",
+              title: "Planner",
+            },
+          ])
+        );
+        await tick(20);
+        expect(createComment).toHaveBeenLastCalledWith(
+          "CORE-1",
+          { body, delivery: "aside", reply_to: parent },
+          expect.objectContaining({ key: expect.any(String) })
+        );
+        // The capture runs in the write's mock, which control-flow narrowing does not follow.
+        expect(writePress as WritePress).toBe(press);
+        expect(heldNotDisabled(send, "Send")).toBe(true);
+        expect(field.readOnly).toBe(true);
+        expect(send).toHaveFocus();
+        await act(nextFrame);
+        await tick(200);
+        expect(pressOfWrite()).toBe(press);
+
+        await act(async () => post.resolve({ ...ownReply, ask_id: null, body, reply_to: parent }));
+        await tick(20);
+        expect(field).not.toBeInTheDocument();
+        expect(view.getByRole("button", { name: "Next thread" })).toHaveFocus();
+        expect(createComment).toHaveBeenCalledTimes(retry ? 2 : 1);
+      } finally {
+        view.unmount();
+        await act(async () => {
+          statesAnswer.resolve([]);
+          post.resolve(ownReply);
+        });
+        states.mockRestore();
+        createComment.mockRestore();
+      }
+    })
+);
+
 test("the Inbox Reply waits for an offline read and its queued follow-up", async () => {
   const user = userEvent.setup();
   const wasOnline = onlineManager.isOnline();
@@ -851,17 +1089,19 @@ test("an Inbox Reply is held, saying Replying, while a composer outside the Inbo
     <div data-testid="page-thread">
       <AskThread
         ask={settledAsk}
-        createReply={() => {
-          sent.push("page");
-          return outsidePost.promise;
-        }}
         order="oldest"
         thread={{ data: thread(settledAsk) } as unknown as AskThreadQuery}
       />
     </div>
   );
+  // Both composers post the same request, so its answer tells them apart by order: the page's
+  // Reply is pressed first, and any post after it is the Inbox's.
   const { view } = renderInboxReply(
     async () => {
+      if (sent.length === 0) {
+        sent.push("page");
+        return outsidePost.promise;
+      }
       sent.push("inbox");
       return ownReply;
     },
