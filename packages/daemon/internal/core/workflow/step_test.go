@@ -830,12 +830,7 @@ func sequences() []sequence {
 			control: "a recorded report of a left phase keeps MergerOwed",
 			start:   verifying(),
 			steps: []step{
-				{NewReport(200, mergerReport()), with(verifying(), func(s *State) {
-					s.Applied = []Applied{{Key: "merger"}}
-					s.Rows = append(s.Rows, Row{Task: "a", Place: 6, Role: Merger, Claim: cMerger, Commit: "m1", Summary: "merged", Completed: 200})
-					s.MovedAt = 200
-					s.MergerOwed = false
-				}), nil},
+				{NewReport(200, mergerReport()), mergedOnce(), []Effect{judgeClose(1)}},
 			},
 		},
 		{

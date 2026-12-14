@@ -4,6 +4,7 @@ go_library(
     name = "workflow",
     srcs = [
         "doc.go",
+        "merger.go",
         "step.go",
         "types.go",
         "words.go",
@@ -16,6 +17,7 @@ go_library(
 go_test(
     name = "workflow_test",
     srcs = [
+        "step_merger_test.go",
         "step_test.go",
         "words_test.go",
     ],
