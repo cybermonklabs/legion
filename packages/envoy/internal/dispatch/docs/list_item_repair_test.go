@@ -7,12 +7,14 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
+	"github.com/reearth/ygo/persistence"
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -21,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -892,4 +895,78 @@ func TestTheTypeRefusalStillRefusesInsideAnItem(t *testing.T) {
 	if records := storedRepairRecords(t, r.s.store, r.room); len(records) != 0 {
 		t.Fatalf("a refused frame recorded repairs %v", records)
 	}
+}
+
+// failingAppends is the store over the database whose room appends fail while fail is set.
+type failingAppends struct {
+	VersionedStore
+	fail atomic.Bool
+}
+
+func (f *failingAppends) AppendRoomFlush(ctx context.Context, room string, flush *RoomFlush, through uint64, credit *UpdateCredit) (persistence.Version, error) {
+	if f.fail.Load() {
+		return 0, errors.New("the test's store refuses the room's append")
+	}
+	return f.VersionedStore.AppendRoomFlush(ctx, room, flush, through, credit)
+}
+
+// A catch-up's repair the room cannot store fails the room, as any of its updates whose append
+// fails does: the store holds neither the repair nor a record of it, and the room reloads from the
+// store. The page that received the repair with the catch-up's batch sends it back when it
+// reconnects, and the store then holds the repaired item.
+func TestARepairWhoseStoreFailsFailsTheRoomAndThePageThatHeldItStoresIt(t *testing.T) {
+	t.Parallel()
+	seed := repairSeed("")
+	database := storetest.Open(t)
+	room := createDocument(t, database, seed)
+	tree, err := pmdoc.Parse(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	update, err := encodeDocumentTreeHolding(tree, tree, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendUpdates(t, NewPgVersioned(database), room, update)
+	appends := &failingAppends{VersionedStore: NewPgVersioned(database)}
+	deps := testServiceDeps(database)
+	deps.Persistence, deps.Settle = appends, time.Hour
+	s := New(deps)
+	s.SetFormGate(formKept)
+	testcleanup.Add(t, func() {
+		if err := s.Shutdown(context.Background()); err != nil {
+			t.Errorf("shutdown the document service: %v", err)
+		}
+	})
+	server := newTestServer(t, s)
+	page := dialWritableStatusFramePage(t, server.URL, room)
+	page.handshake()
+	waitForLandedAppends(t, s, room)
+	base := crdt.EncodeStateAsUpdateV1(s.srv.GetDoc(room), nil)
+	sendAnswered(t, page, itemChildDeletion(t, base, 901, 0))
+	waitForLandedAppends(t, s, room)
+	appendUpdates(t, NewPgVersioned(storetest.SecondProcess(t, database)), room, itemChildDeletion(t, base, 902, 1))
+
+	appends.fail.Store(true)
+	catchUp(t, s, room)
+	page.readToTheEnd("the close of the room whose repair could not be stored")
+	requireRepairedItem(t, "the page that received the catch-up", page.doc, nil, 1)
+	stored := storedCopy(t, s, room)
+	if children := len(listItemOf(t, stored.GetXmlFragment(fragmentName), 0).Children()); children != 1 {
+		t.Fatalf("the store holds %d children of the item, want the sublist alone: no repair it could not store", children)
+	}
+	if records := storedRepairRecords(t, database, room); len(records) != 0 {
+		t.Fatalf("the store records repairs %v it does not hold", records)
+	}
+
+	appends.fail.Store(false)
+	if err := s.awaitRoomRecovery(context.Background(), room); err != nil {
+		t.Fatal(err)
+	}
+	reconnected := dialWritableStatusFramePage(t, server.URL, room)
+	reconnected.handshake()
+	sendAnswered(t, reconnected, crdt.EncodeStateAsUpdateV1(page.doc, reconnected.doc.StateVector()))
+	waitForLandedAppends(t, s, room)
+	requireRepairedItem(t, "the reloaded room", roomCopy(t, s, room), nil, 1)
+	requireRepairedItem(t, "the stored document", storedCopy(t, s, room), nil, 1)
 }
