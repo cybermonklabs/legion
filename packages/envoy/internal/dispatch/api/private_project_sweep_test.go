@@ -8,7 +8,8 @@ package api
 //
 //   - at an object of another project that is public: the answer is never 403 PROJECT_SCOPE, which
 //     is what a credential that names no project gets at such an object too (R8's first sentence,
-//     for every route);
+//     for every route). The artifact each artifact route is sent is a document, since the delete of
+//     a file or an image of another project is 403 PROJECT_SCOPE (TestFileDeleteCallers);
 //   - at an object of a private project that the token does not name: the answer is the answer to
 //     the same write at an object that does not exist, in status and code, never a 2xx, and nothing
 //     is written; and the same write by a token that names the private project is never 403

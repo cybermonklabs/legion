@@ -22,7 +22,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"an exchange entry lists, or a job's identity as its job entry lists it, null for every other; project " +
 			"is the project key the credential's token names, null where it names none, a job's token " +
 			"whose entry names public among them; a token that names a project writes other projects' objects as a " +
-			"credential that names none does, a private project it does not name excepted. project_scope is the project scope of an access token the secrets " +
+			"credential that names none does, a private project it does not name excepted, and deletes a file or an image " +
+			"only of the project it names (403 PROJECT_SCOPE). project_scope is the project scope of an access token the secrets " +
 			"broker issued, null for every other credential: named for a token an operator's or a job's entry mapped " +
 			"to its project, for a restricted member's machine login, which names its person and its one project, " +
 			"and for an exchange entry's token naming its account and no project, public for a job's " +
