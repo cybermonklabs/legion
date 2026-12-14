@@ -504,6 +504,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.lingerExpired(ctx, tx, fact)
 	case intake.DaemonBooted:
 		return e.booted(ctx, tx, fact)
+	case intake.ProjectResumed:
+		return e.projectResumed(ctx, tx)
 	case intake.OwnersAcceptanceRepair:
 		return intake.Result{}, e.ownersAcceptanceRepair(ctx, tx)
 	case intake.CheckReport:

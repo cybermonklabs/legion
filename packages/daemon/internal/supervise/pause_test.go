@@ -148,7 +148,7 @@ func pauseHarness(t *testing.T, c Claim, tune ...func(*Deps)) (*harness, *pauseF
 
 // pauseStop is the pause's own stop row reaching the claim (the daemon's pause_stop executor).
 func pauseStop(token claim.Token, pause int64) RequestSuspend {
-	return RequestSuspend{Claim: token, By: SuspendedByReleased, Pause: pause, Reason: "the project is paused"}
+	return RequestSuspend{Claim: token, By: SuspendedByDaemon, Pause: pause, Reason: "the project is paused"}
 }
 
 // heldPause is the pause the claim's held suspension names, and whether one is held.
@@ -245,7 +245,7 @@ func TestAPauseHoldOverAWorkingClaimSurvivesAStartAndStopsItAtTheTurnsEnd(t *tes
 
 	h.wantState(StateSuspended)
 	h.wantCalls("Suspend", 1)
-	if got := h.claim().SuspendedBy; got != SuspendedByReleased {
+	if got := h.claim().SuspendedBy; got != SuspendedByDaemon {
 		t.Fatalf("the claim is suspended by %q, want released", got)
 	}
 	calls := stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7}, landed: true})
@@ -465,7 +465,7 @@ func TestALaunchTheGateMeetsWhilePausedRunsNothingAndStopsTheClaimWithALaunchOwe
 		if n := taken(); n != 0 {
 			t.Fatalf("the stop took %d tokens from the pacing, want none", n)
 		}
-		if got := h.claim().SuspendedBy; got != SuspendedByReleased {
+		if got := h.claim().SuspendedBy; got != SuspendedByDaemon {
 			t.Fatalf("the claim is suspended by %q, want released", got)
 		}
 		stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7, LaunchOwed: true}, landed: true})
@@ -473,7 +473,7 @@ func TestALaunchTheGateMeetsWhilePausedRunsNothingAndStopsTheClaimWithALaunchOwe
 
 	t.Run("a resume of a claim that records no process", func(t *testing.T) {
 		c := wakeClaim(testToken, StateSuspended)
-		c.SuspendedBy = SuspendedByReleased
+		c.SuspendedBy = SuspendedByDaemon
 		h, flag, stops := pauseHarness(t, c, pacedDeps(wakeRate))
 		taken := countedJoins(h)
 		h.start(c)
@@ -1026,9 +1026,8 @@ func TestAPausesRequestKeepsAHeldDaemonSuspensionsSource(t *testing.T) {
 // names no pause, is refused before anything is stopped.
 func TestAPauseStopNamesTheReleasesSourceAndAPausesID(t *testing.T) {
 	for _, request := range []RequestSuspend{
-		{By: SuspendedByDaemon, Pause: 7},
 		{By: SuspendedByOperator, Pause: 7},
-		{By: SuspendedByReleased, Pause: -1},
+		{By: SuspendedByDaemon, Pause: -1},
 	} {
 		h, flag, stops := pauseHarness(t, queuedClaim())
 		h.reach(StateIdle)
@@ -1065,7 +1064,7 @@ func TestAPauseStopWhosePauseHasEndedStopsNothing(t *testing.T) {
 		{name: "an idle claim under a later pause", reach: func(h *harness) { h.reach(StateIdle) }, state: StateIdle, open: 8},
 		{name: "a claim in a turn", reach: func(h *harness) { h.reach(StateWorking) }, state: StateWorking},
 		{name: "a launch waiting for its agent", reach: func(h *harness) { h.launch() }, state: StateLaunching},
-		{name: "a claim already suspended", reach: func(h *harness) { suspendedBy(h, SuspendedByReleased) }, state: StateSuspended},
+		{name: "a claim already suspended", reach: func(h *harness) { suspendedBy(h, SuspendedByDaemon) }, state: StateSuspended},
 		{name: "a claim the operator's held suspension holds", reach: func(h *harness) {
 			h.reach(StateWorking)
 			if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator, Reason: "the operator drains the daemon"}); !errors.Is(err, ErrSuspendHeld) {
@@ -1177,7 +1176,7 @@ func TestAFailedPauseStopIsWrittenAgainWithThePausesRecords(t *testing.T) {
 		if calls[1].claim.State != StateSuspended {
 			t.Fatalf("the repair wrote %s, want the suspended claim", calls[1].claim.State)
 		}
-		if stored := h.store.load(h.token); stored.State != StateSuspended || stored.SuspendedBy != SuspendedByReleased {
+		if stored := h.store.load(h.token); stored.State != StateSuspended || stored.SuspendedBy != SuspendedByDaemon {
 			t.Fatalf("the stored claim is %s by %q, want suspended by the release", stored.State, stored.SuspendedBy)
 		}
 		if owed := h.owedStopsNow(); len(owed) != 0 {
@@ -1389,29 +1388,25 @@ func TestAResumeWhileAPauseStopsRuntimeCallRunsStillWritesTheStop(t *testing.T) 
 }
 
 // A launch the gate held is let out into the pacing once its pause is over (decision 7): by the
-// resume's event, or by the gate's own stop finding no pause open, it joins a place in the pacing,
-// tells the daemon the moment the pacer lets that place out, and launches then; a launch that paid
-// before the gate held it (wake.paid) launches at once, with no place of its own and no moment
-// told. One held for a pause that a later pause has followed is stopped for the later one, and the
-// earlier pause's resume touches nothing of it.
+// resume's event, or by the gate's own stop finding no pause open, it joins a place in the pacing
+// and launches when the pacer lets that place out; a launch that paid before the gate held it
+// (wake.paid) launches at once, with no place of its own. One held for a pause that a later pause
+// has followed is stopped for the later one, and the earlier pause's resume touches nothing of it.
 func TestALaunchThePauseGateHeldIsLetOutIntoThePacingOnceItsPauseEnds(t *testing.T) {
-	gate := func(t *testing.T) (*harness, *pauseFlag, *stopTransaction, func() int, *[]time.Time) {
+	gate := func(t *testing.T) (*harness, *pauseFlag, *stopTransaction, func() int) {
 		t.Helper()
-		var stamps []time.Time
-		h, flag, stops := pauseHarness(t, queuedClaim(), pacedDeps(wakeRate), func(d *Deps) {
-			d.WakeLetOut = func(_ claim.Token, _ string, _ claim.Role, at time.Time) { stamps = append(stamps, at) }
-		})
+		h, flag, stops := pauseHarness(t, queuedClaim(), pacedDeps(wakeRate))
 		taken := countedJoins(h)
 		h.start(queuedClaim())
 		flag.set(7)
 		h.must(RequestSpawn{Claim: h.token})
 		h.wantState(StateLaunching)
 		h.wantStarts(h.token, 0)
-		return h, flag, stops, taken, &stamps
+		return h, flag, stops, taken
 	}
 
 	t.Run("by the resume's event", func(t *testing.T) {
-		h, flag, stops, taken, stamps := gate(t)
+		h, flag, stops, taken := gate(t)
 		flag.set(0)
 
 		h.must(ResumePause{Claim: h.token, Pause: 7})
@@ -1419,9 +1414,6 @@ func TestALaunchThePauseGateHeldIsLetOutIntoThePacingOnceItsPauseEnds(t *testing
 		h.wantStarts(h.token, 1)
 		if n := taken(); n != 1 {
 			t.Fatalf("the let-out joined %d places, want one", n)
-		}
-		if len(*stamps) != 1 || !(*stamps)[0].Equal(h.clock.Now()) {
-			t.Fatalf("the let-out stamped %v, want the moment the pacer let its place out, now", *stamps)
 		}
 		if h.armed(TimerPause) {
 			t.Fatal("the gate's stop is still posted after the launch was let out")
@@ -1432,7 +1424,7 @@ func TestALaunchThePauseGateHeldIsLetOutIntoThePacingOnceItsPauseEnds(t *testing
 	})
 
 	t.Run("by the gate's own stop finding the pause over", func(t *testing.T) {
-		h, flag, stops, taken, _ := gate(t)
+		h, flag, stops, taken := gate(t)
 		flag.set(0)
 
 		h.advance(0)
@@ -1446,7 +1438,7 @@ func TestALaunchThePauseGateHeldIsLetOutIntoThePacingOnceItsPauseEnds(t *testing
 	})
 
 	t.Run("by the gate's own stop the resume overtakes between its reads", func(t *testing.T) {
-		h, flag, stops, taken, _ := gate(t)
+		h, flag, stops, taken := gate(t)
 		flag.clearAfterNextRead()
 
 		h.advance(0)
@@ -1461,7 +1453,7 @@ func TestALaunchThePauseGateHeldIsLetOutIntoThePacingOnceItsPauseEnds(t *testing
 	})
 
 	t.Run("held for a pause a later pause followed", func(t *testing.T) {
-		h, flag, stops, taken, _ := gate(t)
+		h, flag, stops, taken := gate(t)
 		flag.set(8)
 
 		h.must(ResumePause{Claim: h.token, Pause: 7})
@@ -1538,118 +1530,4 @@ func TestALaunchThePauseGateHeldIsLetOutIntoThePacingOnceItsPauseEnds(t *testing
 
 		letOutOnce(t, h, flag, stops, taken, 8)
 	})
-}
-
-// Every paced launch is told to the daemon at its let-out, with the moment the pacer let its place
-// out (decision 14), and never at its join: the one the pacer lets out at its join is told then,
-// and the one that waits is told only when its turn comes, of that turn's moment. A launch that
-// waits is told that it waits instead (Deps.WakeQueued), which is what the resume's stuck clock
-// reads to stop for the wait. Before the place-based pacing the parked launch was told its
-// reserved moment at the park; a place has no moment until it is let out, so the stamp moves to
-// the let-out.
-func TestTheWakeLetOutStampIsTheMomentOfEachLetOut(t *testing.T) {
-	type stamp struct {
-		token claim.Token
-		at    time.Time
-	}
-	var mu sync.Mutex
-	var stamps []stamp
-	var queued []claim.Token
-	h := pacedHarness(t, wakeRate, func(d *Deps) {
-		d.WakeLetOut = func(token claim.Token, _ string, _ claim.Role, at time.Time) {
-			mu.Lock()
-			defer mu.Unlock()
-			stamps = append(stamps, stamp{token: token, at: at})
-		}
-		d.WakeQueued = func(token claim.Token, _ string, _ claim.Role) {
-			mu.Lock()
-			defer mu.Unlock()
-			queued = append(queued, token)
-		}
-	})
-	second := h.machineFor(wakeClaim(secondToken, StateQueued))
-	start := h.clock.Now()
-
-	h.must(RequestSpawn{Claim: h.token})
-	h.mustPostTo(second, RequestSpawn{Claim: secondToken})
-
-	waiting := second.View().WakeWaiting
-	if waiting == nil || !waiting.At.After(h.clock.Now()) {
-		t.Fatalf("the second claim holds wake %+v, want one parked behind the first", waiting)
-	}
-	want := func(t *testing.T, want ...stamp) {
-		t.Helper()
-		mu.Lock()
-		defer mu.Unlock()
-		if len(stamps) != len(want) {
-			t.Fatalf("the daemon was told %+v, want %+v", stamps, want)
-		}
-		for i := range want {
-			if stamps[i].token != want[i].token || !stamps[i].at.Equal(want[i].at) {
-				t.Fatalf("stamp %d = %+v, want %+v", i, stamps[i], want[i])
-			}
-		}
-	}
-	want(t, stamp{token: h.token, at: start})
-	mu.Lock()
-	if len(queued) != 1 || queued[0] != secondToken {
-		t.Fatalf("the daemon was told %v began to wait, want the second claim alone", queued)
-	}
-	mu.Unlock()
-
-	h.clock.Advance(waiting.At.Sub(h.clock.Now()))
-	second.Wait()
-
-	h.wantStarts(secondToken, 1)
-	want(t, stamp{token: h.token, at: start}, stamp{token: secondToken, at: waiting.At})
-}
-
-// A wait the daemon was told of ends with no let-out where a request the pacing lets through
-// launches the claim in the waiting wake's place, and the daemon is told that end at the request's
-// moment. The resume's stuck clock stops for a wait (Deps.WakeQueued), so a wait whose end went
-// untold would leave that clock stopped, and a launch that then took no turn would never be
-// reported. A request that launches nothing leaves the wake waiting at its place, and the daemon
-// is told nothing for it.
-func TestAWaitThatEndsWithNoLetOutIsToldAtItsEnd(t *testing.T) {
-	var mu sync.Mutex
-	var queued int
-	var ended []time.Time
-	h := pacedHarness(t, wakeRate, func(d *Deps) {
-		d.WakeQueued = func(token claim.Token, _ string, _ claim.Role) {
-			mu.Lock()
-			defer mu.Unlock()
-			if token == secondToken {
-				queued++
-			}
-		}
-		d.WakeLetOut = func(token claim.Token, _ string, _ claim.Role, at time.Time) {
-			mu.Lock()
-			defer mu.Unlock()
-			if token == secondToken {
-				ended = append(ended, at)
-			}
-		}
-	})
-	second := h.machineFor(wakeClaim(secondToken, StateSuspended))
-	want := func(t *testing.T, wantQueued int, wantEnded ...time.Time) {
-		t.Helper()
-		mu.Lock()
-		defer mu.Unlock()
-		if queued != wantQueued || !slices.EqualFunc(ended, wantEnded, time.Time.Equal) {
-			t.Fatalf("the daemon was told %d waits began and waits ended at %v, want %d and %v", queued, ended, wantQueued, wantEnded)
-		}
-	}
-
-	h.must(RequestSpawn{Claim: h.token})
-	h.mustPostTo(second, RequestRuleResume{Claim: secondToken, Reason: "it owns its issue's phase"})
-	want(t, 1)
-
-	h.mustPostTo(second, RequestForgetSession{Claim: secondToken, Session: second.Claim().Session, By: SuspendedByOperator})
-	h.wantStarts(secondToken, 0)
-	want(t, 1)
-
-	h.clock.Advance(wakePart)
-	h.mustPostTo(second, RequestResume{Claim: secondToken, By: SuspendedByOperator})
-	h.wantStarts(secondToken, 1)
-	want(t, 1, h.clock.Now())
 }

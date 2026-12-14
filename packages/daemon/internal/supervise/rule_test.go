@@ -19,7 +19,7 @@ func suspendedBy(h *harness, by SuspendSource) {
 // Every suspension records who asked for it, and the store keeps it while the claim is suspended:
 // the rule reads it after a restart as before one. A resume clears it.
 func TestASuspensionRecordsItsSource(t *testing.T) {
-	for _, by := range []SuspendSource{SuspendedByOperator, SuspendedByController, SuspendedByDaemon, SuspendedByReleased} {
+	for _, by := range []SuspendSource{SuspendedByOperator, SuspendedByController, SuspendedByDaemon} {
 		t.Run(string(by), func(t *testing.T) {
 			h := newHarness(t)
 			suspendedBy(h, by)
@@ -56,7 +56,7 @@ func TestASuspensionNamingNoSourceIsRefused(t *testing.T) {
 		t.Run(string(by), func(t *testing.T) {
 			h := newHarness(t)
 			h.reach(StateIdle)
-			if err := h.handle(RequestSuspend{Claim: testToken, By: by}); err == nil || !strings.Contains(err.Error(), "not operator, controller, daemon or released") {
+			if err := h.handle(RequestSuspend{Claim: testToken, By: by}); err == nil || !strings.Contains(err.Error(), "not operator, controller or daemon") {
 				t.Fatalf("suspend naming %q returned %v, want it refused", by, err)
 			}
 			h.wantState(StateIdle)
@@ -70,7 +70,7 @@ func TestASuspensionNamingNoSourceIsRefused(t *testing.T) {
 // refused before anything is asked (askedBy): read as the operator's, whom no suspension refuses,
 // it would get past every hold over the agent.
 func TestAResumeAStopAndAForgetNamingNoAskerAreRefused(t *testing.T) {
-	for _, by := range []SuspendSource{"", SuspendedByDaemon, SuspendedByExit, SuspendedByReleased, "someone"} {
+	for _, by := range []SuspendSource{"", SuspendedByDaemon, SuspendedByExit, "someone"} {
 		t.Run(string(by), func(t *testing.T) {
 			h := newHarness(t)
 			suspendedBy(h, SuspendedByOperator)

@@ -91,6 +91,30 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 	if err := e.correctStatuses(ctx, tx, owners.issues, owners.running, "boot"); err != nil {
 		return intake.Result{}, err
 	}
+	if err := e.startSuspendedOwners(ctx, tx, owners, "boot"); err != nil {
+		return intake.Result{}, err
+	}
+	return intake.Result{}, nil
+}
+
+// projectResumed starts, at the resume of the project's pause (intake.ProjectResumed), each
+// claim that owns its issue's phase and that the daemon suspended, as the boot does
+// (startSuspendedOwners): a pause's stop is the daemon's suspension, which retires the phase task
+// the claim held, so each start carries its phase's work. An issue out of the workflow, backlog
+// among them, has no phase owner (suspendedPhaseOwners), so the resume starts none of its claims.
+func (e *Engine) projectResumed(ctx context.Context, tx pgx.Tx) (intake.Result, error) {
+	owners, err := e.suspendedPhaseOwners(ctx, tx)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	return intake.Result{}, e.startSuspendedOwners(ctx, tx, owners, "resume")
+}
+
+// startSuspendedOwners queues the start of each of owners' suspended claims that a source of the
+// daemon's own suspended (SuspendSource.ByRule) and that a start of its phase would wake
+// (StartFor), on the work of the entry it stands behind or else the phase's resume task
+// (startSuspendedOwner). by names the fact that starts them, the boot or the resume, in the lines.
+func (e *Engine) startSuspendedOwners(ctx context.Context, tx pgx.Tx, owners phaseOwners, by string) error {
 	for _, owner := range owners.suspended {
 		issue, held, at := owner.scope.issue, owner.run.Claim, owner.scope.at()
 		if !held.SuspendedBy.ByRule() || !StartFor(owner.run, owner.root, issue.Generation, at) {
@@ -98,21 +122,21 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 		}
 		entry, err := e.entryRunOn(ctx, tx, issue, owner.scope.walk, owner.role)
 		if err != nil {
-			return intake.Result{}, err
+			return err
 		}
 		behind, err := e.startSuspendedOwner(ctx, tx, owner, entry)
 		if err != nil {
-			return intake.Result{}, err
+			return err
 		}
 		if behind {
-			e.logOnCommit(ctx, "workflow: the boot starts a suspended claim behind the entry its run names on that entry's work",
+			e.logOnCommit(ctx, "workflow: the "+by+" starts a suspended claim behind the entry its run names on that entry's work",
 				"issue", issue.Key, "role", owner.role, "phase", at, "entry", entry.Entry.Entry, "suspendedBy", held.SuspendedBy)
 			continue
 		}
-		e.logOnCommit(ctx, "workflow: the boot starts a suspended claim that owns its issue's phase", "issue", issue.Key, "role", owner.role,
+		e.logOnCommit(ctx, "workflow: the "+by+" starts a suspended claim that owns its issue's phase", "issue", issue.Key, "role", owner.role,
 			"phase", at, "suspendedBy", held.SuspendedBy)
 	}
-	return intake.Result{}, nil
+	return nil
 }
 
 // AwaitBoot holds, until the fact of this process's boot, applied under source and eventID

@@ -303,14 +303,12 @@ func suspendedAgain(m *Machine, ctx context.Context, ev Event) error {
 // them where they are.
 func suspensionRank(source SuspendSource) int {
 	switch source {
-	case SuspendedByDaemon:
-		return 2
 	case SuspendedByController:
-		return 3
-	case SuspendedByOperator:
-		return 4
-	default:
 		return 2
+	case SuspendedByOperator:
+		return 3
+	default:
+		return 1
 	}
 }
 
@@ -326,11 +324,14 @@ func (r RequestSuspend) outranks(held RequestSuspend) bool {
 // stepMark is the step-suspension mark a claim or a held suspension carries after request lands over
 // it, by source and mark now: a step preparation's suspension marks it, every other suspension of a
 // rank at least the current one's clears it, and a weaker one that does not take the claim over
-// leaves the mark where it stands (Claim.StepSuspended, RequestSuspend.StepSuspend). It is the one
-// statement of the step mark's rule, read where the claim is suspended again (suspendedAgain) and
-// where its held suspension changes (holdSuspension).
+// leaves the mark where it stands (Claim.StepSuspended, RequestSuspend.StepSuspend). A project
+// pause's stop is the weaker one whatever its rank: it stops the claim for the pause alone, and the
+// resume must not read a claim the step preparation suspended as one the pause stopped
+// (store.Store.PauseStoppedClaims). It is the one statement of the step mark's rule, read where the
+// claim is suspended again (suspendedAgain) and where its held suspension changes
+// (holdSuspension).
 func stepMark(source SuspendSource, mark bool, request RequestSuspend) bool {
-	if suspensionRank(request.By) >= suspensionRank(source) {
+	if request.Pause == 0 && suspensionRank(request.By) >= suspensionRank(source) {
 		return request.StepSuspend
 	}
 	return mark

@@ -586,7 +586,7 @@ func TestPublishUpdateAskPublishesNothingToAClaimTheDaemonSuspended(t *testing.T
 	suspend := func(h *harness, by SuspendSource) {
 		h.t.Helper()
 		switch by {
-		case SuspendedByOperator, SuspendedByDaemon, SuspendedByReleased:
+		case SuspendedByOperator, SuspendedByDaemon:
 			h.must(RequestSuspend{Claim: h.token, By: by})
 		default:
 			h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon})
@@ -601,7 +601,7 @@ func TestPublishUpdateAskPublishesNothingToAClaimTheDaemonSuspended(t *testing.T
 			h.t.Fatalf("the claim is %s, suspended by %q, want it suspended by %q", c.State, c.SuspendedBy, by)
 		}
 	}
-	for _, by := range []SuspendSource{SuspendedByDaemon, SuspendedByExit, SuspendedByReleased, SuspendedByUnknown} {
+	for _, by := range []SuspendSource{SuspendedByDaemon, SuspendedByExit, SuspendedByUnknown} {
 		t.Run(string(by), func(t *testing.T) {
 			h := updateHarness(t, PodUpdateContract)
 			h.reach(StateIdle)

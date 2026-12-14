@@ -133,7 +133,7 @@ func (p *projectPause) stopped(ctx context.Context, c supervise.Claim, stop supe
 		if err != nil {
 			return err
 		}
-		store.OnCommit(ctx, func() { p.stopCommitted(made) })
+		store.OnCommit(ctx, func() { p.stopCommitted(c.Token, made) })
 		return nil
 	}); err != nil {
 		return fmt.Errorf("write %s stopped for pause %d: %w", c.Token, stop.Pause, err)
@@ -149,14 +149,14 @@ type pauseStopMade struct {
 	ended     *store.Pause
 }
 
-// stopCommitted is what a committed stop transaction owes (pauseStopMade). It runs inside the
-// machine's decision, so the late stop's resume reads the store on a goroutine of its own.
-func (p *projectPause) stopCommitted(made pauseStopMade) {
+// stopCommitted is what a committed stop transaction of token owes (pauseStopMade). It runs inside
+// the machine's decision, so the late stop's resume reads the store on a goroutine of its own.
+func (p *projectPause) stopCommitted(token claim.Token, made pauseStopMade) {
 	for _, key := range made.expedited {
 		p.workflow.wakeOutbox(key, record.OutboxKindSupervise)
 	}
 	if made.ended != nil {
-		go p.resumeLateStop(*made.ended)
+		go p.resumeLateStop(*made.ended, token)
 	}
 }
 
@@ -196,11 +196,14 @@ func (p *projectPause) stopTx(ctx context.Context, tx pgx.Tx, c supervise.Claim,
 	return made, nil
 }
 
-// resumeLateStop runs ended's start of the claims it stopped again, for a stop that committed
-// after ended's resume read them (stopped), under a bound of its own.
-func (p *projectPause) resumeLateStop(ended store.Pause) {
+// resumeLateStop runs ended's resume again for token, a claim whose stop committed after ended's
+// resume read the stopped claims (stopped), under a bound of its own: the resume's fact under an
+// event of that late stop, so it is applied once for it (applyResumePass), and the resume by rule
+// of the claims the pause stopped (resumeStoppedClaims).
+func (p *projectPause) resumeLateStop(ended store.Pause, token claim.Token) {
 	ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(context.Background()), readyReleaseTimeout)
 	defer cancel()
+	p.applyResumePass(ctx, ended, fmt.Sprintf("project-resumed:%s:%d:late:%s", p.project, ended.ID, token))
 	p.resumeStoppedClaims(ctx, ended)
 }
 
@@ -263,21 +266,23 @@ func (p *projectPause) Paused(ctx context.Context, held store.Pause, asked []sto
 // Resumed is what follows a resume's commit once the flag is cleared (pause.Effects), in its
 // order: every machine of the project is posted the end of the pause (supervise.ResumePause),
 // which drops a hold of that pause, lets a launch its gate held go on and sends the task the claim
-// holds where it may now go; each claim the pause stopped is resumed by rule where its issue still
-// stands in the workflow (resumeStoppedClaims); every outbox lane of the project with a row is
-// woken, so the rows the pause held run now (outbox.wakeUnfinished); and one admission pass is
-// applied (applyResumePass). Every launch goes through the wake pacing, which paces every resume
-// of the rule.
+// holds where it may now go; the resume's fact is applied (applyResumePass), whose workflow handler
+// queues the start of each claim the pause stopped that owns its issue's phase, on that phase's
+// work, and whose admission handler runs one pass; each claim the pause stopped is resumed by rule
+// where its issue still stands in the workflow, an operator's spawn among them, whose launch no
+// start row can carry (resumeStoppedClaims); and every outbox lane of the project with a row is
+// woken, so the starts just queued and the rows the pause held run now (outbox.wakeUnfinished).
+// Every launch goes through the wake pacing, which paces every resume of the rule.
 func (p *projectPause) Resumed(ctx context.Context, ended store.Pause) {
 	for _, m := range p.supervisor.supervised() {
 		token := m.Published().Token
 		p.supervisor.post(token, supervise.ResumePause{Claim: token, Pause: ended.ID})
 	}
+	p.applyResumePass(ctx, ended, fmt.Sprintf("project-resumed:%s:%d", p.project, ended.ID))
 	p.resumeStoppedClaims(ctx, ended)
 	if r := p.workflow.outboxWake.Load(); r != nil {
 		r.wakeUnfinished(ctx)
 	}
-	p.applyResumePass(ctx, ended)
 }
 
 // resumeStoppedClaims resumes by rule (supervise.RequestRuleResume) each claim ended's resume
@@ -300,17 +305,17 @@ func (p *projectPause) resumeStoppedClaims(ctx context.Context, ended store.Paus
 	}
 }
 
-// applyResumePass applies the resume's one admission pass as a fact of its own
-// (intake.ProjectResumed), keyed on the ended pause, through the workflow's handlers: admission's
-// pass rule runs the pass on it whatever it wrote (admit.Admission.Apply), and nothing else acts
-// on it. It is not the controller's tick, which would also queue the controller a tick notice:
-// the resume wakes nobody by itself. A failed pass is logged; the next pass the rule runs
-// promotes the line, the tick's at the latest, and any other fact that writes nothing runs none.
-func (p *projectPause) applyResumePass(ctx context.Context, ended store.Pause) {
+// applyResumePass applies the resume's fact (intake.ProjectResumed) under eventID, through the
+// workflow's handlers: the engine queues the start of each suspended phase owner on its phase's
+// work (workflow's projectResumed), and admission's pass rule runs the pass on it whatever it wrote
+// (admit.Admission.Apply). It is not the controller's tick, which would also queue the controller a
+// tick notice: the resume wakes nobody by itself. A failed apply is logged; the next pass the rule
+// runs promotes the line, the tick's at the latest, and each stopped claim is still resumed by rule
+// (resumeStoppedClaims), whose ready sends it its owed work.
+func (p *projectPause) applyResumePass(ctx context.Context, ended store.Pause, eventID string) {
 	w := p.workflow
-	eventID := fmt.Sprintf("project-resumed:%s:%d", p.project, ended.ID)
 	if _, err := intake.ApplyFact(ctx, w.pool, "pause", eventID, intake.ProjectResumed{}, w.handlers...); err != nil {
-		p.log.Error("pause: the resume's admission pass failed; the next admission pass promotes the line",
+		p.log.Error("pause: the resume's fact failed; the next admission pass promotes the line",
 			"pause", ended.ID, "error", err)
 	}
 }
