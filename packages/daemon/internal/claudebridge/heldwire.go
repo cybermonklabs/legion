@@ -1,10 +1,9 @@
 package claudebridge
 
-// The bridge's reports of the person's Sends it holds (heldreport.go): a Send whose take it
-// cannot record yet (take_unrecorded, HeldRecordUnsaved), and a Send waiting behind a frame
-// Claude Code has not decided (framesHold, HeldBehindUndecided). A hold ends once the bridge holds
-// the Send no more: its take durable, or another answer that settles it (not taken, withdrawn, a
-// refusal that gives it up); an undecided answer keeps it. Config.Held nil reports nothing.
+// The bridge reports held Sends through heldreport.go. It clears an attempt only after durable
+// positive take evidence; other final answers retire the local count and leave Dispatch to clear
+// the attempt in its settlement transaction. An undecided answer keeps both holds.
+// Config.Held nil reports nothing.
 
 // heldLine is a person's Send the bridge reports held: the line it reports for, the attempt
 // it names or its message alone (heldAttemptOf), and why.
@@ -67,8 +66,20 @@ func (b *bridge) unhold(d delivery) {
 	if !ok {
 		return
 	}
-	delete(b.heldSends, key)
 	b.reportHeld(s, HeldNone)
+	b.retireHeld(d)
+}
+
+// retireHeld removes d from this process's active count without clearing its Dispatch attempt.
+func (b *bridge) retireHeld(d delivery) {
+	if b.cfg.Held == nil {
+		return
+	}
+	key := JournalAttempt{ID: d.id, UUID: d.uuid}
+	if _, ok := b.heldSends[key]; !ok {
+		return
+	}
+	delete(b.heldSends, key)
 	b.reportSession()
 }
 
@@ -99,9 +110,8 @@ func (b *bridge) reportSession() {
 	b.cfg.Held.Session(count, reason)
 }
 
-// endHeld reports, once Run is over, that the session holds nothing: every Send it held was
-// answered at Claude Code's exit or is left to a later bridge (reportRecovered). Then it closes
-// the reporter, which sends that count first (HeldReporter.Close).
+// endHeld retires this process's active count at exit. Unresolved attempt holds remain in
+// Dispatch for settlement or positive take evidence from a later bridge.
 func (b *bridge) endHeld() {
 	if b.cfg.Held == nil {
 		return

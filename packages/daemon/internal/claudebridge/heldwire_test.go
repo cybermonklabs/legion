@@ -304,16 +304,20 @@ func heldBehindFirst(t *testing.T, held *fakeHeld, script string) (*rig, *inboxC
 	return r, send, attempt
 }
 
-// A hold ends once the bridge no longer holds the Send, whatever settles it: answered not taken,
-// decided by late evidence after it was undecided, given up at its client's third refusal, refused
-// as the restart's owed frame, or answered at Claude Code's exit, where the bridge reports the
-// session's count 0 before it closes the reporter. Undecided alone keeps it held.
-func TestAHeldSendIsNoLongerHeldOnceItsAnswerIsFinal(t *testing.T) {
-	cleared := func(r *rig, held *fakeHeld, report heldCall) {
+// A final non-take answer retires the bridge's local hold. Only Dispatch's settlement clears the
+// attempt: clearing it here could make a receipt-less plugin's card falsely say Delivered.
+func TestANonTakeAnswerRetiresOnlyTheLocalHeldCount(t *testing.T) {
+	retired := func(r *rig, held *fakeHeld, report heldCall) {
 		r.t.Helper()
+		r.waitFor("the local held count to return to zero after its hold", func() bool {
+			calls := held.taken()
+			at := slices.Index(calls, report)
+			return at >= 0 && slices.Contains(calls[at+1:], heldCall{method: "Session", count: 0, reason: HeldNone})
+		})
 		report.reason = HeldNone
-		r.reported(held, report)
-		r.reported(held, heldCall{method: "Session", count: 0, reason: HeldNone})
+		if calls := held.taken(); slices.Contains(calls, report) {
+			r.t.Fatalf("a non-take answer cleared the attempt before Dispatch recorded settlement:\n%s", heldCallsString(calls))
+		}
 	}
 	t.Run("answered not taken", func(t *testing.T) {
 		held := &fakeHeld{}
@@ -323,7 +327,7 @@ func TestAHeldSendIsNoLongerHeldOnceItsAnswerIsFinal(t *testing.T) {
 		if got := send.answer(); got != notTaken("send") {
 			t.Fatalf("the Send was answered %+v, want not taken", got)
 		}
-		cleared(r, held, heldCall{method: "Attempt", attempt: attempt})
+		retired(r, held, heldCall{method: "Attempt", attempt: attempt, reason: HeldBehindUndecided})
 	})
 	t.Run("decided by late evidence", func(t *testing.T) {
 		held := &fakeHeld{}
@@ -335,15 +339,18 @@ func TestAHeldSendIsNoLongerHeldOnceItsAnswerIsFinal(t *testing.T) {
 			t.Fatalf("an undecided Send's hold ended:\n%s", heldCallsString(calls))
 		}
 		r.release("late")
-		cleared(r, held, heldCall{method: "Attempt", attempt: attempt})
+		retired(r, held, heldCall{method: "Attempt", attempt: attempt, reason: HeldBehindUndecided})
 	})
 	t.Run("answered at Claude Code's exit", func(t *testing.T) {
 		held := &fakeHeld{}
-		r, _, _ := heldBehindFirst(t, held, sendScript)
+		r, _, attempt := heldBehindFirst(t, held, sendScript)
 		r.end()
 		calls := held.taken()
 		if n := len(calls); n < 2 || calls[n-2] != (heldCall{method: "Session", count: 0, reason: HeldNone}) || calls[n-1].method != "Close" {
 			t.Fatalf("want the count 0 reported, then the reporter closed, last:\n%s", heldCallsString(calls))
+		}
+		if slices.Contains(calls, heldCall{method: "Attempt", attempt: attempt, reason: HeldNone}) {
+			t.Fatalf("exiting cleared an unresolved attempt:\n%s", heldCallsString(calls))
 		}
 	})
 	for _, row := range []struct {
@@ -380,14 +387,13 @@ func TestAHeldSendIsNoLongerHeldOnceItsAnswerIsFinal(t *testing.T) {
 			inbox := r.dialInbox()
 			inbox.writeLine(marked("send", dispatchUUID, sendScript))
 			row.answer(inbox)
-			cleared(r, held, report)
+			retired(r, held, report)
 		})
 	}
 }
 
-// A Stop settles a held Send it withdraws from the queue, and one the step it stopped ended
-// without taking: neither is held any more.
-func TestAHeldSendAStopSettlesIsNoLongerHeld(t *testing.T) {
+// Stop retires local holds without clearing attempts before Dispatch stores the withdrawal.
+func TestAStopRetiresTheLocalHoldWithoutClearingTheAttempt(t *testing.T) {
 	for _, row := range []struct {
 		name    string
 		queued  bool
@@ -417,11 +423,36 @@ func TestAHeldSendAStopSettlesIsNoLongerHeld(t *testing.T) {
 			want := []heldCall{
 				{method: "Attempt", attempt: attempt, reason: HeldBehindUndecided},
 				{method: "Session", count: 1, reason: HeldBehindUndecided},
-				{method: "Attempt", attempt: attempt, reason: HeldNone},
 				{method: "Session", count: 0, reason: HeldNone},
 			}
 			if calls := held.taken(); !slices.Equal(calls, want) {
 				t.Fatalf("the reporter took:\n%s\nwant:\n%s", heldCallsString(calls), heldCallsString(want))
+			}
+		})
+	}
+}
+
+// A journal holding a refused or not-taken decision for a receipt-less line never clears that
+// attempt on restart: only durable positive take evidence can clear it.
+func TestARestartRefusedOrNotTakenRecordNeverClearsAttempt(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		after []JournalRecord
+	}{
+		{name: "not taken decision", after: []JournalRecord{{Kind: JournalDecided, ID: "send", UUID: dispatchUUID, Outcome: JournalOutcomeNotTaken}}},
+		{name: "refused thrice", after: []JournalRecord{
+			{Kind: JournalRefused, ID: "send", UUID: dispatchUUID, Count: 1},
+			{Kind: JournalRefused, ID: "send", UUID: dispatchUUID, Count: 2},
+			{Kind: JournalRefused, ID: "send", UUID: dispatchUUID, Count: 3},
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			seed, _ := earlierHandover(t, nil, row.after, nil)
+			held := &fakeHeld{}
+			r := heldRig(t, held, &journalFiles{}, nil, seed, nil)
+			r.reported(held, heldCall{method: "Session", count: 1, reason: HeldBehindUndecided})
+			if calls := held.taken(); slices.Contains(calls, heldCall{method: "Message", message: "dispatch-send", reason: HeldNone}) {
+				t.Fatalf("a restart cleared an attempt without positive take:\n%s", heldCallsString(calls))
 			}
 		})
 	}
