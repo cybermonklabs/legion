@@ -328,7 +328,7 @@ and in an agent pod, where the probe came early, the whole run took 2.5 minutes.
 `dev-broker.sh` starts the local broker stack.
 See `docs/site/src/content/docs/broker/guides/run-locally.md` for setup.
 Without `DEV_BROKER_POSTGRES_URL`, the script uses the `dispatch-pg` container from `dev-postgres.sh`.
-`dev-postgres.sh` refuses to start a stopped container created without `pg_textsearch.compress_segments=off`;
+`dev-postgres.sh` refuses to start a stopped container created without `pg_textsearch.compress_segments=off`, and refuses a running one whose server reports that setting as anything but `off`;
 it prints the commands to preserve its databases and move them to a container with the setting.
 The broker script waits for TCP (`pg_isready -h 127.0.0.1`) before it creates its database.
 The image's temporary setup server can answer on the Unix socket while Postgres's TCP port, which the broker connects to, remains closed.
@@ -2020,10 +2020,17 @@ Point `DISPATCH_PREVIOUS_BUILD` at `<dir>` to run the two-build test.
 For a shallow scratch repository, fetch the requested SHA into it before running the script.
 `COMMIT` marks completion only for the requested mode: web-only can reuse a full build's web output, but a full request refuses web-only output as nonempty and incomplete.
 
-`--receipt <file>` writes the final receipt line, including its newline, to exactly `<file>` before printing the same line to standard error.
-The receipt says that the script built the commit into `<dir>`, or that `<dir>` already held that build.
-The run fails without printing a success receipt if the file cannot be written; it creates no parent directory.
-Without `--receipt` it writes no receipt file, since callers that build in parallel must not share one.
+The script's last lines on standard error, its receipt, say that `<dir>` holds the build.
+The first says that the script built the commit into `<dir>`, or that `<dir>` already held that build.
+Each after it is `sha256sum`'s line, `<sha-256 in hex>  <path from <dir>>`, for one part a later test reads, in this order: `envoy-dispatch`, `dispatch.js`, `web/index.html`, and the entry chunk `web/assets/<name>.js`, the one `<script type="module" crossorigin src="/assets/<name>.js"></script>` that `web/index.html` names.
+So a caller that reads only the receipt can compare those parts with another digest of them.
+A `--web-only` request lists only `web/index.html` and the entry chunk, also when `<dir>` holds a full build.
+A `web/index.html` that names no entry chunk, or more than one, fails the run without a receipt.
+`--receipt <file>` first retains a byte-exact snapshot of every immediate regular file in `web/assets/` whose name ends in `.js`, including empty files, in a new `<file>.scripts/` directory under the same base names.
+It excludes nested files and non-`.js` assets, and refuses an immediate `.js` symlink or other non-regular member, or an entry outside that immediate population.
+Both fresh and reused builds, including `--web-only`, write the snapshot before writing the unchanged receipt lines, each with its newline, to exactly `<file>` and then printing them.
+An existing `<file>.scripts`, a failed copy, or an unwritable receipt fails the run without printing a success receipt; the script creates no parent directory.
+Without `--receipt` it writes neither a receipt file nor a snapshot, since callers that build in parallel must not share one.
 `--resolve` rejects `--receipt`.
 
 `--resolve` in place of `--out <dir>` builds nothing: it makes the same refusals and prints the full
@@ -2372,10 +2379,14 @@ before anything reads a row count again. `--requests`, `--body-bytes`, `--artifa
 `TestSearchReadSplitScript` and `TestSearchReadSplitReport` (`internal/dispatch/api/search_split_test.go`)
 split the shared buffer reads of search's keyword statement and meaning statement.
 For the rare, the medium and the common word, in the every-project form and the one-project form,
-they compare `main`'s statements at 497581c7 (`search_oracle_test.go`) with the head's. Each run is
-split into the keyword arms' ranking, the keyword arms' reads of their matches, each meaning arm,
-the page and `CTE q`. The ranking is the keyword arms' reads less those of the same statement with
-a constant rank in place of `ts_rank_cd`. Unlike the measurements above, this one also runs against
+they compare `main`'s statements at 497581c7 (`search_oracle_test.go`) with the head's. The head's
+side is statements built from the keyword and meaning bodies that a search at a past time and the
+related-item check share, over the items' own tables' keyword arms ranked by `ts_rank_cd`; no
+route runs those exact statements, and a search of the present ranks its keyword half by BM25 in a
+read of its own, which this split does not measure. Each run is split into the keyword arms'
+ranking, the keyword arms' reads of their matches, each meaning arm, the page and `CTE q`.
+The ranking is the keyword arms' reads less those of the same statement with a constant rank in
+place of `ts_rank_cd`. Unlike the measurements above, this one also runs against
 production: psql runs every statement, so the production run needs only the read login's command
 (below). The tests skip unless their variable is set, so CI runs neither.
 

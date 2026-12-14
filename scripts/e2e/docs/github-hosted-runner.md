@@ -41,6 +41,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `CLAIM_COMPACTION_EVIDENCE_DIR`
 
+- `COMPOSED_WORKFLOWS_EVIDENCE_DIR`
+
 - `CONFLICT_ACCEPTING_EVIDENCE_DIR`
 
 - `CONFLICT_MERGER_EVIDENCE_DIR`
@@ -84,6 +86,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 - `PLAN_GUIDANCE_EVIDENCE_DIR`
 
 - `PLAN_RATINGS_EVIDENCE_DIR`
+
+- `PLAN_ROLES_EVIDENCE_DIR`
 
 - `PRODUCTION_CHECK_LOOK_ID_EVIDENCE_DIR`
 
