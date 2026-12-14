@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"reflect"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
 const (
@@ -136,7 +138,7 @@ func implementedRow() Row {
 		Report: implBody, Session: "s-impl", Completed: 100}
 }
 
-func testedRow(at Time) Row {
+func testedRow(at core.Time) Row {
 	return Row{Task: "a", Place: 3, Role: Tester, Claim: cTester, Commit: "h2", Verdict: VerdictPass, Summary: "tests pass",
 		Record: "rec-test", Version: 1, Report: testBody, Session: "s-tester", Completed: at}
 }
@@ -191,35 +193,35 @@ func oweReviewer() Effect {
 }
 
 // reviewerOwed is the reviewer's task owed by effect id, and its obligation opened by id+1.
-func reviewerOwed(id EffectID) []Effect {
+func reviewerOwed(id core.EffectID) []Effect {
 	return []Effect{numbered(oweReviewer(), id), openStep(id+1, reviewerSubject, int64(id))}
 }
 
-func openStep(id EffectID, subject string, episode int64) Effect {
-	return Effect{ID: id, Kind: EffectOpen, Open: Open{Kind: ObligationStep, Subject: subject, Episode: episode, Owner: owner, WorkLimit: DeliverBound}}
+func openStep(id core.EffectID, subject string, episode int64) Effect {
+	return Effect{ID: id, Kind: EffectOpen, Open: core.Open{Kind: ObligationStep, Subject: subject, Episode: episode, Owner: owner, WorkLimit: core.DeliverBound}}
 }
 
-func openNotice(id EffectID, subject string, episode int64) Effect {
-	return Effect{ID: id, Kind: EffectOpen, Open: Open{Kind: ObligationNotice, Subject: subject, Episode: episode, Owner: owner, WorkLimit: NoticeBound}}
+func openNotice(id core.EffectID, subject string, episode int64) Effect {
+	return Effect{ID: id, Kind: EffectOpen, Open: core.Open{Kind: ObligationNotice, Subject: subject, Episode: episode, Owner: owner, WorkLimit: core.NoticeBound}}
 }
 
-func closeStep(id EffectID, subject string, episode int64, outcome string) Effect {
-	return Effect{ID: id, Kind: EffectClose, Close: Close{Kind: ObligationStep, Subject: subject, Episode: episode, Outcome: outcome}}
+func closeStep(id core.EffectID, subject string, episode int64, outcome string) Effect {
+	return Effect{ID: id, Kind: EffectClose, Close: core.Close{Kind: ObligationStep, Subject: subject, Episode: episode, Outcome: outcome}}
 }
 
-func mootStep(id EffectID, subject string, episode int64, by string) Effect {
-	return Effect{ID: id, Kind: EffectMoot, Moot: Moot{Kind: ObligationStep, Subject: subject, Episode: episode, By: by}}
+func mootStep(id core.EffectID, subject string, episode int64, by string) Effect {
+	return Effect{ID: id, Kind: EffectMoot, Moot: core.Moot{Kind: ObligationStep, Subject: subject, Episode: episode, By: by}}
 }
 
-func refuse(id EffectID, status int64, code, words string) Effect {
+func refuse(id core.EffectID, status int64, code, words string) Effect {
 	return Effect{ID: id, Kind: EffectRefuse, Refuse: Refusal{Status: status, Code: code, Words: words}}
 }
 
-func refused(s State, id EffectID) State {
+func refused(s State, id core.EffectID) State {
 	return with(s, func(s *State) { s.LastEffect = id })
 }
 
-func spent(s State, id EffectID, r Report) State {
+func spent(s State, id core.EffectID, r Report) State {
 	return with(s, func(s *State) {
 		s.Applied = append(s.Applied, Applied{Key: r.Key, Report: r.Body})
 		s.LastEffect = id
@@ -274,7 +276,7 @@ func implementerReport() Report {
 		Commit: "h2", Summary: "implemented", Body: implBody, Write: WriteWritten, Record: "rec-impl", Version: 1, Session: "s-impl"}
 }
 
-func implementerRow(at Time) Row {
+func implementerRow(at core.Time) Row {
 	return Row{Task: "a", Place: 2, Role: Implementer, Claim: cImplementer, Commit: "h2", Summary: "implemented",
 		Record: "rec-impl", Version: 1, Report: implBody, Session: "s-impl", Completed: at}
 }
@@ -330,7 +332,7 @@ func sequences() []sequence {
 	stale := testerReport(func(r *Report) { r.Commit = "h1" })
 	staleWords := "LEG-7 handed the tester phase testing again: this completion is of entry 1, which is 1 behind the entry 2 the phase is on, and this completion is at commit h1 while the pull request the record holds is at head h2; nothing was recorded. " + staleInstruction
 	const staleSubject = "LEG-7/a/3/tester/2"
-	oweStale := func(id EffectID) Effect {
+	oweStale := func(id core.EffectID) Effect {
 		return Effect{ID: id, Kind: EffectOweEntry, Owe: Owe{Claim: cTester, Role: Tester, Task: "a", Place: 3, Phase: Testing, Entry: 2}}
 	}
 	changed := testerReport(func(r *Report) { r.Body = `{"head":"h2","verdict":"pass","note":"again"}` })
@@ -346,12 +348,12 @@ func sequences() []sequence {
 		r.Summary = "tests fail"
 		r.Body = failBody
 	})
-	failedRow := func(at Time) Row {
+	failedRow := func(at core.Time) Row {
 		row := testedRow(at)
 		row.Verdict, row.Summary, row.Report = VerdictFail, "tests fail", failBody
 		return row
 	}
-	sentBack := func(s *State, at Time) {
+	sentBack := func(s *State, at core.Time) {
 		s.Applied = []Applied{{Key: "tester-fail", Report: failBody}}
 		s.MovedAt = at
 		s.Tasks[0].At = 2
@@ -370,7 +372,7 @@ func sequences() []sequence {
 		s.LastEffect = 1
 	})
 	const stoppedBWords = "task b of LEG-7 was stopped: step 1 (auditor) failed and no earlier step of the type implementation can take the work"
-	stoppedB := func(start State, last EffectID) State {
+	stoppedB := func(start State, last core.EffectID) State {
 		return with(start, func(s *State) {
 			s.Applied = []Applied{{Key: "auditor-fail"}}
 			s.MovedAt = 200
@@ -943,7 +945,7 @@ func sequences() []sequence {
 	}
 }
 
-func numbered(e Effect, id EffectID) Effect {
+func numbered(e Effect, id core.EffectID) Effect {
 	e.ID = id
 	return e
 }

@@ -1,10 +1,6 @@
 package workflow
 
-// Time is the runner's monotone time in milliseconds.
-type Time int64
-
-// EffectID names one effect; 0 names none.
-type EffectID int64
+import "github.com/sjawhar/legion/daemon/internal/core"
 
 // Phase is a phase word, spelled as internal/phase spells it.
 type Phase string
@@ -73,13 +69,13 @@ type State struct {
 	MergerOwed  bool
 	Attests     bool
 	PullRequest PullRequest
-	MovedAt     Time
+	MovedAt     core.Time
 	Tasks       []Task
 	Runs        []Run
 	Rows        []Row
 	Applied     []Applied
 	Owed        []Owed
-	LastEffect  EffectID
+	LastEffect  core.EffectID
 }
 
 type PullRequest struct {
@@ -125,7 +121,7 @@ type Row struct {
 	Version      int64
 	Report       string
 	Session      string
-	Completed    Time
+	Completed    core.Time
 	FailedTasks  []string
 	Decision     string
 	DecisionHead string
@@ -141,7 +137,7 @@ type Applied struct {
 // Owed is a task owed to a claim and not yet delivered: the run it is for, and the effect that owed
 // it, whose id is also the episode of its obligation.
 type Owed struct {
-	Effect EffectID
+	Effect core.EffectID
 	Claim  string
 	Task   string
 	Place  int64
@@ -160,9 +156,9 @@ const (
 
 type Event struct {
 	Kind   EventKind
-	At     Time
+	At     core.Time
 	Report Report
-	Effect EffectID
+	Effect core.EffectID
 }
 
 // Write is the outcome of the runner's write of a report's handoff record.
@@ -199,15 +195,15 @@ type Report struct {
 	MustRate     bool
 }
 
-func NewReport(at Time, r Report) Event {
+func NewReport(at core.Time, r Report) Event {
 	return Event{Kind: EventReport, At: at, Report: r}
 }
 
-func NewDelivered(at Time, effect EffectID) Event {
+func NewDelivered(at core.Time, effect core.EffectID) Event {
 	return Event{Kind: EventDelivered, At: at, Effect: effect}
 }
 
-func NewRestart(at Time) Event {
+func NewRestart(at core.Time) Event {
 	return Event{Kind: EventRestart, At: at}
 }
 
@@ -226,14 +222,14 @@ const (
 )
 
 type Effect struct {
-	ID     EffectID
+	ID     core.EffectID
 	Kind   EffectKind
 	Owe    Owe
 	Notice Notice
 	Refuse Refusal
-	Open   Open
-	Close  Close
-	Moot   Moot
+	Open   core.Open
+	Close  core.Close
+	Moot   core.Moot
 }
 
 type Owe struct {
@@ -282,15 +278,6 @@ type Refusal struct {
 	Words  string
 }
 
-// Bound names the Limits bound the composed step computes a wait's deadline from, so a misspelt
-// bound cannot be written.
-type Bound string
-
-const (
-	DeliverBound Bound = "DeliverBound"
-	NoticeBound  Bound = "NoticeBound"
-)
-
 // The obligation words the composed step reads: the two kinds of wait this core opens, its two
 // outcomes and its two withdrawals.
 const (
@@ -301,28 +288,3 @@ const (
 	MootTaskStopped     = "task stopped"
 	MootEntrySuperseded = "entry superseded"
 )
-
-// Open tells the composed step a wait began; Owner is told at its work point.
-type Open struct {
-	Kind      string
-	Subject   string
-	Episode   int64
-	Owner     string
-	WorkLimit Bound
-}
-
-// Close tells the composed step a wait ended in its work.
-type Close struct {
-	Kind    string
-	Subject string
-	Episode int64
-	Outcome string
-}
-
-// Moot tells the composed step a wait was withdrawn.
-type Moot struct {
-	Kind    string
-	Subject string
-	Episode int64
-	By      string
-}

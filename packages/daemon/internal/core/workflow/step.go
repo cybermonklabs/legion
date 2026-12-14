@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
 // Step applies one event to one issue's state: the rules of the package documentation, in order.
@@ -34,7 +36,7 @@ type stepping struct {
 	effects []Effect
 }
 
-func (st *stepping) emit(e Effect) EffectID {
+func (st *stepping) emit(e Effect) core.EffectID {
 	st.s.LastEffect++
 	e.ID = st.s.LastEffect
 	st.effects = append(st.effects, e)
@@ -55,7 +57,7 @@ func (st *stepping) spend(r Report) {
 	st.s.Applied = putApplied(st.s.Applied, Applied{Key: r.Key, Report: r.Body})
 }
 
-func report(s State, at Time, r Report) (State, []Effect) {
+func report(s State, at core.Time, r Report) (State, []Effect) {
 	st := &stepping{s: s}
 	if a, ok := appliedOf(s.Applied, r.Key); ok {
 		if a.Report == r.Body {
@@ -247,8 +249,8 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff) {
 		st.mootOwed(func(o Owed) bool { return o.Task == t.ID }, MootTaskStopped)
 		stop := st.emit(Effect{Kind: EffectStop, Notice: Notice{To: st.s.Owner, Kind: NoticeTaskStopped, Task: t.ID, Place: t.At,
 			Why: stoppedSentence(st.s.Issue, t.ID, why)}})
-		st.emit(Effect{Kind: EffectOpen, Open: Open{Kind: ObligationNotice, Subject: st.s.Issue + "/" + t.ID, Episode: int64(stop),
-			Owner: st.s.Owner, WorkLimit: NoticeBound}})
+		st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: ObligationNotice, Subject: st.s.Issue + "/" + t.ID, Episode: int64(stop),
+			Owner: st.s.Owner, WorkLimit: core.NoticeBound}})
 		return
 	}
 	t.At, t.Pass = target, t.Pass+1
@@ -275,8 +277,8 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff) {
 // until its delivery, its step's report or its withdrawal settles it.
 func (st *stepping) owe(kind EffectKind, o Owe) {
 	id := st.emit(Effect{Kind: kind, Owe: o})
-	st.emit(Effect{Kind: EffectOpen, Open: Open{Kind: ObligationStep, Subject: subjectOf(st.s.Issue, o.Task, o.Place, o.Role, o.Entry),
-		Episode: int64(id), Owner: st.s.Owner, WorkLimit: DeliverBound}})
+	st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: ObligationStep, Subject: subjectOf(st.s.Issue, o.Task, o.Place, o.Role, o.Entry),
+		Episode: int64(id), Owner: st.s.Owner, WorkLimit: core.DeliverBound}})
 	st.s.Owed = append(slices.Clone(st.s.Owed), Owed{Effect: id, Claim: o.Claim, Task: o.Task, Place: o.Place, Role: o.Role, Entry: o.Entry})
 }
 
@@ -289,7 +291,7 @@ func (st *stepping) closeOwed(match func(Owed) bool, outcome string) {
 			kept = append(kept, o)
 			continue
 		}
-		st.emit(Effect{Kind: EffectClose, Close: Close{Kind: ObligationStep, Subject: subjectOf(st.s.Issue, o.Task, o.Place, o.Role, o.Entry),
+		st.emit(Effect{Kind: EffectClose, Close: core.Close{Kind: ObligationStep, Subject: subjectOf(st.s.Issue, o.Task, o.Place, o.Role, o.Entry),
 			Episode: int64(o.Effect), Outcome: outcome}})
 	}
 	if len(kept) != len(st.s.Owed) {
@@ -306,7 +308,7 @@ func (st *stepping) mootOwed(match func(Owed) bool, by string) {
 			kept = append(kept, o)
 			continue
 		}
-		st.emit(Effect{Kind: EffectMoot, Moot: Moot{Kind: ObligationStep, Subject: subjectOf(st.s.Issue, o.Task, o.Place, o.Role, o.Entry),
+		st.emit(Effect{Kind: EffectMoot, Moot: core.Moot{Kind: ObligationStep, Subject: subjectOf(st.s.Issue, o.Task, o.Place, o.Role, o.Entry),
 			Episode: int64(o.Effect), By: by}})
 	}
 	if len(kept) != len(st.s.Owed) {

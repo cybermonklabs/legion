@@ -10,15 +10,17 @@
 //
 // Every number is an int64. Every list is a slice sorted by its key, and no map appears in a state,
 // an event or an effect. The zero value of every field is its empty value: "" no text, 0 no number
-// or no time, false no. Step returns nil for every list it empties. Time is the runner's monotone
-// time in milliseconds, carried by each event and never read; every event's At is above 0, so a
-// Completed time of 0 reads as not completed. An effect's id is minted from the state: LastEffect is
-// the id of the last effect minted, the next effect takes LastEffect+1, and 0 names no effect.
+// or no time, false no. Step returns nil for every list it empties. Time (core.Time) is the runner's
+// monotone time in milliseconds, carried by each event and never read; every event's At is above 0,
+// so a Completed time of 0 reads as not completed. An effect's id (core.EffectID) is minted from the
+// state: LastEffect is the id of the last effect minted, the next effect takes LastEffect+1, and 0
+// names no effect.
 //
 // The core holds no deadline and no Limits. It tells the composed step of the waits it begins and
-// ends through three effects alone, open, close and moot; the composed step holds the obligation
-// table, the deadlines it computes from the Bound an open names, and every notice of a wait past its
-// work point.
+// ends through three effects alone, open, close and moot (core.Open, core.Close, core.Moot); the
+// composed step holds the obligation table, the deadlines it computes from the core.Bound an open
+// names, and every notice of a wait past its work point. Every open of this core names its work
+// limit by its Bound, so its Until is 0.
 //
 // # State
 //
@@ -88,10 +90,10 @@
 //   - notice: Notice tells To of Kind "pull-request-at-another-head" or "review-stuck" why.
 //   - open: Open tells the composed step a wait began: Kind "step" for an owed task, Subject
 //     "<issue>/<task>/<place>/<role>/<entry>" of the run it is for, Episode the owe effect's id,
-//     Owner the issue's Owner, WorkLimit DeliverBound; or Kind "notice" for the notice of a stop
+//     Owner the issue's Owner, WorkLimit core.DeliverBound; or Kind "notice" for the notice of a stop
 //     that a failed step made, Subject "<issue>/<task>", Episode the stop effect's id, Owner the
-//     issue's Owner, WorkLimit NoticeBound. Each owe effect is followed by its open, and that stop
-//     by its open.
+//     issue's Owner, WorkLimit core.NoticeBound. Until is 0. Each owe effect is followed by its open,
+//     and that stop by its open.
 //   - close: Close tells the composed step an owed task's wait ended in its work: Outcome
 //     "delivered" (its delivery was applied) or "advanced" (its step's report was taken first).
 //   - moot: Moot tells the composed step an owed task's wait was withdrawn: By "task stopped" (a
