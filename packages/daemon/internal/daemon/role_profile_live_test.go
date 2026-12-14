@@ -358,23 +358,13 @@ func newRoleProfileRun(t *testing.T) *roleProfileRun {
 	r.front = serveRoleProfileDispatch(t, r)
 	r.buildScratch()
 	r.github = r.serveGitHub()
-	provision := ""
 	if r.tmux {
 		if r.natsURL = os.Getenv(liveNATSURLEnv); r.natsURL == "" {
 			t.Fatalf("%s is unset; scripts/e2e/lib/live-daemon-proof.sh starts the run's nats-server and names it", liveNATSURLEnv)
 		}
-		provision = r.natsURL
 	} else {
 		r.natsURL = r.startNATS()
-		// fixturebuckets provisions only a server on loopback, and NATS_URLS names the bridge address
-		// the pods dial; startNATS binds every interface, so loopback reaches the same server.
-		_, port, err := net.SplitHostPort(strings.TrimPrefix(r.natsURL, "nats://"))
-		if err != nil {
-			t.Fatalf("read the port of the run's NATS %s: %v", r.natsURL, err)
-		}
-		provision = "nats://" + net.JoinHostPort("127.0.0.1", port)
 	}
-	testbuild.ProvisionFixtureBuckets(t, provision)
 	r.startListener()
 	if r.tmux {
 		r.prepareTmux()
@@ -461,9 +451,21 @@ func roleProfileDialable(address string, within time.Duration) bool {
 // startListener runs the Envoy listener this checkout builds (LEGION_E2E_LISTENER_BIN), the one
 // every launch registers with and the switch's message travels through, on a port held for it and
 // handed over as its descriptor (ENVOY_LISTEN_FD), as testenvoy.Start does, bound where the
-// launches reach it, with the run's bearer.
+// launches reach it, with the run's bearer. The run's NATS is given the buckets a listener copies
+// first, since the listener creates none.
 func (r *roleProfileRun) startListener() {
 	t := r.t
+	provision := r.natsURL
+	if !r.tmux {
+		// fixturebuckets provisions only a server on loopback, while the pods dial host; startNATS's
+		// server listens on every interface, so loopback reaches it.
+		_, port, err := net.SplitHostPort(strings.TrimPrefix(r.natsURL, "nats://"))
+		if err != nil {
+			t.Fatalf("read the port of the run's NATS %s: %v", r.natsURL, err)
+		}
+		provision = "nats://" + net.JoinHostPort("127.0.0.1", port)
+	}
+	testbuild.ProvisionFixtureBuckets(t, provision)
 	bin := roleProfileEnv(t, roleProfileListenerEnv)
 	held, port := heldPort(t, r.bind)
 	socket, err := held.File()
