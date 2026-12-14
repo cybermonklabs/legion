@@ -525,13 +525,31 @@ func newFakeListenerServer(t *testing.T, roster *fakeRoster) string {
 // access-02, the member access-01 too, and advances=none neither. The restating child under d4
 // states access-01, which advances=access-01&own=true answers to the non-member alone.
 //
+// It runs twice, over two databases: one whose fills of priority_members and issue_resolved read
+// not done and one whose fills read done, where the plain list's priority= and advances= send the
+// stored texts (plain_stored_keys, plain_stored_count). Each reads the same oracle, so the two
+// answer the same: the member, who sees both projects, reads the stored tables, and the
+// non-member, who sees every project but PB, reads them less each row a hidden issue cuts.
+//
 // Base verdict: fails at the base commit (ancestor is 400 QUERY_KEY_UNKNOWN and no access clause).
 // At #6938's head 121f2e14 the hidden-middle rows fail: the non-member gets g2 under ancestor=p
 // with parent c3, p's progress counts c3, and g2 answers the priority it inherits from c3; and the
 // advances rows fail: the non-member gets g2's and e5's access-01 entries and advances=access-01
-// answers them.
+// answers them. A build that serves the stored tables to every reader fails the run with the fills
+// done: the non-member gets g2 and e5 under advances=access-01 and g2 under priority= of c3's level.
 func TestTheAncestorFilterAnswersEveryIssueBelowTheAnchorThatTheReaderMayRead(t *testing.T) {
 	t.Parallel()
+	for _, filled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("with the fills done %t", filled), func(t *testing.T) {
+			t.Parallel()
+			ancestorFilterAnswersWhatTheReaderMayRead(t, filled)
+		})
+	}
+}
+
+// ancestorFilterAnswersWhatTheReaderMayRead is TestTheAncestorFilterAnswersEveryIssueBelowTheAnchorThatTheReaderMayRead
+// over a database of its own whose fills read done where filled is set (recordV2ChainFills).
+func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 	ctx := t.Context()
 	roster := &fakeRoster{}
 	handler, database := routeStatusServer(t, roster)
@@ -540,6 +558,7 @@ func TestTheAncestorFilterAnswersEveryIssueBelowTheAnchorThatTheReaderMayRead(t 
 	if err != nil {
 		t.Fatalf("seed AccessTree: %v", err)
 	}
+	recordV2ChainFills(t, database, filled)
 
 	// Insert a 33rd link directly below ChainEnd (depth 33 below ChainTop) via SQL so the depth
 	// cap boundary is actively proven: ChainEnd (depth 32) is answered and the 33rd link is not.
@@ -1945,7 +1964,10 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 		// changedAfter reads target's changed_after pages from changedCursor, each from the page
 		// before's changed_through, and expected is in the order of last_event_id, then key.
 		changedAfter bool
-		expected     func(c accessCred) []storedIssueMeta
+		// stored is a text the server sends once the fills of priority_members and issue_resolved
+		// read done, which the rows read after every other row, with the fills recorded done.
+		stored   bool
+		expected func(c accessCred) []storedIssueMeta
 	}
 	filterOracle := func(c accessCred, pred func(storedIssueMeta) bool) []storedIssueMeta {
 		var out []storedIssueMeta
@@ -2053,8 +2075,12 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 	}
 	// The plain set's texts, each across every project and over the private project alone
 	// (project=PB, of which a reader who may not read PB reads nothing): its keys and its count
-	// under open=true, a filter the index texts do not take; its index keys and count with no
-	// filter; its routes under route_status=live; and its pinned keys, count and routes.
+	// under parent=, a filter the index texts do not take and that does not count beside its page;
+	// the keys that count beside their page under open=true; its index keys and count with no
+	// filter; its routes under route_status=live; its pinned keys, count and routes; and the stored
+	// keys and count, which only priority= and advances= send once the fills read done, which the
+	// rows read below with each filter's oracle.
+	isRootChild := func(_ accessCred, m storedIssueMeta) bool { return m.Parent != nil && *m.Parent == corpus.Root }
 	for _, scope := range []struct {
 		prefix, query string
 		keep          func(storedIssueMeta) bool
@@ -2066,15 +2092,18 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 			suffixes []string
 			query    string
 			pinned   bool
+			stored   bool
 			keep     func(accessCred, storedIssueMeta) bool
 		}{
-			{[]string{"_keys", "_count"}, "open=true", false, func(_ accessCred, m storedIssueMeta) bool { return m.ClosedAt == nil }},
-			{[]string{"_index_keys", "_index_count"}, "", false, func(accessCred, storedIssueMeta) bool { return true }},
-			{[]string{"_routes"}, "route_status=live", false, func(_ accessCred, m storedIssueMeta) bool { return isLiveRoute(m) }},
-			{[]string{"_pinned_keys", "_pinned_count"}, "pinned=true", true, isPinned},
-			{[]string{"_pinned_routes"}, "pinned=true&route_status=live", true, func(c accessCred, m storedIssueMeta) bool {
+			{[]string{"_keys", "_count"}, "parent=" + corpus.Root, false, false, isRootChild},
+			{[]string{"_counted_keys"}, "open=true", false, false, func(_ accessCred, m storedIssueMeta) bool { return m.ClosedAt == nil }},
+			{[]string{"_index_keys", "_index_count"}, "", false, false, func(accessCred, storedIssueMeta) bool { return true }},
+			{[]string{"_routes"}, "route_status=live", false, false, func(_ accessCred, m storedIssueMeta) bool { return isLiveRoute(m) }},
+			{[]string{"_pinned_keys", "_pinned_count"}, "pinned=true", true, false, isPinned},
+			{[]string{"_pinned_routes"}, "pinned=true&route_status=live", true, false, func(c accessCred, m storedIssueMeta) bool {
 				return isPinned(c, m) && isLiveRoute(m)
 			}},
+			{[]string{"_stored_keys", "_stored_count"}, "", false, true, func(accessCred, storedIssueMeta) bool { return true }},
 		} {
 			target := "/api/v2/issues"
 			for _, query := range []string{scope.query, text.query} {
@@ -2084,7 +2113,7 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 			}
 			for _, suffix := range text.suffixes {
 				inventory = append(inventory, textRow{
-					name: scope.prefix + suffix, target: target, pinned: text.pinned,
+					name: scope.prefix + suffix, target: target, pinned: text.pinned, stored: text.stored,
 					expected: func(c accessCred) []storedIssueMeta {
 						return filterOracle(c, func(m storedIssueMeta) bool { return scope.keep(m) && text.keep(c, m) })
 					},
@@ -2152,10 +2181,13 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 	// advances=access-01, which p and q state above PB, and advances=none, by a credential that
 	// reads PB and by one that does not, the two ways a credential reads a chain through PB, and
 	// answers exactly the items whose resolved_priority or advances, as that credential reads them,
-	// match.
+	// match. A stored row is read so once the fills read done, and also with
+	// advances=access-01&own=true: the member, who sees both projects, reads the stored tables, and
+	// the outsider, who sees every project but PB, reads them less each row an issue of PB cuts,
+	// which answers what the walk answers.
 	level := *issues[corpus.HiddenMiddle].Priority
 	priorityCreds := map[string]bool{"member-browser": true, "outsider-personal-token": true}
-	for _, row := range inventory {
+	checkRow := func(row textRow) {
 		t.Run(row.name, func(t *testing.T) {
 			sawExpectedSQL := false
 			wantSQL := builtTexts[row.name]
@@ -2192,17 +2224,18 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 						checkReadableFields(t, target+" as "+cred.name, got, issues, blockers, stated, seesOf(cred))
 					}
 					before := len(sent.Statements())
-					got, total := read(row.target)
-					if wantSQL != "" {
+					sawText := func() {
 						for _, st := range sent.Statements()[before:] {
-							if st.SQL == wantSQL {
+							if wantSQL != "" && st.SQL == wantSQL {
 								sawExpectedSQL = true
-								break
+								return
 							}
 						}
 					}
+					got, total := read(row.target)
 					want := row.expected(cred)
 					hold(row.target, got, total, want)
+					defer sawText()
 					if !priorityCreds[cred.name] {
 						return
 					}
@@ -2218,13 +2251,21 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 						}
 						hold(target, got, total, kept)
 					}
-					for _, filter := range []string{"access-01", "none"} {
-						target := withQuery(row.target, "advances="+filter)
+					type advancesRead struct {
+						query, filter string
+						own           bool
+					}
+					advances := []advancesRead{{"advances=access-01", "access-01", false}, {"advances=none", "none", false}}
+					if row.stored {
+						advances = append(advances, advancesRead{"advances=access-01&own=true", "access-01", true})
+					}
+					for _, filter := range advances {
+						target := withQuery(row.target, filter.query)
 						got, total := read(target)
 						var kept []storedIssueMeta
 						for _, m := range want {
 							own, inherited := oracleReadableAdvances(issues, stated, m.Key, seesOf(cred))
-							if oracleMatchesAdvances(filter, false, own, inherited) {
+							if oracleMatchesAdvances(filter.filter, filter.own, own, inherited) {
 								kept = append(kept, m)
 							}
 						}
@@ -2236,6 +2277,34 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 				t.Errorf("inventory row %q (%s) never executed builder text %q", row.name, row.target, row.name)
 			}
 		})
+	}
+	for _, row := range inventory {
+		if !row.stored {
+			checkRow(row)
+		}
+	}
+	// The fills recorded done, and the server's readings of them taken again: its held clock never
+	// reads a not-done record a second time on its own (fillRecordRead.done).
+	recordV2ChainFills(t, database, true)
+	for _, reading := range []*fillRecordRead{&rig.served.priorityMembers, &rig.served.issueResolved} {
+		reading.filled.Store(false)
+		reading.rereadAt.Store(0)
+	}
+	for _, row := range inventory {
+		if row.stored {
+			checkRow(row)
+		}
+	}
+	// The same rows once PB has numbered more issues than every other project together: a reader
+	// who may not read PB then walks the cut chain from the issues it may read (v2ReaderWalks) in
+	// place of cutting the stored rows, and answers the same.
+	if _, err := database.Pool.Exec(ctx, `update projects set next_number = next_number + (select sum(next_number) from projects) where key = $1`, corpus.PrivateProject); err != nil {
+		t.Fatalf("number more issues in %s: %v", corpus.PrivateProject, err)
+	}
+	for _, row := range inventory {
+		if row.stored {
+			checkRow(row)
+		}
 	}
 
 	// GET /api/v2/projects/PB/issues as a non-member answers exactly what a missing project answers.

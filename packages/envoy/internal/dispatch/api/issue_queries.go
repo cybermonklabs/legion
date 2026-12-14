@@ -519,10 +519,20 @@ const issueListFilterTerms = `
 		  and ` + issueListStatusFilter + `
 		  and ` + issueListParentFilter + issueListFilterTermsAfterParent
 
-// issueListFilterTermsAfterParent are issueListFilterTerms after the parent's arm.
-const issueListFilterTermsAfterParent = `
+// issueListFilterTermsAfterParent are issueListFilterTerms after the parent's arm, and
+// issueListFilterTermsAfterParentV2 the plain /api/v2 texts' (issuePlainFiltersV2), which test the
+// labels by issueListLabelFilterV2.
+const (
+	issueListFilterTermsAfterParent = `
 		  and ` + issueListUpdatedFromFilter + `
-		  and ` + issueListLabelFilter + `
+		  and ` + issueListLabelFilter + issueListFilterTermsAfterLabel
+	issueListFilterTermsAfterParentV2 = `
+		  and ` + issueListUpdatedFromFilter + `
+		  and ` + issueListLabelFilterV2 + issueListFilterTermsAfterLabel
+)
+
+// issueListFilterTermsAfterLabel are issueListFilterTerms after the label's arm.
+const issueListFilterTermsAfterLabel = `
 		  and ` + issueListOpenFilter + `
 		  and ((cardinality($7::smallint[]) = 0 and not $8::boolean)
 		       or i.priority = any($7::smallint[])
@@ -555,7 +565,8 @@ const (
 // label filter's map at $16 and $17), the closed window ($9, $10) and /api/v2's end of the updated
 // window ($18). Each is written once: issueListFilterTerms and the plain /api/v2 texts' filters
 // (issuePlainFiltersV2) read them, and so does the filtered /api/v2 texts' row filter
-// (issueFilteredRowFilter), so every listing of both versions tests a row alike.
+// (issueFilteredRowFilter), so every listing of both versions tests a row alike; the /api/v2 texts
+// write the label's arm as issueListLabelFilterV2, which matches what issueListLabelFilter does.
 const (
 	issueListStatusFilter      = `(cardinality($2::text[]) = 0 or i.status = any($2::text[]))`
 	issueListParentFilter      = `($3 = '' or i.parent_key = $3)`
@@ -565,6 +576,17 @@ const (
 		  and ($10::timestamptz is null or i.closed_at < $10)`
 	issueListUpdatedToFilter = `($18::timestamptz is null or i.updated_at < $18)`
 )
+
+// issueListLabelFilterV2 is /api/v2's label arm: issueListLabelFilter's match, without its subquery
+// for each issue, since a page's count and its keys each test every issue of the projects read. It
+// maps the labels' array text once and reads it back as an array, which is the array of each label
+// mapped: array_out quotes or escapes an element only for `"`, `\`, `{`, `}`, `,` and white space,
+// or where it is empty or spells NULL in any case, and each of those characters is alone in its
+// unicode.SimpleFold orbit, so translate() under labelFoldMap's map leaves every one of them as it
+// was and turns no element into or out of a spelling of NULL (N, U and L fold only between their two
+// ASCII cases). An issue with no label keeps no key and is passed over before the mapping. Over a
+// table of 163,710 issues a third of them labelled, the arm took a quarter of the subquery's time.
+const issueListLabelFilterV2 = `($5::text[] = '{}' or (cardinality(i.labels) > 0 and translate(i.labels::text, $16::text, $17::text)::text[] @> $5))`
 
 // issueListOrder is the listing's order, over the issue aliased `i`: the lifecycle status, the
 // rank, the creation time, then the key. The paged text orders the filtered keys by it and the
@@ -840,15 +862,28 @@ var issueAdvancesFilterTermsAtCut = issueAdvancesFilterTermsJoining(`priorities_
 // readable. With seen, `advances_spread` starts only at an issue the reader may read and steps
 // only into a child it may read, so `advancing` holds what the reader reads each issue to
 // advance, and own=true's climb stops at the first issue it may not read (advancesOriginTerms).
+// That form, /api/v2's, also reads only the relations to the priorities named where the request
+// asks for neither none nor any: no other relation seeds the descent, stands in `advancing` or
+// carries a named priority from above, and the plan made for the request's values sorts and groups
+// the named priorities' relations alone rather than every relation of the corpus.
 func issueAdvancesFilterTermsJoining(live string, seen func(alias string) string) string {
+	return issueAdvancesFilterTermsNamed(live, seen, "advancing", "advances_originating")
+}
+
+// issueAdvancesFilterTermsNamed is issueAdvancesFilterTermsJoining whose two answers are the terms
+// named advancing and originating: /api/v2's stored texts read the walk as one of three answers
+// of each term the filter tests (issueChainFilterTermsV2Stored).
+func issueAdvancesFilterTermsNamed(live string, seen func(alias string) string, advancing, originating string) string {
 	seedJoin, seedSeen, childSeen := "", "", ""
+	narrow := `and (cardinality($11::text[]) > 0 or $12::boolean or $13::boolean)`
 	if seen != nil {
 		seedJoin, seedSeen, childSeen = ` join issues si on si.key = s.key`, ` and `+seen("si"), ` and `+seen("c")
+		narrow = `and (t.to_id = any($11::text[]) or $12::boolean or $13::boolean)`
 	}
 	return `advances_relations as (
 		select newest.from_id as key, newest.to_id as priority
 		from (
-			` + prioritystore.AdvancesTupleRead(`, t.asserted`, `and (cardinality($11::text[]) > 0 or $12::boolean or $13::boolean)`) + `
+			` + prioritystore.AdvancesTupleRead(`, t.asserted`, narrow) + `
 		) newest
 		join ` + live + `
 		where newest.asserted
@@ -862,11 +897,11 @@ func issueAdvancesFilterTermsJoining(live string, seen func(alias string) string
 		select c.key, a.named, a.depth + 1
 		from advances_spread a join issues c on c.parent_key = a.key
 		where a.depth < ` + parentDepthCapSQL + childSeen + `
-	), advancing as (
+	), ` + advancing + ` as (
 		select key, bool_or(named) as named from advances_spread group by key
 	), advances_origin_keys as (
 		select key from advances_stated where $15::boolean and (named or $13::boolean)
-	), ` + advancesOriginTerms("advances_relations", "advances_origin_keys", seen) + `, advances_originating as (
+	), ` + advancesOriginTerms("advances_relations", "advances_origin_keys", seen) + `, ` + originating + ` as (
 		select key, bool_or(priority = any($11::text[])) as named
 		from advances_origins
 		group by key
@@ -918,12 +953,17 @@ var issueAdvancesFilterTermsStored = `advances_originating as (
 // where it is given, is the reader's test of an issue: the climb steps past an issue only where
 // the reader may read it, and an issue of the climb counts only where the reader may read it, so
 // a relation stated at or above the first issue it may not read is not carried to that reader.
+// That form, /api/v2's, names the relation r of the row it tests in the `not exists`' where clause
+// alone: Postgres turns such a `not exists` into an anti-join, and keeps one whose join clause
+// names r as a subquery run for each relation. On Tenfold, so run, it scanned every relation of
+// the corpus once for each of its 24,325 relations and took 65 s a statement.
 func advancesOriginTerms(relations, keys string, seen func(alias string) string) string {
-	stepSeen, aboveSeen := "", ""
+	stepSeen, aboveSeen, upJoin, upWhere := "", "", ` and up.priority = r.priority`, ""
 	if seen != nil {
 		stepSeen = ` and ` + seen("p")
 		aboveSeen = `
 				join issues ua on ua.key = a.above and ` + seen("ua")
+		upJoin, upWhere = "", upJoin
 	}
 	return `advances_above as (
 		select k.key, i.parent_key as above, 1 as depth
@@ -940,8 +980,8 @@ func advancesOriginTerms(relations, keys string, seen func(alias string) string)
 			and not exists (
 				select 1
 				from advances_above a
-				join ` + relations + ` up on up.key = a.above and up.priority = r.priority` + aboveSeen + `
-				where a.key = r.key
+				join ` + relations + ` up on up.key = a.above` + upJoin + aboveSeen + `
+				where a.key = r.key` + upWhere + `
 			)
 	)`
 }

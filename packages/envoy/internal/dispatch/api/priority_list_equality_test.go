@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 )
 
 // TestAPriorityListAnswersAsTheMergeBaseAnswers checks that the optimized listing gives the
@@ -66,6 +68,61 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheResolvedFill(t *testi
 func TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill(t *testing.T) {
 	t.Parallel()
 	listAnswersAsTheMergeBaseAnswers(t, listingWalk)
+}
+
+// TestAPriorityListAnswersAsTheMergeBaseAnswersOnAccessTree is the comparison over a second
+// corpus, AccessTree (issuelistseed.AccessTree), as a reader who sees every project, which
+// /api/v1's listing reads every issue as: its chains pass from one project into the other and back,
+// its hidden middle holds a priority of its own that the issues below it inherit, its priority top
+// passes one down through an issue of the other project, d4 states access-03 and its restating
+// child states access-01, which an issue above it carries. Both fills are recorded done, so each
+// request, each naming an `advances` key, sends the resolved text, which takes the membership from
+// priority_members and each row's priority from issue_resolved: its answers must be main's walk
+// byte for byte. The /api/v2 list reads the same two tables for a reader who sees every project
+// (issueChainFilterTermsV2Stored), so this holds them to the walk on AccessTree's shapes beside
+// seedListCorpus's.
+func TestAPriorityListAnswersAsTheMergeBaseAnswersOnAccessTree(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	if _, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree); err != nil {
+		t.Fatalf("seed AccessTree: %v", err)
+	}
+	recordV2ChainFills(t, database, true)
+	if _, err := database.Pool.Exec(ctx, `vacuum (analyze)`); err != nil {
+		t.Fatalf("vacuum and analyze AccessTree: %v", err)
+	}
+	trace := &speedTrace{}
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
+	if !served.priorityMembersFilled(ctx) || !served.issueResolvedFilled(ctx) {
+		t.Fatalf("the server reads the fills of priority_members and issue_resolved done = %t and %t, want both done",
+			served.priorityMembersFilled(ctx), served.issueResolvedFilled(ctx))
+	}
+	mergeBase := &server{deps: Deps{Store: planCacheStore(t, database, "force_custom_plan", 4)}}
+	generic := &server{deps: Deps{Store: planCacheStore(t, database, "force_generic_plan", 4)}}
+	for _, query := range []string{
+		"advances=access-01",
+		"advances=access-02",
+		"advances=access-03",
+		"advances=access-01&advances=access-03",
+		"advances=any",
+		"advances=none",
+		"advances=access-01&own=true",
+		"advances=any&own=true",
+		"advances=any&priority=1",
+		"advances=any&priority=2",
+		"advances=any&priority=3",
+		"advances=any&priority=none",
+		"advances=none&priority=none",
+		"advances=access-01&priority=3&project=PA",
+	} {
+		for _, paging := range []string{"", "limit=50", "limit=50&offset=50"} {
+			target := "/api/v1/issues?" + strings.Trim(query+"&"+paging, "&")
+			if want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target); want.total == 0 {
+				t.Errorf("%s answers no issue in the merge base's text, so its comparison proves nothing", target)
+			}
+		}
+	}
 }
 
 // listAnswersAsTheMergeBaseAnswers is the comparison of all three, with the fills' records written

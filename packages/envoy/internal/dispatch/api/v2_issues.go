@@ -799,12 +799,23 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 
 	// A request whose only filters are project= and status=, pinning nothing, reads its keys and
 	// its count through the columns the list's order indexes hold alone (issuePlainIndexListingV2Query).
-	index := !filters.Pinned && !open && parent == "" && len(labels) == 0 &&
-		len(priorities) == 0 && !unsetPriority && len(advances) == 0 && !noAdvances && !anyAdvances &&
+	namesAdvances := len(advances) > 0 || noAdvances || anyAdvances
+	namesPriority := len(priorities) > 0 || unsetPriority
+	index := !filters.Pinned && !open && parent == "" && len(labels) == 0 && !namesPriority && !namesAdvances &&
 		filters.UpdatedFrom == nil && filters.UpdatedTo == nil && filters.ClosedFrom == nil && filters.ClosedTo == nil
+	// A page of an unpinned request without route_status reads priority= and advances= from
+	// priority_members and issue_resolved once the fill of each filter it names reads done
+	// (issueChainFilterTermsV2Stored), as GET /api/v1/issues reads the stored membership
+	// (listingSource); one whose filters test only the issue's own columns (open, the windows,
+	// label) counts its issues beside its page, in one pass over them.
+	plainPage := !filters.Pinned && routeStatus == ""
+	stored := plainPage && (namesAdvances || namesPriority) &&
+		(!namesAdvances || s.priorityMembersFilled(r.Context())) && (!namesPriority || s.issueResolvedFilled(r.Context()))
+	counted := plainPage && !index && parent == "" && !namesPriority && !namesAdvances
 	s.answerPlainIssueListV2(w, r, v2PlainRead{
 		texts: v2IssueListTextKey{
 			filters: v2IssueFilterSet{ProjectScan: len(projects) == 1}, pinned: filters.Pinned, index: index,
+			stored: stored, counted: counted,
 		},
 		common: common, projects: projects, statuses: statuses, viewer: viewerArg,
 		login: login, moved: filters.Moved, routeStatus: routeStatus, page: filters.pageQuery,
