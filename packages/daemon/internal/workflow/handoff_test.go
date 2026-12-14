@@ -123,7 +123,8 @@ func TestIgnoredCompletionsAreRefused(t *testing.T) {
 			pool := migratedPool(t)
 			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: tc.current, Generation: 1, Status: PhaseStatus(tc.current), Rank: "U"}, tc.current)
 			seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact", LatestVersion: 1, ApprovedVersion: new(1)})
-			result, err := intake.ApplyFact(t.Context(), pool, "api", tc.name, tc.fact, completion(pool, testEngine(config.DesignGateRootIssues, nil), tc.name), testEngine(config.DesignGateRootIssues, nil), admissionStub{})
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			result, err := intake.ApplyFact(t.Context(), pool, "api", tc.name, tc.fact, completion(pool, engine, tc.name), engine, admissionStub{})
 			if err != nil {
 				t.Fatalf("ApplyFact: %v", err)
 			}
@@ -175,9 +176,10 @@ func TestArchitectUnchangedByAWorkersCompletionAtAdmitted(t *testing.T) {
 			seedRunAt(t, pool, "LEGION-208", 1, record.StepPlace{Task: defaultTask, Kind: record.PlaceStep, Place: 1}, token,
 				record.RunEntry{Entry: 1, Task: "plan this change"}, stepClock, false)
 
+			engine := testEngine(config.DesignGateRootIssues, nil)
 			result, err := intake.ApplyFact(t.Context(), pool, "api", "planner-late", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
 				Role: claim.RolePlanner, Claim: token, Commit: "late", HandoffRecord: "plan", HandoffVersion: 2},
-				completion(pool, testEngine(config.DesignGateRootIssues, nil), "planner-late"), testEngine(config.DesignGateRootIssues, nil), admissionStub{})
+				completion(pool, engine, "planner-late"), engine, admissionStub{})
 			if err != nil {
 				t.Fatalf("ApplyFact: %v", err)
 			}
@@ -474,9 +476,10 @@ func testerCompletes(t *testing.T, row record.PhaseRow, token claim.Token) intak
 	}
 	seedPhase(t, pool, row)
 	assertPhase(t, pool, phase.Testing)
+	engine := testEngine(config.DesignGateRootIssues, nil)
 	result, err := intake.ApplyFact(context.Background(), pool, "api", "tester", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
 		Role: claim.RoleTester, Claim: token, Summary: "tested", Verdict: "pass", HandoffRecord: "test-1", HandoffVersion: 1},
-		completion(pool, testEngine(config.DesignGateRootIssues, nil), "tester"), testEngine(config.DesignGateRootIssues, nil), admissionStub{})
+		completion(pool, engine, "tester"), engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("apply the tester's completion: %v", err)
 	}

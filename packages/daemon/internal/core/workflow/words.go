@@ -99,6 +99,11 @@ func lateReportWords(issue, task, reason string, place int64, role string) strin
 		stoppedSentence(issue, task, reason), place, role, issue)
 }
 
+func returnNoPlanWords(n int64, issue string) string {
+	return fmt.Sprintf("returnTo is %d, and %s has no plan of tasks in Legion's record, so it has no step to name; send the fail again without returnTo; this report moved nothing",
+		n, issue)
+}
+
 func returnNoStepWords(n int64, task, issue string, reported Phase, roles string) string {
 	return fmt.Sprintf("returnTo is %d, and task %s of %s has no step that runs as %s now (its steps are %s), so this fail names no step of the task to return to; send the fail again without returnTo; this report moved nothing",
 		n, task, issue, reported, roles)

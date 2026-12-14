@@ -16,7 +16,7 @@ func submittedReviewContractView() SubmittedReviewView {
 		Claim: "legion-legion-legion-208-reviewer", Session: "ses_reviewer_LEGION-208", Entry: 3, SubmittedAt: time.Date(2026, 12, 14, 7, 49, 27, 0, time.UTC)}
 }
 
-// The test rows of the review-submission entry (contract_20261214135024_review-submission.go): the
+// The test rows of the review-submission entry (contract_20261214173031_review-submission.go): the
 // route it adds and the body the plugin sends it, its answer, and the issue's submitted reviews
 // the state and the record carry.
 func init() {

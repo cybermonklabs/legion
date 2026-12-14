@@ -1,6 +1,6 @@
 package api
 
-// 20261214140238 completion-core-answers: the workflow core decides what a phase completion
+// 20261214173032 completion-core-answers: the workflow core decides what a phase completion
 // advances, and `POST /legion/v1/handoff/complete` answers the core's refusals. A completion of a
 // claim that serves no run is the core's to judge: `HANDOFF_NO_RUN` names what the claim holds, as
 // before, and a merger's completion sent again after its claim dropped its merging task is
@@ -18,7 +18,7 @@ package api
 // answered `HANDOFF_ALREADY_RECORDED`, as every retry of a completion taken is, where it was
 // `HANDOFF_NOT_CURRENT_PHASE`. `HANDOFF_REPORT_INVALID`, `HANDOFF_STALE_GENERATION` and every other
 // refusal of the route stay as they were. No route, key or answer shape moves.
-const completionCoreAnswersContract = 20261214140238
+const completionCoreAnswersContract = 20261214173032
 
 func init() {
 	registerEntry(contractEntry{id: completionCoreAnswersContract, slug: "completion-core-answers"})
