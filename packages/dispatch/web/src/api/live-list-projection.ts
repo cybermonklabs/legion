@@ -225,6 +225,20 @@ export function liveAnswered(client: QueryClient, queryKey: QueryKey): boolean {
   return answeredOf(client).get(hashKey(queryKey)) === true;
 }
 
+/** What `list`'s read holds while a refusal of its view stands, once the one route read that
+ *  refusal made has brought the route's rows into it: rows that answer the view as held now,
+ *  though not as current. Undefined while no refusal stands, and while that route read is out or
+ *  after it failed. */
+export function refusedAnswer<L extends LiveListName, R>(
+  client: QueryClient,
+  list: LiveList<L, R>
+): R | undefined {
+  const refusal = projections.get(client)?.get(hashKey(list.readQuery.queryKey))?.refusedWith;
+  return refusal !== undefined && routed.has(refusal)
+    ? client.getQueryData<R>(list.readQuery.queryKey)
+    : undefined;
+}
+
 /** The read `queryKey`'s answer state, followed while `subscribed` (`useLiveAnswered` says what a
  *  reader that is not reads). */
 function useAnswerState(queryKey: QueryKey | undefined, subscribed: boolean): boolean | undefined {
@@ -301,6 +315,9 @@ const failedOn = new WeakMap<object, QueryClient>();
 /** The refusals of views (`Projection.refusedWith`), which no read asks again. */
 const refusals = new WeakSet<object>();
 
+/** The refusals whose one route read has brought its rows into their read (`answer`). */
+const routed = new WeakSet<object>();
+
 /** Whether a projected read under `queryKey` asks again after `error`, its `failureCount`-th
  *  failure in a row: never after a refusal's failure, which stands until the view's next frame, so
  *  the read settles as that failure at once; else as its client's own rule says, TanStack's three
@@ -362,6 +379,7 @@ async function answer<L extends LiveListName, R>(
     if (refused === undefined) return route;
     const read = client.getQueryCache().find({ exact: true, queryKey: list.readQuery.queryKey });
     read?.setState({ ...read.state, data: route, dataUpdatedAt: Date.now() });
+    routed.add(refused);
     throw refused;
   }
   projection.landed = projection.frames;

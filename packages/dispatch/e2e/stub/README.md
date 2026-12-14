@@ -14,6 +14,19 @@ real stack: what the server decides, a read of the row's own write, a frame the 
 a clock. A stubbed row skips only inside its own body: a `describe`-level skip whose condition
 reads a worker fixture is seen by neither the row map nor the replay (`e2e/tools/row-map.ts`).
 
+The live socket replays `<row>.live.json`: when the page subscribes, it gets at once the frames
+Dispatch sent that subscription in the recording run, other than an end (`ended`) and an event of
+the row's own write. The header of `e2e/stub/live-frames.ts` says why for both. Dispatch's answer
+to a write lists the ids of the events that write published (`write_recipients.event_ids`). The
+replay reads those lists from every answer in the row's HAR other than a GET's, and sends no
+`event` frame whose `id` one of them holds; neither the event's type nor its actor decides it.
+Sent at once, such an event can reach the page before the page has made the write. Sent after
+the write, it would make the page read again what the event changed, and the HAR holds only the
+first answer of each read, so a read the page also made at load gets its answer from before the
+write and puts back the state the write changed. Every other event, such as one Dispatch
+committed before the page subscribed, is sent with the rest of its answer. A row that reads its
+own write's event runs on the real stack.
+
 `bun e2e/tools/row-map.ts` generates the row map and prints it. Git does not keep the map.
 `--write` writes it to `e2e/row-map.md`, which git ignores, so no commit keeps the file.
 `e2e/__tests__/row-map.test.ts` generates the map on each run and fails on each refusal of the

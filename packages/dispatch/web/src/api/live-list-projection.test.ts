@@ -24,6 +24,7 @@ import {
   type LiveList,
   listViewQuery,
   projectedReadQuery,
+  refusedAnswer,
   useLiveAnswered,
   useLiveHoldAnswered,
 } from "./live-list-projection";
@@ -299,6 +300,45 @@ test("a refusal of a view that has answered reads its route once and fails its r
   expect(answered.status).toBe("success");
   expect(answered.data).toEqual({ pending: snapshotBody.pending });
   expect(routeReads()).toBe(1);
+});
+
+// A caller outside React that reads a refused view's read once (`refusedAnswer`, a press) takes the
+// route's rows only once the refusal's one route read has brought them: not the rows the view's
+// last answer left while that read is out, and nothing once the view's next frame ends the refusal.
+test("a refused view's read gives a caller that reads it once the route's rows only from the landing of its one route read to the view's next frame", async () => {
+  const route = Promise.withResolvers<CredentialRead>();
+  const list: LiveList<"pending", CredentialRead> = {
+    ...credentialTestList().list,
+    fallback: () => route.promise,
+  };
+  const { socket, sub, read } = await held(list);
+  socket.receive({ ...snapshotFrame, sub });
+  await settle();
+  expect(read.getCurrentResult().status).toBe("success");
+  expect(refusedAnswer(client, list), "the view's answer").toBeUndefined();
+
+  socket.receive(errorFrame(sub, "INTERNAL_ERROR", "the viewer was not resolved"));
+  await settle();
+  expect(client.getQueryState(list.readQuery.queryKey)).toMatchObject({
+    data: { pending: snapshotBody.pending },
+    fetchStatus: "fetching",
+    status: "error",
+  });
+  expect(refusedAnswer(client, list), "while the route read is out").toBeUndefined();
+
+  route.resolve({ pending: afterBody.pending });
+  await until(
+    "the refused view's read fails after the route's answer",
+    () => read.getCurrentResult().fetchStatus === "idle"
+  );
+  expect(refusedAnswer(client, list), "once the route read lands").toEqual({
+    pending: afterBody.pending,
+  });
+
+  socket.receive({ ...snapshotFrame, sub });
+  await settle();
+  expect(read.getCurrentResult().status).toBe("success");
+  expect(refusedAnswer(client, list), "after the view's next frame").toBeUndefined();
 });
 
 // A refusal of a view that has answered takes its last answer from the view as held now until the

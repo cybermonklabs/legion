@@ -32,10 +32,10 @@
  *    fails the row (`refuseUnrecordedHeld`), since what the page drew of it is no answer a
  *    recording run saw.
  *
- *  Two kinds of frame never reach a replayed page. A frame without a `sub` - the server's
+ *  Three kinds of frame never reach a replayed page. A frame without a `sub` - the server's
  *  heartbeat and its freshness - crosses a recording run and is neither kept nor replayed, so a
  *  replayed socket the page finds silent for its window (`LIVE_SOCKET_SILENT_MS`) is replaced, and
- *  each subscription it held is answered again as above. And an end (`ended`) is kept but not
+ *  each subscription it held is answered again as above. An end (`ended`) is kept but not
  *  replayed, because the fixed answer a replay sends has no place for one: the page sends a
  *  subscription Dispatch ended again at once, with its resume (`onEnded`,
  *  `web/src/api/live-socket.ts`), the replay answers that from the same recording, and an end in
@@ -44,12 +44,28 @@
  *  after it, is a row of the real stack, where a frame the server sends is read
  *  (`e2e/stub/README.md`, "The stubbed layer").
  *
+ *  And an event of the row's own write is kept but not replayed. Dispatch's answer to a write
+ *  lists the ids of the events that write published (`write_recipients.event_ids`). The replay
+ *  reads those lists from every answer in the row's HAR other than a GET's, and sends no `event`
+ *  frame whose `id` one of them holds; neither the event's type nor its actor decides it. Sent
+ *  with the rest of its answer, such an event can reach the page before the page has made the
+ *  write. Sent after the write, it would make the page read again what the event changed, and the
+ *  HAR holds one answer of each read, the first the recording run got (`normalise`,
+ *  e2e/stub/recording.ts): a read the page also made at load is answered as it was before the
+ *  write, which puts back the state the write's own answer replaced. Every other event, such as
+ *  one Dispatch committed before the page subscribed and so answers the subscription with at
+ *  once, is replayed as above. A write whose answer lists no ids - an array or an empty answer,
+ *  which the page does not ask Dispatch to name - holds none back. A row whose claim is what its
+ *  own write's event changes is a row of the real stack.
+ *
  *  Each kept frame is one Dispatch sent, so its shape is the server's own when the row was
  *  recorded, as a HAR's bodies are, and a change of a frame's shape is re-recorded as a change of
  *  a route's answer is. A replay reads the file through `liveRecordingOf`, which refuses one that
  *  holds no list of answers, naming the file and the entry.
  */
 import type { WebSocketRoute } from "@playwright/test";
+
+import type { Har } from "./recording";
 
 /** One answer of a recording: the view and the resume the page subscribed with, and every frame
  *  Dispatch sent under that subscription's `sub`, in the order they came, each without its `sub`.
@@ -76,7 +92,7 @@ export interface LiveRecorder {
 
 /** The live socket of a replay (`liveReplay`). */
 export interface LiveReplay {
-  /** Answers one live socket the page opens from the recording alone: the handler for
+  /** Answers one live socket the page opens from the row's recordings alone: the handler for
    *  `page.routeWebSocket`. */
   readonly route: (socket: WebSocketRoute) => void;
   /** Throws, naming `path` - the recording's file - and each view as the page spelled it, where
@@ -128,6 +144,27 @@ function frameOf(message: string | Buffer): Record<string, unknown> | undefined 
   } catch {
     return undefined;
   }
+}
+
+/** The ids of the events the row's own writes published: each id an answer in `har` other than a
+ *  GET's lists in `write_recipients.event_ids`. */
+function ownWriteEvents(har: Har): Set<string> {
+  const ids = new Set<string>();
+  for (const { request, response } of har.log.entries) {
+    const text = response.content.text;
+    if (request.method === "GET" || text === undefined) continue;
+    let answer: unknown;
+    try {
+      answer = JSON.parse(text);
+    } catch {
+      // An empty answer (a 204), or one that is no JSON, lists no event.
+      continue;
+    }
+    const listed = membersOf(membersOf(answer)?.write_recipients)?.event_ids;
+    if (!Array.isArray(listed)) continue;
+    for (const id of listed) ids.add(String(id));
+  }
+  return ids;
 }
 
 /** Whether Dispatch answered a subscription in `frames`: with a frame other than an end, which a
@@ -272,9 +309,10 @@ export function liveRecorder(): LiveRecorder {
   };
 }
 
-/** The live socket of a replay, answered from `recording` alone. */
-export function liveReplay(recording: LiveRecording): LiveReplay {
-  // Each answer as a replay sends it, by its key: without an end (the header says why).
+/** The live socket of a replay, answered from `recording` alone, less the events of the row's own
+ *  writes, which `har`, the row's HAR, names (the header says why). */
+export function liveReplay(recording: LiveRecording, har: Har): LiveReplay {
+  // Each answer by its key, without an end (the header says why).
   const answers = new Map<string, readonly Record<string, unknown>[]>();
   for (const [key, answer] of firstAnswered(recording.subscriptions)) {
     answers.set(
@@ -282,6 +320,7 @@ export function liveReplay(recording: LiveRecording): LiveReplay {
       answer.frames.filter((frame) => frame.type !== "ended")
     );
   }
+  const ownEvents = ownWriteEvents(har);
   // The page's subscriptions of a view the recording holds no answer of, by the `sub` each was
   // made under: one map for each socket the page has not closed.
   const unrecorded = new Set<Map<string, string>>();
@@ -306,7 +345,12 @@ export function liveReplay(recording: LiveRecording): LiveReplay {
       if (sent.type !== "subscribe") return;
       const frames = answerOf(sent.view, sent.resume);
       if (frames === undefined) held.set(sub, JSON.stringify(sent.view ?? null));
-      for (const frame of frames ?? []) socket.send(JSON.stringify({ ...frame, sub }));
+      for (const frame of frames ?? []) {
+        if (frame.type === "event" && typeof frame.id === "string" && ownEvents.has(frame.id)) {
+          continue;
+        }
+        socket.send(JSON.stringify({ ...frame, sub }));
+      }
     });
     // A handler of the page's close takes over Playwright's own, which closes the page's side of a
     // socket no server is connected to; so this closes it, with the page's code and reason.

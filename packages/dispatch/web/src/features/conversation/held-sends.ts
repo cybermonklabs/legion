@@ -433,13 +433,45 @@ function sendName(mutationKey: MutationKey): readonly string[] {
 /** Holds `mutationKey` in TanStack's mutation cache while `answer` is out, so a host's hold on the
  *  name (`useSending`) counts a send from the task that starts it on, whether or not its composer
  *  is still mounted. Run whether or not the browser says it is online (`networkMode: "always"`):
- *  a mutation TanStack paused offline would hold nothing. */
-function hold(client: QueryClient, mutationKey: MutationKey, answer: () => Promise<unknown>): void {
+ *  a mutation TanStack paused offline would hold nothing. `variables` are what a reader of the
+ *  name's mutations reads of it (`useMutationState`). */
+function hold(
+  client: QueryClient,
+  mutationKey: MutationKey,
+  answer: () => Promise<unknown>,
+  variables?: unknown
+): void {
   client
     .getMutationCache()
     .build(client, { mutationFn: answer, mutationKey, networkMode: "always" })
-    .execute(undefined)
+    .execute(variables)
     .catch(() => {});
+}
+
+/** Holds `name` while `settled` is out, as a composer's send holds its own name: past
+ *  `SEND_DEADLINE_MS` the hold goes on under `pastDeadlineKey`, held before the name lets go, so a
+ *  hold on the name never drops between them, and a hold `untilDeadline` lets go there. Both holds
+ *  carry `variables` (`hold`). */
+export function holdAsSend(
+  client: QueryClient,
+  name: MutationKey,
+  settled: Promise<unknown>,
+  variables?: unknown
+): void {
+  hold(
+    client,
+    name,
+    () => {
+      const { promise, reject, resolve } = Promise.withResolvers<unknown>();
+      const deadline = setTimeout(() => {
+        hold(client, pastDeadlineKey(name), () => settled, variables);
+        resolve(undefined);
+      }, SEND_DEADLINE_MS);
+      settled.then(resolve, reject).finally(() => clearTimeout(deadline));
+      return promise;
+    },
+    variables
+  );
 }
 
 /** A kept edit as the send it belongs to saves it again: through the default save - the host
@@ -649,17 +681,7 @@ export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
       hold(client, pastDeadlineKey(name), () => settled);
       return;
     }
-    // Past its deadline the request is not refused: it goes on under `pastDeadlineKey`, held
-    // before the name lets go, so a hold on the name never drops between them.
-    hold(client, name, () => {
-      const { promise, reject, resolve } = Promise.withResolvers<unknown>();
-      const deadline = setTimeout(() => {
-        hold(client, pastDeadlineKey(name), () => settled);
-        resolve(undefined);
-      }, SEND_DEADLINE_MS);
-      settled.then(resolve, reject).finally(() => clearTimeout(deadline));
-      return promise;
-    });
+    holdAsSend(client, name, settled);
   },
 });
 

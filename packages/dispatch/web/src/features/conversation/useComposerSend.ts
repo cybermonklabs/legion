@@ -1,11 +1,17 @@
-import { hashKey, type MutationKey, useMutation, useMutationState } from "@tanstack/react-query";
+import {
+  hashKey,
+  type MutationKey,
+  useMutation,
+  useMutationState,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { useReadBound } from "../../api/read-bound";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { useSending } from "../../hooks/useSending";
 import { inboxThreadSentBy } from "../inbox/inbox-row";
-import { type HeldDraft, type HeldSend, useHeldSend, useHeldSends } from "./held-sends";
+import { type HeldDraft, type HeldSend, holdAsSend, useHeldSend, useHeldSends } from "./held-sends";
 import {
   type Address,
   type CarriedAddress,
@@ -42,7 +48,8 @@ export interface ComposerSend {
    *  runs only when no send is out, handed the refused send it replaces, if any - its request and
    *  what refused it. `visibleDraft` is the text to give back if the request adds an address.
    *  `prepare` awaits a read the request needs before it can be sent; the frozen request and
-   *  every host's controls stay held from this press through that read and the write after it. */
+   *  every host's controls stay held from this press through that read and the write after it,
+   *  a host's hold `untilDeadline` up to the send's deadline (`holdAsSend`). */
   readonly send: (
     build: (refused: HeldSend | undefined) => SentRequest,
     visibleDraft?: SentDraft,
@@ -96,14 +103,16 @@ export function useComposerSend(
   const preparationKey = useMemo<MutationKey>(() => [...key, "preparing"], [key]);
   const inboxThreadId = inboxThreadSentBy(key);
   const [unsettled, , readHeld] = useReadBound(key);
+  const client = useQueryClient();
   const store = useHeldSends();
   const pending = useSending(preparationKey);
+  // The preparation goes under no name: a host counts it by the holds on its name (`holdAsSend`),
+  // which a hold `untilDeadline` lets go at the send's deadline.
   const preparation = useMutation({
     mutationFn: async ({ focus, mutationKey, prepare, request, visibleDraft }: PreparingSend) => {
       const ready = await prepare(request);
       store.send(mutationKey, ready, visibleDraft, focus);
     },
-    mutationKey: preparationKey,
     // Preparation must reject offline, not pause while every host's controls stay held.
     networkMode: "always",
     retry: false,
@@ -147,13 +156,14 @@ export function useComposerSend(
         if (preparation.error !== null) preparation.reset();
         store.send(key, request, visibleDraft, focus);
       } else {
-        preparation.mutate({
+        const preparing: PreparingSend = {
           focus: focus ?? pressOfWrite(),
           mutationKey: key,
           prepare,
           request,
           visibleDraft,
-        });
+        };
+        holdAsSend(client, preparationKey, preparation.mutateAsync(preparing), preparing);
       }
     },
     sending: (held !== undefined && held.status !== "refused") || pending.sending,
@@ -181,7 +191,8 @@ interface WaitingSend {
  * that awaits nothing, so it builds the send from that render's answered rows. A press waits at
  * the address it was made at: a host that moves the composer to another address while it waits
  * ends the wait with nothing sent, and the draft goes where a host's move takes it
- * (`useKeptDrafts`).
+ * (`useKeptDrafts`). Every host's hold on the composer's name counts the press while it waits, a
+ * hold `untilDeadline` up to the send's deadline (`holdAsSend`).
  */
 export function useWaitingSend(
   address: Address,
@@ -190,12 +201,7 @@ export function useWaitingSend(
   mutationKey: MutationKey | undefined
 ): WaitingSend {
   const mount = useId();
-  const waiting = useMutation({
-    mutationKey: [...(mutationKey ?? ["composer", mount]), "waiting-for-sessions"],
-    mutationFn: (answer: Promise<void>) => answer,
-    networkMode: "always",
-    retry: false,
-  });
+  const client = useQueryClient();
   const [held, setHeld] = useState<{
     readonly address: Address;
     readonly focus: WritePress;
@@ -220,7 +226,11 @@ export function useWaitingSend(
       if (now.current) return;
       now.current = true;
       const answer = Promise.withResolvers<void>();
-      waiting.mutate(answer.promise);
+      holdAsSend(
+        client,
+        [...(mutationKey ?? ["composer", mount]), "waiting-for-sessions"],
+        answer.promise
+      );
       setHeld({ address, focus: pressOfWrite(), press, resolve: answer.resolve });
     },
     waiting: here,

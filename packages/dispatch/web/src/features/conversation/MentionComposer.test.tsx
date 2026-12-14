@@ -14,6 +14,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ComponentProps, createRef, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { agentsLiveBody } from "../../__tests__/agents-live";
 import { displayTree } from "../../__tests__/display-trees";
 import {
   endAsAReload,
@@ -28,7 +29,7 @@ import {
   pressAsInputMethod,
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
-import { serveListViews } from "../../__tests__/live-socket-harness";
+import { listSnapshotFrame, serveListViews } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRegistry } from "../../__tests__/registry-states";
 import {
@@ -59,7 +60,7 @@ import { useSending } from "../../hooks/useSending";
 import { threadSendKey } from "../inbox/ThreadBody";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import type { AgentText } from "../refs/AgentName";
-import { AgentRegistryViews, useAgentRegistry } from "../refs/agent-registry";
+import { AgentRegistryViews, useAgentRegistry, useAgentRows } from "../refs/agent-registry";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { mentionOptions, stoppedRoleOptions } from "../refs/party-options";
@@ -1942,6 +1943,109 @@ test("Send pressed before a refused view of every session answers goes once the 
       expect(createComment).toHaveBeenCalledWith(
         "CORE-1",
         { body: "[@Planner](dispatch://agent/A) please look", delivery: "aside" },
+        keyedAttempt
+      )
+    );
+    expect(createComment).toHaveBeenCalledTimes(1);
+    expect(listAgents).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    listAgents.mockRestore();
+    createComment.mockRestore();
+  }
+});
+
+// A process of an older build refuses the view of every session, and the one route read in its
+// place answers that no session runs. That answer is the list's, though it lists nobody: a press
+// that waited for it goes once, in the mode of a party no row lists, and nothing is read again.
+test("Send pressed before a refused view of every session goes once when the route read in its place lists no session", async () => {
+  const user = userEvent.setup();
+  const views = serveListViews();
+  views.agents.hold();
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const { view } = renderComposer();
+  const body = "[@reviewer](dispatch://role/reviewer) please look";
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste(body);
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByText(COMPOSER_WORDS.waitingForSessions);
+    const full = views.agents
+      .subscribes()
+      .find(({ view }) => view.kind === "agents" && "all" in view && view.seen !== true);
+    if (full === undefined) throw new Error("the composer held no view of every session");
+
+    await act(async () =>
+      views.sockets.latest().receive({
+        type: "error",
+        sub: full.sub,
+        code: "INVALID_FRAME",
+        message: "view kind agents is unknown",
+      })
+    );
+    await waitFor(() =>
+      expect(createComment).toHaveBeenCalledWith(
+        "CORE-1",
+        { body, delivery: "steer" },
+        keyedAttempt
+      )
+    );
+    expect(createComment).toHaveBeenCalledTimes(1);
+    expect(listAgents).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    listAgents.mockRestore();
+    createComment.mockRestore();
+  }
+});
+
+// The route read in a refused view's place answers the composer's list though it lists nobody: a
+// press made once it has landed goes at once, in the mode that answer gives, and reads no other
+// view first - not the page's view with `seen`, which has not answered.
+test("Send pressed after a refused view of every session's route read lists no session goes at once, reading no other view first", async () => {
+  const user = userEvent.setup();
+  const views = serveListViews();
+  views.agents.hold();
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const { queryClient, view } = renderComposer({ beside: <EverySessionSeen /> });
+  const body = "[@reviewer](dispatch://role/reviewer) please look";
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste(body);
+    const full = await waitFor(() => {
+      const subscribed = views.agents
+        .subscribes()
+        .find(({ view }) => view.kind === "agents" && "all" in view && view.seen !== true);
+      if (subscribed === undefined) throw new Error("the composer held no view of every session");
+      return subscribed;
+    });
+    await act(async () =>
+      views.sockets.latest().receive({
+        type: "error",
+        sub: full.sub,
+        code: "INVALID_FRAME",
+        message: "view kind agents is unknown",
+      })
+    );
+    await waitFor(() =>
+      expect(queryClient.getQueryState(["agent-states", "all"])).toMatchObject({
+        data: { complete: false, rows: [] },
+        fetchStatus: "idle",
+        status: "error",
+      })
+    );
+
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(createComment).toHaveBeenCalledWith(
+        "CORE-1",
+        { body, delivery: "steer" },
         keyedAttempt
       )
     );
@@ -4472,6 +4576,129 @@ test("a refusal after the deadline hands the draft back with Retry", async () =>
   } finally {
     realClock();
     view.unmount();
+    createComment.mockRestore();
+  }
+});
+
+// A press that waits for the first answer of the view of every session holds the host as a send
+// that is out holds it, and lets the host's Back go at the send's deadline as a send does: a view
+// that does not answer while the socket reconnects through a deploy cannot keep the reader in
+// front of the composer. The press still goes once the view answers, once.
+test("a press waiting for the view of every session lets the host's Back go at the send's deadline, keeps its Reply, and goes once the view answers", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const {
+    listAgentStates: states,
+    listAgents,
+    views,
+  } = answerRegistry([{ ...planner, capabilities: ["aside", "btw"] }]);
+  views.agents.hold();
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const { view } = renderComposer({ beside: <HostHolds />, mutationKey: hostKey });
+  const holds = () => screen.getByTestId("host-holds").textContent;
+  const body = "[@Planner](dispatch://agent/A) please look";
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste(body);
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await act(settle);
+    expect(screen.getByText(COMPOSER_WORDS.waitingForSessions)).toBeTruthy();
+    expect(holds()).toBe("Reply held, Back held");
+
+    await jump(SEND_DEADLINE_MS);
+    expect(holds()).toBe("Reply held, Back free");
+    expect(composerHeld()).toBe(true);
+    expect(screen.getByText(COMPOSER_WORDS.waitingForSessions)).toBeTruthy();
+    expect(createComment).not.toHaveBeenCalled();
+
+    await views.agents.release();
+    await tick(200);
+    expect(createComment).toHaveBeenCalledTimes(1);
+    expect(createComment).toHaveBeenCalledWith("CORE-1", { body, delivery: "aside" }, keyedAttempt);
+    expect(listAgents).not.toHaveBeenCalled();
+    expect(states).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    realClock();
+    states.mockRestore();
+    listAgents.mockRestore();
+    createComment.mockRestore();
+  }
+});
+
+/** A reader of every session's full rows beside the composer, as the Agents page or a picker
+ *  holds them: the view with `seen`, which a press that reads its parties' states reads first. */
+function EverySessionSeen(): null {
+  useAgentRows();
+  return null;
+}
+
+// A press that reads its parties' states before its write - the composer's view of every session
+// failed with no rows to read a mode from, and the page's view with `seen` has not answered - holds
+// the host as a send that is out holds it, and lets the host's Back go at the send's deadline as a
+// send does. The read goes on, and the press goes once it answers, once.
+test("a press reading its parties' states lets the host's Back go at the send's deadline, keeps its Reply, and goes once the read answers", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const {
+    listAgentStates: states,
+    listAgents,
+    views,
+  } = answerRegistry([{ ...planner, capabilities: ["aside", "btw"] }]);
+  views.agents.hold();
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const { view } = renderComposer({
+    beside: (
+      <>
+        <HostHolds />
+        <EverySessionSeen />
+      </>
+    ),
+    mutationKey: hostKey,
+  });
+  const holds = () => screen.getByTestId("host-holds").textContent;
+  const body = "[@Planner](dispatch://agent/A) please look";
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste(body);
+    await act(settle);
+    const everySession = views.agents
+      .subscribes()
+      .find(({ view }) => view.kind === "agents" && "all" in view && view.seen !== true);
+    if (everySession === undefined) throw new Error("the composer held no view of every session");
+    const unreachable = agentsLiveBody(
+      [],
+      { kind: "agents", all: true },
+      { complete: true, listener: "unreachable" }
+    );
+    await act(async () =>
+      views.sockets.latest().receive(listSnapshotFrame(everySession.sub, unreachable))
+    );
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await act(settle);
+    expect(screen.queryByText(COMPOSER_WORDS.waitingForSessions)).toBeNull();
+    expect(holds()).toBe("Reply held, Back held");
+
+    await jump(SEND_DEADLINE_MS);
+    expect(holds()).toBe("Reply held, Back free");
+    expect(composerHeld()).toBe(true);
+    expect(createComment).not.toHaveBeenCalled();
+
+    await views.agents.release();
+    await tick(200);
+    expect(createComment).toHaveBeenCalledTimes(1);
+    expect(createComment).toHaveBeenCalledWith("CORE-1", { body, delivery: "aside" }, keyedAttempt);
+    expect(listAgents).not.toHaveBeenCalled();
+    expect(states).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    realClock();
+    states.mockRestore();
+    listAgents.mockRestore();
     createComment.mockRestore();
   }
 });

@@ -41,6 +41,7 @@ import {
   listViewQuery,
   liveAnswered,
   projectedReadQuery,
+  refusedAnswer,
   useLiveAnswered,
   useLiveHoldAnswered,
 } from "../../api/live-list-projection";
@@ -839,11 +840,17 @@ function nextSubscription(): number {
   return subscriptionNumber;
 }
 
-function statesBodyValues(queryKey: QueryKey): readonly string[] | undefined {
-  const [live, kind, values] = queryKey;
-  return live === "live" && kind === "agents" && Array.isArray(values)
-    ? (values as string[])
-    : undefined;
+/** The scoped view of the chunk whose view's body `queryKey` keys (`chunkList`), or undefined for
+ *  a query that is no chunk's view. */
+function chunkOfBody(
+  queryKey: QueryKey
+): LiveList<"agents", AgentsRead<AgentStateRow>> | undefined {
+  const values = queryKey.find(Array.isArray);
+  if (values === undefined || !values.every((value) => typeof value === "string")) {
+    return undefined;
+  }
+  const chunk = chunkList(values);
+  return hashKey(chunk.bodyQuery.queryKey) === hashKey(queryKey) ? chunk : undefined;
 }
 
 interface ClientRegistry {
@@ -919,18 +926,20 @@ export function registryOf(client: QueryClient): ClientRegistry {
       const body =
         values === undefined
           ? undefined
-          : cache.find({ exact: true, queryKey: ["live", "agents", values] });
+          : cache.find({ exact: true, queryKey: chunkList(values).bodyQuery.queryKey });
       const subscription = body === undefined ? undefined : subscriptions.get(body);
       if (subscription !== undefined) subscriptions.set(event.query, subscription);
     }
     if (event.type !== "updated") return;
     const { action, query } = event;
-    const bodyValues = statesBodyValues(query.queryKey);
-    if (action.type === "fetch" && bodyValues !== undefined) {
-      const subscription = nextSubscription();
-      subscriptions.set(query, subscription);
-      const read = cache.find({ exact: true, queryKey: ["agent-states", bodyValues] });
-      if (read !== undefined) subscriptions.set(read, subscription);
+    if (action.type === "fetch") {
+      const chunk = chunkOfBody(query.queryKey);
+      if (chunk !== undefined) {
+        const subscription = nextSubscription();
+        subscriptions.set(query, subscription);
+        const read = cache.find({ exact: true, queryKey: chunk.readQuery.queryKey });
+        if (read !== undefined) subscriptions.set(read, subscription);
+      }
     }
     if (action.type !== "error" && action.type !== "success") return;
     // A hand-written chunk answer belongs to its current subscription, so that view's later
@@ -1029,11 +1038,19 @@ interface HeldFullList {
   readonly answered: QueryState<unknown, Error> | undefined;
 }
 
-/** The one place a registry reader and the shell choose the view of every session a reader on the
- *  page holds, if any - the one with `seen` first. While one is held, the chunks' views are let go,
- *  to resume with their cursors when it closes (`LiveSocket.subscribeList`'s `slot`). Names read
- *  it once it has answered since it was held (`useLiveAnswered`): until then the rows its last hold
- *  left in its read are no answer of this one, and names read what the chunks' views last said. It
+/** The view of every session a reader on the page holds, if any, the one with `seen` first, from
+ *  whether a reader holds each (`RegistryPage.fullSeen`, `fullStates`): the one choice of the
+ *  registry's readers and the shell (`useHeldFullList`), a tab's seed (`cachedAgentStates`) and a
+ *  press (`readAgentStates`), so each reads the source a mounted reader reads. */
+function heldFullList(seen: boolean, states: boolean) {
+  return seen ? seenAgentsList : states ? stateRowsList : undefined;
+}
+
+/** The view of every session a reader on the page holds (`heldFullList`), as a registry reader and
+ *  the shell read it. While one is held, the chunks' views are let go, to resume with their
+ *  cursors when it closes (`LiveSocket.subscribeList`'s `slot`). Names read it once it has
+ *  answered since it was held (`useLiveAnswered`): until then the rows its last hold left in its
+ *  read are no answer of this one, and names read what the chunks' views last said. It
  *  reads the read's state from the cache, told only of that read's own changes, and observes no
  *  query, so a reader that names a session keeps no read alive. A reader that holds its reads
  *  (`held`, `ReferenceReadsHeld`) chooses the same way and follows none of it: as it renders, it
@@ -1055,7 +1072,7 @@ function useHeldFullList(
     page.fullStates.any,
     page.fullStates.any
   );
-  const queryKey = (seen ? seenAgentsList : states ? stateRowsList : undefined)?.readQuery.queryKey;
+  const queryKey = heldFullList(seen, states)?.readQuery.queryKey;
   const answered = useLiveAnswered(queryKey, { subscribed: !held });
   const queryHash = answered && queryKey !== undefined ? hashKey(queryKey) : undefined;
   // A query another component builds as it renders is told to every listener of the cache:
@@ -1299,6 +1316,10 @@ export interface AgentList<Row> {
   readonly error: string | undefined;
   readonly isError: boolean;
   readonly isPending: boolean;
+  /** The view as held now has answered and `agents` holds an answer's rows, however few - a
+   *  refusal's route rows among them: false while it has not, and after a failed answer that left
+   *  no rows to hold. */
+  readonly landed: boolean;
   readonly refilling: boolean;
 }
 
@@ -1324,6 +1345,7 @@ export function useAgentStates(
       error: failureText(registry.isError, registry.failure),
       isError: registry.isError,
       isPending: !registry.known && !registry.isError,
+      landed: registry.rows !== undefined,
       refilling: registry.refilling,
     }),
     [registry]
@@ -1337,11 +1359,7 @@ export function cachedAgentStates(
   names: RegistryNames
 ): readonly AgentRow[] | undefined {
   const { ledger, page } = registryOf(client);
-  const full = page.fullSeen.any()
-    ? seenAgentsList
-    : page.fullStates.any()
-      ? stateRowsList
-      : undefined;
+  const full = heldFullList(page.fullSeen.any(), page.fullStates.any());
   if (full !== undefined && liveAnswered(client, full.readQuery.queryKey)) {
     const read = client.getQueryState<AgentsRead<AgentRow>>(full.readQuery.queryKey);
     if (read !== undefined) {
@@ -1362,28 +1380,9 @@ export async function readAgentStates(
   names: RegistryNames
 ): Promise<readonly AgentRow[]> {
   const { ledger, page } = registryOf(client);
-  const full = page.fullSeen.any()
-    ? seenAgentsList
-    : page.fullStates.any()
-      ? stateRowsList
-      : undefined;
-  if (full !== undefined) {
-    const cached = client.getQueryState<AgentsRead<AgentRow>>(full.readQuery.queryKey);
-    if (
-      liveAnswered(client, full.readQuery.queryKey) &&
-      cached?.status === "success" &&
-      cached.data !== undefined
-    ) {
-      return cached.data.rows;
-    }
-    if (!onlineManager.isOnline()) {
-      throw new NetworkError("/ws/live", new TypeError("Network unavailable"));
-    }
-    const answer = page.fullSeen.any()
-      ? await client.fetchQuery({ ...projectedReadQuery(seenAgentsList), staleTime: 0 })
-      : await client.fetchQuery({ ...projectedReadQuery(stateRowsList), staleTime: 0 });
-    return answer.rows;
-  }
+  const full = heldFullList(page.fullSeen.any(), page.fullStates.any());
+  if (full === seenAgentsList) return pressRows(client, seenAgentsList);
+  if (full === stateRowsList) return pressRows(client, stateRowsList);
   const values = namesValues(names);
   const registry = statesRegistry(ledger.snapshot(), values);
   if (registry.known && registry.complete) return registry.rows ?? EMPTY_AGENTS;
@@ -1398,18 +1397,43 @@ export async function readAgentStates(
     for (let at = 0; at < outside.length; at += KNOWN_SESSIONS_MAX) {
       chunks.push(outside.slice(at, at + KNOWN_SESSIONS_MAX).sort());
     }
-    const answers = await Promise.all(
-      chunks.map((chunk) =>
-        client.fetchQuery({ ...projectedReadQuery(page.listOf(chunk)), staleTime: 0 })
-      )
-    );
+    const answers = await Promise.all(chunks.map((chunk) => pressRows(client, page.listOf(chunk))));
     const rows = new Map<string, AgentRow>();
     for (const answer of answers) {
-      for (const row of answer.rows) rows.set(row.session_id, row);
+      for (const row of answer) rows.set(row.session_id, row);
     }
     return [...rows.values()];
   } finally {
     release();
+  }
+}
+
+/** The rows a press reads from `list`'s read: the answer of its view as held now where the read
+ *  holds one - a success's, or while a refusal of the view stands the rows its one route read
+ *  brought (`refusedAnswer`), which still advertise the modes an older build takes - else the
+ *  read's next answer, through its own path, which makes the route read a refusal is due. A next
+ *  answer that ends in the refusal gives the rows that route read left; any other failure, and a
+ *  refusal with no route rows, rejects. */
+async function pressRows<Row extends AgentRow>(
+  client: QueryClient,
+  list: LiveList<"agents", AgentsRead<Row>>
+): Promise<readonly Row[]> {
+  const { queryKey } = list.readQuery;
+  const read = client.getQueryState<AgentsRead<Row>>(queryKey);
+  if (liveAnswered(client, queryKey) && read?.status === "success" && read.data !== undefined) {
+    return read.data.rows;
+  }
+  const refused = refusedAnswer(client, list);
+  if (refused !== undefined) return refused.rows;
+  if (!onlineManager.isOnline()) {
+    throw new NetworkError("/ws/live", new TypeError("Network unavailable"));
+  }
+  try {
+    return (await client.fetchQuery({ ...projectedReadQuery(list), staleTime: 0 })).rows;
+  } catch (error) {
+    const routed = refusedAnswer(client, list);
+    if (routed === undefined) throw error;
+    return routed.rows;
   }
 }
 
@@ -1448,6 +1472,7 @@ function useRosterList<Row extends AgentStateRow>(
   // place of the failure it said, and say the failure again when the answer lands on it.
   const settled = listSettled(client, list.readQuery.queryKey, { error, errorUpdateCount, status });
   const { current, failure, isError, refilling } = answered ? settled : UNSETTLED;
+  const landed = answered && data !== undefined;
   return useMemo(
     () => ({
       absent: (sessionId: string) => absentFrom(data, SESSION + sessionId),
@@ -1457,9 +1482,10 @@ function useRosterList<Row extends AgentStateRow>(
       error: failureText(isError, failure),
       isError,
       isPending: !current && !isError,
+      landed,
       refilling,
     }),
-    [complete, current, data, failure, isError, refilling]
+    [complete, current, data, failure, isError, landed, refilling]
   );
 }
 

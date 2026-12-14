@@ -14,7 +14,9 @@
  *  over `/ws/live`, so a replay that answered a view with a fixture's rows, another view's or an
  *  empty list would hand the row a scene its HAR never recorded; one that reached a server would
  *  no longer be a replay; and a row whose page still holds a view its recording never answered
- *  would pass on a page that drew a loading view in place of the scene.
+ *  would pass on a page that drew a loading view in place of the scene. An event of the page's
+ *  own write, replayed, would make the page read what it wrote again and get the HAR's answer
+ *  from before the write.
  */
 import { describe, expect, test } from "bun:test";
 import type { WebSocketRoute } from "@playwright/test";
@@ -339,6 +341,8 @@ describe("the live socket's recording and replay", () => {
   const pair = { kind: "agents", query: "id=a&id=b" };
   const revs = { items: { agents: { a: "00000000000000a1" } }, maps: {} };
   const resume = { seq: "1", revs };
+  // The HAR of a row whose page made no write.
+  const noWrites: Har = { log: { entries: [] } };
 
   test("a recording run passes every frame on and keeps each view's frames without sub", () => {
     const recorder = liveRecorder();
@@ -439,15 +443,18 @@ describe("the live socket's recording and replay", () => {
     const refused = { type: "error", code: "OAUTH_SCOPE_REQUIRED", message: "no scope" };
     const asks = { type: "snapshot", seq: "1", body: { asks: [{ id: "q1" }], total: 3 } };
     const less = { type: "delta", seq: "2", items: { asks: { remove: ["q1"] } } };
-    const replay = liveReplay({
-      subscriptions: [
-        { frames: [pairRows], view: pair },
-        { frames: [allRows], view: all },
-        { frames: [seenRows], view: seen },
-        { frames: [refused], view: credentials },
-        { frames: [asks, less], view: inbox },
-      ],
-    });
+    const replay = liveReplay(
+      {
+        subscriptions: [
+          { frames: [pairRows], view: pair },
+          { frames: [allRows], view: all },
+          { frames: [seenRows], view: seen },
+          { frames: [refused], view: credentials },
+          { frames: [asks, less], view: inbox },
+        ],
+      },
+      noWrites
+    );
     const wire = liveSocket();
     replay.route(wire.socket);
     // The pair's members, and the sessions its query names, in the other order.
@@ -473,12 +480,15 @@ describe("the live socket's recording and replay", () => {
   test("a resume not recorded gets its view's fresh answer, and no end is replayed", () => {
     const rows = { type: "snapshot", seq: "1", revs, body: { agents: [{ id: "a" }] } };
     const delta = { type: "delta", seq: "2", items: { agents: { upsert: [{ id: "b" }] } } };
-    const replay = liveReplay({
-      subscriptions: [
-        { frames: [rows, { type: "ended", reason: "behind" }], view: pair },
-        { frames: [delta], resume, view: pair },
-      ],
-    });
+    const replay = liveReplay(
+      {
+        subscriptions: [
+          { frames: [rows, { type: "ended", reason: "behind" }], view: pair },
+          { frames: [delta], resume, view: pair },
+        ],
+      },
+      noWrites
+    );
     const wire = liveSocket();
     replay.route(wire.socket);
     wire.pageSends({ type: "subscribe", sub: "s1", view: pair });
@@ -494,14 +504,66 @@ describe("the live socket's recording and replay", () => {
     ]);
   });
 
-  test("an unrecorded view the page still holds after the row fails it, by file and view", () => {
-    const replay = liveReplay({
-      subscriptions: [
-        { frames: [{ type: "snapshot", seq: "1", body: { agents: [{ id: "a" }] } }], view: one },
-        // A subscription Dispatch had not answered when the recording run's row ended.
-        { frames: [], view: credentials },
-      ],
+  test("no event of the row's own write is replayed, and a catch-up event is", () => {
+    const events = { kind: "events" };
+    const since = { since: "4" };
+    const start = { type: "events_start", since: "4", replay_complete: true };
+    // Committed before the page subscribed, so Dispatch answered the subscription with it at once.
+    const catchUp = { type: "event", id: "5", event: { id: 5, type: "issue.updated" } };
+    // Published by the page's own read mark, which the page writes only after it subscribed.
+    const marked = { type: "event", id: "6", event: { id: 6, type: "user_state.updated" } };
+    const answer = (method: string, path: string, status: number, text: string): HarEntry => ({
+      request: { headers: [], method, url: `${recordedOrigin}${path}` },
+      response: { content: { text }, headers: [], status },
     });
+    const recipients = { known: true, items: [], event_ids: [6] };
+    const har: Har = {
+      log: {
+        entries: [
+          answer("GET", "/api/v1/me/state", 200, "{}"),
+          answer(
+            "PUT",
+            "/api/v1/me/issues/CORE-2/state",
+            200,
+            JSON.stringify({ last_read_seq: 2, write_recipients: recipients })
+          ),
+          // A write answered with no body lists no event.
+          answer("DELETE", "/api/v1/me/issues/CORE-2/state", 204, ""),
+        ],
+      },
+    };
+    const replay = liveReplay(
+      {
+        subscriptions: [
+          { frames: [start, catchUp, marked], resume: since, view: events },
+          { frames: [{ ...start, replay_complete: false }, marked], view: events },
+        ],
+      },
+      har
+    );
+    const wire = liveSocket();
+    replay.route(wire.socket);
+    wire.pageSends({ type: "subscribe", sub: "s1", view: events, resume: since });
+    wire.pageSends({ type: "subscribe", sub: "s2", view: events });
+
+    expect(wire.toPage()).toEqual([
+      { ...start, sub: "s1" },
+      { ...catchUp, sub: "s1" },
+      { ...start, replay_complete: false, sub: "s2" },
+    ]);
+  });
+
+  test("an unrecorded view the page still holds after the row fails it, by file and view", () => {
+    const replay = liveReplay(
+      {
+        subscriptions: [
+          { frames: [{ type: "snapshot", seq: "1", body: { agents: [{ id: "a" }] } }], view: one },
+          // A subscription Dispatch had not answered when the recording run's row ended.
+          { frames: [], view: credentials },
+        ],
+      },
+      noWrites
+    );
     const wire = liveSocket();
     replay.route(wire.socket);
     wire.pageSends({ type: "subscribe", sub: "s1", view: inbox });
@@ -517,7 +579,7 @@ describe("the live socket's recording and replay", () => {
   });
 
   test("an unrecorded view the page let go, or whose socket closed, fails nothing", () => {
-    const replay = liveReplay({ subscriptions: [] });
+    const replay = liveReplay({ subscriptions: [] }, noWrites);
     const first = liveSocket();
     replay.route(first.socket);
     // A chunk of the agents set the page moved past while its reads answered, let go.

@@ -1556,10 +1556,11 @@ export function MentionComposer({
     const sentBody = prepared?.body ?? visible;
     const sentParties = prepared?.parties ?? draftParties(sentBody);
     const sentTargets = effectiveTargetsOf(owner, replyTo, sentParties);
-    // A failed answer with no rows cannot choose a delivery mode. A refused view whose fallback
-    // supplied rows can: those rows still advertise the modes that the older build accepts.
+    // An answer's rows choose the delivery mode however few they are: a refused view's route rows
+    // too, which still advertise the modes that the older build accepts. A failed answer that left
+    // no rows cannot choose one (`AgentList.landed`).
     const waitsForStates =
-      (!holdsSessions || sessions.agents.length === 0) &&
+      (!holdsSessions || !sessions.landed) &&
       readsAgents &&
       edit === undefined &&
       kind !== "ask" &&

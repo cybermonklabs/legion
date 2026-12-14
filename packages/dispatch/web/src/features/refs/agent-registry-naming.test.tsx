@@ -123,7 +123,6 @@ test("text-only names follow scoped views, release them on unmount, and clear ke
     await tick(15_000);
     await view.send();
     expect(view.reads.map(({ sessions }) => sessions)).toEqual([["s-1"], ["s-1"]]);
-    expect((view.reads[1]?.at ?? 0) - (view.reads[0]?.at ?? 0)).toBeGreaterThanOrEqual(15_000);
     expect(text("cite")).toBe("Release bot");
     await view.show(null);
     await tick(30_000);

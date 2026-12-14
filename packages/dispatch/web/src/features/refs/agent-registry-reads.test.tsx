@@ -3,12 +3,15 @@ import { hashKey, onlineManager, type QueryKey } from "@tanstack/react-query";
 import { act, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { tick } from "../../__tests__/fake-clock";
+import type { ServedListViews } from "../../__tests__/live-socket-harness";
 import { NOW, page, session } from "../../__tests__/registry-page";
+import { stateRow } from "../../__tests__/registry-states";
 import { ApiError } from "../../api/client";
 import type { AgentStateRow } from "../../api/types";
 import {
   type AgentRow,
   type AgentsRead,
+  agentStatesQuery,
   namesValues,
   type RegistryNames,
   readAgentStates,
@@ -243,6 +246,100 @@ test("a press whose scoped view reports a listener failure rejects instead of tr
     });
     expect(view.reads).toHaveLength(1);
     expect(view.fullReads).toEqual([]);
+    expect(view.states).not.toHaveBeenCalled();
+  } finally {
+    view.end();
+  }
+});
+
+/** Refuses the page's latest agents subscription, as a process of an older build that does not
+ *  serve the kind refuses it (`INVALID_FRAME`). */
+async function refuseLatest({ agents, sockets }: ServedListViews): Promise<void> {
+  const latest = agents.subscribes().at(-1);
+  if (latest === undefined) throw new Error("no agents subscription was sent");
+  await act(async () =>
+    sockets.latest().receive({
+      type: "error",
+      sub: latest.sub,
+      code: "INVALID_FRAME",
+      message: "view kind agents is unknown",
+    })
+  );
+}
+
+/** What a press settles with, its rows or its failure, observed from the press on. */
+type Pressed = { readonly rows: readonly AgentRow[] } | { readonly error: unknown };
+
+// A process of an older build refuses a chunk's view at its first load, and the chunk's one route
+// read answers in its place (`api/live-list-projection.ts`). A press whose chunk no reader held
+// before it resolves with the rows that route read brought, which stay in the chunk's read and in
+// the states its names read, not current.
+test("a press whose new chunk's view is refused resolves with the rows of the chunk's one route read, which its read keeps", async () => {
+  const view = page(() => []);
+  view.views.agents.hold();
+  const routed = stateRow(session("s-1", { capabilities: ["aside"] }));
+  view.states.mockResolvedValue([routed]);
+  const chunk = ["session:s-1"];
+  try {
+    let pressed!: Promise<Pressed>;
+    act(() => {
+      pressed = readAgentStates(view.client, { sessions: ["s-1"] }).then(
+        (rows) => ({ rows }),
+        (error: unknown) => ({ error })
+      );
+    });
+    await tick(0);
+    expect(view.views.agents.subscribes().map(({ view }) => view)).toEqual([
+      { kind: "agents", query: "id=s-1" },
+    ]);
+
+    await refuseLatest(view.views);
+    await act(async () => expect(await pressed).toEqual({ rows: [routed] }));
+    expect(view.states.mock.calls).toEqual([[["s-1"], []]]);
+    expect(view.client.getQueryState(agentStatesQuery(chunk).queryKey)).toMatchObject({
+      data: { complete: false, rows: [routed] },
+      status: "error",
+    });
+    expect(registryOf(view.client).ledger.snapshot().entry("session:s-1")?.answer).toEqual({
+      complete: false,
+      rows: [routed],
+    });
+    expect(view.full).not.toHaveBeenCalled();
+  } finally {
+    view.end();
+  }
+});
+
+// A process of an older build refuses the open view of every session, and its one route read
+// lands in the view's read, which fails with the refusal until the view's next frame. A press
+// answers from the rows that route read brought, and asks neither the view nor the route again.
+test("a press while a refusal of the open full view stands answers from the rows of its one route read, and reads nothing again", async () => {
+  const listed = [session("s-1", { capabilities: ["aside"] })];
+  const view = page(() => listed);
+  view.views.agents.hold();
+  view.full.mockResolvedValue(listed);
+  try {
+    await view.show(<FullReader />);
+    await refuseLatest(view.views);
+    await tick(0);
+    const refused = view.client.getQueryState(["agents"]);
+    expect(refused).toMatchObject({ fetchStatus: "idle", status: "error" });
+
+    let pressed!: Promise<Pressed>;
+    act(() => {
+      pressed = readAgentStates(view.client, { sessions: ["s-1"] }).then(
+        (rows) => ({ rows }),
+        (error: unknown) => ({ error })
+      );
+    });
+    await act(async () =>
+      expect(await pressed).toMatchObject({
+        rows: [{ capabilities: ["aside"], session_id: "s-1" }],
+      })
+    );
+    expect(view.client.getQueryState(["agents"])?.errorUpdateCount).toBe(refused?.errorUpdateCount);
+    expect(view.full).toHaveBeenCalledTimes(1);
+    expect(view.views.agents.subscribes()).toHaveLength(1);
     expect(view.states).not.toHaveBeenCalled();
   } finally {
     view.end();

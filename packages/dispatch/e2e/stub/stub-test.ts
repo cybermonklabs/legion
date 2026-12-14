@@ -3,8 +3,9 @@
  *  A stubbed row runs in a real browser against a recording: the page and its assets come from
  *  the build under test over e2e/stub/static-server.ts, every `/api/v1/**`, `/api/github/**` and
  *  `/auth/whoami` answer comes from a committed HAR, `/ws/live` answers with the frames Dispatch
- *  sent the row's page in its recording run (e2e/stub/live-frames.ts), and there is no Go
- *  server, no Postgres, no fake listener, no sign-in and no database reset in the run at all.
+ *  sent the row's page in its recording run but for the events of its own writes
+ *  (e2e/stub/live-frames.ts), and there is no Go server, no Postgres, no fake listener, no
+ *  sign-in and no database reset in the run at all.
  *
  *  A file that holds such rows is named `*.stub.e2e.ts`, which is the `testMatch` of the
  *  stubbed projects `stub` and `stub-phone` and is in the `testIgnore` of every project but
@@ -149,11 +150,9 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
           }
           return;
         }
+        const harText = readFileSync(har, "utf8");
         const retargetedHar = test.outputPath("recording.har");
-        writeFileSync(
-          retargetedHar,
-          retargeted(readFileSync(har, "utf8"), new URL(baseURL ?? "").origin)
-        );
+        writeFileSync(retargetedHar, retargeted(harText, new URL(baseURL ?? "").origin));
         const live = recordingPath(test, ".live.json");
         if (!existsSync(live)) {
           throw new Error(
@@ -162,7 +161,10 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
               "HAR and scene; nothing else answers the page's live views in a replay."
           );
         }
-        const replay = liveReplay(liveRecordingOf(readFileSync(live, "utf8"), live));
+        const replay = liveReplay(
+          liveRecordingOf(readFileSync(live, "utf8"), live),
+          JSON.parse(harText) as Har
+        );
         await page.routeWebSocket(isLiveSocketUrl, replay.route);
         await page.routeFromHAR(retargetedHar, {
           notFound: "abort",
