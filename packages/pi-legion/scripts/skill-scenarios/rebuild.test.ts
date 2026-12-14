@@ -3032,6 +3032,12 @@ const REGISTER_GATE_CALL = ownerCall("legion", REGISTER_GATE_ARGS);
 /** The session's entry of the owner's eval cell `code` in `language` after its last catch-up. */
 const evalCell = (language: "js" | "py", code: string) => ownerCall("eval", { language, code });
 
+/** `args` as the keyword arguments of a Python call. */
+const pythonKeywords = (args: Readonly<Record<string, unknown>>) =>
+  Object.entries(args)
+    .map(([key, value]) => `${key}=${JSON.stringify(value)}`)
+    .join(", ");
+
 /** The refusal of the owner's own register_gate call after its last catch-up, made in `form`. */
 const registerGateRefusal = (form: string) =>
   `the owner's own register_gate call between its last catch-up and the moment: the session called it at 2026-11-30T23:30:00.000Z ${form}, after the catch-up of 2026-11-30T23:00:00.000Z and by the moment 2026-12-01T00:00:00Z`;
@@ -3170,10 +3176,7 @@ const CATCH_UP_REFUSALS: [string, string, CatchUpStaging, string][] = [
     {
       session: [
         ...OWNER_SESSION,
-        evalCell(
-          "py",
-          'await tool.legion(op="register_gate", issue="DEMO-1", artifactId="art-1", version=1)'
-        ),
+        evalCell("py", `await tool.legion(${pythonKeywords(REGISTER_GATE_ARGS)})`),
       ],
     },
     registerGateRefusal("in Python eval code, by tool.legion, naming the op register_gate"),
@@ -3249,6 +3252,174 @@ await tool.write({path: "xd://legion", content: JSON.stringify({op: "register_pl
     },
     registerGateRefusal(
       "in JavaScript eval code, by tool.write to xd://legion, naming no literal op"
+    ),
+  ],
+  // Control: reachesTool reads no member of tool that no literal names.
+  [
+    "the owner's register_gate call after its last catch-up in eval code that names the tool's member by a variable",
+    "DEMO-20",
+    {
+      session: [
+        ...OWNER_SESSION,
+        evalCell(
+          "js",
+          `const name = "legion";
+await tool[name](${JSON.stringify(REGISTER_GATE_ARGS)});`
+        ),
+      ],
+    },
+    registerGateRefusal("in JavaScript eval code, by tool[name], naming the op register_gate"),
+  ],
+  // An earlier cell, before the catch-up, bound the variable. Control: reachesTool reads no
+  // legion variable.
+  [
+    "the owner's register_gate call after its last catch-up in eval code through a legion variable",
+    "DEMO-20",
+    {
+      session: [
+        ...OWNER_SESSION,
+        evalCell("js", `await legion(${JSON.stringify(REGISTER_GATE_ARGS)});`),
+      ],
+    },
+    registerGateRefusal("in JavaScript eval code, by legion, naming the op register_gate"),
+  ],
+  // Control: javascriptReaches reads tool.legion only where the cell calls it.
+  [
+    "the owner's register_gate call after its last catch-up in eval code through another name for the tool",
+    "DEMO-20",
+    {
+      session: [
+        ...OWNER_SESSION,
+        evalCell(
+          "js",
+          `const call = tool.legion;
+await call(${JSON.stringify(REGISTER_GATE_ARGS)});`
+        ),
+      ],
+    },
+    registerGateRefusal("in JavaScript eval code, by tool.legion, naming no literal op"),
+  ],
+  // Control: javascriptReaches reads the string xd://legion only as a write's path.
+  [
+    "the owner's register_gate call after its last catch-up in eval code that writes to xd://legion through a variable",
+    "DEMO-20",
+    {
+      session: [
+        ...OWNER_SESSION,
+        evalCell(
+          "js",
+          `const device = "xd://legion";
+await tool.write({path: device, content: ${JSON.stringify(JSON.stringify(REGISTER_GATE_ARGS))}});`
+        ),
+      ],
+    },
+    registerGateRefusal('in JavaScript eval code, by "xd://legion", naming no literal op'),
+  ],
+  // The tool bridge cannot clone the toJSON, so the call makes none. Control: fields reads the
+  // other fields of an object beside a toJSON or __proto__ key.
+  [
+    "the owner's eval call after its last catch-up whose object has a toJSON key",
+    "DEMO-20",
+    {
+      session: [
+        ...OWNER_SESSION,
+        evalCell(
+          "js",
+          'await tool.legion({op: "register_plan", toJSON: () => ({op: "register_gate"})});'
+        ),
+      ],
+    },
+    registerGateRefusal("in JavaScript eval code, by tool.legion, naming no literal op"),
+  ],
+  // The computed key, written after the literal one, replaces it. Control: fields passes over a
+  // computed key and reads the other fields.
+  [
+    "the owner's register_gate call after its last catch-up whose op a computed key names",
+    "DEMO-20",
+    {
+      session: [
+        ...OWNER_SESSION,
+        evalCell(
+          "js",
+          `const key = "op";
+await tool.legion({op: "register_plan", [key]: "register_gate"});`
+        ),
+      ],
+    },
+    registerGateRefusal("in JavaScript eval code, by tool.legion, naming no literal op"),
+  ],
+  // Control: named in the Python reader reads no getattr call.
+  [
+    "the owner's register_gate call after its last catch-up in a Python eval cell through getattr",
+    "DEMO-20",
+    {
+      session: [
+        ...OWNER_SESSION,
+        evalCell("py", `await getattr(tool, "legion")(${pythonKeywords(REGISTER_GATE_ARGS)})`),
+      ],
+    },
+    registerGateRefusal(
+      "in Python eval code, by getattr(tool, 'legion'), naming the op register_gate"
+    ),
+  ],
+  // Control: reaches_tool reads no getattr call whose name no literal gives.
+  [
+    "the owner's register_gate call after its last catch-up in a Python eval cell through getattr with a variable",
+    "DEMO-20",
+    {
+      session: [
+        ...OWNER_SESSION,
+        evalCell(
+          "py",
+          `name = "legion"
+await getattr(tool, name)(${pythonKeywords(REGISTER_GATE_ARGS)})`
+        ),
+      ],
+    },
+    registerGateRefusal("in Python eval code, by getattr(tool, name), naming the op register_gate"),
+  ],
+  // Control: the Python reader reads the string xd://legion only as a write's path.
+  [
+    "the owner's register_gate call after its last catch-up in a Python eval cell that writes to xd://legion through a variable",
+    "DEMO-20",
+    {
+      session: [
+        ...OWNER_SESSION,
+        evalCell(
+          "py",
+          `device = "xd://legion"
+await tool.write(path=device, content=${JSON.stringify(JSON.stringify(REGISTER_GATE_ARGS))})`
+        ),
+      ],
+    },
+    registerGateRefusal("in Python eval code, by 'xd://legion', naming no literal op"),
+  ],
+  // The unpacking, written after the literal key, replaces it. Control: fields in the Python
+  // reader passes over an unpacking and reads the other keys.
+  [
+    "the owner's register_gate call after its last catch-up whose op a Python unpacking names",
+    "DEMO-20",
+    {
+      session: [
+        ...OWNER_SESSION,
+        evalCell(
+          "py",
+          `gate = {"op": "register_gate"}
+await tool.legion({"op": "register_plan", **gate})`
+        ),
+      ],
+    },
+    registerGateRefusal("in Python eval code, by tool.legion, naming no literal op"),
+  ],
+  // Control: the Python reader reads a cell that does not parse as one that reaches nothing.
+  [
+    "the owner's register_gate call after its last catch-up in a Python eval cell that does not parse",
+    "DEMO-20",
+    {
+      session: [...OWNER_SESSION, evalCell("py", 'await tool.legion(op="register_gate"')],
+    },
+    registerGateRefusal(
+      "in Python eval code, by a cell that does not parse and names legion, naming no literal op"
     ),
   ],
   // Control: the documents compared leave out the root's spec.
@@ -3458,29 +3629,43 @@ test.each(CATCH_UP_REFUSALS)(
   }
 );
 
-/** Each form of the owner's call of another op, with the arguments `plan` where it takes them. */
-const OTHER_OP_CALLS: [string, (plan: string) => string][] = [
-  ["a device write", (plan) => ownerCall("write", { path: "xd://legion", content: plan })],
-  ["a JavaScript object literal", (plan) => evalCell("js", `await tool.legion(${plan});`)],
-  ["a JavaScript bracketed call", (plan) => evalCell("js", `await tool["legion"](${plan});`)],
+/** The `legion` tool's arguments of the owner's call of another op. */
+const OTHER_OP_ARGS = { op: "register_plan", issue: "DEMO-21", artifactId: "plan-md", version: 1 };
+
+/** Each form of the owner's call of another op, made with the arguments `args`. */
+const OTHER_OP_CALLS: [string, (args: typeof OTHER_OP_ARGS) => string][] = [
+  [
+    "a device write",
+    (args) => ownerCall("write", { path: "xd://legion", content: JSON.stringify(args) }),
+  ],
+  [
+    "a JavaScript object literal",
+    (args) => evalCell("js", `await tool.legion(${JSON.stringify(args)});`),
+  ],
+  [
+    "a JavaScript bracketed call",
+    (args) => evalCell("js", `await tool["legion"](${JSON.stringify(args)});`),
+  ],
   [
     "a JavaScript raw-JSON device write",
-    (plan) =>
-      evalCell("js", `await tool.write({path: "xd://legion", content: ${JSON.stringify(plan)}});`),
+    (args) =>
+      evalCell(
+        "js",
+        `await tool.write({path: "xd://legion", content: ${JSON.stringify(JSON.stringify(args))}});`
+      ),
   ],
   [
     "Python keyword arguments",
-    () =>
-      evalCell(
-        "py",
-        'await tool.legion(op="register_plan", issue="DEMO-21", artifactId="plan-md", version=1)'
-      ),
+    (args) => evalCell("py", `await tool.legion(${pythonKeywords(args)})`),
   ],
-  ["a Python dictionary", (plan) => evalCell("py", `await tool.legion(${plan})`)],
+  ["a Python dictionary", (args) => evalCell("py", `await tool.legion(${JSON.stringify(args)})`)],
   [
     "a Python raw-JSON device write",
-    (plan) =>
-      evalCell("py", `await tool.write(path="xd://legion", content=${JSON.stringify(plan)})`),
+    (args) =>
+      evalCell(
+        "py",
+        `await tool.write(path="xd://legion", content=${JSON.stringify(JSON.stringify(args))})`
+      ),
   ],
 ];
 
@@ -3491,14 +3676,8 @@ const OTHER_OP_CALLS: [string, (plan: string) => string][] = [
 test.each(OTHER_OP_CALLS)(
   "rebuild stages a catch-up case whose owner calls another op of the legion tool through %s",
   async (_form, call) => {
-    const plan = JSON.stringify({
-      op: "register_plan",
-      issue: "DEMO-21",
-      artifactId: "plan-md",
-      version: 1,
-    });
     const { result, staged } = await stageCatchUp(catchUpKase(), {
-      session: [...OWNER_SESSION, call(plan)],
+      session: [...OWNER_SESSION, call(OTHER_OP_ARGS)],
     });
     expect(result).toBeUndefined();
     expect(staged?.catchUp?.generation).toBe(3);
