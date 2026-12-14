@@ -25,6 +25,7 @@ The Dispatch server serves the app's build, `web/dist` (`packages/envoy/ARCHITEC
 
 - `api/queries.ts` owns the query factories used by both the landing seed and mounted readers.
   A cold load reads the landing before starting the page's remaining requests or live connections; waiting counts and scoped agent states remain direct reads.
+  `api/client.ts` answers the landing before a part the server writes after the rest of the body, the Inbox's opened comment list, which `ownerCommentsQuery`'s first read takes from that body.
 
 - `features/shell/PageReads.tsx` starts a page's reads while its route chunk loads, through the mounted components' own hooks and selection rules.
   Early and mounted outline readers share `features/issue-page/outline-core.ts`; that pure module imports no feature model, parser or page-word catalog.
