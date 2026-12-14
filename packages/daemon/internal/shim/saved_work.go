@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -93,11 +95,12 @@ func (s *shim) restoreSaved(opened openedWorkspace, dir string) error {
 // import, which the agent's start waits on: a fetch that hangs must not hold the agent for good.
 const restoreAtLaunchBudget = 10 * time.Minute
 
-// restoreAtLaunch puts the issue's own working copy back on its saved work before the agent
-// starts (restoreSaved): a role that resumes still holding its phase task is sent no adoption,
-// and must not work on a copy without its work. A task's copy is made by its adoption alone, which
-// restores it. A restore that fails here is logged, and the next adoption asks it again and
-// answers the daemon with the failure.
+// restoreAtLaunch puts each working copy back on its saved work before the agent starts
+// (restoreSaved): a role that resumes still holding its phase task is sent no adoption, and must
+// not work on a copy without its work. A task's copy that a save names is made again on its task's
+// branch as its adoption makes it (adoptionDir), then put back. A restore that fails here is
+// logged, and the next adoption of that copy asks it again and answers the daemon with the
+// failure.
 func (s *shim) restoreAtLaunch() {
 	if shimwire.EnvValue(s.cfg.Env, shimwire.RestoreSavedWorkEnv) != "1" {
 		return
@@ -110,5 +113,31 @@ func (s *shim) restoreAtLaunch() {
 	defer done()
 	if err := s.restoreSaved(opened, opened.dir); err != nil {
 		s.log.Printf("[worker-shim] %v; the next adoption asks again", err)
+		return
+	}
+	git, err := exec.LookPath("git")
+	if err != nil {
+		s.log.Printf("[worker-shim] git is not on PATH (%s); the task copies' saved work waits for their adoptions", os.Getenv("PATH"))
+		return
+	}
+	issue := shimwire.EnvValue(s.cfg.Env, "LEGION_ISSUE")
+	runIn := func(at string, args ...string) (string, error) { return opened.runIn(at, nil, args...) }
+	copies, err := workspace.SavedCopies(runIn, opened.jj, git, opened.dir, issue)
+	if err != nil {
+		s.log.Printf("[worker-shim] list the saved working copies of %s: %v; their adoptions restore them", issue, err)
+		return
+	}
+	for _, copy := range copies {
+		slug, task := strings.CutPrefix(copy, strings.ToLower(issue)+".")
+		if !task {
+			continue
+		}
+		dir, err := s.adoptionDir(opened.ctx, restoreAtLaunchBudget, opened.jj, opened.dir, claim.TaskBranch(issue, slug))
+		if err == nil {
+			err = s.restoreSaved(opened, dir)
+		}
+		if err != nil {
+			s.log.Printf("[worker-shim] restore the saved working copy %s: %v; its adoption asks again", copy, err)
+		}
 	}
 }

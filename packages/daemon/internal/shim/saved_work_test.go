@@ -132,11 +132,11 @@ func TestAnAdoptionOfARestoringLaunchPutsEachCopyBackOnItsSavedWork(t *testing.T
 	}
 }
 
-// A launch that asks for the restore puts the issue's own working copy back on its saved work
-// before its agent starts, with no adoption: a role that resumes still holding its phase task is
-// sent no adoption, and must not work on a copy without its work. The task's copy, which only an
-// adoption makes, keeps its saved ref for that adoption.
-func TestARestoringLaunchPutsTheIssuesCopyBackBeforeAnyAdoption(t *testing.T) {
+// A launch that asks for the restore puts each working copy back on its saved work before its
+// agent starts, with no adoption: a role that resumes still holding its phase task is sent no
+// adoption, and must not work on a copy without its work. A task's copy is made again on its
+// task's branch, then put back.
+func TestARestoringLaunchPutsEachCopyBackBeforeAnyAdoption(t *testing.T) {
 	testbin.RequireJJFilters(t)
 	pod := newTaskPod(t)
 	saving := pod.shimWith(t)
@@ -147,14 +147,13 @@ func TestARestoringLaunchPutsTheIssuesCopyBackBeforeAnyAdoption(t *testing.T) {
 	pod.freshCopies(t, task)
 
 	pod.shimWith(t, shimwire.RestoreSavedWorkEnv+"=1")
-	for _, file := range []string{"committed.txt", "edit.txt"} {
-		if _, err := os.Stat(filepath.Join(pod.issue, file)); err != nil {
-			t.Fatalf("the issue's copy at launch lacks %s: %v", file, err)
+	for _, file := range []string{filepath.Join(pod.issue, "committed.txt"), filepath.Join(pod.issue, "edit.txt"), filepath.Join(task, "task.txt")} {
+		if _, err := os.Stat(file); err != nil {
+			t.Fatalf("the working copies at launch lack %s: %v", file, err)
 		}
 	}
-	if refs := pod.savedRefs(t); strings.Contains(refs, "refs/heads/legion-saved/INFRA-1/infra-1 ") ||
-		!strings.Contains(refs, "refs/heads/legion-saved/INFRA-1/infra-1.d ") {
-		t.Fatalf("the remote's saved refs after the launch are %q, want the issue's copy's gone and the task's kept", refs)
+	if refs := pod.savedRefs(t); refs != "" {
+		t.Fatalf("the remote's saved refs after the launch are %q, want none", refs)
 	}
 }
 

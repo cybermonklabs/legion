@@ -101,6 +101,28 @@ func SaveWork(run func(dir string, args ...string) (string, error), jj, git, dir
 	return saved, nil
 }
 
+// SavedCopies names each working copy of issue that a save pushed work for (SavedRef), as origin
+// lists the branches, read from the working copy dir with the git credential of the environment
+// run runs in.
+func SavedCopies(run func(dir string, args ...string) (string, error), jj, git, dir, issue string) ([]string, error) {
+	gitDir, err := run(dir, jj, "git", "root", "-R", dir)
+	if err != nil {
+		return nil, err
+	}
+	prefix := SavedRef(issue, "")
+	listed, err := run(dir, git, "--git-dir="+gitDir, "ls-remote", "origin", prefix+"*")
+	if err != nil {
+		return nil, err
+	}
+	var copies []string
+	for _, line := range OutputLines(listed) {
+		if _, ref, ok := strings.Cut(line, "\t"); ok {
+			copies = append(copies, strings.TrimPrefix(ref, prefix))
+		}
+	}
+	return copies, nil
+}
+
 // RestoreSaved puts the working copy dir of issue back on the work a save pushed for it
 // (SavedRef), fetched from origin with the git credential of the environment run runs in, and
 // deletes that branch once the copy stands on it. It answers whether the copy had saved work. A
