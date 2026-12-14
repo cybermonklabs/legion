@@ -183,4 +183,7 @@ func (grammarCatalog) triggerFunctions(string) ([]routine, error) { return nil, 
 
 func (grammarCatalog) stored(object, bool) (storedRelation, error) { return storedRelation{}, nil }
 
+// holdsBody answers that each body stays, so the end of a file reads each call its bodies make.
+func (grammarCatalog) holdsBody(string) (bool, error) { return true, nil }
+
 func (grammarCatalog) under(_ string, read func() error) error { return read() }

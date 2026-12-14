@@ -136,6 +136,7 @@ These triggers are judged under the same function-owner and baseline rules.
 The check refuses, by its name, a schema function it reaches this way whose body is in a language other than SQL and PL/pgSQL.
 
 It refuses a call from a stored body to a function of which a later added migration of the pull request creates, replaces, renames to or moves into `public` an overload, since a database may run that migration before the body's first call.
+A stored body that no function holds once the file has run, because the file dropped or replaced its function, runs nothing later, so the check reads none of its calls; a body that some function still holds, under any name, is read.
 Add the rule of a new statement kind or subtype, or the reason of a write-free volatile built-in, in the change that first needs it; the first line of `builtins.txt` is the command that writes it again from a migrated database.
 
 The command keeps its own cache of migrated templates.

@@ -779,7 +779,7 @@ func (w *writeReader) judgeStored(o object, reach storedReach) error {
 		return nil
 	}
 	if mode == storedBody {
-		call := deferredCall{searchPath: w.bodyPath, fired: o}
+		call := deferredCall{searchPath: w.bodyPath, fired: o, holder: w.holder}
 		if !slices.Contains(w.deferredCalls, call) {
 			w.deferredCalls = append(w.deferredCalls, call)
 		}

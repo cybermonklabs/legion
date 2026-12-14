@@ -1005,20 +1005,27 @@ func checkFiles(t *testing.T, base []pgmigrate.Migration, baseRecords, headRecor
 // A body a file stores calls a function its own file defines after it, or an earlier added file
 // defined: the end of the file reads the function's body in the scratch database. A function that a
 // later added file defines has a body the check cannot read when the file runs, so a stored call of
-// it is refused.
+// it is refused. A body the file drops with its function runs nothing after the file, so a call it
+// makes of a function the file dropped too passes; while the body stays, as the body of its own
+// function or of another that holds the same text, the call is refused.
 func TestStoredBodyCallsUseRoutineDefinitionsInMigrationOrder(t *testing.T) {
 	t.Parallel()
 	records := loadTestRecords(t)
 	records.FunctionOwners["fixture_caller"] = "issues"
 	records.FunctionOwners["fixture_callee"] = "issues"
+	records.FunctionOwners["fixture_twin"] = "issues"
 	history := loadTestMigrations(t, map[string]string{"0001_fixtures.up.sql": `
 		create table issues (id int);
 		create sequence merge_window_queue_requests;
 		create sequence fixture_seq owned by issues.id;
 	`})
+	const callerBody = `
+			begin return fixture_callee(); end `
 	const caller = `-- owner: issues
-		create function fixture_caller() returns bigint language plpgsql as $$
-			begin return fixture_callee(); end $$;`
+		create function fixture_caller() returns bigint language plpgsql as $$` + callerBody + `$$;`
+	const twin = `
+		create function fixture_twin() returns bigint language plpgsql as $$` + callerBody + `$$;`
+	const dropped = "unresolved SQL function fixture_callee"
 	const callee = `-- owner: issues
 		create function fixture_callee() returns bigint language sql as $$
 			select nextval('fixture_seq') $$;`
@@ -1038,6 +1045,12 @@ func TestStoredBodyCallsUseRoutineDefinitionsInMigrationOrder(t *testing.T) {
 				select nextval('merge_window_queue_requests') $$;`}, map[string]string{testFile: foreign}},
 		{"call to a definition in an earlier added file", map[string]string{testFile: callee, second: caller}, map[string]string{testFile: "", second: ""}},
 		{"call before the added file with the definition", map[string]string{testFile: caller, second: callee}, map[string]string{testFile: undefined, second: ""}},
+		{"call of a definition the file drops with the calling body", map[string]string{testFile: caller + "\n" + callee + `
+			drop function fixture_caller(); drop function fixture_callee();`}, map[string]string{testFile: ""}},
+		{"call of a definition the file drops while the calling body stays", map[string]string{testFile: caller + "\n" + callee + `
+			drop function fixture_callee();`}, map[string]string{testFile: dropped}},
+		{"call of a dropped definition in a body another function holds too", map[string]string{testFile: caller + twin + "\n" + callee + `
+			drop function fixture_caller(); drop function fixture_callee();`}, map[string]string{testFile: dropped}},
 	})
 	t.Run("call to an earlier added function that advances a foreign sequence", func(t *testing.T) {
 		set := *records

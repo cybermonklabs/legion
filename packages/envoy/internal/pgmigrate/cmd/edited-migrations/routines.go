@@ -120,17 +120,35 @@ type deferredCall struct {
 	searchPath string
 	triggers   bool
 	fired      object
+	// holder is the text of the stored body that makes the call, "" for a body with no such text.
+	holder string
 }
 
 func (w *writeReader) deferCall(name sqltree.FunctionName) {
-	w.deferredCalls = append(w.deferredCalls, deferredCall{name: name, searchPath: w.bodyPath})
+	w.deferredCalls = append(w.deferredCalls, deferredCall{name: name, searchPath: w.bodyPath, holder: w.holder})
 }
 
 // checkDeferred reads each call of a body the file stores, once the file's statements have run. A
 // call of a public function that an added file after this one defines is refused: when the stored
-// body runs, the call may reach that later body, which the check cannot read here.
+// body runs, the call may reach that later body, which the check cannot read here. A body that no
+// function holds any longer, because the file dropped or replaced its function, runs nothing after
+// the file, so its calls are not read.
 func (w *writeReader) checkDeferred() error {
+	held := map[string]bool{}
 	for _, call := range w.deferredCalls {
+		if call.holder != "" {
+			stays, read := held[call.holder]
+			if !read {
+				var err error
+				if stays, err = w.catalog.holdsBody(call.holder); err != nil {
+					return err
+				}
+				held[call.holder] = stays
+			}
+			if !stays {
+				continue
+			}
+		}
 		if !call.triggers && !call.fired.found() && call.name.MayBePublic() && w.later[call.name.Name] {
 			return fmt.Errorf("cannot read the effects of function %s: an added migration of this pull request defines it", call.name)
 		}
@@ -221,7 +239,7 @@ func (w *writeReader) firedTriggers() error {
 		return w.readTriggers()
 	}
 	if w.bodyPath != "" {
-		call := deferredCall{searchPath: w.bodyPath, triggers: true}
+		call := deferredCall{searchPath: w.bodyPath, triggers: true, holder: w.holder}
 		if !slices.Contains(w.deferredCalls, call) {
 			w.deferredCalls = append(w.deferredCalls, call)
 		}
@@ -390,11 +408,11 @@ func functionSearchPath(fn *pg.CreateFunctionStmt) string {
 // (searchPath), its names resolve under it. A body whose names the check cannot resolve before it
 // runs is refused (checkBodyOrder).
 func (w *writeReader) readBody(stmt *pg.Node, source string, mode sqlMode, searchPath string) error {
-	outer := w.bodyPath
+	outerPath, outerHolder := w.bodyPath, w.holder
 	if mode == storedBody {
-		w.bodyPath = searchPath
+		w.bodyPath, w.holder = searchPath, storedText(stmt)
 	}
-	defer func() { w.bodyPath = outer }()
+	defer func() { w.bodyPath, w.holder = outerPath, outerHolder }()
 	read := func() error {
 		if _, _, err := w.checkBodyOrder(stmt, source, nil); err != nil {
 			return err
@@ -417,6 +435,18 @@ func (w *writeReader) readBody(stmt *pg.Node, source string, mode sqlMode, searc
 		return w.report(stmt, fmt.Errorf("cannot read SQL body: %w", err))
 	}
 	return nil
+}
+
+// storedText is the text PostgreSQL stores as the body of the function a CREATE FUNCTION makes
+// (pg_proc.prosrc), or "" where no one text holds its body: a SQL-standard body, or a C function's
+// file and symbol.
+func storedText(stmt *pg.Node) string {
+	fn := stmt.GetCreateFunctionStmt()
+	if fn == nil || fn.SqlBody != nil {
+		return ""
+	}
+	_, quoted, _ := sqltree.FunctionBody(fn)
+	return quoted
 }
 
 // A function's SET search_path option restores local changes, but an ordinary SET or

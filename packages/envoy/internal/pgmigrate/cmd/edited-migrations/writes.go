@@ -109,6 +109,8 @@ type catalog interface {
 	stored(o object, written bool) (storedRelation, error)
 	// under runs read with the session's search_path at searchPath.
 	under(searchPath string, read func() error) error
+	// holdsBody reads whether a function holds text as its body (pg_proc.prosrc).
+	holdsBody(text string) (bool, error)
 }
 
 // writeReader judges what the statements of one added file change: each rule names the objects a
@@ -132,6 +134,8 @@ type writeReader struct {
 	// bodyPath is the search_path the function of the stored body being read sets, which its
 	// deferred calls resolve under.
 	bodyPath string
+	// holder is the text of the stored body being read (storedText), which its deferred calls carry.
+	holder string
 	// mode is the SQL context of the node being checked (migrationFile, migrationBlock, storedBody, calledBody).
 	mode       sqlMode
 	attributed map[string]bool

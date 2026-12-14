@@ -366,6 +366,14 @@ func (s *session) definition(r routine) (string, error) {
 	return definition, nil
 }
 
+func (s *session) holdsBody(text string) (bool, error) {
+	var held bool
+	if err := s.q().QueryRow(s.ctx, "select exists (select from pg_catalog.pg_proc where prosrc = $1)", text).Scan(&held); err != nil {
+		return false, fmt.Errorf("read the catalog: %w", err)
+	}
+	return held, nil
+}
+
 func (s *session) trigger(table object, name string) (object, bool, error) {
 	routines, err := s.routines("p.oid = (select tgfoid from pg_catalog.pg_trigger where tgrelid = $1 and tgname = $2)", table.oid, name)
 	if err != nil || len(routines) == 0 {
