@@ -26,6 +26,7 @@ go_library(
         "closed_check_failed.go",
         "conflict_notice.go",
         "core_doors.go",
+        "core_events.go",
         "cutover_merger_repair.go",
         "defects.go",
         "deferred_review.go",
