@@ -212,7 +212,7 @@ func (w *writer) insertAndAck(ctx context.Context, messages []*nats.Msg) error {
 			return err
 		}
 	} else if seen > w.lastSeen {
-		if err := w.storeCheckpoint(ctx, w.covered, seen, seenAt); err != nil {
+		if err := w.storeLastSeen(ctx, seen, seenAt); err != nil {
 			return err
 		}
 	}

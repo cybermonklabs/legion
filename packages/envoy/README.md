@@ -150,8 +150,9 @@ The event-store command reads `NATS_URLS`, `CLICKHOUSE_URLS`, `CLICKHOUSE_USER` 
 `CLICKHOUSE_URLS` lists the replicas, separated by commas: the writer uses one at a time and moves
 to the next, in order, after any failure. Its coverage comes from the replica it writes and never
 passes the coverage it held before the failure; `last_seen` is the highest that replica, every
-other replica that answers, and the writer itself hold, so a replica that lags hides no message any
-of them recorded.
+other replica that answers, and the writer itself hold, the writer keeping one it saw and could not
+write, so a replica that lags hides no message any of them recorded. A coverage whose row's
+`last_seen` now holds another message predates a restore, which setup then records.
 For a service account, set `NATS_SERVICE_TOKEN_FILE` to its projected token file and
 `ENVOY_ALLOW_REMOTE_NATS=1` when NATS is remote.
 The database schema must exist before the command starts.

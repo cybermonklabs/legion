@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -88,26 +89,28 @@ func decodeCheckpoint(body []byte) (checkpointRow, bool, error) {
 	return row, true, nil
 }
 
-// readCheckpoint takes the checkpoint setup works from, and reports whether there is one. Its
-// stream is the one the writer holds from before a failure, or else that of the newest row any
-// reachable replica holds. The newest row of the replica the writer now writes sets the time a
-// later rollback is measured from and caps coverage at what that store vouches for: none of a
-// stream its newest row does not name. The held checkpoint can only lower that coverage; it and
-// every reachable replica's newest row of the stream can only raise last_seen. After a failover,
-// or at a start, the replica the writer writes can lag the one it last wrote, by some sequences or
-// by a whole stream, and its older row would hide sequences the writer saw. A lower coverage only
-// reads back more, and a wider gap is still a potential one. A replica that does not answer is
-// skipped, so the writer still starts with one replica down.
-func (w *writer) readCheckpoint(ctx context.Context) (bool, error) {
+// readCheckpoint takes the checkpoint setup works from, and reports whether there is one and, when
+// the stored row set its coverage, that row. Its stream is the one the writer holds from before a
+// failure, or else that of the newest row any reachable replica holds. The newest row of the
+// replica the writer now writes sets the time a later rollback is measured from and caps coverage
+// at what that store vouches for: none of a stream its newest row does not name. The held
+// checkpoint can only lower that coverage; it and every reachable replica's newest row of the
+// stream can only raise last_seen, the newer row winning a tie. After a failover, or at a start,
+// the replica the writer writes can lag the one it last wrote, by some sequences or by a whole
+// stream, and its older row would hide sequences the writer saw. A lower coverage only reads back
+// more, and a wider gap is still a potential one. A replica that does not answer is skipped, so
+// the writer still starts with one replica down.
+func (w *writer) readCheckpoint(ctx context.Context) (bool, checkpointRow, error) {
 	current, found, err := w.loadCheckpoint(ctx)
 	if err != nil {
-		return false, err
+		return false, checkpointRow{}, err
 	}
 	rows := w.otherCheckpoints(ctx)
 	if found {
 		rows = append(rows, current)
 	}
 	held := w.stream != ""
+	seenAt := w.checkpointAt.UnixMilli()
 	if !held {
 		var newest checkpointRow
 		for _, row := range rows {
@@ -117,28 +120,28 @@ func (w *writer) readCheckpoint(ctx context.Context) (bool, error) {
 		}
 		if newest.Stream == "" {
 			w.covered, w.checkpointAt = 0, time.Time{}
-			return false, nil
+			return false, checkpointRow{}, nil
 		}
-		w.stream, w.lastSeen, w.lastSeenAt = newest.Stream, 0, time.Time{}
+		w.stream, w.lastSeen, w.lastSeenAt, seenAt = newest.Stream, 0, time.Time{}, 0
 	}
+	var basis checkpointRow
 	switch {
 	case !found || current.Stream != w.stream:
 		w.covered = 0
-	case held:
-		w.covered = min(w.covered, current.Covered)
+	case held && w.covered <= current.Covered:
 	default:
-		w.covered = current.Covered
+		w.covered, basis = current.Covered, current
 	}
 	w.checkpointAt = time.Time{}
 	if found {
 		w.checkpointAt = time.UnixMilli(current.AtMillis)
 	}
 	for _, row := range rows {
-		if row.Stream == w.stream {
-			w.raiseLastSeen(row)
+		if row.Stream == w.stream && (row.LastSeen > w.lastSeen || row.LastSeen == w.lastSeen && row.AtMillis > seenAt) {
+			w.lastSeen, w.lastSeenAt, seenAt = row.LastSeen, time.Unix(0, row.LastSeenNS).UTC(), row.AtMillis
 		}
 	}
-	return true, nil
+	return true, basis, nil
 }
 
 // otherCheckpoints reads the newest checkpoint row of each replica the writer does not write,
@@ -152,20 +155,20 @@ func (w *writer) otherCheckpoints(ctx context.Context) []checkpointRow {
 		readCtx, cancel := context.WithTimeout(ctx, otherReplicaWait)
 		body, err := w.clickhouse.send(readCtx, replica, nil, []byte(checkpointQuery))
 		cancel()
+		var row checkpointRow
+		var ok bool
+		if err == nil {
+			row, ok, err = decodeCheckpoint(body)
+		}
 		if err != nil {
+			slog.Warn("clickhouse replica's checkpoint not read; setup goes on without it", "replica", i, "error", err)
 			continue
 		}
-		if row, ok, err := decodeCheckpoint(body); err == nil && ok {
+		if ok {
 			rows = append(rows, row)
 		}
 	}
 	return rows
-}
-
-func (w *writer) raiseLastSeen(row checkpointRow) {
-	if row.LastSeen > w.lastSeen {
-		w.lastSeen, w.lastSeenAt = row.LastSeen, time.Unix(0, row.LastSeenNS).UTC()
-	}
 }
 
 // checkStore refuses to go on when the store holds an older checkpoint than the newest the writer
@@ -185,12 +188,12 @@ func (w *writer) checkStore(ctx context.Context) error {
 	return nil
 }
 
-// setup runs at start and after every failure: it reads the checkpoint from the replica the
-// writer now writes (readCheckpoint), records a restore or recreation of the stream, creates the
-// durable when it is gone, and reads back what the durable acknowledged past the checkpoint's
-// coverage, which a store restored from a backup no longer holds.
+// setup runs at start and after every failure: it takes the checkpoint from the replica the
+// writer now writes and the other replicas that answer (readCheckpoint), records a restore or
+// recreation of the stream, creates the durable when it is gone, and reads back what the durable
+// acknowledged past the checkpoint's coverage, which a store restored from a backup no longer holds.
 func (w *writer) setup(ctx context.Context) error {
-	found, err := w.readCheckpoint(ctx)
+	found, basis, err := w.readCheckpoint(ctx)
 	if err != nil {
 		return err
 	}
@@ -204,13 +207,19 @@ func (w *writer) setup(ctx context.Context) error {
 	}
 	if found {
 		reason, err := w.streamReset(ctx, info)
+		// The highest last_seen can postdate a restore that the stored row, whose coverage setup
+		// took, did not see: that coverage then counts sequences the restore reused. It shows as
+		// another message at the row's own last_seen.
+		if err == nil && reason == "" && basis.LastSeen < w.lastSeen && basis.LastSeen >= max(info.State.FirstSeq, 1) {
+			reason, err = w.replacedAt(ctx, basis.LastSeen, time.Unix(0, basis.LastSeenNS).UTC())
+		}
 		if err != nil {
 			return err
 		}
 		if reason != "" {
 			err = w.reset(ctx, info, reason)
 		} else if info.State.LastSeq > w.lastSeen {
-			err = w.storeCheckpoint(ctx, w.covered, info.State.LastSeq, info.State.LastTime)
+			err = w.storeLastSeen(ctx, info.State.LastSeq, info.State.LastTime)
 		}
 		if err != nil {
 			return err
@@ -262,16 +271,22 @@ func (w *writer) streamReset(ctx context.Context, info *nats.StreamInfo) (string
 		return "", nil
 	}
 	// A restore whose new messages passed last_seen before the writer read the stream shows only
-	// here: the message at last_seen carries a later stream timestamp than the one seen. A first
-	// message past last_seen means the one at it was deleted, which is no restore.
-	msg, err := w.stored(ctx, ">", w.lastSeen)
-	if errors.Is(err, nats.ErrMsgNotFound) || err == nil && msg.Sequence != w.lastSeen {
+	// here: the message at last_seen carries a later stream timestamp than the one seen.
+	return w.replacedAt(ctx, w.lastSeen, w.lastSeenAt)
+}
+
+// replacedAt reports a restore when the stream holds another message at seq than the one seen
+// there, published at at. A first message past seq means the one at it was deleted, which is no
+// restore.
+func (w *writer) replacedAt(ctx context.Context, seq uint64, at time.Time) (string, error) {
+	msg, err := w.stored(ctx, ">", seq)
+	if errors.Is(err, nats.ErrMsgNotFound) || err == nil && msg.Sequence != seq {
 		return "", nil
 	}
 	if err != nil {
 		return "", err
 	}
-	if !msg.Time.Equal(w.lastSeenAt) {
+	if !msg.Time.Equal(at) {
 		return reasonRestored, nil
 	}
 	return "", nil
@@ -350,6 +365,17 @@ func (w *writer) readBack(ctx context.Context, through uint64) error {
 	return w.storeCheckpoint(ctx, covered, max(w.lastSeen, covered), w.lastSeenAt)
 }
 
+// storeLastSeen writes the checkpoint with last_seen raised to seq, published at at. When the
+// write fails the writer still keeps what it saw: the next setup carries it to whichever replica
+// answers, where a stream reset found then needs it for the gap.
+func (w *writer) storeLastSeen(ctx context.Context, seq uint64, at time.Time) error {
+	if err := w.storeCheckpoint(ctx, w.covered, seq, at); err != nil {
+		w.lastSeen, w.lastSeenAt = seq, at.UTC()
+		return err
+	}
+	return nil
+}
+
 func (w *writer) storeCheckpoint(ctx context.Context, covered, lastSeen uint64, lastSeenAt time.Time) error {
 	if err := w.checkStore(ctx); err != nil {
 		return err
@@ -410,7 +436,7 @@ func (w *writer) checkCoverage(ctx context.Context) error {
 		return errStreamReset
 	}
 	if snapshot.State.LastSeq > w.lastSeen {
-		if err := w.storeCheckpoint(ctx, w.covered, snapshot.State.LastSeq, snapshot.State.LastTime); err != nil {
+		if err := w.storeLastSeen(ctx, snapshot.State.LastSeq, snapshot.State.LastTime); err != nil {
 			return err
 		}
 	}

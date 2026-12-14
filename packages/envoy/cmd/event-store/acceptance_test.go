@@ -107,6 +107,12 @@ func (p *acceptanceProxy) retarget(replica int, target *url.URL) {
 	p.targets[replica] = target
 }
 
+func (p *acceptanceProxy) targetOf(replica int) *url.URL {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.targets[replica]
+}
+
 // lastReplica is the replica the writer sent its latest insert to: the one it writes. Setup also
 // reads the other replica's checkpoint.
 func (p *acceptanceProxy) lastReplica() int {
@@ -446,9 +452,13 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 		t.Helper()
 		return mustQuery(endpoint, "SELECT count() FROM events.bus FINAL WHERE "+where)
 	}
+	gapCountOn := func(endpoint, where string) string {
+		t.Helper()
+		return mustQuery(endpoint, "SELECT count() FROM events.gaps FINAL WHERE "+where)
+	}
 	gapCount := func(where string) string {
 		t.Helper()
-		return mustQuery(replicas[0], "SELECT count() FROM events.gaps FINAL WHERE "+where)
+		return gapCountOn(replicas[0], where)
 	}
 
 	// The acknowledge-before-insert mutant loses the message the kill interrupts.
@@ -893,6 +903,75 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 		return true
 	})
 	caseLogf("lagging failover: the writer failed over to a replica whose checkpoint had last_seen %d, below %d; gap %s %d..%d; duration %s", lagSeen, unstored, newKey, unstored, unstored, time.Since(caseStart))
+
+	// The second replica stops fetching rows and checkpoints after covering three messages. The
+	// stream is then restored, keeping its id, to a snapshot before them, and four new messages
+	// reuse their sequences. The writer then fails over to the second replica, the first gone for
+	// good, or a new writer starts on it with the first answering behind it. That replica's
+	// checkpoint names the same stream, and its coverage counts the stream before the restore: the
+	// new messages at the reused sequences must be read back into it.
+	unreachable, err := url.Parse("http://127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel = context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	for _, mode := range []string{"failover", "cold-start"} {
+		caseStart = beginCase("lagging-across-restore-" + mode)
+		restartCovered()
+		snapshot, err := testnats.SnapshotStream(ctx, nc, streamName)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := lastSeq()
+		for _, payload := range []string{"old-a", "old-b", "old-c"} {
+			publishOn("notifications.legion.test.state", mode+"-"+payload)
+		}
+		restartCovered()
+		for _, table := range []string{"bus", "writer_checkpoint"} {
+			mustQuery(lagged, "SYSTEM SYNC REPLICA events."+table)
+			mustQuery(lagged, "SYSTEM STOP FETCHES events."+table)
+		}
+		kill(child)
+		if err = js.DeleteStream(streamName); err != nil {
+			t.Fatal(err)
+		}
+		if err = testnats.RestoreStream(ctx, nc, streamName, snapshot); err != nil {
+			t.Fatal(err)
+		}
+		reused := "raw IN ('" + mode + "-new-a','" + mode + "-new-b','" + mode + "-new-c')"
+		for _, payload := range []string{"new-a", "new-b", "new-c", "new-d"} {
+			publishOn("notifications.legion.test.state", mode+"-"+payload)
+		}
+		child = startChild("writer")
+		waitFor("the restored stream's new messages stored on the first replica", 60*time.Second, func() bool {
+			return countWhere(replicas[0], reused) == "3" && settledAndPulling()
+		})
+		restartCovered()
+		if covered := checkpoint(lagged, "covered_through"); covered != base+3 || countWhere(lagged, reused) != "0" {
+			t.Fatalf("lag control: the second replica covers %d and holds %s of the reused sequences' messages, want %d and 0", covered, countWhere(lagged, reused), base+3)
+		}
+		first, second := p.targetOf(0), p.targetOf(1)
+		if mode == "failover" {
+			p.retarget(0, unreachable)
+			publishOn("notifications.legion.test.state", mode+"-after-failover")
+		} else {
+			kill(child)
+			p.retarget(0, second)
+			p.retarget(1, first)
+			child = startChild("writer")
+		}
+		waitFor("the reused sequences' messages read back into the second replica", 60*time.Second, func() bool { return countWhere(lagged, reused) == "3" })
+		restoreGap := gapCountOn(lagged, fmt.Sprintf("reason='%s' AND last_seq > %d", reasonRestored, base))
+		caseLogf("lagging across a stream restore, %s: the second replica covered %d before the restore; new-a..new-c read back into it, restore gaps past %d: %s; duration %s", mode, base+3, base, restoreGap, time.Since(caseStart))
+		kill(child)
+		p.retarget(0, first)
+		p.retarget(1, second)
+		for _, table := range []string{"bus", "writer_checkpoint"} {
+			mustQuery(lagged, "SYSTEM START FETCHES events."+table)
+		}
+		child = startChild("writer")
+	}
 
 	// Every message every case published once is one row, under one key.
 	beginCase("exactly-once")
