@@ -91,7 +91,7 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 	// (WithResultNodes), so the result loader sends the statement the census holds to the
 	// registry; a read that has not opted in sends none for a result.
 	linked := seedBlockLink(t, ctx, database)
-	families := graphReads(WithResultNodes(ctx), database, linked)
+	families := graphReads(WithResultNodes(ctx), linked)
 	// Each family of reads runs in a subtest of its own, on a recorder of its own, beside the
 	// other families and beside the parse of the package's source (storeReads). The group
 	// returns once every one of them has, and each hands what it read to the checks after it.
@@ -438,7 +438,7 @@ func (family graphReadFamily) record(t *testing.T, database *store.Store) []grap
 // asked for is called once for each kind it answers, and each call is held to the registry on
 // its own, so none of them can bind no predicate. linked is the document seedBlockLink wrote.
 // No read writes, so the families share the database.
-func graphReads(ctx context.Context, database *store.Store, linked string) []graphReadFamily {
+func graphReads(ctx context.Context, linked string) []graphReadFamily {
 	who := model.Actor{Kind: "user", ID: "alice"}
 	var families []graphReadFamily
 	family := func(name string, calls func(recorder *recordingQueryer, record recordCall)) {
@@ -491,10 +491,7 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 				if err := QueueBacklinkCounts(ctx, batch, who, kind, []string{"no-such-node"}, nil, map[string]int{}); err != nil {
 					return err
 				}
-				for _, queued := range batch.QueuedQueries {
-					recorder.statements = append(recorder.statements, queued.SQL)
-				}
-				return database.Pool.SendBatch(ctx, batch).Close()
+				return recorder.SendBatch(ctx, batch).Close()
 			})
 		})
 	}
@@ -632,6 +629,18 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 				_, err := ScopeOf(ctx, recorder, who, kind, "00000000-0000-4000-8000-000000000002")
 				return err
 			})
+			record("QueueScopeOf", "QueueScopeOf of kind "+kind, func() error {
+				batch := &pgx.Batch{}
+				scope := ScopeMeta{Document: "unread"}
+				QueueScopeOf(batch, who, kind, "00000000-0000-4000-8000-000000000002", &scope)
+				if err := recorder.SendBatch(ctx, batch).Close(); err != nil {
+					return err
+				}
+				if scope.Document == "unread" {
+					return fmt.Errorf("the queued scope was not read")
+				}
+				return nil
+			})
 		}
 	})
 	// QuestionMap reads a document's own map; the copies it leaves pending are read by
@@ -640,6 +649,18 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 		record("QuestionMap", "QuestionMap of a document", func() error {
 			_, err := QuestionMap(ctx, recorder, who, "00000000-0000-4000-8000-000000000001", NewQuestionBlocksCache())
 			return err
+		})
+		record("QueueQuestionMap", "QueueQuestionMap of a document", func() error {
+			batch := &pgx.Batch{}
+			var meta QuestionMapMeta
+			QueueQuestionMap(ctx, batch, who, "00000000-0000-4000-8000-000000000001", NewQuestionBlocksCache(), &meta)
+			if err := recorder.SendBatch(ctx, batch).Close(); err != nil {
+				return err
+			}
+			if meta.document != "00000000-0000-4000-8000-000000000001" {
+				return fmt.Errorf("the queued question map was not read")
+			}
+			return nil
 		})
 	})
 	family("QuestionMapCopies", func(recorder *recordingQueryer, record recordCall) {
@@ -650,6 +671,22 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 				pendingCopies: []pendingCopy{{ask: "00000000-0000-4000-8000-000000000003", blocks: []string{"b1"}}},
 			})
 			return err
+		})
+		record("QueueQuestionMapCopies", "QueueQuestionMapCopies of a map holding one copy", func() error {
+			batch := &pgx.Batch{}
+			meta := QuestionMapMeta{
+				Questions:     map[string]text.Ref{},
+				document:      "00000000-0000-4000-8000-000000000001",
+				pendingCopies: []pendingCopy{{ask: "00000000-0000-4000-8000-000000000003", blocks: []string{"b1"}}},
+			}
+			QueueQuestionMapCopies(batch, who, &meta)
+			if err := recorder.SendBatch(ctx, batch).Close(); err != nil {
+				return err
+			}
+			if meta.HasPendingCopies() {
+				return fmt.Errorf("the queued question-map copies were not read")
+			}
+			return nil
 		})
 	})
 	family("StoredExcerpts", func(recorder *recordingQueryer, record recordCall) {
@@ -798,7 +835,7 @@ func storeReads(t *testing.T) (viewing, without []string) {
 
 // recordingQueryer lets this test inspect the statements a read issues.
 type recordingQueryer struct {
-	inner      store.Queryer
+	inner      *store.Pool
 	statements []string
 }
 
@@ -810,4 +847,11 @@ func (r *recordingQueryer) Query(ctx context.Context, sql string, args ...any) (
 func (r *recordingQueryer) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	r.statements = append(r.statements, sql)
 	return r.inner.QueryRow(ctx, sql, args...)
+}
+
+func (r *recordingQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	for _, queued := range batch.QueuedQueries {
+		r.statements = append(r.statements, queued.SQL)
+	}
+	return r.inner.SendBatch(ctx, batch)
 }
