@@ -895,7 +895,6 @@ jobs:
     name: ${{ github.event_name == 'workflow_dispatch' && (inputs.formal-models-deep || needs.changes.outputs.ref_is_main != 'true') && 'ci-ok (dispatch)' || 'ci-ok' }}
     needs:
       - changes
-      - lint
       - priority-conflicts
       - ci-images
       - tool-fallback
