@@ -1911,10 +1911,11 @@ RUN --mount=type=bind,from=plugin-deps,source=/out/playwright-core,target=/tmp/p
 # ------------------------------------------------------------------------------------------------
 # codegraph-text-check (build only): packages/daemon/docker/omp-plugins/codegraph-text.test.ts
 # checks the patched Oh My Pi plugin and the CodeGraph CLI the runtime stage ships. A plugin bump
-# that drops the patch or a CLI bump that adds or changes an advice line fails the build. It reads
-# both installed trees, the pinned Bun and the two test files through read-only bind mounts. It
-# runs on runtime-base for the /usr/bin/git and /bin/sh its scratch fixtures use, and stays root
-# to make /out. HOME, TMPDIR and the cache directories point into scratch, which the RUN removes.
+# that drops the patch, a CLI bump that adds or changes an advice line, or a mismatch between the
+# checkpoint and Go warm-up lease ages fails the build. It reads the installed trees, pinned Bun,
+# tests and Go lease source through read-only bind mounts. It runs on runtime-base for the
+# /usr/bin/git and /bin/sh its scratch fixtures use, and stays root to make /out. HOME, TMPDIR and
+# the cache directories point into scratch, which the RUN removes.
 # Only the marker crosses: /out/codegraph-text-check names the two versions that passed, and the
 # RUN prints it too. The runtime stage's bind mount of /out makes BuildKit build this stage;
 # neither the tests nor anything they write ships in the image.
@@ -1924,12 +1925,13 @@ RUN --mount=type=bind,from=plugin-deps,source=/opt/omp-plugins,target=/opt/omp-p
     --mount=type=bind,from=bun,source=/usr/local/bin/bun,target=/usr/local/bin/bun \
     --mount=type=bind,source=packages/daemon/docker/omp-plugins/codegraph-text.test.ts,target=/tmp/codegraph-text/codegraph-text.test.ts \
     --mount=type=bind,source=packages/daemon/docker/omp-plugins/codegraph-text-forbidden.ts,target=/tmp/codegraph-text/codegraph-text-forbidden.ts \
+    --mount=type=bind,source=packages/daemon/internal/workspace/codegraph.go,target=/tmp/codegraph-text/codegraph.go \
     set -eu; \
     scratch="$(mktemp -d)"; \
     trap 'rm -rf "$scratch"' EXIT; \
     export TMPDIR="$scratch" HOME="$scratch" BUN_INSTALL_CACHE_DIR="$scratch/bun-cache" XDG_CACHE_HOME="$scratch/cache"; \
     plugin=/opt/omp-plugins/node_modules/@bopstack/pi-codegraph; cli=/opt/codegraph; \
-    CODEGRAPH_PLUGIN="$plugin" CODEGRAPH_CLI_ROOT="$cli" bun test /tmp/codegraph-text/codegraph-text.test.ts; \
+    CODEGRAPH_PLUGIN="$plugin" CODEGRAPH_CLI_ROOT="$cli" CODEGRAPH_WARM_LEASE_SOURCE=/tmp/codegraph-text/codegraph.go bun test /tmp/codegraph-text/codegraph-text.test.ts; \
     plugin_version="$(jq -er '.version | strings' "$plugin/package.json")"; \
     cli_version="$(jq -er '.version | strings' "$cli/package.json")"; \
     mkdir -p /out; \
