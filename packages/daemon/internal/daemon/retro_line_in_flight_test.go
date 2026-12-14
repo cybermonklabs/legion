@@ -43,7 +43,7 @@ var retroLineTitles = []string{"Lessons drafted earlier", "Queued reflection pen
 // a, in its retro, which the release before delivered to its implementer; b, in its retro, whose
 // start that release queued and never delivered (queued, the outbox row of that start); and c, in
 // accepting. Each runs the default steps, with the plan rows that release wrote for them. specs is
-// the primary document of each issue of the run, by issue, which its gate opens on.
+// the primary document of each issue of the run, by issue.
 type retroLineRig struct {
 	*inFlightRig
 	a, b, c *inFlightIssue
@@ -268,8 +268,8 @@ func (r *retroLineRig) queueRetroStart(issue *inFlightIssue) int64 {
 
 // admitted is an issue titled title that a person hands to Legion after the boot: created in
 // Dispatch with its spec approved, labelled and set todo (todoAgain), on pull request number, which
-// GitHub lists open. The daemon records it and starts its architect, whose register_gate of the
-// spec opens its gate (openGate), and the issue's run starts at planning. It answers the issue's
+// GitHub lists open. The daemon records it and starts its architect, whose plan completes its
+// design (openGate), and the issue's run starts at planning. It answers the issue's
 // key, which the walk's steps act on from then on.
 func (r *retroLineRig) admitted(title string, number int) string {
 	r.t.Helper()
@@ -286,7 +286,7 @@ func (r *retroLineRig) admitted(title string, number int) string {
 
 // nextRun is a person setting issue, done after its merge, todo once its linger has closed its
 // tree: the daemon re-admits it at generation 2 and resumes its architect in its session
-// (comesBack), whose register_gate opens its gate again (openGate), and the run, one of this
+// (comesBack), whose plan completes the design again (openGate), and the run, one of this
 // release, starts at planning on pull request number, which GitHub lists open, updated after the
 // re-admission cleared the pull request of the run before. It answers how many launches the
 // implementer's claim had before the run, which the planner's pass relaunches.
@@ -310,16 +310,24 @@ func (r *retroLineRig) nextRun(issue *inFlightIssue, number int) int {
 	return implementers
 }
 
-// openGate is the architect of issue, a root at admitted, registering version 1 of its spec
-// (register_gate), which a person approved, and so opening its gate: the run then starts at
-// planning, the first of the default steps.
+// openGate is the architect of issue, a root at admitted, giving Legion a plan of one task that
+// names no steps (register_plan), which completes the root's design: the run then starts at
+// planning, the first of the default steps. A person approved the issue's spec when it was
+// created (approvedIssue), so no implementation step of it waits for approval.
 func (r *retroLineRig) openGate(issue string) {
 	t := r.t
 	t.Helper()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
-		"grantId": r.workerOf(issue, claim.RoleArchitect).grant(), "issue": issue, "artifactId": r.specs[issue], "version": 1}, false)
+	var created struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	r.person(http.MethodPost, "/api/v1/issues/"+issue+"/artifacts",
+		map[string]string{"name": "plan.md", "content": planOf()}, http.StatusCreated, &created)
+	status, body := r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
+		GrantID: r.workerOf(issue, claim.RoleArchitect).grant(), Issue: issue, ArtifactID: created.Artifact.ID, Version: 1}, false)
 	if status != http.StatusOK {
-		t.Fatalf("register_gate of %s = %d %s, want 200", issue, status, body)
+		t.Fatalf("register_plan of %s = %d %s, want 200", issue, status, body)
 	}
 	r.waitPhaseOf(issue, phase.Planning)
 }

@@ -78,7 +78,8 @@ const (
 //
 // Controls: (1) a role with no model (prober) has its step record name stand-in/model, the model
 // its agent answered with for a launch that named none; (2) an issue given B's plan whose plan
-// rows are deleted before its gate opens starts a planner, and the walk's assertion fails on it;
+// rows are deleted before its first step starts walks the default steps, so a planner starts, and
+// the walk's assertion fails on it;
 // (3) with checker taken out of the settings, register_plan of B's plan is refused naming checker.
 func TestEachIssueWalksItsOwnStepsWithADeploymentRole(t *testing.T) {
 	t.Parallel()
@@ -91,7 +92,7 @@ func TestEachIssueWalksItsOwnStepsWithADeploymentRole(t *testing.T) {
 
 	r.on(byDefault)
 	if first := r.openGate(); first != phase.Planning {
-		t.Fatalf("%s, given no plan, opened its gate at %s, want planning", byDefault, first)
+		t.Fatalf("%s, given no plan, started at %s, want planning", byDefault, first)
 	}
 	r.plan()
 	r.implement()
@@ -123,7 +124,7 @@ func TestEachIssueWalksItsOwnStepsWithADeploymentRole(t *testing.T) {
 	r.on(reordered)
 	r.givePlan("implementer", "reviewer", "tester")
 	if first := r.openGate(); first != phase.Implementing {
-		t.Fatalf("%s, given `implementer reviewer tester`, opened its gate at %s, want implementing", reordered, first)
+		t.Fatalf("%s, given `implementer reviewer tester`, started at %s, want implementing", reordered, first)
 	}
 	r.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Reviewing)
 	r.review("APPROVED", phase.Testing)
@@ -143,7 +144,7 @@ func TestEachIssueWalksItsOwnStepsWithADeploymentRole(t *testing.T) {
 		r.on(unmodelled)
 		r.givePlan("implementer", "prober")
 		if first := r.openGate(); first != phase.Implementing {
-			t.Fatalf("%s, given `implementer prober`, opened its gate at %s, want implementing", unmodelled, first)
+			t.Fatalf("%s, given `implementer prober`, started at %s, want implementing", unmodelled, first)
 		}
 		r.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Step)
 		prober := r.worker(deploymentProber)
@@ -163,13 +164,13 @@ func TestEachIssueWalksItsOwnStepsWithADeploymentRole(t *testing.T) {
 		})
 	})
 
-	t.Run("control 2: the plan rows deleted before the gate opens", func(t *testing.T) {
+	t.Run("control 2: the plan rows deleted before the first step", func(t *testing.T) {
 		r.on(rowsDeleted)
 		r.givePlan("implementer", "checker")
 		r.deletePlanRows()
 		err := r.walkImplementerChecker()
-		if want := rowsDeleted + "'s gate opened and its first step is planning"; err == nil || !strings.Contains(err.Error(), want) {
-			t.Fatalf("the walk's assertion on %s, whose plan rows were deleted before its gate opened, says %v; want it to say %q", rowsDeleted, err, want)
+		if want := rowsDeleted + "'s first step is planning"; err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("the walk's assertion on %s, whose plan rows were deleted before its first step, says %v; want it to say %q", rowsDeleted, err, want)
 		}
 		// The planner's start is the outbox's, which runs after the move to planning commits.
 		r.awaitLaunch(r.token(claim.RolePlanner))
@@ -187,7 +188,7 @@ func TestEachIssueWalksItsOwnStepsWithADeploymentRole(t *testing.T) {
 }
 
 // walkImplementerChecker is the walk of B's plan, `implementer checker`, on the walk's issue: its
-// gate opens at implementing, the implementer works its step, the checker launches with the model
+// first step is implementing, the implementer works its step, the checker launches with the model
 // and the prompt the settings give it, its task names the issue, the task's text and the
 // implementer's report, and its pass starts the merger and the retro together; no planner and no
 // tester is launched. The merge proceeds before the retro completes and rates the plan.
@@ -195,7 +196,7 @@ func TestEachIssueWalksItsOwnStepsWithADeploymentRole(t *testing.T) {
 func (r *deploymentRolesRig) walkImplementerChecker() error {
 	r.t.Helper()
 	if first := r.openGate(); first != phase.Implementing {
-		return fmt.Errorf("%s's gate opened and its first step is %s, want implementing, the first step of its plan", r.key, first)
+		return fmt.Errorf("%s's first step is %s, want implementing, the first step of its plan", r.key, first)
 	}
 	r.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Step)
 	checker := r.worker(deploymentChecker)
@@ -438,9 +439,9 @@ func deploymentRoles(t *testing.T) []config.Role {
 	}
 }
 
-// deploymentRolesRig is the walk's rig over issues that stand at admitted with no design gate, so
-// nothing of an issue starts before its owner has given its plan (givePlan) and its gate opens
-// (openGate), with the id of each issue's spec, its primary document, by issue.
+// deploymentRolesRig is the walk's rig over issues that stand at admitted with no plan, so
+// nothing of an issue starts before its owner has given its plan (givePlan) and its first step
+// begins (openGate), with the id of each issue's spec, its primary document, by issue.
 type deploymentRolesRig struct {
 	*stepRecordsRig
 	specs map[string]string
@@ -448,7 +449,7 @@ type deploymentRolesRig struct {
 
 // newDeploymentRolesRig sets up dispatch, a running Dispatch, with the run's project, whose
 // settings define roles, its repository mapping and one issue of each title, each created with a
-// spec; seeds the daemon's store of proof with each issue at admitted with no design gate, on an
+// spec; seeds the daemon's store of proof with each issue at admitted with no plan, on an
 // open pull request of its own GitHub reports clean (seedAdmitted); boots the daemon at Dispatch;
 // and registers each tree's architect. The walk's steps act on the first issue until on moves them.
 func newDeploymentRolesRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, roles []config.Role, titles []string) *deploymentRolesRig {
@@ -505,7 +506,7 @@ func newDeploymentRolesRig(t *testing.T, proof liveProof, dispatch *scratchDispa
 }
 
 // seedAdmitted records the walk's issue as the daemon holds a root its architect has just begun:
-// handed to Legion at admitted, its lifecycle under the workflow, no design gate registered, its
+// handed to Legion at admitted, its lifecycle under the workflow, no plan given, its
 // pull request recorded open at stepRecordsHead, which GitHub reports clean, and its architect's
 // claim a launch a previous daemon began and never recorded, which the boot relaunches.
 func (r *deploymentRolesRig) seedAdmitted(title, rank string, seq int64) {
@@ -580,21 +581,27 @@ func (r *deploymentRolesRig) givePlan(steps ...string) {
 	}
 }
 
-// openGate is a person approving the walk's issue's spec at version 1 and its architect registering
-// that version (register_gate), which carries the approval and so opens the issue's gate; the
-// waiting line then starts the issue's first step. It answers the phase the issue stands in once it
-// has left admitted.
+// openGate starts the walk's issue's first step: its owner gives it a plan of one task that names
+// no steps where its generation holds no plan yet (givePlan), since a root's design is complete
+// once its plan is given, and a person approves its spec at version 1 on Dispatch where the
+// project requires approval (`gates.design` names a document), which an implementation step waits
+// for. The waiting line then starts the issue's first step. It answers the phase the issue stands
+// in once it has left admitted.
 func (r *deploymentRolesRig) openGate() phase.Phase {
 	r.t.Helper()
-	spec := r.specs[r.key]
-	r.person(http.MethodPost, "/api/v1/artifacts/"+spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
-	status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
-		GrantID: r.worker(claim.RoleArchitect).grant(), Issue: r.key, ArtifactID: spec, Version: 1}, false)
-	if status != http.StatusOK {
-		r.t.Fatalf("register_gate of %s = %d %s, want 200", r.key, status, body)
+	var given bool
+	if err := r.st.Pool().QueryRow(context.Background(), `select exists (select 1 from issue_plans given
+		join issues issue on issue.key = given.issue and issue.generation = given.generation where given.issue = $1)`, r.key).Scan(&given); err != nil {
+		r.t.Fatalf("read whether %s holds a plan: %v", r.key, err)
+	}
+	if !given {
+		r.givePlan()
+	}
+	if len(r.cfg.Gates.Design) > 0 {
+		r.person(http.MethodPost, "/api/v1/artifacts/"+r.specs[r.key]+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
 	}
 	var stands string
-	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, r.key+" to leave admitted once its gate opened", func() bool {
+	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, r.key+" to leave admitted once its plan was given", func() bool {
 		stands = string(r.d.state().Issues[r.key].Phase)
 		return stands != "" && stands != string(phase.Admitted)
 	})

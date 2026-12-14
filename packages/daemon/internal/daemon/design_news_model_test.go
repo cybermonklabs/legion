@@ -74,27 +74,23 @@ import (
 //
 //   - exactly: the version a record says its agent took is the one its start in the run, the raises
 //     and the credits the claim store holds on it reach (the SQL function design_news_known),
-//     counting only news rendered for the run the issue stands in (design_news_current), and the
-//     record owes the opening that stands exactly when no role message told it, no final credit
-//     settled it and no standing credit carried it (design_news_opening_told, design_news_told_in);
+//     counting only news rendered for the run the issue stands in (design_news_current);
 //   - never ahead of what its agent was told: the record never says it took a version past its start
-//     that no prompt told it and its agent read, beyond versions that changed only ask blocks,
-//     and never says an opening told that no message and no prompt it read told (told twice, never
-//     lost);
+//     that no prompt told it and its agent read, beyond versions that changed only ask blocks
+//     (told twice, never lost);
 //   - level with what its agent read: everything it read is credited, but a prompt a newer task took
-//     the place of in its turn (a supersede) and one whose final credit an owed write lost, and the
-//     record owes an opening exactly when no message and no prompt whose credit stands told it;
+//     the place of in its turn (a supersede) and one whose final credit an owed write lost;
 //   - the news a delivery records is the news its prompt carried (invariant 1): the news the delivery
 //     holds when its prompt goes, and the copy its acknowledgement writes, which its confirmation
-//     credits, name the start's own text the prompt carries, exactly the version pairs the prompt's
-//     text names, and the opening it says opened, each on the record its agent reads, rendered for
-//     the run the prompt was sent in;
+//     credits, name the start's own text the prompt carries and exactly the version pairs the
+//     prompt's text names, each on the record its agent reads, rendered for the run the prompt was
+//     sent in;
 //   - a clear empties what the issue's agents took: the next run's records start from their entries
 //     — the first at the version approved when it started, each after it from the record of the
 //     agent before it, or, after a re-admission of the tree, the reviewer's own record its
 //     promotion's entry wrote knowing no version, at the version the review history names once the
 //     reconcile has read it — and count only what a prompt sent in that run told;
-//   - and, once the run quiesces, the reviewer has taken the approved version and owes no opening.
+//   - and, once the run quiesces, the reviewer has taken the approved version.
 //
 // The model's claim store fails a write with a plain error (errModelWrite), which supervise's rule
 // owes under fault.ClaimWrite: the machine keeps its memory and owes the write (claimWriteFailed),
@@ -162,14 +158,16 @@ func TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold(t *testing.T) {
 
 // newsModelCISeed is the seed the model test runs where no variable names one. Its 40 steps reach
 // eighteen of the twenty kinds of step — all but the provider error's ladder and the restart — the
-// two hand-overs, a re-entry, a re-admission and the root architect's narrowed task among them, and
-// the run fails under each of the seven rules the record keeps put back wrong one at a time (a credit
+// two hand-overs, a re-entry, a re-admission and the root architect's narrowed task among them.
+// Read from runs of seeds 1 to 100 at 40 steps, under the release before the design gate was
+// deleted: unmutated with -v, which prints the kinds each seed's drive chose (newsModel.kinds),
+// and under each of the seven rules the record kept then, put back wrong one at a time (a credit
 // counted in any run, a credit reaching from any version, a fold that keeps no unreached credit, a
 // read that counts no standing credit, a fold before the turn's result, a carried opening that
-// clears any opening, and a narrowed root task that keeps the news it held). Read from runs of seeds
-// 1 to 100 at 40 steps: unmutated with -v, which prints the kinds each seed's drive chose
-// (newsModel.kinds), and under each of the seven. 91 of those seeds failed under all seven, no seed
-// reached all twenty kinds, and 35 is one of the five that fail under all seven and reach eighteen.
+// clears any opening, and a narrowed root task that keeps the news it held). 91 of those seeds
+// failed under all seven, no seed reached all twenty kinds, and 35 is one of the five that fail
+// under all seven and reach eighteen. The opening went with the gate, so six of those rules stand
+// and that measurement has not been made again.
 const newsModelCISeed = 35
 
 // newsModelReplacementSeed is the second seed the model test runs where no variable names one: the
@@ -317,9 +315,6 @@ const newsModelUnknown = -1
 // nil), which reaches any row.
 const newsModelAny = -2
 
-// newsModelNoOpening is a prompt that told no opening (newsModelPrompt.opening).
-const newsModelNoOpening = -1
-
 // newsModelLink is one credit as the record reads it (the SQL function design_news_known): it
 // reaches a version at or above from, or any version where from is newsModelAny, and takes it to to.
 type newsModelLink struct{ from, to int }
@@ -350,22 +345,19 @@ func newsModelClosure(base int, links []newsModelLink) (int, bool) {
 // newsModelPrompt is one prompt a holder was given, as its own text says it: the text, the run it
 // was sent in (its row's run, and the generations of the row's issue and its tree's root then), the
 // record it tells (record, the agent of the record its agent read and credited when it was sent:
-// newsModelRow.reads), each version pair it names, and the opening it said opened, by the number
-// that record held for the opening that stood when it was sent (newsModelNoOpening for none). entry
-// is the entry of the task it carried, as its claim held that task when the model read the prompt,
-// 0 for a task of no entry.
+// newsModelRow.reads), and each version pair it names. entry is the entry of the task it carried,
+// as its claim held that task when the model read the prompt, 0 for a task of no entry.
 type newsModelPrompt struct {
 	text         string
 	run          int
 	gen, treeGen uint64
 	record       claim.Agent
 	pairs        []newsModelLink
-	opening      int
 	entry        int64
 }
 
-// tells says whether p told any news: a version pair or the opening.
-func (p *newsModelPrompt) tells() bool { return len(p.pairs) > 0 || p.opening != newsModelNoOpening }
+// tells says whether p told any news: a version pair.
+func (p *newsModelPrompt) tells() bool { return len(p.pairs) > 0 }
 
 // newsModelRow is one told row the model follows, an audience of one issue: the claims whose
 // deliveries credit it, the record of each of its agents the model follows (records), and the
@@ -404,55 +396,41 @@ type newsModelRecord struct {
 	// for a record the run has not written, newsModelUnknown.
 	base int
 	// final is every credit of this run the record folded into it: each confirmed copy whose turn's
-	// result landed in the claim store, and each raise of the reconcile. cleared is each opening, by
-	// its number, such a fold settled.
-	final   []newsModelLink
-	cleared map[int]bool
-	// told is every opening number of this run that a role message told, or that never reached the
-	// record (an opening settles the record of the agent of each open step alone, tellGateMoved),
-	// and openSeq the number of the opening that stands now.
-	told    map[int]bool
-	openSeq int
+	// result landed in the claim store, and each raise of the reconcile.
+	final []newsModelLink
 	// inherited is what a fresh agent's record took at its entry of the credits that were not final
 	// on the record it started from, nil for any other record and once each of those credits ended.
 	inherited *newsModelInherited
 }
 
 // newsModelInherited is what a fresh agent's record took at its entry (record.Store.BaselineAgentTold)
-// from the record it started from, as that record stood: its start and final credits (base) and
-// whether it was told the opening it held (told), number seq, as stored; and the credit of each
-// confirmed delivery whose turn had not run on it, copied and bound to that confirmation (credits).
-// While a copy's confirmation stands, base and told move the record's start (newsModelRecord.base,
-// told) through it; the delivery's final credit makes it a part of base and told; and its take-back
-// ends it, so the record's start falls back to what is left (start).
+// from the record it started from, as that record stood: its start and final credits (base), as
+// stored; and the credit of each confirmed delivery whose turn had not run on it, copied and bound
+// to that confirmation (credits). While a copy's confirmation stands, base moves the record's start
+// (newsModelRecord.base) through it; the delivery's final credit makes it a part of base; and its
+// take-back ends it, so the record's start falls back to what is left (start).
 type newsModelInherited struct {
 	base    int
-	told    bool
-	seq     int
 	credits []newsModelInheritedCredit
 }
 
 // newsModelInheritedCredit is one copied credit of a newsModelInherited: the delivery's claim and
-// confirmation it is bound to, and its links and openings on the record it was copied from.
+// confirmation it is bound to, and its links on the record it was copied from.
 type newsModelInheritedCredit struct {
 	token       claim.Token
 	confirmedAt time.Time
 	links       []newsModelLink
-	opens       map[int]bool
 }
 
-// start sets rec's start of the run, and whether it holds the opening it took at its entry told,
-// from what it inherited: the stored start through every copied credit that stands.
+// start sets rec's start of the run from what it inherited: the stored start through every copied
+// credit that stands.
 func (rec *newsModelRecord) start() {
 	in := rec.inherited
 	var links []newsModelLink
-	told := in.told
 	for _, credit := range in.credits {
 		links = append(links, credit.links...)
-		told = told || credit.opens[in.seq]
 	}
 	rec.base, _ = newsModelClosure(in.base, links)
-	rec.told[in.seq] = told
 }
 
 // newsModelAgent is one claim whose agent the model follows: what it was given and did, and what
@@ -513,7 +491,7 @@ func (r *newsModelRow) record(agent claim.Agent) *newsModelRecord {
 			return rec
 		}
 	}
-	rec := &newsModelRecord{agent: agent, base: newsModelUnknown, cleared: map[int]bool{}, told: map[int]bool{}}
+	rec := &newsModelRecord{agent: agent, base: newsModelUnknown}
 	r.records = append(r.records, rec)
 	return rec
 }
@@ -604,9 +582,8 @@ var (
 	newsModelArchitectPair   = regexp.MustCompile(`version (\d+), since version (\d+), which you last took`)
 )
 
-// named is what text tells r's holder of news: each version pair it names as the holder's own, and
-// whether it says the gate opened.
-func (r *newsModelRow) named(text string) ([]newsModelLink, bool) {
+// named is each version pair text tells r's holder of as the holder's own.
+func (r *newsModelRow) named(text string) []newsModelLink {
 	var pairs []newsModelLink
 	add := func(from, to string) {
 		f, _ := strconv.Atoi(from)
@@ -625,7 +602,7 @@ func (r *newsModelRow) named(text string) ([]newsModelLink, bool) {
 			add(found[1], found[2])
 		}
 	}
-	return pairs, strings.Contains(text, "The design gate of "+pathRoot+" opened:")
+	return pairs
 }
 
 // newsModelAmbiguity counts the steps after which the record could stand in either of two states

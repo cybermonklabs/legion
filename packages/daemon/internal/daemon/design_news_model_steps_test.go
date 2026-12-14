@@ -224,9 +224,8 @@ func (m *newsModel) enabled() []string {
 }
 
 // rootTaskEnabled says whether the root architect's task has news to carry and would be sent: its
-// row knows a version below the approved one and either owes the opening or the change set of what
-// it is owed is recorded (an item whose change set is not recorded is not told), its root hears,
-// and its agent holds nothing.
+// row knows a version below the approved one, the change set of what it is owed is recorded (an
+// item whose change set is not recorded is not told), its root hears, and its agent holds nothing.
 func (m *newsModel) rootTaskEnabled() bool {
 	m.t.Helper()
 	a := m.architect
@@ -238,17 +237,15 @@ func (m *newsModel) rootTaskEnabled() bool {
 	if !known || took >= m.latest {
 		return false
 	}
-	if !row.OpeningOwed {
-		pair := record.VersionPair{ArtifactID: pathDoc, From: took, To: m.latest}
-		var recorded map[record.VersionPair]record.DesignChanges
-		m.r.inTx(func(tx pgx.Tx) error {
-			var err error
-			recorded, err = m.r.records.DesignChangesOf(m.r.ctx, tx, []record.VersionPair{pair})
-			return err
-		})
-		if _, held := recorded[pair]; !held {
-			return false
-		}
+	pair := record.VersionPair{ArtifactID: pathDoc, From: took, To: m.latest}
+	var recorded map[record.VersionPair]record.DesignChanges
+	m.r.inTx(func(tx pgx.Tx) error {
+		var err error
+		recorded, err = m.r.records.DesignChangesOf(m.r.ctx, tx, []record.VersionPair{pair})
+		return err
+	})
+	if _, held := recorded[pair]; !held {
+		return false
 	}
 	hears, err := m.r.sup.deps.RootHears(m.r.ctx, supervise.Claim{Token: a.token, Tree: pathRoot, Issue: pathRoot}, supervise.Delivery{})
 	if err != nil {
@@ -353,15 +350,13 @@ func (m *newsModel) wait() {
 	}
 }
 
-// approve is a person saving a new version of the spec and approving it: the gate closes at the
-// save and opens at the approval, and the role messages either queued are run (opened).
+// approve is a person saving a new version of the spec and approving it.
 func (m *newsModel) approve(decisionOnly bool) {
 	m.t.Helper()
 	m.latest++
 	m.decisionOnly[m.latest] = decisionOnly
 	m.r.dispatchEvent(intake.DispatchArtifactVersion, m.latest)
 	m.r.dispatchEvent(intake.DispatchArtifactApproved, m.latest)
-	m.opened()
 }
 
 // handoverClearDue says whether the next clear is the one made under the second hand-over's tester
@@ -449,18 +444,17 @@ func (m *newsModel) reconcile() {
 
 // settled is the model's side of what the reconcile settles for rec, a record of row: a record that
 // knows no version is filled from the review history, which names the version below the approved
-// one (newNewsModel), and a record owed only versions that changed ask blocks alone, and no
-// opening, is raised past them, by a credit counted from the version it took
-// (record.Store.RaiseTold), so a raise read off a version an unfinal credit gave reaches nothing
-// once that credit is given back.
+// one (newNewsModel), and a record owed only versions that changed ask blocks alone is raised past
+// them, by a credit counted from the version it took (record.Store.RaiseTold), so a raise read off
+// a version an unfinal credit gave reaches nothing once that credit is given back.
 func (m *newsModel) settled(row *newsModelRow, rec *newsModelRecord, stored map[claim.Token]*supervise.Delivery) {
 	m.t.Helper()
 	if rec.base == newsModelUnknown {
 		rec.base = m.latest - 1
 	}
-	links, opens := m.standing(row, rec, stored)
+	links := m.standing(row, rec, stored)
 	took, known := newsModelClosure(rec.base, append(slices.Clone(rec.final), links...))
-	if !known || took >= m.latest || !m.workUnchanged(took, m.latest) || m.owesOpening(rec, opens) {
+	if !known || took >= m.latest || !m.workUnchanged(took, m.latest) {
 		return
 	}
 	rec.final = append(rec.final, newsModelLink{from: took, to: m.latest})
@@ -468,13 +462,12 @@ func (m *newsModel) settled(row *newsModelRow, rec *newsModelRecord, stored map[
 
 // clear is the model's side of a clear of a generation under row, whose rule is that it empties
 // what the issue's agents took: every prompt sent so far is of the run that ended, every record of
-// the row is gone until an entry or a write of the next run writes it again, and no opening and no
-// credit of the run that ended is one of its own.
+// the row is gone until an entry or a write of the next run writes it again, and no credit of the
+// run that ended is one of its own.
 func (m *newsModel) clear(row *newsModelRow) {
 	row.run++
 	for _, rec := range row.records {
 		rec.written, rec.base, rec.final, rec.inherited = false, newsModelUnknown, nil, nil
-		rec.cleared, rec.told = map[int]bool{}, map[int]bool{}
 	}
 	for _, a := range row.agents {
 		a.ranAt = map[string]int{}
