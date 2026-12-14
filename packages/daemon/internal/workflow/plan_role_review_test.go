@@ -289,7 +289,9 @@ func TestDistinctReviewAgentsKeepOnlyTheirOwnReviewedCommit(t *testing.T) {
 	}
 }
 
-// A deciding review's stored footer identifies the historical run before an agent key changes.
+// A reviewer's legacy reviewed head with no historical provenance stays uncredited
+// (reviewround: "such a head stays uncredited"): after the agent key changes, the row keeps it
+// only for the agent whose run left it, and no reviewer's task names it.
 func TestAReviewerKeyChangeDoesNotInheritAnotherAgentsReviewedHead(t *testing.T) {
 	t.Parallel()
 	for _, agent := range []string{"one", "two"} {
@@ -327,8 +329,8 @@ func TestAReviewerKeyChangeDoesNotInheritAnotherAgentsReviewedHead(t *testing.T)
 			if agent == "one" {
 				want = stepCommitX
 			}
-			if next.ReviewedHead != want || !strings.HasSuffix(next.EntryTask, reviewround.RoundSentence(want)) {
-				t.Fatalf("the next reviewer inherited or lost another agent's history: %+v, want %q", next, want)
+			if next.ReviewedHead != want || !strings.HasSuffix(next.EntryTask, reviewround.RoundSentence("")) {
+				t.Fatalf("the next reviewer inherited or lost another agent's history: %+v, want the row holding %q and the task naming no commit", next, want)
 			}
 		})
 	}
