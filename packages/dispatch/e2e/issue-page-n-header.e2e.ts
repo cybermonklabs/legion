@@ -178,6 +178,13 @@ function headerSize(page: Page): Promise<HeaderSize | null> {
  *  this name (`HeaderLabels`'s `measured`, `web/src/features/issue-page/IssuePropertiesRow.tsx`). */
 const HEADER_LABELS_MEASURE = "issue-header-labels";
 
+/** How long the row waits for the page to draw once `page.goto` has returned: the cold load of the
+ *  45,738-block copy with the renderer slowed four times took 11 to 25 s from the navigation to the
+ *  drawn page in builds Jobs (e2e-rows-gsdfs, -nm6bk at 6fe28d84), and one never drew its root in
+ *  the 15 s `expect` allows (e2e-rows-kmjvq). It bounds the page's boot, which the row does not
+ *  measure: the row's claim is the header's label readings, summed, over that load. */
+const COLD_LOAD_MS = 60_000;
+
 // c-header-labels (R21, decision 500 (3), the plan's g24): on production's build the header's
 // reading of which label chips its line holds (`HeaderLabels`, `IssuePropertiesRow.tsx`) took
 // about 1.1 s of a load of INFRA-1196 with 20 labels, several forced layouts a reading on a page
@@ -223,7 +230,7 @@ test("the header fits its labels within 50 ms of a load @phone", async ({ browse
     let measures: { duration: number; detail: unknown }[];
     try {
       const traffic = watchApiRequests(page);
-      await gotoIssue(page, `/issues/${copy.key}/conversation`);
+      await gotoIssue(page, `/issues/${copy.key}/conversation`, { timeout: COLD_LOAD_MS });
       await expectHeaderDrawn(page);
       await expectLoadSettled(traffic);
       // The second past network idle that c-header-labels names: a reading the load's last answers
