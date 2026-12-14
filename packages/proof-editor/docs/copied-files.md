@@ -414,7 +414,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 98. A server write keeps an image's alt label as the server wrote it before the one engine, through legion's own `./image-alt`.
     `src/headless-engine.ts` builds `imageAltWriter` for the engine's own syntax reader and the write's caller, spreads its `handlers`, an `image` handler, into the serializer's handlers right after `autolinkHandlers`, and installs its `remarkImageAlts` right after `remarkWholeCharacterReferences` (85), before `remarkPlainAddresses` (96), each with a comment naming the module.
     A browser write writes each image with upstream's image handler, and the wrapper compiles the tree once, as before.
-    In a server write, the label takes only the escapes of `]`, a line ending, a table cell's `|` and `~` where its textblock, written alone with those labels and with them escaped, reads back the same, and the whole writing then reads each such textblock as the escaped one read; elsewhere the label stays escaped.
+    In a server write, a label whose alt holds no line ending takes only the escapes of `[`, `]`, a table cell's `|` and `~` where its textblock, written alone with those labels and with them escaped, reads back the same; elsewhere the label stays escaped, and the document is compiled once with the chosen labels.
 
 ## The two micromark copies
 

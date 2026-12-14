@@ -162,3 +162,24 @@ test("a server label in a heading keeps the heading's line", () => {
   const written = serverWrite(doc);
   expect(serverRead(written)).toEqual(serverRead(browserWrite(doc)));
 });
+
+test("a server label holding a line ending keeps its escapes", () => {
+  const doc = paragraph(image("a*b\nc", "u"), text(" after"));
+  const written = serverWrite(doc);
+  expect(written).toBe(browserWrite(doc));
+  expect(serverRead(written)).toEqual(serverRead(browserWrite(doc)));
+});
+
+test("a server label keeps the bracket that could reach a reference definition", () => {
+  const doc: DocumentJSON = {
+    type: "doc",
+    content: [
+      { type: "paragraph", content: [text("[x]: https://u.test")] },
+      { type: "paragraph", content: [image("[x]", "u"), text(" after")] },
+    ],
+  };
+  const written = serverWrite(doc);
+  expect(written).toContain("\n\n![\\[x\\]](u) after\n");
+  expect(written).toBe(browserWrite(doc));
+  expect(serverRead(written)).toEqual(serverRead(browserWrite(doc)));
+});
