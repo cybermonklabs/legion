@@ -138,17 +138,19 @@ type bridge struct {
 	reports *turnReports
 	// promptRun is the request id of the daemon's prompt whose turn is running, and "" in a turn
 	// no prompt of the daemon's started — an Envoy delivery's, or one Claude Code started by
-	// itself when a background task finished. The bridge reports it as Oh My Pi reports its own
-	// (shimwire.PromptResult), right behind that turn's agent_end: with background work on it is
-	// the only thing that tells the daemon which of the turns it saw was its task's.
+	// itself when a background task finished. Once the prompt ran, the bridge reports it as Oh My
+	// Pi reports its own (shimwire.PromptResult), right behind that turn's agent_end: with
+	// background work on it is the only thing that tells the daemon which of the turns it saw was
+	// its task's. A prompt that never ran is refused busy before any queued Send or agent_end
+	// (finishStep).
 	promptRun string
 	// turnOwn is the last own result of this turn (valid when hasTurnOwn). Each own step's result
 	// replaces it, so a step that ran clears what an earlier failed step left; each turn begins
-	// with none (beginRun). The turn's report always comes from it, never from another turn's
-	// result that ended a later step, which anotherTurnsResult reported already; finishStep
-	// decides the prompt's answer. A prompt of the daemon's is always its turn's first step
-	// (prompt refuses one that comes during a turn), so a turn with a prompt and !hasTurnOwn has
-	// not run that prompt.
+	// with none (beginRun). The turn's report, when it has one, comes from it, never from another
+	// turn's result that ended a later step, which anotherTurnsResult reported already;
+	// finishStep decides the prompt's answer. A prompt of the daemon's is always its turn's first
+	// step (prompt refuses one that comes during a turn), so a turn with a prompt and !hasTurnOwn
+	// has not run that prompt.
 	turnOwn    ownResult
 	hasTurnOwn bool
 	// command is the command_uuid of the newest `started` row, for a slash command Claude Code runs
@@ -938,11 +940,12 @@ func answerAll(deliveries []delivery, err error) {
 // Such a wait would hold every refused turn open for as long as the inbox might still speak.
 // The daemon's count of refusals is of turns that ended.
 //
-// The turn's end also carries a prompt_result when a prompt of the daemon's started it, and that
-// frame says whether the provider failed the turn (providerFailed). A result that ends a step
-// and not the turn says nothing — the turn runs on — so a turn of several steps is answered once,
-// when it ends (finishStep); another turn's result that ended a step was already reported as
-// that turn's. A command's result ends neither, so it carries no prompt_result.
+// The turn's end also carries a prompt_result when a prompt of the daemon's ran in it (an unrun
+// one is refused busy, finishStep), and that frame says whether the provider failed the turn
+// (providerFailed). A result that ends a step and not the turn says nothing — the turn runs on —
+// so a turn of several steps is answered once, when it ends (finishStep); another turn's result
+// that ended a step was already reported as that turn's. A command's result ends neither, so it
+// carries no prompt_result.
 func (b *bridge) result(res resultLine) {
 	if b.seeding {
 		b.seeding = false
