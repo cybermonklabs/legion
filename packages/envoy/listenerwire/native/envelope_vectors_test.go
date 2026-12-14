@@ -4,6 +4,7 @@ package native_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"maps"
 	"slices"
@@ -120,6 +121,32 @@ func TestEnvelopeFormatVectors(t *testing.T) {
 			})
 		}
 	}
+	t.Run("typed format survives JSON decoding and encoding", func(t *testing.T) {
+		for name, item := range map[string]any{
+			"native":       &native.Envelope{},
+			"listenerwire": &listenerwire.Envelope{},
+		} {
+			t.Run(name, func(t *testing.T) {
+				if err := json.Unmarshal([]byte(`{"format":2,"FORMAT":0}`), item); err != nil {
+					t.Fatal(err)
+				}
+				encoded, err := json.Marshal(item)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal(encoded, &fields); err != nil {
+					t.Fatal(err)
+				}
+				if string(fields["format"]) != "2" {
+					t.Fatalf("encoded format = %s; want 2", fields["format"])
+				}
+				if raw, present := fields["FORMAT"]; present {
+					t.Fatalf("encoded unknown FORMAT = %s; want it omitted", raw)
+				}
+			})
+		}
+	})
 }
 
 func TestStatedSenderVectors(t *testing.T) {

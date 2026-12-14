@@ -95,7 +95,9 @@ body: |-
   The envelope's optional `format` and its TypeScript schema now come from
   `schemas/envelope.schema.json`. Generated format-first decoders distinguish a higher format
   from malformed supported bodies, default absence to 1 and keep unknown delivered fields
-  compatible. `statedSender` takes a body's bytes or string and returns `sender.session_id`,
+  compatible. Go's typed readers ignore case variants of `format` without dropping the real field on output.
+  Context commit answers accept a watermark at the Unix epoch in both languages.
+  `statedSender` takes a body's bytes or string and returns `sender.session_id`,
   unchanged, only from a supported envelope as `EnvelopeSchema` reads it, with no restriction to
   native session tokens; a body that is not UTF-8 or nests past encoding/json's depth, and a sender
   with no UTF-8 encoding, give the empty sender. `sourcePublicationId` selects the source position
