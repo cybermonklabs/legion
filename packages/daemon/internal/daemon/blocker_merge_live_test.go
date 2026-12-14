@@ -107,6 +107,11 @@ func (r *blockerMergeLive) seedBlockers() {
 		r.board.show(key, "retro")
 		r.board.attributePullRequest(key, liveRepo, blocker.number, "open")
 		r.board.retainIssueUpdate(key, 1, "retro", "", false)
+		// The daemon writes the blocker's own status as its merge lands (merging to verifying), and
+		// R14 reads the event log of a blocker it records to time its last reopen from done. Dispatch
+		// records each such write as an event, so the board retains them too; without that the log
+		// would stay behind the issue the daemon reads and every wait would hold.
+		r.board.trackStatusWrites(key, 1)
 		verification := "verification-" + key
 		r.board.verify(key, verification, dispatch.CheckBlock{BlockID: "check-" + key, ArtifactID: verification, When: dispatch.CheckAfterMerge,
 			ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main"}},
@@ -231,14 +236,18 @@ func (r *blockerMergeLive) stackedMergeHolds() {
 		pr := r.pullRequestOf(r.stacked)
 		return pr.State == record.PullRequestMerged && pr.Base == claim.IssueBranch(r.merged) && !pr.MergedAt.IsZero()
 	})
-	time.Sleep(liveSettle)
+	// A merge that ends a wait releases its dependent on the next controller turn, so the read
+	// waits past one (ControllerWakeInterval) before it reads the dependent still held. A shorter
+	// wait would pass whatever the daemon decided, and the blocker-any-branch control, which
+	// releases on that turn, would prove nothing.
+	time.Sleep(r.cfg.ControllerWakeInterval + liveSettle)
 	state := r.d.state()
 	if got := blockedBy(state, r.held); !slices.Equal(got, []string{r.stacked}) || holdsSlot(state, r.held) {
 		r.fail("held-by-a-merge-into-another-branch", "%s is blocked by %v with slot %t, want blocked by %s with no slot",
 			r.held, got, holdsSlot(state, r.held), r.stacked)
 	}
 	r.note("read back over %s: %s's pull request is recorded merged into %s, and %s is still blocked by it with no slot",
-		liveSettle, r.stacked, claim.IssueBranch(r.merged), r.held)
+		r.cfg.ControllerWakeInterval+liveSettle, r.stacked, claim.IssueBranch(r.merged), r.held)
 }
 
 // mergeStartsTheRoot publishes GitHub's merge of the merged blocker's pull request into main, and
