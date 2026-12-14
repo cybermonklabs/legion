@@ -70,6 +70,16 @@
       "test": "TestLean_relaunch_started_wanted"
     },
     {
+      "name": "Sessions.late_admission_returned",
+      "module": "Cores.Sessions.Proofs",
+      "test": "TestLean_late_admission_returned"
+    },
+    {
+      "name": "Sessions.backlog_starts_nothing",
+      "module": "Cores.Sessions.Proofs",
+      "test": "TestLean_backlog_starts_nothing"
+    },
+    {
       "name": "Sessions.Witness.restoring_justified",
       "module": "Cores.Sessions.Proofs",
       "test": "TestLean_restoring_justified"
