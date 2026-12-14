@@ -7,10 +7,10 @@
     {
       "name": "request",
       "key": "verify.octo-org.octo-repo.pr43.89abcdef0123456789abcdef0123456789abcdef",
-      "bytes": "{\"kind\":\"verify\",\"owner\":\"octo-org\",\"repo\":\"octo-repo\",\"number\":\"43\",\"sha\":\"89abcdef0123456789abcdef0123456789abcdef\",\"generation\":4,\"claim_id\":\"\"}",
+      "bytes": "{\"kind\":\"verify\",\"owner\":\"octo-org\",\"repo\":\"octo-repo\",\"number\":\"43\",\"sha\":\"89abcdef0123456789abcdef0123456789abcdef\",\"generation\":4,\"claim_id\":\"claim-release\"}",
       "reading": {
         "fields": {
-          "ClaimID": null,
+          "ClaimID": "claim-release",
           "Generation": 4,
           "Kind": "verify",
           "Number": "43",
@@ -27,10 +27,10 @@
     {
       "name": "unknown-field",
       "key": "verify.octo-org.octo-repo.pr43.89abcdef0123456789abcdef0123456789abcdef",
-      "bytes": "{\"claim_id\":\"\",\"generation\":4,\"kind\":\"verify\",\"later_release_field\":{\"held\":\"by a later release\"},\"number\":\"43\",\"owner\":\"octo-org\",\"repo\":\"octo-repo\",\"sha\":\"89abcdef0123456789abcdef0123456789abcdef\"}",
+      "bytes": "{\"claim_id\":\"claim-release\",\"generation\":4,\"kind\":\"verify\",\"later_release_field\":{\"held\":\"by a later release\"},\"number\":\"43\",\"owner\":\"octo-org\",\"repo\":\"octo-repo\",\"sha\":\"89abcdef0123456789abcdef0123456789abcdef\"}",
       "reading": {
         "fields": {
-          "ClaimID": null,
+          "ClaimID": "claim-release",
           "Generation": 4,
           "Kind": "verify",
           "Number": "43",

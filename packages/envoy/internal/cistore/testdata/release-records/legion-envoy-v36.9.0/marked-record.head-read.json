@@ -3,7 +3,7 @@
   "commit": "781f505eb33a2c1944b8bcfc0d840880b0e5bd73",
   "command": "bash packages/envoy/scripts/capture-release-records.sh --tag legion-envoy-v36.9.0 --out <dir>",
   "record": "marked-record",
-  "head_sha256": "e7d1028bdf592a7281b46edda96fb2d166c3ed07905cca70d2211fe8f8e8dd89",
+  "head_sha256": "16329d07e5dad715a5ebb0734b21d1be26c2bd1bf1d84da3af8f71dbd66e00b0",
   "cases": [
     {
       "name": "marked",
@@ -40,6 +40,25 @@
         "derived": {
           "mark_time": 1796845400000,
           "names_its_key": true
+        }
+      }
+    },
+    {
+      "name": "retired-head",
+      "reading": {
+        "fields": {
+          "Kind": "head",
+          "LastEventAt": null,
+          "Number": "42",
+          "Owner": "octo-org",
+          "Repo": "octo-repo",
+          "SHA": "0123456789abcdef0123456789abcdef01234567",
+          "Webhook": null,
+          "WebhookAt": null
+        },
+        "derived": {
+          "mark_time": 0,
+          "names_its_key": false
         }
       }
     },

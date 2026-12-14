@@ -3,13 +3,13 @@
   "commit": "49c6a355c8d3758573cd917e23fd7599fdb0198b",
   "command": "bash packages/envoy/scripts/capture-release-records.sh --tag legion-envoy-v37.0.0 --out <dir>",
   "record": "verify-request",
-  "head_sha256": "68d85ffadd18c6d09ba485fa68003c6a6d57cc0136db574b2c49d36a23dc83d5",
+  "head_sha256": "78498829a4479708a5fbdf226c1ce2014042cfc461365abcc9cabc947e02365f",
   "cases": [
     {
       "name": "request",
       "reading": {
         "fields": {
-          "ClaimID": null,
+          "ClaimID": "claim-head",
           "Generation": 3,
           "Kind": "verify",
           "Number": "42",
@@ -27,7 +27,7 @@
       "name": "unknown-field",
       "reading": {
         "fields": {
-          "ClaimID": null,
+          "ClaimID": "claim-head",
           "Generation": 3,
           "Kind": "verify",
           "Number": "42",
