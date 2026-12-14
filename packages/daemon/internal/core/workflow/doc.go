@@ -31,9 +31,15 @@
 //   - Lingers: the tree's root left the workflow and the tree lingers.
 //   - MergerOwed: the issue waits in verifying for its merger's completion of the merge.
 //   - Attests: the issue's plan attests its tasks' inputs.
-//   - PullRequest: the pull request the record holds for the issue: State "" (none), "open",
-//     "merged" or "closed", and its Head.
-//   - MovedAt: the time of the last report that moved the issue.
+//   - PullRequest: the pull request the record holds for the task the event names (workflow's
+//     scopePullRequestRow, a pull_requests row): State "" (none), "open", "merged" or "closed"; its
+//     Head, Repo, Number and Branch; MergedIntoIssueBase, whether it merged into another issue's
+//     branch (merged_into_issue_base); and WorkingCopy, the working copy a jj command of a remedy
+//     names for Branch (workflow's Engine.WorkingCopyArg of the issue and Branch).
+//   - Implementer: the claim the implementer of that task works under, whose topic a notice names:
+//     the claim of the task's first open run of the implementer (record.Store.OpenRuns), where it is
+//     a claim of the project, else the implementer's own claim (workflow's taskWorkerOf).
+//   - MovedAt: the time of the last report or pull request event that moved the issue.
 //   - Tasks, by ID: each task's Line, its steps in order, place 1 the first; At, the place the task
 //     stands at, 0 before its first; State, "running", "passed" (its steps passed and it waits for
 //     attestation), "stopped", "verifying" or "done"; StoppedReason; and Pass, the count of its
@@ -75,6 +81,16 @@
 //   - WorkPoint (NewWorkPoint): the composed step reached the work point of an obligation this core
 //     opened; Point names its Kind, Subject and Episode.
 //   - Restart (NewRestart): the runner started again.
+//   - PullRequest (NewPullRequest): an opened, a reopen or a synchronize of a pull request whose
+//     handler reaches the task's implementing step (workflow's pullRequestOpened and
+//     pullRequestSynchronized), applied after that handler's write of the record. Task, the task
+//     whose branch it is on (workflow's pullRequestScope); PullRequest, the pull request as that
+//     write left it, every field as State's; Own, whether it is that task's own (workflow's
+//     ownOfTask: the pull request its applicable run names, else the task's own before any run,
+//     compared under the configured repository renames); Tells, whether a pull request open at
+//     another head than a held completion's commit is told: true for an opened or a reopen other
+//     than the one the completion route applies for its own read
+//     (intake.PullRequestOpened.ForCompletion), and for a synchronize that moved the head.
 //
 // # Effects
 //
@@ -91,9 +107,9 @@
 //     carries no Report.
 //   - stop: a task stopped, or a report met its stop: Notice tells To (the Owner) of Kind
 //     "task-stopped" or "late-report" why, naming the Task and Place.
-//   - notice: Notice tells To of Kind "pull-request-at-another-head" or "review-stuck" why; or of
-//     Kind "phase-finished" that a move ended the step at Place of Task: the step's Role, the Phase
-//     the task left, and the step's Summary and Verdict (the engine's move notice).
+//   - notice: Notice tells To of Kind "pull-request-missing" or "review-stuck" why; or of Kind
+//     "phase-finished" that a move ended the step at Place of Task: the step's Role, the Phase the
+//     task left, and the step's Summary and Verdict (the engine's move notice).
 //   - open: Open tells the composed step a wait began: Kind "step" for an owed task, Subject
 //     "<issue>/<task>/<place>/<role>/<entry>" of the run it is for, Episode the owe effect's id,
 //     Owner the issue's Owner, WorkLimit core.DeliverBound; or Kind "notice" for the notice of a stop
@@ -188,8 +204,10 @@
 //     as advanced. Not current, the merger's report at verifying clears MergerOwed, and nothing
 //     moves. Current, by phase(T):
 //     planning and retro move on;
-//     implementing moves on where PullRequest is open or merged, but where GitHubUnread and it is
-//     open at another head than r.Commit, notice (pull-request-at-another-head) to Owner;
+//     implementing moves on where PullRequest lets an implementation move (open, or merged other
+//     than into another issue's branch), but where GitHubUnread and it is open at another head than
+//     r.Commit, T is held: notice (pull-request-missing) to Owner, and a pull request event moves it
+//     on;
 //     testing and step move on at pass and return at fail;
 //     reviewing returns at row's Decision changes_requested, moves on at approved with DecisionHead
 //     the PullRequest's Head, and otherwise notices (review-stuck) to Owner;
@@ -211,6 +229,15 @@
 // holds, with its open, and Owed keeps it. An accepting place is the owner's acceptance: its entry
 // keeps a run of its role and claim with no entry, not given, and owes no task; the phase-finished
 // notice of the move hands the architect the acceptance.
+//
+// A PullRequest event p at time t changes nothing where p is not Own. Otherwise PullRequest becomes
+// p's, the write its handler made, and T, the task p.Task names, is judged where it stands in
+// implementing and row, Implementer's row at rolePlace(T, Implementer), holds a completion (a
+// Commit or a Record): at p's Head equal to row's Commit, T moves on as a report's move does,
+// carrying row's report under the implement word, telling Owner phase-finished and ending row's run,
+// where the tree does not linger and PullRequest lets an implementation move, and MovedAt is t; at
+// another head, where p.Tells and PullRequest is open, notice (pull-request-missing) to Owner.
+// Anything else changes nothing more.
 //
 // # Words
 //

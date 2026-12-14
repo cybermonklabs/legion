@@ -18,6 +18,8 @@ func Step(s State, e Event) (State, []Effect) {
 		st := &stepping{s: s}
 		st.closeOwed(func(o Owed) bool { return o.Effect == e.Effect }, OutcomeDelivered)
 		return st.s, st.effects
+	case EventPullRequest:
+		return pullRequestEvent(s, e.At, e.PullRequest)
 	}
 	return s, nil
 }
@@ -191,17 +193,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	}
 	carried := Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
 		Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}
-	ending, _ := stepAt(t, t.At)
-	ended := Notice{To: s.Owner, Kind: NoticePhaseFinished, Task: t.ID, Place: t.At, Role: ending.Role, Phase: stands,
-		Summary: row.Summary, Verdict: row.Verdict}
-	// A review decision ends its step at the head the decision names, over the commit the completion
-	// reported and over the pull request's head then (the engine's reviewedCommitOf).
-	endCommit := row.Commit
-	if stands == Reviewing && row.Decision != "" {
-		endCommit = row.DecisionHead
-	}
-	worked := StepRecord{Task: t.ID, Place: t.At, Role: ending.Role, Claim: row.Claim, Entry: entry.Entry,
-		Record: row.Record, Commit: endCommit}
+	ended, worked := endingOf(s, t, stands, row, entry)
 	pr := s.PullRequest
 	switch stands {
 	case Planning, Retro:
@@ -209,9 +201,8 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	case Implementing:
 		switch {
 		case r.GitHubUnread && pr.State == PullRequestOpen && pr.Head != r.Commit:
-			st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: s.Owner, Kind: NoticePullRequestAtOther, Task: t.ID, Place: t.At,
-				Why: pullRequestAtOtherWords(t.ID, s.Issue, r.Commit, pr.Head)}})
-		case pr.State == PullRequestOpen || pr.State == PullRequestMerged:
+			st.tellPullRequestAtAnotherHead(t, r.Commit, pr)
+		case letsImplementationMove(pr):
 			st.moveOn(ti, carried, ended, worked)
 		}
 	case Testing, StepPhase:
@@ -233,10 +224,27 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		}
 	}
 	if stands == Retro && r.Rating != 0 {
-		st.emit(Effect{Kind: EffectRateRetro, Step: StepRecord{Task: t.ID, Place: t.At, Role: ending.Role, Claim: row.Claim,
+		st.emit(Effect{Kind: EffectRateRetro, Step: StepRecord{Task: t.ID, Place: t.At, Role: worked.Role, Claim: row.Claim,
 			Entry: entry.Entry, Rating: r.Rating, Reason: r.Reason}})
 	}
 	return st.s, st.effects
+}
+
+// endingOf is what a move of t out of the step it stands at, stands, tells and writes: the
+// phase-finished notice of the step to the owner, and the end of the step's run (entry), from row,
+// the step's completion.
+func endingOf(s State, t Task, stands Phase, row Row, entry Run) (Notice, StepRecord) {
+	ending, _ := stepAt(t, t.At)
+	ended := Notice{To: s.Owner, Kind: NoticePhaseFinished, Task: t.ID, Place: t.At, Role: ending.Role, Phase: stands,
+		Summary: row.Summary, Verdict: row.Verdict}
+	// A review decision ends its step at the head the decision names, over the commit the completion
+	// reported and over the pull request's head then (the engine's reviewedCommitOf).
+	endCommit := row.Commit
+	if stands == Reviewing && row.Decision != "" {
+		endCommit = row.DecisionHead
+	}
+	return ended, StepRecord{Task: t.ID, Place: t.At, Role: ending.Role, Claim: row.Claim, Entry: entry.Entry,
+		Record: row.Record, Commit: endCommit}
 }
 
 // moveOn moves the task at index ti to its next place and enters it, or finishes the task past its
