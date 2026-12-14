@@ -503,16 +503,16 @@ func TestRenderKeepsImageAltText(t *testing.T) {
 	}
 	for alt, want := range map[string]string{
 		"a]b":                       "![a\\]b](https://x.test/i.png) after\n",
-		"a*b":                       "![a\\*b](https://x.test/i.png) after\n",
+		"a*b":                       "![a*b](https://x.test/i.png) after\n",
 		"Screenshot 2024-01-01.png": "![Screenshot 2024-01-01.png](https://x.test/i.png) after\n",
 		"~b~~":                      "![\\~b\\~\\~](https://x.test/i.png) after\n",
-		"**a*_":                     "![\\*\\*a\\*\\_](https://x.test/i.png) after\n",
-		"*a**_":                     "![\\*a\\*\\*\\_](https://x.test/i.png) after\n",
-		"_**a*":                     "![\\_\\*\\*a\\*](https://x.test/i.png) after\n",
-		"_*a**":                     "![\\_\\*a\\*\\*](https://x.test/i.png) after\n",
+		"**a*_":                     "![**a*_](https://x.test/i.png) after\n",
+		"*a**_":                     "![*a**_](https://x.test/i.png) after\n",
+		"_**a*":                     "![_**a*](https://x.test/i.png) after\n",
+		"_*a**":                     "![_*a**](https://x.test/i.png) after\n",
 	} {
 		if got := mustRender(t, image(alt)); got != want {
-			t.Fatalf("Render(alt %q) = %q, want %q", alt, got, want)
+			t.Fatalf("Render(alt %q) = %q, want the bytes an earlier writer stored, %q", alt, got, want)
 		}
 	}
 }
@@ -1000,6 +1000,10 @@ func TestRenderKeepsStoredMarkdownThatReadsBack(t *testing.T) {
 		"Write to [a@b.test](mailto:a@b.test).\n":                                                                                "Write to <a@b.test>.\n",
 	}
 	for _, markdown := range []string{
+		"Ask [@session:abc](dispatch://agent/abc) about \\e.\n",
+		"[section:alpha](target)\n",
+		"[**section:alpha**](target)\n",
+		"[section:alpha](h2:abc)\n",
 		"See [`pmdoc.Parse` [source]](https://x.test) for details.\n",
 		"See [**RFC** [7231]](https://x.test) for details.\n",
 		"As shown [[1]](https://a.test)[[2]](https://b.test).\n",

@@ -396,10 +396,15 @@ func (c *editorConn) received(at time.Time) {
 var errNoParagraph = errors.New("no paragraph to edit")
 
 // send types text into the editor's copy by its document's rule (editParagraph) and sends the room
-// the update. beforeSend, when not nil, runs once the update is made and before it is sent, with
-// the send time.
+// the update (sendUpdate).
 func (c *editorConn) send(r *rand.Rand, text string, inWindow bool, beforeSend func(at time.Time)) error {
-	update := editParagraph(c.ydoc, r, text, c.doc.anyParagraph)
+	return c.sendUpdate(editParagraph(c.ydoc, r, text, c.doc.anyParagraph), inWindow, beforeSend)
+}
+
+// sendUpdate sends the room update, an edit the editor made on its copy; a nil update is one it
+// could not make (errNoParagraph). beforeSend, when not nil, runs before the update is sent, with
+// the send time.
+func (c *editorConn) sendUpdate(update []byte, inWindow bool, beforeSend func(at time.Time)) error {
 	if update == nil {
 		return errNoParagraph
 	}

@@ -403,6 +403,14 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 97. `src/lib.ts` installs `wholeTextInputPlugin` from `./whole-text-input`.
 
+96. The shared constructor body lives in `src/headless-engine.ts`, moved from `src/lib-headless.ts`, with its read-policy and mark-counting helpers.
+    The core keeps the constructor's schema, processors, parser and serializer, and requires a two-valued caller argument on its write.
+    The link handler receives that write's caller, which varies only the directive-colon precaution in bracketed-link labels and destinations.
+    `src/lib-headless.ts` retains its public types, signatures and exports, delegates construction to the core, binds browser writes and registers that bound write's assembly identity.
+    Its `milkdownMarkOpens` delegates to the moved counter.
+    `src/engine-host.ts` uses the same core and supplies server on its two write calls.
+    Kinds above that name the constructor body, its helpers or its serializer in `src/lib-headless.ts` apply to their moved definitions in `src/headless-engine.ts`; public types and facade registration stay in `src/lib-headless.ts`.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.
