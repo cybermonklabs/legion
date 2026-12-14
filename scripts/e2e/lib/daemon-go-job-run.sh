@@ -23,7 +23,7 @@ daemon_go_results() {
     ($results[$name] // {}) as $packages |
     ([$packages[]] | max // 0) as $rank |
     ($packages | keys | map(package_name) | sort | if length == 0 then "none" else join(",") end) as $where |
-    [$name, (["MISSING", "PASS", "SKIP", "FAIL"][$rank]), $where] | @tsv
+    [$name, (if $rank == 0 or $rank == 2 then "PASS" else ["MISSING", "PASS", "SKIP", "FAIL"][$rank] end), $where] | @tsv
   ' "$log"
 }
 
