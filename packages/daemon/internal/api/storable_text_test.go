@@ -85,10 +85,10 @@ func TestACompletionSummaryWithANulIsRefusedAsInput(t *testing.T) {
 	h := newWorkflowHandoffHarness(t, github, io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-	written := implementer.writeHandoff("implement", 1)
+	written := implementer.report("implement", 1)
 	complete := func(summary string) *httptest.ResponseRecorder {
 		t.Helper()
-		return h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: summary, Commit: headSHA, HandoffID: written, HandoffVersion: 1})
+		return h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: summary, Commit: headSHA, Report: written})
 	}
 
 	wantRefusal(t, complete("implemented"+nulText), http.StatusBadRequest, "invalid request body: "+nulError("summary", 13))
@@ -209,6 +209,7 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"POST /legion/v1/defects/withdraw":                       reads("reason"),
 		"POST /legion/v1/children/park":                          noBody,
 		"POST /legion/v1/children/rerun":                         reads("issue"),
+		"POST /legion/v1/reviews/assign":                         reads("repo"),
 		"POST /legion/v1/intake/replay":                          reads("consumer"),
 		"POST /legion/v1/intake/discard":                         reads("reason"),
 		"POST /legion/v1/operator/claims":                        reads("tree"),

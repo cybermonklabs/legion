@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 func TestConflictDoesNotInterruptActiveRound(t *testing.T) {
@@ -27,7 +28,7 @@ func TestConflictDoesNotInterruptActiveRound(t *testing.T) {
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					pool := seedConflictIssue(t, at, PhaseStatus(at), record.PullRequest{})
-					worker := record.TodaysRole(at)
+					worker := recordtest.LineRole(at)
 					entry, run := entryRow(t, pool, worker), entryRunOf(t, pool, worker)
 					var reads []string
 					applyRefusingNothing(t, pool, readingEngine(&reads), basePushOntoMain)
@@ -214,7 +215,7 @@ func TestDeferredTechnicalReviewWithNoMergeTellsTheArchitect(t *testing.T) {
 				seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 				applyRefusingNothing(t, pool, readsAfter(4*time.Minute), intake.PullRequestReview{
 					Repo: conflictWithCI.Repo, Number: conflictWithCI.Number, State: "commented",
-					CommitID: conflictHead, Author: testReviewApp, Body: reviewBody("I cannot approve", conflictHead),
+					CommitID: conflictHead, Author: testReviewApp, Body: "I cannot approve", Submitted: reviewerSubmitted(conflictHead),
 					SubmittedAt: firstConflictRead.Add(4 * time.Minute),
 				})
 				if got := reviewStuckNotices(t, pool); len(got) != 2 || got[1].Summary != byAnswer {

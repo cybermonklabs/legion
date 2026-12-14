@@ -37,8 +37,8 @@ func rolesRows(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) ma
 }
 
 // A role's row of no step, the row a new generation cleared, is the row its first step's entry
-// stands on (record.Store.MovePhaseToStep): the role keeps one row, which carries the record it last
-// named across the generation, and no row of no step stands beside the step's. The entry is raised
+// stands on (record.Store.MovePhaseToStep): the role keeps one row, which carries its review
+// rounds across the generation, and no row of no step stands beside the step's. The entry is raised
 // on the run of that step, one above the entry the role's run of the generation before raised,
 // which the clear keeps (record.Store.ClearGeneration).
 func TestARowOfNoStepBecomesTheRowOfTheRolesStep(t *testing.T) {
@@ -46,15 +46,15 @@ func TestARowOfNoStepBecomesTheRowOfTheRolesStep(t *testing.T) {
 	pool := migratedPool(t)
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
-	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, LastHandoff: "implement-of-the-generation-before"})
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Rounds: 2})
 	seedDefaultPlan(t, pool, root.Key, root.Generation-1)
 	seedRunAt(t, pool, root.Key, root.Generation-1, record.StepPlace{Task: defaultTask, Kind: record.PlaceStep, Place: 2},
 		wakeTokenOf(t, root.Key, claim.RoleImplementer), record.RunEntry{Entry: 4}, stepClock, false)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	rows := rolesRows(t, pool, root.Key, claim.RoleImplementer)
-	if row, ok := rows[rowStep{"a", 1}]; len(rows) != 1 || !ok || row.LastHandoff != "implement-of-the-generation-before" {
-		t.Fatalf("the implementer's rows = %+v, want one, at step 1 of task a, keeping the record it last named", rows)
+	if row, ok := rows[rowStep{"a", 1}]; len(rows) != 1 || !ok || row.Rounds != 2 {
+		t.Fatalf("the implementer's rows = %+v, want one, at step 1 of task a, keeping its rounds", rows)
 	}
 	if raised := entryOf(t, pool, root.Key, claim.RoleImplementer); runStep(raised) != (rowStep{"a", 1}) || raised.Entry.Entry != 5 {
 		t.Fatalf("the implementer's entry stands on the run %+v, want the run of step 1 of task a, raised to entry 5", raised)
@@ -100,7 +100,7 @@ func TestAWriteBeforeARolesFirstStepLandsOnThatStepsRow(t *testing.T) {
 // is raised on its run, above the step's run's, and the step's row keeps its report, which the
 // engine reads where the task stands. A move back out of the retro to the implementer's step raises
 // the entry on that step's run above the retro's, so the row a reader with no walk reads, the row
-// of the step of the run of the role's highest entry (record.RoleRowNow), is the row where the
+// of the step of the run of the role's highest entry (record.RoleRowNowRun), is the row where the
 // task stands.
 func TestTheRetroKeepsARowOfItsOwnBesideTheImplementersStep(t *testing.T) {
 	t.Parallel()
@@ -152,7 +152,7 @@ func TestTheRetroKeepsARowOfItsOwnBesideTheImplementersStep(t *testing.T) {
 // task stands at its merge, the engine and the completion route read the implementer's row at its
 // place nearest the merge, the retro (record.RoleRowAt), which no entry raised on this line: the
 // zero row of task a at place 0, with no report, on no entry, so neither reads the step's report
-// as the retro's; the row a reader with no walk reads (record.RoleRowNow) is the step's. The
+// as the retro's; the row a reader with no walk reads (record.RoleRowNowRun) is the step's. The
 // merger's return to implementing raises the entry on the step's run, its row with no report,
 // which is then the implementer's one row, the row the engine and the route read where the task
 // stands and its row now.
@@ -309,7 +309,7 @@ func readsTheRaisedRun(t *testing.T, pool *pgxpool.Pool, engine *Engine, key str
 // its steps, a promotion of the role at its step, moves back out of the retro, the retro and the
 // merge; a restart of a stopped task at its first step; and a return out of awaiting_children.
 // After the retro's move back to the reviewer's step, the implementer's row where the task stands
-// is its step's row, before the reviewer's, while its row now (record.RoleRowNow) is the retro's,
+// is its step's row, before the reviewer's, while its row now (record.RoleRowNowRun) is the retro's,
 // the step of its run of its highest entry: the two rules give one row only while the role works
 // where the task stands. That walk is a run of today's line (walksTodaysLine).
 //

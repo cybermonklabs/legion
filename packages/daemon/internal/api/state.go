@@ -836,7 +836,7 @@ type Issue struct {
 	// its hold took it out of step (record.Issue.ObservedStepRole): a role of the deployment or of
 	// the issue's plan, which no
 	// phase names, so the phase alone does not say who works the issue. Absent at every other
-	// phase, whose role is Legion's own step's there (record.TodaysRole).
+	// phase, whose role is Legion's own step's there (PhaseEntryRole names it).
 	StepRole string `json:"stepRole,omitempty"`
 	// Status is the status the daemon means the issue to have and writes to Dispatch
 	// (record.Issue.Status). It is not the status Dispatch shows: that is
@@ -1042,6 +1042,13 @@ type Issue struct {
 	// where PhaseView.Claim is a required value no reader parses empty.
 	PhaseEntry int64 `json:"phaseEntry,omitempty"`
 	GivenEntry int64 `json:"givenEntry,omitempty"`
+	// PhaseEntryRole is the role PhaseEntry and GivenEntry are of (contract 20261214073354): the
+	// role of the step whose open run raised PhaseEntry, else of the running step the plan names at
+	// the issue's phase (record.Issue.RunWorkerAt), and the architect at admitted. A reader names the
+	// two numbers' role by it, since several tasks of one issue at several steps leave the issue's
+	// phase naming none. Absent for a phase no role works, where neither number is written, and for
+	// a caller below that contract.
+	PhaseEntryRole claim.Role `json:"phaseEntryRole,omitempty"`
 	// EntryQueuedAt is when a task of an entry was first queued to a claim, and EntryConfirmedAt
 	// is when a turn of that claim's worker first confirmed one (the turn the task's prompt
 	// started). They are the two halves of the handshake between the daemon and the role it hands
@@ -1156,6 +1163,13 @@ type Issue struct {
 	CompletionRetroReport *bool `json:"completionRetroReport,omitempty"`
 	// Waits are the standing declarations, each naming its exact stored run and claim.
 	Waits []*WaitView `json:"waits,omitempty"`
+	// SubmittedReviews are the reviews the daemon submitted as the review App for a claim of the
+	// issue that GitHub took (SubmittedReviewView, record.SubmittedReview), newest first: whose each
+	// is, at which head and entry. It is what says an approval of the review App is the reviewer's
+	// own, a side pull request's included; nothing a review's body says does. Absent where the
+	// issue has none, and from every issue of the body served a caller below the review-submission
+	// entry (withoutSubmittedReviews).
+	SubmittedReviews []SubmittedReviewView `json:"submittedReviews,omitempty"`
 	// StartWaitsForPod are the starts that wait for the issue's live pod: the pod was built without
 	// the slot of the start's claim or before the deployment defined the role of its step, or, for a
 	// start on a task's own branch, by a daemon whose shim cannot adopt that branch; the start gives
@@ -1187,7 +1201,10 @@ type Issue struct {
 
 // TaskView is where a task stands, what its current step waits for, and its own pull request and
 // counts. A task that has not started names no place, and a branch only once one was given to it.
-// Needs is empty when it has none.
+// Needs is empty when it has none. Claim is the token of the claim that works the task's current
+// step: the claim its open run names, else the claim its start takes (record.StepRunClaim). It is
+// not Agent's where the step is of another role than its agent's own (record.PlaceAgents), and a
+// worker finds the task of its own step by it (packages/pi-shared/src/handoff-record.ts, stepCopy).
 type TaskView struct {
 	ID            string           `json:"id"`
 	State         string           `json:"state"`
@@ -1198,6 +1215,7 @@ type TaskView struct {
 	Position      int              `json:"position,omitempty"`
 	Role          string           `json:"role,omitempty"`
 	Agent         string           `json:"agent,omitempty"`
+	Claim         claim.Token      `json:"claim,omitempty"`
 	HoldReason    string           `json:"holdReason,omitempty"`
 	StoppedReason string           `json:"stoppedReason,omitempty"`
 	Wait          string           `json:"wait,omitempty"`
@@ -2155,6 +2173,11 @@ type WaitingLineView struct {
 	// put it in the line and when, where it stands in its own part, and what that place means
 	// for the slot it waits for. With no current decision it says why nothing starts from the line.
 	Reason string `json:"reason,omitempty"`
+	// WaitingOn is what the member's worker declared it waits on, for a member of kind
+	// `waiting_on_issue` whose slot that declared wait gave back (record.LineEntry.WaitingOn),
+	// and absent for every other member, so a program tells a worker's wait from a wait on an
+	// issue, which the kind's word names alone (declaredWaitLineContract).
+	WaitingOn string `json:"waitingOn,omitempty"`
 
 	// LegacyRootRank is the tree root's board place for pre-delivery-rank callers only.
 	LegacyRootRank string `json:"-"`

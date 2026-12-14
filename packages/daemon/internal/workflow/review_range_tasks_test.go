@@ -182,7 +182,7 @@ func (r *rangeRig) reviewStarts(what, task string, place int, reviewed string, n
 		}
 		return sentences
 	}
-	round := reviewround.Sentences(reviewed, entry)
+	round := reviewround.RoundSentence(reviewed)
 	if !strings.HasSuffix(sent, round) {
 		r.t.Errorf("%s is sent a task naming %q, want %q", what, named(sent), named(round))
 	}
@@ -212,7 +212,7 @@ func (r *rangeRig) decides(task, state, head string) {
 		r.t.Fatal(err)
 	}
 	review := intake.PullRequestReview{State: state, Author: testReviewApp,
-		Body: reviewBodyOfEntry("The review of "+task+".", "ses-reviewer", head, run.Entry.Entry)}
+		Body: "The review of " + task + ".", Submitted: submittedAt(reviewClaim, head, run.Entry.Entry)}
 	if why := reviewedCommitStays(review, run); why != "" {
 		r.t.Fatalf("the review of %s at %s moves no commit: %s", task, head, why)
 	}

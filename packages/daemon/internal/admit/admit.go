@@ -959,7 +959,8 @@ const todoWakeDelay = 30 * time.Second
 // counting a slot a waiting issue will take as taken. The cap counts the issues the daemon has
 // started, so the line it counts against is a line of issues, children included. A candidate
 // promotion passes over because it waits on an unfinished Dispatch issue (blockers.LineWaitsOn)
-// will take none, and neither will one that already holds a row or whose phase keeps none
+// or on its worker's declared wait (record.LineEntry.WaitingOn) will take none, and neither will
+// one that already holds a row or whose phase keeps none
 // (slotFor), so none of them hides free capacity from the project: the controller hears of the
 // slot and may hand Legion work that can actually run. A candidate already holding a row is no
 // taker: the line carries holders (the kinds record.LineEntry.Holds names), and counting such a
@@ -989,7 +990,8 @@ func (a *Admission) slotFree(judged *passJudgement) bool {
 	held := record.HoldersOf(issues, own)
 	taking := 0
 	for _, candidate := range judged.line {
-		if len(blockers.LineWaitsOn(judged.rows, candidate)) > 0 || !slotFor(candidate, facts) || rule.StartsOutsideCap(candidate.Issue) {
+		if len(blockers.LineWaitsOn(judged.rows, candidate)) > 0 || candidate.WaitingOn != "" || !slotFor(candidate, facts) ||
+			rule.StartsOutsideCap(candidate.Issue) {
 			continue
 		}
 		taking++
@@ -2028,7 +2030,7 @@ func (a *Admission) consumeHandover(ctx context.Context, tx pgx.Tx, fact intake.
 	// record stands. The record is not read again after the correction: everything the
 	// re-admission below reads of this copy is the issue's title, rank, parent, chain, sequence
 	// and phase, which the correction writes none of, and the record it writes back names no
-	// repository column at all (record.Store.PutIssue), so the correction stands whatever this
+	// repository column at all (record.Store.PutStanding), so the correction stands whatever this
 	// copy holds of the repository. applySummary corrects the repository the same way and reads
 	// the record again only after an engine transition, which writes the phase, the hold and the
 	// linger that its own copy would put back. The correction is written from what the outbox's
@@ -2254,7 +2256,7 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	}
 	// Every re-admission opens a new run of the tree the issue roots from here on: a root's own
 	// comes back through ClearTreeGeneration below, and a member that leaves its tree starts its
-	// own tree's run at its new generation (record.Postgres.PutIssue). The copy says so too. A next
+	// own tree's run at its new generation (record.Postgres.PutStanding). The copy says so too. A next
 	// change the issue was on is of the generation this leaves, and so is the merger's completion
 	// that change waited for, so both go with it: NextChange names a generation no merge of the new
 	// one can end, and MergerCompletionOwed, which carries no generation, would let the merger
@@ -2457,8 +2459,7 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 			if carried == nil {
 				return fmt.Errorf("hold the carried start of %s: its new generation is not recorded", stored.Key)
 			}
-			role := record.TodaysRole(carried.Phase)
-			scope, err := a.engine.PromotedScope(ctx, tx, *carried, role)
+			scope, role, err := a.engine.TaskStepScope(ctx, tx, *carried, carriedWait.Owner.String())
 			if err != nil {
 				return err
 			}
@@ -2735,15 +2736,16 @@ func (a *Admission) releaseSlots(ctx context.Context, tx pgx.Tx, issues []record
 }
 
 // releaseSlotsForWaits takes back the row of every issue of this project that holds one and
-// waits on another issue (record.LineFacts.Waits, the pass's own judgement by blockers.waitsOf),
-// and reports the issues it took one from. It is the release for a wait, beside releaseSlots,
-// which frees the row of an issue that needs none at all (record.NeedsSlot): an issue this one
-// frees goes on working and keeps its place in the line, so it takes a row again by itself in
-// that place once the promotion sees its wait end and a row is free (promoteHolds), which is why
-// the two are written apart and why this one marks the issue.
+// waits on another issue or on its worker's declared wait (record.LineFacts.Waits, the pass's own
+// judgement by blockers.waitsOf), and reports the issues it took one from. It is the release for
+// a wait, beside releaseSlots, which frees the row of an issue that needs none at all
+// (record.NeedsSlot): an issue this one frees goes on working and keeps its place in the line, so
+// it takes a row again by itself in that place once the promotion sees its wait end and a row is
+// free (promoteHolds), which is why the two are written apart and why this one marks the issue.
+// The return from a declared wait takes its row whether or not one is free (capHold).
 // The cap counts the issues Legion is working on, and an issue waiting for another issue to
-// finish is not one of them, so its row goes to the line and it stands there for a row of its
-// own again. Nothing else of it moves —
+// finish, or whose worker waits, is not one of them, so its row goes to the line and it stands
+// there for a row of its own again. Nothing else of it moves —
 // no claim is suspended, no phase changes, no Dispatch status is written.
 //
 // The release is one statement an issue (record.Store.ReleaseSlotForWait): the delete of the row
@@ -3484,6 +3486,12 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				moves.pass(candidate, place, record.PassedWaits)
 				continue
 			}
+			// A candidate whose worker's declared wait still stands is passed over in the same
+			// way: the wait's end (its time, news or new work) owes the pass that promotes it.
+			if candidate.WaitingOn != "" {
+				moves.pass(candidate, place, record.PassedDeclaredWait)
+				continue
+			}
 			// A candidate that already holds a row, or that stands in a phase keeping none,
 			// takes no slot and so is never held by the cap: a root another tree handed to
 			// Legion carrying the phase it ran there opens its tree at once on the row it
@@ -3866,8 +3874,11 @@ func (a *Admission) capLets(entry record.LineEntry, held record.SlotHolders, fac
 }
 
 // capHold is why the cap's half holds entry, the word the pass's record gives for it, and "" where
-// the cap lets it through (capLets). A cap that admits nothing holds every entry. An entry that
-// takes no slot is never held. An entry that starts outside the cap is held by the P0 bound alone
+// the cap lets it through (capLets). An issue that returns from its worker's declared wait
+// (record.LineFacts.DeclaredWaitReturns) is never held: its row went to the line for a wait inside
+// its admitted run, and a return within an admitted run needs no spare slot. A cap that admits
+// nothing holds every other entry. An entry that takes no slot is never held. An entry that
+// starts outside the cap is held by the P0 bound alone
 // (record.PassedP0Bound), at every kind of pass. Any other entry that takes a slot is decided by
 // the rule's own half of admission by signals (record.SlotRule.SignalsLet) where the pass was
 // given a snapshot (UseSignals), which holds it at a tick's pass (record.PassedTick), by a signal
@@ -3875,6 +3886,9 @@ func (a *Admission) capLets(entry record.LineEntry, held record.SlotHolders, fac
 // (record.PassedCap); without one it starts while the holders the cap counts leave a row free. It
 // gives no slot back: a holder is never judged here.
 func (a *Admission) capHold(entry record.LineEntry, held record.SlotHolders, facts record.LineFacts, gate passGate) record.SlotPassedReason {
+	if _, returns := facts.DeclaredWaitReturns[entry.Issue.Key]; returns && entry.Kind == record.LineWaitingOnIssue {
+		return ""
+	}
 	if a.cap <= 0 {
 		return record.PassedCap
 	}
@@ -5446,8 +5460,8 @@ func (a *operation) convergeEntries(ctx context.Context, tx pgx.Tx) error {
 // The outbox applies those fences when it runs a row, but a row waiting for a slot may never run,
 // and one that could never act would keep its issue in the waiting line for ever and take a slot from work
 // that could use it. Finishing the row deletes it, exactly as the outbox's own fence would. The
-// daemon's store reads the same task/run fence where a waiting start silences a backstop
-// (store.PodRecords.WaitsForItsSlot), since a row this repair will finish brings no worker back.
+// record reads the same task/run fence where a waiting start silences a backstop
+// (record.Store.WaitsForItsSlot), since a row this repair will finish brings no worker back.
 //
 // A tree that lingers is read by the absence of its root rather than by its root's deadline: a
 // lingering root is in phase done at a status that is not todo, which is exactly what the
@@ -5461,7 +5475,7 @@ func (a *operation) convergeEntries(ctx context.Context, tx pgx.Tx) error {
 // A row the fences keep is weighed once more, against the actual claim its payload starts
 // (record.OwedStart.Claim): a stop that outlived the row's own start ends the row too, since its
 // retry would otherwise start the stopped worker again when a slot came (stopOutlivedStart).
-// OwedStarts projects the shared task/run fence (pods.QueuedStartStandsSQL) and that claim from
+// OwedStarts projects the shared task/run fence (record.OwedStart.Stands) and that claim from
 // the same payload; one batched RoleClaims call reads those kept claims after the queued rows.
 //
 // It runs before the waiting line is judged, and so before the cap loop hands out any slot

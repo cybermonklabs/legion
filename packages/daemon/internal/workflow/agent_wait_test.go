@@ -942,7 +942,7 @@ func TestAReviewAppReviewDecidesNothingForAStepThatWaitsForItsAgent(t *testing.T
 	}{
 		{name: "a late review-App review of the round before", review: intake.PullRequestReview{Repo: "sjawhar/legion", Number: 44, ID: 1,
 			State: "changes_requested", CommitID: headOne, Author: testReviewApp,
-			Body: reviewBodyOfEntry("rename the widget", "ses-reviewer", headOne, 1), SubmittedAt: raised.Add(time.Minute)}},
+			Body: "rename the widget", Submitted: submittedAt(reviewClaim, headOne, 1), SubmittedAt: raised.Add(time.Minute)}},
 		{name: "a person's approval", review: intake.PullRequestReview{Repo: "sjawhar/legion", Number: 44, ID: 2, State: "approved",
 			CommitID: "head-c", Author: "a-writer", AuthorCanWrite: true, Body: "Approved on the owner's account.",
 			SubmittedAt: raised.Add(2 * time.Hour)}, decides: "approved"},

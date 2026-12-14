@@ -237,7 +237,7 @@ func TestALateReviewOlderThanTheNewestChangesNothing(t *testing.T) {
 	t.Parallel()
 	submitted := lateApplied
 	webhook := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 12, SubmittedAt: submitted, State: "approved",
-		CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("ship it", headOne)}
+		CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}
 	read := webhook
 	read.HeadSHA = ""
 	for _, tc := range []struct {
@@ -256,7 +256,7 @@ func TestALateReviewOlderThanTheNewestChangesNothing(t *testing.T) {
 				t.Fatalf("after the newest review the round's decision is %q, want approved", got.decision)
 			}
 			lateChangesNothing(t, pool, apply, "late-review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, SubmittedAt: submitted.Add(-time.Hour),
-				State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("rename the widget", headOne)})
+				State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "rename the widget", Submitted: reviewerSubmitted(headOne)})
 		})
 	}
 }

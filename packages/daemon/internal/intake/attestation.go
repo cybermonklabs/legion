@@ -52,14 +52,3 @@ func LateAttestationReport(stored *record.StoredPlan, task string, position int,
 		!row.Completed() && run.Entry.Task != "" && row.Decision != nil &&
 		row.Decision.State == "changes_requested" && row.Decision.Head == head && head != ""
 }
-
-// CorrectedAttestationReport supplies identities a completed read could not know were needed
-// until its rejection arrived. It may reuse that read's record, but not another entry or head.
-func CorrectedAttestationReport(stored *record.StoredPlan, task string, position int, row record.PhaseRow, fact HandoffComplete) bool {
-	if stored == nil || !stored.TaskAttestations || stored.Implements(task) || fact.Role != claim.RoleReviewer {
-		return false
-	}
-	return row.StepTask == task && row.StepPlace == position && len(stored.AttestedInputs(task, position)) > 1 && len(fact.FailedTasks) > 0 && row.Completed() &&
-		row.Decision != nil && row.Decision.State == "changes_requested" && row.Decision.Head == fact.Commit &&
-		row.HandoffCommit == fact.Commit && row.HandoffRecord == fact.HandoffRecord && row.HandoffVersion == fact.HandoffVersion
-}

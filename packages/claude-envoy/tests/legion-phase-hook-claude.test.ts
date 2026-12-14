@@ -151,9 +151,8 @@ function serveStandin(answer: (url: URL, body: Record<string, unknown>) => Respo
 // `packages/daemon/docker/claude-code/package-lock.json`
 // (`node_modules/@anthropic-ai/claude-code-linux-x64/claude`; the `node_modules/.bin/claude`
 // symlink is a `.exe` shim that does not exec on Linux). A run without one skips the whole file.
-// Unlike `packages/pi-legion/extensions/legion-phase-stall-omp.test.ts`, which also runs on
-// GitHub Actions because CI's pi-envoy job installs the Oh My Pi pin, nothing in CI installs the
-// Claude Code binary, so there is no host where a skip here would hide the only run of the check.
+// CI's claude-envoy job installs the pinned Claude Code (`.github/actions/install-claude-code`,
+// which exports LEGION_TEST_CLAUDE) and runs this file in its `bun_test_alone` target.
 //
 // What runs is real: a fresh `scripts/build.ts --out` build of this tree, whose generated `legion/`
 // plugin tree and built `dist/envoy-channel.js` (the pane's `legion` MCP server) are what main's
@@ -174,8 +173,8 @@ const claude = process.env["LEGION_TEST_CLAUDE"]
 const SESSION = "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
 
 /** The claim the stand-in daemon registers: the implementer of the issue the stand-in answers
- * owes `WORK` (`POST /legion/v1/claims/owed`), so the `Stop` earns its reminder, which names that
- * work. */
+ * owes `WORK` once the assignment is sent (`POST /legion/v1/claims/owed`), so the assignment's
+ * `Stop` earns its reminder, which names that work. */
 const ISSUE = "LEGION-208"
 const CLAIM_TOKEN = `legion-legion-${ISSUE.toLowerCase()}-implementer`
 const WORK = `the implementing phase of ${ISSUE}`
@@ -231,7 +230,6 @@ afterAll(async () => {
  * set here, each far longer than a case's run. */
 const QUIET_LIMITS: Record<string, string> = {
   LEGION_STALL_REMINDER_MS: "600000",
-  LEGION_STALL_WAITING_MS: "600000",
   LEGION_STALL_RESUME_MS: "600000",
   LEGION_STALL_ARCHITECT_AFTER: "9",
 }
@@ -330,7 +328,10 @@ interface WorkerRun {
  * `/rename`): Claude Code writes the session transcript only for a turn, and the transcript is
  * what the pane's claim boot waits for, so a worker's very first prompt always runs before any
  * claim exists. Every later prompt is sent once the daemon stand-in has been told the pane is
- * ready, as the daemon's own assignment is.
+ * ready, as the daemon's own assignment is. The stand-in daemon answers that the claim owes
+ * nothing until it sends the first of them, since no task of the claim has reached the session
+ * before it: so the seeding turn earns no reminder whether or not the claim boot has finished by
+ * the time its own hooks run.
  */
 async function runWorker(options: {
   readonly binary: string
@@ -369,6 +370,7 @@ async function runWorker(options: {
   const registered = await fixture("register.json")
   const ready = Promise.withResolvers<void>()
   let answered = 0
+  let assigned = false
   const { requests, base } = serveStandin((url, body) => {
     // The stand-in Anthropic API: one scripted reply per model request, the last of them ending
     // the run, so every case ends on its own.
@@ -400,7 +402,9 @@ async function runWorker(options: {
       ready.resolve()
       return new Response(null, { status: 204 })
     }
-    if (url.pathname === "/legion/v1/claims/owed") return Response.json({ owes: true, work: WORK })
+    if (url.pathname === "/legion/v1/claims/owed") {
+      return Response.json(assigned ? { owes: true, work: WORK } : { owes: false, work: "" })
+    }
     if (url.pathname === "/legion/v1/claims/activity") return new Response(null, { status: 204 })
     if (url.pathname.startsWith("/legion/")) {
       return Response.json({ error: `no stand-in route ${url.pathname}` }, { status: 404 })
@@ -546,6 +550,7 @@ async function runWorker(options: {
         continue
       }
       await ready.promise
+      assigned = true
       prompt(next)
     }
   }
@@ -607,11 +612,10 @@ test.skipIf(claude === undefined)(
       binary: claude,
       prompts: ["Seed the session.", `Implement ${ISSUE}.`],
       replies: [
-        // The seeding turn settles on a WAITING line, so it earns no reminder whether or not the
-        // claim boot has finished by the time its own hooks run: a settle with no claim yet
-        // answers `{}`, and one with a claim buys the quiet wait instead of a continuation. The
-        // assignment that follows puts the count back to 0, either way.
-        [{ type: "text", text: "WAITING on the daemon's assignment." }],
+        // The seeding turn earns no reminder whether or not the claim boot has finished by the
+        // time its own hooks run: a settle with no claim yet answers `{}`, and the stand-in daemon
+        // answers that the claim owes nothing until the assignment is sent (`runWorker`).
+        [{ type: "text", text: "Seeded." }],
         [{ type: "text", text: "I have started." }],
         [{ type: "text", text: "Still going." }],
       ],
@@ -682,7 +686,7 @@ test.skipIf(claude === undefined)(
       binary: claude,
       prompts: ["Seed the session.", `Implement ${ISSUE}.`],
       replies: [
-        [{ type: "text", text: "WAITING on the daemon's assignment." }],
+        [{ type: "text", text: "Seeded." }],
         [{ type: "text", text: "I have started." }],
         // The continuation the block bought: the worker works, which is what puts the reminder
         // count back to 0.
@@ -738,7 +742,7 @@ test.skipIf(claude === undefined)(
       // open until that third one has ended.
       runs: 3,
       replies: [
-        [{ type: "text", text: "WAITING on the daemon's assignment." }],
+        [{ type: "text", text: "Seeded." }],
         [
           {
             type: "tool_use",
@@ -747,7 +751,7 @@ test.skipIf(claude === undefined)(
           },
         ],
         [{ type: "text", text: "I started the build; I will be woken when it is done." }],
-        [{ type: "text", text: "WAITING on nothing more." }],
+        [{ type: "text", text: "The build is done." }],
       ],
     })
 
@@ -765,13 +769,13 @@ test.skipIf(claude === undefined)(
     expect(run.turns).toHaveLength(4)
     expect(userText(run.turns[3] as Request)).toContain("background-done")
     expect(run.events.filter((event) => event["subtype"] === "init")).toHaveLength(3)
-    // 4. The rhythm is still waiting underneath: the quiet is a wait the host's waiting delay
-    // ends, never a reminder forgotten.
+    // 4. The rhythm is still waiting underneath: the quiet is a wait the reminder's own interval
+    // ends (`LEGION_STALL_REMINDER_MS`), never a reminder forgotten.
     expect(run.record).toEqual({
       state: "waiting",
       count: 0,
       reported: false,
-      lastMessage: "WAITING on nothing more.",
+      lastMessage: "The build is done.",
     })
   },
   180_000,
@@ -800,7 +804,7 @@ test.skipIf(claude === undefined)(
         binary: claude,
         role,
         prompts: ["Seed the session."],
-        replies: [[{ type: "text", text: "WAITING on the daemon's assignment." }]],
+        replies: [[{ type: "text", text: "Seeded." }]],
       })
       const init = run.events.find((event) => event["subtype"] === "init")
       const first = run.turns[0]
@@ -899,7 +903,7 @@ test.skipIf(claude === undefined)(
         ],
         [{ type: "tool_use", name: "Skill", input: { skill: "superpowers:brainstorming" } }],
         [{ type: "tool_use", name: "Bash", input: { command: `${taskStart} plan.md 1` } }],
-        [{ type: "text", text: "WAITING on the daemon's assignment." }],
+        [{ type: "text", text: "Ran the task brief." }],
       ],
     })
 
@@ -940,7 +944,7 @@ test.skipIf(claude === undefined)(
               input: { skill: "compound-engineering:ce-dogfood" },
             },
           ],
-          [{ type: "text", text: "WAITING on the daemon's assignment." }],
+          [{ type: "text", text: "Done with the skill." }],
         ],
       })
       expect(run.turns, role).toHaveLength(2)

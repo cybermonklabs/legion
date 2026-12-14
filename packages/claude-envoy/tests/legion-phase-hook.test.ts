@@ -61,7 +61,6 @@ const owesNothing = () => Response.json({ owes: false, work: "" })
  */
 const QUICK_LIMITS: Record<string, string> = {
   LEGION_STALL_REMINDER_MS: "20",
-  LEGION_STALL_WAITING_MS: "80",
   LEGION_STALL_RESUME_MS: "20",
   LEGION_STALL_ARCHITECT_AFTER: "9",
 }
@@ -727,8 +726,10 @@ test("a session holding no claim reports nothing", async () => {
   }
 })
 
-test("a settle that says what it waits on buys the quiet wait, and is reminded once after it", async () => {
-  const { endpoint, record, inbox, close } = await harness({
+// No host reads a WAITING line any more: a worker that waits declares its wait with
+// `declare_wait`, and a reply's words buy nothing, so the run's first reminder blocks the Stop.
+test("a settle with a WAITING line buys no quiet wait: the run's first reminder blocks its Stop", async () => {
+  const { endpoint, record, close } = await harness({
     record: recorded("active", 0),
     claim: implementer,
   })
@@ -738,18 +739,8 @@ test("a settle that says what it waits on buys the quiet wait, and is reminded o
         event: "Stop",
         lastAssistantMessage: "WAITING on CI to go green on the branch.",
       }),
-    ).toEqual({})
-    const waiting = { reported: false, lastMessage: "WAITING on CI to go green on the branch." }
-    expect(await record()).toEqual({ state: "waiting", count: 0, ...waiting })
-    // Nothing is sent into the wait itself.
-    await Bun.sleep(30)
-    expect(inbox).toEqual([])
-    await waitFor(async () => inbox.length > 0, "the reminder the wait earned")
-    expect(inbox).toEqual([REMINDER])
-    expect(await record()).toEqual({ state: "active", count: 1, ...waiting })
-    // One reminder, not a second from the same wait.
-    await Bun.sleep(60)
-    expect(inbox).toEqual([REMINDER])
+    ).toEqual({ decision: "block", reason: REMINDER })
+    expect(await record()).toMatchObject({ state: "active", count: 1 })
   } finally {
     await close()
   }
@@ -1298,6 +1289,38 @@ test("a resumed session the daemon says owes work is reminded once its claim has
     await waitFor(async () => inbox.length > 0, "the resume reminder")
     expect(inbox).toEqual([REMINDER])
     expect(await record()).toEqual({ state: "active", count: 1, reported: false })
+  } finally {
+    await close()
+  }
+})
+
+// A resumed worker whose run holds a standing declared wait is woken by the daemon at the wait's
+// time. Its relaunched process holds no copy of that wait, so its boot arms the resume timer, and
+// that timer's read of what the claim owes names the wait: it sends nothing into the wait. The row
+// above is its control: the same timer with no standing wait reminds.
+test("a resumed session whose standing wait only the daemon names is sent nothing by its resume timer", async () => {
+  const { asked, inbox, boot, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    owed: () =>
+      Response.json({
+        owes: true,
+        work: WORK,
+        wait: {
+          id: "wait-208",
+          waitingOn: "CI on the pull request",
+          wakeAt: "2099-01-01T00:00:00Z",
+        },
+      }),
+  })
+  try {
+    boot()
+    await waitFor(async () => asked.length === 1, "the resume timer's read of what the claim owes")
+    // A case asserting that nothing happens has no condition to wait for: one of the file's
+    // fixed waits, twice the resume interval.
+    await Bun.sleep(40)
+    expect(inbox).toEqual([])
+    expect(asked).toHaveLength(1)
   } finally {
     await close()
   }

@@ -200,7 +200,7 @@ func TestStartsWaitingForPodNamesEachStartByTheClaimItsRowActsOn(t *testing.T) {
 		// act on the role's own claim, independently of that run.
 		open, err := records.OpenRuns(ctx, tx, []string{seeded.Key})
 		must(t, err)
-		current, found := RunOfRole(open, seeded.Key, claim.RoleImplementer)
+		current, found := runOfRole(open, seeded.Key, claim.RoleImplementer)
 		if !found {
 			t.Fatal("the seed holds no open implementer run")
 		}

@@ -46,7 +46,7 @@ const olderReleasesNewestMigration = 20261112180548
 
 // appliedWithTheFixture are the migrations above olderReleasesNewestMigration that preEntryStore
 // applies with the fixture's own rather than withholding them for the upgrade under test: the tree
-// is recorded through this release's PutIssue, so each migration that adds a column PutIssue
+// is recorded through this release's PutStanding, so each migration that adds a column PutStanding
 // writes must stand before the tree is seeded. Each adds a column of issues, which no statement of
 // the phase entry reads or writes, so it changes nothing the upgrade under test reads.
 // 20261112215432_delivery_resume adds the four answered-document columns
@@ -60,7 +60,7 @@ var appliedWithTheFixture = []int{20261112215432, 20261124060500, 20261125181828
 
 // upgradeProject is the Dispatch project of the tree the upgrade is read on, and upgradeRoot its
 // root. Each shape is a member of that one tree, standing in testing, so the role every shape is
-// read on is the tester (record.TodaysRole).
+// read on is the tester (recordtest.LineRole).
 const (
 	upgradeProject = "UPGRADE"
 	upgradeRoot    = "UPGRADE-800"
@@ -357,7 +357,7 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 	}
 
 	// The tree is written with that release's own columns as well: this release's issue writer
-	// (record.Store.PutIssue) names columns migrations above that release's newest add —
+	// (record.Store.PutStanding) names columns migrations above that release's newest add —
 	// issues.view_of (20261114064234), the held start of awaiting_children (20261114232555),
 	// issues.priority (20261124060500), and the close wait's columns and tree_generation
 	// (20261201223437_done_by_checks) — which the fixture withholds with the phase entry, so the
@@ -807,7 +807,7 @@ func upgradeCompletionAccepted(t *testing.T, st *store.Store, engine *workflow.E
 		Dispatch: handoffs, Log: quietLogger(),
 	}).Handler
 	body, err := json.Marshal(api.HandoffCompleteRequest{GrantID: grant.ID, Summary: "the tests pass", Verdict: "pass",
-		HandoffID: handoffs.write(issue.Key, "test", c.Session), HandoffVersion: 1})
+		Report: handoffs.report("test", c.Session)})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -8,11 +8,12 @@ import (
 )
 
 // mainEntriesBelowTheFloor are the ids of the merged entries that sort below the floor's entry,
-// reviewer-own-clone (20261130013039): the 24 entries main held below it at cef0916a. Every new
-// entry takes the UTC second its script ran (scripts/daemon-contract-entry.sh), so a new entry
-// sorts above every merged one. A change that raises the floor (version.go's rule) adds here each
-// merged entry that then sorts below the new floor's entry, since a merged entry is never renamed
-// (CONTRIBUTING.md).
+// one-call-completion (20261214075937): the 24 entries main held below reviewer-own-clone
+// (20261130013039) at cef0916a, the floor's entry before it, and the entries from that one up to
+// the one-call entry's base, b3440b88. Every new entry takes the UTC second its script ran
+// (scripts/daemon-contract-entry.sh), so a new entry sorts above every merged one. A change that
+// raises the floor (version.go's rule) adds here each merged entry that then sorts below the new
+// floor's entry, since a merged entry is never renamed (CONTRIBUTING.md).
 var mainEntriesBelowTheFloor = []int{
 	20261125161152, // gate-basis
 	20261125161436, // role-identities
@@ -38,6 +39,54 @@ var mainEntriesBelowTheFloor = []int{
 	20261129150644, // pod-held-by-pause-after-resume
 	20261129180443, // test-postgres-disk
 	20261129202346, // status-writes-name-their-reading
+	20261130013039, // reviewer-own-clone
+	20261130060630, // controller-notice-read
+	20261130065724, // architect-escalation
+	20261130090804, // stall-stopped
+	20261130093045, // owner-acts-task
+	20261130223940, // tmux-pane-environment
+	20261130235917, // verifying
+	20261201103851, // review-shared-workspace
+	20261201105125, // retro-beside-merge
+	20261201150105, // start-waits-for-pod
+	20261202015637, // task-branch-adoption
+	20261202110122, // agent-door-claim
+	20261202111020, // deployment-roles
+	20261202200044, // branch-refused
+	20261202213731, // decisions-step-gone
+	20261202220541, // slots-reading
+	20261203014205, // guard-agent-kills
+	20261203034101, // deployment-role-steps
+	20261203053525, // defect-calls
+	20261203053527, // defect-request-of-a-person
+	20261203092931, // start-wait-token
+	20261204042728, // delivery-rank
+	20261204065549, // task-join-failed
+	20261204104720, // claim-by-plan-task
+	20261204144550, // task-pull-request-base
+	20261204155717, // tasks
+	20261204221307, // pull-requests
+	20261204223640, // several-tasks
+	20261205030037, // gh-session-rest-budget
+	20261205113131, // operator-claims-page
+	20261205154217, // plan-roles
+	20261205161145, // production-checks
+	20261205194654, // role-profile
+	20261205222410, // repository-role
+	20261205232616, // launch-profile
+	20261206024004, // workspace-merged-heads
+	20261206033633, // working-holder-times
+	20261206051627, // launch-due-and-failure-hour
+	20261206215122, // task-attestations
+	20261207043452, // workspace-release-confirmation
+	20261207092854, // plan-stored-file
+	20261207105549, // completion-phase
+	20261207143754, // reviewer-no-auto-maintenance
+	20261208050656, // unread-merger-completion
+	20261209015059, // step-run-waits
+	20261209115026, // watched-workflows-alert-route
+	20261209150614, // retired-merger-retries
+	20261211120656, // retired-activity
 }
 
 // floorEntry is the id of the entry this build numbers DaemonAPIFloor(), the floor's entry.

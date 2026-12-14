@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -126,7 +127,7 @@ func (d *gatePublishDispatch) ProjectEvent(_ context.Context, project string, id
 func (d *gatePublishDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
-func (d *gatePublishDispatch) Handoff(context.Context, string) (dispatch.Handoff, error) {
+func (d *gatePublishDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	return dispatch.Handoff{}, nil
 }
 func (d *gatePublishDispatch) WebhookAppInstalled(context.Context, string) (bool, error) {
@@ -515,10 +516,11 @@ func TestClearedGenerationPublishesTheEmptySetPerIssue(t *testing.T) {
 		// The queued root never ran, so it is adoptable: its own tree, waiting in the line, with
 		// two members under it and gates on two of the three.
 		r.inTx(func(ctx context.Context, tx pgx.Tx) error {
-			return r.records.PutIssue(ctx, tx, record.Issue{Key: queued, Repo: "acme/widgets", DefaultBranch: "main",
+			return recordtest.WriteIssue(ctx, tx, r.records, record.Issue{Key: queued, Repo: "acme/widgets", DefaultBranch: "main",
 				GitHubRepo: "acme/widgets", Project: gatePublishProject, Title: queued, Tree: queued,
 				Parent: record.ParentOf(live), Phase: phase.Admitted, Generation: 1, Status: "todo",
 				DispatchStatus: "todo", Rank: "B", HandedOver: true, LastDispatchSeq: 2})
+
 		})
 		r.seedGates(queued, criteria, spec)
 		r.seedMember(member, queued, queued, phase.Done, "backlog", "C", 2)

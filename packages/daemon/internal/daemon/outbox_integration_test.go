@@ -303,7 +303,7 @@ func (d *blockingDispatch) ProjectEvent(_ context.Context, project string, id in
 func (d *blockingDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
-func (d *blockingDispatch) Handoff(context.Context, string) (dispatch.Handoff, error) {
+func (d *blockingDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	return dispatch.Handoff{}, nil
 }
 func (d *blockingDispatch) WebhookAppInstalled(context.Context, string) (bool, error) {
@@ -523,7 +523,7 @@ func (d *refusingDispatch) ProjectEvent(_ context.Context, project string, id in
 func (d *refusingDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
-func (d *refusingDispatch) Handoff(context.Context, string) (dispatch.Handoff, error) {
+func (d *refusingDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	return dispatch.Handoff{}, nil
 }
 func (d *refusingDispatch) WebhookAppInstalled(context.Context, string) (bool, error) {
@@ -614,7 +614,7 @@ func (d *boardDispatch) ProjectEvent(_ context.Context, project string, id int64
 func (d *boardDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
-func (d *boardDispatch) Handoff(context.Context, string) (dispatch.Handoff, error) {
+func (d *boardDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	return dispatch.Handoff{}, nil
 }
 func (d *boardDispatch) WebhookAppInstalled(context.Context, string) (bool, error) { return true, nil }

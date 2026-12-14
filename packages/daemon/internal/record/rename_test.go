@@ -18,7 +18,7 @@ func renameFixture(t *testing.T, ctx context.Context, tx pgx.Tx, key, project, r
 	records := NewStore()
 	issue := issueFixture(key)
 	issue.Project, issue.Tree, issue.Parent, issue.Repo, issue.GitHubRepo = project, key, nil, repo, repo
-	must(t, records.PutIssue(ctx, tx, issue))
+	must(t, writeIssue(ctx, tx, records, issue))
 	must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: key, Repo: prRepo, Number: number, Branch: branch, HeadSHA: "head",
 		State: PullRequestMerged}))
 	opened := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
@@ -129,7 +129,7 @@ func TestRenameIssueRepositoryWritesTheNewNameOnEveryColumnThatHoldsTheOld(t *te
 		}
 		left := renameLeft(t, ctx, tx, "LEGION", from)
 		if want := map[RenameTable]int{RenameTableIssues: 1, RenameTablePullRequests: 1, RenameTableClearedPullRequests: 1, RenameTableProductionChecks: 1,
-			RenameTableRepoNotes: 2, RenameTableMergeSnapshot: 2, RenameTablePullRequestLinks: 0, RenameTableOutbox: 0}; !reflect.DeepEqual(left, want) {
+			RenameTableRepoNotes: 2, RenameTableMergeSnapshot: 2, RenameTablePullRequestLinks: 0, RenameTableOutbox: 0, RenameTableReviewAssignments: 0}; !reflect.DeepEqual(left, want) {
 			t.Fatalf("rows on %s before the write = %v, want %v", from, left, want)
 		}
 	})
@@ -167,7 +167,7 @@ func TestRenameIssueRepositoryWritesTheNewNameOnEveryColumnThatHoldsTheOld(t *te
 			t.Fatalf("the merge snapshots and the merges the next changes follow = %q, want %q: each on %s, the numbers as they were", merges, want, to)
 		}
 		none := map[RenameTable]int{RenameTableIssues: 0, RenameTablePullRequests: 0, RenameTableClearedPullRequests: 0, RenameTableProductionChecks: 0,
-			RenameTableRepoNotes: 0, RenameTableMergeSnapshot: 0, RenameTablePullRequestLinks: 0, RenameTableOutbox: 0}
+			RenameTableRepoNotes: 0, RenameTableMergeSnapshot: 0, RenameTablePullRequestLinks: 0, RenameTableOutbox: 0, RenameTableReviewAssignments: 0}
 		if left := renameLeft(t, ctx, tx, "LEGION", from); !reflect.DeepEqual(left, none) {
 			t.Fatalf("rows on %s after the write = %v, want none", from, left)
 		}
@@ -188,7 +188,7 @@ func TestARenameMovesTheRepositoryOfEachCheckRowOfAnIssue(t *testing.T) {
 	at := time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC)
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, writeIssue(ctx, tx, records, issue))
 		for i := range 2 {
 			must(t, records.PutProductionCheck(ctx, tx, ProductionCheck{Issue: issue.Key, Project: issue.Project,
 				Tree: issue.Tree, Repo: from, Number: 11 + i, OpenedAt: at.Add(time.Duration(i) * time.Minute),
@@ -282,7 +282,7 @@ func TestARepositoryRenameDropsOnlyTheCollidingBranchsRow(t *testing.T) {
 			HeadSHA: "head-b", State: PullRequestOpen}))
 		holder := issueFixture("LEGION-2")
 		holder.Project, holder.Tree, holder.Parent, holder.Repo, holder.GitHubRepo = "LEGION", "LEGION-2", nil, to, to
-		must(t, records.PutIssue(ctx, tx, holder))
+		must(t, writeIssue(ctx, tx, records, holder))
 		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: "LEGION-2", Repo: to, Number: 8, Branch: "legion/LEGION-208.b",
 			HeadSHA: "head-holder", State: PullRequestOpen}))
 	})
@@ -352,7 +352,7 @@ func TestARenameKeepsTheDeletedIssuesMerge(t *testing.T) {
 			{"LEGION-3", from, "release/other", 9, PullRequestClosed},
 			{"LEGION-4", to, "release/other", 9, PullRequestOpen},
 		} {
-			must(t, records.PutIssue(ctx, tx, recorded(seed.key, seed.repo)))
+			must(t, writeIssue(ctx, tx, records, recorded(seed.key, seed.repo)))
 			pr := PullRequest{Issue: seed.key, Repo: seed.repo, Number: seed.number, Branch: seed.branch, Base: "main", HeadSHA: head,
 				HeadUpdatedAt: at, State: seed.state}
 			if seed.state == PullRequestMerged {
@@ -402,7 +402,7 @@ func TestARenameKeepsTheDeletedIssuesMerge(t *testing.T) {
 		name  string
 		write func(tx pgx.Tx, key string) error
 	}{
-		{"PutIssue", func(tx pgx.Tx, key string) error { return records.PutIssue(ctx, tx, recorded(key, to)) }},
+		{"PutIssue", func(tx pgx.Tx, key string) error { return writeIssue(ctx, tx, records, recorded(key, to)) }},
 		{"ClearGeneration", func(tx pgx.Tx, key string) error {
 			_, err := records.ClearGeneration(ctx, tx, issueFixture(key), forgetNothing)
 			return err
@@ -462,7 +462,7 @@ func TestRenameIssueRepositoryMergesAClearedPullRequestIntoTheRowTheNewNameHolds
 		inTx(t, st, func(tx pgx.Tx) {
 			issue := issueFixture(seed.key)
 			issue.Tree, issue.Parent, issue.Repo, issue.GitHubRepo = seed.key, nil, seed.repo, seed.repo
-			must(t, records.PutIssue(ctx, tx, issue))
+			must(t, writeIssue(ctx, tx, records, issue))
 			must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: seed.key, Repo: seed.repo, Number: 42, Branch: "legion/" + seed.key,
 				HeadSHA: "head", HeadUpdatedAt: seed.clock, State: PullRequestClosed}))
 			_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)

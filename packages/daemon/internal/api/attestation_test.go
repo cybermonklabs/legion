@@ -89,7 +89,7 @@ func attestationHandoffFixture(t *testing.T, role claim.Role, adjust func(*Optio
 	}
 	tester.worksTask(t, supervise.RequestDeliver{ID: "outbox:" + run.Kept.ID, Task: run.Entry.Task, Phase: at,
 		Generation: run.Ref.Generation(), Entry: run.Entry.Entry, Role: run.Role, PlanTask: run.Ref.Task().String()})
-	req := HandoffCompleteRequest{Summary: "A failed; B passed", Verdict: verdict, Commit: "joined-head", HandoffID: tester.writeHandoff(word, 1), HandoffVersion: 1}
+	req := HandoffCompleteRequest{Summary: "A failed; B passed", Verdict: verdict, Commit: "joined-head", Report: tester.report(word, 1)}
 	return h, facts, tester, req
 }
 

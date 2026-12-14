@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -102,7 +103,7 @@ func TestClaimOwedFollowsThePhaseAsTheWorkflowMovesTheIssue(t *testing.T) {
 	implementer.owes(t, "the implementing phase of LEGION-208")
 
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA,
-		HandoffID: implementer.writeHandoff("implement", 1), HandoffVersion: 1}))
+		Report: implementer.report("implement", 1)}))
 	assertIssuePhase(t, h, phase.Testing)
 	implementer.owesNothing(t)
 
@@ -111,7 +112,7 @@ func TestClaimOwedFollowsThePhaseAsTheWorkflowMovesTheIssue(t *testing.T) {
 	tester.owes(t, "the testing phase of LEGION-208")
 
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
-		HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}))
+		Report: tester.report("test", 1)}))
 	assertIssuePhase(t, h, phase.Reviewing)
 	tester.owesNothing(t)
 	implementer.owesNothing(t)
@@ -129,7 +130,7 @@ func TestClaimOwedFollowsThePhaseAsTheWorkflowMovesTheIssue(t *testing.T) {
 	// reviewing, the reviewer's phase: its row records the completion the workflow took, and that
 	// is what says the work is done.
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "reviewed",
-		HandoffID: reviewer.writeHandoff("review", 1), HandoffVersion: 1}))
+		Report: reviewer.report("review", 1)}))
 	assertIssuePhase(t, h, phase.Reviewing)
 	reviewer.owesNothing(t)
 }
@@ -451,7 +452,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		completion(t, h.complete(completionOf(t, reviewer, "review", headSHA, 1)))
 		reviewersOwnReview(t, h, engine, reviewer, time.Now().Add(time.Minute))
 		assertIssuePhase(t, h, phase.Implementing)
-		reviewer.writeHandoff("review", 2)
+		reviewer.report("review", 2)
 		reviewer.owesNothing(t)
 		refused(t, h.complete(completionOf(t, reviewer, "review", headSHA, 2)), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
 	})
@@ -467,7 +468,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 	})
 
 	// The workflow holds the issue on the fact that its tester's claim failed, and held is a phase
-	// no role works (record.TodaysRole names none). The claim asked with is that tester's: the
+	// no role works (record.Issue.RunWorkerAt names none). The claim asked with is that tester's: the
 	// harness applies the fact and does not fail the claim, so the answer is read through the
 	// record's hold alone (a failed claim is answered nothing before the record is read,
 	// TestClaimOwedIsNothingOnceTheDaemonHasFailedTheClaim).
@@ -648,7 +649,7 @@ func legacyMergeForwardAsked(t *testing.T, h *harness, in phase.Phase) {
 func completionOf(t *testing.T, c liveClaim, word, commit string, version int) HandoffCompleteRequest {
 	t.Helper()
 	request := HandoffCompleteRequest{GrantID: c.grant(t), Summary: word + " done", Commit: commit,
-		HandoffID: c.writeHandoff(word, version), HandoffVersion: version}
+		Report: c.report(word, version)}
 	if word == "test" {
 		request.Verdict = "pass"
 	}
@@ -716,14 +717,15 @@ func movesBack(t *testing.T, h *harness, c liveClaim, to phase.Phase) {
 }
 
 // reviewersOwnReview is reviewer's own review of #42 at headSHA asking for changes, submitted at
-// submitted through the review App, with the Legion footer the reviewer's template has it write:
-// its own session, the head it read and the entry of its round.
+// submitted through the review App, as the review submission route applies it: with the daemon's
+// record of it, naming the reviewer's claim and session, the head it was posted at and the entry
+// of its round.
 func reviewersOwnReview(t *testing.T, h *harness, engine *workflow.Engine, reviewer liveClaim, submitted time.Time) {
 	t.Helper()
-	footer := fmt.Sprintf(`<!-- legion: {"session":%q,"phase":"review","head":%q,"entry":"%d"} -->`,
-		reviewer.session, headSHA, roleEntry(t, h, "LEGION-208", claim.RoleReviewer))
 	applyEntryFact(t, h, engine, "review-changes-requested", intake.PullRequestReview{Repo: "acme/widgets", Number: 42, ID: 1, SubmittedAt: submitted,
-		State: "changes_requested", CommitID: headSHA, HeadSHA: headSHA, Author: owedReviewApp, Body: "The empty list is not covered.\n\n" + footer})
+		State: "changes_requested", CommitID: headSHA, HeadSHA: headSHA, Author: owedReviewApp, Body: "The empty list is not covered.",
+		Submitted: &record.SubmittedReview{Issue: "LEGION-208", Repo: "acme/widgets", Number: 42, Head: headSHA, Event: record.ReviewRequestChanges,
+			Claim: reviewer.token, Session: reviewer.session, Entry: roleEntry(t, h, "LEGION-208", claim.RoleReviewer), ReviewID: 1, SubmittedAt: submitted}})
 }
 
 // mergeForwardAsked has the workflow confirm that #42's head conflicts with main, as the daemon
@@ -753,7 +755,7 @@ func mergeForwardAsked(t *testing.T, h *harness, engine *workflow.Engine, in pha
 	if !queuedMergeForward(t, h, asker, record.MergeForwardAsk) {
 		t.Fatalf("the %s was not asked to merge main forward", asker)
 	}
-	worker := record.TodaysRole(in)
+	worker := recordtest.LineRole(in)
 	if held, want := queuedMergeForward(t, h, worker, record.MergeForwardHold),
 		in != phase.Implementing && worker != asker && record.MergeForwardReaches(record.MergeForwardHold, worker); held != want {
 		t.Fatalf("the %s of %s was held = %t, want %t", worker, in, held, want)
@@ -1241,7 +1243,7 @@ func TestClaimOwedIsThePhaseOfTheClaimThatWorksTheStepAlone(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				if run, found := record.RunOfRole(runs, key, claim.RoleTester); found {
+				if run, found := recordtest.RunOfRole(runs, key, claim.RoleTester); found {
 					if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 						return err
 					}

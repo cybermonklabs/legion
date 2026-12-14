@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -170,7 +171,7 @@ func (r *newsPathRig) member(m pathMember, i int) {
 			MergeState: record.MergeStateClean, Failing: []string{}}); err != nil {
 			return err
 		}
-		role := record.TodaysRole(m.at)
+		role := recordtest.LineRole(m.at)
 		if role == "" || role == claim.RoleArchitect {
 			return nil
 		}
@@ -260,7 +261,7 @@ func (r *newsPathRig) dispatchEvent(kind intake.DispatchArtifactKind, version in
 func (r *newsPathRig) complete(key string) {
 	r.t.Helper()
 	issue := readIssue(r.t, r.pool, key)
-	role := record.TodaysRole(issue.Phase)
+	role := recordtest.LineRole(issue.Phase)
 	word, _, _ := phase.Handoff(issue.Phase)
 	fact := intake.HandoffComplete{Generation: issue.Generation, Issue: key, Role: role, Claim: mustClaimToken(r.t, key, role), Summary: "done",
 		Commit: pathHead(key), HandoffRecord: fmt.Sprintf("%s-%d", word, issue.Generation), HandoffVersion: 1}
@@ -290,7 +291,7 @@ func (r *newsPathRig) completeThroughTheRoute(machine *supervise.Machine, verdic
 		r.t.Fatalf("mint the grant %s completes with: %v", held.Token, err)
 	}
 	body, err := json.Marshal(api.HandoffCompleteRequest{GrantID: grant.ID, Summary: "the work is done", Verdict: verdict,
-		HandoffID: handoffs.write(held.Issue, word, held.Session), HandoffVersion: 1})
+		Report: handoffs.report(word, held.Session)})
 	if err != nil {
 		r.t.Fatal(err)
 	}

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -77,7 +78,7 @@ func TestTheTmuxRuntimesListOfLaunchSpecNamesIsWhatTheBuildersCarry(t *testing.T
 		},
 		hostWorkspaces:  true,
 		ensureWorkspace: func(context.Context, string, ghrepo.Repository, string) error { return nil },
-		reviewCommits: func(context.Context, string, claim.Token) (string, string, error) {
+		reviewCommits: func(context.Context, string, claim.Token, time.Time) (string, string, error) {
 			return strings.Repeat("a", 40), strings.Repeat("b", 40), nil
 		},
 		prepareReview: func(context.Context, string, ghrepo.Repository, string, string, string) error { return nil },

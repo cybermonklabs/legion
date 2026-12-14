@@ -46,7 +46,7 @@ func TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases(t *testing.T) {
 	// The implementer's round ends and the issue enters testing: the tester's first entry.
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA,
-		HandoffID: implementer.writeHandoff("implement", 1), HandoffVersion: 1}))
+		Report: implementer.report("implement", 1)}))
 	assertIssuePhase(t, h, phase.Testing)
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 	firstTesting := takeStart(t, h, tester.token, "LEGION-208", claim.RoleTester)
@@ -71,7 +71,7 @@ func TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases(t *testing.T) {
 	// entry, which its first task's turn knows nothing of.
 	takeStart(t, h, implementer.token, "LEGION-208", claim.RoleImplementer)
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "covered the empty list", Commit: headSHA,
-		HandoffID: implementer.writeHandoff("implement", 2), HandoffVersion: 2}))
+		Report: implementer.report("implement", 2)}))
 	assertIssuePhase(t, h, phase.Testing)
 	_, secondStart := queuedStart(t, h, "LEGION-208", claim.RoleTester)
 	if secondStart.Entry != firstTesting+1 {
@@ -84,10 +84,10 @@ func TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases(t *testing.T) {
 
 	// The old turn reports its completion. Refused, with nothing recorded, and the call made again
 	// naming the same record is refused the same way rather than answered ALREADY_RECORDED.
-	firstRecord := tester.writeHandoff("test", 1)
+	firstRecord := tester.report("test", 1)
 	complete := func() string {
 		t.Helper()
-		recorder := h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", HandoffID: firstRecord, HandoffVersion: 1})
+		recorder := h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Report: firstRecord})
 		return refused(t, recorder, http.StatusConflict, "HANDOFF_STALE_ENTRY")
 	}
 	before := recordedCompletions(t, h, claim.RoleTester)
@@ -139,7 +139,7 @@ func TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases(t *testing.T) {
 		t.Fatalf("the tester took entry %d, want the start's %d", second, secondStart.Entry)
 	}
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass on the fix", Verdict: "pass",
-		HandoffID: tester.writeHandoff("test", 2), HandoffVersion: 2}))
+		Report: tester.report("test", 2)}))
 	assertIssuePhase(t, h, phase.Reviewing)
 	testers := 0
 	for _, fact := range facts.recorded() {
@@ -180,7 +180,7 @@ func TestACompletionIsRefusedWhileTheNextEntrysTaskWaitsUnconfirmed(t *testing.T
 	}
 
 	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
-		HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}), http.StatusConflict, "HANDOFF_STALE_ENTRY")
+		Report: tester.report("test", 1)}), http.StatusConflict, "HANDOFF_STALE_ENTRY")
 	for _, want := range []string{
 		"LEGION-208 handed the tester phase testing again: this completion is of entry 1, which is 1 behind the entry 2 the phase is on",
 		"nothing was recorded",
@@ -196,6 +196,34 @@ func TestACompletionIsRefusedWhileTheNextEntrysTaskWaitsUnconfirmed(t *testing.T
 	}
 	if recorded := facts.recorded(); len(recorded) != 0 {
 		t.Fatalf("the refused completion reached the workflow as %+v, want no fact", recorded)
+	}
+}
+
+// A stale-entry refusal queues the task of the entry the phase is on to the claim in the same
+// request, so the worker it tells to end its turn waits on no sweep: here the tester's row was
+// raised to entry 2 and nothing queued that entry's task, and the refusal of the completion of
+// entry 1 leaves a start of entry 2 queued for the tester.
+func TestAStaleEntryRefusalQueuesTheTaskOfTheEntryThePhaseIsOn(t *testing.T) {
+	h, _, _ := newEntryHarness(t)
+	seedIssueAt(t, h, "LEGION-208", phase.Testing)
+	seedPullRequest(t, h, "LEGION-208", headSHA)
+	seedEntry(t, h, "LEGION-208", claim.RoleTester, 1)
+	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
+	takeTask(t, h, tester.token, "outbox:77", "test LEGION-208", 1, 1)
+	seedEntry(t, h, "LEGION-208", claim.RoleTester, 2)
+	var queued int
+	if err := h.store.Pool().QueryRow(context.Background(), `select count(*) from outbox
+		where kind = 'supervise' and issue = 'LEGION-208' and payload->>'op' = 'start' and payload->>'role' = 'tester'`).Scan(&queued); err != nil || queued != 0 {
+		t.Fatalf("the tester has %d starts queued (%v) before the completion, want none", queued, err)
+	}
+
+	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Commit: pushedSHA}),
+		http.StatusConflict, "HANDOFF_STALE_ENTRY")
+	if !strings.HasSuffix(message, ". "+intake.StaleEntryInstruction) {
+		t.Fatalf("the refusal is %q, want it to end with %q", message, intake.StaleEntryInstruction)
+	}
+	if _, start := queuedStart(t, h, "LEGION-208", claim.RoleTester); start.Entry != 2 || start.Task != "work this phase entry" {
+		t.Fatalf("the tester's queued start is %+v, want the task of entry 2", start)
 	}
 }
 
@@ -269,7 +297,7 @@ func TestACompletionIsHeldToItsEntryOnlyWhenBothSidesNameOne(t *testing.T) {
 				takeTask(t, h, tester.token, "outbox:77", "test it again", tc.serving, 1)
 			}
 			recorder := h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
-				HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1})
+				Report: tester.report("test", 1)})
 			if tc.refused {
 				message := refused(t, recorder, http.StatusConflict, "HANDOFF_STALE_ENTRY")
 				for _, want := range tc.says {
@@ -313,7 +341,7 @@ func TestAHeldPhasesRetryKeepsTheEntryItsWorkerStillServes(t *testing.T) {
 	// The implementer's round ends and the tester takes the task of the testing phase's entry.
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA,
-		HandoffID: implementer.writeHandoff("implement", 1), HandoffVersion: 1}))
+		Report: implementer.report("implement", 1)}))
 	assertIssuePhase(t, h, phase.Testing)
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 	testing := takeStart(t, h, tester.token, "LEGION-208", claim.RoleTester)
@@ -340,7 +368,7 @@ func TestAHeldPhasesRetryKeepsTheEntryItsWorkerStillServes(t *testing.T) {
 	// The relaunched worker finishes the task it held, and its completion is applied: the issue
 	// moves on to reviewing, and the workflow saw exactly that one tester completion.
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
-		HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}))
+		Report: tester.report("test", 1)}))
 	assertIssuePhase(t, h, phase.Reviewing)
 	testers := 0
 	for _, fact := range facts.recorded() {
@@ -376,7 +404,7 @@ func TestABehindCompletionAtTheRecordedHeadIsTaken(t *testing.T) {
 	}
 
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
-		Commit: headSHA, HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}))
+		Commit: headSHA, Report: tester.report("test", 1)}))
 
 	assertIssuePhase(t, h, phase.Reviewing)
 	testers := 0
@@ -417,7 +445,7 @@ func TestABehindCompletionWhoseEntryAMoveBackRaisedIsRefused(t *testing.T) {
 	takeTask(t, h, tester.token, "outbox:77", "test LEGION-208", 1, 1)
 
 	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
-		Commit: headSHA, HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}), http.StatusConflict, "HANDOFF_STALE_ENTRY")
+		Commit: headSHA, Report: tester.report("test", 1)}), http.StatusConflict, "HANDOFF_STALE_ENTRY")
 	for _, want := range []string{
 		"LEGION-208 handed the tester phase testing again: this completion is of entry 1, which is 1 behind the entry 2 the phase is on",
 		"this completion is at commit " + headSHA + " while the pull request the record holds is at head " + headSHA,
@@ -468,7 +496,7 @@ func TestABehindCompletionAwayFromTheRecordedHeadIsRefused(t *testing.T) {
 			takeTask(t, h, tester.token, "outbox:77", "test LEGION-208", 1, 1)
 
 			message := refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
-				Commit: tc.commit, HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}), http.StatusConflict, "HANDOFF_STALE_ENTRY")
+				Commit: tc.commit, Report: tester.report("test", 1)}), http.StatusConflict, "HANDOFF_STALE_ENTRY")
 			for _, want := range []string{
 				"LEGION-208 handed the tester phase testing again: this completion is of entry 1, which is 1 behind the entry 2 the phase is on",
 				tc.says,
@@ -488,13 +516,12 @@ func TestABehindCompletionAwayFromTheRecordedHeadIsRefused(t *testing.T) {
 	}
 }
 
-// Retro and merging end with no handoff record, so a completion of theirs reports a
-// commit and nothing that says which entry's work it is: the record that would have named the
-// phase, and that HANDOFF_RECORD_MISMATCH and HANDOFF_NOT_NEW hold a completion to, was never
-// written. Each is refused behind its entry however its commit reads — here at the very head the
-// record holds, which is what takes a tester's — and the refusal says that missing record is what
-// decided it and names no head: at this head, naming the two would answer the worker with the one
-// reading under which a behind completion is taken.
+// Retro and merging end with no handoff record, so a completion of theirs reports a commit and
+// nothing that says which entry's work it is: no report of the phase was written as a record that
+// would have named it. Each is refused behind its entry however its commit reads — here at the
+// very head the record holds, which is what takes a tester's — and the refusal says that missing
+// record is what decided it and names no head: at this head, naming the two would answer the
+// worker with the one reading under which a behind completion is taken.
 func TestABehindCompletionOfAPhaseWithNoRecordIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -545,7 +572,7 @@ func TestTheCurrentEntrysTaskIsDroppedAfterAnAcceptedBehindCompletion(t *testing
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 	takeTask(t, h, tester.token, "outbox:77", "test LEGION-208", 1, 1)
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
-		Commit: headSHA, HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}))
+		Commit: headSHA, Report: tester.report("test", 1)}))
 	assertIssuePhase(t, h, phase.Reviewing)
 
 	// The second testing entry's task reaches the claim, queued for the phase the completion has
@@ -588,7 +615,7 @@ func TestARepeatOfAnAcceptedBehindCompletionIsAnsweredAsARepeat(t *testing.T) {
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 	takeTask(t, h, tester.token, "outbox:77", "test LEGION-208", 1, 1)
 	request := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
-		Commit: headSHA, HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}
+		Commit: headSHA, Report: tester.report("test", 1)}
 	completion(t, h.complete(request))
 	assertIssuePhase(t, h, phase.Reviewing)
 
@@ -623,11 +650,11 @@ func TestAFurtherCompletionAfterATakenBehindCompletionIsAnsweredAsNoLongerTheRol
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 	takeTask(t, h, tester.token, "outbox:77", "test LEGION-208", 1, 1)
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
-		Commit: headSHA, HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}))
+		Commit: headSHA, Report: tester.report("test", 1)}))
 	assertIssuePhase(t, h, phase.Reviewing)
 
 	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass, record corrected", Verdict: "pass",
-		Commit: headSHA, HandoffID: tester.writeHandoff("test", 2), HandoffVersion: 2}), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
+		Commit: headSHA, Report: tester.report("test", 2)}), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
 	if strings.Contains(message, "owed to this claim") {
 		t.Fatalf("the refusal = %q, want no task named as owed: the issue has left testing and the tester's answer stands", message)
 	}
@@ -901,7 +928,7 @@ func TestACompletionCarriesTheEntryItsClaimServes(t *testing.T) {
 			takeTask(t, h, tester.token, "outbox:77", "test LEGION-208", 1, 1)
 
 			completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
-				Commit: headSHA, HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}))
+				Commit: headSHA, Report: tester.report("test", 1)}))
 
 			var entries []int64
 			for _, fact := range facts.recorded() {

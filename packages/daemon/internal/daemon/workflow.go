@@ -385,17 +385,6 @@ type workflowRuntime struct {
 	permissions   map[permissionKey]time.Time
 	permissionTTL time.Duration
 	limitedUntil  time.Time
-	// refusedReviews is every review, by GitHub's review id, whose author a read of a pull
-	// request's reviews found the workflow does not let decide (reviewToApply), so this process
-	// judges each such review once, as a webhook's review is judged once when it is delivered: an
-	// account given write access later never turns a review the read refused into a decision. It is
-	// held in memory only, so a restart's first read judges again with the permission GitHub gives
-	// then.
-	//
-	// readMemoMu guards it: the per-issue read (readIssuePullRequest) judges reviews on a
-	// goroutine of its own (reviewRefused).
-	readMemoMu     sync.Mutex
-	refusedReviews map[int64]bool
 	// failed carries the first supervision terminal fact that could not be applied. serve stops
 	// the daemon with it: the claim's terminal state is durable, so the next boot's replay applies
 	// the fact the failed callback lost.
@@ -713,11 +702,11 @@ func (s *startWaits) register(begin, until time.Time) (time.Time, time.Duration)
 // token_command, which may wait on a person's approval of a grant.
 //
 // It returns the review App's login, which the engine reads every push and review against
-// (workflow's byReviewApp): a review by that login decides a round only when its Legion footer
-// names the session the reviewer's claim records (byReviewer) and the pull request's current head
-// (RefusesRound), a push by it is recorded as the review App's, and the daemon reads such a
-// review's whole body and never asks GitHub for its author's write access (reviewBody,
-// reviewerCanWrite). Two Apps keep a review from coming from the account that wrote the change
+// (workflow's byReviewApp): a review by that login decides a round only when the daemon's record
+// of submitting it names the reviewer's claim (byReviewer, record.SubmittedReview) and the pull
+// request's current head (RefusesRound), a push by it is recorded as the review App's, and the
+// daemon never asks GitHub for such a review's author's write access (reviewerCanWrite). Two Apps
+// keep a review from coming from the account that wrote the change
 // (config.GitHubApps), so one login for both roles is refused, unless the file sets
 // github_apps.one_app_for_both_roles (oneAppForBothRoles). That is a test deployment's setting,
 // for the Claude Code test deployment in a Legion pod whose secrets broker serves no review App:
@@ -1826,7 +1815,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		WatchedWorkflows: cfg.Projects[cfg.Project].WatchedWorkflows, Alerts: w.alerts,
 		WatchedRunReplaced: w.watchedRunReplaced, AckWait: cfg.WorkerRPCTimeout,
 		NakDelay: time.Second, Logger: w.log,
-		ReviewPermission: w.reviewerCanWrite, ReviewBody: w.reviewBody,
+		ReviewPermission:  w.reviewerCanWrite,
 		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
 		WakeOutbox: w.wakeOutbox,
 		RankWatch:  w.admission.RankWatch,
@@ -1876,9 +1865,12 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 // settle), so without it the operator's resume would send the run that is over's task into the
 // new run, ahead of the new run's own. A task of no run (generation 0) is read at the issue's run.
 // A task that carries a phase entry (Delivery.Entry) is held to it as well: one of an entry below
-// the one its role stands on now (roleEntryTx, the entry of the run that raised the role's highest
-// entry, as the outbox's start fence reads it) is work a later entry has superseded, so it is
-// dropped, which closes the window between the outbox's start fence and the delivery.
+// the one its claim's run stands on now (record.Store.RunOfClaim, the run the claim runs or last ran
+// at the task's generation, as the outbox's start fence reads it, startEntry) is work a later entry
+// has superseded, so it is dropped, which closes the window between the outbox's start fence and
+// the delivery. Such a task, and one that names a plan task (Delivery.PlanTask), is dropped too
+// where the claim ran no run at that generation, or that run is of another task or role than the
+// task names.
 //
 // A delivery of no phase holds here. Only the workflow names one, so an operator's delivery made
 // by hand through the API is not dropped for the step its issue stands at: the operator asked for
@@ -1916,12 +1908,13 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 		if stands, err = stepStandsIn(ctx, tx, w.records, c.Issue, generation, c.Token, d.Phase); err != nil || !stands {
 			return err
 		}
-		// A task of an entry its role has left is dropped rather than sent, the rule the outbox's
-		// start fence judges a start of that entry by (entryHolds), under the same guard the fence
-		// reads it at (the outbox's start): only a task that carries an entry and names a phase is
-		// held to it, against the entry the role stands on now, read as the fence reads it
-		// (roleEntryTx). It closes the window between that fence's read and the delivery: a move
-		// that raises the entry between them leaves the task dropped.
+		// A task of an entry its claim's run has left is dropped rather than sent, the rule the
+		// outbox's start fence judges a start of that entry by (entryHolds), under the same guard the
+		// fence reads it at (the outbox's start): only a task that carries an entry or a plan task and
+		// names a phase is held to it, against the run the claim runs or last ran at the generation,
+		// read as the fence reads it (startEntry, record.Store.RunOfClaim). It closes the window
+		// between that fence's read and the delivery: a move that raises the entry between them
+		// leaves the task dropped.
 		if (d.Entry > 0 || d.PlanTask != "") && d.Phase != "" {
 			run, found, err := w.records.RunOfClaim(ctx, tx, c.Issue, generation, c.Token)
 			if err != nil {

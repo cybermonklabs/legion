@@ -47,16 +47,15 @@ const (
 )
 
 // boundedReadsPerFact is the most bounded reads one fact's handling makes, each of them bounded
-// at AckWait. A review makes three — whether its pull request is recorded (recordedPullRequest),
-// its truncated body (resolveReviewBody) and its author's repository permission
-// (resolveReviewPermission) — and handleMessage makes them one after another, so they add up
-// rather than overlap. A Dispatch fact makes at most two windows: its read-back from Dispatch
-// (readDispatchFact, ConsumerSpec.ReadDispatchEvent or ReadDispatchProjectEvent), then its preparation
-// (prepareRepository or prepareArtifact), if needed. Rank cues need no preparation.
-// Every other fact makes one read or none. The operator's sentence for the limit names the review's three reads
-// (daemon.IntakeHandlerLimitLine), written by hand there, so a read added here has to be named
-// there by hand too.
-const boundedReadsPerFact = 3
+// at AckWait. A review makes two — whether its pull request is recorded (recordedPullRequest)
+// and its author's repository permission (resolveReviewPermission) — and handleMessage makes them
+// one after another, so they add up rather than overlap. A Dispatch fact makes at most two
+// windows too: its read-back from Dispatch (readDispatchFact, ConsumerSpec.ReadDispatchEvent or
+// ReadDispatchProjectEvent), then its preparation (prepareRepository or prepareArtifact), if
+// needed. Rank cues need no preparation. Every other fact makes one read or none. The operator's
+// sentence for the limit names the review's two reads (daemon.IntakeHandlerLimitLine), written by
+// hand there, so a read added here has to be named there by hand too.
+const boundedReadsPerFact = 2
 
 // HandlerLimitCeiling is the derived limit above which a wedged handler's message no longer
 // returns to the stream within one operator's look, which is what the limit is for. Nothing
@@ -78,17 +77,17 @@ const WindowsPerLimit = boundedReadsPerFact + 1
 // lifted the limit above that floor. boundedReadsPerFact of those windows are the bounded reads
 // one fact may make, each of which handleMessage bounds at ackWait; the one window more is for
 // what nothing bounds, ApplyFact's wait on the one advisory lock plus the transaction itself.
-// So the bounded reads never take more than three quarters of the limit.
+// So the bounded reads never take more than two thirds of the limit.
 //
 // That one window of headroom is a judgement, and what it is a judgement about is the lock wait:
 // ApplyFact's wait on pg_advisory_xact_lock(hashtext('legion.apply_fact')) cannot be derived from
 // the window at all, because Run works three durable consumers at once and the daemon's own
 // lifecycle writes take the same lock, so what a fact waits for is what else is applying, not how
-// long a read is given. The limit therefore states a share — a quarter of it left for the
+// long a read is given. The limit therefore states a share — a third of it left for the
 // unbounded part — instead of a duration.
 //
-// The floor is there so that every window at or below 2m30s keeps the ten minutes this daemon has
-// always had, which leaves every existing caller and the default configuration unchanged. An
+// The floor is there so that every window at or below 3m20s keeps the ten minutes this daemon has
+// always had, which leaves the default configuration unchanged. An
 // ackWait of zero or less, which normalizedSpec has defaulted away before it asks, derives a
 // bound at or below zero and so yields the floor too.
 func HandlerLimitFor(ackWait time.Duration) (limit time.Duration, derived bool) {
@@ -231,16 +230,6 @@ type ConsumerSpec struct {
 	// with a permission nobody read. No resolver (a test, or a daemon without one) leaves every
 	// review's AuthorCanWrite false, so only the review App's own reviews decide.
 	ReviewPermission func(ctx context.Context, review PullRequestReview) (bool, error)
-	// ReviewBody restores a review-App review's full body from GitHub when Envoy's normalizer
-	// capped it (PullRequestReview.BodyTruncated), since the capped body can cut the trailing
-	// Legion footer the workflow reads to tell the reviewer's review from any other review-App
-	// session's (PullRequestReview.LegionSession). It is read here, before the fact is applied,
-	// within AckWait, the same bound on the one read rather than on the delivery (ReviewPermission),
-	// and only for a review the review App submitted, with an id and a truncated body
-	// (resolveReviewBody); a failed read is returned, and the message is retried the same way a
-	// failed ReviewPermission read is. No resolver (a test, or a daemon without one) leaves every
-	// truncated review's body capped.
-	ReviewBody func(ctx context.Context, review PullRequestReview) (string, error)
 	// PrepareRepository readies what the workflow reads in memory of the repository a Dispatch
 	// issue event resolves to (DispatchIssue.ResolvedRepo), before the fact is applied, within
 	// AckWait, which bounds this one preparation rather than the delivery (ReviewPermission), and
@@ -271,7 +260,7 @@ type ConsumerSpec struct {
 	// takes the place of the delivered one, and a fact of an event Dispatch does not store applies
 	// nothing (readDispatchFact). The read is made within AckWait, before any preparation
 	// (PrepareRepository or PrepareArtifact). With a preparation, handling makes two bounded
-	// windows, one fewer than a review (boundedReadsPerFact). A foreign rank cue needs only the
+	// windows, as a review does (boundedReadsPerFact). A foreign rank cue needs only the
 	// read-back. A read that fails is retried after the nak delay (nakDelay) and given
 	// up at the bound, as a failed preparation is. OpenConsumers refuses a spec with none: a
 	// consumer that applied the envelope unread would apply what no Dispatch stores, and one that
@@ -1485,11 +1474,7 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 		return nakOutcome("prepare the review's issue", "nak the review's issue preparation", err)
 	}
 	decoded.Fact = prepared
-	withBody, err := resolveReviewBody(work, spec, decoded.Fact)
-	if err != nil {
-		return nakOutcome("restore the review's truncated body", "nak the review body restore", err)
-	}
-	fact, err := resolveReviewPermission(work, spec, withBody)
+	fact, err := resolveReviewPermission(work, spec, decoded.Fact)
 	if err != nil {
 		return nakOutcome("read the reviewer's repository permission", "nak the reviewer's permission read", err)
 	}
@@ -1715,8 +1700,8 @@ func consumerOf(metadata *jetstream.MsgMetadata) string {
 // names it (ghrepo.Under, ConsumerSpec.Renames), as the workflow reads the row: a pull request
 // already open when its repository was transferred is recorded under the name it moved from,
 // while the fact names the one it moved to. It is one read-only transaction per name within the
-// one AckWait, made before the review's GitHub reads (resolveReviewBody,
-// resolveReviewPermission): the workflow applies either fact only to a recorded pull request, so
+// one AckWait, made before the review's GitHub read (resolveReviewPermission): the workflow
+// applies either fact only to a recorded pull request, so
 // one of any other pull request is acknowledged with no transaction under the fact lock
 // (ApplyFact) and no GitHub read, whatever the number of other pull requests a repository the
 // daemon hears reviews and checks. A pull request recorded after this read, by a later opened,
@@ -1797,30 +1782,6 @@ func ResolveAuthorCanWrite(ctx context.Context, review PullRequestReview, permis
 		return review, err
 	}
 	review.AuthorCanWrite = canWrite
-	return review, nil
-}
-
-// resolveReviewBody restores a truncated review-App review's body from GitHub
-// (ConsumerSpec.ReviewBody), before the fact enters its transaction and before
-// resolveReviewPermission reads its author's permission, since a restored body carries the Legion
-// footer the workflow needs. Only a review the normalizer capped (BodyTruncated), with an id to
-// look it up by and an author, is read: one with no id (a listener that predates it) keeps its
-// capped body and BodyTruncated true, so the workflow sets it aside as footer-less rather than
-// guessing at a footer it cannot restore. Every other fact, and a review the normalizer did not
-// cap, passes through untouched.
-func resolveReviewBody(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact, error) {
-	review, ok := fact.(PullRequestReview)
-	if !ok || spec.ReviewBody == nil || !review.BodyTruncated || review.ID == 0 || review.Author == "" {
-		return fact, nil
-	}
-	read, cancel := context.WithTimeout(ctx, spec.AckWait)
-	defer cancel()
-	body, err := spec.ReviewBody(read, review)
-	if err != nil {
-		return nil, err
-	}
-	review.Body = body
-	review.BodyTruncated = false
 	return review, nil
 }
 

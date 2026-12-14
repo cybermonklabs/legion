@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -1068,7 +1069,7 @@ func statusRefusalTold(r *outbox, row record.OutboxRow, payload record.StatusWri
 // again then rather than climbing its backoff for days. A named moment already past is the backoff's.
 func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) error {
 	now := r.now().UTC()
-	delay := record.RetryBackoff(row.Attempts)
+	delay := fault.Backoff(row.Attempts)
 	if after, _ := githubrest.RetryAfter(cause); after > delay {
 		delay = after
 	}
@@ -3442,9 +3443,9 @@ func (r *outbox) workerToken(ctx context.Context, issue string, role claim.Role)
 
 // roleWorkerTx is the claim of the agent that works role's step of issue now, in project (a
 // project token, claim.ProjectToken), read in tx from the issue's open runs
-// (record.Store.OpenRuns) by workflow.RoleWorker's rule, for the daemon's readers that hold an
-// issue's key and no read of its runs: the merge queue's message (workerToken) and the bound of a
-// look after a pause (lookBoundAfterPause).
+// (record.Store.OpenRuns) by workflow.RoleWorker's rule, which refuses a role whose open runs name
+// two claims, for the daemon's reader that holds an issue's key and no read of its runs: the merge
+// queue's message (workerToken).
 func roleWorkerTx(ctx context.Context, tx pgx.Tx, records record.Store, project, issue string, role claim.Role) (claim.Token, error) {
 	runs, err := records.OpenRuns(ctx, tx, []string{issue})
 	if err != nil {
@@ -3671,9 +3672,8 @@ func alertText(notice record.Notice) string {
 // attempt (routineWaiting): the controller liveness sweep already says so once per boot timeout
 // (watchController, controllerNotRegistered), and every waiting row of such a project would
 // otherwise repeat it each minute. Both retry on the outbox's own backoff (outbox.retry,
-// record.RetryBackoff: one second, doubling to
-// RetryBackoffMost, 64 s), and that cadence comes from what it waits on: a controller claims its
-// role within the seconds its own start takes after its registration answers, which the first
+// fault.Backoff: one second, doubling to 64 s). A controller claims its role within the seconds
+// its own start takes after its registration answers, which the first
 // short retries catch; past that, a holder comes only when a controller session comes back or an
 // operator starts a new one, which the 64 s cap waits for at one row read and one listener read a
 // minute, so a notice reaches such a controller at most 64 s after it claims the role, and a row
@@ -3930,6 +3930,34 @@ func readmissionOf(payload record.SuperviseRequest) supervise.Readmission {
 	return supervise.Readmission{Issue: payload.Readmission.Issue, Seq: payload.Readmission.Seq}
 }
 
+// checkerWakeEnded is the terminal-state fence for a wake between checks' looks. Such a wake
+// never retries a failed or retired claim; a scheduled look still has its one-attempt retry.
+// Read it before any start work and again at the final state decision, since the claim can end
+// while the row runs.
+func checkerWakeEnded(payload record.SuperviseRequest, state supervise.ClaimState) bool {
+	return checkWaitStart(payload) && supervise.FailedOrRetired(state)
+}
+
+// finishCheckerWake ends a rejected wake's unfinished resume without inventing a first turn.
+// Supervise rows share the issue's lifecycle lease, but retries run by next_at, not row id
+// (record's outboxInOrder). A later accepted start can therefore precede this obsolete row.
+// Its LastStartRow protects the resume once that start is accepted.
+func (r *outbox) finishCheckerWake(ctx context.Context, row record.OutboxRow, issue string, token claim.Token,
+	machine *supervise.Machine, reason string) error {
+	if machine != nil && machine.Claim().LastStartRow > row.ID {
+		r.log.Info("outbox obsolete checker wake finished; a newer start keeps its resume",
+			"row", row.ID, "issue", issue, "claim", token, "reason", reason)
+		return nil
+	}
+	kept, err := store.FinishRejectedWakeResume(ctx, r.pool, r.project, issue, token, row.ID, r.now().UTC())
+	if err != nil {
+		return fmt.Errorf("finish rejected checker wake row %d of claim %s: %w", row.ID, token, err)
+	}
+	r.log.Info("outbox checker wake finished without acting", "row", row.ID, "issue", issue,
+		"claim", token, "reason", reason, "resumeKeptForNewerWake", kept)
+	return nil
+}
+
 // waitForMarkedMergerStart keeps an unconditional merger resume from overtaking a queued marked
 // start or superseding its first launch while that launch is still owed (Machine.SignOffLaunchOwed).
 // That includes a launch the boot restores as launch_uncertain, and its release to queued until the
@@ -4006,30 +4034,54 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	// A check start (CheckLook) runs after the close: its issue holds no phase, its generation may
 	// be a later run's and its tree may linger, so it is fenced on the open check — the instance the
 	// row names — its look and the look's id (checkLookHolds) where a phase start is fenced on the
-	// generation and the phase. So are the two starts of the retro Legion runs after a close
-	// (INFRA-5602): the start of the retro's agent (RetroRun), its task's or the wake of the agent
-	// the idle release released, is fenced on the run's open retro and its agent (retroHolds), and
-	// the wake of a tree root's architect for a finding that retro publishes (RetroWake) on the
+	// generation and the phase. A checker's wake or a cancelled release's resume between looks
+	// (checkWaitStart) names the open check and no look: it is fenced on that check and its worker
+	// claim (workflow.CheckWakeOf), and on the claim's state (checkerWakeEnded).
+	// The two starts of the retro Legion runs after a close share record-based fencing, not that
+	// terminal-state rule: the start of the retro's agent (RetroRun), its task's or the wake of the
+	// agent the idle release released, is fenced on the run's open retro and its agent (retroHolds),
+	// and the wake of a tree root's architect for a finding that retro publishes (RetroWake) on the
 	// tree's open retros (retroWakeHolds).
 	var check *record.ProductionCheck
-	// roleRun is the run whose start raised the role's highest entry, read once for the entry
-	// fence below; the design gate's fence of a first phase reads its move from the same run
-	// (firstPhaseStart). A start the fence does not read it for keeps the zero run.
+	// roleRun is the run the start's claim runs, or last ran, at the issue's generation (startEntry,
+	// record.Store.RunOfClaim), read once for the entry fence below; the design gate's fence of a
+	// first phase reads its move from the same run (firstPhaseStart). A start the fence does not
+	// read it for, and an architect's start, keep the zero run.
 	var roleRun record.Run
 	// A claim no start has run against, of an issue that no longer stands in the workflow, is
 	// retired here, before the fences below finish that start's retry and every later start of the
 	// issue without acting (retireUnstartedOfLeftIssue, which says why). A check start is fenced on
-	// its check instead, and starts its look in a lingering tree, and so is a retro's start on its
-	// retro, which starts the retro's agent after the close.
+	// its check instead, and starts its look in a lingering tree, and so is a checker's resume
+	// between looks, and a retro's start on its retro, which starts the retro's agent after the
+	// close.
 	if payload.Op == "start" && workflowStart(payload) {
 		if _, err := r.retireUnstartedOfLeftIssue(ctx, row, issue.Key); err != nil {
 			return err
 		}
 	}
+	machine, found := r.supervisor.Machine(token)
 	switch {
 	case payload.CheckLook > 0:
 		if check, err = r.checkLookHolds(ctx, row, payload, issue); err != nil || check == nil {
 			return err
+		}
+	case checkWaitStart(payload):
+		var waiting *record.ProductionCheck
+		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			waiting, err = workflow.CheckWakeOf(ctx, r.records, tx, issue, token, payload.CheckOpenedAt)
+			return err
+		}); err != nil {
+			return err
+		}
+		if waiting == nil || waiting.Role != payload.Role {
+			return r.finishCheckerWake(ctx, row, issue.Key, token, machine, "no matching open check and role")
+		}
+		if !found {
+			return r.finishCheckerWake(ctx, row, issue.Key, token, nil, "no supervising machine")
+		}
+		if checkerWakeEnded(payload, machine.Claim().State) {
+			return r.finishCheckerWake(ctx, row, issue.Key, token, machine, "claim failed or retired")
 		}
 	case payload.RetroRun > 0:
 		if holds, err := r.retroHolds(ctx, row, payload, issue, token); err != nil || !holds {
@@ -4078,13 +4130,15 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return nil
 			}
 		}
-		// A start carries the phase entry its task is of (record.SuperviseRequest.Entry), and the
-		// role stands on the entry its latest raise wrote on the run it started (record.Run.Entry,
-		// record.RoleEntryRun): the numbering is one count for each issue and role. A row below
-		// that number carries work a later entry of the role has superseded, and that entry's own
-		// start carries that entry's task, so running this one would hand the worker work the record
-		// has moved past. Finishing it here is what lets a start row be a message with no state of
-		// its own: a row that outlives its entry is harmless rather than something to rewrite.
+		// A start carries the phase entry its task is of (record.SuperviseRequest.Entry), and its
+		// claim stands on the entry the start of its run raised (record.Run.Entry), the run the claim
+		// runs or last ran at the issue's generation (startEntry), and an architect on its phases
+		// row's entry (record.ArchitectRow): the numbering is one count for each issue and role. A
+		// row below that number carries work a later entry of the role has superseded, and that
+		// entry's own start carries that entry's task, so running this one would hand the worker
+		// work the record has moved past. Finishing it here is what lets a start row be a message
+		// with no state of its own: a row that outlives its entry is harmless rather than something
+		// to rewrite.
 		//
 		// Only a row that carries an entry and names a phase is held to it: a production check's
 		// look carries neither and is fenced on its check above, every start of no entry
@@ -4109,7 +4163,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	if payload.Tree != issue.Tree {
 		return fmt.Errorf("supervise row %d tree %s does not match issue %s tree %s", row.ID, payload.Tree, issue.Key, issue.Tree)
 	}
-	machine, found := r.supervisor.Machine(token)
 	switch payload.Op {
 	case "start":
 		// A wake's start (WakeKind) brings a released role back, and one a park, a close or a
@@ -4147,9 +4200,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// status and not its root's, because a child carried into a tree of its own stands in the
 		// workflow while the tree it left lingers, and the tree is what the guard below reads. A
 		// production check's look is exempt — it is a start an issue out of the workflow
-		// still runs — which the enclosing workflowStart(payload) gives it, and so are the starts
-		// of the retro after a close (afterCloseStart), which runs after the close too: its record, which
-		// fenced the row above, holds it to an issue out of the workflow.
+		// still runs — which the enclosing workflowStart(payload) gives it, and so are a checker's
+		// resume between looks (checkWaitStart) and the starts of the retro after a close
+		// (afterCloseStart), which run after the close too: the check or the retro record that
+		// fenced the row above holds it to an issue out of the workflow.
 		if workflowStart(payload) {
 			if record.OutOfWorkflow(issue.Status) {
 				r.log.Info("outbox start of an issue that has left the workflow; finished without acting", "row", row.ID,
@@ -4186,10 +4240,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			// off) finishes without acting and records no start, so the close's suspend still
 			// applies. Re-admission starts the member again (admit's startMidPhaseMembers). A
 			// check start is one start a lingering tree runs: a look of a closed issue's
-			// production check, which resumes the role that check records
-			// (record.ProductionCheck.Role) the linger suspended. The starts of a retro after a
-			// close are the other (afterCloseStart): the retro's agent, and the root's architect a
-			// finding of it wakes.
+			// production check, on the role that check records (record.ProductionCheck.Role),
+			// whose worker the linger spares. A checker's resume between looks (checkWaitStart) is
+			// another. The starts of a retro after a close are the last (afterCloseStart): the
+			// retro's agent, and the root's architect a finding of it wakes.
 			//
 			// One start waits on its backoff rather than finishing: the first start of a child's own
 			// architect that finds no claim (childArchitectFirstStart), for as long as its tree
@@ -4449,10 +4503,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 			task = &supervise.RequestDeliver{Claim: token, Task: news.task, Phase: payload.Phase, Generation: generation,
 				Entry: payload.Entry, Role: payload.Role, ResendEntry: payload.ResendEntry, RoundNamed: news.roundNamed,
-				CheckLook: supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt}, LookID: payload.LookID,
+				LookID:   payload.LookID,
 				RetroRun: supervise.RetroRun(payload.RetroRun), Agent: agent,
 				ID: id, Row: row.ID, Kept: kept, Resume: resume, News: news.news, NewsOnly: payload.News, PlanTask: payload.PlanTask, Branch: payload.Branch, WaitID: payload.WaitID,
 				StartAt: startAt}
+			if payload.CheckLook > 0 {
+				task.CheckLook = supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt}
+			}
 			task.PhaseAssignment = payload.Phase != "" && !payload.News && payload.WakeKind == "" &&
 				payload.CheckLook == 0 && payload.RetroRun == 0 && !payload.RetroWake &&
 				(payload.Entry > 0 || payload.LevelResume())
@@ -4496,6 +4553,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 					return fmt.Errorf("mark claim %s for its waiting message: %w", token, err)
 				}
 			}
+		}
+		if checkerWakeEnded(payload, machine.Claim().State) {
+			return r.finishCheckerWake(ctx, row, issue.Key, token, machine, "claim failed or retired while the row ran")
 		}
 		// Mark sign-off before any decision can launch the merger.
 		carriesSignOff, err := r.markSignOff(ctx, machine, token, row, payload, issue.Key, machine.Claim())
@@ -5392,9 +5452,9 @@ func (r *outbox) stopWithoutMachine(ctx context.Context, row record.OutboxRow, t
 	return nil
 }
 
-// suspendIssue is the issue_suspend executor, the durable effect of a close, a park, a linger or a
-// production check's look: the runtime suspends the issue's Sandbox under its pod lock once the
-// store authorizes the close (store.IssueSuspension), waits its pod out and deletes it
+// suspendIssue is the issue_suspend executor, the durable effect of a close, a park, a linger or
+// the close of an issue's last production check: the runtime suspends the issue's Sandbox under
+// its pod lock once the store authorizes the close (store.IssueSuspension), waits its pod out and deletes it
 // (runtime.IssueSuspender). A pod the runtime deleted, or found gone, once the store authorized
 // it, ends the pause's hold of that pod (podDeleted); a pod whose close the store did not refuse
 // ends (endPods).
@@ -5465,10 +5525,12 @@ func (r *outbox) podDeleted(ctx context.Context, issue, why string) error {
 // releaseIssue is the last act of an idle pod's release, run once the workspace check has found
 // nothing in the workspace that origin does not hold (checkIssueWorkspace) and every role stop of
 // the release has suspended its claim: it asks the runtime's release (runtime.IssueReleaser),
-// which suspends the issue's Sandbox and waits its pod out. The issue stays in the workflow, so the
-// runtime keeps a Sandbox that owns the issue's kept volume, Suspended, with that volume, for the
-// issue's next pod, and deletes the Secrets that the next launch writes again. It deletes every
-// other Sandbox with the role Secrets it owns, and nothing of such a pod's disk survives that.
+// which suspends the issue's Sandbox and waits its pod out. A later wake brings the issue's pod
+// back (for a pod an open production check or a retro after a close keeps, only the wake of the
+// claim that work uses), so the runtime keeps a Sandbox that owns the issue's kept volume,
+// Suspended, with that volume, for the issue's next pod, and deletes the Secrets that the next
+// launch writes again. It deletes every other Sandbox with the role Secrets it owns, and nothing
+// of such a pod's disk survives that.
 // That is why the check runs first and the teardown waits for it (store.IssueRelease).
 //
 // It is the last act of the other release rule too: the release of a pod no role can use
@@ -5904,6 +5966,13 @@ func (r *outbox) pausedCancel() store.ReleaseCancelPause {
 // claim holds until the turn that takes it ends, so the end of another retro of the tree leaves
 // the architect to the turn it reads the finding in (workflow's retroWakeOwed) rather than suspend
 // it.
+//
+// Where an open production check keeps the pod of an issue out of the workflow eligible for
+// release, the cancel also hands this the opening of the check whose look has ended
+// (store.DroppedWake.CheckOpenedAt), on the resume of a claim of that check's role. The resume
+// carries it with no look (record.SuperviseRequest.CheckOpenedAt). That eligibility is the pod's:
+// the outbox starts the resume only for that check's own worker claim between looks
+// (checkWaitStart, workflow.CheckWakeOf), and finishes it without acting for any other claim.
 func (r *outbox) releaseResume(issue, tree string) store.ReleaseWokenRow {
 	return func(token claim.Token, role claim.Role, run store.IssueRun, wake store.DroppedWake) (store.IdleReleaseRow, error) {
 		read := record.Issue{Key: issue, Tree: run.Tree, Generation: run.Generation, TreeGeneration: run.TreeGeneration}
@@ -5920,7 +5989,7 @@ func (r *outbox) releaseResume(issue, tree string) store.ReleaseWokenRow {
 			return store.IdleReleaseRow{}, fmt.Errorf("name the claim of %s's resume of %s: %w", issue, token, err)
 		}
 		start := record.SuperviseRequest{Op: "start", Tree: tree, Role: role, Claim: named, Generation: read.GenerationOf("start", role), Task: task,
-			ReleaseResume: true, RoundNamed: task != "" && role == claim.RoleReviewer, RetroRun: wake.RetroRun}
+			ReleaseResume: true, RoundNamed: task != "" && role == claim.RoleReviewer, RetroRun: wake.RetroRun, CheckOpenedAt: wake.CheckOpenedAt}
 		if task != "" {
 			start.WaitID = wake.WaitID
 		}
@@ -6668,7 +6737,7 @@ func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue re
 // nil for every other start, and for one the gate lets act. Those starts are a merger's start,
 // which waits while its tree's gate is closed or its news unrecorded and then on Dispatch's
 // approval (mergerWaitsForTheDesignGate), and each member's first phase (firstPhaseStart, over
-// roleRun, the run of the role's highest entry the executor read), which the waiting line gives only while the
+// roleRun, the run of the start's claim the executor read), which the waiting line gives only while the
 // gate is open (record.Waiting), and which waits here while the record reads it closed
 // (readGateSnapshot) and then on Dispatch's approval (designGateStandsInDispatch). A merger's
 // start queued for news alone (record.SuperviseRequest.News) is a merger already at work, which
@@ -6696,10 +6765,11 @@ func (r *outbox) designGateHoldsStart(ctx context.Context, issue record.Issue, p
 }
 
 // firstPhaseStart says whether payload, a start of a role, is the start of its issue's first
-// phase, by a rule over run, the run whose start raised the role's highest entry, rather than a
-// field of the start (R4 of dispatch://INFRA-6065): a start that names a phase and the entry its
-// task is of, that hands the role no entry it already stood on (record.SuperviseRequest.ResendEntry,
-// the held phase's retry), and whose role stands on that entry, raised by the move out of admitted
+// phase, by a rule over run, the run the start's claim runs or last ran at the issue's generation
+// (startEntry), rather than a field of the start (R4 of dispatch://INFRA-6065): a start that names
+// a phase and the entry its task is of, that hands the role no entry it already stood on
+// (record.SuperviseRequest.ResendEntry, the held phase's retry), and whose claim's run stands on
+// that entry, raised by the move out of admitted
 // (record.RunEntry.From), which StartFirstPhase's transition (workflow's TriggerGateOpened) alone
 // makes. A later phase's start was raised from the phase before it, the return out of
 // awaiting_children from that wait, a re-admitted mid-phase member's start from no phase, and a
@@ -6861,7 +6931,7 @@ func (r *outbox) designGateStandsInDispatch(ctx context.Context, issue record.Is
 // working in it: the slot or role added is drift of the kind runtime.DriftRoles, which drains.
 //
 // A plan role takes no deployment overlays keyed by its name, so a start judges only its
-// effective slot. New starts use its own or numbered own-role claim (record.PlanStep.RunsAsAgent);
+// effective slot. New starts use its own or numbered own-role claim (record.PlaceAgents);
 // legacy/injected aliases also judge the slot they actually name. The plan is read
 // (planRoleReader.of) only where slot and role differ. runtime.JudgedRole is shared with the
 // pod-update walk (podPlanRoles.judged, startPodLack) and Sandbox launches into kept pods. A read
@@ -7345,8 +7415,9 @@ func (r *outbox) checkLook(ctx context.Context, row record.OutboxRow, payload re
 // the latest pause ended, or in a project no pause has ended, keeps the bound its row was due at.
 // The pause is read as admit's readStallFloor reads it (store.OpenOrLastPauseTx), with the claim
 // of the look, in one read-only transaction: the claim the look's start reaches, the worker on the
-// check role's step (roleWorkerTx, read from the issue's open runs), since two claims of one issue
-// can hold one role (a numbered agent `<role>-<n>` of it beside the role's own claim), and the other's ready
+// check role's step of the check's task (record.Store.LastRunOfRole on check.Task, record.RunWorker),
+// since two claims of one issue can hold one role (a numbered agent `<role>-<n>` of it beside the
+// role's own claim, or the steps of two tasks), and the other's ready
 // says nothing of when the look's claim could take a turn. While the project is paused the row is
 // held and does not run, so a pause read open here began after the row was claimed, and the row
 // ends the look as it would have.
@@ -7364,7 +7435,11 @@ func (r *outbox) lookBoundAfterPause(ctx context.Context, row record.OutboxRow, 
 			latest = store.Pause{}
 			return err
 		}
-		token, err := roleWorkerTx(ctx, tx, r.records, r.project, row.Issue, check.Role)
+		run, ran, err := r.records.LastRunOfRole(ctx, tx, row.Issue, check.Generation, check.Task, check.Role)
+		if err != nil {
+			return err
+		}
+		token, err := record.RunWorker(r.project, row.Issue, check.Role, run, ran)
 		if err != nil {
 			return err
 		}
@@ -7660,12 +7735,13 @@ func (r *outbox) createBranch(ctx context.Context, issue record.Issue) error {
 
 // startBranchAtBase moves the branch of issue's next change to the head of the base the merge it
 // starts from merged into (record.BranchFrom, from the issue's start merge, Issue.NextChangeStart)
-// (ghbranch.Reset), as the implement App, as createBranch writes a branch: from the merged head
-// alone, a missing branch made there, a tip that already holds the base left. The move is GitHub's
-// GraphQL updateRefs, made only while the branch still points at the merged head, so a push that
-// lands after the row's read stays on the branch. A base GitHub no longer has, or one the start
-// merge does not name, is the recorded default branch. A tip that is neither the merged head nor
-// holds the base is left where it stands: its commits are someone's work. The
+// (ghbranch.Reset), as the implement App, as createBranch writes a branch: from the merged head,
+// or from a commit the merged head holds (the head of another task that the task that merges
+// joined, where that task took the issue's branch), a missing branch made there, a tip that already
+// holds the base left. The move is GitHub's GraphQL updateRefs, made only while the branch still
+// points at the tip the row read, so a push that lands after the row's read stays on the branch. A
+// base GitHub no longer has, or one the start merge does not name, is the recorded default branch.
+// Any other tip is left where it stands: its commits are someone's work. The
 // owning architect is told so (`next-change-workspace`), and has the base merged forward before the
 // change's work goes on, which the start of the working copy at the branch also says to the role
 // whose task's send runs it, where the branch is behind the base (supervise's startedNote). Only a
@@ -7864,7 +7940,7 @@ func noStartMergedHeadNotice(issue record.Issue, payload record.SuperviseRequest
 // empty commit.
 func branchLeftNotice(issue string, from record.BranchFrom, result ghbranch.Result) record.Notice {
 	branch := workspace.Bookmark(issue)
-	why := fmt.Sprintf("Its tip is not the merged head %s and does not hold the head %s of %s, so Legion did not move it.",
+	why := fmt.Sprintf("Its tip is neither the merged head %s nor a commit that head holds, and does not hold the head %s of %s, so Legion did not move it.",
 		from.MergedHead, result.Head, result.Base)
 	if from.MergedHead == "" {
 		why = fmt.Sprintf("Legion does not know the head of the merge the next change's branch starts from. The tip does not hold the head %s of %s, so Legion did not move it.",

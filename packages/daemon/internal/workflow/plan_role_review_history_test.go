@@ -299,7 +299,7 @@ func TestLegacyReviewHistoryWithoutHistoricalProvenanceIsUncredited(t *testing.T
 			if err != nil {
 				return err
 			}
-			if !strings.HasSuffix(work, reviewround.Sentences("", first.Entry.Entry)) {
+			if !strings.HasSuffix(work, reviewround.RoundSentence("")) {
 				t.Fatalf("the builtin reviewer inherited an unknown legacy head: %s", work)
 			}
 			return nil

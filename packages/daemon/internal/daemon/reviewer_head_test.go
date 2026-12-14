@@ -72,7 +72,7 @@ func TestAReviewersNextRoundWaitsForAProcessAtTheNewHead(t *testing.T) {
 		},
 		hostWorkspaces:  true,
 		ensureWorkspace: func(context.Context, string, ghrepo.Repository, string) error { return nil },
-		reviewCommits: func(ctx context.Context, issue string, token claim.Token) (string, string, error) {
+		reviewCommits: func(ctx context.Context, issue string, token claim.Token, _ time.Time) (string, string, error) {
 			head, err := recorded.read(ctx, issue, token)
 			return head, "", err
 		},

@@ -261,7 +261,7 @@ func (r *priorityWakeRig) signOff(key string, engine *workflow.Engine) {
 	var entry record.StepEntry
 	if err := store.Transact(r.t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		entry, err = r.records.OpenStep(ctx, tx, key)
+		entry, err = openStepNow(ctx, tx, r.records, key)
 		return err
 	}); err != nil {
 		r.t.Fatalf("read the run of %s's acceptance: %v", key, err)

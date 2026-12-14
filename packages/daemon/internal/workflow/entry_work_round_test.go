@@ -27,7 +27,7 @@ func TestAChildWaitReusesStoredEntryTextByStepType(t *testing.T) {
 	}{
 		{name: "deployment testing", role: "checker", typ: plan.TypeTesting, at: phase.Step, reuse: true},
 		{name: "deployment review", role: "checker", typ: plan.TypeReview, at: phase.Step, suffix: reviewround.CommitSentence(stepCommitW)},
-		{name: "built-in reviewer", role: claim.RoleReviewer, typ: plan.TypeReview, at: phase.Reviewing, suffix: reviewround.Sentences(stepCommitW, 3)},
+		{name: "built-in reviewer", role: claim.RoleReviewer, typ: plan.TypeReview, at: phase.Reviewing, suffix: reviewround.RoundSentence(stepCommitW)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)

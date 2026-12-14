@@ -9,7 +9,7 @@ import (
 
 // issues.branch_started_generation is the newest generation of an issue whose start of the
 // working copy at the issue's branch has run (Issue.BranchStartedGeneration), and
-// MarkBranchStarted is its one writer: it raises the mark and never lowers it, and PutIssue names
+// MarkBranchStarted is its one writer: it raises the mark and never lowers it, and PutStanding names
 // the column in neither its insert nor its update, as it does claim_left. Every site that records
 // the issue writes a copy it read before its own fact, and the start runs on the claim's own lane,
 // so a copy read before the mark would write the mark away, and the next start of the generation
@@ -32,7 +32,7 @@ func TestMarkBranchStartedRaisesTheMarkAndPutIssueKeepsIt(t *testing.T) {
 	first.Generation = 3
 	first.BranchStartedGeneration = 2
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, first))
+		must(t, writeIssue(ctx, tx, records, first))
 	})
 	stale := read()
 	if stale.BranchStartedGeneration != 0 {
@@ -55,7 +55,7 @@ func TestMarkBranchStartedRaisesTheMarkAndPutIssueKeepsIt(t *testing.T) {
 
 	stale.Title = "Persist every workflow fact, renamed"
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, *stale))
+		must(t, writeIssue(ctx, tx, records, *stale))
 	})
 	got := read()
 	if got.Title != stale.Title {
@@ -68,7 +68,7 @@ func TestMarkBranchStartedRaisesTheMarkAndPutIssueKeepsIt(t *testing.T) {
 	carrying := *got
 	carrying.BranchStartedGeneration = 1
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, carrying))
+		must(t, writeIssue(ctx, tx, records, carrying))
 	})
 	if got := read().BranchStartedGeneration; got != 3 {
 		t.Fatalf("PutIssue of a copy carrying the branch start of generation 1 left %d, want the mark's 3", got)

@@ -128,6 +128,14 @@ type statusWrite struct {
 	seq    int64
 }
 
+// writtenHandoff is one handoff record the daemon wrote through statusRecorder: the issue, the
+// phase word, the session the record was written under, its body, the request's Idempotency-Key,
+// and the record Dispatch answered.
+type writtenHandoff struct {
+	issue, phase, session, body, key string
+	record                           dispatch.Handoff
+}
+
 type statusRecorder struct {
 	// err, when set, is every status write's answer instead, Dispatch's trouble.
 	err    error
@@ -185,9 +193,11 @@ type statusRecorder struct {
 	// artifactFails names the issues whose artifacts read fails with the error given, as Dispatch's
 	// trouble.
 	artifactFails map[string]error
-	// handoffs is each Dispatch handoff record this fake knows, by id; handoffErr, when set, is
-	// every handoff read's answer instead, Dispatch's trouble.
-	handoffs   map[string]dispatch.Handoff
+	// written is each handoff record the daemon wrote through this fake, in order: a write under a
+	// key the fake holds is answered from that key and adds none, and one under that key with
+	// another body is Dispatch's 422 KEY_REUSED. handoffErr, when set, is every handoff write's
+	// answer instead, Dispatch's trouble, and writes nothing.
+	written    []writtenHandoff
 	handoffErr error
 	// readFails names the issues whose detail read fails with the error given, as Dispatch's did
 	// for some children in a deployment; the listing still carries them unless listFails is set.
@@ -560,15 +570,30 @@ func (r *statusRecorder) DocumentVersion(_ context.Context, artifactID string, v
 	return markdown, nil
 }
 
-func (r *statusRecorder) Handoff(_ context.Context, id string) (dispatch.Handoff, error) {
+// WriteHandoff writes a handoff record as Dispatch's keyed layer takes one: the next version of
+// the issue's phase, for the session the write names, recorded in written; the same key again
+// answers its first record, and with another body 422 KEY_REUSED, naming the key back.
+func (r *statusRecorder) WriteHandoff(_ context.Context, write dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	if r.handoffErr != nil {
 		return dispatch.Handoff{}, r.handoffErr
 	}
-	handoff, ok := r.handoffs[id]
-	if !ok {
-		return dispatch.Handoff{}, &dispatch.Error{Status: http.StatusNotFound, Code: "HANDOFF_NOT_FOUND", Message: "handoff not found"}
+	version := 1
+	for _, held := range r.written {
+		if held.key == write.Key {
+			if held.body != write.Body {
+				return dispatch.Handoff{}, &dispatch.Error{Status: http.StatusUnprocessableEntity, Code: dispatch.IdempotencyKeyReused,
+					Message: "the key was used for another request", Echoed: true}
+			}
+			return held.record, nil
+		}
+		if held.issue == write.Issue && held.phase == write.Phase {
+			version++
+		}
 	}
-	return handoff, nil
+	record := dispatch.Handoff{ID: fmt.Sprintf("handoff-%s-%s-v%d", write.Issue, write.Phase, version), IssueKey: write.Issue, Phase: write.Phase,
+		Version: version, Author: dispatch.HandoffAuthor{Kind: "session", ID: write.Session}}
+	r.written = append(r.written, writtenHandoff{issue: write.Issue, phase: write.Phase, session: write.Session, body: write.Body, key: write.Key, record: record})
+	return record, nil
 }
 
 func (r *statusRecorder) WebhookAppInstalled(context.Context, string) (bool, error) {
@@ -1420,7 +1445,7 @@ func setIssue(t *testing.T, h *harness, key string, change func(*record.Issue)) 
 
 // readmitRoot is the re-admission of root's tree: the root's next generation, and the tree's run
 // raised with it, as the re-admission's clear of the whole tree raises it
-// (record.Postgres.ClearTreeGeneration). PutIssue alone writes a root's next change, which leaves
+// (record.Postgres.ClearTreeGeneration). PutStanding alone writes a root's next change, which leaves
 // the tree's run.
 func readmitRoot(t *testing.T, h *harness, root string) {
 	t.Helper()

@@ -85,7 +85,7 @@ func reviewAppRequestsChanges(t *testing.T, pool *pgxpool.Pool, engine *Engine, 
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 	applyRefusingNothing(t, pool, engine, intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42,
 		State: "changes_requested", CommitID: head, HeadSHA: head, Author: testReviewApp,
-		Body: reviewBody("the round "+round+" findings", head)})
+		Body: "the round "+round+" findings", Submitted: reviewerSubmitted(head)})
 }
 
 // architectMovesBack is the architect's own move of the issue out of accepting, the one phase it

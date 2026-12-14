@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // firstConflictRead is when the first CONFLICTING read of these tests is made. Each later read is
@@ -82,7 +83,7 @@ func seedConflictIssueOn(t *testing.T, at phase.Phase, status string, pr record.
 	raised := firstConflictRead.Add(-time.Hour)
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer})
 	seedStandingEntry(t, pool, "LEGION-208", claim.RoleImplementer, record.RunEntry{Entry: 1}, raised)
-	if worker := record.TodaysRole(at); worker != "" && worker != claim.RoleImplementer && worker != claim.RoleArchitect {
+	if worker := recordtest.LineRole(at); worker != "" && worker != claim.RoleImplementer && worker != claim.RoleArchitect {
 		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: worker})
 		seedStandingEntry(t, pool, "LEGION-208", worker, record.RunEntry{Entry: 1}, raised)
 	}
@@ -136,7 +137,7 @@ func approvesAsTheReviewer(t *testing.T, pool *pgxpool.Pool, engine *Engine, id 
 	t.Helper()
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 	applyRefusingNothing(t, pool, engine, intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: id, State: "approved",
-		CommitID: head, HeadSHA: head, Author: testReviewApp, Body: reviewBody("ship it", head), SubmittedAt: submitted})
+		CommitID: head, HeadSHA: head, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(head), SubmittedAt: submitted})
 }
 
 // mergeForwardMessages is every merge-forward message the outbox holds, in the order written, each
@@ -541,12 +542,17 @@ func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
 		// The boot's pass the daemon runs before any fact runs first, outside the count
 		// (bootBefore), and the ready is applied alone.
 		bootBefore(t, pool, engine)
-		// The ready is of the claim that works the role's step (issueRoleWorker), named only where
-		// it is not the role's own token, as a ready names a claim (intake.NamedClaim).
+		// The ready is of the claim that works the role's step (RoleWorker over the issue's open
+		// runs), named only where it is not the role's own token, as a ready names a claim
+		// (intake.NamedClaim).
 		issue := storedIssue(t, pool, "LEGION-208")
 		var token claim.Token
 		seedRecord(t, pool, func(tx pgx.Tx) error {
-			worker, err := issueRoleWorker(t.Context(), engine.store, tx, issue, role)
+			runs, err := engine.store.OpenRuns(t.Context(), tx, []string{issue.Key})
+			if err != nil {
+				return err
+			}
+			worker, err := RoleWorker("legion", issue.Key, role, runs)
 			if err != nil {
 				return err
 			}
@@ -599,24 +605,28 @@ func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
 		seedPhaseWorker(t, pool, "LEGION-208", claim.RoleReviewer, "")
 		// The reviewer's run raised entry 2, which the claim, given none, is behind, and stores no
 		// entry task: the shape a start finished without acting leaves. Its run is of the stored
-		// default task's line, and its row names the commit it read.
+		// default task's line, and its row names the commit it read, in the review history of the
+		// claim that works that run (record.PhaseRow.Reviews).
+		reviewer := seededClaim(t, claim.RoleReviewer)
 		seedRunAt(t, pool, "LEGION-208", 1, record.StepPlace{Task: defaultTask, Kind: record.PlaceStep, Place: 4},
-			seededClaim(t, claim.RoleReviewer), record.RunEntry{Entry: 2}, stepClock, true)
-		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, ReviewedHead: "reviewed"})
+			reviewer, record.RunEntry{Entry: 2}, stepClock, true)
+		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewer, ReviewedHead: "reviewed",
+			Reviews: map[claim.Token]record.ReviewRead{reviewer: {Head: "reviewed", Entry: 2}}})
 		if reads := ready(t, pool, claim.RoleReviewer); reads != 1 {
 			t.Fatalf("the reviewer's ready read the phases rows %d times, want once", reads)
 		}
 		starts := superviseRowsOf(t, pool, "LEGION-208", "start")
 		if len(starts) != 1 || starts[0].Role != claim.RoleReviewer || starts[0].Entry != 2 || !starts[0].RoundNamed ||
-			!strings.HasSuffix(starts[0].Task, " Resume the existing phase work."+reviewedPartOf("reviewed")+noEntryPart) {
+			!strings.HasSuffix(starts[0].Task, " Resume the existing phase work."+reviewedPartOf("reviewed")) {
 			t.Fatalf("the reviewer's ready queued the starts %+v, want its phase's resume task at entry 2, naming the round from its row", starts)
 		}
 	})
 	for _, tc := range []struct {
-		name  string
-		entry int64
+		name string
+		// entry is the entry the reviewer's run raised, and given the entry its claim was given.
+		entry, given int64
 	}{
-		{name: "level with its entry", entry: 0},
+		{name: "level with its entry", entry: 1, given: 1},
 		{name: "behind its entry with no stored task", entry: 2},
 	} {
 		t.Run("a reviewer on a stored plan's step after a report, "+tc.name, func(t *testing.T) {
@@ -629,14 +639,17 @@ func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
 					record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
 			})
 			standAsRows(t, pool, root.Key)
+			reviewer := seededClaim(t, claim.RoleReviewer)
 			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, HandoffRecord: "implement-1", HandoffVersion: 1})
-			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, ReviewedHead: "reviewed"})
-			if tc.entry != 0 {
-				// The reviewer's run of its step, where the task stands, raised the entry and stores
-				// no task of it.
-				seedStandingEntry(t, pool, root.Key, claim.RoleReviewer, record.RunEntry{Entry: tc.entry}, stepClock)
+			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: reviewer, ReviewedHead: "reviewed",
+				Reviews: map[claim.Token]record.ReviewRead{reviewer: {Head: "reviewed", Entry: tc.entry}}})
+			// The reviewer's run of its step, where the task stands, raised the entry and stores no
+			// task of it.
+			seedStandingEntry(t, pool, root.Key, claim.RoleReviewer, record.RunEntry{Entry: tc.entry}, stepClock)
+			token := seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer, "")
+			if _, err := pool.Exec(t.Context(), "update claims set given_entry = $1 where token = $2", tc.given, string(token)); err != nil {
+				t.Fatalf("give the reviewer's claim its entry: %v", err)
 			}
-			seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer, "")
 			reads := ready(t, pool, claim.RoleReviewer)
 			starts := superviseRowsOf(t, pool, root.Key, "start")
 			if len(starts) != 1 || starts[0].Role != claim.RoleReviewer || starts[0].Entry != tc.entry || !starts[0].RoundNamed ||
@@ -645,7 +658,7 @@ func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
 					" Step 1 (implementer) reported: implement version 1.", handoffPartOf(t, root.Key, "implement", 1),
 					" Pull request: sjawhar/legion#42.", " Resume the existing phase work.") ||
 				strings.Count(starts[0].Task, " Pull request:") != 1 ||
-				!strings.HasSuffix(starts[0].Task, reviewedPartOf("reviewed")+noEntryPart) {
+				!strings.HasSuffix(starts[0].Task, reviewedPartOf("reviewed")) {
 				t.Fatalf("the reviewer's ready queued the starts %+v, want one of the reviewer at entry %d naming Task a, Step 2 of 2 reviewer, Steps,"+
 					" then step 1's implement version 1 report, exactly one pull-request line naming sjawhar/legion#42, the resume and its round", starts, tc.entry)
 			}
@@ -2401,11 +2414,12 @@ func TestAMergeForwardAsksTheAgentOfTheTasksImplementationStep(t *testing.T) {
 			if tc.startImplementation {
 				at, place = phase.Implementing, 2
 			}
-			pool := seedConflictIssue(t, at, "in_progress", settledGreen("lint"))
-			seedStepsPlanDefining(t, pool, "LEGION-208", 1, tc.defined, tc.steps...)
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				records := record.NewStore()
-				return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "a"), stepPlace(place), record.TaskRunning)
+			pool := seedConflictIssueOn(t, at, "in_progress", settledGreen("lint"), func(pool *pgxpool.Pool) {
+				seedStepsPlanDefining(t, pool, "LEGION-208", 1, tc.defined, tc.steps...)
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					records := record.NewStore()
+					return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "a"), stepPlace(place), record.TaskRunning)
+				})
 			})
 			if tc.startImplementation {
 				startsConflictImplementer(t, pool)
@@ -2417,7 +2431,8 @@ func TestAMergeForwardAsksTheAgentOfTheTasksImplementationStep(t *testing.T) {
 				assertWalksAt(t, pool, readsAfter(0), "LEGION-208", phase.Step, stepPlace(tc.place))
 			} else {
 				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: tc.worker, Claim: claim.Token(string(tc.worker) + "-claim"), StepTask: "a",
-					StepPlace: tc.place, Entry: 1})
+					StepPlace: tc.place})
+				seedStandingEntry(t, pool, "LEGION-208", tc.worker, record.RunEntry{Entry: 1}, firstConflictRead.Add(-time.Hour))
 			}
 			confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
 			if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, tc.want) {
@@ -2441,14 +2456,16 @@ func TestAKeyedAgentOfAPlansRoleIsAskedAgainAtTheReadyOfALegionRolesStep(t *test
 	// Current conflict confirmation defers to the testing round and creates no ask here.
 	asked := record.MergeForwardMessage{Role: "coder", Step: record.MergeForwardAsk, Head: conflictHead, Base: "main",
 		Phase: phase.Testing, Repo: "sjawhar/legion", PullRequest: 42, Why: record.ConflictCheckNotGreen}
-	pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
-	seedStepsPlanDefining(t, pool, "LEGION-208", 1, map[string]plan.Type{"coder": plan.TypeImplementation}, "coder:a", "tester:a")
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "a"), stepPlace(2), record.TaskRunning)
+	pool := seedConflictIssueOn(t, phase.Testing, "testing", settledGreen("lint"), func(pool *pgxpool.Pool) {
+		seedStepsPlanDefining(t, pool, "LEGION-208", 1, map[string]plan.Type{"coder": plan.TypeImplementation}, "coder:a", "tester:a")
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			records := record.NewStore()
+			return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "a"), stepPlace(2), record.TaskRunning)
+		})
 	})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: "coder", Claim: coder, StepTask: "a", StepPlace: 1, Entry: 1})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: coder, StepTask: "a", StepPlace: 2, Entry: 1})
+	rerunsUnder(t, pool, "LEGION-208", 1, "a", 2, coder)
 	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
 	asksWhereItStands(t, pool, record.ConflictCheckNotGreen)
 	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, []record.MergeForwardMessage{asked}) {

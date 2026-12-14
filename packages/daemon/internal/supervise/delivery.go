@@ -351,14 +351,14 @@ type Delivery struct {
 	// (dispatch://INFRA-956/artifact/cause-evidence-md), so no provider text reaches a prompt.
 	// Empty for a task no provider error has taken back.
 	ProviderErrorNote string
-	// RoundNamed is the typed fact that Task ends with the daemon's two sentences of a reviewer's
-	// review round (reviewround.Sentences), from the start that queued it (RequestDeliver.RoundNamed):
+	// RoundNamed is the typed fact that Task ends with the daemon's sentence of a reviewer's
+	// review round (reviewround.RoundSentence), from the start that queued it (RequestDeliver.RoundNamed):
 	// the start row's own mark (record.SuperviseRequest.RoundNamed), or the round the start
 	// executor names on a reviewer's start queued for news alone (the daemon's newsForStart). The
-	// send of a task that carries news keeps the two last, after the news (the daemon's
-	// renderNews). message reads it: a task of the reviewer without it, which a start row of the
-	// release before this one, an operator or a delivery the release before stored can be, is sent
-	// with the daemon's sentences naming no commit and no entry at its end.
+	// send of a task that carries news keeps it last, after the news (the daemon's renderNews).
+	// message reads it: a task of the reviewer without it, which a start row of the release before
+	// this one, an operator or a delivery the release before stored can be, is sent with the
+	// daemon's sentence naming no commit at its end.
 	RoundNamed bool
 	// Agent is the agent of the step the start that queued this task is a run of
 	// (RequestDeliver.Agent, record.SuperviseRequest.Agent): the identity a workflow start names its
@@ -598,23 +598,22 @@ type sentences struct{ abandoned, ended bool }
 // since there is no task to continue (abandonedTask); the record's sentence does not, because it
 // is the text.
 //
-// A task of the reviewer ends with the daemon's two sentences of its review round, the last two
-// of each task the reviewer is sent (reviewround.Sentences), and this is the one place each
-// prompt of a delivery is composed, so it is where the rule holds for every task, whatever queued
-// it. A task that says it ends with them (RoundNamed), as each task the workflow queues for the
-// reviewer does (workflow's queuedRow) and each the start executor names on a reviewer's start
-// queued for news alone (the daemon's newsForStart), is sent as it stands. A task of the reviewer
-// that does not say so is given them at its end, naming no commit and no entry: a start row or a
-// delivery the release before this one stored, whose text can end with words of the same shape
-// that no review recorded, or a task an operator wrote. Its reviewer reads the whole change and
-// keeps the entry of its round. It is the fact and never the task's text that tells the two
-// apart, since two such texts can be the same word for word. The relaunch's record is no task,
-// and gets no such sentences.
+// A task of the reviewer ends with the daemon's sentence of its review round, the last of each
+// task the reviewer is sent (reviewround.RoundSentence), and this is the one place each prompt of a
+// delivery is composed, so it is where the rule holds for every task, whatever queued it. A task
+// that says it ends with it (RoundNamed), as each task the workflow queues for the reviewer does
+// (workflow's queuedRow) and each the start executor names on a reviewer's start queued for news
+// alone (the daemon's newsForStart), is sent as it stands. A task of the reviewer that does not
+// say so is given it at its end, naming no commit: a start row or a delivery the release before
+// this one stored, whose text can end with words of the same shape that no review recorded, or a
+// task an operator wrote. Its reviewer reads the whole change. It is the fact and never the task's
+// text that tells the two apart, since two such texts can be the same word for word. The
+// relaunch's record is no task, and gets no such sentence.
 //
 // Each prompt to a reviewer names the recorded head its process was launched at
 // (Claim.ReviewLaunchHead, the commit LEGION_REVIEW_HEAD names and the optional `legion
 // review-read` helper reads), where that is a full commit ID: a task names it just before
-// its two closing sentences, which reviewround.Split finds, and the relaunch's record after its
+// its closing sentence, which reviewround.Split finds, and the relaunch's record after its
 // sentence, so the process a head move started knows the head it reviews.
 //
 // One case still sends a stale note: the previous release's upsert carries no out_of_memory
@@ -628,15 +627,15 @@ func (d Delivery) message(c Claim) (string, sentences) {
 	}
 	if c.Role == claim.RoleReviewer {
 		if !relaunch && !d.RoundNamed {
-			text += reviewround.Sentences("", 0)
+			text += reviewround.RoundSentence("")
 		}
 		if reviewround.IsHead(c.ReviewLaunchHead) {
 			recorded := "\n\n" + reviewround.LaunchHeadLabel + ": " + c.ReviewLaunchHead + "."
 			if relaunch {
 				text += recorded
 			} else {
-				body, footer, _ := reviewround.Split(text)
-				text = body + recorded + footer
+				body, round, _ := reviewround.Split(text)
+				text = body + recorded + round
 			}
 		}
 	}

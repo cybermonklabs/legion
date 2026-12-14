@@ -37,11 +37,11 @@ func namesInOrder(text string, names ...string) bool {
 	return true
 }
 
-// A review the review App submits decides a round only when the Legion footer it was written
-// with names the pull request's current head, and a footer names a head only when it spells it
-// as GitHub does - 40 lowercase hexadecimal characters (intake.PullRequestReview.LegionHead,
-// refusesRound). So every fixture whose round a review decides seeds its heads from these, one
-// per head of the branch, and writes its reviews with reviewBody.
+// A review the reviewer submits through the daemon decides a round only when the head the daemon
+// posted it at is the pull request's current head, and the daemon posts a review only at a head
+// spelled as GitHub spells it - 40 lowercase hexadecimal characters (record.SubmittedReview,
+// refusesRound). So every fixture whose round a review decides seeds its heads from these, one per
+// head of the branch, and gives its reviews a record with reviewerSubmitted.
 const (
 	// headEarlier is a head the branch left before headOne, for a fixture that needs a head no
 	// round of it stands at.
@@ -51,52 +51,37 @@ const (
 	headThree   = "3333333333333333333333333333333333333333"
 )
 
-// reviewBody is a review's body as a Legion role writes it: what the role said, then the Legion
-// footer naming the session that wrote it and the head it read (prompts/roles/reviewer.md).
-// The session it names is the one the shared fixtures record on the reviewer's claim
-// (seedRoundOneRows), so it is the reviewer's own review, and a fixture about another session
-// writes its own body. It names no entry, so it decides its round and moves no commit the reviewer
-// read (record.PhaseRow.ReviewedHead): a fixture whose proof reads that commit writes its review
-// with roundReviewBody.
-func reviewBody(said, head string) string {
-	return said + "\n\n<!-- legion: {\"session\":\"ses-reviewer\",\"phase\":\"review\",\"head\":\"" + head + "\"} -->"
+// reviewerSubmitted is the daemon's record of a review submitted at head for LEGION-208's
+// reviewer, the claim the shared fixtures start it under (reviewClaim), as the review submission
+// route applies it (intake.PullRequestReview.Submitted): the reviewer's own review. It names no
+// entry, so it decides its round and moves no commit the reviewer read
+// (record.PhaseRow.ReviewedHead): a fixture whose proof reads that commit gives its review a record
+// with roundSubmitted.
+func reviewerSubmitted(head string) *record.SubmittedReview {
+	return submittedAt(reviewClaim, head, 0)
 }
 
-// reviewBodyOfEntry is a review's body whose Legion footer names session, head and entry as the
-// entry of the round the review is of, the number the reviewer's task names (reviewround.EntryLabel),
-// written as the reviewer's texts have an agent write it, a quoted number (`"entry":"<n>"`). A
-// fixture about a review of the round that stands writes roundReviewBody, which reads that number;
-// one about a review of another round names that round's here.
-func reviewBodyOfEntry(said, session, head string, entry int64) string {
-	return said + "\n\n<!-- legion: {\"session\":\"" + session + "\",\"phase\":\"review\",\"head\":\"" + head + "\",\"entry\":\"" + strconv.FormatInt(entry, 10) + "\"} -->"
+// submittedAt is the daemon's record of a review submitted at head for by while by served entry.
+func submittedAt(by claim.Token, head string, entry int64) *record.SubmittedReview {
+	return &record.SubmittedReview{Claim: by, Head: head, Entry: entry}
 }
 
-// roundReviewBody is the body of session's review of the round that stands, as the reviewer
-// writes it for the task it was given: its footer names the entry LEGION-208's reviewer stands on
-// when the review is built, its run's (entryOf, record.RunEntry.Entry), the number that task names.
-// It is the one helper of this package through which a fixture of the reviewer's own review
-// ("ses-reviewer", the session seedRoundOneRows records on the reviewer's claim) names its entry,
-// and through which a fixture of another session's review names the same entry, so that only the
-// session tells the two apart. Build the review after the round's entry is raised.
-func roundReviewBody(t *testing.T, pool *pgxpool.Pool, session, said, head string) string {
+// roundSubmitted is the daemon's record of by's review of the round that stands, submitted while
+// by served the entry LEGION-208's reviewer stands on when the review is built, its run's
+// (entryOf, record.RunEntry.Entry). Build the review after the round's entry is raised.
+func roundSubmitted(t *testing.T, pool *pgxpool.Pool, by claim.Token, head string) *record.SubmittedReview {
 	t.Helper()
-	return reviewBodyOfEntry(said, session, head, entryOf(t, pool, "LEGION-208", claim.RoleReviewer).Entry.Entry)
+	return submittedAt(by, head, entryOf(t, pool, "LEGION-208", claim.RoleReviewer).Entry.Entry)
 }
 
-// commentBody is reviewBody for the reviewer's COMMENT: its Legion footer names the reviewer's
-// session and no head, since a comment reads no head the round could be decided on.
-func commentBody(said string) string {
-	return said + "\n\n<!-- legion: {\"session\":\"ses-reviewer\",\"phase\":\"review\"} -->"
-}
-
-// reviewBodyOf is reviewBody for a review the review App submitted and what the author said for
-// anyone else's: a person writes no Legion footer, and their review decides on the commit_id the
-// webhook carried it with (refusesRound).
-func reviewBodyOf(author, said, head string) string {
+// submittedBy is the record reviewerSubmitted gives a review the review App submitted, and none for
+// anyone else's: a person's review decides on the commit_id the webhook carried it with
+// (refusesRound).
+func submittedBy(author, head string) *record.SubmittedReview {
 	if author == testReviewApp {
-		return reviewBody(said, head)
+		return reviewerSubmitted(head)
 	}
-	return said
+	return nil
 }
 
 // mergingEngine is an engine of a gated project with a fixed clock, which the tests that drive an

@@ -109,6 +109,16 @@ func (s projectionStore) OwedStarts(context.Context, pgx.Tx, string) ([]record.O
 	return s.owed, nil
 }
 
+// WaitingRuns and Runs are the declared-wait reads of the line's facts (record.ReadLineFacts):
+// these fixtures declare no wait, and so hold no run.
+func (projectionStore) WaitingRuns(context.Context, pgx.Tx, string) ([]record.Run, error) {
+	return nil, nil
+}
+
+func (projectionStore) Runs(context.Context, pgx.Tx, []string) ([]record.Run, error) {
+	return nil, nil
+}
+
 func (s projectionStore) Issues(context.Context, pgx.Tx) ([]record.Issue, error) {
 	return s.issues, nil
 }
@@ -544,9 +554,9 @@ func TestProjectShowsLaunchUncertainClaimsWithoutALocator(t *testing.T) {
 }
 
 // A worker's view shows the handoff of its current phase as its completion left it: the Dispatch
-// handoff record a file-backed phase's completion named, with its version, and the commit a
-// completion reported; a worker whose phase has not completed shows neither.
-func TestProjectShowsTheHandoffRecordAWorkerNamed(t *testing.T) {
+// handoff record the daemon wrote of a file-backed phase's report, with its version, and the
+// commit a completion reported; a worker whose phase has not completed shows neither.
+func TestProjectShowsTheHandoffRecordOfAWorkersCompletion(t *testing.T) {
 	const record1 = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"
 	tester, implementer, reviewer := realToken("LEGION-208", claim.RoleTester), realToken("LEGION-208", claim.RoleImplementer), realToken("LEGION-208", claim.RoleReviewer)
 	store := projectionStore{
@@ -554,7 +564,7 @@ func TestProjectShowsTheHandoffRecordAWorkerNamed(t *testing.T) {
 		phases: map[string][]record.PhaseRow{"LEGION-208": {
 			{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, HandoffCommit: "head", HandoffRecord: "implement-record", HandoffVersion: 2, Rounds: 1},
 			{Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester, HandoffRecord: record1, HandoffVersion: 3},
-			{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewer, LastHandoff: "review-record"},
+			{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewer},
 		}},
 	}
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Claims: []supervise.Claim{
@@ -573,7 +583,7 @@ func TestProjectShowsTheHandoffRecordAWorkerNamed(t *testing.T) {
 		t.Fatalf("the implementer's handoff = record %+v, commit %q; want %+v at head", got, workers[claim.RoleImplementer].HandoffCommit, want)
 	}
 	if got := workers[claim.RoleReviewer]; got.HandoffRecord != nil || got.HandoffCommit != "" {
-		t.Fatalf("the reviewer mid-round shows handoff %+v, commit %q; want none: the record it named last round is not this round's", got.HandoffRecord, got.HandoffCommit)
+		t.Fatalf("the reviewer mid-round shows handoff %+v, commit %q; want none", got.HandoffRecord, got.HandoffCommit)
 	}
 }
 
@@ -1585,7 +1595,7 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 
 // An issue with no plan rows has no task whose wait it could serve, so it serves the wait of the
 // phase it stands in, on the newest open pull request of its set else its merge (issuePullRequest),
-// with its reviewer's row now (record.RoleRowNow), as before plans. The record holds such an issue in
+// with its reviewer's row now on its task (record.TaskRowNow), as before plans. The record holds such an issue in
 // reviewing only as a release before plans left it: every run of this release writes its plan rows
 // at its first step, as recordtest.SeedAt does, so the fixture is that release's record. LEGION-230
 // stands in reviewing, its reviewer's row approved the head of #42, its one pull request, and GitHub
@@ -1656,7 +1666,7 @@ func TestTheServedIssueNamesTheStartThatWaitsForItsPod(t *testing.T) {
 }
 
 // An issue at step is worked by the role of its running step, which no phase names
-// (record.TodaysRole answers none for step), so the served issue names that role (`stepRole`,
+// (record.Issue.RunWorkerAt reads it from that step), so the served issue names that role (`stepRole`,
 // record.Issue.ObservedStepRole) and carries that role's entry and the entry its claim was given, as an
 // issue at testing carries its tester's; a child at step carries that role's handshake too, as a
 // child at testing carries its tester's. An issue held from step names the role too, as it names
