@@ -646,7 +646,7 @@ Side A registers none; side B's stream reader takes its readings of the stream t
 A setup hook is a step another side adds to a load run's setup (`RegisterSetupHook` in `workload.go`), such as side B's `plant_gap`.
 Each registered hook runs once in each load run, in registration order, which is Go's init order, followed by each hook of the run's runtime options (`WorkloadRuntimeOptions.SetupHooks`, which a test sets).
 The hooks run as one step, once the first generation of each listener and of Dispatch is ready, and before the route probe, the probe's start, the rule evaluator's start, Dispatch's seed and the start of any session.
-So a message a hook stores comes before every message the rest of the run stores on the notification stream.
+So a message a hook stores comes before every message the rest of the run stores on the notification stream, but after the wake report (`listener_ready`) each listener stores on `notifications.legion.wake` as it starts.
 A hook gets the run file as the driver applies it, the harness's own JetStream client and its admin connection, and `AddEvidence`, which adds evidence to the hook's entry of the record (`SetupContext`).
 Since every registered hook runs in every load run, a hook reads the run file to decide whether this run needs it, and returns at once where it does not; its entry still records that it ran.
 Each hook that ran has one entry in the record's `setup`: its `name`, `started_at`, `ended_at`, `evidence` and `error`, null where it passed.
