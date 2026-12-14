@@ -1,7 +1,8 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { QueryClient, QueryClientProvider, skipToken, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, waitFor, within } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
-import type { ReactNode } from "react";
+import { Profiler, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
@@ -9,6 +10,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { stepPageTasks } from "../../__tests__/page-tasks";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
+import type { DisplayTree } from "../../api/types";
 import {
   claimInboxOpenRenewal,
   InboxOpenInlinePaintOwner,
@@ -594,6 +596,130 @@ for (const preservePaintedNodes of [false, true]) {
       expect(body.querySelector("[elementtiming]")).toBeNull();
     } finally {
       view.unmount();
+    }
+  });
+}
+
+/** A reply as the selected thread's read holds it in the query cache: its words and the reading
+ *  the server made of them. */
+interface CachedReply {
+  readonly markdown: string;
+  readonly tree: DisplayTree | undefined;
+}
+
+const REPLY_KEY = ["inbox-paint", "reply"];
+
+function cachedReply(markdown: string): CachedReply {
+  return { markdown, tree: displayTree(markdown) };
+}
+
+/** A query cache that holds the selected thread's reply as `markdown`. */
+function replyCache(markdown: string): QueryClient {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(REPLY_KEY, cachedReply(markdown));
+  return client;
+}
+
+/** A live refresh's edit of the reply: it writes the cache, and TanStack Query tells the reply's
+ *  observer, whose update React renders at once (`useSyncExternalStore`). */
+function refresh(client: QueryClient, markdown: string): void {
+  act(() => {
+    client.setQueryData(REPLY_KEY, cachedReply(markdown));
+  });
+}
+
+/** The reply drawn from the query cache, as the Inbox draws each reply of the selected thread. */
+function ReplyFromCache({ preservePaintedNodes }: { preservePaintedNodes: boolean }): ReactNode {
+  const { data } = useQuery<CachedReply>({ queryFn: skipToken, queryKey: REPLY_KEY });
+  if (data === undefined) return null;
+  return (
+    <MarkdownBody
+      markdown={data.markdown}
+      preservePaintedNodes={preservePaintedNodes}
+      tree={data.tree}
+    />
+  );
+}
+
+function selectedReply(client: QueryClient, reply: ReactNode) {
+  return (
+    <QueryClientProvider client={client}>
+      <InboxOpenPaintScope threadId="thread-1">{reply}</InboxOpenPaintScope>
+    </QueryClientProvider>
+  );
+}
+
+for (const preservePaintedNodes of [false, true]) {
+  const paint = preservePaintedNodes ? "preserving" : "replacing";
+
+  test(`a ${paint} Inbox body that a refresh edits while no open waits draws its new words in the refresh's one commit, and the next open renews them`, async () => {
+    releaseRenewal?.();
+    releaseRenewal = undefined;
+    const client = replyCache("A reply before its edit.");
+    const commits: string[] = [];
+    const view = render(
+      selectedReply(
+        client,
+        <Profiler
+          id="reply"
+          onRender={() =>
+            commits.push(document.querySelector(".dispatch-markdown")?.textContent ?? "")
+          }
+        >
+          <ReplyFromCache preservePaintedNodes={preservePaintedNodes} />
+        </Profiler>
+      )
+    );
+    try {
+      await taskEnds();
+      const body = bodyOf(view.container);
+      expect(body.textContent).toBe("A reply before its edit.");
+      const before = commits.length;
+      refresh(client, "A reply after its edit.");
+      await taskEnds();
+      expect(commits.slice(before)).toEqual(["A reply after its edit."]);
+      expect(bodyOf(view.container) === body).toBe(true);
+      expect(body.querySelector("[elementtiming]")).toBeNull();
+      releaseRenewal = claimInboxOpenRenewal();
+      await rescan(body);
+      expect(witness(body).textContent).toBe("A reply after its edit.");
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test(`a picture that a refresh brings into a ${paint} Inbox body while no open waits stays React's through the next open's renewal, so a later refresh removes it`, async () => {
+    releaseRenewal?.();
+    releaseRenewal = undefined;
+    const page = window as unknown as HappyDOMWindow;
+    const originalURL = location.href;
+    page.happyDOM.setURL("https://dispatch.test/");
+    const client = replyCache("A reply before its picture.");
+    const view = render(
+      selectedReply(client, <ReplyFromCache preservePaintedNodes={preservePaintedNodes} />)
+    );
+    try {
+      await taskEnds();
+      refresh(client, "![shot.png](dispatch://CORE-1/artifact/shot-png@v1)");
+      await taskEnds();
+      const body = bodyOf(view.container);
+      expect(body.querySelectorAll("img").length).toBe(1);
+      releaseRenewal = claimInboxOpenRenewal();
+      await rescan(body);
+      expect(body.querySelector("img")?.getAttribute("elementtiming")).toStartWith(
+        "inbox-open:thread-1:"
+      );
+      releaseRenewal();
+      releaseRenewal = undefined;
+      // React removes the img it drew; a renewal that copied the picture out of its hands leaves
+      // React removing an img that is no longer in the page.
+      refresh(client, "A reply after its picture.");
+      await taskEnds();
+      expect(body.querySelector("img")).toBeNull();
+      expect(body.textContent).toBe("A reply after its picture.");
+    } finally {
+      view.unmount();
+      page.happyDOM.setURL(originalURL);
     }
   });
 }

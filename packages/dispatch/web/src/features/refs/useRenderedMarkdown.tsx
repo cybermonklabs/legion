@@ -17,7 +17,7 @@ import {
 import { createPortal } from "react-dom";
 
 import type { DisplayTree } from "../../api/types";
-import { renewInboxOpenContent } from "../../lib/inbox-open-paint";
+import { inboxOpenWaits, renewInboxOpenContent } from "../../lib/inbox-open-paint";
 import { keepTheReadersPlace } from "../doc/readers-place";
 import {
   type AskBlockHost,
@@ -354,6 +354,15 @@ interface PreparedPaint extends PortalAnchors {
   readonly asks: readonly AskBlockHost[];
 }
 
+/** The nodes a paint's portals own, which a renewal must not move. */
+function portalHosts({ asks, pictures, references }: PreparedPaint): readonly HTMLElement[] {
+  return [
+    ...references.flatMap(({ anchor, host }) => [anchor, host]),
+    ...pictures.map(({ anchor }) => anchor),
+    ...asks.flatMap(({ header, footer }) => [header, footer]),
+  ];
+}
+
 /** Describe the Markdown portal outlets, whose mounted children are not part of the paint. */
 function paintOutlets({
   references,
@@ -640,10 +649,6 @@ export function useRenderedMarkdown(
   const preserving = buildInSlices !== undefined;
   const onRenderedRef = useRef(onRendered);
   onRenderedRef.current = onRendered;
-  // A body joins or leaves an Inbox open's scope without painting again: its identifier and tags
-  // reach it only through renewal, never through the painted HTML.
-  const inboxOpenTimingRef = useRef(inboxOpenTiming);
-  inboxOpenTimingRef.current = inboxOpenTiming;
   const onCompletedPaintRef = useRef(onCompletedPaint);
   onCompletedPaintRef.current = onCompletedPaint;
   const Card = useContext(TextAskCard);
@@ -655,6 +660,14 @@ export function useRenderedMarkdown(
   const [isPending, setIsPending] = useState(false);
   const [completedPaint, setCompletedPaint] = useState(0);
   const [textRenewal, setTextRenewal] = useState(0);
+  const textIdentifier =
+    inboxOpenTiming === undefined
+      ? undefined
+      : `${inboxOpenTiming}:paint:${completedPaint}:text:${textRenewal}`;
+  // A body joins or leaves an Inbox open's scope without painting again: its identifier and tags
+  // reach it only through renewal, never through the painted HTML.
+  const textIdentifierRef = useRef(textIdentifier);
+  textIdentifierRef.current = textIdentifier;
   const renewText = useCallback(() => setTextRenewal((version) => version + 1), []);
   const completedTarget = useRef<HTMLElement | undefined>(undefined);
   const completedIdentifier = useRef<string | undefined>(undefined);
@@ -691,6 +704,33 @@ export function useRenderedMarkdown(
    *  paint that leaves a table in the element, and stopped once the element is gone or another
    *  one takes its place. */
   const cellLines = useRef<CellLineWatch | undefined>(undefined);
+
+  /** Hands the completed text in `element` to renewal under `identifier`: an open waiting now
+   *  times it in a fresh target, and a later open's rescan finds it. */
+  const renewCompletedText = useCallback(
+    (element: HTMLElement, identifier: string, hosts: readonly HTMLElement[]) => {
+      completedIdentifier.current = identifier;
+      renewInboxOpenContent({
+        current: () => completedIdentifier.current === identifier,
+        done: (fresh) => {
+          if (completedTarget.current !== fresh) {
+            completedTarget.current?.removeAttribute("elementtiming");
+          }
+          completedTarget.current = fresh;
+          afterCompletion.current?.();
+          afterCompletion.current = undefined;
+        },
+        identifier,
+        portalHosts: hosts,
+        renewed: (previous, current) => {
+          const source = previous === undefined ? undefined : drawnSources.get(previous);
+          if (source !== undefined) drawnSources.set(current, source);
+        },
+        root: element,
+      });
+    },
+    []
+  );
 
   useLayoutEffect(
     () => () => {
@@ -745,10 +785,12 @@ export function useRenderedMarkdown(
       setPictureAnchors(anchors.pictures);
     }
 
-    function showSource(): void {
+    function showSource(): PreparedPaint {
       element.replaceChildren(document.createTextNode(markdown));
-      setAskHosts(NO_ASK_HOSTS);
-      setAnchors(portalAnchors(element, decorate, references, host));
+      const shown = { asks: NO_ASK_HOSTS, ...portalAnchors(element, decorate, references, host) };
+      setAskHosts(shown.asks);
+      setAnchors(shown);
+      return shown;
     }
 
     function applyPaint({ engine, openMermaidFence, parsed }: MarkdownRendering): void {
@@ -776,15 +818,24 @@ export function useRenderedMarkdown(
         setIsPending(pending);
         return pending;
       };
-      const notifyRendered = (): void => {
+      const notifyRendered = (drawn: PreparedPaint): void => {
         if (!owed()) {
           // Kept for a body that joins an open's scope after it painted, which renews this paint.
           completedRender.current = render;
-          if (
-            inboxOpenTimingRef.current !== undefined ||
-            onCompletedPaintRef.current !== undefined
-          ) {
-            setCompletedPaint((version) => version + 1);
+          const identifier = textIdentifierRef.current;
+          if (identifier !== undefined || onCompletedPaintRef.current !== undefined) {
+            if (inboxOpenWaits()) {
+              // The open's renewal moves nodes, so it waits for the commit of this paint's portals.
+              setCompletedPaint((version) => version + 1);
+            } else {
+              // A renewal moves nothing while no open waits: it only keeps this paint and its
+              // portal hosts for a later open's rescan. So the paint completes in the commit that
+              // drew it, and a live refresh adds no commit to its frame.
+              onCompletedPaintRef.current?.();
+              if (identifier !== undefined) {
+                renewCompletedText(element, identifier, portalHosts(drawn));
+              }
+            }
           }
         }
         if (replacesPending) {
@@ -801,19 +852,19 @@ export function useRenderedMarkdown(
         blockPaint.current = undefined;
         setIsFallback(true);
         settlePending();
-        showSource();
-        notifyRendered();
+        notifyRendered(showSource());
         return;
       }
       setIsFallback(false);
       const askDocument = Card === undefined ? undefined : parsed;
       const finish = (prepared?: PreparedPaint, openFence = openMermaidFence): void => {
         settlePending();
-        setAskHosts(
-          prepared?.asks ??
-            (askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(element, askDocument))
-        );
-        setAnchors(prepared ?? portalAnchors(element, decorate, references, host));
+        const drawn = prepared ?? {
+          asks: askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(element, askDocument),
+          ...portalAnchors(element, decorate, references, host),
+        };
+        setAskHosts(drawn.asks);
+        setAnchors(drawn);
         const bindDrawing = (): void => {
           const stopHighlighting = drawCodeHighlights(element);
           const stopDiagrams = drawMermaidDiagrams(
@@ -831,9 +882,9 @@ export function useRenderedMarkdown(
             stopDiagrams();
           };
         };
-        if (inboxOpenTimingRef.current === undefined || owed()) bindDrawing();
+        if (textIdentifierRef.current === undefined || owed()) bindDrawing();
         else afterCompletion.current = bindDrawing;
-        notifyRendered();
+        notifyRendered(drawn);
       };
       const layoutBatch = (): void => {
         // Pay layout for a visible batch, not for all batches on the next geometry read.
@@ -988,6 +1039,7 @@ export function useRenderedMarkdown(
     paintInSlices,
     rawHtml,
     references,
+    renewCompletedText,
     root,
     softBreaks,
     tree,
@@ -1007,10 +1059,6 @@ export function useRenderedMarkdown(
   }, [referenceAnchors, root]);
 
   const portals = useHeldMarkdown(referenceAnchors, pictureAnchors);
-  const completionIdentifier =
-    inboxOpenTiming === undefined ? undefined : `${inboxOpenTiming}:paint:${completedPaint}`;
-  const textIdentifier =
-    completionIdentifier === undefined ? undefined : `${completionIdentifier}:text:${textRenewal}`;
   useLayoutEffect(() => {
     // A body that leaves the selected result's scope drops its open's tag at once, so the tag
     // never witnesses that result's next open; that open renews the body again.
@@ -1028,29 +1076,11 @@ export function useRenderedMarkdown(
       onCompletedPaint?.();
     }
     if (textIdentifier === undefined || completedIdentifier.current === textIdentifier) return;
-    completedIdentifier.current = textIdentifier;
-    renewInboxOpenContent({
-      current: () => completedIdentifier.current === textIdentifier,
-      done: (fresh) => {
-        if (completedTarget.current !== fresh) {
-          completedTarget.current?.removeAttribute("elementtiming");
-        }
-        completedTarget.current = fresh;
-        afterCompletion.current?.();
-        afterCompletion.current = undefined;
-      },
-      identifier: textIdentifier,
-      portalHosts: [
-        ...referenceAnchors.flatMap(({ anchor, host }) => [anchor, host]),
-        ...pictureAnchors.map(({ anchor }) => anchor),
-        ...askHosts.flatMap(({ header, footer }) => [header, footer]),
-      ],
-      renewed: (previous, current) => {
-        const source = previous === undefined ? undefined : drawnSources.get(previous);
-        if (source !== undefined) drawnSources.set(current, source);
-      },
-      root: element,
-    });
+    renewCompletedText(
+      element,
+      textIdentifier,
+      portalHosts({ asks: askHosts, pictures: pictureAnchors, references: referenceAnchors })
+    );
   }, [
     askHosts,
     completedPaint,
@@ -1059,6 +1089,7 @@ export function useRenderedMarkdown(
     onCompletedPaint,
     pictureAnchors,
     referenceAnchors,
+    renewCompletedText,
     root,
   ]);
 
