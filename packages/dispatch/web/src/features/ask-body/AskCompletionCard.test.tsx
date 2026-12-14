@@ -6,7 +6,7 @@ import type { AskOptionWithTrees, AskWithTrees, DisplayTree } from "../../api/ty
 import { renderCard } from "../inbox/ask-card-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskCompletionCard } from "./AskCompletionCard";
-import { AskOptionList, recordOptionRows } from "./AskOptionList";
+import { AskOptionList } from "./AskOptionList";
 import { ASKER, heldReads, openAsk } from "./ask-body-fixture";
 
 beforeAll(warmMarkdownRenderer);
@@ -42,7 +42,7 @@ function rowDrawings(list: HTMLElement) {
     }));
 }
 
-test("an answered ask's rows draw as its open rows do, each from its own current option, ticked wherever the answer names its label", async () => {
+test("an answered ask's rows are the option list's rows for its current options, each ticked wherever the answer names its label", async () => {
   const answer = {
     at: "2026-10-08T01:00:00Z",
     selected: ["Same x", "Removed"],
@@ -79,7 +79,7 @@ test("an answered ask's rows draw as its open rows do, each from its own current
       state: "answered",
     };
     const { view: open } = renderCard(
-      <AskOptionList rows={recordOptionRows(options)} />,
+      <AskOptionList options={options} selected={[]} />,
       heldReads(signedInClient())
     );
     const { view } = renderCard(

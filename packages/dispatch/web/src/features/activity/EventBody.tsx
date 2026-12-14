@@ -5,7 +5,7 @@ import { Link } from "react-router-dom";
 import type { DispatchEvent, DisplayTree } from "../../api/types";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { linkText, textMutedOnSurface } from "../../theme/shell-classes";
-import { AskOptionList, recordOptionRows } from "../ask-body/AskOptionList";
+import { AskOptionList } from "../ask-body/AskOptionList";
 import { eventDescription } from "../issue/event-description";
 import { AskResolutionLine } from "../refs/AgentName";
 import { askResolutionReason } from "../refs/actor";
@@ -71,10 +71,7 @@ function AskEventBody({
         tree={payloadTree(event, "payload.question")}
         wholeText
       />
-      <AskOptionList
-        rows={recordOptionRows(optionsWithTrees, answer?.selected ?? [])}
-        source={source}
-      />
+      <AskOptionList options={optionsWithTrees} selected={answer?.selected ?? []} source={source} />
       <p className={`mt-2 text-xs ${textMutedOnSurface}`}>
         Opened <Timestamp at={created_at} />
       </p>

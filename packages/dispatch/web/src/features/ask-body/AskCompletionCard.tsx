@@ -41,7 +41,7 @@ import type { DwellRef } from "../shell/useDwell";
 import type { QuoteRef } from "../threads/quote-reply";
 import { AskApprovalLink } from "./AskApprovalLink";
 import { AskHeader, RECORD_DOT, useNotchRoom } from "./AskHeader";
-import { AskOptionList, recordOptionRows } from "./AskOptionList";
+import { AskOptionList } from "./AskOptionList";
 import { AskAgent, AskResolutionActor } from "./ask-agent";
 import { ASK_LINK_WORDS, ASK_RECORD_WORDS } from "./ask-body-words";
 import {
@@ -134,9 +134,10 @@ export function AskEditHistory({
                   })}
                 </div>
                 <AskOptionList
-                  rows={recordOptionRows(edit.previous.options ?? [])}
+                  options={edit.previous.options ?? []}
                   palette={palette}
                   renderText={renderText}
+                  selected={[]}
                   source={textSourceOf("ask", ask.id, ask.issue_key)}
                 />
                 <p className="mt-1">
@@ -386,9 +387,10 @@ function AnsweredAsk({
             renderText={renderText}
           />
           <AskOptionList
+            options={ask.options ?? []}
             palette={palette}
             renderText={renderText}
-            rows={recordOptionRows(ask.options ?? [], chosen)}
+            selected={chosen}
             source={textSourceOf("ask", ask.id, ask.issue_key)}
           />
           {otherText !== null && otherText !== "" ? (
@@ -517,9 +519,10 @@ function ResolvedAsk({
             </p>
           ) : null}
           <AskOptionList
-            rows={recordOptionRows(ask.options ?? [])}
+            options={ask.options ?? []}
             palette={palette}
             renderText={renderText}
+            selected={[]}
             source={textSourceOf("ask", ask.id, ask.issue_key)}
           />
           <AskEditHistory

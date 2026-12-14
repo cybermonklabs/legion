@@ -358,24 +358,26 @@ func TestNativeOptionWordingKeepsMarksLinksAndOnlyWholeFormulas(t *testing.T) {
 			if missing, held := renderings["missing"]; held {
 				t.Fatalf("a missing ask block returned native labels %+v", missing)
 			}
-			for index, want := range []model.AskOption{
-				{Label: "Pick x^2 now", Description: "A description"},
-				{Label: "Marked", Description: "description"},
-				{Label: "a", Description: "b: Tail"},
-				{Label: "$u"}, {Label: "v$"},
-				{Label: "Wide", Description: "trimmed"},
-				{Label: "Bold choice", Description: "costs y now"},
+			for index, want := range []struct {
+				option                             model.AskOption
+				labelFormulas, descriptionFormulas int
+			}{
+				{model.AskOption{Label: "Pick x^2 now", Description: "A description"}, 1, 0},
+				{model.AskOption{Label: "Marked", Description: "description"}, 0, 0},
+				{model.AskOption{Label: "a", Description: "b: Tail"}, 0, 0},
+				{model.AskOption{Label: "$u"}, 0, 0},
+				{model.AskOption{Label: "v$"}, 0, 0},
+				{model.AskOption{Label: "Wide", Description: "trimmed"}, 0, 0},
+				{model.AskOption{Label: "Bold choice", Description: "costs y now"}, 0, 1},
 			} {
-				if options[index].Option != want {
-					t.Fatalf("option %d = %+v, want %+v", index, options[index].Option, want)
+				if options[index].Option != want.option {
+					t.Fatalf("option %d = %+v, want %+v", index, options[index].Option, want.option)
 				}
 				label, err := options[index].Label.Read.Parse(options[index].Label.Markdown)
-				if err != nil || pmdoc.TextContent(label) != want.Label {
-					t.Fatalf("option %d label = %q, %v, want %q", index, pmdoc.TextContent(label), err, want.Label)
+				if err != nil || pmdoc.TextContent(label) != want.option.Label {
+					t.Fatalf("option %d label = %q, %v, want %q", index, pmdoc.TextContent(label), err, want.option.Label)
 				}
-				wantFormulas := 0
 				if index == 0 {
-					wantFormulas = 1
 					var linked, bold bool
 					pmdoc.Walk(label, func(node *pmdoc.Node) bool {
 						linked = linked || pmdoc.HasMark(node, "link")
@@ -386,27 +388,23 @@ func TestNativeOptionWordingKeepsMarksLinksAndOnlyWholeFormulas(t *testing.T) {
 						t.Fatalf("the native label lost its marks or link: %s", options[index].Label.Markdown)
 					}
 				}
-				if got := formulasIn(label, ""); got != wantFormulas {
-					t.Fatalf("option %d has %d formulas, want %d", index, got, wantFormulas)
+				if got := formulasIn(label, ""); got != want.labelFormulas {
+					t.Fatalf("option %d has %d formulas, want %d", index, got, want.labelFormulas)
 				}
 				// Only a text holding a formula counts as one, whatever grammar the build writes in.
-				if options[index].Label.Formula != (wantFormulas == 1) {
-					t.Fatalf("option %d label holds a formula = %t, want %t", index, options[index].Label.Formula, wantFormulas == 1)
+				if options[index].Label.Formula != (want.labelFormulas == 1) {
+					t.Fatalf("option %d label holds a formula = %t, want %t", index, options[index].Label.Formula, want.labelFormulas == 1)
 				}
-				if want.Description != "" {
+				if want.option.Description != "" {
 					description, err := options[index].Description.Read.Parse(options[index].Description.Markdown)
 					if err != nil {
 						t.Fatal(err)
 					}
-					wantDescriptionFormulas := 0
-					if index == 6 {
-						wantDescriptionFormulas = 1
-					}
-					if pmdoc.TextContent(description) != want.Description || formulasIn(description, "") != wantDescriptionFormulas {
+					if pmdoc.TextContent(description) != want.option.Description || formulasIn(description, "") != want.descriptionFormulas {
 						t.Fatalf("option %d description changed its boundary or gained a partial formula: %s", index, options[index].Description.Markdown)
 					}
-					if options[index].Description.Formula != (wantDescriptionFormulas == 1) {
-						t.Fatalf("option %d description holds a formula = %t, want %t", index, options[index].Description.Formula, wantDescriptionFormulas == 1)
+					if options[index].Description.Formula != (want.descriptionFormulas == 1) {
+						t.Fatalf("option %d description holds a formula = %t, want %t", index, options[index].Description.Formula, want.descriptionFormulas == 1)
 					}
 				}
 			}

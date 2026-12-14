@@ -275,77 +275,62 @@ func TestChosenLabelsKeepTheirGrammarAndNeverPairAcrossSlots(t *testing.T) {
 	}
 }
 
+// requireRowTree states that the tree at path of read is text's own reading: the row's plain text.
+func requireRowTree(t *testing.T, read *httptest.ResponseRecorder, path, text string) {
+	t.Helper()
+	tree, held := valueAt(t, read, path)
+	if !held || !jsonEqual(t, tree, string(pmdoc.DisplayJSON(text, pmdoc.DisplayLatest))) {
+		t.Fatalf("%s drew %s, want the plain text %q", path, tree, text)
+	}
+}
+
+// requireFormulaTree states that the tree at path of read holds one formula, whose source is
+// source.
+func requireFormulaTree(t *testing.T, read *httptest.ResponseRecorder, path, source string) {
+	t.Helper()
+	tree, _ := valueAt(t, read, path)
+	if sources := mathCutTreeSources(t, displaymodel.DisplayTree(tree)); len(sources) != 1 || sources[0] != source {
+		t.Fatalf("%s drew %s, want the formula %q", path, tree, source)
+	}
+}
+
 // Two options share one flat label, one whose label holds a formula and one whose label holds
 // none. An answer naming that label snapshots the first of the two in document order: the formula,
 // or the plain label with no math grammar. After the lines trade places a new answer snapshots the
 // other one, while the earlier answer keeps what it stored, on every read that carries it.
 func TestADuplicateLabelSnapshotsItsFirstOptionInDocumentOrder(t *testing.T) {
-	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	// Not parallel: seedMathBlockAsk and CreateStagedForTest change the process-wide creation policy.
 	handler, _ := blockAskHandler(t)
 	const formulaLine, plainLine = "- Pick $x$ now: Formula", "- Pick x now: Plain"
 	ask := func(first, second string) string {
 		return ":::ask{#price urgency=\"med\"}\nWhich price?\n\n" + first + "\n" + second + "\n:::\n"
 	}
-	var issueKey, askID string
-	func() {
-		defer pmdoc.CreateStagedForTest()()
-		issue, id := seedBlockAsk(t, handler, "Duplicate labels", "price", ask(formulaLine, plainLine), "Which price?")
-		issueKey, askID = issue.Key, id
-	}()
+	issue, askID := seedMathBlockAsk(t, handler, "Duplicate labels", "price", ask(formulaLine, plainLine), "Which price?")
 	first := answerSearchAsk(t, handler, askID, map[string]any{"selected": []string{"Pick x now"}})
 	func() {
 		defer pmdoc.CreateStagedForTest()()
-		agentUploadAs(t, handler, issueKey, "spec.md", ask(plainLine, formulaLine), nil)
+		agentUploadAs(t, handler, issue.Key, "spec.md", ask(plainLine, formulaLine), nil)
 	}()
 	answerSearchAsk(t, handler, askID, map[string]any{
 		"selected": []string{"Pick x now"}, "expected_answer_at": timestampValue(first.At),
 	})
-	plain := string(pmdoc.DisplayJSON("Pick x now", pmdoc.DisplayLatest))
-	requireFormula := func(where string, tree json.RawMessage) {
-		t.Helper()
-		if sources := mathCutTreeSources(t, displaymodel.DisplayTree(tree)); len(sources) != 1 || sources[0] != "x" {
-			t.Fatalf("%s drew %s, want the formula option's label", where, tree)
-		}
-	}
-	requirePlain := func(where string, tree json.RawMessage) {
-		t.Helper()
-		if !jsonEqual(t, tree, plain) {
-			t.Fatalf("%s drew %s, want the plain label %q", where, tree, "Pick x now")
-		}
-	}
 	askTarget := "/api/v1/asks/" + askID
 	read := treesRequest(t, handler, askTarget, true)
-	for path, require := range map[string]func(string, json.RawMessage){
-		"ask.options.0.label_tree":    requirePlain,
-		"ask.options.1.label_tree":    requireFormula,
-		"ask.answer.selected_trees.0": requirePlain,
-		"answers.0.selected_trees.0":  requireFormula,
-	} {
-		tree, _ := valueAt(t, read, path)
-		require(askTarget+" "+path, tree)
-	}
-	for _, surface := range []struct {
-		target, path string
-		require      func(string, json.RawMessage)
-	}{
-		{"/api/v1/me/answers", "rows.0.answer.selected_trees.0", requirePlain},
-		{"/api/v1/me/answers", "rows.1.answer.selected_trees.0", requireFormula},
-		{"/api/v1/issues/" + issueKey + "/asks", "0.answer.selected_trees.0", requirePlain},
-	} {
-		tree, _ := valueAt(t, treesRequest(t, handler, surface.target, true), surface.path)
-		surface.require(surface.target+" "+surface.path, tree)
-	}
-	searchTarget := "/api/v1/search?q=price&limit=50"
-	hits := rawSearchResults(t, treesRequest(t, handler, searchTarget, true))
+	requireRowTree(t, read, "ask.options.0.label_tree", "Pick x now")
+	requireFormulaTree(t, read, "ask.options.1.label_tree", "x")
+	requireRowTree(t, read, "ask.answer.selected_trees.0", "Pick x now")
+	requireFormulaTree(t, read, "answers.0.selected_trees.0", "x")
+	answers := treesRequest(t, handler, "/api/v1/me/answers", true)
+	requireRowTree(t, answers, "rows.0.answer.selected_trees.0", "Pick x now")
+	requireFormulaTree(t, answers, "rows.1.answer.selected_trees.0", "x")
+	requireRowTree(t, treesRequest(t, handler, "/api/v1/issues/"+issue.Key+"/asks", true), "0.answer.selected_trees.0", "Pick x now")
+	search := treesRequest(t, handler, "/api/v1/search?q=price&limit=50", true)
 	found := false
-	for index, hit := range hits {
-		if rawString(t, hit["kind"]) != "ask" || rawString(t, hit["id"]) != askID {
-			continue
+	for index, hit := range rawSearchResults(t, search) {
+		if rawString(t, hit["kind"]) == "ask" && rawString(t, hit["id"]) == askID {
+			found = true
+			requireRowTree(t, search, "results."+strconv.Itoa(index)+".ask.answer.selected_trees.0", "Pick x now")
 		}
-		found = true
-		tree, _ := valueAt(t, treesRequest(t, handler, searchTarget, true),
-			"results."+strconv.Itoa(index)+".ask.answer.selected_trees.0")
-		requirePlain("the search hit's answer", tree)
 	}
 	if !found {
 		t.Fatal("the native ask was absent from search")
@@ -357,10 +342,10 @@ func TestADuplicateLabelSnapshotsItsFirstOptionInDocumentOrder(t *testing.T) {
 }
 
 // A block ask whose options hold no formula draws its options, the labels its answer chose and its
-// earlier answers as main draws them: the row's plain label and description, not the marks and
-// links of the document's option line. That holds on a build that creates math too, which writes
-// every line in the math grammar, and a label whose escaped dollars hold no formula is stored as
-// the plain label with no math grammar, so its dollars stay text.
+// earlier answers as the row's plain label and description, not the marks and links of the
+// document's option line. That holds on a build that creates math too, which writes every line in
+// the math grammar, and a label whose escaped dollars hold no formula is stored as the plain label
+// with no math grammar, so its dollars stay text.
 func TestBaseNativeLabelsDrawAsTheirRowsDo(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
 	for _, creating := range []bool{false, true} {
@@ -379,16 +364,11 @@ func TestBaseNativeLabelsDrawAsTheirRowsDo(t *testing.T) {
 				"selected": []string{"Cost $n$ now"}, "expected_answer_at": timestampValue(first.At),
 			})
 			read := treesRequest(t, handler, "/api/v1/asks/"+askID, true)
-			for _, want := range []struct{ path, text string }{
-				{"ask.options.0.label_tree", "Pick now"},
-				{"ask.options.0.description_tree", "A bold reason"},
-				{"answers.0.selected_trees.0", "Pick now"},
-			} {
-				tree, held := valueAt(t, read, want.path)
-				if !held || !jsonEqual(t, tree, string(pmdoc.DisplayJSON(want.text, pmdoc.DisplayLatest))) {
-					t.Fatalf("%s drew %s, want the row's plain %q", want.path, tree, want.text)
-				}
-			}
+			requireRowTree(t, read, "ask.options.0.label_tree", "Pick now")
+			requireRowTree(t, read, "ask.options.0.description_tree", "A bold reason")
+			requireRowTree(t, read, "answers.0.selected_trees.0", "Pick now")
+			// The row's text reads in this build's grammar, which reads `$n$` as a formula on a
+			// build that creates math; the stored label reads in its own, the base grammar.
 			chosen, _ := valueAt(t, read, "ask.answer.selected_trees.0")
 			if sources := mathCutTreeSources(t, displaymodel.DisplayTree(chosen)); len(sources) != 0 ||
 				!strings.Contains(string(chosen), "Cost $n$ now") {
@@ -801,20 +781,10 @@ func TestAnAnswerIsTakenWhateverTheDocumentHoldsOfItsBlock(t *testing.T) {
 					}
 				}
 				read := treesRequest(t, handler, "/api/v1/asks/"+askID, true)
-				for _, want := range []struct{ path, text string }{
-					{"ask.options.0.label_tree", "REST r"},
-					{"ask.options.1.label_tree", "gRPC"},
-					{"ask.answer.selected_trees.0", "gRPC"},
-				} {
-					tree, held := valueAt(t, read, want.path)
-					if !held || !jsonEqual(t, tree, string(pmdoc.DisplayJSON(want.text, pmdoc.DisplayLatest))) {
-						t.Fatalf("%s drew %s, want the row's %q", want.path, tree, want.text)
-					}
-				}
-				earlier, _ := valueAt(t, read, "answers.0.selected_trees.0")
-				if sources := mathCutTreeSources(t, displaymodel.DisplayTree(earlier)); len(sources) != 1 || sources[0] != "r" {
-					t.Fatalf("the earlier answer drew %s, want the formula its answer stored", earlier)
-				}
+				requireRowTree(t, read, "ask.options.0.label_tree", "REST r")
+				requireRowTree(t, read, "ask.options.1.label_tree", "gRPC")
+				requireRowTree(t, read, "ask.answer.selected_trees.0", "gRPC")
+				requireFormulaTree(t, read, "answers.0.selected_trees.0", "r")
 			})
 		}
 	}
@@ -836,10 +806,7 @@ func TestAnAnswerWithNoStoredRenderingReadsItsLabelsOwnText(t *testing.T) {
 			if _, err := database.Pool.Exec(context.Background(), `delete from ask_chosen_label_sources where ask_id = $1`, askID); err != nil {
 				t.Fatalf("delete the answer's stored rendering: %v", err)
 			}
-			tree, held := valueAt(t, treesRequest(t, handler, "/api/v1/asks/"+askID, true), "ask.answer.selected_trees.0")
-			if !held || !jsonEqual(t, tree, string(pmdoc.DisplayJSON("Pay x now", pmdoc.DisplayLatest))) {
-				t.Fatalf("an answer with no stored rendering drew %s, want its label's own text", tree)
-			}
+			requireRowTree(t, treesRequest(t, handler, "/api/v1/asks/"+askID, true), "ask.answer.selected_trees.0", "Pay x now")
 		})
 	}
 }
@@ -861,24 +828,10 @@ func TestAnOptionsLabelAndDescriptionDrawApart(t *testing.T) {
 					"- **Wait** [here](https://price.test/wait): costs $b$\n:::\n",
 				"Which price?")
 			read := treesRequest(t, handler, "/api/v1/asks/"+askID, true)
-			for _, want := range []struct{ path, text string }{
-				{"ask.options.0.description_tree", "A bold note"},
-				{"ask.options.1.label_tree", "Wait here"},
-			} {
-				tree, held := valueAt(t, read, want.path)
-				if !held || !jsonEqual(t, tree, string(pmdoc.DisplayJSON(want.text, pmdoc.DisplayLatest))) {
-					t.Fatalf("%s drew %s, want the row's plain %q", want.path, tree, want.text)
-				}
-			}
-			for _, want := range []struct{ path, source string }{
-				{"ask.options.0.label_tree", "a"},
-				{"ask.options.1.description_tree", "b"},
-			} {
-				tree, _ := valueAt(t, read, want.path)
-				if sources := mathCutTreeSources(t, displaymodel.DisplayTree(tree)); len(sources) != 1 || sources[0] != want.source {
-					t.Fatalf("%s drew %s, want the formula %q from the document's line", want.path, tree, want.source)
-				}
-			}
+			requireFormulaTree(t, read, "ask.options.0.label_tree", "a")
+			requireRowTree(t, read, "ask.options.0.description_tree", "A bold note")
+			requireRowTree(t, read, "ask.options.1.label_tree", "Wait here")
+			requireFormulaTree(t, read, "ask.options.1.description_tree", "b")
 		})
 	}
 }

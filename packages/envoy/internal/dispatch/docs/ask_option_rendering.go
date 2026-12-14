@@ -9,8 +9,8 @@ import (
 )
 
 // AskTextRendering is renderer-written text with the grammar it reads in. Formula says whether
-// the text holds a formula of its own; a build that creates math writes every text in the math
-// grammar, so the grammar alone does not say so.
+// the text holds a formula of its own, and a text that does is written in the math grammar; a
+// build that creates math writes every text in that grammar, so the grammar alone does not say so.
 type AskTextRendering struct {
 	Markdown string
 	Read     pmdoc.RenderingRead
