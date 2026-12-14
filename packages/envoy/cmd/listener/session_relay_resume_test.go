@@ -79,12 +79,11 @@ func TestARegistrationResumesARelayPausedWhileTheSessionCouldNotAnswer(t *testin
 
 // A registration on the relay rig on a fake clock that the machine stalls past its budget is
 // answered 200, since that rig holds its routes' bounds (newRelayRigOnFakeClock), and the relay
-// then delivers the session's message. On the machine's clock the stall is the 503 that failed
-// TestARegistrationResumesARelayPausedWhileTheSessionCouldNotAnswer in CI run 49245854189: a
-// loaded runner held its first registration past the route's budget (sendRequestBudget) between
-// the consumer call and the row write, and the route answered "write the interest record ...:
-// context deadline exceeded". The stall here falls in the same place (afterRegisterFilter), and
-// the budget is a tenth of a second, so the stall that outlasts it costs the row as little.
+// then delivers the session's message. The stall falls between the registration's consumer call
+// and its row write (afterRegisterFilter); on the machine's clock the route answers it 503. The
+// budget is a tenth of a second, so the stall that outlasts it costs the row as little. The
+// registration's confirm, armed again at the budget's end (withoutCancel), runs too: it logs no
+// failed read of the session's record (confirmCutLine).
 func TestAFakeClockRelayRigsRegistrationOutlastsAStallPastItsBudget(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_stalled_past_budget"
@@ -104,10 +103,17 @@ func TestAFakeClockRelayRigsRegistrationOutlastsAStallPastItsBudget(t *testing.T
 	if stalls.Load() == 0 {
 		t.Fatal("the registration ran no stall after its consumer call, so this row stalled nothing past the budget")
 	}
+	if lines := edgeSessionLogLines(rig.harness.logs.String(), "WARN", confirmCutLine, sessionID); len(lines) != 0 {
+		t.Fatalf("the registration's confirm ended with its budget: %+v", lines)
+	}
 	stored, seq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 	requireFrames(t, standIn.receive(t, 1), stored)
 	awaitAcked(t, rig.consumers, sessionID, seq)
 }
+
+// confirmCutLine is what a registration's confirm logs when it cannot read the session's record,
+// as it cannot when the context it runs on has ended (sessionDelivery.confirmRegistered).
+const confirmCutLine = "listener could not read the record of a session whose consumer it is repairing"
 
 // A registration earns a paused relay one probe, not one each receipt wait: a session that
 // registers while the relay's probe waits for its receipt, and still answers nothing, is sent its

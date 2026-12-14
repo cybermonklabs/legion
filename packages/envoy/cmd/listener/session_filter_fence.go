@@ -346,11 +346,10 @@ func (m *sessionDelivery) storedFilterWrite(ctx context.Context, registry *store
 	}
 	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, sendRequestBound(sessionConsumerCallTimeout))
 	defer cancel()
-	// A ctx that had ended before the write began is no lock another call held. The settle of a
-	// registration this listener did not answer runs on that registration's own budget
-	// (registerSession), which the store work it failed on has often spent whole, and a wait on an
-	// ended ctx can answer that ctx's error with the lock free (lockWithin): a line blaming the
-	// lock then sends its reader after a holder there never was.
+	// A ctx that had ended before the write began says nothing of this write's wait for the lock:
+	// the write has no budget left to wait or call in, so it takes no lock and says the budget had
+	// ended. The settle of a registration this listener did not answer runs on that registration's
+	// own budget (registerSession), which the registration's own work has often spent.
 	if err := ctx.Err(); err != nil {
 		m.logger.Warn("session consumer filter left unchanged: the filter write's budget had ended before the write began; the session's next heartbeat sets it",
 			slog.String("session_id", sessionID), slog.String("after", after), slog.String("error", err.Error()))

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A registration whose row is rewritten under every plan it makes is answered the
@@ -114,10 +115,8 @@ const budgetEndedLine = "session consumer filter left unchanged: the filter writ
 
 // A registration whose budget ends before its row is written is answered 503, and the settle
 // behind it, handed that same ended budget (registerSession), says the budget had ended. It does
-// not say the session's lock was not free: nothing held that lock. That line once stood here, for
-// every registration whose store work spent its budget, and sent the reader of CI run
-// 49245854189 after a holder of the lock there never was. The budget ends where a loaded runner
-// ended that run's, between the registration's consumer call and its row write.
+// not say the session's lock was not free: nothing held that lock. The budget ends between the
+// registration's consumer call and its row write.
 func TestAnUnansweredRegistrationWhoseBudgetEndedSaysSoAndBlamesNoLock(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
@@ -143,6 +142,70 @@ func TestAnUnansweredRegistrationWhoseBudgetEndedSaysSoAndBlamesNoLock(t *testin
 	if lines := rig.logLines(t, lockNotFreeLine, sessionID); len(lines) != 0 {
 		t.Fatalf("the settle logged %q though nothing held the session's lock: %v", lockNotFreeLine, lines)
 	}
+}
+
+// consumerLockLine is what a registration logs when its session's lock was not free within its
+// consumer call's budget (sessionDelivery.consumerFor).
+const consumerLockLine = "session consumer call not made: the session's lock was not free within the consumer call's budget; the registration is refused"
+
+// consumerCallFailedLine is what a registration logs when its consumer call failed
+// (sessionDelivery.refused).
+const consumerCallFailedLine = "session consumer call failed; the registration is refused"
+
+// A registration whose session's lock another call holds for the whole of its consumer call's
+// budget is refused 503 consumer_error, and logs one WARN that names the lock. It sent no consumer
+// call, so it logs no failed call and settles no filter. A registration that finds the lock free
+// logs no lock line.
+func TestARegistrationWhoseSessionLockIsHeldPastItsCallBudgetIsRefusedNamingTheLock(t *testing.T) {
+	t.Parallel()
+	register := func(rig *sessionConsumerRig, sessionID string) *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		rig.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe",
+			strings.NewReader(consumerRegistration(sessionID, "epoch-1"))))
+		return recorder
+	}
+	t.Run("held", func(t *testing.T) {
+		t.Parallel()
+		const sessionID = "ses_lock_held_registration"
+		rig := newSessionConsumerRig(t)
+		holdRouteBounds(rig.deps)
+		fake := clocktest.New(time.Now())
+		rig.deps.consumers.clock = fake
+		locks := &rig.deps.consumers.locks
+		unlock := locks.lock(sessionID)
+		defer unlock()
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() { answered <- register(rig, sessionID) }()
+		// The registration joins the lock's callers after it armed its consumer call's budget,
+		// so once it counts the budget is armed on the fake.
+		testwait.Until(t, "the registration of "+sessionID+" to wait for the session's lock", func() (int, bool) {
+			users := lockUsers(locks, sessionID)
+			return users, users >= 2
+		})
+		fake.Advance(rig.deps.consumers.registrationCallBudgetOr())
+		recorder := testwait.Receive(t, "the registration's answer", answered)
+		if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), deliveryReasonConsumerError) {
+			t.Fatalf("status = %d, body = %s; want the 503 %s of a registration whose session's lock was held", recorder.Code, recorder.Body.String(), deliveryReasonConsumerError)
+		}
+		rig.requireOneLogLine(t, "WARN", consumerLockLine, sessionID, map[string]any{"error": context.DeadlineExceeded.Error()})
+		for _, line := range []string{consumerCallFailedLine, budgetEndedLine, lockNotFreeLine} {
+			if lines := rig.logLines(t, line, sessionID); len(lines) != 0 {
+				t.Fatalf("the registration logged %q though it sent no consumer call: %v", line, lines)
+			}
+		}
+	})
+	t.Run("free", func(t *testing.T) {
+		t.Parallel()
+		const sessionID = "ses_lock_free_registration"
+		rig := newSessionConsumerRig(t)
+		holdRouteBounds(rig.deps)
+		if recorder := register(rig, sessionID); recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, body = %s; want 200", recorder.Code, recorder.Body.String())
+		}
+		if lines := rig.logLines(t, consumerLockLine, sessionID); len(lines) != 0 {
+			t.Fatalf("the registration logged %q though the lock was free: %v", consumerLockLine, lines)
+		}
+	})
 }
 
 // A registration this listener did not answer settles its consumer's filter on the row a writer

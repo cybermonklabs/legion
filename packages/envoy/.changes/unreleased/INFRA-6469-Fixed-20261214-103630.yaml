@@ -8,6 +8,14 @@ body: |-
     filter write's budget had ended before the write began; the session's next heartbeat sets it`
     (with `session_id`, `after` and `error`), and the lock line names only a lock that another
     call held for the whole budget. The filter is left as before in both cases.
+
+    A registration now waits for its session's lock no longer than its consumer call's budget.
+    Before, it waited with no limit while a relay restart, a consumer delete, a filter write or
+    another registration of the session held the lock, and its answer could come after the
+    client's attempt had ended. When the lock is not free within the budget, the listener logs
+    `session consumer call not made: the session's lock was not free within the consumer call's
+    budget; the registration is refused` (with `session_id` and `error`) and answers 503
+    `consumer_error` without calling the server; the session's next heartbeat registers again.
 time: 2026-12-14T10:36:30Z
 custom:
     Issue: INFRA-6469
