@@ -56,6 +56,33 @@
 //     its obligation's episode), the Claim, and the Task, Place, Role and Entry of the run it is for.
 //   - LastEffect.
 //
+// The tree's facts, read by the runner's adapter until the tree core holds them:
+//
+//   - OwnArchitect: the claim of the issue's own architect (record.OwnerClaim), whichever architect
+//     owns its notices: it works the retro of a task whose owner does it.
+//   - ChildrenWait: the issue's wait on its open Dispatch children (record.Issue.ChildrenWait):
+//     Owner, the task whose start it holds; Start, that start's phase ("" no wait); Reason; Since;
+//     and Children, the keys of the children it is on.
+//   - ChildrenWaitedAt: the time the issue last moved into awaiting_children
+//     (record.Issue.ChildrenWaitedAt), which outlives the wait; 0 never.
+//   - OpenChildren, by Key: each open Dispatch child of the issue, with the Status that holds it and
+//     its Cycle, the issue above it its own blocked_by link names ("" none): the engine's
+//     childrenOpen, record.OpenChildWaits over Store.DispatchChildren and Store.TreeIssues.
+//   - Beneath: the keys of the issues beneath it whose work has still to happen (record.WorkBeneath
+//     over Store.TreeIssues), in key order.
+//   - Resting, by Key: each root still in the workflow whose design-gate step rests on the issue's
+//     approval (record.RestingRoots): its Steps that rest, by name (record.StepNames), and its Phase.
+//   - Of each task: State "held_for_children", held before its retro at its retro's place
+//     (plan_tasks held with hold reason children, record.HoldForChildren), or "awaiting_children",
+//     the owner of ChildrenWait at its start's place (record.Issue.WaitHolds); OwnersRetro, no step
+//     of the task implements, so its owner does its retro (record.OwnersRetro of a stored walk's
+//     steps); and RetroHeldTold, the codes of the holds its owner was told of in the latest run of
+//     its retro (processed_events of kind retro-held-told), sorted.
+//   - Of each run: BeforeWait, it started before ChildrenWaitedAt (step_starts.started_at before
+//     issues.children_waited_at), which the runner derives at each load and writes nowhere.
+//   - Of the pull request: MergedIntoIssueBase (record.PullRequest.MergedIntoIssueBase), a merge into
+//     another issue's branch, which is no merge of the issue.
+//
 // No field lives only in memory.
 //
 // # Events
@@ -87,7 +114,19 @@
 //     carries no Report.
 //   - stop: a task stopped, or a report met its stop: Notice tells To (the Owner) of Kind
 //     "task-stopped" or "late-report" why, naming the Task and Place.
-//   - notice: Notice tells To of Kind "pull-request-at-another-head" or "review-stuck" why.
+//   - notice: Notice tells To of Kind "pull-request-at-another-head" or "review-stuck" why. Where a
+//     move holds the start of the place it reaches, it tells To, with the Role and Phase each kind
+//     names: "phase-finished", the step the report ended (its role and phase, the report's Summary
+//     and Verdict); "retro-held", the hold before the retro (the implementer, retro, Why); or
+//     "awaiting-children", the wait on open children (the architect, the phase left, the report's
+//     Summary and Verdict, Why). None opens an obligation.
+//   - await_children: Owe names the start a wait on open children holds in place of owing it: Claim,
+//     Role, Task, Place, Phase, MovedBack and Report, Entry 0, since no entry is raised. The runner
+//     writes the issue's wait (record.Issue.SetChildrenWait) from ChildrenWait, with the task that
+//     start would give, composed from Owe as owe_task's is and undecorated, that start's pull request
+//     and the fact's re-admission; the issue's status where its tasks then put it; the cancel of the
+//     pod's backstops where the issue stands in awaiting_children; and the drop of the merge forward
+//     on the task's pull requests, telling the role it was asked of where it was the open ask.
 //   - open: Open tells the composed step a wait began: Kind "step" for an owed task, Subject
 //     "<issue>/<task>/<place>/<role>/<entry>" of the run it is for, Episode the owe effect's id,
 //     Owner the issue's Owner, WorkLimit core.DeliverBound; or Kind "notice" for the notice of a stop
@@ -101,8 +140,10 @@
 //   - refuse: the caller is answered Refuse: Status, Code and Words.
 //
 // Within one step the effects come in this order: closes, then moots, then what the step owes or
-// tells with its opens, then the answer to the caller, where there is one. A report already applied
-// with the same body has no effect: the runner answers it HANDOFF_ALREADY_RECORDED (Recorded).
+// tells with its opens (a held retro's phase-finished notice before its retro-held one, and
+// await_children before its notice), then the answer to the caller, where there is one. A report
+// already applied with the same body has no effect: the runner answers it HANDOFF_ALREADY_RECORDED
+// (Recorded).
 //
 // # Rules of Step
 //
@@ -115,8 +156,9 @@
 // not, so the same report is judged again. T is the task r.Task names.
 //
 // Where a task stands: phase(T) is admitted at place 0, the phase of its place while it runs or
-// waits for attestation, held while stopped, verifying, or done. stoodAt(T) is the phase of its
-// place while stopped, and phase(T) otherwise. runsAt(p, role) says some running task stands at p
+// waits for attestation, awaiting_children while the wait holds it, held while stopped or held for
+// its children, verifying, or done. stoodAt(T) is the phase of its place while stopped or held for
+// its children, and phase(T) otherwise. runsAt(p, role) says some running task stands at p
 // with role on its place. rolePlace(T, role) is T's place where role works it, else the first place
 // of T whose role is role, else 0. stepOfRole(T, role) is the first step place of T whose role is
 // role, else 0. row is role's row at rolePlace(T, role), the zero row where none is kept, and entry
@@ -132,7 +174,8 @@
 //  5. No task has ID r.Task: refuse 409 HANDOFF_NOT_CURRENT_PHASE (no step of the plan); spent.
 //  6. T is passed: refuse 409 HANDOFF_NOT_CURRENT_PHASE (waits for attestation); spent.
 //  7. The step's worker is entry's claim, or where no run is, the claim of the step at
-//     rolePlace(T, role), or none at place 0. A worker that is not r.Claim, both named: refuse 409
+//     rolePlace(T, role) (OwnArchitect at the retro of a task whose owner does it), or none at
+//     place 0. A worker that is not r.Claim, both named: refuse 409
 //     HANDOFF_NOT_THE_STEPS_WORKER; unspent.
 //  8. r.Entry and entry's Entry are both above 0 and differ, at = phase(T):
 //     a. not runsAt(at, r.Role): refuse 409 HANDOFF_NOT_CURRENT_PHASE; unspent.
@@ -148,8 +191,9 @@
 //     the line. current says reported is phase(T), and at step, runsAt(step, r.Role).
 //  10. Not current: the report left its phase where (stoodAt(T) is at') the merger reports at
 //     verifying while MergerOwed, or else at' is not admitted, some role works at' (a running
-//     task's step there, or T's stopped step where T stopped there) and r.Role is none of them; and
-//     in both cases r ran unreported: r.Claim named, row not completed, entry given. Else the report
+//     task's step there, a step held for its children there, or T's stopped step where T stopped
+//     there) and r.Role is none of them; and in both cases r ran unreported: r.Claim named, row not
+//     completed, entry given and not BeforeWait. Else the report
 //     is late where T is stopped, stoodAt(T) is reported, stepOfRole(T, r.Role) is T's place, a step
 //     place, and r ran unreported. Neither: refuse 409 HANDOFF_NOT_CURRENT_PHASE; spent.
 //  11. Lingers: refuse 409 TREE_LINGERING; spent.
@@ -181,22 +225,42 @@
 // stands there, Pass rises by one, and the place is entered moved back. With no such place T is
 // stopped and StoppedReason says why; every task still owed for T is mooted as task stopped; stop
 // (task-stopped, T's place) tells Owner; and the stop's notice is opened.
-// To enter a place: its role's entry rises to one above the highest that role holds on any run of the
-// issue; a run of the place's role and claim at that entry, given, is kept; that role's row there
-// loses its completion (Commit, Verdict, Summary, Record, Version, Report, Session, Completed,
-// FailedTasks, Decision, DecisionHead, Rating, Reason); every task still owed for that place and role
-// is mooted as entry superseded; and owe_task owes the step's task, carrying the report row now
-// holds, with its open, and Owed keeps it.
+// To enter a place, where the move holds no start there: its role's entry rises to one above the
+// highest that role holds on any run of the issue; a run of the place's role and claim at that
+// entry, given, is kept (its claim OwnArchitect at the retro of a task whose owner does it); that
+// role's row there loses its completion (Commit, Verdict, Summary, Record, Version, Report, Session,
+// Completed, FailedTasks, Decision, DecisionHead, Rating, Reason); every task still owed for that
+// place and role is mooted as entry superseded; owe_task owes the step's task, carrying the report
+// row now holds, with its open, and Owed keeps it; and at its retro, T's RetroHeldTold empties,
+// since a new run of the retro begins.
+// A move holds the start of the place it reaches, entering nothing, in two cases, where from is the
+// phase T stood at:
+//   - The place is T's retro and one of the three holds on the issue's acceptance holds it, the
+//     first in this order: Beneath (SIGNOFF_CHILD_IN_WORKFLOW), Resting
+//     (SIGNOFF_RESTING_ROOT_IN_WORKFLOW), OpenChildren (SIGNOFF_CHILD_OPEN). T is held_for_children
+//     there; notice (phase-finished) tells Owner; and where RetroHeldTold lacks the hold's code, it
+//     gains it and notice (retro-held) tells Owner. A sign-off is refused while a hold holds, which
+//     exempts a task whose last step is the owner's acceptance; no report moves a task out of that
+//     step.
+//   - from and the place's phase are each one of planning, implementing, testing, reviewing, step
+//     and accepting, PullRequest has not merged as the issue's own (merged, not
+//     MergedIntoIssueBase), ChildrenWait holds no start, Tasks holds one task, and OpenChildren is
+//     not empty. T is awaiting_children there; ChildrenWait is T's, the place's phase, the reason
+//     (the review's approval or request for changes from reviewing, else the left role's completion
+//     of from, and the open children), t and the children's keys; ChildrenWaitedAt is t, and every
+//     run is BeforeWait; await_children names the start, and notice (awaiting-children) tells Owner.
 //
 // # Words
 //
-// Each refusal's and notice's words are composed in words.go from the values the rule read. Where the
-// completion route answers the same refusal before the fact, its words are the route's.
+// Each refusal's and notice's words are composed in words.go and words_tree.go from the values the
+// rule read. Where the completion route answers the same refusal before the fact, its words are the
+// route's.
 //
 // # What this step leaves to others
 //
 // Attestation of a task's inputs, the fence of a merge forward, the review round's linked pull
-// requests and deferred technical read, a parent's wait for its children, an owner's retro, the next
-// change a merger's completion lets start, and the Dispatch step records and ratings a run's end
-// writes are not decided here.
+// requests and deferred technical read, the next change a merger's completion lets start, the
+// return of a parent out of its wait on its children and the release of a parent held before its
+// retro (the admission pass's and the settle's), and the Dispatch step records and ratings a run's
+// end writes are not decided here.
 package workflow

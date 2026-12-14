@@ -5,8 +5,10 @@ go_library(
     srcs = [
         "doc.go",
         "step.go",
+        "tree.go",
         "types.go",
         "words.go",
+        "words_tree.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/core/workflow",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -17,6 +19,7 @@ go_test(
     name = "workflow_test",
     srcs = [
         "step_test.go",
+        "step_tree_test.go",
         "words_test.go",
     ],
     embed = [":workflow"],

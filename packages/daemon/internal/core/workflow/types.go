@@ -76,11 +76,20 @@ type State struct {
 	Applied     []Applied
 	Owed        []Owed
 	LastEffect  core.EffectID
+
+	OwnArchitect     string
+	ChildrenWait     ChildrenWait
+	ChildrenWaitedAt core.Time
+	OpenChildren     []OpenChild
+	Beneath          []string
+	Resting          []RestingRoot
 }
 
 type PullRequest struct {
 	State string
 	Head  string
+
+	MergedIntoIssueBase bool
 }
 
 type Task struct {
@@ -90,6 +99,8 @@ type Task struct {
 	State         TaskState
 	StoppedReason string
 	Pass          int64
+	OwnersRetro   bool
+	RetroHeldTold []string
 }
 
 type LineStep struct {
@@ -107,6 +118,8 @@ type Run struct {
 	Entry     int64
 	MovedBack bool
 	Given     bool
+
+	BeforeWait bool
 }
 
 type Row struct {
@@ -270,6 +283,11 @@ type Notice struct {
 	Task  string
 	Place int64
 	Why   string
+
+	Role    string
+	Phase   Phase
+	Summary string
+	Verdict string
 }
 
 type Refusal struct {

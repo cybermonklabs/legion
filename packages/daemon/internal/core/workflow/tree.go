@@ -1,0 +1,206 @@
+package workflow
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/sjawhar/legion/daemon/internal/core"
+)
+
+// AwaitingChildren is the phase of a task whose start the issue's wait on its open children holds.
+const AwaitingChildren Phase = "awaiting_children"
+
+const (
+	TaskHeldForChildren  TaskState = "held_for_children"
+	TaskAwaitingChildren TaskState = "awaiting_children"
+)
+
+// EffectAwaitChildren names the start a wait on open children holds in place of owing it.
+const EffectAwaitChildren EffectKind = "await_children"
+
+// Notice kinds of a move that holds the start of the place it reaches.
+const (
+	NoticePhaseFinished    = "phase-finished"
+	NoticeRetroHeld        = "retro-held"
+	NoticeAwaitingChildren = "awaiting-children"
+)
+
+// ChildrenWait is the issue's wait on its open Dispatch children; Start "" is no wait.
+type ChildrenWait struct {
+	Owner    string
+	Start    Phase
+	Reason   string
+	Since    core.Time
+	Children []string
+}
+
+type OpenChild struct {
+	Key    string
+	Status string
+	Cycle  string
+}
+
+type RestingRoot struct {
+	Key   string
+	Steps []string
+	Phase Phase
+}
+
+// The three holds on an issue's acceptance, by their refusal codes, in the order the first that
+// holds is read.
+const (
+	signOffChildInWorkflow = "SIGNOFF_CHILD_IN_WORKFLOW"
+	signOffRestingRoot     = "SIGNOFF_RESTING_ROOT_IN_WORKFLOW"
+	signOffChildOpen       = "SIGNOFF_CHILD_OPEN"
+)
+
+// retroHold is the hold on an issue's acceptance that holds its retro: its code and the issues it
+// names, as its words name them.
+type retroHold struct {
+	code  string
+	names string
+}
+
+// holdsStart says whether the move that put t at its place holds the start there rather than
+// entering it, and makes that hold. A task that enters its retro enters a new run of it, whose
+// holds its owner has not been told yet.
+func (st *stepping) holdsStart(t Task, movedBack bool, carried Handoff) bool {
+	ti, _ := taskIndex(st.s.Tasks, t.ID)
+	if hold, ok := retroHoldOf(st.s, t); ok {
+		st.holdRetro(ti, t, hold, carried)
+		return true
+	}
+	if st.childrenHold(t) {
+		st.awaitChildren(ti, t, movedBack, carried)
+		return true
+	}
+	if t.Line[t.At-1].Phase == Retro && t.RetroHeldTold != nil {
+		t.RetroHeldTold = nil
+		st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	}
+	return false
+}
+
+// retroHoldOf is the first of the three holds that holds the acceptance of t's issue where t has
+// moved into its retro. A sign-off takes no acceptance while any of them holds it, which exempts a
+// task whose last step is the owner's acceptance; no report moves a task out of that step, since the
+// architect's completion is refused, so every report's move into a retro is one the holds read.
+func retroHoldOf(s State, t Task) (retroHold, bool) {
+	if t.Line[t.At-1].Phase != Retro {
+		return retroHold{}, false
+	}
+	switch {
+	case len(s.Beneath) > 0:
+		return retroHold{code: signOffChildInWorkflow, names: strings.Join(s.Beneath, ", ")}, true
+	case len(s.Resting) > 0:
+		return retroHold{code: signOffRestingRoot, names: restingNames(s.Resting)}, true
+	case len(s.OpenChildren) > 0:
+		return retroHold{code: signOffChildOpen, names: openChildNames(s.OpenChildren)}, true
+	}
+	return retroHold{}, false
+}
+
+// holdRetro holds t at its retro, which starts nothing: the owner is told the step finished, and
+// told the hold once for each hold and each run of the retro, since a later fact that finds the
+// same hold tells nothing new.
+func (st *stepping) holdRetro(ti int, t Task, hold retroHold, carried Handoff) {
+	t.State = TaskHeldForChildren
+	tells := !slices.Contains(t.RetroHeldTold, hold.code)
+	if tells {
+		t.RetroHeldTold = append(slices.Clone(t.RetroHeldTold), hold.code)
+		slices.Sort(t.RetroHeldTold)
+	}
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	st.emit(st.phaseFinished(carried))
+	if tells {
+		st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticeRetroHeld, Task: t.ID, Place: t.At,
+			Role: Implementer, Phase: Retro, Why: retroHeldWords(st.s.Issue, hold)}})
+	}
+}
+
+// phaseFinished tells the owner that the step the report ended finished, with that report's summary
+// and verdict.
+func (st *stepping) phaseFinished(carried Handoff) Effect {
+	left := st.left
+	return Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticePhaseFinished, Task: left.ID, Place: left.At,
+		Role: left.Line[left.At-1].Role, Phase: standing(left), Summary: carried.Summary, Verdict: carried.Verdict}}
+}
+
+// childrenHold says whether an open Dispatch child of the issue holds t's start at its place: a
+// start of planning through accepting, or of step, out of one of them, on a pull request that has not
+// merged as the issue's own. An open child binds no task, so it holds the start of a plan of one task
+// alone, and a wait holds one start, so an issue that waits already holds no other.
+func (st *stepping) childrenHold(t Task) bool {
+	s := st.s
+	merged := s.PullRequest.State == PullRequestMerged && !s.PullRequest.MergedIntoIssueBase
+	return len(s.OpenChildren) > 0 && openChildHolds(standing(st.left)) && openChildHolds(t.Line[t.At-1].Phase) && !merged &&
+		s.ChildrenWait.Start == "" && len(s.Tasks) <= 1
+}
+
+func openChildHolds(p Phase) bool {
+	switch p {
+	case Planning, Implementing, Testing, Reviewing, StepPhase, Accepting:
+		return true
+	}
+	return false
+}
+
+// awaitChildren holds t's start at its place on the issue's wait on its open children. The moment
+// of the wait outlives it: every run started before it ran up to a phase the wait stopped, and the
+// return starts that work again on an entry of its own, so no such run reports its phase. The owner
+// is told the wait in place of the step's end, since no phase starts.
+func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handoff) {
+	s, left := st.s, st.left
+	step := t.Line[t.At-1]
+	from := standing(left)
+	cause := heldCause(from, left.Line[left.At-1].Role, movedBack)
+	var children []string
+	for _, child := range s.OpenChildren {
+		if !slices.Contains(children, child.Key) {
+			children = append(children, child.Key)
+		}
+	}
+	t.State = TaskAwaitingChildren
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	st.s.ChildrenWait = ChildrenWait{Owner: t.ID, Start: step.Phase, Reason: childrenWaitReason(s.Issue, cause, s.OpenChildren),
+		Since: st.at, Children: children}
+	st.s.ChildrenWaitedAt = st.at
+	if slices.ContainsFunc(st.s.Runs, func(run Run) bool { return !run.BeforeWait }) {
+		st.s.Runs = slices.Clone(st.s.Runs)
+		for i := range st.s.Runs {
+			st.s.Runs[i].BeforeWait = true
+		}
+	}
+	st.emit(Effect{Kind: EffectAwaitChildren, Owe: Owe{Claim: claimOf(st.s, t, t.At), Role: step.Role, Task: t.ID, Place: t.At,
+		Phase: step.Phase, MovedBack: movedBack, Report: carried}})
+	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: s.Owner, Kind: NoticeAwaitingChildren, Task: t.ID, Place: t.At,
+		Role: Architect, Phase: from, Summary: carried.Summary, Verdict: carried.Verdict,
+		Why: awaitingChildrenWords(s.Issue, t, cause, s.OpenChildren)}})
+}
+
+// childrenReturnPlace is the place the return out of the wait takes the start held at t's place
+// where its pull request has not merged: a held testing, reviewing, step or accepting after the
+// implementer's step comes back as the first step after it, whose round reads the children's
+// merges; every other held start comes back as itself.
+func childrenReturnPlace(t Task) int64 {
+	switch t.Line[t.At-1].Phase {
+	case Testing, Reviewing, StepPhase, Accepting:
+	default:
+		return t.At
+	}
+	implementing := int64(slices.IndexFunc(t.Line[:stepCount(t)], func(step LineStep) bool { return step.Phase == Implementing }))
+	if implementing < 0 || t.At-1 <= implementing {
+		return t.At
+	}
+	return implementing + 2
+}
+
+// claimOf is the claim a start of t's step at place runs on: the line step's, but at the retro of a
+// task whose owner does it, since no step of the task implements, the issue's own architect's.
+func claimOf(s State, t Task, place int64) string {
+	step, _ := stepAt(t, place)
+	if step.Phase == Retro && t.OwnersRetro {
+		return s.OwnArchitect
+	}
+	return step.Claim
+}

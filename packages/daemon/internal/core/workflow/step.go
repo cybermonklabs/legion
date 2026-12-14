@@ -30,10 +30,13 @@ func Recorded(s State, r Report) bool {
 }
 
 // stepping is one step under way: the state it writes and the effects it has emitted, each with the
-// id it minted from the state.
+// id it minted from the state; the time of its event; and left, the reported task as the report
+// found it, whose phase and step a move that holds its start in place of entering it names.
 type stepping struct {
 	s       State
 	effects []Effect
+	at      core.Time
+	left    Task
 }
 
 func (st *stepping) emit(e Effect) core.EffectID {
@@ -58,7 +61,7 @@ func (st *stepping) spend(r Report) {
 }
 
 func report(s State, at core.Time, r Report) (State, []Effect) {
-	st := &stepping{s: s}
+	st := &stepping{s: s, at: at}
 	if a, ok := appliedOf(s.Applied, r.Key); ok {
 		if a.Report == r.Body {
 			return s, nil
@@ -86,6 +89,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", noStepOfPlanWords(r.Role, s.Issue))
 	}
 	t := s.Tasks[ti]
+	st.left = t
 	if t.State == TaskPassed {
 		return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", passedWords(t.ID, s.Issue))
 	}
@@ -94,8 +98,8 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	row := rowAt(s.Rows, t.ID, place, r.Role)
 	entry, ran := entryRun(s.Runs, t.ID, place, r.Role)
 	worker := entry.Claim
-	if step, ok := stepAt(t, place); ok && !ran {
-		worker = step.Claim
+	if _, ok := stepAt(t, place); ok && !ran {
+		worker = claimOf(s, t, place)
 	}
 	if worker != "" && r.Claim != "" && r.Claim != worker {
 		return st.refuse(409, "HANDOFF_NOT_THE_STEPS_WORKER", notTheStepsWorkerWords(r.Claim, r.Role, s.Issue, worker))
@@ -258,18 +262,22 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff) {
 	st.enter(t, true, carried)
 }
 
-// enter starts t's step at the place it stands at: a new entry of its role, given, its row's last
-// completion cleared, an older entry's task still owed there withdrawn, and its task owed with the
-// report it follows.
+// enter starts t's step at the place it stands at, where the move holds no start there (holdsStart):
+// a new entry of its role, given, its row's last completion cleared, an older entry's task still owed
+// there withdrawn, and its task owed with the report it follows.
 func (st *stepping) enter(t Task, movedBack bool, carried Handoff) {
+	if st.holdsStart(t, movedBack, carried) {
+		return
+	}
 	step := t.Line[t.At-1]
+	claim := claimOf(st.s, t, t.At)
 	entry := highestEntry(st.s.Runs, step.Role) + 1
-	st.s.Runs = putRun(st.s.Runs, Run{Task: t.ID, Place: t.At, Role: step.Role, Claim: step.Claim, Entry: entry, MovedBack: movedBack, Given: true})
+	st.s.Runs = putRun(st.s.Runs, Run{Task: t.ID, Place: t.At, Role: step.Role, Claim: claim, Entry: entry, MovedBack: movedBack, Given: true})
 	if row, ok := rowOf(st.s.Rows, t.ID, t.At, step.Role); ok {
 		st.s.Rows = putRow(st.s.Rows, Row{Task: row.Task, Place: row.Place, Role: row.Role, Claim: row.Claim})
 	}
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, MootEntrySuperseded)
-	st.owe(EffectOweTask, Owe{Claim: step.Claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase, Entry: entry,
+	st.owe(EffectOweTask, Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase, Entry: entry,
 		MovedBack: movedBack, Report: carried})
 }
 
@@ -357,8 +365,10 @@ func standing(t Task) Phase {
 			return step.Phase
 		}
 		return Admitted
-	case TaskStopped:
+	case TaskStopped, TaskHeldForChildren:
 		return Held
+	case TaskAwaitingChildren:
+		return AwaitingChildren
 	case TaskVerifying:
 		return Verifying
 	}
@@ -366,7 +376,7 @@ func standing(t Task) Phase {
 }
 
 func stoodAt(t Task) Phase {
-	if step, ok := stepAt(t, t.At); ok && t.State == TaskStopped {
+	if step, ok := stepAt(t, t.At); ok && (t.State == TaskStopped || t.State == TaskHeldForChildren) {
 		return step.Phase
 	}
 	return standing(t)
@@ -381,12 +391,13 @@ func runsAt(tasks []Task, p Phase, role string) bool {
 	return false
 }
 
-// workingRoles is the role of each running task's step standing at p, and t's stopped step's where
-// t stopped there: a stopped step is no running step, yet a report of it meets its stop.
+// workingRoles is the role of each running task's step standing at p, a parent's retro step held for
+// its children among them, and t's stopped step's where t stopped there: a stopped step is no running
+// step, yet a report of it meets its stop.
 func workingRoles(tasks []Task, t Task, p Phase) []string {
 	var roles []string
 	for _, u := range tasks {
-		if step, ok := stepAt(u, u.At); ok && u.State == TaskRunning && step.Phase == p {
+		if step, ok := stepAt(u, u.At); ok && (u.State == TaskRunning || u.State == TaskHeldForChildren) && step.Phase == p {
 			roles = append(roles, step.Role)
 		}
 	}
@@ -465,7 +476,7 @@ func returnRefusal(issue string, t Task, site int64, reported Phase, n int64) st
 }
 
 func ranUnreported(row Row, entry Run, claim string) bool {
-	return claim != "" && row.Completed == 0 && entry.Given
+	return claim != "" && row.Completed == 0 && entry.Given && !entry.BeforeWait
 }
 
 func leftItsPhase(s State, t Task, row Row, entry Run, r Report) bool {
