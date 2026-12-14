@@ -854,28 +854,25 @@ describe("lists", () => {
     expect(verdict.unknowns).toEqual([]);
   });
 
-  test.each(ROSTER_READS)(
-    "breach: no limit, and an answer of more than 200 items: %s",
-    (key) => {
-      const verdict = judgeLists([{ itemsAnswered: 1616, key, page: "agents" }]);
-      expect(verdict.breaches.map((item) => [item.why, item.count])).toEqual([
-        ["a read of the roster with no limit", 1],
-        ["the roster answered more than 200 items", 1616],
-      ]);
-      expect(verdict.unknowns).toEqual([]);
-      const within = judgeLists([
-        {
-          ...listAnswerOf('{"items":[],"total":0,"limit":100,"offset":0}'),
-          key,
-          page: "agents",
-        },
-      ]);
-      expect(within.breaches.map((item) => [item.why, item.count])).toEqual([
-        ["a read of the roster with no limit", 1],
-      ]);
-      expect(within.unknowns).toEqual([]);
-    }
-  );
+  test.each(ROSTER_READS)("breach: no limit, and an answer of more than 200 items: %s", (key) => {
+    const verdict = judgeLists([{ itemsAnswered: 1616, key, page: "agents" }]);
+    expect(verdict.breaches.map((item) => [item.why, item.count])).toEqual([
+      ["a read of the roster with no limit", 1],
+      ["the roster answered more than 200 items", 1616],
+    ]);
+    expect(verdict.unknowns).toEqual([]);
+    const within = judgeLists([
+      {
+        ...listAnswerOf('{"items":[],"total":0,"limit":100,"offset":0}'),
+        key,
+        page: "agents",
+      },
+    ]);
+    expect(within.breaches.map((item) => [item.why, item.count])).toEqual([
+      ["a read of the roster with no limit", 1],
+    ]);
+    expect(within.unknowns).toEqual([]);
+  });
 
   test("UNKNOWN: no page read any of the lists", () => {
     expect(

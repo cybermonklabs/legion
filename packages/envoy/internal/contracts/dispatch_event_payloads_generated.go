@@ -1038,6 +1038,141 @@ const DispatchEventPayloadsSchemaJSON = `{
                 "latest_version"
               ],
               "additionalProperties": false
+            },
+            "deleted_at": {
+              "type": "string"
+            },
+            "deleted_by": {
+              "anyOf": [
+                {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "const": "user"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "act": {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "session": {
+                          "type": "string"
+                        },
+                        "session_proven": {
+                          "type": "boolean",
+                          "const": true
+                        },
+                        "token_id": {
+                          "type": "string"
+                        },
+                        "token_name": {
+                          "type": "string"
+                        },
+                        "scopes": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "person",
+                              "approve",
+                              "p0",
+                              "issue-create"
+                            ]
+                          }
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "proven": {
+                      "type": "boolean",
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "id"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "const": "session"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "origin": {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "host": {
+                          "type": "string"
+                        },
+                        "machine": {
+                          "type": "string"
+                        },
+                        "cwd": {
+                          "type": "string"
+                        },
+                        "tmux": {
+                          "type": "string"
+                        },
+                        "pane": {
+                          "type": "string"
+                        },
+                        "session_title": {
+                          "type": "string"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "owner": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    },
+                    "project": {
+                      "type": "string"
+                    },
+                    "proven": {
+                      "type": "boolean",
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "id"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "const": "system"
+                    },
+                    "id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "id"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
             }
           },
           "required": [
@@ -1368,191 +1503,198 @@ const DispatchEventPayloadsSchemaJSON = `{
               "type": "string"
             },
             "versions": {
-              "type": "array",
-              "items": {
-                "readOnly": true,
-                "type": "object",
-                "properties": {
-                  "number": {
-                    "type": "integer",
-                    "minimum": -9007199254740991,
-                    "maximum": 9007199254740991
-                  },
-                  "named": {
-                    "type": "boolean"
-                  },
-                  "summary": {
-                    "anyOf": [
-                      {
-                        "type": "string"
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "readOnly": true,
+                    "type": "object",
+                    "properties": {
+                      "number": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
                       },
-                      {
-                        "type": "null"
-                      }
-                    ]
-                  },
-                  "authors": {
-                    "type": "array",
-                    "items": {
-                      "anyOf": [
-                        {
-                          "readOnly": true,
-                          "type": "object",
-                          "properties": {
-                            "kind": {
-                              "type": "string",
-                              "const": "user"
-                            },
-                            "id": {
-                              "type": "string"
-                            },
-                            "act": {
+                      "named": {
+                        "type": "boolean"
+                      },
+                      "summary": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "authors": {
+                        "type": "array",
+                        "items": {
+                          "anyOf": [
+                            {
                               "readOnly": true,
                               "type": "object",
                               "properties": {
-                                "session": {
+                                "kind": {
+                                  "type": "string",
+                                  "const": "user"
+                                },
+                                "id": {
                                   "type": "string"
                                 },
-                                "session_proven": {
+                                "act": {
+                                  "readOnly": true,
+                                  "type": "object",
+                                  "properties": {
+                                    "session": {
+                                      "type": "string"
+                                    },
+                                    "session_proven": {
+                                      "type": "boolean",
+                                      "const": true
+                                    },
+                                    "token_id": {
+                                      "type": "string"
+                                    },
+                                    "token_name": {
+                                      "type": "string"
+                                    },
+                                    "scopes": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string",
+                                        "enum": [
+                                          "person",
+                                          "approve",
+                                          "p0",
+                                          "issue-create"
+                                        ]
+                                      }
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "proven": {
                                   "type": "boolean",
                                   "const": true
-                                },
-                                "token_id": {
-                                  "type": "string"
-                                },
-                                "token_name": {
-                                  "type": "string"
-                                },
-                                "scopes": {
-                                  "type": "array",
-                                  "items": {
-                                    "type": "string",
-                                    "enum": [
-                                      "person",
-                                      "approve",
-                                      "p0",
-                                      "issue-create"
-                                    ]
-                                  }
                                 }
                               },
+                              "required": [
+                                "kind",
+                                "id"
+                              ],
                               "additionalProperties": false
                             },
-                            "proven": {
-                              "type": "boolean",
-                              "const": true
-                            }
-                          },
-                          "required": [
-                            "kind",
-                            "id"
-                          ],
-                          "additionalProperties": false
-                        },
-                        {
-                          "readOnly": true,
-                          "type": "object",
-                          "properties": {
-                            "kind": {
-                              "type": "string",
-                              "const": "session"
-                            },
-                            "id": {
-                              "type": "string"
-                            },
-                            "origin": {
+                            {
                               "readOnly": true,
                               "type": "object",
                               "properties": {
-                                "host": {
+                                "kind": {
+                                  "type": "string",
+                                  "const": "session"
+                                },
+                                "id": {
                                   "type": "string"
                                 },
-                                "machine": {
+                                "origin": {
+                                  "readOnly": true,
+                                  "type": "object",
+                                  "properties": {
+                                    "host": {
+                                      "type": "string"
+                                    },
+                                    "machine": {
+                                      "type": "string"
+                                    },
+                                    "cwd": {
+                                      "type": "string"
+                                    },
+                                    "tmux": {
+                                      "type": "string"
+                                    },
+                                    "pane": {
+                                      "type": "string"
+                                    },
+                                    "session_title": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "owner": {
                                   "type": "string"
                                 },
-                                "cwd": {
+                                "service": {
                                   "type": "string"
                                 },
-                                "tmux": {
+                                "project": {
                                   "type": "string"
                                 },
-                                "pane": {
-                                  "type": "string"
+                                "proven": {
+                                  "type": "boolean",
+                                  "const": true
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "id"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "readOnly": true,
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "const": "system"
                                 },
-                                "session_title": {
+                                "id": {
                                   "type": "string"
                                 }
                               },
+                              "required": [
+                                "kind",
+                                "id"
+                              ],
                               "additionalProperties": false
-                            },
-                            "owner": {
-                              "type": "string"
-                            },
-                            "service": {
-                              "type": "string"
-                            },
-                            "project": {
-                              "type": "string"
-                            },
-                            "proven": {
-                              "type": "boolean",
-                              "const": true
                             }
-                          },
-                          "required": [
-                            "kind",
-                            "id"
-                          ],
-                          "additionalProperties": false
-                        },
-                        {
-                          "readOnly": true,
-                          "type": "object",
-                          "properties": {
-                            "kind": {
-                              "type": "string",
-                              "const": "system"
-                            },
-                            "id": {
-                              "type": "string"
-                            }
-                          },
-                          "required": [
-                            "kind",
-                            "id"
-                          ],
-                          "additionalProperties": false
+                          ]
                         }
-                      ]
-                    }
-                  },
-                  "created_at": {
-                    "type": "string"
-                  },
-                  "size": {
-                    "type": "integer",
-                    "minimum": -9007199254740991,
-                    "maximum": 9007199254740991
-                  },
-                  "mime": {
-                    "type": "string"
-                  },
-                  "sha256": {
-                    "type": "string"
-                  },
-                  "token": {
-                    "type": "string"
+                      },
+                      "created_at": {
+                        "type": "string"
+                      },
+                      "size": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
+                      "mime": {
+                        "type": "string"
+                      },
+                      "sha256": {
+                        "type": "string"
+                      },
+                      "token": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "number",
+                      "named",
+                      "summary",
+                      "authors",
+                      "created_at"
+                    ],
+                    "additionalProperties": false
                   }
                 },
-                "required": [
-                  "number",
-                  "named",
-                  "summary",
-                  "authors",
-                  "created_at"
-                ],
-                "additionalProperties": false
-              }
+                {
+                  "type": "null"
+                }
+              ]
             },
             "approval": {
               "readOnly": true,
@@ -1944,6 +2086,141 @@ const DispatchEventPayloadsSchemaJSON = `{
                 "latest_version"
               ],
               "additionalProperties": false
+            },
+            "deleted_at": {
+              "type": "string"
+            },
+            "deleted_by": {
+              "anyOf": [
+                {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "const": "user"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "act": {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "session": {
+                          "type": "string"
+                        },
+                        "session_proven": {
+                          "type": "boolean",
+                          "const": true
+                        },
+                        "token_id": {
+                          "type": "string"
+                        },
+                        "token_name": {
+                          "type": "string"
+                        },
+                        "scopes": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "person",
+                              "approve",
+                              "p0",
+                              "issue-create"
+                            ]
+                          }
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "proven": {
+                      "type": "boolean",
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "id"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "const": "session"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "origin": {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "host": {
+                          "type": "string"
+                        },
+                        "machine": {
+                          "type": "string"
+                        },
+                        "cwd": {
+                          "type": "string"
+                        },
+                        "tmux": {
+                          "type": "string"
+                        },
+                        "pane": {
+                          "type": "string"
+                        },
+                        "session_title": {
+                          "type": "string"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "owner": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    },
+                    "project": {
+                      "type": "string"
+                    },
+                    "proven": {
+                      "type": "boolean",
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "id"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "const": "system"
+                    },
+                    "id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "id"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
             }
           },
           "required": [
@@ -2741,6 +3018,141 @@ const DispatchEventPayloadsSchemaJSON = `{
                 "latest_version"
               ],
               "additionalProperties": false
+            },
+            "deleted_at": {
+              "type": "string"
+            },
+            "deleted_by": {
+              "anyOf": [
+                {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "const": "user"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "act": {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "session": {
+                          "type": "string"
+                        },
+                        "session_proven": {
+                          "type": "boolean",
+                          "const": true
+                        },
+                        "token_id": {
+                          "type": "string"
+                        },
+                        "token_name": {
+                          "type": "string"
+                        },
+                        "scopes": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "person",
+                              "approve",
+                              "p0",
+                              "issue-create"
+                            ]
+                          }
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "proven": {
+                      "type": "boolean",
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "id"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "const": "session"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "origin": {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "host": {
+                          "type": "string"
+                        },
+                        "machine": {
+                          "type": "string"
+                        },
+                        "cwd": {
+                          "type": "string"
+                        },
+                        "tmux": {
+                          "type": "string"
+                        },
+                        "pane": {
+                          "type": "string"
+                        },
+                        "session_title": {
+                          "type": "string"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "owner": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    },
+                    "project": {
+                      "type": "string"
+                    },
+                    "proven": {
+                      "type": "boolean",
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "id"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "const": "system"
+                    },
+                    "id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "id"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
             }
           },
           "required": [
@@ -2767,6 +3179,9 @@ const DispatchEventPayloadsSchemaJSON = `{
         "previous_name"
       ],
       "additionalProperties": false
+    },
+    "artifact.restored": {
+      "$ref": "#/$defs/artifact.removed"
     },
     "artifact.version": {
       "readOnly": true,
@@ -3559,6 +3974,7 @@ const DispatchEventPayloadsSchemaJSON = `{
                 "retracted",
                 "resolved",
                 "withdrawn",
+                "document_deleted",
                 "declined"
               ]
             },
@@ -4374,6 +4790,9 @@ const DispatchEventPayloadsSchemaJSON = `{
           }
         },
         "restored": {
+          "type": "boolean"
+        },
+        "quiet": {
           "type": "boolean"
         },
         "scope_artifact_id": {
@@ -4923,6 +5342,7 @@ const DispatchEventPayloadsSchemaJSON = `{
                 "retracted",
                 "resolved",
                 "withdrawn",
+                "document_deleted",
                 "declined"
               ]
             },
@@ -5738,6 +6158,9 @@ const DispatchEventPayloadsSchemaJSON = `{
           }
         },
         "restored": {
+          "type": "boolean"
+        },
+        "quiet": {
           "type": "boolean"
         },
         "scope_artifact_id": {
@@ -6366,6 +6789,7 @@ const DispatchEventPayloadsSchemaJSON = `{
                 "retracted",
                 "resolved",
                 "withdrawn",
+                "document_deleted",
                 "declined"
               ]
             },
@@ -7267,6 +7691,10 @@ const DispatchEventPayloadsSchemaJSON = `{
         "restored": {
           "type": "boolean"
         },
+        "quiet": {
+          "type": "boolean",
+          "const": true
+        },
         "scope_artifact_id": {
           "type": "string"
         },
@@ -7451,10 +7879,6 @@ const DispatchEventPayloadsSchemaJSON = `{
               "additionalProperties": false
             }
           ]
-        },
-        "quiet": {
-          "type": "boolean",
-          "const": true
         }
       },
       "required": [
@@ -8160,6 +8584,7 @@ const DispatchEventPayloadsSchemaJSON = `{
                 "retracted",
                 "resolved",
                 "withdrawn",
+                "document_deleted",
                 "declined"
               ]
             },
@@ -8975,6 +9400,9 @@ const DispatchEventPayloadsSchemaJSON = `{
           }
         },
         "restored": {
+          "type": "boolean"
+        },
+        "quiet": {
           "type": "boolean"
         },
         "scope_artifact_id": {
