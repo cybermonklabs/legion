@@ -183,7 +183,6 @@ check "no private-names job: fails" "$(is "$status" 1)"
 check "names the check nothing would carry on a merge group" "$(contains "$out" "this file has no private-names job")"
 
 echo "case: the results workflows refuse stored secrets, ID tokens and private-network access"
-# Each refusal starts from a clean pair of workflows and changes one credential boundary.
 root=$(fixture ci-results)
 results="$root/.github/workflows/ci-results.yaml"
 caller="$root/.github/workflows/ci-results-push.yaml"
