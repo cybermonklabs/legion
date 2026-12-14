@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -152,35 +153,41 @@ func TestGitHubHandlerRefusesADeclaredOversizeBodyUnread(t *testing.T) {
 // (BodyBudget); the rest wait for room and are then served. Here sixteen cap-sized
 // bodies with a wrong signature arrive together, sent as fast as they are read, and each is
 // answered 401.
+//
+// The burst runs in a testing/synctest bubble. A request waits for room at most its room wait
+// (githubRoomWait), and on a loaded machine the requests ahead of the last ones can take longer
+// than that to be read and refused, one past the budget at a time, so the last ones were answered
+// 503. The bubble's clock moves only while every goroutine in it is durably blocked, so a room wait
+// ends only when no request can go on: a burst that drains is answered 401 on any machine, and
+// one whose requests wait on each other is answered 503 at their room wait, which fails here.
 func TestGitHubHandlerBoundsTheBodyBytesItHoldsInABurst(t *testing.T) {
-	const requests = 16
-	bound := int64(DefaultBodyBudget + 2*githubMaxBody)
-	bodies := NewBodyBudget(DefaultBodyBudget, nil)
-	handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, bodies)
-	start := make(chan struct{})
-	senders := make([]*testBody, requests)
-	for i := range senders {
-		senders[i] = &testBody{remaining: githubMaxBody, stallAfter: -1, wait: start}
-	}
-	// Let every request reach its body before any byte is sent.
-	codes, done := serveUnsigned(t, handler, senders, 20*time.Millisecond)
-	close(start)
-	select {
-	case <-done:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the burst never drained: requests waited on each other's half-read bodies")
-	}
-
-	most := bodies.mostHeld()
-	if most > bound {
-		t.Fatalf("the budget held %d MiB at once, want at most %d MiB (a %d MiB budget plus twice one cap-sized buffer)", most>>20, bound>>20, DefaultBodyBudget>>20)
-	}
-	t.Logf("the budget held at most %d MiB", most>>20)
-	for i, code := range codes {
-		if code != http.StatusUnauthorized {
-			t.Fatalf("request %d: status = %d, want 401 once its turn came", i, code)
+	synctest.Test(t, func(t *testing.T) {
+		const requests = 16
+		bound := int64(DefaultBodyBudget + 2*githubMaxBody)
+		bodies := NewBodyBudget(DefaultBodyBudget, nil)
+		handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, bodies)
+		start := make(chan struct{})
+		senders := make([]*testBody, requests)
+		for i := range senders {
+			senders[i] = &testBody{remaining: githubMaxBody, stallAfter: -1, wait: start}
 		}
-	}
+		codes, done := serveUnsigned(t, handler, senders, 0)
+		// Every request now waits in its body's first read, and none has been sent a byte.
+		synctest.Wait()
+		close(start)
+		<-done
+
+		most := bodies.mostHeld()
+		if most > bound {
+			t.Fatalf("the budget held %d MiB at once, want at most %d MiB (a %d MiB budget plus twice one cap-sized buffer)", most>>20, bound>>20, DefaultBodyBudget>>20)
+		}
+		t.Logf("the budget held at most %d MiB", most>>20)
+		for i, code := range codes {
+			if code != http.StatusUnauthorized {
+				t.Fatalf("request %d: status = %d, want 401 once its turn came; a 503 waited its whole room wait, which passes in the bubble only while no request can go on", i, code)
+			}
+		}
+	})
 }
 
 // A sender without the secret can declare a cap-sized body and then send it a few bytes at a time,
