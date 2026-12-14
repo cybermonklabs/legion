@@ -807,8 +807,8 @@ func (e *Engine) readAgent(ctx context.Context, tx pgx.Tx, agent claim.Token) St
 //
 // The step's end commit is the commit its end read. A review decision (an approval or a request
 // for changes) ends the step at the head the decision names (record.ReviewDecision.Head, as
-// Engine.reviewHead records it): the head the review App's Legion footer names, else the review's
-// own commit (its commit_id). That head wins over any commit the reviewer's completion names, and
+// Engine.reviewHead records it): the head the daemon posted the reviewer's review at
+// (record.SubmittedReview.Head), else the review's own commit (its commit_id). That head wins over any commit the reviewer's completion names, and
 // over the pull request's head then: a push that landed after the review read X leaves the
 // review's step ending at X. Every other end takes the commit the completion reported, and where
 // that names none endRun reads the head of the pull request the ending run names (runHead).

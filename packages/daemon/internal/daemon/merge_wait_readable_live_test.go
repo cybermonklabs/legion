@@ -286,7 +286,7 @@ func (r *mergeWaitReadableLive) mergeWaitAppears() {
 	r.publishChecks(r.stuckNumber, mergeWaitFirstHead, "lint", "unit")
 	r.note("drove CI's settlement of #%d at %s: lint and unit reported, both concluded, so every check GitHub reported on the head is over (classify.ChecksConcludedOnHead)",
 		r.stuckNumber, mergeWaitShort(mergeWaitFirstHead))
-	r.publishReview(r.stuck, r.stuckNumber, "approved", mergeWaitFirstHead)
+	r.publishReview(r.stuckNumber, "approved", mergeWaitFirstHead)
 	r.note("drove the reviewer's APPROVE of %s, the head the pull request stands at, while GitHub answers that head mergeable_state %q",
 		mergeWaitShort(mergeWaitFirstHead), "draft")
 
@@ -432,7 +432,7 @@ func (r *mergeWaitReadableLive) aPushMovesTheHead() {
 		mergeWaitShort(moved.PullRequest.Head), r.stuck, mergeWaitShort(mergeWaitFirstHead))
 
 	r.publishChecks(r.stuckNumber, mergeWaitSecondHead, "unit")
-	r.publishReview(r.stuck, r.stuckNumber, "approved", mergeWaitSecondHead)
+	r.publishReview(r.stuckNumber, "approved", mergeWaitSecondHead)
 	r.note("drove CI's settlement of the new head, one run of unit, and the reviewer's APPROVE of %s", mergeWaitShort(mergeWaitSecondHead))
 	testwait.Eventually(t, "the daemon's read of the new head, which GitHub answers nothing for", func() bool {
 		return r.github.refusals(r.stuckNumber) > 0
@@ -478,7 +478,7 @@ func (r *mergeWaitReadableLive) aPushMovesTheHead() {
 // the same value and only one of them is what the daemon writes.
 func (r *mergeWaitReadableLive) theNegativeControl() {
 	t := r.t
-	r.publishReview(r.moving, r.movingNumber, "changes_requested", mergeWaitMovingHead)
+	r.publishReview(r.movingNumber, "changes_requested", mergeWaitMovingHead)
 	r.note("drove the reviewer's REQUEST_CHANGES of %s at %s, which ends its round", r.moving, mergeWaitShort(mergeWaitMovingHead))
 	rejected := r.waitForIssue(r.moving, "the issue "+r.moving+" back in implementing",
 		func(got api.Issue) bool { return got.Phase == phase.Implementing })
@@ -630,20 +630,14 @@ func (r *mergeWaitReadableLive) publishChecks(number int, head string, names ...
 	r.publishSettlementOf(number, head, r.seq, names, nil)
 }
 
-func (r *mergeWaitReadableLive) publishReview(issue string, number int, state, head string) {
+// publishReview publishes a review App review of state at head on pull request number
+// (publishReviewAs). The daemon holds no record of it, since no session of the reviewer's claim
+// submitted it through the review submission route, so it decides no round.
+func (r *mergeWaitReadableLive) publishReview(number int, state, head string) {
 	r.t.Helper()
-	run := roleEntryRun(r.t, r.st.Pool(), issue, claim.RoleReviewer)
-	if run.Entry.Entry < 1 || run.Entry.Task == "" {
-		r.t.Fatalf("%s's reviewer has no stored entry task: %+v", issue, run.Entry)
-	}
-	reviewer, found, err := r.st.ReadClaim(context.Background(), run.Claim)
-	if err != nil || !found || reviewer.Session == "" {
-		r.t.Fatalf("read the session of %s's stored reviewer claim %s: found %t, error %v, session %q",
-			issue, run.Claim, found, err, reviewer.Session)
-	}
 	r.seq++
 	r.reviewID++
-	r.publishReviewAs(number, state, head, legionEntryFooter(reviewer.Session, head, run.Entry.Entry), r.seq, r.reviewID)
+	r.publishReviewAs(number, state, head, r.seq, r.reviewID)
 }
 
 // publishPush publishes the implementer's push of to onto from on issue's branch (publishPushOf).

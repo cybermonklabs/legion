@@ -567,7 +567,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 				return
 			}
 		}
-		s.completionAlreadyRecorded(w, r, role, position.task, stands, pass, received)
+		s.completionAlreadyRecorded(w, r, role, position.task, of, pass, received)
 		return
 	}
 	failedTasks, refusal := intake.AttestationReport(position.plan, position.task, position.at.Position, req.FailedTasks,
@@ -634,7 +634,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		}
 	}
 	if result.Duplicate {
-		s.completionAlreadyRecorded(w, r, role, position.task, stands, pass, received)
+		s.completionAlreadyRecorded(w, r, role, position.task, of, pass, received)
 		return
 	}
 	if result.Refusal != nil {
@@ -760,8 +760,11 @@ func (s *server) sendStaleEntry(w http.ResponseWriter, r *http.Request, fact int
 	return true
 }
 
-func (s *server) completionAlreadyRecorded(w http.ResponseWriter, r *http.Request, role claim.Role, task string, at phase.Phase, pass int, received string) {
-	phaseOf := string(at)
+// completionAlreadyRecorded answers a completion whose key was already applied, naming the phase
+// the completion is of, which its key names, and not the phase its task stands in now: a retry
+// after a lost answer finds its task moved on.
+func (s *server) completionAlreadyRecorded(w http.ResponseWriter, r *http.Request, role claim.Role, task string, of phase.Phase, pass int, received string) {
+	phaseOf := string(of)
 	if task != "" {
 		phaseOf += " of task " + task
 	}

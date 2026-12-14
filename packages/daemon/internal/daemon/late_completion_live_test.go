@@ -685,10 +685,10 @@ func (r *lateCompletionLive) reviewerCompletesLate() {
 	if err != nil {
 		t.Fatalf("read the review App's login: %v", err)
 	}
-	event := r.publishApproval(login, session)
+	event := r.publishApproval(login)
 	r.waitProcessed(event)
-	r.note("published the review App's approval of head %s on pull request #%d as %s, its footer naming session %s (event %s), and the daemon processed it",
-		r.head, r.number, login, session, event)
+	r.note("published the review App's approval of head %s on pull request #%d as %s (event %s), and the daemon processed it",
+		r.head, r.number, login, event)
 	moved := r.waitPhase(phase.Accepting)
 	r.note("read back: %s is in %s while the reviewer's turn is still held; the reviewer's phases row holds record %s",
 		r.key, moved.Phase, heldRecord(moved, claim.RoleReviewer))
@@ -796,17 +796,17 @@ func recordHeadOf(body string) string {
 }
 
 // publishApproval publishes the review App's approval of the head as Envoy relays a GitHub review
-// (intake's decodeReview reads it): submitted by login, at the head, with the Legion footer
-// naming session and that head (legionFooter), which is what lets a review App's review decide
-// the round (workflow's DecidesRound and refusesRound). It returns the event id.
-func (r *lateCompletionLive) publishApproval(login, session string) string {
+// (intake's decodeReview reads it): submitted by login, at the head. The daemon holds no record of
+// it, since it did not come through the review submission route, so it decides no round
+// (workflow's byReviewer). It returns the event id.
+func (r *lateCompletionLive) publishApproval(login string) string {
 	r.t.Helper()
 	n := strconv.Itoa(r.number)
 	payload, err := json.Marshal(map[string]string{
 		"kind": "review", "action": "submitted", "repo": liveRepo, "number": n, "title": r.title, "parent_kind": "pr",
 		"author": login, "url": "https://github.com/" + liveRepo + "/pull/" + n + "#review", "state": "approved",
 		"review_id": n, "submitted_at": time.Now().UTC().Format(time.RFC3339), "commit_id": r.head, "head_sha": r.head,
-		"body": "Approved: the head is the code this review read." + legionFooter(session, r.head),
+		"body": "Approved: the head is the code this review read.",
 	})
 	if err != nil {
 		r.t.Fatalf("encode the review payload: %v", err)

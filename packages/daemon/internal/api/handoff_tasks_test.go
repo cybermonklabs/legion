@@ -504,7 +504,7 @@ func TestACompletionOfATaskWhoseAgentRunsNoStepIsKeyedByThatTask(t *testing.T) {
 	}
 	request.GrantID = tester.grant(t)
 	refusedSaying(t, h.complete(request), http.StatusConflict, "HANDOFF_ALREADY_RECORDED",
-		"the tester completion of phase held of task b (pass 2 through it) with its test report was already received; this call changed nothing")
+		"the tester completion of phase testing of task b (pass 2 through it) with its test report was already received; this call changed nothing")
 }
 
 // A completion of a task that is done, while its issue still runs another task, is refused
@@ -573,16 +573,16 @@ func TestACompletionOfADoneTaskWhileItsIssueRunsIsRefusedNamingTheTask(t *testin
 	}
 }
 
-// An issue whose plan holds one task is keyed and answered at its own phase and hold, as before
-// tasks, wherever its task stands: LEGION-220 waits in awaiting_children holding the start of its
-// task a's tester's step, where a stands at pass 2, and the tester's completion is keyed by
-// awaiting_children, as the release before keyed it, names task a and is taken; sent again, it is
-// refused in words that name awaiting_children.
+// A completion of an issue whose plan holds one task is keyed by the phase it is of, the phase of
+// the run its claim ran, wherever its issue stands now: LEGION-220 waits in awaiting_children
+// holding the start of its task a's tester's step, where a stands at pass 2, and the tester's
+// completion of its testing run is keyed by testing, names task a and is taken; sent again, it is
+// refused in words that name testing.
 //
-// The fault it catches is a plan of one task read at its task's own phase, testing, so its key and
-// its phase checks leave the issue's (its control: the route reading the task's phase with no rule
-// of a plan of one task and none of a wait on children).
-func TestACompletionOfAPlanOfOneTaskIsKeyedWhereItsIssueStands(t *testing.T) {
+// The fault it catches is a completion keyed where its issue stands, awaiting_children, so its
+// retry after the issue moves takes another key and is applied again (its control: the route's key
+// built from the issue's phase rather than the completion's).
+func TestACompletionOfAPlanOfOneTaskIsKeyedByThePhaseItIsOf(t *testing.T) {
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	const key = "LEGION-220"
 	seedTaskPlan(t, h, key, taskStanding{task: "a", state: record.TaskRunning, place: 2, pass: 2})
@@ -603,8 +603,8 @@ func TestACompletionOfAPlanOfOneTaskIsKeyedWhereItsIssueStands(t *testing.T) {
 	written := tester.report("test", 1)
 	request := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Report: written}
 	completion(t, h.complete(request))
-	if got, want := completionKeys(t, h, key), "handoff:"+key+":1:1:1:tester:awaiting_children:a:2:0::pass"; len(got) != 1 || got[0] != want {
-		t.Fatalf("the completion keys of %s = %q, want [%q]: a plan of one task is keyed by its issue's phase", key, got, want)
+	if got, want := completionKeys(t, h, key), "handoff:"+key+":1:1:1:tester:testing:a:2:0::pass"; len(got) != 1 || got[0] != want {
+		t.Fatalf("the completion keys of %s = %q, want [%q]: the completion is keyed by the phase of the run it is of, not where its issue waits", key, got, want)
 	}
 	applied := facts.recorded()
 	if fact, ok := applied[len(applied)-1].(intake.HandoffComplete); !ok || fact.Task != "a" {
@@ -612,7 +612,7 @@ func TestACompletionOfAPlanOfOneTaskIsKeyedWhereItsIssueStands(t *testing.T) {
 	}
 	request.GrantID = tester.grant(t)
 	refusedSaying(t, h.complete(request), http.StatusConflict, "HANDOFF_ALREADY_RECORDED",
-		"the tester completion of phase awaiting_children of task a (pass 2 through it) with its test report was already received; this call changed nothing")
+		"the tester completion of phase testing of task a (pass 2 through it) with its test report was already received; this call changed nothing")
 }
 
 // A phase worker's move back is of the task of its own step for a plan of any count of tasks, one
