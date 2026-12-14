@@ -127,12 +127,14 @@ cmd_owner_cases_session() {
     IFS=$'\t' read -r issue task < <(jq -r '[.issue, .task] | @tsv' "$sub")
     [ "$sub_dir" = "$R/sub-owners/$issue/$task" ] ||
       fail "the sub-owner's file $sub is not the sub-owner.json of a sub-owner of the run $1"
-    R=$sub_dir
+    R=$sub_dir evidence=$sub_dir
     on_exit owner_cases_sub_owner_stop
   else
+    # The owner's service logs go where cmd_run put them, outside the run's writable tree
+    # (run_logs_dir), which store_scored_run packs and scored-job.sh's rig_error_tails reads.
+    evidence=$(run_logs_dir "$R")
     on_exit stop_run
   fi
-  evidence=$R
   owner_cases_session "$1" "$3" "$issue" "$task"
 }
 
@@ -235,10 +237,10 @@ owner_cases_session() {
   fi
   project=${issue%-*}
   # A sub-owner's run directory holds only its sub-owner.json when its session starts
-  # (owner-cases-run.ts subOwnerSessions). cmd_run made the owner's logs directory. This makes a
-  # sub-owner's, where start_process writes the logs of the daemon stand-in, the model stand-in
-  # and Oh My Pi.
-  mkdir -p "$texts" "$R/state" "$R/logs"
+  # (owner-cases-run.ts subOwnerSessions), and its service logs stay in it. cmd_run made the
+  # owner's logs directory. This makes a sub-owner's, where start_process writes the logs of the
+  # daemon stand-in, the model stand-in and Oh My Pi.
+  mkdir -p "$texts" "$R/state" "$evidence/logs"
   if [ "$kind" = root ]; then phase=admitted status=todo; else phase=implementing status=in_progress; fi
   claimed=$phase
   [ -z "$sub" ] || claimed=planning
@@ -253,7 +255,9 @@ owner_cases_session() {
     | if $sub == "" then . else map(if .key == $issue then . + {phase: "planning", status: "in_progress"} else . end) end' >"$texts/issues.json"
   owner_daemon "${project,,}" "$issue" "$role" "$owner_cases_repo" "$owner_cases_branch" "$claimed" \
     --tree "$tree" --issues "$texts/issues.json" --label "$co" --dispatch "$dispatch" "${claim[@]}"
-  base_env
+  # Oh My Pi runs unconfined here, in the case's checkout (launch_rpc's rpc_cwd), so the pane names
+  # the host's paths.
+  base_env "$R/bin" "$R/tmp" "$checkout"
   standins
   pod_standins
   jq -n --arg project "$project" --arg issue "$issue" --arg role "$role" --arg tree "$tree" --arg repository "$owner_cases_repo" --arg branch "$owner_cases_branch" \

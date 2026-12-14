@@ -118,7 +118,9 @@ type idleRigAdoption struct {
 // HoldsBeforeEnvoy: a woken Oh My Pi still starting, whose session holds no role yet while the
 // daemon publishes to it. The stand-in otherwise claims its role within a second of its pod's
 // start, far sooner than an Oh My Pi does, and a test that needs the daemon's publish to meet a
-// role its woken session has not claimed yet would be racing it.
+// role its woken session has not claimed yet would be racing it. The rig also holds every process
+// this way, whatever its plan says, while newIdleWakeRig starts the listener again
+// (idleRigAgents.holdEnvoy).
 //
 // A process reads Topics and ExitsAsReleasedInProduction once, as it starts
 // (idleRigRoleProcess.run), after the plan no longer holds it, TakeTurn and Background at each
@@ -156,6 +158,9 @@ type idleRigAgents struct {
 	plans   map[string]idleRigPlan
 	// plan is the plan a role with none of its own gets.
 	plan idleRigPlan
+	// envoyHeld holds every role process before the Envoy listener, as a plan with
+	// HoldsBeforeEnvoy does, whatever plan the role has (holdEnvoy).
+	envoyHeld bool
 }
 
 func newIdleRigAgents(t *testing.T, pool *store.Pool) *idleRigAgents {
@@ -184,6 +189,17 @@ func (a *idleRigAgents) setPlan(pod, role string, plan idleRigPlan) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.plans[idleRigKey(pod, role)] = plan
+}
+
+// holdEnvoy holds every role process before the Envoy listener while held is true, on top of
+// each role's own plan, and lets each go on to its own plan's next step once it is false. A
+// process waits before it registers with the listener and claims its role, after it has
+// registered with the daemon (idleRigPlan.HoldsBeforeEnvoy). newIdleWakeRig holds them while it
+// starts the listener again, which they would otherwise meet half started.
+func (a *idleRigAgents) holdEnvoy(held bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.envoyHeld = held
 }
 
 // role is what the rig has seen of a role process, empty when it has seen none.
@@ -351,6 +367,7 @@ func (a *idleRigAgents) servePlan(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		plan = a.plan
 	}
+	plan.HoldsBeforeEnvoy = plan.HoldsBeforeEnvoy || a.envoyHeld
 	a.mu.Unlock()
 	writeIdleRigJSON(w, plan)
 }
@@ -1073,8 +1090,8 @@ func (p *idleRigRoleProcess) next() (shimwire.Frame, error) {
 // writeStoreError), which asks for another call.
 //
 // The pacing is the rig's own, not the plugin's. envoy-client makes a listener call at most
-// LISTENER_CALL_ATTEMPTS times (two), gives each attempt LISTENER_CALL_TIMEOUT_MS (5 s), pauses
-// LISTENER_CALL_RETRY_DELAY_MS between them and reads no Retry-After
+// LISTENER_CALL_ATTEMPTS times (two), gives each attempt LISTENER_CALL_TIMEOUT_MS (5 s), draws
+// a wait uniformly from half of LISTENER_CALL_RETRY_DELAY_MS to all of it, and reads no Retry-After
 // (packages/envoy-client/src/transport.ts's request), and a pi-envoy session whose registration
 // failed registers again at its next heartbeat (ensureHeartbeat,
 // packages/pi-envoy/extensions/envoy.ts); pi-legion's role claim makes its call again only on a
@@ -1083,7 +1100,7 @@ func (p *idleRigRoleProcess) next() (shimwire.Frame, error) {
 // plugin's attempts and its heartbeat's re-registration together:
 // each call is made again, with no limit of attempts and no limit on any attempt, after the
 // listener's Retry-After when the answer names one (the pause the listener itself asks for) and
-// after sessiontiming.CallRetryDelay, envoy-client's own pause, when it names none. Nothing here
+// after sessiontiming.CallRetryDelay, envoy-client's longest wait, when it names none. Nothing here
 // gives up: the process's own life bounds the calls, and its pod's launcher ends it.
 func (p *idleRigRoleProcess) postListener(url string, body, answer any) error {
 	for {

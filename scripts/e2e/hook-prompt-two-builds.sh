@@ -22,8 +22,8 @@
 # TestIdleReleaseAndWake/TheHookPromptsOfAReleasedRoleReachItsWokenSessionOnce
 # (packages/daemon/internal/daemon/idle_release_just_released_test.go). The test builds the
 # listener from the packages/envoy of the checkout that LEGION_E2E_REPO_ROOT names, or else of the
-# checkout it runs in (packages/daemon/internal/testbuild's RootEnv), so each case picks its
-# listener with that variable alone.
+# checkout it runs in (packages/daemon/internal/testbuild's RootEnv). When using this checkout's
+# listener with older tests, the archived rig provisions its own NATS before starting it.
 #
 # LEGION_TEST_PG_DSN is required and must name a loopback host: the test creates and drops
 # databases there, and lib/loopback-dsn.sh's require_loopback_env refuses any other host with exit
@@ -134,6 +134,32 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# The base-only control runs unmodified. Before a mixed run, give an older archived rig the same
+# provisioning step as the current rig. Its EnvoyBinary builds fixturebuckets from this checkout
+# through LEGION_E2E_REPO_ROOT, and the rig passes the URL of the server it just started or reset.
+provision_in_archived_rig() {
+  local rig=packages/daemon/internal/daemon/idle_rig_listener_test.go
+  if grep -Fxq $'\ttestbuild.ProvisionFixtureBuckets(t, natsURL)' "$work/base/$rig"; then
+    return
+  fi
+  GIT_CEILING_DIRECTORIES=$work git -C "$work/base" apply - <<'PATCH' ||
+diff --git a/packages/daemon/internal/daemon/idle_rig_listener_test.go b/packages/daemon/internal/daemon/idle_rig_listener_test.go
+--- a/packages/daemon/internal/daemon/idle_rig_listener_test.go
++++ b/packages/daemon/internal/daemon/idle_rig_listener_test.go
+@@ -47,5 +47,9 @@
+ 	t.Helper()
+ 	binary := testbuild.EnvoyBinary(t, "./cmd/listener")
++	provision := testbuild.EnvoyBinary(t, "./internal/testnats/cmd/fixturebuckets")
++	if output, err := exec.Command(provision, "-url", natsURL).CombinedOutput(); err != nil {
++		t.Fatalf("fixturebuckets could not provision %s: %v\n%s", natsURL, err, output)
++	}
+ 	// The listener's HOME is also where it runs, and the only path the test writes under it is
+ 	// the log below.
+ 	home := testtmp.Dir(t, "listener.log")
+PATCH
+    fail "could not add NATS provisioning to the archived idle listener rig"
+}
+
 # run_subtest TREE LISTENER LOG runs the subtest from TREE's packages/daemon with the listener
 # built from LISTENER's packages/envoy, writing `go test -v`'s output to LOG, and prints the
 # subtest's result:
@@ -172,6 +198,7 @@ is_loopback_nats_url() {
 
 run_legacy_case() {
   begin "legacy-$legacy_case"
+  provision_in_archived_rig
   local archived_tests="$work/base/packages/daemon/internal/daemon"
   local scenario="$archived_tests/idle_release_just_released_test.go"
   # Keep Git from discovering the current checkout if TMPDIR is inside it.
@@ -267,6 +294,7 @@ note "the earlier daemon with the earlier listener: $result ($work/base-alone.lo
 pass
 
 begin earlier-daemon-loses
+provision_in_archived_rig
 result=$(run_subtest "$work/base" "$root" "$work/earlier-daemon-loses.log")
 note "the earlier daemon with this checkout's listener: $result ($work/earlier-daemon-loses.log)"
 [ "$result" = FAIL ] || fail "the earlier daemon's run against this checkout's listener did not fail ($result)"

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -91,8 +93,12 @@ func TestPresentHybridKeepsCommentAndDocumentKeywordHits(t *testing.T) {
 // (holdMeaningStatements, holdKeywordStatements): the statement waits however fast it would
 // run, and the bound is what ends it. Were the bound ever to end one of the `set local`
 // statements it precedes instead, beginSearchScan would fail with that same cancellation, and
-// each caller below reports it the same way, so what these tests assert does not depend on which
-// of the transaction's statements the bound ends.
+// each caller below reports it the same way. A search of the present also runs its bm25 read
+// (readBM25) under the same bound, and no hold holds that read; a bound that ends the read falls
+// back the same way. So no test here depends on which statement the bound ends, except the two
+// rows that read in the trace that the bound ended the meaning statement
+// (TestAHedgedSearchWhoseMeaningStatementRunsOutAnswersItsKeywordHitsWithinItsBound and
+// TestASearchWithNoHedgeFallsBackAfterTheBound): they set the bound to 2 s, which the read fits in.
 func endSearchStatementsAt(t *testing.T, at time.Duration) {
 	t.Helper()
 	bound := searchStatementBound
@@ -154,6 +160,41 @@ func holdKeywordStatements(t *testing.T, database *store.Store) (release func())
 	return holdLock(t, database, "lock table message_blocks in access exclusive mode")
 }
 
+// A present meaning search needs the BM25 plan settings before its first read. The non-present
+// control must retain the connection's setting, as related checks and cut searches do.
+func TestMeaningScanUsesBM25SettingsOnlyForPresentSearch(t *testing.T) {
+	t.Parallel()
+	_, database, deps := newTestServer(t, testServerOptions{})
+	database = storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["enable_seqscan"] = "on"
+	})
+	deps.Store = database
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name    string
+		present bool
+		want    string
+	}{
+		{"related-or-cut control", false, "on"},
+		{"present search", true, "off"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, err := directServer(deps).beginMeaningScan(ctx, tc.present)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			var got string
+			if err := tx.QueryRow(ctx, "show enable_seqscan").Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Fatalf("enable_seqscan = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // A meaning query's transaction carries the server's own bound, read from the transaction itself
 // rather than from the list that set it: a search whose caller has gone cannot be cancelled while
 // the pool is full, since pgx cancels out of band and a CancelRequest needs a connection of its
@@ -167,7 +208,7 @@ func TestMeaningScanAppliesTheServersBoundToItsTransaction(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
-	tx, err := directServer(deps).beginMeaningScan(ctx)
+	tx, err := directServer(deps).beginMeaningScan(ctx, false)
 	if err != nil {
 		t.Fatalf("begin the meaning scan: %v", err)
 	}
@@ -205,7 +246,7 @@ func TestMeaningScanAppliesTheServersBoundToItsTransaction(t *testing.T) {
 }
 
 // The keyword statement's transaction carries the same bound and the same connection check as a
-// meaning query's, read with `show` inside the transaction beginKeywordScan opens, and the
+// meaning query's, read with `show` inside the transaction beginSearchRead opens, and the
 // server's own defaults outside it before and after: both are local to the transaction, so the
 // connection goes back to the pool without them.
 func TestKeywordScanAppliesTheBoundAndTheConnectionCheckToItsTransaction(t *testing.T) {
@@ -218,7 +259,7 @@ func TestKeywordScanAppliesTheBoundAndTheConnectionCheckToItsTransaction(t *test
 			"want defaults other than the scan's, or this test reads nothing", defaultTimeout, defaultCheck)
 	}
 
-	tx, err := directServer(deps).beginKeywordScan(ctx, searchStatementBound)
+	tx, err := directServer(deps).beginSearchRead(ctx, searchKeywordScan, searchStatementBound, true)
 	if err != nil {
 		t.Fatalf("begin the keyword scan: %v", err)
 	}
@@ -273,7 +314,7 @@ func TestMeaningScanRollsBackWhenASettingFails(t *testing.T) {
 	testcleanup.Add(t, func() { searchMeaningScan = healthy })
 
 	before := database.Pool.Stat().AcquiredConns()
-	tx, err := directServer(deps).beginMeaningScan(ctx)
+	tx, err := directServer(deps).beginMeaningScan(ctx, false)
 	if err == nil {
 		_ = tx.Rollback(ctx)
 		t.Fatalf("begin the meaning scan over a setting the server refuses = no error, want the failure reported")
@@ -743,9 +784,9 @@ func searchKindsAsked(set searchKinds) []string {
 //
 // And it holds that for every set of kinds. The scan tests above
 // (TestKeywordScanAppliesTheBoundAndTheConnectionCheckToItsTransaction and
-// TestMeaningScanAppliesTheServersBoundToItsTransaction) read the settings of the transaction
-// beginKeywordScan and beginMeaningScan open, once each and not once per set: a scan takes no set
-// of kinds, so its settings are the same whichever set's statement then runs in it. Which
+// TestMeaningScanAppliesTheServersBoundToItsTransaction) read their respective scan settings once
+// each and not once per set: a scan takes no set of kinds, so its settings are the same whichever
+// set's statement then runs in it. Which
 // statement runs in it is what depends on the set, and the request's kind parameters alone choose
 // that (parseSearchKinds), so the proof for each set is this test's. It names each of the 122
 // texts the sets build by the first set and field that builds it (`set 5 meaningScoped`), and
@@ -923,7 +964,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 				} else {
 					covered[name] = true
 				}
-				if seen[at].sql == shape.statement && readAt >= 0 {
+				if seen[at].sql == shape.statement {
 					if why := readBoundBetween(seen, readAt, at); why != "" {
 						t.Errorf("%s, run %d of this search: %s", name, ran[name], why)
 					}
@@ -949,20 +990,27 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	}
 }
 
-// readBoundBetween says why the statement at position at of seen was not bounded by readBM25's
-// own setting after the bm25 read at readAt, on the same backend, and is empty when it was: one
-// `set local statement_timeout` between the two, of no more than the 15 s bound
-// (searchBoundSetting), which is what the read left of it.
+// readBoundBetween says why the statement at position at of seen, a search of the present's page
+// statement, was not bounded by readBM25's own setting after the bm25 read at readAt, on the same
+// backend, and is empty when it was: one `set local statement_timeout` between the two, below
+// SearchStatementBound, which is what the read left of it. readAt is the position of the read seen
+// before the statement, or -1 where none was: every search of the present runs readBM25 before
+// its page statement, which takes the read's answer as its arguments, so a page statement with no
+// read before it is refused. readBM25 writes the bound less the read's own time, in whole
+// milliseconds (store.StatementTimeoutSetting), and a read takes time, so what it writes is at most
+// the bound less 1 ms: a setting of the whole bound is a fresh bound, which leaves the read's time
+// unpaid.
 func readBoundBetween(seen []backendStatement, readAt, at int) string {
 	const prefix = "set local statement_timeout = "
+	if readAt < 0 {
+		return "the statement ran before the bm25 read, whose answer it takes"
+	}
 	pid := seen[at].pid
 	if seen[readAt].pid != pid {
 		return fmt.Sprintf("the bm25 read ran on backend %d and the statement on %d", seen[readAt].pid, pid)
 	}
 	var settings []string
-	// readBM25 sends the setting in one message with the reset of the read's own plan settings
-	// ("rollback to savepoint ...; release ...; set local statement_timeout = N"), so each part of
-	// each message is read.
+	// The reset and remaining timeout are sent together, so examine each part of the message.
 	for between := readAt + 1; between < at; between++ {
 		if seen[between].pid != pid {
 			continue
@@ -977,14 +1025,43 @@ func readBoundBetween(seen []backendStatement, readAt, at int) string {
 		return fmt.Sprintf("the transaction ran %q between the bm25 read and the statement, want one statement_timeout of what the read left of the bound", settings)
 	}
 	left, err := strconv.ParseInt(strings.TrimPrefix(settings[0], prefix), 10, 64)
-	if bound := (15 * time.Second).Milliseconds(); err != nil || left < 1 || left > bound {
-		return fmt.Sprintf("the transaction ran %q between the bm25 read and the statement, want a statement_timeout of 1 to %d ms", settings[0], bound)
+	if bound := SearchStatementBound.Milliseconds(); err != nil || left < 1 || left >= bound {
+		return fmt.Sprintf("the transaction ran %q between the bm25 read and the statement, want a statement_timeout of 1 to %d ms, the bound less the read's time", settings[0], bound-1)
 	}
 	return ""
 }
 
-// A search at a cut runs its statements in the transactions beginKeywordScan and beginMeaningScan
-// open, as a search of the present does, under its bound and the same connection check. The
+// readBoundBetween refuses a page statement that ran before the bm25 read, a bound written as the
+// whole SearchStatementBound, which leaves the read's time unpaid, and a bound the read set on
+// another backend, and passes the bound readBM25 writes after a read of 1 ms. Each row is the
+// statements as TestEverySearchStatementRunsInsideItsBoundedTransaction records them, with the
+// positions it passes: the read's, -1 where no read came before the statement, and the
+// statement's.
+func TestReadBoundBetweenRefusesAPageBeforeTheReadAndAFreshBound(t *testing.T) {
+	t.Parallel()
+	const read, page = "bm25 read", "page statement"
+	reset := searchBM25ReadPlanReset + "; "
+	left := store.StatementTimeoutSetting(SearchStatementBound - time.Millisecond)
+	cases := []struct {
+		name       string
+		seen       []backendStatement
+		readAt, at int
+		refuse     bool
+	}{
+		{"the bound the read left", []backendStatement{{1, read}, {1, reset + left}, {1, page}}, 0, 2, false},
+		{"the page before the read", []backendStatement{{1, page}, {1, read}, {1, reset + left}}, -1, 0, true},
+		{"a fresh whole bound", []backendStatement{{1, read}, {1, reset + store.StatementTimeoutSetting(SearchStatementBound)}, {1, page}}, 0, 2, true},
+		{"the bound on another backend", []backendStatement{{1, read}, {2, reset + left}, {1, page}}, 0, 2, true},
+	}
+	for _, c := range cases {
+		if why := readBoundBetween(c.seen, c.readAt, c.at); (why != "") != c.refuse {
+			t.Errorf("%s: readBoundBetween answered %q; want a refusal: %t", c.name, why, c.refuse)
+		}
+	}
+}
+
+// A search at a cut runs its statements in transactions beginSearchRead and beginMeaningScan open,
+// under its bound and the same connection check as a search of the present. The
 // keyword scan's bound is the server's 15 s, and the meaning scan's 9 s, the 15 s less the 6 s a
 // search at a cut keeps for the keyword statement its meaning timeout falls back to
 // (searchBoundsAtACut). At a cut the store refuses the list of statements beginSearchScan sends
@@ -1010,9 +1087,11 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 		meaning bool
 	}{
 		{"keyword", func(ctx context.Context) (pgx.Tx, error) {
-			return served.beginKeywordScan(ctx, searchStatementBound)
+			return served.beginSearchRead(ctx, searchKeywordScan, searchStatementBound, false)
 		}, "15s", false},
-		{"meaning", served.beginMeaningScan, "9s", true},
+		{"meaning", func(ctx context.Context) (pgx.Tx, error) {
+			return served.beginMeaningScan(ctx, false)
+		}, "9s", true},
 	} {
 		t.Run(scan.name, func(t *testing.T) {
 			tx, err := scan.begin(atCut)
@@ -1050,7 +1129,7 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 // (TestSearchReportsAKeywordStatementTheServerEnded, TestSearchReportsAMeaningStatementTheServerEnded):
 // 503 SEARCH_TIMEOUT, naming the bound of the statement that ran out, and no result. A search at a
 // cut runs its keyword statement (searchAsOfQuery) and its meaning statement
-// (searchAsOfMeaningQuery) in the transactions beginKeywordScan and beginMeaningScan open, under
+// (searchAsOfMeaningQuery) in transactions beginSearchRead and beginMeaningScan open, under
 // the server's bound, which a meaning statement at a cut shares with the keyword statement its
 // timeout falls back to (searchBoundsAtACut). At this test's 1 ms bound each share is 500 µs: the
 // meaning statement runs under 1 ms, the least statement_timeout store.StatementTimeout sends,
@@ -1968,7 +2047,9 @@ func TestASearchWithNoHedgeFallsBackAfterTheBound(t *testing.T) {
 	t.Run("a meaning statement its bound ends", func(t *testing.T) {
 		w := newHedgeWorld(t, 0)
 		logged := captureLog(t)
-		endSearchStatementsAt(t, 100*time.Millisecond)
+		// 2 s, so the bound ends the held meaning statement and not the bm25 read before it
+		// (endSearchStatementsAt says why).
+		endSearchStatementsAt(t, 2*time.Second)
 		release := holdMeaningStatements(t, w.database)
 		mark, before := len(w.trace.recorded()), len(accessLines(t, logged))
 		answer := searchBeforeTheBinaryDeadline(t, w.handler, aliceSearch(t.Context(), "/api/v1/search", "q="+hedgeQuery))
