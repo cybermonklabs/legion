@@ -1727,8 +1727,6 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 				"The store call was PutClaim. The state in the store is idle, and the refused state was suspended."},
 		{Kind: "task-stopped", Role: claim.RoleReviewer, Phase: phase.Reviewing, StoppedBy: "legion-legion-legion-208-architect",
 			Reason: "task a of LEGION-208 was stopped by its owner, the architect legion-legion-legion-208-architect"},
-		{Kind: "late-report", Role: claim.RoleTester, Phase: phase.Testing,
-			Reason: "The tester's completion of task a of LEGION-208 at step 3 came after the task was stopped there; its handoff record rec-test version 1 holds the report"},
 		{Kind: "plan-not-taken", Role: claim.RoleArchitect,
 			Reason: "The first step of LEGION-209 took no plan of an earlier owner: version 1 of document 6a1f0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80, given by legion-legion-legion-208-architect. It runs the default steps. To run a plan it did not take, give it again with register_plan as your own."},
 		{Kind: "retro-held", Role: claim.RoleImplementer, Phase: phase.Retro,

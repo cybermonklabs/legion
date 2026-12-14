@@ -264,9 +264,9 @@ func TestAReportTakenBeforeItsTasksDeliverySettlesTheOwedTask(t *testing.T) {
 	}
 }
 
-// A notice and a stop reach the notice rows of the issue's owner in the kinds the core tells them
-// in, with the role, the phase, the summary and the topic the core names, else those of the place
-// they are of.
+// A notice reaches the notice rows of the issue's owner in the kind the core tells it in, with the
+// role, the phase, the summary and the topic the core names, else those of the place it is of; a
+// report of the step a stop ended is refused and tells no one, as the engine refuses it.
 func TestANoticeAndAStopReachTheOwnersNoticeRows(t *testing.T) {
 	t.Parallel()
 	t.Run("a review with no decision is stuck", func(t *testing.T) {
@@ -299,9 +299,11 @@ func TestANoticeAndAStopReachTheOwnersNoticeRows(t *testing.T) {
 		if answer.Refusal == nil || answer.Refusal.Code != "TASK_STOPPED" {
 			t.Fatalf("the late report was answered %+v, want 409 TASK_STOPPED", answer)
 		}
-		if len(got.Effects) != 2 || got.Effects[0].Kind != workflow.EffectStop || got.Effects[0].Notice.Kind != workflow.NoticeLateReport {
-			t.Fatalf("the late report emitted %+v, want the late-report stop and the refusal", got.Effects)
+		if len(got.Effects) != 1 {
+			t.Fatalf("the late report emitted %+v, want the refusal alone", got.Effects)
 		}
-		r.requireNotice(record.Notice{Kind: "late-report", Role: claim.RoleTester, Phase: phase.Testing, Reason: got.Effects[0].Notice.Why})
+		if notices := payloads[record.Notice](r, "notice"); len(notices) != 0 {
+			t.Fatalf("the late report queued the notices %+v, want none", notices)
+		}
 	})
 }
