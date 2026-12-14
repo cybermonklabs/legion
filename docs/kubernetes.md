@@ -2900,14 +2900,19 @@ Roll it out in this order:
 1. **A read-only token per project.**
    Make one long random string per project (`openssl rand -hex 32`), never the operator's, and keep it in Secret Manager.
    Mount it into that project's daemon pod and name the file as `state_token_file` in its `legion.yaml`.
-   A daemon of an earlier release refuses the unknown key, so write the key with the daemon release (step 3), and mount the file first.
+   A daemon of an earlier release refuses the unknown key, so write the key with the daemon release (step 4), and mount the file first.
 
 2. **The Dispatch release, with `legionStateTokens`.**
    The `envoy-infra` Dispatch component's `legionStateTokens` mounts each project's token as the file of its key under `/var/run/secrets/legion-state-tokens`, the directory `DISPATCH_LEGION_STATE_TOKEN_DIR` names, and the intake's whole read presents it.
    A daemon of an earlier release ignores the header, so this release reads it as before.
    The mount is written when a Dispatch pod starts, and the component's cluster turns on no Secret Manager rotation, so after a later rotation of a token restart that project's daemon and then Dispatch; between the two restarts, Dispatch's reads of that daemon answer the 403.
 
-3. **The daemon release, with the worker image built from it.**
+3. **Every other reader of the state sends a credential.**
+   A script or dashboard that reads `GET /legion/v1/state` or an issue's record with `curl` sends a bearer, as `scripts/e2e/multi-repo-acceptance.sh` sends the file `LEGION_E2E_DAEMON_TOKEN_FILE` names.
+   An operator runs this release's `legion`, whose `legion state` and `legion controller start` present the operator's bearer; a `legion controller start` of an earlier release stops at the 403 before it mints anything.
+   A daemon of an earlier release ignores the bearer, so these readers can move first; until one moves, it answers the 403 from step 4 on.
+
+4. **The daemon release, with the worker image built from it.**
    Pin the daemon's image and `runtime.kubernetes.image` to this release together: the image probe refuses a worker image whose `pi-legion` declares another daemon API contract, and the worker image's own claude-envoy is the plugin a Claude Code role runs.
    Add `state_token_file` to each project's `legion.yaml` in the same change, naming the file step 1 mounted.
    The daemon refuses a state read without a credential from its first request.
@@ -2921,11 +2926,11 @@ Roll it out in this order:
    The floor kind breaks the pod, so work a role has not pushed by then goes with the pod's disk, unless that disk is a kept volume ([The disk dies with its pod](#the-disk-dies-with-its-pod)).
    The pod that replaces it is made from `runtime.kubernetes.image` and records this release's contract, and its roles resume their sessions on this release's plugin, a Claude Code role on that image's claude-envoy.
    A Claude Code role therefore completes no step from the daemon release until its pod's round has replaced its pod.
-   Scripts that read `GET /legion/v1/state` with `curl` must send a bearer: `scripts/e2e/multi-repo-acceptance.sh` reads `LEGION_E2E_DAEMON_TOKEN_FILE`.
 
 **Rolling back.**
 The daemon of the release before answers every caller, credential or none, and ignores `Legion-Claim`; it refuses `state_token_file` as an unknown key, so remove the key from `legion.yaml` before you roll the daemon back.
 Dispatch's token mount can stay.
+The pods this release made record a contract above the earlier daemon's, so its floor gives them no round.
 
 #### Rolling out and rolling back the release that publishes the daemon's state events
 
