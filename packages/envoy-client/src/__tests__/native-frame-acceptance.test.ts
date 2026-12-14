@@ -1,13 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import {
   type CatchupFramesResult,
+  contextId,
   FANOUT_COPY_TTL,
   FRAME_REFUSAL_REASONS,
   headerBlockBytes,
+  type InheritedReadAnswer,
   NATS_LAST_SEQUENCE_HEADER,
   NATS_TTL_HEADER,
   type NativeHeaders,
   SESSION_CONTEXTS_HEADER,
+  sessionMailboxSubject,
 } from "@legion/contracts";
 import { NOTIFICATIONS_STREAM } from "../../test/native/cluster";
 import {
@@ -19,7 +22,6 @@ import {
   IDENTITY_Y,
   LIVE_SUBJECT,
   live,
-  OTHER_CTX,
   OTHER_MAILBOX,
   OTHER_SID,
   OWN_MAILBOX,
@@ -115,6 +117,8 @@ function said(decisions: readonly FrameDecision[]): string[] {
         return `read_gap ${NAMES[decision.mailbox] ?? decision.mailbox} after ${decision.after}`;
       case "catchup_chain_break":
         return `catchup_chain_break ${decision.cause}`;
+      case "inherited_end":
+        return `inherited_end ${decision.cause}`;
       default:
         return decision.type;
     }
@@ -218,19 +222,24 @@ describe("a live message that is no frame of a readable mailbox", () => {
     }
   });
 
-  test("frames of the own, a same-session, a listed predecessor's and a held role's mailbox are taken; any other mailbox is dropped and counted", () => {
+  test("frames of the own, a same-session, a covered predecessor's and a held role's mailbox are taken; any other mailbox is dropped and counted", () => {
     const held = new Set<string>();
     const m = holding({ heldRole: (mailbox) => held.has(mailbox) });
     m.catchupSent(REQUEST_A, 0n);
-    const of = (mailbox: string, seq: bigint, last: bigint) =>
-      live(catchupFrame(sessionCopyHeaders(seq, { mailbox }), seq, last, { mailbox }));
+    const of = (mailbox: string, seq: bigint, last: bigint, requestId = REQUEST_A) =>
+      live(catchupFrame(sessionCopyHeaders(seq, { mailbox }), seq, last, { mailbox, requestId }));
     expect(said(m.receive(of(OWN_MAILBOX, 11n, 0n)))).toEqual(["deliver catchup 11"]);
     expect(said(m.receive(of(SIBLING_MAILBOX, 12n, 11n)))).toEqual(["deliver catchup 12"]);
     expect(said(m.receive(of(OTHER_MAILBOX, 13n, 12n)))).toEqual([
       "drop unreadable_mailbox Nats-Subject",
     ]);
-    m.setPredecessorMailboxes([{ session: OTHER_SID, context: OTHER_CTX }]);
-    expect(said(m.receive(of(OTHER_MAILBOX, 13n, 12n)))).toEqual(["deliver catchup 13"]);
+    m.catchupAnswered(REQUEST_A, answer(12));
+    m.inheritedSent(REQUEST_B);
+    expect(said(m.receive(of(OTHER_MAILBOX, 13n, 0n, REQUEST_B)))).toEqual(["buffer"]);
+    expect(said(m.inheritedAnswered(REQUEST_B, covering([[OTHER_SID, 13n]])))).toEqual([
+      "deliver catchup 13",
+      "inherited_end complete",
+    ]);
     const role = live(roleFrame(roleCopyHeaders(10n), 14n));
     expect(said(m.receive(role))).toEqual(["drop unreadable_mailbox Nats-Subject"]);
     held.add(ROLE_MAILBOX);
@@ -238,31 +247,154 @@ describe("a live message that is no frame of a readable mailbox", () => {
     expect(counted(m)).toEqual({ unreadable_mailbox: 2 });
   });
 
-  // No live frame carries predecessor mail: a listed predecessor's mailbox is read only through a
-  // catch-up frame of the context's pending request.
-  test("a listed predecessor's mailbox is taken only in a catch-up frame of the pending attempt: its republished frame, its catch-up frame of no pending attempt or of another, and its replay frame are dropped and counted", () => {
+  // No live frame carries predecessor mail: a predecessor's mailbox is read only through a
+  // catch-up frame of the context's pending inherited read.
+  test("a predecessor's mailbox is taken only in a catch-up frame of the pending inherited read: its republished frame, its catch-up frame of no pending read, of the context's own read or of another request, and its replay frame are dropped and counted", () => {
     const m = holding();
-    m.setPredecessorMailboxes([{ session: OTHER_SID, context: OTHER_CTX }]);
     const stored = (seq: bigint) => sessionCopyHeaders(seq, { mailbox: OTHER_MAILBOX });
-    const fromP = (seq: bigint, requestId: string) =>
-      live(catchupFrame(stored(seq), seq, seq - 1n, { mailbox: OTHER_MAILBOX, requestId }));
+    const fromP = (seq: bigint, requestId: string, last = 0n) =>
+      live(catchupFrame(stored(seq), seq, last, { mailbox: OTHER_MAILBOX, requestId }));
     const unreadable = ["drop unreadable_mailbox Nats-Subject"];
     // The same copy as a live frame on the context's live subject.
     expect(
       said(m.receive(live(republished(stored(13n), 13n, 12n, { mailbox: OTHER_MAILBOX }))))
     ).toEqual(unreadable);
-    // A catch-up frame from P's mailbox outside a pending request, and one of a request that is
-    // not the pending one.
+    // A catch-up frame from P's mailbox outside a pending request, one of the context's own read,
+    // and one of a request that is not the pending inherited read.
     expect(m.pendingCatchup()).toBeUndefined();
     expect(said(m.receive(fromP(13n, REQUEST_A)))).toEqual(unreadable);
-    m.catchupSent(REQUEST_B, 12n);
+    m.catchupSent(REQUEST_A, 10n);
+    expect(said(m.receive(fromP(13n, REQUEST_A, 10n)))).toEqual(unreadable);
+    m.catchupAnswered(REQUEST_A, answer(10));
+    m.inheritedSent(REQUEST_B);
     expect(said(m.receive(fromP(13n, REQUEST_A)))).toEqual(unreadable);
     // The operator's replay frame is a catch-up frame of no request of the context's.
     expect(
       said(m.receive(live(replayFrame(stored(13n), 13n, 12n, { mailbox: OTHER_MAILBOX }))))
     ).toEqual(unreadable);
-    expect(counted(m)).toEqual({ unreadable_mailbox: 4 });
-    expect(said(m.receive(fromP(13n, REQUEST_B)))).toEqual(["deliver catchup 13"]);
+    expect(counted(m)).toEqual({ unreadable_mailbox: 5 });
+    expect(said(m.receive(fromP(13n, REQUEST_B)))).toEqual(["buffer"]);
+    expect(said(m.inheritedAnswered(REQUEST_B, covering([[OTHER_SID, 13n]])))).toEqual([
+      "deliver catchup 13",
+      "inherited_end complete",
+    ]);
+  });
+});
+
+/** A third and a fourth session, whose mailboxes a predecessor's chain may name. */
+const THIRD_SID = "sess-native-c";
+const THIRD_MAILBOX = sessionMailboxSubject(
+  THIRD_SID,
+  contextId(THIRD_SID, "session", false, ["INFRA"])
+);
+const FOURTH_SID = "sess-native-d";
+const FOURTH_MAILBOX = sessionMailboxSubject(
+  FOURTH_SID,
+  contextId(FOURTH_SID, "session", false, [])
+);
+
+/** The answer of inherited read REQUEST_B, covering each predecessor through its last sequence. */
+function covering(covered: readonly (readonly [string, bigint])[]): InheritedReadAnswer {
+  return {
+    request: REQUEST_B,
+    covered: covered.map(([session, last_seq]) => ({ session, last_seq })),
+    next: null,
+  };
+}
+
+/** A catch-up frame of inherited read REQUEST_B: the copy at `seq` of `mailbox`, after `last`. */
+function inherited(mailbox: string, seq: bigint, last: bigint) {
+  return live(
+    catchupFrame(sessionCopyHeaders(seq, { mailbox }), seq, last, { mailbox, requestId: REQUEST_B })
+  );
+}
+
+describe("an inherited read", () => {
+  test("its frames wait for its answer, which decides them by the predecessors it covered: covered predecessors' copies go in the chain's order, a copy of a predecessor it did not cover is dropped and counted, the read ends complete, and no release position moves", () => {
+    const m = holding();
+    m.inheritedSent(REQUEST_B);
+    expect(said(m.receive(inherited(OTHER_MAILBOX, 13n, 0n)))).toEqual(["buffer"]);
+    expect(said(m.receive(inherited(FOURTH_MAILBOX, 14n, 13n)))).toEqual(["buffer"]);
+    expect(said(m.receive(inherited(OTHER_MAILBOX, 15n, 14n)))).toEqual(["buffer"]);
+    expect(said(m.receive(inherited(THIRD_MAILBOX, 16n, 15n)))).toEqual(["buffer"]);
+    expect(
+      said(
+        m.inheritedAnswered(
+          REQUEST_B,
+          covering([
+            [OTHER_SID, 15n],
+            [FOURTH_SID, 14n],
+          ])
+        )
+      )
+    ).toEqual([
+      "deliver catchup 13",
+      "deliver catchup 14",
+      "deliver catchup 15",
+      "drop unreadable_mailbox Nats-Subject",
+      "inherited_end complete",
+    ]);
+    expect(counted(m)).toEqual({ unreadable_mailbox: 1 });
+    // The own mailbox's release position is still 10.
+    expect(said(m.receive(live(own(11n, 10n))))).toEqual(["deliver republished 11"]);
+  });
+
+  test("a break in its chain or a copy past the last sequence its answer names for that predecessor ends it as a break; a covered predecessor whose last frame never came ends it short", () => {
+    const broken = holding();
+    broken.inheritedSent(REQUEST_B);
+    broken.receive(inherited(OTHER_MAILBOX, 13n, 0n));
+    broken.receive(inherited(OTHER_MAILBOX, 15n, 14n));
+    expect(said(broken.inheritedAnswered(REQUEST_B, covering([[OTHER_SID, 15n]])))).toEqual([
+      "deliver catchup 13",
+      "drop broken_chain",
+      "inherited_end break",
+    ]);
+    const past = holding();
+    past.inheritedSent(REQUEST_B);
+    past.receive(inherited(OTHER_MAILBOX, 13n, 0n));
+    past.receive(inherited(OTHER_MAILBOX, 15n, 13n));
+    expect(said(past.inheritedAnswered(REQUEST_B, covering([[OTHER_SID, 13n]])))).toEqual([
+      "deliver catchup 13",
+      "drop broken_chain",
+      "inherited_end break",
+    ]);
+    const short = holding();
+    short.inheritedSent(REQUEST_B);
+    short.receive(inherited(OTHER_MAILBOX, 13n, 0n));
+    expect(said(short.inheritedAnswered(REQUEST_B, covering([[OTHER_SID, 15n]])))).toEqual([
+      "deliver catchup 13",
+      "inherited_end missing_last_frame",
+    ]);
+  });
+
+  test("a page larger than the live buffer keeps the prefix the buffer holds, drops the rest as buffer_full and ends truncated", () => {
+    const m = holding({ bound: { frames: 2, bytes: 1 << 20 } });
+    m.inheritedSent(REQUEST_B);
+    expect(said(m.receive(inherited(OTHER_MAILBOX, 13n, 0n)))).toEqual(["buffer"]);
+    expect(said(m.receive(inherited(OTHER_MAILBOX, 14n, 13n)))).toEqual(["buffer"]);
+    expect(said(m.receive(inherited(OTHER_MAILBOX, 15n, 14n)))).toEqual(["drop buffer_full"]);
+    expect(said(m.inheritedAnswered(REQUEST_B, covering([[OTHER_SID, 15n]])))).toEqual([
+      "deliver catchup 13",
+      "deliver catchup 14",
+      "inherited_end truncated",
+    ]);
+  });
+
+  test("an answer to another request or a second answer is stale, and a read that ends with no answer drops its frames", () => {
+    const m = holding();
+    m.inheritedSent(REQUEST_B);
+    expect(said(m.inheritedAnswered(REQUEST_A, { ...covering([]), request: REQUEST_A }))).toEqual([
+      "drop stale_answer",
+    ]);
+    expect(said(m.receive(inherited(OTHER_MAILBOX, 13n, 0n)))).toEqual(["buffer"]);
+    expect(said(m.inheritedLost(REQUEST_B))).toEqual(["drop unreadable_mailbox Nats-Subject"]);
+    m.inheritedSent(REQUEST_B);
+    expect(said(m.inheritedAnswered(REQUEST_B, covering([[OTHER_SID, 0n]])))).toEqual([
+      "inherited_end complete",
+    ]);
+    expect(said(m.inheritedAnswered(REQUEST_B, covering([[OTHER_SID, 0n]])))).toEqual([
+      "drop stale_answer",
+    ]);
   });
 });
 

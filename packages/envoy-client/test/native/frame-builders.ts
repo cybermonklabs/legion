@@ -33,7 +33,11 @@ import {
   sessionLiveSubject,
   sessionMailboxSubject,
 } from "@legion/contracts";
-import { FrameAcceptance, type LiveMessage } from "../../src/native/frame-acceptance";
+import {
+  FrameAcceptance,
+  type FrameDecision,
+  type LiveMessage,
+} from "../../src/native/frame-acceptance";
 import type { RoleGapKind } from "../../src/native/host";
 
 /**
@@ -53,7 +57,8 @@ export const LIVE_SUBJECT = sessionLiveSubject(SID, CTX);
 export const SIBLING_MAILBOX = sessionMailboxSubject(SID, contextId(SID, "session", true, []));
 export const OTHER_SID = "sess-native-b";
 export const OTHER_CTX = contextId(OTHER_SID, "session", false, ["INFRA"]);
-/** Another session's mailbox: a predecessor's once the catch-up answer lists it. */
+/** Another session's mailbox: a predecessor's, which only an inherited read that covers its
+ *  session brings. */
 export const OTHER_MAILBOX = sessionMailboxSubject(OTHER_SID, OTHER_CTX);
 export const ROLE_PROJECT = "INFRA";
 export const ROLE = "reviewer";
@@ -330,4 +335,22 @@ export function activatedMachine(): FrameAcceptance {
   });
   activate(m, 10n);
   return m;
+}
+
+/** Reads `stored`, the copy at `seq` of OTHER_SID's mailbox, through `m`'s inherited read
+ *  `requestId`: the read sent, its one frame, and its answer, which covers OTHER_SID through `seq`.
+ *  Returns the decisions of the answer. */
+export function inheritedRead(
+  m: FrameAcceptance,
+  stored: NativeHeaders,
+  seq: bigint,
+  requestId = REQUEST_A
+): FrameDecision[] {
+  m.inheritedSent(requestId);
+  m.receive(live(catchupFrame(stored, seq, 0n, { mailbox: OTHER_MAILBOX, requestId })));
+  return m.inheritedAnswered(requestId, {
+    request: requestId,
+    covered: [{ session: OTHER_SID, last_seq: seq }],
+    next: null,
+  });
 }

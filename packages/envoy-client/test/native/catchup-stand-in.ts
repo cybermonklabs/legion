@@ -1,9 +1,11 @@
 import {
   agentSubject,
   buildServiceFrame,
+  CATCHUP_AUTHORITY_PART_MAX_BYTES,
   CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
   CATCHUP_VERB_TYPES,
   type CatchupAnswer,
+  type CatchupAuthority,
   type CatchupDeadLetterRecord,
   type CatchupFramesResult,
   type CatchupGap,
@@ -15,24 +17,40 @@ import {
   type CatchupVerb,
   type CatchupWireTypes,
   decodeCatchup,
+  decodeCatchupAuthorityParts,
+  decodeCatchupTopicText,
+  decodeEnvoyContextManifest,
+  decodeEnvoyContextPartRequest,
   decodeEnvoyNativePosition,
   ENVOY_CATCHUP_PREFIX,
+  ENVOY_CONTEXT_CHANGE_VERSION,
+  ENVOY_CONTEXT_PART_REQUEST_MAX_BYTES,
   ENVOY_MAILBOXES_STREAM,
   ENVOY_POSITIONS_BUCKET,
   ENVOY_SESSION_MAILBOX_PREFIX,
+  type EnvoyContextChangeKind,
   type EnvoyContextCommitAnswer,
+  type EnvoyContextManifest,
+  type EnvoyContextPartRequest,
+  type EnvoyContextRefusal,
   type EnvoyContextRefusalWord,
   type EnvoyNativePosition,
   encodeCatchup,
   encodeEnvoyContextCommitAnswer,
+  encodeEnvoyContextPartAnswer,
   encodeEnvoyContextRefusal,
   envoyNativePositionKey,
+  envoyTopicDigest,
   formatNatsTimeStamp,
+  type InheritedReadAnswer,
+  type InheritedReadRequest,
   MARKER_HEADER,
   NO_PROJECT,
   nativePositionKeySubject,
   ORIGIN_PROJECT_HEADER,
   ORIGIN_SUBJECT_HEADER,
+  type PredecessorSeq,
+  type ProgressReport,
   PUBLICATION_DIGEST_HEADER,
   parseNatsTimeStamp,
   parseSequence,
@@ -126,9 +144,35 @@ import { REGISTRATION_STREAM, REGISTRATION_STREAM_ID } from "./frame-builders";
  * - it keeps the `restored_through` of each mailbox identity a test's restore made, and its tail
  *   answer for that identity names it, 0 included; a tail answer for an identity no restore of a
  *   test made leaves it out;
+ * - a change whose body is past ENVOY_CONTEXT_PART_REQUEST_MAX_BYTES gets a Services error
+ *   `bad_request`, as the service answers one; a part request (its first byte the change version,
+ *   on any change subject but the retire subject) stores each topic text under its digest and
+ *   each staged authority part under its change and index, and gets the part answer of how many
+ *   it stored; a manifest, whose kind must match its subject (else it is not answered), commits
+ *   its change from what is stored: a registration reads its staged parts 0 to `parts` - 1
+ *   (`authority_missing` for one it does not hold) through the contracts'
+ *   `decodeCatchupAuthorityParts` (`authority_mismatch` for parts that refuse), then the text of
+ *   each topic it follows (`text_missing` for one it does not hold), and registers as a single
+ *   registration request would; a follow commits the texts of its topics, and an unfollow the
+ *   followed topics its digests name. A retry of a committed change answers its first answer.
+ *   A test makes the stand-in forget one stored text or part right before it serves the
+ *   context's next manifest (`forgetBeforeManifest`), as a collection would, and loses the answer
+ *   of a manifest alone (`dropManifestAnswer`);
+ * - it holds each session's chain of predecessors a test gave it (`predecessors`), and for each
+ *   of a context's predecessors the progress its requests reported and the last sequence it sent
+ *   the context, each under the mailbox identity it counts in: a tail check or an inherited read
+ *   stores its progress report first, never past what was sent. A tail answer's
+ *   `predecessor_mail` is true while a predecessor holds a data copy above its progress. An
+ *   inherited read goes on from its `from` (the start of the chain for null; `bad_request` for a
+ *   session not in it) and covers each predecessor up to the page a test bounds
+ *   (`pageInherited`), naming the next one in `next`: it sends each covered predecessor's data
+ *   copies above its progress, in stream order across them, as catch-up frames of the read's
+ *   request chained from 0, raises what it sent, and answers with each covered predecessor's last
+ *   sequence sent (0 for none). It counts as the context's outstanding read;
  * - it keeps each dead letter as the intake records it, a CatchupDeadLetterRecord made from the
  *   request's reason and detail and the data copy it reads at the request's mailbox sequence,
- *   which must be in a mailbox of the request's session, else it answers `copy_not_found`; a dead
+ *   which must be in a mailbox of the request's session, or of a predecessor in its chain at or
+ *   below what an inherited read sent the context, else it answers `copy_not_found`; a dead
  *   letter again of a copy whose publication digest it holds gets the first record's sequence.
  *   Beside each record it keeps the context's position as the stream's leader held it just
  *   before the record was kept (`deadLettersOf`).
@@ -148,6 +192,7 @@ import { REGISTRATION_STREAM, REGISTRATION_STREAM_ID } from "./frame-builders";
 const SERVED_VERBS = [
   "tail",
   "catchup",
+  "inherited",
   "register",
   "follow",
   "unfollow",
@@ -158,8 +203,20 @@ const SERVED_VERBS = [
 ] as const satisfies readonly CatchupVerb[];
 export type ServedVerb = (typeof SERVED_VERBS)[number];
 
-/** A decoded request of a served verb. */
-export type ServedRequest = CatchupWireTypes[(typeof CATCHUP_VERB_TYPES)[ServedVerb][0]];
+/** A decoded request of a served verb that names its request id in `request_id`: every one but an
+ *  inherited read, which names it in `request`. */
+export type ServedRequest = CatchupWireTypes[(typeof CATCHUP_VERB_TYPES)[Exclude<
+  ServedVerb,
+  "inherited"
+>][0]];
+
+/** What a served request decoded as: a request of its verb, an inherited read, or a part request
+ *  or the manifest of a change in parts. */
+type ServedBody =
+  | { readonly request: ServedRequest }
+  | { readonly inherited: InheritedReadRequest }
+  | { readonly part: EnvoyContextPartRequest }
+  | { readonly manifest: EnvoyContextManifest };
 
 /** The verbs of a context change, each answered bare. */
 const CHANGE_VERBS = [
@@ -171,6 +228,14 @@ const CHANGE_VERBS = [
 type ChangeVerb = (typeof CHANGE_VERBS)[number];
 /** The verbs answered in catch-up's envelope. */
 type EnvelopeVerb = Exclude<ServedVerb, ChangeVerb>;
+
+/** The kind a manifest of each change verb names. */
+const CHANGE_KINDS: Record<ChangeVerb, EnvoyContextChangeKind> = {
+  register: "registration",
+  follow: "follow",
+  unfollow: "unfollow",
+  retire: "retirement",
+};
 
 /**
  * How a test refuses a context change: with the context refusal of a word, its `retry_after_ms`
@@ -195,8 +260,17 @@ export interface CatchupRequestRecord {
   readonly ctx: string;
   /** The stand-in's clock when the request arrived. */
   readonly receivedAt: number;
-  /** The request as it decoded; undefined when `unanswered` says why not. */
+  /** The bytes of its body. */
+  readonly bytes: number;
+  /** The request as it decoded; undefined when `unanswered` says why not, or for an inherited
+   *  read, a part request or a manifest. */
   readonly request?: ServedRequest;
+  /** An inherited read as it decoded. */
+  readonly inherited?: InheritedReadRequest;
+  /** A change's part request as it decoded. */
+  readonly part?: EnvoyContextPartRequest;
+  /** A change's manifest as it decoded. */
+  readonly manifest?: EnvoyContextManifest;
   /** Where a decoded request's answer goes in the store account, so a row can answer there itself
    *  while the stand-in holds its own answer. */
   readonly reply?: string;
@@ -207,9 +281,11 @@ export interface CatchupRequestRecord {
   readonly duplicateOf?: StoredRequest;
 }
 
-/** The change id a request of a change (a registration, a follow, an unfollow or a retirement)
- *  named, if it decoded as one. */
+/** The change id a request of a change (a registration, a follow, an unfollow or a retirement),
+ *  one of its part requests or its manifest named, if it decoded as one. */
 export function changeOf(record: CatchupRequestRecord | undefined): string | undefined {
+  if (record?.part !== undefined) return record.part.change;
+  if (record?.manifest !== undefined) return record.manifest.change;
   const request = record?.request;
   return request !== undefined && "change" in request ? request.change : undefined;
 }
@@ -293,6 +369,18 @@ export interface Watermark {
 /** Which frame of the next catch-up read is left out: the middle one, the last one, or the one at
  *  an index from 0. */
 export type DroppedFrame = "middle" | "last" | number;
+
+/** A stored item of a change in parts: a topic's text, or the staged authority part at an index
+ *  of the change the context's next manifest names. */
+export type StagedItem = { readonly topic: string } | { readonly part: number };
+
+/** The stand-in's progress of a context through one predecessor, under the mailbox identity it
+ *  counts in: the last sequence the context reported handling, and the last it was sent. */
+export interface PredecessorProgress {
+  readonly identity: string;
+  readonly progress: number;
+  readonly sentThrough: number;
+}
 
 export interface CatchupStandInOptions {
   /** A store-account connection (`cluster.connectStore("catchup")`), which the stand-in uses and
@@ -392,6 +480,25 @@ export interface CatchupStandIn {
   /** The restore that made mailbox identity `identity` kept every copy through `through`: the
    *  tail answer for `identity` names it from now on. */
   restoredThrough(identity: string, through: number): void;
+  /** The bare context refusals it sent the context, in order, its own and those a test set. */
+  contextRefusals(sid: string, ctx: string): readonly EnvoyContextRefusal[];
+  /** Forgets `item` of the context right before it serves the context's next manifest, which
+   *  then finds it missing. */
+  forgetBeforeManifest(sid: string, ctx: string, item: StagedItem): void;
+  /** Sends none of the answers of the next `times` manifests of `verb`, as a commit answer lost
+   *  on its way. */
+  dropManifestAnswer(verb: ChangeVerb, times?: number): void;
+  /** Session `sid`'s chain of predecessors from now on, in its order. */
+  predecessors(sid: string, chain: readonly string[]): void;
+  /** Ends the next inherited read's page after it covers `predecessors` predecessors, so its
+   *  answer names the next one to go on from. */
+  pageInherited(predecessors: number): void;
+  /** The context's progress through `predecessor` as the stand-in holds it, undefined for none. */
+  predecessorProgress(
+    sid: string,
+    ctx: string,
+    predecessor: string
+  ): PredecessorProgress | undefined;
   /** Stops serving: drains its subscription, waits for the request it is serving, and sends no
    *  held answer. */
   close(): Promise<void>;
@@ -403,11 +510,13 @@ interface Reply {
   readonly headers?: MsgHdrs;
 }
 
-/** An answer on its way: its verb, the context it is for and where it goes. */
+/** An answer on its way: its verb, the context it is for, where it goes, and whether it answers a
+ *  manifest. */
 interface Answer extends Reply {
   readonly verb: ServedVerb;
   readonly context: string;
   readonly reply: string;
+  readonly manifest: boolean;
 }
 
 /** A decoded request a test deferred: its verb, session, context, body and reply subject. */
@@ -415,8 +524,37 @@ interface Deferred {
   readonly verb: ServedVerb;
   readonly sid: string;
   readonly ctx: string;
-  readonly request: ServedRequest;
+  readonly body: ServedBody;
   readonly reply: string;
+}
+
+/** Whether `verb` is a read, of which a context has one outstanding. */
+function isRead(verb: ServedVerb): boolean {
+  return verb === "catchup" || verb === "inherited";
+}
+
+/** The request id the body of an envelope verb names. */
+function requestIdIn(body: ServedBody): string {
+  if ("inherited" in body) return body.inherited.request;
+  if ("request" in body) return body.request.request_id;
+  throw new TypeError("a change's part request or manifest names no request id");
+}
+
+/** The change the body of a change verb names. */
+function changeIn(body: ServedBody): string {
+  if ("part" in body) return body.part.change;
+  if ("manifest" in body) return body.manifest.change;
+  if ("request" in body && "change" in body.request) return body.request.change;
+  throw new TypeError("the body names no change");
+}
+
+/** A Services error answer of `word`, as nats.go's micro package writes one: the description and
+ *  the code as headers, and no body. */
+function serviceError(word: string): Reply {
+  const block = headers();
+  block.set("Nats-Service-Error", word);
+  block.set("Nats-Service-Error-Code", "400");
+  return { text: "", headers: block };
 }
 
 /** The values a knob gives the next requests of each verb, one per request. */
@@ -538,10 +676,25 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
   const headPairs = new Map<string, RegistrationPair>();
   /** Each mailbox identity's `restored_through`. */
   const boundaries = new Map<string, bigint>();
+  /** Each context's topic texts a part request stored, by digest. */
+  const texts = new Map<string, Map<string, Uint8Array>>();
+  /** Each change's staged authority parts a part request stored, by index. */
+  const staged = new Map<string, Map<number, Uint8Array>>();
+  /** The item each context's next manifest finds forgotten. */
+  const forgets = new Map<string, StagedItem>();
+  const manifestDrops = new Countdown<true>();
+  /** The bare context refusals sent each context. */
+  const sentRefusals = new Map<string, EnvoyContextRefusal[]>();
+  /** Each session's chain of predecessors. */
+  const chains = new Map<string, readonly string[]>();
+  /** Each context's progress through each predecessor, by `<sid>.<ctx>.<predecessor>`. */
+  const inheritedProgress = new Map<string, PredecessorProgress>();
+  /** The predecessors the next inherited read covers at most, when a test set it. */
+  let nextPage: number | undefined;
   let positions: KV | undefined;
 
   function send(answer: Answer): void {
-    if (answer.verb === "catchup") reading.delete(answer.context);
+    if (isRead(answer.verb)) reading.delete(answer.context);
     connection.publish(
       answer.reply,
       answer.text,
@@ -551,8 +704,11 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
 
   /** Sends `answer` unless a knob holds or drops it. */
   function deliver(answer: Answer): void {
-    if (drops.take(answer.verb) !== undefined) {
-      if (answer.verb === "catchup") reading.delete(answer.context);
+    if (
+      (answer.manifest && manifestDrops.take(answer.verb) !== undefined) ||
+      drops.take(answer.verb) !== undefined
+    ) {
+      if (isRead(answer.verb)) reading.delete(answer.context);
     } else if (holds.take(answer.verb) !== undefined) {
       held.push(answer);
     } else if (delays.take(answer.verb) !== undefined) {
@@ -639,6 +795,41 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     return kept;
   }
 
+  /** Publishes on `live` the catch-up frame of request `requestId` the contracts' frame builder
+   *  makes of `item` after `last`, carrying the read's retention gap when `retentionGap`. */
+  function publishCatchupFrame(
+    live: string,
+    item: StoredMsg,
+    identity: string,
+    requestId: string,
+    last: number,
+    retentionGap: boolean
+  ): void {
+    const storedAtNs = parseNatsTimeStamp(item.timestamp);
+    if (storedAtNs === undefined) {
+      throw new Error(`message ${item.seq} of ${ENVOY_MAILBOXES_STREAM} has no stored time`);
+    }
+    const frame = buildServiceFrame({
+      kind: "catchup",
+      stored: {
+        subject: item.subject,
+        sequence: BigInt(item.seq),
+        storedAtNs,
+        headers: headerEntries(item.header),
+      },
+      readStreamId: identity,
+      requestId,
+      lastSequence: BigInt(last),
+      retentionGap,
+    });
+    if (!frame.ok) {
+      throw new Error(
+        `the contracts refuse a catch-up frame of message ${item.seq}: ${JSON.stringify(frame.refusal)}`
+      );
+    }
+    connection.publish(live, item.data, { headers: msgHeaders(frame.value) });
+  }
+
   async function catchup(
     sid: string,
     ctx: string,
@@ -681,31 +872,12 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     const live = sessionLiveSubject(sid, ctx);
     let last = cursor;
     for (const [index, item] of items.entries()) {
-      const storedAtNs = parseNatsTimeStamp(item.timestamp);
-      if (storedAtNs === undefined) {
-        throw new Error(`message ${item.seq} of ${ENVOY_MAILBOXES_STREAM} has no stored time`);
-      }
-      const frame = buildServiceFrame({
-        kind: "catchup",
-        stored: {
-          subject: item.subject,
-          sequence: BigInt(item.seq),
-          storedAtNs,
-          headers: headerEntries(item.header),
-        },
-        readStreamId: identity,
-        requestId: request.request_id,
-        lastSequence: BigInt(last),
-        retentionGap: retentionGap && item.seq > watermark && !item.header.has(MARKER_HEADER),
-      });
-      if (!frame.ok) {
-        throw new Error(
-          `the contracts refuse a catch-up frame of message ${item.seq}: ${JSON.stringify(frame.refusal)}`
-        );
+      const carriesGap = retentionGap && item.seq > watermark && !item.header.has(MARKER_HEADER);
+      if (index !== drop) {
+        publishCatchupFrame(live, item, identity, request.request_id, last, carriesGap);
       }
       last = item.seq;
       if (item.seq > watermark && !item.header.has(MARKER_HEADER)) retentionGap = false;
-      if (index !== drop) connection.publish(live, item.data, { headers: msgHeaders(frame.value) });
     }
     let gap: CatchupGap | null = null;
     if (answerGap !== undefined) {
@@ -841,13 +1013,158 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     return { ...registration.result.commit, change, seq: retirementSeq };
   }
 
-  /** The bare refusal of change `change`, through the context refusal's encoder. */
+  /** The bare refusal of change `change` of context `context`, through the context refusal's
+   *  encoder, kept among the refusals sent the context. */
   function refusedChange(
+    context: string,
     change: string,
     refused: EnvoyContextRefusalWord,
     retryAfterMs: number
   ): Reply {
-    return { text: encodeEnvoyContextRefusal({ change, refused, retry_after_ms: retryAfterMs }) };
+    const refusal: EnvoyContextRefusal = { change, refused, retry_after_ms: retryAfterMs };
+    sentRefusals.set(context, [...(sentRefusals.get(context) ?? []), refusal]);
+    return { text: encodeEnvoyContextRefusal(refusal) };
+  }
+
+  /** The commit answer of follow or unfollow `change` of `topics` of context `sid`.`ctx`, made at
+   *  its first request: a retry gets its record again until it ages out. */
+  async function applyTopics(
+    verb: "follow" | "unfollow",
+    sid: string,
+    ctx: string,
+    change: string,
+    topics: readonly string[]
+  ): Promise<Reply> {
+    const context = `${sid}.${ctx}`;
+    const key = `${context}.${change}`;
+    let result = changeRecords.get(key);
+    if (result === undefined) {
+      const held = await headAnswer(sid, ctx);
+      if ("refused" in held) return refusedChange(context, change, held.refused, 0);
+      recordSeq += 1;
+      result = { ...held.commit, change, seq: recordSeq };
+      changeRecords.set(key, result);
+      const followed = followSets.get(context) ?? [];
+      followSets.set(
+        context,
+        verb === "follow"
+          ? [...followed, ...topics.filter((topic) => !followed.includes(topic))]
+          : followed.filter((topic) => !topics.includes(topic))
+      );
+      appliedChanges.set(context, [
+        ...(appliedChanges.get(context) ?? []),
+        { verb, topics: [...topics], answer: result },
+      ]);
+    }
+    return { text: encodeEnvoyContextCommitAnswer(result) };
+  }
+
+  /** Stores the items of part request `part` of context `sid`.`ctx`: each topic text under its
+   *  digest, each staged authority part under its change and index. */
+  function storePart(sid: string, ctx: string, part: EnvoyContextPartRequest): Reply {
+    const context = `${sid}.${ctx}`;
+    for (const item of part.items) {
+      // An item's bytes are a view of the message's body.
+      const bytes = item.bytes.slice();
+      if (item.kind === "topic_text") {
+        let topic: string;
+        try {
+          topic = decodeCatchupTopicText(bytes);
+        } catch {
+          return serviceError("bad_request");
+        }
+        const held = texts.get(context) ?? new Map<string, Uint8Array>();
+        held.set(envoyTopicDigest(topic), bytes);
+        texts.set(context, held);
+      } else {
+        if (bytes.length === 0 || bytes.length > CATCHUP_AUTHORITY_PART_MAX_BYTES) {
+          return refusedChange(context, part.change, "authority_mismatch", 0);
+        }
+        const key = `${context}.${part.change}`;
+        const held = staged.get(key) ?? new Map<number, Uint8Array>();
+        held.set(item.index, bytes);
+        staged.set(key, held);
+      }
+    }
+    return {
+      text: encodeEnvoyContextPartAnswer({ change: part.change, stored: part.items.length }),
+    };
+  }
+
+  /** The topics of manifest `manifest` of context `context` that it follows, from the texts
+   *  stored under their digests; undefined when one is missing. */
+  function followedTexts(context: string, manifest: EnvoyContextManifest): string[] | undefined {
+    const topics: string[] = [];
+    for (const { t, f } of manifest.topics) {
+      if (!f) continue;
+      const text = texts.get(context)?.get(t);
+      if (text === undefined) return undefined;
+      topics.push(decodeCatchupTopicText(text));
+    }
+    return topics;
+  }
+
+  /** Commits change `manifest.change` of context `sid`.`ctx` from what its part requests stored,
+   *  after forgetting what a test said; a retry of a committed change gets its first answer. */
+  async function commitManifest(
+    verb: ChangeVerb,
+    sid: string,
+    ctx: string,
+    manifest: EnvoyContextManifest
+  ): Promise<Reply> {
+    const context = `${sid}.${ctx}`;
+    const { change } = manifest;
+    const forgotten = forgets.get(context);
+    if (forgotten !== undefined) {
+      forgets.delete(context);
+      if ("topic" in forgotten) texts.get(context)?.delete(envoyTopicDigest(forgotten.topic));
+      else staged.get(`${context}.${change}`)?.delete(forgotten.part);
+    }
+    switch (verb) {
+      case "register": {
+        const committed = registrations.get(`${context}.${change}`);
+        if (committed !== undefined) {
+          return { text: encodeCatchup("CatchupRegisterResult", committed) };
+        }
+        const held = staged.get(`${context}.${change}`);
+        const parts: Uint8Array[] = [];
+        for (let index = 0; index < manifest.parts; index++) {
+          const part = held?.get(index);
+          if (part === undefined) return refusedChange(context, change, "authority_missing", 0);
+          parts.push(part);
+        }
+        let authority: CatchupAuthority;
+        try {
+          authority = decodeCatchupAuthorityParts(sid, ctx, parts);
+        } catch {
+          return refusedChange(context, change, "authority_mismatch", 0);
+        }
+        const topics = followedTexts(context, manifest);
+        if (topics === undefined) return refusedChange(context, change, "text_missing", 0);
+        const result = await register(sid, ctx, {
+          request_id: randomId128(random),
+          change,
+          ...authority,
+          topics,
+        });
+        return { text: encodeCatchup("CatchupRegisterResult", result) };
+      }
+      case "follow": {
+        const topics = followedTexts(context, manifest);
+        if (topics === undefined) return refusedChange(context, change, "text_missing", 0);
+        return applyTopics("follow", sid, ctx, change, topics);
+      }
+      case "unfollow": {
+        const digests = new Set(manifest.topics.map((topic) => topic.t));
+        const topics = (followSets.get(context) ?? []).filter((topic) =>
+          digests.has(envoyTopicDigest(topic))
+        );
+        return applyTopics("unfollow", sid, ctx, change, topics);
+      }
+      case "retire":
+        // The library sends a retirement as one request; the stand-in serves no other form.
+        return serviceError("bad_request");
+    }
   }
 
   /** The bare answer of one decoded change of `verb`: its result, or `refusal` where a test set
@@ -856,22 +1173,20 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     verb: ChangeVerb,
     sid: string,
     ctx: string,
-    request: ServedRequest,
+    body: ServedBody,
     refusal: ChangeRefusal | undefined
   ): Promise<Reply> {
     const context = `${sid}.${ctx}`;
-    const { change } = request as { readonly change: string };
+    const change = changeIn(body);
     if (refusal !== undefined) {
-      if ("refused" in refusal) {
-        return refusedChange(change, refusal.refused, refusal.retry_after_ms ?? 0);
-      }
-      // nats.go's micro package writes a Services error answer so: the description and the code
-      // as headers, and no body.
-      const block = headers();
-      block.set("Nats-Service-Error", refusal.serviceError);
-      block.set("Nats-Service-Error-Code", "400");
-      return { text: "", headers: block };
+      return "refused" in refusal
+        ? refusedChange(context, change, refusal.refused, refusal.retry_after_ms ?? 0)
+        : serviceError(refusal.serviceError);
     }
+    if ("part" in body) return storePart(sid, ctx, body.part);
+    if ("manifest" in body) return commitManifest(verb, sid, ctx, body.manifest);
+    if (!("request" in body)) throw new TypeError(`a ${verb} request names no change`);
+    const { request } = body;
     switch (verb) {
       case "register": {
         const result = await register(sid, ctx, request as CatchupRegisterRequest);
@@ -879,28 +1194,7 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
       }
       case "follow":
       case "unfollow": {
-        const { topics } = request as CatchupWireTypes["CatchupFollowRequest"];
-        const key = `${context}.${change}`;
-        let result = changeRecords.get(key);
-        if (result === undefined) {
-          const held = await headAnswer(sid, ctx);
-          if ("refused" in held) return refusedChange(change, held.refused, 0);
-          recordSeq += 1;
-          result = { ...held.commit, change, seq: recordSeq };
-          changeRecords.set(key, result);
-          const followed = followSets.get(context) ?? [];
-          followSets.set(
-            context,
-            verb === "follow"
-              ? [...followed, ...topics.filter((topic) => !followed.includes(topic))]
-              : followed.filter((topic) => !topics.includes(topic))
-          );
-          appliedChanges.set(context, [
-            ...(appliedChanges.get(context) ?? []),
-            { verb, topics: [...topics], answer: result },
-          ]);
-        }
-        return { text: encodeEnvoyContextCommitAnswer(result) };
+        return applyTopics(verb, sid, ctx, change, "topics" in request ? request.topics : []);
       }
       case "retire": {
         const kept = retirements.get(`${context}.${change}`);
@@ -914,7 +1208,7 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
           };
         }
         const held = await headAnswer(sid, ctx);
-        if ("refused" in held) return refusedChange(change, held.refused, 0);
+        if ("refused" in held) return refusedChange(context, change, held.refused, 0);
         recordSeq += 1;
         const result = { ...held.commit, change, seq: recordSeq };
         retirements.set(`${context}.${change}`, result);
@@ -925,18 +1219,105 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     }
   }
 
+  /** The context's progress through `predecessor` under `identity`: what the stand-in holds, or
+   *  0 for both under another identity or with none. */
+  function progressOf(context: string, predecessor: string, identity: string): PredecessorProgress {
+    const held = inheritedProgress.get(`${context}.${predecessor}`);
+    return held?.identity === identity ? held : { identity, progress: 0, sentThrough: 0 };
+  }
+
+  /** Stores progress report `report` of context `context` under `identity`, no entry past what
+   *  the stand-in sent. */
+  function applyProgress(context: string, report: ProgressReport, identity: string): void {
+    for (const { session, last_seq } of report) {
+      const held = progressOf(context, session, identity);
+      inheritedProgress.set(`${context}.${session}`, {
+        ...held,
+        progress: Math.max(held.progress, Math.min(Number(last_seq), held.sentThrough)),
+      });
+    }
+  }
+
+  /** The data copies of `predecessor`'s mailboxes above `after` through `tail`. */
+  async function predecessorCopies(
+    predecessor: string,
+    after: number,
+    tail: number
+  ): Promise<StoredMsg[]> {
+    const filter = `${ENVOY_SESSION_MAILBOX_PREFIX}${predecessor}.*`;
+    const items = await readStream(jsm, ENVOY_MAILBOXES_STREAM, filter, after + 1, tail);
+    return items.filter((item) => !item.header.has(MARKER_HEADER));
+  }
+
+  /** Whether a predecessor of context `sid`.`ctx` holds a data copy above its progress. */
+  async function predecessorMail(sid: string, ctx: string, identity: string, tail: number) {
+    for (const predecessor of chains.get(sid) ?? []) {
+      const { progress } = progressOf(`${sid}.${ctx}`, predecessor, identity);
+      if ((await predecessorCopies(predecessor, progress, tail)).length > 0) return true;
+    }
+    return false;
+  }
+
+  /** Inherited read `request` of context `sid`.`ctx`: its progress stored, then each covered
+   *  predecessor's data copies above its progress sent in stream order as frames of the read,
+   *  chained from 0, and the answer. */
+  async function inherited(
+    sid: string,
+    ctx: string,
+    request: InheritedReadRequest
+  ): Promise<CatchupAnswer<InheritedReadAnswer>> {
+    const context = `${sid}.${ctx}`;
+    const requestId = request.request;
+    const { identity, tail } = await capture();
+    applyProgress(context, request.progress, identity);
+    const chain = chains.get(sid) ?? [];
+    const start = request.from === null ? 0 : chain.indexOf(request.from);
+    if (start < 0) return { request_id: requestId, refusal: { code: "bad_request" } };
+    const rows = chain.slice(start);
+    const page = nextPage;
+    nextPage = undefined;
+    const covered = page === undefined ? rows : rows.slice(0, page);
+    const entries: PredecessorSeq[] = [];
+    const copies: StoredMsg[] = [];
+    for (const predecessor of covered) {
+      const held = progressOf(context, predecessor, identity);
+      const sent = await predecessorCopies(predecessor, held.progress, tail);
+      const last = sent.at(-1)?.seq ?? 0;
+      entries.push({ session: predecessor, last_seq: BigInt(last) });
+      // Raised before the frames that send them, so no report or dead letter names a copy above.
+      if (last > held.sentThrough) {
+        inheritedProgress.set(`${context}.${predecessor}`, { ...held, sentThrough: last });
+      }
+      copies.push(...sent);
+    }
+    copies.sort((a, b) => a.seq - b.seq);
+    const live = sessionLiveSubject(sid, ctx);
+    let last = 0;
+    for (const item of copies) {
+      publishCatchupFrame(live, item, identity, requestId, last, false);
+      last = item.seq;
+    }
+    return {
+      request_id: requestId,
+      result: { request: requestId, covered: entries, next: rows[covered.length] ?? null },
+    };
+  }
+
   /** The result, or the refusal, of one decoded request of `verb`, answered in catch-up's
    *  envelope. */
   async function answer(
     verb: EnvelopeVerb,
     sid: string,
     ctx: string,
-    request: ServedRequest,
+    body: ServedBody,
     refusal: CatchupRefusal | undefined
   ): Promise<CatchupAnswer<unknown>> {
     const context = `${sid}.${ctx}`;
-    const { request_id } = request;
+    const request_id = requestIdIn(body);
     if (refusal !== undefined) return { request_id, refusal };
+    if ("inherited" in body) return inherited(sid, ctx, body.inherited);
+    if (!("request" in body)) throw new TypeError(`a ${verb} request names no request id`);
+    const { request } = body;
     switch (verb) {
       case "tail": {
         const head = heads.get(context) ?? { state: "registered" };
@@ -945,16 +1326,21 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
         }
         if (head.state !== "registered") return { request_id, refusal: { code: "unknown" } };
         const { at, identity, tail } = await capture();
+        if ("progress" in request && request.progress !== undefined) {
+          applyProgress(context, request.progress, identity);
+        }
         const boundary = boundaries.get(identity);
         const result: CatchupTailResult = {
           mailbox_stream_id: identity,
           tail_seq: tail,
           tail_at: at,
-          predecessor_mail: false,
+          predecessor_mail: await predecessorMail(sid, ctx, identity, tail),
           ...(boundary === undefined ? {} : { restored_through: Number(boundary) }),
         };
         return { request_id, result };
       }
+      case "inherited":
+        throw new TypeError("an inherited read decodes as an inherited body");
       case "catchup": {
         const read = request as CatchupWireTypes["CatchupCatchupRequest"];
         return { request_id, result: await catchup(sid, ctx, read) };
@@ -964,14 +1350,20 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
         const copy = await jsm.streams.getMessage(ENVOY_MAILBOXES_STREAM, {
           seq: refused.mailbox_seq,
         });
+        const { identity } = await mailboxesState(jsm);
+        const owner = copy === null ? undefined : parseSessionMailboxSubject(copy.subject)?.sid;
+        const sentPredecessorCopy =
+          copy !== null &&
+          owner !== undefined &&
+          (chains.get(sid) ?? []).includes(owner) &&
+          copy.seq <= progressOf(context, owner, identity).sentThrough;
         if (
           copy === null ||
           copy.header.has(MARKER_HEADER) ||
-          parseSessionMailboxSubject(copy.subject)?.sid !== sid
+          (owner !== sid && !sentPredecessorCopy)
         ) {
           return { request_id, refusal: { code: "copy_not_found" } };
         }
-        const { identity } = await mailboxesState(jsm);
         const digest = copy.header.get(PUBLICATION_DIGEST_HEADER);
         const key = `${context}.${digest}`;
         let stored = deadLetters.get(key);
@@ -1088,22 +1480,51 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
 
   /** What a served request the service cannot take now is answered: `unavailable`, with the
    *  service's interval, bare for a change. */
-  function unavailable(verb: ServedVerb, request: ServedRequest): Reply {
+  function unavailable(verb: ServedVerb, context: string, body: ServedBody): Reply {
     if (isChange(verb)) {
-      const { change } = request as { readonly change: string };
-      return refusedChange(change, "unavailable", CATCHUP_UNAVAILABLE_RETRY_AFTER_MS);
+      return refusedChange(
+        context,
+        changeIn(body),
+        "unavailable",
+        CATCHUP_UNAVAILABLE_RETRY_AFTER_MS
+      );
     }
     const refusal: CatchupRefusal = {
       code: "unavailable",
       retry_after_ms: CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
     };
-    return { text: encode(verb, { request_id: request.request_id, refusal }) };
+    return { text: encode(verb, { request_id: requestIdIn(body), refusal }) };
+  }
+
+  /** The body of `message`, a request of `verb`: an inherited read; for a change, a part request
+   *  (whose first byte is the change version), a manifest of the change's kind, or the whole
+   *  change; and otherwise the request of its verb. Throws what its decoder refuses. */
+  function decodeBody(verb: ServedVerb, message: Msg): ServedBody {
+    if (verb === "inherited") {
+      return { inherited: decodeCatchup("CatchupInheritedRequest", message.string()) };
+    }
+    const whole = () => ({ request: decodeCatchup(CATCHUP_VERB_TYPES[verb][0], message.string()) });
+    if (!isChange(verb)) return whole();
+    if (message.data[0] === ENVOY_CONTEXT_CHANGE_VERSION) {
+      if (verb === "retire") throw new Error("the retire subject takes no part request");
+      return { part: decodeEnvoyContextPartRequest(message.data) };
+    }
+    let manifest: EnvoyContextManifest;
+    try {
+      manifest = decodeEnvoyContextManifest(message.string());
+    } catch {
+      return whole();
+    }
+    if (manifest.kind !== CHANGE_KINDS[verb]) {
+      throw new Error(`a ${manifest.kind} manifest on the ${verb} subject`);
+    }
+    return { manifest };
   }
 
   async function receive(message: Msg): Promise<void> {
     const receivedAt = now();
     const [, , , verb = "", , sid = "", ctx = ""] = message.subject.split(".");
-    const base = { verb, sid, ctx, receivedAt };
+    const base = { verb, sid, ctx, receivedAt, bytes: message.data.length };
     const served = SERVED_VERBS.find((each) => each === verb);
     if (served === undefined) {
       requests.push({ ...base, unanswered: `the stand-in serves no ${verb}` });
@@ -1113,12 +1534,18 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
       requests.push({ ...base, unanswered: "a request with no reply subject" });
       return;
     }
-    let request: ServedRequest;
+    if (isChange(served) && message.data.length > ENVOY_CONTEXT_PART_REQUEST_MAX_BYTES) {
+      requests.push({ ...base, reply: message.reply });
+      const refused = serviceError("bad_request");
+      connection.publish(message.reply, refused.text, { headers: refused.headers });
+      return;
+    }
+    let body: ServedBody;
     try {
       if (sessionServiceSubject(served, sid, ctx) !== message.subject) {
         throw new Error(`${message.subject} is no session service subject`);
       }
-      request = decodeCatchup(CATCHUP_VERB_TYPES[served][0], message.string());
+      body = decodeBody(served, message);
     } catch (error) {
       requests.push({
         ...base,
@@ -1127,20 +1554,21 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
       return;
     }
     const context = `${sid}.${ctx}`;
-    const key =
-      storeKey === "authenticated" ? `${context}.${request.request_id}` : request.request_id;
-    const holder = store.get(key);
-    if (holder !== undefined && (holder.sid !== sid || holder.ctx !== ctx)) {
-      // A duplicate store: the request is lost, and the service answers it `unavailable`.
-      requests.push({ ...base, request, duplicateOf: holder });
-      connection.publish(message.reply, unavailable(served, request).text);
-      return;
+    // A part request and a manifest name no request id, so only the change id finds them.
+    if ("request" in body || "inherited" in body) {
+      const requestId = requestIdIn(body);
+      const key = storeKey === "authenticated" ? `${context}.${requestId}` : requestId;
+      const holder = store.get(key);
+      if (holder !== undefined && (holder.sid !== sid || holder.ctx !== ctx)) {
+        // A duplicate store: the request is lost, and the service answers it `unavailable`.
+        requests.push({ ...base, ...body, duplicateOf: holder });
+        connection.publish(message.reply, unavailable(served, context, body).text);
+        return;
+      }
+      if (holder === undefined) store.set(key, { verb: served, sid, ctx, requestId });
     }
-    if (holder === undefined) {
-      store.set(key, { verb: served, sid, ctx, requestId: request.request_id });
-    }
-    requests.push({ ...base, request, reply: message.reply });
-    const entry: Deferred = { verb: served, sid, ctx, request, reply: message.reply };
+    requests.push({ ...base, ...body, reply: message.reply });
+    const entry: Deferred = { verb: served, sid, ctx, body, reply: message.reply };
     if (defers.take(served) !== undefined) {
       deferred.push(entry);
       return;
@@ -1149,29 +1577,29 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
   }
 
   /** Serves one kept request: its answer, unless a read of its context is outstanding. */
-  async function serve({ verb, sid, ctx, request, reply }: Deferred): Promise<void> {
+  async function serve({ verb, sid, ctx, body, reply }: Deferred): Promise<void> {
     const context = `${sid}.${ctx}`;
-    if (verb === "catchup" && reading.has(context)) {
-      connection.publish(reply, unavailable(verb, request).text);
+    if (isRead(verb) && reading.has(context)) {
+      connection.publish(reply, unavailable(verb, context, body).text);
       return;
     }
-    if (verb === "catchup") reading.add(context);
+    if (isRead(verb)) reading.add(context);
     let answered: Reply;
     try {
       const refusal = refusals.take(verb);
       answered = isChange(verb)
-        ? await answerChange(verb, sid, ctx, request, refusal as ChangeRefusal | undefined)
+        ? await answerChange(verb, sid, ctx, body, refusal as ChangeRefusal | undefined)
         : {
             text: encode(
               verb,
-              await answer(verb, sid, ctx, request, refusal as CatchupRefusal | undefined)
+              await answer(verb, sid, ctx, body, refusal as CatchupRefusal | undefined)
             ),
           };
     } catch (error) {
       reading.delete(context);
       throw error;
     }
-    deliver({ verb, context, reply, ...answered });
+    deliver({ verb, context, reply, manifest: "manifest" in body, ...answered });
   }
 
   // Requests are served one after another, in the order they arrived.
@@ -1289,6 +1717,22 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     restoredThrough(identity, through) {
       boundaries.set(identity, BigInt(through));
     },
+    contextRefusals: (sid, ctx) => [...(sentRefusals.get(`${sid}.${ctx}`) ?? [])],
+    forgetBeforeManifest(sid, ctx, item) {
+      forgets.set(`${sid}.${ctx}`, item);
+    },
+    dropManifestAnswer: (verb, times = 1) => manifestDrops.add(verb, true, times),
+    predecessors(sid, chain) {
+      chains.set(sid, [...chain]);
+    },
+    pageInherited(predecessors) {
+      if (!Number.isSafeInteger(predecessors) || predecessors < 1) {
+        throw new RangeError(`a page covers at least one predecessor, not ${predecessors}`);
+      }
+      nextPage = predecessors;
+    },
+    predecessorProgress: (sid, ctx, predecessor) =>
+      inheritedProgress.get(`${sid}.${ctx}.${predecessor}`),
     async close() {
       await subscription.drain();
       await serving;

@@ -10,8 +10,10 @@ import {
   type CatchupRefusal,
   type CatchupTailResult,
   type EnvoyContextCommitAnswer,
+  type InheritedReadAnswer,
   type NativeHeaders,
   type NativeOrigin,
+  type ProgressReport,
   parseAgentStreamHistoryRequest,
   parseAgentStreamInterrupt,
   parseSessionMailboxSubject,
@@ -166,6 +168,19 @@ import { wireText } from "./wire-text";
  * registers the context again with the follow set it holds and reports one context gap.
  * A changed mailbox stream identity voids the position, reports a `stream_replaced` gap and reads
  * the new stream from its first copy, each copy through the host's durable handling.
+ *
+ * A tail answer whose `predecessor_mail` is true makes the context send an inherited read, before
+ * its activation point or after it alike, once no read of its own is outstanding and the host holds
+ * nothing queued, and again from the predecessor each page's answer names to go on from (`next`).
+ * Its catch-up frames name a predecessor's mailbox, which the frame-acceptance machine takes only
+ * for that pending request and in its chain. Each copy goes to the host in the order the chain
+ * brought it, and a copy the host must never see to catch-up's dead-letter intake, as any copy;
+ * the predecessor's progress then passes it, once the host's durable record holds it or the intake
+ * acknowledged its refusal, and no position of the context's own moves: neither `read_seq` nor
+ * `mailbox_seq` takes a predecessor's sequence, and catch-up, never the library, writes the
+ * progress key. Every tail check and inherited read reports, in its `progress`, the last sequence
+ * of each predecessor passed since a report an answer took. A restart loses the progress not yet
+ * reported, which costs a copy shown again, and the host answers it already-applied.
  *
  * `follow` and `unfollow` change the follow set, each one change sent on the context's catch-up
  * endpoint under a change id every retry of it keeps, one at a time in call order and each only
@@ -360,6 +375,15 @@ interface Attempt {
   answer?: CatchupFramesResult;
 }
 
+/** One inherited read: the predecessor it goes on from, the progress report it carries, and its
+ *  answer once it came. */
+interface InheritedAttempt {
+  readonly id: RandomId128;
+  readonly from: string | null;
+  readonly progress: ProgressReport;
+  answer?: InheritedReadAnswer;
+}
+
 /** What `handle` made of one item: done, wait for the host, or park behind a copy only a newer
  *  reader can read, which no retry of this reader moves. */
 type Handled = "done" | "wait" | "parked";
@@ -453,6 +477,18 @@ class Session implements NativeSession {
   private catchupAgain = false;
   private catchupScheduled = false;
   private tailScheduled = false;
+  /** An inherited read is owed: a tail answer offered predecessor mail, a page named the
+   *  predecessor to go on from, or an inherited read ended short of its answer's frames. */
+  private inheritedWanted = false;
+  /** The predecessor the next inherited read goes on from, null for the start of the chain. */
+  private inheritedFrom: string | null = null;
+  /** The inherited read outstanding. */
+  private inherited: InheritedAttempt | undefined;
+  /** The next inherited read waits for a retry interval. */
+  private inheritedHeld = false;
+  /** The last sequence of each predecessor whose copy the host's durable record holds, or whose
+   *  refusal the dead-letter intake acknowledged, since a report an answer took. */
+  private readonly predecessorProgress = new Map<string, bigint>();
   /** How many tail and catch-up requests the session sent, which orders them. */
   private requestsSent = 0;
   /** The highest stream tail through which every copy of the mailbox was handled or excluded,
@@ -588,7 +624,8 @@ class Session implements NativeSession {
       clock: this.clock,
       newRequestId: () => client.newRequestId(),
       newChangeId: () => client.newChangeId(),
-      retire: (requestId, change) => client.change("retire", requestId, { change }),
+      retire: (requestId, change) =>
+        client.change(client.stageChange("retire", { change }), requestId),
       recheck: () => this.recheckHeld(),
       close: () => this.release({ reason: "ended" }),
       suspend: () => this.release({ reason: "closed" }),
@@ -857,16 +894,16 @@ class Session implements NativeSession {
     const { scope, read_only, projects } = this.options.tokenAnswer;
     const topics = this.follows ?? [...(await this.host.follows())];
     const requestId = client.newRequestId();
-    const change = client.newChangeId();
+    const staged = client.stageChange("register", {
+      change: client.newChangeId(),
+      scope,
+      read_only,
+      projects,
+      topics,
+    });
     for (;;) {
       if (!open()) return false;
-      const outcome = await client.change("register", requestId, {
-        change,
-        scope,
-        read_only,
-        projects,
-        topics,
-      });
+      const outcome = await client.change(staged, requestId);
       // An answer that comes once the session stopped, or once the end began, registers nothing.
       if (!open()) return false;
       switch (outcome.type) {
@@ -1003,11 +1040,11 @@ class Session implements NativeSession {
   ): Promise<EnvoyContextCommitAnswer> {
     await this.firstRegistration.promise;
     const client = this.client as CatchupClient;
-    const change = client.newChangeId();
+    const staged = client.stageChange(verb, { change: client.newChangeId(), topics });
     for (;;) {
       await this.recovery;
       if (this.stopped) throw stoppedBefore(verb);
-      const outcome = await client.change(verb, client.newRequestId(), { change, topics });
+      const outcome = await client.change(staged, client.newRequestId());
       if (this.stopped) throw stoppedBefore(verb);
       switch (outcome.type) {
         case "answer": {
@@ -1166,10 +1203,14 @@ class Session implements NativeSession {
         case "merged_read":
           this.requestCatchup();
           break;
+        case "inherited_end":
+          this.inheritedEnded(decision.requestId, decision.cause);
+          break;
       }
     }
     this.checkAttempt();
     this.drain();
+    this.sendInherited();
   }
 
   /** Queues the retention gap `accepted`'s frame carries before its copy, if it carries one. */
@@ -1192,11 +1233,14 @@ class Session implements NativeSession {
   }
 
   /** The mailbox stream was replaced: the position counts from 0 under the new identity, the
-   *  host is told, and the mailbox is read from its first copy. */
+   *  host is told, and the mailbox is read from its first copy. Predecessor progress counts under
+   *  an identity too, so the inherited read outstanding and the progress not reported end. */
   private streamReplaced(current: string): void {
     this.keeper?.apply({ type: "identity", mailboxStreamId: current });
     this.accountedThrough = undefined;
     this.attempt = undefined;
+    this.inherited = undefined;
+    this.predecessorProgress.clear();
     this.queue.push({
       kind: "gap",
       report: {
@@ -1279,8 +1323,9 @@ class Session implements NativeSession {
 
   // ---- tail checks ----
 
-  /** Sends a tail check, whose answer `tailOutcome` takes first, and resolves with what became of
-   *  it; undefined, sending nothing, once the session stopped. */
+  /** Sends a tail check carrying the predecessor progress not yet reported, whose answer
+   *  `tailOutcome` takes first, and resolves with what became of it; undefined, sending nothing,
+   *  once the session stopped. */
   private sendTail(): Promise<CatchupOutcome<"tail"> | undefined> {
     const client = this.client;
     const acceptance = this.acceptance;
@@ -1290,21 +1335,26 @@ class Session implements NativeSession {
     const requestId = client.newRequestId();
     acceptance.tailSent(requestId);
     const sentAt = ++this.requestsSent;
-    return client.send("tail", requestId, {}).then((outcome) => {
-      this.tailOutcome(requestId, sentAt, outcome);
-      return outcome;
-    });
+    const progress = this.progressReport();
+    return client
+      .send("tail", requestId, progress.length === 0 ? {} : { progress })
+      .then((outcome) => {
+        this.tailOutcome(requestId, sentAt, progress, outcome);
+        return outcome;
+      });
   }
 
   private tailOutcome(
     requestId: RandomId128,
     sentAt: number,
+    progress: ProgressReport,
     outcome: CatchupOutcome<"tail">
   ): void {
     const acceptance = this.acceptance;
     if (this.stopped || acceptance === undefined || outcome.type === "closed") return;
     if (outcome.type === "answer" && "result" in outcome.value) {
       const { result } = outcome.value;
+      this.reported(progress);
       this.act(acceptance.tailAnswered(requestId, result));
       if (acceptance.heldIdentity() !== undefined) this.actRoles(this.roles.resume());
       this.tailAnswered(result, sentAt);
@@ -1340,11 +1390,12 @@ class Session implements NativeSession {
 
   /** The tail answer of the check sent `sentAt`th: a read when the stream's tail passed what the
    *  context accounted for, unless an attempt sent after that check, whose read captures a tail at
-   *  least as late, is outstanding. */
+   *  least as late, is outstanding; and an inherited read when it offers predecessor mail. */
   private tailAnswered(result: CatchupTailResult, sentAt: number): void {
     const keeper = this.keeper as PositionKeeper;
     keeper.apply({ type: "identity", mailboxStreamId: result.mailbox_stream_id });
     if (!this.registered || this.acceptance?.heldIdentity() !== result.mailbox_stream_id) return;
+    if (result.predecessor_mail) this.inheritedWanted = true;
     if (this.accountedThrough === undefined || result.tail_seq > this.accountedThrough) {
       if (this.attempt === undefined || this.attempt.sentAt < sentAt) this.requestCatchup();
     } else if (this.attempt === undefined && this.queue.length === 0) {
@@ -1352,6 +1403,7 @@ class Session implements NativeSession {
       // accounts for the mailbox through its tail.
       keeper.offerWatermark(result.mailbox_stream_id, result.tail_seq, result.tail_at);
     }
+    this.sendInherited();
   }
 
   // ---- catch-up reads ----
@@ -1364,6 +1416,7 @@ class Session implements NativeSession {
       !this.registered ||
       this.acceptance?.heldIdentity() === undefined ||
       this.attempt !== undefined ||
+      this.inherited !== undefined ||
       this.catchupScheduled
     ) {
       this.catchupAgain = true;
@@ -1505,6 +1558,165 @@ class Session implements NativeSession {
     if (this.catchupAgain) this.requestCatchup();
   }
 
+  // ---- inherited reads ----
+
+  /** The next inherited read, when one is owed and the context could send a read of its own: never
+   *  beside one, nor while the host holds items queued, so the host takes one read's copies at a
+   *  time and the read's progress report holds every copy handled before it. */
+  private sendInherited(): void {
+    const client = this.client;
+    const acceptance = this.acceptance;
+    if (
+      this.stopped ||
+      !this.handing ||
+      !this.inheritedWanted ||
+      this.inheritedHeld ||
+      this.inherited !== undefined ||
+      !this.registered ||
+      client === undefined ||
+      acceptance?.heldIdentity() === undefined ||
+      this.attempt !== undefined ||
+      this.catchupAgain ||
+      this.queue.length > 0
+    ) {
+      return;
+    }
+    const requestId = client.newRequestId();
+    const attempt: InheritedAttempt = {
+      id: requestId,
+      from: this.inheritedFrom,
+      progress: this.progressReport(),
+    };
+    this.inherited = attempt;
+    this.inheritedWanted = false;
+    acceptance.inheritedSent(requestId);
+    void client
+      .send("inherited", requestId, {
+        request: requestId,
+        progress: attempt.progress,
+        from: attempt.from,
+      })
+      .then((outcome) => this.inheritedOutcome(attempt, outcome));
+  }
+
+  private inheritedOutcome(attempt: InheritedAttempt, outcome: CatchupOutcome<"inherited">): void {
+    const acceptance = this.acceptance;
+    if (this.stopped || this.inherited !== attempt || acceptance === undefined) return;
+    switch (outcome.type) {
+      case "answer": {
+        const reply = outcome.value;
+        if ("refusal" in reply) {
+          const { refusal } = reply;
+          if (isContextGone(refusal)) {
+            this.inheritedLost(attempt);
+            this.contextGone(refusal);
+          } else if (isRetryRefusal(refusal)) {
+            this.inheritedLost(attempt, refusal.retry_after_ms);
+          } else {
+            void this.stop({
+              reason: "failed",
+              error: new RefusedRequest("inherited", refusal.code),
+            });
+          }
+          return;
+        }
+        this.reported(attempt.progress);
+        attempt.answer = reply.result;
+        this.act(acceptance.inheritedAnswered(attempt.id, reply.result));
+        return;
+      }
+      case "lost":
+        this.inheritedLost(attempt);
+        return;
+      case "no_responders":
+        this.inheritedLost(attempt, this.periods.unavailableRetryMs);
+        return;
+      case "closed":
+        return;
+    }
+  }
+
+  /** Inherited read `attempt` ended with no answer the session can use: its frames are dropped,
+   *  and the read is owed again from the predecessor it went on from, after `retryMs` when
+   *  given. */
+  private inheritedLost(attempt: InheritedAttempt, retryMs?: number): void {
+    this.inherited = undefined;
+    this.inheritedWanted = true;
+    this.inheritedFrom = attempt.from;
+    if (retryMs !== undefined) {
+      this.inheritedHeld = true;
+      this.after(retryMs, () => {
+        this.inheritedHeld = false;
+        this.sendInherited();
+      });
+    }
+    this.act((this.acceptance as FrameAcceptance).inheritedLost(attempt.id));
+  }
+
+  /** The frame-acceptance machine ended inherited read `requestId`: once complete, the next read
+   *  goes on from the predecessor its answer named, if any; otherwise the same page is read again,
+   *  from the progress the copies it brought reported. */
+  private inheritedEnded(
+    requestId: string,
+    cause: Extract<FrameDecision, { type: "inherited_end" }>["cause"]
+  ): void {
+    const attempt = this.inherited;
+    if (attempt?.id !== requestId) return;
+    this.inherited = undefined;
+    const next = cause === "complete" ? (attempt.answer?.next ?? null) : attempt.from;
+    this.inheritedFrom = next;
+    this.inheritedWanted ||= cause !== "complete" || next !== null;
+  }
+
+  /** The predecessor progress not yet reported, each predecessor once. */
+  private progressReport(): ProgressReport {
+    return [...this.predecessorProgress].map(([session, last_seq]) => ({ session, last_seq }));
+  }
+
+  /** A request carrying `sent` was answered: the progress it reported needs no report again. */
+  private reported(sent: ProgressReport): void {
+    for (const { session, last_seq } of sent) {
+      const now = this.predecessorProgress.get(session);
+      if (now !== undefined && now <= last_seq) this.predecessorProgress.delete(session);
+    }
+  }
+
+  /** The predecessor whose mailbox `accepted`'s frame names, which only an inherited read
+   *  brings: none for a mailbox of the context's own session or a role's. */
+  private predecessorOf(accepted: AcceptedFrame): string | undefined {
+    const { frame } = accepted;
+    if (frame.mailbox !== "session" || frame.mailbox_session === this.session) return undefined;
+    return frame.mailbox_session;
+  }
+
+  /**
+   * An item of predecessor `predecessor`'s mailbox: a copy goes to the host, or to catch-up's
+   * dead-letter intake when the host must never see it, as any copy; then the predecessor's
+   * progress passes it, never a position of the context's own. An item that is no copy carries
+   * nothing for the host and passes at once.
+   */
+  private async handleInherited(accepted: AcceptedFrame, predecessor: string): Promise<Handled> {
+    if (isAcceptedCopy(accepted)) {
+      const verified = this.verifyCopy(accepted);
+      if ("newerFormat" in verified) return this.parkBehind(accepted, verified.newerFormat);
+      if ("refused" in verified) {
+        if (!(await this.deadLetter(accepted.frame.sequence, verified.refused))) return "done";
+      } else if ((await this.show(accepted, verified.origin)) === "wait") {
+        return "wait";
+      }
+    }
+    const { frame } = accepted;
+    // A copy of a stream the context no longer reads reports no progress.
+    if (frame.mailbox_stream_id !== (this.keeper as PositionKeeper).current().mailbox_stream_id) {
+      return "done";
+    }
+    const passed = this.predecessorProgress.get(predecessor);
+    if (passed === undefined || frame.sequence > passed) {
+      this.predecessorProgress.set(predecessor, frame.sequence);
+    }
+    return "done";
+  }
+
   // ---- handing items to the host ----
 
   /** Hands queued items to the host, one at a time, while the context is registered, still holds
@@ -1512,9 +1724,9 @@ class Session implements NativeSession {
   private drain(): void {
     if (this.draining || this.stopped) return;
     this.draining = true;
-    this.drainDone = this.drainQueue().catch((error: unknown) =>
-      this.stop({ reason: "failed", error })
-    );
+    this.drainDone = this.drainQueue()
+      .then(() => this.sendInherited())
+      .catch((error: unknown) => this.stop({ reason: "failed", error }));
   }
 
   /** It clears `draining` in the same turn it finds nothing to hand over, so an item queued after
@@ -1581,6 +1793,8 @@ class Session implements NativeSession {
   }
 
   private async handleFrame(accepted: AcceptedFrame, activated: boolean): Promise<Handled> {
+    const predecessor = this.predecessorOf(accepted);
+    if (predecessor !== undefined) return this.handleInherited(accepted, predecessor);
     if (isAcceptedGap(accepted)) return this.reportGap(frameGapReport(accepted));
     if (!isAcceptedCopy(accepted)) {
       this.passMarker(accepted, activated);

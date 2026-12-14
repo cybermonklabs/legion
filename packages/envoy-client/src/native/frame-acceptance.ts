@@ -1,4 +1,5 @@
 import {
+  acceptFrameMailbox,
   CATCHUP_REPLAY_HEADER,
   type CatchupFramesResult,
   type CatchupTailResult,
@@ -9,11 +10,13 @@ import {
   type FrameGap,
   type FrameRefusal,
   headerBlockBytes,
+  type InheritedReadAnswer,
   isStreamId,
   NATS_STREAM_HEADER,
   NATS_SUBJECT_HEADER,
   type NativeFrame,
   type NativeHeaders,
+  type PendingCatchupRequest,
   parseSessionMailboxSubject,
   sessionLiveSubject,
   sessionMailboxSubject,
@@ -33,9 +36,9 @@ import { checkSequence } from "./sequence";
  * and `decodeFrame` takes its headers: `Nats-Stream` exactly ENVOY_MAILBOXES, every header its kind
  * requires and none its kind forbids (`Nats-TTL` on a republished frame alone). Its `Nats-Subject`
  * must be a mailbox the context may read: one of its own session's, the mailbox of a role it holds
- * (`heldRole`), or a predecessor's mailbox the session listed, and that one only in a catch-up
- * frame of the pending attempt, since no live frame carries predecessor mail. Anything else is
- * dropped and counted.
+ * (`heldRole`), or a predecessor's mailbox, and that one only in a catch-up frame of the pending
+ * inherited read, since no live frame carries predecessor mail. Anything else is dropped and
+ * counted.
  *
  * A frame then waits in a bounded buffer until the context holds the mailbox stream's identity
  * from a tail answer to a request sent after the subscription was confirmed. Until then no frame is
@@ -72,6 +75,16 @@ import { checkSequence } from "./sequence";
  * predecessor, and a frame of another mailbox of the session later in that merged read's chain is
  * dropped, since every view copy a mailbox gets after the activation point has a twin in the
  * context's own mailbox.
+ *
+ * An inherited read's frames are catch-up frames of its request that name a predecessor's mailbox.
+ * Only its answer names the predecessors it covered, so they wait in the live buffer, their
+ * identity decided as every frame's is, until the answer comes; a page past the buffer's bound
+ * keeps the prefix the buffer holds and drops the rest. Then each must pass the contracts'
+ * `acceptFrameMailbox` for that pending request and the request's `Nats-Last-Sequence` chain,
+ * which starts at 0 since the request names no cursor, and none may pass the last sequence the
+ * answer says it sent from its predecessor. A break ends the read; so does the drained chain,
+ * which a covered predecessor whose last frame never came makes incomplete (`inherited_end`). Its
+ * frames move no release position: predecessor progress is the session's own.
  */
 
 /** Why a message, or an answer, was dropped. Each has a counter. */
@@ -180,7 +193,15 @@ export type FrameDecision =
    *  position, which loses no stored copy. */
   | { readonly type: "buffer_overflow" }
   /** A live frame came before the context's activation point: read its merged view. */
-  | { readonly type: "merged_read" };
+  | { readonly type: "merged_read" }
+  /** The inherited read `requestId` ended: its chain drained with each covered predecessor's last
+   *  frame (`complete`) or with the prefix of a page the live buffer could hold (`truncated`), or
+   *  short of its answer's frames (`break`, `missing_last_frame`). */
+  | {
+      readonly type: "inherited_end";
+      readonly requestId: string;
+      readonly cause: "complete" | "truncated" | "break" | "missing_last_frame";
+    };
 
 /** A live message as the subscription delivered it. */
 export interface LiveMessage {
@@ -208,10 +229,19 @@ export interface FrameAcceptanceInput {
   readonly heldRole: (mailbox: string) => boolean;
 }
 
-/** A mailbox a predecessor context of the succession chain read. */
-export interface PredecessorMailbox {
-  readonly session: string;
-  readonly context: string;
+/** An inherited read whose frames the machine takes. */
+interface InheritedAttempt {
+  readonly id: string;
+  /** The pending request its frames are accepted for, once its answer named what it covered. */
+  pending?: PendingCatchupRequest;
+  /** The last sequence the answer says it sent from each predecessor it covered. */
+  sent?: ReadonlyMap<string, bigint>;
+  /** The chain's last sequence: 0, then each frame taken. */
+  head: bigint;
+  /** The last sequence taken from each predecessor. */
+  readonly taken: Map<string, bigint>;
+  /** The live buffer could hold no more of its frames, so it keeps a prefix of the page. */
+  truncated: boolean;
 }
 
 interface Buffered {
@@ -266,7 +296,8 @@ export class FrameAcceptance {
   private attempt: Attempt | undefined;
   private readonly released = new Map<string, bigint>();
   private readonly heldRole: (mailbox: string) => boolean;
-  private predecessors = new Set<string>();
+  /** The inherited read whose frames the machine takes, from `inheritedSent` until it ends. */
+  private inherited: InheritedAttempt | undefined;
   /** The release position at which a gap read of each mailbox was last asked for. */
   private readonly gapAsked = new Map<string, bigint>();
   private buffer: Buffered[] = [];
@@ -394,6 +425,7 @@ export class FrameAcceptance {
       out.push({ type: "stream_replaced", previous: this.positionIdentity, current: identity });
       for (const mailbox of this.released.keys()) this.released.set(mailbox, 0n);
       this.attempt = undefined;
+      this.inherited = undefined;
       this.gapAsked.clear();
       this.merged = true;
       this.restore =
@@ -436,9 +468,35 @@ export class FrameAcceptance {
     return out;
   }
 
-  /** The predecessor mailboxes the catch-up answer listed, in place of any listed before. */
-  setPredecessorMailboxes(mailboxes: readonly PredecessorMailbox[]): FrameDecision[] {
-    this.predecessors = new Set(mailboxes.map((m) => sessionMailboxSubject(m.session, m.context)));
+  /** The session sent inherited read `requestId`. It replaces any earlier inherited read, whose
+   *  frames are no longer readable from now on. */
+  inheritedSent(requestId: string): void {
+    this.inherited = { id: requestId, head: 0n, taken: new Map(), truncated: false };
+  }
+
+  /** Inherited read `requestId` was answered: its frames are decided by what it covered, and the
+   *  read ends with `inherited_end` once its chain is drained or breaks. */
+  inheritedAnswered(requestId: string, result: InheritedReadAnswer): FrameDecision[] {
+    const inherited = this.inherited;
+    if (inherited?.id !== requestId || inherited.sent !== undefined) {
+      return [this.drop("stale_answer")];
+    }
+    inherited.pending = {
+      kind: "inherited_read",
+      request: requestId,
+      covered: result.covered.map((entry) => entry.session),
+    };
+    inherited.sent = new Map(result.covered.map((entry) => [entry.session, entry.last_seq]));
+    const out: FrameDecision[] = [];
+    this.drain(out);
+    return out;
+  }
+
+  /** Inherited read `requestId` ended with no answer the machine can use: it was refused or its
+   *  answer was lost, and its frames are dropped. */
+  inheritedLost(requestId: string): FrameDecision[] {
+    if (this.inherited?.id !== requestId) return [];
+    this.inherited = undefined;
     const out: FrameDecision[] = [];
     this.drain(out);
     return out;
@@ -458,20 +516,35 @@ export class FrameAcceptance {
     if (!this.readable(frame, replay)) {
       return [this.drop("unreadable_mailbox", NATS_SUBJECT_HEADER)];
     }
+    const inheritedFrame = !replay && this.isInheritedFrame(frame);
     if (
       frame.mailbox !== "role" &&
       frame.kind === "catchup" &&
       !replay &&
+      !inheritedFrame &&
       frame.catchup_request_id !== this.attempt?.id
     ) {
       return [this.drop("stale_catchup", FRAME_REQUEST_HEADER)];
+    }
+    const bytes = headerBlockBytes(headers) + message.payload.byteLength;
+    const inherited = this.inherited;
+    if (
+      inheritedFrame &&
+      inherited !== undefined &&
+      inherited.sent === undefined &&
+      (inherited.truncated ||
+        this.buffer.length + 1 > this.bound.frames ||
+        this.bufferBytes + bytes > this.bound.bytes)
+    ) {
+      inherited.truncated = true;
+      return [this.drop("buffer_full")];
     }
     const buffered: Buffered = {
       arrival: ++this.events,
       frame,
       payload: message.payload,
       replay,
-      bytes: headerBlockBytes(headers) + message.payload.byteLength,
+      bytes,
     };
     this.buffer.push(buffered);
     this.bufferBytes += buffered.bytes;
@@ -484,6 +557,7 @@ export class FrameAcceptance {
       this.attempt = undefined;
       this.gapAsked.clear();
       out.push({ type: "buffer_overflow" });
+      if (this.inherited !== undefined) this.endInherited(out, "break");
     } else if (this.buffer.includes(buffered)) {
       out.unshift({ type: "buffer" });
     }
@@ -508,17 +582,32 @@ export class FrameAcceptance {
   }
 
   /** Whether the context may read `frame`'s mailbox: one of its own session's or a held role's in
-   *  any frame, a listed predecessor's only in a catch-up frame of the pending attempt. */
+   *  any frame; another session's only in a catch-up frame of the pending inherited read, by the
+   *  contracts' rule once its answer named the predecessors it covered. */
   private readable(frame: NativeFrame, replay: boolean): boolean {
     const mailbox = frame.subject;
     if (parseSessionMailboxSubject(mailbox)?.sid === this.session || this.heldRole(mailbox)) {
       return true;
     }
+    const inherited = this.inherited;
+    if (replay || inherited === undefined) return false;
+    if (inherited.pending === undefined) return this.isInheritedFrame(frame);
+    return acceptFrameMailbox(frame, {
+      session: this.session,
+      roleMailboxes: [],
+      pending: inherited.pending,
+    });
+  }
+
+  /** Whether `frame` is a catch-up frame of the pending inherited read naming another session's
+   *  mailbox. */
+  private isInheritedFrame(frame: NativeFrame): boolean {
     return (
-      this.predecessors.has(mailbox) &&
+      this.inherited !== undefined &&
+      frame.mailbox === "session" &&
       frame.kind === "catchup" &&
-      !replay &&
-      frame.catchup_request_id === this.attempt?.id
+      frame.catchup_request_id === this.inherited.id &&
+      frame.mailbox_session !== this.session
     );
   }
 
@@ -547,19 +636,21 @@ export class FrameAcceptance {
     for (let progressed = true; progressed; ) {
       progressed = false;
       // A catch-up frame waits behind any earlier frame of its chain that waits.
-      let chainWaits = false;
+      const waiting = new Set<string | undefined>();
       const kept: Buffered[] = [];
       for (const buffered of this.buffer) {
-        if (this.step(buffered, chainWaits, out)) {
+        const chain = buffered.frame.catchup_request_id;
+        if (this.step(buffered, waiting.has(chain), out)) {
           this.bufferBytes -= buffered.bytes;
           progressed = true;
         } else {
           kept.push(buffered);
-          if (this.isAttemptFrame(buffered)) chainWaits = true;
+          if (this.isAttemptFrame(buffered)) waiting.add(chain);
         }
       }
       this.buffer = kept;
       progressed = this.endAnsweredAttempt(out) || progressed;
+      progressed = this.endAnsweredInherited(out) || progressed;
     }
     this.askTailRead(out);
     this.askGapReads(out);
@@ -573,7 +664,8 @@ export class FrameAcceptance {
       return true;
     }
     const attemptFrame = this.isAttemptFrame(buffered);
-    if (attemptFrame && frame.catchup_request_id !== this.attempt?.id) {
+    const inherited = attemptFrame && this.isInheritedFrame(frame) ? this.inherited : undefined;
+    if (attemptFrame && inherited === undefined && frame.catchup_request_id !== this.attempt?.id) {
       out.push(this.drop("stale_catchup", FRAME_REQUEST_HEADER));
       return true;
     }
@@ -586,6 +678,10 @@ export class FrameAcceptance {
     if (buffered.replay) {
       out.push(this.deliver(buffered));
       return true;
+    }
+    if (inherited !== undefined) {
+      if (chainWaits) return false;
+      return this.stepInherited(buffered, inherited, out);
     }
     if (attemptFrame) {
       if (chainWaits) return false;
@@ -600,6 +696,61 @@ export class FrameAcceptance {
       return true;
     }
     return this.stepLive(buffered, out);
+  }
+
+  /** A frame of the pending inherited read, once its answer came, in the order its chain arrived:
+   *  a break, or a copy past the last sequence the answer says it sent from its predecessor, ends
+   *  the read. */
+  private stepInherited(
+    buffered: Buffered,
+    inherited: InheritedAttempt,
+    out: FrameDecision[]
+  ): boolean {
+    if (inherited.sent === undefined) return false;
+    const { frame } = buffered;
+    // `readable` passed it for the covered predecessor its mailbox names.
+    const predecessor = frame.mailbox_session as string;
+    if (
+      frame.last_sequence !== inherited.head ||
+      frame.sequence > (inherited.sent.get(predecessor) ?? 0n)
+    ) {
+      out.push(this.drop("broken_chain"));
+      this.endInherited(out, "break");
+      return true;
+    }
+    inherited.head = frame.sequence;
+    inherited.taken.set(predecessor, frame.sequence);
+    out.push(this.deliver(buffered));
+    return true;
+  }
+
+  private endInherited(
+    out: FrameDecision[],
+    cause: Extract<FrameDecision, { type: "inherited_end" }>["cause"]
+  ): void {
+    const requestId = (this.inherited as InheritedAttempt).id;
+    this.inherited = undefined;
+    out.push({ type: "inherited_end", requestId, cause });
+  }
+
+  /** Ends the inherited read once its answer has come and no frame of its chain waits: complete
+   *  when each covered predecessor's last frame came, unless the live buffer kept only a prefix of
+   *  the page. */
+  private endAnsweredInherited(out: FrameDecision[]): boolean {
+    const inherited = this.inherited;
+    if (inherited?.sent === undefined) return false;
+    const waiting = this.buffer.some(
+      (buffered) => !buffered.replay && this.isInheritedFrame(buffered.frame)
+    );
+    if (waiting) return false;
+    const reached = [...inherited.sent].every(
+      ([predecessor, last]) => (inherited.taken.get(predecessor) ?? 0n) === last
+    );
+    this.endInherited(
+      out,
+      inherited.truncated ? "truncated" : reached ? "complete" : "missing_last_frame"
+    );
+    return true;
   }
 
   private toRole(buffered: Buffered): FrameDecision {

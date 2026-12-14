@@ -12,14 +12,12 @@ import {
   activatedMachine,
   CONTEXT_CAP,
   CTX,
-  catchupFrame,
   IDENTITY_I,
+  inheritedRead,
   live,
-  OTHER_CTX,
   OTHER_MAILBOX,
   OTHER_SID,
   OWN_MAILBOX,
-  REQUEST_A,
   republished,
   roleCopyHeaders,
   roleFrame,
@@ -117,18 +115,15 @@ describe("the verified origin of an accepted copy", () => {
     expect(copyOrigin(copy)).toEqual(refused("role_mailbox"));
   });
 
-  test("a family copy for another session in a predecessor's mailbox is refused", () => {
-    const m = activatedMachine();
-    m.setPredecessorMailboxes([{ session: OTHER_SID, context: OTHER_CTX }]);
-    m.catchupSent(REQUEST_A, 0n);
+  test("a family copy for another session in a predecessor's mailbox, read through an inherited read, is refused", () => {
     const originSubject = agentInputSubject(TOKEN, OTHER_SID, "instruction");
-    const frame = catchupFrame(
+    const delivered = inheritedRead(
+      activatedMachine(),
       sessionCopyHeaders(5n, { mailbox: OTHER_MAILBOX, originSubject }),
-      5n,
-      0n,
-      { mailbox: OTHER_MAILBOX }
-    );
-    expect(copyOrigin(acceptedCopy(m, frame))).toEqual(refused("other_session"));
+      5n
+    ).flatMap((d) => (d.type === "deliver" && isAcceptedCopy(d.frame) ? [d.frame] : []));
+    expect(delivered.length).toBe(1);
+    expect(copyOrigin(delivered[0] as AcceptedCopy)).toEqual(refused("other_session"));
   });
 
   test("a family copy whose origin project is not its token's is refused", () => {

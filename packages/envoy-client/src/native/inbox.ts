@@ -24,7 +24,8 @@ export const INBOX_DROP_REASONS = [
   // On a pending request's reply subject, but not the answer it waits for: a PubAck, another type,
   // no JSON.
   "undecodable_answer",
-  // An answer of the right type naming another request id.
+  // An answer of the right type naming another request id, or a context change's answer naming
+  // another change id, which stands in a change's answer where a request id stands.
   "wrong_request_id",
 ] as const;
 export type InboxDropReason = (typeof INBOX_DROP_REASONS)[number];
