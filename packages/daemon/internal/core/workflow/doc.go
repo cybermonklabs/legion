@@ -511,11 +511,15 @@
 // not given, touches no row, raises no entry and owes no task; the phase-finished notice of the move
 // hands the architect the acceptance. A merging place takes a merge already made where PullRequest
 // merged as the issue's own (not MergedIntoIssueBase) and CloseHeld is false (the engine's
-// mergeClosesAtMove; else the merger is owed as at any place): its role's row there loses its
-// completion; no entry rises and no task is owed; every task still owed for that place and role is
-// mooted as entry superseded; T stands verifying at its merge; MergerOwed is whether a run of the
-// merger given its task stands there, the highest entry (the engine's mergedEntry); the move's
-// phase-finished notice follows; and take_merge asks the runner to take the merge.
+// mergeClosesAtMove; where a link holds the close, the merger is owed as at any place): its role's
+// row there loses its completion; no entry rises and no task is owed; every task still owed for that
+// place and role is mooted as entry superseded; T stands verifying at its merge; MergerOwed is
+// whether a run of the merger given its task stands there, the highest entry (the engine's
+// mergedEntry); the move's phase-finished notice follows; and take_merge asks the runner to take the
+// merge. Where PullRequest merged into another issue's branch (MergedIntoIssueBase), a merging place
+// starts no merger and takes nothing (the engine's startStandingStep): the row loses its completion,
+// a task still owed there is mooted, T stands running at its merge with no entry raised and no task
+// owed, and the move's phase-finished notice follows.
 // A move holds the start of the place it reaches, entering nothing, in two cases, where from is the
 // phase T stood at:
 //   - The place is T's retro and one of the three holds on the issue's acceptance holds it, the

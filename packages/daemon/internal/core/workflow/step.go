@@ -369,6 +369,10 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string
 		st.takeMerge(t, step, claim, ended)
 		return
 	}
+	if step.Phase == Merging && st.s.PullRequest.State == PullRequestMerged && st.s.PullRequest.MergedIntoIssueBase {
+		st.tellEnded(ended)
+		return
+	}
 	entry := max(highestEntry(st.s.Runs, step.Role), roleEntry(st.s.Entries, step.Role)) + 1
 	st.s.Runs = putRun(st.s.Runs, Run{Task: t.ID, Place: t.At, Role: step.Role, Claim: claim, Entry: entry, MovedBack: movedBack, Given: true})
 	if step.Role == Reviewer {
@@ -382,6 +386,8 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string
 // takesMergeAtMove says whether a move into merging takes a merge already made (the engine's
 // mergeClosesAtMove): the pull request merged as the issue's own, and no link of the issue's set
 // holds its close (CloseHeld), where the engine starts the merger and the issue waits in merging.
+// A merge into another issue's branch starts no merger and takes nothing (the engine's
+// startStandingStep): the task stands at its merge, as enter leaves it.
 func takesMergeAtMove(s State) bool {
 	pr := s.PullRequest
 	return pr.State == PullRequestMerged && !pr.MergedIntoIssueBase && !s.CloseHeld
