@@ -1,0 +1,930 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/go-jose/go-jose/v4"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+)
+
+const (
+	personEmail    = "alice@example.test"
+	personGroup    = "dispatch-members"
+	signInClientID = "dispatch-client"
+	oidcAudience   = "envoy-listener-e2e"
+	oidcPrincipal  = "system:serviceaccount:e2e:dispatch"
+)
+
+type config struct {
+	outDir, pgURL, wCommit, bCommit, wCheckoutHead, bCheckoutHead, checkoutHead             string
+	natsdBin, bucketsBin, issuerBin, wListenerBin, wDispatchBin, bListenerBin, bDispatchBin string
+	buildTimings, rtStoreKey                                                                string
+}
+
+type recorder struct {
+	out       string
+	seq       int
+	manifest  map[string]any
+	exchanges []map[string]any
+	binaries  []map[string]any
+}
+
+func must(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+func digest(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
+func randomHex(n int) string {
+	b := make([]byte, n)
+	_, err := rand.Read(b)
+	must(err)
+	return hex.EncodeToString(b)
+}
+func save(path string, b []byte) {
+	must(os.MkdirAll(filepath.Dir(path), 0700))
+	must(os.WriteFile(path, b, 0600))
+}
+func saveJSON(path string, v any) {
+	b, err := json.MarshalIndent(v, "", "  ")
+	must(err)
+	save(path, append(b, '\n'))
+}
+func fileDigest(path string) string {
+	f, err := os.Open(path)
+	must(err)
+	defer f.Close()
+	h := sha256.New()
+	_, err = io.Copy(h, f)
+	must(err)
+	return hex.EncodeToString(h.Sum(nil))
+}
+func tagOf(b []byte) string { return `"` + digest(b) + `"` }
+
+func main() {
+	var c config
+	for _, p := range []struct {
+		p *string
+		n string
+	}{
+		{&c.outDir, "out"}, {&c.pgURL, "pg-url"}, {&c.wCommit, "w-commit"}, {&c.bCommit, "b-commit"},
+		{&c.wCheckoutHead, "w-checkout-head"}, {&c.bCheckoutHead, "b-checkout-head"}, {&c.checkoutHead, "checkout-head"},
+		{&c.natsdBin, "natsd"}, {&c.bucketsBin, "fixturebuckets"}, {&c.issuerBin, "issuer"},
+		{&c.wListenerBin, "w-listener"}, {&c.wDispatchBin, "w-dispatch"}, {&c.bListenerBin, "b-listener"}, {&c.bDispatchBin, "b-dispatch"},
+		{&c.buildTimings, "build-timings"}, {&c.rtStoreKey, "rt-store-key"},
+	} {
+		flag.StringVar(p.p, p.n, "", p.n)
+	}
+	flag.Parse()
+	if c.outDir == "" || c.pgURL == "" {
+		fmt.Fprintln(os.Stderr, "capture-v1-agents-etag: -out and -pg-url are required")
+		os.Exit(2)
+	}
+	r := &recorder{out: c.outDir, manifest: map[string]any{
+		"kind": "new-native-w6ce-b9e78-v1-conditional-read-evidence", "base_equals_head_dev_mode": false,
+		"generated_at": time.Now().UTC().Format(time.RFC3339Nano), "w_commit": c.wCommit, "b_commit": c.bCommit,
+		"w_checkout_head": c.wCheckoutHead, "b_checkout_head": c.bCheckoutHead, "driver_checkout_head": c.checkoutHead, "rt_store_key": c.rtStoreKey,
+	}}
+	if c.buildTimings != "" {
+		b, err := os.ReadFile(c.buildTimings)
+		must(err)
+		var timings []json.RawMessage
+		for _, line := range bytes.Split(b, []byte{'\n'}) {
+			if len(line) > 0 {
+				timings = append(timings, append(json.RawMessage(nil), line...))
+			}
+		}
+		r.manifest["build_timings"] = timings
+	}
+	var runErr error
+	func() {
+		defer func() {
+			if v := recover(); v != nil {
+				runErr = fmt.Errorf("capture panic: %v", v)
+			}
+		}()
+		for _, b := range []struct{ role, commit, listener, dispatch string }{{"W", c.wCommit, c.wListenerBin, c.wDispatchBin}, {"B", c.bCommit, c.bListenerBin, c.bDispatchBin}} {
+			if err := runBuild(c, r, b.role, b.commit, b.listener, b.dispatch); err != nil {
+				runErr = fmt.Errorf("%s: %w", b.role, err)
+				return
+			}
+		}
+	}()
+	r.manifest["exchanges"] = r.exchanges
+	r.manifest["binaries"] = r.binaries
+	if runErr != nil {
+		r.manifest["error"] = runErr.Error()
+	}
+	path := filepath.Join(r.out, "manifest-v1-agents-etag.json")
+	saveJSON(path, r.manifest)
+	fmt.Printf("capture-v1-agents-etag: exchanges=%d manifest_sha256=%s success=%t\n", len(r.exchanges), fileDigest(path), runErr == nil)
+	if runErr != nil {
+		fmt.Fprintf(os.Stderr, "capture-v1-agents-etag: failed error_sha256=%s\n", digest([]byte(runErr.Error())))
+		os.Exit(1)
+	}
+}
+
+type process struct {
+	cmd  *exec.Cmd
+	log  *os.File
+	done chan error
+}
+
+func start(binary string, args, env []string, fd *os.File, dir, logPath string) *process {
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	must(err)
+	cmd := exec.Command(binary, args...)
+	cmd.Env = env
+	cmd.Dir = dir
+	cmd.Stdout = f
+	cmd.Stderr = f
+	if fd != nil {
+		cmd.ExtraFiles = []*os.File{fd}
+	}
+	must(cmd.Start())
+	p := &process{cmd: cmd, log: f, done: make(chan error, 1)}
+	go func() { p.done <- cmd.Wait(); close(p.done) }()
+	return p
+}
+func (p *process) stop() {
+	if p == nil {
+		return
+	}
+	_ = p.cmd.Process.Signal(syscall.SIGTERM)
+	select {
+	case <-p.done:
+	case <-time.After(15 * time.Second):
+		_ = p.cmd.Process.Kill()
+		<-p.done
+	}
+	_ = p.log.Close()
+}
+func port() (net.Listener, *os.File, string) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	must(err)
+	f, err := l.(*net.TCPListener).File()
+	must(err)
+	return l, f, strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
+}
+func await(label string, limit time.Duration, f func() bool) error {
+	end := time.Now().Add(limit)
+	for {
+		if f() {
+			return nil
+		}
+		if time.Now().After(end) {
+			return fmt.Errorf("timeout: %s", label)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+func api(method, target string, h http.Header, body any) (int, []byte, http.Header, error) {
+	var raw []byte
+	var err error
+	if body != nil {
+		raw, err = json.Marshal(body)
+		if err != nil {
+			return 0, nil, nil, err
+		}
+	}
+	req, err := http.NewRequest(method, target, bytes.NewReader(raw))
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	if h != nil {
+		req.Header = h.Clone()
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	return resp.StatusCode, b, resp.Header, err
+}
+func bearer(value string) http.Header { return http.Header{"Authorization": {"Bearer " + value}} }
+func isolatedDB(admin string) (string, func()) {
+	ctx := context.Background()
+	c, err := pgx.Connect(ctx, admin)
+	must(err)
+	defer c.Close(ctx)
+	name := "l3242_capetag_" + randomHex(6)
+	id := pgx.Identifier{name}.Sanitize()
+	_, err = c.Exec(ctx, "create database "+id+" template template1 strategy file_copy")
+	must(err)
+	_, err = c.Exec(ctx, "alter database "+id+" set jit = off")
+	must(err)
+	u, err := url.Parse(admin)
+	must(err)
+	u.Path = "/" + name
+	return u.String(), func() {
+		c, err := pgx.Connect(context.Background(), admin)
+		if err == nil {
+			defer c.Close(context.Background())
+			_, _ = c.Exec(context.Background(), "drop database if exists "+id+" with (force)")
+		}
+	}
+}
+
+func identity(r *recorder, p *process, role, program, commit, binary, health string) {
+	bin, proc := fileDigest(binary), fileDigest(fmt.Sprintf("/proc/%d/exe", p.cmd.Process.Pid))
+	if bin != proc {
+		panic("executable SHA mismatch")
+	}
+	info, err := exec.Command("go", "version", "-m", binary).CombinedOutput()
+	must(err)
+	if !bytes.Contains(info, []byte("vcs.revision="+commit)) || !bytes.Contains(info, []byte("vcs.modified=false")) {
+		panic("binary VCS identity mismatch")
+	}
+	rel := "provenance/" + strings.ToLower(role) + "-" + program + ".go-version-m.txt"
+	save(filepath.Join(r.out, rel), info)
+	r.binaries = append(r.binaries, map[string]any{"build": role, "program": program, "source_commit": commit, "executable_sha256": bin, "proc_exe_sha256": proc, "health_commit": health, "go_version_m_file": rel, "go_version_m_sha256": digest(info)})
+	fmt.Printf("capture-v1-agents-etag: program=%s build=%s source_commit=%s executable_sha256=%s\n", program, role, commit, bin)
+}
+
+type proxy struct {
+	server *httptest.Server
+	mu     sync.Mutex
+	calls  []map[string]any
+	root   string
+}
+type transportFunc func(*http.Request) (*http.Response, error)
+
+func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+func newProxy(target, root string) *proxy {
+	p := &proxy{root: root}
+	u, err := url.Parse(target)
+	must(err)
+	rp := httputil.NewSingleHostReverseProxy(u)
+	rp.Transport = transportFunc(func(req *http.Request) (*http.Response, error) {
+		start := time.Now().UTC()
+		resp, err := http.DefaultTransport.RoundTrip(req)
+		if err != nil {
+			return nil, err
+		}
+		b, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		resp.Body = io.NopCloser(bytes.NewReader(b))
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		n := len(p.calls) + 1
+		rel := fmt.Sprintf("%04d", n)
+		save(filepath.Join(p.root, rel+".body"), b)
+		saveJSON(filepath.Join(p.root, rel+".headers.json"), resp.Header)
+		p.calls = append(p.calls, map[string]any{"index": n, "method": req.Method, "path": req.URL.Path, "query": req.URL.RawQuery, "status": resp.StatusCode, "body_sha256": digest(b), "body_file": rel + ".body", "headers_file": rel + ".headers.json", "started_at": start.Format(time.RFC3339Nano), "ended_at": time.Now().UTC().Format(time.RFC3339Nano)})
+		return resp, nil
+	})
+	p.server = httptest.NewServer(rp)
+	return p
+}
+func (p *proxy) count() int { p.mu.Lock(); defer p.mu.Unlock(); return len(p.calls) }
+func (p *proxy) since(n int) []map[string]any {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	v := make([]map[string]any, len(p.calls)-n)
+	copy(v, p.calls[n:])
+	return v
+}
+
+type signer struct {
+	key                                  *ecdsa.PrivateKey
+	jkt, value, ath, scope, projectScope string
+}
+
+func newSigner(projectScope, scope string) *signer {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	must(err)
+	jkt, err := (&jose.JSONWebKey{Key: &key.PublicKey}).Thumbprint(crypto.SHA256)
+	must(err)
+	value := randomHex(24)
+	sum := sha256.Sum256([]byte(value))
+	return &signer{key: key, jkt: base64.RawURLEncoding.EncodeToString(jkt), value: value, ath: base64.RawURLEncoding.EncodeToString(sum[:]), scope: scope, projectScope: projectScope}
+}
+func (s *signer) headers(method, target string) (http.Header, error) {
+	u, err := url.Parse(target)
+	if err != nil {
+		return nil, err
+	}
+	j, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: s.key}, (&jose.SignerOptions{EmbedJWK: true}).WithType("dpop+jwt"))
+	if err != nil {
+		return nil, err
+	}
+	b, err := json.Marshal(map[string]any{"jti": uuid.NewString(), "htm": method, "htu": u.Scheme + "://" + u.Host + u.Path, "iat": time.Now().Unix(), "ath": s.ath})
+	if err != nil {
+		return nil, err
+	}
+	signed, err := j.Sign(b)
+	if err != nil {
+		return nil, err
+	}
+	proof, err := signed.CompactSerialize()
+	if err != nil {
+		return nil, err
+	}
+	h := http.Header{}
+	h.Set("Authorization", "DPoP "+s.value)
+	h.Set("DPoP", proof)
+	return h, nil
+}
+
+type broker struct {
+	server  *httptest.Server
+	mu      sync.Mutex
+	pending []map[string]any
+	calls   []map[string]any
+	root    string
+	signers []*signer
+}
+
+func newBroker(root string) *broker {
+	b := &broker{root: root, pending: []map[string]any{}, signers: []*signer{newSigner("person", "dispatch.write"), newSigner("read-person", "read person")}}
+	b.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		var ans any
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/oauth/introspect":
+			must(r.ParseForm())
+			ans = map[string]any{"active": false}
+			for _, s := range b.signers {
+				if r.PostForm.Get("token") == s.value {
+					ans = map[string]any{"active": true, "session": "cap-etag-broker-" + s.projectScope, "person": personEmail, "project_scope": s.projectScope, "scope": s.scope, "exp": time.Now().Add(time.Hour).Unix(), "client_id": "dispatch-token-exchange", "jkt": s.jkt}
+					break
+				}
+			}
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/pending":
+			ans = map[string]any{"pending": b.pending}
+		default:
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		raw, err := json.Marshal(ans)
+		must(err)
+		raw = append(raw, '\n')
+		n := len(b.calls) + 1
+		rel := fmt.Sprintf("%04d.body", n)
+		if r.URL.Path == "/v1/pending" {
+			save(filepath.Join(b.root, rel), raw)
+		}
+		b.calls = append(b.calls, map[string]any{"index": n, "method": r.Method, "path": r.URL.Path, "query": r.URL.RawQuery, "status": 200, "body_sha256": digest(raw), "body_file_if_pending": rel, "at": time.Now().UTC().Format(time.RFC3339Nano)})
+		_, _ = w.Write(raw)
+	}))
+	return b
+}
+func (b *broker) count() int { b.mu.Lock(); defer b.mu.Unlock(); return len(b.calls) }
+func (b *broker) since(n int) []map[string]any {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	v := make([]map[string]any, len(b.calls)-n)
+	copy(v, b.calls[n:])
+	return v
+}
+func (b *broker) change(label string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.pending = append(b.pending, map[string]any{"record_id": "cap-etag-" + label, "kind": "agent_secret", "identifiers": []string{"EXAMPLE_SECRET"}, "requested_at": "2026-12-14T00:00:00Z", "state": "pending", "reason": "capture control"})
+}
+
+type caller struct {
+	name                  string
+	person, authenticated bool
+	headers               func(string, string) (http.Header, error)
+}
+type environment struct {
+	r                                                         *recorder
+	role, commit, work, base, listener, apiValue, sharedValue string
+	conn                                                      *pgx.Conn
+	proxy                                                     *proxy
+	broker                                                    *broker
+	cookie                                                    *http.Cookie
+	callers                                                   []caller
+	tables                                                    []string
+	issue                                                     string
+}
+
+func (e *environment) cookieHeaders() http.Header {
+	return http.Header{"Cookie": {e.cookie.Name + "=" + e.cookie.Value}, "Origin": {e.base}}
+}
+func (e *environment) signIn() error {
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		return err
+	}
+	client := &http.Client{Jar: jar, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	var first *http.Response
+	if err := await("sign-in discovery", 30*time.Second, func() bool {
+		resp, err := client.Get(e.base + "/auth/start")
+		if err != nil {
+			return false
+		}
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode == 503 {
+			return false
+		}
+		first = resp
+		return true
+	}); err != nil {
+		return err
+	}
+	if first.StatusCode != 302 {
+		return fmt.Errorf("sign-in start status=%d", first.StatusCode)
+	}
+	second, err := client.Get(first.Header.Get("Location"))
+	if err != nil {
+		return err
+	}
+	_, _ = io.ReadAll(second.Body)
+	_ = second.Body.Close()
+	if second.StatusCode != 302 {
+		return fmt.Errorf("authorize status=%d", second.StatusCode)
+	}
+	third, err := client.Get(second.Header.Get("Location"))
+	if err != nil {
+		return err
+	}
+	_, _ = io.ReadAll(third.Body)
+	_ = third.Body.Close()
+	for _, c := range third.Cookies() {
+		if c.Name == "dsession" && c.Value != "" && c.MaxAge >= 0 {
+			e.cookie = c
+			return nil
+		}
+	}
+	return fmt.Errorf("no sign-in cookie status=%d", third.StatusCode)
+}
+func (e *environment) mint(name string, scopes []string) string {
+	st, b, _, err := api("POST", e.base+"/api/v1/me/agent-tokens", e.cookieHeaders(), map[string]any{"name": name, "scopes": scopes})
+	must(err)
+	if st != 201 {
+		panic(fmt.Sprintf("mint %s status=%d", name, st))
+	}
+	var ans struct {
+		Token string `json:"token"`
+	}
+	must(json.Unmarshal(b, &ans))
+	if ans.Token == "" {
+		panic("empty minted token")
+	}
+	return ans.Token
+}
+func (e *environment) register(sid string) error {
+	st, b, h, err := api("POST", e.listener+"/v1/interests/subscribe", bearer(e.apiValue), map[string]any{"session_id": sid, "dir": "/work/capture-etag", "host": "capture-host", "title": "Capture session", "topics": []string{"notifications.dispatch.>"}, "capabilities": []string{"aside", "btw", "steer"}, "delivery": map[string]any{"consumer": true, "epoch": "ep-" + digest([]byte(sid))[:12]}})
+	if err != nil {
+		return err
+	}
+	saveJSON(filepath.Join(e.r.out, "preparations", e.role+"-register-"+sid+".json"), map[string]any{"status": st, "headers": h, "body": json.RawMessage(b)})
+	if st != 200 {
+		return fmt.Errorf("register status=%d", st)
+	}
+	return nil
+}
+func (e *environment) write(label, path string, h http.Header, body any) []byte {
+	st, b, headers, err := api("POST", e.base+path, h, body)
+	must(err)
+	saveJSON(filepath.Join(e.r.out, "preparations", e.role+"-"+label+".json"), map[string]any{"method": "POST", "path": path, "request": body, "status": st, "headers": headers, "body": json.RawMessage(b)})
+	if st != 201 {
+		panic(fmt.Sprintf("preparation %s status=%d", label, st))
+	}
+	return b
+}
+func (e *environment) openAsk(label string) {
+	e.write(label, "/api/v1/issues/"+e.issue+"/asks", bearer(e.sharedValue), map[string]any{"question": "Capture control " + label + "?", "actor": map[string]any{"kind": "session", "id": "cap-etag-asker"}})
+}
+func (e *environment) expireRoster(label string) {
+	dir := filepath.Join("preparations", e.role+"-"+label)
+	e.snapshot(dir + "/before")
+	const sql = "update route_roster set expires_at = now() - interval '1 second'"
+	tag, err := e.conn.Exec(context.Background(), sql)
+	must(err)
+	saveJSON(filepath.Join(e.r.out, dir, "mutation.json"), map[string]any{"sql": sql, "rows_affected": tag.RowsAffected()})
+	e.snapshot(dir + "/after")
+}
+func (e *environment) snapshot(rel string) map[string]string {
+	tx, err := e.conn.BeginTx(context.Background(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	must(err)
+	defer tx.Rollback(context.Background())
+	hashes := map[string]string{}
+	counts := map[string]int64{}
+	for _, table := range e.tables {
+		var raw string
+		var count int64
+		sql := "select count(*), coalesce(jsonb_agg(to_jsonb(t) order by to_jsonb(t)::text), '[]'::jsonb)::text from " + pgx.Identifier{table}.Sanitize() + " t"
+		must(tx.QueryRow(context.Background(), sql).Scan(&count, &raw))
+		save(filepath.Join(e.r.out, rel, table+".json"), []byte(raw+"\n"))
+		hashes[table] = digest([]byte(raw))
+		counts[table] = count
+	}
+	var now time.Time
+	must(tx.QueryRow(context.Background(), "select clock_timestamp()").Scan(&now))
+	saveJSON(filepath.Join(e.r.out, rel, "snapshot.json"), map[string]any{"database_clock": now.UTC().Format(time.RFC3339Nano), "table_counts": counts, "table_sha256": hashes})
+	must(tx.Commit(context.Background()))
+	return hashes
+}
+
+func redact(name, value string) string {
+	switch http.CanonicalHeaderKey(name) {
+	case "Authorization", "Cookie", "Dpop":
+		return "<sha256:" + digest([]byte(value)) + ">"
+	default:
+		return value
+	}
+}
+func wire(method, target string, h http.Header) (request, redacted, response []byte, status int, headers http.Header, body []byte, err error) {
+	u, err := url.Parse(target)
+	if err != nil {
+		return
+	}
+	var a, b bytes.Buffer
+	first := fmt.Sprintf("%s %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n", method, u.RequestURI(), u.Host)
+	a.WriteString(first)
+	b.WriteString(first)
+	names := make([]string, 0, len(h))
+	for k := range h {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	for _, k := range names {
+		for _, v := range h[k] {
+			fmt.Fprintf(&a, "%s: %s\r\n", k, v)
+			fmt.Fprintf(&b, "%s: %s\r\n", k, redact(k, v))
+		}
+	}
+	a.WriteString("\r\n")
+	b.WriteString("\r\n")
+	request, redacted = a.Bytes(), b.Bytes()
+	conn, err := net.DialTimeout("tcp", u.Host, 10*time.Second)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	err = conn.SetDeadline(time.Now().Add(60 * time.Second))
+	if err != nil {
+		return
+	}
+	_, err = conn.Write(request)
+	if err != nil {
+		return
+	}
+	response, err = io.ReadAll(conn)
+	if err != nil {
+		return
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(response)), &http.Request{Method: method})
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	status, headers = resp.StatusCode, resp.Header
+	body, err = io.ReadAll(resp.Body)
+	return
+}
+
+type answer struct {
+	status   int
+	body     []byte
+	tag, dir string
+	headers  http.Header
+}
+
+func (e *environment) exchange(route, path, phase, method, conditional string, c caller, reference *answer) answer {
+	h, err := c.headers(method, e.base+path)
+	must(err)
+	if conditional != "" {
+		h.Set("If-None-Match", conditional)
+	}
+	e.r.seq++
+	label := fmt.Sprintf("%s/%s/%s/%s", e.role, route, c.name, phase)
+	rel := fmt.Sprintf("raw/%04d-%s", e.r.seq, strings.ReplaceAll(label, "/", "__"))
+	before := e.snapshot(rel + "/before")
+	li, bi := e.proxy.count(), e.broker.count()
+	start := time.Now().UTC()
+	req, red, resp, status, headers, body, err := wire(method, e.base+path, h)
+	must(err)
+	end := time.Now().UTC()
+	after := e.snapshot(rel + "/after")
+	listenerCalls, brokerCalls := e.proxy.since(li), e.broker.since(bi)
+	save(filepath.Join(e.r.out, rel, "request.http"), red)
+	save(filepath.Join(e.r.out, rel, "response.http"), resp)
+	save(filepath.Join(e.r.out, rel, "response.body"), body)
+	saveJSON(filepath.Join(e.r.out, rel, "response.headers.json"), headers)
+	saveJSON(filepath.Join(e.r.out, rel, "listener.json"), listenerCalls)
+	saveJSON(filepath.Join(e.r.out, rel, "broker.json"), brokerCalls)
+	tag := headers.Get("ETag")
+	recomputed := tagOf(body)
+	var binding any
+	var refDir string
+	if reference != nil {
+		refDir = reference.dir
+		binding = map[string]any{"directory": refDir, "body_sha256": digest(reference.body), "etag": reference.tag, "body_equal": bytes.Equal(body, reference.body)}
+	}
+	changes := []string{}
+	for _, t := range e.tables {
+		if before[t] != after[t] {
+			changes = append(changes, t)
+		}
+	}
+	record := map[string]any{"seq": e.r.seq, "build": e.role, "source_commit": e.commit, "route": route, "path": path, "caller": c.name, "phase": phase, "method": method, "if_none_match": conditional, "directory": rel, "status": status, "response_headers": headers, "etag": tag, "cache_control": headers.Get("Cache-Control"), "request_sha256": digest(req), "request_redacted_sha256": digest(red), "response_sha256": digest(resp), "body_sha256": digest(body), "body_bytes": len(body), "tag_input_file": "response.body", "recomputed_identity_body_tag": recomputed, "etag_matches_body": tag != "" && tag == recomputed, "reference": binding, "reference_directory": refDir, "listener_calls": listenerCalls, "broker_calls": brokerCalls, "storage_changed_tables": changes, "table_sha256_before": before, "table_sha256_after": after, "started_at": start.Format(time.RFC3339Nano), "ended_at": end.Format(time.RFC3339Nano)}
+	if method == "HEAD" || status == 304 {
+		record["tag_input_file"] = "reference GET response.body"
+		if reference != nil {
+			record["etag_matches_reference_body"] = tag != "" && tag == tagOf(reference.body)
+		}
+	}
+	saveJSON(filepath.Join(e.r.out, rel, "exchange.json"), record)
+	e.r.exchanges = append(e.r.exchanges, record)
+	fmt.Printf("exchange seq=%d build=%s route=%s caller=%s phase=%s method=%s status=%d body_bytes=%d body_sha256=%s etag_present=%t listener_calls=%d broker_calls=%d changed_tables=%d\n", e.r.seq, e.role, route, c.name, phase, method, status, len(body), digest(body), tag != "", len(listenerCalls), len(brokerCalls), len(changes))
+	if e.role == "B" && status == 200 && method == "GET" && (tag != recomputed || headers.Get("Cache-Control") != "private, no-cache") {
+		panic(fmt.Sprintf("tag binding seq=%d", e.r.seq))
+	}
+	if e.role == "W" && (route == "agents" || route == "inbox" || route == "credential-requests") && (tag != "" || headers.Get("Cache-Control") != "") {
+		panic(fmt.Sprintf("unexpected W tag seq=%d", e.r.seq))
+	}
+	return answer{status: status, body: body, tag: tag, dir: rel, headers: headers}
+}
+
+func (e *environment) suite() {
+	type route struct {
+		name, path, change string
+		person             bool
+	}
+	routes := []route{
+		{"agents", "/api/v1/agents", "register", false},
+		{"agents-states", "/api/v1/agents/states?id=cap-etag-base&id=cap-etag-added-states", "register-states", false},
+		{"credential-requests", "/api/v1/credential-requests?approver=me", "pending", true},
+		{"inbox", "/api/v1/inbox", "ask", true},
+		{"me-asks-by-session", "/api/v1/me/asks/by-session", "ask", true},
+		{"me-asks-waiting-count", "/api/v1/me/asks/waiting-count", "ask", true},
+		{"project-asks-waiting-count", "/api/v1/projects/CAPETAG/asks/waiting-count", "ask", true},
+	}
+	for _, route := range routes {
+		firsts := map[string]answer{}
+		for _, c := range e.callers {
+			first := e.exchange(route.name, route.path, "plain", "GET", "", c, nil)
+			firsts[c.name] = first
+			accepted := c.authenticated && (!route.person || c.person)
+			if e.role == "B" && accepted && first.status != 200 {
+				panic(fmt.Sprintf("expected accepted read route=%s caller=%s status=%d", route.name, c.name, first.status))
+			}
+			unchanged := e.exchange(route.name, route.path, "unchanged-plain", "GET", "", c, &first)
+			if !bytes.Equal(first.body, unchanged.body) || first.status != unchanged.status {
+				panic("unchanged representation moved")
+			}
+			tag := first.tag
+			if tag == "" {
+				tag = tagOf(first.body)
+			}
+			matched := e.exchange(route.name, route.path, "matching", "GET", tag, c, &first)
+			if e.role == "B" && first.status == 200 && (matched.status != 304 || len(matched.body) != 0 || matched.tag != first.tag) {
+				panic("matching conditional did not answer 304")
+			}
+			nonmatch := e.exchange(route.name, route.path, "nonmatching", "GET", `"capture-nonmatching"`, c, &first)
+			if first.status == 200 && (nonmatch.status != 200 || !bytes.Equal(first.body, nonmatch.body)) {
+				panic("nonmatching conditional changed representation")
+			}
+			head := e.exchange(route.name, route.path, "head-plain", "HEAD", "", c, &first)
+			if len(head.body) != 0 {
+				panic("HEAD returned a body")
+			}
+			headMatch := e.exchange(route.name, route.path, "head-matching", "HEAD", tag, c, &first)
+			if e.role == "B" && first.status == 200 && (head.status != 200 || head.tag != first.tag || headMatch.status != 304 || headMatch.tag != first.tag) {
+				panic("HEAD validator differs from GET")
+			}
+		}
+		changeDir := filepath.Join("preparations", e.role+"-change-"+route.name)
+		e.snapshot(changeDir + "/before")
+		switch route.change {
+		case "register":
+			must(e.register("cap-etag-added-agents"))
+			e.expireRoster("expire-agents")
+		case "register-states":
+			must(e.register("cap-etag-added-states"))
+			e.expireRoster("expire-states")
+		case "pending":
+			e.broker.change(route.name)
+		case "ask":
+			e.openAsk("change-" + route.name)
+		}
+		e.snapshot(changeDir + "/after")
+		for _, c := range e.callers {
+			first := firsts[c.name]
+			tag := first.tag
+			if tag == "" {
+				tag = tagOf(first.body)
+			}
+			changed := e.exchange(route.name, route.path, "changed-old-tag", "GET", tag, c, &first)
+			if e.role == "B" && first.status == 200 {
+				if changed.status != 200 || bytes.Equal(changed.body, first.body) || changed.tag == first.tag {
+					panic(fmt.Sprintf("change not observed route=%s caller=%s", route.name, c.name))
+				}
+				repeated := e.exchange(route.name, route.path, "changed-matching", "GET", changed.tag, c, &changed)
+				if repeated.status != 304 || repeated.tag != changed.tag || len(repeated.body) != 0 {
+					panic("changed representation validator did not match")
+				}
+			}
+		}
+	}
+}
+
+func runBuild(c config, r *recorder, role, commit, listenerBin, dispatchBin string) error {
+	work, err := os.MkdirTemp("", "l3242-capetag-"+strings.ToLower(role)+"-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(work)
+	db, drop := isolatedDB(c.pgURL)
+	defer drop()
+	logs := filepath.Join(r.out, "logs")
+	must(os.MkdirAll(logs, 0700))
+	tag := strings.ToLower(role)
+	natsLog := filepath.Join(logs, tag+"-nats.log")
+	must(os.MkdirAll(filepath.Join(work, "nats-store"), 0700))
+	nats := start(c.natsdBin, []string{"-a", "127.0.0.1", "-p", "-1", "-store_dir", filepath.Join(work, "nats-store"), "-envoy-stream"}, os.Environ(), nil, work, natsLog)
+	defer nats.stop()
+	var natsURL string
+	pattern := regexp.MustCompile(`Listening for client connections on (127\.0\.0\.1:[0-9]+)`)
+	if err := await("NATS stream", 60*time.Second, func() bool {
+		b, _ := os.ReadFile(natsLog)
+		m := pattern.FindSubmatch(b)
+		if bytes.Contains(b, []byte("natsd: provisioned ENVOY_NOTIFICATIONS")) && len(m) == 2 {
+			natsURL = "nats://" + string(m[1])
+			return true
+		}
+		return false
+	}); err != nil {
+		return err
+	}
+	out, err := exec.Command(c.bucketsBin, "-url", natsURL, "-replicas", "1").CombinedOutput()
+	save(filepath.Join(logs, tag+"-fixturebuckets.log"), out)
+	if err != nil {
+		return err
+	}
+	clientSecret, apiValue, sharedValue, signingKey := randomHex(20), randomHex(24), randomHex(24), randomHex(32)
+	secretFile, oidcFile, accountFile := filepath.Join(work, "signin-cred"), filepath.Join(work, "oidc-cred"), filepath.Join(work, "account-cred")
+	save(secretFile, []byte(clientSecret+"\n"))
+	save(accountFile, []byte(randomHex(24)+"\n"))
+	issuerLog := filepath.Join(logs, tag+"-issuer.log")
+	issuer := start(c.issuerBin, []string{"--token", oidcAudience + "=" + oidcPrincipal + "=" + oidcFile, "--code-flow", signInClientID + "=" + secretFile + "=http://127.0.0.1/auth/callback", "--sign-in-as", personEmail, "--sign-in-group", personGroup}, os.Environ(), nil, work, issuerLog)
+	defer issuer.stop()
+	var issuerURL string
+	issuerRe := regexp.MustCompile(`issuer listening url=([^ \n]+)`)
+	if err := await("issuer", 30*time.Second, func() bool {
+		b, _ := os.ReadFile(issuerLog)
+		m := issuerRe.FindSubmatch(b)
+		st, err := os.Stat(oidcFile)
+		if len(m) == 2 && err == nil && st.Size() > 0 {
+			issuerURL = string(m[1])
+			return true
+		}
+		return false
+	}); err != nil {
+		return err
+	}
+	b := newBroker(filepath.Join(r.out, "broker", role))
+	defer b.server.Close()
+	ln, fd, p := port()
+	listenerURL := "http://127.0.0.1:" + p
+	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=/nonexistent", "PORT=" + p, "ENVOY_LISTEN_FD=3", "ENVOY_LISTEN_HOST=127.0.0.1", "ENVOY_MACHINE_ID=cap-etag-machine", "NATS_URLS=" + natsURL, "ENVOY_API_TOKEN=" + apiValue, "ENVOY_OIDC_ISSUER=" + issuerURL, "ENVOY_OIDC_AUDIENCE=" + oidcAudience, "ENVOY_DISPATCH_PRINCIPAL=" + oidcPrincipal}
+	listener := start(listenerBin, nil, env, fd, work, filepath.Join(logs, tag+"-listener.log"))
+	_ = fd.Close()
+	_ = ln.Close()
+	defer listener.stop()
+	if err := await("listener", 60*time.Second, func() bool {
+		st, _, _, err := api("GET", listenerURL+"/v1/sessions", bearer(apiValue), nil)
+		return err == nil && st == 200
+	}); err != nil {
+		return err
+	}
+	identity(r, listener, role, "envoy-listener", commit, listenerBin, "")
+	proxy := newProxy(listenerURL, filepath.Join(r.out, "listener", role))
+	defer proxy.server.Close()
+	ln, fd, p = port()
+	base := "http://127.0.0.1:" + p
+	home := filepath.Join(work, "home")
+	must(os.MkdirAll(home, 0700))
+	env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "XDG_CONFIG_HOME=" + home, "XDG_DATA_HOME=" + home, "TMPDIR=" + work, "DATABASE_URL=" + db, "DISPATCH_LISTEN_HOST=127.0.0.1", "DISPATCH_PORT=" + p, "DISPATCH_LISTEN_FD=3", "DISPATCH_SERVER_URL=" + base, "DISPATCH_WEB_DIST=" + home, "DISPATCH_SIGNING_KEY=" + signingKey, "DISPATCH_IDENTITY=cookie", "DISPATCH_INSECURE_COOKIE=1", "DISPATCH_SIGNIN_ISSUER=" + issuerURL, "DISPATCH_SIGNIN_CLIENT_ID=" + signInClientID, "DISPATCH_SIGNIN_CLIENT_SECRET=" + clientSecret, "DISPATCH_SIGNIN_GROUP=" + personGroup, "DISPATCH_AGENT_TOKEN=" + sharedValue, "DISPATCH_AGENT_SECRETS_URL=" + b.server.URL, "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + accountFile, "DISPATCH_OIDC_ISSUER=" + issuerURL, "DISPATCH_OIDC_AUDIENCE=" + oidcAudience, "NATS_URLS=" + natsURL, "ENVOY_URL=" + proxy.server.URL, "ENVOY_TOKEN=" + apiValue, "ENVOY_ACCOUNT_TOKEN_FILE=" + oidcFile}
+	dispatch := start(dispatchBin, nil, env, fd, home, filepath.Join(logs, tag+"-dispatch.log"))
+	_ = fd.Close()
+	_ = ln.Close()
+	defer dispatch.stop()
+	var health string
+	if err := await("dispatch health", 120*time.Second, func() bool {
+		st, raw, _, err := api("GET", base+"/healthz", nil, nil)
+		if err != nil || st != 200 {
+			return false
+		}
+		var v struct {
+			OK     bool    `json:"ok"`
+			Commit *string `json:"commit"`
+		}
+		if json.Unmarshal(raw, &v) == nil && v.OK && v.Commit != nil {
+			health = *v.Commit
+			return true
+		}
+		return false
+	}); err != nil {
+		return err
+	}
+	if health != commit {
+		return fmt.Errorf("health commit mismatch")
+	}
+	identity(r, dispatch, role, "envoy-dispatch", commit, dispatchBin, health)
+	conn, err := pgx.Connect(context.Background(), db)
+	if err != nil {
+		return err
+	}
+	defer conn.Close(context.Background())
+	e := &environment{r: r, role: role, commit: commit, work: work, base: base, listener: listenerURL, apiValue: apiValue, sharedValue: sharedValue, conn: conn, proxy: proxy, broker: b}
+	if err := e.signIn(); err != nil {
+		return err
+	}
+	for _, spec := range []struct {
+		name   string
+		scopes []string
+		person bool
+	}{{"personal-person", []string{"person"}, true}, {"personal-read", []string{"read"}, false}, {"personal-read-person", []string{"read", "person"}, true}, {"personal-scopeless", []string{}, false}} {
+		value := e.mint(spec.name, spec.scopes)
+		e.callers = append(e.callers, caller{name: spec.name, person: spec.person, authenticated: true, headers: func(_, _ string) (http.Header, error) { return bearer(value), nil }})
+	}
+	e.callers = append([]caller{{name: "person-cookie", person: true, authenticated: true, headers: func(_, _ string) (http.Header, error) { return e.cookieHeaders(), nil }}}, e.callers...)
+	for i, name := range []string{"broker-person", "broker-read-person"} {
+		s := b.signers[i]
+		e.callers = append(e.callers, caller{name: name, person: true, authenticated: true, headers: s.headers})
+	}
+	serviceRaw, err := os.ReadFile(oidcFile)
+	if err != nil {
+		return err
+	}
+	serviceValue := strings.TrimSpace(string(serviceRaw))
+	e.callers = append(e.callers, caller{name: "shared-agent", authenticated: true, headers: func(_, _ string) (http.Header, error) { return bearer(sharedValue), nil }}, caller{name: "service-oidc", authenticated: true, headers: func(_, _ string) (http.Header, error) { return bearer(serviceValue), nil }}, caller{name: "unauthenticated", headers: func(_, _ string) (http.Header, error) { return http.Header{}, nil }})
+	if err := await("service-token discovery", 30*time.Second, func() bool {
+		st, _, _, err := api("GET", base+"/api/v1/whoami", bearer(serviceValue), nil)
+		return err == nil && st == 200
+	}); err != nil {
+		return err
+	}
+	for _, sid := range []string{"cap-etag-base", "cap-etag-asker"} {
+		if err := e.register(sid); err != nil {
+			return err
+		}
+	}
+	e.write("project", "/api/v1/projects", e.cookieHeaders(), map[string]any{"key": "CAPETAG", "name": "Conditional read capture"})
+	raw := e.write("issue", "/api/v1/issues", e.cookieHeaders(), map[string]any{"project": "CAPETAG", "title": "Conditional read capture", "spec": ""})
+	var issue struct {
+		Key string `json:"key"`
+	}
+	must(json.Unmarshal(raw, &issue))
+	if issue.Key == "" {
+		return fmt.Errorf("missing issue key")
+	}
+	e.issue = issue.Key
+	e.openAsk("initial-ask")
+	for _, table := range []string{"projects", "issues", "asks", "artifacts", "nodes", "events", "route_roster", "agent_tokens", "agent_read_tokens", "dpop_proofs", "user_ask_snooze", "request_keys", "request_key_steps"} {
+		var exists bool
+		must(conn.QueryRow(context.Background(), "select to_regclass($1) is not null", "public."+table).Scan(&exists))
+		if exists {
+			e.tables = append(e.tables, table)
+		}
+	}
+	e.suite()
+	saveJSON(filepath.Join(r.out, "listener", role, "calls.json"), proxy.since(0))
+	saveJSON(filepath.Join(r.out, "broker", role, "calls.json"), b.since(0))
+	return nil
+}
