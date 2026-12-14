@@ -306,10 +306,10 @@ export function IssueRouteDetails({
   saved: string | null;
 }): ReactNode {
   const { drafts, isClosed } = form;
-  const agentText = useAgentText();
   // The route the value names: the draft, so a route being saved reads at once; on a closed
   // issue, the route the issue holds.
   const route = isClosed ? (saved ?? "") : drafts.route;
+  const agentText = useAgentText(route);
   const tooltips = useTooltips();
   const handOff = useSavedEditorHandOff(onEditingChange);
   // A `session:` route is an agent: its button names it as `AgentName` does, with the agent's own

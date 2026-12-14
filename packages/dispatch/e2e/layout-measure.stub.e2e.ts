@@ -375,11 +375,12 @@ test("a layout reading reports each breach once and fails where it must @pr", as
   // number's mark (`data-inbox-count-pending`), and while a read of the number that the document the
   // page shows sent is in flight, and never for a read of a document the page replaced: such a read
   // stays in `page.requests()` answered by nothing and failed by nothing, and a wait that counted
-  // it would never settle. The replaced document here leaves two such reads: one sent before its
-  // successor's navigation request, and one sent after it and before the successor commits. The
-  // shown document's own read is held first, with no mark on the page; then, with no read in
-  // flight, the page's one element carries the mark; then it carries the mark of the empty column
-  // the shell holds in the margin's place while the margin's code is fetched
+  // it would never settle. The read here is the number's count of the asks waiting on the reader
+  // (`GET /api/v1/me/asks/waiting-count`). The replaced document here leaves two such reads: one
+  // sent before its successor's navigation request, and one sent after it and before the successor
+  // commits. The shown document's own read is held first, with no mark on the page; then, with no
+  // read in flight, the page's one element carries the mark; then it carries the mark of the empty
+  // column the shell holds in the margin's place while the margin's code is fetched
   // (`data-margin-pending`, `web/src/features/margin/MarginColumn.tsx`), which every page answered
   // from routes or by a server waits on alike. The wait must hold through each.
   //
@@ -393,11 +394,11 @@ test("a layout reading reports each breach once and fails where it must @pr", as
   // bound (`laneBudget`). A page held mid-reload, then its read held 1 s, the Inbox mark held 1 s
   // and the margin's mark held 1 s, which is most of this row's time.
   await step(
-    "the settle wait of a page answered from routes waits on the Inbox mark, on the margin's pending mark and on the shown document's Inbox reads, and on no replaced one's",
+    "the settle wait of a page answered from routes waits on the Inbox mark, on the margin's pending mark and on the shown document's Inbox count reads, and on no replaced one's",
     async (page) => {
       const origin = "http://layout-settle.test";
       const html = (read: string) =>
-        `<!doctype html><main>A page</main><script>fetch("/api/v1/inbox?${read}")</script>`;
+        `<!doctype html><main>A page</main><script>fetch("/api/v1/me/asks/waiting-count?${read}")</script>`;
       // The first load is answered; the reload's document request is held, so the replaced document
       // is still there to send a read after its successor's navigation request.
       const successor = Promise.withResolvers<Route>();
@@ -409,7 +410,7 @@ test("a layout reading reports each breach once and fails where it must @pr", as
         else successor.resolve(route);
       });
       const reads: Route[] = [];
-      await page.route(`${origin}/api/v1/inbox?*`, (route) => {
+      await page.route(`${origin}/api/v1/me/asks/waiting-count?*`, (route) => {
         reads.push(route);
       });
 
@@ -421,7 +422,7 @@ test("a layout reading reports each breach once and fails where it must @pr", as
       // navigation is pending.
       await page.evaluate(() => {
         window.location.reload();
-        setTimeout(() => void fetch("/api/v1/inbox?after"), 50);
+        setTimeout(() => void fetch("/api/v1/me/asks/waiting-count?after"), 50);
       });
       const held = await successor.promise;
       await expect.poll(() => reads.length).toBe(2);
@@ -429,7 +430,7 @@ test("a layout reading reports each breach once and fails where it must @pr", as
       await expect.poll(() => reads.length).toBe(3);
       const [before, after, shown] = reads;
       if (before === undefined || after === undefined || shown === undefined) {
-        throw new Error(`the page sent ${reads.length} Inbox reads, where the row reads three`);
+        throw new Error(`the page sent ${reads.length} count reads, where the row reads three`);
       }
       // The control's premise: both reads of the replaced document are still listed, answered by
       // nothing and failed by nothing, and the second was sent after the successor's own request.
@@ -447,7 +448,7 @@ test("a layout reading reports each breach once and fails where it must @pr", as
         // Held long enough that a wait which ignored the read would settle well before it is answered.
         await page.waitForTimeout(HOLD_MS);
         answeredAt = Date.now();
-        await shown.fulfill({ json: [] });
+        await shown.fulfill({ json: { count: 0 } });
       })();
       await waitForRouteSettled(page, drawn, requests);
       const settledOnRead = Date.now();

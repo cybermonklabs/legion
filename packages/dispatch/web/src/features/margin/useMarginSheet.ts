@@ -292,7 +292,6 @@ export function useMarginSheet(
   const {
     actionFailure,
     answeredAsksPending,
-    asksPending,
     commentsError,
     commentsPending,
     decisions,
@@ -316,6 +315,7 @@ export function useMarginSheet(
     held: heldReplyKeys,
     // kept for one release: compat-objects
     issue: decisionDocuments,
+    issueClosed: issue.data === undefined ? undefined : issue.data.closed_at !== null,
   });
   const onEdit = useCallback<SaveCommentEdit>(
     async (id, save) => {
@@ -769,10 +769,11 @@ export function useMarginSheet(
     selectMarginItem,
     showMarginItem,
   ]);
-  // Reports the address's card to Details once the margin holds it; see the module doc of
-  // `components/focus-place.ts`.
+  // Details' fill omits these cards without a document bridge (`slots/sidebar.tsx`'s MarginFill).
+  // Data alone must not open a drawer that cannot draw the addressed card.
   const landedCard =
     routeItemBesideDocument &&
+    (drawer === undefined || documentBridge !== undefined) &&
     routeItemKey !== undefined &&
     marginItems.some((candidate) => marginItemId(candidate) === routeItemId)
       ? routeItemKey
@@ -825,7 +826,6 @@ export function useMarginSheet(
       actionFailure,
       answeredAsksPending,
       arriving,
-      asksPending,
       commentsError,
       commentsPending,
       decisions,

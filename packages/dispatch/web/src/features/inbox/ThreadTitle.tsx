@@ -35,7 +35,7 @@ export function ThreadLine({
   children: (line: string | undefined) => ReactNode;
   thread: MyReplyRow;
 }): ReactNode {
-  const text = useAgentText();
+  const text = useAgentText(thread.deleted_at, thread.deleted_by);
   const deleted = postDeletion(thread);
   return deleted === null ? (
     <PlainText
@@ -96,7 +96,7 @@ export function ThreadTitle({
    *  draws it at its line's start (the panels design, 18.2). */
   unreadMark?: boolean;
 }): ReactNode {
-  const agentText = useAgentText();
+  const agentText = useAgentText(thread.deleted_at, thread.deleted_by);
   const deleted = postDeletion(thread);
   const deletedWords = deleted === null ? undefined : deletedLineText(deleted, agentText);
   const text = `${className} ${threadWordsTone(thread.unread)}`;

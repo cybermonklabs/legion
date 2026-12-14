@@ -282,7 +282,7 @@ function MarkingLine({
   onNextChange: (() => void) | undefined;
   version: number;
 }): ReactNode {
-  const agentText = useAgentText();
+  const agentText = useAgentText(approved?.by);
   const changes = `${marked} ${marked === 1 ? "change" : "changes"} since v${approved?.version}`;
   return (
     <p

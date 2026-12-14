@@ -1,13 +1,12 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
 import { turn as realTurn } from "@legion/test-fixtures/fake-clock";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a paste of a file into the box, which user-event's paste cannot carry
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { useLocation } from "react-router-dom";
-
 import { correction, EDITED_AT, expectReadKept } from "../../__tests__/correction-feed";
 import {
   endAsAReload,
@@ -17,10 +16,12 @@ import {
 import { jump, realClock } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerRegistry, seedChunk } from "../../__tests__/registry-states";
 import { issueCollaborators, plannerAgent, searchResponse } from "../../__tests__/search-fixture";
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
+import { issueQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Actor,
@@ -28,7 +29,6 @@ import type {
   CommentWithTrees,
   IssueAskRow,
   IssueCollaboratorAgent,
-  IssueDetails,
   MessageRead,
   SearchResult,
 } from "../../api/types";
@@ -44,6 +44,7 @@ import { composerNameOf } from "../conversation/composer-names";
 import { heldSends } from "../conversation/held-sends";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { AUTHOR_TEXT_ATTRIBUTE } from "../issue/text-marks";
+import { agentsQuery } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { parseIssuePath } from "../refs/page-routes";
 import { settleRefPickerSearch } from "../refs/ref-picker-fixture";
@@ -168,6 +169,20 @@ function renderPage(
   return { client, ...drawBoxPage(client, reads, { place, root }) };
 }
 
+async function listen(client: QueryClient, agents: readonly Agent[]): Promise<void> {
+  answerRegistry([...agents], {
+    listAgentStates: api.listAgentStates as unknown as Mock<typeof api.listAgentStates>,
+    listAgents: api.listAgents as unknown as Mock<typeof api.listAgents>,
+  });
+  await act(async () => {
+    client.setQueryData(agentsQuery().queryKey, [...agents]);
+    for (const query of client.getQueryCache().findAll({ queryKey: ["agent-states"] })) {
+      const [, values] = query.queryKey as [string, readonly string[]];
+      seedChunk(client, values, agents);
+    }
+  });
+}
+
 /** Holds the page's frames: each `requestAnimationFrame` callback waits until `run`, which runs
  *  those held so far and the ones they ask for, so a frame a call schedules can run inside `act`
  *  once React has drawn what the call changed. `release` gives the page its own frames back. */
@@ -271,11 +286,13 @@ afterEach(() => {
 });
 
 /** The real outline end, whose read mark stands under the outline's last row, and the real
- *  footer, under the same route and page providers as the issue page. */
-function AddressedFoot({ issue }: { readonly issue: IssueDetails }): ReactNode {
+ *  footer, under the same route and page providers as the issue page, given the issue from its
+ *  own read as the page gives it, so a change of the issue reaches them as it does there. */
+function AddressedFoot(): ReactNode {
   const { pathname, search } = useLocation();
   const route = parseIssuePath(pathname, search);
-  if (route === undefined) return null;
+  const issue = useQuery({ ...issueQuery(KEY), staleTime: Number.POSITIVE_INFINITY }).data;
+  if (route === undefined || issue === undefined) return null;
   return (
     <ProvidersSlot issue={issue} route={route}>
       <OutlineEndSlot issue={issue} route={route} />
@@ -286,6 +303,7 @@ function AddressedFoot({ issue }: { readonly issue: IssueDetails }): ReactNode {
 
 function renderFoot() {
   for (const read of stubReads()) stub(read);
+  stub(spyOn(api, "getIssue").mockResolvedValue(issueDetails()));
   stub(spyOn(api, "getMyState").mockResolvedValue({}));
   stub(spyOn(api, "getIssueEvents").mockResolvedValue([]));
   const client = new QueryClient({
@@ -294,12 +312,13 @@ function renderFoot() {
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
     },
   });
+  client.setQueryData(issueQuery(KEY).queryKey, issueDetails());
   return {
     client,
     ...renderAtBrowserEntry(
       presetPath(KEY, "conversation"),
       <AppProviders client={client}>
-        <AddressedFoot issue={issueDetails()} />
+        <AddressedFoot />
       </AppProviders>
     ),
   };
@@ -336,6 +355,17 @@ test("the footer follows Conversation, document and Threads addresses without lo
     page.follow(presetPath(KEY, "conversation"));
     expect(composerBox()).not.toHaveAttribute("hidden");
     expect(page.container.querySelector("[data-outline-end]")).not.toBeNull();
+
+    // The foot's contents skip an address change, and a change of the issue still reaches the
+    // box: a closed issue takes a comment and no question, so the box draws no kind to pick.
+    expect(kinds()).not.toEqual([]);
+    act(() => {
+      page.client.setQueryData(issueQuery(KEY).queryKey, {
+        ...issueDetails(),
+        closed_at: "2026-10-12T00:00:00Z",
+      });
+    });
+    expect(kinds()).toEqual([]);
   } finally {
     cleanup();
   }
@@ -2427,18 +2457,18 @@ test("the target line names an agent's state mark in the page's words, in each s
     ["unresponsive", [plannerAgent({ state: "unresponsive" })]],
     ["not-running", []],
   ] as const) {
-    act(() => page.client.setQueryData(["agents"], agents));
+    await listen(page.client, agents);
     named[state] = await markIn(state);
   }
-  (api.listAgents as unknown as Mock<typeof api.listAgents>).mockRejectedValue(
+  (api.listAgentStates as unknown as Mock<typeof api.listAgentStates>).mockRejectedValue(
     new ApiError(502, { code: "ENVOY_UNREACHABLE", error: "Envoy listener unreachable" })
   );
-  await act(() => page.client.refetchQueries({ queryKey: ["agents"] }));
+  await act(() => page.client.refetchQueries({ queryKey: ["agent-states"] }));
   named.unknown = await markIn("unknown");
   const { agent_running, agent_seen, agent_unresponsive_note } = CONTROL_LABELS;
   expect(named).toEqual({
     "not-running": CONTROL_LABELS.not_running,
-    running: `${agent_running}${agent_seen}${JUST_NOW}`,
+    running: agent_running,
     unknown: CONTROL_LABELS.unchecked,
     unresponsive: `${CONTROL_LABELS.unresponsive}${agent_seen}${JUST_NOW}${agent_unresponsive_note}`,
   });
@@ -3290,7 +3320,7 @@ test("every string the box draws, in each of its states, is a word or sentence o
   const { delivery } = COMPOSER_ANSWER_WORDS;
   page = renderPage();
   const advertises = (capabilities: string[]) =>
-    act(() => page.client.setQueryData(["agents"], [plannerAgent({ capabilities })]));
+    listen(page.client, [plannerAgent({ capabilities })]);
   await advertises(["aside"]);
   await user.click(writeField());
   await user.paste(`${PLANNER_SEED} status please`);
@@ -3320,12 +3350,7 @@ test("every string the box draws, in each of its states, is a word or sentence o
   // knows; and one of each, a cause of each kind.
   page = renderPage();
   const bothAdvertise = (planner: string[], builder: string[]) =>
-    act(() =>
-      page.client.setQueryData(
-        ["agents"],
-        [plannerAgent({ capabilities: planner }), builderAgent(builder)]
-      )
-    );
+    listen(page.client, [plannerAgent({ capabilities: planner }), builderAgent(builder)]);
   const both = `Planner${COMPOSER_ANSWER_WORDS.titles_joiner}Builder`;
   await bothAdvertise(["aside"], ["aside"]);
   await user.click(writeField());
@@ -3649,8 +3674,8 @@ async function offeredModeWarnings(): Promise<string[]> {
     const page = renderPage({}, messageOutline());
     act(() => {
       page.client.setQueryData(["issue-messages", KEY], [plannerThread()]);
-      page.client.setQueryData(["agents"], agents);
     });
+    await listen(page.client, agents);
     if (reply) {
       await page.press(user, "message-1", "r");
       await waitFor(() => expect(writeField()).toHaveFocus());

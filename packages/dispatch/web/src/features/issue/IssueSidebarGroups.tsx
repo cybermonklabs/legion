@@ -706,7 +706,7 @@ export function IssueSidebarGroups({
    *  read. */
   saving: boolean;
 }): ReactNode {
-  const agentText = useAgentText();
+  const agentText = useAgentText(issue.created_by);
   // Whether this surface draws tooltips: today's page does, and the new issue page does not -
   // no element of it, outside the application's shell, carries one (root R6). Inside
   // `NoTooltips` the page's own words and marks are there too (`usePageWords`).

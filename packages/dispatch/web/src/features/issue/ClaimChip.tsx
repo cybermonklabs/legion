@@ -167,10 +167,12 @@ export function ClaimChip({
   liveness?: ClaimHolderLiveness;
   wraps?: boolean;
 }): ReactNode {
-  const registry = useAgentRegistry(claim?.actor.kind === "session");
+  const registry = useAgentRegistry({
+    sessions: claim?.actor.kind === "session" ? [claim.actor.id] : [],
+  });
   const tooltips = useTooltips();
   const page = usePageWords();
-  const text = useAgentText();
+  const text = useAgentText(claim?.actor, inRow, author);
   // A host that draws the label itself (`inRow`) gets the claim as that row's value on either
   // issue page: the sidebar's own "Claimed by" row is today's page's too (`IssueSidebarGroups`),
   // where a pill inside it read "Claimed by" after the row's label and cut the holder at

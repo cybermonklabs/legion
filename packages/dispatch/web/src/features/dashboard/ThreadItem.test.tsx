@@ -1,9 +1,10 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: a box laid out under a still pointer takes its boundary events and no move, and user-event's hover sends a move with them, so it has no form for that
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { answerRegistry } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
 import type {
   AskWithTrees,
@@ -20,7 +21,7 @@ import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { DASHBOARD_WORDS } from "../issue-page/page-words";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
-import { AgentRegistryPoller, agentsQuery } from "../refs/agent-registry";
+import { AgentRegistryPoller } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
 import asksOpenBody from "./fixtures/asks-open.json";
@@ -86,11 +87,6 @@ function row(kind: MyReplyThreadRow["kind"], threadId: string): MyReplyThreadRow
  *  sent, which the box kept under the thread's send key. */
 function draw(thread: MyReplyRow, kept?: SentDraft) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  // The agents list as the shell's poll leaves it in the cache, read a while ago, and the shell's
-  // poller (`app.tsx`), which reads it again as soon as anything drawn asks for live agents: the
-  // names a thread draws come from the cache, and nothing on the item reads it again until the
-  // reader reaches the reply control (R8).
-  client.setQueryData(agentsQuery().queryKey, [], { updatedAt: 1 });
   if (kept !== undefined) {
     unsentDraftsOf(client).write(composerNameOf(replySendKey(thread.thread_id)), kept);
   }
@@ -212,9 +208,6 @@ test("a thread whose root its author deleted draws no reply box, only a kept dra
   }
 });
 
-// A reply the reader kept for a deleted root stands in the box's place, naming the root's author
-// from what the cache holds (`agentNames="cache"`): drawing it sends no agents read (R8), where
-// `AgentName`'s live form would read the cache's stale list again.
 test("a reply kept for a deleted root names its author from the cache and reads no agents", async () => {
   const author = {
     id: "dashboard-planner-titled",
@@ -227,8 +220,8 @@ test("a reply kept for a deleted root names its author from the cache and reads 
     deleted_by: author,
   } as CommentWithTrees;
   spies.push(spyOn(api, "getComment").mockResolvedValue({ comment: root, replies: [] }));
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
-  spies.push(listAgents);
+  const { listAgentStates, listAgents } = answerRegistry([]);
+  spies.push(listAgents, listAgentStates);
   const typed = "Raise it to five.";
   const view = draw(row("comment", "c-kept"), { body: typed, replacement: "" });
   try {
@@ -238,53 +231,36 @@ test("a reply kept for a deleted root names its author from the cache and reads 
     );
     expect(screen.getByRole("button", { name: "Discard my draft" })).toBeTruthy();
     expect(listAgents).not.toHaveBeenCalled();
+    expect(listAgentStates).not.toHaveBeenCalled();
   } finally {
     view.unmount();
   }
 });
 
-test("the reply control sends no agents read until the reader reaches it", async () => {
+test("the reply control sends no agents read while its draft names nobody, and reads the state of a party it names", async () => {
+  const user = userEvent.setup();
   const read: CommentRead = {
     comment: comment("c-reach", "Root words.", BEFORE, PLANNER),
     replies: [comment("c-reach-1", "A write to answer.", AFTER, PLANNER)],
   };
   spies.push(spyOn(api, "getComment").mockResolvedValue(read));
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
-  spies.push(listAgents);
+  const { listAgentStates, listAgents } = answerRegistry([]);
+  spies.push(listAgents, listAgentStates);
   const view = draw(row("comment", "c-reach"));
   try {
     const box = await screen.findByRole("textbox", { name: "Reply" });
-    expect(listAgents).not.toHaveBeenCalled();
     act(() => box.focus());
-    await waitFor(() => expect(listAgents).toHaveBeenCalledTimes(1));
-  } finally {
-    view.unmount();
-  }
-});
-
-test("a reply box drawn under a still pointer sends no agents read until the pointer moves", async () => {
-  const read: CommentRead = {
-    comment: comment("c-under", "Root words.", BEFORE, PLANNER),
-    replies: [comment("c-under-1", "A write to answer.", AFTER, PLANNER)],
-  };
-  spies.push(spyOn(api, "getComment").mockResolvedValue(read));
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
-  spies.push(listAgents);
-  const view = draw(row("comment", "c-under"));
-  try {
-    const box = await screen.findByRole("textbox", { name: "Reply" });
-    // A box laid out under a pointer that stays where it was takes the pointer's boundary events,
-    // which React draws as `onPointerEnter`, and no move: the reader has not reached for it.
-    await act(async () => {
-      fireEvent.pointerOver(box);
-      fireEvent.pointerEnter(box);
-    });
+    await act(async () => {});
     expect(listAgents).not.toHaveBeenCalled();
-    await act(async () => {
-      // Send pointermove alone after the boundary events; user-event hover would add another hover transition.
-      fireEvent.pointerMove(box);
-    });
-    await waitFor(() => expect(listAgents).toHaveBeenCalledTimes(1));
+    expect(listAgentStates).not.toHaveBeenCalled();
+    await user.click(box);
+    await user.paste(`[@Planner](dispatch://agent/${PLANNER.id}) `);
+    await waitFor(() =>
+      expect(listAgentStates.mock.calls.some(([sessions]) => sessions.includes(PLANNER.id))).toBe(
+        true
+      )
+    );
+    expect(listAgents).not.toHaveBeenCalled();
   } finally {
     view.unmount();
   }
