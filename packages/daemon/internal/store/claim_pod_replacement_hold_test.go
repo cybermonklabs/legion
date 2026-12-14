@@ -13,6 +13,7 @@ import (
 )
 
 func TestPodReplacementPreparationsAreNarrowlyOwnedAndProcessFenced(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := t.Context()
 	c := tmuxClaim("legion-legion-legion-209-implementer")
@@ -85,6 +86,7 @@ func TestPodReplacementPreparationsAreNarrowlyOwnedAndProcessFenced(t *testing.T
 const claimPodReplacementHoldVersion = 20261213172834
 
 func TestPodReplacementPreparationUpgradeAndWayBackRequireResolution(t *testing.T) {
+	t.Parallel()
 	st := emptyStore(t)
 	migrateThrough(t, st, claimPodReplacementHoldVersion-1)
 	execAll(t, st, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,

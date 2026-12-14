@@ -13,6 +13,7 @@ import (
 )
 
 func TestPodReplacementPreparationSurvivesDeletionOfItsNoticeRecord(t *testing.T) {
+	t.Parallel()
 	worker := claim.RoleImplementer
 	rig := newPodUpdateRig(t, readyWorker(worker))
 	rig.drifts(podUpdateDrift)
@@ -77,6 +78,7 @@ func (s *preparationAckStore) ReleasePodReplacement(ctx context.Context, token c
 }
 
 func TestPodReplacementPartialPreparationReleasesTheAttemptWithAnUnknownAcknowledgement(t *testing.T) {
+	t.Parallel()
 	for _, committed := range []bool{false, true} {
 		name := "not committed"
 		if committed {
@@ -112,6 +114,7 @@ func TestPodReplacementPartialPreparationReleasesTheAttemptWithAnUnknownAcknowle
 }
 
 func TestPodReplacementReleaseAcknowledgementPrecedesRetirementAndCanBeRecovered(t *testing.T) {
+	t.Parallel()
 	for _, committed := range []bool{false, true} {
 		name := "not committed"
 		if committed {
