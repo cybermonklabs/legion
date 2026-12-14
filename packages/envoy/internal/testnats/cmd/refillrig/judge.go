@@ -211,19 +211,40 @@ func (v verdict) setInvalid(reason string) verdict {
 	return v
 }
 
-func (v *verdict) print() {
+// line is the verdict as the judge prints it. A FAIL also names an invalid reason found beside its
+// problems, so a negative control's expected FAIL never hides that its run missed its window.
+func (v verdict) line() string {
 	switch {
 	case len(v.problems) > 0:
 		more := ""
 		if len(v.problems) > 1 {
 			more = fmt.Sprintf(" (and %d more: %s)", len(v.problems)-1, strings.Join(v.problems[1:min(len(v.problems), 4)], "; "))
 		}
-		fmt.Printf("FAIL %s%s\n", v.problems[0], more)
+		invalid := ""
+		if v.invalid != "" {
+			invalid = "; also INVALID: " + v.invalid
+		}
+		return fmt.Sprintf("FAIL %s%s%s", v.problems[0], more, invalid)
 	case v.invalid != "":
-		fmt.Printf("INVALID %s\n", v.invalid)
+		return "INVALID " + v.invalid
 	default:
-		fmt.Printf("PASS %s\n", strings.Join(v.notes, "; "))
+		return "PASS " + strings.Join(v.notes, "; ")
 	}
+}
+
+// asControl is v as a negative control's verdict: the control's FAIL counts only in a run that
+// observed its window, so an invalid reason replaces the FAIL and names what it discards.
+func (v verdict) asControl() verdict {
+	if v.invalid == "" || len(v.problems) == 0 {
+		return v
+	}
+	v.invalid += "; the control's FAIL does not count: " + v.problems[0]
+	v.problems = nil
+	return v
+}
+
+func (v *verdict) print() {
+	fmt.Println(v.line())
 }
 
 func ms(d int64) string { return fmt.Sprintf("%dms", d/int64(time.Millisecond)) }

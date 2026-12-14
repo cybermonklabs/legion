@@ -80,7 +80,22 @@ func BeginSetup(w *Watcher) (end func()) {
 	w.mu.Lock()
 	w.watching++
 	w.mu.Unlock()
-	return w.watchDone
+	return func() { w.watchDone(false, 0, 0, nil) }
+}
+
+// Reading reports whether w has an installed read under way: its scan has not yet ended in a
+// completion or in the read's end.
+func Reading(w *Watcher) bool {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return w.reading
+}
+
+// RereadTimer is the re-read wait w has armed (rereadTimer), nil when none is.
+func RereadTimer(w *Watcher) Timer {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return w.rereadTimer
 }
 
 // Through is the revision w's copy is complete through, with the revision space it belongs to,

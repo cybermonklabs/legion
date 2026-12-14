@@ -207,7 +207,8 @@ func (w *Watcher) invalidateLocked() {
 // the next install begins a new revision space (resetPending), and stops the copy following. With
 // schedule it also arms the one whole read that repairs the copy, unless a re-read is already due,
 // which that read joins; a watch's own setup, which goes on to create a whole read through its own
-// connection, schedules none.
+// connection, schedules none, and a watch that then installs nothing hands the repair off as it
+// returns (watchDone).
 func (w *Watcher) rollBackLocked(schedule bool) {
 	w.invalidateLocked()
 	w.resetPending = true

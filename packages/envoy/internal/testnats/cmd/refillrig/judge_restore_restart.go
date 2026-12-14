@@ -10,10 +10,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-func judgeRestoreRestart(args []string) (verdict, error) {
+func judgeRestoreRestart(args []string) (v verdict, err error) {
 	flags := flag.NewFlagSet("judge restore-restart", flag.ContinueOnError)
 	dir := flags.String("dir", "", "scenario evidence directory")
-	var v verdict
+	control := false
+	defer func() {
+		if control {
+			v = v.asControl()
+		}
+	}()
 	if err := flags.Parse(args); err != nil {
 		return v, err
 	}
@@ -25,7 +30,7 @@ func judgeRestoreRestart(args []string) (verdict, error) {
 	if err := readJSON(filepath.Join(*dir, "trial.json"), &trial); err != nil {
 		return v, err
 	}
-	control := trial.Control == "keep-old-process"
+	control = trial.Control == "keep-old-process"
 	if trial.Control != "" && !control {
 		return v.setInvalid("unknown restore control"), nil
 	}

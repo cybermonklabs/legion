@@ -38,6 +38,7 @@ go_test(
         "create_request_wait_test.go",
         "end_test.go",
         "export_test.go",
+        "install_family_test.go",
         "install_races_test.go",
         "keys_test.go",
         "kvwatch_test.go",

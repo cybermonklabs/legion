@@ -133,10 +133,9 @@ func writeRestoreJudgeEvidence(t *testing.T, control bool) string {
 func TestJudgeRestoreRestartKeepsFailuresBeforeInvalidEvidence(t *testing.T) {
 	for _, row := range []struct {
 		name, invalid string
-		control       bool
 		mutate        func(*testing.T, string)
 	}{
-		{"later expired observation", "expired before final", false, func(t *testing.T, dir string) {
+		{"later expired observation", "expired before final", func(t *testing.T, dir string) {
 			var frame surfaceFrame
 			if err := readJSON(filepath.Join(dir, "new-b-after.jsonl"), &frame); err != nil {
 				t.Fatal(err)
@@ -144,10 +143,10 @@ func TestJudgeRestoreRestartKeepsFailuresBeforeInvalidEvidence(t *testing.T) {
 			frame.Sessions.End += int64(24 * time.Hour)
 			writeJudgeJSON(t, dir, "new-b-after.jsonl", frame)
 		}},
-		{"later missing warm-up", "no first post-restore warm-up", false, func(t *testing.T, dir string) {
+		{"later missing warm-up", "no first post-restore warm-up", func(t *testing.T, dir string) {
 			writeJudgeLog(t, dir, "new-b.log", nil)
 		}},
-		{"later premature HTTP observation", "preceded first warm-up", false, func(t *testing.T, dir string) {
+		{"later premature HTTP observation", "preceded first warm-up", func(t *testing.T, dir string) {
 			var frame surfaceFrame
 			if err := readJSON(filepath.Join(dir, "new-b-after.jsonl"), &frame); err != nil {
 				t.Fatal(err)
@@ -155,30 +154,20 @@ func TestJudgeRestoreRestartKeepsFailuresBeforeInvalidEvidence(t *testing.T) {
 			frame.Sessions.Start -= int64(2 * time.Second)
 			writeJudgeJSON(t, dir, "new-b-after.jsonl", frame)
 		}},
-		{"later unreadable observation", "new-b-after.jsonl", false, func(t *testing.T, dir string) {
+		{"later unreadable observation", "new-b-after.jsonl", func(t *testing.T, dir string) {
 			if err := os.Remove(filepath.Join(dir, "new-b-after.jsonl")); err != nil {
 				t.Fatal(err)
 			}
 		}},
-		{"control fresh listener has wrong state", "fresh listener failed", true, func(t *testing.T, dir string) {
-			var frame surfaceFrame
-			if err := readJSON(filepath.Join(dir, "new-b-after.jsonl"), &frame); err != nil {
-				t.Fatal(err)
-			}
-			frame.Interests.Rows++
-			writeJudgeJSON(t, dir, "new-b-after.jsonl", frame)
-		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			dir := writeRestoreJudgeEvidence(t, row.control)
-			if !row.control {
-				var frame surfaceFrame
-				if err := readJSON(filepath.Join(dir, "new-a-after.jsonl"), &frame); err != nil {
-					t.Fatal(err)
-				}
-				frame.Sessions.Sets["restored"] = "2:2"
-				writeJudgeJSON(t, dir, "new-a-after.jsonl", frame)
+			dir := writeRestoreJudgeEvidence(t, false)
+			var frame surfaceFrame
+			if err := readJSON(filepath.Join(dir, "new-a-after.jsonl"), &frame); err != nil {
+				t.Fatal(err)
 			}
+			frame.Sessions.Sets["restored"] = "2:2"
+			writeJudgeJSON(t, dir, "new-a-after.jsonl", frame)
 			row.mutate(t, dir)
 			v, err := judgeRestoreRestart([]string{"-dir", dir})
 			if err != nil {
@@ -187,14 +176,35 @@ func TestJudgeRestoreRestartKeepsFailuresBeforeInvalidEvidence(t *testing.T) {
 			if len(v.problems) == 0 || !strings.Contains(v.invalid, row.invalid) {
 				t.Fatalf("problems=%v invalid=%q, want the first listener's FAIL preserved with later invalid %q", v.problems, v.invalid, row.invalid)
 			}
-			want := "new-a restored-state HTTP assertion"
-			if row.control {
-				want = "kept old process serves stale"
+			if !strings.Contains(v.problems[0], "new-a restored-state HTTP assertion") {
+				t.Fatalf("problems=%v, want the first listener's failure first", v.problems)
 			}
-			if !strings.Contains(v.problems[0], want) {
-				t.Fatalf("problems=%v, want first listener failure %q", v.problems, want)
+			if line := v.line(); !strings.HasPrefix(line, "FAIL ") || !strings.Contains(line, row.invalid) {
+				t.Fatalf("printed %q, want the FAIL to name the invalid evidence %q", line, row.invalid)
 			}
 		})
+	}
+}
+
+// A negative control proves something only in a run that observed its window: the kept process's
+// FAIL does not count once the control's fresh listener misses its own assertion.
+func TestJudgeRestoreRestartControlIsInvalidWhenItsFreshListenerFails(t *testing.T) {
+	dir := writeRestoreJudgeEvidence(t, true)
+	var frame surfaceFrame
+	if err := readJSON(filepath.Join(dir, "new-b-after.jsonl"), &frame); err != nil {
+		t.Fatal(err)
+	}
+	frame.Interests.Rows++
+	writeJudgeJSON(t, dir, "new-b-after.jsonl", frame)
+	v, err := judgeRestoreRestart([]string{"-dir", dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v.problems) != 0 || !strings.Contains(v.invalid, "fresh listener failed") || !strings.Contains(v.invalid, "kept old process serves stale") {
+		t.Fatalf("problems=%v invalid=%q, want INVALID naming the fresh listener's failure and the discarded FAIL", v.problems, v.invalid)
+	}
+	if line := v.line(); !strings.HasPrefix(line, "INVALID ") {
+		t.Fatalf("printed %q, want INVALID", line)
 	}
 }
 

@@ -146,6 +146,9 @@ Each observer that finds the proof no longer holds invalidates it (`invalidateLo
 A stream found back at a lower last sequence under the same identity is a rollback (`rollBackLocked`): the proof is invalidated, the next install begins a new revision space, and one whole read is due.
 No rewatch resumes after that invalidation until a certified full read of the new revision space completes.
 Any other invalidation, such as a failed continuity check, a failed setup or an expired resumed read, keeps what the stream is known to hold, so a stream found lower afterwards is still a rollback.
+Each such transition leaves the copy with an owner of the read that repairs it: a setup in flight, an installed read that can still complete, an armed re-read that has not fired, a Rewatch whose caller was handed its error and runs it again, or, after a disconnect the bus reported, the reconnect hook's Rewatch until a Rewatch that began after the report returns nil.
+A setup that cannot install hands the repair on: a resumed setup whose proof no longer holds reads in full through its own connection, and the last watch to leave, with nil or with an error no caller runs again, arms a re-read while none of those owners holds the repair (`watchDone`), through the handle of the latest Rewatch begun since the last install.
+A re-read that installs nothing clears its fired wait, so the next transition that needs a read arms one, and `NeedsRead` no longer counts that wait as a read due.
 
 A resumed read has a fixed deadline, the historical proof time plus the resume age
 (`armDeadlineLocked`), bounding setup, B0/B1, placement retries, consumer creation and replay.

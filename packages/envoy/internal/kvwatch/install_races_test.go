@@ -2,10 +2,13 @@ package kvwatch_test
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -249,4 +252,292 @@ func TestAFullSetupPredatingRollbackRetriesBeforeBeginRead(t *testing.T) {
 		t.Fatalf("creates %+v, want only the discarded full candidate and one fresh full replacement", got)
 	}
 	eventually(t, "only the fresh rollback consumer to remain", func() bool { return len(testConsumers(t, testwait.Context(t), r.kv)) == 1 })
+}
+
+// A re-read whose setup predates a rollback sets up again with a fresh read of the stream, and that
+// retry still reads for the generation the re-read was armed for: once a Rewatch has installed the
+// rollback's new revision space and a second rollback has made the retry read the stream again at
+// that newer generation, the retry installs nothing, and the second rollback's own re-read is the
+// one read that follows.
+func TestARereadsRetryInstallsOnlyForItsOwnGeneration(t *testing.T) {
+	r := newResumeRig(t, []string{"a"}, nil)
+	t.Cleanup(func() {
+		r.w.Stop()
+		r.w.End(testwait.Context(t))
+	})
+	epoch, base, mark := r.w.Epoch(), len(r.cache.reads()), r.timers.count()
+	observe := func(what string) {
+		t.Helper()
+		state, err := r.handle.ReadStreamState(testwait.Context(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		state.LastSeq--
+		if !r.w.ObserveRollback(r.w.ReadPoint(), state) {
+			t.Fatalf("%s took no rollback", what)
+		}
+	}
+	a := newFamilyHandle(r.handle)
+	created, retried := newFamilyHold(t), newFamilyHold(t)
+	// Its reads of the stream are its setup's, its bracket's after the create, and its retry's.
+	a.createHold, a.holdAnswer = created, map[int]*familyHold{3: retried}
+	generation := kvwatch.Generation(r.w)
+	done := make(chan error, 1)
+	go func() { done <- kvwatch.RereadOn(r.w, a.handle(), generation) }()
+	wait(t, created.entered, "the re-read to be held at its create")
+	observe("the first rollback")
+	created.free()
+	wait(t, retried.entered, "the re-read's retried setup read to be held")
+	if err := kvwatch.WatchOn(r.w, r.handle); err != nil {
+		t.Fatalf("the Rewatch: %v", err)
+	}
+	eventually(t, "the Rewatch's read of the new revision space to complete", r.w.Following)
+	observe("the second rollback")
+	retried.free()
+	if err := testwait.Receive(t, "the re-read to return", done); err != nil {
+		t.Fatal(err)
+	}
+	last := r.w.StreamReads()
+	fired := map[*pendingWait]bool{}
+	testwait.Until(t, "the second rollback's re-read to repair the copy", func() (string, bool) {
+		if r.w.Following() {
+			return "following", true
+		}
+		for _, armed := range r.timers.since(mark) {
+			if !fired[armed] && !armed.stopped.Load() && armed.delay == rereadNow {
+				fired[armed] = true
+				armed.fire()
+			}
+		}
+		return fmt.Sprintf("reads %+v", r.cache.reads()[base:]), false
+	})
+	reads := r.cache.reads()[base:]
+	if len(reads) != 2 || reads[1].StreamRead <= last || r.w.Epoch() != epoch+2 {
+		t.Fatalf("reads %+v with epoch %d: want the Rewatch's and then the second rollback's re-read, at epoch %d, and none of the retry's (stream reads through %d)",
+			reads, r.w.Epoch(), epoch+2, last)
+	}
+}
+
+// A whole read whose setup predates an anchor expiry, which invalidates the resume proof and takes
+// no rollback, still installs with its one create: only a pending rollback makes a stale stream read
+// the reference of a new revision space, so the read is not set up again. Its read began in the
+// proof generation the expiry ended and cannot complete, so an armed re-read repairs the copy.
+func TestAWholeReadOverAnExpiredProofInstallsWithoutASecondSetup(t *testing.T) {
+	r := newResumeRig(t, []string{"a"}, nil)
+	t.Cleanup(func() {
+		r.w.Stop()
+		r.w.End(testwait.Context(t))
+	})
+	if _, _, resumable := kvwatch.Through(r.w); !resumable {
+		t.Fatal("the first read left no resume proof")
+	}
+	r.put(t, "b", "b")
+	r.holds(t, "b", "b")
+	epoch := r.w.Epoch()
+	a := newFamilyHandle(r.handle)
+	created := newFamilyHold(t)
+	a.createHold = created
+	creates := testnats.FollowConsumerCreates(t, r.admin, testStream)
+	done := make(chan error, 1)
+	go func() { done <- kvwatch.RereadOn(r.w, a.handle(), kvwatch.Generation(r.w)) }()
+	wait(t, created.entered, "the whole read to be held at its create")
+	proof, mark := r.w.ReadPoint().ProofGeneration, r.timers.count()
+	r.now.advance(101 * time.Second)
+	r.mono.advance(101 * time.Second)
+	kvwatch.Confirm(r.w)
+	if point := r.w.ReadPoint(); point.ProofGeneration == proof || r.w.Epoch() != epoch {
+		t.Fatalf("the anchor expiry left the point %+v at epoch %d: want the proof invalidated and no rollback (epoch %d)", point, r.w.Epoch(), epoch)
+	}
+	created.free()
+	if err := testwait.Receive(t, "the whole read to return", done); err != nil {
+		t.Fatal(err)
+	}
+	r.requireWholeRead(t, "the whole read over the expired proof", creates, "")
+	if armed, _ := kvwatch.RereadTimer(r.w).(*pendingWait); r.w.Following() || armed == nil {
+		t.Fatalf("following %v, re-read armed %v: want an armed re-read to own the repair of a read that cannot complete", r.w.Following(), armed != nil)
+	}
+	for _, wait := range r.timers.since(mark) {
+		if !wait.stopped.Load() && wait.delay == rereadNow {
+			wait.fire()
+		}
+	}
+	eventually(t, "the re-read to repair the copy", r.w.Following)
+	if r.w.Epoch() != epoch {
+		t.Fatalf("epoch %d, want %d: no rollback was taken", r.w.Epoch(), epoch)
+	}
+	r.put(t, "later", "live")
+	r.holds(t, "later", "live")
+}
+
+// A timer's re-read that takes a rollback on a newer generation's point and then fails hands the
+// repair off: reread arms nothing again for a generation that moved, so the last setup to leave
+// arms the one re-read that repairs the copy.
+func TestAFailedRereadHandsOffTheRollbackItTookOnANewerGeneration(t *testing.T) {
+	r := newResumeRig(t, []string{"a"}, nil)
+	t.Cleanup(func() {
+		r.w.Stop()
+		r.w.End(testwait.Context(t))
+	})
+	a := newFamilyHandle(r.handle)
+	created := newFamilyHold(t)
+	// Its reads of the stream are its setup's, its bracket's after the create, which is answered
+	// lower, and the setup read of the whole read it goes on to, which fails.
+	a.createHold, a.lowerAfter, a.failReads = created, true, map[int]bool{3: true}
+	kvwatch.SetProbeHandle(r.w, a.handle())
+	mark := r.timers.count()
+	if !r.w.ReadAgain(r.w.ReadPoint(), "the test's re-read") {
+		t.Fatal("ReadAgain armed no re-read")
+	}
+	armed := r.timers.since(mark)
+	reread := armed[len(armed)-1]
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		reread.fire()
+	}()
+	wait(t, created.entered, "the re-read to be held at its create")
+	if err := kvwatch.WatchOn(r.w, r.handle); err != nil {
+		t.Fatalf("the Rewatch: %v", err)
+	}
+	eventually(t, "the Rewatch's read to complete", r.w.Following)
+	epoch, handOff := r.w.Epoch(), r.timers.count()
+	created.free()
+	wait(t, done, "the re-read to return")
+	if lowered, failed := a.firedFaults(); lowered != 1 || failed != 1 {
+		t.Fatalf("the re-read's bracket was answered lower %d times and its later read failed %d times, want once each", lowered, failed)
+	}
+	var due []*pendingWait
+	for _, wait := range r.timers.since(handOff) {
+		if !wait.stopped.Load() && wait.delay == rereadNow {
+			due = append(due, wait)
+		}
+	}
+	if r.w.Following() || r.w.NeedsRead() || len(due) != 1 {
+		t.Fatalf("following %v, needs read %v, %d re-reads armed: want the rollback's repair handed to one armed re-read", r.w.Following(), r.w.NeedsRead(), len(due))
+	}
+	due[0].fire()
+	eventually(t, "the handed-off re-read to repair the copy", r.w.Following)
+	if r.w.Epoch() != epoch+1 {
+		t.Fatalf("epoch %d, want %d: one revision space for the rollback", r.w.Epoch(), epoch+1)
+	}
+	r.put(t, "later", "live")
+	r.holds(t, "later", "live")
+}
+
+// A Rewatch after a reported disconnect that leaves nothing installed hands its repair to a re-read
+// through the handle it began on, never through the handle of the connection the disconnect ended,
+// which here is closed for good.
+func TestAHandOffAfterARewatchReadsThroughTheRewatchsConnection(t *testing.T) {
+	r := newResumeRig(t, []string{"a"}, nil)
+	t.Cleanup(func() {
+		r.w.Stop()
+		r.w.End(testwait.Context(t))
+	})
+	old := newFamilyHandle(r.handle)
+	old.closed = true
+	kvwatch.SetProbeHandle(r.w, old.handle())
+	r.w.Disconnected()
+	b := newFamilyHandle(r.handle)
+	held := newFamilyHold(t)
+	b.bracket, b.lowerAfter = held, true
+	mark := r.timers.count()
+	done := make(chan error, 1)
+	go func() { done <- kvwatch.WatchOn(r.w, b.handle()) }()
+	wait(t, held.entered, "the Rewatch to be held at its post-create bracket read")
+	// The resumed setup's deadline passes while it certifies, after its own bracket took the
+	// rollback, so it installs nothing and returns nil.
+	r.now.advance(resumeAge + time.Second)
+	r.mono.advance(resumeAge + time.Second)
+	held.free()
+	if err := testwait.Receive(t, "the Rewatch to return", done); err != nil {
+		t.Fatal(err)
+	}
+	if lowered, _ := b.firedFaults(); lowered != 1 {
+		t.Fatalf("the Rewatch's bracket was answered lower %d times, want once", lowered)
+	}
+	if r.w.Following() || kvwatch.RereadTimer(r.w) == nil {
+		t.Fatalf("following %v, re-read armed %v: want the repair handed to an armed re-read", r.w.Following(), kvwatch.RereadTimer(r.w) != nil)
+	}
+	epoch := r.w.Epoch()
+	for _, wait := range r.timers.since(mark) {
+		if !wait.stopped.Load() && wait.delay == rereadNow {
+			wait.fire()
+		}
+	}
+	eventually(t, "the handed-off re-read to repair the copy", r.w.Following)
+	if err := r.w.Err(); err != nil {
+		t.Fatalf("the hand-off recorded %v", err)
+	}
+	old.mu.Lock()
+	reads := old.reads
+	old.mu.Unlock()
+	if reads != 0 || r.w.Epoch() != epoch+1 {
+		t.Fatalf("%d stream reads through the closed handle and epoch %d: want none, and epoch %d", reads, r.w.Epoch(), epoch+1)
+	}
+	r.put(t, "later", "live")
+	r.holds(t, "later", "live")
+}
+
+// A read that finds a reconnect itself (lifeEnded) after the reconnect hook's Rewatch began counts
+// one more disconnect than the bus reported, and that count refuses the hook's Rewatch. The hook's
+// Rewatch has begun, so the reconnect owes no other read: as the last setup to leave it hands the
+// repair to an armed re-read. The re-read here is sent its stream read only once the connection is
+// back, while the connection life it read is the one the reconnect ended, so its scan ends at the
+// reconnect.
+func TestAHandOffFollowsADisconnectAReadFoundAfterTheHooksRewatchBegan(t *testing.T) {
+	server, uri := testnats.Start(t)
+	proxy := testnats.StartProxy(t, uri)
+	r := startResumeRigOn(t, server, uri, proxy.URL(), []string{"a"}, []kvwatch.Option{kvwatch.WithResumeAge(resumeAge)})
+	t.Cleanup(func() {
+		r.w.Stop()
+		r.w.End(testwait.Context(t))
+	})
+	eventually(t, "the first read's completion", r.w.Following)
+	before := r.watched.Stats().Reconnects
+	proxy.Cut()
+	// The bus's report of the cut, which the listener's disconnect hook makes.
+	r.w.Disconnected()
+	reread := newFamilyHandle(r.handle)
+	sent := newFamilyHold(t)
+	reread.holdSend = map[int]*familyHold{1: sent}
+	rereadDone := make(chan error, 1)
+	go func() { rereadDone <- kvwatch.RereadOn(r.w, reread.handle(), kvwatch.Generation(r.w)) }()
+	wait(t, sent.entered, "the re-read to read its connection's life and be held before its setup read")
+	proxy.Restore()
+	awaitReconnected(t, []*natsgo.Conn{r.watched}, []uint64{before})
+	hook := newFamilyHandle(r.handle)
+	answered := newFamilyHold(t)
+	hook.holdAnswer = map[int]*familyHold{1: answered}
+	hookDone := make(chan error, 1)
+	go func() { hookDone <- kvwatch.WatchOn(r.w, hook.handle()) }()
+	wait(t, answered.entered, "the hook's Rewatch to be held at its setup read's answer")
+	sent.free()
+	if err := testwait.Receive(t, "the re-read to return", rereadDone); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the re-read's scan to end at the reconnect it found", func() bool { return !kvwatch.Reading(r.w) })
+	if r.w.Following() {
+		t.Fatal("the re-read whose connection life the reconnect ended completed its read")
+	}
+	mark := r.timers.count()
+	answered.free()
+	if err := testwait.Receive(t, "the hook's Rewatch to return", hookDone); err != nil {
+		t.Fatal(err)
+	}
+	var due []*pendingWait
+	for _, wait := range r.timers.since(mark) {
+		if !wait.stopped.Load() && wait.delay == rereadNow {
+			due = append(due, wait)
+		}
+	}
+	if r.w.Following() || r.w.NeedsRead() || len(due) != 1 {
+		t.Fatalf("following %v, needs read %v, %d re-reads armed: want the hook's refused Rewatch to hand the repair to one armed re-read", r.w.Following(), r.w.NeedsRead(), len(due))
+	}
+	due[0].fire()
+	eventually(t, "the handed-off re-read to repair the copy", r.w.Following)
+	if err := r.w.Err(); err != nil {
+		t.Fatalf("the hand-off recorded %v", err)
+	}
+	r.put(t, "later", "live")
+	r.holds(t, "later", "live")
 }

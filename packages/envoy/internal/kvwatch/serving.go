@@ -264,6 +264,7 @@ func (w *Watcher) Disconnected() {
 	if w.stopped {
 		return
 	}
+	w.reported++
 	w.disconnectedLocked()
 }
 

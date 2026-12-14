@@ -229,14 +229,29 @@ func (w *Watcher) logUnfinished(message string, cause error) {
 	w.logger().Log(context.Background(), level, message, slog.String("bucket", w.bucket), slog.String("error", bus.Reconnecting(cause).Error()))
 }
 
-// watchDone counts a watch out (watching), and wakes End once none is left. The last setup to exit,
-// installed, discarded or failed, has the cache forget the fences that setup held back
-// (cleanupFences): with no setup left, no read can still install that the copy's gap evidence or a
-// held fence was kept for.
-func (w *Watcher) watchDone() {
+// watchDone counts a watch out (watching), and wakes End once none is left. move, expect and
+// reported are the watch's own (watch): a Rewatch that returned nil covers the disconnects the bus
+// reported before it began (rewatched), while one that failed leaves its caller to run the hook
+// again. The last setup to exit, installed, discarded or failed, has the cache forget the fences
+// that setup held back (cleanupFences): with no setup left, no read can still install that the
+// copy's gap evidence or a held fence was kept for. It also hands off a repair no one owns: a last
+// setup that leaves while the copy needs a read that none of its owners will make (unownedLocked)
+// arms one re-read of the current generation, through the handle of the latest Rewatch begun since
+// the last install (rewatchKV) when there is one. A setup whose error goes back to a caller that
+// runs it again (rerunsLocked) leaves the repair to that caller.
+func (w *Watcher) watchDone(move bool, expect, reported uint64, err error) {
 	w.mu.Lock()
 	w.watching--
 	last := w.watching == 0
+	if move && err == nil {
+		w.rewatched = max(w.rewatched, reported)
+	}
+	if last && (err == nil || !w.rerunsLocked(move, expect)) && w.unownedLocked() {
+		if w.rewatchKV != nil {
+			w.kv = *w.rewatchKV
+		}
+		w.armReread(w.generation, 0, unownedCause)
+	}
 	if last && w.idle != nil {
 		close(w.idle)
 		w.idle = nil
@@ -246,6 +261,31 @@ func (w *Watcher) watchDone() {
 	if cleanup {
 		w.cleanupFences()
 	}
+}
+
+// rerunsLocked reports, under mu, whether the caller of a watch that failed runs it again: a
+// Rewatch's does (the bus's recovery after a reconnect hook, the self-health rebuild's next pass,
+// the CI verify watch's repair), a re-read's does while its generation is still current (reread
+// arms itself again), and Start's records the error for a Rewatch to repair while no watcher is
+// current. A re-read whose generation moved arms nothing, and Start only logs once a Rewatch
+// installed a watcher.
+func (w *Watcher) rerunsLocked(move bool, expect uint64) bool {
+	return move || (expect != 0 && expect == w.generation) || (expect == 0 && w.watcher == nil)
+}
+
+// unownedLocked reports, under mu, whether the copy needs a read that none of its owners holds:
+// the watcher runs and has no terminal error, which a Rewatch repairs (Err); the copy does not
+// follow its bucket; no installed read is under way that can still complete (completes); no
+// re-read is armed that has not fired; and every disconnect the bus reported is covered by a
+// Rewatch that began after it and returned nil, since the reconnect hook's Rewatch owns the
+// replacement of a reported disconnect until then. A disconnect only a read found (lifeEnded) is
+// not counted: the hook's Rewatch for that reconnect may have begun before it. Its caller holds no
+// setup in flight beside its own.
+func (w *Watcher) unownedLocked() bool {
+	return !w.stopped && w.err == nil && !w.following &&
+		!(w.reading && w.completes(w.generation)) &&
+		(w.rereadTimer == nil || w.rereadFired) &&
+		w.reported <= w.rewatched
 }
 
 // cleanupFences hands the cache its fence cleanup (Cache.CleanupFences) outside mu and under

@@ -36,6 +36,9 @@ const (
 	// missedChangeCause is the read a copy behind its bucket past its missed-change bound arms
 	// (WithMissedChangeRead, missedChangePassed).
 	missedChangeCause = "a missed change"
+	// unownedCause is the read the last setup to exit arms when the copy needs a read that none of
+	// its owners will make (watchDone, unownedLocked).
+	unownedCause = "a repair no setup or read owned"
 )
 
 // unrepairedDelay is how long a stop nobody asked for waits for a repair before it is reported as
@@ -78,7 +81,10 @@ func (w *Watcher) armReread(generation uint64, delay time.Duration, cause string
 			w.retire()
 		}
 	}
-	w.rereadTimer = w.after(delay, func() { w.reread(generation, cause) })
+	w.rereadArms++
+	arm := w.rereadArms
+	w.rereadFired = false
+	w.rereadTimer = w.after(delay, func() { w.reread(generation, cause, arm) })
 }
 
 // BackoffScanIdleTimeout is the scan idle timeout of a watcher with a re-read backoff, which
@@ -134,9 +140,12 @@ func (w *Watcher) retire() {
 
 // reread reads the bucket whole again for generation, whose read timed out, could not be confirmed,
 // was found to be of a bucket since recreated or of a stream that went back, missed its resume
-// deadline or was invalidated, a caller asked for (ReadAgain) or a missed change is due
-// (missedChangePassed): never a resumed read, since each of those says the copy needs a whole one.
-// It reads only while generation is still current and
+// deadline or was invalidated, a caller asked for (ReadAgain), a missed change is due
+// (missedChangePassed) or no other owner would repair (watchDone): never a resumed read, since each
+// of those says the copy needs a whole one. arm is the arm of rereadTimer it fires for: once it
+// fires, that timer is no pending owner of a repair (unownedLocked), and a watch that returns nil
+// without installing clears it, so the next transition that needs a read arms one and NeedsRead
+// reads the copy as unrepaired. It reads only while generation is still current and
 // the watcher not stopped, since whatever moved the generation began a read of its own, and through
 // watch's expect, so a Rewatch that installs first wins. A re-read whose setup fails (the stream
 // read or the watcher's create; a recreated bucket deleted again, say) logs a WARN naming cause and
@@ -150,16 +159,24 @@ func (w *Watcher) retire() {
 // (Err), as the bus's replacement of a closed connection and a listing on the writer's connection
 // do. A watcher with a re-read backoff keeps no subscription while a re-read waits whose end would
 // tell it of such a close (retire); NeedsRead says it needs a read once its connection is closed.
-func (w *Watcher) reread(generation uint64, cause string) {
-	w.mu.RLock()
+func (w *Watcher) reread(generation uint64, cause string, arm uint64) {
+	w.mu.Lock()
 	due := generation == w.generation && !w.stopped
 	kv := w.kv
-	w.mu.RUnlock()
+	if arm == w.rereadArms && w.rereadTimer != nil {
+		w.rereadFired = true
+	}
+	w.mu.Unlock()
 	if !due {
 		return
 	}
 	err := w.watch(context.Background(), kv, generation, false)
 	if err == nil {
+		w.mu.Lock()
+		if arm == w.rereadArms {
+			w.clearRereadArm()
+		}
+		w.mu.Unlock()
 		return
 	}
 	if connectionClosed(kv, err) {
@@ -207,6 +224,7 @@ func (w *Watcher) clearRereadArm() {
 	}
 	w.rereadTimer.Stop()
 	w.rereadTimer = nil
+	w.rereadFired = false
 }
 
 // reportUnrepaired logs the one ERROR for the stop nobody asked for that the watcher of generation

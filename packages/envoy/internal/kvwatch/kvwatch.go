@@ -247,8 +247,20 @@ type Watcher struct {
 	// re-read failed to start. It is the marker that such a read is due, so a probe that finds the
 	// same recreate again starts no second one. The two places the
 	// generation moves (watch, Stop) clear it, and its callback carries the generation it was armed
-	// for, so one still running after that reads nothing.
+	// for, so one still running after that reads nothing. rereadArms counts its arms, and
+	// rereadFired says the current one has fired: its re-read runs, so it owns no repair past its
+	// own watch (unownedLocked), and a watch of it that installs nothing clears it (reread).
 	rereadTimer Timer
+	rereadArms  uint64
+	rereadFired bool
+	// reported counts the disconnects the bus reported (Disconnected), and rewatched is the count
+	// the latest Rewatch that returned nil began under: a reported disconnect past it is the
+	// reconnect hook's to repair, so no setup hands its repair to a re-read meanwhile
+	// (unownedLocked). rewatchKV is the handle of the latest Rewatch begun since the last install,
+	// which such a hand-off reads through rather than the handle the disconnect may have closed.
+	reported  uint64
+	rewatched uint64
+	rewatchKV *bus.KeyValue
 	// probeTimer is the armed wait before the current generation's next stream probe (probe). Each
 	// watch that installs arms it for its own generation and Stop clears it; its callback carries
 	// that generation, so one still running after either reads nothing.
@@ -627,13 +639,15 @@ func (w *Watcher) WaitReady(ctx context.Context) error {
 // recreated bucket: a watch whose stream is older than a running, healthy watcher's is discarded,
 // and that watcher stays. A watch with a nonzero expect, a re-read of generation expect (reread),
 // installs only while that generation is still current, and is discarded the same way otherwise:
-// whatever moved the generation began a read of its own. A resumed watch is discarded as well once
-// the proof it resumed on no longer holds: whatever invalidated it starts the whole read that
-// replaces it. A watch that began before a disconnect is discarded and not tried again through its
-// connection: the reconnect that follows owns the replacement. A whole read whose setup began before
-// a rollback that is still pending is discarded and set up again with a fresh read of the stream on
-// the same connection, since its stream read would become the new revision space's reference. A
-// discarded watcher is stopped at once and read until it closes. A watch that
+// whatever moved the generation began a read of its own. A resumed watch whose proof no longer
+// holds, while no install has replaced the read it was to replace, reads the bucket whole instead,
+// through its own connection. A watch that began before a disconnect is discarded and not tried
+// again through its connection: the reconnect that follows owns the replacement. A whole read whose
+// setup began before a rollback that is still pending is discarded and set up again with a fresh
+// read of the stream on the same connection, since its stream read would become the new revision
+// space's reference. A discarded watcher is stopped at once and read until it closes. The last
+// watch to return nil hands off a repair that none of the copy's owners holds by arming a re-read
+// (watchDone); one that returns an error leaves the repair to its caller. A watch that
 // installs arms its generation's stream probe and its scan's idle wait, a resumed one its resume
 // deadline too, and counts the read of the stream it made as the latest confirmation of it
 // (confirmedAt). The install of the first read of a new revision space -- another stream, or a
@@ -655,7 +669,7 @@ func (w *Watcher) WaitReady(ctx context.Context) error {
 // fails is the watch's error, as a failed stream read is. A run that ends after the create
 // returned leaves the watcher's context alone (context.AfterFunc's stop), so the watcher never
 // ends with the hook run that installed it.
-func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64, move bool) error {
+func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64, move bool) (err error) {
 	w.mu.Lock()
 	stopped := w.stopped
 	if stopped {
@@ -663,7 +677,10 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64, mov
 	} else {
 		w.watching++
 	}
-	disconnects := w.disconnects
+	disconnects, reported := w.disconnects, w.reported
+	if move && !stopped {
+		w.rewatchKV = &kv
+	}
 	// The retention boundary belongs to the attempt, not to a later probe or setup answer.
 	proofFrom, attemptPoint := w.shownAt, w.pointLocked()
 	// Only a resume-eligible move has a retention deadline to bound its setup; every move of a
@@ -674,7 +691,7 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64, mov
 	if stopped {
 		return nil
 	}
-	defer w.watchDone()
+	defer func() { w.watchDone(move, expect, reported, err) }()
 	// The life of the connection the read is created on, read after the disconnect count and before
 	// the stream read and the create, outside the locks, since it waits for nats.go's connection
 	// lock: what the read hands on once that connection has reconnected proves nothing (readLife).
@@ -841,17 +858,23 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64, mov
 	// so no watch switched since, and the stream it read is the bucket's, however old its creation
 	// time (a probe that found a restored bucket).
 	older := expect == 0 && w.err == nil && w.watcher != nil && stream.Before(w.stream)
-	// A resumed watch resumes the copy's proof: one that an observer invalidated, or a revision
-	// space a rollback ended, since the watch's continuity check is no resume point any more.
-	unproved := s.resume && (!w.resumable || w.resetPending || !w.pointHoldsLocked(s.point) || !w.sameStreamLocked(state))
 	// A later installed generation owns the view even when this is an otherwise usable full
 	// snapshot of the same native stream. Its old token cannot regain publication authority.
 	superseded := s.point.Generation != w.generation
-	if older || unproved || superseded || (expect != 0 && w.generation != expect) {
+	if older || superseded || (expect != 0 && w.generation != expect) {
 		w.mu.Unlock()
 		w.applyMu.Unlock()
 		sub.retireWithin(run, w.after)
 		return nil
+	}
+	if s.resume && (!w.resumable || w.resetPending || !w.pointHoldsLocked(s.point) || !w.sameStreamLocked(state)) {
+		// The proof this resumed setup decided on no longer holds, an observer invalidated it or a
+		// rollback ended its revision space, and no install replaced the read it was to replace:
+		// the setup reads the bucket whole through its own connection instead.
+		w.mu.Unlock()
+		w.applyMu.Unlock()
+		w.retireAttempt(chosen)
+		return w.watch(run, kv, expect, false)
 	}
 	if !s.resume && w.resetPending && s.proofGeneration != w.proofGeneration {
 		// The setup's stream read predates the rollback, so its LastSeq would become the reference
@@ -898,6 +921,7 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64, mov
 	generation := w.generation
 	w.watcher = sub
 	w.kv = kv
+	w.rewatchKV = nil
 	w.stream = stream
 	w.raftGroup = state.RaftGroup
 	w.confirmedAt = s.sent

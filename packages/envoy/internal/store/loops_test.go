@@ -250,6 +250,9 @@ func TestTheRoleReaperCancelsItsWatchOnlyAfterItsScansStopReturns(t *testing.T) 
 	})
 }
 
+// The role copy check joins the Stop of every scan it opens before it ends: the uncertified scan of
+// its first attempt holds that attempt, and the attempt tried again after kvwatch.RereadDelay holds
+// the check's end the same way, whether the loop's context or the attempt's deadline ends it.
 func TestTheRoleCopyCheckJoinsEveryScanStopBeforeItEnds(t *testing.T) {
 	t.Parallel()
 	for _, ending := range []string{"loop context", "attempt deadline"} {
@@ -259,9 +262,11 @@ func TestTheRoleCopyCheckJoinsEveryScanStopBeforeItEnds(t *testing.T) {
 				roles := newHeldStopBucket(t, bus.RoleClaimBucket)
 				defer roles.end()
 				roles.releaseStop()
-				scans := &heldStopBucket{entered: make(chan struct{}), release: make(chan struct{})}
-				defer scans.releaseStop()
-				watches := &roleCheckStopWatches{KeyValue: roles.kv.WatchHandle(), scans: scans}
+				first := &heldStopBucket{entered: make(chan struct{}), release: make(chan struct{})}
+				second := &heldStopBucket{entered: make(chan struct{}), release: make(chan struct{})}
+				defer first.releaseStop()
+				defer second.releaseStop()
+				watches := &roleCheckStopWatches{KeyValue: roles.kv.WatchHandle(), scans: []*heldStopBucket{first, second}}
 				kv := bus.NewKeyValue(roles.kv.Legacy(), watches, roles.kv.Streams())
 				timers := clocktest.New(registryClockStart)
 				logs := &lockedBuffer{}
@@ -281,44 +286,56 @@ func TestTheRoleCopyCheckJoinsEveryScanStopBeforeItEnds(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				done := registry.StartRoleCopyCheck(ctx, timers)
-				testwait.Receive(t, "the comparison's scan Stop", scans.entered)
-				synctest.Wait()
-				if len(watches.contexts) == 0 {
-					t.Fatal("the comparison opened no scan watch")
+				requireHeld := func(n int, what string) {
+					t.Helper()
+					synctest.Wait()
+					if len(watches.contexts) != n {
+						t.Fatalf("the check opened %d scan watches, want %d", len(watches.contexts), n)
+					}
+					if err := watches.contexts[n-1].Err(); err != nil {
+						t.Fatalf("%s's context ended before its Stop returned: %v", what, err)
+					}
+					select {
+					case <-done:
+						t.Fatalf("the role copy check ended with %s's Stop still held", what)
+					default:
+					}
 				}
+				testwait.Receive(t, "the first attempt's scan Stop", first.entered)
+				requireHeld(1, "the first attempt's scan")
+				first.releaseStop()
+				synctest.Wait()
+				if err := watches.contexts[0].Err(); err != context.Canceled || !first.stopReturned() {
+					t.Fatalf("the first scan's context after its Stop = %v, Stop returned %v; want canceled after a returned Stop", err, first.stopReturned())
+				}
+				timers.Advance(kvwatch.RereadDelay)
+				testwait.Receive(t, "the second attempt's scan Stop", second.entered)
+				requireHeld(2, "the second attempt's scan")
 				if ending == "attempt deadline" {
 					timers.Advance(roleCopyCheckDeadline)
 				}
 				cancel()
-				synctest.Wait()
-				for i, ctx := range watches.contexts {
-					if err := ctx.Err(); err != nil {
-						t.Fatalf("scan %d's context ended before its Stop returned: %v", i, err)
-					}
-				}
-				select {
-				case <-done:
-					t.Fatal("the role copy check ended with a scan Stop still held")
-				default:
-				}
-				scans.releaseStop()
+				requireHeld(2, "the second attempt's scan")
+				second.releaseStop()
 				testwait.Receive(t, "the role copy check after every scan Stop returned", done)
 				for i, ctx := range watches.contexts {
 					if err := ctx.Err(); err != context.Canceled {
 						t.Fatalf("scan %d's context after its Stop = %v, want canceled", i, err)
 					}
 				}
-				if !scans.stopReturned() {
-					t.Fatal("the comparison ended before a scan Stop returned")
+				if !second.stopReturned() {
+					t.Fatal("the check ended before the second scan's Stop returned")
 				}
 			})
 		})
 	}
 }
 
+// roleCheckStopWatches answers the bucket's watches through its handle until hold is set, and then
+// hands each scan watch a watcher of the next of scans, the last one for every watch after it.
 type roleCheckStopWatches struct {
 	jetstream.KeyValue
-	scans    *heldStopBucket
+	scans    []*heldStopBucket
 	hold     bool
 	contexts []context.Context
 }
@@ -328,7 +345,8 @@ func (k *roleCheckStopWatches) Watch(ctx context.Context, keys string, opts ...j
 		return k.KeyValue.Watch(ctx, keys, opts...)
 	}
 	k.contexts = append(k.contexts, ctx)
-	return (heldStopWatch{bucket: k.scans}).Watch(ctx, keys, opts...)
+	bucket := k.scans[min(len(k.contexts), len(k.scans))-1]
+	return (heldStopWatch{bucket: bucket}).Watch(ctx, keys, opts...)
 }
 
 // heldStopBucket is a bucket with no key whose every read a scan makes is answered in memory, so

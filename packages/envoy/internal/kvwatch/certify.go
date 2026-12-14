@@ -186,8 +186,9 @@ var errBracketWentBack = errors.New("the stream went back")
 // creates, as one more observer of a rollback: it takes the watcher's point before the request
 // (pointLocked), and an answer that finds the stream back at a lower sequence than that point's
 // reference, under the same identity, takes the rollback transition (rollBackLocked), arming no
-// read of its own, since its watch goes on to the whole read that repairs the copy, and is
-// answered as errBracketWentBack. Any other answer is the stream's state, or the read's error.
+// read of its own, since its watch goes on to the whole read that repairs the copy or hands the
+// repair off as it returns (watchDone), and is answered as errBracketWentBack. Any other answer is
+// the stream's state, or the read's error.
 func (w *Watcher) bracketRead(ctx context.Context, kv bus.KeyValue) (bus.StreamState, error) {
 	point := w.ReadPoint()
 	state, err := kv.ReadStreamState(ctx)
