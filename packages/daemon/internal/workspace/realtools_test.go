@@ -116,20 +116,20 @@ const slowCleanFilter = "sleep 300; cat"
 // A real git the budget stops leaves no lock behind. git holds .git/index.lock for the whole of
 // an `git add` and removes it from the signal handler of its own lockfile API; SIGKILL runs no
 // handler, so a git killed outright leaves that lock and every later git and jj of the repository
-// fails on it (procgroup.StopGrace). The repository is a real one whose
-// `filter.slow.clean` sleeps past the budget and whose .gitattributes points every path at that
-// filter, and the add runs through execRunner.Run, the runner provisioning's own git goes
-// through, under a budget that ends once the git holds the lock: what the row reads is the
-// production stop's own SIGTERM reaching a real git that holds a real lock. The budget is the
-// caller's context's, on a fake clock the row moves once the lock is there (fakeBudget), so a git
-// the machine is slow to start is not stopped before it takes the lock, as a budget of a real
-// second would stop it; the command's own Timeout is the row's share of what is left of the test
-// binary's deadline (testwait.Remaining), a bound of real time the row never reaches. That the git
-// left on its SIGTERM, and not on the SIGKILL the stop sends a group that outlives
-// procgroup.StopGrace, is read from the git's own wait status, not from a clock: git's lockfile
-// handler removes its lock and raises the signal again, so a git its SIGTERM ended ends signaled
-// SIGTERM, and one the SIGKILL ended ends signaled SIGKILL. The row holds no wall-clock ceiling,
-// which a loaded runner can pass with nothing wrong.
+// fails on it (procgroup.StopGrace). The repository is a real one whose `filter.slow.clean`
+// sleeps past the budget and whose .gitattributes points every path at that filter, and the add
+// runs through execRunner.Run, the runner provisioning's own git goes through, under a budget
+// that ends once the git holds the lock: what the row reads is the production stop's own SIGTERM
+// reaching a real git that holds a real lock. The budget is the caller's context's, on a fake
+// clock the row moves once the lock is there (fakeBudget), so a git the machine is slow to start
+// is not stopped before it takes the lock, as a budget of a real second would stop it; the stop's
+// grace reads the same clock, which stands still from then on, so a git the machine is slow to
+// run the handler of is not SIGKILLed before it removes the lock, as a grace of a real second
+// would kill it. The command's own Timeout is the row's share of what is left of the test
+// binary's deadline (testwait.Remaining), a bound of real time the row never reaches. That the
+// git left on its SIGTERM, and not on a SIGKILL, is read from the git's own wait status: git's
+// lockfile handler removes its lock and raises the signal again, so a git its SIGTERM ended ends
+// signaled SIGTERM, and one a SIGKILL ended ends signaled SIGKILL.
 func TestARealGitStoppedAtItsBudgetLeavesNoLock(t *testing.T) {
 	// Not parallel: it sets exitedHook, a package variable every runner's command calls.
 	git := realTool(t, "git")
@@ -151,7 +151,8 @@ func TestARealGitStoppedAtItsBudgetLeavesNoLock(t *testing.T) {
 	done := make(chan struct{})
 	defer close(done)
 	appeared := whenLockAppears(filepath.Join(repository, ".git", "index.lock"), done)
-	run := NewRunner(procgroup.NoReaper, timeout, map[string]string{"git": git})
+	run := NewRunner(procgroup.NoReaper, timeout, map[string]string{"git": git}).(execRunner)
+	run.graceNow = fake.Now
 
 	var ended atomic.Pointer[os.ProcessState]
 	hook := func(command Command, state *os.ProcessState) {

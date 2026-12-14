@@ -49,6 +49,12 @@ func OutputLines(out string) []string {
 // the caller stopped by cancelling its context, rather than the budget ending it, reports the
 // signal its stop sent (procgroup.Err), not a timeout.
 func RunCommand(ctx context.Context, start procgroup.Starter, budget time.Duration, started time.Time, env []string, dir string, stdin []byte, args []string) (string, error) {
+	return runCommandOn(ctx, start, time.Now, budget, started, env, dir, stdin, args)
+}
+
+// runCommandOn is RunCommand whose stop's grace reads the time from graceNow
+// (procgroup.ConfigureOn).
+func runCommandOn(ctx context.Context, start procgroup.Starter, graceNow func() time.Time, budget time.Duration, started time.Time, env []string, dir string, stdin []byte, args []string) (string, error) {
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	cmd.Env = env
 	cmd.Dir = dir
@@ -61,8 +67,8 @@ func RunCommand(ctx context.Context, start procgroup.Starter, budget time.Durati
 	// stopped: SIGTERM to the command's own process group, a grace for a git that handles it to
 	// remove the lock files it holds, then SIGKILL to the group, and procgroup.WaitDelay as the
 	// bound on the wait for a child that still holds the pipes once the command itself has gone
-	// (procgroup.Configure, which also answers whether that stop is what ended the command).
-	killed := procgroup.Configure(cmd)
+	// (procgroup.ConfigureOn, which also answers whether that stop is what ended the command).
+	killed := procgroup.ConfigureOn(cmd, graceNow)
 	// A start that failed leaves cmd.Process nil (procgroup.Run), so a budget already spent before
 	// the start still reads as a timeout below.
 	err := procgroup.Run(cmd, start)

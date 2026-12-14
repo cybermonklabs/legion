@@ -2,13 +2,11 @@ package workspace
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"syscall"
+	"sync"
 	"testing"
 	"time"
 
@@ -42,7 +40,9 @@ type runAnswer struct {
 // fakeBudget is a budget of span on a clock the row moves itself (clocktest.Fake): its context
 // ends once the row advances the clock by span, and never by the wall clock, so a command that a
 // loaded machine is slow to start is never cut off before it runs. It is cancelled when the row
-// ends.
+// ends. The row also hands the fake to the stop's grace (procgroup.ConfigureOn), and does not move
+// it after the budget's end but to end the grace of a command that ignores SIGTERM, so a command a
+// loaded machine is slow to run the SIGTERM handler of is never SIGKILLed for it either.
 func fakeBudget(t *testing.T, span time.Duration) (*clocktest.Fake, context.Context) {
 	fake := clocktest.New(time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC))
 	ctx, cancel := fake.WithTimeout(context.Background(), span)
@@ -71,18 +71,6 @@ func fileExists(path string) func() bool {
 	}
 }
 
-// writtenPID reads the pid a test command wrote as its first line to pidFile.
-func writtenPID(t *testing.T, pidFile string) int {
-	t.Helper()
-	raw, err := os.ReadFile(pidFile)
-	line, whole := strings.CutSuffix(string(raw), "\n")
-	pid, convErr := strconv.Atoi(line)
-	if err != nil || !whole || convErr != nil {
-		t.Fatalf("read the command's pid from %s = %q, %v: the command writes it as its first act", pidFile, raw, errors.Join(err, convErr))
-	}
-	return pid
-}
-
 // commandLives keeps a test's command running until a signal ends it. A shell runs a trap when the
 // command it is waiting for ends, so the command waits in a loop of short foreground sleeps rather
 // than in one long one: a SIGTERM it handles is then acted on within one sleep of its arrival,
@@ -100,17 +88,18 @@ func writtenPID(t *testing.T, pidFile string) int {
 const commandLives = `ticks=0; while [ "$ticks" -lt 1200 ]; do sleep 0.05; ticks=$((ticks+1)); done`
 
 // RunCommand's jj and git are stopped the way execRunner's are: the budget's end sends SIGTERM to
-// the command's own process group (procgroup.Configure), waits the grace, and sends SIGKILL only
+// the command's own process group (procgroup.ConfigureOn), waits the grace, and sends SIGKILL only
 // after it. The three cases are the three things that stop is: a command that handles SIGTERM
-// removes the lock it holds and the run ends well inside the grace; a helper the command forked is
+// removes the lock it holds and the grace ends as it leaves; a helper the command forked is
 // stopped with it, which only a group can do; and a command that handles SIGTERM and exits 0 at
 // the end of its budget is still reported as a timeout rather than as a command that could not be
 // run, which is execRunner.Run reading its kill before it propagates the run's own error.
 //
 // Each budget is a second on a fake clock (fakeBudget), which the case moves past the budget once
-// the command reports that it runs (awaitRunning). A budget of a real second can end before the
-// command runs whenever the machine takes that second to start the shell, failing the row on its
-// own precondition with nothing wrong in the stop.
+// the command reports that it runs (awaitRunning), and the stop's grace reads the same clock. A
+// budget of a real second can end before the command runs whenever the machine takes that second
+// to start the shell, and a grace of a real second can end before the command has run its SIGTERM
+// handler, each failing the row with nothing wrong in the stop.
 func TestRunCommandStopsItsCommandTheSameWay(t *testing.T) {
 	t.Parallel()
 	environment := []string{"PATH=" + os.Getenv("PATH")}
@@ -118,53 +107,29 @@ func TestRunCommandStopsItsCommandTheSameWay(t *testing.T) {
 	t.Run("a command that handles SIGTERM removes its lock", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
-		lock, ready, pidFile := filepath.Join(dir, "index.lock"), filepath.Join(dir, "ready"), filepath.Join(dir, "command.pid")
+		lock, ready := filepath.Join(dir, "index.lock"), filepath.Join(dir, "ready")
 		budget := time.Second
 		fake, ctx := fakeBudget(t, budget)
-		// The command writes its own pid first: it leads its own process group
-		// (procgroup.Configure), so the pid names the group too. The lock is taken before the
-		// command reports that it is running, so a lock that is gone at the end is one the
-		// command's own SIGTERM handler removed.
-		script := `echo $$ >"$3"; : >"$1"; trap 'rm -f "$1"; exit 0' TERM; : >"$2"; ` + commandLives
+		// The lock is taken before the command reports that it is running, so a lock that is gone
+		// at the end is one the command's own SIGTERM handler removed.
+		script := `: >"$1"; trap 'rm -f "$1"; exit 0' TERM; : >"$2"; ` + commandLives
 
-		type stopAnswer struct {
-			err error
-			at  time.Time
-		}
-		answered := inFlight(func() stopAnswer {
-			_, err := RunCommand(ctx, procgroup.NoReaper, budget, time.Now(), environment, dir, nil, []string{"sh", "-c", script, "sh", lock, ready, pidFile})
-			return stopAnswer{err, time.Now()}
+		answered := inFlight(func() commandAnswer {
+			out, err := runCommandOn(ctx, procgroup.NoReaper, fake.Now, budget, time.Now(), environment, dir, nil, []string{"sh", "-c", script, "sh", lock, ready})
+			return commandAnswer{out, err}
 		})
 		awaitRunning(t, "the command's report that it runs ("+ready+")", fileExists(ready), answered)
-		group := -writtenPID(t, pidFile)
 		fake.Advance(budget)
-		departed := testwait.Until(t, fmt.Sprintf("the command's process group %d to be gone once its budget ended", -group), func() (time.Time, bool) {
-			gone := errors.Is(syscall.Kill(group, 0), syscall.ESRCH)
-			return time.Now(), gone
-		})
-		ran := testwait.Receive(t, "RunCommand once its budget ended", answered)
-		err, stopped := ran.err, ran.at.Sub(departed)
+		// The grace reads fake, which stands still from here on, so only the group's departure can
+		// end it: a run that answers is one whose grace ended as the command left on its SIGTERM,
+		// rather than one that sat out procgroup.StopGrace.
+		err := testwait.Receive(t, "RunCommand once its budget ended", answered).err
 
 		if _, statErr := os.Stat(lock); !os.IsNotExist(statErr) {
 			t.Errorf("the lock the command held is still there (%v) once its budget ended: the budget's end gave it no SIGTERM to remove it on (RunCommand = %v)", statErr, err)
 		}
 		if err == nil || !strings.HasPrefix(err.Error(), "Command timed out after 1 s") {
 			t.Errorf("RunCommand = %v once its budget ended, want \"Command timed out after 1 s …\": the budget ended the command, however cleanly it then left", err)
-		}
-		// The one span of real time this case reads, because it is what the case holds: a command
-		// that leaves on its SIGTERM ends the grace as it leaves, since groupOutlivedGrace stops
-		// asking once the command's group is gone, rather than sitting out procgroup.StopGrace, and
-		// half the grace tells a grace that ended at the group's departure from one sat out whole.
-		// So the span starts at the group's departure, the event the grace ends on: the first
-		// moment a signal 0 to the group answers ESRCH, as the grace's own question does. It does
-		// not start at the budget's end, because an exited leader stays in its group, a zombie,
-		// until Wait reaps it, and a Wait the machine is slow to run keeps the group there past
-		// half the grace with nothing wrong in the stop. The span ends where RunCommand answered,
-		// read on the run's own goroutine. The departure is read by a poll, which can only see it
-		// late: a late poll makes the span shorter, so it can turn a failing run into a passing
-		// one, and never a passing run into a failing one.
-		if stopped > procgroup.StopGrace/2 {
-			t.Errorf("the run answered %s after its process group was gone, which is past half the %s grace: a command that leaves on its SIGTERM must end the grace, not sit out its whole span", stopped, procgroup.StopGrace)
 		}
 	})
 
@@ -200,14 +165,25 @@ func TestRunCommandStopsItsCommandTheSameWay(t *testing.T) {
 		helper := `trap '' TERM; : >"$2"; while [ -e "$2" ]; do sleep 0.05; done`
 		script := `sh -c "$2" sh "$3" "$4" & trap '' TERM; until [ -e "$4" ]; do sleep 0.01; done; : >"$1"; ` + commandLives
 
+		// The grace reads fake, and its first reading sets its end, so once the grace has begun the
+		// row moves fake past that end, and the group's SIGKILL follows.
+		began := make(chan struct{})
+		var beginning sync.Once
+		graceNow := func() time.Time {
+			now := fake.Now()
+			beginning.Do(func() { close(began) })
+			return now
+		}
 		started := time.Now()
 		answered := inFlight(func() commandAnswer {
-			out, err := RunCommand(ctx, procgroup.NoReaper, budget, started, environment, dir, nil, []string{"sh", "-c", script, "sh", ready, helper, marker, trapped})
+			out, err := runCommandOn(ctx, procgroup.NoReaper, graceNow, budget, started, environment, dir, nil, []string{"sh", "-c", script, "sh", ready, helper, marker, trapped})
 			return commandAnswer{out, err}
 		})
 		awaitRunning(t, "the command's report that it runs ("+ready+")", fileExists(ready), answered)
 		fake.Advance(budget)
-		err := testwait.Receive(t, "RunCommand once its budget ended", answered).err
+		testwait.Receive(t, "the stop's grace to begin once the budget ended", began)
+		fake.Advance(procgroup.StopGrace)
+		err := testwait.Receive(t, "RunCommand once its grace ended", answered).err
 		elapsed := time.Since(started)
 
 		testwait.Until(t, fmt.Sprintf("the helper the command forked to be gone once the run ended in %s (RunCommand = %v)", elapsed, err), func() ([]string, bool) {
@@ -230,9 +206,12 @@ func TestRunCommandStopsItsCommandTheSameWay(t *testing.T) {
 		// from it, so the budget's end stops the git as the end of its own Timeout would, and Run
 		// reads both the same way. The Timeout itself is the row's share of what is left of the
 		// test binary's deadline (testwait.Remaining), a bound of real time the row never reaches.
+		// The stop's grace reads fake too (execRunner.graceNow), which stands still once the budget
+		// has ended, so only the git's leaving on its SIGTERM ends the grace.
 		budget, timeout := time.Second, testwait.Remaining(t)
 		fake, ctx := fakeBudget(t, budget)
-		run := NewRunner(procgroup.NoReaper, timeout, map[string]string{"git": fakeGit})
+		run := NewRunner(procgroup.NoReaper, timeout, map[string]string{"git": fakeGit}).(execRunner)
+		run.graceNow = fake.Now
 
 		started := time.Now()
 		answered := inFlight(func() runAnswer {
