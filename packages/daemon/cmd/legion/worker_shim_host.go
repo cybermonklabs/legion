@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/sys/unix"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -111,9 +113,10 @@ func hostWords(_ *cobra.Command, args []string) error {
 // The op's name is in the argv as well as the request, because the sudo rule may name it: a
 // request for another op than the command was started for is refused rather than made.
 //
-// The detached codegraph build (warm-codegraph-run) reads no request: it is started by the
-// warm-codegraph helper with its input on /dev/null and the workspace in its argv, and it
-// inherits that helper's environment, the pane's PATH included (warmCodegraph).
+// The detached codegraph build (warm-codegraph-run) reads no request: it is started with its input
+// on /dev/null and the workspace in its argv, by the warm-codegraph helper (warmCodegraph) or by
+// `legion working-copy` for a task's working copy, and it inherits the environment of the process
+// that started it, the pane's or the role's PATH included.
 func hostOp(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {
 	op := args[0]
 	if op == paneuser.OpWarmCodegraphRun {
@@ -536,13 +539,14 @@ func (s *hostSession) warmCodegraph(_ context.Context, asked paneuser.Request) e
 // startTheCodegraphBuild starts the detached build and returns once it is running. Its output
 // goes to a log file of the workspace's own name, appended to rather than truncated: a second
 // build of the same workspace, days later, leaves what the first said. Its input is /dev/null
-// and it leads a session of its own (Setsid), so the end of this helper — the daemon's close of
-// its input, which ends the group of every other child — reaches neither it nor the codegraph
-// it runs.
+// and it leads a session of its own (Setsid), so it holds no stream of the process that started
+// it: neither the end of the warm-codegraph helper — the daemon's close of its input, which ends
+// the group of every other child — nor the end of `legion working-copy`, whose caller reads its
+// output until every holder has closed it, reaches the build or waits on it.
 func startTheCodegraphBuild(wanted paneuser.WarmCodegraphRequest) error {
 	self, err := os.Executable()
 	if err != nil {
-		return fmt.Errorf("read this helper's own path: %w", err)
+		return fmt.Errorf("read this process's own path: %w", err)
 	}
 	logFile := filepath.Join(wanted.LogDir, "codegraph-warm-"+fileWord(filepath.Base(wanted.Dir))+".log")
 	said, err := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
@@ -555,9 +559,9 @@ func startTheCodegraphBuild(wanted paneuser.WarmCodegraphRequest) error {
 		return fmt.Errorf("open %s for the codegraph warm-up: %w", os.DevNull, err)
 	}
 	defer nothing.Close()
-	// No context and no process group of this helper's: the build outlives this act. Its
-	// environment is this helper's own, which carries the pane's PATH (hostOp set it), so the
-	// codegraph it finds is the one a pane finds.
+	// No context and no process group of the caller's: the build outlives it. Its environment is
+	// the caller's own, which carries the pane's PATH (hostOp set it) or the role's, so the
+	// codegraph it finds is the one the pane or the role finds.
 	argv := []string{"worker-shim", "host", paneuser.OpWarmCodegraphRun, wanted.Dir}
 	if wanted.Repairer != "" {
 		argv = append(argv, wanted.Repairer)
@@ -588,14 +592,22 @@ func fileWord(name string) string {
 
 // warmCodegraphRun is the detached build itself, this process's whole work: it builds the
 // workspace's codegraph index as this user — the lease, the `status`, then the `init` or the
-// `index` (workspace.WarmCodegraphIndexNow) — and exits when the build ends. repairer is the
-// daemon process that asked for it, whose one repair of the workspace's index the build keeps
-// count of on the workspace's disk, since this process's own count holds nothing. It reaps no
-// child it did not start itself (procgroup.NoReaper). Its output is the log file the helper that
-// started it opened; what it prints is the warm-up's own lines.
+// `index` — and exits when the build ends. A workspace on an issue pod's volume
+// (sandbox.TreeRoot), a task's working copy `legion working-copy` made there, is built with the
+// issue pod's guard (workspace.WarmCodegraphIndex), as the shim builds the issue's own: the build
+// shares the pod's one memory limit with every role. Any other workspace is a host's
+// (workspace.WarmCodegraphIndexNow), for which repairer is the daemon process that asked for the
+// build, whose one repair of the workspace's index the build keeps count of on the workspace's
+// disk, since this process's own count holds nothing. It reaps no child it did not start itself
+// (procgroup.NoReaper). Its output is the log file the process that started it opened; what it
+// prints is the warm-up's own lines.
 func warmCodegraphRun(ctx context.Context, dir, repairer string) error {
 	if !filepath.IsAbs(dir) {
 		return fmt.Errorf("the workspace to build an index of is %q, which is no absolute path", dir)
+	}
+	if strings.HasPrefix(dir, sandbox.TreeRoot+"/") {
+		workspace.WarmCodegraphIndex(ctx, procgroup.NoReaper, dir, time.Now())
+		return nil
 	}
 	workspace.WarmCodegraphIndexNow(ctx, procgroup.NoReaper, dir, repairer)
 	return nil

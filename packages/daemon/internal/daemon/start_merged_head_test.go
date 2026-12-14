@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -291,13 +292,13 @@ func callerAttempt(t *testing.T, r *adoptionRig, issue string) (record.OutboxRow
 // row is one an earlier release queued: this release writes no StartAt for a change whose run
 // merged nothing in the issue's own repository (workflow's nextChangeStartAt). The start waits: its
 // run answers a routine wait that names what it waits for, the fake runtime is asked for no
-// resume, no spawn and no StartAtBranch, the claim stays suspended holding no task and its agent
+// resume and no spawn, the claim stays suspended holding no task and its agent
 // is sent nothing, the row stays in the outbox one attempt on with the wait as its last error,
 // and the owning architect is told in one next-change-workspace notice, which a second attempt
 // does not repeat. Then the merge the change starts from is recorded on the issue with its final
 // head (issues.next_change_start_number and _head, as record.Store.FillNextChangeStartHead writes
 // a head), and the next attempt of the same row starts the role: its run finishes the row, the
-// claim is resumed, and once its agent is ready the runtime's StartAtBranch carries that head.
+// claim is resumed, and the task its agent is sent once ready names that head (heldStartAt).
 func TestTheStartCallerWithNoMergedHeadHoldsTheStartUntilTheRecordNamesOne(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-2611"
@@ -316,7 +317,7 @@ func TestTheStartCallerWithNoMergedHeadHoldsTheStartUntilTheRecordNamesOne(t *te
 			!strings.Contains(err.Error(), "waits for the head") {
 			t.Fatalf("attempt %d of the start = %v, want a routine wait for the head of the merge the branch of %s's next change starts from", attempt, err, key)
 		}
-		for _, method := range []string{"Resume", "Spawn", "StartAtBranch"} {
+		for _, method := range []string{"Resume", "Spawn"} {
 			if calls := r.rt.CallsOf(method); len(calls) != 0 {
 				t.Fatalf("after attempt %d the fake runtime received %d %s calls, want none while the start waits for a merged head",
 					attempt, len(calls), method)
@@ -359,9 +360,8 @@ func TestTheStartCallerWithNoMergedHeadHoldsTheStartUntilTheRecordNamesOne(t *te
 	}
 	r.boot(key, claim.RoleImplementer)
 
-	starts := r.rt.CallsOf("StartAtBranch")
-	if len(starts) != 1 || starts[0].StartAt.MergedHead != head || starts[0].StartAt.Bookmark != branch {
-		t.Fatalf("the fake runtime received %+v, want one StartAtBranch of %s carrying the recorded merged head %s", starts, branch, head)
+	if at := heldStartAt(t, r, key); at.MergedHead != head || at.Bookmark != branch {
+		t.Fatalf("the implementer's task starts at %+v, want %s carrying the recorded merged head %s", at, branch, head)
 	}
 	if told := nextChangeWorkspaceNotices(t, r, key); told != 1 {
 		t.Fatalf("the outbox holds %d next-change-workspace notices of %s after the start ran, want the one of its wait", told, key)
@@ -369,8 +369,8 @@ func TestTheStartCallerWithNoMergedHeadHoldsTheStartUntilTheRecordNamesOne(t *te
 }
 
 // Rule 1, through the caller: the outbox's supervise runs a next change's start row whose record
-// carries a merged head, and the fake runtime receives a StartAtBranch request carrying that head.
-func TestTheStartCallerSendsTheMergedHeadToTheRuntime(t *testing.T) {
+// carries a merged head, and the task its agent is sent carries that head.
+func TestTheStartCallerHandsTheMergedHeadToTheTask(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-2610"
 	head := strings.Repeat("d", 40)
@@ -384,11 +384,25 @@ func TestTheStartCallerSendsTheMergedHeadToTheRuntime(t *testing.T) {
 	r.run()
 	r.boot(key, claim.RoleImplementer)
 
-	starts := r.rt.CallsOf("StartAtBranch")
-	if len(starts) != 1 || starts[0].StartAt.MergedHead != head {
-		t.Fatalf("the fake runtime received %+v, want one StartAtBranch carrying the record's merged head %s", starts, head)
+	if at := heldStartAt(t, r, key); at.MergedHead != head {
+		t.Fatalf("the implementer's task starts at %+v, want the record's merged head %s", at, head)
 	}
 	if told := nextChangeWorkspaceNotices(t, r, key); told != 0 {
 		t.Fatalf("the outbox holds %d next-change-workspace notices of %s, want none where the head is known", told, key)
 	}
+}
+
+// heldStartAt is the start at the issue's branch that the task of key's implementer names, the
+// task its agent was sent once: the delivery's StartAt, which supervise composes the task's
+// `legion working-copy` line from.
+func heldStartAt(t *testing.T, r *adoptionRig, key string) runtime.StartAt {
+	t.Helper()
+	if sent := r.delivered(key, claim.RoleImplementer); len(sent) != 1 {
+		t.Fatalf("the implementer of %s was sent %v, want its task once", key, sent)
+	}
+	held := r.claimOf(key, claim.RoleImplementer).Pending
+	if held == nil {
+		t.Fatalf("the implementer of %s holds no task", key)
+	}
+	return held.StartAt.StartAt
 }

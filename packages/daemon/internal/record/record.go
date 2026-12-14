@@ -488,8 +488,9 @@ type Issue struct {
 	// record, and the backfill of the migration that added its columns (20261206031656). PutStanding's
 	// update of a recorded issue leaves it, so a copy read before a write of it never writes it back.
 	NextChangeStart Merge
-	// BranchStartedGeneration is the newest generation of the issue whose start of the working
-	// copy at the issue's branch has run (StartAt, runtime's StartAtBranch), 0 for none. Every
+	// BranchStartedGeneration is the newest generation of the issue a task of which was sent with
+	// the start of the working copy at the issue's branch (StartAt, the `legion working-copy` line
+	// the send composes), 0 for none. Every
 	// start of a phase worker on a next change whose start merge names a merge (NextChangeStart)
 	// names that branch until it stands at the issue's generation (workflow's started). Only
 	// Store.MarkBranchStarted writes it, and only raises it,
@@ -4965,9 +4966,9 @@ type Store interface {
 	// no error, since the release runs for an issue the daemon may not record.
 	RecordClaimLeft(ctx context.Context, tx pgx.Tx, key string, left *ClaimLeft) error
 	// MarkBranchStarted records generation as the newest generation of issue whose start of the
-	// working copy at the issue's branch has run (Issue.BranchStartedGeneration), its only writer:
-	// the supervisor marks it once the shim has started the working copy there, before the task
-	// reaches the agent. It only raises the mark — a generation at or below the recorded one
+	// working copy at the issue's branch a role read (Issue.BranchStartedGeneration), its only
+	// writer: the supervisor marks it once a turn began of a task whose acknowledged prompt carried
+	// the `legion working-copy` line. It only raises the mark — a generation at or below the recorded one
 	// writes nothing — so a late write of an earlier generation's start never lowers it, and a
 	// key with no record matches no row and writes nothing.
 	MarkBranchStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
@@ -5138,7 +5139,7 @@ type Store interface {
 	HeldRows(ctx context.Context, tx pgx.Tx, project, issue string, now time.Time) ([]HeldRow, error)
 	// StartsWaitingForPodSince is, for each issue of project, the starts whose row waits because the
 	// issue's pod was built without the slot its claim runs in or the role of its step, or, for a
-	// start on a task's own branch, by a daemon whose shim cannot adopt that branch
+	// start whose role runs `legion working-copy`, by a daemon below that command's entry
 	// (pods.StartWaitsForPodSQL), one for each role, claim and task branch ("" for none) and in the
 	// order of its oldest row, each with the claim it acts on (SuperviseRequest.ClaimOf: the claim its
 	// row names, else the role's own), the slot that claim runs in (claim.Token.Slot), its branch, and
@@ -5318,19 +5319,22 @@ type Store interface {
 }
 
 // WaitingStart is a start row that waits because its issue's pod was built without the slot its
-// claim runs in or the role of its step, or cannot adopt the task branch it starts on, and when
-// that wait began: the oldest awaits_pod_since of the rows that wait with that role, claim and
-// branch (Store.StartsWaitingForPodSince). Role is the role of the step; Token is the claim the
-// start acts on, the claim its row names or the role's own, which the served state names it by;
-// Slot is the slot that claim runs in, by claim.ResolveSlot, a name no role
-// need have (`implementer-2`), which the walk and a launch ask the pod for; Branch is the start's
-// task branch (SuperviseRequest.Branch), "" for the issue's own.
+// claim runs in or the role of its step, or before its `legion` could run `legion working-copy`,
+// which the start's role runs, and when that wait began: the oldest awaits_pod_since of the rows
+// that wait with that role, claim, branch and start at the branch
+// (Store.StartsWaitingForPodSince). Role is the role of the step; Token is the claim the start acts
+// on, the claim its row names or the role's own, which the served state names it by; Slot is the
+// slot that claim runs in, by claim.ResolveSlot, a name no role need have (`implementer-2`), which
+// the walk and a launch ask the pod for; Branch is the start's task branch
+// (SuperviseRequest.Branch), "" for the issue's own; StartAt is whether the start names a start of
+// the issue's working copy at its branch (SuperviseRequest.StartAt).
 type WaitingStart struct {
-	Role   claim.Role
-	Token  claim.Token
-	Slot   claim.Agent
-	Branch string
-	Since  time.Time
+	Role    claim.Role
+	Token   claim.Token
+	Slot    claim.Agent
+	Branch  string
+	StartAt bool
+	Since   time.Time
 }
 
 // RoleRunKey identifies one claim's run of an issue as the issue's record stands: the claim with its

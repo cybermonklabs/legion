@@ -8,8 +8,8 @@ import (
 )
 
 // mainEntriesBelowTheFloor are the ids of the merged entries that sort below the floor's entry,
-// stable-delivery-id (20261214145907): the 76 entries this branch's base held below it at
-// 173dd7c8, main's and #6145's. Every new entry takes the UTC second its script ran
+// stable-delivery-id (20261214145907): the 77 entries this branch's base held below it at
+// 175e05bd, main's, #6145's and W1Fix's. Every new entry takes the UTC second its script ran
 // (scripts/daemon-contract-entry.sh), so a new entry sorts above every merged one. A change that
 // raises the floor (version.go's rule) adds here each merged entry that then sorts below the new
 // floor's entry, since a merged entry is never renamed (CONTRIBUTING.md).
@@ -90,6 +90,7 @@ var mainEntriesBelowTheFloor = []int{
 	20261212205340, // lazy-plugin-relaunch
 	20261214065839, // completion-run-phase
 	20261214073354, // phase-entry-role
+	20261214113738, // working-copy-command
 }
 
 // floorEntry is the id of the entry this build numbers DaemonAPIFloor(), the floor's entry.

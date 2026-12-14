@@ -460,14 +460,6 @@ func (c *stubConn) Shutdown(context.Context) error {
 
 func (c *stubConn) Sequence() uint64 { return c.seq }
 
-func (c *stubConn) AdoptWorkingCopy(context.Context, runtime.GitIdentity, string, time.Duration) error {
-	return errors.New("the stream stub does not adopt working copies")
-}
-
-func (c *stubConn) StartAtBranch(context.Context, runtime.StartAt, time.Duration) (runtime.StartedAt, error) {
-	return runtime.StartedAt{}, errors.New("the stream stub starts no working copy")
-}
-
 func (c *stubConn) Compact(context.Context, string, time.Duration) error {
 	return errors.New("the stream stub does not compact sessions")
 }
@@ -582,11 +574,9 @@ func (r *rig) newRuntime(adjust ...func(*Options)) *Runtime {
 		NatsURLs:      []string{"nats://127.0.0.1:4222"},
 		Launchers:     ompOnly(shellprefix.Word(r.omp)),
 		StopGrace:     5 * time.Second,
-		// The daemon's defaults: probe_interval_seconds, on the rig's fake clock, which only a row
-		// moves, as the runtime's own 30 s command timeout is; and slow_command_timeout_seconds,
-		// which the agent's connection measures (AdoptWorkingCopy), not the runtime's clock.
+		// The daemon's default probe_interval_seconds, on the rig's fake clock, which only a row
+		// moves, as the runtime's own 30 s command timeout is.
 		ProbeInterval:        30 * time.Second,
-		AdoptTimeout:         300 * time.Second,
 		Clock:                r.clock,
 		Conns:                r.stream,
 		Environ:              r.environ,

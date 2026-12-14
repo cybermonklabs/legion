@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -465,7 +464,7 @@ func TestAnOldProcessesRefusalLeavesTheSendInFlightUnanswered(t *testing.T) {
 	}
 }
 
-// A re-send can start and never be acknowledged: its adopt step fails, the transport loses it, or
+// A re-send can start and never be acknowledged: its read of the issue's mark fails, the transport loses it, or
 // the agent refuses it on arrival — also after its turn confirmed it while it was in flight, and
 // also as the first send of a relaunched process. None of those marks the task, so the mark still
 // standing is the one the given-up prompt's acknowledgement set — and that prompt's refusal,
@@ -480,15 +479,16 @@ func TestAnOldProcessesRefusalLeavesTheSendInFlightUnanswered(t *testing.T) {
 // own, and it takes the confirmation back with the mark.
 func TestAnUnacknowledgedResendLeavesTheGivenUpPromptsRefusalToClearTheMark(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		identity bool
+		name string
+		// mark is the task's start at the branch, which another task of its generation carried, so
+		// each send of it reads the issue's mark; the re-send cannot read it.
+		mark bool
 		// confirmed is the re-send's turn starting while it is in flight, which the given-up
 		// prompt still outstanding keeps confirmed until that prompt's refusal.
 		confirmed bool
 		resend    func(h *harness)
 	}{
-		{name: "the re-send's adopt step fails", identity: true, resend: func(h *harness) {
-			h.rt.FailAdoptWorkingCopy(errBoom)
+		{name: "the re-send's read of the issue's mark fails", mark: true, resend: func(h *harness) {
 			h.observe(runtime.Alive)
 		}},
 		{name: "the transport loses the re-send", resend: func(h *harness) {
@@ -522,22 +522,27 @@ func TestAnUnacknowledgedResendLeavesTheGivenUpPromptsRefusalToClearTheMark(t *t
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
-			if tc.identity {
-				// A send adopts the role's identity before it writes its frame; the first send's
-				// adopt succeeds and the re-send's fails.
-				h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
-					return runtime.GitIdentity{Name: "legion-tester[bot]", Email: "t@example.invalid"}, nil
+			failReads := false
+			if tc.mark {
+				h.deps.BranchStarted = func(context.Context, Claim, Delivery) (bool, error) {
+					if failReads {
+						return false, errBoom
+					}
+					return true, nil
 				}
 				h.restart()
 			}
 			h.reach(StateReady)
 			base := len(h.prompts())
-			// A phase task, since one of these re-sends is its adoption of the working copy
-			// failing, and only a phase task adopts one (adopts).
-			h.must(RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing, Generation: 7})
+			deliver := RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing, Generation: 7}
+			if tc.mark {
+				deliver.StartAt = nextChangeAt
+			}
+			h.must(deliver)
 			first := h.wantPrompts(base + 1)[base]
 			h.advance(2 * testRPC)
 
+			failReads = tc.mark
 			tc.resend(h)
 			if p := h.pending(); p.DeliveredAt.IsZero() || p.ConfirmedAt.IsZero() == tc.confirmed {
 				t.Fatalf("pending after the lost re-send = %+v, want it under the given-up prompt's mark, confirmed %v", p, tc.confirmed)

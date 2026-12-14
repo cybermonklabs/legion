@@ -686,14 +686,18 @@ func TestTheImageProbeRequiresResumeInCWDWheneverARoleRunsOnOhMyPi(t *testing.T)
 }
 
 // A pod made at the task-branch entry already runs an Oh My Pi that takes --resume-in-cwd.
-// The resume threshold must not move to this release's entry, nor to the floor, and discard those
-// live sessions: a pod made between the task-branch entry and the floor resumes with the flag
-// until the update round its floor drift opens replaces it.
+// The resume threshold must not move to the working-copy-command entry, which the start of a role
+// that runs `legion working-copy` waits by, nor to the floor, and discard those live sessions: a
+// pod made between the task-branch entry and the floor resumes with the flag until the update
+// round its floor drift opens replaces it.
 func TestTheResumeInCWDThresholdUsesTheTaskBranchImagePin(t *testing.T) {
 	t.Parallel()
 	contracts := sandboxContracts()
-	if want := api.DaemonAPITaskBranchAdoption(); contracts.ResumeInCWD != want || contracts.TaskBranch != want {
-		t.Fatalf("resume threshold %d and task-branch threshold %d, want both %d", contracts.ResumeInCWD, contracts.TaskBranch, want)
+	if want := api.DaemonAPITaskBranchAdoption(); contracts.ResumeInCWD != want {
+		t.Fatalf("resume threshold %d, want the task-branch entry %d", contracts.ResumeInCWD, want)
+	}
+	if want := api.DaemonAPIWorkingCopyCommand(); contracts.WorkingCopy != want {
+		t.Fatalf("working-copy threshold %d, want the working-copy-command entry %d", contracts.WorkingCopy, want)
 	}
 	if contracts.ResumeInCWD >= contracts.Floor {
 		t.Fatalf("the resume threshold %d is at or above the floor %d, so no pod alive at rollout below the floor resumes with the flag before its update round", contracts.ResumeInCWD, contracts.Floor)
@@ -1220,7 +1224,6 @@ func TestEveryDurationKeyReachesTheRuntimeOptionThatTakesIt(t *testing.T) {
 		{"sandbox SlowCommandTimeout", opts.SlowCommandTimeout, cfg.SlowCommandTimeout},
 		{"tmux StopGrace", panes.StopGrace, cfg.WorkerStopTimeout},
 		{"tmux ProbeInterval", panes.ProbeInterval, cfg.ProbeInterval},
-		{"tmux AdoptTimeout", panes.AdoptTimeout, cfg.SlowCommandTimeout},
 	} {
 		if row.got != row.want {
 			t.Errorf("%s = %s, want %s", row.option, row.got, row.want)
