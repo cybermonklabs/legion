@@ -71,16 +71,11 @@ func (r *podUpdateRig) quietPodPasses() {
 		r.clock.Now().UTC().Add(-30*time.Minute)); err != nil {
 		r.t.Fatalf("leave the pod quiet: %v", err)
 	}
-	if _, err := r.pool.Exec(r.ctx, `insert into listener_reports (project, ready_at) values ($1, $2)
-		on conflict (project) do update set ready_at = excluded.ready_at`, podUpdateProject, r.clock.Now().UTC()); err != nil {
-		r.t.Fatalf("seed the listener's report: %v", err)
-	}
 	w := podUpdateWorkflow(r.pool, r.records, r.clock, r.log)
 	w.projectID, w.now = podUpdateProject, r.clock.Now
 	w.idleStore = r.st
 	w.idleRuntime = &releaseRuntime{Runtime: r.rt, image: runtime.PodImageConfigured,
 		sandboxName: sandbox.SandboxName(r.tokens[claim.RoleImplementer])}
-	w.idlePeriod = 10 * time.Minute
 	w.idleTick = 10 * time.Millisecond
 	ctx, cancel := context.WithTimeout(r.ctx, 500*time.Millisecond)
 	defer cancel()
