@@ -46,8 +46,8 @@ fixture() {
   cp "$repo/scripts/e2e/lib/process-tree.sh" "$dir/repo/scripts/e2e/lib/"
   cp "$repo/bazel/tools/with-tools.sh" "$dir/runfiles/_main/bazel/tools/"
   cp "$repo/bazel/sh/checkout.sh" "$dir/runfiles/_main/bazel/sh/"
-  : > "$dir/repo/.bazelrc"
-  ln -s "$dir/repo/.bazelrc" "$dir/runfiles/_main/.bazelrc"
+  : > "$dir/repo/.bazelversion"
+  ln -s "$dir/repo/.bazelversion" "$dir/runfiles/_main/.bazelversion"
   printf '#!/usr/bin/env bash\nexit 93\n' > "$dir/bin/bun"
   printf '#!/usr/bin/env bash\nexit 94\n' > "$dir/runfiles/declared/postgresql/psql"
   cat > "$dir/repo/.github/scripts/dispatch-browser-samples.sh" <<'STANDIN'
