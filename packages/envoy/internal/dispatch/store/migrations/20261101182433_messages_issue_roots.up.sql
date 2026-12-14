@@ -9,12 +9,13 @@
 -- It is not partial on in_reply_to is null, though every row this read wants satisfies that:
 -- the reference closure reads an issue's messages whatever they reply to (refs/closure.go), and
 -- a whole index serves both reads where a partial one would serve one of them.
--- A plain `create index`, as every migration's is (the runner applies each inside one
--- transaction, where `concurrently` cannot run): the build holds `SHARE` on messages while it
--- reads the table, so a message write waits for it and no read does. The census of 2026-10-30
--- measured messages at 5,810 rows and 20 MiB.
+-- A plain `create index`: this file carries no `pgmigrate:non-transactional` marker, so the runner
+-- applies it inside one transaction, where `concurrently` cannot run, and the build holds `SHARE`
+-- on messages while it reads the table, so a message write waits for it and no read does. The
+-- census of 2026-10-30 measured messages at 5,810 rows and 20 MiB.
 --
 -- `messages_issue_roots` keys `messages (issue_key, created_at, id)`. Before it, the scans took
 -- 15.8 s of database time in the 24 hours to 2026-10-30 22:00Z.
 -- replaces: 20261101182433_messages_issue_roots.up.sql sha256:f3bcc966f7747a8a5040c03c42d1e5a9d79a6504c646e682ddba0d3fdf0e4961
+-- replaces: 20261101182433_messages_issue_roots.up.sql sha256:26705ae6b5f7207fdcc55e38d9cb813781bf15aa8faac9a77e4acecae98d7c59
 create index messages_issue_roots on messages (issue_key, created_at, id);

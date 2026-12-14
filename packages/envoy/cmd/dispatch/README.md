@@ -63,6 +63,8 @@ In a change that adds a setting, a route, a mounted path or a migration, `dispat
 
 - [Answering a question](../../../../docs/site/src/content/docs/dispatch/server/answering-a-question.md)
 
+- [Identifier warnings](../../../../docs/site/src/content/docs/dispatch/server/identifier-warnings.md)
+
 - [Keyed writes](../../../../docs/site/src/content/docs/dispatch/server/keyed-writes.md)
 
 - [Access log](../../../../docs/site/src/content/docs/dispatch/server/access-log.md)
@@ -174,6 +176,10 @@ Each heading below keeps the anchor of a section this README held, so an old lin
 ### The test models
 
 [The test models](../../../../docs/site/src/content/docs/dispatch/server/rewrite-and-define.md#the-test-models)
+
+### Identifier warnings
+
+[Identifier warnings](../../../../docs/site/src/content/docs/dispatch/server/identifier-warnings.md)
 
 ### Reads at a past time
 

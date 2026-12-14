@@ -9,9 +9,10 @@
 -- keeps those reads off GitHub.
 --   repo         the repository, lowercased ("acme/widgets"). It is the one key this table has,
 --                because two spellings of a repository meet here: a merge seeds a row under
---                GitHub's own spelling, and the results read asks under the lowercased name the
---                repository-to-project mapping stores. Every writer and reader lowercases
---                (delivery/branch.go, readBranchCommit and writeBranchCommit).
+--                GitHub's own spelling, and the results read asks under the lowercased name an
+--                issue's own repository and a project's default repository are stored under
+--                (refs.ExternalRepo). Every writer and reader lowercases (delivery/branch.go,
+--                readBranchCommit and writeBranchCommit).
 --   sha          the 40-hex commit asked about.
 --   branch       the branch it was asked about, as GitHub names it ("main", "infra-138"), not
 --                lowercased: a git branch name is case-sensitive.
@@ -39,6 +40,7 @@
 -- neither reads nor writes it, so it rolls beside this one
 -- (`internal/dispatch/store/README.md`). Rolling back past it is an image rollback alone.
 -- replaces: 20261107234701_branch_commits.up.sql sha256:544e5f82281b023a0e83a098416fdb9d3792761eb6752868ef1c6a0ee4934440
+-- replaces: 20261107234701_branch_commits.up.sql sha256:5358f3b7d63ed3472227290e393d54fdd3992ed60cd6515620686153af4d78b2
 --
 -- The primary key is `(repo, branch, sha)`. The current comparison uses `branchBases` and
 -- `branchesIn` in `api/results_comparison.go` to choose branch bases and any required merge

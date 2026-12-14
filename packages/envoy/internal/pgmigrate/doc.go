@@ -200,7 +200,7 @@
 // Before the transactional statements, [Exec] first takes SHARE UPDATE EXCLUSIVE on each
 // eligible existing table that the migration may lock against autovacuum. The runner orders
 // the tables, including partitions, and takes each lock under [FirstLockTimeout], then restores
-// [LockTimeout]. firstLockTables covers DDL targets (including REFERENCES), the tables of
+// [LockTimeout]. [FirstLockTables] covers DDL targets (including REFERENCES), the tables of
 // dropped or altered indexes, and the tables referenced by foreign keys of a dropped table.
 // It skips new tables, tables for which the login lacks all of UPDATE, DELETE and TRUNCATE,
 // and tables that a CASCADE reaches only through an inbound foreign key. DML alone takes no

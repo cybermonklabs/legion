@@ -49,7 +49,7 @@ Each item below names an operation and its required fields, then its behavior.
 
 - `insert` (`markdown`, exactly one of `after` or `before`)
 
-  Insert blocks before or after the block an anchor names - a quote's or a heading's block, or `block:<id>` - beside it among the children of that block's own parent: the innermost typed block (`requirement`, `check`, `plan_task`, `ask`, `callout`), list item or blockquote holding it, or the document where none does.
+  Insert blocks before or after the block an anchor names - a quote's or a heading's block, or `block:<id>` - beside it among the children of that block's own parent: the innermost typed block (a type the installed block schema declares, `pmdoc.IsTypedBlock` in `internal/dispatch/pmdoc/schema.go`), list item or blockquote holding it, or the document where none does.
   Markdown anchored on a paragraph of a requirement is that requirement's, markdown anchored on a list item's text lands in that item, after or before its text, and markdown anchored on a quote's paragraph lands in the quote; markdown anchored on a typed block's or a quote's own block lands beside that block, one anchored on a list item's own block beside its list, and one anchored in a table after the whole table, while list content anchored inside a list joins that list.
   Markdown that parent's content rule cannot hold there - a heading in a requirement, a paragraph after an ask's options, a heading before a list item's text - is `400 INSERT_DOES_NOT_FIT` with nothing written.
   Anchors also accept `heading:<exact heading text>` and `block:<id>`; `"start"` and `"end"` select document edges.
@@ -59,7 +59,7 @@ Each item below names an operation and its required fields, then its behavior.
 
 - `move` (`block`, exactly one of `after` or `before`)
 
-  Move the block with that id before or after the block an anchor names - a quote's or a heading's block, or `block:<id>` - where an `insert` anchored there lands: beside it among the children of that block's own parent, the innermost typed block (`requirement`, `check`, `plan_task`, `ask`, `callout`), list item or blockquote holding it, or the document where none does.
+  Move the block with that id before or after the block an anchor names - a quote's or a heading's block, or `block:<id>` - where an `insert` anchored there lands: beside it among the children of that block's own parent, the innermost typed block (a type the installed block schema declares, `pmdoc.IsTypedBlock` in `internal/dispatch/pmdoc/schema.go`), list item or blockquote holding it, or the document where none does.
   A block moved beside a paragraph of a requirement or a `plan_task` lands in that block, next to the paragraph, one moved beside a list item's text lands in that item, and one moved beside a quote's paragraph lands in the quote; one moved beside a typed block's or a quote's own block lands beside that block, and one moved beside a block at the document's own level lands beside it there.
   A moved block that parent's content rule cannot hold there - a heading in a requirement, a heading before a list item's text - is `400 INSERT_DOES_NOT_FIT` with nothing written.
   A list item, named by its own id or by the paragraph that is its whole content as `dispatch doc-read --blocks` lists it, moves among the items of the innermost list holding the anchor instead, beside the item the anchor stands in; anchored outside every list, the paragraph moves as any other block does and its emptied item goes, while a move naming the item's own id is `400 INVALID_OP`.

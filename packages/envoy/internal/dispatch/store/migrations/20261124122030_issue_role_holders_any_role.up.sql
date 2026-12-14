@@ -7,7 +7,7 @@
 -- an issue, whatever its role (PUT /api/v1/issues/{key}/role-holders, api/issue_role_holders.go),
 -- and the check 20261116163813 put on issue_role_holders.role names the six alone, so the route
 -- refused the whole set of an issue with a live claim of such a role, and the daemon dropped it.
--- The route now takes a role of the role grammar but the controller's (legionrole.IsRole), and
+-- The route takes a role of the role grammar but the controller's (legionclaim.IsRole), and
 -- this check takes the same names: `^[a-z][a-z0-9-]{0,31}$`, other than `controller`, which is the
 -- project's role and no issue's.
 --
@@ -22,6 +22,7 @@
 -- names a role outside the six; once one does, that row is deleted, or the check widened again by
 -- hand, before an earlier set is restored.
 -- replaces: 20261124122030_issue_role_holders_any_role.up.sql sha256:d06bc1f2e023b191a9f293c792923d099d874aa0f20af32bb28ac4776a6ca7a2
+-- replaces: 20261124122030_issue_role_holders_any_role.up.sql sha256:a984fed1e3a4970fb117388890f2ce365121306073a2e775ad5cdc62dc848003
 alter table issue_role_holders
   drop constraint issue_role_holders_role_check,
   add constraint issue_role_holders_role_check

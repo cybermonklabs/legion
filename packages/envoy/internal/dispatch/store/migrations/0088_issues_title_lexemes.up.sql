@@ -3,8 +3,8 @@
 -- The duplicate-title check reads each stored title's lexemes instead of parsing every title in the
 -- project on each creation (LEGION-505).
 --
--- The check (duplicateQuery, api/duplicates.go) compares a new title's lexemes with those of every
--- other issue in its project, and it built each title's from the title as it ran, several times
+-- The check (api/duplicates.go) compared a new title's lexemes with those of every other issue in
+-- its project, and it built each title's from the title as it ran, several times
 -- over once Postgres inlined the query's CTEs: in a project of 2,000 titles at the 1,000-character
 -- cap that took 1.3-2.5 s for every creation. issues.search cannot stand in for it, since it holds
 -- the key's lexemes beside the title's, and a title holding a word of its own key would lose that
@@ -36,6 +36,7 @@
 -- lexemes that the duplicate-title check reads (`api/duplicates.go`). Neither migration refuses a
 -- row.
 -- replaces: 0088_issues_title_lexemes.up.sql sha256:59dd863557c638b7314f18d6ac249ab988b790229f7ead68e7e6ae2d7cf7a420
+-- replaces: 0088_issues_title_lexemes.up.sql sha256:cbcb5a9a5fad3381bdb6e004026ea9a7dd9315e8ef9bb32bb79103c5e057fd9d
 alter table issues add column title_lexemes text[] not null default '{}';
 
 create function title_lexemes(title text) returns text[]

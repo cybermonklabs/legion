@@ -15,8 +15,8 @@
 -- (`attribution_complete` false), which may be the asking issue's pull request.
 -- Pull request events update that row; `delivery.ListStalePullRequestHeads` defines the
 -- reconcile's rereads and their limits, with no elapsed-time rereads. A child's result on its
--- parent's tab asks as the child, so a stored head row that credits the child needs no
--- read-through.
+-- parent's tab asks as the parent, whose check it is, so the child's stored head row needs no
+-- read-through once a complete write stored it; one an incomplete write left is read through.
 -- A closed-unmerged row does not suppress read-through: the reconcile skips it, and another
 -- pull request can open at the same head.
 --
@@ -43,6 +43,7 @@
 -- replaces: 20261105112616_pull_request_heads_repo_head.up.sql sha256:a9769bcc29852cad4e52ee5c2dee29ff8ae5c384b81013138a8a6e14989a670e
 -- replaces: 20261105112616_pull_request_heads_repo_head.up.sql sha256:c959b4d016b19179a2f86c8e92959555db15114405c4d484b549434cd654bbb8
 -- replaces: 20261105112616_pull_request_heads_repo_head.up.sql sha256:bbb1e39efc09344f604c7df934d94dae9dd03f7ef1bb09ec949c036b66c569f9
+-- replaces: 20261105112616_pull_request_heads_repo_head.up.sql sha256:ddf302e621578fe916aebb3479aaa57b7648432265dd68b634cdcb0633f2ba80
 --
 -- The index is `pull_request_heads_repo_head`. Pull request events update the row. A
 -- closed-unmerged row is no basis for a result. Counting it would prevent a later pull request at

@@ -13,8 +13,8 @@
 -- that minted a key of its own, or a pod rolled with a changed secret, is stopped before it signs
 -- anyone out. commit and dashboard_build name the build each process serves, '' when the binary
 -- carries no stamp or the process serves no dashboard. The announcement of a fleet-wide build reads
--- commit; nothing reads dashboard_build yet (it is written, and scanned into
--- processes.Process.DashboardBuild), and INFRA-559's dashboard "new version" notice will read it.
+-- commit; the dashboard's new-version notice (GET /api/v1/dashboard/builds), the live socket's
+-- retired-build check and the boot's prune read dashboard_build (api.LiveDashboardBuilds).
 --
 -- server_build_announcements is the record of each fleet-wide build the server fleet has announced
 -- on the bus (notifications.dispatch.server.started): one row each time every live process serves
@@ -26,6 +26,7 @@
 -- (`internal/dispatch/store/README.md`).
 --
 -- replaces: 0135_server_processes.up.sql sha256:9f766b151fc0f89639ef89dbfbcb196d121033c03f85be616b57352d481384a7
+-- replaces: 0135_server_processes.up.sql sha256:89cfd2e6fb33058965bc86541d10c893db99bb00f6aa39c2c4aed50a07be909e
 create table server_processes (
     instance uuid primary key,
     commit text not null default '',

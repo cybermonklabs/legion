@@ -1,6 +1,7 @@
 -- replaces: 20261201193844_graph_supertags_version_15.up.sql sha256:7d0862fd0d3d22c5e20560430470f404a6035a05ab7d84313a1b78a65e7a5723
 -- replaces: 20261201193844_graph_supertags_version_15.up.sql sha256:52b32192184ce040f0ab0a06f4651d2c7fb0e4136cc41d7d2fba784829d2a891
 -- replaces: 20261201193844_graph_supertags_version_15.up.sql sha256:7e6a68fdd4dbefb6092a9d5b6ca303a771131e152a14ad1dfd85684042e0a7a1
+-- replaces: 20261201193844_graph_supertags_version_15.up.sql sha256:da8864cf3058a08adde549ecea629c948d7d2c719cece1140de81052260b31b4
 -- 20261201193844_graph_supertags_version_15.up.sql
 --
 -- The block schema moves from version 14 to 15. `pmdoc/schema/blocks.json` declared version 15,
@@ -47,9 +48,9 @@
 -- It is written after the store's backfill, as 20261123080000 is, and writes each tuple as a
 -- literal row, with no `on conflict`, and each changed type or attribute node by an update of its
 -- primary key to a literal, reading no row to write one. The intervening migrations
--- 20261201082431_search_items, 20261201082432_search_items_queue and
--- 20261201131239_spec_check_run_reads, write no supertag or attribute node. The rows are stated
--- here rather than read from the file, since a
+-- 20261201082431_search_items, 20261201082432_search_items_queue,
+-- 20261201131239_spec_check_run_reads and 20261201141645_project_rank_order write no supertag or
+-- attribute node. The rows are stated here rather than read from the file, since a
 -- migration states what the database held at one version and must not change when the file does;
 -- TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds what it leaves to the file.
 -- TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs this file after a

@@ -28,8 +28,8 @@
 -- tuple to a `constraint` node holding the kind's primary source (`standard`) and that source's
 -- `reference`, as this change's research task read them in the sources themselves. Every catalogue
 -- constraint is the far end of exactly one constrained_by tuple from a lens_kind node, and this
--- writes no other constraint node: that is the shape cybermonklabs/legion#4177's project clause
--- (the catalogue list of its refs/catalogue.go) reads as the catalogue, which every viewer sees.
+-- writes no other constraint node: that is the shape refs.LensCatalogue reads as the catalogue,
+-- which every viewer sees.
 -- Every node is project-visible and live, in no project and between no parties, made by this
 -- migration's writer. A constraint's id is a uuid fixed here. A kind added later is
 -- `envoy-dispatch lens-kind-add`, which writes the same shape (graphstore.AddLensKind).
@@ -44,6 +44,7 @@
 -- store and holds its resulting schema to the file.
 --
 -- replaces: 20261123174710_lens_catalogue.up.sql sha256:b340206898ead9d2e42041761c5f9e5d0090f845ed1ae58437c50910eb4d6d9e
+-- replaces: 20261123174710_lens_catalogue.up.sql sha256:8dfde5390d1769a32ce80e921f66c9710de5bd17805e8619faf7d789bd80b9e4
 -- Each statement inserts literal VALUES rows, written out whole, with a fixed row count.
 -- No row is read back off another (no SELECT or CTE) and none is skipped where the store already holds
 -- it (no `on conflict`, no `not exists`): the file runs once, as the runner runs every migration,

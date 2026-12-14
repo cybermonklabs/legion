@@ -12,7 +12,7 @@
 -- itself.
 -- This release deletes from refs_forms_owed too, in every transaction that indexes a source's
 -- whole text, and clears the row the relay wrote in a statement of its own after that delete
--- (refs.queueSettleSourceOwed, ItemIndexing.queueRecordIndexed, refs.ForgetDocument): a statement
+-- (refs.queueSettleSourceOwed, ItemIndexing.queueRecordIndexed): a statement
 -- trigger fires at the end of its statement, so a delete of the relayed row in the statement that
 -- relays it would run before the relay and leave the row for good.
 -- The trigger is refs_forms_owed_decisions_relay; refs_decisions_forms_relay is its function.
@@ -25,10 +25,11 @@
 -- Only the rows of a source that still exists are relayed, by the predicate of the orphan sweep
 -- (refs.sweepOrphans: an issue message needs its issue), as 20261117025907-20261117025910 owe only
 -- an owner that exists: a gone source owes no text, and the sweep's own delete from
--- refs_forms_owed relays nothing. The removal of a document deletes its row of refs_forms_owed
--- before the document's own row (refs.ForgetDocument, in the release before too), so the relay
--- writes a row for it that this release clears in the same transaction and the release before
--- leaves, which the drain settles as a document that is gone.
+-- refs_forms_owed relays nothing. At this release the removal of a document deleted its row of
+-- refs_forms_owed before the document's own row (refs.ForgetDocument, in the release before too),
+-- so the relay wrote a row for it that this release cleared in the same transaction and the
+-- release before left, which the drain settles as a document that is gone. A later release
+-- removed that function: a document's delete deletes no row (api.deleteArtifactAs).
 -- The insert keeps an owed row's enqueued_at (`do nothing`): a delete re-reads no text, it only
 -- says the text is owed, and every path that sends it holds the row its source's writers hold (the
 -- source row, or a document's owner row), so a drain that listed the row earlier either ran after
@@ -61,6 +62,7 @@
 -- The relay and the deletes after it come out once no build that settles `refs_forms_owed` without
 -- clearing this queue can be in the fleet.
 -- replaces: 20261126040100_refs_forms_decisions_relay_trigger.up.sql sha256:6e999a39fa463b55bf734556b966549191dd97784f6aac6b3566d0eb32995fad
+-- replaces: 20261126040100_refs_forms_decisions_relay_trigger.up.sql sha256:5b7d16ec15cf1ff08186383e517bd0a2c2e1f3db7e0a36664ac873708a298419
 
 create or replace function refs_decisions_forms_relay() returns trigger language plpgsql as $$
 begin

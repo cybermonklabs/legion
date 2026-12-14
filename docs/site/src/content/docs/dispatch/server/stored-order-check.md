@@ -25,8 +25,9 @@ A history a prune rewrote after the base (a checkpoint standing, a gap, a versio
 `--since` folds rows and versions created before that time without checking them, so history an earlier build wrote is not read as this build's:
 run it with the start of the window under test, and read `versions_compacted` for how much of that window a compaction folded away.
 
-The check holds only for one renderer: run it from the same commit as the Dispatch whose history it reads.
-A version an earlier build rendered (a change to `pmdoc`'s Markdown output) differs from this build's render of the same state.
+A version this renderer version wrote is compared with the fold's render by md5 and length alone.
+A version another renderer version wrote, or none stamped (`renderer_version`), whose md5 or length differs is a mismatch only where its markdown, read and rendered again by this build, does not give the fold's render (`judgeRespelledVersions`, `internal/dispatch/docs/storedorder.go`):
+a change to `pmdoc`'s Markdown output leaves every version stored before it in its renderer's spelling of the same tree, which is no mismatch.
 
 Every output line starts with `stored-order: `.
 A document's line reads `<uuid> base=… updates_checked=… updates_skipped=… versions_checked=… versions_skipped=… versions_compacted=… mismatches=…`, with `compacted="<reason>"` for a document whose versions record updates below its base, `awaiting="<reason>"` for one holding rows still parked, and `refused="<reason>"` for a refused document.

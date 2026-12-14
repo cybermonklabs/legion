@@ -2,8 +2,8 @@
 -- replaces: 20261117100002_issue_facts_changes.up.sql sha256:0fa65c43073a89a4b655d29cfc57d6d055ab5aa6900da12971be57678d5539fd
 --
 -- issue_facts logs its changes (dispatch://INFRA-2915, dispatch://INFRA-2916, R26), so a write of
--- the stored per-issue Legion facts wakes every view built on them and names the days of the
--- Legion evals' day rows it can move. Its own migration, after the outbox it records into
+-- the stored per-issue Legion facts wakes every view built on them and names the close days it
+-- can move (t_old and t_new, below). Its own migration, after the outbox it records into
 -- (20261117100001): the transaction holds issue_facts's lock alone, for milliseconds.
 --
 -- The function records each change in the change log's outbox through
@@ -17,25 +17,25 @@
 -- a repository. A reader of an issue_facts row therefore reads a project out of repo, which is
 -- true of no delivery kind.
 --
--- t_old and t_new name the days that count the issue: a Legion day row counts an issue on its
--- close day alone (evals.ReadLegionDay), so the days a change of its facts can move are its close
--- day before the change and its close day after it, and no day of its work. t_old is the row's
--- closed_at before the change and t_new its closed_at after it, each null where the issue was open
--- (or had no row) before, or is open (or has no row) after:
+-- t_old and t_new name the days that count the issue: a Legion eval's day counts an issue on its
+-- close day alone (the <Measure>Day builders of legion/metrics), so the days a change of its facts
+-- can move are its close day before the change and its close day after it, and no day of its
+-- work. t_old is the row's closed_at before the change and t_new its closed_at after it, each null
+-- where the issue was open (or had no row) before, or is open (or has no row) after:
 --   an insert carries null and the new row's closed_at,
 --   a delete carries the old row's closed_at and null,
 --   an update carries the old row's closed_at and the new row's,
 -- so an open issue's change carries null in both and names no day, though it is logged all the
--- same, since the Legion board serves every open issue's row (legionfacts.Read). The evals
--- refresher rewrites exactly the days the two name (evals' refresher_work.go), and reads no row to
--- find them.
+-- same, since the Legion board serves every open issue's row (legionfacts.ReadOpen). No reader
+-- uses the two days: no day rows are stored (legion/metrics/folds.go), and the live hub marks the
+-- board of the change's project alone (api's deliveryView.touchedBy).
 --
--- A Legion day also cuts the issue's filing by the repository the issue resolves to, on the day
--- it was filed, which can be another day than its close day. So an update that moves the row's
--- repo also logs an issue_filings change for the issue's filing, if it has one, naming its filing
--- day before and after, as that table's own trigger logs a change of the filing
--- (20261117100019): the facts consumer's write of a moved repository moves the filing's cut with
--- the close day's. The function reads issue_filings, which a later
+-- An update that moves the row's repo also logs an issue_filings change for the issue's filing, if
+-- it has one, naming its filing day before and after, as that table's own trigger logs a change of
+-- the filing (20261117100019). It was written for day rows that cut a filing by the repository
+-- its issue resolves to, on the day it was filed, which can be another day than its close day;
+-- no such rows are stored, and legion/metrics cuts a filing by the filed issue's tree (InCut).
+-- The function reads issue_filings, which a later
 -- migration creates (20261117100007); a plpgsql body names a table only when it runs, and no row
 -- of issue_facts is written before that migration.
 --
@@ -53,6 +53,7 @@
 -- release neither reads nor writes the new tables and writes only the kinds the old check admitted.
 -- replaces: 20261117100002_issue_facts_changes.up.sql sha256:6ec52bfff46f49edca4828994bc6bdd1eda10d673772adf4d75c897dddd807a7
 -- replaces: 20261117100002_issue_facts_changes.up.sql sha256:25e821abbd14f03f150712120f06716c7c45b4bfc85583fc89c5ce44ee14fc32
+-- replaces: 20261117100002_issue_facts_changes.up.sql sha256:36c02f3182f5f48dca91e71c243e6182d4276cf5f45d94f5740b82ccf813a57c
 create function issue_facts_changed() returns trigger language plpgsql as $$
 declare
   ignored constant text[] := array['updated_at'];

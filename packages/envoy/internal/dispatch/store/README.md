@@ -9,7 +9,7 @@ Give each migration's own `.up.sql` a header comment that describes it, as `0129
 This README sits beside the directory because the directory is embedded with `all:`.
 Both readers, `pgmigrate.LoadBuilt` at boot and `pgmigrate.Load` in the store's tests, refuse a set holding anything but `<version>_<name>.up.sql` or `.down.sql`.
 
-Boot applies each embedded forward migration that `schema_migrations` lacks in numeric version order (`migrateThrough` in `store.go`).
+Boot applies each embedded forward migration that `schema_migrations` lacks in numeric version order (`Store.Migrate` and `migrateSet` in `store.go`).
 Dispatch creates the table under its advisory lock so that simultaneous boots do not race to create it.
 It records each version once even if that version merges below one already applied (`TestMigrateAppliesAMigrationThatArrivedBelowOneAlreadyApplied`).
 If T2 deploys before T1 merges, that database applies T2 then T1, but a fresh database applies T1 then T2.
@@ -73,8 +73,8 @@ See [Lock waits and retries](../../pgmigrate/doc.go) for the shared runner mecha
 That section also owns the shared retry budget and selective lock-watch semantics, including why the budget is not a whole-boot deadline.
 The [operating-limits reference](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) owns registered values; [`pgmigrate/lock.go`](../../pgmigrate/lock.go) owns other bounds, including `MigrationStatementTimeout`.
 
-A release repairs existing rows with an idempotent pass at boot and on their read path, so an earlier build still serving during a roll cannot undo the repair.
-[`docs.Service.RestoreDecidedWordings`](../docs/decided_wording.go) is one such repair.
+A release repairs existing rows with an idempotent pass at boot and again on a later path that reaches them, so an earlier build still serving during a roll cannot undo the repair.
+[`docs.Service.RestoreDecidedWordings`](../docs/decided_wording.go) is one such repair: it runs at boot, and each document's settlement, a write, runs it again on that document's asks (`restoreDocumentDecidedWordings`).
 [`api.RepairIssueAsks`](../api/issue_ask_repair.go) is the exception: it runs at boot and on `api.IssueAskRepairInterval`, never on a read, because it can write documents.
 During a roll, a close or reopen by the earlier build can remain unconverged for one interval and one pass.
 The Inbox, open-ask list and counts still hide open asks of a closed issue during that window.
@@ -97,7 +97,7 @@ Use a first line of exactly `-- pgmigrate:non-transactional`, then one `CREATE I
 The loader also admits one `DROP INDEX CONCURRENTLY IF EXISTS` with `RESTRICT`, the default, in a marked migration.
 It refuses a UNIQUE build.
 `graph_tuples` and `graph_nodes` are unpartitioned; an index on either can use this mode without a table-size exemption.
-The headers of [`20261116172615`](migrations/20261116172615_graph_nodes_proposed_index.up.sql) and [`20261122230407`](migrations/20261122230407_graph_nodes_interaction_live_index.up.sql) describe their targets and by-hand rollback scripts.
+The headers of [`20261116172615`](migrations/20261116172615_graph_nodes_proposed_index.up.sql) and [`20261122230407`](migrations/20261122230407_graph_nodes_interaction_live_index.up.sql) describe their targets, and each migration has a `.down.sql` beside it.
 Each `.down.sql` is an operator-run rollback script, not a migration boot applies.
 Nothing depends on those indexes, so rolling back past one needs only an image rollback.
 
@@ -106,7 +106,7 @@ Nothing depends on those indexes, so rolling back past one needs only an image r
 **A migration must leave the release before it able to read and write the schema.**
 The app Deployment in `envoy-infra:gcp:Dispatch` rolls above one replica (`minDispatchReplicas` in `infra/gcp/dispatch.go`) unless `replaceUnderHold` selects `Recreate` in `infra/gcp/dispatch_kube.go`.
 During a roll the new build migrates at boot while the previous build is still serving, and the previous build's queries also run against the new schema if that build is restarted for a compatible rollback.
-Boot leaves versions it has no file for alone and supplies no compatibility shim (`migrateThrough` and `pgmigrate.Reconcile`).
+Boot leaves versions it has no file for alone and supplies no compatibility shim (`migrateSet` and `pgmigrate.Reconcile`).
 A later build records the first file's identity for a version, which an earlier file in the replaces chain accepts, but an older build can still refuse a different applied checksum.
 Make a schema change in two releases: the expanding migration adds with a default or a backfill, and its release writes both shapes.
 In the same release as the code that depends on a migration, only add: a table, index, trigger, nullable or defaulted column, or a constraint declared `NOT VALID`.
@@ -363,7 +363,7 @@ A boot on a small table that finds the lock held waits for it, polling, since th
 
 The search index build's lock watch, which reads what a build waits for from 12 s into its statement, and a holder's diagnosis after a lock timeout borrow a second connection of the shared pool (`pgmigrate.Locking.WatchConn`), close it and release it, so the pool drops it and a build holds no connection outside `store.ConnectionsPerProcess` however long it waits (`TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool`).
 A migration's own lock watch, given no such connection, still dials one of its own, outside every pool.
-A watch that gets none within 5 seconds counts that reading as failed and tries again at its next, and the build goes on.
+Where the shared pool gives the search index build's watch no connection within `pgmigrate.LockTimeout` ([operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/)), the watch counts that reading as failed and tries again at its next, and the build goes on (`searchIndexWatchConn`).
 For a concurrent build or drop, `ExecNonTransactional` restores session settings under `diagnosisCleanupTimeout` (1 s), and Dispatch's `closeAndDrop` closes its connection under `pgmigrate.LockTimeout`.
 
 A build holds `SHARE UPDATE EXCLUSIVE` on `search_items`, which no read or write waits on and which holds up an autovacuum, an `ANALYZE` and DDL of the table.

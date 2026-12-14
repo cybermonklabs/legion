@@ -14,7 +14,7 @@
 -- an issue at once, and the route replaces the rows of the issue with it, so a session whose
 -- claim ended leaves the set and no delete route is necessary. The issue cascades, since the row
 -- has nothing to say once its issue is gone. The check holds role to the six Legion roles
--- (legionagents.Roles), so a misspelt role is refused where it is written.
+-- (legionclaim.Roles), so a misspelt role is refused where it is written.
 --
 -- The row is the daemon's own fact, not a person's. Only that daemon writes here, and the write
 -- appends no issue event (api/issue_role_holders.go says why), so the table grows no event log of
@@ -28,6 +28,7 @@
 -- written, as `migrationid` requires of every migration past the numbered series
 -- (`internal/dispatch/store/README.md`).
 -- replaces: 20261116163813_issue_role_holders.up.sql sha256:0e9ada0dfb72410160dcac91053f32321d921ca856c00dd6dbde63801f82fac9
+-- replaces: 20261116163813_issue_role_holders.up.sql sha256:74accffd74db82d1cf050d8577b673d74e41da357373d9553368a444bf3cf36e
 --
 -- `POST /api/v1/issues/{key}/results` stores the recording session's role on the recording issue,
 -- or no role when the session holds none or lacks proof in a project that requires it. The

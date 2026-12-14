@@ -1,17 +1,17 @@
 -- 0145_events_person_words.up.sql
 -- replaces: 0145_events_person_words.up.sql sha256:247d726fbcb42172c7a941f329e58031f5d73e66f0dbe139b7451b8ecc6b9eb4
--- GET /api/v1/agents/{session_id}/answers (sessionanswers.List) reads the events a person wrote of
--- the four types that carry a person's words to a session - an answer, a comment, a message and a
+-- GET /api/v1/agents/{session_id}/answers (sessionanswers.List) then read a person's events of
+-- the four types that carried a person's words to a session - an answer, a comment, a message and a
 -- reply to a message - created since its window's start (72 hours by default, at most 7 days),
--- and keeps those whose published_destinations hold the session's own topic. Its predicate is the
--- query's own, so the planner reads only the window's human events through this partial index and
--- filters the array on those rows. A GIN index on published_destinations would serve the session
+-- and kept those whose published_destinations held the session's own topic. Its predicate was the
+-- query's own, so the planner read only the window's human events through this partial index and
+-- filtered the array on those rows. A GIN index on published_destinations would serve the session
 -- directly, but the outbox appends to that array once per destination of every event
 -- (outbox.publishDestination), and each append would then also write the new element's entry into
 -- that index: a write load every outbox append would pay, for a read only this route makes. It is
--- a plain `create index`: the runner applies each migration inside one transaction, where
--- `concurrently` cannot run, so the build holds `SHARE` on events, which blocks writes and not
--- reads, for as long as it reads the table.
+-- a plain `create index`: this file carries no `pgmigrate:non-transactional` marker, so the runner
+-- applies it inside one transaction, where `concurrently` cannot run, and the build holds `SHARE`
+-- on events, which blocks writes and not reads, for as long as it reads the table.
 --
 -- `0145_events_person_words` and `0146_comment_deliveries_session` add partial indexes for the
 -- answers route (`sessionanswers.List`), which agent hosts read on each model request. `0145`
@@ -32,6 +32,7 @@
 --
 -- Neither index build in `0145`–`0146` refuses or rewrites a row.
 -- replaces: 0145_events_person_words.up.sql sha256:71baf46a23d3e89114418b26c3f12a11c6a9c065c6bb9d19e8716103945625df
+-- replaces: 0145_events_person_words.up.sql sha256:39fc730b99aa9e834ec86bb670b584e867d88af41919c66bfcafceb8edb0a531
 create index events_person_words on events (created_at desc, id desc)
   where actor->>'kind' = 'user'
     and type in ('ask.answered', 'comment.created', 'message.created', 'message.answered');

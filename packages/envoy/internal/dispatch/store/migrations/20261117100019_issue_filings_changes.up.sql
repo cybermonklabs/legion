@@ -1,8 +1,8 @@
 -- 20261117100019_issue_filings_changes.up.sql
 -- replaces: 20261117100019_issue_filings_changes.up.sql sha256:c2aea6a0fc5dfc7cf892402c4e765a98276aed480057b4c2d160b462d29f3e09
 --
--- issue_filings logs its changes (dispatch://INFRA-2916, R12), so the day-row refresher rewrites
--- the day a filing counts on whenever the filing moves: when the Legion facts consumer writes it,
+-- issue_filings logs its changes (dispatch://INFRA-2916, R12), so a change names the day a filing
+-- counts on whenever the filing moves: when the Legion facts consumer writes it,
 -- rewrites its class, its filer's phase or the filed issue's tree root, or deletes it. Its own
 -- migration, as 20261117100002 is for issue_facts: the transaction holds issue_filings's lock
 -- alone, for milliseconds.
@@ -15,14 +15,15 @@
 --
 -- repo holds the project key and ref the filed issue's key, as an issue_facts row's change does
 -- (20261117100002): the project is the one whose Legion session filed the issue, which is the
--- project whose day rows count the filing. t_old and t_new are the row's filed_at before and
--- after, the time that names the filing's day:
+-- project whose splitting measure counts the filing (metrics.SplittingDay). t_old and t_new are
+-- the row's filed_at before and after, the time that names the filing's day:
 --   an insert carries the new row's filed_at in t_new,
 --   a delete carries the old row's in t_old,
 --   an update carries both. An update that moves the filing to another project logs two rows,
 --   the old project's with the old time alone and the new project's with the new time alone,
 --   because one row names one project and both projects' days moved.
--- A reader rewrites the day of each time a row carries, in the project the row names.
+-- No reader acts on these rows: no day rows are stored (legion/metrics/folds.go), and no view
+-- reads a filing (api's deliveryView.touchedBy).
 --
 -- As the other triggers do, it writes no change row when nothing moved: the consumer's upsert
 -- rewrites a filing only where a value differs, and an update that rewrites a row to the values it
@@ -38,6 +39,7 @@
 -- valid`: no row is scanned, and `ACCESS EXCLUSIVE` covers only the catalog change. The previous
 -- release neither reads nor writes the new tables and writes only the kinds the old check admitted.
 -- replaces: 20261117100019_issue_filings_changes.up.sql sha256:2afce7d6605751cbca487dd2c0a88a57b52a1a47bc509cbfc49fcd0c5a1966fc
+-- replaces: 20261117100019_issue_filings_changes.up.sql sha256:1e089e0fee213e248d6a1719baf4022df80391d36ba074fff583252c2494435a
 create function issue_filings_changed() returns trigger language plpgsql as $$
 begin
   if tg_op = 'INSERT' then
