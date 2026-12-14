@@ -1087,9 +1087,9 @@ func TestAPinToAVersionInAnEarlierWritersSpellingReadsItsContainersFromItsParse(
 	}
 	requireParentsAfterVersionOne(t, database, placed.document.ID)
 	written := versionText(t, database, placed.document.ID, 1)
-	earlier, wroteStar := strings.CutPrefix(written, "* ")
-	if !wroteStar || !strings.Contains(earlier, row.stored()) {
-		t.Fatalf("version 1 stores %q, want this writer's `* ` before the outer item and the block's stored text %q", written, row.stored())
+	earlier, wroteBullet := strings.CutPrefix(written, "- ")
+	if !wroteBullet || !strings.Contains(earlier, row.stored()) {
+		t.Fatalf("version 1 stores %q, want the outer item before the block's stored text %q", written, row.stored())
 	}
 	earlier = "- " + earlier
 	if _, err := database.Pool.Exec(context.Background(), `update artifact_versions set markdown = $2 where artifact_id = $1 and number = 1`,
@@ -1179,7 +1179,7 @@ func listCallingTheNoteInAListItem(words, row, name string) blockInContainers {
 		read[index], written[index] = calls+" the note.", calls+"[^1] the note."
 	}
 	return blockInContainers{name: name, opener: "- The " + words + " outer item of " + row + ".\n  ", prefix: "  ",
-		items: read, bare: "* " + strings.Join(written, "\n* ")}
+		items: read, bare: "- " + strings.Join(written, "\n- ")}
 }
 
 // requireLatestVersionOneWithNoParents fails unless the latest version of document artifactID is

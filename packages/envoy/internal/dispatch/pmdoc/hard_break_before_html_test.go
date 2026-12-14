@@ -37,10 +37,10 @@ func TestBothWritersKeepAHardBreakBeforeInlineHTML(t *testing.T) {
 		{"a meta tag at the top level", "x\\\n<i>a</i>\n", "<meta>", "x\\\n    <meta>\n", "x\\\n    <meta>\n"},
 		{"an upper-case meta tag at the top level", "x\\\n<i>a</i>\n", "<META>", "x\\\n    <META>\n", "x\\\n    <META>\n"},
 		{"a meta tag with an attribute at the top level", "x\\\n<i>a</i>\n", "<meta name=\"a\">", "x\\\n    <meta name=\"a\">\n", "x\\\n    <meta name=\"a\">\n"},
-		{"a complete tag in a bullet list item", "- x\\\n  <i>a</i>\n", "", "* x\\\n  <i>a</i>\n", "- x\\\n  <i>a</i>\n"},
-		{"a comment in a bullet list item", "- x\\\n  <i>a</i>\n", "<!-- c -->", "* x\\\n      <!-- c -->\n", "- x\\\n      <!-- c -->\n"},
-		{"a block-level tag in a bullet list item", "- x\\\n  <i>a</i>\n", "<div>", "* x\\\n      <div>\n", "- x\\\n      <div>\n"},
-		{"a meta tag in a bullet list item", "- x\\\n  <i>a</i>\n", "<meta>", "* x\\\n      <meta>\n", "- x\\\n      <meta>\n"},
+		{"a complete tag in a bullet list item", "- x\\\n  <i>a</i>\n", "", "- x\\\n  <i>a</i>\n", "- x\\\n  <i>a</i>\n"},
+		{"a comment in a bullet list item", "- x\\\n  <i>a</i>\n", "<!-- c -->", "- x\\\n      <!-- c -->\n", "- x\\\n      <!-- c -->\n"},
+		{"a block-level tag in a bullet list item", "- x\\\n  <i>a</i>\n", "<div>", "- x\\\n      <div>\n", "- x\\\n      <div>\n"},
+		{"a meta tag in a bullet list item", "- x\\\n  <i>a</i>\n", "<meta>", "- x\\\n      <meta>\n", "- x\\\n      <meta>\n"},
 		{"a complete tag in a quote", "> x\\\n> <i>a</i>\n", "", "> x\\\n> <i>a</i>\n", "> x\\\n> <i>a</i>\n"},
 		{"a comment in a quote", "> x\\\n> <i>a</i>\n", "<!-- c -->", "> x\\\n>     <!-- c -->\n", "> x\\\n>     <!-- c -->\n"},
 		{"a block-level tag in a quote", "> x\\\n> <i>a</i>\n", "<div>", "> x\\\n>     <div>\n", "> x\\\n>     <div>\n"},
@@ -54,10 +54,10 @@ func TestBothWritersKeepAHardBreakBeforeInlineHTML(t *testing.T) {
 		{"a self-closing style tag at the top level", "x\\\n<i>a</i>\n", "<style/>", "x\\\n    <style/>\n", "x\\\n    <style/>\n"},
 		{"a self-closing textarea tag at the top level", "x\\\n<i>a</i>\n", "<textarea/>", "x\\\n    <textarea/>\n", "x\\\n    <textarea/>\n"},
 		{"an upper-case self-closing script tag at the top level", "x\\\n<i>a</i>\n", "<SCRIPT/>", "x\\\n    <SCRIPT/>\n", "x\\\n    <SCRIPT/>\n"},
-		{"a self-closing script tag in a bullet list item", "- x\\\n  <i>a</i>\n", "<script/>", "* x\\\n      <script/>\n", "- x\\\n      <script/>\n"},
-		{"a self-closing pre tag in a bullet list item", "- x\\\n  <i>a</i>\n", "<pre/>", "* x\\\n      <pre/>\n", "- x\\\n      <pre/>\n"},
-		{"a self-closing style tag in a bullet list item", "- x\\\n  <i>a</i>\n", "<style/>", "* x\\\n      <style/>\n", "- x\\\n      <style/>\n"},
-		{"a self-closing textarea tag in a bullet list item", "- x\\\n  <i>a</i>\n", "<textarea/>", "* x\\\n      <textarea/>\n", "- x\\\n      <textarea/>\n"},
+		{"a self-closing script tag in a bullet list item", "- x\\\n  <i>a</i>\n", "<script/>", "- x\\\n      <script/>\n", "- x\\\n      <script/>\n"},
+		{"a self-closing pre tag in a bullet list item", "- x\\\n  <i>a</i>\n", "<pre/>", "- x\\\n      <pre/>\n", "- x\\\n      <pre/>\n"},
+		{"a self-closing style tag in a bullet list item", "- x\\\n  <i>a</i>\n", "<style/>", "- x\\\n      <style/>\n", "- x\\\n      <style/>\n"},
+		{"a self-closing textarea tag in a bullet list item", "- x\\\n  <i>a</i>\n", "<textarea/>", "- x\\\n      <textarea/>\n", "- x\\\n      <textarea/>\n"},
 		{"a self-closing script tag in a quote", "> x\\\n> <i>a</i>\n", "<script/>", "> x\\\n>     <script/>\n", "> x\\\n>     <script/>\n"},
 		{"a self-closing pre tag in a quote", "> x\\\n> <i>a</i>\n", "<pre/>", "> x\\\n>     <pre/>\n", "> x\\\n>     <pre/>\n"},
 		{"a self-closing style tag in a quote", "> x\\\n> <i>a</i>\n", "<style/>", "> x\\\n>     <style/>\n", "> x\\\n>     <style/>\n"},
@@ -167,10 +167,10 @@ func TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsItIs(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ markdown, writes string }{
 		{"x <span a=\"\nfoo \n\">\n", "x <span a=\"\nfoo \n\">\n"},
-		{"- x <span a=\"\nfoo \n\">\n", "* x <span a=\"\n  foo \n  \">\n"},
+		{"- x <span a=\"\nfoo \n\">\n", "- x <span a=\"\n  foo \n  \">\n"},
 		{"> x <span a=\"\nfoo \n\">\n", "> x <span a=\"\n> foo \n> \">\n"},
 		{"x <span a=\"\nfoo\t\n\">\n", "x <span a=\"\nfoo\t\n\">\n"},
-		{"- x <span a=\"\nfoo\t\n\">\n", "* x <span a=\"\n  foo\t\n  \">\n"},
+		{"- x <span a=\"\nfoo\t\n\">\n", "- x <span a=\"\n  foo\t\n  \">\n"},
 		{"> x <span a=\"\nfoo\t\n\">\n", "> x <span a=\"\n> foo\t\n> \">\n"},
 	} {
 		tree, err := Parse(row.markdown)
@@ -190,7 +190,7 @@ func TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsItIs(t *testing.T) {
 	dashes := &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some("<span a=\"\n-- \n\">")}}}
 	writings := map[string][3]string{
 		"at the top level":      {"x <span a=\"\n  foo\n\">\n", "x\\\n<span a=\"\n     foo\n\">\n", "x\\\n`a\nb`<span a=\"\n-- \n\">\n"},
-		"in a bullet list item": {"* x <span a=\"\n    foo\n  \">\n", "* x\\\n  <span a=\"\n       foo\n  \">\n", "* x\\\n  `a\n  b`<span a=\"\n  -- \n  \">\n"},
+		"in a bullet list item": {"- x <span a=\"\n    foo\n  \">\n", "- x\\\n  <span a=\"\n       foo\n  \">\n", "- x\\\n  `a\n  b`<span a=\"\n  -- \n  \">\n"},
 		"in a quote":            {"> x <span a=\"\n>   foo\n> \">\n", "> x\\\n> <span a=\"\n>      foo\n> \">\n", "> x\\\n> `a\n> b`<span a=\"\n> -- \n> \">\n"},
 	}
 	for _, container := range hardBreakGridContainers {

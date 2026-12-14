@@ -395,7 +395,7 @@ func TestApplyOperationLabelsInvalidRetypeFields(t *testing.T) {
 // answer's words, which the ask's node and its row alone hold.
 func TestKeepAskBlockInStepWritesTheAnswersWordsOnlyWhileAnotherBuildServes(t *testing.T) {
 	t.Parallel()
-	const block = ":::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n* Yes: Now.\n* No: Later.\n:::\n"
+	const block = ":::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
 	for _, twoBuilds := range []bool{false, true} {
 		name := "a fleet of one build"
 		if twoBuilds {
@@ -491,7 +491,7 @@ func TestApplyOpsInsertsAtHeadingsAndEdgesAndReplacesInlineText(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitForDocumentText(t, service, artifactID, "* item\n\n# Title\n\nIntro.\n\nBody text. more\n")
+	waitForDocumentText(t, service, artifactID, "- item\n\n# Title\n\nIntro.\n\nBody text. more\n")
 }
 
 // A replacement the document cannot hold where the match sits is an INVALID_OP naming the field
@@ -924,7 +924,7 @@ func TestApplyOperationDeletingABlocksWholeTextRemovesTheBlock(t *testing.T) {
 			name:     "whole item text removes the item",
 			markdown: list,
 			ops:      []model.EditOp{{Op: "delete", Find: "second criterion"}},
-			want:     "# Acceptance\n\n* first criterion\n* third criterion\n\n## Next\n",
+			want:     "# Acceptance\n\n- first criterion\n- third criterion\n\n## Next\n",
 		},
 		{
 			name:     "every item removed removes the list",
@@ -940,7 +940,7 @@ func TestApplyOperationDeletingABlocksWholeTextRemovesTheBlock(t *testing.T) {
 			name:     "partial text keeps the item",
 			markdown: list,
 			ops:      []model.EditOp{{Op: "delete", Find: " criterion", Occurrence: new(0)}},
-			want:     "# Acceptance\n\n* first\n* second criterion\n* third criterion\n\n## Next\n",
+			want:     "# Acceptance\n\n- first\n- second criterion\n- third criterion\n\n## Next\n",
 		},
 		{
 			name:     "whole paragraph text removes the paragraph",
@@ -964,7 +964,7 @@ func TestApplyOperationDeletingABlocksWholeTextRemovesTheBlock(t *testing.T) {
 			name:     "a parent bullet's nested list is hoisted into its place",
 			markdown: "- Parent\n  - child one\n  - child two\n- Sibling\n",
 			ops:      []model.EditOp{{Op: "delete", Find: "Parent"}},
-			want:     "* child one\n* child two\n* Sibling\n",
+			want:     "- child one\n- child two\n- Sibling\n",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -1021,7 +1021,7 @@ func TestApplyOperationDeleteOfABulletWithOtherContentNamesTheItemBlock(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if markdown != "* Sibling\n" {
+	if markdown != "- Sibling\n" {
 		t.Fatalf("after deleting the item by id = %q", markdown)
 	}
 }
@@ -1169,28 +1169,28 @@ func TestApplyOperationReplaceWritesTheBlocksItsTextNames(t *testing.T) {
 			markdown: "Intro.\n\nBody.\n\nAfter.\n",
 			find:     "Body.",
 			with:     "Here is the plan:\n\n- first\n- second",
-			want:     "Intro.\n\nHere is the plan:\n\n* first\n* second\n\nAfter.\n",
+			want:     "Intro.\n\nHere is the plan:\n\n- first\n- second\n\nAfter.\n",
 		},
 		{
 			name:     "a list in the paragraph's place",
 			markdown: "Intro.\n\nBody.\n\nAfter.\n",
 			find:     "Body.",
 			with:     "- first\n- second",
-			want:     "Intro.\n\n* first\n* second\n\nAfter.\n",
+			want:     "Intro.\n\n- first\n- second\n\nAfter.\n",
 		},
 		{
 			name:     "a list inside the item the text names",
 			markdown: "- a\n\n  - x\n",
 			find:     "x",
 			with:     "x\n- y",
-			want:     "* a\n\n  * x\n    * y\n",
+			want:     "- a\n\n  - x\n    - y\n",
 		},
 		{
 			name:     "a list inside the first item of an ordered list",
 			markdown: "1. one\n2. two\n",
 			find:     "one",
 			with:     "one\n- y",
-			want:     "1. one\n   * y\n2. two\n",
+			want:     "1. one\n   - y\n2. two\n",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -2044,11 +2044,11 @@ func TestApplyOperationReplaceRefusesAWithThatRepeatsTheBlocksOwnMarker(t *testi
 		{name: "a heading marker on a heading whose find carried none", markdown: "## Design\n", find: "Design", with: "# Design", escaped: "## # Design\n"},
 		{name: "ordered marker on an ordered item", markdown: "1. Launcher contract\n", find: "Launcher contract", with: "1. Launcher contract, ruled", escaped: "1. 1\\. Launcher contract, ruled\n"},
 		{name: "prose that merely looks like an ordered marker", markdown: "1. Launcher contract\n", find: "Launcher contract", with: "1999. was a year", escaped: "1. 1999\\. was a year\n"},
-		{name: "bullet marker on a bullet item", markdown: "- Retracted\n", find: "Retracted", with: "- Retracted later", escaped: "* \\- Retracted later\n"},
+		{name: "bullet marker on a bullet item", markdown: "- Retracted\n", find: "Retracted", with: "- Retracted later", escaped: "- \\- Retracted later\n"},
 		// The leading spaces land at the item's text start, where there is no text for them to
 		// continue, so they are dropped: kept, `-    \- …` reads back as `- \- …` anyway.
-		{name: "an indented bullet marker on a bullet item", markdown: "- Retracted\n", find: "Retracted", with: "   - Retracted later", escaped: "* \\- Retracted later\n"},
-		{name: "a tab inside the marker", markdown: "- Retracted\n", find: "Retracted", with: "+\t3 degrees", escaped: "* \\+\t3 degrees\n"},
+		{name: "an indented bullet marker on a bullet item", markdown: "- Retracted\n", find: "Retracted", with: "   - Retracted later", escaped: "- \\- Retracted later\n"},
+		{name: "a tab inside the marker", markdown: "- Retracted\n", find: "Retracted", with: "+\t3 degrees", escaped: "- \\+\t3 degrees\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			tree, err := parseInput(test.markdown)
@@ -2094,7 +2094,7 @@ func TestApplyOperationReplaceOverAListItemsWholeText(t *testing.T) {
 	for _, test := range []struct{ name, markdown, find, with, want, refusal string }{
 		{
 			name:     "a list opening with the item's own marker",
-			markdown: "* a\n* b\n",
+			markdown: "- a\n- b\n",
 			find:     "a",
 			with:     "- p\n- q",
 			refusal:  "write the block's new text on the first line and the new blocks on the lines under it",
@@ -2104,25 +2104,25 @@ func TestApplyOperationReplaceOverAListItemsWholeText(t *testing.T) {
 			markdown: "- a\n- b\n",
 			find:     "a",
 			with:     "p\n- q",
-			want:     "* p\n  * q\n* b\n",
+			want:     "- p\n  - q\n- b\n",
 		},
 		{
 			name:     "a find that selects the item by its marker",
 			markdown: "- a\n- b\n",
 			find:     "- a",
 			with:     "- p\n- q",
-			want:     "* p\n  * q\n* b\n",
+			want:     "- p\n  - q\n- b\n",
 		},
 		{
 			name:     "a task box, the item's text and a list under it",
 			markdown: "- [ ] todo\n",
 			find:     "todo",
 			with:     "[x] done\n\n- a",
-			want:     "* [x] done\n  * a\n",
+			want:     "- [x] done\n  - a\n",
 		},
 		{
 			name:     "whitespace alone",
-			markdown: "* a\n* b\n",
+			markdown: "- a\n- b\n",
 			find:     "a",
 			with:     "   ",
 			refusal:  "whitespace alone",
@@ -2132,7 +2132,7 @@ func TestApplyOperationReplaceOverAListItemsWholeText(t *testing.T) {
 			markdown: "- a\n- b\n",
 			find:     "a",
 			with:     "",
-			want:     "*\n* b\n",
+			want:     "-\n- b\n",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -2246,7 +2246,7 @@ func TestApplyOperationReplaceWritesBlocksInsideTheBlockThatHoldsThem(t *testing
 			markdown: callout,
 			find:     "Body.",
 			with:     "- a\n- b",
-			want:     "Intro.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\n* a\n* b\n:::\n",
+			want:     "Intro.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\n- a\n- b\n:::\n",
 		},
 		{
 			name:     "two paragraphs inside a requirement",
@@ -2260,7 +2260,7 @@ func TestApplyOperationReplaceWritesBlocksInsideTheBlockThatHoldsThem(t *testing
 			markdown: ask,
 			find:     "Which one?",
 			with:     "Which one?\n\n- one\n- two",
-			want:     ":::ask{#a1 urgency=\"med\" multiple=\"false\"}\nWhich one?\n\n* one\n* two\n:::\n",
+			want:     ":::ask{#a1 urgency=\"med\" multiple=\"false\"}\nWhich one?\n\n- one\n- two\n:::\n",
 		},
 		{
 			name:     "the lines of a list inside a code block",
@@ -2308,7 +2308,7 @@ func TestApplyOperationReplaceSettlesTheBlocksItWrote(t *testing.T) {
 			markdown: "Alpha beta gamma.\n",
 			find:     "beta",
 			with:     "beta\n\n- a\n- b",
-			want:     "Alpha\n\nbeta\n\n* a\n* b\n\ngamma.\n",
+			want:     "Alpha\n\nbeta\n\n- a\n- b\n\ngamma.\n",
 		},
 		{
 			name:     "the space a requirement's marker left where it ran into the match",
@@ -2322,14 +2322,14 @@ func TestApplyOperationReplaceSettlesTheBlocksItWrote(t *testing.T) {
 			markdown: "Intro.\n\nBody.\n\nAfter.\n",
 			find:     "Body.",
 			with:     "- first\n- second",
-			want:     "Intro.\n\n* first\n* second\n\nAfter.\n",
+			want:     "Intro.\n\n- first\n- second\n\nAfter.\n",
 		},
 		{
 			name:     "no empty half where the blocks take a callout's whole text",
 			markdown: callout,
 			find:     "Body.",
 			with:     "- a\n- b",
-			want:     "Intro.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\n* a\n* b\n:::\n",
+			want:     "Intro.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\n- a\n- b\n:::\n",
 		},
 		{
 			// The item the write splits holds blocks with a blank line between them, so its
@@ -2519,7 +2519,7 @@ func TestApplyOperationReplaceKeepsTheBlockIDAPinnedCommentNames(t *testing.T) {
 	}, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil); err != nil {
 		t.Fatalf("write the blocks over the match: %v", err)
 	}
-	waitForDocumentText(t, service, artifactID, "Alpha\n\nbeta\n\n* a\n* b\n\ngamma.\n")
+	waitForDocumentText(t, service, artifactID, "Alpha\n\nbeta\n\n- a\n- b\n\ngamma.\n")
 
 	live := liveTree(t, service, artifactID)
 	t.Logf("the comment is pinned to %q; the document holds %v", pinned, writtenBlockIDs(live))
@@ -2659,13 +2659,13 @@ func TestApplyOperationReplaceKeepsAnOpenAnchorOnOneBlockOfWhatItWrote(t *testin
 		{
 			name:    "a list, on its first item's paragraph",
 			with:    "- first\n- second",
-			want:    "Intro.\n\n* first\n* second\n\nAfter.\n",
+			want:    "Intro.\n\n- first\n- second\n\nAfter.\n",
 			carries: "paragraph:first",
 		},
 		{
 			name:    "a paragraph and a list, on the paragraph",
 			with:    "Plan:\n\n- first\n- second",
-			want:    "Intro.\n\nPlan:\n\n* first\n* second\n\nAfter.\n",
+			want:    "Intro.\n\nPlan:\n\n- first\n- second\n\nAfter.\n",
 			carries: "paragraph:Plan:",
 		},
 		{
@@ -2683,7 +2683,7 @@ func TestApplyOperationReplaceKeepsAnOpenAnchorOnOneBlockOfWhatItWrote(t *testin
 		{
 			name:    "a heading and a list, on the heading",
 			with:    "# Title\n\n- first",
-			want:    "Intro.\n\n# Title\n\n* first\n\nAfter.\n",
+			want:    "Intro.\n\n# Title\n\n- first\n\nAfter.\n",
 			carries: "heading:Title",
 		},
 		{
@@ -2691,7 +2691,7 @@ func TestApplyOperationReplaceKeepsAnOpenAnchorOnOneBlockOfWhatItWrote(t *testin
 			// lost there; the list item under it holds the first run of text the write makes.
 			name:    "a heading with no text and a list, on the item's paragraph",
 			with:    "#\n\n- first",
-			want:    "Intro.\n\n#\n\n* first\n\nAfter.\n",
+			want:    "Intro.\n\n#\n\n- first\n\nAfter.\n",
 			carries: "paragraph:first",
 		},
 	} {
@@ -2913,9 +2913,9 @@ func TestApplyOperationReplaceRefusalQuotesTheBlocksRealMarker(t *testing.T) {
 		{markdown: "7. Launcher contract\n8. Acceptance\n", find: "Launcher contract", with: "9. Launcher contract", want: `"7. "`},
 		{markdown: "7. Launcher contract\n8. Acceptance\n", find: "Acceptance", with: "9. Acceptance", want: `"8. "`},
 		{markdown: "0. Launcher contract\n1. Acceptance\n", find: "Launcher contract", with: "9. Launcher contract", want: `"0. "`},
-		{markdown: "- a\n\n* b\n", find: "b", with: "* c", want: `"- "`},
+		{markdown: "- a\n\n* b\n", find: "b", with: "* c", want: `"* "`},
 		{markdown: "1. a\n\n1) b\n2) c\n", find: "c", with: "2) d", want: `"2) "`},
-		{markdown: "- outer\n  - x\n  * y\n", find: "y", with: "- z", want: `"- "`},
+		{markdown: "- outer\n  - x\n  * y\n", find: "y", with: "- z", want: `"* "`},
 	} {
 		tree, err := parseInput(test.markdown)
 		if err != nil {
@@ -3224,7 +3224,7 @@ func TestApplyOperationQuoteOpeningWithAListMarkerSelectsTheItem(t *testing.T) {
 		},
 		"a replace of a bullet item": {
 			op:   model.EditOp{Op: "replace", Find: "- bullet two", With: "- bullet 2"},
-			want: "* bullet 2\n",
+			want: "- bullet 2\n",
 		},
 		// The selected item is the parent of the paragraph the anchor names, so the insert lands in
 		// that item, beside its text (pmdoc.ValidDocument.BlockBoundary).
@@ -3251,7 +3251,7 @@ func TestApplyOperationQuoteOpeningWithAListMarkerSelectsTheItem(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list-marker delete = %v, want it to select the item", err)
 	}
-	if markdown, _ := pmdoc.Render(out); strings.Contains(markdown, "bullet one") || !strings.Contains(markdown, "* bullet two") {
+	if markdown, _ := pmdoc.Render(out); strings.Contains(markdown, "bullet one") || !strings.Contains(markdown, "- bullet two") {
 		t.Fatalf("list-marker delete wrote %q, want the item gone and its sibling kept", markdown)
 	}
 
@@ -3283,7 +3283,7 @@ func TestApplyOperationListMarkerQuoteMatchesTheTaskBox(t *testing.T) {
 	if err != nil {
 		t.Fatalf("task-box quote = %v, want it to select the unchecked item", err)
 	}
-	if markdown, _ := pmdoc.Render(out); !strings.Contains(markdown, "* [x] deploy") {
+	if markdown, _ := pmdoc.Render(out); !strings.Contains(markdown, "- [x] deploy") {
 		t.Fatalf("task-box replace wrote %q, want the item ticked", markdown)
 	}
 	_, err = applyAlone(tree, model.EditOp{Op: "replace", Find: "- [x] deploy", With: "x"})
@@ -3332,12 +3332,12 @@ func TestAListMarkerSelectionEdgeCases(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, err := applyAlone(tree, model.EditOp{Op: "replace", Find: "- ship now", With: "- shipped"})
-	if err != nil || !strings.Contains(render(t, out), "* shipped") || !strings.Contains(render(t, out), "ship now\n") {
+	if err != nil || !strings.Contains(render(t, out), "- shipped") || !strings.Contains(render(t, out), "ship now\n") {
 		t.Fatalf("list-marker find beside an exact paragraph match = %v, want the item replaced", err)
 	}
 	// Item text that opens with punctuation like a marker's is the item's text.
 	for _, row := range []struct{ find, with, written string }{
-		{"- -2 degrees", "- -3 degrees", "* -3 degrees"},
+		{"- -2 degrees", "- -3 degrees", "- -3 degrees"},
 		{"1. 1.2 release", "1. 1.3 release", "1. 1.3 release"},
 	} {
 		tree, err := parseInput("- -2 degrees\n\n1. 1.2 release\n")
@@ -4156,7 +4156,7 @@ func TestADeleteWhoseFindSelectsAListItemRemovesTheItem(t *testing.T) {
 				{Op: "delete", Find: "- **2026-11-17, 00:00Z to 01:00Z**"},
 				{Op: "delete", Find: "- **2026-11-17, 01:00Z to 02:00Z**"},
 			},
-			want: "## Hours\n\n* **2026-11-18, 16:00Z to 17:00Z** (run between the clock reads 2026-11-18T17:00:20Z and 17:11:38Z): kept.\n\n" + plan,
+			want: "## Hours\n\n- **2026-11-18, 16:00Z to 17:00Z** (run between the clock reads 2026-11-18T17:00:20Z and 17:11:38Z): kept.\n\n" + plan,
 		},
 		{
 			name: "every item of the list",
@@ -4170,7 +4170,7 @@ func TestADeleteWhoseFindSelectsAListItemRemovesTheItem(t *testing.T) {
 		{
 			name: "an ordered item under another number",
 			ops:  []model.EditOp{{Op: "delete", Find: "5. **Second**"}},
-			want: "## Hours\n\n* **2026-11-17, 00:00Z to 01:00Z** (run between the clock reads 2026-11-17T01:00:20Z and 01:11:38Z, clone at `491a02af`): nothing new.\n* **2026-11-17, 01:00Z to 02:00Z** (run between the clock reads 2026-11-17T02:00:12Z and 02:09:40Z): two pull requests merged.\n  * **4400** merged at 03:15Z.\n  * **4427** merged at 05:12Z.\n* **2026-11-18, 16:00Z to 17:00Z** (run between the clock reads 2026-11-18T17:00:20Z and 17:11:38Z): kept.\n\nPlan:\n\n1. **First** step, to keep.\n\nAfter.\n",
+			want: "## Hours\n\n- **2026-11-17, 00:00Z to 01:00Z** (run between the clock reads 2026-11-17T01:00:20Z and 01:11:38Z, clone at `491a02af`): nothing new.\n- **2026-11-17, 01:00Z to 02:00Z** (run between the clock reads 2026-11-17T02:00:12Z and 02:09:40Z): two pull requests merged.\n  - **4400** merged at 03:15Z.\n  - **4427** merged at 05:12Z.\n- **2026-11-18, 16:00Z to 17:00Z** (run between the clock reads 2026-11-18T17:00:20Z and 17:11:38Z): kept.\n\nPlan:\n\n1. **First** step, to keep.\n\nAfter.\n",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -4208,7 +4208,7 @@ func TestAReplaceWhoseFindSelectsAnItemByItsBoldLead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("replace of an item's bold lead by its marker = %v, want it applied", err)
 	}
-	if markdown, err := renderTree(out); err != nil || markdown != "**Lead** in a paragraph.\n\n* **First** of the item.\n" {
+	if markdown, err := renderTree(out); err != nil || markdown != "**Lead** in a paragraph.\n\n- **First** of the item.\n" {
 		t.Fatalf("after the replace = %q, %v; want the item's lead replaced and the paragraph's kept", markdown, err)
 	}
 }
@@ -4405,8 +4405,8 @@ func TestADeleteKeepsTheBlocksAnEarlierMoveWroteInsideIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("move, then delete = %v, want both applied", err)
 	}
-	if markdown, err := renderTree(batch.tree); err != nil || markdown != "Intro.\n\n* moved one\n\nAfter.\n" {
-		t.Fatalf("after the move and the delete = %q, %v; want %q", markdown, err, "Intro.\n\n* moved one\n\nAfter.\n")
+	if markdown, err := renderTree(batch.tree); err != nil || markdown != "Intro.\n\n- moved one\n\nAfter.\n" {
+		t.Fatalf("after the move and the delete = %q, %v; want %q", markdown, err, "Intro.\n\n- moved one\n\nAfter.\n")
 	}
 }
 
@@ -4593,7 +4593,7 @@ func TestABatchChangesNoBlockItsOperationsDoNotName(t *testing.T) {
 			t.Fatalf("the document after the batch = %q, want %q gone", afterMarkdown, gone)
 		}
 	}
-	if !strings.HasPrefix(afterMarkdown, "# Plan\n\nMove me.\n\nIntro paragraph.\n") || !strings.Contains(afterMarkdown, "* **2026-11-18, 16:00Z** kept hour.\n") || !strings.Contains(afterMarkdown, "Replaced here.") {
+	if !strings.HasPrefix(afterMarkdown, "# Plan\n\nMove me.\n\nIntro paragraph.\n") || !strings.Contains(afterMarkdown, "- **2026-11-18, 16:00Z** kept hour.\n") || !strings.Contains(afterMarkdown, "Replaced here.") {
 		t.Fatalf("the document after the batch = %q, want the move, the kept hour and the replace written", afterMarkdown)
 	}
 }

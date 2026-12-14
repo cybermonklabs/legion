@@ -797,10 +797,10 @@ func TestIncrementalRenderGuards(t *testing.T) {
 		// The serializer leaves out an empty paragraph between two lists of one kind, so the
 		// second takes the other marker.
 		markdown, _, _, err := RenderWithLayout(doc)
-		if err != nil || !strings.Contains(markdown, "- two") {
+		if err != nil || !strings.Contains(markdown, "* two") {
 			t.Fatalf("the second list should take the other marker: %q, %v", markdown, err)
 		}
-		// Written, the paragraph stands between the lists: the second takes `*` again.
+		// A paragraph between the lists lets the second use the default marker.
 		spliceCase(t, "the empty paragraph written", doc, map[int]*Node{1: paragraph("between")}, false)
 		spliceCase(t, "text in the second list", doc, map[int]*Node{2: bulletList(false, listItem(false, paragraph("two, more")))}, true)
 		spliceCase(t, "text in the first list", doc, map[int]*Node{0: bulletList(false, listItem(false, paragraph("one"), bulletList(false, listItem(false, paragraph("nested")))))}, true)

@@ -511,14 +511,14 @@ func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
 			{
 				name:     "another kind of list in its place",
 				document: listDocument,
-				old:      "* Alpha item\n* Beta item\n* Gamma item",
+				old:      "- Alpha item\n- Beta item\n- Gamma item",
 				written:  "1. Alpha item\n2. Beta item\n3. Gamma item",
 				list:     func(after *Node) *Node { return after.Children[1] },
 			},
 			{
 				name:     "the same list under another parent",
 				document: listDocument,
-				old:      "* Alpha item\n* Beta item\n* Gamma item",
+				old:      "- Alpha item\n- Beta item\n- Gamma item",
 				written:  "> - Alpha item\n> - Beta item\n> - Gamma item",
 				list:     func(after *Node) *Node { return after.Children[1].Children[0] },
 			},

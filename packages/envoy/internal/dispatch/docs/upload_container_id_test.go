@@ -69,7 +69,7 @@ func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the list's live text: %v", err)
 	}
-	edited := strings.Replace(live, "* Item 1000\n", "* Item 1000, revised\n", 1)
+	edited := strings.Replace(live, "- Item 1000\n", "- Item 1000, revised\n", 1)
 	if edited == live {
 		t.Fatalf("the list's live text holds no item 1000:\n%.400s", live)
 	}

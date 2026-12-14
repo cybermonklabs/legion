@@ -28,12 +28,10 @@ import { type PasteCase, type PasteTarget, pasteCases } from "./paste-matrix-cas
  * The clipboard matrix of paste-matrix-cases.ts, pasted in the editor Dispatch runs. Each case
  * seeds the editor with its `spec`, puts the caret or the cell selection where its `target` says,
  * and pastes its `clipboard`, or the clipboard the editor's own copy of its `copyCells` writes.
- * It then compares the markdown the editor writes with the case's `stored`, the markdown the
- * document service stores for that document, through the writer normaliser
- * (`withoutWriterStyle`); and each column's alignment as the editor holds it, where "none" and
- * `null` both read as aligned nowhere, with the alignment the document service reads off the
- * delimiter rows of `stored` (`columnAlignments` against `delimiterAlignments`). `stored` is each
- * case's expected markdown as written in paste-matrix-cases.ts: no server runs here.
+ * It compares the Markdown the editor writes with the case's expected `stored` through
+ * `withoutWriterStyle`, and each column's alignment with the one the delimiter rows of `stored`
+ * name (`columnAlignments` against `delimiterAlignments`). "none" and `null` both mean no
+ * alignment. No server runs here.
  *
  * The editor is the one Dispatch runs, with the document service's own block schema, so a pasted
  * `:::ask` or a seeded `:::callout` is the typed block it is there.
@@ -127,34 +125,20 @@ function hardBreakCount(view: EditorView): number {
   return breaks;
 }
 
-/** The escaped space the editor writes, against the engine's `&#32;`. */
+/** The writer's escaped space, compared with `&#32;` in stored expectations. */
 const EDITOR_ESCAPED_SPACE = /&#x20;/gi;
 
-/** The bullet the editor writes, against the engine's `-`. */
-const EDITOR_BULLET = /^(\s*)\* /;
-
-/** A directive's own line, whose attributes the two writers spell differently. */
-const DIRECTIVE_LINE = /^:::.*$/;
-
-const BARE_ATTRIBUTE = /(?<=[\s{])([A-Za-z_][\w-]*)(?=[\s}])/g;
-
 /**
- * Two writers spell the markdown this file compares: the editor's own serializer writes what
- * `getMarkdown` answers, and the engine, the document service's writer, spells each case's
- * `stored` for the same document. They spell the same document differently, and only in these
- * ways, each of which this collapses so that nothing else can hide behind it:
+ * The editor's Markdown is compared with the cases' stored spellings. The normaliser collapses
+ * only the differences that those expected strings still hold:
  *
- * - a table row's cells are padded to a common width, the delimiter row's cells included, so the
- *   same left-aligned column is `| :---------- |` to the editor and `| :--- |` to the engine;
- * - an empty cell is `<br />` to the editor and nothing at all to the engine;
- * - a space that has to be escaped is `&#x20;` to the editor and `&#32;` to the engine;
- * - a bullet is `*` to the editor and `-` to the engine;
- * - the paragraph after a table inside a list item is written after a blank line by the engine
- *   and on the next line by the editor;
- * - an attribute with an empty value is `title` to the editor and `title=""` to the engine.
+ * - table cells and delimiter cells may have different padding;
+ * - an empty cell may be `<br />` rather than empty;
+ * - an escaped space may be `&#x20;` rather than `&#32;`;
+ * - a paragraph after a table may have a blank line before it.
  *
- * A delimiter cell keeps its colons, so a column's alignment is compared rather than collapsed:
- * the padding is the writers' style, the colons are the document. `runCase` compares each
+ * A delimiter cell keeps its colons, so a column's alignment is compared rather than collapsed.
+ * `runCase` compares each
  * column's alignment against the case's own delimiter row as well (`columnAlignments` against
  * `delimiterAlignments`), which names the column a markdown diff only shows.
  *
@@ -171,12 +155,7 @@ function withoutWriterStyle(markdown: string): string {
         const afterTable = TABLE_ROW.test(lines[index - 1] ?? "") && lines[index + 1] !== undefined;
         if (afterTable) continue;
       }
-      read.push(
-        line
-          .replaceAll(EDITOR_ESCAPED_SPACE, "&#32;")
-          .replace(EDITOR_BULLET, "$1- ")
-          .replace(DIRECTIVE_LINE, (directive) => directive.replaceAll(BARE_ATTRIBUTE, '$1=""'))
-      );
+      read.push(line.replaceAll(EDITOR_ESCAPED_SPACE, "&#32;"));
       continue;
     }
     const [, indent, body] = row;
@@ -189,13 +168,8 @@ function withoutWriterStyle(markdown: string): string {
   return read.join("\n");
 }
 
-/** Each table's column alignments as the editor holds them: the cells of its header row, which
- *  is the row both writers read a column's alignment from - the editor's serializer from the
- *  table's first row (@milkdown/preset-gfm's `table.toMarkdown`), the document service's writer
- *  from the first row of its grid (`table`, render_table.go).
- *
- *  Every header cell of a column aligned nowhere holds "none", the live editor's value, which both
- *  writers spell `---`, so it reads as `null` here (`columnAlignmentOf`). */
+/** Each table's header alignments as the editor holds them. "none" reads as `null` here, so a
+ *  column aligned nowhere compares with the expected delimiter row's `---`. */
 function columnAlignments(view: EditorView): ColumnAlignment[][] {
   const tables: ColumnAlignment[][] = [];
   view.state.doc.descendants((node) => {
@@ -236,14 +210,10 @@ test("a delimiter row reads as the alignment the document service gives each col
   expect(delimiterAlignments("Intro end.\n")).toEqual([]);
 });
 
-test("the writer normaliser collapses the escapes, bullets and blank lines of the other writer", () => {
-  expect(withoutWriterStyle("* top\n  * Intro\n")).toBe(withoutWriterStyle("- top\n  - Intro\n"));
+test("the writer normaliser collapses escaped spaces and table gaps", () => {
   expect(withoutWriterStyle("&#x20;end\n")).toBe(withoutWriterStyle("&#32;end\n"));
   expect(withoutWriterStyle("| a |\n| --- |\n| b |\n\nTail\n")).toBe(
     withoutWriterStyle("| a |\n| --- |\n| b |\nTail\n")
-  );
-  expect(withoutWriterStyle(':::callout{#k1 kind="note" title}\nx\n:::\n')).toBe(
-    withoutWriterStyle(':::callout{#k1 kind="note" title=""}\nx\n:::\n')
   );
 });
 
