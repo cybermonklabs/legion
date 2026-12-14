@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -12,7 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A move to backlog of an issue in the workflow pauses it (R36): it keeps its generation, plan,
+// A move to backlog of an issue whose run started pauses it (R36): it keeps its generation, plan,
 // tasks, steps and claims. Its work is saved to origin first (record.IssueWorkspaceCheck.Save),
 // through a live role's shim, while its agents still run, since a shim lives only as long as its
 // agent. Once the save succeeds (backlogSaved) its claims stop with their sessions kept, its pod
@@ -22,6 +23,31 @@ import (
 // stopped; a todo after it puts the issue in the waiting line (record.LineReturnedFromBacklog),
 // whose promotion starts each claim on its session where it stopped (ResumeFromBacklog, admit's
 // returnFromBacklog). A root's pause stops its own agents alone: its children keep their statuses.
+
+// pausesOnBacklog says whether a move to backlog pauses issue rather than taking it out of the
+// workflow: it is in the workflow, its run has started — it holds its admission slot or has stood
+// in a phase of its run (record.Issue.TakenBack) — and, for a root, the operator holds no tree
+// under its key (record.OperatorHoldsTree), whose claims and pod are the operator's. An issue that
+// never started has no agent and no work to save, and the line's return of a pause resumes claims:
+// it opens no tree and starts no first phase.
+func (e *Engine) pausesOnBacklog(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+	if !record.InWorkflow(issue) {
+		return false, nil
+	}
+	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+		if held, err := record.OperatorHoldsTree(ctx, e.store, tx, issue); err != nil || held {
+			return false, err
+		}
+	}
+	if issue.TakenBack {
+		return true, nil
+	}
+	slots, err := e.store.Slots(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(slots, func(slot record.Slot) bool { return slot.Issue == issue.Key }), nil
+}
 
 // pauseForBacklog is the move to backlog of issue, in the workflow, by by.
 func (e *Engine) pauseForBacklog(ctx context.Context, tx pgx.Tx, issue record.Issue, by string) error {
