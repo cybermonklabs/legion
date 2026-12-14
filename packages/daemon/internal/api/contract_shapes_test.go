@@ -1586,7 +1586,7 @@ func shapeProblems(key shapeKey, served answerShape, record contractShape) []str
 		}
 	}
 	for _, path := range record.KeyPaths {
-		if !carried[path] {
+		if !carried[path] && !underEmptyArrayStandIn(path, carried) {
 			advice := fmt.Sprintf("Serve the key to this contract with a stand-in (shaping.go's withFixAttempts is one): a reader at %d may require the key, and the removed-key half of the serving rule stands for good.",
 				key.contract)
 			if !shaped && !ownRow {
@@ -1609,6 +1609,22 @@ func shapeProblems(key shapeKey, served answerShape, record contractShape) []str
 		}
 	}
 	return problems
+}
+
+// emptyArrayStandIns is each array key the daemon serves only as `[]`, the stand-in for a reader
+// that requires the key (withStrandedClaimsStandIn). A strict reader admits an empty array under
+// any element shape, so the paths the record describes below such a key are not lacking.
+var emptyArrayStandIns = []string{"strandedClaims"}
+
+// underEmptyArrayStandIn says whether path is an element path of an emptyArrayStandIns key the
+// body carries.
+func underEmptyArrayStandIn(path string, carried map[string]bool) bool {
+	for _, key := range emptyArrayStandIns {
+		if carried[key] && strings.HasPrefix(path, key+".*") {
+			return true
+		}
+	}
+	return false
 }
 
 // unshapedServingDown is what a serving-down of kind, a band or a stand-in, needs before it

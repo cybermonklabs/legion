@@ -1014,20 +1014,20 @@ func TestClaimsPrintsTheDaemonsRefusalAndFails(t *testing.T) {
 		want string
 	}{
 		{
-			// The launched architect has a live launch, so the forget of its session is the
-			// request its state refuses.
+			// The launched architect has not failed, so its retry is the request its state
+			// refuses.
 			name: "a request the claim's state refuses",
 			args: func(d *operatorDaemon) []string {
-				return append(append([]string{"forget-session"}, d.reach()...), "--claim", string(architectClaim))
+				return append(append([]string{"retry"}, d.reach()...), "--claim", string(architectClaim))
 			},
-			want: "the daemon answered 409 Conflict: forget-session refused: the claim is launching",
+			want: "the daemon answered 409 Conflict: retry refused: the claim is launching",
 		},
 		{
 			name: "the same refusal under --json",
 			args: func(d *operatorDaemon) []string {
-				return append(append([]string{"forget-session", "--json"}, d.reach()...), "--claim", string(architectClaim))
+				return append(append([]string{"retry", "--json"}, d.reach()...), "--claim", string(architectClaim))
 			},
-			want: "the daemon answered 409 Conflict: forget-session refused: the claim is launching",
+			want: "the daemon answered 409 Conflict: retry refused: the claim is launching",
 		},
 		{
 			name: "a claim the daemon does not hold",
