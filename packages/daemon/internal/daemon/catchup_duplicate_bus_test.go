@@ -437,6 +437,18 @@ func TestALiveEventTheCatchUpAppliedIsADuplicateWithNoRead(t *testing.T) {
 		if root := r.recorded(later); root.Generation != 2 || root.Phase != phase.Admitted {
 			t.Fatalf("%s after it was set back to todo = generation %d in %s, want generation 2 admitted", later, root.Generation, root.Phase)
 		}
+		// The re-admission puts the second generation in the line; an admission pass then
+		// promotes it, and that promotion is a handout of its own (record.Store.StartHandout),
+		// which takes in every sequence the record holds by then. The reply goes after the
+		// promotion, so the next boot's catch-up of this generation reads the reply from the
+		// handout rather than finding it below.
+		testwait.Eventually(t, later+"'s second generation to take its slot", func() bool {
+			var slotted bool
+			if err := r.st.Pool().QueryRow(context.Background(), "select exists (select 1 from slots where issue = $1)", later).Scan(&slotted); err != nil {
+				t.Fatalf("read the slot of %s: %v", later, err)
+			}
+			return slotted
+		})
 		r.store(laterReply)
 		r.board.feed(later, 11)
 		r.applied(laterReply)
