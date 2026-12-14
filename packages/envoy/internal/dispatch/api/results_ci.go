@@ -31,7 +31,10 @@ import (
 // `ci_check` names. A check that names the repository its CI runs in (`ci_repo`) takes those heads
 // from the issue's pull requests in that repository alone, compared without case (R3), and no
 // check run of another repository is read for it. The derived results go through the same
-// comparisonReader a recorded result does, so one rule judges where both kinds stand.
+// comparisonReader a recorded result does, so one rule judges where both kinds stand. A head of a
+// repository the request's caller may not read (repositoryVisibility) is read as one the App is
+// not installed on, and GitHub is asked nothing about it: a pull request row the caller reads
+// through its issue does not open its repository to the caller.
 
 // ciReadDeadline bounds the whole read of the check runs of every head of one results read, the
 // token mints and every page together: the route is read inside a role's turn and inside the
@@ -191,7 +194,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	}
 	var reads []ciHeadRead
 	if len(heads) > 0 {
-		reads = s.readCIHeads(ctx, heads, names)
+		reads = s.readCIHeads(ctx, heads, names, reader.visibility)
 	}
 	var jobs map[string]map[ciHeadKey]jobAtHead
 	answers := make(map[string]map[ciHeadKey]*model.CheckCI, len(proved))
@@ -214,6 +217,10 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 			read := reads[readAt[key]]
 			job := jobs[p.check.BlockID][key]
 			switch {
+			case read.visibilityUnread:
+				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseReadFailed,
+					fmt.Sprintf("Dispatch could not read whether the caller may read %s, so it read no check run at %s.", head.Repo, head.HeadSHA), words)
+				continue
 			case read.err != nil:
 				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseUnreadable,
 					ciUnreadDetail(head, read.err), words)
@@ -443,24 +450,39 @@ func withCIHead(heads []delivery.NewestHead, head delivery.AttributedHead) []del
 }
 
 // ciHeadRead is GitHub's answer for the check runs at one head: the run of each name, or the
-// error that made the read fail.
+// error that made the read fail. visibilityUnread is a head whose read of whether the caller may
+// read its repository did not answer, of which GitHub was asked nothing.
 type ciHeadRead struct {
-	runs map[string]*ciRun
-	err  error
+	runs             map[string]*ciRun
+	err              error
+	visibilityUnread bool
 }
 
 // readCIHeads reads the check runs of each head (readCIRuns), at most ciHeadReadConcurrency at one
 // time, all under one ciReadDeadline: a head whose read did not end by then answers its error,
-// and every other head keeps its own answer. Each answer is at the index of its head.
-func (s *server) readCIHeads(ctx context.Context, heads []delivery.NewestHead, names map[string]struct{}) []ciHeadRead {
+// and every other head keeps its own answer. Each answer is at the index of its head. Whether the
+// caller may read each head's repository is read first, one after another, through the results
+// read's memo (visibility), which only one goroutine may touch, and outside that deadline, which
+// bounds GitHub's reads alone.
+func (s *server) readCIHeads(ctx context.Context, heads []delivery.NewestHead, names map[string]struct{}, visibility repositoryVisibility) []ciHeadRead {
+	reads := make([]ciHeadRead, len(heads))
+	visible := make([]bool, len(heads))
+	for index, head := range heads {
+		var err error
+		if visible[index], err = visibility.of(ctx, s, head.Repo); err != nil {
+			reads[index] = ciHeadRead{visibilityUnread: true}
+		}
+	}
 	ctx, cancel := ciReadBound(ctx, s.clock())
 	defer cancel()
-	reads := make([]ciHeadRead, len(heads))
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.SetLimit(ciHeadReadConcurrency)
 	for index, head := range heads {
+		if reads[index].visibilityUnread {
+			continue
+		}
 		group.Go(func() error {
-			runs, err := s.readCIRuns(groupCtx, head, names)
+			runs, err := s.readCIRuns(groupCtx, head, names, visible[index])
 			reads[index] = ciHeadRead{runs: runs, err: err}
 			return nil
 		})
@@ -537,10 +559,18 @@ func ciRepoScopeOf(repo string) string {
 // token GitHub would not mint, an HTTP error, a rate limit and the deadline are each the error,
 // worded as GitHub answered it. The token never reaches it: it is sent in a header, and no answer
 // names it.
-func (s *server) readCIRuns(ctx context.Context, head delivery.NewestHead, names map[string]struct{}) (map[string]*ciRun, error) {
+//
+// visible is whether the request's caller may read head's repository (readCIHeads). One it may
+// not read answers the error the token mint answers for a repository the App is not installed on
+// (githubapp.Client.installation's 404), with no call; a deployment holding no App key answers its
+// own error for every repository, which asks GitHub nothing either.
+func (s *server) readCIRuns(ctx context.Context, head delivery.NewestHead, names map[string]struct{}, visible bool) (map[string]*ciRun, error) {
 	owner, repo, err := refs.SplitGitHubRepo(head.Repo)
 	if err != nil {
 		return nil, fmt.Errorf("the pull request row's %w", err)
+	}
+	if !visible && s.deps.GitHub != nil {
+		return nil, ciTokenUnminted(fmt.Errorf("%w on %s/%s", githubapp.ErrNoInstallation, owner, repo))
 	}
 	ctx, cancel := ciReadBound(ctx, s.clock())
 	defer cancel()
@@ -551,12 +581,18 @@ func (s *server) readCIRuns(ctx context.Context, head delivery.NewestHead, names
 	return runs, err
 }
 
+// ciTokenUnminted is the error of a read of check runs whose installation token was not minted,
+// which readCIRuns words the same for a repository the caller may not read.
+func ciTokenUnminted(err error) error {
+	return fmt.Errorf("mint an installation token: %w", err)
+}
+
 // readCIRunPages is readCIRuns's own read, pages 1..N until the first page that is not full, as
 // cireconcile reads the same listing.
 func (s *server) readCIRunPages(ctx context.Context, owner, repo, sha string, names map[string]struct{}) (map[string]*ciRun, error) {
 	token, err := s.deps.GitHub.RepositoryToken(ctx, owner, repo)
 	if err != nil {
-		return nil, fmt.Errorf("mint an installation token: %w", err)
+		return nil, ciTokenUnminted(err)
 	}
 	newest := map[string]*ciRun{}
 	for number := 1; number <= ciCheckRunPages; number++ {
