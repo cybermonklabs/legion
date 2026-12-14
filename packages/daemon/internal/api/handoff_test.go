@@ -422,12 +422,12 @@ func TestHandoffCompleteRecordsTheImplementersRecordAndTheOpenPullRequestGitHubS
 	if message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Report: written}), http.StatusBadRequest, "MISSING_FIELD"); message != "commit is required" {
 		t.Fatalf("a completion naming no commit was refused with %q; want the field named", message)
 	}
-	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA}), http.StatusBadRequest, "HANDOFF_REPORT_REQUIRED")
-	if !strings.Contains(message, "complete again with report") || strings.Contains(message, "handoff-write") {
-		t.Fatalf("a completion carrying no report was refused with %q; want it told to complete again with report", message)
-	}
 	if served := github.serves(); len(served) != 0 {
 		t.Fatalf("GitHub was asked for %v for a completion refused for its fields, want nothing", served)
+	}
+	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA}), http.StatusBadRequest, "HANDOFF_REPORT_REQUIRED")
+	if !strings.Contains(message, "its implement handoff report as one JSON object in report") || strings.Contains(message, "handoff-write") {
+		t.Fatalf("a completion carrying no report was refused with %q; want it told to carry its report", message)
 	}
 
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, Report: written}))
@@ -833,14 +833,14 @@ func TestHandoffCompleteHoldsTheReportToItsRule(t *testing.T) {
 			request: HandoffCompleteRequest{Report: `{"note":"planned"}`, HandoffID: "00000000-0000-0000-0000-000000000001", HandoffVersion: 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+			h, _, facts := newEntryHarness(t)
 			seedIssueAt(t, h, "LEGION-208", phase.Planning)
 			planner := newLiveClaim(t, h, "LEGION-208", claim.RolePlanner)
 			request := tc.request
 			request.GrantID, request.Summary = planner.grant(t), "planned"
 			refused(t, h.complete(request), http.StatusBadRequest, tc.code)
-			if got := facts.recorded(); len(got) != 0 || len(h.handoffs.written) != 0 {
-				t.Fatalf("the refused completion applied %#v and wrote %+v, want neither", got, h.handoffs.written)
+			if got := recordedCompletions(t, h, claim.RolePlanner); got != 0 || len(h.handoffs.written) != 0 {
+				t.Fatalf("the refused completion left %d planner completions recorded and wrote %+v, want neither", got, h.handoffs.written)
 			}
 
 			report := planner.report("plan", 1)
@@ -972,16 +972,17 @@ func markPhaseStarted(t *testing.T, h *harness, issue string, role claim.Role) {
 
 // A completion of a phase its role has left that names no record — its commit alone, as the
 // `legion` tool sent one before it read the record of the phase the role left — is not asked for
-// a record: the engine decides it as every completion of a phase the role no longer works
-// (workflow's leftItsPhase). A tester whose completion of testing was taken, and moved the issue
-// to reviewing, and a tester of an issue held from testing are each answered
-// HANDOFF_NOT_CURRENT_PHASE, and the tester's row and the issue's phase stay as they stood.
+// a record. A tester whose completion of testing was taken, and moved the issue to reviewing,
+// sends the same completion again: its key names testing, the phase it is of, so it is answered
+// HANDOFF_ALREADY_RECORDED. A tester of an issue held from testing is answered
+// HANDOFF_NOT_CURRENT_PHASE. The tester's row and the issue's phase stay as they stood.
 func TestHandoffCompleteAnswersALeftCompletionNamingNoRecordAsNoLongerTheRolesPhase(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		// stand moves LEGION-208 from testing, its tester working, to where the late completion
 		// finds it, and answers that phase.
 		stand func(t *testing.T, h *harness, tester liveClaim) phase.Phase
+		code  string
 	}{
 		{
 			name: "its completion of testing taken, the issue in reviewing",
@@ -990,6 +991,7 @@ func TestHandoffCompleteAnswersALeftCompletionNamingNoRecordAsNoLongerTheRolesPh
 					Commit: headSHA, Report: tester.report("test", 1)}))
 				return phase.Reviewing
 			},
+			code: "HANDOFF_ALREADY_RECORDED",
 		},
 		{
 			name: "the issue held from testing",
@@ -997,6 +999,7 @@ func TestHandoffCompleteAnswersALeftCompletionNamingNoRecordAsNoLongerTheRolesPh
 				holdFrom(t, h, "LEGION-208", phase.Testing)
 				return phase.Held
 			},
+			code: "HANDOFF_NOT_CURRENT_PHASE",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1009,7 +1012,7 @@ func TestHandoffCompleteAnswersALeftCompletionNamingNoRecordAsNoLongerTheRolesPh
 			before := phaseRowOf(t, h, "LEGION-208", claim.RoleTester)
 
 			refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Commit: headSHA}),
-				http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
+				http.StatusConflict, tc.code)
 			if after := phaseRowOf(t, h, "LEGION-208", claim.RoleTester); !reflect.DeepEqual(after, before) {
 				t.Fatalf("the tester's row after the refusal = %+v, want it as it stood, %+v", after, before)
 			}
@@ -1113,17 +1116,18 @@ func TestHandoffCompleteEnforcesRoleSpecificFieldsAndDeduplicatesTheRecord(t *te
 
 // The implementer's retro writes no handoff, so it reports the commit the workspace stands on, the
 // one its implementing round already reported: the completion is retro's own, not a repeat. Retro
-// ends with no handoff record, and a completion carrying a report is refused. Each completion
-// rates the plan, as a retro from a plugin at PlanRatingContract must (handoff_rating_test.go).
+// ends with no handoff record, and the workflow core refuses a completion carrying a report. Each
+// completion rates the plan, as a retro from a plugin at PlanRatingContract must
+// (handoff_rating_test.go).
 func TestHandoffCompleteRecordsRetroAtTheCommitItStandsOn(t *testing.T) {
-	github := newHandoffGitHub(t)
-	h, facts := newHandoffHarness(t, github, nil, nil)
+	github, facts := newHandoffGitHub(t), &factRecorder{}
+	h := newWorkflowHandoffHarness(t, github, io.Discard, facts)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
 	named := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "retro done", Commit: "c0ffee", Report: implementer.report("implement", 3),
 		PlanRating: new(4), PlanReason: new("The plan fit the work.")}),
 		http.StatusBadRequest, "HANDOFF_REPORT_UNEXPECTED")
-	if !strings.Contains(named, "phase retro of LEGION-208 ends with no handoff this role writes") {
+	if !strings.Contains(named, "completion of phase retro of LEGION-208 carries a report") {
 		t.Fatalf("retro carrying a report was refused with %q; want the phase named", named)
 	}
 	recorder := h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "retro done", Commit: "c0ffee",
@@ -1131,12 +1135,8 @@ func TestHandoffCompleteRecordsRetroAtTheCommitItStandsOn(t *testing.T) {
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("retro handoff = %d: %s", recorder.Code, recorder.Body)
 	}
-	got := facts.recorded()
-	if len(got) != 1 {
-		t.Fatalf("handoff facts = %#v, want the retro completion", got)
-	}
-	if fact, ok := got[0].(intake.HandoffComplete); !ok || fact.Summary != "retro done" || fact.Commit != "c0ffee" || fact.HandoffRecord != "" {
-		t.Fatalf("handoff fact = %#v, want summary %q at c0ffee naming no record", got[0], "retro done")
+	if fact := lastCompletion(t, facts); fact.Summary != "retro done" || fact.Commit != "c0ffee" || fact.HandoffRecord != "" {
+		t.Fatalf("handoff fact = %#v, want summary %q at c0ffee naming no record", fact, "retro done")
 	}
 	if served := github.serves(); len(served) != 0 {
 		t.Fatalf("GitHub was asked for %v, want nothing for a phase whose completion reads no pull request", served)
@@ -1697,7 +1697,7 @@ func TestAMoveBacksCompletionIsTheNewPassesAndNotTheLastOnes(t *testing.T) {
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
-		Handlers: []intake.Handler{engine}, Dispatch: h.handoffs,
+		Handlers: []intake.Handler{engine}, Completions: workflowCompletions(h, records, engine), Dispatch: h.handoffs,
 		Tokens: handoffTokens{}, GitHubAPI: github.url,
 	}).Handler
 	ctx := context.Background()
@@ -2026,7 +2026,7 @@ func TestACompletionInAForeignTurnIsNotTheRefusedTasksRun(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+			h, _, facts := newEntryHarness(t)
 			h.recordIssue(record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject, Title: "LEGION-208",
 				Phase: phase.Testing, Generation: 2, Status: "in_progress"})
 			token, boot := h.launch("LEGION-208", claim.RoleTester)
@@ -2331,7 +2331,7 @@ func TestHandoffCompleteRefusesTheCompletionNoTaskOfTheIssuesOwnWorkBacks(t *tes
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+			h, _, _ := newEntryHarness(t)
 			seedIssueAt(t, h, "LEGION-208", tc.at)
 			if tc.generation != 1 {
 				setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Generation = tc.generation })
@@ -2368,8 +2368,8 @@ func TestHandoffCompleteRefusesTheCompletionNoTaskOfTheIssuesOwnWorkBacks(t *tes
 					t.Fatalf("the refusal = %q, want it to say %q", message, want)
 				}
 			}
-			if recorded := facts.recorded(); len(recorded) != 0 {
-				t.Fatalf("the refused completion reached the workflow as %+v, want no fact", recorded)
+			if got := recordedCompletions(t, h, tc.role); got != 0 {
+				t.Fatalf("%d %s completions are recorded after the refusal, want none: the core's refusal of no run spends no key", got, tc.role)
 			}
 		})
 	}
@@ -2384,7 +2384,7 @@ func TestHandoffCompleteRefusesTheCompletionNoTaskOfTheIssuesOwnWorkBacks(t *tes
 // for every completion this fallback admits, and take the next testing phase's completion from
 // the turn before it.
 func TestHandoffCompleteHoldsAnAdoptedRunToTheHeldTasksOwnEntry(t *testing.T) {
-	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	seedEntry(t, h, "LEGION-208", claim.RoleTester, 2)
 	tester := untaskedClaim(t, h, "LEGION-208", claim.RoleTester)
@@ -2396,15 +2396,16 @@ func TestHandoffCompleteHoldsAnAdoptedRunToTheHeldTasksOwnEntry(t *testing.T) {
 	for _, want := range []string{
 		"LEGION-208 handed the tester phase testing again: this completion is of entry 1, which is 1 behind the entry 2 the phase is on",
 		"nothing was recorded",
-		"The task of the entry the phase is on is owed to this claim, and the daemon sends it by itself",
-		"complete it with a handoff of its own, never this completion's record, commit or verdict",
 	} {
 		if !strings.Contains(message, want) {
 			t.Fatalf("the refusal = %q, want it to say %q", message, want)
 		}
 	}
-	if recorded := facts.recorded(); len(recorded) != 0 {
-		t.Fatalf("the refused completion reached the workflow as %+v, want no fact", recorded)
+	if !strings.HasSuffix(message, ". "+intake.StaleEntryInstruction) {
+		t.Fatalf("the refusal = %q, want it to end with %q", message, intake.StaleEntryInstruction)
+	}
+	if got := recordedCompletions(t, h, claim.RoleTester); got != 0 {
+		t.Fatalf("%d tester completions are recorded after the refusal, want none", got)
 	}
 }
 
