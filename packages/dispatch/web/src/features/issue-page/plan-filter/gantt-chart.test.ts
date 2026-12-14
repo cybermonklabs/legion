@@ -1211,11 +1211,14 @@ test("an hour tick at the first instant of a day whose midnight the clock skips 
     "2026-04-23T22:00:00.000Z day",
     "2026-04-23T23:00:00.000Z",
   ]);
-  const threeHours = chartOf([], {
-    due: "2026-09-06",
-    now: Date.parse("2026-09-05T22:00:00Z"),
-    timeZone: "America/Santiago",
-  });
+  const santiagoDay = (ticks: number) =>
+    chartOf([], {
+      due: "2026-09-06",
+      now: Date.parse("2026-09-05T22:00:00Z"),
+      ticks,
+      timeZone: "America/Santiago",
+    });
+  const threeHours = santiagoDay(12);
   expect(threeHours.axis.step).toBe(3 * HOUR);
   expect(ticksOf(threeHours)).toEqual([
     "2026-09-05T22:00:00.000Z",
@@ -1230,6 +1233,10 @@ test("an hour tick at the first instant of a day whose midnight the clock skips 
     "2026-09-07T00:00:00.000Z",
     "2026-09-07T03:00:00.000Z day",
   ]);
+  // The day-start tick counts toward the ticks allowed: 11 allowed keep the step of 3 hours, and
+  // 10 allowed, which its 11 ticks pass, take the step of 6 hours.
+  expect(santiagoDay(11).axis.step).toBe(3 * HOUR);
+  expect(santiagoDay(10).axis.step).toBe(6 * HOUR);
 });
 
 test("a span shorter than one hour is drawn one hour long", () => {
