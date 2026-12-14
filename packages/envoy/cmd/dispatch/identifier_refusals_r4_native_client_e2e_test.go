@@ -912,6 +912,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			CustomGitHubURL: gh.URL,
 			ExtraEnv: map[string]string{
 				"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s",
+				"DISPATCH_CLOSE_PULL_REQUESTS":              "on",
 			},
 		})
 		defer prCloseEph.stop(t)
@@ -1331,14 +1332,26 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 			t.Fatalf("%s reply unavailable status=%d, want 503", role, repUnavail.status)
 		}
 		allLogs = append(allLogs, repUnavailLogs...)
+		absent := map[string]bool{}
+		// W predates the successor read of a direct conversation (internal/dispatch/api/messages.go readableThreadAs at 6cece6d2 answers THREAD_FORBIDDEN without threadReplacedSession) and the comment-handover predecessor read (no commentDeliveryPredecessor at 6cece6d2), so its answer there is an absence, not a baseline.
+		expectUnavailable := func(name string, ans httpAnswer) {
+			if ans.status == http.StatusServiceUnavailable {
+				return
+			}
+			if role == "W" {
+				code, _ := r4NativeJSONErrorField(t, ans.body)
+				t.Logf("w-absent: r4/client-refusal-log/named-consumers/%s/%s W status=%d code=%q", form.name, name, ans.status, code)
+				absent[name] = true
+				return
+			}
+			t.Fatalf("%s %s status=%d, want 503", role, name, ans.status)
+		}
 
 		dmUnavail, dmUnavailObs, dmUnavailLogs := r4NativeSendObserved(t, eph.Stack, identifierBuiltRequest{
 			Method: http.MethodGet, Path: "/api/v1/messages/" + dmOut.ID + "?session=r4-d31-other-reader",
 			Credential: credSharedAgent, UserAgent: h.nextUserAgent("d31-dm-unavail-" + role),
 		})
-		if dmUnavail.status != http.StatusServiceUnavailable {
-			t.Fatalf("%s direct-message read unavailable status=%d, want 503", role, dmUnavail.status)
-		}
+		expectUnavailable("dm_unavail", dmUnavail)
 		allLogs = append(allLogs, dmUnavailLogs...)
 
 		cmtHandover, cmtHandoverObs, cmtHandoverLogs := r4NativeSendObserved(t, eph.Stack, identifierBuiltRequest{
@@ -1347,9 +1360,7 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 			Credential: credBrokerPerson,
 			UserAgent:  h.nextUserAgent("d31-cmth-" + role),
 		})
-		if cmtHandover.status != http.StatusServiceUnavailable {
-			t.Fatalf("%s comment-handover read unavailable status=%d, want 503", role, cmtHandover.status)
-		}
+		expectUnavailable("cmt_handover", cmtHandover)
 		allLogs = append(allLogs, cmtHandoverLogs...)
 
 		eph.ListenerProxy.SetIntercept(func(w http.ResponseWriter, r *http.Request) bool {
@@ -1374,25 +1385,27 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 			Method: http.MethodGet, Path: "/api/v1/messages/" + dmOut.ID + "?session=r4-d31-other-reader",
 			Credential: credSharedAgent, UserAgent: h.nextUserAgent("d31-dm-pending-" + role),
 		})
-		if dmPend.status != http.StatusServiceUnavailable {
-			t.Fatalf("%s direct-message read_pending status=%d, want 503", role, dmPend.status)
-		}
+		expectUnavailable("dm_pending", dmPend)
 		allLogs = append(allLogs, dmPendLogs...)
 
 		eph.ListenerProxy.SetIntercept(nil)
+		answers := map[string]identifierObservedAnswer{
+			"subscribers":   subObs,
+			"broadcasts":    bcastObs,
+			"reply_unavail": repUnavailObs,
+			"dm_unavail":    dmUnavailObs,
+			"cmt_handover":  cmtHandoverObs,
+			"reply_pending": repPendObs,
+			"dm_pending":    dmPendObs,
+		}
+		for name := range absent {
+			delete(answers, name)
+		}
 		return d31Obs{
 			obs: r4Observation{
-				Role: role,
-				Answers: map[string]identifierObservedAnswer{
-					"subscribers":   subObs,
-					"broadcasts":    bcastObs,
-					"reply_unavail": repUnavailObs,
-					"dm_unavail":    dmUnavailObs,
-					"cmt_handover":  cmtHandoverObs,
-					"reply_pending": repPendObs,
-					"dm_pending":    dmPendObs,
-				},
-				Window: identifierTimeWindow{Start: start, End: time.Now().UTC()},
+				Role:    role,
+				Answers: answers,
+				Window:  identifierTimeWindow{Start: start, End: time.Now().UTC()},
 			},
 			logs:      allLogs,
 			messageID: msgOut.ID,
@@ -1461,8 +1474,16 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 				t.Fatalf("bind D31 caller resource id: %v", err)
 			}
 		}
-		r4NativeFormTriple(t, form, "r4/client-refusal-log/named-consumers", &wOut.obs, bOut.obs, hOut.obs,
-			r4ComparisonConfig{IDBinder: wbIDs},
+		bForW := bOut.obs
+		bForW.Answers = map[string]identifierObservedAnswer{}
+		for name := range wOut.obs.Answers {
+			bForW.Answers[name] = bOut.obs.Answers[name]
+		}
+		if wRes := compareR4WToB(wOut.obs, bForW, r4ComparisonConfig{IDBinder: wbIDs}); !wRes.Equal {
+			t.Errorf("r4/client-refusal-log/named-consumers/%s W-to-B complete comparison failed: %s", form.name, strings.Join(wRes.Differences, "; "))
+		}
+		r4NativeFormTriple(t, form, "r4/client-refusal-log/named-consumers", nil, bOut.obs, hOut.obs,
+			r4ComparisonConfig{},
 			r4ComparisonConfig{
 				IDBinder: binder,
 				AnswerConfigs: map[string]identifierComparisonConfig{

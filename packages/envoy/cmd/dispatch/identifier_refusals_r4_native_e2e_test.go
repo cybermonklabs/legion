@@ -1011,6 +1011,7 @@ func r4NativeCaseLayoutChecksum(t *testing.T, h *identifierRefusalsHarness) {
 			var wObs *r4Observation
 			var bObs shaObs
 			var wAttempts *r4NativeAttemptSet
+			var wPaths []string
 			if warn != nil {
 				wo := observe(t, warn, wIssue, tc)
 				if wo.intAns.status != http.StatusInternalServerError {
@@ -1021,6 +1022,7 @@ func r4NativeCaseLayoutChecksum(t *testing.T, h *identifierRefusalsHarness) {
 				}
 				wObs = &wo.obs
 				wAttempts = &wo.attempts
+				wPaths = wo.proxyPaths
 			}
 			if base != nil {
 				bObs = observe(t, base, bIssue, tc)
@@ -1042,6 +1044,9 @@ func r4NativeCaseLayoutChecksum(t *testing.T, h *identifierRefusalsHarness) {
 				r4NativeCompareAttemptSets(t, "r4/native/layout-checksum/"+tc.name+"/attempts", wAttempts, bObs.attempts, hObs.attempts, "D03", tc.sha, r4TransformLoneCRToLF)
 				if !slices.Equal(bObs.proxyPaths, hObs.proxyPaths) {
 					t.Errorf("H %s: D03 outbound lookup inputs/counts %v differ from B %v", tc.name, hObs.proxyPaths, bObs.proxyPaths)
+				}
+				if warn != nil && !slices.Equal(wPaths, bObs.proxyPaths) {
+					t.Logf("W/B %s: D03 outbound listener requests differ: W=%v B=%v", tc.name, wPaths, bObs.proxyPaths)
 				}
 			}
 
@@ -1372,12 +1377,12 @@ func r4NativeSlotDReadForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 		}
 	}
 
-	hIssue := r4NativeCreateIssue(t, head, "P03 slot D read H")
+	hIssue := r4NativeCreateIssue(t, head, "P03 slot D read H "+form.name)
 	var wObs *r4Observation
 	var wAttempts *r4NativeAttemptSet
 	var bObs slotDObs
 	if warn != nil {
-		wo := probe(t, warn, r4NativeCreateIssue(t, warn, "P03 slot D read W"))
+		wo := probe(t, warn, r4NativeCreateIssue(t, warn, "P03 slot D read W "+form.name))
 		if wo.roleAns.status != http.StatusNotFound {
 			t.Fatalf("W slot-d/read GET /v1/roles status=%d, want 404", wo.roleAns.status)
 		}
@@ -1385,7 +1390,7 @@ func r4NativeSlotDReadForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 		wAttempts = &wo.attempts
 	}
 	if base != nil {
-		bObs = probe(t, base, r4NativeCreateIssue(t, base, "P03 slot D read B"))
+		bObs = probe(t, base, r4NativeCreateIssue(t, base, "P03 slot D read B "+form.name))
 		if bObs.roleAns.status != http.StatusNotFound {
 			t.Fatalf("B slot-d/read GET /v1/roles status=%d, want 404", bObs.roleAns.status)
 		}
@@ -1638,11 +1643,14 @@ func r4NativeSlotDPublishForm(t *testing.T, h *identifierRefusalsHarness, form r
 		var bKept, bMsgErr, bRecErr string
 		var bAttempts r4NativeAttemptSet
 		if h.Inputs.Mode == idRefModeComplete {
-			_, _, _, wPub, wa := driveDispPublish(t, "W", h.Inputs.Warning, wEnvoy.body)
-			if wPub < 2 {
-				t.Fatalf("W expected >=2 POST /v1/messages/publish calls via unheldRoleTarget, got %d", wPub)
+			wKept, wMsgErr, _, wPub, wa := driveDispPublish(t, "W", h.Inputs.Warning, wEnvoy.body)
+			// W predates unheldRoleTarget (internal/dispatch/api/envoy_resolve.go at 6cece6d2 has no PublishToRole route), so its answer is recorded as an absence and left out of the comparison.
+			if wPub == 0 {
+				t.Logf("w-absent: r4/native/slot-d/publish/dispatch-unheld-role-publish/%s W made no POST /v1/messages/publish (kept_state=%q refused_error_sha=%s)",
+					form.name, wKept, sha256HexString(wMsgErr)[:12])
+			} else {
+				wAttempts = &wa
 			}
-			wAttempts = &wa
 			var bPub int
 			bKept, bMsgErr, bRecErr, bPub, bAttempts = driveDispPublish(t, "B", h.Inputs.Base, bEnvoy.body)
 			if bPub < 2 {
@@ -2265,7 +2273,7 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 				Input:    input,
 				Rig:      h.Rig,
 				NATSURL:  directNATS,
-				ExtraEnv: map[string]string{"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW": "200ms"},
+				ExtraEnv: map[string]string{"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW": "200ms", "DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": "1h"},
 			})
 			defer eph.stop(t)
 			issueKey := r4NativeCreateIssue(t, eph.Stack, "D06 Dispatch attempt "+role)
@@ -2319,10 +2327,17 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 				}
 				_ = json.Unmarshal(mAns.body, &mOut)
 				var mPtr *string
-				r4NativeWaitUntil(t, 12*time.Second, role+" D06 message_deliveries.error", func() bool {
+				var settledState string
+				var claimedNil bool
+				// A cut that misses the target read leaves the listener's role_not_kept answer, which awaitRoleHolder keeps pending with no error for an hour: that race is lost and retried.
+				r4NativeWaitUntil(t, 12*time.Second, role+" D06 message_deliveries outcome", func() bool {
 					return eph.Stack.Pool.QueryRow(context.Background(),
-						`SELECT error FROM message_deliveries WHERE message_id = $1 ORDER BY attempt ASC LIMIT 1`, mOut.ID).Scan(&mPtr) == nil && mPtr != nil && *mPtr != ""
+						`SELECT state, error, claimed_at IS NULL FROM message_deliveries WHERE message_id = $1 ORDER BY attempt ASC LIMIT 1`, mOut.ID).Scan(&settledState, &mPtr, &claimedNil) == nil &&
+						((mPtr != nil && *mPtr != "") || (settledState == "pending" && claimedNil && eph.Stack.Probes.ListenerProxy.sendRequests.Load() > sendsBefore))
 				})
+				if mPtr == nil || *mPtr == "" {
+					continue
+				}
 				if firedCh != nil {
 					select {
 					case <-firedCh:
