@@ -239,7 +239,8 @@ Run the document-stage check beside this driver for document readiness, failed
 document/facts reads, missing blocks/anchors, placement and interaction continuity.
 
 Build and run in CI or a build Job, never in an issue pod. Run the same spec and
-fixture at the frozen base `d74020d5b382d8832dd4d0c84ea2475bffa7722f` and at the candidate.
+fixture at the frozen base `b5d250267c3126086841c5cf2901874bfeb7a212` (the candidate's merge
+base, with this check's harness and test-only server hooks) and at the candidate.
 The branch carrying this check must be present in both checkouts; it changes no product code.
 From `packages/dispatch`, after installing dependencies:
 
@@ -313,7 +314,7 @@ without that tag fetches it from the GitHub remote before the build:
 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh \
-  --commit d74020d5b382d8832dd4d0c84ea2475bffa7722f --out /work/base-dispatch
+  --commit b5d250267c3126086841c5cf2901874bfeb7a212 --out /work/base-dispatch
 cd packages/dispatch
 DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_RUM_FIXTURE=1 \
   DISPATCH_E2E_BINARY_B=/work/base-dispatch/envoy-dispatch \

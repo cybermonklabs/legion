@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { deflateSync, inflateSync } from "node:zlib";
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
-export const FROZEN_THREAD_BASE = "d74020d5b382d8832dd4d0c84ea2475bffa7722f";
+export const FROZEN_THREAD_BASE = "b5d250267c3126086841c5cf2901874bfeb7a212";
 
 export function conversationNameSelector(session: string): string {
   return `[data-agent-name="${session}"] > a[href="/agents/${session}/live"]`;

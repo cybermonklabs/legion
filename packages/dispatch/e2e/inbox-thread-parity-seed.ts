@@ -134,10 +134,13 @@ export async function seedThreadParity(
             ) select coalesce(jsonb_agg(id order by created_at, id), '[]') from prior`
       )
     ) as string[];
+    // The server makes these turns' ids at random in each run, and both builds order equal times
+    // by id, so one shared time would draw them in a different order in each run. A millisecond
+    // apart keeps the order they were written in; the named equal pair below keeps fixed ids.
     for (const [position, old] of prior.entries()) {
       aliases[old] = `${kind}/seed-${position}`;
       await sql(
-        `update ${table} set created_at = '2026-01-01T00:00:30Z' where id = ${sqlLiteral(old)}::uuid`
+        `update ${table} set created_at = '2026-01-01T00:00:30Z'::timestamptz + ${position} * interval '1 millisecond' where id = ${sqlLiteral(old)}::uuid`
       );
     }
     if (storage === "ask") {
