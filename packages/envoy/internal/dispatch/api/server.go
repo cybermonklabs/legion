@@ -385,6 +385,15 @@ type Deps struct {
 	// a parent's status out of line with its children's (R24) is refused 409
 	// PARENT_STATUS_CONFLICT. The zero value is off.
 	ParentStatusRule ParentStatusRule
+	// Logger is where the server writes the lines it writes through log: each request's access-log
+	// line and the one debug line of a request its client closed (accesslog.HandlerOn), the mention
+	// sender's lines (startMentionSender), and every line of each route, loop and helper that calls
+	// log, since a function that writes one line there writes all of its lines there. Nil means
+	// each of them goes to the handler slog.Default() has when the line is written, as every
+	// deployment runs; a line of any other function of the package, which writes through slog
+	// itself, goes there whatever Logger is. A test that reads the server's lines passes one of its
+	// own, so it runs beside the others.
+	Logger *slog.Logger
 }
 
 // defaultStreamHeartbeat is StreamHeartbeat when DepsInput leaves it zero.
@@ -537,6 +546,9 @@ type DepsInput struct {
 	Clock clock.Clock
 	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE; see Deps.ParentStatusRule.
 	ParentStatusRule ParentStatusRule
+	// Logger is where the server writes its lines; see Deps.Logger. Nil is the default logger as
+	// it is at each line.
+	Logger *slog.Logger
 }
 
 // NewDeps parses boot configuration once and returns API dependencies. It refuses an input with
@@ -653,6 +665,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		DashboardAssets:          input.DashboardAssets,
 		Clock:                    input.Clock,
 		ParentStatusRule:         input.ParentStatusRule,
+		Logger:                   input.Logger,
 	}
 	if input.TestHooksEnabled {
 		deps.TestRegistryConnection = input.TestRegistryConnection
@@ -868,7 +881,7 @@ func (s *server) waitBackground() {
 	s.detached.Wait()
 	s.liveSockets.wait()
 	if count := s.natsExit.abandonedSubscriptions.Swap(0); count != 0 {
-		slog.Warn("dispatch: stopped waiting for agent-stream subscriptions at exit", "subscriptions", count)
+		s.log().Warn("dispatch: stopped waiting for agent-stream subscriptions at exit", "subscriptions", count)
 	}
 	s.deliveryHub.wait()
 	s.eventRelay.wait()
@@ -1168,7 +1181,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		// re-checks that cookie and nothing the request carries beside it (signInStillResolves).
 		pattern := documentSocketPath.Pattern()
 		documentSocketPath.Handle(mux, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillResolves,
-			trackTransactions(s.refuseUnstorableParameters(pattern, websocket.ServeHTTP))), s.clock()))
+			trackTransactions(s.refuseUnstorableParameters(pattern, websocket.ServeHTTP))), s.clock(), s.deps.Logger))
 	}
 	liveSocketPath.Handle(mux, s.liveSocketHandler(s.serveLiveSocket))
 	return s
@@ -1178,7 +1191,10 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 // handler inside every layer the route runs, in the one order every route runs them. It is the one
 // place that order is written, so register, a test that mounts a made-up row to meet the chain a
 // real one meets, and a test that walks the table with each row's handler replaced
-// (read_only_token_test.go) build the same chain.
+// (read_only_token_test.go) build the same chain. A layer whose closure holds its apiRoute
+// parameter moves that kilobyte to the heap on every call, a call that answers the handler
+// unwrapped included, so refuseLimitedToken, which wraps every route, and the state gates and the
+// session check, which wrap few, hold the facts their closures read instead.
 func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	// The route itself rides the request too, for the code behind the layers
 	// that reads a fact of it.
@@ -1357,7 +1373,7 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// one clock.
 		served = timedAnswersReads(s.deps.AnswersLatency, served)
 	}
-	served = accesslog.HandlerFuncOn(route.Pattern, served, s.clock())
+	served = accesslog.HandlerFuncOn(route.Pattern, served, s.clock(), s.deps.Logger)
 	if route.Version == apiV1 {
 		// Outermost of the writers, so the Link it sets when the status is written follows every
 		// layer's answer - a refusal before the handler, a keyed replay, the handler's own - and
@@ -1388,7 +1404,7 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 	return accesslog.HandlerOn(liveSocketPattern, s.whileCallerResolves(s.callerStillResolves, s.decideBrokerToken(
 		s.refuseLimitedToken(apiRoute{},
-			trackTransactions(s.refuseUnstorableParameters(liveSocketPattern, serve))))), s.clock())
+			trackTransactions(s.refuseUnstorableParameters(liveSocketPattern, serve))))), s.clock(), s.deps.Logger)
 }
 
 // trackTransactions marks the request's context for the pool's nested-acquire check
@@ -2111,21 +2127,23 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 	// whoami and GET /api/v2/me (asOfCaller) name the cut, and a row of kind answers answers at it.
 	refusesACut := name == liveSocketRoute || (read && route.Read.AsOf == asOfNoHistory)
 	noPastAnswer := "; " + name + " holds no past answer"
+	introspection, resultsScope, approveOnly := route.CallerIntrospection, route.ResultsScope, route.ApproveOnly
+	createsCredential, refuseReadOnly := route.CreatesCredential, route.Read.RefuseReadOnly
 	return func(w http.ResponseWriter, r *http.Request) {
 		r = s.resolvePersonalToken(r)
-		if route.CallerIntrospection {
+		if introspection {
 			next(w, r)
 			return
 		}
-		if !route.ResultsScope && resultsOnlyRequest(r) {
+		if !resultsScope && resultsOnlyRequest(r) {
 			writeError(w, r, apicode.ResultsOnlyToken, s.resultsRefusal)
 			return
 		}
-		if !route.ApproveOnly && approveOnlyRequest(r) {
+		if !approveOnly && approveOnlyRequest(r) {
 			writeError(w, r, apicode.ApproveOnlyToken, s.approveRefusal)
 			return
 		}
-		if route.CreatesCredential && signInApproveRequest(r) {
+		if createsCredential && signInApproveRequest(r) {
 			writeCredentialNeedsBrowser(w, r)
 			return
 		}
@@ -2138,7 +2156,7 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 			writeError(w, r, apicode.AsOfTokenNotServed, "this token reads Dispatch as of "+cutText(credential.Cut)+noPastAnswer)
 			return
 		}
-		if !read || route.Read.RefuseReadOnly {
+		if !read || refuseReadOnly {
 			writeError(w, r, apicode.ReadOnlyToken, readOnlyRefusal)
 			return
 		}
@@ -2913,6 +2931,19 @@ func (s *server) clock() clock.Clock {
 		return s.deps.Clock
 	}
 	return clock.Real()
+}
+
+// log is the logger a line of the server is written to (Deps.Logger names which): Deps.Logger, or
+// the default logger as it is now when that is nil, so a server built with none writes exactly
+// where slog.Info would. It answers the logger rather than writing the line itself, so each line
+// still names its own call site as its source. Nothing keeps its answer: whatever writes later on
+// the server's behalf keeps Deps.Logger and calls this again at each line, since an answer kept
+// would hold the default as it was when kept.
+func (s *server) log() *slog.Logger {
+	if s.deps.Logger == nil {
+		return slog.Default()
+	}
+	return s.deps.Logger
 }
 
 // pollClock is what the server's polls and the retries of its background reads wait on

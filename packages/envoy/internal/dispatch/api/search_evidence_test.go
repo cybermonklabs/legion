@@ -136,9 +136,8 @@ func requireEvidenceOfHeldTransaction(t *testing.T, database *store.Store, what 
 //
 // Each search then answers once its hold is let go.
 func TestEachSearchTransactionsEvidenceNamesTheSearchThatOpenedIt(t *testing.T) {
-	// Not parallel: it writes the package variable searchStatementBound (endSearchStatementsAt),
-	// and it swaps the default logger (captureLog, logtest.SetDefault), which the server store's
-	// transaction watch writes its records to.
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault), which the server
+	// store's transaction watch writes its records to.
 	const title, spec = "Celestial navigation device maintenance", "Routine upkeep notes."
 	embedder := &fakeEmbedder{vectors: map[string][]float32{
 		issueEmbeddingText(title, spec): angledVector(0.9, 2),
@@ -183,7 +182,7 @@ func TestEachSearchTransactionsEvidenceNamesTheSearchThatOpenedIt(t *testing.T) 
 		t.Fatalf("the search by keywords alone answered %d %s, want 200", answer.Code, answer.Body.String())
 	}
 
-	endSearchStatementsAt(t, 2*time.Second)
+	endSearchStatementsAt(t, served, 2*time.Second)
 	releaseMeaning, releaseKeyword := holdMeaningStatements(t, raw), holdKeywordStatements(t, raw)
 	answered = search("q=" + hedgeQuery)
 	fallback := searchEvidence(t, logged, "the evidence record of the keyword fallback's transaction",

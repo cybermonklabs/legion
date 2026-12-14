@@ -1164,24 +1164,38 @@ var searchKeywordScan = []string{
 // hedge inside it (Deps.SearchHedgeAfter).
 const SearchStatementBound = 15 * time.Second
 
-// searchStatementBound is the bound each regular search statement runs under, SearchStatementBound.
-// A search at a cut splits it between its meaning statement and the keyword statement a meaning
-// timeout falls back to (searchBoundsAtACut), and a hedged search of the present ends its keyword
-// statement within it too (runHedgedMeaningSearch).
-// endSearchStatementsAt shortens the bound in timeout tests.
-var searchStatementBound = SearchStatementBound
+// searchStatementBound is the bound of each regular search statement on a server that sets no
+// bound of its own (server.searchBound), read where no server is at hand.
+const searchStatementBound = SearchStatementBound
 
-// searchKeywordBound is the bound on the keyword half of a search: the bm25 read (readBM25), and in
-// a search answered by keywords the keyword statement after it, which run within it together
-// (runKeywordSearch). A search's statements hold its transaction open, and the server keeps each
-// of its transactions within 5 s, which the 15 s of searchStatementBound does not: on a cache a
-// boot left cold, the bm25 read of a common word reads thousands of pages, a few milliseconds
-// each on a cloud disk. 4.5 s leaves the rest of the 5 s to the transaction's settings and the
-// reading of its rows. A meaning statement runs under what the read leaves of
-// searchStatementBound. A search whose keyword half its bound ends answers as for any statement
-// its bound ended: 503 SEARCH_TIMEOUT naming this bound, or the keyword fallback of a meaning
-// search. endSearchKeywordHalfAt shortens it in tests.
-var searchKeywordBound = 4500 * time.Millisecond
+// statementBound is the bound each regular search statement runs under on s:
+// searchStatementBound on every server the deployment builds, since register sets no searchBound,
+// and whatever a test set on its own server otherwise (endSearchStatementsAt). A search at a cut
+// splits it between its meaning statement and the keyword statement a meaning timeout falls back
+// to (searchBoundsAtACut), and a hedged search of the present ends its keyword statement within
+// it too (runHedgedMeaningSearch).
+func (s *server) statementBound() time.Duration {
+	return cmp.Or(s.searchBound, searchStatementBound)
+}
+
+// searchKeywordBound is the bound on the keyword half of a search on a server that sets no bound
+// of its own (server.searchKeywordHalf): the bm25 read (readBM25), and in a search answered by
+// keywords the keyword statement after it, which run within it together (runKeywordSearch). A
+// search's statements hold its transaction open, and the server keeps each of its transactions
+// within 5 s, which the 15 s of searchStatementBound does not: on a cache a boot left cold, the
+// bm25 read of a common word reads thousands of pages, a few milliseconds each on a cloud disk.
+// 4.5 s leaves the rest of the 5 s to the transaction's settings and the reading of its rows. A
+// meaning statement runs under what the read leaves of the statement bound. A search whose keyword
+// half its bound ends answers as for any statement its bound ended: 503 SEARCH_TIMEOUT naming this
+// bound, or the keyword fallback of a meaning search.
+const searchKeywordBound = 4500 * time.Millisecond
+
+// keywordBound is the bound on the keyword half of a search on s: searchKeywordBound on every
+// server the deployment builds, since register sets no searchKeywordHalf, and whatever a test set
+// on its own server otherwise (endSearchKeywordHalfAt).
+func (s *server) keywordBound() time.Duration {
+	return cmp.Or(s.searchKeywordHalf, searchKeywordBound)
+}
 
 // The fallback of a search of the present uses a short budget so a slow meaning search cannot
 // consume two full allowances. A search at a cut keeps a budget of its own out of the bound
@@ -1189,7 +1203,7 @@ var searchKeywordBound = 4500 * time.Millisecond
 // statement beside the meaning statement rather than after it (runHedgedMeaningSearch).
 const searchTimeoutFallbackBudget = time.Second
 
-// searchKeywordBudgetAtACut is the part of searchStatementBound that a search at a cut keeps for
+// searchKeywordBudgetAtACut is the part of SearchStatementBound that a search at a cut keeps for
 // the keyword statement at the cut (searchAsOfQuery), which its meaning timeout falls back to:
 // the keyword half's bound (searchKeywordBound), so the meaning statement at a cut runs under the
 // other 10.5 s (searchBoundsAtACut).
@@ -1199,19 +1213,18 @@ const searchTimeoutFallbackBudget = time.Second
 // takes milliseconds. The cost: a meaning statement at a cut that runs past 10.5 s is answered by
 // its keyword hits, marked.
 //
-// Tests shorten it with the bound (splitSearchStatementsAtACut) and call no t.Parallel
-// (endSearchStatementsAt says why). A parallel test sets its own server's searchCutKeywordBudget.
-var searchKeywordBudgetAtACut = searchKeywordBound
+// A test that shortens the bound on its own server can give that server a budget of its own
+// beside it (server.searchCutKeywordBudget, splitSearchStatementsAtACut).
+const searchKeywordBudgetAtACut = searchKeywordBound
 
-// searchBoundsAtACut splits bound, which its caller passes (searchBounds), between a search at a
-// cut's meaning statement on s and the keyword statement its timeout falls back to: the keyword
-// statement keeps s's searchCutKeywordBudget where a test set one, and otherwise
-// searchKeywordBudgetAtACut, read at the call since tests shorten it, and the meaning statement
-// has the rest, so a search whose meaning statement runs out answers its keyword hits with its
-// two statements together within the bound. A bound no longer than the budget, which only a test
-// sets, is split in half, which keeps both statements inside it: the budget would give the
-// keyword statement more than the whole bound and leave the meaning statement none.
-func (s *server) searchBoundsAtACut(bound time.Duration) (meaning, keyword time.Duration) {
+// searchBoundsAtACut splits s's whole bound at a cut (server.cutStatementBound, or statementBound
+// when unset) between its meaning statement and the keyword statement its timeout falls back to.
+// The keyword statement keeps s's budget at a cut, searchKeywordBudgetAtACut unless a test set its
+// own (server.searchCutKeywordBudget), and the meaning statement has the rest, so the two statements
+// together stay within the bound. A bound no longer than the keyword budget, which only a test
+// sets, is split in half so both statements keep a share.
+func (s *server) searchBoundsAtACut() (meaning, keyword time.Duration) {
+	bound := cmp.Or(s.cutStatementBound, s.statementBound())
 	keyword = cmp.Or(s.searchCutKeywordBudget, searchKeywordBudgetAtACut)
 	if keyword >= bound {
 		keyword = bound / 2
@@ -1219,16 +1232,15 @@ func (s *server) searchBoundsAtACut(bound time.Duration) (meaning, keyword time.
 	return bound - keyword, keyword
 }
 
-// searchBounds is the bound of a search's meaning statement and the budget of the keyword
-// statement its timeout falls back to, both read at the call since tests shorten them: at a cut
-// the two shares of searchStatementBound (searchBoundsAtACut), unless this test server overrides
-// the whole bound, and at the present the whole bound and the server's fallback allowance
-// (searchFallbackAllowance).
+// searchBounds is the bound of a search's meaning statement on s and the budget of the keyword
+// statement its timeout falls back to: at a cut the two shares of s's cut-specific bound, or its
+// regular bound when unset (searchBoundsAtACut), and at the present the regular bound and the
+// server's fallback allowance (searchFallbackAllowance).
 func (s *server) searchBounds(ctx context.Context) (meaning, fallback time.Duration) {
 	if _, atCut := asof.CutFrom(ctx); atCut {
-		return s.searchBoundsAtACut(cmp.Or(s.cutStatementBound, searchStatementBound))
+		return s.searchBoundsAtACut()
 	}
-	return searchStatementBound, s.searchFallbackAllowance()
+	return s.statementBound(), s.searchFallbackAllowance()
 }
 
 // searchFallbackAllowance is the budget the keyword fallback after a meaning timeout of a search
@@ -1319,7 +1331,7 @@ func (s *server) beginMeaningScan(ctx context.Context, present bool) (pgx.Tx, er
 }
 
 // beginSearchRead applies BM25's settings only to a search of the present: the read's plan
-// settings and, where bound is longer than the keyword half's (searchKeywordBound), as a meaning
+// settings and, where bound is longer than the keyword half's (keywordBound), as a meaning
 // search's is, that bound (searchBM25ReadBound), which holds every statement up to and including
 // the bm25 read. readBM25 then bounds the rest of the transaction by what the read left of bound.
 // For an unfiltered, project-scoped meaning search they also cover the fill-progress read before
@@ -1327,8 +1339,8 @@ func (s *server) beginMeaningScan(ctx context.Context, present bool) (pgx.Tx, er
 func (s *server) beginSearchRead(ctx context.Context, scan []string, bound time.Duration, present bool) (pgx.Tx, error) {
 	if present {
 		scan = append(slices.Clip(scan), searchBM25ReadPlanSettings)
-		if bound > searchKeywordBound {
-			scan = append(scan, searchBM25ReadBound())
+		if bound > s.keywordBound() {
+			scan = append(scan, s.searchBM25ReadBound())
 		}
 	}
 	return s.beginSearchScan(ctx, scan, bound)
@@ -2573,7 +2585,7 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 	// once (the web app and the dispatch command do not). A timeout that carries no bound of its own
 	// names the whole bound, and is still a 503.
 	if errors.Is(err, errSearchTimedOut) {
-		bound := searchStatementBound
+		bound := s.statementBound()
 		var ended *endedSearchStatement
 		if errors.As(err, &ended) {
 			bound = ended.bound
@@ -2951,7 +2963,7 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 		return displaymodel.SearchResponse{}, err
 	}
 	started := time.Now()
-	deadline := started.Add(cmp.Or(s.searchFallbackBudget, searchStatementBound))
+	deadline := started.Add(cmp.Or(s.searchFallbackBudget, s.statementBound()))
 	read := make(chan hedgedKeywordRead, 1)
 	// cancelKeyword is nil until a keyword read starts, and ends that read's context. It is
 	// written once, under start, and read only after a call of start.Do has returned, which orders
@@ -3110,7 +3122,7 @@ func (s *server) runKeywordBusy(ctx context.Context, parameters searchParameters
 // share embedder_unavailable; keyword-busy distinguishes them in search records.
 func (s *server) runKeywordFallback(ctx context.Context, parameters searchParameters, shape string) (displaymodel.SearchResponse, error) {
 	parameters.noteShape(ctx, shape)
-	response, err := s.runKeywordSearch(ctx, parameters, searchStatementBound)
+	response, err := s.runKeywordSearch(ctx, parameters, s.statementBound())
 	if err == nil {
 		response.Degraded = contracts.SearchDegradedEmbedderUnavailable
 	}
@@ -3121,14 +3133,14 @@ func (s *server) runKeywordFallback(ctx context.Context, parameters searchParame
 // (keywords_only), naming that shape on the request line first (noteShape).
 func (s *server) runKeywordsOnly(ctx context.Context, parameters searchParameters) (displaymodel.SearchResponse, error) {
 	parameters.noteShape(ctx, searchShapeKeyword)
-	return s.runKeywordSearch(ctx, parameters, searchStatementBound)
+	return s.runKeywordSearch(ctx, parameters, s.statementBound())
 }
 
 // runKeywordSearch runs the keyword statement for the requested kinds (searchKinds.statements).
 // At a cut it uses searchAsOfQuery. The caller has already checked the query text or resolved
 // its issue key. The text is trimmed and nonempty.
 //
-// The read transaction enforces bound, cut to the keyword half's (searchKeywordBound), and checks
+// The read transaction enforces bound, cut to the keyword half's (keywordBound), and checks
 // that its client is still connected.
 // The caller receives the PostgreSQL error, with bound on it where Postgres ended the statement
 // (searchEndedAt). A failed fallback keeps the original timeout.
@@ -3137,7 +3149,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	if err := requireSearchViewer(parameters.viewer); err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
-	bound = min(bound, searchKeywordBound)
+	bound = min(bound, s.keywordBound())
 	started := time.Now()
 	tx, err := s.beginSearchRead(ctx, searchKeywordScan, bound, parameters.versions == nil)
 	if err != nil {
@@ -3213,7 +3225,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	if parameters.versions != nil {
 		// The flag is read only where it can change the statement, a search naming one project,
 		// filtered or not (meaningStatementAtACut says why a filter changes nothing at a cut).
-		filled := parameters.project != "" && embeddingProjectKeysFilled(ctx, tx)
+		filled := parameters.project != "" && s.embeddingProjectKeysFilled(ctx, tx)
 		statement, shape = meaningStatementAtACut(parameters, filled)
 	} else {
 		// Each flag is read only where it can change the statement: a filtered search runs the
@@ -3224,7 +3236,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		filtered := parameters.filtered()
 		statements := parameters.statements()
 		several := parameters.projectScope() == searchSeveralProjects
-		filled := !filtered && (parameters.project != "" || several) && embeddingProjectKeysFilled(ctx, tx)
+		filled := !filtered && (parameters.project != "" || several) && s.embeddingProjectKeysFilled(ctx, tx)
 		statement, shape = meaningStatementFor(statements, parameters.project, filled, filtered)
 		if several {
 			statement, shape = meaningStatementForSeveral(statements, filled, filtered)
@@ -3243,7 +3255,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	if parameters.versions == nil {
 		read, err := readBM25(ctx, tx, parameters, bound)
 		if err != nil {
-			return displaymodel.SearchResponse{}, searchEndedAt(err, min(bound, searchKeywordBound))
+			return displaymodel.SearchResponse{}, searchEndedAt(err, min(bound, s.keywordBound()))
 		}
 		// The page's keyword arms trust the read's access and delete filters (searchBM25Legs), so
 		// keyword_top must come from readBM25 in this same REPEATABLE READ transaction: a convention,
@@ -3259,6 +3271,9 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	response, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+	}
+	if s.searchScanned != nil {
+		s.searchScanned(response)
 	}
 	response.TookMS = time.Since(started).Milliseconds()
 	return response, nil
@@ -3410,9 +3425,9 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 // backends holding it full). This way also keeps the read where both callers already make it,
 // on the transaction they pass in (runMeaningSearch, relatedMeaningSearch), rather than in two
 // places that could drift apart.
-func embeddingProjectKeysFilled(ctx context.Context, tx pgx.Tx) bool {
+func (s *server) embeddingProjectKeysFilled(ctx context.Context, tx pgx.Tx) bool {
 	degraded := func(err error) bool {
-		slog.Warn("dispatch: a project-scoped meaning search could not read the embeddings project_key fill's progress, so it searched by each arm's own owner",
+		s.log().Warn("dispatch: a project-scoped meaning search could not read the embeddings project_key fill's progress, so it searched by each arm's own owner",
 			"error", err)
 		return false
 	}

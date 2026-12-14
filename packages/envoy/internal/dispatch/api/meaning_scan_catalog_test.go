@@ -153,21 +153,20 @@ func meaningCatalogSettings(bound time.Duration) string {
 // scan's own settings for a search of the present, and to no other transaction's. Where anything
 // else follows the scan's settings, first comes back whole, and so matches no scan's settings.
 func meaningCatalogOwnSettings(first string) string {
-	return strings.TrimSuffix(strings.TrimSuffix(first, "; "+searchBM25ReadBound()), "; "+searchBM25ReadPlanSettings)
+	return strings.TrimSuffix(strings.TrimSuffix(first, "; "+(&server{}).searchBM25ReadBound()), "; "+searchBM25ReadPlanSettings)
 }
 
 // meaningCatalogBound is the statement bound beginMeaningScan applies to a meaning transaction of
-// a search of the present, read from the code that applies it: searchBounds for a context with no
-// cut, which is also the context of every related-item check. It fails unless that bound is
-// SearchStatementBound, the bound every deployment runs, with no test's shortening of
-// searchStatementBound in force (endSearchStatementsAt), so the catalog never records a bound a
-// test set.
+// a search of the present on s, read from the code that applies it: searchBounds for a context
+// with no cut, which is also the context of every related-item check. It fails unless that bound
+// is SearchStatementBound, the bound every deployment runs, with no test's shortening of s's bound
+// in force (endSearchStatementsAt), so the catalog never records a bound a test set.
 func meaningCatalogBound(t *testing.T, s *server) time.Duration {
 	t.Helper()
 	bound, _ := s.searchBounds(context.Background())
-	if searchStatementBound != SearchStatementBound || bound != SearchStatementBound {
-		t.Fatalf("beginMeaningScan bounds a search of the present at %v (searchStatementBound %v), want SearchStatementBound %v: "+
-			"a test's bound is in force", bound, searchStatementBound, SearchStatementBound)
+	if bound != SearchStatementBound {
+		t.Fatalf("beginMeaningScan bounds a search of the present at %v, want SearchStatementBound %v: a test's bound is in force",
+			bound, SearchStatementBound)
 	}
 	return bound
 }
@@ -557,6 +556,9 @@ type meaningCatalogFixture struct {
 	// hedged is a server that sets Deps.SearchHedgeAfter, so its searches of the present run the
 	// keyword statement beside the meaning statement (runHedgedMeaningSearch).
 	hedged http.Handler
+	// searchServers are the servers handler and hedged serve, whose statement bound the meaning
+	// timeouts shorten (endSearchStatementsAt).
+	searchServers []*server
 	// checks runs the related-item check directly, with the shared wait's bound on its meaning
 	// stage and its wait for the cross-project leg, as the servers' checks run.
 	checks *server
@@ -588,13 +590,14 @@ func newMeaningCatalogFixture(t *testing.T) *meaningCatalogFixture {
 	// each meaning statement finds nothing by meaning and reads next to nothing.
 	embedder := &fakeEmbedder{}
 	bound := meaningVerdictBound(t)
-	handler, _, deps := newTestServer(t, testServerOptions{store: traced, embedder: embedder, relatedBound: bound})
-	hedged, _, _ := newTestServer(t, testServerOptions{
+	handler, _, deps, served := newRegisteredTestServer(t, testServerOptions{store: traced, embedder: embedder, relatedBound: bound})
+	hedged, _, _, hedgedServed := newRegisteredTestServer(t, testServerOptions{
 		store: traced, embedder: embedder, relatedBound: bound, searchHedgeAfter: time.Millisecond,
 	})
 	f := &meaningCatalogFixture{
 		raw: raw, traced: traced, tracer: tracer, handler: handler, hedged: hedged,
-		checks: directServer(deps).withRelatedBound(bound),
+		searchServers: []*server{served, hedgedServed},
+		checks:        directServer(deps).withRelatedBound(bound),
 	}
 	if err := raw.Pool.QueryRow(context.Background(), `
 		select i.indexrelid::regclass::text from pg_index i
@@ -755,7 +758,9 @@ func (f *meaningCatalogFixture) runShapes(t *testing.T) []meaningCatalogShape {
 		// The bound is shortened so the held meaning statement, not its planning speed, ends at it,
 		// and it is 2 s so the bm25 read before the meaning statement fits in it
 		// (endSearchStatementsAt says why); the subtest's cleanup gives the bound back.
-		endSearchStatementsAt(t, 2*time.Second)
+		for _, served := range f.searchServers {
+			endSearchStatementsAt(t, served, 2*time.Second)
+		}
 		release := holdMeaningStatements(t, f.raw)
 		defer release()
 		for _, deployment := range []struct {
@@ -1393,7 +1398,7 @@ func meaningCatalogRunOf(t *testing.T) meaningCatalogRun {
 // catalog's database is the one DISPATCH_MEANING_CATALOG_DATABASE_URL names (the file's own
 // comment above gives the run).
 func TestTheMeaningCatalogTiesEveryMeaningStatementToItsLiveQueryID(t *testing.T) {
-	// Not parallel: the timeout shapes shorten searchStatementBound with endSearchStatementsAt.
+	t.Parallel()
 	run := meaningCatalogRunOf(t)
 	ctx := context.Background()
 	f := newMeaningCatalogFixture(t)

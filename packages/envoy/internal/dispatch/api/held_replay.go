@@ -83,7 +83,7 @@ func (s *server) replayHeld(w http.ResponseWriter, r *http.Request, body *replay
 			clear(header)
 			maps.Copy(header, run.header)
 		}
-		slog.Debug("dispatch: a held attempt found a legacy owner row busy; the request runs again once the row is free",
+		s.log().Debug("dispatch: a held attempt found a legacy owner row busy; the request runs again once the row is free",
 			"route", routeName(ctx), "error", run.busy)
 		if err := s.waitHeldRows(ctx, run.busy); err != nil {
 			s.writeHandlerError(w, r, err)
@@ -173,9 +173,9 @@ func (run *heldReplayRun) Unwrap() http.ResponseWriter { return run.ResponseWrit
 // transaction recorded (store.BusyOf, which a busy another operation left in err's chain is not),
 // met before the round has written anything, before the request committed any transaction since
 // the round began, and with every byte of the body the round read kept for the next one. A busy
-// after a commit is logged at ERROR, naming the handler's call (handlerSite), and answered as it
-// stands.
-func (run *heldReplayRun) held(r *http.Request, err error) bool {
+// after a commit is logged at ERROR on s's log, naming the handler's call (handlerSite), and
+// answered as it stands.
+func (run *heldReplayRun) held(s *server, r *http.Request, err error) bool {
 	if run.wrote || run.busy != nil {
 		return false
 	}
@@ -185,11 +185,11 @@ func (run *heldReplayRun) held(r *http.Request, err error) bool {
 	}
 	switch {
 	case store.CommittedSince(run.ctx, run.mark):
-		logHandlerError(r, slog.LevelError,
+		s.logHandlerError(r, slog.LevelError,
 			"dispatch: a held attempt found a legacy owner row busy after the request committed a transaction, so it is answered and not run again: give its attempt a retry of its own (store.RetryHeld)", err)
 		return false
 	case run.body != nil && run.body.over:
-		logHandlerError(r, slog.LevelError,
+		s.logHandlerError(r, slog.LevelError,
 			"dispatch: a held attempt found a legacy owner row busy after the request read more of its body than its route's limit, so it is answered and not run again", err)
 		return false
 	}

@@ -289,7 +289,7 @@ test("a run stopped before appending a message posts its own outcome", async () 
 });
 
 // The host drops its saved end when a new run starts after a background-job wait
-// (`agent-session.ts:7111-7117`). An expired deadline can stop that run before it executes an
+// (`agent-session.ts:6985-6991`). An expired deadline can stop that run before it executes an
 // unanswered tool call, leaving the previous reply last. Its end is the new run's, not a
 // republication.
 test("a run after a job wait that appends no reply posts its own outcome", async () => {
