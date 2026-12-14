@@ -10,8 +10,14 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - A pull request runs graph-reached work admitted by the measured policy in `.github/ci/pull-request-held-back.json`, including fast siblings of held producers.
   `bazel-shards plan` reads target membership only from `.github/ci/configurations.json`.
-  Merge groups, scheduled runs and ordinary `workflow_dispatch` trains request the full eligible configured population; labels do not override placement.
+  Merge groups, scheduled runs and the merge train's `workflow_dispatch` group runs request the full eligible configured population; labels do not override placement.
   Specialized two-build and deep-model dispatches retain their explicit scope.
+
+- Start no `ci.yaml` run by hand on a branch to get the jobs a pull request holds back, or to test a head again (`gh workflow run`, `gh run rerun` of a run that passed, an empty commit): the merge group runs those jobs on the tree that lands, and the pull request's own run tests its head.
+  To check their targets before then, run `bazel test` of the targets the change reaches.
+  Re-run only the failed jobs of a run that failed outside the repository, such as a lost runner or a failed download.
+
+- Push to a draft pull request while you iterate, since `ci.yaml` runs no suite on a draft, and mark it ready once: each push to a ready pull request cancels its running CI and starts a new run.
 
 - Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`: `lint / lint` refuses an unclassified path in the merge group and the daily run.
   In the merge group it also refuses a ShellCheck error in a shell file the change adds or edits.
