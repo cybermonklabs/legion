@@ -62,13 +62,9 @@ type livenessRig struct {
 	arrived []string // every root handed to Legion, in the order it arrived
 	started map[string]bool
 	closed  map[string]bool
-	// changed is when each root arrived or last moved rank, and ranked and readAt the roots the
-	// decision admission stored at the last check ranks and when Dispatch read it: a start is held
-	// to the board's rank only against roots that decision ranks and neither of which changed
-	// after its read (check).
-	changed map[string]time.Time
-	ranked  map[string]bool
-	readAt  time.Time
+	// order is each root's place in the decision admission stored at the last check, the decision
+	// it ordered the line by until then (check).
+	order map[string]int
 	// stalled is when a slot last came to stand free with a root waiting and none starting, zero
 	// while that is not so.
 	stalled time.Time
@@ -90,7 +86,7 @@ func newLivenessRig(t *testing.T, capacity int, latency, longest time.Duration, 
 	a := admit.New(records, engine, capacity, livenessProject, logger)
 	a.UseClock(clock.Now)
 	r := &livenessRig{t: t, clock: clock, cap: capacity, bound: 2*longest + 10*time.Second,
-		started: map[string]bool{}, closed: map[string]bool{}, changed: map[string]time.Time{}}
+		started: map[string]bool{}, closed: map[string]bool{}}
 	r.board = &livenessBoard{clock: clock, issues: map[string]*livenessIssue{}, latency: func() time.Duration { return latency }}
 	for _, option := range options {
 		option(r.board)
@@ -183,7 +179,6 @@ func (r *livenessRig) arrive(key, rank string) {
 	r.t.Helper()
 	r.board.put(key, &livenessIssue{title: key, rank: rank, status: "todo", seq: 1, revision: 1})
 	r.arrived = append(r.arrived, key)
-	r.changed[key] = r.clock.Now()
 	r.logf("%s arrives at rank %s", key, rank)
 	r.publish(key, "issue.created")
 	r.quiet()
@@ -208,7 +203,6 @@ func (r *livenessRig) edit(key string) {
 // revision.
 func (r *livenessRig) rerank(key, rank string) {
 	r.t.Helper()
-	r.changed[key] = r.clock.Now()
 	r.board.change(key, func(i *livenessIssue) {
 		i.seq++
 		i.revision++
@@ -260,10 +254,12 @@ func (r *livenessRig) holders() []string {
 }
 
 // check holds the run to its rule at the clock's moment: no more slots held than the cap; no root
-// starts while a root waits that the last decision ranks above it, where neither root arrived or
-// moved rank after Dispatch read that decision (an arrival waits for the next read, and a move
-// reorders the line at it); and a slot stands free while a root waits no longer than bound with no
-// root starting.
+// starts while a root waits that the decision admission orders the line by puts ahead of it, in
+// that decision's own order, whether or not either root moved on the board since Dispatch read
+// it (a move reorders the line at the next read); and a slot stands free while a root waits no
+// longer than bound with no root starting. Between two checks the decision in force is the one
+// stored at the first or, where an answer came between them, the one stored now, so a start is
+// held to every one of the two that ranks both roots.
 func (r *livenessRig) check() {
 	r.t.Helper()
 	holders := r.holders()
@@ -277,11 +273,26 @@ func (r *livenessRig) check() {
 			fresh = append(fresh, key)
 		}
 	}
-	settled := func(key string) bool { return r.changed[key].Before(r.readAt) }
+	current := r.decisionOrder()
+	ahead := func(other, key string) bool {
+		ranked := false
+		for _, order := range []map[string]int{r.order, current} {
+			o, hasOther := order[other]
+			k, hasKey := order[key]
+			if !hasOther || !hasKey {
+				continue
+			}
+			if o > k {
+				return false
+			}
+			ranked = true
+		}
+		return ranked
+	}
 	for _, key := range fresh {
 		for _, other := range waiting {
-			if !slices.Contains(fresh, other) && r.ranked[other] && settled(other) && settled(key) && r.board.compare(other, key) < 0 {
-				r.fail("%s started while %s, which the decision ranks above it, still waits", key, other)
+			if !slices.Contains(fresh, other) && ahead(other, key) {
+				r.fail("%s started while %s, which the decision ranks ahead of it, still waits", key, other)
 			}
 		}
 		r.started[key] = true
@@ -299,15 +310,22 @@ func (r *livenessRig) check() {
 		r.fail("%d slots stood free from +%s with %v waiting and no root starting, past the bound of %s",
 			free, r.stalled.Sub(livenessStart), waiting, r.bound)
 	}
-	r.ranked, r.readAt = map[string]bool{}, time.Time{}
+	r.order = current
+}
+
+// decisionOrder is each root's place in the decision admission stored, its bands in order and
+// each band's returned roots before its starting ones, as Dispatch lists them.
+func (r *livenessRig) decisionOrder() map[string]int {
+	r.t.Helper()
+	order := map[string]int{}
 	if decision := r.rankState().Decision; decision != nil {
-		r.readAt = decision.ReadAt
 		for _, band := range decision.Bands {
 			for _, key := range slices.Concat(band.Returned, band.Starting) {
-				r.ranked[key] = true
+				order[key] = len(order)
 			}
 		}
 	}
+	return order
 }
 
 // rankState is the rank state admission stored.
