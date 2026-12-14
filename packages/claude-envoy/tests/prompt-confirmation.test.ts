@@ -423,6 +423,32 @@ test("a StopFailure reads the transcript once and waits for no row, where a Stop
   }
 })
 
+test("a Stop whose transcript read fails stops waiting at that read and settles", async () => {
+  const reads: { reject: (error: Error) => void }[] = []
+  const frames = () => {
+    const { promise, reject } = Promise.withResolvers<ReadonlyMap<string, readonly string[]>>()
+    reads.push({ reject })
+    return promise
+  }
+  const at = await files({ record: AT_ZERO })
+  const { endpoint } = server(at, { claim: implementer, frames })
+  try {
+    await prompt(endpoint, "prompt-1")
+    // The look that follows the hook reads first, and is left unanswered: no later look runs.
+    await until("the look after the hook", () => reads.length === 1)
+    const answered = endpoint.handle({ event: "Stop", lastAssistantMessage: "Started." })
+    await until("the Stop's read", () => reads.length === 2)
+    reads[1]?.reject(new Error("the transcript could not be read"))
+    expect(await answered).toMatchObject({ decision: "block" })
+    expect(reads).toHaveLength(2)
+    expect((await raw(at))["pendingPrompts"]).toEqual([
+      expect.objectContaining({ promptId: "prompt-1" }),
+    ])
+  } finally {
+    endpoint.stop()
+  }
+})
+
 test("a prompt whose row has not come confirms nothing for a pane with no claim, and its row removes the marker there too", async () => {
   const at = await files({ record: SEEDED, marked: true })
   const { endpoint } = server(at)

@@ -816,8 +816,11 @@ the implementer's Legion plugin alone), and a per-claim
   count: each reminder's inbox line frame is recorded before the line is handed over. A prompt
   whose hook ran in a process that died before its row moves nothing, and the replay, which Claude
   Code runs under a new `prompt_id`, is confirmed once. A `Stop` waits up to 3 s for the row of
-  the prompt that started its turn, since Claude Code can run the hook before that row lands;
-  `StopFailure` does not wait. A row that lands later still applies where its prompt's hook was:
+  the prompt that started its turn, since Claude Code can run the hook before that row lands, and
+  stops waiting at a transcript read that fails; `StopFailure` does not wait. An interrupt is not
+  held by it: Claude Code cancels a running `Stop` hook and ends the turn at once, and runs no
+  `Stop` hook for a turn interrupted during its model call. A row that lands later still applies
+  where its prompt's hook was:
   the count is the reminders counted since that hook, and the marker goes only if it was left
   before the hook, so a `ready_for_update` answered after the prompt keeps its marker. A confirmed
   prompt drops every prompt kept before it, since its later reset supersedes theirs. These rules

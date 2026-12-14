@@ -685,11 +685,11 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     saveRecord(ordered)
   }
 
-  /** Confirms each pending prompt whose submission's row the transcript holds now, oldest first.
-   * One the read cannot answer for stays pending, which is what a prompt Claude Code never saved
-   * does: nothing moves for it. */
-  const reconcile = async (what: string): Promise<void> => {
-    if (pending.size === 0) return
+  /** Confirms each pending prompt whose submission's row the transcript holds now, oldest first,
+   * and answers whether the transcript was read. One the read cannot answer for stays pending,
+   * which is what a prompt Claude Code never saved does: nothing moves for it. */
+  const reconcile = async (what: string): Promise<boolean> => {
+    if (pending.size === 0) return true
     let frames: ReadonlyMap<string, readonly string[]>
     try {
       frames = await deps.promptFrames()
@@ -698,26 +698,29 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
         `legion: which prompts Claude Code saved is not read for ${what}; their effects wait`,
         { error: messageFor(error) },
       )
-      return
+      return false
     }
     for (const promptId of [...pending.keys()]) {
       const prompt = pending.get(promptId)
       const held = frames.get(promptId)
       if (prompt !== undefined && held !== undefined) confirm(prompt, held)
     }
+    return true
   }
 
   /** The prompt this process kept for the turn now running, whose row that turn's `Stop` waits
-   * for. */
+   * for. A read that fails ends the wait, since a transcript that cannot be read now will most
+   * likely not be read within the bound either, and a session whose reads keep failing would
+   * otherwise end every turn the whole bound late; the prompt stays pending all the same. */
   let turnPrompt: string | undefined
   const reconcileStop = async (): Promise<void> => {
     const awaited = turnPrompt
     turnPrompt = undefined
     const giveUpAt = Date.now() + TURN_END_ROW_WAIT_MS
-    await reconcile("this turn's end")
+    if (!(await reconcile("this turn's end"))) return
     while (awaited !== undefined && pending.has(awaited) && Date.now() < giveUpAt) {
       await delay(TURN_END_ROW_LOOK_MS)
-      await reconcile("this turn's end")
+      if (!(await reconcile("this turn's end"))) return
     }
   }
 
