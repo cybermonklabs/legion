@@ -1,11 +1,28 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "workflow",
     srcs = [
         "doc.go",
+        "step.go",
         "types.go",
+        "words.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/core/workflow",
     visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "workflow_test",
+    srcs = [
+        "step_test.go",
+        "words_test.go",
+    ],
+    embed = [":workflow"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/intake",
+        "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/record",
+    ],
 )

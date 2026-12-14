@@ -89,14 +89,14 @@ type PullRequest struct {
 
 type Task struct {
 	ID            string
-	Line          []Step
+	Line          []LineStep
 	At            int
 	State         TaskState
 	StoppedReason string
 	Pass          int
 }
 
-type Step struct {
+type LineStep struct {
 	Phase      Phase
 	Role       string
 	Claim      string

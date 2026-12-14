@@ -30,7 +30,7 @@
 //   - Tasks, by ID: each task's Line, its steps in order, place 1 the first; At, the place the task
 //     stands at, 0 before its first; State, "running", "passed" (its steps passed and it waits for
 //     attestation), "stopped", "verifying" or "done"; StoppedReason; and Pass, the count of its
-//     returns. A Step is the phase it runs as, its Role, the Claim its start runs under, and
+//     returns. A LineStep is the phase it runs as, its Role, the Claim its start runs under, and
 //     Implements, whether its type is implementation. Steps stand first on a line; the retro and
 //     the merge, where a line holds them, stand after its last step. A place whose phase is neither
 //     retro nor merging is a step place. An issue with no plan rows is one task, ID "", whose line is
@@ -71,8 +71,10 @@
 // last effect of a step.
 //
 //   - owe_task: the next task is owed to Owe.Claim: the Role, Task, Place and Phase of the step,
-//     its new Entry and MovedBack, and the Report the task carries (the handoff word, version,
-//     author role and session, head, verdict, summary and body of the report it follows).
+//     its new Entry and MovedBack, and the Report the task carries, from the row the report just
+//     completed: Word, the handoff word of the reported phase where r.Role writes its record and ""
+//     otherwise, and the row's Version, Role, Session, Commit as Head, Verdict, Summary and Report as
+//     Body.
 //   - owe_entry: the task of the entry the reporting claim is behind, the run's own given task, is
 //     owed to that claim again: Owe names the run (Role, Task, Place, Phase, Entry, MovedBack) and
 //     carries no Report.
@@ -121,9 +123,10 @@
 //     or is not PullRequest.Head: owe_entry of entry to r.Claim, unless Owed already holds that
 //     claim, task, place and entry, then refuse 409 HANDOFF_STALE_ENTRY; unspent.
 //     Otherwise the report goes on.
-//  9. reported is the phase of r's run: the run of r.Claim and r.Role at r.Entry, else r.Claim's
-//     run of the highest entry, at its place on its task's line; phase(T) where none is, or its
-//     place is off the line. current says reported is phase(T), and at step, runsAt(step, r.Role).
+//  9. reported is the phase of r's run: the first run, in Runs' order, of r.Claim and r.Role at
+//     r.Entry where r.Entry is above 0, else the first run of r.Claim of the highest entry, at its
+//     place on its task's line; phase(T) where r.Claim is "", no run is found, or its place is off
+//     the line. current says reported is phase(T), and at step, runsAt(step, r.Role).
 //  10. Not current: the report left its phase where (stoodAt(T) is at') the merger reports at
 //     verifying while MergerOwed, or else at' is not admitted, some role works at' (a running
 //     task's step there, or T's stopped step where T stopped there) and r.Role is none of them; and
