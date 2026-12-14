@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -50,9 +51,8 @@ const (
 	TreeTestedTree TreeCheckVerdict = "tested_tree"
 	// TreeEarlierPart fails a merge group that a larger passed staging holds as a strict prefix.
 	TreeEarlierPart TreeCheckVerdict = "earlier_part"
-	// TreeUntestedTree fails a merge group without a matching tested tree.
-	TreeUntestedTree TreeCheckVerdict = "untested_tree"
-	// TreeRunsCI starts CI on the merge group and completes the check from that run.
+	// TreeRunsCI starts CI on the merge group, through ci.yaml's intent dispatch in staging CI mode
+	// or the staging route's dispatch in dispatch CI mode, and completes the check from that run.
 	TreeRunsCI TreeCheckVerdict = "runs_ci"
 	// TreeHeadTested passes a pull request's head that a passed staging held.
 	TreeHeadTested TreeCheckVerdict = "head_tested"
@@ -97,6 +97,9 @@ var ErrCheckWriteBudget = errors.New("merge bot check-write budget exhausted")
 // treeStep is dormant outside land, including already persisted check and dispatch intents.
 func (b *Bot) treeStep(ctx context.Context, repo string) {
 	if b.Modes.Of(repo) != ModeLand || b.Writes == nil || b.TreeGitHub == nil || b.TreeChecks == nil {
+		return
+	}
+	if b.CIMode == "dispatch" && b.StagingDispatch == nil {
 		return
 	}
 	b.mu.Lock()
@@ -234,18 +237,12 @@ func (b *treePass) bindTreeCheck(ctx context.Context, c TreeCheck, now time.Time
 			if c.Verdict != TreeTestedTree && hasPrefix {
 				c.Verdict, c.Staging = TreeEarlierPart, prefix.ID
 			}
-			if b.CIMode == "dispatch" && c.Verdict == TreeRunsCI {
-				c.Verdict = TreeUntestedTree
-			}
 			c.State = TreePostIntended
 			return c, true, nil
 		}
 	}
 	if now.Sub(c.IntendedAt) >= MembershipGrace {
 		c.Verdict, c.State = TreeRunsCI, TreePostIntended
-		if b.CIMode == "dispatch" {
-			c.Verdict = TreeUntestedTree
-		}
 		return c, true, nil
 	}
 	return c, false, nil
@@ -260,8 +257,6 @@ func treeCheckPost(c TreeCheck) githubapp.CheckRunPost {
 		p.Title = fmt.Sprintf("tested in staging %s at %s", c.Staging, c.BaseSHA)
 	case TreeEarlierPart:
 		p.Conclusion, p.Title = "failure", "an earlier part of a tested group: the last merge group lands it"
-	case TreeUntestedTree:
-		p.Conclusion, p.Title = "failure", "not the tree the merge bot tested"
 	default:
 		p.Status, p.Conclusion, p.Title = "in_progress", "", "testing this merge group's tree"
 	}
@@ -272,18 +267,6 @@ func treeCheckPost(c TreeCheck) githubapp.CheckRunPost {
 func (b *treePass) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Time) error {
 	for range 12 {
 		from, to := c.State, c
-		if b.CIMode == "dispatch" && c.Verdict == TreeRunsCI {
-			switch from {
-			case TreeCIIntended, TreeCISending, TreeCIDispatched, TreeCIRunning:
-				to.Verdict, to.State, to.Conclusion = TreeUntestedTree, TreeCompleteIntended, "failure"
-				changed, err := b.TreeChecks.AdvanceTreeCheck(ctx, c.Repo, c.ID, from, to)
-				if err != nil || !changed {
-					return err
-				}
-				c = to
-				continue
-			}
-		}
 		switch from {
 		case TreeBinding:
 			next, ready, err := b.bindTreeCheck(ctx, c, now)
@@ -303,7 +286,7 @@ func (b *treePass) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Ti
 			// Persist the send before making the request. A stopped sender resumes by lookup.
 			to.State = TreeCISending
 		case TreeCISending, TreeCIDispatched:
-			run, found, err := b.treeIntentRun(ctx, c)
+			run, found, err := b.treeCIRun(ctx, c)
 			if err != nil {
 				return err
 			}
@@ -317,7 +300,7 @@ func (b *treePass) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Ti
 				to.State, to.Conclusion = TreeCompleteIntended, "failure"
 			}
 		case TreeCIRunning:
-			run, found, err := b.treeIntentRun(ctx, c)
+			run, found, err := b.treeCIRun(ctx, c)
 			if err != nil {
 				return err
 			}
@@ -329,8 +312,11 @@ func (b *treePass) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Ti
 				return err
 			}
 			to.State, to.Conclusion = TreeCompleteIntended, "failure"
+			// In dispatch CI mode the run is bound by its commit and branch, so its ci-ok must
+			// also be at the group's head.
 			for _, job := range jobs {
-				if job.Name == "ci-ok (dispatch)" && job.Status == "completed" && cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassPass {
+				if job.Name == "ci-ok (dispatch)" && job.Status == "completed" && cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassPass &&
+					(b.CIMode != "dispatch" || job.HeadSHA == c.HeadSHA) {
 					to.Conclusion = "success"
 				}
 			}
@@ -338,9 +324,6 @@ func (b *treePass) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Ti
 			title := "CI completed on this merge group"
 			if c.CIRun == 0 {
 				title = "CI could not be started on this merge group"
-			}
-			if c.Verdict == TreeUntestedTree {
-				title = "not the tree the merge bot tested"
 			}
 			if err := b.Writes.CompleteCheck(ctx, c.Repo, c.CheckRun, c.Conclusion, title, title); err != nil {
 				return err
@@ -375,11 +358,24 @@ func (b *treePass) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Ti
 		if from == TreeCIIntended {
 			c.CISends++
 			c.SendingAt = now
-			if err := b.Writes.StartCI(ctx, c.Repo, c.HeadRef, c.BaseSHA, c.ID.String()); err != nil {
-				return err
-			}
 			to = c
-			to.State = TreeCIDispatched
+			if b.CIMode == "dispatch" {
+				// The staging route answers the run it started, so the claim binds it at once.
+				// A stop before this write leaves the claim, and the lookup above binds that run.
+				run, err := b.StagingDispatch.Start(ctx, c.Repo, c.HeadRef, c.BaseSHA)
+				if err != nil {
+					return err
+				}
+				if run <= 0 {
+					return errors.New("dispatch did not identify its run")
+				}
+				to.CIRun, to.State = run, TreeCIRunning
+			} else {
+				if err := b.Writes.StartCI(ctx, c.Repo, c.HeadRef, c.BaseSHA, c.ID.String()); err != nil {
+					return err
+				}
+				to.State = TreeCIDispatched
+			}
 			changed, err := b.TreeChecks.AdvanceTreeCheck(ctx, c.Repo, c.ID, TreeCISending, to)
 			if err != nil || !changed {
 				return err
@@ -417,9 +413,27 @@ func (b *treePass) postTreeCheck(ctx context.Context, c TreeCheck) (TreeCheck, e
 	return c, nil
 }
 
+// treeCIRuns lists the runs that can be c's CI: in staging CI mode the runs that carry its intent,
+// and in dispatch CI mode the workflow_dispatch runs at its exact commit on its merge-group branch,
+// where only the bot dispatches.
+func (b *treePass) treeCIRuns(ctx context.Context, c TreeCheck) ([]StagingRun, error) {
+	if b.CIMode != "dispatch" {
+		return b.TreeGitHub.IntentRuns(ctx, c.Repo, c.HeadSHA, c.ID.String())
+	}
+	if err := b.reads.take(); err != nil {
+		return nil, err
+	}
+	runs, err := b.StagingDispatch.Runs(ctx, c.Repo, c.HeadSHA)
+	if err != nil {
+		return nil, err
+	}
+	branch := strings.TrimPrefix(c.HeadRef, "refs/heads/")
+	return slices.DeleteFunc(runs, func(run StagingRun) bool { return run.Branch != branch }), nil
+}
+
 // The first follow fixes the canonical run. A later-visible earlier id is still an extra.
-func (b *treePass) treeIntentRun(ctx context.Context, c TreeCheck) (StagingRun, bool, error) {
-	runs, err := b.TreeGitHub.IntentRuns(ctx, c.Repo, c.HeadSHA, c.ID.String())
+func (b *treePass) treeCIRun(ctx context.Context, c TreeCheck) (StagingRun, bool, error) {
+	runs, err := b.treeCIRuns(ctx, c)
 	if err != nil {
 		return StagingRun{}, false, err
 	}
@@ -506,7 +520,7 @@ func (b *treePass) reconcileTreeCheck(ctx context.Context, c TreeCheck) error {
 		}
 	}
 	if c.Verdict == TreeRunsCI {
-		if _, _, err := b.treeIntentRun(ctx, c); err != nil {
+		if _, _, err := b.treeCIRun(ctx, c); err != nil {
 			return err
 		}
 	}

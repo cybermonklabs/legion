@@ -14,8 +14,9 @@ Its GitHub reads run outside the merge-window evaluator's passes. Each repositor
 - **Stage** also builds and pushes staging refs, observes their workflow runs and records results.
   In dispatch CI mode, it dispatches `ci.yaml` on each staging ref. It writes no queue entry or
   `merge-bot` check.
-- **Land** also posts the `merge-bot` check. In staging CI mode it starts CI when the final tree
-  needs its own test. In dispatch CI mode it fails a final tree that differs from the tested tree.
+- **Land** also posts the `merge-bot` check, and starts CI when the final tree needs its own
+  test: in staging CI mode through `ci.yaml`'s intent dispatch, in dispatch CI mode through the
+  same `merge-bot-staging` dispatch that stage mode uses.
 
 Production remains off or print until the owner's cutover approval. The implemented mode surfaces
 are [Bot](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/bot.go)
@@ -35,7 +36,8 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   echoing its value. A blank setting is valid only when every repository is off. The bot takes
   at most N compatible ready heads in delivery-rank order.
 - `DISPATCH_MERGE_BOT_CI` selects `staging` (the default) or `dispatch`. Dispatch uses the
-  staging ref's `ci-ok (dispatch)` result and does not retry failed tests by input key.
+  dispatched run's `ci-ok (dispatch)` result, on the staging ref and on a final merge group whose
+  tree differs from the tested tree, and does not retry failed tests by input key.
 - `DISPATCH_MERGE_BOT_RETRY_RECORD` is off unless explicitly set to `on`.
   Off reads no flaky-test confirmation and admits no flaky-test retry. The row describes its activation
   prerequisite and the refusal for an invalid value.
@@ -321,16 +323,22 @@ the current queue-stay evidence and queue-read cutoff. An exact match earns `tes
 when the merge group's root tree equals the recorded staging tree.
 
 An applicable earlier prefix of a tested group receives a failing `merge-bot` check immediately
-and starts no CI. In staging CI mode, a different or unproven final tree receives an in-progress
-check and its own workflow dispatch. In dispatch CI mode, it receives a failing `merge-bot`
-check and starts no CI. Missing group membership can wait **10 minutes** before the decision.
-For a dispatched final-tree run, only the canonical run's completed `ci-ok (dispatch)` success
-passes the check.
+and starts no CI. A different or unproven final tree receives an in-progress check and its own
+CI run. In staging CI mode, that run is `ci.yaml`'s workflow dispatch with the check's intent. In
+dispatch CI mode, it is the staging route's dispatch of `ci.yaml` on the merge-group ref, with
+`merge-bot-staging: true` and the group's base as `migration-base`; GitHub answers that run's ID,
+which the claimed send records at once. Missing group membership can wait **10 minutes** before
+the decision. For a dispatched final-tree run, only the canonical run's completed attempt-1
+`ci-ok (dispatch)` success passes the check; in dispatch CI mode that job must also have run at
+the merge group's commit.
 
-`treeIntentRun` binds one canonical run to the durable intent; later visible duplicates do not
-become new subjects, and extra unfinished runs can be cancelled. A dispatch with no visible run
-waits **5 minutes** before another send, with at most **3 sends**. Check posts also have persisted
-claims and read-before-post recovery rather than relying on process memory.
+`treeCIRun` binds one canonical run: in staging CI mode the run that carries the durable intent,
+in dispatch CI mode a claimed send's answered run, or, after a stop between the claim and the
+answer, the dispatched run at the merge group's commit on its branch, so the stop starts no second
+run. Later visible duplicates do not become new subjects, and extra unfinished runs can be
+cancelled. A send with no visible run waits **5 minutes** before another send, with at most
+**3 sends**. Check posts also have persisted claims and read-before-post recovery rather than
+relying on process memory.
 
 [NewMergeGroups](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/tree_checks.go)
 creates head intents only for `passed` or `lands` stagings that ended in land mode. A stage-mode
