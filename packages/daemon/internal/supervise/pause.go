@@ -239,8 +239,8 @@ func pauseStopDue(m *Machine, ctx context.Context, _ Event) error {
 
 // letOutHeldLaunch takes the launch the pause's gate holds into the wake pacing once the pause it
 // was held for has ended (decision 7): it joins the queue its claim's class names (WakeQueue), or
-// takes back the position a suspension or stop kept for the claim's launch (placeFor), and its
-// TimerWake is bound to that place, exactly as the wake gate parks a launch (reserveWake, bindWake,
+// takes back the position a stop kept for the claim's launch (placeFor), and its TimerWake is
+// bound to that place, exactly as the wake gate parks a launch (reserveWake, bindWake,
 // waitOnMachine). A launch the pacer lets out at once runs now, and the daemon is told that let-out
 // (wakeLetOut, decision 14); one that waits is told to the daemon as waiting when this decision
 // ends (tellWakeQueue) and of its let-out at its turn (wakeNow). A daemon whose pacing is off runs
@@ -447,9 +447,9 @@ func (m *Machine) wakeLetOut(at time.Time) {
 // join: the pacer's (wakeLetOut), and an operator's request that runs a waiting launch now
 // (runParkedLaunchNow, runDroppedLaunchForRetry), whose let-out is now and whose run spends the kept
 // position itself (runWake). A wait that ends with no let-out is told at the end of its decision
-// (tellWakeQueue), and spends nothing: where a suspension or a stop ended it, the position that
-// suspension or stop kept is the claim's next launch's (keepWakePlace). Either way the daemon has
-// been told the end of the wait it was last told of (Machine.queueTold).
+// (tellWakeQueue), and spends nothing: where a stop ended it, the position that stop kept is the
+// claim's next launch's (keepWakePlace). Either way the daemon has been told the end of the wait
+// it was last told of (Machine.queueTold).
 func (m *Machine) tellWaitEnded(at time.Time) {
 	m.queueTold = false
 	if m.deps.WakeLetOut != nil {

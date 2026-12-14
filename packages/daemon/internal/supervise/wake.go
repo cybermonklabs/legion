@@ -125,8 +125,8 @@ func StartsProcess(kind WakeKind) bool {
 type WakePace struct {
 	// Pacer is the daemon's two queues in front of its one limiter (wakepace.Pacer): a paced
 	// wake takes a place in the queue its claim's class names (WakeQueue), or back at the
-	// position a suspension or stop kept for the claim's launch (placeFor), and runs when the
-	// pacer lets that place out. A waiting place has drawn no token, so a wake that leaves its
+	// position a stop kept for the claim's launch (placeFor), and runs when the pacer lets that
+	// place out. A waiting place has drawn no token, so a wake that leaves its
 	// place before its turn gives that turn to the wake behind it. nil is the pacing off — every
 	// launch runs as it is raised — which is this package's convention for a collaborator a
 	// deployment does not have, as Secrets and StepStands are: the daemon builds one pacer over
@@ -259,8 +259,8 @@ type wake struct {
 }
 
 // reserveWake is the wake gate: it takes this wake a place in the pacing's queue its claim's class
-// names, or back at the position a suspension or stop kept for the claim's launch (placeFor,
-// WakeQueue), and, when the pacer does not let that place out at once, parks the wake on the
+// names, or back at the position a stop kept for the claim's launch (placeFor, WakeQueue), and,
+// when the pacer does not let that place out at once, parks the wake on the
 // machine until it does (waitOnMachine, wakeNow) and returns with the caller's work left to that
 // let-out. A wake whose place the pacer lets out at once runs that work here, having written the
 // line it writes as it goes (wakeRan). A launch whose caller took its place already (carried) is
@@ -284,8 +284,8 @@ type wake struct {
 //
 // A second launch raised over a claim whose wake still waits replaces that wake and takes a place
 // of its own (placeFor): at the back of its queue, or, where its caller carried no place and a
-// suspension or stop kept a position for the claim's launch (Machine.keptPlace), back at that
-// position. Returning an unspent kept position gives up its earlier waiting place under the
+// stop kept a position for the claim's launch (Machine.keptPlace), back at that position.
+// Returning an unspent kept position gives up its earlier waiting place under the
 // pacer's lock (wakepace.KeptPlace.Rejoin), before bindWake. For a carried or fresh place, bindWake
 // disarms the previous TimerWake and gives up the first place (placeTimer).
 // The replaced wake's work is the same launch the new one makes, and the intent of a stale-plugin
@@ -719,8 +719,8 @@ func wakeNow(m *Machine, ctx context.Context, _ Event) error {
 // a start is under way, or the claim records its process's end (reserveWake). With none of those,
 // the next raise takes its own time, and a restart forgets the old replacement (build).
 func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error {
-	// A run the pacing did not decide is the let-out of the launch a suspension or stop kept a
-	// position for, however it ends below, and its line names that kept position; a paced one spent
+	// A run the pacing did not decide is the let-out of the launch a stop kept a position for,
+	// however it ends below, and its line names that kept position; a paced one spent
 	// it at the pacer's let-out (wakeLetOut), and its line names the pacer's Let.
 	var let wakepace.Let
 	if !paced {
@@ -903,7 +903,7 @@ const WakeRanMessage = "supervise: wake ran"
 // out, and one that did not come late for its message (lateForMessage) leaves that out. reason is
 // named only for a place the first queue let out with a current reason; a restored first-queue
 // position whose old reason cleared names none. keptPlace is named only for a wake that took the
-// position a suspension or stop kept for its launch (wakepace.Let.KeptPlace, spendKeptPlace).
+// position a stop kept for its launch (wakepace.Let.KeptPlace, spendKeptPlace).
 // joinedAt is named wherever the Let records a join (wakepace.Let.JoinedAt): every let-out of the
 // pacer's, whose place's original join it is, which neither a mark nor a kept position's return
 // moves, and an unpaced run that spent a kept position, whose old place's join it is. A Let that
