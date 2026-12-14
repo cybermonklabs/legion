@@ -54,8 +54,6 @@ envoy_packages=(
   internal/testnats/cmd/natsd
   internal/testnats/hooktest
   internal/testnats/hooktest/skiponly
-  internal/tlsalert
-  internal/tlsalert/tlsalerttest
   internal/topology
   internal/topology/realhub
   internal/weborigin
@@ -70,6 +68,8 @@ envoy_packages=(
   natsversion/cmd/natsfloor
   oplimit
   programfile
+  tlsalert
+  tlsalert/tlsalerttest
   topology
 )
 infra_packages=(
@@ -92,6 +92,17 @@ infra_packages=(
   seed
   topology
 )
+
+# go list -e reads a package with no Go file as an empty package, so a listed package that a move
+# or a deletion took away would leave the passes without a word.
+for package in "${envoy_packages[@]}"; do
+  [ -n "$(git ls-files -- ":(glob)packages/envoy/$package/*.go")" ] ||
+    refuse "packages/envoy/$package, which envoy_packages lists, holds no tracked Go file at HEAD: list the package at its new path in the change that moves or deletes it"
+done
+for package in "${infra_packages[@]}"; do
+  [ -n "$(git ls-files -- ":(glob)packages/envoy/infra/$package/*.go")" ] ||
+    refuse "packages/envoy/infra/$package, which infra_packages lists, holds no tracked Go file at HEAD: list the package at its new path in the change that moves or deletes it"
+done
 
 [ -n "${BASE:-}" ] || refuse "BASE is empty: on a merge group lint's step \"Find main's commit under this merge group\" found no commit, and on a dispatch the changes job found none, so the change has no commit to be compared with"
 [[ $BASE =~ ^[0-9a-f]{40}$ ]] || refuse "BASE is '$BASE', not the 40-hex id of a commit"
