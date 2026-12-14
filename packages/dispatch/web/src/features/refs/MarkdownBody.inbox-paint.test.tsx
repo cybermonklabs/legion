@@ -460,6 +460,7 @@ test("a staged single paragraph keeps its completed target and the reader's alre
     expect(witness(body)).toBe(paragraph);
     expect(paragraph.querySelectorAll("strong")).toHaveLength(350);
     expect(paragraph.firstChild).toBe(text);
+    expect(paragraph.hasAttribute("style")).toBe(false);
     expect(selection?.anchorNode).toBe(text);
     expect(selection?.anchorOffset).toBe(2);
     expect(selection?.focusNode).toBe(text);

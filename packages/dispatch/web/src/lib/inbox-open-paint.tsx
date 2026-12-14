@@ -395,8 +395,10 @@ function renew(
     const style = element.getAttribute("style");
     element.setAttribute("elementtiming", identifier);
     // A computed-style read rebuilds the box without laying out the transient display, so the
-    // next frame lays out the original style in a box Chromium has not reported yet.
-    element.style.setProperty("display", display === "block" ? "flow-root" : "block", "important");
+    // next frame lays out the original style in a box Chromium has not reported yet. A CSSOM
+    // write would leave an empty style attribute behind on a holder that had none.
+    const transient = display === "block" ? "flow-root" : "block";
+    element.setAttribute("style", `${style ?? ""};display:${transient} !important`);
     void getComputedStyle(element).display;
     if (style === null) element.removeAttribute("style");
     else element.setAttribute("style", style);
