@@ -219,6 +219,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [tasks.sh](docs/tasks.md)
 
+## [v-controller.sh](docs/v-controller.md)
+
 ## [task-copies.sh](docs/task-copies.md)
 
 ## [look-names-its-check.sh](docs/look-names-its-check.md)
