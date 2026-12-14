@@ -107,10 +107,9 @@ end $$;
 -- later writes land at values the reader already read past, and a mark deleted or lowered hides
 -- the write it marked. Every write of the triggers raises a watermark past its value and every
 -- mark of its list and moves a mark up to it, for the same owner and the same comment, and no code
--- deletes a row of either table, so these guards refuse every other update and every delete. They
--- are ordinary triggers, as every trigger of the store is: a restore that loads these tables with
--- the triggers off, or writes them under session_replication_role = replica, passes them, and the
--- comment lists' stamp tells the restore by the storage it leaves (api's commentListStamp).
+-- deletes a row of either table, so these guards refuse every other update and every delete. A
+-- restore that loads these tables with the triggers off passes them, and the comment lists' stamp
+-- tells the restore by the storage it leaves (api's commentListStamp).
 create function comment_watermarks_guard() returns trigger language plpgsql as $$
 begin
   if tg_op = 'DELETE' then
@@ -137,3 +136,15 @@ begin
 end $$;
 create trigger comment_list_marks_guard before update or delete on comment_list_marks
   for each row execute function comment_list_marks_guard();
+
+-- A write the marking triggers miss, or a rewind or delete the guards miss, hides a change from a
+-- kept list, so all five fire in every session, session_replication_role = replica included
+-- (ENABLE ALWAYS). A data-only restore with --disable-triggers turns them back on with ENABLE
+-- TRIGGER ALL, which leaves each of them firing in ordinary sessions only, and a replica-role write
+-- after it would pass them again; so the comment lists keep nothing while any of the five is not
+-- in this mode (api's commentListStorageSQL), until these five statements run again.
+alter table comments enable always trigger comments_watermark;
+alter table comment_mentions enable always trigger comment_mentions_watermark;
+alter table comment_deliveries enable always trigger comment_deliveries_watermark;
+alter table comment_watermarks enable always trigger comment_watermarks_guard;
+alter table comment_list_marks enable always trigger comment_list_marks_guard;
