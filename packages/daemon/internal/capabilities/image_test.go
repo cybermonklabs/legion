@@ -435,6 +435,26 @@ func TestCheckImageNeedsTheClaudePluginThePinAndWhatInstallsFromIt(t *testing.T)
 	}
 }
 
+func TestCheckClaudePluginStillRequiresTheCurrentLayout(t *testing.T) {
+	root := capabilitiestest.ClaudeRoot(t, "1")
+	if err := CheckClaudePlugin(root); err != nil {
+		t.Fatalf("current plugin layout: %v", err)
+	}
+	if err := os.RemoveAll(filepath.Join(root, "legion", "roles")); err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(root, "legion", ".claude-plugin", "plugin.json")
+	if err := os.MkdirAll(filepath.Dir(legacy), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacy, []byte(`{"name":"legion"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckClaudePlugin(root); err == nil || !strings.Contains(err.Error(), "holds no legion/roles/") {
+		t.Errorf("legacy-only plugin layout = %v, want the missing current role plugin named", err)
+	}
+}
+
 // The pin the worker image ships, packages/daemon/docker/claude-code as committed, is one a pod
 // can install and verify: ReadClaudeCodePin passes it, answering the version its package.json
 // pins, so a regenerated lockfile that dropped the linux-x64 package or its integrity fails here

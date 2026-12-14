@@ -1,7 +1,6 @@
 kind: Fixed
 body: |-
   An issue pod's first clone no longer has Jujutsu record, then undo, a deletion of every tracked path: the clone keeps Git's HEAD unborn until its sparse patterns exclude every path.
-  The worker image builds its GNU tar from Ubuntu's 1.35+dfsg-4ubuntu0.5, with its fixes for CVE-2026-18477 and CVE-2026-18508.
 time: 2026-12-13T12:26:51Z
 custom:
     Issue: INFRA-4113

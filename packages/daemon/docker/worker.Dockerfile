@@ -384,7 +384,7 @@ ARG TAR_DEBIAN_SHA256=bf4a58f9465c635b2534ce5a1c28ac81c3e0fa41c214778abe8f83a779
 # not TAR_..., because scripts/e2e/tar-pin.sh tells a person to paste its three lines over the
 # `ARG TAR_` lines (scripts/e2e/lib/tar-pin-verdict.sh), and a fourth `ARG TAR_` line would be
 # pasted over.
-ARG UBUNTU_SNAPSHOT=20261213T101949Z
+ARG UBUNTU_SNAPSHOT=20261213T000000Z
 # musl's release archive, read only for the COPYRIGHT that the notices stage ships for the musl
 # linked statically into tar and for jj's musl build. The version is the upstream part of Alpine's
 # musl-dev version in the tar stage. If Alpine serves another upstream version, the stage fails

@@ -25,6 +25,7 @@ The operator's claim listing and the root architect's state answer must report t
 The driver is `TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive` in `packages/daemon/internal/daemon/role_profile_live_test.go`, built with `-tags e2e`.
 `role_profile_repository_live_test.go` holds its repository-file and skill reads.
 [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh) starts the run's NATS server and requires the driver's own `--- PASS` line.
+The driver provisions that script-owned loopback server with `fixturebuckets` before starting its listener.
 `role-profile-kind.sh` runs the same driver on the Sandbox runtime.
 Before starting the listener, the shared driver provisions the run's loopback NATS server with this checkout's `fixturebuckets` (`packages/envoy/internal/testnats/cmd/fixturebuckets`).
 The script builds that command beside the listener, or takes it from `LIVE_RIG_PREBUILT`, and passes the directory through `LEGION_E2E_PREBUILT_ENVOY`, so the driver compiles neither command.
@@ -120,6 +121,8 @@ For off-pod compilation, set `LIVE_RIG_PREBUILT` to binaries built from the same
 The bundle contains `envoy-listener`, `fixturebuckets`, `legion`, `driver` and `driver-<control>` for each mutating control.
 Missing selected binaries refuse the run, with no local-build fallback.
 The script still installs the plugins and pinned Claude Code, then runs the native launches.
+In source-build mode the script builds the listener and `fixturebuckets`; in prebuilt mode it requires and stages both from the bundle.
+Both modes pass the staged binary directory to the driver through `LEGION_E2E_PREBUILT_ENVOY`.
 
 Build the bundle from the repository root in a build Job:
 

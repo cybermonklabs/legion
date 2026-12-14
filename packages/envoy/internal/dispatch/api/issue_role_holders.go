@@ -63,7 +63,7 @@ import (
 // or a stop's retirement of its round's ask. The daemon reads the claim again from its store and
 // builds its memory of the claim again over that row, so its memory and its store both hold the
 // claim live, the set follows them, and the session stays listed (packages/daemon's
-// supervise.SortClaimWriteFailure and settleRefusal).
+// fault.ClaimWrite and supervise.settleRefusal).
 //
 // Each write replaces the issue's whole set under the issue's owner lock (store.LockOwner), which
 // a second write of the same issue waits for, so the stored set is always one whole set, and each

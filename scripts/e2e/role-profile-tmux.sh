@@ -26,11 +26,6 @@
 #   branch and head `git ls-remote` reads.
 # - LEGION_E2E_NATS_BIN names a nats-server; with none, lib/live-daemon-proof.sh installs the
 #   pinned one.
-# - LIVE_RIG_PREBUILT optionally names a directory built from this checkout in a build Job:
-#   envoy-listener, fixturebuckets, legion and driver, or driver-<control> for a --control whose
-#   driver is built from a changed copy of the checkout (control_mutation,
-#   lib/role-profile-controls.sh). Missing files refuse the run; such a control never takes the
-#   normal driver.
 # - ROLE_PROFILE_TMUX_EVIDENCE_DIR (default a fresh directory under TMPDIR, kept and printed) keeps
 #   transcripts, build logs, captured requests, each leg's daemon log, scratch repository copies
 #   and report.json. The README describes each behavior and its negative control.
@@ -182,7 +177,7 @@ if [ -n "$prebuilt" ]; then
   cp "$prebuilt/envoy-listener" "$prep/bin/envoy-listener" && chmod 0755 "$prep/bin/envoy-listener" ||
     fail "could not take the prebuilt checkout listener from $prebuilt"
   cp "$prebuilt/fixturebuckets" "$prep/bin/fixturebuckets" && chmod 0755 "$prep/bin/fixturebuckets" ||
-    fail "could not take the prebuilt fixture bucket provisioner from $prebuilt"
+    fail "could not take the prebuilt fixturebuckets from $prebuilt"
   cp "$prebuilt/legion" "$prep/bin/legion" && chmod 0755 "$prep/bin/legion" ||
     fail "could not take the prebuilt legion from $prebuilt"
   export LEGION_E2E_LEGION_BINARY=$prep/bin/legion LEGION_E2E_CHECKOUT_ROOT=$root

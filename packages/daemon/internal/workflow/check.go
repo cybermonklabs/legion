@@ -31,8 +31,10 @@ import (
 const CheckLookBound = 2 * time.Hour
 
 // CheckWakeFloor is the soonest a look may follow the report that named it: a wake named less
-// than this far ahead is moved out to it (clampWake). A look costs a pod launch and an agent
-// turn, so a report naming its own moment would spend both faster than a look takes to start.
+// than this far ahead is moved out to it (clampWake). A look costs an agent turn, and a pod launch
+// where the idle release has taken the checker's pod since the report; a checker still live
+// between looks takes the look in its running session. So a report naming its own moment would
+// spend them faster than a look takes to start.
 const CheckWakeFloor = time.Minute
 
 // The causes a look is woken by: what the check's record names as its last wake, and what the
@@ -235,9 +237,10 @@ func checkGeneration(check record.ProductionCheck) uint64 {
 // recordsSteps). A legacy check with neither generation keeps the open-run/own-token rule, but
 // still respects a recorded task and refuses several matching open runs. The boot normally gives
 // an open check its generation before reissuing its look (RepairOpenChecks). It is the one rule of
-// which claim works a check's looks: their start, retirement and close (checkWorkerNamed) and the
-// boot's read of the look task that claim holds (lookTaskGivesAnotherID).
-func (e *Engine) checkWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, check record.ProductionCheck) (claim.Token, error) {
+// which claim works a check's looks: their start, retirement and close (checkWorkerNamed), the
+// boot's read of the look task that claim holds (lookTaskGivesAnotherID), the claim a linger spares
+// for the check (beginLinger) and the one claim a wake between looks reaches (CheckWakeOf).
+func checkWorker(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, check record.ProductionCheck) (claim.Token, error) {
 	generation := checkGeneration(check)
 	if !recordsSteps(issue) {
 		return "", nil
@@ -249,7 +252,7 @@ func (e *Engine) checkWorker(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	var run record.Run
 	var found bool
 	if generation == 0 {
-		runs, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
+		runs, err := store.OpenRuns(ctx, tx, []string{issue.Key})
 		if err != nil {
 			return "", err
 		}
@@ -264,7 +267,7 @@ func (e *Engine) checkWorker(ctx context.Context, tx pgx.Tx, issue record.Issue,
 			run, found = candidate, true
 		}
 	} else {
-		run, found, err = e.store.LastRunOfRole(ctx, tx, issue.Key, generation, check.Task, check.Role)
+		run, found, err = store.LastRunOfRole(ctx, tx, issue.Key, generation, check.Task, check.Role)
 	}
 	if err != nil {
 		return "", err
@@ -276,7 +279,7 @@ func (e *Engine) checkWorker(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // none where that is the role's own token (record.SuperviseClaimNamed) or where the key names no
 // claim.
 func (e *Engine) checkWorkerNamed(ctx context.Context, tx pgx.Tx, issue record.Issue, check record.ProductionCheck) (claim.Token, error) {
-	worker, err := e.checkWorker(ctx, tx, issue, check)
+	worker, err := checkWorker(ctx, e.store, tx, issue, check)
 	if err != nil || worker == "" {
 		return "", err
 	}
@@ -569,8 +572,9 @@ func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, 
 			"Besides it, only the look at the check's bound and the retry of a look nobody reported start one. " +
 			"A time less than a minute ahead is moved out to a minute. " +
 			"A time at or after the check's own bound starts no look of its own. " +
-			"At that report the daemon stops this process and keeps this session. " +
-			"Your next look resumes it with a task naming the summary you gave as what woke it.")
+			"The session stays reachable between looks until ordinary idle release stops its process and frees its pod. " +
+			"A message resumes the same saved session after release, without starting a look. " +
+			"Your next look gives it a task naming the summary you gave as what woke it.")
 	}
 	text.WriteString(" Wait for nothing in this session: end the turn with the report.")
 	return text.String()
@@ -903,54 +907,15 @@ func checkRoleFailedReason(fact intake.ClaimFailed, check record.ProductionCheck
 // for an issue with no such requirement. The last look, reported pending or not reported, closes
 // the check as not run. Every other look names when the check is next looked at (nameWake: the
 // clamped wake the record already carries, with reason as what wakes it), which is the one thing
-// that starts the look after this one — nothing else reads production any more. An issue whose
-// work runs again keeps the wake and suspends nobody. Its check closes when the new run's merge
-// enters verifying (closeEarlierCheck), when the run leaves without a replacement check
-// (closeCheckOfARunThatLeft), or at its bound (checkBound). An issue that is still waiting
-// suspends the checking role only when no other look needs it and it does not serve
-// a retro. A closed issue also releases its pod after the last active look. In verifying,
-// the architect and the merger can still need the pod, so idle release frees it instead.
+// that starts the look after this one — nothing else reads production any more. Ending a look
+// retires its task, not its session. The checking role remains live and messageable until the
+// ordinary idle release frees otherwise-unused compute, including after the issue's close.
+// That release keeps its workspace checks and every other role's activity fence.
 func (e *Engine) endLookPending(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, reason string) error {
 	if check.Last {
 		return e.closeCheck(ctx, tx, check, record.CheckNotRun)
 	}
-	if err := e.nameWake(ctx, tx, check, reason); err != nil {
-		return err
-	}
-	issue, root, err := e.checkIssue(ctx, tx, *check)
-	if err != nil {
-		return err
-	}
-	if record.RunsAgain(issue) {
-		e.logOnCommit(ctx, "workflow: production check waits while its issue runs again", "issue", issue.Key, "mergeCommit", check.MergeSHA,
-			"look", check.Looks, "phase", issue.Phase)
-		return nil
-	}
-	open, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
-	if err != nil {
-		return err
-	}
-	if slices.ContainsFunc(open, func(c record.ProductionCheck) bool { return c.LookOpen }) {
-		return nil
-	}
-	retro, err := e.retroHoldsRole(ctx, tx, issue, check.Role)
-	if err != nil {
-		return err
-	}
-	if !retro {
-		if err := e.suspend(ctx, tx, issue, check.Role, fmt.Sprintf("%s's production check waits for its next look", issue.Key)); err != nil {
-			return err
-		}
-	}
-	if issue.Phase == phase.Verifying {
-		e.logOnCommit(ctx, "workflow: production check waits, its issue's pod kept", "issue", issue.Key, "mergeCommit", check.MergeSHA, "look", check.Looks)
-		return nil
-	}
-	if err := e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{Tree: issue.Tree, Generation: issue.Generation, TreeGeneration: root.TreeRun()}); err != nil {
-		return err
-	}
-	e.logOnCommit(ctx, "workflow: production check waits", "issue", issue.Key, "mergeCommit", check.MergeSHA, "look", check.Looks)
-	return nil
+	return e.nameWake(ctx, tx, check, reason)
 }
 
 // clampWake is when check's next look is due from a wake named at at, and nil for one that names
@@ -1007,10 +972,10 @@ func (e *Engine) closeCheck(ctx context.Context, tx pgx.Tx, check *record.Produc
 
 // checkClosed ends the checking role's work after the check has closed. Its close (issue_close)
 // reaches the claim the looks ran on, the one that worked the checking role's step at the check's
-// generation (lookStart, checkWorkerNamed). The role stays if it serves a retro or another check;
-// if no look is active, a role still needed for a check waits suspended. A new run keeps its
-// claims and pod. A verifying issue stays in its pod and asks for a new read, and its close owes
-// the close-wait-no-result judgement to the first usable read made after the close
+// generation (lookStart, checkWorkerNamed). The role stays live if it serves a retro or another
+// open check, including between looks. Ordinary idle release frees its unused pod. A new run keeps
+// its claims and pod. A verifying issue asks for a new read, and its close owes the
+// close-wait-no-result judgement to the first usable read made after the close
 // (closeNoResultAtRead): the newest stored read can be older than a pass recorded just before the
 // close. The close keeps what that judgement reads (record.OwedClose) on the check's list of the
 // closes it owes, with the entry into verifying it was made in, so a further look that reopens
@@ -1031,25 +996,18 @@ func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.Produ
 		return err
 	}
 	roleStillChecks := slices.ContainsFunc(openChecks, func(c record.ProductionCheck) bool { return c.Role == check.Role })
-	idleRole := roleStillChecks && !slices.ContainsFunc(openChecks, func(c record.ProductionCheck) bool { return c.LookOpen })
 	retro, err := e.retroHoldsRole(ctx, tx, issue, check.Role)
 	if err != nil {
 		return err
 	}
-	if !retro {
-		if !roleStillChecks {
-			named, err := e.checkWorkerNamed(ctx, tx, issue, *check)
-			if err != nil {
-				return err
-			}
-			if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "issue_close", Tree: issue.Tree, Role: check.Role, Claim: named,
-				Generation: issue.Generation, Reason: fmt.Sprintf("%s's production check closed as %s", issue.Key, outcome)}); err != nil {
-				return err
-			}
-		} else if idleRole {
-			if err := e.suspend(ctx, tx, issue, check.Role, fmt.Sprintf("%s's production check waits for its next look", issue.Key)); err != nil {
-				return err
-			}
+	if !retro && !roleStillChecks {
+		named, err := e.checkWorkerNamed(ctx, tx, issue, *check)
+		if err != nil {
+			return err
+		}
+		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "issue_close", Tree: issue.Tree, Role: check.Role, Claim: named,
+			Generation: issue.Generation, Reason: fmt.Sprintf("%s's production check closed as %s", issue.Key, outcome)}); err != nil {
+			return err
 		}
 	}
 	if issue.Phase == phase.Verifying {
@@ -1065,7 +1023,7 @@ func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.Produ
 		if err := e.askCloseRead(ctx, tx, issue); err != nil {
 			return err
 		}
-	} else if len(openChecks) == 0 || idleRole {
+	} else if len(openChecks) == 0 {
 		if err := e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{Tree: issue.Tree, Generation: issue.Generation, TreeGeneration: root.TreeRun()}); err != nil {
 			return err
 		}

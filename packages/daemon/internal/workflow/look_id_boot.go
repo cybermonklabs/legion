@@ -161,7 +161,7 @@ func (e *Engine) lookTaskGivesAnotherID(ctx context.Context, tx pgx.Tx, issue *r
 	}
 	// The claim the check's looks run on (checkWorker): the claim of the checking role's run at the
 	// check's generation, an ended one after a merge included, which holds the look's task.
-	token, err := e.checkWorker(ctx, tx, *issue, *check)
+	token, err := checkWorker(ctx, e.store, tx, *issue, *check)
 	if err != nil {
 		return false, err
 	}
