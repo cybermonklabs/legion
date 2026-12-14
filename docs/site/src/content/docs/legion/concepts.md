@@ -860,8 +860,10 @@ branch not recorded for another issue's pull request. A merge into the branch of
 by a person or by a merger, closes nothing and moves no phase:
 the daemon records the merge and tells the architect that owns the issue (the architect above a
 child, a root's own architect) once, in a `pr-merged-into-base` notice that names the pull request
-and the base. The issue then ends by that architect's `done` on a child, or by a person's close on
-a root, without waiting for the base to merge; the production check waits as above.
+and the base. A child then ends by a `done` that the controller or a person writes: its architect
+writes no status on a child, and the daemon sets such a write back, so the architect asks the
+controller (`escalate`) or a person. A root ends by a person's close. Neither waits for the base to
+merge; the production check waits as above.
 
 A conflict with the base, and a check the base's newer code breaks, are the merger's to resolve,
 and the issue stays in `merging`: the work passed every step of its task, and what is left is its
