@@ -403,7 +403,7 @@ func TestStrandedNamesTheClaimsNothingWillWake(t *testing.T) {
 		strandedClaim(t, "LEGION-1", "LEGION-1", claim.RolePlanner, supervise.StateSuspended),
 		suspendedArchitect,
 		// A failed sub-architect the operator started, and one on a child in accepting, whose
-		// step's role on today's line (record.TodaysRole) is the tree's architect, not the sub-architect.
+		// step's role on today's line (recordtest.LineRole) is the tree's architect, not the sub-architect.
 		strandedClaim(t, "LEGION-1", "LEGION-2", claim.RoleArchitect, supervise.StateFailed),
 		strandedClaim(t, "LEGION-1", "LEGION-12", claim.RoleArchitect, supervise.StateFailed),
 		retro,

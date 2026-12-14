@@ -96,8 +96,8 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		// closeRemovedPullRequests).
 		TaskPullRequestsClose{Generation: 2, Numbers: []int{41, 43}, Comment: "Merged in #42."},
 		TaskPullRequestsClose{Generation: 3, Numbers: []int{44}, Comment: "Task c was removed from the plan."},
-		TaskCopyRemove{Generation: 2, Task: "b", Branch: "legion/LEGION-208.b"},
-		TaskCopyRemove{Generation: 2, Task: "b", Branch: "legion/LEGION-208.b.2"},
+		TaskCopyRemove{Task: "b", Branch: "legion/LEGION-208.b"},
+		TaskCopyRemove{Task: "b", Branch: "legion/LEGION-208.b.2"},
 		IssueBranch{Generation: 4, From: &BranchFrom{Base: "main", MergedHead: strings.Repeat("a", 40)}},
 		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RolePlanner, Generation: 4, Phase: phase.Planning, Task: "Plan the next change.",
 			StartAt: &StartAt{Bookmark: "legion/LEGION-208", Base: "main"}},
@@ -873,12 +873,11 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a state boot with a negative schema version", payload: StateBoot{Project: "LEGION", Run: "run", Settings: json.RawMessage(`{}`), SchemaVersion: -1}, reason: "which no store records"},
 		{name: "a close of task pull requests that closes none", payload: TaskPullRequestsClose{Generation: 2, Comment: "Merged in #42."}, reason: taskPullRequestsCloseRefusal},
 		{name: "a close of task pull requests with no comment", payload: TaskPullRequestsClose{Generation: 2, Numbers: []int{41}}, reason: taskPullRequestsCloseRefusal},
-		{name: "a task copy's removal of no branch", payload: TaskCopyRemove{Generation: 2, Task: "b"}, reason: taskCopyRemoveRefusal},
-		{name: "a task copy's removal of the issue's own branch", payload: TaskCopyRemove{Generation: 2, Task: "a", Branch: "legion/LEGION-208"}, reason: taskCopyRemoveRefusal},
-		{name: "a task copy's removal of another issue's task", payload: TaskCopyRemove{Generation: 2, Task: "b", Branch: "legion/LEGION-209.b"}, reason: taskCopyRemoveRefusal},
-		{name: "a task copy's removal of a branch of no task", payload: TaskCopyRemove{Generation: 2, Task: "b", Branch: "legion/LEGION-208.b/../x"}, reason: taskCopyRemoveRefusal},
-		{name: "a task copy's removal of no task", payload: TaskCopyRemove{Generation: 2, Branch: "legion/LEGION-208.b"}, reason: "names the task the plan removed"},
-		{name: "a task copy's removal of no generation", payload: TaskCopyRemove{Task: "b", Branch: "legion/LEGION-208.b"}, reason: "names the task the plan removed"},
+		{name: "a task copy's removal of no branch", payload: TaskCopyRemove{Task: "b"}, reason: taskCopyRemoveRefusal},
+		{name: "a task copy's removal of the issue's own branch", payload: TaskCopyRemove{Task: "a", Branch: "legion/LEGION-208"}, reason: taskCopyRemoveRefusal},
+		{name: "a task copy's removal of another issue's task", payload: TaskCopyRemove{Task: "b", Branch: "legion/LEGION-209.b"}, reason: taskCopyRemoveRefusal},
+		{name: "a task copy's removal of a branch of no task", payload: TaskCopyRemove{Task: "b", Branch: "legion/LEGION-208.b/../x"}, reason: taskCopyRemoveRefusal},
+		{name: "a task copy's removal of no task", payload: TaskCopyRemove{Branch: "legion/LEGION-208.b"}, reason: "names the task the plan removed"},
 		{name: "a wait's time of no declaration", payload: WaitDue{}, reason: "a wait's time names no declaration"},
 		{name: "unsupported payload", payload: unsupportedOutboxPayload{}, reason: "unknown outbox payload"},
 	} {
@@ -1871,23 +1870,6 @@ func TestACarriedCatchUpIsPublishedWithCarriedTrue(t *testing.T) {
 	}
 }
 
-// A row's backoff after a failed run is one second, doubled at each attempt before it, and stops
-// doubling at 64 seconds, RetryBackoffMost; a count below zero, which RetryOutbox never writes,
-// waits as no attempt does. The daemon's outbox and the store's tests read this one rule.
-func TestARowsBackoffDoublesFromOneSecondUpToSixtyFourSeconds(t *testing.T) {
-	for attempts, want := range map[int]time.Duration{
-		-1: time.Second, 0: time.Second, 1: 2 * time.Second, 2: 4 * time.Second, 5: 32 * time.Second,
-		6: 64 * time.Second, 7: 64 * time.Second, 40: 64 * time.Second,
-	} {
-		if got := RetryBackoff(attempts); got != want {
-			t.Errorf("RetryBackoff(%d) = %s, want %s", attempts, got, want)
-		}
-	}
-	if RetryBackoffMost != 64*time.Second {
-		t.Errorf("RetryBackoffMost = %s, want 64s, the backoff of every count past six", RetryBackoffMost)
-	}
-}
-
 // A merge forward holds a role while it waits to land (dispatch://INFRA-2746 R1, the fifth term
 // of what a claim owes): the ask is the open ask of the head the pull request stands at
 // (OpenMergeForward: of that head, not landed, on a pull request that is open), its asked role
@@ -1952,7 +1934,7 @@ func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLand
 		}
 	}
 	// Admitted is the phase the issue's architect works, which no place of today's line runs as
-	// (TodaysRole names no role there), and no merge forward stands there
+	// (lineRole names no role there), and no merge forward stands there
 	// (classify.MergeForwardStands). An ask the record names at admitted holds no role, the
 	// architect included, since the hold reaches the planner, the tester, the reviewer and the
 	// merger alone.

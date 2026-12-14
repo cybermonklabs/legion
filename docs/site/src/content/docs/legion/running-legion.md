@@ -257,6 +257,9 @@ attempts. Here is what those reads apply and what still needs a webhook or a sep
   the task's branch on GitHub again, judges the wait of the merge again, and tells
   `pr-closed-unmerged` only where that read finds none open that holds the close and no merge
   moves the issue on.
+  The merge of the pull request of the task that merges closes each other task's open pull
+  request, with the comment `Merged in #<n>.`. A close of such a pull request after that merge
+  tells the architect nothing and reads no branch, since the work it holds merged.
   The daemon records whether the base is another issue's branch when it records the merge, so
   a later run of the base issue does not change that decision.
 - **A head that moved.** These reads, the merge-state ladder, the base's batch and the conflict
@@ -694,9 +697,10 @@ What each part is for:
   opened before this release keeps the implementer.
 
   The checking agent names its own next look, with `wake_at` on each `pending` report but the
-  check's last, and nothing else wakes a check. `projects.<KEY>.deploys` is still accepted and
-  read for nothing: the loader warns once per project that sets it, `legion start` logs each
-  warning as it boots, and `legion config check` prints each after its `Config OK` line
+  check's last, and nothing else starts a look of a check. Between looks a message to the checking
+  role still reaches its saved session, and it starts no look. `projects.<KEY>.deploys` is still
+  accepted and read for nothing: the loader warns once per project that sets it, `legion start`
+  logs each warning as it boots, and `legion config check` prints each after its `Config OK` line
   and exits 0. Remove the key.
 - **`projects.<KEY>.role_profile`** is refused as an unknown key of the project: remove it before you upgrade.
   Every project runs the current role prompts, skill rows, task agents and controller input policy.

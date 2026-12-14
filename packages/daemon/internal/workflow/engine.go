@@ -2131,8 +2131,8 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		}
 		checking := check != nil && check.Open() && fact.Role == check.Role
 		if checking {
-			// Only the failure of the claim of the worker on the check role's step ends its look.
-			if checking, err = e.claimWorks(ctx, tx, *issue, fact.Role, fact.Claim); err != nil {
+			// Only the failure of the claim the check's looks run on ends its look.
+			if checking, err = e.checksOn(ctx, tx, *issue, *check, fact.Claim); err != nil {
 				return intake.Result{}, err
 			}
 		}
@@ -4531,7 +4531,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// role whose step a later move of the task out of that phase ends), so a step of the task is
 	// never read as another task's step at the same phase, as startAgent reads the role whose token
 	// it names. A move of the table can enter a step of a role the deployment defines (phase.Step),
-	// whose phase names no role of its own (record.TodaysRole names none), so only the moved task's
+	// whose phase names no role of its own, so only the moved task's
 	// step names its role; the release of a held parent enters only the retro or the merge, and
 	// reads its role on its walk too (StartHeldRetro). Where the step's agent does a step of another
 	// task, the step waits for it (waitForAgent) and keeps this start whole: the report of the step
@@ -5343,34 +5343,12 @@ func (e *Engine) everyClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	return nil
 }
 
-// workerNamed serializes a stored role worker as a supervise request's claim.
-func (e *Engine) workerNamed(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (claim.Token, error) {
-	worker, err := issueRoleWorker(ctx, e.store, tx, issue, role)
-	if err != nil || worker == "" {
-		return "", err
-	}
-	project, err := claim.ProjectToken(issue.Project)
-	if err != nil {
-		return "", err
-	}
-	return record.SuperviseClaimNamed(project, issue.Key, role, worker)
-}
-
 func claimOf(issue record.Issue, role claim.Role, named claim.Token) (claim.Token, error) {
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
 		return "", err
 	}
 	return record.ClaimOrOwn(project, issue.Key, role, named)
-}
-
-func (e *Engine) claimWorks(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, named claim.Token) (bool, error) {
-	of, err := claimOf(issue, role, named)
-	if err != nil {
-		return false, err
-	}
-	worker, err := issueRoleWorker(ctx, e.store, tx, issue, role)
-	return err == nil && worker == of, err
 }
 
 func (e *Engine) claimWorksOn(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, named claim.Token) (bool, error) {
@@ -5455,11 +5433,11 @@ type claimTarget struct {
 // A claim can also come up after this read: a start already past its fences when the request's
 // fact commits brings its claim up later, with no row of its own. So each role the issue can hold
 // (record.IssueRoles over its phases rows: Legion's own and each role of the deployment or plan
-// that ran on it) whose worker claim (RoleWorker, the claim of the open run the role works, else
-// the role's own) is none of the stored claims and none of except is a target by that worker claim,
-// named only where it is not the role's own token (record.SuperviseClaimNamed). An issue whose key
-// names no claim (recordsSteps) has no worker claim. The executor treats a request for a claim
-// that does not exist as done.
+// that ran on it) reaches each of its worker claims (roleWorkers: the claim of each open run the
+// role works, else the role's own) that is none of the stored claims and none of except, by that
+// worker claim, named only where it is not the role's own token (record.SuperviseClaimNamed). An
+// issue whose key names no claim (recordsSteps) has no worker claim. The executor treats a request
+// for a claim that does not exist as done.
 func (e *Engine) claimTargets(ctx context.Context, tx pgx.Tx, issue record.Issue, except ...claim.Token) ([]claimTarget, error) {
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
@@ -5501,16 +5479,20 @@ func (e *Engine) claimTargets(ctx context.Context, tx pgx.Tx, issue record.Issue
 		// Every issue key of Dispatch's shape names a claim token for each of its roles
 		// (claim.NewToken): a failure here is a record the daemon did not write. A role that works
 		// no open run, a role whose step is over, is its own claim.
-		worker, err := RoleWorker(project, issue.Key, role, runs)
+		workers, err := roleWorkers(project, issue.Key, role, runs)
 		if err != nil {
 			return nil, fmt.Errorf("the %s of %s: %w", role, issue.Key, err)
 		}
-		if !named[worker] {
+		for _, worker := range workers {
+			if named[worker] {
+				continue
+			}
 			token, err := record.SuperviseClaimNamed(project, issue.Key, role, worker)
 			if err != nil {
 				return nil, fmt.Errorf("the %s of %s: %w", role, issue.Key, err)
 			}
 			targets = append(targets, claimTarget{role: role, token: token})
+			named[worker] = true
 		}
 	}
 	return targets, nil
@@ -5593,24 +5575,59 @@ func StepWorker(project, issue string, step record.RunningStep, runs []record.Ru
 	return record.RunWorker(project, issue, step.Role, run, open)
 }
 
-// RoleWorker is the claim of the agent that works role's step of issue, read from runs, the open
-// runs of issue as one read in this fact gave them (record.Store.OpenRuns): the claim of the open
-// run role works (record.RunOfRole, record.Run.Role), the first in task, kind and place order where
-// it works two, as the store's idle view reads it (pods.IdleView.Runs), where it is a claim of
-// project (record.Run.ClaimOf). What the engine tells a role's worker reaches that agent, a keyed
-// agent on a step of another role included. Where role works no open run (the architect but at the
-// owner's acceptance, a phase worker whose step is over or has not started, a role of a phase no
-// step runs) or the run names another project's claim, no run is the role's, and its worker is its
-// own claim (claim.NewToken), the claim a start of the role runs under.
+// roleWorkers is the claim of each agent that works role's step of issue, read from runs, the open
+// runs of issue as one read in this fact gave them (record.Store.OpenRuns): the claim of each open
+// run role works (record.Run.Role), each once, in task, kind and place order, where it is a claim of
+// project (record.Run.ClaimOf). Two tasks that each stand at a step of role run two runs, each on the
+// claim of its own step's agent, so a role can have two workers. Where role works no open run of
+// project's (the architect but at the owner's acceptance, a phase worker whose step is over or has
+// not started, a role of a phase no step runs), its one worker is its own claim (claim.NewToken), the
+// claim a start of the role runs under.
+func roleWorkers(project, issue string, role claim.Role, runs []record.Run) ([]claim.Token, error) {
+	var workers []claim.Token
+	for _, run := range runs {
+		if run.Ref.Issue() != issue || run.Role != role {
+			continue
+		}
+		if token, ours := run.ClaimOf(project); ours && !slices.Contains(workers, token) {
+			workers = append(workers, token)
+		}
+	}
+	if len(workers) > 0 {
+		return workers, nil
+	}
+	own, err := claim.NewToken(project, issue, role)
+	if err != nil {
+		return nil, err
+	}
+	return []claim.Token{own}, nil
+}
+
+// RoleWorker is the one claim that works role's step of issue (roleWorkers over runs, the issue's
+// open runs), for a reader that names a role and no task: what the engine tells a role's worker
+// reaches that agent, a keyed agent on a step of another role included. Where role works open runs
+// of issue on two claims, the steps of two tasks, it refuses, naming both, rather than pick one
+// task's worker: such a reader names the task's step (StepWorker, taskWorker) instead.
 func RoleWorker(project, issue string, role claim.Role, runs []record.Run) (claim.Token, error) {
-	run, open := record.RunOfRole(runs, issue, role)
-	return record.RunWorker(project, issue, role, run, open)
+	workers, err := roleWorkers(project, issue, role, runs)
+	if err != nil {
+		return "", err
+	}
+	if len(workers) > 1 {
+		return "", fmt.Errorf("the %s of %s works open runs on %d claims (%s and %s), so name the task whose worker is meant",
+			role, issue, len(workers), workers[0], workers[1])
+	}
+	return workers[0], nil
 }
 
-// issueRoleWorker is RoleWorker of role on issue, over the issue's open runs as tx reads them now,
-// for a reader that asks the worker of one role of one issue and reads no other run of it. An issue
-// whose key names no claim (recordsSteps) has no worker: "".
-func issueRoleWorker(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, role claim.Role) (claim.Token, error) {
+// taskLastWorker is the claim of the agent that works role's step of task of issue now or worked it
+// last at the issue's generation: the claim of the run record.Store.LastRunOfRole reads there, where
+// it is a claim of the issue's project (record.RunWorker); else the role's own claim. A retro of no
+// phase is run by the agent that worked its role's step on its own task, a step that is over by
+// then (retroAgent), so the role's open run alone would miss a keyed agent's claim there, and the
+// run of another task's step is never it. An issue whose key names no claim (recordsSteps) has no
+// worker: "".
+func (e *Engine) taskLastWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role) (claim.Token, error) {
 	if !recordsSteps(issue) {
 		return "", nil
 	}
@@ -5618,36 +5635,11 @@ func issueRoleWorker(ctx context.Context, store record.Store, tx pgx.Tx, issue r
 	if err != nil {
 		return "", err
 	}
-	runs, err := store.OpenRuns(ctx, tx, []string{issue.Key})
+	run, found, err := e.store.LastRunOfRole(ctx, tx, issue.Key, issue.Generation, task, role)
 	if err != nil {
 		return "", err
 	}
-	return RoleWorker(project, issue.Key, role, runs)
-}
-
-// issueRoleLastWorker is the claim of the agent that works role's step of issue now or worked it
-// last: the claim of the run of issue at its generation that role works (record.RoleLastRun, among
-// the latest run of each place, record.Store.Runs), where it is a claim of the issue's project
-// (record.RunWorker); else the role's own claim. A retro of no phase is run by the agent that worked its
-// role's step, a step that is over by then, after the close or at the move into merging
-// (retroAgent), so the role's open run alone would miss a keyed agent's claim there; and the
-// readers that compare a role's worker with that retro's agent read the same rule (retroHoldsRole,
-// stopIssueAfterRetro), which answers the retro's own open run, of the same role, while it runs.
-// An issue whose key names no claim (recordsSteps) has no worker: "".
-func issueRoleLastWorker(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, role claim.Role) (claim.Token, error) {
-	if !recordsSteps(issue) {
-		return "", nil
-	}
-	project, err := claim.ProjectToken(issue.Project)
-	if err != nil {
-		return "", err
-	}
-	runs, err := store.Runs(ctx, tx, []string{issue.Key})
-	if err != nil {
-		return "", err
-	}
-	last, found := record.RoleLastRun(runs, issue.Generation, role)
-	return record.RunWorker(project, issue.Key, role, last, found)
+	return record.RunWorker(project, issue.Key, role, run, found)
 }
 
 // latestStepWorker keeps a latest run's claim at this generation, or derives the claim the

@@ -27,7 +27,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -155,7 +157,7 @@ func TestOpenNamesTheUnreachableAddressAndNotThePassword(t *testing.T) {
 // its listener happened to make it return. The server's codes come from a listener that answers
 // the startup message with one ErrorResponse (refusingBackend): 57P01, 57P02 and class 08 cannot
 // be made on a scratch server in a test, and the rest answer the same way from a real one.
-func TestOpenRetryableReadsEachConnectionErrorOfR3(t *testing.T) {
+func TestTheStoreOpenPolicySortsEachConnectionErrorOfR3(t *testing.T) {
 	t.Parallel()
 	refused := "postgres://legion@127.0.0.1:1/legion?sslmode=disable"
 	at := func(listen func(*testing.T) string) func(*testing.T) string {
@@ -256,8 +258,8 @@ func TestOpenRetryableReadsEachConnectionErrorOfR3(t *testing.T) {
 			if !row.carries(err) {
 				t.Fatalf("Open failed with %q, which does not carry the error this row names", err)
 			}
-			if got := OpenRetryable(err); got != row.want {
-				t.Errorf("OpenRetryable(%q) = %t, want %t", err, got, row.want)
+			if got := fault.Postgres(fault.StoreOpen, err).Class == fault.Transient; got != row.want {
+				t.Errorf("store-open policy reads %q as transient = %t, want %t", err, got, row.want)
 			}
 		})
 	}
@@ -418,6 +420,14 @@ func selfSignedCertificate(t *testing.T) tls.Certificate {
 		t.Fatalf("sign the certificate: %v", err)
 	}
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+}
+
+func TestAGoneSchemaReadsAsNoLegacyClaims(t *testing.T) {
+	t.Parallel()
+	legacy, err := emptyStore(t).HasLegacySandboxClaims(t.Context(), "LEGION")
+	if err != nil || legacy {
+		t.Fatalf("HasLegacySandboxClaims on an empty database = %t, %v; want false, nil", legacy, err)
+	}
 }
 
 func TestSchemaVersionIsZeroBeforeAnyMigration(t *testing.T) {
@@ -843,7 +853,7 @@ func applyVersion(t *testing.T, store *Store, version int) {
 }
 
 // phaseRowOf is the phases row of role on issue, read through st as the record reads a role's row
-// now where no run raised an entry (record.RoleRowNow over no runs: the row with the highest entry,
+// now where no run raised an entry (record.RoleRowNowRun over no runs: the row with the highest entry,
 // which the releases these migrations meet raised on the row, of rows level on it the later step),
 // and the zero row stamped with role where it holds none. The migration tests read a row through
 // the store they migrated and through one reopened as a daemon restart reopens it.
@@ -858,7 +868,7 @@ func phaseRowOf(t *testing.T, st *Store, issue string, role claim.Role) record.P
 	}); err != nil {
 		t.Fatalf("read the phases rows of %s: %v", issue, err)
 	}
-	return record.RoleRowNow(rows, nil, issue, role)
+	return recordtest.RowNow(rows, nil, issue, role)
 }
 
 // A daemon upgraded in place has workers holding tasks delivered before the delivery carried its

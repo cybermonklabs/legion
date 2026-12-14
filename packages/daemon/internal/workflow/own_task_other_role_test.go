@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // retriedBy says whether starts holds a retry of a held step (record.SuperviseRequest.ResendEntry)
@@ -99,7 +100,7 @@ func otherRoleIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask *recor
 // delivered at launch 1, as otherRoleIssue seeds it on each pull request.
 func otherRoleNotice(t *testing.T, at phase.Phase, head string) record.ConflictNoticeState {
 	t.Helper()
-	return record.ConflictNoticeState{Head: head, Generation: 1, Phase: at, Owner: agentClaim(t, "LEGION-208", claim.Agent(record.TodaysRole(at))),
+	return record.ConflictNoticeState{Head: head, Generation: 1, Phase: at, Owner: agentClaim(t, "LEGION-208", claim.Agent(recordtest.LineRole(at))),
 		Delivered: true, SentLaunch: 1}
 }
 

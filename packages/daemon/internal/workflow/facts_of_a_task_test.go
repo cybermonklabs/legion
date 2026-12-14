@@ -130,7 +130,7 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			},
 			// b's reviewer step runs on the claim of its agent, reviewer-2 (record.StepRunClaim),
 			// and only the failure of the claim that runs the step holds it (Engine.claimFailed's
-			// claimWorks), so the failure names that claim.
+			// checkWorker), so the failure names that claim.
 			fact: func(t *testing.T, _ *pgxpool.Pool, _ *Engine) intake.Fact {
 				failed := failedClaim("LEGION-208", claim.RoleReviewer)
 				failed.Claim = agentClaim(t, "LEGION-208", "reviewer-2")

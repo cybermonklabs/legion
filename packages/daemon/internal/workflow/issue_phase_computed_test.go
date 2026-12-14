@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // leaveStale writes a stale stored copy of key with sql, a statement over key ($1) and args, as no
@@ -147,7 +148,7 @@ func openRunEntry(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role)
 	var entry int64
 	if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
 		runs, err := record.NewStore().OpenRuns(t.Context(), tx, []string{key})
-		if run, works := record.RunOfRole(runs, key, role); works {
+		if run, works := recordtest.RunOfRole(runs, key, role); works {
 			entry = run.Entry.Entry
 		}
 		return err

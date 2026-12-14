@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -933,7 +934,7 @@ func seedStartWhileSiblingWaits(t *testing.T, bPhase phase.Phase) (oneStartRig, 
 			Status: record.Carry("todo"), Parent: record.Carry(issue.Key)}); err != nil {
 			return err
 		}
-		if err := records.PutIssue(ctx, tx, issue); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
 			return err
 		}
 		return workflow.StartOrOwe(ctx, tx, records, issue.Key, record.SuperviseRequest{

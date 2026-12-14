@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // issuePlansVersion is the version of the migration this file tests, so a test can migrate through
@@ -131,7 +132,7 @@ func TestTheIssuePlansMigrationLeavesEveryRowItFindsWithNoStep(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		implementer = record.RoleRowNow(rows, nil, "LEGION-208", claim.RoleImplementer)
+		implementer = recordtest.RowNow(rows, nil, "LEGION-208", claim.RoleImplementer)
 		return nil
 	}); err != nil {
 		t.Fatalf("read LEGION-208 after the migration: %v", err)

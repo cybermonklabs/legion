@@ -48,6 +48,7 @@ go_test(
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/record",
+        "//packages/daemon/internal/record/recordtest",
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/treelifecycle",
         "@com_github_jackc_pgx_v5//:pgx",

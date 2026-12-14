@@ -82,7 +82,7 @@ func (r *personHandoverRig) refuseSignOff(run pendingRun) {
 	var entry record.StepEntry
 	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		entry, err = record.NewStore().OpenStep(ctx, tx, run.parent.Key)
+		entry, err = openStepNow(ctx, tx, record.NewStore(), run.parent.Key)
 		return err
 	}); err != nil {
 		t.Fatalf("read the run of the step %s stands in: %v", run.parent.Key, err)

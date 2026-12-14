@@ -15,11 +15,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// phaseRow is role's phases row now of issue (record.RoleRowNow): the row of the step of the run
+// phaseRow is role's phases row now of issue (recordtest.RowNow): the row of the step of the run
 // whose start raised role's highest entry, the architect's own row for the architect, and the zero
 // row stamped with role where the record holds none.
 func phaseRow(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role) record.PhaseRow {
@@ -39,7 +40,7 @@ func phaseRow(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role) r
 		if err != nil {
 			t.Fatalf("read the entry runs of %s: %v", issue, err)
 		}
-		row = record.RoleRowNow(rows, runs, issue, role)
+		row = recordtest.RowNow(rows, runs, issue, role)
 	})
 	return row
 }
@@ -370,7 +371,7 @@ func TestAReadmittedTreeWhoseMemberRunsGetsTheEarlierGenerationsShapeThoughItsAr
 		t.Fatalf("the re-admission's architect task of %s = %q, want the shape of a tree that ran at an earlier generation, labelled %q",
 			root, start.Task, workflow.ArchitectReadmittedLabel)
 	}
-	for _, untrue := range []string{workflow.ArchitectFreshTreeLabel, workflow.ArchitectDecompositionLabel, "while nothing in it runs",
+	for _, untrue := range []string{workflow.ArchitectFreshTreeLabel, workflow.ArchitectPlanLabel, "while nothing in it runs",
 		"Nothing else starts this tree, and no message is coming."} {
 		if strings.Contains(start.Task, untrue) {
 			t.Fatalf("the re-admission's architect task of %s = %q; it holds %q, which is false of a tree whose child in planning "+
