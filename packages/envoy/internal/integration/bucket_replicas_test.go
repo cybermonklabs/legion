@@ -6,6 +6,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/censusstate"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
@@ -16,19 +17,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// On a three-copy deployment (an in-process three-server cluster, replica count 3), each of the
-// eight buckets a library opener creates is created at three copies by the opener its program
-// calls: interests and role claims (store.Open), sessions (session.OpenSessionRegistry), known
-// sessions (session.OpenKnownSessions), the Legion agent registry (legionagents.Open), CI state
-// (cistore.Open), webhook redelivery (redeliver.OpenState) and the census bucket
-// (censusstate.Store.Open). The ninth bucket Envoy opens, the listener's spent-proof bucket
-// (bus.DPoPProofBucket), has its opener in cmd/listener and is covered by that package's own
-// tests.
+// Copied buckets are created only on a fixture's connection (bustest.Connect), never by a deployed
+// opener. This checks the copies each opener requests, including the census store's background open.
 func TestEveryBucketIsCreatedAtThreeCopiesOnAThreeCopyDeployment(t *testing.T) {
 	t.Parallel()
 	const replicas = 3
 	cluster := testnats.StartCluster(t, 3)
-	conn := testnats.Connect(t, cluster.URL())
+	conn := bustest.Connect(t, cluster.URL())
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(natsgo.MaxWait(10 * time.Second))
 	if err != nil {
