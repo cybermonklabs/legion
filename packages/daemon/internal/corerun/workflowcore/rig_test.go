@@ -100,7 +100,9 @@ func (r *rig) write(write func(ctx context.Context, tx pgx.Tx) error) {
 func (r *rig) adapter() workflowcore.Core {
 	records := record.NewStore()
 	return workflowcore.New(records, engine.New(records, engine.Config{Project: "LEGION", Clock: func() time.Time { return epoch },
-		ReadMergeState: func(pr engine.PullRequestKey) { r.reads <- pr }}, slog.New(slog.DiscardHandler)))
+		ReadMergeState: func(pr engine.PullRequestKey) { r.reads <- pr },
+		Hooks: []engine.Hook{{Name: "back", On: engine.HookEventWorkBack, Every: 1, Roles: []claim.Role{claim.RoleImplementer},
+			Prompt: "Read the failing check first."}}}, slog.New(slog.DiscardHandler)))
 }
 
 // runner is a new runner of a new adapter on the rig's clock.
