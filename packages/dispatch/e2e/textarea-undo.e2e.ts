@@ -491,8 +491,8 @@ test("ask answer: a typed run that ends a free-text Answer's refusal is one undo
 
 // Each key typed in one box of an ask's draft writes the draft's other box. The two boxes keep one
 // history, so a typed run, and a run whose deletions empty the box, come back as in a box of its
-// own, the margin's box holds the draft after every key, and the focus never leaves the card's
-// box, in a play whose typed runs each came within a run's pause (`withinRunPause`).
+// own, the margin's box holds the draft after every key, and the card's box holds the focus after
+// every key, in a play whose typed runs each came within a run's pause (`withinRunPause`).
 // Native textarea editing and undo.
 // SLOW(>=2s): opens the issue's Conversation beside its margin, then types, deletes and undoes a
 // key at a time in the card's box, in up to three plays.
