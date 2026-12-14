@@ -222,6 +222,14 @@ func (r *reader) statement(depth int) {
 		} else {
 			r.wrote = true
 		}
+	case r.word(head, "create"):
+		r.wrote = true
+		if r.take("or") && !r.take("replace") {
+			break
+		}
+		if r.take("function") || r.take("procedure") {
+			r.routine(depth)
+		}
 	case r.word(head, "lock"):
 		// TABLE is optional in LOCK's grammar.
 		r.locked = true
@@ -229,6 +237,29 @@ func (r *reader) statement(depth int) {
 		r.wrote = true
 	}
 	r.rest(depth)
+}
+
+// A SQL-standard routine body is part of CREATE, not a list of top-level statements.
+// Its END follows a complete statement (or an empty body), unlike a CASE expression's END.
+func (r *reader) routine(depth int) {
+	for !r.atEnd(depth) {
+		if r.t.Depth != depth || !r.word(r.t, "begin") || !r.word(r.next, "atomic") {
+			r.advance()
+			continue
+		}
+		r.advance()
+		r.advance()
+		for {
+			if r.t.Kind == asof.Semicolon {
+				r.advance()
+				continue
+			}
+			if r.atEnd(depth) || r.take("end") {
+				return
+			}
+			r.statement(depth)
+		}
+	}
 }
 
 // with reads CTE declarations. An identifier followed by a column list here is not a function.

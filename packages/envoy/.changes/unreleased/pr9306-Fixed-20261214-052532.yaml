@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Dispatch's statement classifier accepts SQL-standard function and procedure bodies
+  as one schema write instead of refusing their closing END as transaction control.
+  Transaction-control commands after the definition are still refused.
+time: 2026-12-14T05:25:32Z
+custom:
+  Issue: pr9306

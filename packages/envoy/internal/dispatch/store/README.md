@@ -118,6 +118,7 @@ The decoders that make this true are the listener's (`cmd/listener/delivery.go`)
 
 **The transaction's statement class comes from its SQL text.**
 `ClassOf` uses the same tokenizer as past-time reads, without sending anything to PostgreSQL.
+The `BEGIN ATOMIC … END` body of `CREATE FUNCTION` or `CREATE PROCEDURE` stays inside one schema write; transaction-control SQL after that definition is still refused.
 A write confined to `request_keys`, `request_key_steps` and `doc_conditional_edit_queue` is bookkeeping unless it calls a writing function.
 After editing a migration that creates, replaces or drops a SQL function, run `go generate ./internal/dispatch/store` from `packages/envoy` and include the generated file.
 The generated list uses the migrations' apply order and treats a call as writing if any overload writes.
