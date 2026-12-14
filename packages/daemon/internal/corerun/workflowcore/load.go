@@ -375,11 +375,12 @@ func (c Core) runs(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []l
 	return runs, nil
 }
 
-// runOf is run as the core reads it, where it is of issue's generation at a place of its task's
-// line: Given says its entry holds the task its start wrote (record.RunEntry.Task); Reviewed is
-// the head it proves a review read (Engine.ProvenReview); ReviewType that its start kept a step of
-// the type review; BeforeWait that it started before the issue began to wait on its children
-// (issues.children_waited_at).
+// runOf is run as the core reads it, where it is of issue's generation and of a task of the plan:
+// its place on its task's line, 0 where a later version of the plan left that place off the line;
+// Phase, the phase its start recorded (record.Run.Phase); Given says its entry holds the task its
+// start wrote (record.RunEntry.Task); Reviewed is the head it proves a review read
+// (Engine.ProvenReview); ReviewType that its start kept a step of the type review; BeforeWait that
+// it started before the issue began to wait on its children (issues.children_waited_at).
 func (c Core) runOf(issue record.Issue, lines []line, run record.Run) (workflow.Run, bool) {
 	if run.Ref.Generation() != issue.Generation {
 		return workflow.Run{}, false
@@ -388,13 +389,10 @@ func (c Core) runOf(issue record.Issue, lines []line, run record.Run) (workflow.
 	if !ok {
 		return workflow.Run{}, false
 	}
-	place := l.place(record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()})
-	if place == 0 {
-		return workflow.Run{}, false
-	}
-	return workflow.Run{Task: l.task.Task, Place: place, Role: string(run.Role), Claim: string(run.Claim),
-		Entry: run.Entry.Entry, MovedBack: run.Entry.MovedBack, Given: run.Entry.Task != "", Reviewed: c.flow.ProvenReview(run),
-		ReviewType: plan.Type(run.Kept.Type) == plan.TypeReview,
+	ran, _ := run.Phase()
+	return workflow.Run{Task: l.task.Task, Place: l.place(record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()}),
+		Role: string(run.Role), Claim: string(run.Claim), Entry: run.Entry.Entry, MovedBack: run.Entry.MovedBack, Given: run.Entry.Task != "",
+		Reviewed: c.flow.ProvenReview(run), Phase: workflow.Phase(ran), ReviewType: plan.Type(run.Kept.Type) == plan.TypeReview,
 		BeforeWait: issue.ChildrenWaitedAt != nil && timeOf(run.StartedAt) < timeOf(*issue.ChildrenWaitedAt)}, true
 }
 
