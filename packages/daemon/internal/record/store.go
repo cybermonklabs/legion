@@ -1559,7 +1559,7 @@ func (s *Postgres) ConsumeNeverMergedConfirmation(ctx context.Context, tx pgx.Tx
 var ErrIssueUnreadable = errors.New("the stored issue record is unreadable")
 
 // phaseColumns is the columns of a phases row as scanPhase reads them, in its order.
-const phaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, conflict_rounds, backward_moves, cap_told, verdict, summary, last_handoff, decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, reviewed_head, step_task, step_place, reviewed_heads`
+const phaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, handoff_report, handoff_session, rounds, conflict_rounds, backward_moves, cap_told, verdict, summary, decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, reviewed_head, step_task, step_place, reviewed_heads`
 
 // rowRunEntry is the highest entry the runs of the step of the phases row alias names raised:
 // the runs its role works (runRoleSQL, Run.Role) at its task and place, the retro of the
@@ -1685,15 +1685,16 @@ func (s *Postgres) ArchitectEntries(ctx context.Context, tx pgx.Tx, issues []str
 	return entries, nil
 }
 
-const putWorkerPhaseSQL = `insert into phases (issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, conflict_rounds, backward_moves, cap_told, verdict, summary, last_handoff,
+const putWorkerPhaseSQL = `insert into phases (issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, handoff_report, handoff_session, rounds, conflict_rounds, backward_moves, cap_told, verdict, summary,
 		decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, entry_moved_back, entry_from, reviewed_head, step_task, step_place, reviewed_heads)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, false, null, $21, $22, $23, $24)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, false, null, $22, $23, $24, $25)
 		on conflict (issue, role, step_task, step_place) do update set claim = excluded.claim,
 		handoff_commit = excluded.handoff_commit, pass = excluded.pass,
 		handoff_record = excluded.handoff_record, handoff_version = excluded.handoff_version,
+		handoff_report = excluded.handoff_report, handoff_session = excluded.handoff_session,
 		rounds = excluded.rounds, conflict_rounds = excluded.conflict_rounds, backward_moves = excluded.backward_moves,
 		cap_told = excluded.cap_told, verdict = excluded.verdict,
-		summary = excluded.summary, last_handoff = excluded.last_handoff, decision = excluded.decision,
+		summary = excluded.summary, decision = excluded.decision,
 		completed_at = excluded.completed_at, reviewed_head = excluded.reviewed_head, reviewed_heads = excluded.reviewed_heads`
 
 const putArchitectPhaseSQL = putWorkerPhaseSQL + `, entry = excluded.entry, entry_task = excluded.entry_task, entry_awaiting = excluded.entry_awaiting,
@@ -1791,8 +1792,8 @@ func (s *Postgres) PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) erro
 		statement = putArchitectPhaseSQL
 	}
 	tag, err := tx.Exec(ctx, statement,
-		phase.Issue, string(phase.Role), string(phase.Claim), phase.HandoffCommit, phase.Pass, phase.HandoffRecord, phase.HandoffVersion, phase.Rounds, phase.ConflictRounds,
-		backwardMoves, phase.CapTold, phase.Verdict, phase.Summary, phase.LastHandoff, decision, phase.CompletedAt,
+		phase.Issue, string(phase.Role), string(phase.Claim), phase.HandoffCommit, phase.Pass, phase.HandoffRecord, phase.HandoffVersion, phase.HandoffReport, phase.HandoffSession,
+		phase.Rounds, phase.ConflictRounds, backwardMoves, phase.CapTold, phase.Verdict, phase.Summary, decision, phase.CompletedAt,
 		entry, entryTask, awaiting, raisedAt, phase.ReviewedHead, phase.StepTask, phase.StepPlace, reviews,
 	)
 	if err != nil {
@@ -1822,8 +1823,8 @@ func scanPhase(row scanner) (PhaseRow, error) {
 	var role, token string
 	var decision, backwardMoves, awaiting, reviews []byte
 	var raisedAt *time.Time
-	if err := row.Scan(&phase.Issue, &role, &token, &phase.HandoffCommit, &phase.Pass, &phase.HandoffRecord, &phase.HandoffVersion, &phase.Rounds, &phase.ConflictRounds,
-		&backwardMoves, &phase.CapTold, &phase.Verdict, &phase.Summary, &phase.LastHandoff, &decision, &phase.CompletedAt,
+	if err := row.Scan(&phase.Issue, &role, &token, &phase.HandoffCommit, &phase.Pass, &phase.HandoffRecord, &phase.HandoffVersion, &phase.HandoffReport, &phase.HandoffSession,
+		&phase.Rounds, &phase.ConflictRounds, &backwardMoves, &phase.CapTold, &phase.Verdict, &phase.Summary, &decision, &phase.CompletedAt,
 		&phase.Entry, &phase.EntryTask, &awaiting, &raisedAt, &phase.ReviewedHead, &phase.StepTask, &phase.StepPlace, &reviews); err != nil {
 		return PhaseRow{}, err
 	}
@@ -4081,6 +4082,9 @@ func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, by clearIssue
 	if err := clearNeverMergedConfirmations(ctx, tx, where, key, describe); err != nil {
 		return nil, err
 	}
+	if err := clearReviewAssignments(ctx, tx, where, key, describe); err != nil {
+		return nil, err
+	}
 	if err := s.clearSlotBindings(ctx, tx, by, key); err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
@@ -4126,6 +4130,9 @@ func (s *Postgres) ClearChangeGeneration(ctx context.Context, tx pgx.Tx, issue s
 		return err
 	}
 	if err := clearNeverMergedConfirmations(ctx, tx, where, issue, describe); err != nil {
+		return err
+	}
+	if err := clearReviewAssignments(ctx, tx, where, issue, describe); err != nil {
 		return err
 	}
 	phases := where + " and not (role = '" + string(claim.RoleArchitect) +
@@ -4208,7 +4215,7 @@ func runStatements(where, phases string) []string {
 		// role was given for it (RunEntry.Given): they were the old run's. The generation alone would
 		// not retire them on a member of a re-admitted tree, which keeps its own generation while its
 		// root takes a new one. That the number is never reset is also what keeps a review of the
-		// old entry from moving the reviewer's commit after that run begins: its footer names a
+		// old entry from moving the reviewer's commit after that run begins: the daemon recorded it at a
 		// number the reviewer's run has left (PhaseRow.ReviewedHead), and until then the run holds
 		// no entry's task. The number the run's start raised stays, and so do the moment, the move
 		// that raised it (entry_moved_back) and the phase it moved from, which the promotion writes
@@ -4223,7 +4230,7 @@ func runStatements(where, phases string) []string {
 		// again at the new generation's own first crossing of the cap. Every agent's reviewed
 		// commit and history go with the step's report: the new generation reads the whole change.
 		// Legacy worker-entry columns are cleared as the release that wrote them cleared them.
-		"update phases set handoff_commit = '', handoff_record = '', handoff_version = 0, rounds = 0, conflict_rounds = 0, " +
+		"update phases set handoff_commit = '', handoff_record = '', handoff_version = 0, handoff_report = '', handoff_session = '', rounds = 0, conflict_rounds = 0, " +
 			"backward_moves = '{}'::jsonb, cap_told = 0, verdict = '', summary = '', decision = null, reviewed_head = '', reviewed_heads = '{}'::jsonb, " +
 			"entry_task = '', entry_awaiting = null, entry_given_task = '', entry_given_entry = 0, entry_given_generation = 0, step_task = '', step_place = 0 where " + phases,
 	}
@@ -4238,6 +4245,21 @@ func clearNeverMergedConfirmations(ctx context.Context, tx pgx.Tx, where, key, d
 		and key in (select issue from (select key as issue from issues) covered where `+where+`)`, key)
 	if err != nil {
 		return fmt.Errorf("%s: reset the never-merged confirmation: %w", describe, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
+// clearReviewAssignments deletes the review assignments of the issues where selects, with key as
+// $1: an architect's assignment of a pull request to an issue's reviewer is of the run it was
+// written in (ReviewAssignment), so it goes with the run, and the next run's reviewer reviews its
+// own pull request or what its architect assigns it again. It is a statement of its own, not one
+// of runStatements, so the texts each clear's loop sends stay within what the claims-read
+// inventory walks (textcheck/claimwalk's maxCombinations).
+func clearReviewAssignments(ctx context.Context, tx pgx.Tx, where, key, describe string) error {
+	tag, err := tx.Exec(ctx, "delete from review_assignments where "+where, key)
+	if err != nil {
+		return fmt.Errorf("%s: delete the review assignments: %w", describe, err)
 	}
 	noteRowsWritten(ctx, tag)
 	return nil

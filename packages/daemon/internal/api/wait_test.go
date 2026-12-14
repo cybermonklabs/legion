@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -142,6 +143,33 @@ func TestOldWaitNewsAndTimeCannotCancelAReplacement(t *testing.T) {
 	decodeInto(t, response, &answer)
 	if response.Code != http.StatusOK || !answer.Ended || worker.owed(t).Wait != nil {
 		t.Fatalf("current news failed to end its wait: %d, %+v", response.Code, answer)
+	}
+}
+
+// A wait's obligation is named <agent token>/<wait id>, and an agent token holds /, so the id the
+// route mints must hold none.
+func TestADeclaredWaitsIDHoldsNoSlash(t *testing.T) {
+	_, _, worker := newWaitWorker(t)
+	wait := declareWorkerWait(t, worker, "the check result")
+	if strings.Contains(wait.ID, "/") {
+		t.Fatalf("the declared wait's id %q holds /", wait.ID)
+	}
+	if run := storedWorkerRun(t, worker); run.Wait == nil || run.Wait.ID != wait.ID {
+		t.Fatalf("the stored wait %+v is not the one answered, %q", run.Wait, wait.ID)
+	}
+}
+
+func TestWaitNewsOfAWaitIDThatHoldsASlashIsRefusedAndEndsNoWait(t *testing.T) {
+	h, _, worker := newWaitWorker(t)
+	wait := declareWorkerWait(t, worker, "the check result")
+	response := h.request(http.MethodPost, "/legion/v1/claims/wait-news", WaitNewsRequest{
+		ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret, WaitID: wait.ID + "/" + wait.ID,
+	}, nil)
+	if message := refused(t, response, http.StatusBadRequest, "WAIT_ID_INVALID"); !strings.Contains(message, "a wait id may not hold /") {
+		t.Fatalf("the refusal %q does not say a wait id may not hold /", message)
+	}
+	if run := storedWorkerRun(t, worker); run.Wait == nil || run.Wait.ID != wait.ID || run.Wait.EndedAt != nil {
+		t.Fatalf("the refused news changed the stored wait: %+v", run.Wait)
 	}
 }
 
@@ -320,6 +348,59 @@ func TestAWaitDeclaredInATurnOfNoEntryKeepsTheEntryItsRoleServes(t *testing.T) {
 		t.Fatal(err)
 	}
 	standing("the level resume of the entry the role serves")
+}
+
+// A worker that declares a wait while the daemon has queued its claim a task of a newer entry
+// still works the entry its role last served: the claim was given the newer entry
+// (supervise.Claim.GivenEntry), but no turn of the worker confirmed it. The declaration takes the
+// served entry, so the send of the queued task is new work, which ends the wait rather than being
+// held by it as a repeat of the work the declaration took.
+func TestAWaitDeclaredWhileANewerTaskIsQueuedTakesOnlyTheEntryItsRoleServed(t *testing.T) {
+	h, engine, _ := newEntryHarness(t)
+	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+	seedEntry(t, h, "LEGION-208", claim.RoleImplementer, 2)
+	worker := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	generation := storedWorkerRun(t, worker).Ref.Generation()
+	takeTask(t, h, worker.token, "outbox:entry", "the phase's task", 2, generation)
+
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return workflow.StartOrOwe(ctx, tx, record.NewStore(), worker.issue, record.SuperviseRequest{Op: "start", Tree: worker.issue,
+			Role: claim.RoleImplementer, Generation: generation, Phase: phase.Implementing, Task: "the next entry's task", Entry: 3},
+			time.Now().UTC())
+	}); err != nil {
+		t.Fatal(err)
+	}
+	row, start := queuedStart(t, h, worker.issue, claim.RoleImplementer)
+	queueTask(t, h, worker.token, fmt.Sprintf("outbox:%d", row), start.Task, start.Entry, start.Generation)
+	queued := worker.claimNow(t)
+	if queued.GivenEntry != 3 || queued.ServingEntry(claim.RoleImplementer) != 2 || queued.Pending == nil || !queued.Pending.ConfirmedAt.IsZero() {
+		t.Fatalf("the claim was given entry %d, serves entry %d and holds %+v; want the queued 3 unconfirmed and the served 2: the case's premise",
+			queued.GivenEntry, queued.ServingEntry(claim.RoleImplementer), queued.Pending)
+	}
+
+	wait := declareWorkerWait(t, worker, "the remote check")
+	if wait.TakenEntry != 2 {
+		t.Errorf("the declaration took entry %d, want 2, the entry its role served: entry 3 was queued, not taken", wait.TakenEntry)
+	}
+
+	var holds bool
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		id, held, err := engine.WaitHoldsSend(ctx, tx, queued, *queued.Pending)
+		holds = held
+		if err != nil || held || id == "" {
+			return err
+		}
+		return engine.EndWaitAtSend(ctx, tx, queued, *queued.Pending, id)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if holds {
+		t.Errorf("the send of the entry-3 task queued before the declaration was held by the wait, want it sent and the wait ended")
+	}
+	if stored := storedWorkerRun(t, worker); stored.Wait == nil || stored.Wait.ID != wait.ID || stored.Wait.EndedAt == nil ||
+		!strings.HasPrefix(stored.Wait.EndCause, "new work") {
+		t.Errorf("the wait after the send of new work = %+v, want %s ended by that send", stored.Wait, wait.ID)
+	}
 }
 
 // Each refusal of a wait route that no workflow judges writes one log line, which names the route,

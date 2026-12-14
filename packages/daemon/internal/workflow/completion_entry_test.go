@@ -24,7 +24,7 @@ func stepReports(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, r
 	token := wakeTokenOf(t, key, role)
 	fact := intake.HandoffComplete{Generation: 1, Issue: key, Role: role, Claim: token, Summary: summary, Commit: stepHead,
 		HandoffRecord: handoffRecord, HandoffVersion: 1}
-	if result := applyFacts(t, pool, engine)(string(role)+"-"+handoffRecord+"-"+summary, fact); result.Refusal != nil {
+	if result := complete(t, pool, engine, string(role)+"-"+handoffRecord+"-"+summary, fact); result.Refusal != nil {
 		t.Fatalf("the %s's completion of %s was refused: %+v", role, key, result.Refusal)
 	}
 }
@@ -33,7 +33,7 @@ func stepReports(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, r
 func stepPlace(n int) record.TaskPlace { return record.TaskPlace{Kind: record.PlaceStep, Position: n} }
 
 // A completion of a phase its role has left is recorded on the role's row, and moves nothing,
-// where the daemon started the role and the role's run has reported nothing (leftItsPhase): on the
+// where the daemon started the role and the role's run has reported nothing (the workflow core's leftItsPhase): on the
 // default plan, today's line, which an issue that ran with no plan rows takes at the upgrade
 // (seedAt), the tester's findings after the daemon moved the issue on without it.
 // The route judged its entry on a read before the fact's lock; the workflow judges it again on the
@@ -78,7 +78,7 @@ func TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused(t *testing.T) {
 			}
 
 			entry := tc.entry(first, secondEntry)
-			result := applyFacts(t, pool, engine)("tester-late", intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleTester,
+			result := complete(t, pool, engine, "tester-late", intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleTester,
 				Claim: tester, Summary: "tested", Commit: stepHead, Verdict: "pass", Entry: entry, HandoffRecord: "test-late", HandoffVersion: 1})
 			after := roleRowOf(t, pool, engine, root.Key, claim.RoleTester)
 			assertPhase(t, pool, phase.Implementing)
@@ -167,7 +167,7 @@ func TestACompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(t *testing.T) 
 			if tc.stale {
 				entry = first
 			}
-			result := applyFacts(t, pool, engine)("tester-pass", intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleTester,
+			result := complete(t, pool, engine, "tester-pass", intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleTester,
 				Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleTester)), Summary: "checked", Commit: tc.commit, Verdict: "pass", Entry: entry,
 				HandoffRecord: "test-2", HandoffVersion: 1})
 			got := issueOf(t, pool, engine, root.Key)
@@ -182,11 +182,46 @@ func TestACompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(t *testing.T) 
 				t.Fatalf("the refused completion of entry %d left its fact spent, want it unspent, as the route's refusal of the same rule records nothing under the completion's key", entry)
 			}
 			if after, afterRun := roleRowOf(t, pool, engine, root.Key, claim.RoleTester), roleEntryOf(t, pool, engine, root.Key, claim.RoleTester); after.Verdict != second.Verdict ||
-				!after.CompletedAt.Equal(second.CompletedAt) || after.HandoffRecord != second.HandoffRecord || after.LastHandoff != second.LastHandoff ||
+				!after.CompletedAt.Equal(second.CompletedAt) || after.HandoffRecord != second.HandoffRecord ||
 				afterRun.Entry.Entry != secondRun.Entry.Entry {
 				t.Fatalf("the refused completion wrote the tester's row: %+v on entry %d, want it as it stood: %+v on entry %d", after, afterRun.Entry.Entry, second, secondRun.Entry.Entry)
 			}
 		})
+	}
+}
+
+// The workflow's own stale-entry refusal queues the task of the entry the phase is on to the claim
+// in the fact's transaction, as the route's does: here the tester's step was entered again on
+// entry `second` and that entry's start is gone from the outbox, as one the outbox fenced out is,
+// so the tester's claim is owed it (OwedEntry). The refusal of its completion of entry `first`
+// leaves a start of entry `second` queued for it, with that entry's task.
+func TestTheWorkflowsStaleEntryRefusalQueuesTheTaskOfTheEntryThePhaseIsOn(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
+	first := roleEntryOf(t, pool, engine, root.Key, claim.RoleTester).Entry.Entry
+	move(t, pool, engine, root.Key, TriggerBackward, stepPlace(1), record.PhaseRow{})
+	stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "rebased", "impl-2")
+	assertWalksAt(t, pool, engine, root.Key, phase.Testing, stepPlace(2))
+	second := roleEntryOf(t, pool, engine, root.Key, claim.RoleTester)
+	if _, err := pool.Exec(t.Context(), `delete from outbox where kind = 'supervise' and issue = $1 and payload->>'op' = 'start' and payload->>'role' = 'tester'`, root.Key); err != nil {
+		t.Fatalf("take the tester's starts out of the outbox: %v", err)
+	}
+
+	result := complete(t, pool, engine, "tester-stale", intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleTester,
+		Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleTester)), Summary: "checked", Commit: stepHead, Verdict: "pass", Entry: first,
+		HandoffRecord: "test-1", HandoffVersion: 1})
+	if refusalCode(result) != "HANDOFF_STALE_ENTRY" || !result.Unspent {
+		t.Fatalf("the tester's completion of entry %d with entry %d standing: refusal %+v, unspent %t; want HANDOFF_STALE_ENTRY, unspent",
+			first, second.Entry.Entry, result.Refusal, result.Unspent)
+	}
+	starts := roleStartsOf(t, pool, root.Key, claim.RoleTester)
+	if len(starts) != 1 || starts[0].Entry != second.Entry.Entry || starts[0].Task != second.Entry.Task {
+		t.Fatalf("the tester's queued starts are %+v, want one start of entry %d with its task %q", starts, second.Entry.Entry, second.Entry.Task)
 	}
 }
 
@@ -234,7 +269,7 @@ func TestADeploymentStepCompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(
 			if tc.stale {
 				entry = first
 			}
-			result := applyFacts(t, pool, engine)("checker-pass", intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: "checker",
+			result := complete(t, pool, engine, "checker-pass", intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: "checker",
 				Claim: wakeTokenOf(t, root.Key, "checker"), Summary: "checked", Commit: stepHead, Verdict: "pass", Entry: entry})
 			got := issueOf(t, pool, engine, root.Key)
 			if refusalCode(result) != tc.refused || got.Phase != tc.then {
@@ -248,7 +283,7 @@ func TestADeploymentStepCompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(
 				t.Fatalf("the refused completion of entry %d left its fact spent, want it unspent, as the route's refusal of the same rule records nothing under the completion's key", entry)
 			}
 			if after := roleRowOf(t, pool, engine, root.Key, "checker"); after.Verdict != secondRow.Verdict || !after.CompletedAt.Equal(secondRow.CompletedAt) ||
-				after.HandoffRecord != secondRow.HandoffRecord || after.LastHandoff != secondRow.LastHandoff {
+				after.HandoffRecord != secondRow.HandoffRecord {
 				t.Fatalf("the refused completion wrote the checker's row: %+v, want it as it stood: %+v", after, secondRow)
 			}
 			if after := roleEntryOf(t, pool, engine, root.Key, "checker"); after.Entry.Entry != second.Entry.Entry || after.Entry.Task != second.Entry.Task {
@@ -312,9 +347,9 @@ func TestACompletionOfAnEntryRaisedBeforeItsTaskStoppedIsNotAnsweredAsLate(t *te
 			before := reportedOf(t, pool, engine, root.Key, claim.RoleTester, true)
 			report := reportOf(claim.RoleTester, tester, "test-1")
 			report.Entry = tc.entry(first, second)
-			result := apply("late", report)
+			result := complete(t, pool, engine, "late", report)
 			if tc.late {
-				assertLateReport(t, pool, engine, claim.RoleTester, result, "TASK_STOPPED", stopped+usedTail, "test-1", before)
+				assertLateReport(t, pool, engine, claim.RoleTester, result, "TASK_STOPPED", stopped, "test-1", before)
 				if result.Unspent {
 					t.Fatalf("the late report of entry %d, the stop's entry %d, was left unspent, want it spent", report.Entry, second)
 				}

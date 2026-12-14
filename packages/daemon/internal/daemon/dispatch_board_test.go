@@ -74,7 +74,8 @@ type liveDispatch struct {
 	// issues is each issue as this board holds it, the daemon's writes applied.
 	issues map[string]liveDispatchIssue
 	posted []liveDispatchWrite
-	// handoffs is each seeded handoff record by its id, as GET /api/v1/handoffs/{id} answers it.
+	// handoffs is each handoff record the daemon wrote, by the Idempotency-Key it wrote it under
+	// (writeHandoff).
 	handoffs map[string]map[string]any
 	// steps is each step record the daemon wrote, by its id, its fields as the writes left them;
 	// stepOrder is the ids in the order of their first write.
@@ -414,17 +415,53 @@ func (b *liveDispatch) retainIssueUpdate(key string, seq int64, status, parent s
 	b.keepEvent(key, seq, "issue.updated", actor, payload)
 }
 
-// handoff seeds version 1 of key's handoff record of phase word, written by session, as a worker's
-// `dispatch handoff-write` leaves it, and answers its id for the completion to name.
-func (b *liveDispatch) handoff(key, word, session string) string {
+// writeHandoff takes the daemon's write of key's handoff record of phase word, as Dispatch's keyed
+// POST /api/v1/issues/{key}/handoffs/{phase} does: under an Idempotency-Key the board holds, the
+// same body replays the record it answered first and another body is refused 422 KEY_REUSED;
+// under a new key the record is the next version of key's records of word, written for the actor
+// the body names, and answered 201. Every answer names the key back, as Dispatch's keyed layer
+// does.
+func (b *liveDispatch) writeHandoff(key, word string, req *http.Request, w http.ResponseWriter) {
+	var write struct {
+		Actor map[string]any `json:"actor"`
+		Body  string         `json:"body"`
+	}
+	if err := json.NewDecoder(req.Body).Decode(&write); err != nil {
+		b.t.Errorf("decode the handoff write of %s %s: %v", key, word, err)
+		http.Error(w, "bad body", http.StatusBadRequest)
+		return
+	}
+	idempotencyKey := req.Header.Get(dispatch.IdempotencyKeyHeader)
+	w.Header().Set(dispatch.IdempotencyKeyHeader, idempotencyKey)
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	id := fmt.Sprintf("00000000-0000-4000-8000-%012d", len(b.handoffs)+1)
-	b.handoffs[id] = map[string]any{
-		"id": id, "issue_key": key, "phase": word, "version": 1, "created_at": "2026-10-27T00:00:00Z",
-		"author": map[string]any{"kind": "session", "id": session}, "body": "{}",
+	if kept, ok := b.handoffs[idempotencyKey]; ok {
+		if kept["body"] != write.Body {
+			answerRefusal(w, http.StatusUnprocessableEntity, dispatch.IdempotencyKeyReused, "the key "+idempotencyKey+" was used with another body")
+			return
+		}
+		w.Header().Set(dispatch.IdempotencyReplayedHeader, "?1")
+		w.WriteHeader(http.StatusCreated)
+		if err := json.NewEncoder(w).Encode(kept); err != nil && !clientGone(req, err) {
+			b.t.Errorf("replay the handoff of %s %s: %v", key, word, err)
+		}
+		return
 	}
-	return id
+	version := 1
+	for _, held := range b.handoffs {
+		if held["issue_key"] == key && held["phase"] == word {
+			version++
+		}
+	}
+	record := map[string]any{
+		"id": fmt.Sprintf("00000000-0000-4000-8000-%012d", len(b.handoffs)+1), "issue_key": key, "phase": word, "version": version,
+		"created_at": "2026-10-27T00:00:00Z", "author": write.Actor, "body": write.Body,
+	}
+	b.handoffs[idempotencyKey] = record
+	w.WriteHeader(http.StatusCreated)
+	if err := json.NewEncoder(w).Encode(record); err != nil && !clientGone(req, err) {
+		b.t.Errorf("answer the handoff of %s %s: %v", key, word, err)
+	}
 }
 
 func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
@@ -512,8 +549,8 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		b.takeStatusWrite(key, false, req, w)
-	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/handoffs/"):
-		b.showHandoff(strings.TrimPrefix(path, "/api/v1/handoffs/"), req, w)
+	case req.Method == http.MethodPost && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/handoffs/"):
+		b.writeHandoff(key, strings.TrimPrefix(path, "/api/v1/issues/"+key+"/handoffs/"), req, w)
 	// The read of a version of the Verification document a test gave an issue, with its blocks
 	// (verify, showVerificationVersion), which the close's read of that document's approval makes
 	// (dispatch.Client's PlanDocument). It stands before the arm of a test's markdown, which
@@ -857,22 +894,6 @@ func (i liveDispatchIssue) boardRank() (string, int64) {
 		return "U", 1
 	}
 	return i.rank, i.seq
-}
-
-// showHandoff answers the handoff record read a completion makes: the seeded record, or Dispatch's
-// 404 HANDOFF_NOT_FOUND.
-func (b *liveDispatch) showHandoff(id string, req *http.Request, w http.ResponseWriter) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	handoff, ok := b.handoffs[id]
-	if !ok {
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = io.WriteString(w, `{"code":"HANDOFF_NOT_FOUND","error":"handoff `+id+` not found"}`)
-		return
-	}
-	if err := json.NewEncoder(w).Encode(handoff); err != nil && !clientGone(req, err) {
-		b.t.Errorf("write the Dispatch handoff %s: %v", id, err)
-	}
 }
 
 // putStep takes one write of the step record id of key, as Dispatch's PUT

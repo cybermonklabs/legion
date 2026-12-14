@@ -110,7 +110,7 @@ func assertFirstReportTaken(t *testing.T, pool *pgxpool.Pool, engine *Engine, ke
 	at phase.Phase, place record.TaskPlace, task string, reviewed int) {
 	t.Helper()
 	starts := startCounts(t, pool, key)
-	result := applyFacts(t, pool, engine)("first-report", reportOf(claim.RoleReviewer, reviewer, "review-1"))
+	result := complete(t, pool, engine, "first-report", reportOf(claim.RoleReviewer, reviewer, "review-1"))
 	if result.Refusal != nil {
 		t.Fatalf("the reviewer's first completion after its review event ended its step = %d %s %q; want it taken, moving nothing, "+
 			"with its report on the ended review step", result.Refusal.Status, result.Refusal.Code, result.Refusal.Message)
@@ -119,7 +119,7 @@ func assertFirstReportTaken(t *testing.T, pool *pgxpool.Pool, engine *Engine, ke
 	if after := startCounts(t, pool, key); !reflect.DeepEqual(after, starts) {
 		t.Fatalf("the starts after the completion = %v, before %v; want no start: the completion moves nothing", after, starts)
 	}
-	if row := roleRowOf(t, pool, engine, key, claim.RoleReviewer); row.HandoffRecord != "review-1" || row.LastHandoff != "review-1" {
+	if row := roleRowOf(t, pool, engine, key, claim.RoleReviewer); row.HandoffRecord != "review-1" {
 		t.Fatalf("the reviewer's row = %+v, want its completion's handoff review-1 recorded on it", row)
 	}
 	if got := reportsAt(t, pool, key, reviewed); len(got) != 1 || got[0] != task+":review-1" {
@@ -167,7 +167,7 @@ func TestAFirstReportAfterItsRunsEventIsTakenOnTheEndedStep(t *testing.T) {
 			t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 		}
 		before := reportedOf(t, pool, engine, root.Key, claim.RoleReviewer, true)
-		result := applyFacts(t, pool, engine)("after-stop", reportOf(claim.RoleReviewer, reviewer, "review-1"))
+		result := complete(t, pool, engine, "after-stop", reportOf(claim.RoleReviewer, reviewer, "review-1"))
 		if result.Refusal == nil || result.Refusal.Code != "TASK_STOPPED" {
 			t.Fatalf("the reviewer's completion of a stopped task = %+v, want TASK_STOPPED", result.Refusal)
 		}
@@ -176,35 +176,18 @@ func TestAFirstReportAfterItsRunsEventIsTakenOnTheEndedStep(t *testing.T) {
 		}
 	})
 
-	t.Run("control: the report of a superseded entry does not complete the next entry", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := returnEngine()
-		root, reviewer := defaultAtReviewing(t, pool, engine)
-		reviewRequestsChanges(t, pool, engine, root.Key)
-		// Round 1's first report, which case b holds to its answer.
-		applyFacts(t, pool, engine)("round-1", reportOf(claim.RoleReviewer, reviewer, "review-1"))
-		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-		move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
-		assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 4})
-		again := applyFacts(t, pool, engine)("round-1-again", reportOf(claim.RoleReviewer, reviewer, "review-1"))
-		if again.Refusal == nil || again.Refusal.Code != "HANDOFF_NOT_NEW" {
-			t.Fatalf("round 1's report sent in round 2 = %+v, want HANDOFF_NOT_NEW: a superseded entry's report does not complete the next entry", again.Refusal)
-		}
-		assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 4})
-	})
-
 	t.Run("control: a duplicate of a taken completion is refused and attaches no second report", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root, reviewer := defaultAtReviewing(t, pool, engine)
-		if result := applyFacts(t, pool, engine)("first", reportOf(claim.RoleReviewer, reviewer, "review-1")); result.Refusal != nil {
+		if result := complete(t, pool, engine, "first", reportOf(claim.RoleReviewer, reviewer, "review-1")); result.Refusal != nil {
 			t.Fatalf("the reviewer's completion in reviewing = %+v, want it taken", result.Refusal)
 		}
 		reviewApprovedNow(t, pool, engine, root.Key)
 		accepting := record.TaskPlace{Kind: record.PlaceStep, Position: 5}
 		assertWalksAt(t, pool, engine, root.Key, phase.Accepting, accepting)
 		reports := reportsAt(t, pool, root.Key, 4)
-		dup := applyFacts(t, pool, engine)("duplicate", reportOf(claim.RoleReviewer, reviewer, "review-1"))
+		dup := complete(t, pool, engine, "duplicate", reportOf(claim.RoleReviewer, reviewer, "review-1"))
 		if dup.Refusal == nil || dup.Refusal.Code != "HANDOFF_NOT_CURRENT_PHASE" {
 			t.Fatalf("the duplicate of the reviewer's taken completion = %+v, want HANDOFF_NOT_CURRENT_PHASE", dup.Refusal)
 		}

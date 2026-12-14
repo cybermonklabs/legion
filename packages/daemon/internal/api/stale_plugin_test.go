@@ -250,7 +250,10 @@ func TestStaleClaimInATurnIsServedWhileItsRelaunchIsHeld(t *testing.T) {
 			// Minted while the claim was current, so the control has a grant to complete with:
 			// the grants route refuses it once it has gone stale.
 			grantID := tester.grant(t)
-			written := tester.writeHandoff("test", 1)
+			written := tester.report("test", 1)
+			if !tc.inTurn {
+				endTurn(t, h, tester.token)
+			}
 			h.makeStale(t, tester.token, tester.session, tester.secret, stale)
 			c := h.stored(tester.token)
 			if c.UpdateRound != "" {
@@ -267,7 +270,7 @@ func TestStaleClaimInATurnIsServedWhileItsRelaunchIsHeld(t *testing.T) {
 				SessionID: tester.session, Secret: tester.secret, Tree: tester.tree, Issue: tester.issue,
 			}, nil)
 			completed := h.complete(HandoffCompleteRequest{
-				GrantID: grantID, Summary: "tests pass", Verdict: "pass", HandoffID: written, HandoffVersion: 1,
+				GrantID: grantID, Summary: "tests pass", Verdict: "pass", Report: written,
 			})
 
 			if tc.state != supervise.StateWorking {

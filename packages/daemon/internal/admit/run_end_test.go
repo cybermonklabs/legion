@@ -89,7 +89,7 @@ func appliedFactKinds(t *testing.T) []string {
 			ConflictConfirmDone ControllerMemoryGuardKill ControllerTick CutoverMergerRepair DaemonBooted
 			DefectReport DefectWithdrawal DispatchApprovalMoved DispatchArtifact DispatchAskClosed
 			DispatchAskOpened DispatchAskReply DispatchAskRestored DispatchIssue DispatchResultChanged
-			EntrySweep ForwardMergeComputed GateAboveDispatch GateRegistered GateRequestFound HandoffComplete
+			EntrySweep ForwardMergeComputed GateAboveDispatch GateRegistered GateRequestFound
 			LingerExpired ListenerWake MemoryGuardKill MergeQueueReadDone MergeSnapshotRead
 			OwnersAcceptanceRepair PendingBasisRead PlanGiven PodBackstopDue PullRequestBranchReadDone
 			PullRequestChecks PullRequestClosed PullRequestDequeued PullRequestLinkReadDone
@@ -485,7 +485,7 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 	for _, fact := range []intake.Fact{
 		intake.GateRegistered{}, intake.DispatchArtifact{}, intake.GateAboveDispatch{}, intake.GateRequestFound{},
 		intake.CatchUpApplied{}, intake.DispatchAskOpened{}, intake.DispatchAskClosed{}, intake.DispatchAskReply{},
-		intake.DispatchApprovalMoved{}, intake.DispatchAskRestored{}, intake.HandoffComplete{}, intake.PullRequestOpened{},
+		intake.DispatchApprovalMoved{}, intake.DispatchAskRestored{}, intake.PullRequestOpened{},
 		intake.PullRequestSynchronized{}, intake.Push{}, intake.BasePush{}, intake.PullRequestChecks{},
 		intake.PullRequestMergeability{}, intake.PullRequestReview{}, intake.PullRequestClosed{}, intake.PullRequestDequeued{},
 		intake.PullRequestReviewRequests{}, intake.PullRequestMergeStateUnread{},

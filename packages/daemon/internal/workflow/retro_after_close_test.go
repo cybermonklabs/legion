@@ -199,11 +199,11 @@ func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 					mustTake(t, "the reviewer's own approval", r.apply("retro-walk-review:"+id,
 						intake.PullRequestReview{Repo: pull.Repo, Number: pull.Number, ID: run.Ref.Starts(), State: "approved",
 							CommitID: pull.HeadSHA, HeadSHA: pull.HeadSHA, Author: r.engine.cfg.ReviewAppLogin, SubmittedAt: r.engine.now(),
-							Body: reviewBodyOfEntry("approved", session, pull.HeadSHA, run.Entry.Entry)}))
+							Body: "approved", Submitted: submittedAt(run.Claim, pull.HeadSHA, run.Entry.Entry)}))
 				}
 				finishRetroWalkAncestry(t, r.pool, r.engine, key, w.Task)
 			}
-			mustTake(t, "the worker's passing completion", r.apply("retro-walk-complete:"+run.Kept.ID, report))
+			mustTake(t, "the worker's passing completion", complete(t, r.pool, r.engine, "retro-walk-complete:"+run.Kept.ID, report))
 		}
 		finishRetroWalkAncestry(t, r.pool, r.engine, key, w.Task)
 		if got := issueAt(t, r.pool, key); got != line[next] {

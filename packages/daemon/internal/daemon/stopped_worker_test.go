@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -545,6 +547,94 @@ func applyFact(t *testing.T, pool store.TxPool, source, eventID string, fact int
 	}
 	settleOwedPasses(t, pool, handlers...)
 	testrank.Drain(t, pool, handlers...)
+}
+
+// applyCompletion is applyFact of a phase worker's completion the workflow takes, applied as the
+// completion route applies one (complete).
+func applyCompletion(t *testing.T, pool store.TxPool, eventID string, fact intake.HandoffComplete, handlers ...intake.Handler) {
+	t.Helper()
+	result, err := complete(t, context.Background(), pool, eventID, fact, handlers...)
+	if err != nil || result.Refusal != nil {
+		t.Fatalf("complete %s = %+v, %v; want it accepted", eventID, result.Refusal, err)
+	}
+	settleOwedPasses(t, pool, handlers...)
+	testrank.Drain(t, pool, handlers...)
+}
+
+// complete applies fact, a phase worker's completion, under eventID as the completion route applies
+// one (api's handoffComplete): the fact as the route builds it (routeFact), in one intake.ApplyFact
+// under `api`, first through the workflow core's runner over the engine among handlers
+// (completionRunner, workflowcore.Completion), which decides what the completion advances, then
+// through handlers, which react to the move it made.
+func complete(t testing.TB, ctx context.Context, pool store.TxPool, eventID string, fact intake.HandoffComplete, handlers ...intake.Handler) (intake.Result, error) {
+	t.Helper()
+	for _, handler := range handlers {
+		if engine, ok := handler.(*workflow.Engine); ok {
+			built, err := routeFact(ctx, pool, fact)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			through := append([]intake.Handler{workflowcore.Completion(completionRunner(pool, engine), eventID)}, handlers...)
+			return intake.ApplyFact(ctx, pool, "api", eventID, built, through...)
+		}
+	}
+	t.Fatalf("the handlers of completion %s hold no workflow engine for the runner to write through", eventID)
+	return intake.Result{}, nil
+}
+
+// routeFact is fact as the completion route builds it from the claim that completes (api's
+// completionStanding): on an issue with a plan, a fact that names no task is of the task of the
+// claim's run at the issue's generation, else of the task that merges; the claim serves the run
+// whose generation the fact names (Serving); OwnClaim says whether it is the role's own claim of
+// the issue; and a fact that names the handoff record the route wrote carries the report the
+// record holds, as one JSON object.
+func routeFact(ctx context.Context, pool store.TxPool, fact intake.HandoffComplete) (intake.HandoffComplete, error) {
+	if fact.Task == "" {
+		if err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			records := record.NewStore()
+			issue, err := records.Issue(ctx, tx, fact.Issue)
+			if err != nil || issue == nil {
+				return err
+			}
+			stored, err := records.Plan(ctx, tx, issue.Key, issue.Generation)
+			if err != nil || stored == nil {
+				return err
+			}
+			run, ran, err := records.RunOfClaim(ctx, tx, issue.Key, issue.Generation, fact.Claim)
+			if err != nil {
+				return err
+			}
+			id := run.Ref.Task().String()
+			if !ran {
+				id, _ = stored.MergingTask()
+			}
+			if task, ok := stored.TaskOf(id); ok {
+				fact.Task = task.Task
+			}
+			return nil
+		}); err != nil {
+			return fact, fmt.Errorf("read the task of completion of %s: %w", fact.Issue, err)
+		}
+	}
+	if fact.Serving == 0 {
+		fact.Serving = fact.Generation
+	}
+	if project, ok := fact.Claim.Project(); ok {
+		own, err := claim.NewToken(project, fact.Issue, fact.Role)
+		fact.OwnClaim = err == nil && own == fact.Claim
+	}
+	if fact.HandoffRecord != "" && fact.Report == "" {
+		report, _ := json.Marshal(map[string]string{"record": fact.HandoffRecord})
+		fact.Report = string(report)
+	}
+	return fact, nil
+}
+
+// completionRunner is the workflow core's runner on pool that the completion route applies a
+// completion through (api.Options.Completions), writing through engine and reading its clock, as
+// the daemon's own does.
+func completionRunner(pool store.TxPool, engine *workflow.Engine) workflowcore.CompletionRunner {
+	return workflowcore.Runner(pool, workflowcore.New(record.NewStore(), engine)).WithClock(engine)
 }
 
 // heldAndRetried is the held phase's retry, one of the workflow's ways back from a stop: the stop

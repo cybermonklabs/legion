@@ -181,6 +181,9 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 			"its adoption of children recorded in other trees names no one issue (intake.IssueOf), so apply asks RunsAStep, the read TestTheRecordNamesTheAgentOfARunThatIsNotEnded holds, and this table drives no adoption"},
 		"POST /legion/v1/roots/close":    {none: "its root has started no phase: admitted and awaiting a person run no step (workflow's Walk.PlaceOf)"},
 		"POST /legion/v1/children/rerun": {none: "its child is out of the workflow, at phase done, which runs no step"},
+		"POST /legion/v1/reviews/assign": {none: "it applies no fact: it records the architect's review assignment in its own table (record.ReviewAssignment), which no workflow decision reads"},
+		"POST /legion/v1/reviews/submit": {none: "its fact, intake.PullRequestReview, names no one issue (intake.IssueOf), so apply asks RunsAStep, the read " +
+			"TestTheRecordNamesTheAgentOfARunThatIsNotEnded holds; a submitted review ends no step: the reviewer's completion ends it"},
 		"POST /legion/v1/intake/replay": {none: controller + "; a replay applies the stored message of a far side's event, " +
 			"which no agent's request made, through the intake's own handling (intake.GiveUps)"},
 		"POST /legion/v1/intake/discard": {none: controller + "; " + noFact},
@@ -188,9 +191,9 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 			seedIssueAt(t, r.h, "LEGION-208", phase.Testing)
 			tester := newLiveClaim(t, r.h, "LEGION-208", claim.RoleTester)
 			r.runs(t, "LEGION-208", testingPlace, tester.token)
-			written := tester.writeHandoff("test", 1)
+			written := tester.report("test", 1)
 			return []agentRequest{{tester.token, func() *httptest.ResponseRecorder {
-				return r.h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", HandoffID: written, HandoffVersion: 1})
+				return r.h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Report: written})
 			}}}
 		}},
 		"POST /legion/v1/phase/backward": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
@@ -399,8 +402,8 @@ func TestAFactNoAgentRequestedWaitsForNothing(t *testing.T) {
 	seedIssueAt(t, r.h, "LEGION-208", phase.Testing)
 	tester := newLiveClaim(t, r.h, "LEGION-208", claim.RoleTester)
 	r.runs(t, "LEGION-208", testingPlace, tester.token)
-	written := tester.writeHandoff("test", 1)
-	refused(t, r.h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "ran the suite", HandoffID: written, HandoffVersion: 1}),
+	written := tester.report("test", 1)
+	refused(t, r.h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "ran the suite", Report: written}),
 		http.StatusBadRequest, "TESTER_VERDICT_REQUIRED")
 	seedIssueAt(t, r.h, "LEGION-400", phase.Implementing)
 	other := newLiveClaim(t, r.h, "LEGION-400", claim.RoleArchitect)

@@ -513,9 +513,10 @@ func refusedLingering(issue record.Issue, request string) intake.Result {
 }
 
 // clearHandoff empties the handoff a role reported for its previous phase — its commit, the
-// Dispatch handoff record it named, its verdict and summary, and the review round's decision,
-// which ends with the round — keeping its claim, the record it last named (LastHandoff) and the
-// review rounds, when a transition starts it on a new phase. A role's recorded handoff is then
+// Dispatch handoff record the daemon wrote of its report, that report and the session it was
+// written for, its verdict and summary, and the review round's decision, which ends with the
+// round — keeping its claim and the review rounds, when a transition starts it on a new phase. A
+// role's recorded handoff is then
 // always its current phase's: the implementer's round-1 commit cannot advance round 2, a reviewer
 // starting round 2 or a tester starting a new round reads as not completed until it completes
 // again (record.PhaseRow.Completed), a merger sent back has no summary until its next one, and no
@@ -596,6 +597,8 @@ type phaseHandoff struct {
 	commit         string
 	dispatchRecord string
 	version        int
+	report         string
+	session        string
 	verdict        string
 	summary        string
 	decision       *record.ReviewDecision
@@ -605,14 +608,16 @@ type phaseHandoff struct {
 // handoffOf is the handoff row carries.
 func handoffOf(row record.PhaseRow) phaseHandoff {
 	return phaseHandoff{commit: row.HandoffCommit, dispatchRecord: row.HandoffRecord, version: row.HandoffVersion,
-		verdict: row.Verdict, summary: row.Summary, decision: row.Decision, completedAt: row.CompletedAt,
+		report: row.HandoffReport, session: row.HandoffSession, verdict: row.Verdict, summary: row.Summary, decision: row.Decision,
+		completedAt: row.CompletedAt,
 	}
 }
 
-// onto is row carrying h, with every other field of the row — its claim, the record it last
-// named, its rounds and their counts — left as it stands.
+// onto is row carrying h, with every other field of the row — its claim, its rounds and their
+// counts — left as it stands.
 func (h phaseHandoff) onto(row record.PhaseRow) record.PhaseRow {
 	row.HandoffCommit, row.HandoffRecord, row.HandoffVersion = h.commit, h.dispatchRecord, h.version
+	row.HandoffReport, row.HandoffSession = h.report, h.session
 	row.Verdict, row.Summary, row.Decision = h.verdict, h.summary, h.decision
 	row.CompletedAt = h.completedAt
 	return row
@@ -789,25 +794,8 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 	if marks.readmission == nil && begun.StepWaitFrom == phase.Admitted {
 		marks.readmission = s.issue.Readmitted()
 	}
-	if err := e.started(ctx, tx, s, role, sent, entry, marks); err != nil {
-		return err
-	}
-	if started, _ := ctx.Value(completionStartKey{}).(*completionStart); started != nil &&
-		started.issue == s.issue.Key && started.task == s.walk.Task && started.role == "" {
-		started.role = role
-	}
-	return nil
+	return e.started(ctx, tx, s, role, sent, entry, marks)
 }
-
-// completionStart records only the next worker of the task a handoff completes. A start reaches
-// it after queuing the worker's task, never on a wait or on the architect's separate revival.
-type completionStart struct {
-	issue string
-	task  string
-	role  claim.Role
-}
-
-type completionStartKey struct{}
 
 // waitForJoin queues the join of the needs of s's task, the task_branch row of the attempt its step
 // waits for (record.TaskBranch, Walk.JoinAttempt), and keeps begun, what the start that waits would
@@ -1379,6 +1367,10 @@ type startMarks struct {
 	reasserts bool
 	// afterSignOff belongs only to the first merge start caused by that sign-off.
 	afterSignOff bool
+	// owedEffect is the workflow core's id of the owe_task effect the start carries out
+	// (record.SuperviseRequest.OwedEffect), which the outbox names when it tells the core the task
+	// reached its claim; 0 for every start the core did not owe.
+	owedEffect int64
 }
 
 // started enqueues the start each of its six callers makes, each of which has held role to one
@@ -1520,7 +1512,7 @@ func startRequest(s TaskScope, role claim.Role, worker claim.Token, task string,
 		Generation: issue.GenerationOf("start", role), Phase: s.workPhase(), Entry: entry, ResendEntry: marks.resend,
 		ResumeTask: marks.resumeTask, RoundNamed: marks.roundNamed && NamesTheRound(role), RuleResume: marks.ruleResume,
 		FreshSession: marks.freshSession, AfterSignOff: marks.afterSignOff && role == claim.RoleMerger, Agent: stepAgent(s),
-		Readmission: marks.readmission}
+		Readmission: marks.readmission, OwedEffect: marks.owedEffect}
 }
 
 // movement says whether a start of a phase worker is news of its issue, which startOrOwe marks
@@ -1772,10 +1764,9 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 // phase, which the caller reads of the move it made — a transition's move (phase.MovesBack), the
 // return out of awaiting_children (ReturnFromChildren), which asks for the phase's work to be done
 // again now that the children's work is in, so a completion from before the wait is refused at
-// the same head, and the restart of a stopped task at its first step (startAtFirstStep). Its one
-// reader is the entry fence (intake.EntryFence), which the completion route judges and the
-// workflow's handoff judges again under the fact's lock: it takes a completion of an earlier entry
-// at the head the record holds and refuses it whatever head it names when the entry standing now
+// the same head, and the restart of a stopped task at its first step (startAtFirstStep). The
+// workflow core reads it when it takes a completion: it takes a completion of an earlier entry at
+// the head the record holds and refuses it whatever head it names when the entry standing now
 // was raised by a move back, since such an entry asks for the phase's work to be done again
 // (record.RunEntry.MovedBack). It is written here rather than counted anywhere: Pass rises on
 // every move back and a phase is never re-entered without one, so no count tells it.
@@ -1823,7 +1814,7 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 // reset), and where they raised none above it,
 // the highest its phases rows hold, which a release before this one raised there
 // (record.PhaseRowsEntry). So the numbering stays one count for each issue and role, which deployed
-// clients compare (a claim's given and served entries, a review's footer, a start's payload). A
+// clients compare (a claim's given and served entries, a submitted review's record, a start's payload). A
 // raise whose task stands at no step a start runs — its task held, its step waiting for its agent,
 // a phase no step runs, a record key that is no issue key — would leave the entry on no run, so it
 // is refused, naming why, and writes nothing.
@@ -1940,16 +1931,14 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 }
 
 // stepRunRow is the row an entry of role raises on issue, among rows, w being the walk of issue's
-// run and now the role's row now on w's task (record.TaskRowNow): the row every read of role where w's task
-// stands reads (roleRowIn), as it was found. The row the role's step there wrote in its earlier
-// runs (record.RowOfTheStep) takes the record the role named last from now, since a return to an
-// earlier step of the role comes after the role named a record at a later one, and the next
-// completion must name one written anew (HANDOFF_NOT_NEW). The role's row of no step
+// run and now the role's row now on w's task (record.TaskRowNow): the row every read of role where
+// w's task stands reads (roleRowIn), as it was found: the row the role's step there wrote in its
+// earlier runs (record.RowOfTheStep) as it stands. The role's row of no step
 // (record.RowOfNoStep), which stands for the step's row until the step's own row stands, is moved
 // to the step (record.Store.MovePhaseToStep), so the role keeps one row. For a step's first run
 // (record.NoRowOfTheStep) it is now with no handoff (phaseHandoff), stamped with the step, so the
-// new row carries the record the role named last and the counts of its rounds, and the row of the
-// role's other step keeps its report. A reviewer's previous head belongs to its task alone.
+// new row carries the counts of the role's rounds, and the row of the role's other step keeps its
+// report. A reviewer's previous head belongs to its task alone.
 func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow, entries []record.Run,
 	now record.PhaseRow, role claim.Role, token claim.Token,
 ) (record.PhaseRow, error) {
@@ -1967,8 +1956,6 @@ func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, s TaskScope, rows []
 	}
 	row, place, found := roleRowIn(rows, w, role)
 	switch found {
-	case record.RowOfTheStep:
-		row.LastHandoff = now.LastHandoff
 	case record.RowOfNoStep:
 		row.StepTask, row.StepPlace = w.Task, place
 		if err := e.store.MovePhaseToStep(ctx, tx, issue.Key, role, w.Task, place); err != nil {
@@ -1997,12 +1984,35 @@ func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, s TaskScope, rows []
 			}
 			row.Reviews[token] = own
 		}
-		// The scalar may be the only surviving legacy data; entry text uses explicit history.
-		if own.Head != "" || len(row.Reviews) != 0 {
+		switch {
+		case own.Head != "" || len(row.Reviews) != 0:
 			row.ReviewedHead = own.Head
+		case otherAgentLeft(entries, issue, row, token):
+			// A retained head no history credits stays with the agent whose run left it, as legacy
+			// data the entry text never names; an entry of another agent does not inherit it.
+			row.ReviewedHead = ""
 		}
 	}
 	return row, nil
+}
+
+// otherAgentLeft says whether the agent that left row's reviewed head is known and is not token:
+// the claim of the newest run among entries of row's role at row's step of its task in issue's
+// generation, else the claim the row names. A head no run and no claim names stays as it is.
+func otherAgentLeft(entries []record.Run, issue record.Issue, row record.PhaseRow, token claim.Token) bool {
+	var last record.Run
+	for _, run := range entries {
+		if run.Ref.Issue() == issue.Key && run.Ref.Generation() == issue.Generation && run.Role == row.Role &&
+			run.Ref.Task().String() == row.StepTask && run.Ref.Kind() == record.PlaceStep && run.Ref.Position() == row.StepPlace &&
+			run.Entry.Entry > last.Entry.Entry {
+			last = run
+		}
+	}
+	owner := last.Claim
+	if owner == "" {
+		owner = row.Claim
+	}
+	return owner != "" && owner != token
 }
 
 // EnterArchitect raises the phase entry a root's architect is handed on root, writes task as the
@@ -2058,15 +2068,13 @@ const (
 // retro or the merge reads of it, pullRequestNotes, then the pull requests the issue links that
 // the task works, Standing.links), and the text of its task's block, which the owner of the issue
 // wrote, last of all (Standing.owners).
-// The handoff a phase ended with is a Dispatch handoff record on the issue. The line names it by
-// its phase word and the version the daemon accepted, with the command that reads that version,
-// because `Handoff commit:` and the verdict are that version's. It also names the command that
-// reads the phase's newest version, because a writer may record a correction after the daemon
-// accepted its record, and a reader given only the pinned command would never read it
-// (dispatch://INFRA-2980); where a commit is named too, the line says that head stands whatever a
-// later version names. A commit is named, as `Handoff commit:`, whenever the completion reported
-// one: the head the planner's, the implementer's, the tester's or the reviewer's record names, and
-// the commit retro and the merger stand on.
+// The handoff a phase ended with is the Dispatch handoff record the daemon wrote of the report its
+// completion carried. The line names it by its phase word, the version Dispatch gave it (the
+// attempt) with the command that reads that version, and its author, the role and the session the
+// record was written for, and then carries the report itself, verbatim, so the next worker reads
+// it in its task. A commit is named, as `Handoff commit:`, whenever the completion reported one:
+// the head the planner's, the implementer's, the tester's or the reviewer's report names, and the
+// commit retro and the merger stand on.
 // A verdict of one of Legion's roles is always the tester's, since the daemon accepts one from no
 // other of them on a phase completion (api/handoff.go, VERDICT_ROLE_FORBIDDEN; the implementer's
 // check report is no phase completion and starts nobody), so the line names the tester: the
@@ -2118,13 +2126,11 @@ func startReport(issue record.Issue, handoff record.PhaseRow) string {
 	var text string
 	if handoff.HandoffRecord != "" {
 		word := handoffWord(handoff.Role)
-		text += fmt.Sprintf(" %[4]s: %[1]s version %[2]d (dispatch handoff-read --issue %[3]s --phase %[1]s --version %[2]d); the newest version of that record: dispatch handoff-read --issue %[3]s --phase %[1]s. A version above %[2]d is a correction its writer recorded after the daemon accepted version %[2]d, so read it too.", word, handoff.HandoffVersion, issue.Key, handoffLabel)
+		text += fmt.Sprintf(" %[4]s: %[1]s version %[2]d (dispatch handoff-read --issue %[3]s --phase %[1]s --version %[2]d), written for the %[5]s's session %[6]s. Its report: %[7]s",
+			word, handoff.HandoffVersion, issue.Key, handoffLabel, handoff.Role, handoff.HandoffSession, handoff.HandoffReport)
 	}
 	if handoff.HandoffCommit != "" {
 		text += " Handoff commit: " + handoff.HandoffCommit + "."
-		if handoff.HandoffRecord != "" {
-			text += " Where a later version names another head, the head this task names is still " + handoff.HandoffCommit + "."
-		}
 	}
 	switch {
 	case handoff.Verdict == "":

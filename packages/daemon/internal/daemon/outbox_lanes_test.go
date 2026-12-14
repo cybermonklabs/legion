@@ -209,7 +209,7 @@ func (d *postingDispatch) ProjectEvent(_ context.Context, project string, id int
 func (d *postingDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
-func (d *postingDispatch) Handoff(context.Context, string) (dispatch.Handoff, error) {
+func (d *postingDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	return dispatch.Handoff{}, nil
 }
 func (d *postingDispatch) WebhookAppInstalled(context.Context, string) (bool, error) {
@@ -311,7 +311,7 @@ func (d *laneBoard) ProjectEvent(_ context.Context, project string, id int64) (j
 func (d *laneBoard) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
-func (d *laneBoard) Handoff(context.Context, string) (dispatch.Handoff, error) {
+func (d *laneBoard) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	return dispatch.Handoff{}, nil
 }
 func (d *laneBoard) WebhookAppInstalled(context.Context, string) (bool, error) { return true, nil }

@@ -197,7 +197,7 @@ func newLayoutCaptureRun(t *testing.T) *layoutCaptureRun {
 		if _, ok := r.model.take(w, req); !ok {
 			return
 		}
-		streamAnthropicBlocks(w, stepModelsClaudeModel, "end_turn", anthropicText("WAITING on the capture driver's next task."))
+		streamAnthropicBlocks(w, stepModelsClaudeModel, "end_turn", anthropicText("Standing by for the capture driver's next task."))
 	}))
 	r.tools.natsURL = r.tools.startNATS()
 	r.tools.startListener()
@@ -394,10 +394,9 @@ func (r *layoutCaptureRun) advanceToChecker(implementer claim.Token) claim.Token
 	if err := json.Unmarshal(body, &granted); err != nil {
 		r.t.Fatalf("decode the implementer's completion grant: %v", err)
 	}
-	handoff := r.board.handoff(held.Issue, "implement", held.Session)
 	status, _ = r.d.request(http.MethodPost, "/legion/v1/handoff/complete", api.HandoffCompleteRequest{
 		GrantID: granted.GrantID, Summary: "The capture task is ready for its configured checker.", Commit: repositoriesGitHubHead,
-		HandoffID: handoff, HandoffVersion: 1,
+		Report: handoffReport(held.Issue, held.Session, "implement"),
 	}, false)
 	if status != http.StatusOK {
 		r.t.Fatalf("advance %s from implementer to checker: status %d", held.Issue, status)
@@ -421,7 +420,7 @@ func (r *layoutCaptureRun) advanceToChecker(implementer claim.Token) claim.Token
 	})
 	r.writeJSON(filepath.Join(r.dir, "progression-"+held.Issue+".json"), map[string]any{
 		"at": time.Now().UTC(), "issue": held.Issue, "implementer": implementer, "session": held.Session,
-		"launchGeneration": held.Generation, "handoffID": handoff, "handoffVersion": 1, "commit": repositoriesGitHubHead,
+		"launchGeneration": held.Generation, "commit": repositoriesGitHubHead,
 		"completionStatus": status, "phaseAfter": phase.Step, "checker": checker,
 	})
 	r.suspend(implementer)
@@ -548,7 +547,7 @@ func (r *layoutCaptureRun) capture(name string, token claim.Token, image string,
 		r.keepCheckerStep(dir, held)
 	}
 	capture.DeliveredAt = time.Now().UTC()
-	r.requireAccepted(token, "deliver", api.DeliverRequest{Task: capture.TaskMarker + ": end your turn with WAITING on the capture driver."})
+	r.requireAccepted(token, "deliver", api.DeliverRequest{Task: capture.TaskMarker + ": end your turn with one line saying you wait on the capture driver."})
 	held = testwait.Until(r.t, name+": model task marker and a fresh completed turn", func() (api.OperatorClaim, bool) {
 		c := r.d.claim(token)
 		r.requireNotFailed(c)

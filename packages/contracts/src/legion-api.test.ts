@@ -9,6 +9,7 @@ import {
   daemonApiRecords,
   entryFixtures,
 } from "./daemon-api-records";
+import { DISPATCH_HANDOFF_BODY_MAX } from "./dispatch-tools";
 import { EnvelopeSchema } from "./envelope";
 import * as legionApi from "./legion-api";
 import {
@@ -78,6 +79,9 @@ import {
   LegionRegisterResponse,
   LegionReleaseRecordsRequest,
   LegionReleaseRecordsResponse,
+  LegionReviewAssignRequest,
+  LegionReviewSubmitRequest,
+  LegionReviewSubmitResponse,
   LegionRootCloseRequest,
   LegionSessionActivity,
   LegionSignOffRequest,
@@ -103,7 +107,7 @@ test("a look's report names its check and carries no step's record or commit", (
     wakeAt: "2026-10-19T09:00:00Z",
   };
   expect(LegionHandoffCompleteRequest.parse(report)).toEqual(report);
-  for (const fields of [{ commit: "c0ffee" }, { handoffId: "handoff" }, { handoffVersion: 1 }]) {
+  for (const fields of [{ commit: "c0ffee" }, { report: '{"head":"c0ffee"}' }]) {
     expect(LegionHandoffCompleteRequest.safeParse({ ...report, ...fields }).success).toBeFalse();
   }
 });
@@ -128,6 +132,95 @@ test("a look's report gives its look id, and only a report naming its check give
   expect(refused.error?.issues.map((issue) => issue.message)).toEqual([
     "lookId is carried only by a report naming checkOpenedAt",
   ]);
+});
+
+// The one-call completion: a step's completion carries its handoff report as the text of one JSON
+// object of at most DISPATCH_HANDOFF_BODY_MAX bytes, which the daemon writes as the handoff record
+// itself, and names no record of its own (HANDOFF_REPORT_INVALID; the record fields are gone).
+test("a completion carries its handoff report as the text of one JSON object within the cap, and names no record", () => {
+  const head = "a".repeat(40);
+  const completion = {
+    grantId: "grant",
+    summary: "Done.",
+    verdict: "",
+    commit: head,
+    report: JSON.stringify({ head, note: "The next role reads this." }),
+  };
+  expect(LegionHandoffCompleteRequest.parse(completion)).toEqual(completion);
+  for (const fields of [{ handoffId: "6f1d2c3b" }, { handoffVersion: 2 }]) {
+    expect(
+      LegionHandoffCompleteRequest.safeParse({ ...completion, ...fields }).success
+    ).toBeFalse();
+  }
+  for (const report of ["", "[1]", '"text"', "null", "{not json", "{} {}"]) {
+    expect(LegionHandoffCompleteRequest.safeParse({ ...completion, report }).success).toBeFalse();
+  }
+  // The cap counts UTF-8 bytes, so a filler of two-byte characters reaches it exactly, and one
+  // more byte passes it, which a count of characters would not see.
+  const filler = "é".repeat((DISPATCH_HANDOFF_BODY_MAX - '{"a":""}'.length) / 2);
+  expect(
+    LegionHandoffCompleteRequest.safeParse({ ...completion, report: `{"a":"${filler}"}` }).success
+  ).toBeTrue();
+  expect(
+    LegionHandoffCompleteRequest.safeParse({ ...completion, report: `{"a":"${filler}x"}` }).success
+  ).toBeFalse();
+});
+
+// The review footer goes: the reviewer submits its review through the daemon's route, which
+// posts it as the review App and records whose it is and the head it read.
+test("a review submission names its event, a body for every event but approve, its inline comments and the pull request it is of", () => {
+  const approve = { grantId: "grant", event: "approve", body: "" } as const;
+  expect(LegionReviewSubmitRequest.parse(approve)).toEqual(approve);
+  const changes = {
+    grantId: "grant",
+    event: "request_changes" as const,
+    body: "The test misses the empty case.",
+    comments: [
+      { path: "src/a.ts", line: 3, side: "RIGHT" as const, body: "This branch never runs." },
+      { path: "src/b.ts", line: 1, body: "Name the case." },
+    ],
+    pullRequest: { repo: "acme/widgets", number: 1247 },
+  };
+  expect(LegionReviewSubmitRequest.parse(changes)).toEqual(changes);
+  const refused = [
+    { ...approve, event: "dismiss" },
+    { ...changes, body: " \t\n" },
+    { ...changes, event: "comment", body: "" },
+    { ...changes, comments: [{ path: "src/a.ts", line: 0, body: "x" }] },
+    { ...changes, comments: [{ path: "src/a.ts", line: 3, side: "MIDDLE", body: "x" }] },
+    { ...changes, comments: [{ line: 3, body: "x" }] },
+    { ...changes, comments: [{ path: "src/a.ts", line: 3, body: "x", position: 4 }] },
+    { ...changes, pullRequest: { repo: "acme/widgets" } },
+    { ...changes, pullRequest: { repo: "acme/widgets", number: 0 } },
+    { ...approve, footer: "<!-- legion: {} -->" },
+  ];
+  for (const body of refused) {
+    expect(LegionReviewSubmitRequest.safeParse(body).success, JSON.stringify(body)).toBeFalse();
+  }
+  const answer = { reviewId: 3021984, head: "b".repeat(40) };
+  expect(LegionReviewSubmitResponse.parse(answer)).toEqual(answer);
+});
+
+// The issue's record shows each review submitted through that route, newest first, with whose it
+// is and the head it read: what an architect reads in place of a footer.
+test("an issue's record keeps the reviews submitted through the daemon", () => {
+  const record = fixture("issue-record.json") as Record<string, unknown>;
+  const submittedReviews = [
+    {
+      repo: "acme/widgets",
+      number: 1247,
+      reviewId: 3021984,
+      event: "approve",
+      head: "b".repeat(40),
+      claim: "legion-legion-legion-208-reviewer",
+      session: "",
+      entry: 0,
+      submittedAt: "2026-12-14T03:00:00Z",
+    },
+  ];
+  expect(LegionIssueRecordResponse.parse({ ...record, submittedReviews })).toMatchObject({
+    submittedReviews,
+  });
 });
 
 const fixtureDir = path.join(import.meta.dir, "..", "fixtures", "daemon-api");
@@ -281,6 +374,8 @@ const schemas: Record<string, z.ZodType> = {
   "operator-claims-page.json": LegionOperatorClaimsResponse,
   "grant.json": LegionGrantResponse,
   "handoff-complete.json": LegionHandoffCompleteResponse,
+  // The review-submission entry's answer: GitHub's id of the review and the head it was posted at.
+  "review-submit.json": LegionReviewSubmitResponse,
   "issue-status.json": LegionEmptyResponse,
   "fresh-session.json": LegionFreshSessionResponse,
   "compact.json": LegionCompactResponse,
@@ -298,6 +393,7 @@ const schemas: Record<string, z.ZodType> = {
   "signoff.json": LegionEmptyResponse,
   "root-close.json": LegionEmptyResponse,
   "child-rerun.json": LegionEmptyResponse,
+  "review-assign.json": LegionEmptyResponse,
   // The owner's plan (contract 219): what register_plan took, and stop_task's empty answer.
   "plan-register.json": LegionPlanRegisterResponse,
   "task-stop.json": LegionEmptyResponse,
@@ -1948,29 +2044,6 @@ test("wakeAt refuses a time with no seconds, as the daemon's decode does", () =>
   }
 });
 
-// A file-backed phase's completion names the Dispatch handoff record the worker wrote: the
-// planner, tester and reviewer report it alone, the implementer with the commit it pushed. A record
-// is named by a non-empty id and a positive version.
-test("a phase completion names its handoff record", () => {
-  const planner = {
-    grantId: "grant-208",
-    summary: "Planned.",
-    verdict: "",
-    handoffId: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b",
-    handoffVersion: 1,
-  };
-  expect(LegionHandoffCompleteRequest.safeParse(planner).success).toBeTrue();
-  expect(
-    LegionHandoffCompleteRequest.safeParse({ ...planner, commit: "abc123" }).success
-  ).toBeTrue();
-  expect(LegionHandoffCompleteRequest.safeParse({ ...planner, handoffId: "" }).success).toBeFalse();
-  for (const handoffVersion of [0, -1, 1.5]) {
-    expect(
-      LegionHandoffCompleteRequest.safeParse({ ...planner, handoffVersion }).success
-    ).toBeFalse();
-  }
-});
-
 // The completion that ends the retro rates the plan the issue ran: `planRating`, a whole number from
 // 1 to 5, and `planReason`, why, in one to 2,000 characters counted as the daemon counts them
 // (Unicode code points) and not all blank, the two together. A completion that carries neither
@@ -2614,9 +2687,13 @@ test("every request the plugin sends parses and names its required fields", () =
         summary: "completed",
         verdict: "",
         commit: "abc123",
-        handoffId: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b",
-        handoffVersion: 2,
+        report: '{"head":"abc123"}',
       },
+    ],
+    [
+      "review submit",
+      LegionReviewSubmitRequest,
+      { grantId: "grant-208", event: "approve", body: "" },
     ],
     [
       "issue status",
@@ -2724,6 +2801,17 @@ test("every request the plugin sends parses and names its required fields", () =
     ],
     ["child", LegionChildRequest, { grantId: "grant-208", issue: "LEGION-209" }],
     [
+      "review assignment",
+      LegionReviewAssignRequest,
+      {
+        grantId: "grant-208",
+        issue: "LEGION-209",
+        repo: "acme/widgets",
+        pullRequest: 42,
+        head: "51de000000000000000000000000000000000042",
+      },
+    ],
+    [
       "register plan",
       LegionPlanRegisterRequest,
       {
@@ -2824,6 +2912,30 @@ test("an escalation rejects empty required fields and a request id that is no UU
     LegionEscalateRequest.safeParse({ ...request, requestId: "escalation-1" }).success
   ).toBeFalse();
   expect(LegionEscalateRequest.safeParse({ ...request, issue: "LEGION-208" }).success).toBeFalse();
+});
+
+// The review-assignment entry: an architect assigns its tree's reviewer one pull request of the
+// issue's repository at a full head. A head that is no full commit ID, no pull request, an empty
+// field and a field the route does not read are each refused.
+test("a review assignment refuses an empty field, a head that is no full commit ID and no pull request", () => {
+  const request = {
+    grantId: "grant-208",
+    issue: "LEGION-209",
+    repo: "acme/widgets",
+    pullRequest: 42,
+    head: "51de000000000000000000000000000000000042",
+  };
+  expect(LegionReviewAssignRequest.safeParse(request).success).toBeTrue();
+  for (const field of ["grantId", "issue", "repo", "head"] as const) {
+    expect(LegionReviewAssignRequest.safeParse({ ...request, [field]: "" }).success).toBeFalse();
+  }
+  for (const head of ["51de0000", "51DE000000000000000000000000000000000042"]) {
+    expect(LegionReviewAssignRequest.safeParse({ ...request, head }).success).toBeFalse();
+  }
+  for (const pullRequest of [0, -1, 4.2]) {
+    expect(LegionReviewAssignRequest.safeParse({ ...request, pullRequest }).success).toBeFalse();
+  }
+  expect(LegionReviewAssignRequest.safeParse({ ...request, reason: "why" }).success).toBeFalse();
 });
 
 // The defect routes (the defect-calls entry): a report names the issue, the defect's text and

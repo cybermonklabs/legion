@@ -142,7 +142,7 @@ const (
 	OutboxKindPullRequestBranchRead OutboxKind = "pull_request_branch_read"
 	// OutboxKindCapPrompt is a kept prompt to one agent of a task (CapPrompt): the review round
 	// cap's prompt, or an attestation message to a task's agent (workflow's tellInputHead,
-	// clarifyAttestationFailure and deliverLateAttestationReport), which the outbox publishes with
+	// clarifyAttestationFailure, and the workflow core's late_review), which the outbox publishes with
 	// keep, as it publishes a hook prompt.
 	OutboxKindCapPrompt OutboxKind = "cap_prompt"
 )
@@ -1605,6 +1605,13 @@ type SuperviseRequest struct {
 	// architect start, a production check look, a pod wake, a cancelled idle release's resume,
 	// and a start queued only for design news.
 	Entry int64 `json:"entry,omitempty"`
+	// OwedEffect is the id of the workflow core's owe_task effect whose task this start delivers
+	// (internal/corerun/workflowcore): the daemon applies that task's delivery to the core under its
+	// id once the outbox hands the task to its claim, and the core closes the task's wait. 0 for a
+	// start the core owes no task of. A release before this field refuses a row that carries it
+	// (DisallowUnknownFields), so the way back of store migration 20261214120540_core_runner takes
+	// the key off every supervise row.
+	OwedEffect int64 `json:"owedEffect,omitempty"`
 	// News marks a start queued for news of the approved design alone: the reconcile of a tree's
 	// news (the daemon's design_changes executor) queues it as a row of its own (Store.Enqueue),
 	// never through workflow.StartOrOwe, which would take the issue's owed phase start out in its
@@ -3391,7 +3398,7 @@ func OwedMergeForward(pr PullRequest, issue Issue, runs []Run, at phase.Phase) (
 // silence repair or admission's owed-entry send starts (workflow's heldWorker, holdStartedWorker);
 // the owed route (api's owedBy), which tells a held role that it owes no completion; the idle
 // release's reminder hold and the backstop of a released or pause-stopped worker, through the idle
-// view (FillIdleClaims, PhaseOwed); and the completion fence of a merge forward (workflow's
+// view (FillIdleClaims, PhaseOwed); and the completion fence of a merge forward (the workflow core's
 // mergedForwardRefusal), which tells a held role that completes to wait for the landed message
 // rather than to complete at the head pr stands at.
 func MergeForwardHolds(pr *PullRequest, issue Issue, runs []Run, at phase.Phase, role claim.Role) bool {
@@ -3553,11 +3560,11 @@ func mergeForwardReason(why ConflictWhy, base string, checks []string) string {
 // (workflow's startReport), and that the repository's own required checks and reviews still
 // apply, which the task does not say.
 //
-// The stored review row (MergeForwardReview) names both heads and
-// the phase, tells the reviewer to read the merge the same way and to approve the new head by its
-// SHA, with its review's Legion footer naming that head, or to request changes, with no handoff and
-// no completion, and then to tell what it decided, on their role topics, to the architect and to
-// the worker of the phase the issue stands in (tells).
+// The stored review row (MergeForwardReview) names both heads and the phase, tells the reviewer to
+// read the merge the same way and to approve the new head, or to request changes, with
+// submit_review, which the daemon posts at the head its record holds, with no handoff and no
+// completion, and then to tell what it decided, on their role topics, to the architect and to the
+// worker of the phase the issue stands in (tells).
 //
 // The withdrawal names the head, the base and the phase the issue stands in, and tells the agent
 // of the task's implementation step that the merge forward it was asked for is no longer its work
@@ -3629,7 +3636,7 @@ func (p MergeForwardMessage) Message(issue string, pr PullRequest) string {
 		}
 		return fmt.Sprintf("%s: the merge of %s forward landed on %s, and the issue stands in %s. The old head is %s, and the new head is %s."+
 			" Read what the merge changed since the old head: %s"+
-			" Then approve the new head %s by its SHA, with the Legion footer of your review naming that head, or request changes."+
+			" Then approve the new head %s, or request changes, with submit_review, which the daemon posts at the head its record holds."+
 			" Write no handoff and make no completion for this review. Then tell %s.",
 			issue, p.Base, pull, p.Phase, p.Head, p.Landed, p.readMerge(), p.Landed, tell)
 	}

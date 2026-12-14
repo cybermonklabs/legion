@@ -34,7 +34,8 @@ A declaration replaces the previous declaration on that run.
 An old news report or timer cannot cancel the replacement.
 The plugin retains failed news reports for its next turn or relaunch.
 While a news report is pending, ordinary reminders are active again.
-WAITING-line waits and the worker's own background-work quiet handling still operate.
+No words of a reply make a wait: a worker that waits without declaring one is reminded at the ordinary interval.
+A turn that ends with background work of the worker's own still running gets that reminder too, and the work's result wakes the session sooner.
 
 ## The daemon will not start
 
@@ -1538,7 +1539,7 @@ The daemon finds such a worker by itself and writes one `worker-silent` notice t
 The project's controller reads the same issue in the `silent` list of its periodic tick.
 
 The rule is this: the claim's process is up and between turns, it holds no task, and its agent's last recorded step is older than `worker_silence_minutes`.
-That bound is 30 minutes by default, and the configuration refuses a value under 16 minutes when it loads.
+That bound is 30 minutes by default, and the configuration refuses a value under 6 minutes when it loads.
 
 An issue the daemon records as waiting on another issue — one that gave its admission slot back for a Dispatch blocker that is not `done`, or for an open child its first phase waits for — is judged against `WaitSilenceBound`, 24 hours, in place of `worker_silence_minutes`.
 While that record stands, the daemon writes no start row for its worker, since the start would wait for the slot and hold the pod meanwhile.
@@ -1584,7 +1585,7 @@ So the daemon tells the step again, with one more `owner-step`, while the run of
 - at each boot, after the boot's fact, for an acceptance a release before left with no owner at work: a run it started under the architect above, or an owner it left failed. The daemon runs that repair at every boot, where it releases pods and where it does not (tmux, or `idle_minutes: 0`), and tries it again until it lands; a later boot finds nothing more to repair. Where the daemon releases pods, the first wake tick after the boot also arms the backstop of an owner that a release before released with none.
 
 So a notice that reached no turn, or that the listener refused, opens a silence of its own, and the next pass after that silence tells the step once more.
-An architect whose last report says it waits until a later moment — a `WAITING` answer that armed its reminder — is told nothing before that moment; a backstop that fires earlier is armed again for it.
+No report of an architect names a later reminder, so the periodic pass tells the step once the silence bound passes, unless the architect's last report names background work of its own still running.
 Each telling again writes one line to the daemon's log, `workflow: the owner of an acceptance that no turn heard is told it again`, with the issue, the run and the path that told it.
 
 An architect of a child that fails at the child's acceptance is started again at once, each time, and the architect above is told with a `worker-died`.
@@ -2164,22 +2165,19 @@ These arrive as messages on the Dispatch issue:
   changes; a plain comment leaves the issue in `needs_review`, and the architect asks the reviewer
   for the decision. Only the review App or an account with write access to the repository decides a
   round, so an approval or request for changes from anyone else leaves it undecided too. A review
-  from the review App decides a round only when it comes from the reviewer's own session: the
-  daemon reads the review's Legion footer
-  (`<!-- legion: {"session":"…","phase":"review","head":"…","entry":"…"} -->`) and requires the
-  session it names to match the session recorded on the reviewer's claim. That footer also names
-  the head the
-  review read, and a review the review App submitted decides the round only when that head is the
-  pull request's current head, compared exactly, whether the daemon heard of the review from its
-  webhook or read it from GitHub's list. GitHub rewrites a review's `commit_id` to the current
-  head, so its record of a review can name a head the review never saw, and no clock tells a force
-  push that puts an earlier head back from the arrival of that head the first time; the footer is
-  the review's own word for the code it read. A review-App review whose footer names another head,
-  or none, is set aside and decides nothing, logged at warn as `workflow: a review decides nothing:
-  footer names <sha>, not the head <sha>` or `… footer names no head`, with `footer_head` and
-  `head`; the reason is kept on the reviewer's row and named in the stuck notice the architect
-  gets, and the remedy is the reviewer submitting again at the head it read, which it takes from
-  `gh pr view <n> --json headRefOid`. A person's review decides by its webhook on the `commit_id`
+  from the review App decides a round only when it is the reviewer's own: the reviewer submits it
+  with the `legion` tool's `submit_review`, and the daemon posts it and records, in the same
+  request, the review's id beside the reviewer's claim, the claim's session, the head its record
+  held for that pull request and the claim's entry (`read_record` lists these as
+  `submittedReviews`). A review the review App submitted decides the round only when that recorded
+  head is the pull request's current head, compared exactly, whether the daemon heard of the review
+  from its webhook or read it from GitHub's list. GitHub rewrites a review's `commit_id` to the
+  current head, so its record of a review can name a head the review never saw, and no clock tells
+  a force push that puts an earlier head back from the arrival of that head the first time; the
+  daemon's own record is the word for the code the review read. A review-App review that no such
+  record names, such as one another session of the review App posted (the controller's, an
+  architect's), is nobody's and decides nothing; the remedy is the reviewer's own review through
+  `submit_review`. A person's review decides by its webhook on the `commit_id`
   that event carried; read from GitHub's list, where that id has moved, it decides nothing, logged
   as `workflow: a review decides nothing: a person's review read from the list`. A person's
   approval leaves the issue in `needs_review` until the reviewer completes its round, since an
@@ -2187,28 +2185,10 @@ These arrive as messages on the Dispatch issue:
   round instead, and the reviewer's completion at the approved head with no review of its own ends
   the round on the person's approval. A completion at another head, or at none, leaves the round
   stuck, and the stuck notice names both heads: the reviewer has not read the approved code, and
-  its review of the head ends the round. A review-App
-  review with no footer at all, whose footer is not valid JSON (an unquoted placeholder left in
-  it, say), or whose
-  footer names another session (the controller's, an architect's), is set aside and decides
-  nothing, logged at warn as `workflow: a review decides nothing: the review App submitted it from
-  a session that is not the reviewer's`, with `footer_session`, `reviewer_session` and
-  `body_truncated`. The reviewer's session is the one the claims record holds for the claim the
-  daemon starts the reviewer under, in its first round as in every later one: recorded when the
-  reviewer's agent registers, it stays on the claim through later rounds, releases and relaunches.
-  While that claim records no session, or has no row - from the creation of the reviewer's claim
-  until its agent registers, and again after its session is forgotten until the next one
-  registers - a review-App review decides nothing and moves no commit, whoever submitted it,
-  logged at warn as `workflow: a review of the review App waits: the reviewer's claim records
-  no session, so the next read of the pull request's reviews judges it again`. That read, which
-  the daemon makes when a role of the issue hands off and when it starts, judges the review again
-  by the session recorded then.
-  Envoy caps review bodies at 2048 runes, so the daemon restores a truncated review-App body from
-  GitHub before reading its footer; a review it cannot restore (no review id) stays set aside with
-  `body_truncated=true`. The remedy for this stall: the reviewer re-submits its review with the
-  footer naming its own session. The daemon reads the author's permission from GitHub before it
-  applies the review: an account GitHub answers `404` for, or a `403` that is not its rate limit,
-  has no write access, and stands so for five minutes; write access is read again for every review.
+  its review of the head ends the round. The daemon reads the author's permission from GitHub
+  before it applies the review: an account GitHub answers `404` for, or a `403` that is not its
+  rate limit, has no write access, and stands so for five minutes; write access is read again
+  for every review.
   Any other failed read is retried, a rate limit once the wait GitHub names has passed, and while
   that wait stands the daemon reads nothing from GitHub. The daemon logs each review that decides
   nothing for permission reasons as `workflow: a review decides nothing: its author is neither the
@@ -2227,21 +2207,16 @@ These arrive as messages on the Dispatch issue:
   reports that head one the issue may advance on.
 - **A later review round reads the whole change, or from an older commit.** The reviewer's task of
   a later round names `Last reviewed commit: <sha>`, and the reviewer reads the difference from that
-  commit to the head. A review moves that commit only when it is the reviewer's own (its Legion
-  footer names the session the reviewer's claim records), the reviewer's phase row holds the task of
-  an entry, and the footer's `entry` is the entry on that row. Each task the reviewer gets in its
-  round ends with that entry, `Review entry: <n>.`, the task of a wake that brought its pod back
-  included, and the reviewer writes the number of the newest such sentence of its session into the
-  footer in quotes, `"entry":"<n>"`. The daemon reads a positive whole number written as a JSON
-  number (`"entry":7`) or as a string of digits (`"entry":"7"`); any other value, such as an
-  unfilled `"<entry>"`, an empty string, zero or `null`, reads as no entry and costs nothing else,
-  since the footer's session and head are still read. A review whose footer names no entry, or
-  another one, such as a review of a round before a new generation or a carried hand-over's
-  promotion entered the reviewer again, decides its round as any other and leaves the commit where
-  it stands; so does a person's review. The next round then reads from an older commit, or the
-  whole change where none stands, and a new generation clears the commit, so its first round reads
-  the whole change. The footer of the reviewer's newest deciding review on GitHub shows which case
-  holds.
+  commit to the head. A review moves that commit only when it is the reviewer's own (the daemon
+  recorded it from the reviewer's `submit_review` under the reviewer's claim), the reviewer's phase
+  row holds the task of an entry, and the entry the daemon recorded with the review, the claim's
+  entry when it was submitted, is the entry on that row. A review recorded at another entry, such
+  as a review of a round before a new generation or a carried hand-over's promotion entered the
+  reviewer again, decides its round as any other and leaves the commit where it stands; so does a
+  person's review. The next round then reads from an older commit, or the whole change where none
+  stands, and a new generation clears the commit, so its first round reads the whole change. The
+  `submittedReviews` that `read_record` lists show the entry and head of each review of the
+  reviewer's.
 - **The merger merges nothing.** It merges nothing while the head conflicts with its base, which
   GitHub can neither merge nor start pull-request CI for: the merger merges the base forward itself
   while the issue stays in `merging`, and it merges the new head once the checks the repository
@@ -2270,16 +2245,12 @@ These arrive as messages on the Dispatch issue:
     This route does not accept `handoff_complete` without a pull request.
 
   With the open pull request at another head, the completion is refused too, and nothing
-  is recorded: `the open pull request #<n> on <owner>/<repo> legion/<KEY> is at head <head>, not
-  at this completion's commit <commit>; nothing was recorded. If <head> holds <commit>, stand on
-  it (…), write the handoff record with head set to <head>, and complete again. If <commit> is
-  newer, GitHub did not move the pull request onto your push: carry it with an empty commit of
-  your own (…), push it, write the handoff record with head set to that new @-, and complete
-  there.` The `legion` tool holds an implementing round's record `head` to `@-`, which
+  is recorded; the refusal names that head and the completion's commit, and the way on for each of
+  the two cases below. The `legion` tool holds an implementing round's report `head` to `@-`, which
   `legion/<KEY>@origin` carries, so the completion's commit is on the branch already. When the
   pull request's head holds it, a newer commit is on the branch: the implementer stands on it
-  (`jj git fetch`, then `jj new legion/<KEY>@origin`) and completes there with a handoff record
-  that names it. When the completion's commit is newer, GitHub did not move the pull request onto
+  (`jj git fetch`, then `jj new legion/<KEY>@origin`) and completes there with a report whose
+  `head` names it. When the completion's commit is newer, GitHub did not move the pull request onto
   the push: the implementer carries it with an empty commit
   (`jj new --no-edit --insert-after @- -m '<KEY>: carry the pull request to the pushed commit'`),
   pushes it and completes at that new `@-`. When the record holds the issue's pull request closed
@@ -2311,10 +2282,10 @@ These arrive as messages on the Dispatch issue:
   the claim, the refusal says the turn began before it reached the session. It then tells the
   worker what to do in the same words the `legion` tool's description gives for the code
   (`packages/contracts/fixtures/daemon-api/stale-entry.json` holds the two equal): end the turn
-  without completing; the task of the entry the phase is on is owed to the claim and the daemon
-  sends it by itself, which it does on every admission pass and on a sweep each minute; and that
-  task is work of its own, done at the head it names and completed with a handoff of its own,
-  never the refused completion's record, commit or verdict. A testing entry after such a move is
+  without completing; the daemon has queued the task of the entry the phase is on to the claim,
+  in the same request as the refusal, and that task comes as the worker's next prompt; and that
+  task is work of its own, done at the head it names and completed with a report of its own,
+  never the refused completion's report, commit or verdict. A testing entry after such a move is
   for the head the fix pushed, and the verdict on the head before it answers for nothing there.
   A completion at the head the record holds is taken rather than refused, where the phase ends
   with a handoff record this role writes and no move back raised the entry it is behind: the
@@ -2324,8 +2295,8 @@ These arrive as messages on the Dispatch issue:
   that composes the entry's task; that refusal tells the worker to end the turn and tell the
   architect. Either refusal comes only while the role works the phase the issue stands in. A
   completion of another entry than the role's phases row names, from a role that no longer
-  works the issue's phase — a taken completion sent again once it has moved the issue on, or one
-  naming a newer record — is answered `HANDOFF_NOT_CURRENT_PHASE` instead, in the words the
+  works the issue's phase — a taken completion sent again once it has moved the issue on —
+  is answered `HANDOFF_NOT_CURRENT_PHASE` instead, in the words the
   workflow answers that code with, `the <role> does not run phase <phase> of <KEY>; this
   completion changed nothing`, and nothing is recorded: the task of that role's entry was
   queued for the phase the issue has left, so the daemon drops it unsent and owes the claim
@@ -2891,7 +2862,7 @@ reports, so a pull request that opens, reopens or is pushed at another head afte
 leaves the issue waiting, and so does one recorded at another head when the completion was
 applied without GitHub's answer. The reason gives the way on for the two heads it names: where the
 pull request's head holds the completion's commit, the implementer stands on that head
-(`jj git fetch`, then `jj new legion/<KEY>@origin`) and completes there with a handoff record that
+(`jj git fetch`, then `jj new legion/<KEY>@origin`) and completes there with a report whose `head`
 names it; where the completion's commit is newer, GitHub did not move the pull request onto the
 push, and the implementer carries it with an empty commit of its own, pushes it and completes at
 that new commit. The daemon then moves the issue on. This notice comes each time the pull request

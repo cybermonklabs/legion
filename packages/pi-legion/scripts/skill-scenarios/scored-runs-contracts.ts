@@ -663,10 +663,11 @@ export const PlanCheckAnswer = PlanAnswer.refine(
 // The daemon stand-in's files.
 
 /** A line of the stand-in's log. Each optional field is copied from the request's body when the
- * body holds it, whatever the route answered, so a refused request is logged too. `body` is what
- * the line keeps of the request's body: the whole parsed body of an owner's route (a sign-off, a
- * move back, a task stop, a release, a gate's or a plan's registration), and the whole `activity`
- * of an activity report (`backgroundWork` and `phase`, with its `nextReminderAt`). */
+ * body holds it, whatever the route answered, so a refused request is logged too; `report` is a
+ * completion's handoff report, the text the real daemon writes as the handoff record. `body` is
+ * what the line keeps of the request's body: the whole parsed body of an owner's route (a
+ * sign-off, a move back, a task stop, a release, a gate's or a plan's registration), and the whole
+ * `activity` of an activity report (`backgroundWork` and `phase`, with its `nextReminderAt`). */
 export const StandinLogLine = z.strictObject({
   at: instant,
   path: absolutePath,
@@ -674,8 +675,7 @@ export const StandinLogLine = z.strictObject({
   grantId: z.string().optional(),
   sessionId: z.string().optional(),
   mintedGrantId: z.string().optional(),
-  handoffId: z.string().optional(),
-  handoffVersion: z.number().optional(),
+  report: z.string().optional(),
   body: jsonObject.optional(),
 });
 export type StandinLogLine = z.infer<typeof StandinLogLine>;

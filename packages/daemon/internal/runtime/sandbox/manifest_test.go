@@ -1620,7 +1620,6 @@ func TestTheWorkerContainersEnvCarriesTheStallLimits(t *testing.T) {
 		"LEGION_STALL_REMINDER_MS":     "45000",
 		"LEGION_STALL_RESUME_MS":       "15000",
 		"LEGION_STALL_STEP_MS":         "120000",
-		"LEGION_STALL_WAITING_MS":      "900000",
 	}
 	for kind, spec := range map[string]runtime.SpawnSpec{"a phase worker": workerSpec(t), "the controller": controllerSpec(t)} {
 		t.Run(kind, func(t *testing.T) {

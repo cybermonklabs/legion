@@ -32,6 +32,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	legionclock "github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/core"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
@@ -70,6 +74,9 @@ type workflowRuntime struct {
 	admission *admit.Admission
 	handlers  []intake.Handler
 	dispatch  dispatch.Client
+	// runner is the workflow core's runner (workflowcore.Runner), which decides what a phase
+	// worker's completion advances and is told each delivery of a task it owed.
+	runner *corerun.Runner[coreworkflow.State, coreworkflow.Event, coreworkflow.Effect]
 	// alerts is the route shared by the outbox and watched-workflow intake. Alerts go to this
 	// route, never to the controller; without a topic they are logged as undelivered.
 	alerts *alertline.Route
@@ -385,17 +392,6 @@ type workflowRuntime struct {
 	permissions   map[permissionKey]time.Time
 	permissionTTL time.Duration
 	limitedUntil  time.Time
-	// refusedReviews is every review, by GitHub's review id, whose author a read of a pull
-	// request's reviews found the workflow does not let decide (reviewToApply), so this process
-	// judges each such review once, as a webhook's review is judged once when it is delivered: an
-	// account given write access later never turns a review the read refused into a decision. It is
-	// held in memory only, so a restart's first read judges again with the permission GitHub gives
-	// then.
-	//
-	// readMemoMu guards it: the per-issue read (readIssuePullRequest) judges reviews on a
-	// goroutine of its own (reviewRefused).
-	readMemoMu     sync.Mutex
-	refusedReviews map[int64]bool
 	// failed carries the first supervision terminal fact that could not be applied. serve stops
 	// the daemon with it: the claim's terminal state is durable, so the next boot's replay applies
 	// the fact the failed callback lost.
@@ -713,11 +709,11 @@ func (s *startWaits) register(begin, until time.Time) (time.Time, time.Duration)
 // token_command, which may wait on a person's approval of a grant.
 //
 // It returns the review App's login, which the engine reads every push and review against
-// (workflow's byReviewApp): a review by that login decides a round only when its Legion footer
-// names the session the reviewer's claim records (byReviewer) and the pull request's current head
-// (RefusesRound), a push by it is recorded as the review App's, and the daemon reads such a
-// review's whole body and never asks GitHub for its author's write access (reviewBody,
-// reviewerCanWrite). Two Apps keep a review from coming from the account that wrote the change
+// (workflow's byReviewApp): a review by that login decides a round only when the daemon's record
+// of submitting it names the reviewer's claim (byReviewer, record.SubmittedReview) and the pull
+// request's current head (RefusesRound), a push by it is recorded as the review App's, and the
+// daemon never asks GitHub for such a review's author's write access (reviewerCanWrite). Two Apps
+// keep a review from coming from the account that wrote the change
 // (config.GitHubApps), so one login for both roles is refused, unless the file sets
 // github_apps.one_app_for_both_roles (oneAppForBothRoles). That is a test deployment's setting,
 // for the Claude Code test deployment in a Legion pod whose secrets broker serves no review App:
@@ -987,6 +983,9 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	w.issueLocks = &issuelock.Locks{}
 	engineCfg.IssueLocks = w.issueLocks
 	w.engine = workflow.New(w.records, engineCfg, log)
+	adapter := workflowcore.New(w.records, w.engine)
+	w.runner = workflowcore.Runner(w.pool, adapter).WithClock(w.engine)
+	w.engine.UseCoreEvents(workflowcore.NewEvents(w.pool, w.runner, adapter))
 	w.admission = workflowAdmission(w.records, w.engine, cfg, clock, log)
 	// The tick's slots reading counts a holder `stopped` for a claim nothing will wake, judged as
 	// `legion state` judges it (workflow.Stranded), and a released claim is judged by the wakes
@@ -1826,7 +1825,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		WatchedWorkflows: cfg.Projects[cfg.Project].WatchedWorkflows, Alerts: w.alerts,
 		WatchedRunReplaced: w.watchedRunReplaced, AckWait: cfg.WorkerRPCTimeout,
 		NakDelay: time.Second, Logger: w.log,
-		ReviewPermission: w.reviewerCanWrite, ReviewBody: w.reviewBody,
+		ReviewPermission:  w.reviewerCanWrite,
 		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
 		WakeOutbox: w.wakeOutbox,
 		RankWatch:  w.admission.RankWatch,
@@ -2947,6 +2946,7 @@ func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, tr
 	runner := newOutbox(w.pool, w.records, w.dispatch, publisher, sup, trees, w.tokens, w.handlers,
 		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, w.acts, controllerLaunched, w.log)
 	runner.putProjectController, runner.controllerP0 = w.putProjectController, w.controllerP0
+	runner.owedDelivered = w.owedTaskDelivered
 	return runner
 }
 
@@ -3241,6 +3241,9 @@ func retryUntilApplied(ctx context.Context, log *slog.Logger, first, most time.D
 func (w *workflowRuntime) booted(ctx context.Context, bootID int64) error {
 	fact := intake.DaemonBooted{Boot: bootID, Links: w.readLinksAtBoot(ctx)}
 	source, eventID := w.bootFact(bootID)
+	if err := w.restartCore(ctx, eventID); err != nil {
+		return fmt.Errorf("restart the workflow core of %s: %w", w.dispatchProject, err)
+	}
 	if _, err := intake.ApplyFact(ctx, w.pool, source, eventID, fact, w.handlers...); err != nil {
 		return fmt.Errorf("apply the boot of %s: %w", w.dispatchProject, err)
 	}
@@ -3260,6 +3263,44 @@ func (w *workflowRuntime) booted(ctx context.Context, bootID int64) error {
 // fact the engine's merges wait for from recordBoot on.
 func (w *workflowRuntime) bootFact(bootID int64) (source, eventID string) {
 	return "daemon", fmt.Sprintf("boot:%s:%d", w.dispatchProject, bootID)
+}
+
+// applyCore applies e to the workflow core's state of issue under key, under the fact lock every
+// writer of the workflow's tables takes: the core's apply settles the engine's fact.
+func (w *workflowRuntime) applyCore(ctx context.Context, issue, key string, e coreworkflow.Event) error {
+	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := intake.SerializeFacts(ctx, tx); err != nil {
+			return err
+		}
+		_, err := w.runner.Apply(ctx, issue, key, e)
+		return err
+	})
+}
+
+// owedTaskDelivered tells the workflow core that the task its effect id owed reached its claim
+// (the outbox's start), which ends the core's wait for it.
+func (w *workflowRuntime) owedTaskDelivered(ctx context.Context, issue string, id core.EffectID) error {
+	return w.applyCore(ctx, issue, workflowcore.DeliveredKey(id), coreworkflow.NewDelivered(0, id))
+}
+
+// restartCore tells the workflow core's state of each issue of this project the runner holds that
+// the runner started again, under key, the boot's: the runner's tables are shared by every project
+// on the database. The restart changes no state, so an issue whose apply fails is logged and holds
+// up neither the other issues nor the boot.
+func (w *workflowRuntime) restartCore(ctx context.Context, key string) error {
+	subjects, err := w.runner.Subjects(ctx)
+	if err != nil {
+		return err
+	}
+	for _, issue := range subjects {
+		if !claim.KeyOfProject(w.dispatchProject, issue) {
+			continue
+		}
+		if err := w.applyCore(ctx, issue, key, coreworkflow.NewRestart(0)); err != nil {
+			w.log.Error("apply the workflow core's restart to an issue", "issue", issue, "error", err)
+		}
+	}
+	return nil
 }
 
 // repairOwnersAcceptances applies the repair of the acceptances a release before this one left

@@ -387,7 +387,7 @@ func cutoverBootsTwice(t *testing.T) {
 
 	// G's merger ends its task without a merge: GitHub has not merged the pull request yet. Its
 	// completion records a READY head on its phase row again, which the repair had cleared.
-	applyFact(t, rig.pool, "api", "handoff:"+rig.g.key+":cutover", intake.HandoffComplete{Issue: rig.g.key, Role: claim.RoleMerger,
+	applyCompletion(t, rig.pool, "handoff:"+rig.g.key+":cutover", intake.HandoffComplete{Issue: rig.g.key, Role: claim.RoleMerger,
 		Claim: rig.g.merger, Generation: 1, Commit: rig.g.head, Summary: "The pull request waits in the merge queue."}, startedAgainEngine(rig.cfg))
 	rig.releaseAgain(t, rig.g)
 	rig.matchesTheSelection(t, rig.g)

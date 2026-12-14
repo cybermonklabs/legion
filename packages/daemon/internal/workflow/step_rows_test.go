@@ -37,8 +37,8 @@ func rolesRows(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) ma
 }
 
 // A role's row of no step, the row a new generation cleared, is the row its first step's entry
-// stands on (record.Store.MovePhaseToStep): the role keeps one row, which carries the record it last
-// named across the generation, and no row of no step stands beside the step's. The entry is raised
+// stands on (record.Store.MovePhaseToStep): the role keeps one row, which carries its review
+// rounds across the generation, and no row of no step stands beside the step's. The entry is raised
 // on the run of that step, one above the entry the role's run of the generation before raised,
 // which the clear keeps (record.Store.ClearGeneration).
 func TestARowOfNoStepBecomesTheRowOfTheRolesStep(t *testing.T) {
@@ -46,15 +46,15 @@ func TestARowOfNoStepBecomesTheRowOfTheRolesStep(t *testing.T) {
 	pool := migratedPool(t)
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
-	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, LastHandoff: "implement-of-the-generation-before"})
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Rounds: 2})
 	seedDefaultPlan(t, pool, root.Key, root.Generation-1)
 	seedRunAt(t, pool, root.Key, root.Generation-1, record.StepPlace{Task: defaultTask, Kind: record.PlaceStep, Place: 2},
 		wakeTokenOf(t, root.Key, claim.RoleImplementer), record.RunEntry{Entry: 4}, stepClock, false)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	rows := rolesRows(t, pool, root.Key, claim.RoleImplementer)
-	if row, ok := rows[rowStep{"a", 1}]; len(rows) != 1 || !ok || row.LastHandoff != "implement-of-the-generation-before" {
-		t.Fatalf("the implementer's rows = %+v, want one, at step 1 of task a, keeping the record it last named", rows)
+	if row, ok := rows[rowStep{"a", 1}]; len(rows) != 1 || !ok || row.Rounds != 2 {
+		t.Fatalf("the implementer's rows = %+v, want one, at step 1 of task a, keeping its rounds", rows)
 	}
 	if raised := entryOf(t, pool, root.Key, claim.RoleImplementer); runStep(raised) != (rowStep{"a", 1}) || raised.Entry.Entry != 5 {
 		t.Fatalf("the implementer's entry stands on the run %+v, want the run of step 1 of task a, raised to entry 5", raised)

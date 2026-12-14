@@ -688,6 +688,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			Part: entry.Part.String(), Kind: entry.Kind.String(),
 			PartPlace: entry.PartPlace,
 			HoldsSlot: &holds,
+			WaitingOn: entry.WaitingOn,
 		}
 		if facts.RankCurrent {
 			view.WaitingLine.PartLength = parts[standsIn]

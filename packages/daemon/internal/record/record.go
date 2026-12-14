@@ -390,7 +390,7 @@ type Issue struct {
 	ChildrenWait *ChildrenWait
 	// ChildrenWaitedAt is when the parent last moved into awaiting_children, nil for a parent that
 	// never did. It outlives the phase, which the late-completion guard needs: it refuses a
-	// completion of a phase whose entry was raised before this moment (workflow's leftItsPhase).
+	// completion of a phase whose entry was raised before this moment (the workflow core's leftItsPhase).
 	ChildrenWaitedAt *time.Time
 	// MembersOwed says that a re-admission started this root's generation and its tree has not yet
 	// run in it, so the members that re-admission left mid-phase, and the members reopened at done,
@@ -985,7 +985,7 @@ func TaskStanding(at phase.Phase, state TaskState, reason HoldReason, originUnkn
 //     close waits (OwnState verifying). Line adds the retro and the merge only to the line of the
 //     task that merges (plan.Line), so this case reads that task alone. Verifying is the wait of
 //     that task's merge for its close (workflow's enterVerifying and derivedStanding). Its readers
-//     read that task's standing: the merger's completion owed in verifying (workflow's
+//     read that task's standing: the merger's completion owed in verifying (the workflow core's
 //     leftItsPhase, api's handoffPosition) and a pull request opened from its branch after the
 //     merge (workflow's pullRequestOpened).
 //
@@ -1195,7 +1195,7 @@ type ChildrenWait struct {
 // leave (endTaskWithLeave) and a next change's start and end (StartNextChange, endChange) clear
 // it, owner and all. A wait written where i holds none is a move into it, so it begins there:
 // ChildrenWaitedAt takes the wait's moment (ChildrenWait.Since) and outlives the wait (the
-// workflow's leftItsPhase); beside this, only the store's read writes that mark, the one its row
+// workflow core's leftItsPhase); beside this, only the store's read writes that mark, the one its row
 // holds, after the wait. A wait written where i holds one, and a clear, leave ChildrenWaitedAt as
 // it stands. It reads no phase of i.
 func (i *Issue) SetChildrenWait(wait *ChildrenWait) {
@@ -1770,12 +1770,16 @@ type PhaseRow struct {
 	// the record of the work stands: a completion at a commit an earlier pass already reported has
 	// to be a fact of its own.
 	Pass int
-	// HandoffRecord and HandoffVersion are the Dispatch handoff record the role's completion of its
-	// current phase named, for a phase with a handoff (phase.Handoff), and that record's version
-	// among its phase's records: the next worker reads that version with `dispatch handoff-read
-	// --version <n>`, as its task's Handoff line says. Empty and zero for a phase that writes none.
+	// HandoffRecord and HandoffVersion are the Dispatch handoff record the daemon wrote for the
+	// role's completion of its current phase, for a phase with a handoff (phase.Handoff), and that
+	// record's version among its phase's records. HandoffReport is that record's body, the report
+	// the completion carried, and HandoffSession the session the record was written for, the
+	// completing claim's: the next worker's task carries all four (workflow's startReport). Empty
+	// and zero for a phase that writes none.
 	HandoffRecord  string
 	HandoffVersion int
+	HandoffReport  string
+	HandoffSession string
 	// Rounds is how many review rounds the issue has had while this role held it, counted on the
 	// implementer's row alone (workflow's recordRound). A review that requested changes ends one,
 	// and so does the fail of a step of the type review whose agent is not the owner. Nothing else
@@ -1809,30 +1813,23 @@ type PhaseRow struct {
 	// Summary is what the role reported with its completion, which the architect is told when the
 	// phase ends.
 	Summary string
-	// LastHandoff is the handoff record the role last named for a file-backed phase (a commit, on a
-	// row a daemon before the records last wrote, which no record id equals). Unlike HandoffRecord
-	// it survives the next phase's start, so a completion naming it again is known to carry no
-	// handoff written since.
-	LastHandoff string
 	// Decision is the review round's decision, on the reviewer's row: the newest review the
-	// reviewer's own review-App session (told from any other review-App session's by its Legion
-	// footer) or an account with write access to the repository submitted for the round that carried
-	// one (workflow's DecidesRound), kept until the round ends, since the reviewer's completion can
-	// come after the review it posted. Nil until a review decides.
+	// reviewer submitted through the daemon (told from any other review-App review by the daemon's
+	// record of it, SubmittedReview) or an account with write access to the repository submitted
+	// for the round that carried one (workflow's DecidesRound), kept until the round ends, since
+	// the reviewer's completion can come after the review it posted. Nil until a review decides.
 	Decision *ReviewDecision
 	// ReviewedHead is the commit the daemon last recorded as read by the reviewer's own deciding
-	// review of the entry that stood: the head named in the Legion footer of a review that
-	// approved or requested changes, submitted as the review App from the session the claims
-	// record holds for the claim the daemon starts the reviewer under (workflow's review,
-	// byReviewer and reviewersClaim), in the first round as in every later one. Only the
-	// reviewer's row holds it, beside the row of a role of the deployment or of the plan whose
-	// step is of the type review: a deployment role's row holds the commit its step's newest run
-	// read, and a plan role's row holds its agent's newest review whose commit is spelled as a
-	// head (workflow's recordStepReview). A person's review does not move it, since the reviewer
-	// did not read that commit; neither does another review-App session's review or a review that
-	// decides nothing, and while the reviewer's claim records no session no review-App review decides
-	// the round or moves it (workflow's RefusedWhileNoSession). On a plan run it is the entering
-	// agent's newest head on this task, not another agent's head or a head from another task
+	// review of the entry that stood: the head the daemon posted a review that approved or
+	// requested changes at, submitted for the claim the daemon starts the reviewer under
+	// (SubmittedReview; workflow's review, byReviewer and reviewersClaim), in the first round as in
+	// every later one. Only the reviewer's row holds it, beside the row of a role of the deployment
+	// or of the plan whose step is of the type review: a deployment role's row holds the commit its
+	// step's newest run read, and a plan role's row holds its agent's newest review whose commit is
+	// spelled as a head (the workflow core's reviewedHead). A person's review does not move it, since
+	// the reviewer did not read that commit; neither does a review-App review the daemon did not
+	// submit for the reviewer's claim, or a review that decides nothing. On a plan run it is the
+	// entering agent's newest head on this task, not another agent's head or a head from another task
 	// (enter, stepRunRow): Reviews keeps every agent's record even when another agent enters and
 	// reviews at this same place, and entry resolution copies forward the agent's own record
 	// without changing the entry at which it reviewed. Unlike Decision it outlives its round:
@@ -1840,11 +1837,12 @@ type PhaseRow struct {
 	// it), so the task of the same agent's next round names it (workflow's namingTheReviewRound).
 	// Another agent can read it only as another agent's review (AnotherAgentsReview).
 	// Only a review of the entry that stands moves it: the reviewer's run holds the task of an
-	// entry (RunEntry.Task), and the review's footer names that entry (RunEntry.Entry,
-	// intake.PullRequestReview.LegionEntry). No time is compared. A review that names no entry,
-	// or another one, decides its round and leaves the commit where it stands, so the next round
-	// reads from an older commit or the whole change. A new generation clears it and Reviews
-	// (Store.ClearGeneration), and empties the entry's task on the runs until the next start.
+	// entry (RunEntry.Task), and the claim submitted the review while it served that entry
+	// (RunEntry.Entry, SubmittedReview.Entry). No time is compared. A review submitted while the
+	// claim served no entry, or another one, decides its round and leaves the commit where it
+	// stands, so the next round reads from an older commit or the whole change. A new generation
+	// clears it and Reviews (Store.ClearGeneration), and empties the entry's task on the runs until
+	// the next start.
 	// Thus the first review of a re-admitted root, rerun child or adopted member reads the whole
 	// change, and an old entry's review moves nothing, however late it is applied.
 	// A carried hand-over keeps its rows, commits and history. Empty until such a review, and on
@@ -2352,7 +2350,7 @@ type PullRequest struct {
 	// conflict or a transition at the head it names sends nothing (an ask made at the task's
 	// implementation step (MergeForward.Own) covers that step only); the merge_forward row's
 	// executor in internal/daemon, which finishes undelivered once the record's ask no longer names
-	// the row's head; Engine.handoff, which refuses a completion at MergeForward.Head once the
+	// the row's head; the workflow core's report (mergedForwardRefusal), which refuses a completion at MergeForward.Head once the
 	// record's head has moved off it, or at the head of any merge forward of Earlier the record's
 	// head is not (HANDOFF_HEAD_MERGED_FORWARD); and the merger's start task, which names the landed
 	// head as the head to merge as MergedHeadApproval says.
@@ -3027,7 +3025,7 @@ type ProductionCheck struct {
 	LookIDLook     int
 	LookIDOpenedAt time.Time
 	// OpenedGeneration is the issue's generation when workflow.openCheck opened the check. It is
-	// the fallback where Generation is 0: workflow's checkGeneration reads Generation first and
+	// the fallback where Generation is 0: CheckGeneration reads Generation first and
 	// this field only for a check with none, so after a hand-over that carried the run it still
 	// names the run the check opened in. It is zero for a check an older binary opened or wrote,
 	// until RepairOpenChecks gives an open check one; a closed check of that binary keeps zero.
@@ -4086,6 +4084,10 @@ type Store interface {
 	// ClearChangeGeneration), and a link written anew, or moved to another issue, carries none
 	// (ReplacePullRequestLinks).
 	MarkPullRequestLinkClearedRead(ctx context.Context, tx pgx.Tx, repo string, number int) error
+	// PutReviewAssignment records assigned as its issue's assignment, replacing the one it held
+	// (ReviewAssignment), and ReviewAssignmentOf reads issue's, nil where it holds none.
+	PutReviewAssignment(ctx context.Context, tx pgx.Tx, assigned ReviewAssignment) error
+	ReviewAssignmentOf(ctx context.Context, tx pgx.Tx, issue string) (*ReviewAssignment, error)
 	// SetStackedCheckWait records on issue's pull request on branch, the table's key, the next base
 	// branch its close waits for, and the merge time that branch must follow, so the pull request of
 	// each other task of the issue is left as it was: the wait is the merged row's alone, which
@@ -4362,14 +4364,19 @@ type Store interface {
 	ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) error
 	// ClaimSession is the session claims records for token and the agent whose session it is
 	// (claims.session_agent, supervise.Claim.SessionAgent, "" where the claim records none), "", ""
-	// and no error when the token holds no row. The workflow reads the session for the claim of the
-	// worker on the reviewer's step (workflow's reviewersClaim), in the reviewer's first round as in
-	// every later one, to tell the reviewer's own review from another review-App session's by the
-	// Legion footer each carries (PullRequestReview.LegionSession). The session is recorded there
-	// when the reviewer's agent registers; the claim the outbox makes holds none until then. A
-	// step's entry reads both: where the session is another agent's than the step's, the record it
-	// writes names no session (workflow's baselineTold).
+	// and no error when the token holds no row. A step's entry reads both: where the session is
+	// another agent's than the step's, the record it writes names no session (workflow's
+	// baselineTold).
 	ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Token) (string, plan.AgentID, error)
+	// StartSubmittedReview, PutSubmittedReview, SubmittedReviewOf and SubmittedReviewsOf are the
+	// reviews the daemon submits for a role as the review App (SubmittedReview, submitted_reviews):
+	// the route records a submission before it asks GitHub and answers a retry from that row, the
+	// workflow writes GitHub's review id on it in the transaction that judges the review, and reads
+	// a review-App review's row to say whose it is.
+	StartSubmittedReview(ctx context.Context, tx pgx.Tx, submitted SubmittedReview) (SubmittedReview, error)
+	PutSubmittedReview(ctx context.Context, tx pgx.Tx, submitted SubmittedReview) error
+	SubmittedReviewOf(ctx context.Context, tx pgx.Tx, repo string, id int64) (*SubmittedReview, error)
+	SubmittedReviewsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]SubmittedReview, error)
 	// IssueClaims is every stored claim of issue in project (the claims' project token), in any
 	// state, with its stored role, ordered by token: what a walk over every claim of an issue
 	// reads (workflow's claimTargets), so each row it writes names one stored claim.

@@ -583,11 +583,14 @@ The ancestor's own acceptance, and its root's close, wait until each root that r
 
 ## Handoffs on the Dispatch issue
 
-Each phase of Legion's planner, implementer, tester and reviewer ends by writing a **handoff**, a
+Each phase of Legion's planner, implementer, tester and reviewer ends with a **handoff**, a
 small JSON record on its Dispatch issue, kept under the phase's word: `plan`, `implement`, `test`
-and `review`. The worker writes it with
-`dispatch handoff-write` under its own session, and every write adds a version; the next phase's
-task names the version the daemon accepted, which it reads with
+and `review`. The worker sends it as the `report` of the one call that completes its phase, the
+`legion` tool's `handoff_complete`, and the daemon writes the record on the issue itself, under
+the session the worker's claim registered; each record it writes adds a version. The task of
+the step that the completion starts carries the report: the phase's word, the record's version,
+its author (the role and the session it was written under), the head (`Handoff commit`) and the
+body as the worker sent it; a reader reads the record again with
 `dispatch handoff-read --version <n>`. A handoff is the copy that survives: when a worker
 comes back after a restart, or a memory disagrees with a record, the record wins. The issue's
 Conversation in Dispatch lists every version, and opens each to its fields. The merger writes
@@ -599,13 +602,17 @@ step after it, or of the step its fail sends the work back to, names
 A handoff's body is `head`, the commit the phase ended at, and, where the role has one, a `note`
 of at most 1,000 characters that tells the next role how to run the issue's checks in the worker
 pod or an order of work it must keep. The tester's body also keeps `implementerProof`, `failures`
-and `failed`. A worker writes its handoff once, when it completes its phase. What other records
+and `failed`. A worker sends its handoff once, when it completes its phase. What other records
 hold stays out of it: the diff, the pull request body, each check's result, the GitHub review,
 and `plan.md` with its plan checks and its departures from the spec.
 
-A completion that ends a phase with a handoff names its record, and the daemon reads that record back from Dispatch before
-it moves the issue: it refuses a record another session wrote, one of another issue, phase or
-version, and the record the role named for its previous phase. No handoff is a commit, so the
+A completion that ends a phase with a handoff carries its report, one JSON object of at most
+262,144 bytes. The daemon refuses one with no report (`HANDOFF_REPORT_REQUIRED`), one whose
+report is not one JSON object or is larger (`HANDOFF_REPORT_INVALID`), and a report on any other
+completion (`HANDOFF_REPORT_UNEXPECTED`). The same completion sent again after a lost reply writes
+no second record and moves nothing a second time; sent again with another report, it is refused
+(`HANDOFF_RETRY_CHANGED`). When Dispatch does not take the record, the completion is refused
+(`DISPATCH_WRITE_FAILED`), and the worker sends it again as it was. No handoff is a commit, so the
 issue branch carries only work, every push gets its own CI, and the merge brings no handoff onto
 the default branch. Retro commits nothing, so nothing of retro's sits above the head the issue's
 last step passed — the head the reviewer approved, where its plan has a review step — and nothing
@@ -616,8 +623,12 @@ says so in its own rulesets, and GitHub holds the merge to them.
 
 Legion uses GitHub's own review mechanisms rather than labels:
 
-- The **reviewer** submits a GitHub review: an approval of the head by its commit, or changes
-  requested, on each open pull request of the issue. A plain comment decides nothing, and the
+- The **reviewer** submits a GitHub review through the `legion` tool's `submit_review`: an approval,
+  or changes requested, with its inline findings, on each open pull request of the issue. The
+  daemon posts it as the review App at the head its record holds for that pull request, and in the
+  same request records the review's id beside the reviewer's claim, the claim's session, that head
+  and the round's entry; the issue's record lists those reviews as `submittedReviews`, and then the
+  reviewer completes with its handoff. A plain comment decides nothing, and the
   architect is told the round is stuck. The
   daemon hears of a review from GitHub's webhook, and it also reads the pull request's reviews
   with the implement App at its own start and after every handoff of the issue, so a review whose
@@ -626,11 +637,12 @@ Legion uses GitHub's own review mechanisms rather than labels:
   the daemon already applied, by webhook or by read, decides nothing again. A review submitted while
   no round is open (the work is being implemented or tested) decides no later round when the daemon
   reads it before the next round opens. One it first hears of after that round opened can still
-  decide it, as a webhook delivered late can. The reviewer names the head it read in its review's
-  Legion footer, and its review decides the round only when that head is the pull request's current
-  head: GitHub rewrites a review's `commit_id` to the current head, so the footer is the review's
-  own word for the code it read, and a person's review, which carries no footer, decides by its
-  webhook alone. A person's approval ends the round only once the reviewer has completed its round:
+  decide it, as a webhook delivered late can. A review the review App submitted is the reviewer's
+  only where the daemon's record names it, and it decides the round only when the head that record
+  holds is the pull request's current head: GitHub rewrites a review's `commit_id` to the current
+  head, so the record is the word for the code the review read. A review-App review that no record
+  names is nobody's and decides nothing, and a person's review decides by its webhook alone. A
+  person's approval ends the round only once the reviewer has completed its round:
   an agent can approve on a person's account, so until the completion a review the reviewer
   submits decides the round instead. An approval counts for the head it names and no
   other, since any push may change code, and a push on its way from that head leaves the approval
@@ -720,7 +732,7 @@ Legion uses GitHub's own review mechanisms rather than labels:
   One completion behind its entry goes on all the same: a verdict on the head the record holds,
   of a phase that ends with the role's own handoff record. The phase was entered again at that
   head, so the work the new entry's task asks for is the work that completion reports; taking it
-  moves the issue on, so the same completion sent again, or one naming a newer record, is
+  moves the issue on, so the same completion sent again is
   answered `HANDOFF_NOT_CURRENT_PHASE`. A completion at another commit is refused; so is one that
   names no commit, and so is any while the record holds no pull request for the issue. A
   completion is refused whatever head it names when the entry the phase stands on was raised by a
@@ -912,8 +924,8 @@ state can stay unknown for many minutes, and the daemon's two conflict reads fin
 each read of its watch that gives `UNMERGEABLE`, the merger decides the cause itself, in its own
 turn, in this order. For a head that conflicts with the tip of the base, which the merger fetches
 alone with an explicit refspec and tests with `git merge-tree`, it reports the retained entry, the
-base commit and every conflicting file to its architect and ends with a `WAITING` line about that
-queue entry. It makes no push, dequeue, enqueue or backward move. A required check
+base commit and every conflicting file to its architect and declares a wait on that queue entry
+(`declare_wait`). It makes no push, dequeue, enqueue or backward move. A required check
 other than `merge-window` that failed on the entry's own merge group, as a check run or as a commit
 status of that commit: the merger takes nothing out, reads the log of the job that decided each
 such check and acts by the cause, as above. A failure of the change itself sends the issue back,

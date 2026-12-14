@@ -169,6 +169,7 @@ const controlSeamFiles = [
   "task",
   "contract",
   "seed",
+  "line-role",
   "verifying",
   "promoted",
   "fact",

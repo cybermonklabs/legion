@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -49,11 +50,11 @@ type createHandoffInput struct {
 }
 
 // createHandoff records one phase handoff: POST /api/v1/issues/{key}/handoffs/{phase}. Only a
-// bearer naming its session writes one, since the Legion daemon accepts a handoff only from the
-// session that holds the phase's claim. The version is the next of the issue's phase, taken under
-// the issue's owner lock, and handoff.recorded is appended in the same transaction. A handoff gets
-// no write advice and no reference edges, and its event notifies no one (events.Broker.Notify
-// wakes on a person's writes only).
+// bearer naming a session writes one (handoffWriter): an agent's own session, or the session of a
+// step the issue's Legion daemon writes the report of. The version is the next of the issue's
+// phase, taken under the issue's owner lock, and handoff.recorded is appended in the same
+// transaction. A handoff gets no write advice and no reference edges, and its event notifies no one
+// (events.Broker.Notify wakes on a person's writes only).
 func (s *server) createHandoff(w http.ResponseWriter, r *http.Request) {
 	actor, human, err := s.optionalActor(r)
 	if err != nil {
@@ -83,7 +84,7 @@ func (s *server) createHandoff(w http.ResponseWriter, r *http.Request) {
 // /api/v1/issues/{key}/handoffs/{phase} and POST /api/v2/issues/{key}/handoffs. It answers 201 the
 // handoff without its body, or the refusal.
 func (s *server) recordHandoffInput(w http.ResponseWriter, r *http.Request, actor model.Actor, phase string, input createHandoffInput) {
-	actor, err := bearerSessionActor(r, actor, input.Actor)
+	actor, err := s.handoffWriter(r, actor, input.Actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -115,6 +116,20 @@ func (s *server) recordHandoffInput(w http.ResponseWriter, r *http.Request, acto
 		return
 	}
 	WriteJSON(w, http.StatusCreated, handoff)
+}
+
+// handoffWriter is the session a handoff is recorded under: the bearer caller's own
+// (bearerSessionActor), or, where the caller is the issue's Legion daemon on a broker token that
+// proves its own session (isIssueDaemon), the session the body names. The daemon writes the
+// report a step's completion carries under the session that holds the step's claim, which its
+// token cannot prove; that author is recorded as a body-named session is, not proven.
+func (s *server) handoffWriter(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
+	if credentialProvesSession(authenticated) && actorNamesWriter(supplied) && supplied.Kind == "session" &&
+		strings.TrimSpace(supplied.ID) != authenticated.ID &&
+		s.isIssueDaemon(r, model.Actor{Kind: "session", ID: authenticated.ID}, r.PathValue("key")) {
+		return bearerSessionActor(r, model.Actor{}, supplied)
+	}
+	return bearerSessionActor(r, authenticated, supplied)
 }
 
 // recordHandoff writes the handoff as the next version of the issue's phase and appends its

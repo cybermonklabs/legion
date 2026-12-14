@@ -163,6 +163,70 @@ func TestPhaseHolderAnswersEachTasksStepsAgentClaim(t *testing.T) {
 	}
 }
 
+// An acceptance step that runs is held by the architect that owns its member (NewsClaims.HolderOf),
+// and a held one by no claim, as a held step of a phase worker is (PhaseHolder): the acceptance of
+// a held issue with no plan rows, whose one step RunningOf does not mark held, and the acceptance of
+// a task held by its own task while another task of the plan runs.
+//
+// The fault it catches is acceptingStepOf reading every step at accepting (Issue.RunningAt), held
+// steps among them, so the owning architect was named the holder of a held acceptance. Its
+// controls drop one half of acceptingStepOf's hold check each: the held issue's case fails without
+// member.Hold, the held task's case without step.Held.
+func TestOnlyARunningAcceptanceStepIsHeldByTheOwningArchitect(t *testing.T) {
+	t.Parallel()
+	const root, child = "LEGION-805", "LEGION-806"
+	parent := root
+	owner, err := claim.NewToken("legion", child, claim.RoleArchitect)
+	must(t, err)
+	acceptance := func(held bool) RunningStep {
+		return RunningStep{Task: "a", Place: TaskPlace{Kind: PlaceStep, Position: 3}, Role: claim.RoleArchitect, Phase: phase.Accepting, Held: held}
+	}
+	implementing := RunningStep{Task: "b", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: claim.RoleImplementer, Phase: phase.Implementing,
+		Agent: "implementer-2", RunsAsAgent: "implementer-2"}
+	unplanned := func(stands PhaseCopy) Issue {
+		return Issue{Phase: stands.Phase, Hold: stands.Hold, Running: RunningOf(stands, false, nil)}
+	}
+	for _, tc := range []struct {
+		name   string
+		member Issue
+		held   bool
+	}{
+		{"the acceptance of an issue with no plan rows", unplanned(PhaseCopy{Phase: phase.Accepting}), true},
+		{"the acceptance of a held issue with no plan rows",
+			unplanned(PhaseCopy{Phase: phase.Held, Hold: &Hold{From: phase.Accepting, Reason: HoldEscalated}}), false},
+		{"task a's acceptance beside task b's implementer",
+			Issue{Phase: phase.Implementing, Running: []RunningStep{acceptance(false), implementing}}, true},
+		{"task a's acceptance held by its task beside task b's implementer",
+			Issue{Phase: phase.Implementing, Running: []RunningStep{acceptance(true), implementing}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			member := tc.member
+			member.Key, member.Project, member.Tree, member.Parent = child, "LEGION", root, &parent
+			steps := member.RunningAt(phase.Accepting)
+			if len(steps) != 1 || steps[0].Role != claim.RoleArchitect {
+				t.Fatalf("the steps of %s at accepting = %+v, want the owner's acceptance alone: the case's premise", child, steps)
+			}
+			top := Issue{Key: root, Project: "LEGION", Tree: root, Phase: phase.AwaitingChildren}
+			claims := NewNewsClaims(top, &NewsFacts{Members: []Issue{top, member}}).WithLiveView(func(claim.Token) bool { return true })
+			holder, held, err := claims.HolderOf(t.Context(), nil, noPhaseRows{}, member, steps[0].RunsAsAgent)
+			if err != nil {
+				t.Fatalf("the holder of %s's acceptance: %v", child, err)
+			}
+			if !tc.held {
+				if held {
+					t.Fatalf("the holder of %s's held acceptance = %s at %s, want none: a held step is held by no claim", child, holder.Token, holder.Phase)
+				}
+				return
+			}
+			if !held || holder.Token != owner || holder.Issue.Key != child || holder.Role != claim.RoleArchitect ||
+				holder.Phase != phase.Accepting || holder.Task != steps[0].Task {
+				t.Fatalf("the holder of %s's acceptance = %s of %s at %s on task %q (held %t), want %s at accepting on task %q",
+					child, holder.Token, holder.Issue.Key, holder.Phase, holder.Task, held, owner, steps[0].Task)
+			}
+		})
+	}
+}
+
 // owedHoldersStore is the Store ReadOwedHolders reads of one tree whose one issue is member: its
 // issues (TreeIssues), its phases rows (Phases) and no queued start or claim of any holder
 // (RoleRuns).

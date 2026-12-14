@@ -128,6 +128,14 @@ type statusWrite struct {
 	seq    int64
 }
 
+// writtenHandoff is one handoff record the daemon wrote through statusRecorder: the issue, the
+// phase word, the session the record was written under, its body, the request's Idempotency-Key,
+// and the record Dispatch answered.
+type writtenHandoff struct {
+	issue, phase, session, body, key string
+	record                           dispatch.Handoff
+}
+
 type statusRecorder struct {
 	// err, when set, is every status write's answer instead, Dispatch's trouble.
 	err    error
@@ -185,9 +193,11 @@ type statusRecorder struct {
 	// artifactFails names the issues whose artifacts read fails with the error given, as Dispatch's
 	// trouble.
 	artifactFails map[string]error
-	// handoffs is each Dispatch handoff record this fake knows, by id; handoffErr, when set, is
-	// every handoff read's answer instead, Dispatch's trouble.
-	handoffs   map[string]dispatch.Handoff
+	// written is each handoff record the daemon wrote through this fake, in order: a write under a
+	// key the fake holds is answered from that key and adds none, and one under that key with
+	// another body is Dispatch's 422 KEY_REUSED. handoffErr, when set, is every handoff write's
+	// answer instead, Dispatch's trouble, and writes nothing.
+	written    []writtenHandoff
 	handoffErr error
 	// readFails names the issues whose detail read fails with the error given, as Dispatch's did
 	// for some children in a deployment; the listing still carries them unless listFails is set.
@@ -560,15 +570,30 @@ func (r *statusRecorder) DocumentVersion(_ context.Context, artifactID string, v
 	return markdown, nil
 }
 
-func (r *statusRecorder) Handoff(_ context.Context, id string) (dispatch.Handoff, error) {
+// WriteHandoff writes a handoff record as Dispatch's keyed layer takes one: the next version of
+// the issue's phase, for the session the write names, recorded in written; the same key again
+// answers its first record, and with another body 422 KEY_REUSED, naming the key back.
+func (r *statusRecorder) WriteHandoff(_ context.Context, write dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	if r.handoffErr != nil {
 		return dispatch.Handoff{}, r.handoffErr
 	}
-	handoff, ok := r.handoffs[id]
-	if !ok {
-		return dispatch.Handoff{}, &dispatch.Error{Status: http.StatusNotFound, Code: "HANDOFF_NOT_FOUND", Message: "handoff not found"}
+	version := 1
+	for _, held := range r.written {
+		if held.key == write.Key {
+			if held.body != write.Body {
+				return dispatch.Handoff{}, &dispatch.Error{Status: http.StatusUnprocessableEntity, Code: dispatch.IdempotencyKeyReused,
+					Message: "the key was used for another request", Echoed: true}
+			}
+			return held.record, nil
+		}
+		if held.issue == write.Issue && held.phase == write.Phase {
+			version++
+		}
 	}
-	return handoff, nil
+	record := dispatch.Handoff{ID: fmt.Sprintf("handoff-%s-%s-v%d", write.Issue, write.Phase, version), IssueKey: write.Issue, Phase: write.Phase,
+		Version: version, Author: dispatch.HandoffAuthor{Kind: "session", ID: write.Session}}
+	r.written = append(r.written, writtenHandoff{issue: write.Issue, phase: write.Phase, session: write.Session, body: write.Body, key: write.Key, record: record})
+	return record, nil
 }
 
 func (r *statusRecorder) WebhookAppInstalled(context.Context, string) (bool, error) {
@@ -1959,6 +1984,13 @@ func planTasksOf(t *testing.T, h *harness, key string) map[string]record.PlanTas
 //     TASK_NOT_AT_PHASE, naming where it stands, nothing moved;
 //   - a named task at the act: taken on that task alone, leaving the other task at the act.
 //
+// sign_off and an architect's request_backward_move name on their fact the open run the route
+// read (openStep), which the workflow fences under the fact lock. So for these two also:
+//   - no task named with one task running a step, at the act: taken;
+//   - no task named with two tasks running steps, one of them at the act: refused 409
+//     TASK_REQUIRED, naming both tasks, nothing moved, since the run read would be one task's
+//     guessed among two.
+//
 // It also covers a phase worker's move back naming its own task (taken) vs another task, or a task
 // while its agent runs no step (refused 400 TASK_NOT_GRANTS). An issue at a working phase always
 // has plan rows (the workflow's derivedStanding), so no case stands one on a run with none.
@@ -2016,12 +2048,15 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 		seedTwo   func(t *testing.T, key string) (*harness, liveClaim)
 		checkA    func(t *testing.T, h *harness, key string)
 		checkHeld func(t *testing.T, h *harness, key string, ids ...string)
+		// readsOpenStep is a route that names on its fact the open run a request is of (openStep).
+		readsOpenStep bool
 	}
 	acts := []actSpec{
 		{
-			name:    "sign_off",
-			route:   "/legion/v1/signoff",
-			atPhase: phase.Accepting,
+			name:          "sign_off",
+			route:         "/legion/v1/signoff",
+			atPhase:       phase.Accepting,
+			readsOpenStep: true,
 			body: func(grant, issue, task string) map[string]any {
 				b := map[string]any{"grantId": grant, "issue": issue}
 				if task != "" {
@@ -2055,9 +2090,10 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 			},
 		},
 		{
-			name:    "request_backward_move",
-			route:   "/legion/v1/phase/backward",
-			atPhase: phase.Accepting,
+			name:          "request_backward_move",
+			route:         "/legion/v1/phase/backward",
+			atPhase:       phase.Accepting,
+			readsOpenStep: true,
 			body: func(grant, issue, task string) map[string]any {
 				b := map[string]any{"grantId": grant, "issue": issue, "to": "implementing", "reason": "needs another pass"}
 				if task != "" {
@@ -2205,6 +2241,43 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 			}
 			act.checkA(t, h, key)
 			act.checkHeld(t, h, key, "b")
+		})
+		if !act.readsOpenStep {
+			continue
+		}
+		t.Run(act.name+"/one running task, no task named taken", func(t *testing.T) {
+			h, architect := newActHarness(t, key, phase.Accepting, nil,
+				ownerActTaskSeed{id: "a", steps: acceptingSteps("implementer", "tester"), state: record.TaskRunning, place: 2})
+			ranStep(t, h, key, "a", 2, architect.token, true)
+			resp := h.request(http.MethodPost, act.route, act.body(architect.grant(t), key, ""), nil)
+			if resp.Code != http.StatusOK {
+				t.Fatalf("%s naming no task while task a alone runs a step = %d: %s", act.name, resp.Code, resp.Body)
+			}
+			act.checkA(t, h, key)
+		})
+		t.Run(act.name+"/two running tasks, no task named refused TASK_REQUIRED", func(t *testing.T) {
+			h, architect := newActHarness(t, key, phase.Implementing, nil,
+				ownerActTaskSeed{id: "a", steps: acceptingSteps("implementer", "tester"), state: record.TaskRunning, place: 2},
+				ownerActTaskSeed{id: "b", steps: acceptingSteps("implementer-2", "tester-2"), state: record.TaskRunning, place: 1})
+			implementer, err := claim.AgentToken(testProject, key, "implementer-2")
+			if err != nil {
+				t.Fatal(err)
+			}
+			// a's acceptance runs on the architect's own claim; b's implementer's step, started
+			// later, is the latest open run, which a read that names no task would take.
+			ranStep(t, h, key, "a", 2, architect.token, true)
+			ranStep(t, h, key, "b", 1, implementer, true)
+			msg := refused(t, h.request(http.MethodPost, act.route, act.body(architect.grant(t), key, ""), nil),
+				http.StatusConflict, "TASK_REQUIRED")
+			if want := fmt.Sprintf("tasks a, b of %s each run a step: name the task with task.", key); msg != want {
+				t.Errorf("TASK_REQUIRED message = %q, want %q", msg, want)
+			}
+			tasks := planTasksOf(t, h, key)
+			for id, at := range map[string]int{"a": 2, "b": 1} {
+				if got := tasks[id]; got.State != record.TaskRunning || got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: at}) {
+					t.Errorf("task %s after the refusal = %+v, want still running at step %d", id, got, at)
+				}
+			}
 		})
 	}
 

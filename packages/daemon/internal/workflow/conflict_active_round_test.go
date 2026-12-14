@@ -215,7 +215,7 @@ func TestDeferredTechnicalReviewWithNoMergeTellsTheArchitect(t *testing.T) {
 				seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 				applyRefusingNothing(t, pool, readsAfter(4*time.Minute), intake.PullRequestReview{
 					Repo: conflictWithCI.Repo, Number: conflictWithCI.Number, State: "commented",
-					CommitID: conflictHead, Author: testReviewApp, Body: reviewBody("I cannot approve", conflictHead),
+					CommitID: conflictHead, Author: testReviewApp, Body: "I cannot approve", Submitted: reviewerSubmitted(conflictHead),
 					SubmittedAt: firstConflictRead.Add(4 * time.Minute),
 				})
 				if got := reviewStuckNotices(t, pool); len(got) != 2 || got[1].Summary != byAnswer {

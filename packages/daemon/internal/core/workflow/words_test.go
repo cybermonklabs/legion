@@ -1,46 +1,26 @@
 package workflow
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // The completion route answers these refusals before the fact, so a worker reads the same words from
 // the route and from Step.
 func TestTheRoutesRefusalsReadTheSameWords(t *testing.T) {
 	t.Parallel()
-	issue := record.Issue{Key: issueKey, Running: []record.RunningStep{{Phase: phase.Testing, Role: claim.RoleTester}}}
-	pr := &record.PullRequest{HeadSHA: "h2"}
-	clause := behindClause(true, "h1", "h2", true)
 	for _, c := range []struct {
 		name, got, want string
 	}{
-		{"a report of a phase the role does not run",
-			notCurrentPhaseWords(Tester, Testing, issueKey),
-			intake.NotCurrentPhase(claim.RoleTester, phase.Testing, issueKey).Message},
 		{"a report of no step of the plan",
 			noStepOfPlanWords(Tester, issueKey),
 			intake.NoStepOfPlan(claim.RoleTester, issueKey).Message},
 		{"another claim's report on the step",
 			notTheStepsWorkerWords("LEG-7/tester-2", Tester, issueKey, cTester),
 			intake.StepWorkerFence(issueKey, claim.RoleTester, "LEG-7/tester-2", cTester).Message},
-		{"an entry no task carried",
-			unraisedEntryWords(issueKey, Tester, Testing, 1, 3),
-			intake.EntryFence(issue, phase.Testing, claim.RoleTester, 3, 1, false, "h2", pr, nil).Message},
-		{"a behind entry's clause",
-			clause,
-			intake.BehindEntryClause(true, "h1", pr, true)},
-		{"a behind entry's words before the instruction",
-			strings.TrimSuffix(staleEntryWords(issueKey, Tester, Testing, 2, 1, clause), StaleEntryInstruction),
-			strings.TrimSuffix(intake.StaleEntry(issueKey, claim.RoleTester, phase.Testing, 2, 1, nil, clause).Message, intake.StaleEntryInstruction)},
-		{"a late report of a stopped step",
-			lateReportWords(issueKey, "a", "the plan changed", 3, Tester),
-			intake.LateReportOfStoppedTask(issueKey, "a", "the plan changed", 3, Tester, false).Message},
 		{"a retro's completion with no rating",
 			ratingRequiredWords(completionOfWords(Retro, issueKey)),
 			intake.PlanRatingRequired("this completion of phase retro of LEG-7").Message},

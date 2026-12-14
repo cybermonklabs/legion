@@ -57,6 +57,47 @@ func TestAttestingJoinUsesThePassedCommitNotAMovingBranch(t *testing.T) {
 	}
 }
 
+// A join whose resulting head lacks an input fails naming that input and the head it was joined
+// from. C needs B, a review of A, so C's inputs are B and A at their passed heads; the join merges
+// B alone, whose branch holds A's first pass and not its second.
+func TestAJoinWhoseHeadLacksAnInputNamesIt(t *testing.T) {
+	t.Parallel()
+	r := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b", needs: []string{"a"}, stepType: stepplan.TypeReview},
+		plannedTask{id: "c", needs: []string{"b"}})
+	first := r.github.Commit(t, r.branch(t, "a"), map[string]string{"a.txt": "first pass\n"}, "A's first pass")
+	git := fixturegit.Isolated(t, t.TempDir())
+	git.Run(r.github.Dir(), "git", "branch", r.branch(t, "b"), first)
+	reviewed := r.github.Commit(t, r.branch(t, "b"), map[string]string{"review.txt": "B's read of A's first pass\n"}, "B")
+	second := r.github.Commit(t, r.branch(t, "a"), map[string]string{"a.txt": "second pass\n"}, "A's second pass")
+	ctx := context.Background()
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.records.MarkRunStarted(ctx, tx, taskBranchIssue.Key, 1, taskBranchIssue.Key, time.Now(), true); err != nil {
+			return err
+		}
+		for _, task := range []struct {
+			id, head string
+			inputs   map[string]string
+		}{{"a", second, nil}, {"b", reviewed, map[string]string{"a": first}}} {
+			if err := r.records.MoveTask(ctx, tx, storedTaskID(t, tx, r.records, taskBranchIssue.Key, 1, task.id), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskPassed); err != nil {
+				return err
+			}
+			if err := r.records.SetPassedHead(ctx, tx, taskBranchIssue.Key, 1, task.id, task.head); err != nil {
+				return err
+			}
+			if err := r.records.SetJoinedHeads(ctx, tx, taskBranchIssue.Key, 1, task.id, task.head, task.inputs); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	err := r.attempt("c")
+	if want := "its resulting head does not contain every input: inputs not contained: a=" + second; err == nil || !strings.HasSuffix(err.Error(), want) {
+		t.Fatalf("the join of C = %v, want a refusal that ends %q", err, want)
+	}
+}
+
 func TestAnEarlyDependentWaitsUntilItsOwnHeadContainsItsInputsAttestationHead(t *testing.T) {
 	t.Parallel()
 	r := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "c", needs: []string{"a"}, stepType: stepplan.TypeReview},
@@ -116,8 +157,13 @@ func TestAnEarlyDependentWaitsUntilItsOwnHeadContainsItsInputsAttestationHead(t 
 		t.Fatal(err)
 	}
 	row.ID = 9001
-	if err := r.runner.execute(ctx, row); err == nil {
+	err = r.runner.execute(ctx, row)
+	if err == nil {
 		t.Fatal("D finished although its head lacks the head that attested A")
+	}
+	// The wait names the one input D's head lacks, C's attestation of A, at the head C read.
+	if want := "inputs not contained: attestation:a:c:1=" + attested; !errors.Is(err, wait.ErrWaiting) || !strings.HasSuffix(err.Error(), want) {
+		t.Fatalf("D's held read = %v, want a wait that ends %q", err, want)
 	}
 	if task := r.task(t, "d"); task.State != record.TaskPassed {
 		t.Fatalf("a pass at another head released D: %+v", task)

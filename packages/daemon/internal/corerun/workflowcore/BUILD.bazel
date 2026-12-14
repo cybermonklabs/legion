@@ -1,0 +1,81 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "workflowcore",
+    srcs = [
+        "carry.go",
+        "completion.go",
+        "doc.go",
+        "events.go",
+        "line.go",
+        "load.go",
+        "report.go",
+        "save.go",
+        "workflowcore.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/corerun/workflowcore",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/core",
+        "//packages/daemon/internal/core/workflow",
+        "//packages/daemon/internal/corerun",
+        "//packages/daemon/internal/intake",
+        "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/record",
+        "//packages/daemon/internal/store",
+        "//packages/daemon/internal/store/storetext",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "workflowcore_test",
+    srcs = [
+        "agent_test.go",
+        "carriers_test.go",
+        "completion_test.go",
+        "enter_test.go",
+        "entries_test.go",
+        "fact_test.go",
+        "groups_test.go",
+        "lost_test.go",
+        "moves_test.go",
+        "owner_step_test.go",
+        "report_test.go",
+        "rig_test.go",
+        "rows_test.go",
+        "save_paths_test.go",
+        "scope_test.go",
+        "standing_test.go",
+        "stop_test.go",
+        "wait_end_test.go",
+        "workflowcore_test.go",
+    ],
+    # Its tests use the Postgres server LEGION_TEST_PG_DSN names, which the job runs: no input of
+    # the test's action holds that server's state, so no pass of it is reused.
+    tags = [
+        "external",
+        "x86_64",
+    ],  # keep
+    deps = [
+        ":workflowcore",
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/clock/clocktest",
+        "//packages/daemon/internal/core",
+        "//packages/daemon/internal/core/workflow",
+        "//packages/daemon/internal/corerun",
+        "//packages/daemon/internal/intake",
+        "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/record",
+        "//packages/daemon/internal/record/recordtest",
+        "//packages/daemon/internal/store",
+        "//packages/daemon/internal/store/storetext",
+        "//packages/daemon/internal/testpg",
+        "//packages/daemon/internal/workflow",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)

@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -186,10 +187,6 @@ func (g *linkedGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case pull == nil:
 			http.NotFound(w, r)
-		case tail == "reviews":
-			reply([]any{})
-		case strings.HasPrefix(tail, "reviews/"):
-			reply(map[string]any{"body": "the body GitHub holds"})
 		case tail == "":
 			g.mu.Lock()
 			defer g.mu.Unlock()
@@ -319,8 +316,23 @@ func newLinkedRig(t *testing.T, pool *store.Pool, github *linkedGitHub, tune ...
 	}
 	w.engine = workflow.New(record.NewStore(), cfg, log)
 	w.handlers = []intake.Handler{w.engine}
+	w.runner = workflowcore.Runner(pool, workflowcore.New(record.NewStore(), w.engine)).WithClock(w.engine)
 	rig.w = w
 	return rig
+}
+
+// captureClaim is role's own claim of issue in the CAPTURE project the rig serves.
+func captureClaim(t *testing.T, issue string, role claim.Role) claim.Token {
+	t.Helper()
+	project, err := claim.ProjectToken("CAPTURE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := claim.NewToken(project, issue, role)
+	if err != nil {
+		t.Fatalf("claim token of %s %s: %v", issue, role, err)
+	}
+	return token
 }
 
 // told is the last set of repositories GitHub intake was told to hear.
@@ -403,7 +415,7 @@ func linkedPullRow(issue, repo string, number int, branch, head string) record.P
 // request acme/widgets#86 and links acme/deploy#86, a pull request of the same number in the second
 // repository, so a read that names the number in the other repository answers the wrong pull
 // request. One row each for the merge state (readPullRequest, the ladder, the batch with its head
-// rollup), the review reads (readReviews, reviewBody, readPermission), the merge-queue read and its
+// rollup), the permission read (readPermission), the merge-queue read and its
 // message, the conflict's second read and its base's rules, the link read, the repository a live
 // link makes the daemon hear in the same pass, a link to a repository whose Legion App is not
 // installed (refused as unserved, one notice, the close held), and hearing a linked repository in
@@ -473,31 +485,17 @@ func TestTheDaemonReadsEachPullRequestInItsOwnRepository(t *testing.T) {
 		})
 	})
 
-	t.Run("the review reads: readReviews, readPermission and reviewBody", func(t *testing.T) {
+	t.Run("the permission read: readPermission", func(t *testing.T) {
 		t.Parallel()
 		github := newLinkedGitHub(t, pulls()...)
 		rig := seed(t, github)
-		ctx := context.Background()
-		linked := linkedRow(t, rig.pool, linkedDeploy, 86)
-		client, _, err := rig.w.readPullRequest(ctx, *linked)
-		if err != nil {
-			t.Fatalf("read the linked pull request: %v", err)
-		}
-		rig.w.readReviews(ctx, ctx, client, *linked)
-		if can, err := rig.w.readPermission(ctx, ghrepo.MustParse(linkedDeploy), "a-person"); err != nil || !can {
+		if can, err := rig.w.readPermission(context.Background(), ghrepo.MustParse(linkedDeploy), "a-person"); err != nil || !can {
 			t.Fatalf("readPermission = %t, %v; want write access", can, err)
 		}
-		rig.w.reviewAppLogin = "review[bot]"
-		body, err := rig.w.reviewBody(ctx, intake.PullRequestReview{Repo: linkedDeploy, Number: 86, ID: 7, Author: "review[bot]", Body: "cut"})
-		if err != nil || body != "the body GitHub holds" {
-			t.Fatalf("reviewBody = %q, %v; want the body GitHub holds for review 7 of acme/deploy#86", body, err)
+		if want := "GET /repos/acme/deploy/collaborators/a-person/permission"; !slices.Contains(github.asked(), want) {
+			t.Errorf("GitHub was asked %q, want %q among them", github.asked(), want)
 		}
-		for _, want := range []string{"GET /repos/acme/deploy/pulls/86/reviews", "GET /repos/acme/deploy/collaborators/a-person/permission", "GET /repos/acme/deploy/pulls/86/reviews/7"} {
-			if !slices.Contains(github.asked(), want) {
-				t.Errorf("GitHub was asked %q, want %q among them", github.asked(), want)
-			}
-		}
-		notInWidgets(t, github, "the review reads")
+		notInWidgets(t, github, "the permission read")
 	})
 
 	t.Run("the merge-queue read and its message", func(t *testing.T) {
@@ -979,9 +977,9 @@ func TestAChildMergedWhileTheBootReadsItsLinksWaitsInMergingForTheRead(t *testin
 			at:    phase.Retro,
 			links: []string{deployURL},
 			during: func(t *testing.T, rig *linkedRig) {
-				retro := intake.HandoffComplete{Generation: 1, Issue: "CAPTURE-2", Role: claim.RoleImplementer, Claim: "implement-claim",
+				retro := intake.HandoffComplete{Generation: 1, Issue: "CAPTURE-2", Role: claim.RoleImplementer, Claim: captureClaim(t, "CAPTURE-2", claim.RoleImplementer),
 					Summary: "retro done", Commit: "own-head"}
-				result, err := intake.ApplyFact(ctx, rig.pool, "api", "retro-completed", retro, rig.w.handlers...)
+				result, err := complete(t, ctx, rig.pool, "retro-completed", retro, rig.w.handlers...)
 				if err != nil || result.Refusal != nil {
 					t.Fatalf("apply the implementer's completion of CAPTURE-2's retro = %+v, %v; want it applied", result.Refusal, err)
 				}
@@ -1011,7 +1009,7 @@ func TestAChildMergedWhileTheBootReadsItsLinksWaitsInMergingForTheRead(t *testin
 					Parent: &root, Project: "CAPTURE", Title: "child", Phase: tc.at, Generation: 1, Status: "in_progress", Rank: "V"}, tc.at); err != nil {
 					return err
 				}
-				if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: "CAPTURE-2", Role: claim.RoleImplementer, Claim: "implement-claim"}); err != nil {
+				if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: "CAPTURE-2", Role: claim.RoleImplementer, Claim: captureClaim(t, "CAPTURE-2", claim.RoleImplementer)}); err != nil {
 					return err
 				}
 				return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "CAPTURE-2", Repo: "acme/widgets", Number: 87,

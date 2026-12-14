@@ -803,11 +803,11 @@ func upgradeCompletionAccepted(t *testing.T, st *store.Store, engine *workflow.E
 	handoffs := &fleetHandoffs{handoffs: map[string]dispatch.Handoff{}}
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
 		Steps: config.DesignGateRootIssues.Steps(), Supervisor: sup, Project: project, DispatchProject: upgradeProject,
-		Pool: st.Pool(), Handlers: []intake.Handler{engine}, Record: record.NewStore(), Grants: grants,
-		Dispatch: handoffs, Log: quietLogger(),
+		Pool: st.Pool(), Handlers: []intake.Handler{engine}, Completions: completionRunner(st.Pool(), engine),
+		Record: record.NewStore(), Grants: grants, Dispatch: handoffs, Log: quietLogger(),
 	}).Handler
 	body, err := json.Marshal(api.HandoffCompleteRequest{GrantID: grant.ID, Summary: "the tests pass", Verdict: "pass",
-		HandoffID: handoffs.write(issue.Key, "test", c.Session), HandoffVersion: 1})
+		Report: handoffs.report("test", c.Session)})
 	if err != nil {
 		t.Fatal(err)
 	}

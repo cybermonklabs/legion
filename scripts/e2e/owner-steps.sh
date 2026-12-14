@@ -44,7 +44,29 @@
 #     implementing, reviewing, testing, retro and merging, leaves merging on its merge for
 #     verifying or done, its implementer, its reviewer and its tester first launched in that order,
 #     and `dispatch steps --issue <KEY>` as the person prints task a's step 1 implementer, step 2
-#     reviewer and step 3 tester, then the retro and the merge, each ended passed, and nothing else.
+#     reviewer and step 3 tester, then the retro and the merge, each ended passed, and nothing else;
+#   - control-report-required: the sixth issue is given the plan `implementer tester`, and its
+#     implementer's completion with no report is refused 400
+#     HANDOFF_REPORT_REQUIRED: it stands in implementing, no tester is launched, and the record
+#     check of one-call-completion fails on it;
+#   - one-call-completion: the same completion carrying its report is taken: Dispatch holds one
+#     implement record, written under the session the implementer's claim registered, whose body is
+#     that report byte for byte, `dispatch handoff-read --issue <KEY> --phase implement` as the
+#     person prints it back, and the tester's task carries that report with its author, the
+#     record's version and the head;
+#   - control-retry-changed: the same completion again is refused 409 HANDOFF_ALREADY_RECORDED and
+#     the same completion with another report 409 HANDOFF_RETRY_CHANGED; Dispatch still holds the
+#     one record the first call wrote, and the record check fails on the changed report;
+#   - control-slot-held-without-wait: before the tester declares its wait, the slot check of
+#     declared-wait-gives-slot fails on the sixth issue, which holds its admission slot;
+#   - declared-wait-gives-slot: the tester declares a wait on the pull request's checks with a wake
+#     time two hours out, and the issue holds no admission slot while the state names that wait;
+#   - ci-settles-the-wait: the fake GitHub settles the pull request's checks; the daemon tells the
+#     tester of the settlement, its session reports that news, the wait ends well before its wake
+#     time and the issue takes its admission slot back;
+#   - control-ci-unsettled-keeps-the-wait: the seventh issue walks the same way and its tester
+#     declares the same wait, with no settlement published: for three seconds it is told nothing,
+#     its wait stands, it holds no slot, and its wake time is still ahead.
 #
 # Run it from a checkout on a Linux host with go, git, jj 0.38 or later (the daemon's boot refuses
 # to start without them), bun (after `bun install` at the checkout's root), awk and python3, as

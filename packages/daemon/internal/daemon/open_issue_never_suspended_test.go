@@ -70,7 +70,7 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 			return err
 		}
 		for _, row := range []record.PhaseRow{
-			{Issue: forward, Role: claim.RolePlanner, Claim: "forward-planner"},
+			{Issue: forward, Role: claim.RolePlanner, Claim: mustClaimToken(t, forward, claim.RolePlanner)},
 			{Issue: backward, Role: claim.RoleImplementer, Claim: "backward-implementer"},
 		} {
 			if err := records.PutPhase(ctx, tx, row); err != nil {
@@ -154,6 +154,13 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 		}
 		settleOwedPasses(t, pool, engine, admission)
 	}
+	completes := func(id string, fact intake.HandoffComplete) {
+		t.Helper()
+		if result, err := complete(t, ctx, pool, id, fact, engine, admission); err != nil || result.Refusal != nil {
+			t.Fatalf("complete %s = %#v, %v", id, result, err)
+		}
+		settleOwedPasses(t, pool, engine, admission)
+	}
 	assertOpen := func(stage string) {
 		t.Helper()
 		if got := len(rt.CallsOf("Suspend")); got != 0 {
@@ -215,7 +222,7 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 	check := openCheck(issues[4], "merged")
 	putProductionCheck(t, pool, records, check)
 
-	apply("forward", intake.HandoffComplete{Issue: forward, Role: claim.RolePlanner, Claim: "forward-planner", Generation: 1, Summary: "planned", HandoffRecord: "forward-plan", HandoffVersion: 1})
+	completes("forward", intake.HandoffComplete{Issue: forward, Role: claim.RolePlanner, Claim: mustClaimToken(t, forward, claim.RolePlanner), Generation: 1, Summary: "planned", HandoffRecord: "forward-plan", HandoffVersion: 1})
 	apply("backward", intake.BackwardMove{Issue: backward, Requester: claim.RoleImplementer, To: phase.Implementing, Reason: "rework"})
 	assertOpen("ordinary forward and backward transitions")
 

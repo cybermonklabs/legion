@@ -30,7 +30,8 @@ import (
 //     ("restart");
 //   - Engine.handOn (run_end.go): the settle's hand-on of a freed agent ("settle's hand-on");
 //   - Engine.ReturnFromChildren (awaiting_children.go): the return from a wait on open children
-//     ("return from children");
+//     ("return from children"): y, held for its open child at its reviewer's step, comes back to
+//     its tester's step of agent k while x's tester's step runs k, and that start waits;
 //   - Engine.StartHeldRetro (retro_hold.go): the release of a parent held before its retro, which
 //     no row drives.
 //
@@ -216,17 +217,15 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 			xPlace: stepPlace(2),
 			yPlace: stepPlace(2),
 			drive: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
-				root := stepRoot(t, pool, phase.Admitted)
-				seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+				root := stepRoot(t, pool, phase.Implementing)
 				seedKeyed(t, pool, root.Key, root.Generation,
-					keyedTask{id: "x", steps: []string{"implementer:impl-a", "tester:k"}, state: record.TaskWaiting},
-					keyedTask{id: "y", steps: []string{"implementer:impl-b", "tester:k"}, state: record.TaskWaiting},
+					keyedTask{id: "x", steps: []string{"implementer:ia", "tester:k"}, state: record.TaskRunning, place: stepPlace(1)},
+					keyedTask{id: "y", steps: []string{"implementer:ib", "tester:k", "reviewer"}, state: record.TaskRunning, place: stepPlace(3)},
 					keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
-				firstStep(t, pool, engine, root.Key)
-				seedTaskPRs(t, pool, root.Key, "y")
-				mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
+				seedTaskPRs(t, pool, root.Key, "x", "y")
 				taskMoves(t, pool, engine, root.Key, "x", TriggerImplementationReady, "")
-				taskMoves(t, pool, engine, root.Key, "y", TriggerImplementationReady, "")
+				mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
+				cwOwnedWait(t, pool, root.Key, "y", phase.Reviewing, phase.Testing, "testing")
 				returnsFromChildren(t, pool, engine, root.Key)
 				return root
 			},

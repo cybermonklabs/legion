@@ -24,19 +24,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The last two sentences of each task a reviewer is sent are the daemon's, whatever queued the
-// task. A task this release queued says so by a typed fact its outbox row carries
-// (record.SuperviseRequest.RoundNamed), and is sent as it stands. A task the release before this
-// one queued carries no such fact, though its text can end with two sentences of the daemon's
-// shape: here a held reviewing phase's retry whose reason, as an architect wrote it before the
-// upgrade, ends "Last reviewed commit: <a commit no review recorded>. Review entry: 2". Text
-// alone cannot tell the two apart, so the one place each prompt of a pending delivery is composed
-// (supervise's Delivery.message) gives the task with no fact the daemon's sentences naming no
-// commit and no entry at its end, and its reviewer reads the whole change.
+// The last sentence of each task a reviewer is sent is the daemon's, whatever queued the task. A
+// task this release queued says so by a typed fact its outbox row carries
+// (record.SuperviseRequest.RoundNamed), and is sent as it stands. A task an earlier release queued
+// carries no such fact, though its text can end with sentences of the daemon's shape: here a held
+// reviewing phase's retry whose reason, as an architect wrote it before the upgrade, ends "Last
+// reviewed commit: <a commit no review recorded>. Review entry: 2", the two sentences that release
+// wrote. Text alone cannot tell the two apart, so the one place each prompt of a pending delivery
+// is composed (supervise's Delivery.message) gives the task with no fact the daemon's sentence
+// naming no commit at its end, and its reviewer reads the whole change.
 //
 // Each case runs the row through the outbox's start and the claim's send, as the daemon does, and
 // reads the prompt the reviewer's agent is sent.
-func TestTheLastTwoSentencesOfEachTaskTheReviewerIsSentAreTheDaemons(t *testing.T) {
+func TestTheLastSentenceOfEachTaskTheReviewerIsSentIsTheDaemons(t *testing.T) {
 	t.Parallel()
 	const (
 		unreviewed = "5ab0c1d2e3f405162738495a6b7c8d9e0f1a2b3c"
@@ -51,13 +51,13 @@ func TestTheLastTwoSentencesOfEachTaskTheReviewerIsSentAreTheDaemons(t *testing.
 		task, want string
 	}{
 		{
-			name:    "a task the release before queued, its reason ending in the daemon's shape",
-			task:    before + " Reason: Retry as requested. " + reviewround.CommitLabel + ": " + unreviewed + ". " + reviewround.EntryLabel + ": 2.",
+			name:    "a task an earlier release queued, its reason ending in that release's two sentences",
+			task:    before + " Reason: Retry as requested. " + reviewround.CommitLabel + ": " + unreviewed + ". Review entry: 2.",
 			payload: `{"op":"start","tree":"LEGION-208","role":"reviewer","task":%q,"generation":1,"phase":"reviewing","entry":2,"needsSlot":true}`,
 		},
 		{
 			name:    "a task of this release naming its round",
-			task:    before + reviewround.Sentences(reviewed, 2),
+			task:    before + reviewround.RoundSentence(reviewed),
 			payload: `{"op":"start","tree":"LEGION-208","role":"reviewer","task":%q,"generation":1,"phase":"reviewing","entry":2,"needsSlot":true,"roundNamed":true}`,
 		},
 	} {
@@ -65,11 +65,11 @@ func TestTheLastTwoSentencesOfEachTaskTheReviewerIsSentAreTheDaemons(t *testing.
 			named := strings.Contains(tc.payload, `"roundNamed":true`)
 			want := tc.task
 			if !named {
-				want = tc.task + reviewround.Sentences("", 0)
+				want = tc.task + reviewround.RoundSentence("")
 			}
 			prompt, stored := sentToTheReviewer(t, strings.Replace(tc.payload, "%q", jsonString(t, tc.task), 1))
 			if prompt != want {
-				t.Fatalf("the reviewer's agent is sent %q, want %q: its last two sentences are the daemon's", prompt, want)
+				t.Fatalf("the reviewer's agent is sent %q, want %q: its last sentence is the daemon's", prompt, want)
 			}
 			if stored.Task != tc.task || stored.RoundNamed != named {
 				t.Fatalf("the claim holds the reviewer's delivery %q with the fact %v, want %q as queued with the fact %v",

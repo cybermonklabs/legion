@@ -376,11 +376,12 @@ func TestOwedNewsUsesTheRecordOfEachStepsStoredClaim(t *testing.T) {
 // took spec 5 and whose implementer took criteria 2 took both. A done child whose merger's record
 // took the opening after its implementer's was settled owed took the opening. A child waiting on a
 // person, whose implementer's record was settled owed after its planner's was settled not owed,
-// owes it. A child whose tester's record was settled owed at a reopening, and whose implementer
-// came back on its own record, not owed since the close before it, owes the opening while it waits
-// on a person, and so does a child whose merge GitHub made, which started no merger: no record of
-// the merge was written, and the tester's is the last written. A done child none of whose records
-// took spec 5 is still owed it, and names its phase.
+// owes it, and so does one whose two records tie at the highest mark, either of them owing it, in
+// either order. A child whose tester's record was settled owed at a reopening, and whose
+// implementer came back on its own record, not owed since the close before it, owes the opening
+// while it waits on a person, and so does a child whose merge GitHub made, which started no merger:
+// no record of the merge was written, and the tester's is the last written. A done child none of
+// whose records took spec 5 is still owed it, and names its phase.
 func TestOwedNewsWeighsAMemberThatRunsNoStepOnEveryRecordOfItsAgents(t *testing.T) {
 	child := "LEGION-101"
 	took := func(issue string, agent claim.Agent, versions map[DesignStep]int) DesignTold {
@@ -431,6 +432,22 @@ func TestOwedNewsWeighsAMemberThatRunsNoStepOnEveryRecordOfItsAgents(t *testing.
 				Members: []Issue{newsMember(child, phase.AwaitingPerson)},
 				Told: []DesignTold{architect, written(took(child, "planner", map[DesignStep]int{DesignStepSpec: 1, DesignStepCriteria: 2}), 1),
 					written(owingTheOpening(took(child, "implementer", map[DesignStep]int{DesignStepSpec: 2, DesignStepCriteria: 2})), 2)}},
+			want: TreeNews{Untold: map[string]UntoldReason{child: UntoldAwaitingPerson}},
+		},
+		{
+			name: "records tied at the highest mark, the later one owing the opening",
+			facts: NewsFacts{Steps: steps, Gates: newsRows(newsGate(DesignStepSpec, 2, 2), newsGate(DesignStepCriteria, 2, 2)),
+				Members: []Issue{newsMember(child, phase.AwaitingPerson)},
+				Told: []DesignTold{architect, written(took(child, "planner", map[DesignStep]int{DesignStepSpec: 1, DesignStepCriteria: 2}), 2),
+					written(owingTheOpening(took(child, "implementer", map[DesignStep]int{DesignStepSpec: 2, DesignStepCriteria: 2})), 2)}},
+			want: TreeNews{Untold: map[string]UntoldReason{child: UntoldAwaitingPerson}},
+		},
+		{
+			name: "records tied at the highest mark, the earlier one owing the opening",
+			facts: NewsFacts{Steps: steps, Gates: newsRows(newsGate(DesignStepSpec, 2, 2), newsGate(DesignStepCriteria, 2, 2)),
+				Members: []Issue{newsMember(child, phase.AwaitingPerson)},
+				Told: []DesignTold{architect, written(owingTheOpening(took(child, "implementer", map[DesignStep]int{DesignStepSpec: 2, DesignStepCriteria: 2})), 2),
+					written(took(child, "planner", map[DesignStep]int{DesignStepSpec: 1, DesignStepCriteria: 2}), 2)}},
 			want: TreeNews{Untold: map[string]UntoldReason{child: UntoldAwaitingPerson}},
 		},
 		{

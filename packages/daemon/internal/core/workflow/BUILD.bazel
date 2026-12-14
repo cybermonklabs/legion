@@ -43,7 +43,6 @@ go_test(
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/notify",
         "//packages/daemon/internal/phase",
-        "//packages/daemon/internal/plan",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/reviewround",
     ],

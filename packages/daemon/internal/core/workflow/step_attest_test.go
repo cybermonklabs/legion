@@ -6,9 +6,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
-	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 const (
@@ -41,34 +38,30 @@ func TestStepAttest(t *testing.T) {
 	}
 }
 
-// The completion route refuses a failure's names before the fact with intake.AttestationReport, so a
-// worker reads the same words from the route and from Step.
-func TestTheAttestationRefusalsReadTheRoutesWords(t *testing.T) {
+// A failure's names are refused with these codes and words, which the worker reads.
+func TestTheAttestationRefusalsWords(t *testing.T) {
 	t.Parallel()
-	implementation := func(task string) []record.PlanStep {
-		return []record.PlanStep{{Task: task, Position: 1, Role: "implementer", Type: plan.TypeImplementation}}
-	}
-	tested := func(task string) []record.PlanStep {
-		return []record.PlanStep{{Task: task, Position: 1, Role: "tester", Type: plan.TypeTesting}}
-	}
-	stored := &record.StoredPlan{TaskAttestations: true,
-		Tasks: []record.PlanTask{{Task: "a"}, {Task: "b"}, {Task: "c", Needs: []string{"a", "b"}}, {Task: "e"}},
-		Steps: map[string][]record.PlanStep{"a": implementation("a"), "b": implementation("b"), "c": tested("c"), "e": tested("e")}}
+	inputs := []string{"a", "b"}
 	for _, c := range []struct {
-		name, task string
-		failed     []string
-		fails      bool
+		name, task  string
+		inputs      []string
+		failed      []string
+		fails       bool
+		code, words string
 	}{
-		{"failed tasks of a step that attests no inputs", "e", []string{"a"}, true},
-		{"failed tasks on a pass", "c", []string{"a"}, false},
-		{"a failed task that is no input", "c", []string{"z"}, true},
-		{"a failed task named twice", "c", []string{"a", "a"}, true},
-		{"an unnamed failure of several inputs", "c", nil, true},
+		{"failed tasks of a step that attests no inputs", "e", nil, []string{"a"}, true,
+			"FAILED_TASKS_UNEXPECTED", "this step attests no implementation inputs. Nothing was recorded."},
+		{"failed tasks on a pass", "c", inputs, []string{"a"}, false,
+			"FAILED_TASKS_NEED_FAILURE", "a passing report cannot name failedTasks. Nothing was recorded."},
+		{"a failed task that is no input", "c", inputs, []string{"z"}, true,
+			"FAILED_TASK_INVALID", `failedTasks names "z", which is not a distinct implementation input of task c. Nothing was recorded.`},
+		{"a failed task named twice", "c", inputs, []string{"a", "a"}, true,
+			"FAILED_TASK_INVALID", `failedTasks names "a", which is not a distinct implementation input of task c. Nothing was recorded.`},
+		{"an unnamed failure of several inputs", "c", inputs, nil, true,
+			"FAILED_TASKS_REQUIRED", "task c reads implementation tasks [a b]; its failure must identify every failed input with failedTasks. Nothing was recorded."},
 	} {
-		_, want := intake.AttestationReport(stored, c.task, 1, c.failed, c.fails)
-		_, code, words := attestationReport(c.task, stored.AttestedInputs(c.task, 1), c.failed, c.fails)
-		if want == nil || code != want.Code || words != want.Message {
-			t.Errorf("%s: Step's refusal %s %q, the route's %+v", c.name, code, words, want)
+		if _, code, words := attestationReport(c.task, c.inputs, c.failed, c.fails); code != c.code || words != c.words {
+			t.Errorf("%s: refused %s %q, want %s %q", c.name, code, words, c.code, c.words)
 		}
 	}
 }
@@ -281,7 +274,7 @@ func attestSequences() []sequence {
 			s.Tasks[2].Wait, s.Tasks[2].JoinedHead, s.Tasks[2].JoinedInputs = WaitAttestation, "c1", bothInputs
 			s.Runs = []Run{s.Runs[0], {Task: "a", Place: 1, Role: Implementer, Claim: cImplA, Entry: 3, MovedBack: true, Given: true}, s.Runs[1], s.Runs[2]}
 			s.Owed = []Owed{{Effect: 1, Claim: cImplA, Task: "a", Place: 1, Role: Implementer, Entry: 3}}
-			s.LastEffect = 2
+			s.LastEffect = 3
 		})
 	}
 	criticOwesA := []Effect{
@@ -289,6 +282,7 @@ func attestSequences() []sequence {
 			Report: Handoff{Role: trCritic, Session: "s-tester", Head: "c1", Verdict: VerdictFail, Summary: "tests fail"},
 			Failed: FailedInput{Task: "c", Place: 1, Input: "a", Head: "a1"}}},
 		openStep(2, "LEG-7/a/1/implementer/3", 1),
+		stepEnd(3, StepRecord{Task: "c", Place: 1, Role: trCritic, Claim: trClaim, Entry: 1, Result: ResultFailed, Commit: "c1"}),
 	}
 	aMergeForward := func(s *State) {
 		s.Tasks[0].PullState, s.Tasks[0].PullHead, s.Tasks[0].PullMergeForward = PullRequestOpen, "a1", MergeForward{Head: "a1", Base: "main"}
@@ -456,14 +450,15 @@ func attestSequences() []sequence {
 			}), nil}},
 		},
 		{
-			name: "the pass of a merging task's last step waits for attestation, asking the read of its head once",
+			name: "the pass of a merging task's last step waits for attestation, asking the read of its head once, and ends the step's run",
 			control: "the merge's attestation gate never shuts; or a held task is not marked waiting; or a read asked in this step is asked " +
-				"again when the waiting step is passed again",
+				"again when the waiting step is passed again; or the held pass ends no run",
 			start: mergingTask(),
 			steps: []step{{NewReport(200, mReport(true)), with(mTaken(mergingTask(), mReport(true)), func(s *State) {
 				s.Tasks[0].Wait, s.Tasks[0].JoinedInputs = WaitAttestation, nil
-				s.LastEffect = 1
-			}), []Effect{{ID: 1, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "m", Position: 2, Entry: 1}}}}},
+				s.LastEffect = 2
+			}), []Effect{{ID: 1, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "m", Position: 2, Entry: 1}},
+				stepEnd(2, StepRecord{Task: "m", Place: 2, Role: Tester, Claim: cTester, Entry: 1, Result: ResultPassed, Record: "rec-m", Commit: "m1"})}}},
 		},
 		{
 			name:    "the pass of a merging task's last step moves into the retro once its own work is attested",
@@ -480,9 +475,9 @@ func attestSequences() []sequence {
 				stepEnd(4, StepRecord{Task: "m", Place: 2, Role: Tester, Claim: cTester, Entry: 1, Result: ResultPassed, Record: "rec-m", Commit: "m1"})}}},
 		},
 		{
-			name: "an attester's failure returns the input it failed to its implementation and tells the tasks that need that input",
+			name: "an attester's failure returns the input it failed to its implementation, tells the tasks that need that input and ends the attester's run",
 			control: "an attesting task's failure returns as any step does; or no failed input is returned; or the returned input's task carries " +
-				"no failure; or a told head is not marked",
+				"no failure; or a told head is not marked; or the return of the inputs ends no run",
 			start: returning,
 			steps: []step{{NewReport(200, failA), with(returning, func(s *State) {
 				s.Applied = []Applied{{Key: "c-fail", Report: failBody}}
@@ -494,13 +489,14 @@ func attestSequences() []sequence {
 				s.Tasks[2].Wait, s.Tasks[2].JoinedHead, s.Tasks[2].JoinedInputs = WaitAttestation, "c1", bothInputs
 				s.Runs = []Run{s.Runs[0], {Task: "a", Place: 1, Role: Implementer, Claim: cImplA, Entry: 4, MovedBack: true, Given: true}, s.Runs[1], s.Runs[2], s.Runs[3]}
 				s.Owed = []Owed{{Effect: 2, Claim: cImplA, Task: "a", Place: 1, Role: Implementer, Entry: 4}}
-				s.LastEffect = 3
+				s.LastEffect = 4
 			}), []Effect{
 				{ID: 1, Kind: EffectTell, Tell: Tell{Claim: cImplD, Role: Implementer, Task: "d",
 					Why: "Task a of LEG-7 failed attestation at head c1 (implementation head a1). Task d needs its work. Your step and session are unchanged. Decide when to take this head. Preserve your own commits."}},
 				{ID: 2, Kind: EffectOweTask, Owe: Owe{Claim: cImplA, Role: Implementer, Task: "a", Place: 1, Phase: Implementing, Entry: 4, MovedBack: true,
 					Report: failCarried, Failed: FailedInput{Task: "c", Place: 1, Input: "a", Head: "a1"}}},
 				openStep(3, "LEG-7/a/1/implementer/4", 2),
+				stepEnd(4, StepRecord{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 1, Result: ResultFailed, Record: "rec-c", Commit: "c1"}),
 			}}},
 		},
 		{
@@ -521,21 +517,23 @@ func attestSequences() []sequence {
 			start:   with(criticizing, aCapped),
 			steps: []step{{NewReport(200, criticFails), with(criticReturned(with(criticizing, aCapped), 1, 0), func(s *State) {
 				s.Tasks[0].CapTold = 1
-				s.LastEffect = 5
-			}), append(slices.Clone(criticOwesA),
+				s.LastEffect = 6
+			}), append(slices.Clone(criticOwesA[:2]),
 				Effect{ID: 3, Kind: EffectPost, Message: Message{Body: aCapMessage + " Task: a."}},
 				Effect{ID: 4, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticePullRequestBlocked, Task: "a", Place: 1,
 					Why: "task a: " + aCapMessage + " " + stalledWorkWords}},
-				Effect{ID: 5, Kind: EffectTell, Tell: Tell{Claim: cImplA, Role: Implementer, Task: "a", Why: aCapPrompt}})}},
+				Effect{ID: 5, Kind: EffectTell, Tell: Tell{Claim: cImplA, Role: Implementer, Task: "a", Why: aCapPrompt}},
+				stepEnd(6, StepRecord{Task: "c", Place: 1, Role: trCritic, Claim: trClaim, Entry: 1, Result: ResultFailed, Commit: "c1"}))}},
 		},
 		{
-			name:    "a reviewer's first report after its request for changes returned the inputs reaches the inputs' workers and moves nothing",
-			control: "the late review is not late, so the waiting step refuses it; or the late review moves as any review; or its report reaches no worker",
+			name:    "a reviewer's first report after its request for changes returned the inputs reaches the inputs' workers, writes its record on the reviewer's run and moves nothing",
+			control: "the late review is not late, so the waiting step refuses it; or the late review moves as any review; or its report reaches no worker; or it writes no record on the reviewer's run",
 			start:   late,
-			steps: []step{{NewReport(200, lateReport), with(lateTaken, func(s *State) { s.LastEffect = 1 }), []Effect{{ID: 1, Kind: EffectLateReview, Late: LateReview{
+			steps: []step{{NewReport(200, lateReport), with(lateTaken, func(s *State) { s.LastEffect = 2 }), []Effect{{ID: 1, Kind: EffectLateReview, Late: LateReview{
 				Claim: cImplA, Role: Implementer, Task: "a", Reviewed: "c",
 				Report:     Handoff{Word: "review", Version: 1, Role: Reviewer, Session: "s-reviewer", Head: "c1", Summary: "reviewed", Body: reviewBody},
-				ReviewHead: "c1", ReviewBody: "fix a"}}}}},
+				ReviewHead: "c1", ReviewBody: "fix a"}},
+				{ID: 2, Kind: EffectReportStep, Step: StepRecord{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1, Record: "rec-c-review"}}}}},
 		},
 		{
 			name: "an input's repaired pass records its head, and the attester its failure waits on reads the inputs again after a new join",
@@ -552,7 +550,7 @@ func attestSequences() []sequence {
 				s.Owed = nil
 				s.LastEffect = 8
 			}), []Effect{
-				closeStep(4, "LEG-7/a/1/implementer/3", 2, OutcomeAdvanced),
+				closeStep(4, "LEG-7/a/1/implementer/3", 2, core.Advanced),
 				finished(5, "a", 1, Implementer, Implementing, "implemented", ""),
 				stepEnd(6, StepRecord{Task: "a", Place: 1, Role: Implementer, Claim: cImplA, Entry: 3, Result: ResultPassed, Record: "rec-a", Commit: "a2"}),
 				{ID: 7, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "a", Position: 1, Entry: 3}},

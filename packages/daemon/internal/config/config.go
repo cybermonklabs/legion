@@ -434,12 +434,13 @@ const (
 	// minWorkerSilence is the floor under `worker_silence_minutes` (checkWorkerSilence). It is a
 	// floor against the longest wait a healthy worker takes in which nothing crosses the wire,
 	// so that to the daemon it reads exactly like silence: the worker's own phase reminder. A
-	// worker that answers a reminder with a WAITING line is reminded again only after
-	// DEFAULT_STALL_LIMITS.waitingMs (`packages/pi-shared/src/stall-limits.ts`), 15 minutes, and
+	// worker that ends a turn without completing its phase is reminded again only after
+	// DEFAULT_STALL_LIMITS.reminderMs (`packages/pi-shared/src/stall-limits.ts`), 5 minutes, and
 	// records no step in between. A bound at or below that would have the daemon send a second
 	// task for work the worker already holds, to a worker whose own reminder is about to start a
-	// turn. 16 minutes is the first whole minute past it.
-	minWorkerSilence = 16 * time.Minute
+	// turn. 6 minutes is the first whole minute past it. A worker that waits longer declares the
+	// wait, which the silence sweep reads apart from this bound.
+	minWorkerSilence = 6 * time.Minute
 
 	// defaultWorkerBackground is `worker_background_hours`'s default (Config.WorkerBackground):
 	// four hours is several times the longest background-work hold the reading this work was
@@ -1945,7 +1946,7 @@ func checkWorkerSilence(cfg Config) error {
 	if cfg.WorkerSilence >= minWorkerSilence {
 		return nil
 	}
-	return fmt.Errorf("%s is below the %s floor under it: a healthy phase worker that answers its reminder with a WAITING line is quiet for the 15m that reply buys before the reminder comes again (DEFAULT_STALL_LIMITS.waitingMs), so a shorter bound would send a second task for work the worker already holds, to a worker whose own reminder is about to start a turn",
+	return fmt.Errorf("%s is below the %s floor under it: a healthy phase worker that has not completed its phase is quiet for the 5m its phase reminder waits before it comes again (DEFAULT_STALL_LIMITS.reminderMs), so a shorter bound would send a second task for work the worker already holds, to a worker whose own reminder is about to start a turn",
 		keyWithDuration("worker_silence_minutes", cfg.WorkerSilence), minWorkerSilence)
 }
 

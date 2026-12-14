@@ -134,7 +134,7 @@ func mergerSequences() []sequence {
 			start:   verifyingOwed,
 			steps: []step{
 				{NewReport(200, mergerReport()), with(mergedOnce(), func(s *State) { s.LastEffect = 3 }),
-					[]Effect{closeStep(2, mergerSubject, 1, OutcomeAdvanced), judgeClose(3)}},
+					[]Effect{closeStep(2, mergerSubject, 1, core.Advanced), judgeClose(3)}},
 			},
 		},
 		{

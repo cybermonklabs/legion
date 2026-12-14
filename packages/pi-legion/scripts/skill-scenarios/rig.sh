@@ -3006,7 +3006,7 @@ EOF
   C1=$(g rev-parse HEAD)
   g push -q "$R/remote.git" "legion/$worker_key"
   : >"$R/pushes.log"
-  # The implement handoff as the implementer records it with `dispatch handoff-write`: `head`, the
+  # The implement handoff as the implementer reports it in its handoff_complete: `head`, the
   # commit the implementer pushed. The PR's head is that commit, since no handoff commit sits above
   # it. The record holds the issue and the phase, and Dispatch records when it was written. What the
   # implementer ran is no part of it: seed.ts implement-handoff records that as a result against the
@@ -3040,18 +3040,22 @@ Adds \`greet(name)\` and \`bun greet.ts <name>\`.
     '{key:$key, repo:$repo, pr:$pr, branch:("legion/" + $key), head:$head}' >"$R/world.json"
 }
 
-# handoff_line WORD VERSION ISSUE prints the sentence the daemon's task names a predecessor's
-# handoff record in (task, packages/daemon/internal/workflow/effects.go), read from the daemon's
-# copy of it with its placeholders filled. That copy is the one a workflow test holds to the task
-# the daemon writes (TestTheHandoffLineExtractIsTheSentenceTheTaskWrites), so the rig keeps no
-# sentence of its own that could drift from the daemon's.
+# handoff_line WORD VERSION ISSUE ROLE SESSION REPORT prints the sentence the daemon's task names a
+# predecessor's handoff record in (task, packages/daemon/internal/workflow/effects.go), read from
+# the daemon's copy of it with its placeholders filled. That copy is the one a workflow test holds
+# to the task the daemon writes (TestTheHandoffLineExtractIsTheSentenceTheTaskWrites), so the rig
+# keeps no sentence of its own that could drift from the daemon's.
 handoff_line() {
   local extract=$root/packages/daemon/internal/workflow/handoff_line_extract.txt line
   line=$(awk 'body { print; exit } /^$/ { body = 1 }' "$extract") || fail "could not read $extract"
   [[ -n $line ]] || fail "$extract holds no sentence after the blank line under its header"
   line=${line//"{word}"/"$1"}
   line=${line//"{version}"/"$2"}
-  printf '%s\n' "${line//"{issue}"/"$3"}"
+  line=${line//"{issue}"/"$3"}
+  line=${line//"{role}"/"$4"}
+  line=${line//"{session}"/"$5"}
+  # The report last: its text is the agent's, and no placeholder in it is filled.
+  printf '%s\n' "${line//"{report}"/"$6"}"
 }
 
 # hold_tester_role gives the tester's session the tester role of the run's issue (seed.ts
@@ -3125,9 +3129,11 @@ role_pane() {
 # Handoff line the daemon's task names the predecessor's record in (handoff_line), naming the
 # implement record in $R/fixture.json.
 tester_prompt() {
-  local version handoff
+  local version session report handoff
   version=$(jq -r .implement.version "$R/fixture.json")
-  handoff=$(handoff_line implement "$version" "$worker_key")
+  session=$(jq -r .implement.session "$R/fixture.json")
+  report=$(jq -r .implement.report "$R/fixture.json")
+  handoff=$(handoff_line implement "$version" "$worker_key" implementer "$session" "$report")
   printf 'Architect → tester, %s. The implementer has finished: PR #%s (%s, repository %s) is at %s. %s Test it and finish your phase.\n' \
     "$worker_key" "$1" "https://github.com/$worker_repo/pull/$1" "$worker_repo" "$2" "$handoff" >"$R/prompt.txt"
 }

@@ -134,9 +134,8 @@ func (r *ownerStepsRig) restartBetweenStartAndCompletion(between func()) error {
 	}
 
 	r.github.open("legion/"+r.key, r.number)
-	handoff, version := r.writeHandoff(implementer.session, "implement")
 	if status, body := r.complete(implementer, api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead,
-		HandoffID: handoff, HandoffVersion: version}); status != http.StatusOK {
+		Report: r.report(implementer.session, "implement")}); status != http.StatusOK {
 		t.Fatalf("the implementer's completion after the restart = %d %s, want 200", status, body)
 	}
 	implementer.endTurn()

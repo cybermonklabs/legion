@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
@@ -345,6 +346,11 @@ type Options struct {
 	// or a close the workflow refuses writes nothing there. Nil, a server built with no workflow,
 	// judges nothing before the write, and the fact's own handlers decide.
 	Acceptance AcceptanceJudge
+	// Completions is the workflow core's runner, which decides what a phase worker's completion
+	// advances (workflowcore.Completion): the completion route applies the completion through it
+	// ahead of Handlers. Nil, a server built with no workflow, applies the completion through
+	// Handlers alone.
+	Completions workflowcore.CompletionRunner
 	// IssueLocks is the daemon's one coordination of the writers of an issue's Dispatch status
 	// (issuelock.Locks), which the outbox's status rows and the status repair share: sign_off and
 	// close_root hold their issue's lock from their read of Dispatch until their fact commits and
@@ -510,8 +516,13 @@ type server struct {
 	acceptanceRetryWait time.Duration
 	// acceptance is Options.Acceptance, nil for a server built with no workflow.
 	acceptance AcceptanceJudge
+	// completions is Options.Completions, nil for a server built with no workflow.
+	completions workflowcore.CompletionRunner
 	// issueLocks is Options.IssueLocks, or a set of the server's own where none was given.
 	issueLocks *issuelock.Locks
+	// reviewSubmissions is one lock for each review submission's key (submitReview): a set of its
+	// own, apart from issueLocks, since one daemon process is the only poster of a project's reviews.
+	reviewSubmissions issuelock.Locks
 	// pause is Options.Pause, nil for a daemon with no workflow.
 	pause PauseService
 	// p0BoundConfigured is Options.P0BoundConfigured.
@@ -620,6 +631,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		statusWriteRead:      opts.StatusWriteRead,
 		acceptanceRetryWait:  cmp.Or(opts.AcceptanceRetryWait, time.Second),
 		acceptance:           opts.Acceptance,
+		completions:          opts.Completions,
 		issueLocks:           cmp.Or(opts.IssueLocks, &issuelock.Locks{}),
 		pause:                opts.Pause,
 		p0BoundConfigured:    opts.P0BoundConfigured,
@@ -738,6 +750,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/controller/github-credential", s.controllerGitHubCredential},
 		{"POST /legion/v1/controller/notice", s.controllerNoticeRead},
 		{"POST /legion/v1/handoff/complete", s.handoffComplete},
+		{"POST /legion/v1/reviews/submit", s.submitReview},
 		{"POST /legion/v1/issues/status", s.issueStatus},
 		{"POST /legion/v1/issues/pod-update", s.issuePodUpdate},
 		{"POST /legion/v1/claims/fresh-session", s.claimFreshSession},
@@ -760,6 +773,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/defects/withdraw", s.withdrawDefect},
 		{"POST /legion/v1/children/park", s.removedChildRoute},
 		{"POST /legion/v1/children/rerun", s.rerunChild},
+		{"POST /legion/v1/reviews/assign", s.reviewAssign},
 		{"POST /legion/v1/intake/replay", s.intakeReplay},
 		{"POST /legion/v1/intake/discard", s.intakeDiscard},
 		{"POST /legion/v1/project/pause", s.projectPause},

@@ -213,6 +213,13 @@ func (r *adoptionRig) apply(id string, fact intake.Fact) {
 	applyFact(r.t, r.pool, "test", id, fact, r.engine, r.admission)
 }
 
+// complete is a phase worker's completion as the completion route applies it (applyCompletion),
+// keyed by its id, which the workflow takes.
+func (r *adoptionRig) complete(id string, fact intake.HandoffComplete) {
+	r.t.Helper()
+	applyCompletion(r.t, r.pool, id, fact, r.engine, r.admission)
+}
+
 // run runs every start row the outbox holds past the last one the rig ran, oldest first, as the
 // supervise lane runs one — leased, executed and finished — and waits for every send that started.
 // These are the rows the builders wrote; nothing here writes one.
@@ -533,7 +540,7 @@ func aPhaseStartIsAdoptedOnce(r *adoptionRig) {
 
 	// The planner is in the turn it completes planning from.
 	r.handle(issue.Key, claim.RolePlanner, supervise.StreamTurnStart{Claim: planner})
-	r.apply("plan-complete", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RolePlanner, Claim: planner,
+	r.complete("plan-complete", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RolePlanner, Claim: planner,
 		Summary: "planned", HandoffRecord: "plan-1", HandoffVersion: 1})
 	start := theOneStartRow(r.t, r.pool, issue.Key)
 	if start.role != claim.RoleImplementer || start.stands != phase.Implementing || start.task == "" {

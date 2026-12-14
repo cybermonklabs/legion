@@ -527,7 +527,7 @@ func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late 
 
 // attestationReport is the inputs a report of task's step fails, failed naming them and fails
 // whether it is a failure, and the code and words of its refusal where the names are wrong or
-// missing: one input is failed unnamed (intake.AttestationReport).
+// missing: one input is failed unnamed.
 func attestationReport(task string, inputs, failed []string, fails bool) ([]string, string, string) {
 	if len(inputs) == 0 {
 		if len(failed) > 0 {

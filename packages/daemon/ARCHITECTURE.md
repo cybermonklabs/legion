@@ -137,8 +137,9 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 
 - Handoffs are records on the Dispatch issue, not files or commits on its branch.
   An `implement` handoff's body holds only the pushed `head` and an optional `note`; the issue, phase, version and writer belong to the record, not repeated keys in that body.
-  The handoff reader checks the issue, phase, version and writer before applying its fact (`internal/api/handoff.go`).
-  The workflow then decides refusals of the issue's state, including `HANDOFF_NOT_NEW` (`internal/workflow/engine.go`).
+  A worker sends that body as `handoff_complete`'s `report`, and the completion route writes the record itself, under the session the claim registered and keyed by the completion's event key, before it applies the fact (`internal/api/handoff.go`).
+  The same completion sent again replays Dispatch's answer and advances nothing twice; sent again with another report, it is refused `HANDOFF_RETRY_CHANGED`.
+  The workflow then decides refusals of the issue's state (`internal/workflow/engine.go`), and the task of the step the completion starts carries the report with its author, version and head (`workflow.startReport`).
   The root architect is not a file-backed phase and writes no such handoff: its close of the root and its Envoy messages record its work.
 
 - The plan is the issue's `plan.md` document, not its primary document or its plan handoff receipt.
@@ -172,7 +173,9 @@ The packages, by what they do, with paths under `internal/` unless a path says o
   `CompareAttemptSets`, `ClassifySettlement`, `EffectiveOutcome` and `ApplySettlement` in `internal/classify` order and apply those settlements.
   Their fence keeps the greatest accepted check-run id per name, including names absent from a later set; timestamps do not order check runs (`internal/classify/attempts.go`).
 
-- `intake.PullRequestReview.LegionHead` reads the head in the review's last Legion footer; `workflow.refusesRound` checks that it is the pull request's current head.
+- A review-App review is the reviewer's only where `record.SubmittedReview` (table `submitted_reviews`) names it under the reviewer's claim and session.
+  `POST /legion/v1/reviews/submit` writes that record as it posts the review, with the head the record held for the pull request and the claim's entry.
+  `workflow.byReviewer` and `workflow.refusesRound` read that record, and a review it does not name decides nothing.
   `record.Run.Entry` records the round's entry, and `PhaseRow.ReviewedHead` records the reviewed head; `namingTheReviewRound` in `internal/workflow/review_round.go` writes the round and head into the reviewer's task.
 
 - Declared waits (`.dispatch/architecture/daemon-workflow.md`): A phase worker can declare a wait on its own current stored run.
@@ -185,7 +188,7 @@ The packages, by what they do, with paths under `internal/` unless a path says o
   The lifecycle outbox delivers the time wake under both Kubernetes and tmux.
   Session plugins persist unsent news reports and send them after a relaunch.
   A failed report does not keep ordinary reminders quiet.
-  WAITING-line recognition and quiet handling of the worker's own background work remain.
+  No reply text quiets ordinary reminders: a turn that ends with the worker's own background work still running gets the ordinary reminder interval.
   Text-shaped tool calls still receive their special correction during a declared wait.
   Their architect notice identifies that cause rather than an unanswered completion.
 
@@ -207,6 +210,9 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 
 - Every role of an issue, the reviewer included, shares the working copy of the branch its task names (`internal/workspace`, `internal/launcher`).
   The reviewer reads the commits recorded at its launch, `LEGION_REVIEW_HEAD` against `LEGION_REVIEW_BASE`, which the tmux daemon or the pod's role-init fetches into the shared clone's object store where it lacks them (`ensureReviewObjects`, `workspace.PreparePodReviewObjects`).
+  Those are the commits of the reviewer's own pull request while it is open, the pull request of the task its run reviews or else the issue's merge pull request (`record.ReviewerPullRequestRow`), else of the pull request and head an architect of the tree assigned the issue's reviewer at the issue's generation and its tree's run, beside the reviewer's own pull request of then (`record.ReviewAssignment`, `POST /legion/v1/reviews/assign`), else of the reviewer's own merged or closed pull request, read in one snapshot (`internal/daemon/specs.go`, `recordedReviewPR`).
+  The route assigns the agent of the one review step the issue runs, else the issue's reviewer, and refuses an issue whose reviewers work the review steps of two or more of its tasks (`REVIEWER_AMBIGUOUS`).
+  An assigned pull request GitHub answers at another head waits, charged nothing, for the architect's next assignment for at most `firstMessageKeepBound` (3 h 5 min) from the launch, then fails the launch, charged (`readReviewBase`); the route that records an assignment retries the reviewer it assigns where it failed on that refusal (`reviewround.FailedOnMovedHead`) and no other failed reviewer, and answers once that retry's launch is written (`retryFailedReviewer`).
 
 - Task working copies (`.dispatch/architecture/workspace.md`): Each issue pod provisions one clone that the issue's working copy and every task working copy share.
   `Location` places the clone at `<state>/repos/github.com/<owner>/<repo>` and the issue's working copy at `<state>/workspaces/<owner>/<repo>/<issue>`.

@@ -83,13 +83,6 @@ func (s TaskScope) workPhase() phase.Phase {
 	return s.walk.workPhase(s.issue)
 }
 
-// stepIsOf says whether the step s's task stands at is role's to report on, where the phase alone
-// cannot say: at phase.Step, every role the deployment defines runs as the one phase, so only the
-// role of a running step there (RunsAt) works it. At every other phase it answers true.
-func (s TaskScope) stepIsOf(role claim.Role) bool {
-	return s.at() != phase.Step || s.issue.RunsAt(phase.Step, role)
-}
-
 // running is the running steps a fresh read of s's issue gives where s's task stands, its hold with
 // it (runningAt over standing), read in tx.
 func (e *Engine) running(ctx context.Context, tx pgx.Tx, s TaskScope) ([]record.RunningStep, error) {

@@ -16,7 +16,7 @@ func Step(s State, e Event) (State, []Effect) {
 		return report(s, e.At, e.Report)
 	case EventDelivered:
 		st := &stepping{s: s}
-		st.closeOwed(func(o Owed) bool { return o.Effect == e.Effect }, OutcomeDelivered)
+		st.closeOwed(func(o Owed) bool { return o.Effect == e.Effect }, core.Delivered)
 		return st.s, st.effects
 	case EventPullRequest:
 		return pullRequestEvent(s, e.At, e.PullRequest)
@@ -105,7 +105,9 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	row := rowAt(s.Rows, t.ID, place, r.Role)
 	entry, ran := entryRun(s.Runs, t.ID, place, r.Role)
 	if place == 0 {
-		entry, ran = roleEntryRun(s.Runs, r.Role)
+		if entry, ran = roleEntryRun(s.Runs, r.Role); ran {
+			row = rowAt(s.Rows, entry.Task, entry.Place, r.Role)
+		}
 	}
 	worker := entry.Claim
 	if _, ok := stepAt(t, place); ok && !ran {
@@ -123,10 +125,13 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		}
 		word, _ := handoffOf(stands)
 		if clause := behindClause(word != "", r.Commit, s.PullRequest.Head, entry.MovedBack); clause != "" {
-			if !owes(s.Owed, r.Claim, entry) {
-				step, _ := stepAt(t, entry.Place)
-				st.owe(EffectOweEntry, Owe{Claim: r.Claim, Role: entry.Role, Task: entry.Task, Place: entry.Place,
-					Phase: step.Phase, Entry: entry.Entry, MovedBack: entry.MovedBack})
+			step, _ := stepAt(t, entry.Place)
+			owe := Owe{Claim: r.Claim, Role: entry.Role, Task: entry.Task, Place: entry.Place, Phase: step.Phase, Entry: entry.Entry, MovedBack: entry.MovedBack}
+			if owes(s.Owed, r.Claim, entry) {
+				owe.Resent = true
+				st.emit(Effect{Kind: EffectOweEntry, Owe: owe})
+			} else {
+				st.owe(EffectOweEntry, owe)
 			}
 			return st.refuse(409, "HANDOFF_STALE_ENTRY", staleEntryWords(s.Issue, r.Role, stands, entry.Entry, r.Entry, clause))
 		}
@@ -146,8 +151,6 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		return st.refuseSpent(r, "TREE_LINGERING", lingeringWords(s.Tree, r.Role, reported, s.Issue))
 	}
 	if late {
-		st.emit(Effect{Kind: EffectStop, Notice: Notice{To: s.Owner, Kind: NoticeLateReport, Task: t.ID, Place: t.At,
-			Why: lateReportNoticeWords(s.Issue, t.ID, t.StoppedReason, t.At, r.Role, r.Record, r.Version)}})
 		return st.refuseSpent(r, "TASK_STOPPED", lateReportWords(s.Issue, t.ID, t.StoppedReason, t.At, t.Line[t.At-1].Role))
 	}
 	if r.ReturnTo > 0 {
@@ -200,7 +203,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	st.s.MovedAt = at
 	st.closeOwed(func(o Owed) bool {
 		return o.Task == entry.Task && o.Place == entry.Place && o.Role == r.Role && o.Entry == entry.Entry
-	}, OutcomeAdvanced)
+	}, core.Advanced)
 	if current && s.Attests {
 		st.keepAttestations(ti, r, kept)
 	}
@@ -224,6 +227,10 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if lateReview {
 		run, _ := reportedRun(s, r)
 		st.tellLateReview(ti, run.Entry, carried, row)
+		if row.Record != "" {
+			st.emit(Effect{Kind: EffectReportStep, Step: StepRecord{Task: entry.Task, Place: entry.Place, Role: r.Role, Claim: row.Claim,
+				Entry: entry.Entry, Record: row.Record}})
+		}
 		st.settleAttestations()
 		return st.s, st.effects
 	}
@@ -282,10 +289,16 @@ func endingOf(s State, t Task, stands Phase, row Row, entry Run) (Notice, StepRe
 
 // moveOn moves the task at index ti to its next place and enters it, or finishes the task past its
 // last place, telling the owner the step it left finished (ended), and ends that step's run passed
-// (worked); on an attesting plan a pass that waits for attestation moves, tells and ends nothing
-// (passAttested).
+// (worked); on an attesting plan a pass the merge's gate holds moves and tells nothing, and ends
+// its run passed where the task was not already waiting for attestation (passAttested, the
+// engine's waitAttestation).
 func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRecord) {
+	waited := st.s.Tasks[ti].Wait == WaitAttestation
 	if st.passAttested(ti) {
+		if !waited {
+			worked.Result = ResultPassed
+			st.emit(Effect{Kind: EffectEndStep, Step: worked})
+		}
 		return
 	}
 	t := st.s.Tasks[ti]
@@ -294,6 +307,11 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 		st.tellEnded(ended)
 	} else {
+		if t.Line[t.At].Lost != "" {
+			worked.Result = ResultPassed
+			st.stopLost(ti, t.At+1, worked)
+			return
+		}
 		t.At++
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 		st.enter(t, false, carried, "", ended)
@@ -307,9 +325,15 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 // round says so, telling the owner the step it left finished (ended), and ends that step's run
 // failed, returning to the place it sends the work to (worked); with neither place the task stops
 // and its owner is told that instead, the run ending failed, returning nowhere. A task that attests
-// inputs and implements none returns the inputs its failure failed instead (returnAttested).
+// inputs and implements none returns the inputs its failure failed instead (returnAttested), its
+// run ending failed, returning nowhere, where it was not already waiting for attestation.
 func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason string, round bool, ended Notice, worked StepRecord) {
+	waited := st.s.Tasks[ti].Wait == WaitAttestation
 	if st.returnAttested(ti, carried, round) {
+		if !waited {
+			worked.Result = ResultFailed
+			st.emit(Effect{Kind: EffectEndStep, Step: worked})
+		}
 		return
 	}
 	t := st.s.Tasks[ti]
@@ -330,6 +354,10 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 		st.emit(Effect{Kind: EffectEndStep, Step: worked})
 		return
 	}
+	if t.Line[target-1].Lost != "" {
+		st.stopLost(ti, target, worked)
+		return
+	}
 	from := t.At
 	t.At, t.Pass = target, t.Pass+1
 	var tells []Effect
@@ -341,6 +369,23 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 	for _, e := range tells {
 		st.emit(e)
 	}
+	st.emit(Effect{Kind: EffectEndStep, Step: worked})
+}
+
+// stopLost stops the task at index ti where it stands, since the step at lost, the place its move
+// reaches, is one no role may start (the engine's stopLostRole): its owed tasks are mooted as task
+// stopped, its owner is told the step and the role in a task-stopped notice whose wait opens, and
+// the step it left ends as worked says, the move's end.
+func (st *stepping) stopLost(ti int, lost int64, worked StepRecord) {
+	t := st.s.Tasks[ti]
+	step := t.Line[lost-1]
+	t.State, t.StoppedReason = TaskStopped, step.Lost
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	st.mootOwed(func(o Owed) bool { return o.Task == t.ID }, core.TaskStopped)
+	stop := st.emit(Effect{Kind: EffectStop, Notice: Notice{To: st.s.Owner, Kind: NoticeTaskStopped, Task: t.ID, Place: t.At,
+		Role: step.Role, Phase: t.Line[t.At-1].Phase, Why: lostStopWords(t.ID, st.s.Issue, step.Lost)}})
+	st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: ObligationNotice, Subject: st.s.Issue + "/" + t.ID, Episode: int64(stop),
+		Owner: st.s.Owner, WorkLimit: core.NoticeBound}})
 	st.emit(Effect{Kind: EffectEndStep, Step: worked})
 }
 
@@ -361,18 +406,93 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string
 		st.tellEnded(ended)
 		return
 	}
+	if agentBusy(st.s, t, step, claim) {
+		ti, _ := taskIndex(st.s.Tasks, t.ID)
+		t.Wait = WaitAgent
+		st.s.Tasks = putTask(st.s.Tasks, ti, t)
+		st.emit(Effect{Kind: EffectAwaitAgent, Owe: Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase,
+			MovedBack: movedBack, Report: carried, Reason: reason}})
+		st.tellEnded(ended)
+		return
+	}
 	if row, stands := enteredRow(st.s, t, step); stands {
 		st.s.Rows = putRow(st.s.Rows, row)
 	}
-	entry := highestEntry(st.s.Runs, step.Role) + 1
+	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)
+	if step.Phase == Merging && takesMergeAtMove(st.s) {
+		st.takeMerge(t, step, claim, ended)
+		return
+	}
+	if step.Phase == Merging && st.s.PullRequest.State == PullRequestMerged && st.s.PullRequest.MergedIntoIssueBase {
+		st.tellEnded(ended)
+		return
+	}
+	entry := max(highestEntry(st.s.Runs, step.Role), roleEntry(st.s.Entries, step.Role)) + 1
 	st.s.Runs = putRun(st.s.Runs, Run{Task: t.ID, Place: t.At, Role: step.Role, Claim: claim, Entry: entry, MovedBack: movedBack, Given: true})
 	if step.Role == Reviewer {
 		st.s.Linked = withoutLinkedDecisions(st.s.Linked)
 	}
-	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)
 	st.owe(EffectOweTask, Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase, Entry: entry,
 		MovedBack: movedBack, Report: carried, Reason: reason})
 	st.tellEnded(ended)
+	if pr := st.s.PullRequest; step.Phase == Merging && pr.State == PullRequestMerged && !pr.MergedIntoIssueBase {
+		st.emit(Effect{Kind: EffectTellCloseHolds, Merge: PullRequestKey{Repo: pr.Repo, Number: pr.Number}})
+	}
+}
+
+// EffectTellCloseHolds has the runner tell the owner what holds the close of a merge already made
+// as the issue's own, at the move into merging that owes the merger for it (the engine's
+// closeMerged at startMove): each link of the issue's set that holds the close and no notice named
+// yet (tellHolds), or nothing while this process's boot has not taken the links.
+const EffectTellCloseHolds EffectKind = "tell_close_holds"
+
+// EffectAwaitAgent names the start a step's busy agent holds in place of owing it: Owe as owe_task's,
+// Entry 0, since no entry is raised (the engine's waitForAgent and KeepWaitedStart).
+const EffectAwaitAgent EffectKind = "await_agent"
+
+// agentBusy says whether the step of t at its place waits for its agent rather than starts (the
+// engine's waitForAgent): the step's claim works the step of another task, running there with no
+// wait, or another task already waits for that claim. A task with no plan rows, a merge and a step
+// its owner works reserve no agent (stepAgentsAt).
+func agentBusy(s State, t Task, step LineStep, claim string) bool {
+	if t.ID == "" || claim == "" || step.Phase == Merging || step.Owner {
+		return false
+	}
+	for _, u := range s.Tasks {
+		other, ok := stepAt(u, u.At)
+		if u.ID == t.ID || !ok || u.State != TaskRunning || other.Phase == Merging || other.Owner || claimOf(s, u, u.At) != claim {
+			continue
+		}
+		if u.Wait == "" || u.Wait == WaitAgent {
+			return true
+		}
+	}
+	return false
+}
+
+// takesMergeAtMove says whether a move into merging takes a merge already made (the engine's
+// mergeClosesAtMove): the pull request merged as the issue's own, and no link of the issue's set
+// holds its close (CloseHeld), where the engine starts the merger and the issue waits in merging.
+// A merge into another issue's branch starts no merger and takes nothing (the engine's
+// startStandingStep): the task stands at its merge, as enter leaves it.
+func takesMergeAtMove(s State) bool {
+	pr := s.PullRequest
+	return pr.State == PullRequestMerged && !pr.MergedIntoIssueBase && !s.CloseHeld
+}
+
+// takeMerge takes, at t's move into its merge, the merge GitHub already made: no merger is owed, t
+// stands in verifying at its merge, the merger's completion is owed only where a run of the merger
+// given its task stands there (the engine's mergedEntry), and the runner takes the merge after the
+// owner is told of the step the move ended.
+func (st *stepping) takeMerge(t Task, step LineStep, claim string, ended Notice) {
+	entry, ran := entryRun(st.s.Runs, t.ID, t.At, step.Role)
+	st.s.MergerOwed = ran && entry.Given
+	ti, _ := taskIndex(st.s.Tasks, t.ID)
+	t.State = TaskVerifying
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	st.tellEnded(ended)
+	st.emit(Effect{Kind: EffectTakeMerge, Step: StepRecord{Task: t.ID, Place: t.At, Role: step.Role, Claim: claim},
+		Merge: PullRequestKey{Repo: st.s.PullRequest.Repo, Number: st.s.PullRequest.Number}})
 }
 
 // tellEnded tells the owner of the step a move ended, where the move ended one: a task an
@@ -394,7 +514,7 @@ func (st *stepping) owe(kind EffectKind, o Owe) {
 
 // closeOwed closes, with outcome, the obligation of each owed task match takes, in Owed's order, and
 // drops those tasks.
-func (st *stepping) closeOwed(match func(Owed) bool, outcome string) {
+func (st *stepping) closeOwed(match func(Owed) bool, outcome core.Outcome) {
 	var kept []Owed
 	for _, o := range st.s.Owed {
 		if !match(o) {
@@ -467,7 +587,7 @@ func standing(t Task) Phase {
 			return step.Phase
 		}
 		return Admitted
-	case TaskStopped, TaskHeldForChildren:
+	case TaskStopped, TaskHeldForChildren, TaskHeld:
 		return Held
 	case TaskAwaitingChildren:
 		return AwaitingChildren
@@ -550,7 +670,12 @@ func returnTarget(t Task) int64 {
 }
 
 // returnRefusal is why a fail that names step n to return to from site is refused, "" where it may.
+// The one task of an issue with no plan rows (ID "") has no step to name, as the engine's
+// returnStep reads an unstored walk.
 func returnRefusal(issue string, t Task, site int64, reported Phase, n int64) string {
+	if t.ID == "" {
+		return returnNoPlanWords(n, issue)
+	}
 	if site == 0 {
 		var roles []string
 		for p := int64(1); p <= int64(len(t.Line)); p++ {
@@ -675,6 +800,14 @@ func highestEntry(runs []Run, role string) int64 {
 	return high
 }
 
+// roleEntry is the highest entry the record holds for role (Entries), 0 for none.
+func roleEntry(entries []RoleEntry, role string) int64 {
+	if i, found := slices.BinarySearchFunc(entries, role, func(e RoleEntry, role string) int { return cmp.Compare(e.Role, role) }); found {
+		return entries[i].Entry
+	}
+	return 0
+}
+
 func owes(owed []Owed, claim string, run Run) bool {
 	for _, o := range owed {
 		if o.Claim == claim && o.Task == run.Task && o.Place == run.Place && o.Entry == run.Entry {
@@ -687,7 +820,8 @@ func owes(owed []Owed, claim string, run Run) bool {
 // scopeTask is the task r is read on (the engine's completionScope): an issue with no plan rows is
 // its one task; else the task r names; for one that names none, the task of its claim's run of the
 // highest entry; with no claim, the first running task whose step is its role's; with a claim, the
-// first stopped task whose step is its role's, else, for the role's own claim, the task that merges.
+// first stopped or held task whose step is its role's, else, for the role's own claim, the task that
+// merges.
 // "" where none is, which no task of a plan holds.
 func scopeTask(s State, r Report) string {
 	if len(s.Tasks) == 1 && s.Tasks[0].ID == "" {
@@ -714,7 +848,7 @@ func scopeTask(s State, r Report) string {
 		return latest.Task
 	}
 	for _, t := range s.Tasks {
-		if step, ok := stepAt(t, t.At); ok && t.State == TaskStopped && step.Role == r.Role {
+		if step, ok := stepAt(t, t.At); ok && (t.State == TaskStopped || t.State == TaskHeld || t.State == TaskHeldForChildren) && step.Role == r.Role {
 			return t.ID
 		}
 	}
