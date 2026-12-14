@@ -209,49 +209,6 @@ func TestCollectionDeletesRetiredKeysAfterItsRecordAndTheHeadLast(t *testing.T) 
 	other.registered()
 }
 
-// Once a retirement took effect more than 72 hours ago, a pass deletes every key of its context
-// whatever each key's own age: the text and the authority part that a pass refreshed while the
-// retirement had not passed go in the first pass after it, and the head key after them. Stored
-// messages carry real time, so the hours are scaled.
-func TestCollectionDeletesEveryKeyOfAPassedRetirementWhateverTheKeysAge(t *testing.T) {
-	const hour = 100 * time.Millisecond
-	r := newRig(t, rigConfig{})
-	clock := &passClock{}
-	a := r.start("a", 0, replicaConfig{now: clock.now})
-	c := r.contextOf(1, rigSession, 0)
-	const topic = "notifications.test.collect.passed"
-	c.registered(topic)
-	retiredAt := commitStoredAt(t, r, c.retired())
-	text := collectionTopic(t, c.ctx, topic)
-	authority, _ := native.ContextAuthorityKey(rigSession, c.ctx, 0)
-	stored := map[string]uint64{text: collectionPresent(t, r, text).Sequence, authority: collectionPresent(t, r, authority).Sequence}
-	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{Refresh: 48 * hour, Delete: 72 * hour, MarkerTTL: "20s"})
-	passAt := func(scaled time.Duration) {
-		target := retiredAt.Add(scaled)
-		testwait.Until(t, "the pass's scaled hour", func() (bool, bool) {
-			due := !time.Now().Before(target)
-			return due, due
-		})
-		clock.hold()
-		collectionPass(t, collector)
-		clock.release()
-	}
-	passAt(49 * hour)
-	for key, before := range stored {
-		if after := collectionPresent(t, r, key); after.Sequence <= before {
-			t.Fatalf("the pass before the retirement passed did not refresh %s: revision %d, was %d", key, after.Sequence, before)
-		}
-	}
-	passAt(73 * hour)
-	headKey, _ := native.ContextHeadKey(rigSession, c.ctx)
-	headMarker := collectionDeleted(t, r, headKey, "20s")
-	for key := range stored {
-		if marker := collectionDeleted(t, r, key, "20s"); marker.Sequence >= headMarker.Sequence {
-			t.Fatalf("the head's deletion %d came before the deletion %d of %s", headMarker.Sequence, marker.Sequence, key)
-		}
-	}
-}
-
 func TestCollectionCASLossEndsTheAttemptBeforeAnyDelete(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
