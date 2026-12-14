@@ -3,12 +3,14 @@
  *  Each row's evidence names, under `owed_log` (`owedExcerptLog`, `task-drawing/excerpts.ts`), the
  *  events the server owes for an excerpt, the events it must not log (`absent`) and the nodes of
  *  the reads that drew it; those values are made by the row, not read. This tool reads the run's
- *  output, where the server's `log/slog` lines go, and writes, for each owed event, every line the
- *  server logged of that event for one of those nodes. Absence checks use each captured request
- *  interval, or, for legacy evidence, nodes no read owes that event for. Body reads marked
- *  `per_read` require one unambiguously attributable event inside each captured request interval.
+ *  output, where the server's `log/slog` lines go, and writes, for each owed event, the lines of
+ *  that event it attributes to the obligation: every agreeing line for one of the excerpt's nodes,
+ *  or, for a body read marked `per_read`, the records inside that read's captured request
+ *  interval. Each body read requires exactly one unambiguously attributable agreeing record.
  *  Copied request identities count once, and no physical log record can satisfy two obligations.
- *  Other owed events require at least one agreeing line. It exits 1 for missing, ambiguous or
+ *  Other owed events require at least one agreeing line. An event a read must not log fails on any
+ *  line of it for the read's node that no read of the report owes it for, and, for a body read,
+ *  also on any line inside its own request interval. It exits 1 for missing, ambiguous or
  *  conflicting evidence, wrong body attributes or counts, or an absent event with a line.
  *  With `--require-events`, a report whose rows owe no event fails too. */
 
@@ -368,9 +370,10 @@ export interface AbsentEvent {
   readonly row: string;
   readonly excerpt: string;
   readonly message: string;
-  /** The nodes of the reads that must not log the event: those no read of the report owes it. */
+  /** The nodes whose lines of the event are read: for legacy evidence, those no read of the report
+   *  owes it; for a body read, the read's own node. */
   readonly nodes: readonly string[];
-  /** Every line the server logged of the event for one of the nodes: none, where it kept to it. */
+  /** Each line of the event the check reads for those nodes: none, where the server kept to it. */
   readonly lines: readonly string[];
   readonly reads?: readonly OwedRead[];
   readonly problems?: readonly string[];
@@ -414,8 +417,11 @@ export function matchAbsentLines(report: unknown, log: string): AbsentEvent[] {
           if (captured.has(identity)) continue;
           captured.add(identity);
           const interval = read === undefined ? undefined : requestInterval(read);
+          const node = read?.node;
+          const owedSomewhere = owing.has(`${message}\n${node}`);
           const logged = lines.filter(({ fields, msg }) => {
-            if (msg !== message || fields.node !== read?.node) return false;
+            if (msg !== message || fields.node !== node) return false;
+            if (!owedSomewhere) return true;
             const time = timestampInterval(fields.time);
             return interval === undefined || time === undefined || overlaps(time, interval);
           });
