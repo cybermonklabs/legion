@@ -50,12 +50,12 @@ func TestOperatingLimitsPrintsEveryDeclaredLimit(t *testing.T) {
 		{"internal/dispatch/store", false, []string{
 			"sharedPoolSize", "RoomsPoolSize", "roomAppendsPoolSize", "healthPoolSize", "LeasePoolSize",
 			"outboxPoolSize", "compactionPoolSize", "textTreePoolSize", "registryPoolSize", "horizonPoolSize",
-			"listenerConnections", "ConnectionsPerProcess", "2 * ConnectionsPerProcess", "listenerConnections - 1",
+			"ListenerConnections", "ConnectionsPerProcess", "2 * ConnectionsPerProcess", "ListenerConnections - 1",
 		}},
 		{"internal/dispatch/delivery", false, []string{"attributionCandidateBound"}},
 		{"internal/dispatch/delivery", true, []string{"intakeHoldTTL", "intakeHoldRenew", "durableBindInterval"}},
 		{"internal/dispatch/processes", true, []string{"HeartbeatInterval", "LiveWindow", "LiveWindow + HeartbeatInterval"}},
-		{"internal/pgmigrate", true, []string{"LockTimeout"}},
+		{"internal/pgmigrate", true, []string{"LockTimeout", "IndexBuildStatementTimeout"}},
 	} {
 		for _, name := range group.names {
 			value, ok := found[[2]string{group.pkg, name}]

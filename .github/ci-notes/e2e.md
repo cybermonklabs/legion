@@ -88,10 +88,16 @@ The proof step's 19-minute limit (1140 s) also holds pane-rig.sh's build of legi
 proof's own work, so an install that needs all five attempts can use up the step.
 The installed binary starts once; the server's run is never retried.
 
-held-merge-close.sh, plan-roles.sh and composed-workflows.sh also came after the sample: each
-one's `run_timeout_minutes` is 24, one minute below its `timeout_minutes` of 25, by the same rule.
+held-merge-close.sh, plan-roles.sh, composed-workflows.sh, phase-entry-holds.sh and
+dispatch-floor.sh also came after the sample: each one's `run_timeout_minutes` is 24, one minute
+below its `timeout_minutes` of 25, by the same rule.
 Each sources scripts/e2e/lib/live-daemon-proof.sh, so its retried `go install` of nats-server,
 1075 s at most, runs inside those 24 minutes beside its own work.
+
+live-rig-cleanup-order.sh also came after the sample: its `run_timeout_minutes` is 19, one minute
+below its `timeout_minutes` of 20, by the same rule.
+It sources scripts/e2e/lib/live-rig.sh, so live-daemon-proof.sh's retried `go install` of
+nats-server, 1075 s at most, runs inside those 19 minutes (1140 s) beside its own work.
 
 results-many-heads.sh also came after the sample: its `run_timeout_minutes` is 59, one minute
 below its `timeout_minutes` of 60, by the same rule. It builds this checkout's envoy-dispatch,

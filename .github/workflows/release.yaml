@@ -54,6 +54,7 @@ on:
       - ".bun-version"
       - ".dockerignore"
       - ".github/workflows/worker-image.yaml"
+      - ".github/dispatch-floor.yaml"
   workflow_dispatch:
 
 # why: .github/ci-notes/release.md#why-the-workflow-level-permissions-block-is-empty-and-the-stages-a-release-waits-for
@@ -116,6 +117,7 @@ env:
     --patch-path packages/daemon/internal/prompts/roles/
     --patch-path scripts/go-third-party-notices.sh --patch-path scripts/assemble-third-party-notices.sh
     --patch-path .github/go-release-targets.json
+    --patch-path .github/dispatch-floor.yaml
     -- packages/daemon/ packages/daemon/internal/prompts/roles/
     packages/envoy/awsbody/ packages/envoy/cievidence/ packages/envoy/cipheraddr/ packages/envoy/cipherclient/ packages/envoy/dispatchblocks/
     packages/envoy/dispatchbody/ packages/envoy/fileerr/ packages/envoy/githubrate/ packages/envoy/httpoutage/
@@ -138,6 +140,7 @@ env:
     :(exclude)tools/**/*_test.go :(exclude)tools/**/testdata/**
     :(exclude)tools/moves/internal/testrepo :(exclude)tools/moves/internal/splittest
     scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh .github/go-release-targets.json
+    .github/dispatch-floor.yaml
 
   # why: .github/ci-notes/release.md#why-goproxy-falls-through-to-direct
   GOPROXY: https://proxy.golang.org|direct
@@ -294,6 +297,17 @@ jobs:
         with:
           artifact: legion-notes
           private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
+
+  # why: .github/ci-notes/release.md#the-dispatch-floor-gates-only-the-legion-release
+  legion_floor:
+    needs: legion_build
+    if: always() && needs.legion_build.result == 'success' && needs.legion_build.outputs.skip != 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci-job-plugin-pack.yaml
+    with:
+      job: dispatch-floor
+      negative-control: false
 
   # why: .github/ci-notes/release.md#what-pi_envoy_build-hands-to-publish
   pi_envoy_build:
@@ -709,7 +723,7 @@ jobs:
 
   # why: .github/ci-notes/release.md#what-the-publish-job-runs-and-why-one-job-publishes-all-four-packages
   publish:
-    needs: [pi_envoy_build, pi_envoy_names, pi_legion_build, pi_legion_names, claude_envoy_build, claude_envoy_names, legion_build, legion_names]
+    needs: [pi_envoy_build, pi_envoy_names, pi_legion_build, pi_legion_names, claude_envoy_build, claude_envoy_names, legion_build, legion_names, legion_floor]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -1063,7 +1077,7 @@ jobs:
       # why: .github/ci-notes/release.md#why-legion-is-released-only-once-both-plugins-are-on-npm
       - name: "legion: Check the linked plugin pair"
         id: legion_pair
-        if: ${{ !cancelled() && steps.pair.outputs.ok == 'true' && needs.legion_build.result == 'success' && needs.legion_build.outputs.skip != 'true' && needs.legion_names.result == 'success' }}
+        if: ${{ !cancelled() && steps.pair.outputs.ok == 'true' && needs.legion_build.result == 'success' && needs.legion_build.outputs.skip != 'true' && needs.legion_names.result == 'success' && needs.legion_floor.result == 'success' }}
         env:
           LINKED_PI_ENVOY: ${{ needs.legion_build.outputs.pi_envoy_version }}
           LINKED_PI_LEGION: ${{ needs.legion_build.outputs.pi_legion_version }}
@@ -1127,12 +1141,14 @@ jobs:
           TAG: ${{ steps.legion_assets.outputs.tag }}
           VERSION: ${{ needs.legion_build.outputs.version }}
           FILES: ${{ steps.legion_assets.outputs.files }}
+          PROOF_JOB: ${{ needs.legion_floor.outputs.job }}
         run: |
           assets=()
           while IFS= read -r file; do
             [ -z "$file" ] || assets+=("$file")
           done <<< "$FILES"
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release "$TAG" "legion v$VERSION" "${assets[@]}"
+          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" dispatch-floor "$TAG" "$PROOF_JOB"
           { echo "version=$VERSION"; echo "tag=$TAG"; } >> "$GITHUB_OUTPUT"
 
       - name: "legion: Download the changelog entries"

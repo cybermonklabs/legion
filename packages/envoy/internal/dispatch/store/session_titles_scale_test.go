@@ -151,10 +151,13 @@ func runSessionTitlesBootScale(t *testing.T, admin url.URL, newest, floor, load 
 
 	// 3. The state autovacuum leaves production's tables in, written to disk before the span.
 	started = time.Now()
-	for _, statement := range []string{`vacuum (analyze) events`, `vacuum (analyze) issues`, `checkpoint`} {
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+	for _, statement := range []string{`vacuum (analyze) events`, `vacuum (analyze) issues`} {
+		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
+	}
+	if _, err := database.Pool.Exec(ctx, `checkpoint`); err != nil {
+		t.Fatalf("checkpoint: %v", err)
 	}
 	t.Logf("vacuumed, analyzed and checkpointed in %s", time.Since(started).Round(time.Millisecond))
 

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 type gateSeed struct {
@@ -350,7 +351,9 @@ func TestTheInboxGateReadsOneReviewPerDocumentWithHistory(t *testing.T) {
 		select d.id::uuid, 1, 'approved', '{"kind":"user","id":"alice"}', n
 		from unnest($1::text[]) as d(id) cross join generate_series(1, $2::int) as series(n)
 	`, documents, history)
-	seedExec(t, database, "review statistics", `analyze artifact_reviews`)
+	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `analyze artifact_reviews`); err != nil {
+		t.Fatalf("seed review statistics: %v", err)
+	}
 
 	ctx := t.Context()
 	connection, err := database.Pool.Acquire(ctx)

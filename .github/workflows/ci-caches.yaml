@@ -905,6 +905,7 @@ jobs:
       previous: ${{ steps.previous-build.outputs.cache-primary-key }}
       first-rollout: ${{ steps.first-rollout-build.outputs.cache-primary-key }}
       base: ${{ steps.base-build.outputs.cache-primary-key }}
+      floor: ${{ steps.floor-build.outputs.cache-primary-key }}
       retry-rollback: ${{ steps.retry-rollback-build.outputs.cache-primary-key }}
     steps:
       # build-dispatch-build.sh resolves the release from the history and tags.
@@ -964,7 +965,26 @@ jobs:
           key: dispatch-previous-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.retry-rollback-commit.outputs.commit }}
           lookup-only: true
 
-      - if: steps.previous-build.outputs.cache-hit != 'true' || steps.first-rollout-build.outputs.cache-hit != 'true' || steps.base-build.outputs.cache-hit != 'true' || steps.retry-rollback-build.outputs.cache-hit != 'true'
+      - name: Read the daemon's fixed Dispatch floor
+        id: floor
+        run: |
+          tag=$(yq -r .tag .github/dispatch-floor.yaml)
+          commit=$(yq -r .commit .github/dispatch-floor.yaml)
+          resolved=$(packages/envoy/scripts/build-dispatch-build.sh --commit "$tag" --resolve)
+          if [ "$resolved" != "$commit" ]; then
+            echo "::error::Dispatch floor tag $tag names $resolved, not pinned commit $commit"
+            exit 1
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+      - id: floor-build
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/dispatch-floor
+          key: dispatch-floor-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.floor.outputs.commit }}
+          lookup-only: true
+
+      - if: steps.previous-build.outputs.cache-hit != 'true' || steps.first-rollout-build.outputs.cache-hit != 'true' || steps.base-build.outputs.cache-hit != 'true' || steps.retry-rollback-build.outputs.cache-hit != 'true' || steps.floor-build.outputs.cache-hit != 'true'
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/envoy/go.mod
@@ -972,7 +992,7 @@ jobs:
           token: ''
           cache: false
 
-      - if: steps.previous-build.outputs.cache-hit != 'true' || steps.first-rollout-build.outputs.cache-hit != 'true' || steps.base-build.outputs.cache-hit != 'true' || steps.retry-rollback-build.outputs.cache-hit != 'true'
+      - if: steps.previous-build.outputs.cache-hit != 'true' || steps.first-rollout-build.outputs.cache-hit != 'true' || steps.base-build.outputs.cache-hit != 'true' || steps.retry-rollback-build.outputs.cache-hit != 'true' || steps.floor-build.outputs.cache-hit != 'true'
         uses: ./.github/actions/setup-bun
         # why: .github/ci-notes/ci-caches.md#the-dispatch-builds-jobs-budget
         # 2 x 1708 = 3416 s -> 57 min.
@@ -1052,6 +1072,22 @@ jobs:
             ${{ runner.temp }}/dispatch-base
           key: ${{ steps.base-build.outputs.cache-primary-key }}
 
+      - name: Build the daemon's Dispatch floor
+        if: steps.floor-build.outputs.cache-hit != 'true'
+        # why: .github/ci-notes/ci-caches.md#the-dispatch-builds-jobs-budget
+        # 1075 + 1075 + 116 = 2266 s -> 38 min.
+        timeout-minutes: 23 # cut: other 406 s (run 47437117542); floor rule: .github/ci-budgets.md#the-budgets-note
+        env:
+          FLOOR_COMMIT: ${{ steps.floor.outputs.commit }}
+          DELIVERY_RANK_BASE_DISPATCH_BUILD: ${{ runner.temp }}/dispatch-floor
+        run: packages/envoy/scripts/build-dispatch-build.sh --commit "$FLOOR_COMMIT" --out "$DELIVERY_RANK_BASE_DISPATCH_BUILD"
+
+      - if: steps.floor-build.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/dispatch-floor
+          key: ${{ steps.floor-build.outputs.cache-primary-key }}
+
   # why: .github/ci-notes/ci-caches.md#what-dispatch-builds-superseded-deletes
   dispatch-builds-superseded:
     needs: dispatch-builds
@@ -1059,7 +1095,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        build: [previous, first-rollout, base]
+        build: [previous, first-rollout, base, floor]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     env:
