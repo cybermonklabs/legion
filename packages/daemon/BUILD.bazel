@@ -531,8 +531,8 @@ filegroup(
 )
 
 # The module's go.mod, which a host go reads, for //:go_work (bazel/go/srcs.bzl), for the
-# harnesses that run the Go the test job installs from it (.github/scripts, scripts), and for the
-# step targets of //.github/ci/jobs, whose setup-go reads it.
+# harnesses that run the test job's host go, whose version it names too (.github/scripts,
+# scripts), and for the step targets of //.github/ci/jobs, whose cache keys hash it.
 # keep
 exports_files(
     ["go.mod"],

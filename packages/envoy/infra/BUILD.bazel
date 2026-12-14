@@ -64,7 +64,7 @@ filegroup(
 )
 
 # The module files a host go reads, for //:go_work (bazel/go/srcs.bzl), and which the steps of the
-# envoy-infra jobs read (setup-go, a cache key), for their step targets (//.github/ci/jobs).
+# envoy-infra jobs read (a cache key), for their step targets (//.github/ci/jobs).
 # keep
 exports_files(
     [
