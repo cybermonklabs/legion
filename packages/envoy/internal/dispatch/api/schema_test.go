@@ -62,17 +62,18 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 		names[index] = typ.Name
 	}
 	want := []string{"callout", "ask", "requirement", "plan_task", "check", "decision", "reading", "plan_role"}
-	if served.Version != 16 || !slices.Equal(names, want) {
-		t.Fatalf("schema = version %d, types %v; want version 16 and %v", served.Version, names, want)
+	if served.Version != 17 || !slices.Equal(names, want) {
+		t.Fatalf("schema = version %d, types %v; want version 17 and %v", served.Version, names, want)
 	}
 	if ciCheck, declared := served.Types[4].Attributes.Lookup("ci_check"); !declared || ciCheck.Kind != pmdoc.BlockAttributeString {
 		t.Fatalf("check attribute ci_check = %+v (declared %v), want a string", ciCheck, declared)
 	}
-	// check's ci_repo is read from version 14 and created from version 17: this build, at version
-	// 16, which creates plan_task's size, skills and docs, writes no ci_repo, so it reads a check
-	// that names its repository and refuses a write that adds one to a document that holds none.
-	if ciRepo, declared := served.Types[4].Attributes.Lookup("ci_repo"); !declared || ciRepo.Kind != pmdoc.BlockAttributeString || ciRepo.Since != 14 || ciRepo.CreatableSince != 17 {
-		t.Fatalf("check attribute ci_repo = %+v (declared %v), want a string read from version 14 and created from 17", ciRepo, declared)
+	// check's ci_repo is read from version 14 and created from version 18: this build, at version
+	// 17, which reads plan_task's issue, writes no ci_repo, nor did version 16, which creates
+	// plan_task's size, skills and docs, so it reads a check that names its repository and refuses a
+	// write that adds one to a document that holds none.
+	if ciRepo, declared := served.Types[4].Attributes.Lookup("ci_repo"); !declared || ciRepo.Kind != pmdoc.BlockAttributeString || ciRepo.Since != 14 || ciRepo.CreatableSince != 18 {
+		t.Fatalf("check attribute ci_repo = %+v (declared %v), want a string read from version 14 and created from 18", ciRepo, declared)
 	}
 	if parents := served.Types[6].Parents; !slices.Equal(parents, []string{"decision", "ask"}) {
 		t.Fatalf("reading parents = %v, want decision and ask", parents)
@@ -96,12 +97,12 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 	if steps, declared := served.Types[3].Attributes.Lookup("steps"); !declared || steps.Kind != pmdoc.BlockAttributeString || steps.Since != 5 || steps.CreatableSince != 5 {
 		t.Fatalf("plan_task attribute steps = %+v (declared %v), want a string read and created from version 5", steps, declared)
 	}
-	// plan_role is read from version 13 and created from version 17: this build, at version 16,
-	// which creates plan_task's size, skills and docs, writes no plan_role, so it reads the block and
-	// refuses to create it.
+	// plan_role is read from version 13 and created from version 18: this build, at version 17,
+	// which reads plan_task's issue, writes no plan_role, nor did version 16, which creates
+	// plan_task's size, skills and docs, so it reads the block and refuses to create it.
 	role := served.Types[7]
-	if role.Content != "block+" || role.Since != 13 || role.CreatableSince != 17 {
-		t.Fatalf("plan_role = content %q since %d creatable_since %d, want block+ read from version 13 and created from 17", role.Content, role.Since, role.CreatableSince)
+	if role.Content != "block+" || role.Since != 13 || role.CreatableSince != 18 {
+		t.Fatalf("plan_role = content %q since %d creatable_since %d, want block+ read from version 13 and created from 18", role.Content, role.Since, role.CreatableSince)
 	}
 	for _, name := range []string{"type", "model"} {
 		if attribute, declared := role.Attributes.Lookup(name); !declared || attribute.Kind != pmdoc.BlockAttributeString {
@@ -133,6 +134,9 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 		if !declared || attribute.Kind != kind || attribute.Since != 16 || attribute.CreatableSince != 16 {
 			t.Errorf("plan_task attribute %s = %+v (declared %v), want %s read and created from 16", name, attribute, declared, kind)
 		}
+	}
+	if issue, declared := served.Types[3].Attributes.Lookup("issue"); !declared || issue.Kind != pmdoc.BlockAttributeIssue || issue.Since != 17 || issue.CreatableSince != 18 {
+		t.Fatalf("plan_task issue = %+v (declared %v), want the issue scalar read from 17 and created from 18", issue, declared)
 	}
 
 	types := map[string][]storeAttributeRead{}

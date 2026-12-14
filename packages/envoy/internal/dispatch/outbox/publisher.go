@@ -1267,21 +1267,21 @@ func (d *destinations) addSessions(sessionIDs []string, label string) {
 }
 
 // eventDestinations lists item's destinations in the order they are sent and recorded: its owner's
-// topic (item.item.Topic), then - for an event that notifies and is not a targeted message - its
-// owner's route, its claimant route, its primary document's sessions and its author routes, then
-// the sessions the mentions of a new comment or of a callback reply name
-// (mentionDeliveries.mentioned), then its follower routes, the agents and roles an answer's text
-// names (addAnswerParties) and the previous claimant's notice. It answers the whole reading: the
-// list, and whether a session's copy was held back for a mention still being sent
-// (destinations.leftTo). A session a mention already delivered the comment to is no destination of
-// it, and the batch sends it nothing: that delivery is recorded under the attempt's own receipt
-// (deliveredGraph). The mention deliveries of an event that reads them (readsMentions) are read
-// before anything else, so a lookup of them that fails leaves the event with no destination. Any
-// other lookup that fails, or a route that does not parse, ends the list there: the destinations
-// before it are returned with the error, which backs the event off once they are sent. So a
-// recipient read the batch has no answer for (unansweredRecipients) still lets the owner topic,
-// the route and the claimant go first. A settle or a hold of a held-back copy that failed ends no
-// list and is returned with the whole of it.
+// topic (item.item.Topic) and the project-keyed form for an issue, then - for an event that
+// notifies and is not a targeted message - its owner's route, its claimant route, its primary
+// document's sessions and its author routes, then the sessions the mentions of a new comment or of
+// a callback reply name (mentionDeliveries.mentioned), then its follower routes, the agents and
+// roles an answer's text names (addAnswerParties) and the previous claimant's notice. It answers
+// the whole reading: the list, and whether a session's copy was held back for a mention still
+// being sent (destinations.leftTo). A session a mention already delivered the comment to is no
+// destination of it, and the batch sends it nothing: that delivery is recorded under the attempt's
+// own receipt (deliveredGraph). The mention deliveries of an event that reads them (readsMentions)
+// are read before anything else, so a lookup of them that fails leaves the event with no
+// destination. Any other lookup that fails, or a route that does not parse, ends the list there:
+// the destinations before it are returned with the error, which backs the event off once they are
+// sent. So a recipient read the batch has no answer for (unansweredRecipients) still lets the owner
+// topic, the route and the claimant go first. A settle or a hold of a held-back copy that failed
+// ends no list and is returned with the whole of it.
 //
 // Selection is shared with write answers (selectEventDestinations). Only the publisher executes
 // its mention actions, through a mentionComment on the batch's context and store (ctx, deps),
@@ -1342,9 +1342,17 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 			return d, err
 		}
 	}
-	ownerTopic := item.item.Topic
+	// Owner subjects need no recipient lookup. Build them only on the send-planning pass.
+	if _, collecting := look.(*wanted); !collecting {
+		ownerTopic := item.item.Topic
+		d.add(ownerTopic, "publish owner topic", ownerTopic)
+		// A row without a stored project still reaches its legacy issue topic.
+		if event.IssueKey != nil && event.ArtifactID == nil && event.Project != "" {
+			subject := contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)
+			d.add(subject, "publish owner topic", subject)
+		}
+	}
 	routing := item.routing
-	d.add(ownerTopic, "publish owner topic", ownerTopic)
 	targeted := (event.Type == "message.created" || event.Type == "message.answered") &&
 		payloadString(event.Payload, "target") != ""
 	if event.Notify && !targeted {
@@ -1960,7 +1968,7 @@ func envelope(event model.Event, slug string) (contracts.Envelope, error) {
 		}
 		topic = documentTopicPrefix + event.Project + "." + slug + "." + event.Type
 	} else if event.IssueKey != nil {
-		topic = dispatchTopicPrefix + "issue." + *event.IssueKey + "." + event.Type
+		topic = contracts.LegacyDispatchIssueSubject(*event.IssueKey, event.Type)
 	} else if event.Project != "" {
 		topic = dispatchTopicPrefix + "project." + event.Project + "." + event.Type
 	} else {
