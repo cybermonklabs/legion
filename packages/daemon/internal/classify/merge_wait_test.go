@@ -100,6 +100,32 @@ func TestARoundWaitsOnTheMergeStateOnlyWhereAnApprovalStandsOnAHeadGitHubWillNot
 	}
 }
 
+// MergesInRound is the one rule of which pull requests a task's review round holds, which the
+// engine judges the round by (workflow's reviewRound and decideEach) and the state build serves
+// the round's wait from (projection's roundPullRequest). Only a linked draft that is not the
+// round's own leaves the round: an unlinked draft on the task's branch stays in it.
+func TestOnlyALinkedDraftThatIsNotTheRoundsOwnLeavesTheRound(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name               string
+		draft, linked, own bool
+		want               bool
+	}{
+		{name: "a ready unlinked pull request", want: true},
+		{name: "the round's own ready unlinked pull request", own: true, want: true},
+		{name: "a ready linked pull request", linked: true, want: true},
+		{name: "the round's own ready linked pull request", linked: true, own: true, want: true},
+		{name: "an unlinked draft", draft: true, want: true},
+		{name: "the round's own unlinked draft", draft: true, own: true, want: true},
+		{name: "a linked draft", draft: true, linked: true, want: false},
+		{name: "the round's own linked draft", draft: true, linked: true, own: true, want: true},
+	} {
+		if got := MergesInRound(record.PullRequest{Draft: row.draft, Linked: row.linked}, row.own); got != row.want {
+			t.Errorf("%s: MergesInRound = %t, want %t", row.name, got, row.want)
+		}
+	}
+}
+
 // MergeOutcomeOf tells the round that waits quietly from the one whose architect and reviewer are
 // told, and names what holds a told head: a head with no answer the round can decide on, or a
 // check of it still running, waits quietly, for the read or the settlement that is on its way; a

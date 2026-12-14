@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The two-process merge-group cancellation test waits for each event's outcome log through the
+  current test wait rather than the legacy one kept only for callers not yet moved.
+time: 2026-12-14T15:11:35Z
+custom:
+    Issue: INFRA-4116

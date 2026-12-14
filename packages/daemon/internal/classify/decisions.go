@@ -1289,6 +1289,20 @@ func RoundWaitsOnMergeState(issue record.Issue, reviewer record.PhaseRow, pr *re
 		ApprovalStands(*pr, reviewer.Decision.Head) && MergeOutcomeOf(*pr, pr.StateReadAt) != MergeEndsRound && !ConflictRound(*pr)
 }
 
+// MergesInRound says whether pr belongs to its task's review round, own saying whether pr is the
+// round's own pull request (workflow's roundsOwn). GitHub merges no draft, so a draft the issue
+// links does not merge in this round: the round neither waits on it nor takes a decision of it
+// through a head it shares with a member. The round's own pull request belongs draft or not, since
+// the round exists to merge it, and so does a pull request the issue does not link: it is no link
+// for the round to leave out, and a review of it at a head the members share decides them.
+//
+// The engine judges the round by it (workflow's reviewRound and decideEach) and the state build
+// serves the round's wait from it (projection's roundPullRequest), so the two name the same
+// members.
+func MergesInRound(pr record.PullRequest, own bool) bool {
+	return !pr.Draft || !pr.Linked || own
+}
+
 // MergeOutcome is what the merge state the record holds for a pull request's head comes to for
 // the review round of an approval that stands on that head (MergeOutcomeOf). The three told
 // outcomes are one wait each, told apart by what holds the head (Hold), so a head told of for

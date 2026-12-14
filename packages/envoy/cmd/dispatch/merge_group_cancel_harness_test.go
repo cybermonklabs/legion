@@ -363,22 +363,25 @@ func (h *groupCancelHarness) awaitRequests(t *testing.T, what string, keep func(
 
 // awaitOutcomeLogs waits until both processes' output holds an outcome line for each event of want.
 // The decision commits before its outcome is logged, and the process pipe can lag both. The wait
-// answers rather than fails, so a missing line reaches checkLogs' assertions, which name it.
+// runs as a subtest, whose give-up fails that subtest and returns, so a missing line still reaches
+// checkLogs' assertions, which name it.
 func (h *groupCancelHarness) awaitOutcomeLogs(t *testing.T, want map[groupCancelEvent]map[string]string) {
 	t.Helper()
-	testwait.Holds(testwait.Bounded(t, time.Minute, testwait.Margin), testwait.Poll, func() bool {
-		logged := map[string]bool{}
-		for _, name := range groupCancelProcesses {
-			for _, line := range groupCancelLines(h.processes[name].Output.String(), "dispatch: merge group cancel outcome") {
-				logged[line["delivery_guid"]] = true
+	t.Run("outcome lines", func(t *testing.T) {
+		testwait.Eventually(t, "an outcome line of each event in the processes' output", func() bool {
+			logged := map[string]bool{}
+			for _, name := range groupCancelProcesses {
+				for _, line := range groupCancelLines(h.processes[name].Output.String(), "dispatch: merge group cancel outcome") {
+					logged[line["delivery_guid"]] = true
+				}
 			}
-		}
-		for event := range want {
-			if !logged[event.delivery] {
-				return false
+			for event := range want {
+				if !logged[event.delivery] {
+					return false
+				}
 			}
-		}
-		return true
+			return true
+		})
 	})
 }
 

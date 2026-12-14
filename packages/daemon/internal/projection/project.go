@@ -1258,11 +1258,25 @@ func pullRequestView(pr *record.PullRequest, reviewer record.PhaseRow) *api.Pull
 
 // issuePullRequest keeps the API's own-pull-request fallback independent of round membership:
 // even a linked draft remains visible when the issue has no merge. The fallback is the newest
-// open row of the set (ChangedAfter), else merge, nil for neither.
+// open row of the set (newestOpen), else merge, nil for neither.
 func issuePullRequest(set []record.PullRequest, merge *record.PullRequest) *record.PullRequest {
+	return newestOpen(set, merge, func(*record.PullRequest) bool { return true })
+}
+
+// roundPullRequest is issuePullRequest of the members of the issue's review round, as the workflow
+// judges them (classify.MergesInRound): merge is the round's own, which the round exists to merge.
+func roundPullRequest(set []record.PullRequest, merge *record.PullRequest) *record.PullRequest {
+	return newestOpen(set, merge, func(pr *record.PullRequest) bool {
+		return classify.MergesInRound(*pr, isMerge(pr, merge))
+	})
+}
+
+// newestOpen is the newest (ChangedAfter) of the open rows of set that holds is true for, else
+// merge, nil for neither.
+func newestOpen(set []record.PullRequest, merge *record.PullRequest, holds func(*record.PullRequest) bool) *record.PullRequest {
 	var newest *record.PullRequest
 	for at := range set {
-		if pr := &set[at]; pr.State == record.PullRequestOpen && (newest == nil || pr.ChangedAfter(newest)) {
+		if pr := &set[at]; pr.State == record.PullRequestOpen && holds(pr) && (newest == nil || pr.ChangedAfter(newest)) {
 			newest = pr
 		}
 	}
@@ -1272,25 +1286,9 @@ func issuePullRequest(set []record.PullRequest, merge *record.PullRequest) *reco
 	return merge
 }
 
-// roundPullRequest is issuePullRequest without the draft linked pull requests the issue's round
-// leaves out, as the workflow judges round membership (workflow's mergesInRound): merge stays,
-// draft or not, since the round exists to merge it.
-func roundPullRequest(set []record.PullRequest, merge *record.PullRequest) *record.PullRequest {
-	var newest *record.PullRequest
-	for at := range set {
-		pr := &set[at]
-		if pr.State != record.PullRequestOpen || pr.Draft && pr.Linked &&
-			(merge == nil || pr.Number != merge.Number || !strings.EqualFold(pr.Repo, merge.Repo)) {
-			continue
-		}
-		if newest == nil || pr.ChangedAfter(newest) {
-			newest = pr
-		}
-	}
-	if newest != nil {
-		return newest
-	}
-	return merge
+// isMerge says whether pr is merge, the issue's own pull request, nil for none.
+func isMerge(pr, merge *record.PullRequest) bool {
+	return merge != nil && pr.Number == merge.Number && strings.EqualFold(pr.Repo, merge.Repo)
 }
 
 // reviewerOn is the reviewer's row as it bears on pr, a pull request of the issue's set or its
@@ -1302,8 +1300,7 @@ func roundPullRequest(set []record.PullRequest, merge *record.PullRequest) *reco
 // issue does not link, which no round reviews, the zero row. A nil pr bears the row.
 func reviewerOn(reviewer record.PhaseRow, pr, merge *record.PullRequest) record.PhaseRow {
 	switch {
-	case pr == nil, merge == nil && !pr.Linked,
-		merge != nil && pr.Number == merge.Number && strings.EqualFold(pr.Repo, merge.Repo):
+	case pr == nil, merge == nil && !pr.Linked, isMerge(pr, merge):
 		return reviewer
 	case pr.Linked:
 		reviewer.Decision = pr.ReviewDecision

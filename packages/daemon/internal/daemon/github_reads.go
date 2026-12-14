@@ -86,7 +86,9 @@ func (w *workflowRuntime) unapplied(ctx context.Context, eventID string) bool {
 // person, App or team asked for a review not given yet (reviewsRequested); a list GitHub left out
 // or answered null decodes to nil. batch is set on a whole GraphQL answer (graphQLPull), from
 // a base's batch or the query that replaces a REST answer. It counts review requests and reads
-// the head's rollup in that same answer, so neither is rebuilt into the REST lists.
+// the head's rollup in that same answer, so neither is rebuilt into the REST lists. Draft is
+// GitHub's draft flag, nil where the answer carries none, as a GraphQL answer does: a nil flag
+// is no observation, where false would mark a draft ready.
 type githubPullRequest struct {
 	Number  int    `json:"number"`
 	State   string `json:"state"`
@@ -102,6 +104,7 @@ type githubPullRequest struct {
 		SHA string `json:"sha"`
 	} `json:"head"`
 	UpdatedAt          time.Time  `json:"updated_at"`
+	Draft              *bool      `json:"draft"`
 	ClosedAt           time.Time  `json:"closed_at"`
 	Mergeable          *bool      `json:"mergeable"`
 	MergeableState     string     `json:"mergeable_state"`

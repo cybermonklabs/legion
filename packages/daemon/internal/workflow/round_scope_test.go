@@ -1,10 +1,7 @@
 package workflow
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
-	"log/slog"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -83,9 +79,13 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 		if len(finished) == 0 {
 			t.Fatal("the approved round sent no acceptance notice")
 		}
-		for _, name := range []string{linkedPR, "acme/deploy#7001"} {
-			if clause := clauseAfter(finished[len(finished)-1].Reason, name); !strings.Contains(clause, "draft") {
-				t.Fatalf("the acceptance notice classes %s as %q, want a draft: %q", name, clause, finished[len(finished)-1].Reason)
+		reason := finished[len(finished)-1].Reason
+		for _, linked := range []struct {
+			number int
+			head   string
+		}{{deployLink.Number, reviewLinkedHead}, {second.Number, secondHead}} {
+			if want := prName(deployLink.Repo, linked.number) + " at " + linked.head + " (" + linkedClause(true) + ")"; !strings.Contains(reason, want) {
+				t.Fatalf("the acceptance notice = %q, want it to hold %q: the draft named outside the round", reason, want)
 			}
 		}
 		mustSpend(t, "sign-off", apply("sign-off", intake.SignOff{Issue: root.Key, Generation: 1,
@@ -96,9 +96,9 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 		if !strings.Contains(merger, "Pull request: "+ownPR) {
 			t.Fatalf("the merger's task = %q, want P as its own pull request", merger)
 		}
-		for _, name := range []string{linkedPR, "acme/deploy#7001"} {
-			if clause := clauseAfter(merger, name); !strings.Contains(clause, "draft") || !strings.Contains(clause, "not merge") {
-				t.Fatalf("the merger's task classes %s as %q, want a draft it does not merge: %q", name, clause, merger)
+		for _, number := range []int{deployLink.Number, second.Number} {
+			if want := prName(deployLink.Repo, number) + " (" + linkedClause(true); !strings.Contains(merger, want) {
+				t.Fatalf("the merger's task = %q, want it to hold %q: the draft named outside the round, which it does not merge", merger, want)
 			}
 		}
 		mustSpend(t, "P merges", apply("merged-own", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne, MergeSHA: "merge-42"}))
@@ -268,7 +268,7 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 				accepted(t, pool, "the complete all-draft boot snapshot")
 
 				mustSpend(t, "a genuinely later ready_for_review", apply("ready-after-boot", intake.PullRequestDraft{
-					Repo: second.Repo, Number: second.Number, HeadSHA: secondHead, Draft: false, UpdatedAt: linkedAt.Add(4 * time.Minute)}))
+					Repo: second.Repo, Number: second.Number, Draft: false, UpdatedAt: linkedAt.Add(4 * time.Minute)}))
 				draftOf(t, pool, second.Number, false)
 				accepted(t, pool, "ready_for_review after the round was approved")
 			})
@@ -458,71 +458,23 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 	})
 }
 
-func clauseAfter(text, name string) string {
-	_, rest, ok := strings.Cut(text, name)
-	if !ok {
-		return ""
-	}
-	before, clause, ok := strings.Cut(rest, "(")
-	if !ok || strings.Contains(before, "#") {
-		return ""
-	}
-	clause, _, _ = strings.Cut(clause, ")")
-	return clause
-}
-
 func roundScopePublisher(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue string) func(int, string, string, string, bool) {
 	t.Helper()
-	js := testJetStream(t)
-	consumers, err := intake.OpenConsumers(t.Context(), js, pool, intake.ConsumerSpec{Project: "LEGION",
-		Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse(deployLink.Repo)},
-		AckWait:      testwait.Remaining(t), Logger: slog.Default(),
-		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "roundScopePublisher"),
-		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "roundScopePublisher")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	consumers.ReplaceLinks(issue, []intake.PullRequestLink{deployLink, {Repo: deployLink.Repo, Number: 7001}})
-	consumers.SetLinkHead(deployLink.Repo, deployLink.Number, "fix/deploy")
-	consumers.SetLinkHead(deployLink.Repo, 7001, "fix/later")
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- consumers.Run(ctx, engine, admissionStub{}) }()
-	t.Cleanup(func() {
-		cancel()
-		if err := testwait.Receive(t, "the round scope consumer to stop", done); err != nil {
-			t.Errorf("Run: %v", err)
-		}
-	})
-	consumer, err := js.Consumer(t.Context(), "ENVOY_NOTIFICATIONS", "legion-go-LEGION-github")
-	if err != nil {
-		t.Fatal(err)
-	}
+	publish := githubPublisher(t, pool, intake.ConsumerSpec{Project: "LEGION",
+		Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse(deployLink.Repo)}}, engine,
+		func(consumers *intake.Consumers) {
+			consumers.ReplaceLinks(issue, []intake.PullRequestLink{deployLink, {Repo: deployLink.Repo, Number: 7001}})
+			consumers.SetLinkHead(deployLink.Repo, deployLink.Number, "fix/deploy")
+			consumers.SetLinkHead(deployLink.Repo, 7001, "fix/later")
+		})
 	sequence := 0
 	return func(number int, head, branch, action string, draft bool) {
 		t.Helper()
 		sequence++
-		payload, err := json.Marshal(map[string]string{"kind": "pr", "action": action, "repo": deployLink.Repo,
-			"number": strconv.Itoa(number), "head_sha": head, "head_ref": branch, "head_repo": deployLink.Repo,
-			"base_ref": "main", "draft": strconv.FormatBool(draft), "updated_at": linkedAt.Add(time.Duration(sequence) * time.Minute).Format(time.RFC3339)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		id := fmt.Sprintf("round-scope-%d-%s-%d", number, action, sequence)
-		subject := "notifications.github.acme.deploy.pr." + strconv.Itoa(number)
-		envelope, err := json.Marshal(map[string]any{"event_id": id, "source": "github", "source_event_id": id,
-			"topic": subject, "dedupe_key": id, "issued_at": 1, "payload_summary": action, "payload": string(payload), "trace_id": id})
-		if err != nil {
-			t.Fatal(err)
-		}
-		ack, err := js.Publish(t.Context(), subject, envelope)
-		if err != nil {
-			t.Fatal(err)
-		}
-		testwait.Eventually(t, action+" to commit and be acknowledged", func() bool {
-			info, err := consumer.Info(t.Context())
-			return err == nil && info.AckFloor.Stream >= ack.Sequence && info.NumAckPending == 0
-		})
+		publish(fmt.Sprintf("round-scope-%d-%s-%d", number, action, sequence), "notifications.github.acme.deploy.pr."+strconv.Itoa(number), action,
+			map[string]string{"kind": "pr", "action": action, "repo": deployLink.Repo,
+				"number": strconv.Itoa(number), "head_sha": head, "head_ref": branch, "head_repo": deployLink.Repo,
+				"base_ref": "main", "draft": strconv.FormatBool(draft), "updated_at": linkedAt.Add(time.Duration(sequence) * time.Minute).Format(time.RFC3339)})
 		factLeft(t, pool)
 	}
 }

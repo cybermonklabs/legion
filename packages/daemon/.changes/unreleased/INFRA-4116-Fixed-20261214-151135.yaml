@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Only a linked pull request that is a draft on GitHub leaves its review round: a draft on the
+  task's branch that the issue does not link shares a review of its head with the round again, as
+  before drafts were recorded. The daemon's read of a pull request's head also records GitHub's
+  draft flag.
+time: 2026-12-14T15:11:35Z
+custom:
+    Issue: INFRA-4116

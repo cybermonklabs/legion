@@ -724,8 +724,11 @@ type scopedPulls struct {
 	holding []heldLink
 }
 
-// issuePullRequests keeps drafts beside the task's own pull request: their open rows still hold
-// the close and must stay visible in the task text, even though reviewRound does not judge them.
+// issuePullRequests is the linked pull requests of issue beside own, the task's own pull request
+// (nil for none), from the links that hold its close (setHolds): each with an open row other than
+// own among scoped, and each with no row to name among holding. Drafts are among scoped: their
+// open rows still hold the close and stay visible in the task text, though reviewRound does not
+// judge them.
 func (e *Engine) issuePullRequests(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) (scopedPulls, error) {
 	holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key)
 	if err != nil {

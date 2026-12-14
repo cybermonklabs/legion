@@ -144,6 +144,36 @@ func TestTheReadFollowsAPushAboveAnApprovalAsANewHead(t *testing.T) {
 	lateWebhookPushDecidesNothing(t, pool, w, webhookPush("code", "pushed", implementerLogin))
 }
 
+// The synchronize the read applies for a head it follows carries GitHub's draft flag from the same
+// answer, as the lost webhook would have, so a pull request marked draft or ready while its events
+// were lost is recorded so by the read that follows its head.
+func TestTheReadRecordsTheDraftFlagOfAHeadItFollows(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 10, 26, 20, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name            string
+		recorded, draft bool
+	}{
+		{"GitHub answers a draft", false, true},
+		{"GitHub answers it ready", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := isolatedOutboxPool(t)
+			seedCapture(t, pool, phase.Testing, "testing", record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleTester, Claim: "test-claim"})
+			github := &activityGitHub{draft: tc.draft}
+			github.moved("pushed", at)
+			w := readRuntime(pool, github.serve(t).URL, quietLogger())
+			applyFact(t, pool, "github", "recorded-draft", intake.PullRequestDraft{Repo: "acme/widgets", Number: 86, Draft: tc.recorded,
+				UpdatedAt: captureHeadUpdated}, w.handlers...)
+			readCapture(t, w)
+			_, pr := capturePhase(t, pool)
+			if pr.HeadSHA != "pushed" || pr.Draft != tc.draft {
+				t.Fatalf("after the read the record is at %q with draft %t, want pushed with draft %t", pr.HeadSHA, pr.Draft, tc.draft)
+			}
+		})
+	}
+}
+
 // The read lists its records once, when it starts, and a webhook can move one before the read
 // reaches it. followHead compares GitHub's head with the record as it stands then, so a head the
 // webhook already recorded applies nothing again.
@@ -481,13 +511,14 @@ func activityEntry(branch, kind, before, after, actor string, at time.Time) stri
 
 // activityGitHub is GitHub's REST API for acme/widgets as the per-issue read reads it after push
 // webhooks of legion/CAPTURE-1 were lost: pull request 86 open on that branch at head, last
-// updated at updated, with no reviews, on base main, which requires pr-checks-result and is
-// unprotected; and the branch's activity, newest first, is activity, or GitHub answers
-// activityStatus when it is set. Every request is counted in reads.
+// updated at updated, a draft where draft says so, with no reviews, on base main, which requires
+// pr-checks-result and is unprotected; and the branch's activity, newest first, is activity, or
+// GitHub answers activityStatus when it is set. Every request is counted in reads.
 type activityGitHub struct {
 	mu             sync.Mutex
 	head           string
 	updated        time.Time
+	draft          bool
 	activity       []string
 	activityStatus int
 	// reviews is the JSON array GET /pulls/86/reviews answers, empty for the cases about the head
@@ -519,8 +550,8 @@ func (g *activityGitHub) serve(t *testing.T) *httptest.Server {
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		pull := fmt.Sprintf(`{"number":86,"state":"open","html_url":"https://github.com/acme/widgets/pull/86","body":"","base":{"ref":"main","repo":{"full_name":"acme/widgets"}},`+
-			`"head":{"ref":"legion/CAPTURE-1","sha":%q,"repo":{"full_name":"acme/widgets"}},"updated_at":%q,"mergeable":true,"mergeable_state":"clean"}`,
-			g.head, g.updated.Format(time.RFC3339))
+			`"head":{"ref":"legion/CAPTURE-1","sha":%q,"repo":{"full_name":"acme/widgets"}},"updated_at":%q,"draft":%t,"mergeable":true,"mergeable_state":"clean"}`,
+			g.head, g.updated.Format(time.RFC3339), g.draft)
 		switch r.URL.Path {
 		case "/repos/acme/widgets/activity":
 			if ref, perPage := r.URL.Query().Get("ref"), r.URL.Query().Get("per_page"); ref != "refs/heads/legion/CAPTURE-1" || perPage != "100" {

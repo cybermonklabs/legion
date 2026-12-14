@@ -489,7 +489,7 @@ func (e *Engine) acceptancePart(ctx context.Context, tx pgx.Tx, issue record.Iss
 	at := func(pr record.PullRequest) string {
 		named := prName(pr.Repo, pr.Number) + " at " + pr.HeadSHA
 		if pr.Linked {
-			named += " (" + linkedClause(!mergesInRound(pr, e.roundsOwn(own, pr))) + ")"
+			named += " (" + linkedClause(!classify.MergesInRound(pr, e.roundsOwn(own, pr))) + ")"
 		}
 		return named
 	}
@@ -578,13 +578,16 @@ func linkedPart(issue record.Issue, pulls scopedPulls) string {
 	return fmt.Sprintf(" %s: %s.", linkedPullRequestsLabel, strings.Join(named, "; "))
 }
 
-// linkedNames keeps drafts visible beside the requests that merge, so the merger cannot mistake
-// an approval kept on a draft's row for an instruction to merge it.
+// linkedNames is each pull request of pulls named as owner/name#number with the clause that says
+// it is linked (linkedClause), drafts marked as outside the round, then each holding link with no
+// open row (heldLink.named). In merging, each clause also says whether to merge it: never a draft,
+// so the merger cannot take an approval kept on a draft's row for an instruction to merge it, and
+// a ready one where an approval stands at its head (approvalStands).
 func linkedNames(issue record.Issue, pulls scopedPulls) []string {
 	var named []string
 	for _, linked := range pulls.scoped {
 		// scoped never holds the task's own pull request (issuePullRequests).
-		outside := !mergesInRound(linked, false)
+		outside := !classify.MergesInRound(linked, false)
 		clause := linkedClause(outside)
 		if issue.Phase == phase.Merging {
 			switch {

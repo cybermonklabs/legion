@@ -167,8 +167,6 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestAResumedStepNamesItsTasksPullRequest"},
 	{file: "internal/workflow/pullrequest.go", fn: "Engine.writeDraft"}: {reads: []string{"scopePullRequestRow"}, class: itsScope, part: "INFRA-4116 round scope",
 		test: "TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt"},
-	{file: "internal/workflow/pullrequest.go", fn: "Engine.settleRoundsAfter"}: {reads: []string{"scopePullRequestRow"}, class: itsScope, part: "INFRA-4116 round scope",
-		test: "TestABranchReadSettlesItsCompleteObservation"},
 	{file: "internal/workflow/pullrequest.go", fn: "Engine.basePullRequestRow"}: {reads: []string{"PullRequestRowOnBranch"}, class: itsBranch, part: "INFRA-5910",
 		test: "TestAMergeIntoAStackedBaseClosesNothing"},
 	{file: "internal/workflow/pullrequest.go", fn: "MergingAt"}: {reads: []string{"MergePullRequestRow"}, class: theMerge, part: "INFRA-5910",

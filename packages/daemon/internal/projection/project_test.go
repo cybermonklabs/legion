@@ -1557,16 +1557,18 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
-		name     string
-		own      bool
-		ownDraft bool
-		ready    bool
-		wantHead string
+		name          string
+		own           bool
+		ownDraft      bool
+		ready         bool
+		unlinkedDraft bool
+		wantHead      string
 	}{
 		{name: "only an approved linked draft"},
 		{name: "an older own head still waits", own: true, wantHead: "h2"},
 		{name: "an older ready linked head still waits", own: true, ready: true, wantHead: "ready-head"},
 		{name: "the task's own draft still waits even when linked", own: true, ownDraft: true, wantHead: "h2"},
+		{name: "an older unlinked draft on the task's branch still waits", unlinkedDraft: true, wantHead: "h2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1593,6 +1595,11 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 				ready.HeadUpdatedAt = updated.Add(time.Hour)
 				ready.ReviewDecision = &record.ReviewDecision{State: "approved", Head: ready.HeadSHA}
 				rows = append(rows, *ready)
+			}
+			if tc.unlinkedDraft {
+				unlinked := behind(key, 53)
+				unlinked.Draft = true
+				rows = append(rows, *unlinked)
 			}
 			store := projectionStore{issues: []record.Issue{issue(key, phase.Reviewing)},
 				phases:       map[string][]record.PhaseRow{key: reviewer(key, approved())},

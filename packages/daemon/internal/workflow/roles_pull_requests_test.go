@@ -318,15 +318,17 @@ func TestSameHeadReviewUsesOriginRoundMembership(t *testing.T) {
 	for _, row := range []struct {
 		name      string
 		own       bool
+		unlinked  bool
 		draft     bool
 		state     string
 		wantOwn   string
 		wantPhase phase.Phase
 	}{
-		{"excluded linked draft requests changes", false, true, "changes_requested", "", phase.Reviewing},
-		{"excluded linked draft approves", false, true, "approved", "", phase.Reviewing},
-		{"included ready link", false, false, "changes_requested", "changes_requested", phase.Implementing},
-		{"task own linked draft", true, true, "changes_requested", "changes_requested", phase.Implementing},
+		{"excluded linked draft requests changes", false, false, true, "changes_requested", "", phase.Reviewing},
+		{"excluded linked draft approves", false, false, true, "approved", "", phase.Reviewing},
+		{"included ready link", false, false, false, "changes_requested", "changes_requested", phase.Implementing},
+		{"task own linked draft", true, false, true, "changes_requested", "changes_requested", phase.Implementing},
+		{"unlinked draft on the task's branch", false, true, true, "changes_requested", "changes_requested", phase.Implementing},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -342,10 +344,15 @@ func TestSameHeadReviewUsesOriginRoundMembership(t *testing.T) {
 					linkEvent(t, pool, root.Key, "", 3, deployLink, intake.PullRequestLink{Repo: root.Repo, Number: 42})))
 				review.Repo, review.Number = root.Repo, 42
 			}
+			if row.unlinked {
+				seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: root.Repo, Number: 43,
+					Branch: claim.IssueBranch(root.Key), Base: "legion/LEGION-208-ci-base", HeadSHA: headOne, Failing: []string{}})
+				review.Repo, review.Number = root.Repo, 43
+			}
 			review.SubmittedAt = sharedAt.Add(time.Minute)
 			if row.draft {
 				mustSpend(t, "the origin becomes draft after the review was submitted", apply("origin-draft", intake.PullRequestDraft{
-					Repo: review.Repo, Number: review.Number, HeadSHA: headOne, Draft: true,
+					Repo: review.Repo, Number: review.Number, Draft: true,
 					UpdatedAt: review.SubmittedAt.Add(time.Minute)}))
 			}
 			origin := storedPullRequest(t, pool, review.Repo, review.Number)
@@ -354,6 +361,9 @@ func TestSameHeadReviewUsesOriginRoundMembership(t *testing.T) {
 			}
 			if row.own && !origin.Linked {
 				t.Fatal("the task's own draft is not linked")
+			}
+			if row.unlinked && origin.Linked {
+				t.Fatal("the draft on the task's branch is linked")
 			}
 			stillOpen(t, pool, root.Key, phase.Reviewing, "before the delayed review")
 			if d := reviewerRow(t, pool).Decision; d != nil {
@@ -540,37 +550,45 @@ func TestEachMergeOpensItsOwnProductionCheck(t *testing.T) {
 func TestEveryGitHubDraftObservationUpdatesTheLinkedRow(t *testing.T) {
 	t.Parallel()
 	at := linkedAt.Add(time.Minute)
-	for _, source := range []string{"opened", "synchronize", "unchanged link read"} {
-		t.Run(source, func(t *testing.T) {
+	for _, row := range []struct {
+		name           string
+		number         int
+		head           string
+		newLink        bool
+		fact           func(issue string, number int, head string) intake.Fact
+		unflaggedAfter bool
+	}{
+		{name: "opened", number: 7001, head: reviewLinkedHeadNext, newLink: true, fact: func(_ string, number int, head string) intake.Fact {
+			return intake.PullRequestOpened{Repo: deployLink.Repo, Number: number, Branch: "fix/later", HeadSHA: head,
+				Base: "main", Draft: new(true), UpdatedAt: at}
+		}},
+		{name: "synchronize", number: deployLink.Number, head: reviewLinkedHead, unflaggedAfter: true, fact: func(_ string, number int, head string) intake.Fact {
+			return intake.PullRequestSynchronized{Repo: deployLink.Repo, Number: number, Branch: "fix/deploy",
+				HeadSHA: head, Draft: new(true), UpdatedAt: at}
+		}},
+		{name: "unchanged link read", number: deployLink.Number, head: reviewLinkedHead, fact: func(issue string, number int, head string) intake.Fact {
+			read := linkRead(issue, deployLink.Repo, number, record.PullRequestOpen, "fix/deploy")
+			read.HeadSHA, read.Draft, read.UpdatedAt = head, true, at
+			return read
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			pool, _, apply, root := reviewingWithLink(t)
-			number, head := deployLink.Number, reviewLinkedHead
-			var fact intake.Fact
-			switch source {
-			case "opened":
-				number, head = 7001, reviewLinkedHeadNext
+			if row.newLink {
 				mustSpend(t, "a new link", apply("new-link", linkEvent(t, pool, root.Key, "", 3, deployLink,
-					intake.PullRequestLink{Repo: deployLink.Repo, Number: number})))
-				fact = intake.PullRequestOpened{Repo: deployLink.Repo, Number: number, Branch: "fix/later", HeadSHA: head,
-					Base: "main", Draft: new(true), UpdatedAt: at}
-			case "synchronize":
-				fact = intake.PullRequestSynchronized{Repo: deployLink.Repo, Number: number, Branch: "fix/deploy",
-					HeadSHA: head, Draft: new(true), UpdatedAt: at}
-			case "unchanged link read":
-				read := linkRead(root.Key, deployLink.Repo, number, record.PullRequestOpen, "fix/deploy")
-				read.HeadSHA, read.Draft, read.UpdatedAt = head, true, at
-				fact = read
+					intake.PullRequestLink{Repo: deployLink.Repo, Number: row.number})))
 			}
-			mustSpend(t, source, apply("draft-observed", fact))
-			mustSpend(t, "an older ready observation", apply("older-ready", intake.PullRequestDraft{Repo: deployLink.Repo, Number: number,
-				HeadSHA: head, UpdatedAt: linkedAt}))
-			if source == "synchronize" {
+			mustSpend(t, row.name, apply("draft-observed", row.fact(root.Key, row.number, row.head)))
+			mustSpend(t, "an older ready observation", apply("older-ready", intake.PullRequestDraft{Repo: deployLink.Repo, Number: row.number,
+				UpdatedAt: linkedAt}))
+			if row.unflaggedAfter {
 				mustSpend(t, "a listener with no draft field", apply("unknown-draft", intake.PullRequestSynchronized{Repo: deployLink.Repo,
-					Number: number, Branch: "fix/deploy", HeadSHA: head, UpdatedAt: at.Add(time.Minute)}))
+					Number: row.number, Branch: "fix/deploy", HeadSHA: row.head, UpdatedAt: at.Add(time.Minute)}))
 			}
-			pr := storedPullRequest(t, pool, deployLink.Repo, number)
+			pr := storedPullRequest(t, pool, deployLink.Repo, row.number)
 			if pr == nil || !pr.Draft || !pr.DraftAt.Equal(at) {
-				t.Fatalf("after %s the linked row is %+v, want draft at %s despite the older ready and absent flag", source, pr, at)
+				t.Fatalf("after %s the linked row is %+v, want draft at %s despite the older ready and absent flag", row.name, pr, at)
 			}
 		})
 	}

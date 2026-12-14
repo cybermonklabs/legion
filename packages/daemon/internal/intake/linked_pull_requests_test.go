@@ -211,7 +211,7 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 				want: PullRequestSynchronized{Repo: "acme/deploy", Number: 6990, Branch: linkedHead, Before: "head-before", Sender: "legion-implementer[bot]",
 					HeadSHA: "head-captured", Base: "main", Body: "The second half of the change.", UpdatedAt: updatedAt, Draft: new(false)}},
 			{name: "a linked pull request converted to draft", file: "pr-opened.json", fields: with(linked, map[string]string{"action": "converted_to_draft", "draft": "true"}),
-				want: PullRequestDraft{Repo: "acme/deploy", Number: 6990, HeadSHA: "head-captured", Draft: true, UpdatedAt: updatedAt}},
+				want: PullRequestDraft{Repo: "acme/deploy", Number: 6990, Draft: true, UpdatedAt: updatedAt}},
 			{name: "a linked pull request ready with no head", file: "pr-opened.json", fields: with(linked, map[string]string{"action": "ready_for_review", "draft": "false", "head_sha": ""}),
 				want: PullRequestDraft{Repo: "acme/deploy", Number: 6990, UpdatedAt: updatedAt}},
 			{name: "the linked pull request closed", file: "pr-closed.json", fields: linked,
@@ -367,14 +367,18 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 			name, state, baseRepo, headRepo string
 			merged, draft                   bool
 			want                            PullRequestLinkReadDone
+			// id is the event id the read is applied under, "" for a row that does not check it.
+			id string
 		}{
 			// GitHub's merge_commit_sha of an open pull request is its test merge, no merge.
 			{name: "open", state: "open", baseRepo: "acme/deploy", headRepo: "acme/deploy", want: PullRequestLinkReadDone{Issue: linkedIssue, Repo: "acme/deploy", Number: 6990,
 				State: record.PullRequestOpen, HeadSHA: "head-6990", HeadRepo: "acme/deploy", BaseRepo: "acme/deploy", Branch: linkedHead, Base: "main",
-				URL: "https://github.com/acme/deploy/pull/6990", UpdatedAt: updatedAt}},
+				URL: "https://github.com/acme/deploy/pull/6990", UpdatedAt: updatedAt},
+				id: "link-read:ACME:ACME-5768:acme/deploy#6990:open:head-6990:2026-11-25T03:50:00Z"},
 			{name: "draft", state: "open", draft: true, baseRepo: "acme/deploy", headRepo: "acme/deploy", want: PullRequestLinkReadDone{Issue: linkedIssue, Repo: "acme/deploy", Number: 6990,
 				State: record.PullRequestOpen, HeadSHA: "head-6990", HeadRepo: "acme/deploy", BaseRepo: "acme/deploy", Branch: linkedHead, Base: "main", Draft: true,
-				URL: "https://github.com/acme/deploy/pull/6990", UpdatedAt: updatedAt}},
+				URL: "https://github.com/acme/deploy/pull/6990", UpdatedAt: updatedAt},
+				id: "link-read:ACME:ACME-5768:acme/deploy#6990:open:head-6990:2026-11-25T03:50:00Z:draft"},
 			{name: "merged", state: "closed", merged: true, baseRepo: "acme/deploy", headRepo: "acme/deploy", want: PullRequestLinkReadDone{Issue: linkedIssue, Repo: "acme/deploy",
 				Number: 6990, State: record.PullRequestMerged, HeadSHA: "head-6990", HeadRepo: "acme/deploy", BaseRepo: "acme/deploy", Branch: linkedHead, Base: "main",
 				MergeSHA: "merge-6990", URL: "https://github.com/acme/deploy/pull/6990", UpdatedAt: updatedAt}},
@@ -399,14 +403,8 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 				if !reflect.DeepEqual(fact, tc.want) {
 					t.Fatalf("the read's fact = %#v, want %#v", fact, tc.want)
 				}
-				if tc.name == "open" || tc.name == "draft" {
-					wantID := "link-read:ACME:ACME-5768:acme/deploy#6990:open:head-6990:2026-11-25T03:50:00Z"
-					if tc.draft {
-						wantID += ":draft"
-					}
-					if id != wantID {
-						t.Fatalf("the %s read's id = %q, want %q", tc.name, id, wantID)
-					}
+				if tc.id != "" && id != tc.id {
+					t.Fatalf("the %s read's id = %q, want %q", tc.name, id, tc.id)
 				}
 				if again, sameID := LinkRead("ACME", linkedIssue, "acme/deploy", pull); !reflect.DeepEqual(again, fact) || sameID != id {
 					t.Fatalf("the same answer read again is %#v under %q, want the same fact under %q", again, sameID, id)

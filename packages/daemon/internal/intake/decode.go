@@ -1297,10 +1297,8 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 	updatedAt, _ := rawTimestamp(raw, "updated_at")
 	// The listener sends "true" or "false" for every pull_request action; an older one sends none.
 	var draft *bool
-	if action == "opened" || action == "reopened" || action == "synchronize" {
-		if flag, ok := rawString(raw, "draft"); ok && (flag == "true" || flag == "false") {
-			draft = new(flag == "true")
-		}
+	if flag, ok := rawString(raw, "draft"); ok && (flag == "true" || flag == "false") {
+		draft = new(flag == "true")
 	}
 	switch action {
 	case "opened", "reopened":
@@ -1344,7 +1342,7 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 		}
 		return PullRequestReviewRequests{Repo: repo, Number: number, HeadSHA: sha}, nil
 	case "converted_to_draft", "ready_for_review":
-		return PullRequestDraft{Repo: repo, Number: number, HeadSHA: sha, Draft: action == "converted_to_draft", UpdatedAt: updatedAt}, nil
+		return PullRequestDraft{Repo: repo, Number: number, Draft: action == "converted_to_draft", UpdatedAt: updatedAt}, nil
 	default:
 		return nil, nil
 	}

@@ -363,7 +363,7 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		if err != nil {
 			return intake.Result{}, err
 		}
-		pr.Draft, pr.DraftAt, pr.MergeState = observed.Draft, observed.DraftAt, observed.MergeState
+		keepDraft(&pr, *observed)
 	}
 	if recorded == nil {
 		if err := e.refuseLinkOfAnotherIssue(ctx, tx, pr); err != nil {
@@ -519,7 +519,7 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 		if err != nil {
 			return intake.Result{}, err
 		}
-		pr.Draft, pr.DraftAt, pr.MergeState = observed.Draft, observed.DraftAt, observed.MergeState
+		keepDraft(pr, *observed)
 		draftMoves = moves
 	}
 	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
@@ -707,6 +707,14 @@ func (e *Engine) writeDraft(ctx context.Context, tx pgx.Tx, repo string, number 
 	return pr, s, true, nil
 }
 
+// keepDraft copies onto pr, a handler's copy of a row, what a draft write left on that row
+// (writeDraft): the flag, when it was observed, and the merge state the write may have marked
+// unread. The handler then judges pr as the row stands, and a later putPullRequest of pr writes
+// that merge state rather than the one the write replaced.
+func keepDraft(pr *record.PullRequest, written record.PullRequest) {
+	pr.Draft, pr.DraftAt, pr.MergeState = written.Draft, written.DraftAt, written.MergeState
+}
+
 // reaskRound re-asks the review round of s's task (settleRound) after a fact that changed one of
 // its pull requests - a push, the head it left arriving, GitHub's merge state, the merge - with by
 // the fact's summary. pr is the pull request as the fact left it, and prior is the pull request as
@@ -726,11 +734,7 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 	}) {
 		return nil
 	}
-	reviewer, err := e.phaseRowOn(ctx, tx, issue, s.walk, claim.RoleReviewer)
-	if err != nil {
-		return err
-	}
-	pulls, err := e.roundPullsAt(ctx, tx, s, pr)
+	reviewer, pulls, err := e.roundReads(ctx, tx, s, pr)
 	if err != nil {
 		return err
 	}
@@ -747,6 +751,21 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 	}
 	_, err = e.settleRound(ctx, tx, s, reviewer, pulls, before, by)
 	return err
+}
+
+// roundReads reads what a re-ask of s's task's review round judges: the reviewer's row and the
+// round's pull requests (roundPullsAt), pr being the pull request of the fact that re-asks, nil for
+// none.
+func (e *Engine) roundReads(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) (record.PhaseRow, roundPulls, error) {
+	reviewer, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
+	if err != nil {
+		return record.PhaseRow{}, roundPulls{}, err
+	}
+	pulls, err := e.roundPullsAt(ctx, tx, s, pr)
+	if err != nil {
+		return record.PhaseRow{}, roundPulls{}, err
+	}
+	return reviewer, pulls, nil
 }
 
 // holdPrior keeps prior, a pull request as the batch of observations now running found it, for the
@@ -806,15 +825,7 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 		if s.issue.Phase != phase.Reviewing {
 			continue
 		}
-		reviewer, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-		if err != nil {
-			return err
-		}
-		own, err := e.scopePullRequestRow(ctx, tx, s)
-		if err != nil {
-			return err
-		}
-		pulls, err := e.roundPullsOn(ctx, tx, s, own)
+		reviewer, pulls, err := e.roundReads(ctx, tx, s, nil)
 		if err != nil {
 			return err
 		}

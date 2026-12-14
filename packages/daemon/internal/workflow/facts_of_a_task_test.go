@@ -163,7 +163,7 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			fact:  given(intake.PullRequestReviewRequests{Repo: repo, Number: 45, HeadSHA: "head-b"}),
 			state: record.TaskRunning, place: stepPlace(2)},
 		{name: "GitHub's draft flag", at: phase.Reviewing, a: aTesting, b: bReviewing,
-			fact:  given(intake.PullRequestDraft{Repo: repo, Number: 45, HeadSHA: "head-b", Draft: true, UpdatedAt: at}),
+			fact:  given(intake.PullRequestDraft{Repo: repo, Number: 45, Draft: true, UpdatedAt: at}),
 			state: record.TaskRunning, place: stepPlace(2)},
 		{name: "a review", at: phase.Reviewing, a: aReviewing, b: bReviewing,
 			fact: given(intake.PullRequestReview{Repo: repo, Number: 45, ID: 1, State: "changes_requested", CommitID: "head-b",

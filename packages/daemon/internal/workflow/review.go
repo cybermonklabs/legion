@@ -1217,10 +1217,11 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 // decideEach writes decision, a deciding review of pr, as the decision of each pull request of
 // pulls it is of, and says whether that is the issue's own, whose decision the caller writes on the
 // reviewer's row. A head shared by round members is one review of each (dispatch://INFRA-5910
-// decision 7); an excluded draft must not decide the round through another member's shared head.
+// decision 7); a draft the round leaves out (classify.MergesInRound) decides no member through a
+// head it shares with one.
 // Each pull request gets a decision of its own, so a told mark written on one later is no other's.
 func (e *Engine) decideEach(ctx context.Context, tx pgx.Tx, pulls *roundPulls, pr record.PullRequest, decision record.ReviewDecision) (bool, error) {
-	inRound := mergesInRound(pr, e.roundsOwn(pulls.own, pr))
+	inRound := classify.MergesInRound(pr, e.roundsOwn(pulls.own, pr))
 	shares := func(other record.PullRequest) bool {
 		return e.samePullRequest(other, pr) || inRound && decision.Head != "" && other.HeadSHA == decision.Head
 	}
@@ -1509,19 +1510,11 @@ func stuckMergeStateReason(pr record.PullRequest, outcome classify.MergeOutcome)
 		pr.HeadSHA, prName(pr.Repo, pr.Number), pr.MergeState, held, headChecks(pr))
 }
 
-// mergesInRound says whether pr belongs to its task's review round. GitHub merges no draft, so a
-// draft linked pull request does not merge in this round. own says whether pr is the round's own
-// pull request (roundsOwn), which the round exists to merge, so it belongs draft or not.
-func mergesInRound(pr record.PullRequest, own bool) bool {
-	return !pr.Draft || own
-}
-
 // reviewRound judges the task's own pull request, draft or not, and each open linked pull request
-// that is not a draft on GitHub. Drafts stay in pulls so withPull can restore their prior flag when
-// judging the round before a fact. Each member is judged by its own decision (pullRound): the
-// task's own by the reviewer's row, each other by record.PullRequest.ReviewDecision. A request for
-// changes on any member rejects the round; otherwise a stuck member makes it stuck, then an open
-// member keeps it open. Only an approval of every member approves the round.
+// that is not a draft on GitHub (classify.MergesInRound). Each member is judged by its own decision
+// (pullRound): the task's own by the reviewer's row, each other by record.PullRequest.ReviewDecision.
+// A request for changes on any member rejects the round; otherwise a stuck member makes it stuck,
+// then an open member keeps it open. Only an approval of every member approves the round.
 func (e *Engine) reviewRound(issue record.Issue, row record.PhaseRow, pulls roundPulls) round {
 	if issue.Phase != phase.Reviewing {
 		return round{}
@@ -1533,7 +1526,7 @@ func (e *Engine) reviewRound(issue record.Issue, row record.PhaseRow, pulls roun
 	for at := range pulls.others {
 		other := &pulls.others[at]
 		// others never holds the task's own pull request (issuePullRequests, withPull).
-		if !mergesInRound(*other, false) {
+		if !classify.MergesInRound(*other, false) {
 			continue
 		}
 		o := e.pullRound(issue, decisionRow(row, other.ReviewDecision), other, false)
@@ -1609,8 +1602,9 @@ func (e *Engine) pullRound(issue record.Issue, row record.PhaseRow, pr *record.P
 }
 
 // roundPulls keeps the task's own pull request (scopePullRequestRow), nil for none, and each open
-// linked pull request for the task that works the links (worksLinks). Drafts stay among others:
-// reviewRound skips them, but withPull needs their place to restore the flag before a fact.
+// linked pull request for the task that works the links (worksLinks). Linked drafts stay among
+// others: reviewRound skips them (classify.MergesInRound), but withPull needs their place to
+// restore the flag before a fact.
 type roundPulls struct {
 	own    *record.PullRequest
 	others []record.PullRequest
@@ -1630,7 +1624,6 @@ func worksLinks(s TaskScope) bool {
 
 // roundPullsOn reads the linked candidates only for the task that works the issue's links
 // (worksLinks), while its copy stands in reviewing, a hold from reviewing counted (record.StandsIn).
-// Drafts remain candidates so withPull can judge a fact against their prior flags.
 func (e *Engine) roundPullsOn(ctx context.Context, tx pgx.Tx, s TaskScope, own *record.PullRequest) (roundPulls, error) {
 	pulls := roundPulls{own: own}
 	if !worksLinks(s) || !record.StandsIn(s.issue, phase.Reviewing) {
@@ -1647,20 +1640,21 @@ func (e *Engine) roundPullsOn(ctx context.Context, tx pgx.Tx, s TaskScope, own *
 // roundPullsAt is roundPullsOn for a fact of pr, a pull request of s's issue as the fact's handler
 // read it: pr is the round's own pull request where it is the own pull request of s's task
 // (roundsOwn; the same pointer, so a write of the handler's is the round's), and takes the place
-// of its row among the others where it is one of them (withPull).
+// of its row among the others where it is one of them (withPull). A nil pr reads the round as the
+// record holds it.
 func (e *Engine) roundPullsAt(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) (roundPulls, error) {
 	own, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil {
 		return roundPulls{}, err
 	}
-	if e.roundsOwn(own, *pr) {
+	if pr != nil && e.roundsOwn(own, *pr) {
 		own = pr
 	}
 	pulls, err := e.roundPullsOn(ctx, tx, s, own)
 	if err != nil {
 		return roundPulls{}, err
 	}
-	if own == pr {
+	if pr == nil || own == pr {
 		return pulls, nil
 	}
 	return e.withPull(pulls, *pr), nil
@@ -2084,7 +2078,7 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 			return false, issue, err
 		}
 		own = e.roundsOwn(ownPR, *pr)
-		if !mergesInRound(*pr, own) {
+		if !classify.MergesInRound(*pr, own) {
 			return false, issue, nil
 		}
 		if !own {

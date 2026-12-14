@@ -1654,12 +1654,11 @@ func (PullRequestReviewRequests) namedIssue() (string, bool) { return "", false 
 
 // PullRequestDraft is GitHub's pull_request action `converted_to_draft` (Draft true) or
 // `ready_for_review` (Draft false) of a pull request on an issue's branch or one an issue links
-// (decodePullRequest), at head HeadSHA, "" where the event names none, and GitHub's updated_at,
-// which fences a late redelivery (record.Store.SetPullRequestDraft).
+// (decodePullRequest), and GitHub's updated_at, which fences a late redelivery
+// (record.Store.SetPullRequestDraft).
 type PullRequestDraft struct {
 	Repo      string
 	Number    int
-	HeadSHA   string
 	Draft     bool
 	UpdatedAt time.Time
 }
@@ -1873,10 +1872,11 @@ func (f PullRequestLinkReadDone) namedIssue() (string, bool) { return f.Issue, t
 // LinkRead is the PullRequestLinkReadDone a read of GitHub that found pull, the pull request
 // issue links in repo, stands for, and the event id it is applied under: the project, the issue,
 // the repository and number, and what the read observed, the state, the head and GitHub's
-// updated_at. The id holds no read time and no boot, so the same answer read twice is one fact
-// (ApplyFact answers the second Duplicate), whichever reader applies it, while a pull request that
-// changed since makes a new one. GitHub's state is closed for a merged pull request, so the merge
-// decides first (githubrest.PullRequest.IsMerged). The merge commit and the merge time are kept
+// updated_at, then `:draft` where GitHub answered the pull request a draft. The id holds no read
+// time and no boot, so the same answer read twice is one fact (ApplyFact answers the second
+// Duplicate), whichever reader applies it, while a pull request that changed since makes a new
+// one. GitHub's state is closed for a merged pull request, so the merge decides first
+// (githubrest.PullRequest.IsMerged). The merge commit and the merge time are kept
 // only for a merge: GitHub's merge_commit_sha of an open pull request names its test merge, which
 // is no merge. The merge time is GitHub's merged_at, which a merge event carries too
 // (PullRequestMerged.MergedAt), so the read records it as the merge's event would. The close time,
