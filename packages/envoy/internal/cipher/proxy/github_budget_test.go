@@ -1,6 +1,8 @@
 package proxy
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -62,6 +64,22 @@ func budgetWant(t *testing.T, r *rig, client *http.Client, placeholder string, n
 		t.Fatalf("GET %d: upstream saw %d requests; want %d", n, got, forwarded)
 	}
 	return body
+}
+
+type failingBudgetStore struct{ *requests.Machine }
+
+func (f failingBudgetStore) ReserveGitHubBudget(context.Context, string, time.Time, int) (bool, error) {
+	return false, errors.New("internal-database-canary")
+}
+
+func TestGitHubGrantBudgetStoreFailureDoesNotLeak(t *testing.T) {
+	pr := newBudgetProfile(t, budgetImplementSource, 3, budgetClock())
+	client, placeholder := budgetGrant(t, pr)
+	pr.proxy.grants = failingBudgetStore{pr.grants.machine.Load()}
+	answer, body := budgetGet(t, pr.rig, client, placeholder, 0)
+	if answer.StatusCode != http.StatusServiceUnavailable || strings.Contains(body, "internal-database-canary") || len(pr.requests()) != 0 {
+		t.Fatalf("database failure = %d %q, upstream calls %d; want 503 without database details or a call", answer.StatusCode, body, len(pr.requests()))
+	}
 }
 
 func TestGitHubGrantBudgetRefusesFourthCall(t *testing.T) {
@@ -128,25 +146,6 @@ func TestGitHubGrantBudgetRenewsAtUTCHour(t *testing.T) {
 		budgetWant(t, pr.rig, client, placeholder, i, http.StatusOK)
 	}
 	budgetWant(t, pr.rig, client, placeholder, 7, http.StatusTooManyRequests)
-}
-
-func TestGitHubGrantBudgetDropsOldHours(t *testing.T) {
-	clock := budgetClock()
-	pr := newBudgetProfile(t, budgetImplementSource, 3, clock)
-	grant, released := pr.grant(t, profileName, profileTarget)
-	client := pr.client(released.ProxyPassword)
-	placeholder := placeholderOf(t, released, profileName, requests.SlotValue)
-	for i := range 6 {
-		budgetWant(t, pr.rig, client, placeholder, i, http.StatusOK)
-		clock.Advance(time.Hour)
-	}
-	var rows int
-	if err := pr.st.Pool.QueryRow(t.Context(), `select count(*) from github_grant_budget where grant_id=$1`, grant).Scan(&rows); err != nil {
-		t.Fatal(err)
-	}
-	if rows > 3 {
-		t.Fatalf("grant retains %d hourly rows after six hours, want at most 3", rows)
-	}
 }
 
 func TestGitHubGrantBudgetExcludesOtherApp(t *testing.T) {

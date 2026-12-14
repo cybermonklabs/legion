@@ -247,7 +247,8 @@ type releasedName struct {
 	// leftOut is, for a github-app profile, each entry the cut of its permissions to what an
 	// installation holds left out, by account (secrets.Minted.LeftOut); nil for any other name
 	// and where the cut left nothing out.
-	leftOut map[string][]string
+	leftOut         map[string][]string
+	installationIDs map[string]int64
 	// from is what a minter minted the value from (mintedFromOf), which its MintMessage lines
 	// name; zero for a stored value.
 	from mintedFrom
@@ -307,7 +308,7 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 		// Held for the give-back as soon as it is read, so a split that refuses this value gives
 		// it back as well as every value before it.
 		read = append(read, releasedName{name: g.name, value: minted.Value, expires: minted.Expires, secretType: served.Type(),
-			gitHubValue: gitHubValueOf(served), leftOut: minted.LeftOut, from: from})
+			gitHubValue: gitHubValueOf(served), leftOut: minted.LeftOut, from: from, installationIDs: minted.InstallationIDs})
 		released := &read[len(read)-1]
 		way := ""
 		if entry != nil {

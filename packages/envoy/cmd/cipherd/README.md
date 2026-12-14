@@ -46,6 +46,13 @@ The docs site's "Operating the broker" page
 everything the broker depends on, and its generated configuration reference lists every variable
 with its default.
 
+`BROKER_GITHUB_GRANT_BUDGET` limits a grant's charged GitHub REST requests through the airlock
+per UTC clock hour; it defaults to 1,500, and `0` disables it.
+`BROKER_GITHUB_GRANT_BUDGET_SOURCES` selects the profile sources to meter, separated by spaces;
+an empty list meters none. A GitHub 304 returns its reservation. At the limit the proxy answers
+429 with the next hour and the optional deployment text in `BROKER_GITHUB_GRANT_BUDGET_HINT`.
+Raw tokens do not pass through the airlock and are not metered by this setting.
+
 `envoy-broker` with no argument serves.
 It takes four subcommands in place of serving; one of them, `envoy-broker versions`, is in the
 operate page's "A migration recorded under another file".

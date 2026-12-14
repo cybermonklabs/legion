@@ -822,12 +822,15 @@ func main() {
 			Grants: oauthStore.ResultGrants(), EntryDigest: entryDigest,
 		})
 		proxyServer = proxy.New(proxy.Options{
-			Grants:  reqMachine,
-			Hold:    holdGate,
-			DPoPKey: podKey,
-			CA:      airlockCA,
-			Idle:    time.Duration(cfg.AirlockIdleSeconds) * time.Second,
-			Log:     slog.Default(),
+			GitHubGrantBudget:        cfg.GitHubGrantBudget,
+			GitHubGrantBudgetSources: cfg.GitHubGrantBudgetSources,
+			GitHubGrantBudgetHint:    cfg.GitHubGrantBudgetHint,
+			Grants:                   reqMachine,
+			Hold:                     holdGate,
+			DPoPKey:                  podKey,
+			CA:                       airlockCA,
+			Idle:                     time.Duration(cfg.AirlockIdleSeconds) * time.Second,
+			Log:                      slog.Default(),
 			// broker_answers_total, which counts the proxy's answers under caller class
 			// airlock beside the API port's.
 			Answers: answers,

@@ -103,6 +103,8 @@
 # control that swaps one in sets DEV_BROKER_PROFILES_WITHOUT_NAMESPACES=1 as well: with it, set to
 # any non-empty value, the profiles file is written without the namespaces list and without
 # github.demo.app, the profile of the App's own token.
+# DEV_BROKER_GITHUB_GRANT_BUDGET sets the per-grant hourly limit and adds the proxied
+# DEMO_GITHUB_BUDGET_READ profile for exercising it against the GitHub stand-in.
 #
 # The broker's approval routes, and its introspection route, take the calling service's own
 # Kubernetes ServiceAccount token (BROKER_API_ACCOUNTS, verified against BROKER_K8S_OIDC_ISSUER),
@@ -617,6 +619,7 @@ if [ -n "$MEMORY_SECRETS_FILE" ]; then
   jq -n \
     --arg prefix "$SECRETS_PREFIX" \
     --arg approver "$APPROVER_LOGIN" --arg service "$SERVICE" \
+    --arg budget "${DEV_BROKER_GITHUB_GRANT_BUDGET:-}" \
     --arg appid "$GITHUB_APP_ID" --rawfile appkey "$GITHUB_APP_KEY_FILE" \
     --arg owner "$GITHUB_OWNER" --arg casepair "$GITHUB_CASE_OWNER" --arg kind "$GITHUB_KIND" \
     '{secrets: [
@@ -641,7 +644,10 @@ if [ -n "$MEMORY_SECRETS_FILE" ]; then
        {name: ($prefix + "demo-github-app-human"),
         tags: {owner: $approver, tier: "human", type: "github-app", "github-owners": $owner},
         value: ({app_id: $appid, private_key: $appkey} | tojson)}
-     ]}' >"$MEMORY_SECRETS_FILE"
+     ]} | if $budget == "" then . else .secrets += [
+       {name: ($prefix + "example-budget-app"),
+        tags: {owner: $service, tier: "agent", type: "github-app", "github-owners": $owner, proxy: $kind},
+        value: ({app_id: $appid, private_key: $appkey} | tojson)}] end' >"$MEMORY_SECRETS_FILE"
   chmod 600 "$MEMORY_SECRETS_FILE"
 fi
 echo "$APPROVER_LOGIN" >"$OPERATOR_FILE"
@@ -663,6 +669,7 @@ if [ -z "$MEMORY_SECRETS_FILE" ]; then
   printf '{"profiles": []}\n' >"$PROFILES_FILE"
 else
   jq -n --arg without "${DEV_BROKER_PROFILES_WITHOUT_NAMESPACES:-}" \
+    --arg budget "${DEV_BROKER_GITHUB_GRANT_BUDGET:-}" \
     --arg app "$GITHUB_SECRET" --arg casepair "$GITHUB_CASE_SECRET" --arg human "$GITHUB_HUMAN_SECRET" \
     --arg proxied "$GITHUB_PROXIED_SECRET" --arg kind "$GITHUB_KIND" \
     --arg read "$GITHUB_READ_PROFILE" --arg adminread "$GITHUB_ADMIN_READ_PROFILE" \
@@ -688,6 +695,7 @@ else
          {name: "github.demo.app", source: "github.demo",
           github: {accounts: [$owner], permissions: {"metadata": "read"}, value: "app"}}
        ]}
+     | if $budget == "" then . else .profiles += [{name: "DEMO_GITHUB_BUDGET_READ", source: "EXAMPLE_BUDGET_APP", github: {accounts: [$owner], permissions: $reads, value: "token"}}] end
      | if $without != "" then del(.namespaces) | .profiles |= map(select(.name != "github.demo.app")) else . end' \
     >"$PROFILES_FILE"
 fi
@@ -870,6 +878,9 @@ BROKER_POD_REGISTRARS="$REGISTRAR_ACCOUNT=$EXCHANGE_ACCOUNT" \
 BROKER_SERVICES="$SERVICE=$EXCHANGE_ACCOUNT" \
 BROKER_AIRLOCK_TEST_GITHUB_API_BASE="$TEST_GITHUB_URL" \
 BROKER_AIRLOCK_TEST_GITHUB_API_HOST="$TEST_GITHUB_HOST" \
+BROKER_GITHUB_GRANT_BUDGET="${DEV_BROKER_GITHUB_GRANT_BUDGET:-}" \
+BROKER_GITHUB_GRANT_BUDGET_SOURCES="EXAMPLE_BUDGET_APP" \
+BROKER_GITHUB_GRANT_BUDGET_HINT="Read the example history." \
 BROKER_PROFILES_FILE="$PROFILES_FILE" \
 BROKER_AIRLOCK_LISTEN_ADDR="127.0.0.1:0" \
 BROKER_AIRLOCK_PROXY_URL="$PROXY_URL" \

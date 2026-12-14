@@ -96,10 +96,11 @@ type GitHubScope struct {
 // cut left nothing out is not in it, and it is nil when the cut left nothing out on any account,
 // and for every other type.
 type Minted struct {
-	Value    string
-	Expires  time.Time
-	Accounts []string
-	LeftOut  map[string][]string
+	Value           string
+	Expires         time.Time
+	InstallationIDs map[string]int64
+	Accounts        []string
+	LeftOut         map[string][]string
 }
 
 // The classes of a minter's failure. Every error a minter returns wraps exactly one, so the

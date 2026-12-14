@@ -862,9 +862,10 @@ func (m *Machine) airlockProjectRule(ctx context.Context, grantID string, enr en
 // slots, when the broker must read or mint it again, the policy type that says what the slots
 // are, and for an azure-login name the application and tenant its document names.
 type AirlockSecret struct {
-	Slots   map[string]string // slot -> the real value that slot's placeholder stands for
-	Expires time.Time         // zero for a stored value, which no clock ends
-	Type    string
+	InstallationIDs map[string]int64
+	Slots           map[string]string // slot -> the real value that slot's placeholder stands for
+	Expires         time.Time         // zero for a stored value, which no clock ends
+	Type            string
 	// GitHubValue is the profile's github.value, or empty for a name without a GitHub block.
 	// The proxy holds an App JWT to GET/HEAD under /app unless GitHubOperations selects another scope.
 	GitHubValue string
@@ -954,6 +955,7 @@ func (m *Machine) AirlockValues(ctx context.Context, grantID string) (map[string
 		value := AirlockSecret{
 			Slots: released.split.values, Expires: expires, Type: released.secretType,
 			GitHubValue: released.gitHubValue, Azure: released.split.azure,
+			InstallationIDs: released.installationIDs,
 		}
 		served := checked.set.Secrets[released.name]
 		if profile := served.Profile; profile != nil && profile.GitHub != nil {

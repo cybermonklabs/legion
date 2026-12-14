@@ -775,6 +775,25 @@ func TestTheAirlocksProxySettingsAreRequiredForAKindOrADPoPBlock(t *testing.T) {
 	}
 }
 
+func TestGitHubGrantBudgetSettings(t *testing.T) {
+	e := validEnv()
+	e["BROKER_GITHUB_GRANT_BUDGET"] = "7"
+	e["BROKER_GITHUB_GRANT_BUDGET_SOURCES"] = "EXAMPLE_ONE EXAMPLE_TWO"
+	e["BROKER_GITHUB_GRANT_BUDGET_HINT"] = "Read cached history."
+	cfg, err := Load(env(e))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.GitHubGrantBudget != 7 || !slices.Equal(cfg.GitHubGrantBudgetSources, []string{"EXAMPLE_ONE", "EXAMPLE_TWO"}) || cfg.GitHubGrantBudgetHint != "Read cached history." {
+		t.Fatalf("budget settings = %d, %q, %q", cfg.GitHubGrantBudget, cfg.GitHubGrantBudgetSources, cfg.GitHubGrantBudgetHint)
+	}
+	e["BROKER_GITHUB_GRANT_BUDGET"] = "0"
+	cfg, err = Load(env(e))
+	if err != nil || cfg.GitHubGrantBudget != 0 {
+		t.Fatalf("disabled budget = %d, %v", cfg.GitHubGrantBudget, err)
+	}
+}
+
 // TestAirlockSubjectsNamesEachKindAndEachDPoPBlock: what of a profiles file puts a credential
 // behind the proxy is each kind it declares, whether or not a secret is tagged with it yet, since
 // a proxy tag set at runtime puts a name behind it with no new boot, and each dpop block; a profile

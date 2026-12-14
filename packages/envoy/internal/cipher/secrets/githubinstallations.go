@@ -496,8 +496,12 @@ func (m GitHubInstallations) Mint(_ context.Context, req MintRequest) (Minted, e
 	}
 	slices.Sort(accounts)
 	accounts = slices.Compact(accounts)
+	installationIDs := make(map[string]int64, len(served))
+	for _, stored := range served {
+		installationIDs[strings.ToLower(stored.Account)] = stored.InstallationID
+	}
 	if scope.Value == githubname.ValueToken {
-		return Minted{Value: served[0].Token, Expires: expires, Accounts: accounts, LeftOut: leftOut}, nil
+		return Minted{Value: served[0].Token, Expires: expires, Accounts: accounts, LeftOut: leftOut, InstallationIDs: installationIDs}, nil
 	}
 	release := githubMintedInstallations{Installations: make(map[string]githubMintedInstallation, len(served))}
 	for _, stored := range served {
@@ -505,7 +509,7 @@ func (m GitHubInstallations) Mint(_ context.Context, req MintRequest) (Minted, e
 	}
 	// Marshalling a map of strings, numbers and times cannot fail.
 	encoded, _ := json.Marshal(release)
-	return Minted{Value: string(encoded), Expires: expires, Accounts: accounts, LeftOut: leftOut}, nil
+	return Minted{Value: string(encoded), Expires: expires, Accounts: accounts, LeftOut: leftOut, InstallationIDs: installationIDs}, nil
 }
 
 // repositoriesMismatch says how the repositories the token stored for account reaches differ from

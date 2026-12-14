@@ -366,6 +366,13 @@ type Config struct {
 	// command that is gone; a short bound costs a long-polling client its connection, which it
 	// opens again.
 	AirlockIdleSeconds int
+	// BROKER_GITHUB_GRANT_BUDGET bounds each selected proxied grant's GitHub REST calls per UTC
+	// hour; zero disables it. BROKER_GITHUB_GRANT_BUDGET_SOURCES names profile sources, separated
+	// by spaces; an empty list selects none. BROKER_GITHUB_GRANT_BUDGET_HINT is the refusal's
+	// deployment-provided guidance. Raw tokens bypass the proxy and are not counted.
+	GitHubGrantBudget        int
+	GitHubGrantBudgetSources []string
+	GitHubGrantBudgetHint    string
 	// BROKER_AIRLOCK_CLUSTER_RANGES: the broker cluster's own Service range, and each of its
 	// pod and node ranges that RFC 1918 does not already make private, as a comma-separated list
 	// of CIDR prefixes, IPv4 or IPv6, such as 34.118.224.0/20. The airlock proxy refuses to dial
@@ -3289,6 +3296,7 @@ func Load(getenv func(string) string) (Config, error) {
 		{"BROKER_SWEEP_SECONDS", &cfg.SweepSeconds, 5, 1, 60},
 		{"BROKER_DRAIN_SECONDS", &cfg.DrainSeconds, 5, 0, 120},
 		{"BROKER_AIRLOCK_IDLE_SECONDS", &cfg.AirlockIdleSeconds, 300, 10, 3600},
+		{"BROKER_GITHUB_GRANT_BUDGET", &cfg.GitHubGrantBudget, 1500, 0, 2147483647},
 		{"BROKER_SIGNIN_SESSION_SECONDS", &sessionSeconds, 86400, 1, 86400},
 		{"BROKER_RESULT_GRANT_TEST_SECONDS", &cfg.ResultGrantTestSeconds, 0, 1, 900},
 		{"BROKER_NATS_HOLD_POOL_SIZE", &cfg.NATS.HoldPoolSize, 2, 1, 10},
@@ -3305,6 +3313,8 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 		*i.dst = n
 	}
+	cfg.GitHubGrantBudgetSources = strings.Fields(getenv("BROKER_GITHUB_GRANT_BUDGET_SOURCES"))
+	cfg.GitHubGrantBudgetHint = strings.TrimSpace(getenv("BROKER_GITHUB_GRANT_BUDGET_HINT"))
 	if raw := getenv("BROKER_TEST_SECOND"); raw != "" {
 		if cfg.kubernetesServiceHost != "" {
 			return Config{}, errors.New("BROKER_TEST_SECOND is for tests alone and KUBERNETES_SERVICE_HOST is set, so this broker runs in a cluster; take it out")

@@ -251,6 +251,7 @@ func (s *Server) DropName(name string) {
 // before a conditional response can replace it. The body reader finishes the cache result
 // before serveBound writes the call's line.
 type boundResult struct {
+	budgetCount    int
 	upstreamStatus int
 	cache          string
 }
@@ -735,6 +736,18 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	}
 	result := &boundResult{}
 	transport = &boundStatusTransport{base: transport, result: result}
+	budgeted := false
+	if s.gitHubGrantBudget > 0 && len(s.gitHubGrantBudgetSources) > 0 && info.host == s.gitHubAPIHost {
+		store, ok := s.grants.(githubBudgetStore)
+		if !ok {
+			s.refuse(w, r, info.callFor(chosen), http.StatusServiceUnavailable, "GITHUB_GRANT_BUDGET_UNAVAILABLE", "the GitHub grant budget is unavailable")
+			return
+		}
+		if _, selected := s.gitHubGrantBudgetSources[store.GitHubBudgetSource(chosen.name)]; selected {
+			budgeted = true
+			transport = &githubBudgetTransport{base: transport, store: store, grant: info.grant.GrantID, hour: s.clock.Now().UTC().Truncate(time.Hour), limit: s.gitHubGrantBudget, hint: s.gitHubGrantBudgetHint, result: result, log: s.log}
+		}
+	}
 	if info.host == s.gitHubAPIHost && r.Method == http.MethodGet {
 		result.cache = "none"
 		transport = &githubConditionalTransport{base: transport, cache: &s.githubCache, clock: s.clock, result: result, credential: value}
@@ -800,6 +813,21 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, sent *http.Request, err error) {
+			var spent *githubBudgetSpent
+			if errors.As(err, &spent) {
+				refusedByCut = true
+				call := info.callFor(chosen)
+				call.installation = gitHubInstallation(secret, chosen.slot)
+				call.budgetRefused = true
+				s.refuse(w, r, call, http.StatusTooManyRequests, "GITHUB_GRANT_BUDGET", spent.Error())
+				return
+			}
+			var unavailable *githubBudgetUnavailable
+			if errors.As(err, &unavailable) {
+				refusedByCut = true
+				s.refuse(w, r, info.callFor(chosen), http.StatusServiceUnavailable, "GITHUB_GRANT_BUDGET_UNAVAILABLE", unavailable.Error())
+				return
+			}
 			var why *cutCall
 			if !errors.As(context.Cause(sent.Context()), &why) {
 				upstreamFailed(w, sent, err)
@@ -825,6 +853,14 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fields := s.callFields(id, info.callFor(chosen), r, served.status, "")
+	if info.host == s.gitHubAPIHost {
+		if installation := gitHubInstallation(secret, chosen.slot); installation != 0 {
+			fields = append(fields, "installation", installation)
+		}
+	}
+	if budgeted {
+		fields = append(fields, "budget_count", result.budgetCount)
+	}
 	if result.upstreamStatus != 0 {
 		fields = append(fields, "upstream_status", result.upstreamStatus)
 	}
@@ -1188,9 +1224,11 @@ const callMessage = "airlock proxy: a call to a bound host"
 // the first two at most; a request on a decrypted connection knows its connection's
 // (connInfo.callFor).
 type call struct {
-	grant  requests.AirlockConnection
-	host   string
-	chosen pair
+	grant         requests.AirlockConnection
+	host          string
+	chosen        pair
+	installation  int64
+	budgetRefused bool
 	// placeholderGrant is the grant a placeholder the request still carried after the swap was
 	// minted for (Server.placeholderGrant), which the refusal of such a request names, and "" for
 	// every other call and where the broker holds no such grant.
@@ -1291,6 +1329,12 @@ func (s *Server) callFields(id string, c call, r *http.Request, status int, reas
 		"path", r.URL.Path,
 		"status", status,
 		"allowed", reason == "",
+	}
+	if c.installation != 0 {
+		fields = append(fields, "installation", c.installation)
+	}
+	if c.budgetRefused {
+		fields = append(fields, "budget_count", 0)
 	}
 	if c.grant.CheckRunID != "" {
 		// A CI run's result grant: the check run of the job whose write this is, which ties

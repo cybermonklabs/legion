@@ -683,16 +683,20 @@ func (m GitHubApp) Mint(ctx context.Context, req MintRequest) (_ Minted, err err
 	// Installations whose logins differ only in case are of one account.
 	slices.Sort(accounts)
 	accounts = slices.Compact(accounts)
+	installationIDs := make(map[string]int64, len(each))
+	for _, one := range each {
+		installationIDs[one.account] = one.installation.ID
+	}
 	if scope.Value == githubname.ValueToken {
 		// The check above has refused a value-token scope of more than one installation, so the
 		// one installation minted is the release.
-		return Minted{Value: minted.Installations[each[0].owner].Token, Expires: expires, Accounts: accounts, LeftOut: leftOut}, nil
+		return Minted{Value: minted.Installations[each[0].owner].Token, Expires: expires, Accounts: accounts, LeftOut: leftOut, InstallationIDs: installationIDs}, nil
 	}
 	encoded, err := json.Marshal(minted)
 	if err != nil {
 		return Minted{}, fmt.Errorf("%w: encode GitHub App installations: %w", ErrMintUpstream, err)
 	}
-	return Minted{Value: string(encoded), Expires: expires, Accounts: accounts, LeftOut: leftOut}, nil
+	return Minted{Value: string(encoded), Expires: expires, Accounts: accounts, LeftOut: leftOut, InstallationIDs: installationIDs}, nil
 }
 
 func (m GitHubApp) base() string {
