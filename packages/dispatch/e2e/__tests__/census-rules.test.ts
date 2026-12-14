@@ -643,6 +643,24 @@ const rows: readonly Row[] = [
     what: "a statement reading a constant that names no table, in a literal that no client call takes, is none",
     expected: 0,
   },
+  {
+    id: "R-Q22",
+    rule: handSql,
+    what: "a shell line handing psql -c only a positional parameter, bare or quoted, braced or not, is none",
+    expected: 0,
+  },
+  {
+    id: "R-Q23",
+    rule: handSql,
+    what: "a shell line handing psql -c SQL text that holds a positional parameter, or naming its database by one, is an item",
+    expected: 1,
+  },
+  {
+    id: "R-Q24",
+    rule: handSql,
+    what: "a psql command line with a -c statement that an argv hands to bash -c is an item whatever its first word",
+    expected: 1,
+  },
 
   {
     id: "R-P1",
@@ -724,6 +742,24 @@ const rows: readonly Row[] = [
     rule: psqlChild,
     what: "a call of a helper with an argv array whose first element is pg_dump is none",
     expected: 0,
+  },
+  {
+    id: "R-P15",
+    rule: psqlChild,
+    what: "a spawner's or a helper's argv running bash or sh with -c, whose command string runs psql after an assignment or env, is an item",
+    expected: 1,
+  },
+  {
+    id: "R-P16",
+    rule: psqlChild,
+    what: "an argv running a shell whose command string runs no psql, names psql as an argument or as $0, or that runs a script, is none",
+    expected: 0,
+  },
+  {
+    id: "R-P17",
+    rule: psqlChild,
+    what: "a helper's argv that runs psql after env and an assignment is an item",
+    expected: 1,
   },
 
   { id: "R-L1", rule: shellSleep, what: "a sleep of five seconds is an item", expected: 1 },

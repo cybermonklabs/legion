@@ -15,6 +15,11 @@
  *    command by `commandOf` is `psql`) or a command line whose program is `psql` (a string or
  *    template literal, directly or through `const`s, other than the bare word `"psql"` alone, one
  *    of whose commands is `psql`) in any argument or any property of an options object;
+ *  - any call that passes an argv, as the first item's spawner takes one or as the third item's
+ *    argv list, whose command by `commandOf` is `bash` or `sh` with `-c` among the shell's options,
+ *    and whose command string (the first word after those options, a string or template literal,
+ *    directly or through `const`s) is a command line one of whose commands is `psql`
+ *    (`["bash", "-c", "PGPASSWORD=x psql -c 'select 1'"]`);
  *  - a `$` template of Bun's shell one of whose commands is `psql`.
  *
  *  Its content is the call's or template's text. In a shell file under `e2e`, an item is a
@@ -42,12 +47,16 @@ import {
   perFile,
   type Rule,
   resolveConst,
+  type ShellCommand,
   shellParts,
   withoutWrappers,
 } from "../rule";
 
 const spawners = new Set(["spawn", "spawnSync", "execFile", "execFileSync"]);
 const childModules = new Set(["node:child_process", "child_process"]);
+const shells = new Set(["bash", "sh"]);
+/** A shell option whose value is the next word: `-o pipefail`, `-O extglob`, `--rcfile <file>`. */
+const shellValueOption = /^(?:[-+][A-Za-z]*[oO][A-Za-z]*|--rcfile|--init-file)$/;
 /** How many `const` names deep a callee or a command is followed. */
 const constSteps = 3;
 
@@ -119,6 +128,28 @@ function commandLineOf(expression: ts.Expression): PsqlCommandLine | undefined {
   return undefined;
 }
 
+/** The command string of an argv whose command is `bash` or `sh` with `-c` among the shell's
+ *  options: the first word after those options, where it is a string or template literal. */
+function shellCommandLine(
+  elements: readonly ts.Expression[],
+  command: ShellCommand
+): PsqlCommandLine | undefined {
+  if (!shells.has(command.name)) return undefined;
+  const start = elements.length - command.args.length;
+  let readsString = false;
+  for (let i = 0; i < command.args.length; i += 1) {
+    const word = command.args[i];
+    // A word the file does not spell stands where the command string does, never as an option.
+    if (word === undefined || word === "--" || !/^[-+]./.test(word)) {
+      const string = elements[start + (word === "--" ? i + 1 : i)];
+      return readsString && string !== undefined ? commandLineOf(string) : undefined;
+    }
+    if (/^-[A-Za-z]*c[A-Za-z]*$/.test(word)) readsString = true;
+    if (shellValueOption.test(word)) i += 1;
+  }
+  return undefined;
+}
+
 /** Each argument of `call` and each property value of any object-literal argument, resolved through
  *  `const`s. */
 function passedValues(call: ts.CallExpression): ts.Expression[] {
@@ -141,7 +172,7 @@ function passedValues(call: ts.CallExpression): ts.Expression[] {
 export type PsqlCallForms = {
   /** Argv element lists whose command by `commandOf` is `psql`. */
   readonly argvs: readonly (readonly ts.Expression[])[];
-  /** Command-line literals whose commands include `psql`. */
+  /** Command-line literals whose commands include `psql`, a shell argv's command string among them. */
   readonly commandLines: readonly PsqlCommandLine[];
 };
 
@@ -152,6 +183,16 @@ export function psqlCallForms(call: ts.CallExpression): PsqlCallForms {
   }
   const argvs: (readonly ts.Expression[])[] = [];
   const commandLines: PsqlCommandLine[] = [];
+  const readArgv = (elements: readonly ts.Expression[]): void => {
+    const command = commandOf(elements.map(commandWordOf));
+    if (command === undefined) return;
+    if (command.name === "psql") {
+      argvs.push(elements);
+      return;
+    }
+    const line = shellCommandLine(elements, command);
+    if (line !== undefined && runsPsql(line.text)) commandLines.push(line);
+  };
   const wrapped = promisified(call.expression);
   const callees = wrapped === undefined ? [call.expression] : [call.expression, wrapped];
   const spawns = callees.some((callee) => spawners.has(spawnerName(callee) ?? ""));
@@ -161,8 +202,7 @@ export function psqlCallForms(call: ts.CallExpression): PsqlCallForms {
     if (!ts.isArrayLiteralExpression(command) && !ts.isObjectLiteralExpression(command)) {
       const rest = second === undefined ? undefined : resolveConst(second, constSteps);
       const args = rest !== undefined && ts.isArrayLiteralExpression(rest) ? rest.elements : [];
-      const combined = [command, ...args];
-      if (commandOf(combined.map(commandWordOf))?.name === "psql") argvs.push(combined);
+      readArgv([command, ...args]);
     }
   }
   const exported = callees.some((callee) => childModules.has(importOf(callee)?.module ?? ""));
@@ -172,9 +212,7 @@ export function psqlCallForms(call: ts.CallExpression): PsqlCallForms {
   }
   for (const value of passedValues(call)) {
     if (ts.isArrayLiteralExpression(value)) {
-      if (commandOf(value.elements.map(commandWordOf))?.name === "psql") {
-        argvs.push(value.elements);
-      }
+      readArgv(value.elements);
       continue;
     }
     const line = commandLineOf(value);

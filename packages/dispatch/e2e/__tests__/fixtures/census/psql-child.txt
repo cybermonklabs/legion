@@ -133,3 +133,50 @@ const argv = ["pg_dump", "-Fc"];
 export function dump() {
   return runHelper(argv);
 }
+=== R-P15 packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts
+import { named } from "../bounded";
+
+export const assignedInAShell = named({
+  argv: ["bash", "-c", "PGPASSWORD=sekrit psql -c 'select 1'"],
+  from: import.meta.url,
+});
+=== R-P15 packages/dispatch/e2e/statements.ts
+import { runHelper } from "./runner";
+
+const argv = ["/bin/sh", "-ec", "env -u PGHOSTADDR psql -Atc 'select 1' | cat"];
+
+export function ask() {
+  return runHelper(argv);
+}
+=== R-P15 packages/dispatch/e2e/statements.ts
+import { spawn } from "node:child_process";
+
+export function ask(url: string, sql: string) {
+  return spawn("bash", ["-o", "pipefail", "-c", `psql ${url} -Atc ${sql}`]);
+}
+=== R-P16 packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts
+import { named } from "../bounded";
+
+export const dumped = named({
+  argv: ["bash", "-c", "pg_dump --schema-only", "psql"],
+  from: import.meta.url,
+});
+=== R-P16 packages/dispatch/e2e/statements.ts
+import { runHelper } from "./runner";
+
+export function check() {
+  return runHelper(["sh", "-c", "require_commands psql"]);
+}
+=== R-P16 packages/dispatch/e2e/statements.ts
+import { runHelper } from "./runner";
+
+export function run() {
+  return runHelper(["bash", "psql.sh", "-c", "psql"]);
+}
+=== R-P17 packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts
+import { named } from "../bounded";
+
+export const assignedByEnv = named({
+  argv: ["env", "PGPASSWORD=sekrit", "psql", "-c", "select 1"],
+  from: import.meta.url,
+});

@@ -266,3 +266,34 @@ export function read(
 === R-Q21 packages/dispatch/e2e/plain-constant.ts
 export const probe = "select 1";
 export const other = "SELECT 3";
+=== R-Q22 packages/dispatch/e2e/acceptance/measure.sh
+#!/usr/bin/env bash
+measure() {
+  PGOPTIONS='-c default_transaction_read_only=on' env -u PGHOSTADDR \
+    psql "$database_url" -X -At -F '|' -v ON_ERROR_STOP=1 -c "$1" >"$work/rows" 2>"$work/psql"
+}
+=== R-Q22 packages/dispatch/e2e/acceptance/fixture.sh
+#!/usr/bin/env bash
+psql_fixture() {
+  env -u PGHOSTADDR -u PGSERVICE psql "$database_url" -v ON_ERROR_STOP=1 -Atqc "$2" \
+    >"$work/psql.out" 2>"$work/psql" || fixture_fail "$1" "psql: $(<"$work/psql")"
+}
+=== R-Q22 packages/dispatch/e2e/acceptance/each.sh
+#!/usr/bin/env bash
+psql "$database_url" -c ${1} --command="$@" -Atc$* -c $9 -c "${2}"
+=== R-Q23 packages/dispatch/e2e/acceptance/lock.sh
+#!/usr/bin/env bash
+psql "$database_url" -Atc "lock table $1 in share mode"
+=== R-Q23 packages/dispatch/e2e/acceptance/ping.sh
+#!/usr/bin/env bash
+psql "$1" -Atc 'select 1'
+=== R-Q23 packages/dispatch/e2e/acceptance/cancel.sh
+#!/usr/bin/env bash
+env -u PGHOSTADDR psql "$database_url" -XAtqc "select pg_cancel_backend($2)"
+=== R-Q24 packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts
+import { named } from "../bounded";
+
+export const assignedInAShell = named({
+  argv: ["bash", "-c", "PGPASSWORD=sekrit psql -c 'select 1'"],
+  from: import.meta.url,
+});

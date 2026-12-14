@@ -78,7 +78,7 @@ const psqlModulePattern = /(?:^|\/)psql(?:\.[cm]?[jt]sx?)?$/;
 /** Short psql flags that take no argument and may stand before `c` in a flag group (`-Atqc`). */
 const psqlCommandFlag = /^-[aAbBeEHlnqQrsStTVwxXz01]*c$/;
 const psqlInlineCommandFlag = /^-[aAbBeEHlnqQrsStTVwxXz01]*c(.+)$/;
-const shellVariableOnly = /^(?:\$(?:\{[^}]+\}|[A-Za-z_]\w*)|…|\$\(…\)|`…`)$/;
+const shellVariableOnly = /^(?:\$(?:\{[^}]+\}|[A-Za-z_]\w*|[1-9@*])|…|\$\(…\)|`…`)$/;
 const constSteps = 3;
 
 function isStatement(text: string): boolean {
@@ -123,7 +123,8 @@ function textOf(node: ts.Node, source: ts.SourceFile): string | undefined {
 }
 
 /** Whether a `-c`/`--command` value in a shell command line holds SQL text the rule can see,
- *  rather than only a variable or command substitution. */
+ *  rather than only a variable (`$sql`, `${…}`, a positional `$1`…`$9`, `$@`, `$*`) or a command
+ *  substitution. */
 function hasVisibleSql(value: string | undefined): boolean {
   if (value === undefined) return false;
   const trimmed = value.trim();
