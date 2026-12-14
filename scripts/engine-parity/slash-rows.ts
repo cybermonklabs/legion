@@ -101,7 +101,9 @@ const callers = (base: Record | undefined, head: Record | undefined) => {
   for (const record of [base, head]) {
     for (const name of Object.keys(record?.reads ?? {})) fields.add(`read:${name}`);
     for (const name of Object.keys(record?.facts ?? {})) {
-      if (name !== "html_ranges" && name !== "display_blocks_alone") fields.add(`fact:${name}`);
+      if (name !== "html_ranges" && name !== "display_blocks_alone" && name !== "lone_cr_lf_form") {
+        fields.add(`fact:${name}`);
+      }
     }
     if (record?.write) fields.add("write:markdown").add("write:read_back");
   }

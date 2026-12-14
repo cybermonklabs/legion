@@ -3,8 +3,9 @@
 // candidate writes within it; a display the base read a block at a time where the candidate draws
 // the whole text literal; a delimiter run beside U+FEFF the candidate reads as a mark and the base
 // as text; a fence whose info string holds a character reference, code at the candidate and text
-// at the base; and a CR line ending the base keeps where the candidate reads its LF form, in each
-// position, with the census of those positions.
+// at the base; a CR line ending the base keeps where the candidate reads its LF form, in each
+// position, with the census of those positions; and a lone CR main's code reader and measure do
+// not take for a line ending, with its census.
 //
 //   bun test --timeout 47000 --preload @legion/test-fixtures/row-deadline scripts/engine-parity/named-classes.test.ts
 import { describe, expect, test } from "bun:test";
@@ -613,5 +614,73 @@ describe("a CR line ending the base keeps and the candidate reads as its LF form
     expect(counts).toContain(`${source}\tparagraph\t1\t0\t1\t0`);
     expect(counts).toContain(`${source}\tinline code\t1\t0\t0\t1`);
     expect(counts).toContain(`${source}\tcode block\t0\t0\t0\t0`);
+  });
+});
+
+describe("a lone CR main's code reader and measure do not take for a line ending", () => {
+  const measure = (elements: number) => ({ Bytes: 13, Counted: true, Elements: elements });
+  const ranges = (end: number, block: boolean) => [{ Start: 0, End: end, Block: block }];
+  // Each side's facts of the text, and the class fact: the same facts of its LF form.
+  const facts = (code: unknown, size: unknown, form: { code: unknown; size: unknown }) => ({
+    facts: {
+      code_ranges: { value: code },
+      measure: { value: size },
+      lone_cr_lf_form: { value: { code_ranges: form.code, measure: form.size } },
+    },
+  });
+  const fenceForm = { code: ranges(12, true), size: measure(3) };
+  const rows: Row[] = [
+    // main's code reader reads the lone-CR fence as inline code and measures it otherwise; both
+    // sides read its LF form alike.
+    {
+      id: "row-fence",
+      input: { md: "```\rquokka\r```\r" },
+      reference: facts(ranges(11, false), measure(5), fenceForm),
+      candidate: facts(ranges(12, true), measure(3), fenceForm),
+    },
+    {
+      id: "row-paragraph",
+      input: { md: "quokka\rwombat" },
+      reference: facts([], measure(4), { code: [], size: measure(5) }),
+      candidate: facts([], measure(5), { code: [], size: measure(5) }),
+    },
+    // The LF form's measure differs at the two sides too, so the lone CR does not make it.
+    {
+      id: "row-form-differs",
+      input: { md: "ses `quokka\rwombat` x" },
+      reference: facts([], measure(8), { code: [], size: measure(8) }),
+      candidate: facts([], measure(7), { code: [], size: measure(7) }),
+    },
+    // A CR LF, no lone CR.
+    {
+      id: "row-crlf",
+      input: { md: "quokka\r\nwombat" },
+      reference: facts([], measure(4), { code: [], size: measure(5) }),
+      candidate: facts([], measure(5), { code: [], size: measure(5) }),
+    },
+  ];
+  const LONE_CR =
+    "line ending: a lone CR main's code reader and measure do not take for a line ending, the LF form answered alike";
+  const LABEL = "lone CR that main's code reader and measure do not take for a line ending";
+
+  test("is the class of each fact where the lone CR alone makes the difference, and not where the LF form differs too or no CR is lone", () => {
+    const { differences, counts } = compare(2, "lone-cr", rows);
+    expect(differences.get("row-fence fact:code_ranges")).toEqual(["c", LONE_CR]);
+    expect(differences.get("row-fence fact:measure")).toEqual(["c", LONE_CR]);
+    expect(differences.get("row-paragraph fact:code_ranges")).toBeUndefined();
+    expect(differences.get("row-paragraph fact:measure")).toEqual(["c", LONE_CR]);
+    expect(differences.get("row-form-differs fact:measure")).toEqual([
+      "c",
+      "value differs: Elements",
+    ]);
+    expect(differences.get("row-crlf fact:measure")).toEqual(["c", "value differs: Elements"]);
+    expect(differences.get("row-fence fact:lone_cr_lf_form")).toBeUndefined();
+    expect(counts).toContain(`${source}\tfact:code_ranges\tc\t${LABEL}\t1`);
+    expect(counts).toContain(`${source}\tfact:measure\tc\t${LABEL}\t2`);
+    expect(counts).toContain(`carriage-return-line-ending: ${LABEL}, texts by fact`);
+    expect(counts).toContain(`${source}\tcode_ranges\t3\t1`);
+    expect(counts).toContain(`${source}\tmeasure\t3\t2`);
+    const output = counts.join("\n");
+    for (const word of ["quokka", "wombat", "row-"]) expect(output).not.toContain(word);
   });
 });
