@@ -146,8 +146,6 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		return st.refuseSpent(r, "TREE_LINGERING", lingeringWords(s.Tree, r.Role, reported, s.Issue))
 	}
 	if late {
-		st.emit(Effect{Kind: EffectStop, Notice: Notice{To: s.Owner, Kind: NoticeLateReport, Task: t.ID, Place: t.At,
-			Why: lateReportNoticeWords(s.Issue, t.ID, t.StoppedReason, t.At, r.Role, r.Record, r.Version)}})
 		return st.refuseSpent(r, "TASK_STOPPED", lateReportWords(s.Issue, t.ID, t.StoppedReason, t.At, t.Line[t.At-1].Role))
 	}
 	if r.ReturnTo > 0 {
