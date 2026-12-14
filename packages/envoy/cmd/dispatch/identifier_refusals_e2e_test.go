@@ -2186,6 +2186,7 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 	beforeLogLen := len(s.Process.Output.String())
 	winStart := time.Now().UTC().Add(-100 * time.Millisecond)
 	bracket := s.beginClockBracket(t, req.Method, req.Path)
+	bracket.sends(h)
 	ans, te := doHTTPRequestWithTE(t, s.DirectHTTP, req.Method, s.Process.url(req.Path), idRefCanonicalHost, h, req.Body)
 	clocks := bracket.end(t)
 	winEnd := time.Now().UTC().Add(100 * time.Millisecond)
@@ -2260,7 +2261,7 @@ func (s *identifierRoleStack) sendPairedGETWitnessed(t *testing.T, label string,
 		HeadVolatileTimestamps: headReq.HeadVolatileTimestamps,
 		Clocks:                 headClocks,
 	}
-	diffs, bindings := checkHEADContentLengthAgainstPairedGET(label, headObs, *getObs, identifierComparisonConfig{TimestampPaths: headReq.TimestampPaths})
+	diffs, bindings, _ := checkHEADContentLengthAgainstPairedGET(label, headObs, *getObs, identifierComparisonConfig{TimestampPaths: headReq.TimestampPaths})
 	for _, d := range diffs {
 		t.Errorf("%s", d)
 	}

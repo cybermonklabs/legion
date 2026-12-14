@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"debug/buildinfo"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -60,9 +61,9 @@ func identifierDSNTargetOf(config *pgx.ConnConfig) identifierDSNTarget {
 // identifierRecordProcessAlignment records, once proc is healthy, what aligns the harness's clock
 // to proc's: proc is the harness's own child on the same kernel, the time namespace of each, and
 // three GET /healthz calls between harness readings, whose Date net/http writes from proc's own
-// time.Now. It also records the DATABASE_URL in proc's own environment, as where it connects, and
-// the identity of the instance a connection made from that DSN reaches. The record is retained as
-// JSON in the run's evidence directory.
+// time.Now. It also records the DATABASE_URL in proc's own environment, as where it connects, the
+// identity of the instance a connection made from that DSN reaches, and the Go release that built
+// proc's running executable. The record is retained as JSON in the run's evidence directory.
 func identifierRecordProcessAlignment(t *testing.T, role, commit string, proc *dispatchProcess) *identifierProcessAlignment {
 	t.Helper()
 	pid := proc.Cmd.Process.Pid
@@ -87,6 +88,11 @@ func identifierRecordProcessAlignment(t *testing.T, role, commit string, proc *d
 		t.Fatalf("%s read the kernel release: %v", role, err)
 	}
 	record.KernelRelease = strings.TrimSpace(string(release))
+	info, err := buildinfo.ReadFile(fmt.Sprintf("/proc/%d/exe", pid))
+	if err != nil {
+		t.Fatalf("%s read the build information of the running Dispatch executable: %v", role, err)
+	}
+	record.GoVersion = info.GoVersion
 	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
 	for range 3 {
 		before := identifierReadHarnessClock()
@@ -191,11 +197,12 @@ func identifierRetainAlignment(t *testing.T, record *identifierProcessAlignment)
 // that generates the mapped clock values its answer can carry: its own clock for a Dispatch
 // process sample, the database's clock_timestamp() for a database sample.
 type identifierClockBracket struct {
-	stack  *identifierRoleStack
-	what   string
-	mapped map[string]identifierMappedClock
-	clock  identifierClock
-	before identifierClockReading
+	stack   *identifierRoleStack
+	what    string
+	mapped  map[string]identifierMappedClock
+	clock   identifierClock
+	before  identifierClockReading
+	request *identifierWitnessedRequest
 }
 
 func (s *identifierRoleStack) beginClockBracket(t *testing.T, method, target string) *identifierClockBracket {
@@ -220,6 +227,16 @@ func (s *identifierRoleStack) beginClockBracket(t *testing.T, method, target str
 	return bracket
 }
 
+// sends records the headers the bracketed request is written with, from which the server reads
+// how to encode the answer that carries the bracketed values.
+func (b *identifierClockBracket) sends(header http.Header) {
+	values, _ := headerValuesCanonical(header, "Accept-Encoding")
+	b.request = &identifierWitnessedRequest{}
+	if len(values) > 0 {
+		b.request.AcceptEncoding = values[0]
+	}
+}
+
 // end reads the bracket's clock again just after the whole answer was read, and answers each
 // mapped path of the answer with the witness the two readings make.
 func (b *identifierClockBracket) end(t *testing.T) map[string]identifierClockValue {
@@ -238,6 +255,7 @@ func (b *identifierClockBracket) end(t *testing.T) map[string]identifierClockVal
 		witness.Provenance = "harness time.Now bracket of " + b.what
 	}
 	witness.DispatchPID = b.stack.Process.Cmd.Process.Pid
+	witness.Request = b.request
 	witness.Alignment = b.stack.ClockAlignment
 	return identifierWitnessedClocks(b.mapped, witness)
 }
