@@ -21,9 +21,9 @@ func TestOnlyTheTickNoticeCarriesASlotsReading(t *testing.T) {
 	if err != nil {
 		t.Fatalf("write a tick carrying a slots reading: %v", err)
 	}
-	back, err := DecodeOutboxPayload(tick)
-	if err != nil {
-		t.Fatalf("read the tick back: %v", err)
+	back, unreadable := DecodeOutboxPayload(tick)
+	if unreadable != nil {
+		t.Fatalf("read the tick back: %v", unreadable)
 	}
 	if notice, ok := back.(ControllerNotice); !ok || notice.Slots == nil || !reflect.DeepEqual(*notice.Slots, reading) {
 		t.Fatalf("the tick read back as %#v, want its slots reading %#v", back, reading)

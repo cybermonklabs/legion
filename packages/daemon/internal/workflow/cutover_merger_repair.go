@@ -190,16 +190,21 @@ func (e *Engine) oweCutoverMerger(ctx context.Context, tx pgx.Tx, owner suspende
 	if err != nil {
 		return err
 	}
-	// The merger's own merging start, not a start queued for news alone beside it (startsWork).
-	var queued *record.SuperviseRequest
-	for i := range run.Queued {
-		if request := &run.Queued[i].Request; startsWork(*request) && request.Phase == phase.Merging {
-			queued = request
-		}
-	}
+	queued := queuedMergerStart(run)
 	if queued == nil {
 		return fmt.Errorf("the cutover owed the merger of %s its merging task, and no start of it is queued", issue.Key)
 	}
 	e.logOnCommit(ctx, "workflow: the cutover owes a stopped merger its merging task", "issue", issue.Key, "needsSlot", queued.NeedsSlot)
 	return nil
+}
+
+// queuedMergerStart finds the last merging start, treating an unreadable row as a possible start.
+func queuedMergerStart(run record.RoleRun) *record.SuperviseRequest {
+	var queued *record.SuperviseRequest
+	for i := range run.Queued {
+		if request := &run.Queued[i].Request; run.Queued[i].Unreadable != nil || (startsWork(*request) && request.Phase == phase.Merging) {
+			queued = request
+		}
+	}
+	return queued
 }

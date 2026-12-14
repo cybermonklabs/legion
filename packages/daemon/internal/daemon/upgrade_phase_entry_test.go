@@ -716,9 +716,9 @@ func upgradeOwedStartGivesItsEntry(t *testing.T, st *store.Store, issue record.I
 	}
 	row := record.OutboxRow{ID: owed, Kind: record.OutboxKindSupervise, Issue: issue.Key,
 		Payload: json.RawMessage(payload), NextAt: time.Now()}
-	decoded, err := record.DecodeOutboxPayload(row)
-	if err != nil {
-		t.Fatalf("decode the start row %d %s still owes its tester: %v", owed, issue.Key, err)
+	decoded, unreadable := record.DecodeOutboxPayload(row)
+	if unreadable != nil {
+		t.Fatalf("decode the start row %d %s still owes its tester: %v", owed, issue.Key, unreadable)
 	}
 	request, ok := decoded.(record.SuperviseRequest)
 	if !ok || request.Entry != 1 || request.ResendEntry != resend {

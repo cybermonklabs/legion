@@ -205,9 +205,9 @@ func soleNoticeRow(t *testing.T, pool *store.Pool, kind record.NoticeKind) queue
 	if len(queued) != 1 {
 		t.Fatalf("%d %s notice rows queued, want one", len(queued), kind)
 	}
-	payload, err := record.DecodeOutboxPayload(queued[0])
-	if err != nil {
-		t.Fatalf("decode notice row %d: %v", queued[0].ID, err)
+	payload, unreadable := record.DecodeOutboxPayload(queued[0])
+	if unreadable != nil {
+		t.Fatalf("decode notice row %d: %v", queued[0].ID, unreadable)
 	}
 	notice, ok := payload.(record.Notice)
 	if !ok {

@@ -95,9 +95,9 @@ func TestMergeForwardReasonNamesTheChecksWithNoPass(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s cannot be queued: %v", tc.name, err)
 			}
-			read, err := DecodeOutboxPayload(row)
-			if err != nil {
-				t.Fatalf("the row of %s, %s, does not decode: %v", tc.name, row.Payload, err)
+			read, unreadable := DecodeOutboxPayload(row)
+			if unreadable != nil {
+				t.Fatalf("the row of %s, %s, does not decode: %v", tc.name, row.Payload, unreadable)
 			}
 			said := read.(MergeForwardMessage).Message("LEGION-208", "sjawhar/legion")
 			if !strings.Contains(said, "conflicts") {

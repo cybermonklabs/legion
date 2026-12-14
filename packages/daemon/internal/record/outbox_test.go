@@ -223,9 +223,9 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 					t.Fatalf("ClaimRow of the one due row claimed nothing")
 				}
 			})
-			got, err := DecodeOutboxPayload(claimed)
-			if err != nil {
-				t.Fatalf("DecodeOutboxPayload: %v", err)
+			got, unreadable := DecodeOutboxPayload(claimed)
+			if unreadable != nil {
+				t.Fatalf("DecodeOutboxPayload: %v", unreadable)
 			}
 			if !reflect.DeepEqual(got, payload) {
 				t.Fatalf("payload = %#v, want %#v", got, payload)
@@ -867,9 +867,7 @@ func stateChange(project, run string, changes ...StateFieldChange) StateChange {
 
 // A wake's start carries the wake's detail beside its kind (SuperviseRequest.WakeDetail), so a
 // cancel or a release's record can render its task again. A start that an earlier daemon queued
-// carries no `wakeDetail` key, and the outbox still decodes it, with the detail empty: the
-// decoder refuses an unknown key (DisallowUnknownFields), never a missing one. Both payloads are
-// spelled as the table holds them.
+// carries no `wakeDetail` key, and the outbox still decodes it with the detail empty.
 func TestAWakeStartDecodesWithItsDetailAndWithout(t *testing.T) {
 	for _, tc := range []struct {
 		name, payload string
@@ -921,9 +919,9 @@ func TestAPauseStopKeyedByItsProjectNamesItsClaimsIssue(t *testing.T) {
 	if len(due) != 1 || due[0].Issue != "LEGION" {
 		t.Fatalf("LEGION's due rows = %+v, want the stop keyed by LEGION", due)
 	}
-	got, err := DecodeOutboxPayload(due[0])
-	if err != nil || !reflect.DeepEqual(got, stop) {
-		t.Fatalf("the stop decodes as %#v, %v; want %#v", got, err, stop)
+	got, unreadable := DecodeOutboxPayload(due[0])
+	if unreadable != nil || !reflect.DeepEqual(got, stop) {
+		t.Fatalf("the stop decodes as %#v, %v; want %#v", got, unreadable, stop)
 	}
 
 	for _, tc := range []struct {
@@ -1011,7 +1009,7 @@ func TestDecodeOutboxPayloadRefusesInvalidRows(t *testing.T) {
 	}{
 		{name: "unknown kind", row: OutboxRow{ID: 31, Kind: "unknown", Payload: json.RawMessage(`{}`)}, reason: "unknown kind"},
 		{name: "invalid JSON", row: OutboxRow{ID: 32, Kind: OutboxKindDispatchStatus, Payload: json.RawMessage(`{`)}, reason: "unexpected EOF"},
-		{name: "unknown field", row: OutboxRow{ID: 33, Kind: OutboxKindDispatchStatus, Payload: json.RawMessage(`{"status":"testing","observedStatus":"todo","surprise":true}`)}, reason: "unknown field"},
+		{name: "unknown field", row: OutboxRow{ID: 33, Kind: OutboxKindDispatchStatus, Payload: json.RawMessage(`{"kind":"ordinary","status":"testing","observedStatus":"todo","surprise":true}`)}, reason: "unknown field"},
 		{name: "kind payload mismatch", row: OutboxRow{ID: 34, Kind: OutboxKindDispatchMessage, Payload: json.RawMessage(`{}`)}, reason: "no body"},
 		{name: "empty status", row: OutboxRow{ID: 35, Kind: OutboxKindDispatchStatus, Payload: json.RawMessage(`{"kind":"ordinary","observedStatus":"todo"}`)}, reason: "empty status"},
 		{name: "a stored status row of no kind", row: OutboxRow{ID: 51, Kind: OutboxKindDispatchStatus, Payload: json.RawMessage(`{"status":"testing","observedStatus":"in_progress"}`)}, reason: `unknown kind ""`},
@@ -1065,6 +1063,12 @@ func TestDecodeOutboxPayloadRefusesInvalidRows(t *testing.T) {
 		{name: "a stored look's retirement that names no check", row: OutboxRow{ID: 68, Kind: OutboxKindSupervise, Payload: json.RawMessage(`{"op":"retire_look","tree":"LEGION-208","role":"tester","generation":3,"checkLook":2,"reported":true}`)}, reason: retireLookRefusal},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.reason == "unknown field" {
+				if _, unreadable := DecodeOutboxPayload(tc.row); unreadable != nil {
+					t.Fatalf("unknown key on row %d: %v, want readable", tc.row.ID, unreadable)
+				}
+				return
+			}
 			_, err := DecodeOutboxPayload(tc.row)
 			if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("row %d", tc.row.ID)) || !strings.Contains(err.Error(), tc.reason) {
 				t.Fatalf("DecodeOutboxPayload error = %v, want row %d and %q", err, tc.row.ID, tc.reason)
@@ -1148,7 +1152,7 @@ const droppedMergeForwardRefusal = "a phase-ended message that names a dropped m
 // one the message names the merge forward to, the implementer or the merger.
 const droppedMergeForwardRoleRefusal = "a phase-ended message that names a dropped merge forward names the role it was asked of, the implementer or the merger"
 
-// A phase_ended row decodes strictly (DecodeOutboxPayload) whether or not it names a merge
+// A phase_ended row decodes whether or not it names a merge
 // forward the move into awaiting_children dropped before it landed: a row a release before this
 // one wrote, or one that dropped none, carries no `mergeForward`, and a row that dropped one
 // carries its head, its base and the role it was asked of under that name.
@@ -1225,16 +1229,12 @@ func TestAHookPromptStatesTheFactsAndLeavesTheHooksWordsAlone(t *testing.T) {
 	}
 }
 
-// The release field is gone: an issue's close deletes its Sandbox in every case, so a suspension
-// carries nothing to say which. A row the previous release queued with the field is stripped of
-// it at the upgrade (migration 0051), since the payload decodes strictly and the key would stall
-// its issue's lane; one written without it has always read as this row does, and nothing encodes
-// the key again.
+// A suspension never writes a release field. A stored row that still has it remains readable.
 func TestAnIssueSuspensionCarriesNoReleaseField(t *testing.T) {
 	row := OutboxRow{ID: 40, Kind: OutboxKindIssueSuspend, Payload: json.RawMessage(`{"tree":"LEGION-208","generation":3,"treeGeneration":7}`)}
-	got, err := DecodeOutboxPayload(row)
-	if err != nil {
-		t.Fatalf("DecodeOutboxPayload: %v", err)
+	got, unreadable := DecodeOutboxPayload(row)
+	if unreadable != nil {
+		t.Fatalf("DecodeOutboxPayload: %v", unreadable)
 	}
 	want := IssueSuspend{Tree: "LEGION-208", Generation: 3, TreeGeneration: 7}
 	if got != want {
@@ -1248,18 +1248,16 @@ func TestAnIssueSuspensionCarriesNoReleaseField(t *testing.T) {
 		t.Fatalf("a suspension encodes %s, want no release field", encoded)
 	}
 	stale := OutboxRow{ID: 41, Kind: OutboxKindIssueSuspend, Payload: json.RawMessage(`{"tree":"LEGION-208","generation":3,"treeGeneration":7,"release":true}`)}
-	if _, err := DecodeOutboxPayload(stale); err == nil || !strings.Contains(err.Error(), `unknown field "release"`) {
-		t.Fatalf("decoding a row the previous release wrote = %v, want the strict refusal migration 0051 clears", err)
+	if _, unreadable := DecodeOutboxPayload(stale); unreadable != nil {
+		t.Fatalf("decoding a row with the removed release field = %v, want it readable", unreadable)
 	}
 }
 
 // A start the release before this one wrote still decodes. Nothing writes SuperviseRequest's
 // Relaunch mark now — a phase worker's start is one row that carries its task
 // (workflow.StartOrOwe) — but the previous release wrote the task-less half of a pair with the
-// mark on it, and such a row can still be in the outbox when this release deploys. The outbox
-// decodes strictly (DisallowUnknownFields) and a refused payload is a row that retries for
-// ever, so the field and the validation rule that reads it are kept for one release: the row
-// decodes, and the executor acts on the mark nowhere.
+// mark on it, and such a row can still be in the outbox when this release deploys. The field and
+// its validation rule stay so the row decodes, and the executor acts on the mark nowhere.
 func TestAStartTheReleaseBeforeWroteWithTheRelaunchMarkStillDecodes(t *testing.T) {
 	row := OutboxRow{ID: 42, Kind: OutboxKindSupervise, Issue: "LEGION-208",
 		Payload: json.RawMessage(`{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"phase":"implementing","relaunch":true}`)}
@@ -1278,11 +1276,8 @@ func TestAStartTheReleaseBeforeWroteWithTheRelaunchMarkStillDecodes(t *testing.T
 // carries its task. That release wrote the token it minted for the start onto the row
 // (SuperviseRequest.Assignment, which the phase entry replaced), and such a row is in the outbox
 // at the moment this release boots: the upgrade's own fill reads exactly that row's task as the
-// work of entry 1 (migrations/20261111225552_phase_entry.up.sql). The outbox decodes strictly
-// (DisallowUnknownFields) and record.Postgres.RoleRuns decodes every supervise row of the issues
-// it reads, so a refused payload is both a row that retries for ever and an admission pass that
-// fails on every fact — which is why the field is kept for one release, written by nothing and
-// read by nothing.
+// work of entry 1 (migrations/20261111225552_phase_entry.up.sql). RoleRuns reads that row among
+// the supervise rows of the issue, so the field remains readable while such rows may exist.
 func TestAnOwedStartTheReleaseBeforeWroteWithItsAssignmentStillDecodes(t *testing.T) {
 	const task = "Test the change. Issue: LEGION-208. Phase: testing."
 	row := OutboxRow{ID: 43, Kind: OutboxKindSupervise, Issue: "LEGION-208",
@@ -1330,9 +1325,9 @@ func TestATickNoticeCarriesItsOpenCapabilitiesThroughTheRow(t *testing.T) {
 			if got := strings.Contains(string(row.Payload), `"openCapabilities"`); got != tc.field {
 				t.Fatalf("payload %s carries openCapabilities: %t, want %t", row.Payload, got, tc.field)
 			}
-			got, err := DecodeOutboxPayload(row)
-			if err != nil {
-				t.Fatalf("DecodeOutboxPayload: %v", err)
+			got, unreadable := DecodeOutboxPayload(row)
+			if unreadable != nil {
+				t.Fatalf("DecodeOutboxPayload: %v", unreadable)
 			}
 			if !reflect.DeepEqual(got, tc.payload) {
 				t.Fatalf("payload = %#v, want %#v", got, tc.payload)
@@ -1355,9 +1350,9 @@ func TestAParkedDecisionKeepsItsDecisionThroughTheRow(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewOutboxRow(%#v): %v", payload, err)
 		}
-		got, err := DecodeOutboxPayload(row)
-		if err != nil || !reflect.DeepEqual(got, payload) {
-			t.Fatalf("decoded %#v, %v; want %#v", got, err, payload)
+		got, unreadable := DecodeOutboxPayload(row)
+		if unreadable != nil || !reflect.DeepEqual(got, payload) {
+			t.Fatalf("decoded %#v, %v; want %#v", got, unreadable, payload)
 		}
 	}
 }
@@ -1397,9 +1392,9 @@ func TestAReviewsMarkAndDocumentTravelOnTheNoticesOfAReview(t *testing.T) {
 			!strings.Contains(encoded, `"review":`) {
 			t.Fatalf("payload %s, want the review's mark and document in it", row.Payload)
 		}
-		got, err := DecodeOutboxPayload(row)
-		if err != nil || !reflect.DeepEqual(got, payload) {
-			t.Fatalf("decoded %#v, %v; want %#v", got, err, payload)
+		got, unreadable := DecodeOutboxPayload(row)
+		if unreadable != nil || !reflect.DeepEqual(got, payload) {
+			t.Fatalf("decoded %#v, %v; want %#v", got, unreadable, payload)
 		}
 	}
 }
@@ -1462,8 +1457,8 @@ func TestGatedStepsPublishAtBoot(t *testing.T) {
 		if len(held) != 1 || held[0].Issue != project {
 			t.Fatalf("DueRows of %s = %#v, want the one publish addressed to the project key", project, held)
 		}
-		payload, err := DecodeOutboxPayload(held[0])
-		must(t, err)
+		payload, unreadable := DecodeOutboxPayload(held[0])
+		if unreadable != nil { t.Fatal(unreadable) }
 		publish, ok := payload.(GatedStepsPublish)
 		if !ok {
 			t.Fatalf("the row of %s decodes as %#v, want a gated-steps publish", project, payload)
@@ -2175,9 +2170,9 @@ func TestAStepRecordPayloadHoldsItsAnswersToTheirRules(t *testing.T) {
 					t.Errorf("the payload writes %s as %s (written: %t), want %s", name, got, written, want)
 				}
 			}
-			decoded, err := DecodeOutboxPayload(OutboxRow{ID: 80, Kind: OutboxKindStepRecord, Payload: row.Payload})
-			if err != nil {
-				t.Fatalf("the stored payload was refused: %v", err)
+			decoded, unreadable := DecodeOutboxPayload(OutboxRow{ID: 80, Kind: OutboxKindStepRecord, Payload: row.Payload})
+			if unreadable != nil {
+				t.Fatalf("the stored payload was refused: %v", unreadable)
 			}
 			if got, ok := decoded.(StepRecord); !ok || !reflect.DeepEqual(got, tc.record) {
 				t.Fatalf("the stored payload reads as %+v, want %+v", decoded, tc.record)

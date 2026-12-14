@@ -1,20 +1,17 @@
 package store
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A database can hold supervise start rows the previous release queued with a `quiesce` key when
-// 0065 arrives. A start waits for no turn of the role it takes the phase from, so the payload has
-// no such field and decodes strictly (record.DecodeOutboxPayload), so a row still carrying
-// the key would fail to decode on every attempt and stall its issue's lifecycle lane. The negative
-// control is that failure read before the migration; the migration strips the key and leaves
-// everything else of the row as it is, so the start then runs as the start it already was. A row
-// that never had it is untouched.
+// A rollback to a strict reader still needs the migration to strip quiesce. The test exercises
+// that prior reader before and after the migration as well as today's outbox decoder.
 func TestTheSuperviseMigrationStripsTheQuiesceKeyFromQueuedRows(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -31,11 +28,10 @@ func TestTheSuperviseMigrationStripsTheQuiesceKeyFromQueuedRows(t *testing.T) {
 		`{"op":"start","tree":"LEGION-208","role":"tester","task":"test it","generation":4,"phase":"testing"}`).Scan(&plain); err != nil {
 		t.Fatalf("queue the start written without the field: %v", err)
 	}
-	before, err := decodeRow(t, store, takingOver)
+	err := strictDecodeRow(t, store, takingOver)
 	if err == nil || !strings.Contains(err.Error(), `unknown field "quiesce"`) {
-		t.Fatalf("the start carrying quiesce decoded as %#v, %v before the migration, want the refusal that names the field: it is the row the migration exists for", before, err)
+		t.Fatalf("strict reader before migration: %v; want refusal naming quiesce", err)
 	}
-	t.Logf("before the migration the start carrying quiesce is refused: %v", err)
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through the quiesce-key strip: %v", err)
 	}
@@ -46,6 +42,9 @@ func TestTheSuperviseMigrationStripsTheQuiesceKeyFromQueuedRows(t *testing.T) {
 		{takingOver, record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: "implementer", Task: "fix the red", Generation: 3, Phase: "implementing"}},
 		{plain, record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: "tester", Task: "test it", Generation: 4, Phase: "testing"}},
 	} {
+		if err := strictDecodeRow(t, store, want.id); err != nil {
+			t.Fatalf("strict reader after migration: %v", err)
+		}
 		got, err := decodeRow(t, store, want.id)
 		if err != nil {
 			t.Fatalf("decode row %d after the migration: %v", want.id, err)
@@ -57,6 +56,18 @@ func TestTheSuperviseMigrationStripsTheQuiesceKeyFromQueuedRows(t *testing.T) {
 	}
 }
 
+func strictDecodeRow(t *testing.T, store *Store, id int64) error {
+	t.Helper()
+	var payload []byte
+	if err := store.pool.QueryRow(context.Background(), "select payload from outbox where id = $1", id).Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	var request record.SuperviseRequest
+	return decoder.Decode(&request)
+}
+
 // decodeRow decodes the supervise row id holds, as the outbox runner does.
 func decodeRow(t *testing.T, store *Store, id int64) (any, error) {
 	t.Helper()
@@ -64,5 +75,9 @@ func decodeRow(t *testing.T, store *Store, id int64) (any, error) {
 	if err := store.pool.QueryRow(context.Background(), "select payload from outbox where id = $1", id).Scan(&payload); err != nil {
 		t.Fatalf("read row %d: %v", id, err)
 	}
-	return record.DecodeOutboxPayload(record.OutboxRow{ID: id, Kind: record.OutboxKindSupervise, Payload: payload})
+	decoded, unreadable := record.DecodeOutboxPayload(record.OutboxRow{ID: id, Kind: record.OutboxKindSupervise, Payload: payload})
+	if unreadable != nil {
+		return decoded, unreadable
+	}
+	return decoded, nil
 }

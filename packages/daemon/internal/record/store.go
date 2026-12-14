@@ -3493,8 +3493,8 @@ func changesRequestKind(kind NoticeKind) bool {
 
 // queuedChanges is every person's changes request the outbox holds on the selected issue or tree,
 // a row a runner has leased included, oldest first: each row ChangesRequest
-// accepts, read as the Notice it is (QueuedChanges). A row the select names that the rule refuses
-// is an error, since the two have drifted apart.
+// accepts, read as the Notice it is (QueuedChanges). An unreadable row is left alone. A readable
+// row the rule refuses is an error, since the select and the rule have drifted apart.
 func queuedChanges(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string) ([]QueuedChanges, error) {
 	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox where `+by.relatedRows()+`
 		and ((kind = $2 and payload->>'kind' in ($3, $4))
@@ -3512,9 +3512,9 @@ func queuedChanges(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string) 
 		if err != nil {
 			return nil, fmt.Errorf("scan a changes request the outbox holds: %w", err)
 		}
-		payload, err := DecodeOutboxPayload(row)
-		if err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		payload, unreadable := DecodeOutboxPayload(row)
+		if unreadable != nil {
+			continue
 		}
 		request, ok := ChangesRequest(payload)
 		if !ok {
@@ -6588,8 +6588,8 @@ func pauseHeldClaim(project string, row OutboxRow, role string, named claim.Toke
 		}
 		return ""
 	case OutboxKindCapPrompt:
-		payload, err := DecodeOutboxPayload(row)
-		if err != nil {
+		payload, unreadable := DecodeOutboxPayload(row)
+		if unreadable != nil {
 			return ""
 		}
 		return payload.(CapPrompt).Claim
@@ -6920,7 +6920,7 @@ func (s *Postgres) NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, iss
 			and next_at > $4 and (lease_until is null or lease_until <= $4)
 		order by id limit 1 for update`,
 		string(OutboxKindDispatchMessage), issue, string(role), now, now.Add(-window)))
-	if errors.Is(err, pgx.ErrNoRows) {
+	open := func() (time.Time, bool, error) {
 		opened, err := NewOutboxRow(issue, UndeliveredHookPrompts{Role: role, Paragraphs: []string{paragraph}}.Message(issue), now.Add(window))
 		if err != nil {
 			return time.Time{}, false, fmt.Errorf("open the message of %s's undelivered hook prompts on %s: %w", role, issue, err)
@@ -6931,22 +6931,27 @@ func (s *Postgres) NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, iss
 		}
 		return opened.NextAt, true, nil
 	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return open()
+	}
 	if err != nil {
 		return time.Time{}, false, fmt.Errorf("read the message of %s's undelivered hook prompts on %s: %w", role, issue, err)
 	}
-	payload, err := DecodeOutboxPayload(row)
-	if err != nil {
-		return time.Time{}, false, fmt.Errorf("read the message of %s's undelivered hook prompts on %s: %w", role, issue, err)
+	payload, unreadable := DecodeOutboxPayload(row)
+	if unreadable != nil {
+		return open()
 	}
 	// The query took a message row whose payload names role's undelivered prompts, so the payload
 	// is such a message.
 	prompts := *payload.(MessagePost).HookPrompts
 	prompts.Paragraphs = append(prompts.Paragraphs, paragraph)
-	joined, err := NewOutboxRow(issue, prompts.Message(issue), row.NextAt)
-	if err != nil {
+	message := prompts.Message(issue)
+	if err := validateOutboxPayload(issue, message); err != nil {
 		return time.Time{}, false, fmt.Errorf("name a prompt in the message of %s's undelivered hook prompts on %s, outbox row %d: %w", role, issue, row.ID, err)
 	}
-	if _, err := tx.Exec(ctx, `update outbox set payload = $2 where id = $1`, row.ID, string(joined.Payload)); err != nil {
+	if _, err := tx.Exec(ctx, `update outbox set payload = jsonb_set(jsonb_set(payload, '{hook_prompts,paragraphs}',
+		coalesce(payload#>'{hook_prompts,paragraphs}', '[]'::jsonb) || to_jsonb(array[$2::text])),
+		'{body}', to_jsonb($3::text)) where id = $1`, row.ID, paragraph, message.Body); err != nil {
 		return time.Time{}, false, fmt.Errorf("name a prompt in the message of %s's undelivered hook prompts on %s, outbox row %d: %w", role, issue, row.ID, err)
 	}
 	return row.NextAt, false, nil
@@ -7009,8 +7014,8 @@ type roleRunIdentity struct {
 // that rule is the project token of the issue's key (claim.ProjectToken of keyProject), which is
 // the project of every row a daemon runs (claim.KeyOfProject, dueRowsSQL), and the spelling
 // internal/store takes for a row's own claim (heldMessageForNoClaimThisPodAnswers in
-// store/idle.go, QueuedUpdateAsks in store/update_asks.go). Only matching rows are decoded, so a
-// row that does not decode fails only a read of its own run.
+// store/idle.go, QueuedUpdateAsks in store/update_asks.go). Only matching rows are decoded;
+// an unreadable row is returned as an opaque QueuedSupervise.
 //
 // The rows are read first and the claims second, and that order is what makes the two answers
 // safe to judge together under a READ COMMITTED transaction, which every fact handler's is
@@ -7081,19 +7086,19 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 		if !wanted {
 			continue
 		}
-		decoded, err := DecodeOutboxPayload(row)
-		if err != nil {
-			rows.Close()
-			return nil, err
-		}
-		request, ok := decoded.(SuperviseRequest)
-		if !ok {
-			rows.Close()
-			return nil, fmt.Errorf("outbox row %d of kind %s decodes to %T", row.ID, row.Kind, decoded)
+		decoded, unreadable := DecodeOutboxPayload(row)
+		var request SuperviseRequest
+		if unreadable == nil {
+			var ok bool
+			request, ok = decoded.(SuperviseRequest)
+			if !ok {
+				rows.Close()
+				return nil, fmt.Errorf("outbox row %d of kind %s decodes to %T", row.ID, row.Kind, decoded)
+			}
 		}
 		run := runs[token]
-		run.Queued = append(run.Queued, QueuedSupervise{ID: row.ID, Request: request, Attempts: row.Attempts,
-			Running: running, Age: age})
+		run.Queued = append(run.Queued, QueuedSupervise{ID: row.ID, Request: request, Unreadable: unreadable,
+			Attempts: row.Attempts, Running: running, Age: age})
 		runs[token] = run
 	}
 	if err := rows.Err(); err != nil {
@@ -7121,7 +7126,7 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 // the open production checks, workflow's RepairOpenChecks; and a close's read of the claims it
 // keeps, workflow's tellKeptTurns). A token the store holds no claim for is absent from the
 // answer, which is the nil claim RoleRuns reports for it. It saves admit's caller RoleRuns' first
-// statement, which selects and strictly decodes every supervise row of every issue that owes a
+// statement, which selects and decodes every supervise row of every issue that owes a
 // start, once per admission pass.
 //
 // Nothing of the ordering RoleRuns sets out is given up, and admit's caller leans on it: these
@@ -7148,34 +7153,34 @@ func (s *Postgres) RoleClaims(ctx context.Context, tx pgx.Tx, tokens []claim.Tok
 }
 
 // QueuedLookStarts is Store.QueuedLookStarts. A phase start carries no checkLook key
-// (SuperviseRequest.CheckLook is omitted at 0), so the key alone tells a look's start, and each row
-// found is decoded as strictly as the outbox decodes it (DecodeOutboxPayload).
-func (s *Postgres) QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) ([]SuperviseRequest, error) {
+// (SuperviseRequest.CheckLook is omitted at 0), so the key alone tells a look's start. The second
+// result reports whether any matching row is unreadable.
+func (s *Postgres) QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) ([]SuperviseRequest, bool, error) {
 	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
 		where kind = $1 and issue = $2 and payload->>'op' = 'start' and payload->>'role' = $3 and payload ? 'checkLook'
 		order by id`, string(OutboxKindSupervise), issue, string(role))
 	if err != nil {
-		return nil, fmt.Errorf("read the queued look starts of %s's %s: %w", issue, role, err)
+		return nil, false, fmt.Errorf("read the queued look starts of %s's %s: %w", issue, role, err)
 	}
 	queued, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (OutboxRow, error) {
 		return scanOutbox(row)
 	})
 	if err != nil {
-		return nil, fmt.Errorf("read the queued look starts of %s's %s: %w", issue, role, err)
+		return nil, false, fmt.Errorf("read the queued look starts of %s's %s: %w", issue, role, err)
 	}
 	starts := make([]SuperviseRequest, 0, len(queued))
 	for _, row := range queued {
-		decoded, err := DecodeOutboxPayload(row)
-		if err != nil {
-			return nil, err
+		decoded, unreadable := DecodeOutboxPayload(row)
+		if unreadable != nil {
+			return nil, true, nil
 		}
 		start, ok := decoded.(SuperviseRequest)
 		if !ok {
-			return nil, fmt.Errorf("outbox row %d of kind %s decodes to %T", row.ID, row.Kind, decoded)
+			return nil, false, fmt.Errorf("outbox row %d of kind %s decodes to %T", row.ID, row.Kind, decoded)
 		}
 		starts = append(starts, start)
 	}
-	return starts, nil
+	return starts, false, nil
 }
 
 // readRoleClaims hands each claim of tokens to found, in no order: the one statement RoleRuns and

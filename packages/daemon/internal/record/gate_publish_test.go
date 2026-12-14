@@ -31,9 +31,9 @@ func gatePublication(t *testing.T, st *store.Store, issue string) (OutboxRow, De
 	if err != nil {
 		t.Fatalf("read the design-gates publication of %s: %v", issue, err)
 	}
-	payload, err := DecodeOutboxPayload(row)
-	if err != nil {
-		t.Fatalf("decode the design-gates publication of %s: %v", issue, err)
+	payload, unreadable := DecodeOutboxPayload(row)
+	if unreadable != nil {
+		t.Fatalf("decode the design-gates publication of %s: %v", issue, unreadable)
 	}
 	publish, ok := payload.(DesignGatesPublish)
 	if !ok {

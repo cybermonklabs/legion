@@ -121,9 +121,9 @@ func TestAStepRecordKeepsWhatItOmitsApartFromWhatItWritesEmpty(t *testing.T) {
 				}
 				stored = rows[0]
 			})
-			decoded, err := DecodeOutboxPayload(stored)
-			if err != nil {
-				t.Fatalf("decode the stored record: %v", err)
+			decoded, unreadable := DecodeOutboxPayload(stored)
+			if unreadable != nil {
+				t.Fatalf("decode the stored record: %v", unreadable)
 			}
 			got, ok := decoded.(StepRecord)
 			if !ok {
@@ -241,9 +241,9 @@ func TestARetrosRatingIsTakenWithItsReasonOrNotAtAll(t *testing.T) {
 			if string(row.Payload) != tc.stored {
 				t.Fatalf("the record is queued as %s, want %s", row.Payload, tc.stored)
 			}
-			decoded, err := DecodeOutboxPayload(OutboxRow{ID: 70, Kind: OutboxKindStepRecord, Payload: json.RawMessage(tc.stored)})
-			if err != nil {
-				t.Fatalf("the stored payload was refused: %v", err)
+			decoded, unreadable := DecodeOutboxPayload(OutboxRow{ID: 70, Kind: OutboxKindStepRecord, Payload: json.RawMessage(tc.stored)})
+			if unreadable != nil {
+				t.Fatalf("the stored payload was refused: %v", unreadable)
 			}
 			got, ok := decoded.(StepRecord)
 			if !ok || stepRecordFields(got) != stepRecordFields(tc.record) {
@@ -298,9 +298,9 @@ func TestAStepRecordsExperimentIsTakenWithItsVariantOrNotAtAll(t *testing.T) {
 			if string(row.Payload) != tc.stored {
 				t.Fatalf("the record is queued as %s, want %s", row.Payload, tc.stored)
 			}
-			decoded, err := DecodeOutboxPayload(OutboxRow{ID: 71, Kind: OutboxKindStepRecord, Payload: json.RawMessage(tc.stored)})
-			if err != nil {
-				t.Fatalf("the stored payload was refused: %v", err)
+			decoded, unreadable := DecodeOutboxPayload(OutboxRow{ID: 71, Kind: OutboxKindStepRecord, Payload: json.RawMessage(tc.stored)})
+			if unreadable != nil {
+				t.Fatalf("the stored payload was refused: %v", unreadable)
 			}
 			got, ok := decoded.(StepRecord)
 			if !ok || stepRecordFields(got) != stepRecordFields(tc.record) {
@@ -404,9 +404,9 @@ func TestAPlanRecordKeepsItsTasksInOrderThroughTheOutbox(t *testing.T) {
 				}
 				stored = rows[0]
 			})
-			decoded, err := DecodeOutboxPayload(stored)
-			if err != nil {
-				t.Fatalf("decode the stored plan: %v", err)
+			decoded, unreadable := DecodeOutboxPayload(stored)
+			if unreadable != nil {
+				t.Fatalf("decode the stored plan: %v", unreadable)
 			}
 			if want := tc.plan(); !reflect.DeepEqual(decoded, want) {
 				t.Fatalf("decoded %#v, want %#v", decoded, want)

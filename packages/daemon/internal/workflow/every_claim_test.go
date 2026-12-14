@@ -93,9 +93,9 @@ func TestEveryClaimWritesARowForEachStoredClaim(t *testing.T) {
 			t.Fatalf("read the keys of supervise row %d: %v", row.id, err)
 		}
 		_, carried := keys["claim"]
-		decoded, err := record.DecodeOutboxPayload(record.OutboxRow{ID: row.id, Kind: record.OutboxKindSupervise, Issue: issue.Key, Payload: row.payload})
-		if err != nil {
-			t.Fatalf("decode supervise row %d: %v", row.id, err)
+		decoded, unreadable := record.DecodeOutboxPayload(record.OutboxRow{ID: row.id, Kind: record.OutboxKindSupervise, Issue: issue.Key, Payload: row.payload})
+		if unreadable != nil {
+			t.Fatalf("decode supervise row %d: %v", row.id, unreadable)
 		}
 		request := decoded.(record.SuperviseRequest)
 		reads, err := request.ClaimOf("legion", issue.Key)

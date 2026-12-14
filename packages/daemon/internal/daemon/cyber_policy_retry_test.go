@@ -1,8 +1,11 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -145,14 +148,8 @@ func TestAStartRowRetriesAClaimAnEarlierDaemonHeldForCyberPolicy(t *testing.T) {
 	}
 }
 
-// The release before stored a claim it held for OpenAI's cyber-policy refusal as `provider_error`
-// beside claims.held_for `cyber_policy`, and wrote the held phase's retry, a start someone decided,
-// with the outbox key `decided`. This release's record.SuperviseRequest has no field for that key,
-// and the outbox decodes a row strictly, so the row is refused and kept to run again while it
-// carries the key: the control. Migration 20261205174728_release_cyber_policy_holds clears held_for
-// and takes the key off every supervise row. The daemon booted on the migrated store then reads the
-// claim back failed under `provider_error` with its session, and the start runs at its next attempt
-// and retries the claim, resuming that session.
+// A prior release held this claim and wrote a start carrying decided. Its strict reader refused
+// that key; the migration clears the hold and removes the key so the start can run.
 func TestAHeldClaimAndADecidedStartTheReleaseBeforeWroteRunOnceTheMigrationRuns(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -220,13 +217,19 @@ func TestAHeldClaimAndADecidedStartTheReleaseBeforeWroteRunOnceTheMigrationRuns(
 		return n
 	}
 
-	sup, runner := boot()
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run the start: %v", err)
+	var stored []byte
+	if err := pool.QueryRow(ctx, `select payload from outbox where kind = 'supervise'`).Scan(&stored); err != nil {
+		t.Fatal(err)
 	}
-	if rows, got := starts(), tester(sup); rows != 1 || len(resumesOf(rt, token)) != 0 || got.State != supervise.StateFailed {
-		t.Fatalf("the start that carries decided left %d rows and the tester %s after %d resumes; want the row kept and the tester failed",
-			rows, got.State, len(resumesOf(rt, token)))
+	strict := json.NewDecoder(bytes.NewReader(stored))
+	strict.DisallowUnknownFields()
+	var request record.SuperviseRequest
+	if err := strict.Decode(&request); err == nil || !strings.Contains(err.Error(), `unknown field "decided"`) {
+		t.Fatalf("strict reader before migration: %v; want refusal naming decided", err)
+	}
+	sup, _ := boot()
+	if got := tester(sup); got.State != supervise.StateFailed || len(resumesOf(rt, token)) != 0 {
+		t.Fatalf("the held claim restored as %s after %d resumes", got.State, len(resumesOf(rt, token)))
 	}
 	sup.stop()
 
@@ -246,17 +249,24 @@ func TestAHeldClaimAndADecidedStartTheReleaseBeforeWroteRunOnceTheMigrationRuns(
 	if _, err := pool.Exec(ctx, release); err != nil {
 		t.Fatalf("run the migration over the stored rows: %v", err)
 	}
+	if err := pool.QueryRow(ctx, `select payload from outbox where kind = 'supervise'`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	strict = json.NewDecoder(bytes.NewReader(stored))
+	strict.DisallowUnknownFields()
+	if err := strict.Decode(&request); err != nil {
+		t.Fatalf("strict reader after migration: %v", err)
+	}
 	var heldFor string
 	if err := pool.QueryRow(ctx, `select held_for from claims where token = $1`, string(token)).Scan(&heldFor); err != nil || heldFor != "" {
 		t.Fatalf("the tester's held_for after the migration = %q (%v), want it cleared", heldFor, err)
 	}
 
-	sup, runner = boot()
+	sup, runner := boot()
 	if got := tester(sup); got.State != supervise.StateFailed || got.FailureCause != supervise.CauseProviderError || got.Session != "ses-refused" {
 		t.Fatalf("the boot reads the tester %s under %q recording %q, want it failed under provider_error with ses-refused", got.State, got.FailureCause, got.Session)
 	}
-	// Past the row's backoff.
-	clock = clock.Add(24 * time.Hour)
+	// Run the stored start after the migration.
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the start again: %v", err)
 	}

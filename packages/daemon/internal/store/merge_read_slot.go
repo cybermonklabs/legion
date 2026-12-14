@@ -94,6 +94,13 @@ func (s *MergeReadSlot) close(ctx context.Context) {
 	s.conn = nil
 }
 
+// mergeReadProgressKeys are the JSON names owned by record.MergeReadProgress. Removing them before
+// overlaying the new progress lets omitted known fields clear without removing a newer field.
+var mergeReadProgressKeys = []string{
+	"stage", "state", "cursor", "resolved", "bases", "candidates", "attempts", "failures",
+	"cause", "retryAt", "reserved", "uncertain", "metadataReads", "refreshes", "refreshesRead",
+}
+
 // CheckpointMergeRead writes progress, a merge read's saved progress (the record's
 // MergeReadProgress, as JSON), over the progress of the merge_read outbox row id, only while lease
 // still holds the row, and answers whether it did. It writes that one field, so who asked and what
@@ -103,8 +110,9 @@ func (s *MergeReadSlot) close(ctx context.Context) {
 // asked, while the count of refreshes the turn's links read answered (refreshesRead) is the turn's.
 func CheckpointMergeRead(ctx context.Context, tx pgx.Tx, id int64, lease string, progress json.RawMessage) (bool, error) {
 	tag, err := tx.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{progress}',
-			($3::jsonb - 'refreshes') || coalesce(jsonb_strip_nulls(jsonb_build_object('refreshes', payload->'progress'->'refreshes')), '{}'::jsonb))
-		where id = $1 and lease_token = $2 and kind = 'merge_read'`, id, lease, string(progress))
+			(coalesce(nullif(payload->'progress', 'null'::jsonb), '{}'::jsonb) - $4::text[]) || ($3::jsonb - 'refreshes')
+			|| coalesce(jsonb_strip_nulls(jsonb_build_object('refreshes', payload->'progress'->'refreshes')), '{}'::jsonb))
+		where id = $1 and lease_token = $2 and kind = 'merge_read'`, id, lease, string(progress), mergeReadProgressKeys)
 	if err != nil {
 		return false, fmt.Errorf("save the progress of merge read row %d: %w", id, err)
 	}
