@@ -233,27 +233,58 @@ func main() {}
 	}
 }
 
+// standInExportList puts first on PATH a go command that runs onExport, a
+// shell script, in place of the list with -export=true that go/packages runs
+// for a load of types and syntax, and runs the real go, which onExport finds
+// in $real, for every other command. The test that calls it is serial, for
+// t.Setenv.
+func standInExportList(t *testing.T, onExport string) {
+	t.Helper()
+	realGo, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	script := "#!/bin/sh\nreal='" + strings.ReplaceAll(realGo, "'", `'\''`) + "'\n" +
+		"for arg in \"$@\"; do\n\tif [ \"$arg\" = -export=true ]; then\n" + onExport + "\n\tfi\ndone\nexec \"$real\" \"$@\"\n"
+	if err := testexec.WriteFile(filepath.Join(bin, "go"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
 // A go command that stops before it lists a package (a runtime that cannot
 // start a thread on a host out of processes) writes nothing to its standard
 // output. The load of types and syntax lists with -export=true, and fails then
 // with the go command's own message, not with a list that holds no package.
 func TestSourceProgramNamesTheFailureOfAGoCommandThatListedNothing(t *testing.T) {
-	// Not parallel: t.Setenv of PATH puts the failing go command first.
-	realGo, err := exec.LookPath("go")
-	if err != nil {
-		t.Fatal(err)
-	}
+	// Not parallel: t.Setenv of PATH, in standInExportList.
 	const failure = "runtime: failed to create new OS thread (planted by the test)"
-	bin := t.TempDir()
-	script := "#!/bin/sh\nfor arg in \"$@\"; do\n\tif [ \"$arg\" = -export=true ]; then\n\t\techo '" + failure + "' >&2\n\t\texit 2\n\tfi\ndone\n" +
-		"exec '" + strings.ReplaceAll(realGo, "'", `'\''`) + "' \"$@\"\n"
-	if err := testexec.WriteFile(filepath.Join(bin, "go"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	standInExportList(t, "echo '"+failure+"' >&2\nexit 2")
 	root := plantSSA(t, map[string]string{"main.go": "package main\nfunc main() {}\n"})
 	if _, err := loadSourceProgram(root, "linux"); err == nil || !strings.Contains(err.Error(), failure) {
 		t.Fatalf("the load gives %v, want it to fail with the go command's message %q", err, failure)
+	}
+}
+
+// A go command that dies after it listed some packages exits with an error,
+// which go/packages drops in export mode when the list is not empty, so the
+// load gives fewer packages than it asked for and no error. The load fails
+// then, naming each input path the go command listed no package for. The
+// stand-in lists every package but the last, the input package, which -deps
+// lists after its dependencies.
+func TestSourceProgramNamesTheInputPathsAGoCommandThatDiedListedNoPackageFor(t *testing.T) {
+	// Not parallel: t.Setenv of PATH, in standInExportList.
+	standInExportList(t, `"$real" "$@" | awk '
+/^\{$/ { buf = ""; inside = 1 }
+inside { buf = buf $0 "\n" }
+/^\}$/ { listed[n++] = buf; inside = 0 }
+END { for (i = 0; i < n - 1; i++) printf "%s", listed[i] }'
+echo 'go: killed (planted by the test)' >&2
+exit 1`)
+	root := plantSSA(t, map[string]string{"main.go": "package main\n\nimport \"fmt\"\n\nfunc main() { fmt.Println() }\n"})
+	if _, err := loadSourceProgram(root, "linux"); err == nil || !strings.HasSuffix(err.Error(), "none for: example") {
+		t.Fatalf("the load gives %v, want it to fail naming the input path example", err)
 	}
 }
 

@@ -1018,14 +1018,15 @@ harness_test(
     ],
 )
 
-# Job test: the check that every checksum a root workspace download needs is committed, and that
-# go work sync changes no go.mod of the modules go.work uses. Not a harness: the check itself,
-# over a copy of the root workspace's go.work, go.work.sum and the go.mod and go.sum of each
-# module go.work uses (//:go_work), with the other files of those modules linked in, since go
-# work sync reads their packages: each module's tree (//packages/envoy:tree holds
-# packages/envoy/infra), so a new import reaches the check too. It runs in the checkout, so no
-# runner copies those trees. The host go downloads every module, and the go.mod of each version
-# a module's own graph names, from the proxy into the job's module cache: no-sandbox,
+# Job test: the check that every checksum a root workspace download needs is committed, that
+# go work sync changes no go.mod of the modules go.work uses, and that go mod tidy with no
+# workspace changes nothing in each of those modules that commits a go.sum. Not a harness: the
+# check itself, over a copy of the root workspace's go.work, go.work.sum and the go.mod and go.sum
+# of each module go.work uses (//:go_work), with the other files of those modules linked in, since
+# go work sync and go mod tidy read their packages: each module's tree (//packages/envoy:tree
+# holds packages/envoy/infra), so a new import reaches the check too. It runs in the checkout, so
+# no runner copies those trees. The host go downloads every module, and the go.mod of each
+# version a module's own graph names, from the proxy into the job's module cache: no-sandbox,
 # requires-network.
 harness_test(
     name = "check_go_work_sum",

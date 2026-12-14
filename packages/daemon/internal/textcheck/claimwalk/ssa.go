@@ -104,6 +104,11 @@ func loadSourceProgram(root, target string) (*sourceProgram, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load %s: %w", root, err)
 	}
+	// go/packages keeps what a go list that failed in export mode printed, so
+	// a go command that died partway gives some of paths and no error.
+	if missing := missingPaths(paths, loaded); len(missing) > 0 || len(loaded) != len(paths) {
+		return nil, fmt.Errorf("load %s: the go command gave %d packages for %d input paths, none for: %s", root, len(loaded), len(paths), strings.Join(missing, ", "))
+	}
 	for _, pkg := range loaded {
 		if failed := loadFailure(pkg); failed != nil {
 			return nil, fmt.Errorf("load %s: %s", failed.PkgPath, failed.Errors[0])
@@ -215,6 +220,22 @@ func loadFailure(pkg *packages.Package) *packages.Package {
 		}
 	}
 	return nil
+}
+
+// missingPaths lists, in the order of paths, each path that no package of
+// loaded has.
+func missingPaths(paths []string, loaded []*packages.Package) []string {
+	got := make(map[string]bool, len(loaded))
+	for _, pkg := range loaded {
+		got[pkg.PkgPath] = true
+	}
+	var missing []string
+	for _, path := range paths {
+		if !got[path] {
+			missing = append(missing, path)
+		}
+	}
+	return missing
 }
 
 func functionPackage(function *ssa.Function) *types.Package {
