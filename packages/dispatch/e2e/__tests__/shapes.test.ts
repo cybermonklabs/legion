@@ -81,12 +81,13 @@ function censusEntries(node: unknown, path: readonly string[] = []): CensusEntry
 /** A day (`2026-11-29`) or a UTC time to the second (`2026-12-04T04:07:05Z`). */
 const CENSUS_DATE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}Z)?$/;
 
-/** Whether `text` holds a table of shape counts: a `SHAPES` binding, or an object keyed by a
+/** Whether `text` holds a table of shape counts: a `SHAPES` object, or an object keyed by a
  *  shape's name whose value sets one of a shape's counts, as `question-map-load.e2e.ts` held at
- *  the base (`ci: { asks: 4, candidates: 12, ... }`). */
+ *  the base (`ci: { asks: 4, candidates: 12, ... }`). A `SHAPES` list, such as the word shapes of
+ *  `whole-text-input.e2e.ts`, holds no counts. */
 function holdsShapeTable(text: string): boolean {
   return (
-    /\b(?:const|let|var)\s+SHAPES\b/.test(text) ||
+    /\b(?:const|let|var)\s+SHAPES\b[^=]*=\s*\{/.test(text) ||
     /(?:\b(?:ci|production|empty)|["']production-10x["'])\s*:\s*\{[^{}]*?\b(?:comments|candidates|asks|block_asks|blockAsks|specBytes|spec_bytes|project_issues|roster_agents|other_open_asks|reader_waiting_asks|inbox_open_asks)\s*:/.test(
       text
     )
@@ -219,6 +220,14 @@ test("no other file under e2e holds a table of shape counts", () => {
     ),
     "the scan finds a SHAPES table of shape counts"
   ).toBe(true);
+  expect(
+    holdsShapeTable("const SHAPES = {\n  small: { issues: 1 },\n};\n"),
+    "the scan finds a SHAPES object under any shape's name"
+  ).toBe(true);
+  expect(
+    holdsShapeTable('const SHAPES = [\n  "Zed",\n  " Zed",\n] as const;\n'),
+    "a SHAPES list of words holds no counts"
+  ).toBe(false);
   const scanned = [...new Bun.Glob("**/*.ts").scanSync({ cwd: e2eDirectory })]
     .filter(
       (path) =>
