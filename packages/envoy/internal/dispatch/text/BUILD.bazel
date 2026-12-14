@@ -42,6 +42,7 @@ go_test(
     ],
     embed = [":text"],
     deps = [
+        "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/dispatch/blockaddr",
         "//packages/envoy/internal/dispatch/mdengine",
     ],

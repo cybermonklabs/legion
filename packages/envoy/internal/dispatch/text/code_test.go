@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/cputest"
 )
 
 // A body that writes the same party inside code and outside it names it: the occurrence outside
@@ -159,28 +161,90 @@ func TestReadSyntaxKeepsReferenceLinkPlaces(t *testing.T) {
 	}
 }
 
+// codeRangesGrowth is the most times the thread CPU time of a read may grow where its body grows
+// four times: about 4 for one pass over the body, and about 16 for a search again from every
+// opener.
+const codeRangesGrowth = 7.6
+
+// codeRangesControlSize is the size of the body the control reads again from each opener on:
+// small enough that its reads, one for each opener, take seconds, and large enough that each
+// read's fixed cost does not hide the growth of its work.
+const codeRangesControlSize = 4 << 10
+
 // A body near the 1 MiB request cap of openers that close nowhere inside their paragraph, each
-// kind's closer standing past a blank line, is read in one pass. The bound is generous for a
-// loaded machine; a reader that searched again from every opener takes minutes on these bodies.
+// kind's closer standing past a blank line, is read in one pass: from a quarter of the body to the
+// whole, the thread CPU time of the read grows at most codeRangesGrowth times, where a reader that
+// searched again from every opener would grow about 16 times. The control is such a reader, a read
+// of a smaller body again from each of its openers on, and the verdict must fail it.
+//
+// The verdict is the growth, not a bound on the time: the read runs in the engine, and its time is
+// the speed of the runner and the load beside it, on which any bound fails a correct reader once
+// the runner is slow enough. Check c-engine-limits holds the read's absolute cost, in its part
+// (6): the server's CPU time per request on the routes that read a body.
 func TestCodeRangesReadUnclosedInlineHTMLInLinearTime(t *testing.T) {
 	const size = 1 << 20
-	for _, test := range []struct{ name, unit, tail string }{
+	type row struct{ name, unit, tail string }
+	// The control reads open tags: each of their units starts with its opener, and their read
+	// costs far more a byte than the first four rows', so the work of the control's reads, and not
+	// each read's fixed cost, decides its growth.
+	control := row{"open tags", "<a b='", "\n\n'>"}
+	rows := []row{
 		{"comments", "<!-- ", "\n\n-->"},
 		{"processing instructions", "<? ", "\n\n?>"},
 		{"CDATA sections", "<![CDATA[ ", "\n\n]]>"},
 		{"declarations", "<!a ", "\n\nb>"},
 		{"declarations on quoted lines", "> <!a\n", "\nb>"},
-		{"open tags", "<a b='", "\n\n'>"},
-	} {
+		control,
+	}
+	bodyOf := func(test row, bytes int) string {
+		return strings.Repeat(test.unit, bytes/len(test.unit)) + test.tail
+	}
+	for _, test := range rows {
 		t.Run(test.name, func(t *testing.T) {
-			body := strings.Repeat(test.unit, size/len(test.unit)) + test.tail
-			start := time.Now()
-			mustCodeRanges(t, body)
-			if elapsed := time.Since(start); elapsed > 3*time.Second {
-				t.Errorf("CodeRanges() took %s on a %d-byte body; want one pass", elapsed, len(body))
+			whole := bodyOf(test, size)
+			read := func(body string) { mustCodeRanges(t, body) }
+			growth, quarterCPU, wholeCPU := codeRangesGrowthOf(t, read, bodyOf(test, size/4), whole)
+			if growth > codeRangesGrowth {
+				t.Errorf("CodeRanges() took %v of thread CPU on a %d-byte body, %.2f times its %v on a quarter of it; want at most %.1f times, one pass",
+					wholeCPU, len(whole), growth, quarterCPU, codeRangesGrowth)
 			}
 		})
 	}
+	t.Run("a reader that reads again from every opener", func(t *testing.T) {
+		fromEveryOpener := func(body string) {
+			for start := 0; start < len(body)-len(control.tail); start += len(control.unit) {
+				mustCodeRanges(t, body[start:])
+			}
+		}
+		growth, quarterCPU, wholeCPU := codeRangesGrowthOf(t, fromEveryOpener,
+			bodyOf(control, codeRangesControlSize/4), bodyOf(control, codeRangesControlSize))
+		if growth <= codeRangesGrowth {
+			t.Errorf("CodeRanges() of %s from each opener on took %v of thread CPU, %.2f times its %v on a quarter of the body; want more than %.1f times, or the verdict passes a reader that searches again from every opener",
+				control.name, wholeCPU, growth, quarterCPU, codeRangesGrowth)
+		}
+	})
+}
+
+// codeRangesGrowthOf is how many times the thread CPU time of read grows from small to large, and
+// the two times, each one reading of cputest.MeasureThread: the engine reads on the thread of its
+// caller, so neither a wait for a core nor the work of another goroutine is in it. A first read of
+// small, unmeasured, starts the engine and compiles its code, which a first reading would count.
+func codeRangesGrowthOf(t *testing.T, read func(body string), small, large string) (growth float64, smallCPU, largeCPU time.Duration) {
+	t.Helper()
+	read(small)
+	cpu := func(body string) time.Duration {
+		return cputest.MeasureThread(func(runs int) func() {
+			return func() {
+				for range runs {
+					read(body)
+				}
+			}
+		})
+	}
+	smallCPU, largeCPU = cpu(small), cpu(large)
+	growth = float64(largeCPU) / float64(smallCPU)
+	t.Logf("thread CPU: %d bytes %v, %d bytes %v: %.2f times", len(small), smallCPU, len(large), largeCPU, growth)
+	return growth, smallCPU, largeCPU
 }
 
 // mustCodeRanges is CodeRanges(body), failing t where the engine reads no syntax tree.
