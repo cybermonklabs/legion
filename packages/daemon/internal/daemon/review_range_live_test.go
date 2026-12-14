@@ -247,7 +247,9 @@ func (r *reviewRangeLive) roundOne(issue *reviewRangeIssue) string {
 
 // requestChanges is the reviewer's request for changes at issue's first head, submitted through
 // the daemon with a grant of its claim (daemon.submitReview), and waits for the issue to move back
-// to implementing; the reviewer's turn then ends, as a worker's does after its review.
+// to implementing; the reviewer's turn then ends, as a worker's does after its review. The issue's
+// state then shows the submission (submittedReviews), newest first: the review GitHub took, under
+// the reviewer's claim and the session it registered, at the first head.
 func (r *reviewRangeLive) requestChanges(issue *reviewRangeIssue) {
 	submitted := r.d.submitReview(api.ReviewSubmitRequest{GrantID: issue.reviewer.grant(), Event: record.ReviewRequestChanges,
 		Body: "Changes needed at " + issue.first + "."})
@@ -256,7 +258,14 @@ func (r *reviewRangeLive) requestChanges(issue *reviewRangeIssue) {
 	}
 	r.note("the reviewer submitted its REQUEST_CHANGES of #%d through the daemon: review %d at head %s", issue.number, submitted.ReviewID, submitted.Head)
 	r.waitPhase(issue.key, phase.Implementing)
-	r.note("read back: %s is back in implementing; phases.reviewed_head of its reviewer is %q", issue.key, r.reviewedHead(issue.key))
+	recorded := r.issue(issue.key).SubmittedReviews
+	if len(recorded) == 0 || recorded[0].ReviewID != submitted.ReviewID || recorded[0].Event != record.ReviewRequestChanges ||
+		recorded[0].Claim != string(issue.reviewer.token) || recorded[0].Session != issue.reviewer.session || recorded[0].Head != issue.first {
+		r.t.Fatalf("%s's submittedReviews = %+v, want review %d first: request_changes by %s as session %s at %s",
+			issue.key, recorded, submitted.ReviewID, issue.reviewer.token, issue.reviewer.session, issue.first)
+	}
+	r.note("read back: %s is back in implementing; its submittedReviews names review %d of claim %s, session %s, at %s, entry %d; phases.reviewed_head of its reviewer is %q",
+		issue.key, recorded[0].ReviewID, recorded[0].Claim, recorded[0].Session, recorded[0].Head, recorded[0].Entry, r.reviewedHead(issue.key))
 	issue.reviewer.endTurn()
 }
 
