@@ -34,12 +34,33 @@ structure Open where
   «until» : Time
   deriving DecidableEq, Repr, Inhabited
 
+/-- `core.Outcome`: the work that ends an obligation. -/
+abbrev Outcome := String
+
+def Started : Outcome := "started"
+def Delivered : Outcome := "delivered"
+def Advanced : Outcome := "advanced"
+def Woken : Outcome := "woken"
+def Task : Outcome := "task"
+def News : Outcome := "news"
+def NewWait : Outcome := "new_wait"
+def Saved : Outcome := "saved"
+
+/-- `core.ValidOutcome`: notice and unknown kinds have no Close outcome. -/
+def validOutcome (kind : String) (outcome : Outcome) : Bool :=
+  if kind == "start" || kind == "deliver" then outcome == Started
+  else if kind == "step" then outcome == Delivered || outcome == Advanced
+  else if kind == "wait" then
+    outcome == Woken || outcome == Task || outcome == News || outcome == NewWait
+  else if kind == "save" then outcome == Saved
+  else false
+
 /-- `core.Close`: ends the obligation (kind, subject, episode) at its work outcome. -/
 structure Close where
   kind : String
   subject : String
   episode : Int64
-  outcome : String
+  outcome : Outcome
   deriving DecidableEq, Repr, Inhabited
 
 /-- `core.Withdrawal`: why a producer withdrew an obligation. -/
