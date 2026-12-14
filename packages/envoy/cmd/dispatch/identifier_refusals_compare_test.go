@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"crypto"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
@@ -14,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math/big"
 	"net/http"
 	"net/url"
 	"os"
@@ -9814,6 +9816,10 @@ func (c *identifierEffectContext) bind(path, member, label string, l, r, lPrev, 
 		if jsonEqualExact(l, r) {
 			return
 		}
+		if identifierYjsColumns[label] {
+			times[path] = identifierTimestampBinding{Derived: c.yjsUpdate}
+			return
+		}
 		if source, ok := c.binder.match(ls, rs); ok {
 			ids[path] = source
 			return
@@ -9964,6 +9970,409 @@ func (c *identifierEffectContext) nestedJSON(path string, left, right any, _ fun
 func identifierNestedJSON(s string) bool {
 	trimmed := strings.TrimSpace(s)
 	return (strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")) && json.Valid([]byte(s))
+}
+
+// identifierYjsColumns are the columns that hold a document as Yjs update bytes (V1 encoding, ygo
+// VersionedPersistence: store/migrations/0001_init.up.sql), whose client ids each Dispatch
+// process draws at random.
+var identifierYjsColumns = map[string]bool{"doc_updates.update": true, "doc_snapshots.state": true, "doc_checkpoints.state": true}
+
+// yjsUpdate binds two stored Yjs updates that are one edit up to their client ids
+// (identifierYjsUpdatesBind).
+func (c *identifierEffectContext) yjsUpdate(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+	ls, _ := left.(string)
+	rs, _ := right.(string)
+	lb, lok := identifierByteaHex(ls)
+	rb, rok := identifierByteaHex(rs)
+	err := fmt.Errorf("not bytea text")
+	if lok && rok {
+		err = identifierYjsUpdatesBind(lb, rb, c.binder)
+	}
+	if err == nil {
+		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "yjs-update", Source: "client ids paired one to one, every other value equal"})
+		return
+	}
+	res.differ(fmt.Sprintf("%s Yjs update differs: %v", path, err), identifierGeneratedFact("yjs-update", path, "Yjs update differs outside its client ids", left, right))
+}
+
+// identifierByteaHex reads Postgres's hex text of a bytea value (row_to_json writes `\x` and two hex
+// digits a byte).
+func identifierByteaHex(s string) ([]byte, bool) {
+	rest, ok := strings.CutPrefix(s, `\x`)
+	if !ok {
+		return nil, false
+	}
+	b, err := hex.DecodeString(rest)
+	return b, err == nil
+}
+
+// identifierYjsToken is one value of a Yjs update, in the order the update holds it: a client id
+// (kind 'c'), a string ('s'), or any other number or bytes ('n'), which compare exactly.
+type identifierYjsToken struct {
+	kind   byte
+	value  string
+	client uint64
+}
+
+// identifierYjsSection is the structs of one client a Yjs update holds, or the ranges of one
+// client its delete set holds: the client and the tokens that follow it.
+type identifierYjsSection struct {
+	client uint64
+	tokens []identifierYjsToken
+}
+
+type identifierYjsUpdate struct {
+	structs, deletes []identifierYjsSection
+}
+
+type identifierYjsReader struct {
+	b   []byte
+	at  int
+	err error
+}
+
+func (r *identifierYjsReader) fail(format string, args ...any) {
+	if r.err == nil {
+		r.err = fmt.Errorf("byte %d: "+format, append([]any{r.at}, args...)...)
+	}
+}
+
+func (r *identifierYjsReader) byte() byte {
+	if r.err != nil || r.at >= len(r.b) {
+		r.fail("ends early")
+		return 0
+	}
+	r.at++
+	return r.b[r.at-1]
+}
+
+// uint reads lib0's variable-length unsigned integer, which holds at most 53 bits.
+func (r *identifierYjsReader) uint() uint64 {
+	var v uint64
+	for shift := uint(0); r.err == nil; shift += 7 {
+		if shift > 49 {
+			r.fail("integer longer than 53 bits")
+			return 0
+		}
+		b := r.byte()
+		v |= uint64(b&0x7f) << shift
+		if b&0x80 == 0 {
+			return v
+		}
+	}
+	return 0
+}
+
+// count reads a count of entries, each at least one byte long.
+func (r *identifierYjsReader) count() uint64 {
+	n := r.uint()
+	if n > uint64(len(r.b)-r.at) {
+		r.fail("count %d past the remaining %d bytes", n, len(r.b)-r.at)
+		return 0
+	}
+	return n
+}
+
+// int reads lib0's variable-length signed integer: a sign bit and six bits in its first byte.
+func (r *identifierYjsReader) int() string {
+	b := r.byte()
+	negative, v := b&0x40 != 0, uint64(b&0x3f)
+	for shift := uint(6); b&0x80 != 0 && r.err == nil; shift += 7 {
+		if shift > 48 {
+			r.fail("integer longer than 55 bits")
+			return ""
+		}
+		b = r.byte()
+		v |= uint64(b&0x7f) << shift
+	}
+	if negative {
+		return "-" + strconv.FormatUint(v, 10)
+	}
+	return strconv.FormatUint(v, 10)
+}
+
+func (r *identifierYjsReader) fixed(n int) []byte {
+	if r.err != nil || n > len(r.b)-r.at {
+		r.fail("ends early")
+		return nil
+	}
+	r.at += n
+	return r.b[r.at-n : r.at]
+}
+
+func (r *identifierYjsReader) bytes() []byte {
+	n := r.uint()
+	if n > uint64(len(r.b)-r.at) {
+		r.fail("length %d past the remaining %d bytes", n, len(r.b)-r.at)
+		return nil
+	}
+	return r.fixed(int(n))
+}
+
+func (s *identifierYjsSection) number(v uint64) {
+	s.tokens = append(s.tokens, identifierYjsToken{kind: 'n', value: strconv.FormatUint(v, 10)})
+}
+
+func (s *identifierYjsSection) raw(b []byte) {
+	s.tokens = append(s.tokens, identifierYjsToken{kind: 'n', value: hex.EncodeToString(b)})
+}
+
+func (s *identifierYjsSection) text(b []byte) {
+	s.tokens = append(s.tokens, identifierYjsToken{kind: 's', value: string(b)})
+}
+
+func (s *identifierYjsSection) id(r *identifierYjsReader) {
+	s.tokens = append(s.tokens, identifierYjsToken{kind: 'c', client: r.uint()})
+	s.number(r.uint())
+}
+
+// identifierParseYjsUpdate reads a Yjs update in the V1 encoding (Yjs's writeStructs and
+// writeDeleteSet; ygo crdt/update.go decodeItem, decodeContent and readDeleteSet), keeping each
+// value it holds and marking which ones are client ids.
+func identifierParseYjsUpdate(b []byte) (identifierYjsUpdate, error) {
+	r := &identifierYjsReader{b: b}
+	var u identifierYjsUpdate
+	for range r.count() {
+		structs := r.count()
+		s := identifierYjsSection{client: r.uint()}
+		s.number(r.uint())
+		for range structs {
+			if r.err != nil {
+				break
+			}
+			identifierParseYjsStruct(r, &s)
+		}
+		u.structs = append(u.structs, s)
+	}
+	for range r.count() {
+		d := identifierYjsSection{client: r.uint()}
+		ranges := r.count()
+		d.number(ranges)
+		for range ranges {
+			d.number(r.uint())
+			d.number(r.uint())
+		}
+		u.deletes = append(u.deletes, d)
+	}
+	if r.err == nil && r.at != len(b) {
+		r.fail("%d bytes follow the delete set", len(b)-r.at)
+	}
+	return u, r.err
+}
+
+func identifierParseYjsStruct(r *identifierYjsReader, s *identifierYjsSection) {
+	info := r.byte()
+	s.number(uint64(info))
+	tag := info & 0x1f
+	if tag == 0 || tag == 10 {
+		s.number(r.uint())
+		return
+	}
+	if info&0x80 != 0 {
+		s.id(r)
+	}
+	if info&0x40 != 0 {
+		s.id(r)
+	}
+	if info&0xc0 == 0 {
+		parent := r.byte()
+		s.number(uint64(parent))
+		if parent == 1 {
+			s.text(r.bytes())
+		} else {
+			s.id(r)
+		}
+		if info&0x20 != 0 {
+			s.text(r.bytes())
+		}
+	}
+	switch tag {
+	case 1:
+		s.number(r.uint())
+	case 2:
+		n := r.count()
+		s.number(n)
+		for range n {
+			s.text(r.bytes())
+		}
+	case 3:
+		s.raw(r.bytes())
+	case 4, 5:
+		s.text(r.bytes())
+	case 6:
+		s.text(r.bytes())
+		s.text(r.bytes())
+	case 7:
+		ref := r.byte()
+		s.number(uint64(ref))
+		switch {
+		case ref == 3 || ref == 5:
+			s.text(r.bytes())
+		case ref > 6:
+			r.fail("unknown type ref %d", ref)
+		}
+	case 8:
+		n := r.count()
+		s.number(n)
+		for range n {
+			identifierParseYjsAny(r, s, 0)
+		}
+	case 9:
+		s.text(r.bytes())
+		identifierParseYjsAny(r, s, 0)
+	case 11:
+		s.id(r)
+		s.number(r.uint())
+	default:
+		r.fail("unknown content tag %d", tag)
+	}
+}
+
+// identifierParseYjsAny reads one lib0 Any value.
+func identifierParseYjsAny(r *identifierYjsReader, s *identifierYjsSection, depth int) {
+	if depth > 64 {
+		r.fail("Any nested past 64 levels")
+		return
+	}
+	tag := r.byte()
+	s.number(uint64(tag))
+	switch tag {
+	case 120, 121, 126, 127:
+	case 125:
+		s.tokens = append(s.tokens, identifierYjsToken{kind: 'n', value: r.int()})
+	case 124:
+		s.raw(r.fixed(4))
+	case 122, 123:
+		s.raw(r.fixed(8))
+	case 119:
+		s.text(r.bytes())
+	case 116:
+		s.raw(r.bytes())
+	case 117:
+		n := r.count()
+		s.number(n)
+		for range n {
+			identifierParseYjsAny(r, s, depth+1)
+		}
+	case 118:
+		n := r.count()
+		s.number(n)
+		for range n {
+			s.text(r.bytes())
+			identifierParseYjsAny(r, s, depth+1)
+		}
+	default:
+		r.fail("unknown Any tag %d", tag)
+	}
+}
+
+// canonical is u's tokens with each client id written as the order in which u first names it,
+// once u's sections are sorted by what they hold apart from client ids: an update lists its
+// clients by descending id, so two updates of one edit made by clients of other ids list them in
+// other orders. clients is each client id u names, in that order.
+func (u identifierYjsUpdate) canonical() (clients []uint64, tokens []identifierYjsToken) {
+	masked := func(s identifierYjsSection) string {
+		var b strings.Builder
+		for _, t := range s.tokens {
+			b.WriteByte(t.kind)
+			if t.kind != 'c' {
+				b.WriteString(strconv.Quote(t.value))
+			}
+		}
+		return b.String()
+	}
+	index := map[uint64]int{}
+	name := func(client uint64) identifierYjsToken {
+		i, ok := index[client]
+		if !ok {
+			i = len(clients)
+			index[client] = i
+			clients = append(clients, client)
+		}
+		return identifierYjsToken{kind: 'c', value: strconv.Itoa(i)}
+	}
+	for part, sections := range [][]identifierYjsSection{u.structs, u.deletes} {
+		sorted := slices.Clone(sections)
+		slices.SortStableFunc(sorted, func(a, b identifierYjsSection) int {
+			ai, aok := index[a.client]
+			bi, bok := index[b.client]
+			switch {
+			case aok && bok:
+				return cmp.Compare(ai, bi)
+			case aok != bok:
+				if aok {
+					return -1
+				}
+				return 1
+			}
+			return strings.Compare(masked(a), masked(b))
+		})
+		for _, s := range sorted {
+			tokens = append(tokens, identifierYjsToken{kind: 'n', value: strconv.Itoa(part)}, name(s.client))
+			for _, t := range s.tokens {
+				if t.kind == 'c' {
+					t = name(t.client)
+				}
+				tokens = append(tokens, t)
+			}
+		}
+	}
+	return clients, tokens
+}
+
+// identifierYjsUpdatesBind reports whether two Yjs updates are one edit up to their client ids,
+// which each Dispatch process draws at random: each client id of l pairs with one of r, one to one
+// and as binder already pairs it, every string is equal or a pair binder holds, and every other
+// value is equal. It adds each client pair to binder.
+func identifierYjsUpdatesBind(l, r []byte, binder *identifierIDBinder) error {
+	lu, err := identifierParseYjsUpdate(l)
+	if err != nil {
+		return fmt.Errorf("left update: %w", err)
+	}
+	ru, err := identifierParseYjsUpdate(r)
+	if err != nil {
+		return fmt.Errorf("right update: %w", err)
+	}
+	lClients, lTokens := lu.canonical()
+	rClients, rTokens := ru.canonical()
+	if len(lClients) != len(rClients) || len(lTokens) != len(rTokens) {
+		return fmt.Errorf("updates of %d and %d clients hold %d and %d values", len(lClients), len(rClients), len(lTokens), len(rTokens))
+	}
+	for i := range lTokens {
+		a, b := lTokens[i], rTokens[i]
+		switch {
+		case a.kind != b.kind:
+			return fmt.Errorf("value %d is of two kinds", i)
+		case a.value == b.value:
+		case a.kind != 's':
+			return fmt.Errorf("value %d differs", i)
+		default:
+			if _, ok := binder.match(a.value, b.value); ok {
+				continue
+			}
+			if _, ok := identifierEmbeddedBoundIDs(a.value, b.value, binder); !ok {
+				return fmt.Errorf("string %d differs outside the pairs the binder holds", i)
+			}
+		}
+	}
+	probe := newIdentifierIDBinder()
+	maps.Copy(probe.leftToRight, binder.leftToRight)
+	maps.Copy(probe.rightToLeft, binder.rightToLeft)
+	for i := range lClients {
+		if err := probe.BindPair(identifierYjsClient(lClients[i]), identifierYjsClient(rClients[i]), "yjs client id"); err != nil {
+			return fmt.Errorf("client ids: %w", err)
+		}
+	}
+	for i := range lClients {
+		_ = binder.BindPair(identifierYjsClient(lClients[i]), identifierYjsClient(rClients[i]), "yjs client id")
+	}
+	return nil
+}
+
+// identifierYjsClient is how the binder holds a Yjs client id, apart from every number of another
+// source.
+func identifierYjsClient(client uint64) string {
+	return "yjs-client:" + strconv.FormatUint(client, 10)
 }
 
 // bindRow declares the bindings of one paired row: each column as the request found it, and each as
@@ -10223,7 +10632,8 @@ func identifierBindRowIdentity(table string, l, r r4TableRow, binder *identifier
 
 // identifierEffectRowSignature is a row's columns with each value the binder pairs written as the
 // right side's, and each generated value set aside: a UUID, an RFC 3339 time, a run of hex, the
-// stored bytes of a value, and an integer an id, key or sequence column holds.
+// stored bytes of a value (a bytea column's hex text among them), and an integer an id, key or
+// sequence column holds.
 func identifierEffectRowSignature(row r4TableRow, binder *identifierIDBinder, left bool) string {
 	keyCols := identifierRowKeyColumns(row.Key)
 	generatedNumber := func(member string) bool {
@@ -10265,6 +10675,9 @@ func identifierEffectRowSignature(row r4TableRow, binder *identifierIDBinder, le
 			}
 			if _, err := time.Parse(time.RFC3339Nano, tv); err == nil {
 				return "\x00time"
+			}
+			if _, ok := identifierByteaHex(tv); ok {
+				return "\x00bytes"
 			}
 			var b strings.Builder
 			for _, token := range identifierEmbeddedTokens(tv) {
@@ -10785,6 +11198,52 @@ func identifierTokenKeyName(issuer, kid string) string {
 	return issuer + "|" + kid
 }
 
+// identifierRSAJWK reads one JSON Web Key of a key set: its key id and, for an RSA key, its public
+// key; a key of another type answers no key.
+func identifierRSAJWK(raw []byte) (kid string, key *rsa.PublicKey, err error) {
+	var jwk struct {
+		Kty string `json:"kty"`
+		Kid string `json:"kid"`
+		N   string `json:"n"`
+		E   string `json:"e"`
+	}
+	if err := json.Unmarshal(raw, &jwk); err != nil {
+		return "", nil, err
+	}
+	if jwk.Kty != "RSA" {
+		return jwk.Kid, nil, nil
+	}
+	n, err := base64.RawURLEncoding.DecodeString(jwk.N)
+	if err != nil || len(n) == 0 {
+		return "", nil, fmt.Errorf("key %q modulus: %v", jwk.Kid, err)
+	}
+	e, err := base64.RawURLEncoding.DecodeString(jwk.E)
+	if err != nil || len(e) == 0 || len(e) > 4 {
+		return "", nil, fmt.Errorf("key %q exponent of %d bytes: %v", jwk.Kid, len(e), err)
+	}
+	exponent := 0
+	for _, b := range e {
+		exponent = exponent<<8 | int(b)
+	}
+	return jwk.Kid, &rsa.PublicKey{N: new(big.Int).SetBytes(n), E: exponent}, nil
+}
+
+var identifierBroadcastRoute = regexp.MustCompile(`^/api/v[12]/broadcasts$`)
+
+// identifierBroadcastLookups names the listener reads a request makes at once: a broadcast reads
+// the registry entry of each session it names on a goroutine of its own, so their order is not
+// part of what it does.
+func identifierBroadcastLookups(method, path string) []identifierConcurrentCalls {
+	route, _, _ := strings.Cut(path, "?")
+	if method != http.MethodPost || !identifierBroadcastRoute.MatchString(route) {
+		return nil
+	}
+	return []identifierConcurrentCalls{{
+		Log: "listener", Method: http.MethodGet, PathPrefix: "/v1/registry/",
+		Source: "internal/dispatch/api/broadcasts.go resolveBroadcastSessions (one errgroup read per session)",
+	}}
+}
+
 // identifierVerifiedJWT decodes an RS256 JSON Web Token whose signature verifies under the key its
 // iss claim and kid header name (identifierTokenKeyName).
 func identifierVerifiedJWT(token string, keys map[string]*rsa.PublicKey) (header, claims map[string]any, err error) {
@@ -11050,7 +11509,7 @@ func identifierBindWriteRecipients(lBody, rBody []byte, lWin, rWin identifierTim
 
 // identifierSoftT is the testing.TB a W-to-B binder runs under: the difference inventory records
 // the W-to-B comparison and never asserts it, so a binder check that fails there fails no test.
-// It keeps each failure, and a fatal one stops the binder alone (identifierRunSoftly).
+// It logs and counts each failure, and a fatal one stops the binder alone (identifierRunSoftly).
 type identifierSoftT struct {
 	testing.TB
 	failures int
@@ -11058,16 +11517,32 @@ type identifierSoftT struct {
 
 type identifierSoftStop struct{}
 
-func (s *identifierSoftT) Error(...any)          { s.failures++ }
-func (s *identifierSoftT) Errorf(string, ...any) { s.failures++ }
-func (s *identifierSoftT) Fail()                 { s.failures++ }
-func (s *identifierSoftT) Failed() bool          { return s.failures > 0 }
-func (s *identifierSoftT) FailNow()              { s.failures++; panic(identifierSoftStop{}) }
-func (s *identifierSoftT) Fatal(...any)          { s.FailNow() }
-func (s *identifierSoftT) Fatalf(string, ...any) { s.FailNow() }
-func (s *identifierSoftT) Skip(...any)           { panic(identifierSoftStop{}) }
-func (s *identifierSoftT) Skipf(string, ...any)  { panic(identifierSoftStop{}) }
-func (s *identifierSoftT) SkipNow()              { panic(identifierSoftStop{}) }
+func (s *identifierSoftT) Error(args ...any) {
+	s.failures++
+	s.TB.Log(append([]any{"soft check failed:"}, args...)...)
+}
+
+func (s *identifierSoftT) Errorf(format string, args ...any) {
+	s.failures++
+	s.TB.Logf("soft check failed: "+format, args...)
+}
+
+func (s *identifierSoftT) Fatal(args ...any) {
+	s.Error(args...)
+	panic(identifierSoftStop{})
+}
+
+func (s *identifierSoftT) Fatalf(format string, args ...any) {
+	s.Errorf(format, args...)
+	panic(identifierSoftStop{})
+}
+
+func (s *identifierSoftT) Fail()                { s.failures++ }
+func (s *identifierSoftT) Failed() bool         { return s.failures > 0 }
+func (s *identifierSoftT) FailNow()             { s.failures++; panic(identifierSoftStop{}) }
+func (s *identifierSoftT) Skip(...any)          { panic(identifierSoftStop{}) }
+func (s *identifierSoftT) Skipf(string, ...any) { panic(identifierSoftStop{}) }
+func (s *identifierSoftT) SkipNow()             { panic(identifierSoftStop{}) }
 
 // identifierRunSoftly runs fn under an identifierSoftT of t and answers how many of its checks
 // failed; a fatal check ends fn there.
@@ -11402,6 +11877,404 @@ func TestIdentifierRefusalBuildBindingsRejectOtherSources(t *testing.T) {
 		})
 		if failures != 2 || reached || t.Failed() {
 			t.Fatalf("failures=%d reached=%v failed=%v: a soft check counts, a fatal one stops the binder alone", failures, reached, t.Failed())
+		}
+	})
+
+	t.Run("w-to-b-binds-by-the-case-binder-run-on-w-and-b", func(t *testing.T) {
+		const wID, bID = "0195d1a0-3242-7000-8000-0000000000f1", "0195d1a0-3242-7000-8000-0000000000f2"
+		wAt, bAt := lWin.Start.Add(time.Second), rWin.Start.Add(time.Second)
+		w := answer(fmt.Sprintf(`{"id":%q,"created_at":%q}`, wID, wAt.Format(time.RFC3339Nano)), lWin, nil)
+		b := answer(fmt.Sprintf(`{"id":%q,"created_at":%q}`, bID, bAt.Format(time.RFC3339Nano)), rWin, nil)
+		check := func(pair [2]string, left, right time.Time) bool {
+			binder := newIdentifierIDBinder()
+			if err := binder.BindPair(pair[0], pair[1], "issues.id"); err != nil {
+				t.Fatal(err)
+			}
+			return equal(w, b, identifierRefusalBuildWToBConfig(w, b, identifierRefusalBuildWToB{
+				Binder:  binder,
+				IDPaths: map[string]string{"$.id": "issues.id"},
+				TimestampPaths: map[string]identifierTimestampBinding{
+					"$.created_at": {SourceColumn: "issues.created_at", LeftExpected: left, RightExpected: right},
+				},
+			}))
+		}
+		if !check([2]string{wID, bID}, wAt, bAt) {
+			t.Fatal("values the binder bound W-left from each side's own rows must bind")
+		}
+		if check([2]string{wID, "0195d1a0-3242-7000-8000-0000000000f9"}, wAt, bAt) {
+			t.Fatal("an id bound to another row of B must stay unbound")
+		}
+		if check([2]string{wID, bID}, bAt, bAt) {
+			t.Fatal("a W time bound to B's source value must fail")
+		}
+		if equal(w, b, identifierRefusalBuildWToBConfig(w, b, identifierRefusalBuildWToB{IDPaths: map[string]string{"$.id": "issues.id"}})) {
+			t.Fatal("a generated id with no binding and no stored source must stay unbound")
+		}
+	})
+}
+
+// TestIdentifierRequestEffectBindingsRejectOtherSources holds each binding of a request's effects
+// to its own side's source: a value of each side's own stand-in, stream, capture window, issuer key
+// or signing secret binds, and the same value taken from the other side, from outside the request's
+// window, or from no source still fails.
+func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	rWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)}
+	delta := func(win identifierTimeWindow, head int64, endpoints map[string]string, calls map[string][]map[string]any, tables map[string][]r4TableRow) *identifierRequestEffectDelta {
+		if tables == nil {
+			tables = map[string][]r4TableRow{}
+		}
+		return &identifierRequestEffectDelta{Tables: tables, Probes: map[string]int64{}, Calls: calls, Window: win, StreamHead: head, Endpoints: endpoints}
+	}
+	equal := func(l, r *identifierRequestEffectDelta, cfg identifierComparisonConfig) bool {
+		cfg.Mode = compareWToB
+		answer := func(d *identifierRequestEffectDelta) identifierObservedAnswer {
+			return identifierObservedAnswer{Method: http.MethodPost, Status: http.StatusOK, Header: http.Header{}, Body: []byte("{}"), Window: d.Window, RequestEffects: d}
+		}
+		return compareIdentifierAnswersUnrecorded(answer(l), answer(r), cfg).Equal
+	}
+	header := func(pairs ...string) map[string]any {
+		out := map[string]any{}
+		for i := 0; i+1 < len(pairs); i += 2 {
+			out[pairs[i]] = []any{pairs[i+1]}
+		}
+		return out
+	}
+	call := func(method, host, path string, h map[string]any) map[string]any {
+		return identifierProbeCall(method, path, http.StatusOK, &identifierCapturedRequest{Host: host, EscapedPath: path, RequestURI: path, Header: h})
+	}
+	message := func(seq int64, data string) map[string]any {
+		return map[string]any{
+			"stream": "S", "sequence": json.Number(strconv.FormatInt(seq, 10)), "subject": "notifications.dispatch.issue.K-1.issue.created",
+			"headers": map[string]any{}, "data": identifierEffectPayload([]byte(data)),
+		}
+	}
+
+	t.Run("call-hosts-bind-to-each-stack's-own-stand-in", func(t *testing.T) {
+		l := delta(lWin, 0, map[string]string{"listener": "127.0.0.1:1001"}, map[string][]map[string]any{"listener": {call(http.MethodGet, "127.0.0.1:1001", "/v1/interests/", nil)}}, nil)
+		r := func(host string) *identifierRequestEffectDelta {
+			return delta(rWin, 0, map[string]string{"listener": "127.0.0.1:2002"}, map[string][]map[string]any{"listener": {call(http.MethodGet, host, "/v1/interests/", nil)}}, nil)
+		}
+		if !equal(l, r("127.0.0.1:2002"), identifierComparisonConfig{}) {
+			t.Fatal("each call to its own stack's stand-in must bind")
+		}
+		if equal(l, r("127.0.0.1:3003"), identifierComparisonConfig{}) {
+			t.Fatal("a call to a host that is not its own stack's stand-in must fail")
+		}
+	})
+
+	t.Run("stream-positions-bind-as-offsets-from-each-head", func(t *testing.T) {
+		l := delta(lWin, 10, nil, map[string][]map[string]any{"nats": {message(11, `{"k":"v"}`)}}, nil)
+		r := func(seq int64) *identifierRequestEffectDelta {
+			return delta(rWin, 40, nil, map[string][]map[string]any{"nats": {message(seq, `{"k":"v"}`)}}, nil)
+		}
+		if !equal(l, r(41), identifierComparisonConfig{}) {
+			t.Fatal("one offset from each side's own stream head must bind")
+		}
+		if equal(l, r(42), identifierComparisonConfig{}) {
+			t.Fatal("another offset from the head must fail")
+		}
+	})
+
+	t.Run("epoch-milliseconds-bind-inside-each-window", func(t *testing.T) {
+		at := func(win identifierTimeWindow, at time.Time) *identifierRequestEffectDelta {
+			return delta(win, 0, nil, map[string][]map[string]any{"nats": {message(1, fmt.Sprintf(`{"issued_at":%d}`, at.UnixMilli()))}}, nil)
+		}
+		l := at(lWin, lWin.Start.Add(500*time.Millisecond))
+		if !equal(l, at(rWin, rWin.Start.Add(500*time.Millisecond)), identifierComparisonConfig{}) {
+			t.Fatal("a time each side sent inside its own window must bind")
+		}
+		if equal(l, at(rWin, lWin.Start.Add(700*time.Millisecond)), identifierComparisonConfig{}) {
+			t.Fatal("a time inside the other side's window must fail")
+		}
+	})
+
+	t.Run("signed-credentials-verify-under-their-issuer's-key", func(t *testing.T) {
+		const issuer = "http://127.0.0.1:9000"
+		key, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			t.Fatal(err)
+		}
+		other, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sign := func(key *rsa.PrivateKey, claims map[string]any) string {
+			body, err := json.Marshal(claims)
+			if err != nil {
+				t.Fatal(err)
+			}
+			signing := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","kid":"k1","typ":"JWT"}`)) + "." + base64.RawURLEncoding.EncodeToString(body)
+			sum := sha256.Sum256([]byte(signing))
+			signature, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, sum[:])
+			if err != nil {
+				t.Fatal(err)
+			}
+			return signing + "." + base64.RawURLEncoding.EncodeToString(signature)
+		}
+		claims := func(sub string, iat time.Time, life time.Duration) map[string]any {
+			return map[string]any{"iss": issuer, "sub": sub, "iat": iat.Unix(), "exp": iat.Add(life).Unix()}
+		}
+		token := func(win identifierTimeWindow, tok string) *identifierRequestEffectDelta {
+			return delta(win, 0, nil, map[string][]map[string]any{"listener": {call(http.MethodGet, "h", "/v1/registry/s", header("Authorization", "Bearer "+tok))}}, nil)
+		}
+		jwk, err := json.Marshal(map[string]string{
+			"kty": "RSA", "kid": "k1",
+			"n": base64.RawURLEncoding.EncodeToString(key.N.Bytes()),
+			"e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(key.E)).Bytes()),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		kid, public, err := identifierRSAJWK(jwk)
+		if err != nil || kid != "k1" || public == nil || !public.Equal(&key.PublicKey) {
+			t.Fatalf("an RSA JSON Web Key reads as its key: kid=%q err=%v", kid, err)
+		}
+		if _, public, err := identifierRSAJWK([]byte(`{"kty":"EC","kid":"e1","crv":"P-256"}`)); err != nil || public != nil {
+			t.Fatalf("a key of another type reads as no key: %v", err)
+		}
+		if _, _, err := identifierRSAJWK([]byte(`{"kty":"RSA","kid":"k2","n":"AQAB","e":""}`)); err == nil {
+			t.Fatal("an RSA key with no exponent must be refused")
+		}
+		cfg := identifierComparisonConfig{Effects: identifierEffectConfig{TokenKeys: map[string]*rsa.PublicKey{identifierTokenKeyName(issuer, kid): public}}}
+		l := token(lWin, sign(key, claims("dispatch", lWin.Start, time.Hour)))
+		if !equal(l, token(rWin, sign(key, claims("dispatch", rWin.Start, time.Hour))), cfg) {
+			t.Fatal("tokens of one credential each issued in its own window must bind")
+		}
+		for name, tok := range map[string]string{
+			"signed-by-a-key-the-issuer-does-not-serve": sign(other, claims("dispatch", rWin.Start, time.Hour)),
+			"another-subject":             sign(key, claims("other", rWin.Start, time.Hour)),
+			"issued-after-its-own-window": sign(key, claims("dispatch", rWin.End.Add(time.Minute), time.Hour)),
+			"another-lifetime":            sign(key, claims("dispatch", rWin.Start, 2*time.Hour)),
+		} {
+			if equal(l, token(rWin, tok), cfg) {
+				t.Errorf("%s: the token must fail", name)
+			}
+		}
+	})
+
+	t.Run("blob-signatures-verify-under-each-stack's-secret", func(t *testing.T) {
+		// AWS's published S3 example (Signature Version 4, "GET Object"): its secret, request and
+		// signature check the signer below before the signer signs anything else. The access key
+		// id is not signed, so a synthetic one stands in for AWS's example id.
+		const (
+			awsSecret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+			emptySHA  = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+			awsSig    = "f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"
+			scope     = "IDREFTESTKEYID/20130524/us-east-1/s3/aws4_request"
+			signed    = "host;range;x-amz-content-sha256;x-amz-date"
+		)
+		blob := func(date, signature string) map[string]any {
+			return call(http.MethodGet, "examplebucket.s3.amazonaws.com", "/test.txt", header(
+				"Authorization", "AWS4-HMAC-SHA256 Credential="+scope+", SignedHeaders="+signed+", Signature="+signature,
+				"Range", "bytes=0-9", "X-Amz-Content-Sha256", emptySHA, "X-Amz-Date", date,
+			))
+		}
+		sigV4 := func(date, secret string) string {
+			canonical := strings.Join([]string{
+				http.MethodGet, "/test.txt", "",
+				"host:examplebucket.s3.amazonaws.com\nrange:bytes=0-9\nx-amz-content-sha256:" + emptySHA + "\nx-amz-date:" + date + "\n",
+				signed, emptySHA,
+			}, "\n")
+			sum := sha256.Sum256([]byte(canonical))
+			mac := func(key []byte, data string) []byte {
+				h := hmac.New(sha256.New, key)
+				_, _ = h.Write([]byte(data))
+				return h.Sum(nil)
+			}
+			key := []byte("AWS4" + secret)
+			for _, part := range strings.Split(scope, "/")[1:] {
+				key = mac(key, part)
+			}
+			return hex.EncodeToString(mac(key, "AWS4-HMAC-SHA256\n"+date+"\n"+strings.Join(strings.Split(scope, "/")[1:], "/")+"\n"+hex.EncodeToString(sum[:])))
+		}
+		if got := sigV4("20130524T000000Z", awsSecret); got != awsSig {
+			t.Fatalf("the test signer gives %s for AWS's example, want %s", got, awsSig)
+		}
+		if err := identifierSigV4Valid(blob("20130524T000000Z", awsSig), awsSecret); err != nil {
+			t.Fatalf("AWS's example must verify: %v", err)
+		}
+		if identifierSigV4Valid(blob("20130524T000000Z", awsSig), "another-secret") == nil {
+			t.Fatal("a signature under another secret must not verify")
+		}
+		day := time.Date(2013, 5, 24, 0, 0, 0, 0, time.UTC)
+		lDay := identifierTimeWindow{Start: day, End: day.Add(500 * time.Millisecond)}
+		rDay := identifierTimeWindow{Start: day.Add(time.Second), End: day.Add(1500 * time.Millisecond)}
+		cfg := identifierComparisonConfig{Effects: identifierEffectConfig{S3Secret: awsSecret}}
+		l := delta(lDay, 0, nil, map[string][]map[string]any{"blob": {blob("20130524T000000Z", awsSig)}}, nil)
+		r := func(signature string) *identifierRequestEffectDelta {
+			return delta(rDay, 0, nil, map[string][]map[string]any{"blob": {blob("20130524T000001Z", signature)}}, nil)
+		}
+		if !equal(l, r(sigV4("20130524T000001Z", awsSecret)), cfg) {
+			t.Fatal("each side's own valid signature, made inside its own window, must bind")
+		}
+		if equal(l, r(sigV4("20130524T000001Z", "another-secret")), cfg) {
+			t.Fatal("a signature under another secret must fail")
+		}
+	})
+
+	t.Run("concurrent-lookups-compare-as-a-set-only-where-declared", func(t *testing.T) {
+		lookups := func(win identifierTimeWindow, ids ...string) *identifierRequestEffectDelta {
+			calls := make([]map[string]any, 0, len(ids))
+			for _, id := range ids {
+				calls = append(calls, call(http.MethodGet, "h", "/v1/registry/"+id, nil))
+			}
+			return delta(win, 0, nil, map[string][]map[string]any{"listener": calls}, nil)
+		}
+		broadcast := identifierComparisonConfig{Effects: identifierEffectConfig{ConcurrentCalls: identifierBroadcastLookups(http.MethodPost, "/api/v2/broadcasts")}}
+		message := identifierComparisonConfig{Effects: identifierEffectConfig{ConcurrentCalls: identifierBroadcastLookups(http.MethodPost, "/api/v2/messages")}}
+		l := lookups(lWin, "a", "b")
+		if !equal(l, lookups(rWin, "b", "a"), broadcast) {
+			t.Fatal("a broadcast's lookups in another order must compare equal")
+		}
+		if equal(l, lookups(rWin, "b", "a"), message) {
+			t.Fatal("lookups of a route that makes them in order must keep their order")
+		}
+		if equal(l, lookups(rWin, "b", "c"), broadcast) {
+			t.Fatal("a broadcast that looks up another session must fail")
+		}
+	})
+
+	t.Run("effect-rows-pair-and-bind-their-own-identities", func(t *testing.T) {
+		row := func(id int, kind string, at time.Time) map[string][]r4TableRow {
+			return map[string][]r4TableRow{"events": {{Key: fmt.Sprintf("id=%d", id), Columns: map[string]any{
+				"operation": "added",
+				"after":     map[string]any{"id": json.Number(strconv.Itoa(id)), "type": kind, "created_at": at.Format(time.RFC3339Nano)},
+			}}}}
+		}
+		l := delta(lWin, 0, nil, map[string][]map[string]any{}, row(5, "issue.created", lWin.Start.Add(time.Second)))
+		r := func(kind string, at time.Time) *identifierRequestEffectDelta {
+			return delta(rWin, 0, nil, map[string][]map[string]any{}, row(9, kind, at))
+		}
+		if !equal(l, r("issue.created", rWin.Start.Add(time.Second)), identifierComparisonConfig{}) {
+			t.Fatal("rows each request wrote, alike but for their generated values, must pair and bind")
+		}
+		if equal(l, r("issue.updated", rWin.Start.Add(time.Second)), identifierComparisonConfig{}) {
+			t.Fatal("a row of other contents must not pair")
+		}
+		if equal(l, r("issue.created", rWin.Start.Add(-time.Hour)), identifierComparisonConfig{}) {
+			t.Fatal("a time written before the request's window must fail")
+		}
+	})
+
+	t.Run("nested-json-binds-only-pairs-the-binder-holds", func(t *testing.T) {
+		const lID, rID = "0195d1a0-3242-7000-8000-0000000000a1", "0195d1a0-3242-7000-8000-0000000000a2"
+		text := func(id string) string {
+			raw, _ := json.Marshal(map[string]string{"payload": fmt.Sprintf(`{"ask_id":%q}`, id)})
+			return string(raw)
+		}
+		check := func(pair [2]string) bool {
+			binder := newIdentifierIDBinder()
+			if err := binder.BindPair(pair[0], pair[1], "asks.id"); err != nil {
+				t.Fatal(err)
+			}
+			return equal(
+				delta(lWin, 0, nil, map[string][]map[string]any{"nats": {message(1, text(lID))}}, nil),
+				delta(rWin, 0, nil, map[string][]map[string]any{"nats": {message(1, text(rID))}}, nil),
+				identifierComparisonConfig{IDBinder: binder},
+			)
+		}
+		if !check([2]string{lID, rID}) {
+			t.Fatal("an id a nested JSON text carries must bind through the pair the binder holds")
+		}
+		if check([2]string{lID, "0195d1a0-3242-7000-8000-0000000000a9"}) {
+			t.Fatal("an id the binder pairs with another value must fail")
+		}
+	})
+
+	t.Run("yjs-updates-bind-their-client-ids-one-to-one", func(t *testing.T) {
+		varUint := func(b []byte, v uint64) []byte {
+			for v >= 0x80 {
+				b = append(b, byte(v)|0x80)
+				v >>= 7
+			}
+			return append(b, byte(v))
+		}
+		str := func(b []byte, s string) []byte { return append(varUint(b, uint64(len(s))), s...) }
+		type item struct {
+			client uint64
+			text   string
+			origin *[2]uint64
+		}
+		// update writes a V1 update of one string item per client, either at the start of the root
+		// "prosemirror" or after origin, its clients by descending id as Yjs writes them.
+		update := func(items ...item) []byte {
+			sorted := slices.Clone(items)
+			slices.SortFunc(sorted, func(a, b item) int { return cmp.Compare(b.client, a.client) })
+			b := varUint(nil, uint64(len(sorted)))
+			for _, it := range sorted {
+				b = varUint(varUint(varUint(b, 1), it.client), 0)
+				if it.origin != nil {
+					b = varUint(varUint(append(b, 0x84), it.origin[0]), it.origin[1])
+				} else {
+					b = str(append(b, 0x04, 1), "prosemirror")
+				}
+				b = str(b, it.text)
+			}
+			return varUint(b, 0)
+		}
+		bind := func(l, r []byte, pre ...[2]uint64) (*identifierIDBinder, error) {
+			binder := newIdentifierIDBinder()
+			for _, p := range pre {
+				if err := binder.BindPair(identifierYjsClient(p[0]), identifierYjsClient(p[1]), "yjs client id"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return binder, identifierYjsUpdatesBind(l, r, binder)
+		}
+		binder, err := bind(update(item{111, "hi", nil}), update(item{222, "hi", nil}))
+		if err != nil {
+			t.Fatalf("one edit by clients of other ids must bind: %v", err)
+		}
+		if source, ok := binder.match(identifierYjsClient(111), identifierYjsClient(222)); !ok || source != "yjs client id" {
+			t.Fatal("the client ids must be paired in the binder")
+		}
+		if _, err := bind(update(item{111, "hi", nil}), update(item{222, "ho", nil})); err == nil {
+			t.Fatal("another text must fail")
+		}
+		if _, err := bind(update(item{111, "hi", nil}), update(item{222, "hi", nil}), [2]uint64{111, 333}); err == nil {
+			t.Fatal("a client the binder pairs with another id must fail")
+		}
+		l := update(item{900, "a", nil}, item{100, "b", &[2]uint64{900, 0}})
+		binder, err = bind(l, update(item{50, "a", nil}, item{700, "b", &[2]uint64{50, 0}}))
+		if err != nil {
+			t.Fatalf("two clients listed in other orders must bind: %v", err)
+		}
+		for _, p := range [][2]uint64{{900, 50}, {100, 700}} {
+			if _, ok := binder.match(identifierYjsClient(p[0]), identifierYjsClient(p[1])); !ok {
+				t.Errorf("client %d must pair with %d", p[0], p[1])
+			}
+		}
+		if _, err := bind(l, update(item{50, "a", nil}, item{700, "b", &[2]uint64{700, 0}})); err == nil {
+			t.Fatal("an item placed after another client's item must fail")
+		}
+		if _, err := bind(l, l[:5]); err == nil {
+			t.Fatal("an update that ends early must fail")
+		}
+
+		const lArtifact, rArtifact = "0195d1a0-3242-7000-8000-0000000000b1", "0195d1a0-3242-7000-8000-0000000000b2"
+		row := func(win identifierTimeWindow, artifact string, update []byte) *identifierRequestEffectDelta {
+			return delta(win, 0, nil, map[string][]map[string]any{}, map[string][]r4TableRow{"doc_updates": {{
+				Key: "artifact_id=" + artifact + ",version=1",
+				Columns: map[string]any{"operation": "added", "after": map[string]any{
+					"artifact_id": artifact, "version": json.Number("1"), "update": `\x` + hex.EncodeToString(update),
+				}},
+			}}})
+		}
+		stored := func(r []byte) bool {
+			binder := newIdentifierIDBinder()
+			if err := binder.BindPair(lArtifact, rArtifact, "artifacts.id"); err != nil {
+				t.Fatal(err)
+			}
+			return equal(row(lWin, lArtifact, update(item{111, "hi", nil})), row(rWin, rArtifact, r), identifierComparisonConfig{IDBinder: binder})
+		}
+		if !stored(update(item{222, "hi", nil})) {
+			t.Fatal("stored updates of one edit must bind")
+		}
+		if stored(update(item{222, "ho", nil})) {
+			t.Fatal("a stored update of another edit must fail")
 		}
 	})
 }

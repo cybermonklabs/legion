@@ -541,7 +541,7 @@ func fieldRowBuildArtifactUpload(t *testing.T, env *identifierCaseEnv, entry ide
 			t.Helper()
 			fieldRowRequireCode(t, ans, wantCode)
 		}
-		req.AfterComparison = func(t *testing.T, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
+		req.AfterComparison = func(t testing.TB, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
 			t.Helper()
 			fieldRowRequireCode(t, leftAns, wantCode)
 			fieldRowRequireCode(t, rightAns, wantCode)

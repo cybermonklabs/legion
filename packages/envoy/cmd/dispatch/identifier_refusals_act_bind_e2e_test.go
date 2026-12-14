@@ -170,12 +170,12 @@ func actRowParseOptionalTS(raw *string) *time.Time {
 }
 
 func actRowBindRouteComparison(entry identifierInventoryEntry, seq int64) func(
-	t *testing.T, built *identifierBuiltRequest,
+	t testing.TB, built *identifierBuiltRequest,
 	leftStack, rightStack *identifierRoleStack,
 	leftAns, rightAns httpAnswer, binder *identifierIDBinder,
 ) {
 	return func(
-		t *testing.T, built *identifierBuiltRequest,
+		t testing.TB, built *identifierBuiltRequest,
 		leftStack, rightStack *identifierRoleStack,
 		leftAns, rightAns httpAnswer, binder *identifierIDBinder,
 	) {
@@ -264,7 +264,7 @@ func actRowBindPersonActTokenID(
 }
 
 func actRowBindExplicit(
-	t *testing.T, entry identifierInventoryEntry,
+	t testing.TB, entry identifierInventoryEntry,
 	lRec, rRec actRowCaseRecord,
 	lPool, rPool *pgxpool.Pool,
 	leftBody, rightBody []byte,

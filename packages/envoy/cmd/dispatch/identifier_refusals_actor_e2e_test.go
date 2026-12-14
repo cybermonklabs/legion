@@ -367,10 +367,10 @@ func (c *actorRowCase) built(r actorRowReq) identifierBuiltRequest {
 		seededAt: seededAt,
 	})
 	id, form, seq := c.entry.ID, c.form, c.env.Seq
-	req.AfterComparison = func(t *testing.T, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
+	req.AfterComparison = func(t testing.TB, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
 		t.Helper()
-		left := actorRowTakeRecord(t, leftStack, id, form, seq)
-		right := actorRowTakeRecord(t, rightStack, id, form, seq)
+		left := actorRowRecordOf(t, leftStack, id, form, seq)
+		right := actorRowRecordOf(t, rightStack, id, form, seq)
 		actorRowBindDifferences(t, built, leftStack, rightStack, left, right, leftAns, rightAns, binder, sources)
 	}
 	return req
@@ -410,8 +410,8 @@ func (c *actorRowCase) storedAbsent(query string, args ...any) func(*testing.T, 
 	}
 }
 
-// actorRowRecordKey names one build of one case on one stack. B and H build a case with one Seq,
-// so the comparison finds both programs' records of the case it compares.
+// actorRowRecordKey names one build of one case on one stack. W, B and H build a case with one
+// Seq, so each comparison finds both programs' records of the case it compares.
 type actorRowRecordKey struct {
 	stack *identifierRoleStack
 	id    string
@@ -436,16 +436,18 @@ type actorRowRecord struct {
 
 var actorRowRecords sync.Map
 
-func actorRowTakeRecord(t *testing.T, stack *identifierRoleStack, id, form string, seq int64) *actorRowRecord {
+// actorRowRecordOf is the record one build of a case left on stack. It stays stored: B's record is
+// read by the case's B-to-H comparison and again by its W-to-B comparison.
+func actorRowRecordOf(t testing.TB, stack *identifierRoleStack, id, form string, seq int64) *actorRowRecord {
 	t.Helper()
-	value, ok := actorRowRecords.LoadAndDelete(actorRowRecordKey{stack: stack, id: id, form: form, seq: seq})
+	value, ok := actorRowRecords.Load(actorRowRecordKey{stack: stack, id: id, form: form, seq: seq})
 	if !ok {
 		t.Fatalf("no seed record of %s/%s (seq %d) on %s", id, form, seq, stack.Role)
 	}
 	return value.(*actorRowRecord)
 }
 
-// actorRowBindDifferences binds each scalar that differs between B's and H's answers. A value one
+// actorRowBindDifferences binds each scalar that differs between two programs' answers. A value one
 // of the case's own seeds created binds to its counterpart from the other program's seeds, in seed
 // order. Any other value binds only where a row this case owns in each program's own database
 // holds it, from the sources the builder declared: an id as a generated id, a time as written by
@@ -453,7 +455,7 @@ func actorRowTakeRecord(t *testing.T, stack *identifierRoleStack, id, form strin
 // operation window) and as preexisting when both sides wrote it before. A value no source holds
 // for this case stays unbound, and the comparator reports it.
 func actorRowBindDifferences(
-	t *testing.T,
+	t testing.TB,
 	built *identifierBuiltRequest,
 	leftStack, rightStack *identifierRoleStack,
 	left, right *actorRowRecord,
@@ -744,7 +746,7 @@ var actorRowOwnedBy = map[string]string{
 // the lens and the block it names. A time matches within one microsecond: an answer can carry the
 // nanoseconds of the Go value the row was written from, which the database stores truncated, or
 // the text of a JSON member, which a cast rounds.
-func actorRowOwnsValue(t *testing.T, stack *identifierRoleStack, rec *actorRowRecord, src actorRowSource, val string, contains bool) bool {
+func actorRowOwnsValue(t testing.TB, stack *identifierRoleStack, rec *actorRowRecord, src actorRowSource, val string, contains bool) bool {
 	t.Helper()
 	owned, ok := actorRowOwnedBy[src.table]
 	if !ok || !isSafeSQLIdent(src.table) || !isSafeSQLIdent(src.column) {
