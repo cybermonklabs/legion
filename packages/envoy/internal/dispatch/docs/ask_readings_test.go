@@ -854,6 +854,58 @@ func TestPlacementAdviceOnADocumentOnlyTheRendererRefusesJudgesPointersAgainstNo
 	}
 }
 
+// A block a browser wrote that the closer has not stamped carries no id, and an edit gives it a
+// fresh one before its batch runs (stampAskBlockIDs), which a refused edit never stores. A refusal
+// names only an anchor whose id the document held once before that stamp, so the identical retry
+// finds the block it names.
+func TestPlacementAdviceNamesNoIdTheRefusedEditMinted(t *testing.T) {
+	t.Parallel()
+	for _, held := range []bool{false, true} {
+		t.Run(fmt.Sprintf("id_held_%t", held), func(t *testing.T) {
+			service, document := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, document, ":::requirement{#r5}\nDraft.\n:::")
+			settleCurrentGeneration(t, service, document)
+			if !held {
+				editLiveTree(t, service, document, func(tree *pmdoc.Node) *pmdoc.Node {
+					blockByID(tree, "r5").Attrs.BlockID = pmdoc.Attr[string]{}
+					return tree
+				})
+			}
+			prior := liveTree(t, service, document)
+			if held != (blockByID(prior, "r5") != nil) {
+				t.Fatalf("the fixture's requirement carries its id = %t, want %t", !held, held)
+			}
+			actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+			ops := []model.EditOp{{Op: "insert", After: "Draft.", Markdown: "## A heading"}}
+			_, err := joinedApplyOps(service, document, ops, actor, nil)
+			var placement *ErrInsertDoesNotFit
+			if !errors.As(err, &placement) || !strings.Contains(err.Error(), "operation 0:") {
+				t.Fatalf("the refused insert = %T %v, want INSERT_DOES_NOT_FIT at operation 0", err, err)
+			}
+			if !liveTree(t, service, document).Equal(prior) {
+				t.Fatal("a refused edit changed the document")
+			}
+			offered := namedAnchor.FindAllStringSubmatch(err.Error(), -1)
+			for _, anchor := range offered {
+				retry := slices.Clone(ops)
+				retry[0].After = ""
+				if anchor[1] == "before" {
+					retry[0].Before = "block:" + anchor[2]
+				} else {
+					retry[0].After = "block:" + anchor[2]
+				}
+				if _, err := joinedApplyOps(service, document, retry, actor, nil); err != nil {
+					t.Fatalf("the identical batch at the named anchor %s was refused: %v", anchor[0], err)
+				}
+			}
+			if held && len(offered) != 1 || !held && placement.OutsideRefused == nil {
+				t.Fatalf("the refusal offers %v with the holder anchor's cause %v, want the held id's anchor or a cause for the minted one: %v", offered, placement.OutsideRefused, err)
+			}
+		})
+	}
+}
+
 // A trial of an anchor runs the identical batch, and a later operation of it can be refused for
 // its own placement. A trial makes no advice of its own (runBatch), so the refusal names anchors of
 // the refused operation alone: each it names takes the identical batch, and each it does not is

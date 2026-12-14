@@ -542,9 +542,11 @@ func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID s
 
 // qualifyPlacementRetries admits each operation/tree trial against the same transaction and
 // original tree as the final write, so placement cannot hide an earlier or later batch refusal.
-// It returns the original error to preserve its wrappers and operation index. Where previous finds
-// the document outside the schema, a write at any anchor is a repair, so each trial is judged as
-// applyLiveOperation judges one: against no previous text and no prior tree.
+// It returns the original error to preserve its wrappers and operation index. before is the tree
+// the request started from, ahead of the ids an edit stamps (stampAskBlockIDs), so an anchor is
+// named only on an id it holds once (unheldAnchor). Where previous finds the document outside the
+// schema, a write at any anchor is a repair, so each trial is judged as applyLiveOperation judges
+// one: against no previous text and no prior tree.
 func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifactID string, before *pmdoc.Node, write *batchWrite, actor model.Actor, previous func() (string, error), err error) error {
 	var refusal *ErrInsertDoesNotFit
 	if !errors.As(err, &refusal) {
@@ -554,16 +556,22 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 	var outside error
 	prior := before
 	rendered := false
+	_, outsideID := refusal.outsideAnchor()
 	for _, candidate := range []struct {
 		retry **placementRetry
 		cause *error
+		id    string
 	}{
-		{retry: &refusal.aheadRetry, cause: &refusal.AheadRefused},
-		{retry: &refusal.outsideRetry, cause: &refusal.OutsideRefused},
+		{retry: &refusal.aheadRetry, cause: &refusal.AheadRefused, id: refusal.ReadingID},
+		{retry: &refusal.outsideRetry, cause: &refusal.OutsideRefused, id: outsideID},
 	} {
 		retry := *candidate.retry
 		*candidate.retry = nil
 		if retry == nil {
+			continue
+		}
+		if unheld := unheldAnchor(before, candidate.id); unheld != nil {
+			*candidate.cause = unheld
 			continue
 		}
 		qualify := func() error {
@@ -635,6 +643,28 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 		}
 	}
 	return err
+}
+
+// unheldAnchor is why no refusal names an anchor on the block id id: before, the tree the request
+// started from, does not hold id on exactly one block. An edit stamps a fresh id on a block with
+// none, as one a browser wrote can be until the closer stamps it, and on the second of two blocks
+// sharing one (stampAskBlockIDs), and keeps that id only if its write lands, so a retry naming it
+// finds no block.
+func unheldAnchor(before *pmdoc.Node, id string) error {
+	held := 0
+	pmdoc.Walk(before, func(node *pmdoc.Node) bool {
+		if node.ID() == id {
+			held++
+		}
+		return held < 2
+	})
+	switch held {
+	case 1:
+		return nil
+	case 0:
+		return fmt.Errorf("block %q has that id only in this refused edit, which keeps no id it gives a block; read the document again once the block has an id of its own", id)
+	}
+	return fmt.Errorf("the document holds the block id %q on more than one block, so no anchor on it names one block", id)
 }
 
 // excusedBlocksLogged is how many lines one write logs for the blocks its stored-text check
