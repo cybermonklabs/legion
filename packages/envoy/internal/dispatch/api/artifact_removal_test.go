@@ -733,6 +733,35 @@ func TestADeletedDocumentsRefusalNamesWhoAndWhenAndTheRestore(t *testing.T) {
 	}
 }
 
+// A delete keeps a document's guarded markers and refused clients with the rest of its stored
+// history, and so does its restore: a load cuts the guarded part of a stored update out by its
+// markers (onRoomReady), and an append cuts a refused client's later guarded structs
+// (cutRefusedGuards), so a restore whose history had lost them would apply what the room held back.
+func TestTheDeleteAndTheRestoreKeepGuardedMarkersAndRefusedClients(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun})
+	issue := createInteractionIssue(t, handler, "TEST", "A guarded document", "# Spec\n")
+	document := emptyDocument(t, handler, issue.Key, "Draft notes")
+	seedExec(t, database, "a guarded marker", `insert into doc_guarded_ranges (artifact_id,version,client,clock,length) values ($1,1,42,0,1)`, document.ID)
+	seedExec(t, database, "a refused client", `insert into doc_refused_clients (artifact_id,client,from_clock,cause) values ($1,43,0,'membership')`, document.ID)
+	kept := func(after string) {
+		t.Helper()
+		var guarded, refused int
+		if err := database.Pool.QueryRow(context.Background(), `select
+			(select count(*) from doc_guarded_ranges where artifact_id = $1),
+			(select count(*) from doc_refused_clients where artifact_id = $1)`, document.ID).Scan(&guarded, &refused); err != nil {
+			t.Fatal(err)
+		}
+		if guarded != 1 || refused != 1 {
+			t.Fatalf("after the %s the document holds %d guarded markers and %d refused clients, want 1 of each", after, guarded, refused)
+		}
+	}
+	removedDocument(t, handler, document.ID)
+	kept("delete")
+	restoredDocument(t, handler, document.ID)
+	kept("restore")
+}
+
 // Two document services run against one database, as two Dispatch processes do, and both hold a
 // room of the same document. The delete goes through the first of them, and both rooms close: the
 // delete's own transaction announces it to every process (docs.AnnounceDocumentRemoved), so the

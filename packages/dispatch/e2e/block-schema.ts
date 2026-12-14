@@ -235,7 +235,10 @@ export async function restoreStagedType(): Promise<void> {
 }
 
 /** The creatable_since of `plan_role` in the schema the server serves now, 1 where it names none,
- *  and undefined where it serves no such type (`stagedCreatableSince`). */
-export async function servedStagedCreatableSince(): Promise<number | undefined> {
-  return stagedCreatableSince(await installedSchema());
+ *  and undefined where it serves no such type (`stagedCreatableSince`). With `process` the read is
+ *  pinned to that process of the two-process lane, each of which installs the schema itself. */
+export async function servedStagedCreatableSince(
+  process?: DispatchProcess
+): Promise<number | undefined> {
+  return stagedCreatableSince(await installedSchema(process));
 }

@@ -25,6 +25,28 @@ function savedEdits(count: number): string {
   return count === 1 ? "1 edit" : `${count} edits`;
 }
 
+/** What the page shows of this browser's unsent edits: the pending store's report, and `refused`,
+ *  how many of the person's edits the server's last refusal of an update cost. The connection that
+ *  refusal closed is gone, so the page keeps that count. */
+export type ShownPending = PendingState & { refused?: number };
+
+/** The notice of a refusal that dropped `pending.refused` edits: the refused edit, then each later
+ *  edit that built on it; none when no refusal dropped an edit. */
+function refusedNotice(pending: ShownPending): string | undefined {
+  const refused = pending.refused ?? 0;
+  if (refused === 0) {
+    return undefined;
+  }
+  const refusal = "Your last edit was not saved: it holds content this document does not take.";
+  const later = refused - 1;
+  if (later === 0) {
+    return refusal;
+  }
+  return later === 1
+    ? `${refusal} 1 later edit that builds on it was not saved.`
+    : `${refusal} ${later} later edits that build on it were not saved.`;
+}
+
 /** Whether the document is connected and the edits this browser keeps for it wait on nothing but
  *  the room's acknowledgement: kept (`stored`), sendable, and not given up for a rebuild. The
  *  notice says so of them only once that wait is late (`pendingNotice`'s
@@ -43,14 +65,11 @@ export function awaitsAcknowledgement(
   );
 }
 
-export function pendingNotice(
-  connection: ConnectionState,
-  pending: PendingState | undefined,
-  acknowledgementLate = false
-): string | undefined {
-  if (pending === undefined) {
-    return undefined;
-  }
+/** The notice that can outlast later refusals of this page's edits, when one applies: a rebuild's
+ *  stands until the document is opened again, a read-only admission's for as long as the
+ *  admission, and a browser that cannot open IndexedDB for one connection rarely can for the
+ *  next. */
+function standingNotice(pending: ShownPending): string | undefined {
   if (pending.rebuiltAt !== undefined) {
     return `Edits saved in this browser at ${new Date(pending.rebuiltAt).toLocaleString()} could not be applied: the document was rebuilt since.`;
   }
@@ -59,8 +78,21 @@ export function pendingNotice(
       ? `${savedEdits(pending.count)} saved in this browser can't be sent: this document is read-only.`
       : undefined;
   }
-  if (!pending.stored) {
-    return "Edits typed now will not survive a reload.";
+  return pending.stored ? undefined : "Edits typed now will not survive a reload.";
+}
+
+export function pendingNotice(
+  connection: ConnectionState,
+  pending: ShownPending | undefined,
+  acknowledgementLate = false
+): string | undefined {
+  if (pending === undefined) {
+    return undefined;
+  }
+  const refusal = refusedNotice(pending);
+  const standing = standingNotice(pending);
+  if (standing !== undefined) {
+    return refusal === undefined ? standing : `${standing} ${refusal}`;
   }
   if (
     (pending.count > 0 && (connection === "offline" || connection === "connecting")) ||
@@ -68,7 +100,7 @@ export function pendingNotice(
   ) {
     return `${savedEdits(pending.count)} saved in this browser, not confirmed by Dispatch yet.`;
   }
-  return undefined;
+  return refusal;
 }
 
 /** The connection's name, followed by the pending-edit notice when there is one. */

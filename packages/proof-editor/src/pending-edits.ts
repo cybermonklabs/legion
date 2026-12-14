@@ -9,12 +9,21 @@
  * `deleteStalePendingEdits` drops them before any row is restored. No index reads the member, so
  * the store keeps the shape it was created with (version 1), and a row an earlier build wrote,
  * which has none, reads as written at count 0.
+ *
+ * A row is ordinary, one edit as the browser made it, unless its `kind` names it a recovery row:
+ * the document a page held when the server refused one of its updates, without the refused
+ * content and what depends on it (`pending-sync.ts`, `refused`). A browser that cannot open
+ * IndexedDB keeps the same rows in memory instead, per document, for as long as the tab lives
+ * (`memoryPendingEdits`).
  */
 
 const DATABASE = "dispatch-pending-edits";
 const STORE = "edits";
 
 export type PendingKey = [artifactId: string, clientId: number, seq: number];
+
+/** What a row that is not ordinary holds. A row stored without `kind` is ordinary. */
+type PendingRowKind = "recovery";
 
 interface PendingRow {
   artifactId: string;
@@ -23,6 +32,8 @@ interface PendingRow {
   update: Uint8Array;
   /** When the edit was recorded, in milliseconds since the epoch. */
   at: number;
+  /** Absent for an ordinary row. */
+  kind?: PendingRowKind;
   /** The count of the document's deletes (`artifact_deletions.delete_count`) the writing connection carried;
    * absent for a row written by an earlier build, or under a server that answered no count. */
   deletes?: number;
@@ -35,6 +46,15 @@ export interface RestoredEdit {
   update: Uint8Array;
   /** When this row was recorded, in milliseconds since the epoch. */
   at: number;
+  /** Absent for an ordinary row. */
+  kind?: PendingRowKind;
+}
+
+/** A row `replace` appends under the store's client. */
+interface NewPendingRow {
+  update: Uint8Array;
+  /** Absent for an ordinary row. */
+  kind?: PendingRowKind;
 }
 
 export interface PendingEdits {
@@ -52,6 +72,10 @@ export interface PendingEdits {
   restoreRows(): Promise<readonly RestoredEdit[]>;
   /** Deletes exactly the rows `keys` names. */
   drop(keys: readonly PendingKey[]): Promise<void>;
+  /** Deletes exactly the rows `drop` names and appends each of `add` as this client's next row,
+   * in one transaction: the store holds both changes or, should the transaction fail, neither.
+   * The transaction is created at the call. */
+  replace(drop: readonly PendingKey[], add: readonly NewPendingRow[]): Promise<void>;
   /** How many rows this document holds, from every client. */
   count(): Promise<number>;
   /** When the oldest row this document holds, from any client, was recorded, in milliseconds
@@ -79,6 +103,38 @@ function committed(transaction: IDBTransaction): Promise<void> {
  * an array sorts after every number, so `[artifactId, []]` follows every `[artifactId, n, m]`. */
 function documentRange(artifactId: string): IDBKeyRange {
   return IDBKeyRange.bound([artifactId], [artifactId, []]);
+}
+
+function restored(row: PendingRow): RestoredEdit {
+  const edit: RestoredEdit = {
+    at: row.at,
+    key: [row.artifactId, row.clientId, row.seq],
+    update: row.update,
+  };
+  if (row.kind !== undefined) {
+    edit.kind = row.kind;
+  }
+  return edit;
+}
+
+/** The row of `clientId` at `seq` that holds `update`, recorded now at the count of the
+ * document's deletes `deletes`, which a row names only where it is defined. */
+function newRow(
+  artifactId: string,
+  clientId: number,
+  seq: number,
+  update: Uint8Array,
+  kind: PendingRowKind | undefined,
+  deletes: number | undefined
+): PendingRow {
+  const row: PendingRow = { artifactId, at: Date.now(), clientId, seq, update };
+  if (kind !== undefined) {
+    row.kind = kind;
+  }
+  if (deletes !== undefined) {
+    row.deletes = deletes;
+  }
+  return row;
 }
 
 const REFUSED = "Edits typed in a document will not survive a reload: IndexedDB refused";
@@ -135,24 +191,29 @@ export async function openPendingEdits(
   );
   let seq = last === null ? 0 : (last.primaryKey as PendingKey)[2];
 
+  // A request that throws as it is made (a value IndexedDB cannot clone, say) aborts the whole
+  // transaction, so the requests made before it are not committed without it.
   const write = (change: (store: IDBObjectStore) => void): Promise<void> => {
     const transaction = database.transaction(STORE, "readwrite");
-    change(transaction.objectStore(STORE));
-    return committed(transaction);
+    const done = committed(transaction);
+    try {
+      change(transaction.objectStore(STORE));
+    } catch (error) {
+      done.catch(() => {});
+      transaction.abort();
+      return Promise.reject(error);
+    }
+    return done;
+  };
+  const row = (update: Uint8Array, kind?: PendingRowKind): PendingRow => {
+    seq += 1;
+    return newRow(artifactId, clientId, seq, update, kind, deleteCount);
   };
 
   return {
     record(update) {
-      seq += 1;
-      const row: PendingRow = {
-        artifactId,
-        at: Date.now(),
-        clientId,
-        seq,
-        update,
-        ...(deleteCount === undefined ? {} : { deletes: deleteCount }),
-      };
-      return { seq, written: write((store) => store.add(row)) };
+      const added = row(update);
+      return { seq: added.seq, written: write((store) => store.add(added)) };
     },
     clear(at) {
       return write((store) => store.delete([artifactId, clientId, at]));
@@ -163,19 +224,22 @@ export async function openPendingEdits(
       );
     },
     async restoreRows() {
-      const rows = await readCurrentRows(database, artifactId, deleteCount);
-      return rows.map(
-        (row): RestoredEdit => ({
-          at: row.at,
-          key: [row.artifactId, row.clientId, row.seq],
-          update: row.update,
-        })
-      );
+      return (await readCurrentRows(database, artifactId, deleteCount)).map(restored);
     },
     drop(keys) {
       return write((store) => {
         for (const key of keys) {
           store.delete(key);
+        }
+      });
+    },
+    replace(drop, add) {
+      return write((store) => {
+        for (const key of drop) {
+          store.delete(key);
+        }
+        for (const { kind, update } of add) {
+          store.add(row(update, kind));
         }
       });
     },
@@ -213,6 +277,96 @@ export async function openPendingEdits(
   };
 }
 
+/** The rows of each document whose store had to be kept in memory, by artifact, for as long as
+ * this tab lives: what a page with no IndexedDB keeps through a teardown and the admission after
+ * it. A reload loses them, as it loses every unsent edit of such a page. */
+const memoryRows = new Map<string, PendingRow[]>();
+
+/** Deletes the rows of `artifactId` that `matches` names from the rows kept in memory. */
+function dropMemoryRows(artifactId: string, matches: (row: PendingRow) => boolean): void {
+  const rows = memoryRows.get(artifactId);
+  if (rows !== undefined) {
+    memoryRows.set(
+      artifactId,
+      rows.filter((row) => !matches(row))
+    );
+  }
+}
+
+function sameKey(row: PendingRow, key: PendingKey): boolean {
+  return row.clientId === key[1] && row.seq === key[2];
+}
+
+/**
+ * A store of the same rows in memory, for a browser that cannot open IndexedDB. It keeps the
+ * order and the answers of an IndexedDB store, holds its rows to `deleteCount` as
+ * `openPendingEdits` does, and each of its writes is done when it returns.
+ */
+export function memoryPendingEdits(
+  artifactId: string,
+  clientId: number,
+  deleteCount?: number
+): PendingEdits {
+  const rowsOf = (): PendingRow[] => {
+    let rows = memoryRows.get(artifactId);
+    if (rows === undefined) {
+      rows = [];
+      memoryRows.set(artifactId, rows);
+    }
+    return rows;
+  };
+  let seq = 0;
+  for (const row of rowsOf()) {
+    if (row.clientId === clientId) {
+      seq = Math.max(seq, row.seq);
+    }
+  }
+  const append = (update: Uint8Array, kind?: PendingRowKind): number => {
+    seq += 1;
+    const added = newRow(artifactId, clientId, seq, update, kind, deleteCount);
+    rowsOf().push(added);
+    return seq;
+  };
+  return {
+    record(update) {
+      return { seq: append(update), written: Promise.resolve() };
+    },
+    async clear(at) {
+      dropMemoryRows(artifactId, (row) => row.clientId === clientId && row.seq === at);
+    },
+    async clearThrough(through) {
+      dropMemoryRows(artifactId, (row) => row.clientId === clientId && row.seq <= through);
+    },
+    async restoreRows() {
+      if (deleteCount !== undefined) {
+        // As readCurrentRows: a row of a lower count goes, and one of a higher count stays unread.
+        dropMemoryRows(artifactId, (row) => (row.deletes ?? 0) < deleteCount);
+      }
+      return rowsOf()
+        .filter((row) => deleteCount === undefined || (row.deletes ?? 0) === deleteCount)
+        .sort((left, right) => left.clientId - right.clientId || left.seq - right.seq)
+        .map(restored);
+    },
+    async drop(keys) {
+      dropMemoryRows(artifactId, (row) => keys.some((key) => sameKey(row, key)));
+    },
+    async replace(drop, add) {
+      dropMemoryRows(artifactId, (row) => drop.some((key) => sameKey(row, key)));
+      for (const { kind, update } of add) {
+        append(update, kind);
+      }
+    },
+    async count() {
+      return rowsOf().length;
+    },
+    async oldestAt() {
+      const rows = rowsOf();
+      return rows.length === 0 ? undefined : Math.min(...rows.map((row) => row.at));
+    },
+    close() {},
+  };
+}
+
 /**
  * Deletes the rows a document holds, from every client: every row where `through` is undefined,
  * the server having said the document is gone or deleted and this page having read no count of
@@ -223,6 +377,11 @@ export async function openPendingEdits(
  * by an earlier build, reads as count 0.
  */
 export async function deletePendingEdits(artifactId: string, through?: number): Promise<void> {
+  if (through === undefined) {
+    memoryRows.delete(artifactId);
+  } else {
+    dropMemoryRows(artifactId, (row) => (row.deletes ?? 0) <= through);
+  }
   const database = await openDatabase();
   if (database === undefined) {
     return;
@@ -307,6 +466,7 @@ export async function deleteStalePendingEdits(
   if (deleteCount === undefined || deleteCount <= 0) {
     return;
   }
+  dropMemoryRows(artifactId, (row) => (row.deletes ?? 0) < deleteCount);
   const database = await openDatabase();
   if (database === undefined) {
     return;
