@@ -890,14 +890,17 @@ held to showing a run, but a failure of theirs fails go test and so the count. A
 packages hold none of the table's prints `database_skips=NONE`, not a zero, and passes or fails
 on go test's result. `--report` reads a `go test -json` report instead and runs nothing, and
 refuses the five options that shape a run of its own (`--var`, `--race`, `--timeout`, `--skip`,
-`--count-table`). Beside it, `-run=PATTERN` and `-skip=PATTERN` say which tests the run that
-wrote the report took, as a Bazel target's `-test.run` and `-test.skip` do, each in one shape
-only, `^(Name|Name|…)$`, each alternative a whole test name: `Test`, `Fuzz` or `Example`, then no
+`--count-table`). `-run=PATTERN` is go test's `-run` in a run of its own, as `go_legs.py` prints
+one for a unit leg that runs a group of a package's tests, and beside `--report` says which tests
+the run that wrote the report took, as a Bazel target's `-test.run` does. `-skip=PATTERN` says
+which tests that run left out, as a target's `-test.skip` does, and is refused without
+`--report`, since a run of its own leaves tests out with `--skip`. Each takes one shape only,
+`^(Name|Name|…)$`, each alternative a whole test name: `Test`, `Fuzz` or `Example`, then no
 whitespace and no regex metacharacter, the rule the test groups list tests by. Any other shape
 (`^(.*)$`, `^(A)|(B)$`, a bare name) is refused as a usage error. An `EXPECTED_SKIPS` line whose
 test the pattern leaves out is not held, and every other line is, a line whose test the package
-no longer has among them, which reads UNKNOWN in the report whose pattern takes it. Both are
-refused without `--report`.
+no longer has among them, which reads UNKNOWN in the run or the report whose pattern takes it. A
+`-run` that `GOFLAGS` hands go test is not read, so it leaves every line held.
 On CI each test run also keeps an exact copy of its report in
 `$RUNNER_TEMP/go-test-events/database-skips-*.jsonl` for the job's artifact. Locally the
 temporary report is deleted on exit. `--report` writes no events file.
@@ -936,12 +939,15 @@ table's package among them is, a failure planted outside the table fails the cou
 with no package of the table prints `database_skips=NONE`; and beside `--report`, `-run=` and
 `-skip=` leave the lines of the tests they leave out unheld, hold the rest, a line for a test the
 report lacks reading UNKNOWN, still count a skip outside the table, refuse four shapes that are
-no list of whole names and take a name with a non-ASCII letter, and each is refused without
-`--report`; and `database-skips-targets.py`, over test logs laid out as the legs upload them and a
-stand-in Bazel answering each target's args, passes when each target's report holds its own
-expected skips, reading `-test.run` and `-test.skip` as two words or as `flag=value`, and fails,
-still counting the other targets, when one target's report lacks an expected skip its `-test.run`
-takes or one target's query fails, and on a directory with no `test.log` of the package. The
+no list of whole names and take a name with a non-ASCII letter; in a run of its own on
+`./internal/dispatch/api/`, `-run=` passes with no line held whose test it does not name, where
+the same selection made through `GOFLAGS` reads UNKNOWN naming a line, and `-skip=` is refused
+without `--report`; and `database-skips-targets.py`, over test logs laid out as the legs upload
+them and a stand-in Bazel answering each target's args, passes when each target's report holds
+its own expected skips, reading `-test.run` and `-test.skip` as two words or as `flag=value`, and
+fails, still counting the other targets, when one target's report lacks an expected skip its
+`-test.run` takes or one target's query fails, and on a directory with no `test.log` of the
+package. The
 eighth holds the test's own output: a
 control that passes prints no line that a reader or a grep of the CI log takes for a test failure
 (`--- FAIL:`, a `FAIL` or `UNFINISHED` line, a panic, a race report), since its planted tests'

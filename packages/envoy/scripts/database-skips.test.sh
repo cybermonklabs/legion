@@ -40,11 +40,14 @@
 #      counter; a failure planted in internal/fold fails the counter, which prints it; a run of
 #      internal/fold alone prints database_skips=NONE and passes, and fails on that planted
 #      failure; and the option is refused beside --report and with no package.
-#   7. -run= and -skip= beside --report, a Bazel target's -test.run and -test.skip: a report of the
-#      API package passes with the lines of the tests the pattern leaves out unheld, a line whose
-#      test the pattern takes and the report lacks reads UNKNOWN and is the one named, a skip
+#   7. -run= and -skip=: beside --report, a Bazel target's -test.run and -test.skip, a report of
+#      the API package passes with the lines of the tests the pattern leaves out unheld, a line
+#      whose test the pattern takes and the report lacks reads UNKNOWN and is the one named, a skip
 #      outside the table is still counted, a pattern that is no list of whole test names is
-#      refused, a name with a non-ASCII letter is taken, and either is refused without --report;
+#      refused, and a name with a non-ASCII letter is taken; in a run of its own on
+#      ./internal/dispatch/api/, as a leg that runs a test group gives it, -run= passes with no
+#      line held whose test it does not name, where the same selection made through GOFLAGS, which
+#      the counter is not told, reads UNKNOWN naming a line; -skip= is refused without --report;
 #      and database-skips-targets.py, over test logs laid out as the legs upload them and a
 #      stand-in Bazel answering each target's args, passes when each target's report holds its own
 #      expected skips, reading -test.run and -test.skip as two words or as flag=value, and fails,
@@ -67,11 +70,12 @@
 #      PASS: line of the control that planted it.
 #
 # Every run narrows its packages to the tests it is about with
-# GOFLAGS=-run=..., which go test reads as its own -run (and go list ignores): what the counter
-# makes of a report does not depend on how many other tests passed in it, and the API package's
-# whole run is the race job's. The ./internal/dispatch/api/ runs name every test EXPECTED_SKIPS
-# lists for the package, which the counter holds a run of that package to, and one test that
-# passes, since a package whose tests all skip shows no run.
+# GOFLAGS=-run=..., which go test reads as its own -run (and go list ignores), but the run of
+# control 7 that hands the counter its own -run=: what the counter makes of a report does not
+# depend on how many other tests passed in it, and the API package's whole run is the race job's.
+# The ./internal/dispatch/api/ runs but control 7's pair name every test EXPECTED_SKIPS lists for
+# the package, which the counter holds a run of that package to, and one test that passes, since a
+# package whose tests all skip shows no run; that pair names the passing test alone.
 #
 # Each such GOFLAGS replaces the environment's, so it starts with GOFLAGS_EXEC, the environment's
 # -exec= entry or nothing: envoy-go's jobs set GOFLAGS to an -exec= of the wrapper that records
@@ -537,7 +541,7 @@ count table-bare bash "$COUNTER" --count-table
 judge "$([ "$(code table-bare)" = 1 ] && said table-bare 'needs a PACKAGE' && echo 0 || echo 1)" \
   "control 6: --count-table with no package is refused" "$(seen table-bare)"
 
-echo "database-skips.test.sh: control 7, -run= and -skip= beside --report" >&2
+echo "database-skips.test.sh: control 7, -run= and -skip=" >&2
 # Beside --report, the pattern is the selection of the run that wrote the report, a Bazel target's
 # -test.run or -test.skip, so no line is held to the package's test list and nothing is compiled.
 # Each report holds the anchor, which passes, and the one expected skip it keeps,
@@ -581,11 +585,27 @@ count target-unicode bash "$COUNTER" --report "$WORK/target.json" \
 judge "$([ "$(code target-unicode)" = 0 ] && ! said target-unicode 'usage:' && grep -qxF 'database_skips=0' "$WORK/target-unicode.out" &&
   echo 0 || echo 1)" \
   "control 7: a -run= name holding a non-ASCII letter is taken, as a test group takes it" "$(seen target-unicode)"
-for flag in "-run=^($API_ANCHOR)\$" "-skip=^($API_ANCHOR)\$"; do
-  count own-run bash "$COUNTER" "$flag" ./internal/dispatch/api/
-  judge "$([ "$(code own-run)" = 1 ] && said own-run 'so they are refused without --report' && echo 0 || echo 1)" \
-    "control 7: ${flag%%=*}= is refused without --report, before any test runs" "$(seen own-run)"
-done
+# In a run of its own, -run= is go test's -run, as go_legs.py prints one for a leg that runs a test
+# group, and the counter holds only the lines of the tests it names. The same selection made
+# through GOFLAGS, which go test reads and the counter is not told, leaves every line of the
+# package held, so it is the counter's own -run= that releases them, not what go test ran.
+own_run="-run=^($API_ANCHOR)\$"
+count own-run env GOFLAGS="$GOFLAGS_EXEC" bash "$COUNTER" \
+  --var DISPATCH_TEST_DATABASE_URL --var BROKER_TEST_DATABASE_URL "$own_run" ./internal/dispatch/api/
+judge "$([ "$(code own-run)" = 0 ] && grep -qxF 'database_skips=0' "$WORK/own-run.out" &&
+  grep -qxF 'go_test_exit=0' "$WORK/own-run.out" && ! said own-run 'EXPECTED_SKIPS names' && echo 0 || echo 1)" \
+  "control 7: in a run of its own, -run= is go test's -run and holds no line whose test it does not name, and the run passes" \
+  "$(seen own-run)" "$(tr '\n' '|' <"$WORK/own-run.err")"
+count own-goflags env GOFLAGS="$GOFLAGS_EXEC $own_run" bash "$COUNTER" \
+  --var DISPATCH_TEST_DATABASE_URL --var BROKER_TEST_DATABASE_URL ./internal/dispatch/api/
+judge "$([ "$(code own-goflags)" = 1 ] && grep -qxF 'database_skips=UNKNOWN' "$WORK/own-goflags.out" &&
+  grep -qxF 'go_test_exit=0' "$WORK/own-goflags.out" && said own-goflags 'EXPECTED_SKIPS names ' &&
+  said own-goflags "$API TestSearchLatencyOnCorpus" && echo 0 || echo 1)" \
+  "control 7: the same selection made through GOFLAGS, which the counter is not told, holds the package's lines and reads UNKNOWN naming one" \
+  "$(seen own-goflags)" "$(tr '\n' '|' <"$WORK/own-goflags.err")"
+count own-skip bash "$COUNTER" "-skip=^($API_ANCHOR)\$" ./internal/dispatch/api/
+judge "$([ "$(code own-skip)" = 1 ] && said own-skip 'so it is refused without --report' && echo 0 || echo 1)" \
+  "control 7: -skip= is refused without --report, before any test runs" "$(seen own-skip)"
 # database-skips-targets.py, as envoy-go-race-api's skips job runs it over the legs' logs: each
 # target's report read with that target's own -test.run or -test.skip, which a stand-in Bazel
 # answers from the args below, in both shapes a target writes them (two words, and flag=value).

@@ -8,7 +8,7 @@ A value's own arithmetic stays beside the value.
 
 Each of the eight static native legs runs the packages `.github/go-legs.yaml` gives it, or, in legs 5 to 7, one group of `internal/dispatch/pmdoc`'s tests.
 `.github/scripts/go_legs.py` checks the current package listing and gives an unlisted package to leg 8 with a warning.
-The native command pipes those packages to `packages/envoy/scripts/database-skips.sh --timeout 20m --skip ... --count-table`.
+The native command pipes those packages, or a group's anchored `-run=^(<name>|...)$` and its package, to `packages/envoy/scripts/database-skips.sh --timeout 20m --skip ... --count-table`, which hands that `-run=` to go test.
 The skip counter runs `go test -json -count=1`, keeps its events, and holds the database broker suites
 (`./internal/cipher/...`, `./cmd/cipherd/`, and `./internal/holdrecord/`) to run with `BROKER_TEST_DATABASE_URL` set and to skip nothing,
 except the airlock's model comparisons named in `EXPECTED_SKIPS`.
