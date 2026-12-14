@@ -2866,6 +2866,7 @@ describe.skipIf(withoutPython || withoutLibpq)("a batch given its Postgres and N
         "nats_endpoint",
         "owner_only",
         "services_up",
+        "batch_pg_url",
         "own_dispatch"
       ),
       'until_true() { shift 2; "$@"; }',
@@ -2934,6 +2935,99 @@ describe.skipIf(withoutPython || withoutLibpq)("a batch given its Postgres and N
       SKILL_SCENARIOS_POSTGRES_URL: url,
     });
     expect(half).toEqual({ code: 0, stdout: "none\n", stderr: "" });
+  });
+});
+
+// A batch given no SKILL_SCENARIOS_POSTGRES_URL starts its own Postgres container (services_up,
+// `$tag-pg`), and each run makes its database there (own_dispatch).
+describe("a batch's own Postgres container", () => {
+  // Catches: a run's database made somewhere other than the batch's container, or its Dispatch
+  // started on another socket or database than the run's own there; a run whose label entry gets
+  // no login to the container, or one to another database than `postgres` (pg_url, which
+  // label_texts gives it as LEGION_TEST_PG_DSN, the login batch_pg_url sets for an owner-cases
+  // session); a dispatch.json that names something other than the container's id; and a run that
+  // goes on with no container. The control: in batch_pg_url, the container's `postgres` database
+  // written as `postgres_x`, which this row fails while the given-server row above still passes.
+  test("own_dispatch makes the run's database in the container, starts its Dispatch on the container's socket, and logs in to the container's postgres database", () => {
+    const id = "4be1c0ffee5e7a1d";
+    const socket = "/tmp/rig-pg.planted";
+    const script = [
+      "set -euo pipefail",
+      defs("fail", "note", "batch_pg_url", "own_dispatch"),
+      'start_dispatch() { echo "start_dispatch $1 | $2" >>"$calls"; dispatch_port=1; }',
+      "root=$1 here=$1/packages/pi-legion/scripts/skill-scenarios calls=$2/calls tag=t",
+      "services_postgres=$2/services/postgres-url R=$2/runs/0123456789abcdef pg_url=''",
+      'mkdir -p "$R"',
+      "own_dispatch project /label/checkout",
+      'echo "pg_url $pg_url" >>"$calls"',
+      'jq -c . "$R/dispatch.json" >>"$calls"',
+    ].join("\n");
+    /** The script in a work directory of its own, with a docker stand-in that answers `inspect` of
+     * the container as docker renders the template asked for, the container's id for `{{.Id}}` and
+     * its socket's directory for the mount of /var/run/postgresql, or, with no CONTAINER, fails as
+     * docker does for a name it does not know; and every call it gets, in its directory's calls. */
+    const run = (name: string, container: boolean) => {
+      const dir = freshDir(name);
+      const bin = path.join(dir, "bin");
+      mkdirSync(bin);
+      const calls = path.join(dir, "calls");
+      writeFileSync(
+        path.join(bin, "docker"),
+        [
+          "#!/bin/sh",
+          `echo "docker $*" >>${JSON.stringify(calls)}`,
+          'case "$1" in inspect) ;; *) exit 0 ;; esac',
+          container ? "" : "exit 1",
+          "out=''",
+          `case "$*" in *'{{.Id}}'*) out=${id} ;; esac`,
+          `case "$*" in *'.Mounts'*) out="\${out:+$out }${socket}" ;; esac`,
+          'echo "$out"',
+          "",
+        ].join("\n"),
+        { mode: 0o755 }
+      );
+      writeFileSync(
+        path.join(bin, "bun"),
+        `#!/bin/sh\necho "bun $*" >>${JSON.stringify(calls)}\n`,
+        {
+          mode: 0o755,
+        }
+      );
+      const result = bash(script, [root, dir], { PATH: `${bin}:${callerPath}` });
+      const seen = existsSync(calls) ? readFileSync(calls, "utf8").trimEnd().split("\n") : [];
+      return { result, seen };
+    };
+    const database = "run_0123456789abcdef";
+    const { result, seen } = run("own-container", true);
+    expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
+    const execs = seen.filter((line) => line.startsWith("docker exec "));
+    expect(execs).toHaveLength(2);
+    expect(execs[0]).toBe(
+      `docker exec t-pg psql -U postgres -v ON_ERROR_STOP=1 -qc CREATE DATABASE ${database}`
+    );
+    expect(execs[1]).toStartWith(
+      `docker exec t-pg psql -U postgres -d ${database} -v ON_ERROR_STOP=1 -qc SELECT setval(pg_get_serial_sequence('events', 'id'), `
+    );
+    expect(seen.filter((line) => line.startsWith("start_dispatch "))).toEqual([
+      `start_dispatch postgres:///${database}?host=${socket}&user=postgres&sslmode=disable | /label/checkout`,
+    ]);
+    expect(seen.filter((line) => line.startsWith("pg_url "))).toEqual([
+      `pg_url postgres:///postgres?host=${socket}&user=postgres&sslmode=disable`,
+    ]);
+    expect(seen).toContain(
+      JSON.stringify({ postgres: id, database, port: 1, url: "http://127.0.0.1:1" })
+    );
+
+    const none = run("own-container-none", false);
+    expect(none.result.code).toBe(1);
+    expect(none.result.stderr).toContain(
+      "skill-scenarios: no Postgres container t-pg with its socket"
+    );
+    expect(
+      none.seen.filter(
+        (line) => line.startsWith("docker exec ") || line.startsWith("start_dispatch ")
+      )
+    ).toEqual([]);
   });
 });
 

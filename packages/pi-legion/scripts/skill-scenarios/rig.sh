@@ -1781,10 +1781,10 @@ cmd_live_read() {
 }
 
 services_env=$work/services/env
-# The Postgres SKILL_SCENARIOS_POSTGRES_URL names, written by services_up and read by own_dispatch,
-# which runs in a process of its own (`rig.sh run`): a run takes the Postgres its batch brought up,
-# never one its own environment names. The file is 0600, since the URL can carry a password, and
-# its absence is how a run knows its batch started a container instead.
+# The Postgres SKILL_SCENARIOS_POSTGRES_URL names, written by services_up and read by batch_pg_url,
+# which a run calls in a process of its own (`rig.sh run`): a run takes the Postgres its batch
+# brought up, never one its own environment names. The file is 0600, since the URL can carry a
+# password, and its absence is how a run knows its batch started a container instead.
 services_postgres=$work/services/postgres-url
 
 # start_listener serves the Envoy listener on a port the kernel chose, held from that choice until
@@ -2175,39 +2175,36 @@ services_down() {
 # with `seed.ts SEED` (project or brainstorm). It makes a database named after the run's directory
 # in the batch's Postgres and starts Dispatch on it from CHECKOUT's run-server.sh (start_dispatch),
 # which stop_run stops. It records the Postgres, the database and the server in $R/dispatch.json,
-# which score.ts reads, and sets dispatch_port, and pg_url, a login to the batch's Postgres, which
-# label_texts gives the label's entry: the given server's URL, or the container's socket as the
-# postgres database. The batch's Postgres is the server $services_postgres names, and the batch's
-# own container when that file is absent. On a given server, services_up checks the URL with
-# run_database_url_env, which takes the variable's name; here own_dispatch calls run_database_url
-# (scripts/e2e/lib/loopback-dsn.sh) on the URL read from that file, with the run's database as its
-# dbname. Dispatch's pgx driver reads the resulting keyword/value connection string.
+# which score.ts reads, and sets dispatch_port, and pg_url, a login to the batch's Postgres
+# (batch_pg_url), which label_texts gives the label's entry. On a given server, services_up checks
+# the URL with run_database_url_env, which takes the variable's name; here own_dispatch calls
+# run_database_url (scripts/e2e/lib/loopback-dsn.sh) on that URL, with the run's database as its
+# dbname. Dispatch's pgx driver reads the resulting keyword/value connection string. In the batch's
+# own container, the run's database is reached through pg_url's socket and login.
 own_dispatch() {
-  local seed=$1 database=run_${R##*/} postgres socket url event_start event_sql
+  local seed=$1 database=run_${R##*/} postgres url event_start event_sql
   database=${database//-/_}
   # Postgres folds an unquoted name to lower case, and a URL's name is read as written.
   database=${database,,}
   # Postgres cuts a longer name to 63 bytes, and two runs whose names agree that far would share it.
   [ "${#database}" -le 63 ] || fail "the run's database name $database is longer than Postgres's 63 bytes"
+  batch_pg_url
   if [ -f "$services_postgres" ]; then
-    postgres=$(<"$services_postgres")
+    postgres=$pg_url
     run_database_url url SKILL_SCENARIOS_POSTGRES_URL "$postgres" "$database" "this run creates a database there" || fail "$url"
     # A given server must let its login make a database. Nothing here checks that: the refusal a
     # server without the right gives is Postgres's own, in the run's fixture.log.
     pg_sql "$postgres" "CREATE DATABASE $database" >>"$R/fixture.log" 2>&1 ||
       fail "CREATE DATABASE $database on $(safe_url "$postgres") failed; see $R/fixture.log"
-    pg_url=$postgres
     postgres=$(safe_url "$postgres")
   else
-    # The container's id, and the directory of its socket that services_up mounted; an inspect that
-    # answers nothing leaves both empty for the refusal below.
-    read -r postgres socket < <(docker inspect -f \
-      '{{.Id}} {{range .Mounts}}{{if eq .Destination "/var/run/postgresql"}}{{.Source}}{{end}}{{end}}' "$tag-pg") || true
-    [ -n "$postgres" ] && [ -n "$socket" ] || fail "no Postgres container $tag-pg with its socket for the run's Dispatch"
+    # The container's id, which dispatch.json names; an inspect that answers nothing leaves it
+    # empty for the refusal below.
+    postgres=$(docker inspect -f '{{.Id}}' "$tag-pg") || true
+    [ -n "$postgres" ] || fail "no Postgres container $tag-pg for the run's Dispatch"
     docker exec "$tag-pg" psql -U postgres -v ON_ERROR_STOP=1 -qc "CREATE DATABASE $database" >>"$R/fixture.log" 2>&1 ||
       fail "CREATE DATABASE $database failed; see $R/fixture.log"
-    pg_url="postgres:///postgres?host=$socket&user=postgres&sslmode=disable"
-    url="postgres:///$database?host=$socket&user=postgres&sslmode=disable"
+    url="postgres:///$database?${pg_url#*\?}"
   fi
   start_dispatch "$url" "${2:-}" "${@:3}"
   # The batch's NATS stream keeps each message ID for its duplicate window. Dispatch uses the
@@ -2237,10 +2234,10 @@ own_dispatch() {
 }
 
 # batch_pg_url sets pg_url, a login to the batch's Postgres, which label_texts gives the label's
-# entry, for a run with no Dispatch of its own (an owner-cases session), whose process own_dispatch
-# never sets it in: the server $services_postgres names, else the batch's own container's socket as
-# the postgres database, the login own_dispatch sets. Without it the label's world entry gets an
-# empty LEGION_TEST_PG_DSN, TestRigWorld skips, and label-texts.sh exits 1.
+# entry: the server $services_postgres names, else the batch's own container's socket as the
+# postgres database. own_dispatch calls it for a run with a Dispatch of its own; a run with none (an
+# owner-cases session) calls it itself. Without it the label's world entry gets an empty
+# LEGION_TEST_PG_DSN, TestRigWorld skips, and label-texts.sh exits 1.
 batch_pg_url() {
   local socket
   if [ -f "$services_postgres" ]; then
@@ -2248,7 +2245,7 @@ batch_pg_url() {
     return
   fi
   socket=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/run/postgresql"}}{{.Source}}{{end}}{{end}}' "$tag-pg") || true
-  [ -n "$socket" ] || fail "no Postgres container $tag-pg with its socket for the label's world entry"
+  [ -n "$socket" ] || fail "no Postgres container $tag-pg with its socket for the batch's runs"
   pg_url="postgres:///postgres?host=$socket&user=postgres&sslmode=disable"
 }
 
