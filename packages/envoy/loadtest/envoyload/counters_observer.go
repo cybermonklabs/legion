@@ -1500,7 +1500,7 @@ func (o *countersObserver) Finalizers() []Finalizer {
 			return a.admitNeverRelayed(ctx, fin)
 		})},
 		{Name: shutdownRelayEndFinalizerName, Observer: countersObserverName, Run: o.finalizer(func(ctx context.Context, a *countersAttempt, fin *FinalizationInput) (FinalizerResult, error) {
-			return ShutdownRelayEndFinalizer(func(ctx context.Context) (ReceiptsInput, time.Time, error) { return a.shutdownEvidence(ctx, fin) }).Run(ctx, fin)
+			return ShutdownRelayEndFinalizer(a.shutdownEvidence).Run(ctx, fin)
 		})},
 		{Name: comparisonFinalizerName, Observer: countersObserverName, Run: o.finalizer(func(ctx context.Context, a *countersAttempt, fin *FinalizationInput) (FinalizerResult, error) {
 			return a.writeComparison(ctx, fin)
@@ -1531,13 +1531,13 @@ func (o *countersObserver) finalizer(fn func(context.Context, *countersAttempt, 
 }
 
 // The shutdown cut includes acknowledgements after the earlier settled workload cut.
-func (a *countersAttempt) shutdownEvidence(ctx context.Context, fin *FinalizationInput) (ReceiptsInput, time.Time, error) {
+func (a *countersAttempt) shutdownEvidence(ctx context.Context, fin *FinalizationInput) (ReceiptsInput, time.Time, []listenerOutput, error) {
 	if fin.WorkloadCutAt.IsZero() {
-		return ReceiptsInput{}, time.Time{}, errors.New("counters: the record holds no workload cut to divide the shutdown relay ends from the others")
+		return ReceiptsInput{}, time.Time{}, nil, errors.New("counters: the record holds no workload cut to divide the shutdown relay ends from the others")
 	}
 	ev, _ := a.evidence(ctx, fin)
 	in, _, _ := a.receiptsInput(ev)
-	return in, fin.WorkloadCutAt, nil
+	return in, fin.WorkloadCutAt, ev.outputs, nil
 }
 
 // countersAttempt is one attempt's observer state.
@@ -1559,6 +1559,11 @@ type countersAttempt struct {
 	scrapeMu      sync.Mutex
 	serverLogsMu  sync.Mutex
 	serverLogRefs map[string]ObjectRef
+	// finalMu guards final, the listeners' output and its relay log records as the finalization
+	// read them once for every finalizer of the attempt: each child's output is final once the
+	// finalization collected it.
+	finalMu sync.Mutex
+	final   *finalOutputs
 
 	mu sync.Mutex
 	// view is the driver's view the attempt reads the run through, from the moment the servers
@@ -2716,12 +2721,9 @@ func (a *countersAttempt) evidence(ctx context.Context, fin *FinalizationInput) 
 	}
 	if fin != nil {
 		ev.Cut = fin.WorkloadCutAt
-		var problems []string
-		ev.outputs, problems = listenerOutputs(ctx, fin)
-		ev.outputsWhole = len(problems) == 0
-		missing = append(missing, problems...)
-		ev.Relay, problems = relayRecords(ev.outputs)
-		missing = append(missing, problems...)
+		final := a.finalOutputsOf(ctx, fin)
+		ev.outputs, ev.outputsWhole, ev.Relay = final.outputs, final.outputsWhole, final.relay
+		missing = append(missing, final.problems...)
 	}
 	records, problems := a.recordOf(view, fin, ev.Relay)
 	ev.Records = records
@@ -2862,6 +2864,34 @@ func relayRecords(outputs []listenerOutput) ([]LocatedRecord, []string) {
 		located = append(located, records...)
 	}
 	return located, problems
+}
+
+// finalOutputs is a finalization's read of the listeners' output (listenerOutputs) and of their
+// relay log records (relayRecords), with the problems of both in that order.
+type finalOutputs struct {
+	fin          *FinalizationInput
+	outputs      []listenerOutput
+	outputsWhole bool
+	relay        []LocatedRecord
+	problems     []string
+}
+
+// finalOutputsOf is fin's read of the listeners' output, made by the finalization's first
+// finalizer that asks and kept for each later one's.
+func (a *countersAttempt) finalOutputsOf(ctx context.Context, fin *FinalizationInput) *finalOutputs {
+	a.finalMu.Lock()
+	defer a.finalMu.Unlock()
+	if a.final != nil && a.final.fin == fin {
+		return a.final
+	}
+	f := &finalOutputs{fin: fin}
+	var relayProblems []string
+	f.outputs, f.problems = listenerOutputs(ctx, fin)
+	f.outputsWhole = len(f.problems) == 0
+	f.relay, relayProblems = relayRecords(f.outputs)
+	f.problems = append(f.problems, relayProblems...)
+	a.final = f
+	return f
 }
 
 // receiptsInput is the receipt comparison's input from ev, the taps and the driver's records, each

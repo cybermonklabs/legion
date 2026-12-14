@@ -1192,7 +1192,13 @@ func TestOpenReceiptsLieBetweenTheirSets(t *testing.T) {
 			}
 			store := newMemoryStore()
 			rec := startedRecorder(t, store, fmt.Sprintf("shutdown-%d", row.count), "pod-1", time.Now().UTC(), ExecutorLoad)
-			rec.Finalizers = []Finalizer{ShutdownRelayEndFinalizer(func(context.Context) (ReceiptsInput, time.Time, error) { return w.in, cut, nil })}
+			rec.Finalizers = []Finalizer{ShutdownRelayEndFinalizer(func(ctx context.Context, fin *FinalizationInput) (ReceiptsInput, time.Time, []listenerOutput, error) {
+				outputs, problems := listenerOutputs(ctx, fin)
+				if len(problems) > 0 {
+					t.Errorf("the listener stand-in's output: %v", problems)
+				}
+				return w.in, cut, outputs, nil
+			})}
 			script := fmt.Sprintf("trap 'printf \"%%s\\n\" %q; exit 0' TERM\nprintf 'ready\\n'\nwhile :; do sleep 0.05; done", string(line))
 			spool, err := rec.StartChild(context.Background(), programListener, "m0a", exec.Command("/bin/sh", "-c", script))
 			if err != nil {

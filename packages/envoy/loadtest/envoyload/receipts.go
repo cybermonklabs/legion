@@ -1520,19 +1520,15 @@ const shutdownRelayEndFinalizerName = "counters.shutdown_relay_end"
 
 // ShutdownRelayEndFinalizer is the counters observer's finalizer of the relay ends the listeners
 // write as the run's end stops them (COUNTERS.md, "Open receipts" and "The never-relayed
-// population", the order of the finalization): once every listener's output is final, it reads
-// each listener's whole output from the attempt's store, and compares each relay end written after
-// the workload cut at its own time, by the receipts evidence evidence gives as the still running
-// taps and transcripts hold it, with the workload cut. It fails where an end's count lies outside
-// its bounds, which fails the final result; it is incomplete where an output does not read or the
-// taps are incomplete; and it passes otherwise.
-func ShutdownRelayEndFinalizer(evidence func(context.Context) (ReceiptsInput, time.Time, error)) Finalizer {
+// population", the order of the finalization): once every listener's output is final, it takes
+// each listener's whole output as evidence read it from the attempt's store, and compares each
+// relay end written after the workload cut at its own time, by the receipts evidence evidence
+// gives as the still running taps and transcripts hold it, with the workload cut. It fails where
+// an end's count lies outside its bounds, which fails the final result; it is incomplete where an
+// output does not read or the taps are incomplete; and it passes otherwise.
+func ShutdownRelayEndFinalizer(evidence func(context.Context, *FinalizationInput) (ReceiptsInput, time.Time, []listenerOutput, error)) Finalizer {
 	return Finalizer{Name: shutdownRelayEndFinalizerName, Observer: "counters", Run: func(ctx context.Context, fin *FinalizationInput) (FinalizerResult, error) {
-		store, ok := fin.Store.(ObjectReader)
-		if !ok {
-			return FinalizerResult{}, errors.New("the attempt's store cannot be read back, so no listener's output can be read")
-		}
-		in, cut, err := evidence(ctx)
+		in, cut, outputs, err := evidence(ctx, fin)
 		if err != nil {
 			return FinalizerResult{}, err
 		}
@@ -1546,11 +1542,11 @@ func ShutdownRelayEndFinalizer(evidence func(context.Context) (ReceiptsInput, ti
 			}
 			var whole []byte
 			for _, s := range o.Streams {
-				data, err := ReconstructStream(ctx, store, s)
-				if err != nil {
-					return FinalizerResult{Verdict: VerdictIncomplete, Record: map[string]any{"error": fmt.Sprintf("the %s of %s: %v", s.Stream, o.InstanceID, err)}}, nil
+				i := slices.IndexFunc(outputs, func(read listenerOutput) bool { return read.Instance == o.InstanceID && read.Stream == s.Stream })
+				if i < 0 {
+					return FinalizerResult{Verdict: VerdictIncomplete, Record: map[string]any{"error": fmt.Sprintf("the %s of %s did not read from the attempt's store", s.Stream, o.InstanceID)}}, nil
 				}
-				whole = append(whole, data...)
+				whole = append(whole, outputs[i].Data...)
 			}
 			log, err := ParseListenerLog(whole)
 			if err != nil {
