@@ -12,8 +12,7 @@ const (
 )
 
 // StaleEntryInstruction is what a HANDOFF_STALE_ENTRY refusal tells the worker after the clause that
-// names the entries: the one text intake.StaleEntryInstruction and the plugins' STALE_ENTRY_INSTRUCTION
-// hold.
+// names the entries: the one text the plugins' STALE_ENTRY_INSTRUCTION holds.
 const StaleEntryInstruction = "End this turn without completing. The daemon has queued the task of the entry the phase is on to this claim, and it comes as your next prompt. That task is work of its own: do what it asks at the head it names and complete it with a report of its own, never this completion's report, commit or verdict"
 
 func retryChangedWords(issue string) string {
