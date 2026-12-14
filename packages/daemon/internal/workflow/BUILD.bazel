@@ -380,6 +380,7 @@ go_test(
         "retro_lingering_tree_test.go",
         "retro_task_test.go",
         "return_counts_test.go",
+        "review_forward_merge_test.go",
         "review_partial_read_test.go",
         "review_range_deployment_test.go",
         "review_range_plan_test.go",
