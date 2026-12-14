@@ -411,7 +411,7 @@ func r4NativeGitHubLiveError(t *testing.T, s *identifierRoleStack) string {
 		t.Fatalf("%s open delivery live socket: status=%d error=%v", s.Role, status, err)
 	}
 	defer conn.Close()
-	const subscription = "r4-delivery"
+	const subscription, verdict = "r4-delivery", "r4-delivery-verdict"
 	identifierLiveSubscribe(t, s, conn, subscription, map[string]any{
 		"kind": "timeline", "window": map[string]int{"preset": 7}, "query": "",
 	})
@@ -431,15 +431,25 @@ func r4NativeGitHubLiveError(t *testing.T, s *identifierRoleStack) string {
 		if err := json.Unmarshal(raw, &frame); err != nil {
 			t.Fatalf("%s decode a delivery live frame: %v", s.Role, err)
 		}
-		// No comparison holds the snapshot, so its clock values and revisions are checked here.
-		if frame.Type == "snapshot" && frame.Sub == subscription {
-			live := identifierLiveSnapshotOf(t, s, conn, subscription, raw)
+		// No comparison holds the snapshots, so their clock values and revisions are checked here.
+		if frame.Type == "snapshot" && (frame.Sub == subscription || frame.Sub == verdict) {
+			live := identifierLiveSnapshotOf(t, s, conn, frame.Sub, raw)
+			label := s.Role + " live " + live.View.Kind + " snapshot"
 			clocks, err := live.clocks()
 			if err != nil {
-				t.Errorf("%s live timeline snapshot: %v", s.Role, err)
+				t.Errorf("%s: %v", label, err)
 			}
-			identifierRequireWitnessed(t, s.Role+" live timeline snapshot", raw, clocks)
-			identifierRequireLiveRevisions(t, s.Role+" live timeline snapshot", live)
+			identifierRequireWitnessed(t, label, raw, clocks)
+			identifierRequireLiveRevisions(t, label, live)
+			// The hub sets its first verdict silently, from the recompute that answered the first
+			// snapshot, and later sends one only when it changes or right after another sub's first
+			// answer (api/delivery_live_hub_worker.go recompute and answerLocked). The process's one
+			// pass has ended, so nothing changes it: a second view is subscribed for the verdict.
+			if frame.Sub == subscription {
+				identifierLiveSubscribe(t, s, conn, verdict, map[string]any{
+					"kind": "measures", "window": map[string]int{"preset": 7}, "query": "",
+				})
+			}
 		}
 		if frame.Type == "freshness" && frame.Freshness.LastError != nil && *frame.Freshness.LastError != "" {
 			return *frame.Freshness.LastError

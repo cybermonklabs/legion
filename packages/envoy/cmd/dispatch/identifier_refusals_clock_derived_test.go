@@ -558,6 +558,51 @@ const (
 	identifierBackfillWindowsPerPass = 24
 )
 
+// identifierPassScopes is how one program names its pass's steps: the repository the merged
+// search names (delivery/github_prs.go searchScopeLabel of the one installation's repositories),
+// how a diagnostic names a workflow path (delivery/github_runs.go shownWorkflowPath), and whether
+// the case observes the runs backfills, whose rows are then read before and after the pass. A
+// case that observes them starts no process on the database after the pass's.
+type identifierPassScopes struct {
+	SearchRepo string
+	Shown      func(workflowPath string) string
+	Backfills  bool
+}
+
+// identifierPassSteps is the windowed steps of a reconcile pass over the stored delivery settings
+// (delivery/reconcile.go runOnce): the merged search, each workflow's runs listing and, where the
+// case observes them, the runs backfills. A workflow's listing and its backfills write one scope
+// (delivery/github_runs.go listWorkflowRuns), and reconcileWorkflow and backfillWindow wrap the walk's
+// failure alike, as "list <kind> workflow runs: %w" (reconcile.go, reconcile_backfill.go), so a
+// window printed behind that scope is any of those steps' (identifierPassSamples).
+func identifierPassSteps(deployRepo, deployPath, prPath string, authors, excluded []string, scopes identifierPassScopes) []identifierReconcileStep {
+	runs := func(step, path string, backfill bool) identifierReconcileStep {
+		out := identifierReconcileStep{Scope: scopes.Shown(path) + " workflow runs for " + deployRepo, Step: step,
+			ProgressScope: deployRepo + " " + path, WorkflowPath: path}
+		if backfill {
+			out.Backfill = &identifierBackfillRows{}
+		}
+		return out
+	}
+	// The stand-in's App has one installation, 1, covering the deploy repository alone, which the
+	// merged search names by its repositories.
+	steps := []identifierReconcileStep{{
+		Scope: "search merged PRs for " + scopes.SearchRepo, Step: "merged_pull_requests/installation/1",
+		ProgressScope: fmt.Sprintf("authors=%s excluded=%s deploy=%s", strings.Join(authors, ","), strings.Join(excluded, ","), deployRepo),
+	}, runs("runs/deploy", deployPath, false)}
+	if prPath != deployPath {
+		steps = append(steps, runs("runs/pr_checks", prPath, false))
+	}
+	if scopes.Backfills {
+		steps = append(steps, runs("backfill/runs/deploy", deployPath, true))
+		if prPath != deployPath {
+			steps = append(steps, runs("backfill/runs/pr_checks", prPath, true))
+		}
+		steps = append(steps, runs("backfill/created_at/deploy", deployPath, true))
+	}
+	return steps
+}
+
 // identifierReconcilePass is one reconcile pass's witness: the harness readings that bound the
 // sample (*Reconcile).runOnce takes before its first GitHub call, the steps the pass read progress
 // for, and the process the alignment record aligns. Gap says why no witness exists.
@@ -945,8 +990,8 @@ type identifierPassPrints struct {
 }
 
 // identifierPassSamples is every sample of pass that explains each window text prints: a window
-// fragment by the steps whose scope ends the text before it, the longest such scope where several
-// do (a runs backfill's scope holds its regular step's), and a created window by the steps that
+// fragment by every step that writes the longest scope ending the text before it (a workflow's
+// listing and its backfills write one, identifierPassSteps), and a created window by the steps that
 // read its workflow. One sample must give every bound.
 func identifierPassSamples(text string, pass *identifierReconcilePass) (identifierPassPrints, identifierSampleSet, error) {
 	fragments := identifierWindowFragments(text)
@@ -1768,18 +1813,23 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 		return &identifierBackfillRows{After: &identifierBackfillRow{Through: began.Add(-28 * 24 * time.Hour).Truncate(time.Second), BeganAt: began}}
 	}
 	runsPass := func(pid int, sample time.Time, rows *identifierBackfillRows) *identifierReconcilePass {
-		return pass(pid, sample.Add(-100*time.Millisecond), firstPass(sample), []identifierReconcileStep{
-			{Scope: runsScope, Step: "runs/deploy", WorkflowPath: runsPath},
-			{Scope: "list deploy workflow runs: " + runsScope, Step: "backfill/runs/deploy", WorkflowPath: runsPath, Backfill: rows},
-		})
+		steps := identifierPassSteps("acme/r4widgets", runsPath, runsPath, nil, nil,
+			identifierPassScopes{SearchRepo: "acme/r4widgets", Shown: func(path string) string { return path }, Backfills: true})
+		for index := range steps {
+			if steps[index].Backfill != nil {
+				steps[index].Backfill = rows
+			}
+		}
+		return pass(pid, sample.Add(-100*time.Millisecond), firstPass(sample), steps)
 	}
 	target := func(since, until time.Time, page int) string {
 		return "/repos/acme/r4widgets/actions/workflows/" + url.PathEscape(runsPath) + "/runs?created=" +
 			url.QueryEscape(bound(since)+".."+bound(until)) + "&per_page=100&page=" + strconv.Itoa(page)
 	}
-	// diagnostic is the failing page's step error, which names its request's URL beside its window.
+	// diagnostic is the failing page's step error as runOnce records it: reconcileWorkflow's wrap of
+	// the walk's failure, which names its request's URL beside its window.
 	diagnostic := func(sample, requested time.Time) string {
-		return "reconcile deploy workflow runs: " + runsScope + " in [" + bound(sample.Add(-28*24*time.Hour)) + ", " + bound(sample) +
+		return "reconcile deploy workflow runs: list deploy workflow runs: " + runsScope + " in [" + bound(sample.Add(-28*24*time.Hour)) + ", " + bound(sample) +
 			"]: page 1 (after 1 attempts): GET http://github-stand-in" + target(requested.Add(-28*24*time.Hour), requested, 1) + ": status 404: x"
 	}
 	runsObservation := func(role string, sample time.Time, rows *identifierBackfillRows, change func(columns map[string]map[string]any)) r4Observation {
@@ -1862,6 +1912,9 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 		{"request-in-a-diagnostic-from-another-pass", []string{"no single sample of its pass"}, leftRows, func(columns map[string]map[string]any) {
 			columns["copy=last_error"]["text"] = diagnostic(leftSample, leftSample.Add(-3*time.Second))
 		}},
+		{"listing-failure-beside-backfills-off-by-one-second", []string{"no single sample of its pass"}, leftRows, func(columns map[string]map[string]any) {
+			columns["copy=last_error"]["text"] = diagnostic(leftSample.Add(time.Second), leftSample)
+		}},
 		{"target-differs-outside-its-window", []string{"differs outside its window fragments"}, leftRows, func(columns map[string]map[string]any) {
 			columns["call=1"]["target"] = target(leftSample.Add(-28*24*time.Hour), leftSample, 2)
 		}},
@@ -1902,7 +1955,7 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 	}
 	capText := func(sample time.Time, shift time.Duration) string {
 		floor := sample.Add(-28 * 24 * time.Hour)
-		return "reconcile deploy workflow runs: " + runsScope + ": 1001 results in the window [" + bound(floor.Add(lo+shift)) + ", " +
+		return "reconcile deploy workflow runs: list deploy workflow runs: " + runsScope + ": 1001 results in the window [" + bound(floor.Add(lo+shift)) + ", " +
 			bound(floor.Add(hi)) + "], which cannot be narrowed further"
 	}
 	t.Run("halved-window-binds", func(t *testing.T) {
@@ -1929,7 +1982,7 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 		for hi.Sub(lo) >= 2*time.Second {
 			hi = lo.Add(hi.Sub(lo) / 2)
 		}
-		return "reconcile deploy workflow runs: " + runsScope + ": 1001 results in the window [" + bound(lo.Add(shift)) + ", " +
+		return "reconcile deploy workflow runs: list deploy workflow runs: " + runsScope + ": 1001 results in the window [" + bound(lo.Add(shift)) + ", " +
 			bound(hi) + "], which cannot be narrowed further"
 	}
 	for _, form := range []struct {
