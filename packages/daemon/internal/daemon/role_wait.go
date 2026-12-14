@@ -368,12 +368,12 @@ var claimKeyWaits = []claimKeyWait{
 	{errStepSuspensionResolves, func(m *supervise.Machine) bool { return m.Published().StepSuspends() }},
 	// A launch that waits for what its spec reads (supervise.ErrLaunchWaits), which the machine
 	// tries again at its probe interval, each try at the claim's next generation (supervise's
-	// relaunchAtProbe, writeTry). Until a try starts a process the claim stays launching with no
-	// process recorded; a try that waits again leaves it so, and the condition still holds.
-	{supervise.ErrLaunchWaits, func(m *supervise.Machine) bool {
-		c := m.Published()
-		return c.State == supervise.StateLaunching && c.Locator == nil
-	}},
+	// relaunchAtProbe, writeTry). It holds while the retry the machine armed is that spec-read
+	// retry (supervise.Claim.LaunchWaitsForReads), the fact the start's gate refuses on; a launch
+	// left paced or held for its failed launches does not hold the start. During a try in flight
+	// the published claim shows it false, so the recheck lets the row run, and its run's
+	// Machine.Claim waits for the try's answer.
+	{supervise.ErrLaunchWaits, func(m *supervise.Machine) bool { return m.Published().LaunchWaitsForReads }},
 }
 
 // claimWait is err, the answer of token's claim's machine to what an outbox row asked of it, as

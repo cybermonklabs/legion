@@ -503,6 +503,8 @@ func holdWorkerPool(t *testing.T) {
 
 // workersOf is what a failure that wanted a launched worker names: the workers each form meter
 // measured planned and launched, and the server's max_parallel_workers and max_worker_processes.
+// A failed read of those limits is named in the text rather than failing the test, which would
+// replace the failure the caller reports.
 func workersOf(t *testing.T, pool *pgxpool.Pool, meter *Meter) string {
 	t.Helper()
 	var forms []string
@@ -515,11 +517,12 @@ func workersOf(t *testing.T, pool *pgxpool.Pool, meter *Meter) string {
 			forms = append(forms, fmt.Sprintf("the %s plan planned %g workers and launched %g", measured.Form, planned, launched))
 		}
 	}
+	planned := strings.Join(forms, ", ")
 	var parallel, processes string
 	if err := pool.QueryRow(context.Background(), "select current_setting('max_parallel_workers'), current_setting('max_worker_processes')").Scan(&parallel, &processes); err != nil {
-		t.Fatalf("read the server's worker limits: %v", err)
+		return fmt.Sprintf("%s; the server's worker limits could not be read: %v", planned, err)
 	}
-	return fmt.Sprintf("%s; the server's max_parallel_workers is %s and its max_worker_processes %s", strings.Join(forms, ", "), parallel, processes)
+	return fmt.Sprintf("%s; the server's max_parallel_workers is %s and its max_worker_processes %s", planned, parallel, processes)
 }
 
 // A parallel index scan whose one worker runs the whole plan passes the search count with the

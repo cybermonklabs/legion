@@ -177,9 +177,7 @@ func (d *eventWaitRow) release() {
 // moved to it.
 func (d *eventWaitRow) dueAtItsEvent(event func()) {
 	d.t.Helper()
-	if d.logs != nil {
-		wantListedWaitLogged(d.t, d.logs.String(), d.id)
-	}
+	wantListedWaitLogged(d.t, d.logs.String(), d.id)
 	d.forget()
 	event()
 	d.release()
@@ -197,21 +195,19 @@ func (d *eventWaitRow) dueAtItsEvent(event func()) {
 	if after := d.state(); after.queued && after.attempts != got.attempts+1 {
 		d.t.Fatalf("the first drain after its event left row %d at %d attempts, want %d: it did not run at its event", d.id, after.attempts, got.attempts+1)
 	}
-	if d.logs != nil {
-		ends := loggedMessages(d.t, d.logs.String(), wantWaitEndedLine)
-		count := 0
-		for _, line := range ends {
-			if line["row"] == float64(d.id) {
-				count++
-			}
+	ends := loggedMessages(d.t, d.logs.String(), wantWaitEndedLine)
+	count := 0
+	for _, line := range ends {
+		if line["row"] == float64(d.id) {
+			count++
 		}
-		want := 0
-		if !d.state().queued {
-			want = 1
-		}
-		if count != want {
-			d.t.Errorf("row %d logged %d wait ends, want %d:\n%s", d.id, count, want, d.logs.String())
-		}
+	}
+	want := 0
+	if !d.state().queued {
+		want = 1
+	}
+	if count != want {
+		d.t.Errorf("row %d logged %d wait ends, want %d:\n%s", d.id, count, want, d.logs.String())
 	}
 }
 
@@ -1745,6 +1741,29 @@ func launchAnswers(t *testing.T, h *eventWaitHarness, machine *supervise.Machine
 	machine.Wait()
 }
 
+// launchHeldAnswers lets specs' read answer while the runtime refuses each launch of the claim
+// until its launch failures run out, then retries the failed claim, which holds its launch for
+// those failures (supervise's waitOutLaunchFailures): the claim stays launching with no process
+// and no spec-read wait, a launch the start's gate lets run. Each step changes the claim.
+func launchHeldAnswers(t *testing.T, h *eventWaitHarness, machine *supervise.Machine, specs *launchWaitsSpecs, token claim.Token) {
+	t.Helper()
+	refused := fake.SpawnResult{Err: errors.New("the runtime refused the launch")}
+	h.rt.ScriptResume(refused, refused)
+	h.rt.ScriptSpawn(refused, refused)
+	launchAnswers(t, h, machine, specs)
+	if got := machine.Claim(); got.State != supervise.StateFailed {
+		t.Fatalf("after the runtime refused its launches the claim is %s, want failed", got.State)
+	}
+	_ = machine.Handle(h.ctx, supervise.RequestRetry{Claim: token})
+	held := machine.Claim()
+	if held.State != supervise.StateLaunching || held.Locator != nil || held.LaunchWaitsForReads {
+		t.Fatalf("after its retry the claim is %+v, want a launch with no process and no spec-read wait", held)
+	}
+	if wake := machine.View().WakeWaiting; wake == nil || wake.Kind != supervise.WakeLaunchHeld {
+		t.Fatalf("the retried launch's wake is %+v, want it held for its failed launches", wake)
+	}
+}
+
 // E28: a start of a reviewer an idle release released resumes its claim (the start executor's rule
 // resume), and the resume's launch waits for what its spec reads (supervise.ErrLaunchWaits), as
 // E25's wake of such a reviewer does: nothing starts, and the machine tries the launch again at
@@ -1979,7 +1998,8 @@ func eventWaitDeliveryMarkedMergerStart(t *testing.T) {
 // release finds the row on no key. The retry's recheck of the refusal's condition (claimWaitEnded,
 // claimKeyWaits) makes the row due at once all the same, at step 0, rather than one step up its
 // backoff: the step suspension the turn's end lands (E26), the start of the step's agent (E27),
-// and the retry that launches a claim whose launch waited for its spec's reads (E28).
+// and the retry that launches a claim whose launch waited for its spec's reads (E28), or that
+// leaves that launch held for its failed launches, which no longer waits for the reads.
 func TestEventWaitClaimKeyEndedBeforeTheRetryCommitsIsDueAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1997,6 +2017,10 @@ func TestEventWaitClaimKeyEndedBeforeTheRetryCommitsIsDueAtOnce(t *testing.T) {
 		{name: "E28 the launch's retry starts the reviewer", rig: func(t *testing.T) (*eventWaitRow, string, func()) {
 			h, start, reviewer, machine, specs := startLaunchWaitsRig(t)
 			return start, record.WaitForClaim(reviewer), func() { launchAnswers(t, h, machine, specs) }
+		}},
+		{name: "E28 the launch's retry is held for its failed launches", rig: func(t *testing.T) (*eventWaitRow, string, func()) {
+			h, start, reviewer, machine, specs := startLaunchWaitsRig(t)
+			return start, record.WaitForClaim(reviewer), func() { launchHeldAnswers(t, h, machine, specs, reviewer) }
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2702,9 +2726,18 @@ func TestEventWaitDesignGateRunsTheMergerStartWhenItOpens(t *testing.T) {
 			got.key, got.queued, record.WaitForNews(reconcileRoot))
 	}
 
-	// The news wait runs only twice here, fewer than the three attempts its log check reads.
-	start.logs = nil
-	start.waitsOn(record.WaitForNews(reconcileRoot), 2)
+	start.waitsOn(record.WaitForNews(reconcileRoot), 3)
+	// dueAtItsEvent reads every line of the row's wait, the gate's and the news's, so the news
+	// wait's own attempts must be among them.
+	newsLines := 0
+	for _, line := range rowLines(t, logs.String(), start.id) {
+		if line["event"] == record.WaitForNews(reconcileRoot) {
+			newsLines++
+		}
+	}
+	if newsLines < 3 {
+		t.Fatalf("row %d logged %d attempts of its news wait, want at least three:\n%s", start.id, newsLines, logs.String())
+	}
 	start.dueAtItsEvent(func() {
 		clock.advance(reconcileAt.Sub(clock.Now()))
 		start.drain()
