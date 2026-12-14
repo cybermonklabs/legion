@@ -213,10 +213,10 @@ func (s *server) clearDeletedPostBody(
 // named by its key and carries every column the delete's receipts and answer state that a writer
 // holding no owner lock moves on a pending row. That writer is the attempt's own sender, under
 // the claim it holds: a message's renews its pin before another try (renewMessageDeliveryClaim:
-// session_id), and a comment's of a build before this one, which serves beside this one while a
-// release rolls, records before its send the resolution it sends with
-// (recordCommentDeliveryResolution: delivery, session_id, resolve_error), which this build records
-// holding the comment's owner.
+// session_id), and a comment's records before its send the resolution it sends with (delivery,
+// session_id, resolve_error) where it records it holding no owner lock, as the sender of the
+// release a rolling deploy replaces does; this server's records it holding the comment's owner
+// (recordCommentDeliveryResolution).
 //
 // table is the post's attempts table and owner the column naming the post in it. matches is the
 // SQL that is true of an attempt row d the read found as it stands now, over the arrays args

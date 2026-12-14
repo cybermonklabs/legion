@@ -222,11 +222,10 @@ func TestDeletedPostHistoryGivesTheMarkAndNoBody(t *testing.T) {
 }
 
 // The pending send the two delete-settle tests seed on a post of each kind, one that nothing has
-// resolved yet, and the pin that send's own sender writes on its row holding no owner lock: a
-// comment's sender of the build before this one the session its send resolved to
-// (recordCommentDeliveryResolution, which this build runs holding the comment's owner), a
-// message's the session its renewed try goes to (renewMessageDeliveryClaim). Each takes the
-// post's id.
+// resolved yet, and the pin that send's own sender writes on its row holding no owner lock: the
+// session a comment's send resolved to, written as a sender that records its resolution holding no
+// owner lock writes it (the release a rolling deploy replaces has one), and the session a
+// message's renewed try goes to (renewMessageDeliveryClaim). Each takes the post's id.
 const (
 	seedPendingCommentAttempt = `
 		insert into comment_deliveries (comment_id, target, attempt, delivery, state)
@@ -241,9 +240,9 @@ const (
 )
 
 // A delete settles each send of its post still pending from what its read found of it, and an
-// attempt's own sender can move a pending row holding no owner lock: a comment's of the build
-// before this one pins the session its send resolved to (recordCommentDeliveryResolution), a
-// message's the session its renewed try goes to (renewMessageDeliveryClaim). The settle therefore
+// attempt's own sender can move a pending row holding no owner lock: a comment's sender that
+// records its resolution holding no owner lock pins the session its send resolved to, a message's
+// the session its renewed try goes to (renewMessageDeliveryClaim). The settle therefore
 // holds each row it settles to that read (queueDeletedPostSettlement). A row that stands as the
 // read found it is settled, an unresolved comment attempt's null session and resolve error
 // included. One whose session moved after the read refuses the settle, as one the read never

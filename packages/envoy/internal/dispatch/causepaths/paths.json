@@ -163,6 +163,7 @@
         "graphcensus.writeCommentBatch",
         "graphcensus.writeObjectBatch",
         "outbox.mentionComment.settleAbandoned",
+        "outbox.recordCannotKeep",
         "outbox.recordKeptExpiry",
         "prclose.Closer.recordClose",
         "refs.IndexOwedItemBlocks",
@@ -548,6 +549,47 @@
       "kinds": [],
       "statements": ["\\bfrom\\s+suggestion_outcome_cursor\\s+for\\s+(?:no\\s+key\\s+)?update\\b"],
       "frames": ["api.judgeSuggestionPage"]
+    },
+    {
+      "id": "comment-attempt-row",
+      "title": "a comment's delivery attempt rows, which a mention sender that holds no owner holds (api.writeHoldingCommentOwners, commentAttemptRows)",
+      "role": "moved-wait",
+      "wait": "comment-attempt-row",
+      "kinds": [],
+      "statements": ["\\bfrom\\s+comment_deliveries\\s+d\\s+join\\s+unnest\\b[\\s\\S]*?\\bfor\\s+no\\s+key\\s+update\\s+of\\s+d\\b"],
+      "frames": [
+        "api.awaitMentionRoleHolder",
+        "api.claimQueuedMention",
+        "api.holdCommentDeliveryClaim",
+        "api.recordCommentDeliveryResolution",
+        "api.refreshMentionClaims",
+        "api.releaseMentionClaims"
+      ]
+    },
+    {
+      "id": "comment-watermark-row",
+      "title": "a comment list's watermark row, which a mention sender that holds no owner holds at its commit (api.writeHoldingCommentOwners, commentWatermarkRows)",
+      "role": "moved-wait",
+      "wait": "comment-watermark-row",
+      "kinds": [],
+      "statements": ["\\bfrom\\s+comment_watermarks\\s+where\\s+issue_key\\s*=\\s*any\\([\\s\\S]*?\\bfor\\s+update\\b"],
+      "frames": [
+        "api.awaitMentionRoleHolder",
+        "api.claimQueuedMention",
+        "api.holdCommentDeliveryClaim",
+        "api.recordCommentDeliveryResolution",
+        "api.refreshMentionClaims",
+        "api.releaseMentionClaims"
+      ]
+    },
+    {
+      "id": "publisher-hold-row",
+      "title": "the publisher hold's row, which a statement of duty's holds (outbox.waitForPublisherHoldRow)",
+      "role": "moved-wait",
+      "wait": "publisher-hold-row",
+      "kinds": [],
+      "statements": ["\\bfrom\\s+duty_holds\\s+where\\s+name\\s*=\\s*\\$1\\s+for\\s+share\\b"],
+      "frames": ["outbox.recordCannotKeep", "outbox.recordKeptExpiry"]
     },
     {
       "id": "counts-lock",

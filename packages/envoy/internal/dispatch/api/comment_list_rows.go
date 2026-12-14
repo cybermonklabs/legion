@@ -355,8 +355,8 @@ func (s *server) buildCommentList(ctx context.Context, owner owner, filter strin
 }
 
 // commentListUpdateBounds is what one transaction or statement of a kept list's update reads at
-// most (updateCommentList): the blocks of replies, the rows of comments marked past the kept
-// watermark with their mentions and attempts, and the marks themselves. A server holds zero
+// most (updateCommentList): replies or the blocks they name, the rows of comments marked past the
+// kept watermark with their mentions and attempts, and the marks themselves. A server holds zero
 // bounds, which mean replyBlockSlice, commentListFreshSlice and commentListMarksBound; only a
 // test sets others (server.commentListBounds), so a list of a few comments reads in several
 // slices.
@@ -373,9 +373,12 @@ const commentListFreshSlice = 25
 // commentListMarksBound is the most marks past a kept list's watermark its update reads; a list
 // with more is built whole (buildCommentList), which reads every comment once rather than each
 // changed one apart. The update's first statement reads the marks three times, a page each at
-// worst, so 150 come to about 450 pages; with that statement's catalog reads (about 65), a slice
-// of marked rows (about 500) and a slice of blocks (about 2,030), the snapshot's transaction reads
-// at most about 3,050 pages, 2.1 s at 0.687 ms a page.
+// worst, so 150 come to about 450 pages; with that statement's catalog reads (about 80) and a
+// slice of marked rows (about 500), the snapshot's transaction reads at most about 1,030 pages,
+// 0.71 s at 0.687 ms a page. A snapshot that also reads the blocks its replies name holds no more
+// marks than one slice of rows (about 75 pages) and the blocks of at most replyBlockSlice replies,
+// at most about 2,800 pages (731 for the replies' rows and 2,072 for 250 blocks, as one statement
+// of each read them cold), so it reads at most about 3,450 pages, 2.4 s.
 const commentListMarksBound = 150
 
 // commentListUpdateAttempts is how many times updateCommentList reads a kept list's changes before
@@ -383,7 +386,6 @@ const commentListMarksBound = 150
 // last slice reads them again.
 const commentListUpdateAttempts = 3
 
-// updateBounds is s's commentListUpdateBounds, each zero bound its default.
 func (s *server) updateBounds() commentListUpdateBounds {
 	return commentListUpdateBounds{
 		replies: cmp.Or(s.commentListBounds.replies, replyBlockSlice),
@@ -402,14 +404,16 @@ func (s *server) updateBounds() commentListUpdateBounds {
 // than an update reads, the list is built whole and kept at the stamp read.
 //
 // A read that size bounds is made in one snapshot, a repeatable-read transaction that reads the
-// stamp, the marks, the marked rows and the blocks. A larger read keeps that transaction to one
-// slice of each (commentListUpdateBounds) and reads the rest after it commits, a slice a
-// statement, each its own transaction, and then the stamp again: the same stamp says no write of
-// the list landed between the snapshot and that read - every write of a row the list reads raises
-// the watermark in its own transaction, and the watermark only rises - so every slice read the
-// rows the snapshot read, and the answer is the snapshot's. What else a block shows - the block's
-// own text, an ask's - no stamp covers, and every build reads it again whenever it reads. Another
-// stamp means a write overtook the read, which then starts again from kept
+// stamp, the marks, the marked rows and the blocks their replies name. A larger read keeps that
+// transaction to the stamp, the marks and one slice of marked rows, and reads the rest after it
+// commits, each statement its own transaction: the other marked rows a slice a statement, and the
+// blocks every reply names (hydrateCommentReplyBlocksWithin), each block in one statement, then
+// the stamp again. The same stamp says no write of the list landed between the snapshot and that
+// read - every write of a row the list reads raises the watermark in its own transaction, and the
+// watermark only rises - so every later statement read the rows the snapshot read, and the answer
+// is the snapshot's. What else a block shows - its own text, an ask's part, its removal - no stamp
+// covers; every build reads it again whenever it reads, so the answer holds each block as one
+// read found it. Another stamp means a write overtook the read, which then starts again from kept
 // (readCommentListUpdate), commentListUpdateAttempts times at most before the list is built whole
 // at the last stamp read, whose rows are no older than it.
 func (s *server) updateCommentList(ctx context.Context, kept *commentList, owner owner, filter string, trees bool) (*commentList, error) {
@@ -486,14 +490,16 @@ func (s *server) readCommentListUpdate(
 		asked[index] = model.Comment{ID: row.id, RepliesToBlock: &row.repliesToBlock}
 	}
 	replies := blockReplies(fresh, asked)
-	inSnapshot := replies[:min(len(replies), bounds.replies)]
-	if err := hydrateCommentReplyBlocks(ctx, tx, everyReader, inSnapshot...); err != nil {
-		return nil, commentListStamp{}, err
+	sliced := len(snapshotIDs) < len(ids) || len(replies) > bounds.replies
+	if !sliced {
+		if err := hydrateCommentReplyBlocksWithin(ctx, tx, everyReader, bounds.replies, replies...); err != nil {
+			return nil, commentListStamp{}, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, commentListStamp{}, err
 	}
-	if len(snapshotIDs) < len(ids) || len(inSnapshot) < len(replies) {
+	if sliced {
 		if s.afterCommentListSnapshot != nil {
 			s.afterCommentListSnapshot()
 		}
@@ -508,10 +514,8 @@ func (s *server) readCommentListUpdate(
 			}
 			later = append(later, read...)
 		}
-		for slice := range slices.Chunk(slices.Concat(replies[len(inSnapshot):], blockReplies(later, nil)), bounds.replies) {
-			if err := hydrateCommentReplyBlocks(ctx, pool, everyReader, slice...); err != nil {
-				return nil, commentListStamp{}, err
-			}
+		if err := hydrateCommentReplyBlocksWithin(ctx, pool, everyReader, bounds.replies, slices.Concat(replies, blockReplies(later, nil))...); err != nil {
+			return nil, commentListStamp{}, err
 		}
 		var final commentListStamp
 		if err := pool.QueryRow(ctx, `
@@ -573,8 +577,8 @@ func (s *server) readCommentListUpdate(
 	return newCommentList(now, kept.createdAt, rows, kept.pieces), now, nil
 }
 
-// blockReplies is each of fresh that answers a block, then each of asked, as the read of the
-// blocks they answer takes them (hydrateCommentReplyBlocks), pointing into those slices.
+// blockReplies points into fresh and asked rather than copying them, so the read of their blocks
+// (hydrateCommentReplyBlocksWithin) sets each ReplyBlock on the comment the rows are built from.
 func blockReplies(fresh, asked []model.Comment) []*model.Comment {
 	replies := make([]*model.Comment, 0, len(fresh)+len(asked))
 	for index := range fresh {

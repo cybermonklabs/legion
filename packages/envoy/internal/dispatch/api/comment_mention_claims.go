@@ -256,6 +256,14 @@ func mentionClaimArrays(claims []mentionClaim) (comments, targets []string, atte
 	return comments, targets, attempts, claimed
 }
 
+func mentionClaimKeys(claims []mentionClaim) []mentionKey {
+	keys := make([]mentionKey, len(claims))
+	for index, claim := range claims {
+		keys[index] = claim.key
+	}
+	return keys
+}
+
 // mentionClaimOwners is the owner of each comment list the comments hold rows of, read on the
 // pool, each once. A comment never moves to another owner (beginCommentHolding), so they are the
 // owners whose lists the claims' writes raise (writeHoldingCommentOwners); a comment no row holds
@@ -292,14 +300,18 @@ func (s *server) mentionClaimOwners(ctx context.Context, comments []string) ([]s
 // any sender to take (model.DeliveryClaimFreeSQL), the lane's own send among them, and a claim
 // written on it would be one more than a lease past the claim recorded, which no re-read of a lost
 // answer can tell from another sender's (rereadMentionClaims). Every claim this statement writes is
-// therefore less than a lease after the claim it names.
+// therefore less than a lease after the claim it names. The sender runs it on its claims' timer,
+// on a context of its own lifetime that no request marks, so it marks its transactions tracked
+// itself (store.WithTransactionTracking), as every background entry point does, for an owner row a
+// build before owner locks holds to roll it back rather than keep it waiting inside.
 func (s *server) refreshMentionClaims(ctx context.Context, queued []mentionClaim) ([]mentionClaim, error) {
+	ctx = store.WithTransactionTracking(ctx)
 	comments, targets, attempts, claimed := mentionClaimArrays(queued)
 	owners, err := s.mentionClaimOwners(ctx, comments)
 	if err != nil {
 		return nil, err
 	}
-	return writeHoldingCommentOwners(ctx, s, owners, func(tx pgx.Tx) ([]mentionClaim, bool, error) {
+	return writeHoldingCommentOwners(ctx, s, owners, mentionClaimKeys(queued), func(tx pgx.Tx) ([]mentionClaim, bool, error) {
 		rows, err := tx.Query(ctx, `
 			update comment_deliveries d set claimed_at = now()
 			from unnest($1::uuid[], $2::text[], $3::int[], $4::timestamptz[])
@@ -355,14 +367,16 @@ func collectMentionClaims(rows pgx.Rows) ([]mentionClaim, error) {
 // another sender has since taken keeps that sender's claim. A row that carries a claim a lost
 // refresh wrote, which a failed re-read left unknown, is not given back: its claim lapses a lease
 // after it was written, as a killed process's claims do, and the delivery sweep then takes the
-// attempt.
+// attempt. The sender also runs it at its shutdown, on a context no request marks, so it marks its
+// transactions tracked itself, as refreshMentionClaims does.
 func (s *server) releaseMentionClaims(ctx context.Context, held []mentionClaim) error {
+	ctx = store.WithTransactionTracking(ctx)
 	comments, targets, attempts, claimed := mentionClaimArrays(held)
 	owners, err := s.mentionClaimOwners(ctx, comments)
 	if err != nil {
 		return err
 	}
-	_, err = writeHoldingCommentOwners(ctx, s, owners, func(tx pgx.Tx) (struct{}, bool, error) {
+	_, err = writeHoldingCommentOwners(ctx, s, owners, mentionClaimKeys(held), func(tx pgx.Tx) (struct{}, bool, error) {
 		_, err := tx.Exec(ctx, `
 			update comment_deliveries d set claimed_at = null
 			from unnest($1::uuid[], $2::text[], $3::int[], $4::timestamptz[])
@@ -385,7 +399,7 @@ func (s *server) claimQueuedMention(ctx context.Context, comment model.Comment, 
 		at   time.Time
 		mine bool
 	}
-	queued, err := writeHoldingCommentOwners(ctx, s, commentListOwners(comment), func(tx pgx.Tx) (queuedClaim, bool, error) {
+	queued, err := writeHoldingCommentOwners(ctx, s, commentListOwners(comment), []mentionKey{key}, func(tx pgx.Tx) (queuedClaim, bool, error) {
 		var at time.Time
 		err := tx.QueryRow(ctx, `
 			update comment_deliveries set claimed_at = now()

@@ -192,8 +192,9 @@ func (r *keptStreamRead) refresh(ctx context.Context, reader KeptLaneReader, for
 // settles, not a door. The notice's own attempt decides nothing (recordExpiry).
 //
 // A delivery's settle takes its post's owner lock first, as every writer of the post's attempts
-// does, so the transaction holds that owner from before it begins (keptPostHold), and waits for
-// another writer of the post's owner outside it.
+// does, and an outbox event's record may append the event's role.undelivered record on the
+// event's owner, so the transaction holds that owner from before it begins (keptPostHold,
+// eventOwnerHold), and waits for another writer of the owner outside it.
 //
 // A Dispatch of an earlier release reads the notice of a delivery's copy as one whose source event
 // id is not a number, and passes it over with that one Error line, its cursor moved past it; it
@@ -233,9 +234,16 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 		}
 	}
 	hold := store.HoldOwners()
-	if refusal == nil && kind == bus.KeptCopyDispatchDelivery {
+	var eventOwners []model.Event
+	if refusal == nil {
 		var err error
-		if hold, err = keptPostHold(ctx, deps, post); err != nil {
+		switch kind {
+		case bus.KeptCopyDispatchDelivery:
+			hold, err = keptPostHold(ctx, deps, post)
+		case bus.KeptCopyOutbox:
+			hold, eventOwners, err = eventOwnerHold(ctx, deps, eventID)
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -253,6 +261,9 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 				}
 				appended = receipts
 			case bus.KeptCopyOutbox:
+				if err := deps.Broker.LockOwners(ctx, tx, eventOwners...); err != nil {
+					return nil, err
+				}
 				routed, err := routedToRole(ctx, tx, eventID, notice.Role)
 				if err != nil {
 					return nil, err

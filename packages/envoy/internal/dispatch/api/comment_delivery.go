@@ -971,44 +971,76 @@ func (s *server) mentionResolutionFor(
 	return resumed, pending.ResolveError
 }
 
-// writeHoldingCommentOwners runs write in a transaction of its own that holds owners, the owners
-// of the comment lists its rows of comment_deliveries are on, from before it begins
-// (beginHolding), takes their locks first inside it, and commits it where write answers commit.
-// Each write of such a row raises its list's watermark at commit, in a deferred trigger, on the
-// list's one comment_watermarks row (migrations 20261106020619 and 20261213074229), and every
-// other writer of the list's comments, mentions and attempts holds the list's owner through its
-// commit; so a write holding the owners too finds that row free at its commit, and its wait for
-// another writer of the list is its wait for the owners, before its transaction begins. Beside an
-// earlier build, an owner call that finds an owner's row held rolls the transaction back and
+// commentAttemptRows and commentWatermarkRows lock what a mention sender that writes a comment's
+// attempts holding no owner holds - the release this one replaces has such a sender, beside which
+// this one serves while a deploy rolls: the attempt rows, from its update to its commit, and their
+// list's watermark row, which its deferred trigger upserts at its commit. A comment is marked only
+// under its list's watermark row (comment_list_mark), so that row covers the list's marks too.
+const (
+	commentAttemptRows = `select 1 from comment_deliveries d
+		join unnest($1::uuid[], $2::text[], $3::int[]) as named(comment_id, target, attempt)
+		  on d.comment_id = named.comment_id and d.target = named.target and d.attempt = named.attempt
+		order by d.comment_id, d.target, d.attempt
+		for no key update of d`
+	commentWatermarkRows = `select 1 from comment_watermarks
+		where issue_key = any($1::text[]) or artifact_id = any($2::uuid[])
+		order by issue_key, artifact_id
+		for update`
+)
+
+// writeHoldingCommentOwners runs write in a transaction of its own over the attempts named, which
+// commits where write answers commit. Each write of an attempt raises its list's watermark at
+// commit, in a deferred trigger, on the list's one comment_watermarks row (migrations
+// 20261106020619 and 20261213074229). Every other writer of this build of the list's comments,
+// mentions and attempts holds the list's owner through its commit, so the transaction holds the
+// owners of those lists from before it begins and takes their locks first inside it. A sender
+// that holds no owner is waited for on its rows: the transaction waits for the attempt rows and
+// the watermark rows (commentAttemptRows, commentWatermarkRows) before it begins, keeping the
+// owners, and takes them without waiting in its first round trip, and a row such a sender took
+// between the two rolls the attempt back to wait again (store.Pool.RunHolding). Beside a build
+// before owner locks, an owner call that finds an owner's row held rolls the transaction back and
 // answers a busy (store.HoldRowsBusy), and the write waits for that row holding nothing and runs
-// again (store.RetryHeld), on ctx, which bounds the waits.
-func writeHoldingCommentOwners[T any](ctx context.Context, s *server, owners []store.Owner, write func(pgx.Tx) (T, bool, error)) (T, error) {
+// again (store.RetryHeld). ctx bounds every wait, and must be one the pool tracks for the busy to
+// be told from a wait (store.WithTransactionTracking).
+func writeHoldingCommentOwners[T any](ctx context.Context, s *server, owners []store.Owner, attempts []mentionKey, write func(pgx.Tx) (T, bool, error)) (T, error) {
 	var zero T
 	pool, err := s.readyPool()
 	if err != nil {
 		return zero, err
 	}
+	comments, targets, numbers := make([]string, len(attempts)), make([]string, len(attempts)), make([]int32, len(attempts))
+	for index, attempt := range attempts {
+		comments[index], targets[index], numbers[index] = attempt.comment, attempt.target, int32(attempt.attempt)
+	}
+	var issues, artifacts []string
+	for _, owner := range owners {
+		switch owner.Kind {
+		case store.OwnerIssue:
+			issues = append(issues, owner.Key)
+		case store.OwnerArtifact:
+			artifacts = append(artifacts, owner.Key)
+		}
+	}
+	hold := store.HoldOwners(owners...).
+		AwaitingRows(commentAttemptRows, commentAttemptRows+` nowait`, comments, targets, numbers).
+		AwaitingRows(commentWatermarkRows, commentWatermarkRows+` nowait`, issues, artifacts)
 	return store.RetryHeld(ctx, pool, func() (T, error) {
-		tx, err := s.beginHolding(ctx, store.HoldOwners(owners...))
-		if err != nil {
-			return zero, err
-		}
-		defer tx.Rollback(ctx)
-		if err := store.LockOwners(ctx, tx, owners...); err != nil {
-			return zero, err
-		}
-		answer, commit, err := write(tx)
-		if err != nil || !commit {
-			return answer, err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return zero, err
-		}
-		return answer, nil
+		var answer T
+		err := pool.RunHolding(ctx, pgx.TxOptions{}, []store.HoldStep{hold}, func(tx pgx.Tx) error {
+			if err := store.LockOwners(ctx, tx, owners...); err != nil {
+				return err
+			}
+			written, commit, err := write(tx)
+			answer = written
+			if err != nil || commit {
+				return err
+			}
+			return tx.Rollback(ctx)
+		})
+		return answer, err
 	})
 }
 
-// commentListOwners is the owner of comment's list, which writeHoldingCommentOwners holds.
 func commentListOwners(comment model.Comment) []store.Owner {
 	if owner := store.OwnerOf(comment.IssueKey, comment.ArtifactID); owner != nil {
 		return []store.Owner{*owner}
@@ -1051,7 +1083,8 @@ func (s *server) recordCommentDeliveryResolution(
 		claim attemptClaim
 		held  bool
 	}
-	recorded, err := writeHoldingCommentOwners(ctx, s, commentListOwners(comment), func(tx pgx.Tx) (recordedResolution, bool, error) {
+	attempts := []mentionKey{{comment: comment.ID, target: target.Target, attempt: claim.attempt}}
+	recorded, err := writeHoldingCommentOwners(ctx, s, commentListOwners(comment), attempts, func(tx pgx.Tx) (recordedResolution, bool, error) {
 		renewed := claim
 		row, err := scanCommentDelivery(tx.QueryRow(ctx, `
 			update comment_deliveries
@@ -1093,7 +1126,8 @@ func (s *server) holdCommentDeliveryClaim(
 		claim attemptClaim
 		held  bool
 	}
-	renewed, err := writeHoldingCommentOwners(ctx, s, commentListOwners(comment), func(tx pgx.Tx) (renewedClaim, bool, error) {
+	attempts := []mentionKey{{comment: comment.ID, target: target, attempt: claim.attempt}}
+	renewed, err := writeHoldingCommentOwners(ctx, s, commentListOwners(comment), attempts, func(tx pgx.Tx) (renewedClaim, bool, error) {
 		renewed := claim
 		err := tx.QueryRow(ctx, `
 			update comment_deliveries set claimed_at = now()
@@ -1356,7 +1390,8 @@ func (s *server) awaitMentionRoleHolder(
 		row      model.CommentDelivery
 		released bool
 	}
-	waiting, err := writeHoldingCommentOwners(ctx, s, commentListOwners(comment), func(tx pgx.Tx) (releasedClaim, bool, error) {
+	attempts := []mentionKey{{comment: attempt.CommentID, target: attempt.Target, attempt: claim.attempt}}
+	waiting, err := writeHoldingCommentOwners(ctx, s, commentListOwners(comment), attempts, func(tx pgx.Tx) (releasedClaim, bool, error) {
 		row, err := scanCommentDelivery(tx.QueryRow(ctx, `
 			update comment_deliveries set claimed_at = null
 			where comment_id = $1 and target = $2 and attempt = $3
