@@ -194,9 +194,12 @@ def mismatches(document, case):
         if begun & WORK_JOBS:
             faults.append(f"a refused route starts work jobs {sorted(begun & WORK_JOBS)}")
         return faults
-    want = set(ROUTE_JOBS.get(case.route) or {"targets", case.job})
-    # pr-title admits drafts for their quality report; its text check has its own step condition.
-    want.add("pr-title")
+    want = set(ROUTE_JOBS.get(case.route) or {"targets", case.job}) - {"pr-title"}
+    # pr-title runs on every event but a dispatch, where none of its steps checks anything, so a
+    # release or named dispatch starts only its route's jobs. It admits drafts for their quality
+    # report; its text check has its own step condition.
+    if case.event != "workflow_dispatch":
+        want.add("pr-title")
     # private-names keeps its own condition too: a merge group's first attempt and the scheduled run.
     if (case.event == "merge_group" and case.attempt == "1") or case.event == "schedule":
         want.add("private-names")

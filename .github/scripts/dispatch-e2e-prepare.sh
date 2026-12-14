@@ -68,7 +68,7 @@ part=$1
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 readonly root
-readonly pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
+readonly pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
 readonly store=http://127.0.0.1:18333
 
 # The part's Playwright consumers, sorted by where they run.
@@ -149,7 +149,7 @@ fi
 if ((host > 0)); then
   (cd packages/envoy && go build -o ./dispatch-e2e ./cmd/dispatch)
   (cd packages/dispatch && bunx playwright install chromium)
-  docker pull ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
+  docker pull ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
   export_env DISPATCH_E2E_PG_IMAGE "$pg_image"
 fi
 

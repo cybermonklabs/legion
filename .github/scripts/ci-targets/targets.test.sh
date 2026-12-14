@@ -538,14 +538,40 @@ class Partition(unittest.TestCase):
                           ["//a:arm_test", "//a:slow_test", "//b:wrapped_test"]])
         self.assertIn("packed by", graph.stderr)
 
-    def test_a_test_the_table_lacks_refuses_by_name(self):
-        table = self.table()
-        del table["targets"]["//x:x86_test"]
+    def test_a_new_test_with_no_row_is_packed_at_its_jobs_p90(self):
+        # //a:arm2_test is a test a change adds: the table holds no row for it. It runs, packed at
+        # the nearest-rank 90th percentile of the pack_s of its job's tests that have rows.
+        table = self.table(**{"//a:api_test": {"pack_s": 500}, "//a:arm_test": {"pack_s": 250},
+                              "//b:wrapped_test": {"pack_s": 100}, "//.github/scripts:disk_watch_test": {"pack_s": 90},
+                              "//a:slow_test": {"pack_s": 60}})
+        del table["targets"]["//a:arm2_test"]
         graph = Graph(table=table)
-        self.assertEqual(graph.select("full", event="schedule").returncode, 1)
-        self.assertIn("holds no pack_s for //x:x86_test", graph.stderr)
-        # A test the route does not select needs no row.
-        self.assertEqual(graph.select("named", job="test-arm64", event="workflow_dispatch").returncode, 0, graph.stderr)
+        self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main").returncode, 0, graph.stderr)
+        legs = graph.selection()["legs"]["test-arm64"]
+        # p90 of 500, 250, 100, 90, 60 is 500: 500 (api) → leg 1; 500 (arm2) → leg 2; the rest → leg 3.
+        self.assertEqual([legs[str(n)]["labels"] for n in (1, 2, 3)],
+                         [["//a:api_test"], ["//a:arm2_test"],
+                          ["//.github/scripts:disk_watch_test", "//a:arm_test", "//a:slow_test", "//b:wrapped_test"]])
+        self.assertIn("::notice::test-arm64: 1 test has no row in .github/ci/test-times.json and is packed at "
+                      "500 s, the 90th percentile of the job's rows this run: //a:arm2_test", graph.stderr)
+
+    def test_a_job_with_no_rows_packs_its_new_tests_at_the_tables_p90(self):
+        # Every x86_64 test lacks a row: they pack at the p90 of the whole table's pack_s, and run.
+        table = self.table(**{"//a:api_test": {"pack_s": 500}})
+        for label in X86:
+            del table["targets"][label]
+        del table["targets"]["//x:x86_slow_test"]
+        graph = Graph(table=table)
+        self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main").returncode, 0, graph.stderr)
+        placed = sorted(label for leg in graph.selection()["legs"]["test-x86_64"].values() for label in leg["labels"])
+        self.assertEqual(placed, sorted(X86 + ["//x:x86_slow_test"]))
+        self.assertIn("the 90th percentile of the table's rows", graph.stderr)
+
+    def test_a_row_whose_test_is_gone_is_ignored(self):
+        table = self.table(**{"//gone:deleted_test": {"pack_s": 900, "placement": "pre-cut", "owners": [], "slow": False}})
+        graph = Graph(table=table)
+        self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main").returncode, 0, graph.stderr)
+        self.assertNotIn("//gone:deleted_test", json.dumps(graph.selection()))
 
 
 class Legs(unittest.TestCase):
@@ -653,6 +679,13 @@ class Slow(unittest.TestCase):
     def test_a_slow_row_without_its_tag_refuses(self):
         table = Partition().table(**{"//a:arm_test": {**self.MEASURED, "pr_p90_s": 900, "slow": True}})
         self.assertRefused(table, ".github/ci/test-times.json's row //a:arm_test is slow, and the test lacks the tag")
+
+    def test_a_slow_row_whose_test_is_gone_warns(self):
+        table = Partition().table(**{"//gone:deleted_test": {**self.MEASURED, "pr_p90_s": 900, "slow": True}})
+        status, stderr = self.slow(table)
+        self.assertEqual(status, 0, stderr)
+        self.assertIn("::warning::.github/ci/test-times.json's row //gone:deleted_test is slow, and no such test "
+                      "exists: the next table drops it", stderr)
 
     def test_a_slow_row_without_its_evidence_refuses(self):
         row = ".github/ci/test-times.json's row //a:slow_test "

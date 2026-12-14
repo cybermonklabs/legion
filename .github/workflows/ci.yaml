@@ -25,9 +25,10 @@ on:
     inputs:
       job:
         description: >-
-          Run one job alone, over its machine class's whole population: test-arm64, test-x86_64,
-          test-browser, envoy-go-legs or envoy-go-race-docs. Leave it empty on a dispatch of main,
-          which runs every job; a dispatch of any other ref must name a job or two-builds-previous.
+          The way to measure one lane: run that job alone, over its machine class's whole
+          population (test-arm64, test-x86_64, test-browser, envoy-go-legs or envoy-go-race-docs),
+          and no other test job. Leave it empty only on a dispatch of main, which runs every job; a
+          dispatch of any other ref must name a job or two-builds-previous.
         type: string
         required: false
       fresh:
@@ -187,12 +188,16 @@ jobs:
         run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"
 
   # The pull request's text, then its quality report. The text check keeps its own admission: no
-  # draft, dispatch or schedule. The report runs on every pull request, a draft too, after the text
-  # check whatever its result, and nothing it does decides this job's result.
+  # draft or schedule. The report runs on every pull request, a draft too, after the text check
+  # whatever its result, and nothing it does decides this job's result. A dispatch (a named job,
+  # a release comparison, the train or main) starts no pr-title: none of its steps checks anything
+  # there, so such a run starts only its route's jobs. Its name keeps the dispatch's own, so no
+  # check run of a dispatch carries the plain pr-title whether GitHub names the skipped job or not.
   # why: .github/ci-notes/ci-job-lint.md#the-quality-report
   pr-title:
     # why: .github/ci-notes/ci-job-targets.md#concurrency-and-check-names
     name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-24.04-arm
     # Provisional ceiling: 30 minutes of known bounds (text/checkout 10, base writer 3, report 14,
     # post-report margin 3), plus 5 for the otherwise unbounded report setup. This is unmeasured,
@@ -218,14 +223,14 @@ jobs:
 
       # A pull request's quality report reads the whole tree; a merge group's text check reads
       # .github alone.
-      - if: github.event_name != 'workflow_dispatch' && github.event_name != 'schedule'
+      - if: github.event_name != 'schedule'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: ${{ github.event_name != 'pull_request' && '.github' || '' }}
           persist-credentials: false
 
       - name: Check the pull request's title, body, branch name, commits, comments and reviews
-        if: ${{ github.event_name != 'workflow_dispatch' && github.event_name != 'schedule' && !github.event.pull_request.draft }}
+        if: ${{ github.event_name != 'schedule' && !github.event.pull_request.draft }}
         timeout-minutes: 10
         env:
           GH_TOKEN: ${{ github.token }}
@@ -345,9 +350,10 @@ jobs:
 
   # The arm64 class: every test with neither the x86_64 nor the browser tag. Each leg's steps run
   # in the order .github/scripts/ci-leg.sh's header gives; the leg steps below are shared with the
-  # other two test jobs, which name them by their anchors. No step condition reads the part: where
-  # a leg's part needs nothing a step provides, the script decides, and the restores and installs
-  # run in every leg.
+  # other two test jobs, which name them by their anchors. One step condition reads the part,
+  # through `ci-leg.sh restores`: the go-envoy-infra restore (about 1.2 GB) runs only in a leg
+  # whose part holds a test of the infra module. Every other restore and install runs in every
+  # leg, and where a leg's part needs nothing a step provides, the script decides.
   test-arm64:
     needs: targets
     if: ${{ github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'test-arm64' }}
@@ -364,7 +370,7 @@ jobs:
     services:
       postgres: &postgres
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -403,6 +409,10 @@ jobs:
         with:
           name: ci-targets
           path: ${{ runner.temp }}/ci-targets
+      - &restores
+        id: restores
+        name: Read which Go caches this leg's part needs
+        run: bash .github/scripts/ci-leg.sh restores "$GITHUB_JOB" "${{ matrix.leg }}"
       - &setup-go
         id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -460,12 +470,14 @@ jobs:
       # builds both vets on both architectures and the module's test binaries on x86_64; without
       # it plugin_schema compiled the SDKs from nothing and passed its 900 s timeout in run
       # 49317923722. The key is the fill's and release-envoy-infra.yaml's, and the same chmod
-      # comes first.
+      # comes first. Only a leg whose part holds a test of the infra module restores it.
       # why: .github/ci-notes/ci-caches.md#the-go-envoy-infra-fill-and-the-hash-in-its-key
       - &writable-go-modules-infra
         name: Make the module cache writable for the go-envoy-infra restore
+        if: steps.restores.outputs.go-envoy-infra == 'true'
         run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
       - &restore-go-envoy-infra
+        if: steps.restores.outputs.go-envoy-infra == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -615,6 +627,7 @@ jobs:
     steps:
       - *checkout
       - *selection
+      - *restores
       - *setup-go
       # go-daemon, then go-envoy-test, for the x86_64 tests that build Go with the host go: the
       # pi-legion suite's Dispatch server, listener, connections program and loopback host, its
@@ -778,7 +791,7 @@ jobs:
     if: ${{ github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'test-browser' }}
     runs-on: ubuntu-24.04
     container:
-      image: ghcr.io/cybermonklabs/legion/ci@sha256:06d9a460628aa0c9d86f42a2cfc3e12c8198a11d7ad68862e932d0ab0b630073
+      image: ghcr.io/cybermonklabs/legion/ci@sha256:16a4233544d0cfcae863db136df8fa4681ae362f9ca67bbb9ee7b2b8ca73391c
       options: --user 1001 --ipc=host --init
     timeout-minutes: ${{ fromJSON(needs.targets.outputs.timeouts)[format('test-browser-{0}', matrix.leg)] }}
     strategy:

@@ -883,7 +883,7 @@ leg prepare test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "says which test it starts it for" "$(has "$out" "  $pg_stat_test")"
 check "starts it as the envoy-go job did, waits for it, and reads back its two settings" \
-  "$(is "$docker_calls" "run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7 -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off -c max_connections=200
+  "$(is "$docker_calls" "run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6 -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off -c max_connections=200
 exec pg-stat-statements pg_isready -q -U postgres -h 127.0.0.1
 exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc show shared_preload_libraries
 exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc show pg_textsearch.compress_segments")"
@@ -1093,6 +1093,28 @@ check "a failed case exits 1" "$(is "$status" 1)"
 check "names it" "$(contains "$err" "gh-read.test.sh --runner-worker failed: gh-read.sh did not read this job's start off its Runner.Worker")"
 check "runs no Bazel command after it, as it runs first" "$(is "$calls" "")"
 
+new_case "restores names go-envoy-infra for a part that holds a test of the infra module"
+select_leg test-x86_64 1 '["//:pass_test", "//packages/envoy/infra:plugin_schema"]'
+GITHUB_OUTPUT="$temp/output" leg restores test-x86_64 1
+check "exits 0" "$(is "$status" 0)"
+check "writes go-envoy-infra=true" "$(has "$(cat "$temp/output")" "go-envoy-infra=true")"
+check "runs no Bazel command" "$(is "$calls" "")"
+select_leg test-arm64 2 '["//packages/envoy/infra/gcp:gcp_test"]'
+GITHUB_OUTPUT="$temp/output-arm" leg restores test-arm64 2
+check "  and for a test in a package under it" "$(has "$(cat "$temp/output-arm")" "go-envoy-infra=true")"
+
+new_case "restores writes go-envoy-infra=false for a part with no test of the infra module"
+select_leg test-arm64 1 '["//:pass_test", "//packages/envoy/infrastructure:fake_test", "//packages/envoy:infra_test"]'
+GITHUB_OUTPUT="$temp/output" leg restores test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "writes go-envoy-infra=false" "$(has "$(cat "$temp/output")" "go-envoy-infra=false")"
+
+new_case "restores writes go-envoy-infra=false for a validated empty part"
+select_leg test-arm64 1 '[]'
+GITHUB_OUTPUT="$temp/output" leg restores test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "writes go-envoy-infra=false" "$(has "$(cat "$temp/output")" "go-envoy-infra=false")"
+
 new_case "a job, leg or argument count it does not know is a usage error"
 select_leg test-arm64 1 '[]'
 leg verdict test-gpu 1
@@ -1103,6 +1125,6 @@ leg evidence test-arm64 1
 check "evidence without its run exits 2" "$(is "$status" 2)"
 leg sweep test-arm64 1
 check "an unknown subcommand exits 2" "$(is "$status" 2)"
-check "names the usage" "$(contains "$err" "usage: ci-leg.sh validate|prepare|service|ordinary|daily|verdict <job> <leg>")"
+check "names the usage" "$(contains "$err" "usage: ci-leg.sh restores|validate|prepare|service|ordinary|daily|verdict <job> <leg>")"
 
 summary "ci-leg.sh validates the selection, freezes runtime.bazelrc, runs the leg and reads its verdict"

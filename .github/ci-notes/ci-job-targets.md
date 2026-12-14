@@ -150,8 +150,9 @@ An off-main dispatch keys on its ref, named job and previous-build input and rep
 A merge group or main dispatch keys on its commit and is not cancelled; scheduled runs have their own run-id key.
 GitHub can still replace a pending run in the same concurrency group even when `cancel-in-progress` is false.
 
-An off-main dispatch names its verdict `ci-ok (dispatch)`, and every dispatch names pr-title `pr-title (dispatch)`.
-Both run on the branch head that a pull request also uses, so plain names would let a reader that takes check runs by name confuse the branch-tree result with the pull request's merge-tree result.
+An off-main dispatch names its verdict `ci-ok (dispatch)`.
+A dispatch starts no pr-title, since none of its steps checks anything there: a named job, a release comparison or the train starts only its route's jobs (a release comparison's dispatch, `targets` and `test-x86_64`); pr-title's name still gives a dispatch `pr-title (dispatch)`.
+A dispatch runs on the branch head that a pull request also uses, so plain names would let a reader that takes check runs by name confuse the branch-tree result with the pull request's merge-tree result.
 A main dispatch keeps the plain `ci-ok`: it is the bypass verdict on main's tip.
 On a schedule pr-title is named `pr-title (schedule)` and checks no pull-request text.
 On a draft pull request `pr-title` runs the quality report but skips text validation; a ready pull request validates its text before starting the report.

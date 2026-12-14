@@ -664,7 +664,8 @@ module-file hash), and runs only after a fill.
 The fill keeps both host-Go vets with the live-test tags, for linux and darwin, on both legs.
 On ubuntu-24.04 it also compiles the test binaries of release-envoy-infra.yaml's plain
 `go test ./...`, without running them.
-The test legs of ci.yaml read it for the infra tests that run the host go: `go_vet_live` and
+The test legs of ci.yaml whose part holds a test of the infra module (`ci-leg.sh restores`) read it
+for the infra tests that run the host go: `go_vet_live` and
 `go_vet_darwin` in test-arm64, and in test-x86_64 `plugin_schema`, whose stamped `go build` of the
 provider links what the fill's test binaries compiled (`-ldflags -X` changes only the link).
 Without the entry, run 49317923722's `test-x86_64 (2)` compiled the Pulumi SDKs from nothing

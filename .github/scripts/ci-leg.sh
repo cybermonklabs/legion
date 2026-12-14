@@ -26,9 +26,13 @@
 # fixturebuckets and the listener in $RUNNER_TEMP/envoy-stack-bin. It runs from the checkout's root, whatever directory it
 # is called from.
 #
-# The job's steps call the subcommands in this order (no step condition reads the manifest or the
-# part: the script decides, so every condition of ci.yaml reads only the event):
+# The job's steps call the subcommands in this order (every job condition of ci.yaml reads only
+# the event; one step condition reads what restores writes, and the script decides the rest):
 #
+#   restores  Reads the part, after its download and before any restore, and appends
+#             go-envoy-infra=true to $GITHUB_OUTPUT where it holds a test of the infra module
+#             (a label under //packages/envoy/infra), else go-envoy-infra=false: the leg restores
+#             that 1.2 GB entry only where a test reads it. It runs no Bazel command.
 #   validate  Reads selection.json, the part file and base.txt and fails, naming the reason, on: no
 #             manifest; a manifest that is not one JSON object; complete other than true; a manifest
 #             of another run or another head (run_id and head_sha against GITHUB_RUN_ID and
@@ -163,10 +167,10 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-usage='usage: ci-leg.sh validate|prepare|service|ordinary|daily|verdict <job> <leg>, or ci-leg.sh evidence <job> <leg> <ordinary|fresh>'
+usage='usage: ci-leg.sh restores|validate|prepare|service|ordinary|daily|verdict <job> <leg>, or ci-leg.sh evidence <job> <leg> <ordinary|fresh>'
 command=${1:-}
 case "$command:$#" in
-  validate:3 | prepare:3 | service:3 | ordinary:3 | daily:3 | verdict:3 | evidence:4) ;;
+  restores:3 | validate:3 | prepare:3 | service:3 | ordinary:3 | daily:3 | verdict:3 | evidence:4) ;;
   *)
     echo "::error::$usage" >&2
     exit 2
@@ -570,7 +574,7 @@ export_prepared() {
 # .github/ci-images.yaml with pg_stat_statements preloaded, as the envoy-go job started it; fails
 # unless it answers and holds the two settings asked for.
 start_pg_stat() {
-  docker run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7 -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off -c max_connections=200
+  docker run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6 -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off -c max_connections=200
   local ready=false value
   for _ in $(seq 1 60); do
     if docker exec pg-stat-statements pg_isready -q -U postgres -h 127.0.0.1; then
@@ -817,9 +821,21 @@ cmd_verdict() {
   echo "ci-leg: $job leg $leg: PASS, every label of its part PASS and complete"
 }
 
+cmd_restores() {
+  local infra=false label
+  for label in "${labels[@]}"; do
+    case "$label" in
+      //packages/envoy/infra:* | //packages/envoy/infra/*) infra=true ;;
+    esac
+  done
+  echo "go-envoy-infra=$infra" >> "${GITHUB_OUTPUT:?ci-leg: restores writes its outputs to GITHUB_OUTPUT, which is unset}"
+  echo "ci-leg: $job leg $leg: go-envoy-infra=$infra"
+}
+
 validate_selection
 export_prepared
 case "$command" in
+  restores) cmd_restores ;;
   validate) cmd_validate ;;
   verdict) cmd_verdict ;;
   *)

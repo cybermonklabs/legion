@@ -40,8 +40,11 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      leg job selects nothing here).
   4. The partition of each class across its job's legs, which decides only where a test runs,
      never whether: with .github/ci/test-times.json, longest-processing-time packing over each
-     test's pack_s, and a test the table holds no row for refuses the partition by name; without
-     the table (the bootstrap), the sorted labels dealt to the legs in turn.
+     test's pack_s; a test the table holds no row for (a test a change adds) runs, packed at the
+     nearest-rank 90th percentile of the pack_s of its job's tests with rows (of every row where
+     none has one), named in a notice, until the next table gives it a row; a row whose test is
+     gone is never read; without the table (the bootstrap), the sorted labels dealt to the legs in
+     turn.
   5. For each leg: its labels; bun_checkout, true where a test of it reaches @bun_checkout's
      install through its data; playwright, true where one reaches //packages/dispatch:e2e_data,
      the data of every Playwright consumer; machine_watch, true where it holds a test that needs
@@ -60,7 +63,9 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
 
 slow
   Checks the tag slow against the table's rows. A row's `slow` is true or false (absent is false): a test
-  tagged slow whose row is not slow, and a slow row whose test lacks the tag, each refuse by name.
+  tagged slow whose row is not slow, and a slow row whose test lacks the tag, each refuse by name;
+  a slow row whose test is gone only warns, since the change that deletes a test need not rewrite
+  the table.
   A test measured above 600 seconds at its pull-request p90 runs in the merge group, not on pull
   requests: a row of placement pull_request whose pr_p90_s is above 600 must be slow, and one that
   is not refuses by name. A row may become slow at any time from those readings, and its slow names
@@ -290,24 +295,51 @@ def read_table(path=TIMES):
     return table
 
 
-def pack(labels, legs, table):
+def nearest_rank_p90(values):
+    ordered = sorted(values)
+    return ordered[math.ceil(0.9 * len(ordered)) - 1]
+
+
+def pack(labels, legs, table, job):
     """Longest processing time first: each test, the longest first, onto the leg with the least
-    time so far (the lower leg on a tie). Without the table, the sorted labels dealt in turn."""
+    time so far (the lower leg on a tie). Without the table, the sorted labels dealt in turn.
+
+    A test the table holds no row for (one a change adds) runs: it is packed at the nearest-rank
+    90th percentile of the pack_s of the job's tests this run that have rows, or of every row of
+    the table where none of them does, and the run says so in a notice. The next table, written
+    from executed times, gives it a row. A row whose test is gone is never read."""
     parts = [[] for _ in range(legs)]
     if table is None:
         for index, label in enumerate(sorted(labels)):
             parts[index % legs].append(label)
         return parts
     rows = table["targets"]
-    missing = sorted(label for label in labels if not isinstance((rows.get(label) or {}).get("pack_s"), (int, float)))
+
+    def measured(label):
+        seconds = (rows.get(label) or {}).get("pack_s")
+        return seconds if is_seconds(seconds) else None
+
+    times = {label: measured(label) for label in labels}
+    missing = sorted(label for label, seconds in times.items() if seconds is None)
     if missing:
-        raise Refusal(f"{TIMES} holds no pack_s for {', '.join(missing)}: the change that adds a test adds its row "
-                      f"(bazel run //tools/bazelci/cmd/test-times -- table)")
+        known = [seconds for seconds in times.values() if seconds is not None]
+        where = "the job's rows this run"
+        if not known:
+            known = [seconds for seconds in map(measured, rows) if seconds is not None]
+            where = "the table's rows"
+        if not known:
+            raise Refusal(f"{TIMES} holds no row with a pack_s, so {', '.join(missing)} cannot be packed")
+        estimate = nearest_rank_p90(known)
+        for label in missing:
+            times[label] = estimate
+        print(f"::notice::{job}: {len(missing)} test{'' if len(missing) == 1 else 's'} {'has' if len(missing) == 1 else 'have'} "
+              f"no row in {TIMES} and {'is' if len(missing) == 1 else 'are'} packed at {estimate:g} s, the 90th "
+              f"percentile of {where}: {', '.join(missing)}", file=sys.stderr)
     loads = [0.0] * legs
-    for label in sorted(labels, key=lambda label: (-rows[label]["pack_s"], label)):
+    for label in sorted(labels, key=lambda label: (-times[label], label)):
         leg = min(range(legs), key=lambda leg: (loads[leg], leg))
         parts[leg].append(label)
-        loads[leg] += rows[label]["pack_s"]
+        loads[leg] += times[label]
     return [sorted(part) for part in parts]
 
 
@@ -412,7 +444,7 @@ def select(args):
     for job, (_, count) in JOBS.items():
         limit, setup = limit_minutes(table, job, pair)
         legs[job] = {}
-        for number, part in enumerate(pack(chosen[job], count, table), start=1):
+        for number, part in enumerate(pack(chosen[job], count, table, job), start=1):
             (out / "parts" / f"{job}-{number}.txt").write_text("".join(f"{label}\n" for label in part))
             reached = set().union(*(reach[label] for label in part)) if part else set()
             legs[job][str(number)] = {
@@ -502,11 +534,16 @@ def check_slow(_args):
     faults += [f"{label} is tagged slow, and {TIMES} records no slow row for it" +
                ("" if table is not None else f" (there is no {TIMES}, so no test may carry it)")
                for label in sorted(tagged - slow)]
-    faults += [f"{TIMES}'s row {label} is slow, and the test lacks the tag" for label in sorted(slow - tagged)]
+    untagged = slow - tagged
+    gone = untagged - set(population(None)) if untagged else set()
+    for label in sorted(gone):
+        print(f"::warning::{TIMES}'s row {label} is slow, and no such test exists: the next table drops it",
+              file=sys.stderr)
+    faults += [f"{TIMES}'s row {label} is slow, and the test lacks the tag" for label in sorted(untagged - gone)]
     if faults:
         raise Refusal("; ".join(faults))
-    print(f"slow: {len(tagged)} tests carry the tag, one for each slow row of {TIMES}" if table is not None
-          else f"slow: no test carries the tag, and there is no {TIMES}", file=sys.stderr)
+    print(f"slow: {len(tagged)} tests carry the tag, one for each slow row of {TIMES} whose test exists"
+          if table is not None else f"slow: no test carries the tag, and there is no {TIMES}", file=sys.stderr)
 
 
 def main(argv):
