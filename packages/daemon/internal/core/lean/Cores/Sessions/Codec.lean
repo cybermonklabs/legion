@@ -1889,6 +1889,31 @@ instance : Mark Wake where
     run := Mark.mark (p + 3) x.run,
     wait := Mark.mark (p + 4) x.wait }
 
+instance : Wire Refusal where
+  put x rest :=
+    Wire.put x.event <|
+    Wire.put x.agent <|
+    Wire.put x.wait <|
+    Wire.put x.cause <| rest
+  get bs := do
+    let (f0, bs) ← Wire.get bs
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    pure ({
+      event := f0,
+      agent := f1,
+      wait := f2,
+      cause := f3 }, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark Refusal where
+  mark p x := {
+    event := Mark.mark (p + 1) x.event,
+    agent := Mark.mark (p + 2) x.agent,
+    wait := Mark.mark (p + 3) x.wait,
+    cause := Mark.mark (p + 4) x.cause }
+
 instance : Wire Effect where
   put x rest :=
     Wire.put x.id <|
@@ -1907,7 +1932,8 @@ instance : Wire Effect where
     Wire.put x.down <|
     Wire.put x.facts <|
     Wire.put x.tell <|
-    Wire.put x.wake <| rest
+    Wire.put x.wake <|
+    Wire.put x.refused <| rest
   get bs := do
     let (f0, bs) ← Wire.get bs
     let (f1, bs) ← Wire.get bs
@@ -1926,6 +1952,7 @@ instance : Wire Effect where
     let (f14, bs) ← Wire.get bs
     let (f15, bs) ← Wire.get bs
     let (f16, bs) ← Wire.get bs
+    let (f17, bs) ← Wire.get bs
     pure ({
       id := f0,
       kind := f1,
@@ -1943,7 +1970,8 @@ instance : Wire Effect where
       down := f13,
       facts := f14,
       tell := f15,
-      wake := f16 }, bs)
+      wake := f16,
+      refused := f17 }, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark Effect where
@@ -1964,7 +1992,8 @@ instance : Mark Effect where
     down := Mark.mark (p + 14) x.down,
     facts := Mark.mark (p + 15) x.facts,
     tell := Mark.mark (p + 16) x.tell,
-    wake := Mark.mark (p + 17) x.wake }
+    wake := Mark.mark (p + 17) x.wake,
+    refused := Mark.mark (p + 18) x.refused }
 
 /-! ## C1's law for the step's values: decoding undoes encoding -/
 

@@ -70,6 +70,7 @@ def roundtrip (kind : UInt32) (b : ByteArray) : Option ByteArray :=
   | 54 => marked Tell b
   | 55 => marked Wake b
   | 56 => marked Effect b
+  | 57 => marked Refusal b
   | _ => none
 
 end Sessions

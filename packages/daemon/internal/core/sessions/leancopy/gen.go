@@ -239,9 +239,12 @@ func (g *Gen) Next(s sessions.State) sessions.Event {
 		return sessions.NewWaitDeclared(at, sessions.WaitDeclared{Wait: genWaits[g.pick(len(genWaits))], Agent: key,
 			Run: g.word(), For: []core.Time{-1, 0, 1000, 60_000, 3_600_000}[g.pick(5)]})
 	case 15:
+		// Now and then a cause the core refuses from outside: woken, new_wait, or a word it does not know.
+		causes := []string{sessions.WaitEndedTask, sessions.WaitEndedNews, sessions.WaitEndedFresh, sessions.WaitEndedRunEnd,
+			sessions.WaitEndedTask, sessions.WaitEndedNews, sessions.WaitEndedFresh, sessions.WaitEndedRunEnd, "woken", "new_wait",
+			"no such cause"}
 		return sessions.NewWaitEnded(at, sessions.WaitEnded{Agent: key, Wait: []string{"", "w1", "w2"}[g.pick(3)],
-			Cause: []string{sessions.WaitEndedTask, sessions.WaitEndedNews, sessions.WaitEndedFresh, sessions.WaitEndedRunEnd}[g.pick(4)],
-			Task:  g.word()})
+			Cause: causes[g.pick(len(causes))], Task: g.word()})
 	case 16:
 		return sessions.NewForget(at, key, g.word())
 	case 17:

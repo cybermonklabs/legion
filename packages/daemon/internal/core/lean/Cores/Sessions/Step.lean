@@ -928,7 +928,14 @@ def Ctx.waitDeclared (c : Ctx) (ev : WaitDeclared) : Ctx :=
     let (c, episode) := if opens then c.openWait w else (c, 0)
     c.setS { c.s with waits := putBy (·.agent) { w with episode } c.s.waits }
 
+/-- `waitEnded`: an outside cause other than task, news, fresh or run_end is refused as received, the
+wait and its obligation kept: an outside woken would end the work with no wake to carry it. -/
 def Ctx.waitEnded (c : Ctx) (ev : WaitEnded) : Ctx :=
+  if !(ev.cause == WaitEndedTask || ev.cause == WaitEndedNews || ev.cause == WaitEndedFresh ||
+      ev.cause == WaitEndedRunEnd) then
+    c.emit_ { kind := EffectRefused,
+              refused := { event := EventWaitEnded, agent := ev.agent, wait := ev.wait, cause := ev.cause } }
+  else
   let w? := if ev.wait != "" then c.s.waits.find? fun w => w.id == ev.wait && (ev.agent == "" || w.agent == ev.agent)
     else c.s.waits.find? (·.agent == ev.agent)
   match w? with

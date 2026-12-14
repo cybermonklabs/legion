@@ -297,6 +297,11 @@ var Types = []Type{
 	}, Local: func(n int, seed uint64) error {
 		return localRoundTrip(Values[sessions.Effect](n, seed), PutEffect, GetEffect)
 	}},
+	{Name: "Refusal", Check: func(m leanlink.Module, n int, seed uint64) error {
+		return leancodec.RoundTrip(m, 57, Values[sessions.Refusal](n, seed), PutRefusal, GetRefusal, MarkRefusal)
+	}, Local: func(n int, seed uint64) error {
+		return localRoundTrip(Values[sessions.Refusal](n, seed), PutRefusal, GetRefusal)
+	}},
 }
 
 func PutTarget(w *leancodec.Writer, v sessions.Target) {
@@ -2056,6 +2061,31 @@ func MarkWake(p int64, v sessions.Wake) sessions.Wake {
 	}
 }
 
+func PutRefusal(w *leancodec.Writer, v sessions.Refusal) {
+	w.String(string(v.Event))
+	w.String(v.Agent)
+	w.String(v.Wait)
+	w.String(v.Cause)
+}
+
+func GetRefusal(r *leancodec.Reader) sessions.Refusal {
+	return sessions.Refusal{
+		Event: sessions.EventKind(r.String()),
+		Agent: r.String(),
+		Wait:  r.String(),
+		Cause: r.String(),
+	}
+}
+
+func MarkRefusal(p int64, v sessions.Refusal) sessions.Refusal {
+	return sessions.Refusal{
+		Event: sessions.EventKind(leancodec.MarkString(p+1, string(v.Event))),
+		Agent: leancodec.MarkString(p+2, v.Agent),
+		Wait:  leancodec.MarkString(p+3, v.Wait),
+		Cause: leancodec.MarkString(p+4, v.Cause),
+	}
+}
+
 func PutEffect(w *leancodec.Writer, v sessions.Effect) {
 	w.Int64(int64(v.ID))
 	w.String(string(v.Kind))
@@ -2074,6 +2104,7 @@ func PutEffect(w *leancodec.Writer, v sessions.Effect) {
 	PutAgentFacts(w, v.Facts)
 	PutTell(w, v.Tell)
 	PutWake(w, v.Wake)
+	PutRefusal(w, v.Refused)
 }
 
 func GetEffect(r *leancodec.Reader) sessions.Effect {
@@ -2095,6 +2126,7 @@ func GetEffect(r *leancodec.Reader) sessions.Effect {
 		Facts:        GetAgentFacts(r),
 		Tell:         GetTell(r),
 		Wake:         GetWake(r),
+		Refused:      GetRefusal(r),
 	}
 }
 
@@ -2117,5 +2149,6 @@ func MarkEffect(p int64, v sessions.Effect) sessions.Effect {
 		Facts:        MarkAgentFacts(p+15, v.Facts),
 		Tell:         MarkTell(p+16, v.Tell),
 		Wake:         MarkWake(p+17, v.Wake),
+		Refused:      MarkRefusal(p+18, v.Refused),
 	}
 }

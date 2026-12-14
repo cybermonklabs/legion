@@ -140,6 +140,7 @@ abbrev EffectAlarm : EffectKind := "alarm"
 abbrev EffectOpen : EffectKind := "open"
 abbrev EffectClose : EffectKind := "close"
 abbrev EffectMoot : EffectKind := "moot"
+abbrev EffectRefused : EffectKind := "refused"
 /-- The composed step turns each of these into the delivery core's event of the same name (tell
   into notice_ready, wake into task_ready) in the same step. -/
 abbrev EffectUp : EffectKind := "up"
@@ -685,6 +686,14 @@ structure Wake where
   wait : String := ""
   deriving DecidableEq, Repr, Inhabited
 
+/-- Refusal is an event from outside the core that it refused, as received: it changed nothing. -/
+structure Refusal where
+  event : EventKind := ""
+  agent : String := ""
+  wait : String := ""
+  cause : String := ""
+  deriving DecidableEq, Repr, Inhabited
+
 structure Effect where
   id : Core.EffectID := 0
   kind : EffectKind := ""
@@ -703,6 +712,7 @@ structure Effect where
   facts : AgentFacts := {}
   tell : Tell := {}
   wake : Wake := {}
+  refused : Refusal := {}
   deriving DecidableEq, Repr, Inhabited
 
 end Sessions
