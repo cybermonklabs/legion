@@ -21,7 +21,7 @@ import (
 // never zero times, so a failed write cannot lose it.
 //
 // Here the server refuses the write (a trigger's SQLSTATE P0001), which the claim's machine sorts
-// as refused (supervise.SortClaimWriteFailure): it reads the claim's row and builds itself again
+// as refused under fault.ClaimWrite: it reads the claim's row and builds itself again
 // over it, so the task stands unconfirmed and still holds the decision, and the claim's writes then
 // wait one probe interval. The prompt's result in that window retires the task in memory and owes
 // the retirement, and the claim's first decision after the window makes it (supervise's repair). A
