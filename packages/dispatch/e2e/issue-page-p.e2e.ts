@@ -277,14 +277,20 @@ test("the header holds its list and its limits at every width @phone", async ({ 
     const widths = desktopProject ? [1440, 1280, 1024, 390] : [390];
     for (const [index, width] of widths.entries()) {
       const previous = widths[index - 1];
-      await openAt(
-        page,
-        viewportAt(width),
-        `/issues/${seeded.key}/conversation`,
-        previous === undefined || acrossABreakpoint(previous, width)
-      );
+      const loaded = previous === undefined || acrossABreakpoint(previous, width);
+      await openAt(page, viewportAt(width), `/issues/${seeded.key}/conversation`, loaded);
       await expectHeaderDrawn(page);
       await expect(issueHeader(page)).toContainText(MEASURED_TITLE);
+      // A load opens the outline with the focus on the question that waits on the reader, in the
+      // frame after the outline's reads settle, which can come after the header is drawn, and
+      // holds that row on screen until the reader acts or the focus leaves it: at 390 by 664 px
+      // that scrolled the page 51 px on chromium and 75 px on iphone, the identity block with it,
+      // and undid a scroll to the top made before that frame. So the focus lands, then leaves
+      // the tree.
+      if (loaded) {
+        await expectOpeningLanded(page);
+        await focusThePage(page);
+      }
       await page.evaluate(() => window.scrollTo(0, 0));
 
       // The header's own values, each where it is drawn, with no control opened.
