@@ -16,7 +16,8 @@ import (
 // Carry gives f to its durable queue in tx, the apply's transaction, after Save: each effect
 // through the engine's own write of it (Engine). An owed task's start is queued until the move
 // that owes it names the end of the run it left (end_step), since the engine's start ends that run
-// first; every carrier but a message's runs the queued starts first, so it sees them. A refusal is
+// first, and a message the move tells waits behind that start, as the engine queued its notice
+// after its start; every other carrier runs the queued starts first, so it sees them. A refusal is
 // answered in the apply's result (AnswerOf), and an obligation effect is kept for the composed step;
 // neither is carried.
 func (c Core) Carry(ctx context.Context, tx pgx.Tx, subject string, _ core.Time, f workflow.Effect) error {
@@ -24,13 +25,19 @@ func (c Core) Carry(ctx context.Context, tx pgx.Tx, subject string, _ core.Time,
 	case workflow.EffectOweTask:
 		return c.oweTask(ctx, tx, subject, f)
 	case workflow.EffectStop, workflow.EffectNotice:
-		return c.notice(ctx, tx, subject, f.Notice)
+		return afterStarts(ctx, tx, func(ctx context.Context, tx pgx.Tx) error { return c.notice(ctx, tx, subject, f.Notice) })
 	case workflow.EffectPost:
-		return c.flow.Enqueue(ctx, tx, subject, record.MessagePost{Body: f.Message.Body})
+		return afterStarts(ctx, tx, func(ctx context.Context, tx pgx.Tx) error {
+			return c.flow.Enqueue(ctx, tx, subject, record.MessagePost{Body: f.Message.Body})
+		})
 	case workflow.EffectRoleMessage:
-		return c.flow.Enqueue(ctx, tx, subject, record.RoleMessage{Role: f.Message.To, Body: f.Message.Body})
+		return afterStarts(ctx, tx, func(ctx context.Context, tx pgx.Tx) error {
+			return c.flow.Enqueue(ctx, tx, subject, record.RoleMessage{Role: f.Message.To, Body: f.Message.Body})
+		})
 	case workflow.EffectTell:
-		return c.flow.Enqueue(ctx, tx, subject, record.CapPrompt{Role: claim.Role(f.Tell.Role), Claim: claim.Token(f.Tell.Claim), Body: f.Tell.Why})
+		return afterStarts(ctx, tx, func(ctx context.Context, tx pgx.Tx) error {
+			return c.flow.Enqueue(ctx, tx, subject, record.CapPrompt{Role: claim.Role(f.Tell.Role), Claim: claim.Token(f.Tell.Claim), Body: f.Tell.Why})
+		})
 	case workflow.EffectEndStep:
 		return c.endStep(ctx, tx, subject, f.Step)
 	}
@@ -335,8 +342,9 @@ func (c Core) join(ctx context.Context, tx pgx.Tx, subject string, j workflow.Jo
 // startsKey is the context key of an apply's queued starts.
 type startsKey struct{}
 
-// starts is an apply's queue of starts: each owed task's start the move that owes it has not yet
-// named the end of the run it left for. owns says the apply opened the engine's fact it settles.
+// starts is an apply's queue: each owed task's start the move that owes it has not yet named the
+// end of the run it left for, and each message told after it. owns says the apply opened the
+// engine's fact it settles.
 type starts struct {
 	owns   bool
 	queued []func(ctx context.Context, tx pgx.Tx) error
@@ -344,6 +352,15 @@ type starts struct {
 
 func withStarts(ctx context.Context, owns bool) context.Context {
 	return context.WithValue(ctx, startsKey{}, &starts{owns: owns})
+}
+
+// afterStarts runs message now, or, behind the starts the apply has queued, after them.
+func afterStarts(ctx context.Context, tx pgx.Tx, message func(ctx context.Context, tx pgx.Tx) error) error {
+	if q, ok := ctx.Value(startsKey{}).(*starts); ok && len(q.queued) > 0 {
+		q.queued = append(q.queued, message)
+		return nil
+	}
+	return message(ctx, tx)
 }
 
 // queueStart queues start on the apply's queue, and runs it at once where ctx holds none.
@@ -356,7 +373,7 @@ func queueStart(ctx context.Context, tx pgx.Tx, start func(ctx context.Context, 
 	return nil
 }
 
-// runStarts runs the apply's queued starts in order and empties the queue.
+// runStarts runs the apply's queue in order and empties it.
 func runStarts(ctx context.Context, tx pgx.Tx) (*starts, error) {
 	q, ok := ctx.Value(startsKey{}).(*starts)
 	if !ok {
