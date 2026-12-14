@@ -241,6 +241,7 @@ go_test(
         "prepush_step_test.go",
         "probe_boot_test.go",
         "probe_image_test.go",
+        "project_save_workspaces_pod_test.go",
         "project_save_workspaces_test.go",
         "project_test.go",
         "rank_readers_test.go",

@@ -3,11 +3,15 @@ body: >-
   `legion project save-workspaces --work-dir <dir>` saves what only a paused project's issue pods
   hold before the project moves to a fresh database or another release. For each working copy the
   daemon gave an issue or one of its tasks, it pushes the commits that no branch, tag or pull
-  request on GitHub holds to `legion/<KEY>.cutover-<YYYYMMDD>`, or `.<task>` after that for a
-  task's copy, and it lists each edited tracked file and each local branch it cannot save. It
-  refuses a project that is not paused or whose pause still waits on a role to stop, and changes
-  nothing in the pods: they run only `tar`, `find` and `python3 -I`, and git reads a pod's
-  objects only in a container of the worker image with no network.
+  request head on GitHub holds to `legion/<KEY>.cutover-<YYYYMMDD>`, or `.<task>` after that for a
+  task's copy, creating that branch or moving it only by a fast-forward from a tip a run in the same
+  work directory pushed, since the name can also be a task's branch. It lists each edited tracked
+  file and each local branch it cannot save. It refuses a project that is not paused or whose pause
+  still waits on a role to stop, and fails a pod whose disk changed while it read it, or a run whose
+  pause did not hold until the last pod was read. It changes nothing in the pods: they run only
+  `sh`, `tar` and `python3 -I`, git reads a pod's raw objects only in a container of the worker
+  image with no network, and the work directory's clone stores them only once `git index-pack
+  --strict` has checked each.
 time: 2026-12-14T10:21:16Z
 custom:
     Issue: INFRA-3570

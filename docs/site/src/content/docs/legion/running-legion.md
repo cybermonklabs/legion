@@ -2534,17 +2534,27 @@ legion project save-workspaces --work-dir ~/legion-cutover --port 13370
 
 `save-workspaces` reads the pause from the daemon's state route, which takes no bearer, so it takes
 no `--operator-token-file`; it finds the daemon through `--port`, `--config` or `LEGION_DAEMON_URL`
-as `legion state` does.
+as `legion state` does. A pause that waits on no claim does not prove every agent stopped, so the
+run lists each pod's disk again once it has read it, and reports a pod whose disk changed meanwhile
+as not read; once every pod is read it reads the pause again, and its last line says whether the
+same pause still stands and waits on no claim.
 
-For each working copy of each issue pod, the commits that no branch, tag or pull request on GitHub
-holds go to `legion/<KEY>.cutover-<YYYYMMDD>`, with a task's own part after it for a task's copy.
-Each tracked file a role edited and committed nowhere, each local branch no saved copy holds, and
-each commit that changes a file under `.github/workflows/`, are listed and not pushed. The run
-changes nothing in the pods, and it exits 1 when it could not read something or did not push a
-commit that origin lacks.
+For each working copy of each issue pod, the commits that no branch, tag or pull request head on
+GitHub holds go to `legion/<KEY>.cutover-<YYYYMMDD>`, with a task's own part after it for a task's
+copy. That name can also be a task's branch, so the run creates such a branch, or fast-forwards one
+only from a tip a run in the same `--work-dir` pushed; any other branch of that name refuses the
+copy. Each tracked file that matches neither the copy's HEAD nor its own bookmark's child of HEAD
+on origin is listed with its status: `M`, `D`, `T`, `A` (in the index and in no tree), `U`
+(unmerged), or `?` and why for a path the run could not compare, such as a submodule, which counts
+as not read. A file that differs only by `text eol=crlf` normalization, or holds the Git LFS object
+its pointer names, is clean. The files it lists, each local branch no saved copy holds, and each
+commit that changes a file under `.github/workflows/`, are not pushed. The run changes nothing in
+the pods, and it exits 1 when it could not read something, did not push a commit that origin
+lacks, or the pause did not hold until the last pod was read.
 
 The machine it runs on needs `kubectl` with an operator's context, `docker`, and a `git` whose
-credential may push the project's repositories.
+credential may push the project's repositories; that git stores a pod's objects only once
+`git index-pack --strict` has checked each.
 [Saving every issue pod's unpushed work before a project moves](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md#saving-every-issue-pods-unpushed-work-before-a-project-moves)
 says what it runs in a pod and why, and what `--work-dir` holds.
 

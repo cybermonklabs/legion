@@ -7199,7 +7199,8 @@ step 2 starts in a fresh directory of the container each run.
 ### Saving every issue pod's unpushed work before a project moves
 
 `legion project save-workspaces` is the section above for every issue pod of a project at once, run from an operator's shell before the project moves to another database or another release.
-It reads each working copy the daemon gave an issue or one of its tasks, pushes the commits that no branch, tag or pull request on GitHub holds to a branch of its own, and lists what it cannot save.
+It reads each working copy the daemon gave an issue or one of its tasks, pushes the commits that no branch, tag or pull request head on GitHub holds to a branch of its own, and lists what it cannot save.
+A pull request's merge ref (`refs/pull/<n>/merge`) does not count: GitHub recomputes it, so a commit only that ref holds can vanish.
 
 ```sh
 kubectl -n legion port-forward deploy/legion-<project>-daemon 13370:13370 &
@@ -7210,23 +7211,45 @@ legion project save-workspaces --work-dir ~/legion-cutover --port 13370
 
 The command refuses a project that is not paused, and one whose pause still waits on a role to stop, and reads no pod then:
 those agents can still change a working copy while it is read.
+A pause that waits on no claim is all the daemon can say, though: a process the runtime could not stop, whose claim the daemon then suspended or failed, is in no list the state serves.
+So the run checks twice more.
+It lists each pod's disk again once it has read the pod, and reports a pod whose clones' refs, worktree records or working copies' `.git` changed meanwhile as not read, naming what changed.
+Once every pod is read it reads the pause again, and its last line says whether the same pause still stands and waits on no claim.
+Those checks show that git's records on each disk did not change while the run read them, and that the daemon started no role meanwhile;
+they cannot show that a process nobody stopped left those records alone and edited a working file, or that nothing wrote after the run's last read.
 It finds the daemon as `legion state` does, through `--port`, `--config` or `LEGION_DAEMON_URL`, and reads the pause from the state route, which takes no bearer; it writes nothing to the daemon and so takes no `--operator-token-file`.
 `--kube-context` names the cluster's kubectl context, and kubectl's current context is the default.
 `--date` names the date the branches carry, today's in UTC by default.
 
 The commits of the issue's own working copy go to `legion/<KEY>.cutover-<YYYYMMDD>`, and a task's copy adds its own part: `legion/<KEY>.cutover-<YYYYMMDD>.<task>`.
-Each push is a fast-forward of that branch or a new branch, never a force, so a second run of the same day adds what the first did not have.
+`legion/<KEY>.cutover-<YYYYMMDD>` is also the branch of a task of that issue whose slug is `cutover-<YYYYMMDD>`, so the run moves no branch it did not make.
+Where origin has no such branch, the push creates it, and is refused where the branch appeared after the run fetched origin.
+Where origin's branch already holds the copy's commit, the run says so and moves nothing.
+Where it is at another commit, the run fast-forwards it only from a tip that a run in the same `--work-dir` pushed, which the clone there records under `refs/legion-pushed/heads/`;
+any other tip refuses that copy, and you push its commits by hand to a branch of another name.
+Every push leases the tip the run read (`--force-with-lease`), so it creates the branch or fast-forwards it from that tip, and is never a force.
+So a second run of the same day in the same `--work-dir` adds what the first did not have.
 A branch the pushes left behind is listed, not pushed: the commits of a local branch that no saved working copy holds, and each tracked file a role edited and committed nowhere.
 Commits that change a file under `.github/workflows/` are listed and not pushed, because your own credential may push a workflow that the agents' App could not.
 
+A tracked file is listed when it matches neither the commit the copy's HEAD names nor, where the copy's own bookmark on origin is a child of that commit, the bookmark's commit, which can be jj's commit of the working copy: a file that matches it counts as saved.
+Each listed file has a status, as `git status` writes it where git has one:
+`M` for its content or executable bit, `D` for a file that is gone, `T` for one that is no longer a file of its kind, `A` for a file the index holds and no tree does (one `git add`ed, or one jj's working-copy commit added, which jj marks intent-to-add), `U` for an unmerged path, and `?` with a reason for a path the run could not compare, such as a submodule, whose own working copy the run does not read, or a directory it could not read.
+A working copy with a `?` path counts as not read.
+A file that differs from its commit only by git's `text eol=crlf` normalization, or whose content is the Git LFS object its pointer names, is clean; a file under another clean filter is listed as `M`.
+
 The run changes nothing on a pod's disk, and brings no credential into a pod.
-In the pod it runs `tar`, `find` and `python3 -I` alone, which read no git or jj configuration, so no program a role wrote into the clone's configuration runs ([Carrying unpushed work out of an issue's pod](#carrying-unpushed-work-out-of-an-issues-pod) says why that matters).
-Every git command that reads a pod's objects runs in a container of the daemon's worker image with no network and no credential, which makes a bundle of what the pod holds and origin lacks; the clone in `--work-dir` fetches that bundle with `fetch.fsckObjects`, so a malformed object refuses the fetch.
+In the pod it runs `sh`, `tar` and `python3 -I` alone, which read no git or jj configuration, so no program a role wrote into the clone's configuration runs ([Carrying unpushed work out of an issue's pod](#carrying-unpushed-work-out-of-an-issues-pod) says why that matters).
+`python3` lists the disk and compares each working copy's files, opening every directory below the disk's root without following a link, and a listing that hits a link where the layout has a directory, or any read error, fails that pod rather than reading as a smaller disk.
+Every git that reads the pod's raw objects runs in a container of the daemon's worker image with no network and no credential, which makes a bundle of what the pod holds and origin lacks.
+The clone in `--work-dir` reads the bundle's header itself and stores the bundle's objects only through `git index-pack --strict`, which checks each object, and each object it names, on any git; a fetch of a bundle checks them only from git 2.46.
+Of the pod's objects, git outside the container reads only those that check passed, and a malformed object refuses each copy whose commits hold it.
 So the machine that runs it needs `kubectl` with an operator's context, `docker`, and a `git` whose credential may push the project's repositories.
 
-`--work-dir` holds one bare clone of each repository the pods hold, fetched from GitHub at the run's start, and the archives and bundles of each pod.
+`--work-dir` holds one bare clone of each repository the pods hold, fetched from GitHub at the run's start, the record of each branch a run pushed, and the archives and bundles of each pod.
 A later run reuses those clones, so it fetches and copies less; the directory holds the project's source and no credential, and you delete it when the move is done.
-The command exits 1 when a pod or a working copy could not be read, or a commit origin lacks was not pushed, and its last line counts both.
+The command exits 1 when a pod or a working copy could not be read, a pod's disk changed while it was read, a commit origin lacks was not pushed, or the pause did not hold until the last pod was read.
+Its next-to-last line counts what it saved and what it could not, and its last line says whether the pause held.
 
 ### Running a workload in the cluster from a role
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -16,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -154,28 +156,50 @@ func (f *saveFixture) run(daemon string) (code int, stdout, stderr string) {
 // paused is set, its pause waiting on the stops of waitsOn.
 func (f *saveFixture) daemon(paused bool, waitsOn ...api.PauseStopView) string {
 	f.t.Helper()
-	state := api.State{
-		Daemon: api.DaemonInfo{Project: "widgets"},
-		Settings: api.Settings{Project: "WIDGETS", Runtime: api.RuntimeSettings{Name: "kubernetes",
-			Kubernetes: &api.KubernetesSettings{Namespace: "legion-test", Image: "registry.example/worker@sha256:" + strings.Repeat("ab", 32)}}},
+	if !paused {
+		return f.daemonAnswering(nil)
 	}
-	if paused {
-		state.Paused = &api.PausedView{ID: 7, Since: time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC),
-			By: api.PauseActorView{Kind: "operator"}, Reason: "the cutover", WaitsOn: append([]api.PauseStopView{}, waitsOn...), Held: []api.PauseHeldView{}}
+	return f.daemonAnswering(operatorPause(7, waitsOn...))
+}
+
+// daemonAnswering is a daemon of project WIDGETS whose n-th answer of its state holds pauses[n],
+// and the last of pauses once it has given each: nil for a project that runs.
+func (f *saveFixture) daemonAnswering(pauses ...*api.PausedView) string {
+	f.t.Helper()
+	bodies := make([][]byte, len(pauses))
+	for i, paused := range pauses {
+		body, err := json.Marshal(api.State{
+			Daemon: api.DaemonInfo{Project: "widgets"},
+			Settings: api.Settings{Project: "WIDGETS", Runtime: api.RuntimeSettings{Name: "kubernetes",
+				Kubernetes: &api.KubernetesSettings{Namespace: "legion-test", Image: "registry.example/worker@sha256:" + strings.Repeat("ab", 32)}}},
+			Paused: paused,
+		})
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		bodies[i] = body
 	}
-	body, err := json.Marshal(state)
-	if err != nil {
-		f.t.Fatal(err)
-	}
+	var mu sync.Mutex
+	answered := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/legion/v1/state" {
 			http.NotFound(w, r)
 			return
 		}
+		mu.Lock()
+		body := bodies[min(answered, len(bodies)-1)]
+		answered++
+		mu.Unlock()
 		_, _ = w.Write(body)
 	}))
 	f.t.Cleanup(server.Close)
 	return server.URL
+}
+
+// operatorPause is the operator's pause id for the cutover, waiting on the stops of waitsOn.
+func operatorPause(id int64, waitsOn ...api.PauseStopView) *api.PausedView {
+	return &api.PausedView{ID: id, Since: time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC),
+		By: api.PauseActorView{Kind: "operator"}, Reason: "the cutover", WaitsOn: append([]api.PauseStopView{}, waitsOn...), Held: []api.PauseHeldView{}}
 }
 
 // fakePod is an issue pod whose filesystem is the directory root: its disk is root/legion.
@@ -213,13 +237,16 @@ func (p *fakePod) asMounted(t *testing.T) {
 
 // fakeProjectPods is the project's pods as the command reaches them through kubectl: a list, and
 // an exec that runs the command on this machine with every path under /legion moved to the pod's
-// own directory, as a kubectl exec into that pod would see it.
+// own directory, as a kubectl exec into that pod would see it. execs counts the commands run in
+// each pod, by its name; after, where a test sets it, runs once each command in a pod has ended,
+// as an agent that still runs there would write while the run reads.
 type fakeProjectPods struct {
 	t     *testing.T
 	mu    sync.Mutex
 	pods  []*fakePod
 	asked []string
-	execs int
+	execs map[string]int
+	after func(pod string, argv []string)
 }
 
 func (f *fakeProjectPods) add(p *fakePod) {
@@ -248,7 +275,10 @@ func (f *fakeProjectPods) list(context.Context) ([]projectPod, error) {
 
 func (f *fakeProjectPods) exec(ctx context.Context, pod string, stdin io.Reader, stdout io.Writer, argv ...string) error {
 	f.mu.Lock()
-	f.execs++
+	if f.execs == nil {
+		f.execs = map[string]int{}
+	}
+	f.execs[pod]++
 	i := slices.IndexFunc(f.pods, func(p *fakePod) bool { return p.name == pod })
 	f.mu.Unlock()
 	if i < 0 {
@@ -268,16 +298,22 @@ func (f *fakeProjectPods) exec(ctx context.Context, pod string, stdin io.Reader,
 	cmd.Stdout = stdout
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	err := cmd.Run()
+	if f.after != nil {
+		f.after(pod, argv)
+	}
+	if err != nil {
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
 	}
 	return nil
 }
 
-func (f *fakeProjectPods) touched() (asked []string, execs int) {
+// touched is each namespace and project the command reached the pods of, and how many commands
+// it ran in each pod, by the pod's name.
+func (f *fakeProjectPods) touched() (asked []string, execs map[string]int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return slices.Clone(f.asked), f.execs
+	return slices.Clone(f.asked), maps.Clone(f.execs)
 }
 
 // realDir is dir with its symlinks resolved: the pods' scripts refuse a disk reached through one.
@@ -393,6 +429,7 @@ func TestProjectSaveWorkspacesPushesEachCopysUnpushedCommitsAndListsWhatItCannot
 		"    D docs/guide.md",
 		"  acme/widgets branch side at " + side + ": origin lacks it and no saved working copy holds it; not saved",
 		"saved 2 working copies to branches; not saved: 2 uncommitted changes in 1 working copy, 1 local branch; failed: 0",
+		"after the last pod was read, project WIDGETS is still under pause 7, which waits on no claim",
 		"",
 	}, "\n")
 	if stdout != report {
@@ -409,15 +446,25 @@ func TestProjectSaveWorkspacesPushesEachCopysUnpushedCommitsAndListsWhatItCannot
 }
 
 // A project that is not paused, or whose pause still waits on a role to stop, is refused: its
-// agents can still change what the run would read. The run reads no pod and pushes nothing. The
-// same world paused, with no stop left, is the case above.
+// agents can still change what the run would read. The run says which, reads no pod and pushes
+// nothing. The same world paused, with no stop left, is the case above.
 func TestProjectSaveWorkspacesRefusesAProjectThatIsNotPaused(t *testing.T) {
 	t.Parallel()
-	for name, paused := range map[string]func(*saveFixture) string{
-		"not paused": func(f *saveFixture) string { return f.daemon(false) },
-		"its pause waits on a stop": func(f *saveFixture) string {
-			return f.daemon(true, api.PauseStopView{Claim: legionclaim.Token("legion-widgets-wid-1-implementer"), Issue: "WID-1", Role: legionclaim.RoleImplementer,
-				AskedAt: time.Date(2026, 12, 14, 9, 0, 1, 0, time.UTC)})
+	for name, refused := range map[string]struct {
+		daemon func(*saveFixture) string
+		reason string
+	}{
+		"not paused": {
+			daemon: func(f *saveFixture) string { return f.daemon(false) },
+			reason: "legion project save-workspaces: project WIDGETS is not paused, so its agents can still change the working copies this run would read;",
+		},
+		"its pause waits on a stop": {
+			daemon: func(f *saveFixture) string {
+				return f.daemon(true, api.PauseStopView{Claim: legionclaim.Token("legion-widgets-wid-1-implementer"), Issue: "WID-1", Role: legionclaim.RoleImplementer,
+					AskedAt: time.Date(2026, 12, 14, 9, 0, 1, 0, time.UTC)})
+			},
+			reason: "legion project save-workspaces: project WIDGETS is paused, but pause 7 since 2026-12-14T09:00:00Z by the operator: the cutover; waits on 1 claim — " +
+				api.ClaimName("WID-1", legionclaim.RoleImplementer, legionclaim.Token("legion-widgets-wid-1-implementer")) + ", and those agents can still change their working copies;",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -428,12 +475,12 @@ func TestProjectSaveWorkspacesRefusesAProjectThatIsNotPaused(t *testing.T) {
 			one.asMounted(t)
 			branches := f.legionBranches()
 
-			code, stdout, stderr := f.run(paused(f))
-			if code != 1 || stdout != "" || stderr == "" {
-				t.Fatalf("save-workspaces exited %d, stdout %q, stderr %q; want 1, a refusal on stderr alone", code, stdout, stderr)
+			code, stdout, stderr := f.run(refused.daemon(f))
+			if code != 1 || stdout != "" || !strings.HasPrefix(stderr, refused.reason) || !strings.HasSuffix(stderr, " Nothing was read or pushed.\n") {
+				t.Fatalf("save-workspaces exited %d, stdout %q, stderr %q; want 1, and on stderr alone the refusal %q", code, stdout, stderr, refused.reason)
 			}
-			if asked, execs := f.pods.touched(); len(asked) != 0 || execs != 0 {
-				t.Fatalf("the refused run reached the pods (%v) and ran %d commands in them; want none", asked, execs)
+			if asked, execs := f.pods.touched(); len(asked) != 0 || len(execs) != 0 {
+				t.Fatalf("the refused run reached the pods (%v) and ran commands in them (%v); want none", asked, execs)
 			}
 			if got := f.legionBranches(); got != branches || f.originHas(own) {
 				t.Fatalf("the refused run pushed: branches\n%s\nwant\n%s", got, branches)
@@ -446,9 +493,10 @@ func TestProjectSaveWorkspacesRefusesAProjectThatIsNotPaused(t *testing.T) {
 }
 
 // What the command does not push it says, and it exits 1: a pod that does not run is not read,
-// and a commit that changes a workflow is left for a person, because the operator's credential
-// can push a workflow the agents' App could not. A copy whose own bookmark on origin is the commit
-// jj made of the working copy reads as clean, since its edits are origin's.
+// and no command runs in it, and a commit that changes a workflow is left for a person, because
+// the operator's credential can push a workflow the agents' App could not. A copy whose own
+// bookmark on origin is the commit jj made of the working copy reads as clean, since its edits are
+// origin's.
 func TestProjectSaveWorkspacesReportsWhatItWithholds(t *testing.T) {
 	t.Parallel()
 	f := newSaveFixture(t)
@@ -487,13 +535,408 @@ func TestProjectSaveWorkspacesReportsWhatItWithholds(t *testing.T) {
 		"pod legion-widgets-wid-3 (WID-3)",
 		"  acme/widgets wid-3 at " + workflow + ": 1 commit origin lacks, not pushed: its commits change .github/workflows/ci.yaml, which the agents' App may not push, so read them and push them by hand; no uncommitted change",
 		"pod legion-widgets-wid-4 (WID-4)",
-		"  acme/widgets wid-4 at " + mainHead + ": nothing origin lacks; no uncommitted change beyond legion/WID-4 at " + pushed + ", which origin holds",
+		"  acme/widgets wid-4 at " + mainHead + ": nothing origin lacks; no uncommitted change (a file that matches legion/WID-4 at " + pushed + ", which origin holds, counts as saved)",
 		"pod legion-widgets-wid-5 (WID-5): not read: the pod is Pending, not Running",
 		"saved 0 working copies to branches; not saved: 0 uncommitted changes in 0 working copies, 0 local branches; failed: 2",
+		"after the last pod was read, project WIDGETS is still under pause 7, which waits on no claim",
 		"",
 	}, "\n")
 	if stdout != report {
 		t.Fatalf("report:\n%s\nwant:\n%s\nstderr:\n%s", stdout, report, stderr)
+	}
+	if _, execs := f.pods.touched(); execs[five.name] != 0 {
+		t.Fatalf("the run ran %d commands in pod %s, which is %s; want none", execs[five.name], five.name, five.phase)
+	}
+}
+
+// A merge is read by its own diff against its first parent: a copy whose commit merges a side
+// branch of origin that changed a workflow brings that change into the copy's branch, though the
+// side commit itself is origin's, so the merge is withheld as a direct workflow commit is.
+func TestProjectSaveWorkspacesWithholdsAMergeThatBringsInAWorkflowChange(t *testing.T) {
+	t.Parallel()
+	f := newSaveFixture(t)
+	side := filepath.Join(realDir(t, t.TempDir()), "side")
+	f.git(filepath.Dir(side), "clone", "-q", f.origin, side)
+	f.commit(side, ".github/workflows/ci.yaml", "on: [push, workflow_dispatch]\n")
+	f.git(side, "push", "-q", "origin", "HEAD:refs/heads/side")
+
+	three := f.pod("legion-widgets-wid-3", "WID-3")
+	copied := f.copyOf(three, "wid-3", "main")
+	f.git(copied, "merge", "-q", "--no-ff", "-m", "merge the side branch", "origin/side")
+	merge := f.git(copied, "rev-parse", "HEAD")
+	if f.originHas(merge) {
+		t.Fatalf("origin holds the merge %s before the run; the case needs a merge only the pod holds", merge)
+	}
+	three.asMounted(t)
+	branches := f.legionBranches()
+
+	code, stdout, stderr := f.run(f.daemon(true))
+	if code != 1 {
+		t.Fatalf("save-workspaces exited %d, want 1\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	if got := f.legionBranches(); got != branches || f.originHas(merge) {
+		t.Fatalf("origin's legion/ branches after the run:\n%s\nwant them unchanged:\n%s\nstdout:\n%s", got, branches, stdout)
+	}
+	line := "  acme/widgets wid-3 at " + merge + ": 1 commit origin lacks, not pushed: its commits change .github/workflows/ci.yaml, which the agents' App may not push, so read them and push them by hand; no uncommitted change"
+	if !hasLine(stdout, line) {
+		t.Fatalf("report:\n%s\nwant the line:\n%s\nstderr:\n%s", stdout, line, stderr)
+	}
+}
+
+// A working copy whose .git pointer is gone, while its git worktree record still names its
+// directory and the directory holds its files, is compared as any other: the edit to a tracked
+// file is listed, and the copy is not reported as a directory that is gone.
+func TestProjectSaveWorkspacesListsTheEditsOfACopyWhoseGitPointerIsGone(t *testing.T) {
+	t.Parallel()
+	f := newSaveFixture(t)
+	five := f.pod("legion-widgets-wid-5", "WID-5")
+	copied := f.copyOf(five, "wid-5", "main")
+	clean := f.git(copied, "rev-parse", "HEAD")
+	f.write(copied, "README.md", "widgets, edited\n")
+	five.asMounted(t)
+	if err := os.Remove(filepath.Join(copied, ".git")); err != nil {
+		t.Fatal(err)
+	}
+
+	code, stdout, stderr := f.run(f.daemon(true))
+	lines := []string{
+		"  acme/widgets wid-5 at " + clean + ": nothing origin lacks; 1 uncommitted change to a tracked file, not saved:",
+		"    M README.md",
+	}
+	if !strings.Contains(stdout, "\n"+strings.Join(lines, "\n")+"\n") {
+		t.Fatalf("save-workspaces exited %d; report:\n%s\nwant the lines:\n%s\nstderr:\n%s", code, stdout, strings.Join(lines, "\n"), stderr)
+	}
+}
+
+// A copy whose own bookmark on origin is a child of its HEAD is compared with HEAD as well as the
+// child: a file as HEAD holds it is clean though the child changed it, and an edit to a file the
+// child deleted is listed, since neither commit holds the file as the copy does.
+func TestProjectSaveWorkspacesComparesACopyWithItsHeadAndItsBookmarksChild(t *testing.T) {
+	t.Parallel()
+	f := newSaveFixture(t)
+	seed := filepath.Join(realDir(t, t.TempDir()), "six")
+	f.git(filepath.Dir(seed), "clone", "-q", f.origin, seed)
+	f.write(seed, "README.md", "widgets, as the bookmark has them\n")
+	f.git(seed, "rm", "-q", "docs/guide.md")
+	f.git(seed, "commit", "-q", "-am", "the bookmark's child")
+	child := f.git(seed, "rev-parse", "HEAD")
+	f.git(seed, "push", "-q", "origin", "HEAD:refs/heads/legion/WID-6")
+
+	six := f.pod("legion-widgets-wid-6", "WID-6")
+	f.git(six.clone(), "fetch", "-q", "origin")
+	f.git(six.clone(), "branch", "legion/WID-6", "origin/legion/WID-6")
+	copied := f.copyOf(six, "wid-6", "main")
+	head := f.git(copied, "rev-parse", "HEAD")
+	f.write(copied, "docs/guide.md", "how to use widgets, edited\n")
+	six.asMounted(t)
+
+	_, stdout, stderr := f.run(f.daemon(true))
+	lines := []string{
+		"  acme/widgets wid-6 at " + head + ": nothing origin lacks; 1 uncommitted change to a tracked file (a file that matches legion/WID-6 at " + child + ", which origin holds, counts as saved), not saved:",
+		"    M docs/guide.md",
+	}
+	if !strings.Contains(stdout, "\n"+strings.Join(lines, "\n")+"\n") {
+		t.Fatalf("report:\n%s\nwant the lines:\n%s\nstderr:\n%s", stdout, strings.Join(lines, "\n"), stderr)
+	}
+}
+
+// legion/WID-1.cutover-<date> is also the branch of a task of WID-1 whose slug is
+// cutover-<date>. Where origin already holds it, at a tip no run in this work directory pushed,
+// the run refuses the copy and leaves the branch where it is, though a fast-forward would move it.
+func TestProjectSaveWorkspacesLeavesABranchNoRunOfItsWorkDirectoryPushed(t *testing.T) {
+	t.Parallel()
+	f := newSaveFixture(t)
+	branch := "legion/WID-1.cutover-" + saveDate
+	clean := f.git(f.origin, "rev-parse", "legion/WID-1")
+	f.git(f.origin, "update-ref", "refs/heads/"+branch, clean)
+	one := f.pod("legion-widgets-wid-1", "WID-1")
+	own := f.commit(f.copyOf(one, "wid-1", "legion/WID-1"), "own.txt", "the issue's own work\n")
+	one.asMounted(t)
+	branches := f.legionBranches()
+
+	code, stdout, stderr := f.run(f.daemon(true))
+	if code != 1 {
+		t.Fatalf("save-workspaces exited %d, want 1\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	if got := f.legionBranches(); got != branches || f.originHas(own) {
+		t.Fatalf("origin's legion/ branches after the run:\n%s\nwant them unchanged:\n%s\nstdout:\n%s", got, branches, stdout)
+	}
+	line := "  acme/widgets wid-1 at " + own + ": 1 commit origin lacks, not pushed: origin already holds " + branch + " at " + clean +
+		", which no run in this work directory pushed: it can be the branch of a task of that slug, so push the commits by hand to a branch of another name; no uncommitted change"
+	if !hasLine(stdout, line) {
+		t.Fatalf("report:\n%s\nwant the line:\n%s\nstderr:\n%s", stdout, line, stderr)
+	}
+}
+
+// A branch origin did not hold when the run fetched it, and holds by the push, is one the run did
+// not make: the push only creates the branch, so it is refused and the branch stays where its
+// maker put it.
+func TestProjectSaveWorkspacesLeavesABranchOriginMadeSinceItsFetch(t *testing.T) {
+	t.Parallel()
+	f := newSaveFixture(t)
+	branch := "legion/WID-1.cutover-" + saveDate
+	clean := f.git(f.origin, "rev-parse", "legion/WID-1")
+	one := f.pod("legion-widgets-wid-1", "WID-1")
+	own := f.commit(f.copyOf(one, "wid-1", "legion/WID-1"), "own.txt", "the issue's own work\n")
+	one.asMounted(t)
+	var made sync.Once
+	f.pods.after = func(_ string, argv []string) {
+		if len(argv) < 3 || argv[2] != podObjectsScript {
+			return
+		}
+		made.Do(func() {
+			cmd := exec.Command("git", "update-ref", "refs/heads/"+branch, clean)
+			cmd.Dir, cmd.Env = f.origin, f.env
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Errorf("make %s on origin: %v: %s", branch, err, out)
+			}
+		})
+	}
+
+	code, stdout, stderr := f.run(f.daemon(true))
+	if code != 1 {
+		t.Fatalf("save-workspaces exited %d, want 1\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	if got := f.git(f.origin, "rev-parse", branch); got != clean {
+		t.Fatalf("origin's %s is at %s after the run, want it left at %s\nstdout:\n%s", branch, got, clean, stdout)
+	}
+	prefix := "  acme/widgets wid-1 at " + own + ": 1 commit origin lacks, not pushed to " + branch + ": origin refused the push to " + branch + ": "
+	if !slices.ContainsFunc(strings.Split(stdout, "\n"), func(line string) bool { return strings.HasPrefix(line, prefix) }) {
+		t.Fatalf("report:\n%s\nwant a line that begins:\n%s\nstderr:\n%s", stdout, prefix, stderr)
+	}
+}
+
+// A run moves a branch only from a tip a run in its work directory pushed: the same world run
+// again finds the branch already holds the copy's commit and moves nothing, and a later commit of
+// the copy is a fast-forward from that tip.
+func TestProjectSaveWorkspacesMovesOnlyABranchItsWorkDirectoryPushed(t *testing.T) {
+	t.Parallel()
+	f := newSaveFixture(t)
+	branch := "legion/WID-1.cutover-" + saveDate
+	one := f.pod("legion-widgets-wid-1", "WID-1")
+	own := f.commit(f.copyOf(one, "wid-1", "legion/WID-1"), "own.txt", "the issue's own work\n")
+	one.asMounted(t)
+	daemon := f.daemon(true)
+
+	for i, want := range []string{
+		"1 commit origin lacks, pushed to " + branch + " (new branch); no uncommitted change",
+		"1 commit that only " + branch + " holds on origin: the branch already held it; no uncommitted change",
+	} {
+		code, stdout, stderr := f.run(daemon)
+		line := "  acme/widgets wid-1 at " + own + ": " + want
+		if code != 0 || !hasLine(stdout, line) {
+			t.Fatalf("run %d exited %d, want 0; report:\n%s\nwant the line:\n%s\nstderr:\n%s", i+1, code, stdout, line, stderr)
+		}
+		if got := f.git(f.origin, "rev-parse", branch); got != own {
+			t.Fatalf("origin's %s is at %s after run %d, want %s", branch, got, i+1, own)
+		}
+	}
+
+	later := f.git(one.clone(), "commit-tree", own+"^{tree}", "-p", own, "-m", "more of the issue's work")
+	f.write(filepath.Join(one.clone(), ".git", "worktrees", "wid-1"), "HEAD", later+"\n")
+	code, stdout, stderr := f.run(daemon)
+	line := "  acme/widgets wid-1 at " + later + ": 2 commits origin lacks, pushed to " + branch + " (fast-forward); no uncommitted change"
+	if code != 0 || !hasLine(stdout, line) {
+		t.Fatalf("the run after a later commit exited %d, want 0; report:\n%s\nwant the line:\n%s\nstderr:\n%s", code, stdout, line, stderr)
+	}
+	if got := f.git(f.origin, "rev-parse", branch); got != later {
+		t.Fatalf("origin's %s is at %s after the later commit's run, want %s", branch, got, later)
+	}
+}
+
+// A commit of a pod that is no well-formed git object, here one whose author line names no
+// email, is refused by git's check of each object the pod's commits bring (git index-pack
+// --strict), on any version of git: a fetch of a bundle checks its objects only from git 2.46. The
+// copy is not pushed, and the report names the check's refusal.
+func TestProjectSaveWorkspacesRefusesAMalformedObjectOfAPod(t *testing.T) {
+	t.Parallel()
+	f := newSaveFixture(t)
+	one := f.pod("legion-widgets-wid-1", "WID-1")
+	f.copyOf(one, "wid-1", "legion/WID-1")
+	parent := f.git(one.clone(), "rev-parse", "origin/legion/WID-1")
+	scratch := t.TempDir()
+	f.write(scratch, "commit", "tree "+f.git(one.clone(), "rev-parse", parent+"^{tree}")+"\nparent "+parent+
+		"\nauthor a role 1765702800 +0000\ncommitter a role <role@example.com> 1765702800 +0000\n\nan author with no email\n")
+	bad := f.git(one.clone(), "hash-object", "--literally", "-t", "commit", "-w", filepath.Join(scratch, "commit"))
+	f.write(filepath.Join(one.clone(), ".git", "worktrees", "wid-1"), "HEAD", bad+"\n")
+	one.asMounted(t)
+	branches := f.legionBranches()
+
+	code, stdout, stderr := f.run(f.daemon(true))
+	if code != 1 {
+		t.Fatalf("save-workspaces exited %d, want 1\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	if got := f.legionBranches(); got != branches || f.originHas(bad) {
+		t.Fatalf("origin's legion/ branches after the run:\n%s\nwant them unchanged, and origin without %s:\n%s\nstdout:\n%s", got, bad, branches, stdout)
+	}
+	prefix := "  acme/widgets wid-1 at " + bad + ": not read: "
+	if !slices.ContainsFunc(strings.Split(stdout, "\n"), func(line string) bool {
+		return strings.HasPrefix(line, prefix) && strings.Contains(line, "index-pack") && strings.Contains(line, "missingEmail")
+	}) {
+		t.Fatalf("report:\n%s\nwant a line that begins %q and names index-pack's refusal, missingEmail\nstderr:\n%s", stdout, prefix, stderr)
+	}
+}
+
+// The header of the bundle the container makes is read before git stores any of its objects: a v2
+// or v3 signature, v3's object format alone of the capabilities, prerequisites, then the ref of
+// each head the run asked for, by its number, at that head, then a blank line before the pack. A
+// header of any other shape is refused, and the refusal names what it found.
+func TestProjectSaveWorkspacesRefusesABundleHeaderOfAnotherShape(t *testing.T) {
+	t.Parallel()
+	one, two := strings.Repeat("1", 40), strings.Repeat("2", 40)
+	base := "-" + strings.Repeat("0", 40) + " the commit both heads build on\n"
+	heads := one + " refs/heads/save-0\n" + two + " refs/heads/save-1\n"
+	for name, c := range map[string]struct{ header, refusal string }{
+		"a v2 bundle":                  {header: "# v2 git bundle\n" + base + heads + "\n"},
+		"a v3 bundle of sha1":          {header: "# v3 git bundle\n@object-format=sha1\n" + base + heads + "\n"},
+		"heads in another order":       {header: "# v2 git bundle\n" + two + " refs/heads/save-1\n" + one + " refs/heads/save-0\n\n"},
+		"a long prerequisite subject":  {header: "# v2 git bundle\n-" + strings.Repeat("0", 40) + " " + strings.Repeat("s", 200<<10) + "\n" + heads + "\n"},
+		"another signature":            {header: "# v4 git bundle\n" + heads + "\n", refusal: `"# v4 git bundle"`},
+		"another object format":        {header: "# v3 git bundle\n@object-format=sha256\n" + heads + "\n", refusal: "sha256"},
+		"a filter":                     {header: "# v3 git bundle\n@filter=blob:none\n" + heads + "\n", refusal: `"@filter=blob:none"`},
+		"a capability in a v2 bundle":  {header: "# v2 git bundle\n@object-format=sha1\n" + heads + "\n", refusal: `"@object-format=sha1"`},
+		"a short object id":            {header: "# v2 git bundle\n" + one[:39] + " refs/heads/save-0\n" + two + " refs/heads/save-1\n\n", refusal: one[:39]},
+		"a ref of another name":        {header: "# v2 git bundle\n" + one + " refs/heads/main\n" + two + " refs/heads/save-1\n\n", refusal: "refs/heads/main"},
+		"a head at another commit":     {header: "# v2 git bundle\n" + two + " refs/heads/save-0\n" + two + " refs/heads/save-1\n\n", refusal: "refs/heads/save-0 at " + two},
+		"a head twice":                 {header: "# v2 git bundle\n" + heads + one + " refs/heads/save-0\n\n", refusal: "twice"},
+		"a head missing":               {header: "# v2 git bundle\n" + one + " refs/heads/save-0\n\n", refusal: "refs/heads/save-1"},
+		"a prerequisite after a ref":   {header: "# v2 git bundle\n" + heads + base + "\n", refusal: "-" + strings.Repeat("0", 40)},
+		"a header with no blank line":  {header: "# v2 git bundle\n" + heads, refusal: "ends"},
+		"a ref line longer than a ref": {header: "# v2 git bundle\n" + one + " refs/heads/save-0" + strings.Repeat("x", 200<<10) + "\n" + two + " refs/heads/save-1\n\n", refusal: "longer"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := bufio.NewReader(strings.NewReader(c.header + "PACK"))
+			err := readBundleHeader(r, "sha1", []string{one, two})
+			if c.refusal == "" {
+				rest, _ := io.ReadAll(r)
+				if err != nil || string(rest) != "PACK" {
+					t.Fatalf("readBundleHeader answered %v and left %.40q unread; want no refusal, and the pack alone unread", err, rest)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), c.refusal) {
+				t.Fatalf("readBundleHeader answered %v; want a refusal that names %.80q", err, c.refusal)
+			}
+		})
+	}
+}
+
+// A pod's disk is listed again once its clones are saved, and a pod whose listing changed while
+// the run read it, as when an agent the runtime could not stop still runs there, is not read: the
+// report names what changed, and the run exits 1.
+func TestProjectSaveWorkspacesCountsAPodWhoseDiskChangedWhileItWasReadAsNotRead(t *testing.T) {
+	t.Parallel()
+	f := newSaveFixture(t)
+	one := f.pod("legion-widgets-wid-1", "WID-1")
+	clean := f.git(one.clone(), "rev-parse", "origin/legion/WID-1")
+	own := f.commit(f.copyOf(one, "wid-1", "legion/WID-1"), "own.txt", "the issue's own work\n")
+	one.asMounted(t)
+	var moved sync.Once
+	// podPython sends the listing's script on stdin and its length as the loader's first argument.
+	listing := strconv.Itoa(len(podListingScript))
+	f.pods.after = func(_ string, argv []string) {
+		if len(argv) < 5 || argv[0] != "python3" || argv[4] != listing {
+			return
+		}
+		moved.Do(func() {
+			head := filepath.Join(one.clone(), ".git", "worktrees", "wid-1", "HEAD")
+			if err := os.WriteFile(head, []byte(clean+"\n"), 0o644); err != nil {
+				t.Errorf("move the copy's HEAD: %v", err)
+			}
+		})
+	}
+
+	code, stdout, stderr := f.run(f.daemon(true))
+	line := "  not read: its disk changed while the run read it, so an agent may still run there: acme/widgets worktree wid-1's HEAD was " + own + ", and is " + clean
+	if code != 1 || !hasLine(stdout, line) {
+		t.Fatalf("save-workspaces exited %d, want 1; report:\n%s\nwant the line:\n%s\nstderr:\n%s", code, stdout, line, stderr)
+	}
+}
+
+// The daemon's state is read again once every pod is read, and the report's last line says
+// whether the pause the run began under still stands, waiting on no claim. A project resumed,
+// paused again under another pause, or whose pause waits on a claim by then is one whose agents
+// may have changed a working copy after the run read it, and the run exits 1.
+func TestProjectSaveWorkspacesReadsThePauseAgainOnceEveryPodIsRead(t *testing.T) {
+	t.Parallel()
+	stop := api.PauseStopView{Claim: legionclaim.Token("legion-widgets-wid-1-implementer"), Issue: "WID-1", Role: legionclaim.RoleImplementer,
+		AskedAt: time.Date(2026, 12, 14, 9, 30, 0, 0, time.UTC)}
+	for name, c := range map[string]struct {
+		after *api.PausedView
+		code  int
+		line  string
+	}{
+		"held": {after: operatorPause(7), code: 0,
+			line: "after the last pod was read, project WIDGETS is still under pause 7, which waits on no claim"},
+		"resumed": {after: nil, code: 1,
+			line: "after the last pod was read, project WIDGETS is no longer paused, so an agent may have changed a working copy the run had read; pause it and run this again"},
+		"paused again": {after: operatorPause(8), code: 1,
+			line: "after the last pod was read, project WIDGETS is under pause 8, not pause 7, so it ran between them and an agent may have changed a working copy the run had read; run this again"},
+		"waits on a claim": {after: operatorPause(7, stop), code: 1,
+			line: "after the last pod was read, project WIDGETS is under pause 7 since 2026-12-14T09:00:00Z by the operator: the cutover; waits on 1 claim — " +
+				api.ClaimName("WID-1", legionclaim.RoleImplementer, stop.Claim) + ", so an agent may have changed a working copy the run had read; run this again once the pause waits on no claim"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newSaveFixture(t)
+			one := f.pod("legion-widgets-wid-1", "WID-1")
+			f.commit(f.copyOf(one, "wid-1", "legion/WID-1"), "own.txt", "the issue's own work\n")
+			one.asMounted(t)
+
+			code, stdout, stderr := f.run(f.daemonAnswering(operatorPause(7), c.after))
+			lines := strings.Split(strings.TrimSuffix(stdout, "\n"), "\n")
+			if code != c.code || lines[len(lines)-1] != c.line {
+				t.Fatalf("save-workspaces exited %d, want %d; report:\n%s\nwant its last line:\n%s\nstderr:\n%s", code, c.code, stdout, c.line, stderr)
+			}
+		})
+	}
+}
+
+// hasLine reports whether report holds line as one of its lines.
+func hasLine(report, line string) bool {
+	return slices.Contains(strings.Split(report, "\n"), line)
+}
+
+// Each file a comparison lists is a line of the report and counts in its totals, whatever its
+// status: a file the index added (A), an unmerged path (U), and a path the comparison could not
+// read (?), with why. A copy with a path of the last kind is not read, and the run exits 1.
+func TestProjectSaveWorkspacesCountsACopyWithAPathItCouldNotCompareAsNotRead(t *testing.T) {
+	t.Parallel()
+	widgets := ghrepo.MustParse("acme/widgets")
+	head := strings.Repeat("a", 40)
+	pods := []podSave{{
+		pod: projectPod{name: "legion-widgets-wid-1", issue: "WID-1", phase: "Running"},
+		copies: []copySave{
+			{repo: widgets, name: "wid-1", head: head, changes: []fileChange{{status: 'A', path: "added.txt"}, {status: 'U', path: "both.txt"}}},
+			{repo: widgets, name: "wid-1.impl", part: "impl", head: head, changes: []fileChange{
+				{status: 'M', path: "README.md"},
+				{status: '?', path: "vendor/lib", reason: "a submodule, which the run does not read"},
+				{status: '?', path: "odd\x1bname", reason: "its directory could not be read: \a"},
+			}},
+		},
+	}}
+	project := savedProject{key: "WIDGETS", paused: &api.PausedView{ID: 7, Since: time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC),
+		By: api.PauseActorView{Kind: "operator"}, Reason: "the cutover"}}
+
+	var out strings.Builder
+	code := printSaveReport(&out, project, saveDate, pods)
+	report := strings.Join([]string{
+		"project WIDGETS: paused: pause 7 since 2026-12-14T09:00:00Z by the operator: the cutover; waits on no claim",
+		"1 issue pod; each commit origin lacks goes to legion/<KEY>.cutover-" + saveDate,
+		"pod legion-widgets-wid-1 (WID-1)",
+		"  acme/widgets wid-1 at " + head + ": nothing origin lacks; 2 uncommitted changes to tracked files, not saved:",
+		"    A added.txt",
+		"    U both.txt",
+		"  acme/widgets wid-1.impl at " + head + ": nothing origin lacks; 1 uncommitted change to a tracked file and 2 paths the run could not compare, not saved:",
+		"    M README.md",
+		"    ? vendor/lib: a submodule, which the run does not read",
+		`    ? odd\x1bname: its directory could not be read: \a`,
+		"saved 0 working copies to branches; not saved: 5 uncommitted changes in 2 working copies, 0 local branches; failed: 1",
+		"",
+	}, "\n")
+	if code != 1 || out.String() != report {
+		t.Fatalf("printSaveReport answered %d, want 1; report:\n%s\nwant:\n%s", code, out.String(), report)
 	}
 }
 
