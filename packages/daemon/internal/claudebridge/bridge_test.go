@@ -810,7 +810,8 @@ func newRigOn(t *testing.T, clock Clock, args ...string) *rig {
 }
 
 // startRig runs one bridge over the fake Claude Code with extra on top of the pane's environment
-// less those variables (rigEnviron), its timers on clock, or on the wall clock where clock is nil.
+// less the variables that name a daemon (rigEnviron), its timers on clock, or on the wall clock
+// where clock is nil.
 func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 	t.Helper()
 	dir := t.TempDir()

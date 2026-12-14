@@ -105,9 +105,10 @@ func TestAProviderErrorTurnKeepsItsTaskAndSendsItAgainOnAGrowingLadder(t *testin
 // (StreamPromptResult.TurnSequence), and the daemon orders the result by it against the reports it
 // already holds. An errorless result, completed or aborted, whose turn ended before another turn's
 // refusal ends no run that refusal is part of, and an error result whose turn ended before another
-// turn's clean report counts in no run that report ended, while its task is still kept on its own
-// retry count. A result numbered after the other report, or naming none as every Oh My Pi result
-// does, ends or counts the run.
+// turn's clean report adds nothing to the run when the daemon already holds that report, and counts
+// like any other when it arrives first, while its task is still kept on its own retry count. A
+// result numbered after the other report, or naming none as every Oh My Pi result does, ends or
+// counts the run.
 func TestAPromptResultIsOrderedByItsTurnReport(t *testing.T) {
 	const completed = shimwire.PromptStatusCompleted
 	for _, tc := range []struct {
@@ -123,8 +124,6 @@ func TestAPromptResultIsOrderedByItsTurnReport(t *testing.T) {
 		{"aborted before a later refusal, the refusal first", "aborted", true, 1, false, 1},
 		{"clean after the refusal", completed, true, 3, false, 0},
 		{"clean naming no report", completed, true, 0, false, 0},
-		{"error before a later clean report, the report first", "error", false, 1, false, 0},
-		{"error before a later clean report, the result first", "error", false, 1, true, 0},
 		{"error after the clean report", "error", false, 3, false, 1},
 		{"error naming no report", "error", false, 0, false, 1},
 	} {
@@ -164,9 +163,10 @@ func TestAPromptResultIsOrderedByItsTurnReport(t *testing.T) {
 	}
 }
 
-// An error result numbered before another turn's clean report counts in no run, whichever of the
-// two reaches the daemon first, yet its task keeps its own effect: one that can clear is recorded,
-// kept with one send counted and sent again on the ladder, and one that cannot fails the claim.
+// An error result numbered before another turn's clean report counts in no run when the daemon
+// already holds that clean report, and counts like any other when it arrives first. Either way its
+// task keeps its own effect: one that can clear is recorded, kept with one send counted and sent
+// again on the ladder, and one that cannot fails the claim.
 func TestAnErrorResultBeforeACleanReportKeepsItsTasksOwnEffect(t *testing.T) {
 	const keptLine = "supervise: the turn this task's prompt ran ended in a provider error; the task is kept and sent again"
 	for _, resultFirst := range []bool{false, true} {
@@ -193,6 +193,11 @@ func TestAnErrorResultBeforeACleanReportKeepsItsTasksOwnEffect(t *testing.T) {
 			}
 			if status, ok := lines[0].attr("httpStatus"); !ok || status.Int64() != 529 {
 				t.Fatalf("the recorded error's status is %v (%v), want 529", status, ok)
+			}
+			// The error counts only when it reaches the daemon before the clean report.
+			wantRun := map[bool]int64{false: 0, true: 1}[resultFirst]
+			if run, ok := lines[0].attr("providerErrorRun"); !ok || run.Int64() != wantRun {
+				t.Fatalf("the error was recorded at provider-error run %v (%v), want %d", run, ok, wantRun)
 			}
 			if message := h.climbs(1, promptRetryFirst); !strings.HasSuffix(message, providerErrorTaskText) {
 				t.Fatalf("after %s the claim sent %q, want the task again", promptRetryFirst, message)

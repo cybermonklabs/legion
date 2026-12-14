@@ -867,9 +867,11 @@ and nothing is stopped by that count. A prompt's task is still kept and still se
 ladder, and the notice says so; a turn that no prompt of the daemon's ran carried no task, so
 nothing is sent again for it, the reminders keep their pace, and a notice whose sixth turn was such
 a turn says that the daemon sends no task again for it. The run goes back to zero three ways: at a
-turn of that claim that ends with no provider error (for a Claude Code claim, not when the newest
-report the daemon holds is another turn's provider error numbered after that turn: the bridge
-numbers each turn's report by when the provider answered its last own step), at a compaction of
+turn of that claim that ends with no provider error (for a Claude Code claim, the bridge numbers
+each turn's report by when the provider answered its last own step: such a turn's clean report
+ends the run only if no report of a later turn reached the daemon before it, and a prompt's clean
+result ends it unless the newest report the daemon holds is another turn's provider error numbered
+after it), at a compaction of
 its session that ran (`legion claims compact`, or the controller's `compact`; one Oh My Pi refused
 or skipped resets nothing, since the session is as it was), and when the claim's recorded session
 is forgotten, by
