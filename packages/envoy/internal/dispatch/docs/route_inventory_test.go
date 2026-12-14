@@ -151,6 +151,17 @@ var twoOperationRoutes = []inventoryListing{
 		},
 		guarded: []bool{true},
 	},
+	// POST /api/v1/artifacts/{id}/restores and /api/v2/artifacts/{id}/restores: the restore writes
+	// the ask states of the document it restores through its closed-issue and open-issue branches
+	// (api/issue_ask_lifecycle.go, restoreDocumentAsks). The source census lists both.
+	{
+		handler: "server.restoreArtifact",
+		operations: []string{
+			"WriteDocumentAskStates on artifact.ID",
+			"WriteDocumentAskStates on artifact.ID",
+		},
+		guarded: []bool{true},
+	},
 	// POST /api/v1/comments and /api/v2/comments: the anchor's quote is marked in the document
 	// (resolveAnchor), followed by the comment's margin record and, when reopening a thread,
 	// its root's record (writeComment).
