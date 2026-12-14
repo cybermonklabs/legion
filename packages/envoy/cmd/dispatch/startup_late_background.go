@@ -1,6 +1,9 @@
 package main
 
 import (
+	"log/slog"
+
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 )
@@ -49,4 +52,10 @@ func (state *startupState) startLateBackgroundLoops() {
 		maintenanceInterval = boot.MaintenanceSweepInterval
 	}
 	go api.RunMaintenanceSweep(ctx, database.Pool, maintenanceInterval, maintenanceSweepLeases, background.ResumeDeliveries)
+	// The version census's completion and daily log runner: it takes no lease, since each pass
+	// claims the one capture_census_log_state row for update skip locked, and is a woken loop with
+	// no wake, since only its own due times move it: the next page, a retry, the next UTC day.
+	go runVersionCensusLogs(ctx, versionCensusLogs{
+		db: database, clock: clock.Real(), logger: slog.Default(), pageSize: versionCensusPageSize,
+	})
 }

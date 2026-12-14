@@ -349,13 +349,23 @@ const storeDeletes = [
 ].map(({ table, keep }) => ({ table, rows: `${table} WHERE NOT (${keep})` }));
 
 // The singleton rows the reset keeps and writes back to the value their migration seeded, because
-// that value names a place in the event log this reset restarts. The suggestion outcome sweep's
-// cursor (migration 0154) is the highest event id a pass judged, and a pass reads only the events
-// above it (internal/dispatch/api/suggestion_outcomes.go): left where an earlier scenario moved it,
-// it would pass over every event of the next one below that id. Its pass needs the row, so it is
-// written back rather than deleted, and it is locked beside the tables the reset empties, so a pass
-// holding it waits for the reset rather than meeting it in a cycle.
-const rewrites = [{ table: "suggestion_outcome_cursor", set: "event_id = NULL" }];
+// that value names a place this reset restarts. The suggestion outcome sweep's cursor (migration
+// 0154) is the highest event id a pass judged, and a pass reads only the events above it
+// (internal/dispatch/api/suggestion_outcomes.go): left where an earlier scenario moved it, it would
+// pass over every event of the next one below that id. The version census log runner's row
+// (migration 20261214094409_capture_census_log_state) holds the last document its walk passed and
+// the walk's totals (cmd/dispatch/version_census_logs.go): left as it stood, the next scenario's
+// walk would start past documents this reset deleted and add to their counts, and a claim an
+// earlier scenario's pass holds would hold the row. Each pass needs its row, so it is written back
+// rather than deleted, and it is locked beside the tables the reset empties, so a pass holding it
+// waits for the reset rather than meeting it in a cycle.
+const rewrites = [
+  { table: "suggestion_outcome_cursor", set: "event_id = NULL" },
+  {
+    table: "capture_census_log_state",
+    set: "cycle = 0, cycle_day = NULL, after_artifact_id = NULL, totals = NULL, completed_at = NULL, version = 0, claim_token = NULL, claim_expires_at = NULL",
+  },
+];
 
 // The tables the reset touches beside the closure: the store's two and the write-backs. The reset
 // locks them (`resetDatabaseOnce`), and the schema check counts them as covered

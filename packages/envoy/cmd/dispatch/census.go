@@ -6,15 +6,18 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	versioncensus "github.com/sjawhar/envoy/internal/dispatch/census"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// census is `envoy-dispatch census --store`, reading DATABASE_URL and writing nothing:
+// census is `envoy-dispatch census --store` and `envoy-dispatch census --versions`, reading
+// DATABASE_URL and writing nothing:
 //
 //   - `--store`, the node and tuple store held against the tables that project it
 //     (graphcensus.StoreCensus), in both directions and for every kind, refusing a kind it
@@ -35,11 +38,14 @@ import (
 //     yet, where the census says so and passes on the growth pass alone; where the store exists
 //     it also reads the store's type nodes, so that it parses each version against the block
 //     schema the store declares.
+//   - `--versions`, the version census (versionCensus), a census of its own that no store flag
+//     goes with.
 //
-// Each keeps the one exit convention: 0 when nothing refuses, 1 when the report refuses (every
-// reason is in the report), 2 when the census could not be taken (errOut says why). Each prints
-// counts, sizes, versions, file names, digests, node addresses, session metadata and SQLSTATEs
-// only; no row leaves the database.
+// The store census keeps the one exit convention: 0 when nothing refuses, 1 when the report
+// refuses (every reason is in the report), 2 when the census could not be taken (errOut says
+// why). The version census refuses nothing: 0 when it read, whatever it found owed or could not
+// read, 2 when it could not read. Each prints counts, sizes, versions, file names, digests, node
+// addresses, session metadata and SQLSTATEs only; no row leaves the database.
 func census(ctx context.Context, args []string, databaseURL string, out, errOut io.Writer) int {
 	flags := flag.NewFlagSet("census", flag.ContinueOnError)
 	flags.SetOutput(errOut)
@@ -49,11 +55,17 @@ func census(ctx context.Context, args []string, databaseURL string, out, errOut 
 		"with --store, add the growth pass: the write rate, each table's size, and a year's projection")
 	verbose := flags.Bool("verbose", false,
 		"with --store, print one line for each citation the dangling-citation counter counted")
+	versionsSide := flags.Bool("versions", false,
+		"census each document's versions and decision Keeps against their capture records, by identity and with no text")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
 	if flags.NArg() > 0 {
-		fmt.Fprintf(errOut, "census: unexpected argument %q; the flags are --store, --sizing and --verbose\n", flags.Arg(0))
+		fmt.Fprintf(errOut, "census: unexpected argument %q; the flags are --store, --sizing, --verbose and --versions\n", flags.Arg(0))
+		return 2
+	}
+	if *versionsSide && (*storeSide || *sizing || *verbose) {
+		fmt.Fprintln(errOut, "census: --versions is a census of its own and takes none of --store, --sizing and --verbose; run it as `census --versions`")
 		return 2
 	}
 	if *sizing && !*storeSide {
@@ -64,13 +76,16 @@ func census(ctx context.Context, args []string, databaseURL string, out, errOut 
 		fmt.Fprintln(errOut, "census: --verbose lists the citations the store census counts; run it as `census --store --verbose`")
 		return 2
 	}
-	if !*storeSide {
+	if !*storeSide && !*versionsSide {
 		fmt.Fprintln(errOut, "census: the pre-deploy migration census was removed. --store is the graph store census")
 		return 2
 	}
 	if strings.TrimSpace(databaseURL) == "" {
 		fmt.Fprintln(errOut, "census: DATABASE_URL is required")
 		return 2
+	}
+	if *versionsSide {
+		return versionCensus(ctx, databaseURL, out, errOut)
 	}
 	return storeCensus(ctx, databaseURL, *sizing, *verbose, out, errOut)
 }
@@ -104,6 +119,51 @@ func storeCensus(ctx context.Context, databaseURL string, sizing, verbose bool, 
 	}
 	if report.Refused() {
 		return 1
+	}
+	return 0
+}
+
+// versionCensusPageRead is how long each page of `census --versions` reads: its document reads end
+// 5 s after it starts, so no document's transaction runs longer (versioncensus.ReadPage).
+const versionCensusPageRead = 5 * time.Second
+
+// versionCensus runs `census --versions`: it walks every document a page at a time
+// (versioncensus.ReadPage), each document in a read-only snapshot of its own, printing each page's
+// identity lines (versioncensus.WriteReport) and then the walk's totals (versioncensus.WriteTotals).
+// A document a page's read cut while it was that page's first is printed unknown and counted
+// apart, and the walk moves past it. It exits 0 once the walk has passed every document, and 2
+// where it could not read (errOut says why).
+func versionCensus(ctx context.Context, databaseURL string, out, errOut io.Writer) int {
+	database, err := store.Open(ctx, databaseURL)
+	if err != nil {
+		writeCensusFailure(errOut, fmt.Errorf("open the database: %w", err))
+		return 2
+	}
+	defer database.Pool.Close()
+	ctx = store.WithTransactionTracking(ctx)
+	var totals versioncensus.Totals
+	after := ""
+	for {
+		pageCtx, cancel := context.WithTimeout(ctx, versionCensusPageRead)
+		page, err := versioncensus.ReadPage(pageCtx, database, after, versionCensusPageSize)
+		cancel()
+		if err != nil {
+			writeCensusFailure(errOut, err)
+			return 2
+		}
+		if err := versioncensus.WriteReport(out, page); err != nil {
+			writeCensusFailure(errOut, fmt.Errorf("write the report: %w", err))
+			return 2
+		}
+		totals.Add(page)
+		if page.Complete {
+			break
+		}
+		after = page.Next
+	}
+	if err := versioncensus.WriteTotals(out, totals); err != nil {
+		writeCensusFailure(errOut, fmt.Errorf("write the report: %w", err))
+		return 2
 	}
 	return 0
 }
