@@ -4011,12 +4011,10 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			w.tracker.RecordEligibleRecipients(message.StreamSeq, w.ledger.EligibleRecipients(message).ByKind)
 		}
 		absent := sessions.absentSessions()
-		accounting := DeliveryAccounting{Registrations: registrations}
-		// drop_after_storage's record names each delivery this count finds lost, as it counts it;
-		// no other step keeps them.
-		if fault != nil && phase.Fault.Name == "drop_after_storage" {
-			accounting.OnLost = func(lost LostDelivery) { cut.Lost = append(cut.Lost, lost) }
-		}
+		// Each step's record names every delivery this count finds lost, as it counts it, and
+		// drop_after_storage's fault record names the same ones beside the frames it rejected.
+		lost := []LostDelivery{}
+		accounting := DeliveryAccounting{Registrations: registrations, OnLost: func(l LostDelivery) { lost = append(lost, l) }}
 		counts := accounting.CountStorageToReceipt(stored, w.ledger, frames, absent)
 		if fault != nil {
 			// The window's boundaries are the schedule's only once its clock started.
@@ -4025,7 +4023,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 				cut.MeasuredFrom, cut.WorkloadStoppedAt = rampEnd, ended
 			default:
 			}
-			cut.Frames, cut.Registrations, cut.Counts, cut.Absent, cut.SettledAt, cut.ComparisonCutAt = frames, registrations, counts, absent, settled, comparisonCut
+			cut.Frames, cut.Registrations, cut.Counts, cut.Lost, cut.Absent, cut.SettledAt, cut.ComparisonCutAt = frames, registrations, counts, lost, absent, settled, comparisonCut
 			faultCtx, faultCancel := context.WithTimeout(context.WithoutCancel(ctx), faultFinalizeBound)
 			stepErr = errors.Join(stepErr, fault.finalize(faultCtx, cut), fault.disarm())
 			faultCancel()
@@ -4090,12 +4088,19 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		for _, record := range records {
 			eventNames = append(eventNames, record.Name)
 		}
+		// A count made before the step's drain and settle, as when the step failed first, holds what
+		// was owed at its cut, not what was lost: its record's settled_at is null.
+		var settledAt *time.Time
+		if !settled.IsZero() {
+			settledAt = &settled
+		}
 		phaseRecord := map[string]any{
 			"name": phase.Name, "profile": map[string]any{"version": profile.Version, "provisional": profile.Provisional,
 				"scale": profile.Scale, "steps": profileSteps, "axes": profileAxes, "seed": schedule.Seed},
 			"prepared_at": prepared, "started_at": started, "ramp_end_at": rampEnd, "ended_at": ended, "replay_rate_per_s": replayRatePerS,
 			"sessions": cameBy,
 			"offered":  w.tracker.MeasureSteadyWindow(rampEnd, ended), "counts": counts,
+			"lost_deliveries": lost, "settled_at": settledAt, "comparison_cut_at": comparisonCut,
 			"answers": answers, "request_answers": answerParts, "step": index, "kv_writes_per_s": kvRates,
 			"stream_bytes_read": bytesRead, "stream_bytes_per_delivered": StreamBytesPerDeliveredMessage(bytesRead, counts.Delivered),
 			"events": eventNames, "fault": faultName, "session_stops": stops,
@@ -4339,11 +4344,10 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	if err := w.tracker.DrainTo(ctx, info.State.LastSeq); err != nil {
 		return err
 	}
-	err = w.settleDeliveries(ctx, sessions, firstSeq)
-	settled = time.Now().UTC()
-	if err != nil {
+	if err := w.settleDeliveries(ctx, sessions, firstSeq); err != nil {
 		return err
 	}
+	settled = time.Now().UTC()
 	// The last step's settle as the run's observers read it (DriverView.Settle).
 	var settle DriverSettle
 	if last && w.driver().observed() {

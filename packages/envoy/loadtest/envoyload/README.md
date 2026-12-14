@@ -607,7 +607,7 @@ A store fault's acts run in the schedule's action loop beside the profile's own 
 
 A `drop_after_storage` record's evidence holds two sets of identities from two sources, neither read from the other.
 `rejected_frames` is the session driver's log of each frame its admission filter rejected up to the comparison cut, kept apart from the transcripts, each retry an entry of its own: the session, stream id, stream sequence, `delivered` and reply subject; the `subject` and `stored_at` the frame's `Envoy-Subject` and `Envoy-Stored-At` headers carried, `stored_at` left out where the frame carried none it could read; and `at`, when the driver rejected it.
-`lost_deliveries` is each delivery the step's own storage-to-receipt count of the measured window found lost, handed over by that count as it counts it: the session, and the stored message's `stream_seq`, `subject` and `stored_at` from the harness's ordered consumer, whose record holds no stream id, so neither does the entry.
+`lost_deliveries` is each delivery the step's own storage-to-receipt count of the measured window found lost, handed over by that count as it counts it: the session, and the stored message's `stream_seq`, `subject` and `stored_at` from the harness's ordered consumer, whose record holds no stream id, so neither does the entry; the step's phase record holds the same entries ("R3: counts, times and reads").
 `lost` is the number of `lost_deliveries` and `dropped` the number of distinct rejected pairs; a `lost` equal to `dropped` proves no set equality, since a rejected pair stored outside the measured window is no lost delivery and a delivery lost for another reason is no rejected pair.
 A reader matches the two sets by session and stream sequence, within the stream the rejected frames' stream id names, and so finds the pairs in both, the lost deliveries no rejected pair explains, and the rejected pairs stored before `measured_from`, or at or after `workload_stopped_at`, that the window does not count.
 Neither entry changes `lost_share`, `fault_seen` or the outcome.
@@ -1083,8 +1083,11 @@ A delivery is one pair of a stored message and one of its eligible recipients, w
 | `counts.absent` | the deliveries to intentionally absent recipients, counted apart |
 | `counts.gaps` | the gap notices, counted as the client reads them |
 | `counts.storage_to_receipt` | the time from storage to each first receipt: p50, p99 and max |
+| `lost_deliveries` | each delivery `counts.lost` counts, as that count counts it: the session, and the stored message's `stream_seq`, `subject` and `stored_at`; empty where it counts none |
+| `settled_at` | when the step's drain and settle ended; `null` where the step ended before them, as at a failure, so its counts hold what was owed at `comparison_cut_at`, not what was lost, and `events.no-loss` reads them as incomplete |
+| `comparison_cut_at` | when the step took the transcripts it counts |
 
-Every time is in milliseconds as `count`, `p50_ms`, `p99_ms` and `max_ms`; with no sample the three statistics are `null`, never 0.
+Every duration is in milliseconds as `count`, `p50_ms`, `p99_ms` and `max_ms`; with no sample the three statistics are `null`, never 0.
 The record holds each value below, and the last column names the event-part lines that hold each value or the records it comes from ("Event parts").
 `r3_summary`, the line written when the workload ends, holds the aggregate fields of the table except `replay.answers` and `faults`, with references to the individual observations' parts.
 The harness writes each individual request or session timing once in the event parts; `results.json` keeps the aggregates and part references, not another list of those timings.

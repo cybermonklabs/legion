@@ -298,8 +298,8 @@ type StorageToReceiptSummary struct {
 
 // DeliveryAccounting counts a phase's deliveries. Registrations are the sessions' registration
 // answers, whose gap the client reads beside each frame's Envoy-Gap. OnLost, nil for none, takes
-// each delivery the count finds lost, as it counts it: drop_after_storage sets it to keep the lost
-// identities beside the frames its filter rejected, and every other count leaves it nil.
+// each delivery the count finds lost, as it counts it: a step's own count sets it to keep the lost
+// identities in its phase record, and the settle's polls, which count only to wait, leave it nil.
 type DeliveryAccounting struct {
 	Registrations []RegistrationTranscript
 	OnLost        func(LostDelivery)

@@ -82,6 +82,9 @@ type workloadTestRig struct {
 	subscribeDelay time.Duration
 	// beforeSubscribe, set before the run starts, can hold or fail a registration in its handler.
 	beforeSubscribe func(*http.Request, listenerwire.SubscribeRequest) error
+	// withhold, set before the run starts, makes deliver store each message as a listener stores it
+	// and relay none of its frames, as a listener whose consumers deliver nothing.
+	withhold bool
 	// metrics, set before the run starts, is the /metrics body the stubs answer, as the rule
 	// evaluator reads it at the run's start; where nil they answer /metrics with 404.
 	metrics []byte
@@ -457,6 +460,9 @@ func (r *workloadTestRig) deliver(subject, original, role, sender, text, inbox s
 	if err != nil {
 		return err
 	}
+	if r.withhold {
+		return nil
+	}
 	for _, recipient := range recipients {
 		message := nats.NewMsg(bus.DeliverSubject(recipient))
 		message.Reply = nats.NewInbox() + "." + recipient + ".answer"
@@ -763,11 +769,16 @@ type workloadFaultRecord struct {
 	DeliveredCounter map[string]int64 `json:"delivered_counter"`
 }
 
-// workloadFaultPhase is the part of a stored phase that the normal-path fault tests read: the
-// accounting of its measured window and its sessions' frames.
+// workloadFaultPhase is the part of a stored phase that the normal-path tests read: the accounting
+// of its measured window, the deliveries it counted lost, its settle and its cut, and its sessions'
+// frames.
 type workloadFaultPhase struct {
-	Counts StorageToReceiptSummary `json:"counts"`
-	Frames []FrameTranscript       `json:"recipient_transcripts"`
+	EndedAt         time.Time               `json:"ended_at"`
+	Counts          StorageToReceiptSummary `json:"counts"`
+	Lost            []LostDelivery          `json:"lost_deliveries"`
+	SettledAt       *time.Time              `json:"settled_at"`
+	ComparisonCutAt time.Time               `json:"comparison_cut_at"`
+	Frames          []FrameTranscript       `json:"recipient_transcripts"`
 }
 
 // storedFaultRecord reads the results.json that store holds, and answers it with the one record of
@@ -833,7 +844,8 @@ func requireOrderedFaultBoundaries(t *testing.T, b faultBoundaries) {
 // storage time its frame carried, and apart from them the lost deliveries the window's count found:
 // the rejected pairs stored in the window are exactly the lost deliveries, each with the same
 // subject and storage time, and the ramp's rejected pair, stored after the arm and before the
-// window, is no lost delivery. results.json keeps the schema.
+// window, is no lost delivery. The settled phase's own record names the same lost deliveries.
+// results.json keeps the schema.
 func TestDropAfterStorageIsPlantedOnTheNormalRunPath(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -889,6 +901,9 @@ func TestDropAfterStorageIsPlantedOnTheNormalRunPath(t *testing.T) {
 	if len(lost) != counts.Lost || len(lostBy) != len(lost) {
 		t.Errorf("the record names %d lost deliveries, %d of them distinct, want the window's %d lost: %+v", len(lost), len(lostBy), counts.Lost, lost)
 	}
+	if !slices.EqualFunc(phaseRecord.Lost, lost, sameLostDelivery) || phaseRecord.SettledAt == nil {
+		t.Errorf("the phase names the lost deliveries %+v, settled at %v; want the fault record's %+v, settled", phaseRecord.Lost, phaseRecord.SettledAt, lost)
+	}
 	pairs := map[framePair]bool{}
 	inWindow, beforeWindow := map[delivery]bool{}, map[delivery]bool{}
 	for _, r := range rejected {
@@ -935,6 +950,87 @@ func TestDropAfterStorageIsPlantedOnTheNormalRunPath(t *testing.T) {
 		t.Errorf("the record names %d rejected pairs, want its %d drops", len(pairs), record.Dropped)
 	}
 	requireStoredRecordSchema(t, run.store, resultsObject)
+}
+
+// sameLostDelivery reports whether a and b name one lost delivery: the same session, stream
+// sequence, subject and storage time.
+func sameLostDelivery(a, b LostDelivery) bool {
+	return a.SessionID == b.SessionID && a.StreamSeq == b.StreamSeq && a.Subject == b.Subject && a.StoredAt.Equal(b.StoredAt)
+}
+
+// Each step's record names the deliveries its count found lost, and whether that count followed the
+// step's drain and settle. A settled step that lost nothing names an empty list beside a settled_at
+// at or after its end and at or before its comparison cut. Beside stubs that store each message and
+// relay none of its frames, a step that the sampler's failure ends before its settle names each
+// delivery it owed at its cut, each a distinct pair with the subject and storage time the stream
+// holds at its sequence, and a null settled_at. results.json keeps the schema in both.
+func TestEachStepNamesTheDeliveriesItCountsLostAndWhetherItSettled(t *testing.T) {
+	t.Parallel()
+	for _, cutShort := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cut short %v", cutShort), func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			run := newWorkloadTestRun(ctx, t, nil)
+			var injected atomic.Bool
+			if cutShort {
+				run.rig.withhold = true
+				read := run.options.ReadStep
+				run.options.ReadStep = func(ctx context.Context, server StepServer, path string) ([]byte, error) {
+					// The sampler fails once the stubs stored both of the schedule's messages.
+					if path == "/varz" && run.rig.sequence.Load() >= 2 && injected.CompareAndSwap(false, true) {
+						return nil, errors.New("injected process sample failure")
+					}
+					return read(ctx, server, path)
+				}
+			}
+			end := run.run(ctx, t, "load-lost-identities")
+			if injected.Load() != cutShort || (end.Status == StatusComplete) == cutShort {
+				t.Fatalf("status %s with a sample failure injected %v; want it injected, and the run incomplete, only when cut short; failures %s", end.Status, injected.Load(), workloadRaw(end.Failures))
+			}
+			var phases []workloadFaultPhase
+			if err := json.Unmarshal(end.LoadSections.Phases, &phases); err != nil || len(phases) != 1 {
+				t.Fatalf("the record's phases do not read as one phase: %v (%s)", err, end.LoadSections.Phases)
+			}
+			phase := phases[0]
+			counts := phase.Counts
+			if phase.ComparisonCutAt.Before(phase.EndedAt) {
+				t.Errorf("comparison_cut_at %v is before ended_at %v", phase.ComparisonCutAt, phase.EndedAt)
+			}
+			if !cutShort {
+				if phase.SettledAt == nil || phase.SettledAt.Before(phase.EndedAt) || phase.ComparisonCutAt.Before(*phase.SettledAt) {
+					t.Errorf("settled_at %v, want a time from ended_at %v to comparison_cut_at %v", phase.SettledAt, phase.EndedAt, phase.ComparisonCutAt)
+				}
+				if phase.Lost == nil || len(phase.Lost) != 0 || counts.Lost != 0 || counts.Delivered == 0 {
+					t.Errorf("the settled step delivered %d and lost %d, naming %#v; want deliveries, no loss and an empty list", counts.Delivered, counts.Lost, phase.Lost)
+				}
+				requireStoredRecordSchema(t, run.store, resultsObject)
+				return
+			}
+			if phase.SettledAt != nil {
+				t.Errorf("the step cut short of its settle has settled_at %v, want null", *phase.SettledAt)
+			}
+			if counts.Delivered != 0 || counts.Lost == 0 || counts.Lost != counts.Eligible-counts.Absent || len(phase.Lost) != counts.Lost {
+				t.Errorf("the step owing every delivery counts %+v and names %d lost, want every eligible delivery lost and named", counts, len(phase.Lost))
+			}
+			type delivery struct {
+				session string
+				seq     uint64
+			}
+			named := map[delivery]bool{}
+			for _, l := range phase.Lost {
+				named[delivery{l.SessionID, l.StreamSeq}] = true
+				stored, err := run.rig.js.GetMsg(bus.Stream, l.StreamSeq)
+				if err != nil || stored.Subject != l.Subject || !stored.Time.Equal(l.StoredAt) || !strings.HasPrefix(l.SessionID, "load-session-") {
+					t.Errorf("the lost delivery %+v is not a load session's delivery of the stream's message at its sequence (%v)", l, err)
+				}
+			}
+			if len(named) != len(phase.Lost) {
+				t.Errorf("the step names %d lost deliveries, %d of them distinct: %+v", len(phase.Lost), len(named), phase.Lost)
+			}
+			requireStoredRecordSchema(t, run.store, resultsObject)
+		})
+	}
 }
 
 // countAtSendRun runs the stubs' load attempt with count_at_send planted over its one step at

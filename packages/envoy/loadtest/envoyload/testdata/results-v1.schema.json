@@ -887,6 +887,9 @@
         "ended_at",
         "offered",
         "counts",
+        "lost_deliveries",
+        "settled_at",
+        "comparison_cut_at",
         "answers",
         "kv_writes_per_s",
         "stream_bytes_read",
@@ -930,6 +933,16 @@
         "replay_rate_per_s": { "type": ["number", "null"] },
         "offered": { "$ref": "#/$defs/offered" },
         "counts": { "$ref": "#/$defs/counts" },
+        "lost_deliveries": {
+          "$comment": "Each delivery the step's count of its measured window found lost, as that count counts it: counts.lost entries, empty where it found none.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/lost_delivery" }
+        },
+        "settled_at": {
+          "$comment": "When the step's drain and settle ended; null where the step ended before them, as at a failure, so its count holds what was owed at comparison_cut_at, not what was lost.",
+          "$ref": "#/$defs/nullable_time"
+        },
+        "comparison_cut_at": { "$ref": "#/$defs/time" },
         "answers": { "$ref": "#/$defs/answers" },
         "request_answers": { "$ref": "#/$defs/observation_parts" },
         "kv_writes_per_s": { "$ref": "#/$defs/rates_by_name" },
@@ -961,6 +974,18 @@
         "metric": { "type": "string", "minLength": 1 },
         "label": { "type": "string", "minLength": 1 },
         "values": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "lost_delivery": {
+      "$comment": "One delivery a count found lost: the recipient's session, and the stored message's stream sequence, subject and storage time from the harness's ordered consumer, whose record holds no stream id.",
+      "type": "object",
+      "required": ["session_id", "stream_seq", "subject", "stored_at"],
+      "additionalProperties": false,
+      "properties": {
+        "session_id": { "type": "string", "minLength": 1 },
+        "stream_seq": { "$ref": "#/$defs/count" },
+        "subject": { "type": "string", "minLength": 1 },
+        "stored_at": { "$ref": "#/$defs/time" }
       }
     },
     "connection_gap": {
