@@ -276,7 +276,7 @@ func TestStepWorkflow(t *testing.T) {
 			daemon.OpenEvent(5_000, core.Open{Kind: "step", Subject: "LEG-7/b/1/tester/1", Episode: 9, Owner: wfOwner,
 				WorkLimit: core.DeliverBound}),
 			daemon.CloseEvent(5_000, core.Close{Kind: id.Kind, Subject: id.Subject, Episode: id.Episode,
-				Outcome: workflow.OutcomeDelivered}),
+				Outcome: core.Delivered}),
 			daemon.MootEvent(5_000, core.Moot{Kind: id.Kind, Subject: id.Subject, Episode: id.Episode,
 				By: core.Backlog}),
 			daemon.OwnerCheckEvent(5_000, id),

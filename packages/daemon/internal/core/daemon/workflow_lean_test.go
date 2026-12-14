@@ -439,7 +439,7 @@ func (g *wfGen) unsent() daemon.TableEvent {
 			Owner: wfOwners[0], WorkLimit: core.DeliverBound})
 	case 1:
 		return daemon.CloseEvent(g.at, core.Close{Kind: id.Kind, Subject: id.Subject, Episode: id.Episode,
-			Outcome: workflow.OutcomeDelivered})
+			Outcome: core.Delivered})
 	case 2:
 		return daemon.MootEvent(g.at, core.Moot{Kind: id.Kind, Subject: id.Subject, Episode: id.Episode,
 			By: core.Backlog})
