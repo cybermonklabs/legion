@@ -542,7 +542,7 @@ func (e *Engine) restartTask(ctx context.Context, tx pgx.Tx, s TaskScope, before
 // merging or for an ask already open (mergeForwardOnEntry), so the read decides it where the task
 // starts again, as a confirming read decides it for a running task. A first conflict read not yet
 // confirmed is left to the ConflictConfirm row's own read, which runs whatever the task's state
-// (conflictConfirm). The task runs by now, so the standing readDecidesConflict reads is the
+// (record.ConflictConfirm, the daemon's conflictConfirm). The task runs by now, so the standing readDecidesConflict reads is the
 // restart's place, and its reviewer row is the one the restart left: none at a review, which the
 // restart clears (clearHandoff).
 func (e *Engine) readConflictAgain(ctx context.Context, tx pgx.Tx, s TaskScope) error {

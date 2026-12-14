@@ -1110,9 +1110,10 @@ func TestARestartPlaceIsTheStoppedStepWhereNothingBeforeItWasAddedOrAltered(t *t
 }
 
 // A restart asks GitHub's merge state again where a read decides a conflict confirmed at the head
-// that no one decided while the task was stopped, and nowhere else. LEGION-208's pull request #42
-// holds a conflict confirmed at its head (conflicting_head), which mergeability decides for no
-// stopped task. Version 3 starts task a again at the step where it stopped:
+// that no one decided while the task was stopped, and nowhere else. In the first two cases
+// LEGION-208's pull request #42 holds a conflict confirmed at its head (conflicting_head), which
+// mergeability decides for no stopped task. Version 3 starts task a again at the step where it
+// stopped:
 //   - stopped at its implementer's step, the restart asks one read of #42, since the base's rules
 //     decide a conflict there (classify.ConflictReadsHeadChecks). The restart's entry rule has told
 //     the conflict and asked no merge forward (mergeForwardOnEntry at implementing); the read that
@@ -1120,15 +1121,16 @@ func TestARestartPlaceIsTheStoppedStepWhereNothingBeforeItWasAddedOrAltered(t *t
 //   - stopped at its tester's step, the restart asks none: the round defers for a conflict there,
 //     so a read would decide nothing, and the entry rule has told the conflict already;
 //   - a first conflict read of #42's head that waits for its confirming read (conflict_read, no
-//     conflicting_head): the restart asks none, since GitHub holds no conflict yet, and the
-//     ConflictConfirm row owes that confirming read whatever the task's state.
+//     conflicting_head): the restart asks none, since the record holds no confirmed conflict yet
+//     (classify.ConflictRound), and the ConflictConfirm row owes that confirming read whatever the
+//     task's state.
 //
 // The control is the same restart where #42 holds no conflict: no read is asked.
 //
-// The fault it catches is a restart that leaves a confirmed conflict to the entry rule alone,
-// which asks only in merging or for an ask already open (its control: restartTask without
-// readConflictAgain, under which the restart at the implementer's step asks no read and the
-// implementer works at a conflicting head).
+// The fault it catches is a restart that reads a conflict it should not: without readConflictAgain,
+// a confirmed conflict at the implementer's step asks no read and the implementer works at a
+// conflicting head; without its ConflictRound test, an unconfirmed first read asks a read the
+// ConflictConfirm row owes already.
 func TestARestartReadsAgainAConflictNoOneDecidedWhileTheTaskWasStopped(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1166,8 +1168,6 @@ func TestARestartReadsAgainAConflictNoOneDecidedWhileTheTaskWasStopped(t *testin
 			if reads[0] != (PullRequestKey{Repo: "sjawhar/legion", Number: 42}) {
 				t.Fatalf("the restart asked the merge state of %+v, want sjawhar/legion#42", reads[0])
 			}
-			// The restart's entry rule told the conflict and asked no merge forward; the read's
-			// answer makes the ask.
 			if before := recordedPR(t, pool, root.Key); before.ConflictNotice == nil || before.MergeForward != nil {
 				t.Fatalf("after the restart #42 = notice %+v, ask %+v; want the conflict told and no ask", before.ConflictNotice, before.MergeForward)
 			}

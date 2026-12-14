@@ -16,7 +16,8 @@ body: |-
   was stopped is decided by no one then; a restart that starts the task's step tells it there, and
   where a read decides a conflict there, as at an implementation step, it asks GitHub's merge
   state again and that read decides it; a restart that waits for its needs or its open children
-  leaves the conflict to the start that follows. The daemon API entry
+  asks no read: the start after its needs tells the conflict at its first step, the return from
+  awaiting_children tells nothing, and GitHub's next read of the pull request decides it. The daemon API entry
   20261214085204 (stopped-task-holds-nothing) records the word, and a caller below it reads such a
   row as `unclassified`.
 
