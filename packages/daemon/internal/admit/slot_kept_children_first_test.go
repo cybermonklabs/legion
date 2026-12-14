@@ -249,7 +249,7 @@ func TestAMirroredChildTakesItsParentsOnlySlotAndTheParentComesBackInLine(t *tes
 	if got := pnSlotted(t, pool); !slices.Equal(got, []string{above}) {
 		t.Fatalf("slots = %v, want %s's alone: the decision read before the return ranks it and not %s", got, above, parent)
 	}
-	if waiting := spLineKeys(t, pool); !slices.Equal(waiting, []string{parent, never}) {
+	if waiting := lineKeys(spLine(t, pool)); !slices.Equal(waiting, []string{parent, never}) {
 		t.Fatalf("the waiting line = %v, want %s, which came back, ahead of %s", waiting, parent, never)
 	}
 
@@ -268,17 +268,7 @@ func TestAMirroredChildTakesItsParentsOnlySlotAndTheParentComesBackInLine(t *tes
 		t.Fatalf("the tester's start %d of %s is marked %t, want it marked and listed on the slot %s holds", tester, parent, marked, parent)
 	}
 	keptClaimsStartOf(t, pool, tester, claim.RoleTester, phase.Testing)
-	if waiting := spLineKeys(t, pool); !slices.Equal(waiting, []string{never}) {
+	if waiting := lineKeys(spLine(t, pool)); !slices.Equal(waiting, []string{never}) {
 		t.Fatalf("the waiting line = %v, want %s, the root that never started", waiting, never)
 	}
-}
-
-// spLineKeys is the keys of the waiting line spLine reads, in its order.
-func spLineKeys(t *testing.T, pool *pgxpool.Pool) []string {
-	t.Helper()
-	var keys []string
-	for _, entry := range spLine(t, pool) {
-		keys = append(keys, entry.Issue.Key)
-	}
-	return keys
 }

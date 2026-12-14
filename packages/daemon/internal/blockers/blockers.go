@@ -449,8 +449,9 @@ func startedWaits(rows map[string]Row, issues []record.Issue, started map[string
 // The decision is current while it ranks every entry, no fresh read is due (no unread state), and
 // no hidden input has passed its deadline: an entry that left the line, one admission started
 // among them, changes no order and keeps it current. A current decision read for other holders,
-// other issues waiting for a slot (SlotWaiters) or other returned keys than now is due a fresh
-// read for the slots reading alone (record.LineFacts.RankRefresh).
+// other issues waiting for a slot (SlotWaiters), or other returned keys than now or the same in
+// another order within a band (record.RankDecision.CoversReturned), is due a fresh read for the
+// slots reading alone (record.LineFacts.RankRefresh).
 //
 // It is the one place the line is judged: admission's own pass (admit's promoteHolds), the
 // projected state and the controller tick's read of what the project waits on all come through

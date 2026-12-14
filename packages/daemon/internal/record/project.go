@@ -864,9 +864,9 @@ type LineFacts struct {
 	Now time.Time
 	// RankState is the stored decision and unread state JudgeLine read in its transaction.
 	RankState RankState
-	// RankCurrent says whether the stored decision orders every entry of this line, with no fresh
-	// read due: no unread state, no entry the decision does not rank, and no hidden input past
-	// its deadline.
+	// RankCurrent says whether the stored decision orders every entry of this line with no unread
+	// state, no entry it does not rank, and no hidden input past its deadline. A current decision
+	// can still be due a fresh read for the slots reading (RankRefresh).
 	RankCurrent bool
 	// RankRanked is how many entries, from the front of the line JudgeLine gives, the last stored
 	// decision ranks, in its order (RankLine), whether or not it is current. Admission starts
@@ -874,9 +874,10 @@ type LineFacts struct {
 	// rank, waits for that read.
 	RankRanked int
 	// RankRefresh says that the current decision was read for other holders, other issues
-	// waiting for a slot or other returned keys than the line has now: it still orders the line,
-	// but its comparison of the first waiting issue with each holder is out of date, so the
-	// slots reading has no count of the holders below it, and admission asks for a fresh read.
+	// waiting for a slot, or other returned keys than the line has now or the same in another
+	// order within a band (RankDecision.CoversReturned): it still orders the line, but its
+	// comparison of the first waiting issue with each holder is out of date, so the slots reading
+	// has no count of the holders below it, and admission asks for a fresh read.
 	RankRefresh bool
 	// RankReason is why this line has no current decision.
 	RankReason string

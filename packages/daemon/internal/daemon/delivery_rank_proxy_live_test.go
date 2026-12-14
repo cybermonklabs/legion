@@ -408,8 +408,8 @@ func (p *deliveryRankProof) unrelatedDuringRead() {
 }
 
 // An old Dispatch event lacks a revision. It must fence the answer by the legacy sequence.
-// dispatchWithoutRankRevisions is main at #9131, the last main this change was built on whose
-// Dispatch writes no rank_revision: legacyDuringRead's older Dispatch.
+// dispatchWithoutRankRevisions is a commit of main whose Dispatch writes no rank_revision:
+// legacyDuringRead's older Dispatch.
 const dispatchWithoutRankRevisions = "f7705423a455c87742034d80b5b62f0f02a56b96"
 
 func (p *deliveryRankProof) legacyDuringRead() {

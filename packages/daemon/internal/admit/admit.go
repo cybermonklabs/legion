@@ -3409,9 +3409,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	// Where the decision is not current, the pass asks for a fresh read and still promotes the
 	// entries the last decision ranks, in its order (record.LineFacts.RankRanked): an entry it does
 	// not rank stands behind them and waits for that read, and a changed rank of an entry it
-	// ranks reorders it at that read. Where it is current but read for other holders or other
-	// issues waiting for a slot, the pass asks for the read the slots reading needs and writes no
-	// rank state.
+	// ranks reorders it at that read. Where it is current but read for other holders, other issues
+	// waiting for a slot, or other returned keys or another order of them within a band, the pass
+	// asks for the read the slots reading needs and writes no rank state.
 	if !facts.RankCurrent {
 		if err := a.needRank(ctx, tx, judgement); err != nil {
 			return 0, released, err

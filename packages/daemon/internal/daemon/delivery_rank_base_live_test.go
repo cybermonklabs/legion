@@ -63,7 +63,7 @@ func (p *deliveryRankProof) buildBase() {
 }
 
 // buildBaseAt archives rev and builds its legion and Dispatch, the old processes a step runs
-// beside this change's; an empty rev is main's first commit before the delivery-rank reader.
+// beside the current build's; an empty rev is main's first commit before the delivery-rank reader.
 func (p *deliveryRankProof) buildBaseAt(rev string) {
 	t := p.t
 	started := time.Now()

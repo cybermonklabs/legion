@@ -449,14 +449,15 @@ func TestReadingsOfStartedWorkWithoutASlot(t *testing.T) {
 // from the stored decision: First names the issue, and a holder counts where the decision says it
 // is below First. An issue waits for a slot where it is a member of the line, in either part,
 // that holds no slot and stands in no row of admission.blocked (blockers.SlotWaiters), and the
-// count is the decision's only while it was read for exactly those issues and the holders now.
-// Each case names them, so a case with a count shows which members wait. A case that stores no
-// order of its own reads under one that keeps the line's order (waitingOrder). A key the decision
-// ranks that the line no longer holds keeps it current. Where the stored decision is not current
-// — a member of the line it does not rank, or it expired — admission.rank.unread says why; where
-// it is current but was read for other holders or other issues that wait for a slot, it says
-// nothing. Either way the reading gives no belowFirstWaiting, and its line says the count waits
-// for Dispatch's decision.
+// count is the decision's only while it was read for exactly those issues, the holders, and the
+// returned keys in each band's order, as they are now. Each case names them, so a case with a
+// count shows which members wait. A case that stores no order of its own reads under one that
+// keeps the line's order (waitingOrder). A key the decision ranks that the line no longer holds
+// keeps it current. Where the stored decision is not current — a member of the line it does not
+// rank, or it expired — admission.rank.unread says why; where it is current but was read for
+// other holders, other issues that wait for a slot, or another order of the returned keys within a
+// band, it says nothing. Either way the reading gives no belowFirstWaiting, and its line says the
+// count waits for Dispatch's decision.
 func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 	// line81 is a project whose one waiting issue is ACME-81 and whose one holder is ACME-82.
 	line81 := func(f *slotsFixture) {
@@ -473,7 +474,8 @@ func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 		below   []string
 		// spoil changes the decision after the case built it, and unread is why that leaves the
 		// stored decision not current, "" where it is. refresh is a current decision read for
-		// other holders or other issues that wait for a slot than now.
+		// other holders, other issues that wait for a slot, or other returned keys or another
+		// order of them within a band, than now.
 		spoil   func(d *record.RankDecision)
 		unread  string
 		refresh bool
