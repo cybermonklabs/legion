@@ -224,6 +224,20 @@ func (s *Postgres) LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([
 	return issues, nil
 }
 
+var publicationIssuesSQL builtSQL = `select ` + issueColumns + ` from issues
+	where project = $1 and (dispatch_status <> 'done' or key in
+		(select tree from issues where project = $1 and dispatch_status <> 'done'))
+	order by key`
+
+// PublicationIssues includes done roots when an unfinished member still refers to them.
+func (s *Postgres) PublicationIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error) {
+	issues, err := queryIssues(ctx, tx, string(publicationIssuesSQL), project)
+	if err != nil {
+		return nil, fmt.Errorf("list gate publication issues of project %s: %w", project, err)
+	}
+	return issues, nil
+}
+
 var issuesOfSQL builtSQL = "select " + issueColumns + " from issues where project = $1 and key = any($2) order by key"
 
 // IssuesOf is the record of each of keys that is an issue of project, by key; a key with no record
@@ -4447,14 +4461,7 @@ func (s *Postgres) Gates(ctx context.Context, tx pgx.Tx, issues []string) (map[s
 	return gates, nil
 }
 
-// GatedIssues is the key of each issue of project that holds at least one design gate and that
-// Dispatch does not show as done, in key order. It is the boot's look over every recorded gate
-// (the daemon's queueRecordedGatesPublish), which publishes the gates of these issues (Gates):
-// two queries whatever the number of issues the project has recorded, rather than a read per
-// record. The done ones are left out here rather than by the caller, since the rows nobody
-// publishes are rows nobody need read, and the key is the whole of what the caller carries on
-// with. The status read is dispatch_status, what Dispatch last showed (DoneStatus), rather than
-// status, which is what the daemon means by the issue.
+// GatedIssues returns project issues with a recorded gate that Dispatch does not show as done.
 func (s *Postgres) GatedIssues(ctx context.Context, tx pgx.Tx, project string) ([]string, error) {
 	rows, err := tx.Query(ctx, `select key from issues
 		where project = $1 and dispatch_status <> 'done'
