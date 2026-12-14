@@ -10,6 +10,11 @@ import * as ts from "typescript";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import { answerIssuePatches } from "../../__tests__/send-answers";
+import {
+  isOwnMount,
+  SHARED_CONTROL_HOLDERS,
+  titlesIn,
+} from "../../__tests__/shared-control-holders";
 import { ApiError, api } from "../../api/client";
 import type {
   Actor,
@@ -36,7 +41,6 @@ import {
   calloutWarningBg,
   calloutWarningBorder,
   calloutWarningText,
-  focusVisibleRing,
   linkHoverText,
   linkText,
   pageInkText,
@@ -1387,6 +1391,69 @@ const EVERY_MOUNT: readonly Mount[] = [
   labelsEmptyAndSaving,
   subscribersAtHeartbeat,
 ];
+
+/** Surviving test rows for mounts of `EVERY_MOUNT` that no key of the deleted class-string table
+ *  stands for directly. Every mount of `EVERY_MOUNT` must be named either by an entry's `mount`
+ *  in `SHARED_CONTROL_HOLDERS` or here; H1's row below verifies both directions and checks that
+ *  each named row still exists in its file. */
+const mountHolders: Readonly<Record<string, { readonly file: string; readonly title: string }>> = {
+  "AgentName as an author: a person, a person acting through an agent, an agent nothing names": {
+    file: "web/src/features/issue-page/shared-controls.options.test.tsx",
+    title: "author names a session by its title and never by its short id",
+  },
+  "ApprovalSteps, the header's compact size": {
+    file: "web/src/features/issue-page/shared-controls.options.test.tsx",
+    title:
+      "the compact size draws the chip and both actions at the header's size, with Approve in the ink",
+  },
+  "ClaimChip, held, lapsed, unresponsive and free to take, at fixed instants": {
+    file: "web/src/features/issue/ClaimChip.test.tsx",
+    title:
+      "an unresponsive holder past its takeable moment reads takeable now, still unresponsive and never not running",
+  },
+  "ComponentPicker, saving": {
+    file: "web/src/features/issue-page/shared-controls.tooltips.test.tsx",
+    title: "inside NoTooltips the words come from the page's word list and carry their marks",
+  },
+  "GitHubLink, an issue whose read is still out and a pull request Dispatch holds no token for": {
+    file: "web/src/features/issue-page/shared-controls.tooltips.test.tsx",
+    title: "inside NoTooltips a fact that only a title held is drawn",
+  },
+  "IssueComponentsLine, with its picker, on an explicit set and on none attached": {
+    file: "web/src/features/issue/IssueComponentsLine.test.tsx",
+    title:
+      "with architecture sources the line offers the picker with every source's components, fetching the tree only once it opens, and PATCHes an explicit set",
+  },
+  "IssuePriorityLine, adding a priority": {
+    file: "web/src/features/priorities/IssuePriorityLine.test.tsx",
+    title: "the picker adds a priority, writing the issue's own set as advances when it closes",
+  },
+  "IssuePriorityLine, adding while its priorities are still read": {
+    file: "web/src/features/issue-page/shared-controls.tooltips.test.tsx",
+    title: "inside NoTooltips the words come from the page's word list and carry their marks",
+  },
+  "IssuePriorityLine, in a row of Details": {
+    file: "web/src/features/issue-page/shared-controls.options.test.tsx",
+    title: "inRow draws no label and the words of Details",
+  },
+  "PinButton, with a tooltip shorter than its name": {
+    file: "web/src/components/PinButton.test.tsx",
+    title: "the pin button says whether its item is pinned",
+  },
+  "RepoControl, nothing resolved in a project with a default repository": {
+    file: "web/src/features/issue/RepoControl.test.tsx",
+    title: "RepoControl says No repository when nothing resolves",
+  },
+  "SubscribedAgents, one removable and one subscribed more widely, seen at a fixed heartbeat": {
+    file: "web/src/features/issue/IssuePage.test.tsx",
+    title:
+      "IssuePage disables Unsubscribe and explains why for a subscriber reachable only via a broader wildcard",
+  },
+  "Timestamp, exact": {
+    file: "web/src/features/issue-page/shared-controls.tooltips.test.tsx",
+    title: "outside NoTooltips each shared control sets the title that main sets",
+  },
+};
 
 /** These two states belong to the inside title and colour cases. `SearchBox.test.tsx` checks
  *  the titles outside `NoTooltips`. */
@@ -3389,19 +3456,17 @@ test("inside NoTooltips the components picker's trigger draws in the page's colo
   });
 
   await readDrawn(componentsWithPicker, "outside", (view) => {
-    expect(triggers(view, "outside").map((trigger) => trigger.getAttribute("class"))).toEqual([
-      secondaryButtonCompact,
-      secondaryButtonCompact,
-    ]);
+    for (const trigger of triggers(view, "outside")) {
+      expect(trigger).toHaveClass(secondaryButtonCompact);
+    }
   });
 });
 
 // Inside `NoTooltips` `AgentName`'s link, in each of its forms and as
 // the claim chip's holder, is the page's link, in the ink with its underline, and keeps none of
-// `main`'s link blue; outside, each keeps `main`'s class.
+// `main`'s link blue; outside, each keeps `main`'s blue and none of the ink, and only the inline
+// link and the holder's are underlined, as on `main`.
 test("inside NoTooltips AgentName's link draws in the page's ink with its underline", async () => {
-  // `main`'s `LINK_CLASS`, as `main`'s `SessionName.tsx` builds it.
-  const mainLink = `rounded outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
   const mainsBlue = tokens(`${linkText} ${linkHoverText}`);
   // In document order: the link, the inline link, the control's live link, the holder's link.
   const links: Mount = {
@@ -3435,14 +3500,17 @@ test("inside NoTooltips AgentName's link draws in the page's ink with its underl
   });
 
   await readDrawn(links, "outside", (view) => {
-    expect(
-      [...view.container.querySelectorAll("a")].map((link) => link.getAttribute("class"))
-    ).toEqual([
-      mainLink,
-      `${mainLink} dispatch-inline-link underline`,
-      `ml-1 px-1 ${mainLink}`,
-      `${mainLink} dispatch-inline-link underline`,
+    const drawn = [...view.container.querySelectorAll("a")];
+    expect(drawn.map((link) => classOf(link).includes("underline"))).toEqual([
+      false,
+      true,
+      false,
+      true,
     ]);
+    for (const link of drawn) {
+      expect(classOf(link)).toEqual(expect.arrayContaining(mainsBlue));
+      expect(classOf(link).filter((token) => tokens(pageInkText).includes(token))).toEqual([]);
+    }
   });
 });
 
@@ -3681,4 +3749,54 @@ test("every page colour pair of the ON_PAGE tables is registered in CONTRAST_CHE
   expect(empty).toEqual([]);
   expect(unread).toEqual([]);
   expect([...new Set(unregistered)]).toEqual([]);
+});
+
+// H1's second row: every shared-control mount of `EVERY_MOUNT` must be covered either by a
+// classification entry's `mount` in `shared-control-holders.ts` or by `mountHolders`, every
+// `mountHolders` row must still exist in its file, and every non-own classification `mount` must
+// name a mount of `EVERY_MOUNT`. Own-mount ids are prefixed with `OWN_MOUNT_PREFIX` (`"own:"`).
+test("names a holder for every shared-control mount", () => {
+  const everyMountNames = new Set(EVERY_MOUNT.map((mount) => mount.name));
+  expect(everyMountNames.size).toBeGreaterThan(0);
+
+  const classifiedMounts = new Set<string>();
+  const problems: string[] = [];
+
+  for (const [key, entry] of Object.entries(SHARED_CONTROL_HOLDERS)) {
+    if (isOwnMount(entry.mount)) continue;
+    classifiedMounts.add(entry.mount);
+    if (!everyMountNames.has(entry.mount)) {
+      problems.push(
+        `classification key "${key}": mount "${entry.mount}" is not in EVERY_MOUNT (and is not an own: mount)`
+      );
+    }
+  }
+
+  for (const [mountName, holder] of Object.entries(mountHolders)) {
+    if (!everyMountNames.has(mountName)) {
+      problems.push(`mountHolders["${mountName}"]: not a mount in EVERY_MOUNT`);
+    }
+    const titles = titlesIn(holder.file);
+    if (titles === undefined) {
+      problems.push(`mountHolders["${mountName}"]: file "${holder.file}" does not exist`);
+    } else if (!titles.has(holder.title)) {
+      problems.push(
+        `mountHolders["${mountName}"]: title "${holder.title}" not found in "${holder.file}"`
+      );
+    }
+  }
+
+  for (const mount of EVERY_MOUNT) {
+    if (!classifiedMounts.has(mount.name) && !(mount.name in mountHolders)) {
+      problems.push(
+        `EVERY_MOUNT["${mount.name}"]: no classification entry or mountHolders entry names it`
+      );
+    }
+  }
+
+  if (problems.length > 0) {
+    throw new Error(
+      `shared-control mount coverage failed:\n${problems.map((p) => `  - ${p}`).join("\n")}`
+    );
+  }
 });

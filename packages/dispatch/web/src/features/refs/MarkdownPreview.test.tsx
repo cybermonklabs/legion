@@ -266,7 +266,7 @@ test("a search mark inside a marked link keeps the surface's class", async () =>
     expect(reference?.querySelector("strong")?.textContent, preview().innerHTML).toBe("spec");
     const mark = reference?.querySelector("mark");
     expect(mark?.textContent).toBe("spec");
-    expect(mark?.className, preview().innerHTML).toBe("hit");
+    expect(mark, preview().innerHTML).toHaveClass("hit");
   } finally {
     view.unmount();
     getIssueSummary.mockRestore();

@@ -45,6 +45,14 @@ on:
         type: string
         required: false
         default: ""
+      visual-update:
+        description: >-
+          Run the visual job with --update-snapshots so Playwright writes each missing or changed
+          baseline and uploads it in dispatch-browser-visual-<attempt>. Only a manual
+          workflow_dispatch run of ci.yaml sets this; a comparison run passes no input, and an
+          update run proves nothing about the head.
+        type: boolean
+        default: false
 
 env:
   # why: .github/ci-notes/dispatch-browser.md#why-goproxy-falls-through-to-direct
@@ -599,12 +607,12 @@ jobs:
           if-no-files-found: ignore
 
   # why: .github/ci-notes/dispatch-browser.md#the-visual-review-its-docker-run-and-its-budgets
-  # 897 s for the other steps + 120 s for the blob upload = 1,017 s -> 17 min.
+  # 360 + 333 + 120 + 240 = 1,053 s for the other steps + 120 s for the blob upload = 1,173 s -> 20 min.
   visual:
     needs: dashboard
     if: inputs.lane == 'full'
     runs-on: ubuntu-24.04
-    timeout-minutes: 17
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -671,10 +679,10 @@ jobs:
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
       - name: Browser-test dispatch dashboard against its baselines
-        # 183 x 1.15 = 211 s -> 4 min.
-        timeout-minutes: 4
+        # 298 x 1.15 = 343 s -> 6 min.
+        timeout-minutes: 6
         run: |
-          "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-visual-suite.sh" "${{ steps.connections.outputs.connections }}"
+          "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-visual-suite.sh" "${{ steps.connections.outputs.connections }}" ${{ inputs.visual-update && '--update-snapshots' || '' }}
         working-directory: packages/dispatch
       # why: .github/ci-notes/dispatch-browser.md#why-the-visual-jobs-upload-is-always
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -685,6 +693,7 @@ jobs:
           path: |
             packages/dispatch/e2e/test-results
             packages/dispatch/e2e/__screenshots__
+            packages/dispatch/web/src/features/*/__screenshots__
             ${{ runner.temp }}/dispatch-e2e-run-*/worker-*/log/*.log
           if-no-files-found: ignore
       - name: Upload the visual leg's blob report and row count

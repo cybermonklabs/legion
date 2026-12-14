@@ -5,14 +5,17 @@
 #
 # Who runs it, and what it takes:
 #
-#   .github/scripts/dispatch-browser-visual-suite.sh <connections>
+#   .github/scripts/dispatch-browser-visual-suite.sh <connections> [--update-snapshots]
 #
 # The step "Browser-test dispatch dashboard against its baselines" of
 # .github/workflows/dispatch-browser.yaml's visual job runs it, having pulled that container in
 # an earlier step. <connections> is the connection limit the stack's Postgres must allow, which
 # the visual job's own step "Read the connections the visual stack's Postgres must allow" reads
 # outside this step's budget and hands on as `${{ steps.connections.outputs.connections }}`; it
-# becomes DISPATCH_E2E_PG_CONNECTIONS below. It is an argument rather than a key of the step's
+# becomes DISPATCH_E2E_PG_CONNECTIONS below. The optional second argument, `--update-snapshots`,
+# is passed only on a workflow_dispatch run of ci.yaml with visual-update set to true, and is
+# forwarded to e2e/visual-run.sh; any other second argument or argument count is refused before
+# anything starts. Both are arguments rather than keys of the step's
 # `env:`, for the reason
 # .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
 # gives: a step `env:` key outside
@@ -24,18 +27,23 @@
 #
 # Run from packages/dispatch, with $RUNNER_TEMP and $GITHUB_WORKSPACE set:
 #   ../../.github/scripts/dispatch-browser-visual-suite.sh 100
+#   ../../.github/scripts/dispatch-browser-visual-suite.sh 100 --update-snapshots
 # CI runs it in dispatch-browser.yaml's visual job, at the step "Browser-test dispatch dashboard
 # against its baselines".
 set -euo pipefail
 
 usage() {
-  echo "::error::dispatch-browser-visual-suite.sh takes the stack's connection limit:" \
-    ".github/scripts/dispatch-browser-visual-suite.sh <connections>. It was given: $*"
+  echo "::error::dispatch-browser-visual-suite.sh takes the stack's connection limit and optional --update-snapshots:" \
+    ".github/scripts/dispatch-browser-visual-suite.sh <connections> [--update-snapshots]. It was given: $*"
   exit 1
 }
 
-[ "$#" -eq 1 ] || usage "$@"
+case "$#:${2-}" in
+  1: | 2:--update-snapshots) ;;
+  *) usage "$@" ;;
+esac
 connections=$1
+shift
 
 # Keep the stack's run directory in $RUNNER_TEMP. Export TMPDIR and the Postgres image here
 # rather than in the step's `env:`, for the reason the header gives.
@@ -56,4 +64,4 @@ export DISPATCH_E2E_PG_CONNECTIONS=$connections
 # would stand idle.
 export DISPATCH_E2E_REPORT_TAG=@job-visual
 bash "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-record-blob.sh" "$GITHUB_WORKSPACE" visual "" \
-  e2e/visual-run.sh --add-reporter=blob
+  e2e/visual-run.sh --add-reporter=blob "$@"

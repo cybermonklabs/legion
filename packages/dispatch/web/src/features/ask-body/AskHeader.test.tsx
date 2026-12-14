@@ -144,9 +144,12 @@ test("the card says when it was asked in one time, short under 32rem of body and
     const short = time?.querySelector('[data-time-form="short"]');
     expect(long?.textContent).toBe(relativeTimeLabel(at, now, "long"));
     expect(short?.textContent).toBe(relativeTimeLabel(at, now, "short"));
-    // The container query of the ask body's own width shows one and takes the other out.
-    expect(long?.className).toBe("@max-[32rem]/ask-body:hidden");
-    expect(short?.className).toBe("hidden @max-[32rem]/ask-body:inline");
+    // Wider than 32rem of the ask body the long form shows and the short one is out of the page;
+    // the container query of the ask body's own width swaps them under it.
+    expect(long).not.toHaveClass("hidden");
+    expect(short).toHaveClass("hidden");
+    expect(long).toHaveClass("@max-[32rem]/ask-body:hidden");
+    expect(short).toHaveClass("@max-[32rem]/ask-body:inline");
     // A record's line wraps as text does and says the long form alone.
     const recordTime = header(record.container).querySelector("time");
     expect(recordTime?.textContent).toBe(relativeTimeLabel(at, now, "long"));

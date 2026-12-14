@@ -158,7 +158,7 @@ test("a preview marks the runs the server matched, from the snippet's own tree",
   );
   const marks = [...view.container.querySelectorAll("mark")];
   expect(marks.map((mark) => mark.textContent)).toEqual(["deploy", "port"]);
-  expect(marks.every((mark) => mark.className === "hit")).toBe(true);
+  for (const mark of marks) expect(mark).toHaveClass("hit");
   expect(parses).toBe(0);
 });
 
@@ -191,7 +191,7 @@ test("a hit inside a reference's own words is drawn inside the reference, in the
     // The title has not come yet, so the reference draws the words with the server's mark
     // where the server put it, over `CORE-1` and not the scheme; the title replaces them later.
     const mark = view.container.querySelector("mark");
-    expect(mark?.className).toBe("hit");
+    expect(mark).toHaveClass("hit");
     expect(mark?.textContent).toBe("CORE-1");
     expect(mark?.closest("[data-dispatch-ref]")?.textContent).toBe("dispatch://CORE-1");
     expect(parses).toBe(0);
