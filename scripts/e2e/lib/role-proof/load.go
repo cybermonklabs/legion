@@ -83,15 +83,17 @@ type listedPkg struct {
 
 // listing is one go list -test -deps -export -compiled of a module's affected directories in one
 // build: every package the test binaries link, the repository's type-checked from source and the
-// rest read from the export data go list wrote, with one importer for the listing.
+// rest read from the export data go list wrote, with one importer for the listing. An unlisted
+// listing ran no go list, as the build's workspace could not be prepared; its finding says why.
 type listing struct {
-	r      *runner
-	mod    module
-	build  goBuild
-	goarch string
-	pkgs   map[string]*listedPkg
-	typed  map[string]*typedPkg
-	gc     types.Importer
+	r        *runner
+	mod      module
+	build    goBuild
+	goarch   string
+	pkgs     map[string]*listedPkg
+	typed    map[string]*typedPkg
+	gc       types.Importer
+	unlisted bool
 }
 
 // typedPkg is one repository package of a listing, type-checked from its compiled Go files.
@@ -124,6 +126,7 @@ func (r *runner) list(mod module, build goBuild, importPaths []string) *listing 
 		prepared := r.forcedOrder(mod)
 		if prepared.problem != "" {
 			l.incomplete("%s", prepared.problem)
+			l.unlisted = true
 			return l
 		}
 		env = append(env, prepared.env...)
@@ -167,8 +170,8 @@ type prepared struct {
 }
 
 // forcedOrder runs the head tree's own packages/envoy/scripts/forced-order-prepare.sh once for a
-// module, into a new directory beside the head tree that the run removes, and reads the go.env
-// and go.flags it writes there.
+// module, with the GOWORK the module's default listing has, into a new directory beside the head
+// tree that the run removes, and reads the go.env and go.flags it writes there.
 func (r *runner) forcedOrder(mod module) *prepared {
 	if p, ok := r.prepared[mod]; ok {
 		return p
@@ -176,13 +179,13 @@ func (r *runner) forcedOrder(mod module) *prepared {
 	p := &prepared{}
 	r.prepared[mod] = p
 	prefix := "forced-order-prepare-"
-	out, err := os.MkdirTemp(filepath.Dir(r.headTree), "forced-order-")
-	if err != nil {
+	out := filepath.Join(filepath.Dir(r.headTree), goRunLog(prefix, mod, "workspace"))
+	if err := os.Mkdir(out, 0o755); err != nil {
 		p.problem = fmt.Sprintf("the odatrace build needs forced-order-prepare.sh's workspace, and its directory cannot be made: %v", err)
 		return p
 	}
 	script := filepath.Join(r.headTree, "packages", "envoy", "scripts", "forced-order-prepare.sh")
-	if _, exit := r.runLogged(mod, prefix, nil, "bash", []string{script, "-C", filepath.Join(r.headTree, filepath.FromSlash(mod.dir)), "-out", out}); exit != 0 {
+	if _, exit := r.runLogged(mod, prefix, []string{r.goWork(mod)}, "bash", []string{script, "-C", filepath.Join(r.headTree, filepath.FromSlash(mod.dir)), "-out", out}); exit != 0 {
 		p.problem = fmt.Sprintf("the odatrace build needs forced-order-prepare.sh's workspace, and it exited %d (logs/%s)", exit, goRunLog(prefix, mod, "err"))
 		return p
 	}
@@ -205,13 +208,15 @@ func (r *runner) forcedOrder(mod module) *prepared {
 }
 
 // incomplete adds the finding that this listing's inventory is incomplete to the boundary and
-// clock rows.
+// clock rows, with the head tree and the run's scratch directory beside it named alike in every
+// run.
 func (l *listing) incomplete(format string, args ...any) {
 	where := l.mod.dir
 	if b := l.build.String(); b != "" {
 		where += " (" + b + ")"
 	}
 	problem := strings.ReplaceAll(fmt.Sprintf(format, args...), l.r.headTree, "<head>")
+	problem = strings.ReplaceAll(problem, filepath.Dir(l.r.headTree), "<scratch>")
 	l.r.finding("boundary", "%s: the test inventory is incomplete: %s", where, problem)
 	l.r.finding("clock", "%s: the test inventory is incomplete: %s", where, problem)
 }
@@ -301,6 +306,7 @@ func (l *listing) check(id string) *typedPkg {
 		Types:      map[ast.Expr]types.TypeAndValue{},
 		Defs:       map[*ast.Ident]types.Object{},
 		Uses:       map[*ast.Ident]types.Object{},
+		Implicits:  map[ast.Node]types.Object{},
 		Selections: map[*ast.SelectorExpr]*types.Selection{},
 		Instances:  map[*ast.Ident]types.Instance{},
 	}

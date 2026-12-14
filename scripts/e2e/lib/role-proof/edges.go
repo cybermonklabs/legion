@@ -181,12 +181,17 @@ func (r *runner) goList(mod module, importPaths []string) map[string]listedPacka
 // output and exit status under logs/ as <prefix><module>.args, .out, .err and .exit. It answers
 // the standard output.
 func (r *runner) runGo(mod module, prefix string, env, args []string) []byte {
-	work := "off"
-	if r.tree.workUses[mod.dir] || (mod.path == "" && r.tree.hasWork) {
-		work = filepath.Join(r.headTree, "go.work")
-	}
-	stdout, _ := r.runLogged(mod, prefix, append([]string{"GOWORK=" + work}, env...), "go", args)
+	stdout, _ := r.runLogged(mod, prefix, append([]string{r.goWork(mod)}, env...), "go", args)
 	return stdout
+}
+
+// goWork is the GOWORK setting of a go command in the module's directory of the head tree: the
+// head's go.work where it uses that module, and off otherwise.
+func (r *runner) goWork(mod module) string {
+	if r.tree.workUses[mod.dir] || (mod.path == "" && r.tree.hasWork) {
+		return "GOWORK=" + filepath.Join(r.headTree, "go.work")
+	}
+	return "GOWORK=off"
 }
 
 // runLogged runs one command in the module's directory of the head tree, with env beside the

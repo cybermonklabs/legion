@@ -229,8 +229,12 @@ func (r *runner) testInventory(changes []change) []testEntry {
 
 // inventoryOf type-checks the test packages of each root of a listing, the package with its own
 // _test.go files and the external test package, and inventories the tests their _test.go files
-// declare: every one, or with only set, those of the files it names.
+// declare: every one, or with only set, those of the files it names. An unlisted listing has
+// nothing to read beyond the finding that says why.
 func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[string]bool, changedTests map[string]bool, changedSymbols map[string]map[string]string) []testEntry {
+	if l.unlisted {
+		return nil
+	}
 	rootIDs := map[string]bool{}
 	for _, importPath := range roots {
 		rootIDs[importPath] = true

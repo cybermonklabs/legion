@@ -51,8 +51,8 @@ func (n *funcNode) describe(fset *token.FileSet) string {
 }
 
 // node is an abstract location: a variable or a field (one for every value of the struct type),
-// a function's result, the elements of every slice, array, map or channel of one element type, or
-// the result of one call.
+// a function's result, the elements or keys of every slice, array, map or channel of one element
+// type, or the result of one call.
 type node struct {
 	id  int
 	typ types.Type
@@ -65,17 +65,20 @@ const (
 	objLit
 	objMade
 	objConn
+	objType
 	objUnknown
 )
 
 // object is a value the analysis follows: a function or method, a function literal, a value code
-// outside the repository made (the function that made it, if one did), a NATS connection (its
-// Connect call), or a value whose origin the walk cannot see (why).
+// outside the repository made (the function that made it and the call that did, where known), a
+// NATS connection (its Connect call), the dynamic type of a value converted to an interface the
+// repository declares, or a value whose origin the walk cannot see (why).
 type object struct {
 	kind objKind
 	fn   *types.Func
 	lit  *funcNode
 	site *callSite
+	typ  types.Type
 	why  string
 }
 
@@ -98,17 +101,21 @@ type flow struct {
 	to   *node
 }
 
-// conversion is a value of a concrete type that a body converts to an interface.
+// conversion is a value of a concrete type that a body converts to an interface, or a type
+// argument a body instantiates a type parameter with. value is what the converted value holds,
+// where the analysis follows its type.
 type conversion struct {
 	typ, iface types.Type
+	value      []source
 }
 
 // methodValue is a method value taken from an interface value: every method of that name of each
-// type the reach converts to an interface it implements.
+// dynamic type the value can hold, bound to that value.
 type methodValue struct {
 	node   *node
 	iface  types.Type
 	method *types.Func
+	recv   []source
 }
 
 // template is what one body contributes once it is reached; a body's template is the same in
@@ -125,7 +132,8 @@ type template struct {
 }
 
 // callSite is one call: what its callee can be, a call through an interface's method, its
-// receiver and arguments, and the nodes that receive its results.
+// receiver and arguments (each result of a call passed as all of them, in tuple), and the nodes
+// that receive its results.
 type callSite struct {
 	holder   *funcNode
 	call     *ast.CallExpr
@@ -133,9 +141,11 @@ type callSite struct {
 	iface    types.Type
 	method   *types.Func
 	recv     []source
+	natsRecv bool
 	recvExpr ast.Expr
 	argExprs []ast.Expr
 	args     [][]source
+	tuple    [][]source
 	argElems []*node
 	results  []*node
 	resElems []*node
@@ -150,40 +160,41 @@ type litKey struct {
 // program is what the analysis reads of one listing's repository packages: every function body,
 // its template once built, and the nodes and objects they share.
 type program struct {
-	l       *listing
-	fset    *token.FileSet
-	repo    map[*types.Package]*typedPkg
-	decls   map[*types.Func]*funcNode
-	lits    map[litKey]*funcNode
-	bodies  map[*typedPkg][]*funcNode
-	roots   map[*typedPkg][]*funcNode
-	addr    map[*types.Var]bool
-	vars    map[*types.Var]*node
-	elems   map[string]*node
-	objects map[objKey]*object
-	sites   map[*ast.CallExpr]*callSite
-	reaches map[*funcNode]bool
-	nodes   int
-	funcs   int
+	l        *listing
+	fset     *token.FileSet
+	repo     map[*types.Package]*typedPkg
+	decls    map[*types.Func]*funcNode
+	lits     map[litKey]*funcNode
+	bodies   map[*typedPkg][]*funcNode
+	roots    map[*typedPkg][]*funcNode
+	addr     map[*types.Var]bool
+	vars     map[*types.Var]*node
+	elems    map[string]*node
+	objects  map[objKey]*object
+	typeObjs map[string][]*object
+	sites    map[*ast.CallExpr]*callSite
+	nodes    int
+	funcs    int
 }
 
-// newProgram indexes every repository package the listing type-checked: each function body, the
-// package-level initializers of each package, its init functions, and each variable whose address
-// is taken.
+// newProgram indexes every repository package the listing type-checked: each function body,
+// literals included, the package-level initializers of each package, its init functions, and each
+// variable whose address is taken.
 func newProgram(l *listing) *program {
 	p := &program{
-		l:       l,
-		fset:    l.r.fset,
-		repo:    map[*types.Package]*typedPkg{},
-		decls:   map[*types.Func]*funcNode{},
-		lits:    map[litKey]*funcNode{},
-		bodies:  map[*typedPkg][]*funcNode{},
-		roots:   map[*typedPkg][]*funcNode{},
-		addr:    map[*types.Var]bool{},
-		vars:    map[*types.Var]*node{},
-		elems:   map[string]*node{},
-		objects: map[objKey]*object{},
-		sites:   map[*ast.CallExpr]*callSite{},
+		l:        l,
+		fset:     l.r.fset,
+		repo:     map[*types.Package]*typedPkg{},
+		decls:    map[*types.Func]*funcNode{},
+		lits:     map[litKey]*funcNode{},
+		bodies:   map[*typedPkg][]*funcNode{},
+		roots:    map[*typedPkg][]*funcNode{},
+		addr:     map[*types.Var]bool{},
+		vars:     map[*types.Var]*node{},
+		elems:    map[string]*node{},
+		objects:  map[objKey]*object{},
+		typeObjs: map[string][]*object{},
+		sites:    map[*ast.CallExpr]*callSite{},
 	}
 	ids := slices.Sorted(maps.Keys(l.typed))
 	for _, id := range ids {
@@ -257,6 +268,7 @@ func (p *program) index(t *typedPkg) {
 				node.lit, node.body = x, x.Body
 				node.sig, _ = info.TypeOf(x).(*types.Signature)
 				p.lits[litKey{t, x}] = node
+				p.bodies[t] = append(p.bodies[t], node)
 				p.setResults(node)
 				funcs = append(funcs, node)
 			case *ast.UnaryExpr:
@@ -345,7 +357,7 @@ func (p *program) varNode(v *types.Var) *node {
 	return n
 }
 
-// elemNode is the node of every element of a container whose elements are of type elem, when the
+// elemNode is the node of every element, or every key, of type elem of a container, when the
 // analysis follows that type.
 func (p *program) elemNode(elem types.Type) *node {
 	if elem == nil || !p.tracked(elem) {
@@ -382,6 +394,17 @@ func containerElem(t types.Type) types.Type {
 	return nil
 }
 
+// mapKey is the key type of a map type, or nil.
+func mapKey(t types.Type) types.Type {
+	if t == nil {
+		return nil
+	}
+	if m, ok := t.Underlying().(*types.Map); ok {
+		return m.Key()
+	}
+	return nil
+}
+
 func (p *program) obj(k objKey) *object {
 	o, ok := p.objects[k]
 	if !ok {
@@ -395,8 +418,25 @@ func (p *program) funcObj(fn *types.Func) *object {
 	return p.obj(objKey{kind: objFunc, fn: fn.Origin()})
 }
 func (p *program) litObj(n *funcNode) *object  { return p.obj(objKey{kind: objLit, lit: n}) }
-func (p *program) made(fn *types.Func) *object { return p.obj(objKey{kind: objMade, fn: fn}) }
 func (p *program) conn(site *callSite) *object { return p.obj(objKey{kind: objConn, site: site}) }
+
+// made is a value code outside the repository made: by a call of fn, or of a function value made
+// outside, at site, or read from a variable or field outside the repository, with neither.
+func (p *program) made(fn *types.Func, site *callSite) *object {
+	return p.obj(objKey{kind: objMade, fn: fn, site: site})
+}
+
+func (p *program) typeObj(t types.Type) *object {
+	key := types.TypeString(t, nil)
+	for _, o := range p.typeObjs[key] {
+		if types.Identical(o.typ, t) {
+			return o
+		}
+	}
+	o := &object{kind: objType, typ: t}
+	p.typeObjs[key] = append(p.typeObjs[key], o)
+	return o
+}
 
 func (p *program) unknown(pos token.Pos, format string, args ...any) *object {
 	why := fmt.Sprintf(format, args...)
@@ -422,7 +462,10 @@ func isNATS(t types.Type) bool {
 	if !ok || named.Obj().Pkg() == nil {
 		return false
 	}
-	path := named.Obj().Pkg().Path()
+	return isNATSPackage(named.Obj().Pkg().Path())
+}
+
+func isNATSPackage(path string) bool {
 	return path == natsPath || strings.HasPrefix(path, natsPath+"/")
 }
 
@@ -479,7 +522,7 @@ func (p *program) template(n *funcNode) *template {
 	if n.tmpl != nil {
 		return n.tmpl
 	}
-	g := &generator{p: p, fn: n, info: n.pkg.info, t: &template{}, called: map[ast.Node]bool{}}
+	g := &generator{p: p, fn: n, info: n.pkg.info, t: &template{}, called: map[ast.Node]bool{}, srcs: map[ast.Expr][]source{}}
 	n.tmpl = g.t
 	if n.body != nil {
 		ast.Inspect(n.body, g.visit)
@@ -496,6 +539,7 @@ type generator struct {
 	info   *types.Info
 	t      *template
 	called map[ast.Node]bool
+	srcs   map[ast.Expr][]source
 }
 
 func (g *generator) flowAll(from []source, to *node) {
@@ -543,6 +587,13 @@ func (g *generator) visit(n ast.Node) bool {
 				g.t.starts = append(g.t.starts, fn)
 			}
 		}
+		if inst, ok := info.Instances[x]; ok {
+			g.instance(obj, inst)
+		}
+	case *ast.UnaryExpr:
+		if ix, ok := ast.Unparen(x.X).(*ast.IndexExpr); ok && x.Op == token.AND {
+			g.flowAll([]source{{obj: g.p.unknown(x.Pos(), "an element whose address is taken")}}, g.p.elemNode(containerElem(info.TypeOf(ix.X))))
+		}
 	case *ast.TypeAssertExpr:
 		if x.Type != nil {
 			g.flowAll([]source{{obj: g.p.unknown(x.Pos(), "elements of a type assertion's container")}}, g.p.elemNode(containerElem(info.TypeOf(x))))
@@ -566,18 +617,21 @@ func (g *generator) visit(n ast.Node) bool {
 		}
 		if len(x.Lhs) == len(x.Rhs) {
 			for i := range x.Lhs {
-				g.store(x.Lhs[i], g.src(x.Rhs[i]))
-				g.convert(x.Rhs[i], info.TypeOf(x.Lhs[i]))
+				target := info.TypeOf(x.Lhs[i])
+				g.store(x.Lhs[i], g.value(x.Rhs[i], target))
+				g.convert(x.Rhs[i], target)
 			}
 			break
 		}
 		switch rhs := ast.Unparen(x.Rhs[0]).(type) {
 		case *ast.CallExpr:
 			for i, lhs := range x.Lhs {
-				g.store(lhs, g.result(rhs, i))
+				g.store(lhs, g.resultAs(rhs, i, info.TypeOf(lhs)))
 			}
 		default:
-			g.store(x.Lhs[0], g.src(rhs))
+			target := info.TypeOf(x.Lhs[0])
+			g.store(x.Lhs[0], g.value(rhs, target))
+			g.convert(rhs, target)
 		}
 	case *ast.ValueSpec:
 		for i, name := range x.Names {
@@ -587,11 +641,11 @@ func (g *generator) visit(n ast.Node) bool {
 			}
 			switch {
 			case len(x.Values) == len(x.Names):
-				g.store(name, g.src(x.Values[i]))
+				g.store(name, g.value(x.Values[i], v.Type()))
 				g.convert(x.Values[i], v.Type())
 			case len(x.Values) == 1:
 				if call, ok := ast.Unparen(x.Values[0]).(*ast.CallExpr); ok {
-					g.store(name, g.result(call, i))
+					g.store(name, g.resultAs(call, i, v.Type()))
 				} else if i == 0 {
 					g.store(name, g.src(x.Values[0]))
 				}
@@ -607,26 +661,51 @@ func (g *generator) visit(n ast.Node) bool {
 		switch {
 		case len(x.Results) == results.Len():
 			for i, result := range x.Results {
-				g.flowAll(g.src(result), g.fn.results[i])
+				g.flowAll(g.value(result, results.At(i).Type()), g.fn.results[i])
 				g.convert(result, results.At(i).Type())
 			}
 		case len(x.Results) == 1:
 			if call, ok := ast.Unparen(x.Results[0]).(*ast.CallExpr); ok {
 				for i := range results.Len() {
-					g.flowAll(g.result(call, i), g.fn.results[i])
+					g.flowAll(g.resultAs(call, i, results.At(i).Type()), g.fn.results[i])
 				}
 			}
 		}
 	case *ast.CompositeLit:
 		g.composite(x)
 	case *ast.SendStmt:
-		ch := info.TypeOf(x.Chan)
-		g.flowAll(g.src(x.Value), g.p.elemNode(containerElem(ch)))
-		if elem := containerElem(ch); elem != nil {
-			g.convert(x.Value, elem)
-		}
+		elem := containerElem(info.TypeOf(x.Chan))
+		g.flowAll(g.value(x.Value, elem), g.p.elemNode(elem))
+		g.convert(x.Value, elem)
 	}
 	return true
+}
+
+// instance makes each type argument with methods that a generic function or type is instantiated
+// with a dynamic type of its type parameter's constraint, since the generic code calls its
+// methods through that parameter.
+func (g *generator) instance(obj types.Object, inst types.Instance) {
+	var params *types.TypeParamList
+	switch o := obj.(type) {
+	case *types.Func:
+		if sig, ok := o.Type().(*types.Signature); ok {
+			params = sig.TypeParams()
+		}
+	case *types.TypeName:
+		if named, ok := types.Unalias(o.Type()).(*types.Named); ok {
+			params = named.TypeParams()
+		}
+	}
+	if params == nil || inst.TypeArgs == nil {
+		return
+	}
+	for i := range min(params.Len(), inst.TypeArgs.Len()) {
+		arg := inst.TypeArgs.At(i)
+		if types.IsInterface(arg) || types.NewMethodSet(types.NewPointer(arg)).Len() == 0 {
+			continue
+		}
+		g.t.convs = append(g.t.convs, conversion{typ: arg, iface: params.At(i).Constraint()})
+	}
 }
 
 // store records the values an assignment's left side receives. A store through a pointer needs
@@ -655,7 +734,11 @@ func (g *generator) store(lhs ast.Expr, from []source) {
 			g.storeVar(v.Origin(), from)
 		}
 	case *ast.IndexExpr:
-		g.flowAll(from, g.p.elemNode(containerElem(info.TypeOf(l.X))))
+		container := info.TypeOf(l.X)
+		g.flowAll(from, g.p.elemNode(containerElem(container)))
+		if key := mapKey(container); key != nil {
+			g.flowAll(g.value(l.Index, key), g.p.elemNode(key))
+		}
 	}
 }
 
@@ -675,6 +758,9 @@ func (g *generator) rangeStores(x *ast.RangeStmt) {
 	}
 	switch t.Underlying().(type) {
 	case *types.Map:
+		if x.Key != nil {
+			g.store(x.Key, g.nodeSource(g.p.elemNode(mapKey(t))))
+		}
 		if x.Value != nil {
 			g.store(x.Value, g.nodeSource(g.p.elemNode(containerElem(t))))
 		}
@@ -726,25 +812,23 @@ func (g *generator) composite(lit *ast.CompositeLit) {
 			}
 			g.convert(val, field.Type())
 			if g.p.tracked(field.Type()) {
-				g.storeVar(field.Origin(), g.src(val))
+				g.storeVar(field.Origin(), g.value(val, field.Type()))
 			}
 		}
 	case *types.Slice, *types.Array, *types.Map:
 		elemType := containerElem(t)
 		elem := g.p.elemNode(elemType)
-		var keyType types.Type
-		if m, ok := u.(*types.Map); ok {
-			keyType = m.Key()
-		}
+		keyType := mapKey(t)
 		for _, elt := range lit.Elts {
 			if kv, ok := elt.(*ast.KeyValueExpr); ok {
 				if keyType != nil {
 					g.convert(kv.Key, keyType)
+					g.flowAll(g.value(kv.Key, keyType), g.p.elemNode(keyType))
 				}
 				elt = kv.Value
 			}
 			g.convert(elt, elemType)
-			g.flowAll(g.src(elt), elem)
+			g.flowAll(g.value(elt, elemType), elem)
 		}
 	}
 }
@@ -758,35 +842,88 @@ func (g *generator) builtin(call *ast.CallExpr) {
 	elem := g.p.elemNode(elemType)
 	for _, arg := range call.Args[1:] {
 		g.convert(arg, elemType)
-		g.flowAll(g.src(arg), elem)
+		g.flowAll(g.value(arg, elemType), elem)
 	}
 }
 
 // convert records a value of a concrete type that becomes a value of an interface.
 func (g *generator) convert(expr ast.Expr, target types.Type) {
-	if target == nil {
+	src := g.info.TypeOf(expr)
+	if src == nil || !convertible(src, target) {
 		return
+	}
+	var value []source
+	if g.p.tracked(src) {
+		value = g.src(expr)
+	}
+	g.t.convs = append(g.t.convs, conversion{typ: src, iface: target, value: value})
+}
+
+// convertible reports whether a value of type src that becomes a value of type target is a
+// concrete value converted to an interface.
+func convertible(src, target types.Type) bool {
+	if target == nil || src == nil {
+		return false
 	}
 	if _, param := types.Unalias(target).(*types.TypeParam); param {
-		return
+		return false
 	}
 	if _, ok := target.Underlying().(*types.Interface); !ok {
-		return
+		return false
 	}
-	src := g.info.TypeOf(expr)
-	if src == nil || types.IsInterface(src) {
-		return
+	if _, tuple := src.(*types.Tuple); tuple || types.IsInterface(src) {
+		return false
 	}
-	if basic, ok := src.(*types.Basic); ok && basic.Kind() == types.UntypedNil {
-		return
+	basic, ok := src.(*types.Basic)
+	return !ok || basic.Kind() != types.UntypedNil
+}
+
+// typed is a value's sources where a value of type t becomes a value of type target: with the
+// concrete type itself, as an object, where target is an interface the repository declares.
+func (g *generator) typed(srcs []source, t, target types.Type) []source {
+	if !convertible(t, target) || !g.p.repoInterface(target) {
+		return srcs
 	}
-	g.t.convs = append(g.t.convs, conversion{typ: src, iface: target})
+	return append(slices.Clone(srcs), source{obj: g.p.typeObj(t)})
+}
+
+// value is every source of an expression's value where it becomes a value of type target.
+func (g *generator) value(e ast.Expr, target types.Type) []source {
+	return g.typed(g.src(e), g.info.TypeOf(e), target)
+}
+
+// resultAs is result i of a call where it becomes a value of type target, recording the
+// conversion where it becomes a value of an interface.
+func (g *generator) resultAs(call *ast.CallExpr, i int, target types.Type) []source {
+	srcs := g.result(call, i)
+	tuple, ok := g.info.TypeOf(call).(*types.Tuple)
+	if !ok || i >= tuple.Len() {
+		return srcs
+	}
+	t := tuple.At(i).Type()
+	if convertible(t, target) {
+		var value []source
+		if g.p.tracked(t) {
+			value = srcs
+		}
+		g.t.convs = append(g.t.convs, conversion{typ: t, iface: target, value: value})
+	}
+	return g.typed(srcs, t, target)
 }
 
 // src is every source of the value of an expression the analysis follows.
 func (g *generator) src(e ast.Expr) []source {
-	info := g.info
 	e = ast.Unparen(e)
+	if srcs, ok := g.srcs[e]; ok {
+		return srcs
+	}
+	srcs := g.read(e)
+	g.srcs[e] = srcs
+	return srcs
+}
+
+func (g *generator) read(e ast.Expr) []source {
+	info := g.info
 	t := info.TypeOf(e)
 	switch x := e.(type) {
 	case *ast.FuncLit:
@@ -797,34 +934,10 @@ func (g *generator) src(e ast.Expr) []source {
 		return g.object(info.Uses[x], x)
 	case *ast.SelectorExpr:
 		if sel := info.Selections[x]; sel != nil {
-			switch sel.Kind() {
-			case types.FieldVal:
-				f := sel.Obj().(*types.Var).Origin()
-				if !g.p.tracked(f.Type()) {
-					return nil
-				}
-				if !g.p.inRepo(f.Pkg()) {
-					if isNATS(f.Type()) {
-						// A NATS value read from another one belongs to the same connection.
-						return g.src(x.X)
-					}
-					n := g.p.varNode(f)
-					g.t.flows = append(g.t.flows, flow{from: source{obj: g.p.made(nil)}, to: n})
-					return []source{{node: n}}
-				}
-				return []source{{node: g.p.varNode(f)}}
-			default:
-				m := sel.Obj().(*types.Func)
-				if types.IsInterface(sel.Recv()) {
-					n := g.p.newNode(t)
-					g.t.mvals = append(g.t.mvals, methodValue{node: n, iface: sel.Recv(), method: m})
-					if !g.p.inRepo(m.Pkg()) {
-						g.t.flows = append(g.t.flows, flow{from: source{obj: g.p.funcObj(m)}, to: n})
-					}
-					return []source{{node: n}}
-				}
-				return []source{{obj: g.p.funcObj(m)}}
+			if sel.Kind() == types.FieldVal {
+				return g.fieldValue(sel.Obj().(*types.Var), x.X, x.Sel.Pos())
 			}
+			return g.methodValue(x, sel, t)
 		}
 		return g.object(info.Uses[x.Sel], x.Sel)
 	case *ast.IndexExpr, *ast.IndexListExpr:
@@ -866,6 +979,76 @@ func (g *generator) src(e ast.Expr) []source {
 	return nil
 }
 
+// fieldValue is the value of a field read from the value of base. A NATS value read from another
+// one belongs to the same connection.
+func (g *generator) fieldValue(f *types.Var, base ast.Expr, pos token.Pos) []source {
+	f = f.Origin()
+	if !g.p.tracked(f.Type()) {
+		return nil
+	}
+	if !g.p.inRepo(f.Pkg()) {
+		if isNATS(f.Type()) && !isFunc(f.Type()) {
+			return g.src(base)
+		}
+		n := g.p.varNode(f)
+		g.t.flows = append(g.t.flows, flow{from: source{obj: g.p.made(nil, nil)}, to: n})
+		return []source{{node: n}}
+	}
+	if g.p.addr[f] {
+		return []source{{obj: g.p.unknown(pos, "the field %s, whose address is taken", f.Name())}}
+	}
+	return []source{{node: g.p.varNode(f)}}
+}
+
+// receiver is every source of the value a selected method receives: the selected expression's,
+// or that of the embedded field the method is promoted from.
+func (g *generator) receiver(x ast.Expr, sel *types.Selection) []source {
+	path := sel.Index()
+	if len(path) < 2 {
+		return g.src(x)
+	}
+	t := sel.Recv()
+	var field *types.Var
+	for _, i := range path[:len(path)-1] {
+		st, ok := derefType(t).Underlying().(*types.Struct)
+		if !ok {
+			return nil
+		}
+		field = st.Field(i)
+		t = field.Type()
+	}
+	return g.fieldValue(field, x, x.Pos())
+}
+
+// methodValue is the value of a method value or a method expression. A method of an interface is
+// each method of that name of the dynamic types the receiver can hold, bound to the receiver; a
+// method of a type is that method, its receiver bound where the value is taken. A method
+// expression's caller passes the receiver, which the walk does not follow.
+func (g *generator) methodValue(x *ast.SelectorExpr, sel *types.Selection, t types.Type) []source {
+	m := sel.Obj().(*types.Func)
+	recv := m.Type().(*types.Signature).Recv()
+	var recvSrc []source
+	if sel.Kind() == types.MethodVal {
+		recvSrc = g.receiver(x.X, sel)
+	} else if recv != nil && g.p.tracked(recv.Type()) {
+		recvSrc = []source{{obj: g.p.unknown(x.Pos(), "the receiver a method expression's caller passes")}}
+	}
+	if recv != nil && types.IsInterface(recv.Type()) {
+		n := g.p.newNode(t)
+		g.t.mvals = append(g.t.mvals, methodValue{node: n, iface: recv.Type(), method: m, recv: recvSrc})
+		if !g.p.inRepo(m.Pkg()) {
+			g.t.flows = append(g.t.flows, flow{from: source{obj: g.p.funcObj(m)}, to: n})
+		}
+		return []source{{node: n}}
+	}
+	if body := g.p.decls[m.Origin()]; body != nil && body.sig != nil {
+		if r := body.sig.Recv(); r != nil && g.p.tracked(r.Type()) {
+			g.flowAll(recvSrc, g.p.varNode(r))
+		}
+	}
+	return []source{{obj: g.p.funcObj(m)}}
+}
+
 func funcIdent(expr ast.Expr) *ast.Ident {
 	switch x := ast.Unparen(expr).(type) {
 	case *ast.Ident:
@@ -887,7 +1070,7 @@ func (g *generator) object(obj types.Object, id *ast.Ident) []source {
 		v := obj.Origin()
 		if !g.p.inRepo(v.Pkg()) {
 			n := g.p.varNode(v)
-			g.t.flows = append(g.t.flows, flow{from: source{obj: g.p.made(nil)}, to: n})
+			g.t.flows = append(g.t.flows, flow{from: source{obj: g.p.made(nil, nil)}, to: n})
 			return []source{{node: n}}
 		}
 		if g.p.addr[v] {
@@ -904,7 +1087,7 @@ func (g *generator) result(call *ast.CallExpr, i int) []source {
 	switch {
 	case tv.IsType():
 		if i == 0 && len(call.Args) == 1 {
-			return g.src(call.Args[0])
+			return g.value(call.Args[0], tv.Type)
 		}
 		return nil
 	case tv.IsBuiltin():
@@ -913,6 +1096,25 @@ func (g *generator) result(call *ast.CallExpr, i int) []source {
 	s := g.site(call)
 	if i < len(s.results) && s.results[i] != nil {
 		return []source{{node: s.results[i]}}
+	}
+	return nil
+}
+
+// paramType is the type of the parameter a call's argument i is passed as, or nil.
+func (s *callSite) paramType(i int) types.Type {
+	if s.sig == nil {
+		return nil
+	}
+	params := s.sig.Params()
+	switch {
+	case s.sig.Variadic() && i >= params.Len()-1:
+		last := params.At(params.Len() - 1).Type()
+		if s.call.Ellipsis.IsValid() {
+			return last
+		}
+		return containerElem(last)
+	case i < params.Len():
+		return params.At(i).Type()
 	}
 	return nil
 }
@@ -931,21 +1133,23 @@ func (g *generator) site(call *ast.CallExpr) *callSite {
 		if sl := info.Selections[sel]; sl != nil && sl.Kind() != types.FieldVal {
 			m := sl.Obj().(*types.Func)
 			s.sig, _ = m.Type().(*types.Signature)
-			if sl.Kind() == types.MethodVal {
+			switch {
+			case sl.Kind() == types.MethodVal:
 				s.recvExpr = sel.X
-			} else if len(args) > 0 {
+			case len(args) > 0:
 				s.recvExpr, args = args[0], args[1:]
 			}
-			if types.IsInterface(sl.Recv()) {
-				s.iface, s.method = sl.Recv(), m
-				if !g.p.inRepo(m.Pkg()) {
-					s.callee = []source{{obj: g.p.funcObj(m)}}
-				}
-			} else {
-				s.callee = []source{{obj: g.p.funcObj(m)}}
-			}
 			if s.recvExpr != nil {
-				s.recv = g.src(s.recvExpr)
+				s.recv = g.receiver(s.recvExpr, sl)
+			}
+			if recv := s.sig.Recv(); recv != nil {
+				s.natsRecv = isNATS(recv.Type())
+				if types.IsInterface(recv.Type()) {
+					s.iface, s.method = recv.Type(), m
+				}
+			}
+			if s.iface == nil || !g.p.inRepo(m.Pkg()) {
+				s.callee = []source{{obj: g.p.funcObj(m)}}
 			}
 		}
 	}
@@ -965,28 +1169,24 @@ func (g *generator) site(call *ast.CallExpr) *callSite {
 	s.argElems = make([]*node, len(args))
 	for i, arg := range args {
 		at := info.TypeOf(arg)
-		if g.p.tracked(at) {
-			s.args[i] = g.src(arg)
+		pt := s.paramType(i)
+		if g.p.tracked(at) || g.p.tracked(pt) {
+			s.args[i] = g.value(arg, pt)
 		}
 		s.argElems[i] = g.p.elemNode(containerElem(at))
+		g.convert(arg, pt)
+	}
+	if len(args) == 1 {
+		if inner, ok := ast.Unparen(args[0]).(*ast.CallExpr); ok {
+			if tuple, ok := info.TypeOf(inner).(*types.Tuple); ok && tuple.Len() > 1 {
+				s.tuple = make([][]source, tuple.Len())
+				for i := range tuple.Len() {
+					s.tuple[i] = g.resultAs(inner, i, s.paramType(i))
+				}
+			}
+		}
 	}
 	if s.sig != nil {
-		params := s.sig.Params()
-		for i, arg := range args {
-			var pt types.Type
-			switch {
-			case s.sig.Variadic() && i >= params.Len()-1:
-				last := params.At(params.Len() - 1).Type()
-				if call.Ellipsis.IsValid() {
-					pt = last
-				} else {
-					pt = containerElem(last)
-				}
-			case i < params.Len():
-				pt = params.At(i).Type()
-			}
-			g.convert(arg, pt)
-		}
 		results := s.sig.Results()
 		s.results = make([]*node, results.Len())
 		s.resElems = make([]*node, results.Len())
@@ -999,58 +1199,6 @@ func (g *generator) site(call *ast.CallExpr) *callSite {
 		}
 	}
 	return s
-}
-
-// mayStartBubble reports whether a body, or what it names or calls directly, transitively, calls
-// testing/synctest's Test or Run: what a function used as a value can do if a call the walk cannot
-// resolve calls it.
-func (p *program) mayStartBubble(n *funcNode) bool {
-	if p.reaches == nil {
-		p.reaches = map[*funcNode]bool{}
-		callers := map[*funcNode][]*funcNode{}
-		var starts []*funcNode
-		for _, bodies := range p.bodies {
-			for _, body := range bodies {
-				starts = p.collectBubbleEdges(body, callers, starts)
-			}
-		}
-		for _, lit := range p.lits {
-			starts = p.collectBubbleEdges(lit, callers, starts)
-		}
-		for len(starts) > 0 {
-			n := starts[len(starts)-1]
-			starts = starts[:len(starts)-1]
-			if p.reaches[n] {
-				continue
-			}
-			p.reaches[n] = true
-			starts = append(starts, callers[n]...)
-		}
-	}
-	return p.reaches[n]
-}
-
-// collectBubbleEdges adds, for one body, an edge from each body it names or calls directly back
-// to it, and the body to starts where it calls synctest.Test or synctest.Run.
-func (p *program) collectBubbleEdges(body *funcNode, callers map[*funcNode][]*funcNode, starts []*funcNode) []*funcNode {
-	t := p.template(body)
-	for _, use := range t.uses {
-		callers[use] = append(callers[use], body)
-	}
-	for _, s := range t.calls {
-		for _, src := range s.callee {
-			switch {
-			case src.obj == nil:
-			case src.obj.kind == objFunc && isSynctestStart(src.obj.fn):
-				starts = append(starts, body)
-			case src.obj.kind == objFunc && p.decls[src.obj.fn] != nil:
-				callers[p.decls[src.obj.fn]] = append(callers[p.decls[src.obj.fn]], body)
-			case src.obj.kind == objLit:
-				callers[src.obj.lit] = append(callers[src.obj.lit], body)
-			}
-		}
-	}
-	return starts
 }
 
 func isSynctestStart(fn *types.Func) bool {

@@ -376,8 +376,8 @@ func (s *state) where(it item, test *funcNode) string {
 }
 
 // hiddenBubble names a function the reach uses as a value, of the signature of a call that does
-// not resolve, that may start a synctest bubble: a repository function that reaches
-// synctest.Test or synctest.Run, or one of them itself. It is "" where there is none.
+// not resolve, that may start a synctest bubble: testing/synctest's Test or Run itself, or a
+// repository function that reaches one of them. It is "" where there is none.
 func (s *state) hiddenBubble(site *callSite, uses []*funcNode, starts []*types.Func) string {
 	callee := site.holder.pkg.info.TypeOf(site.call.Fun)
 	if callee == nil {
@@ -395,7 +395,7 @@ func (s *state) hiddenBubble(site *callSite, uses []*funcNode, starts []*types.F
 	}
 	var found *funcNode
 	for _, use := range uses {
-		if use.sig == nil || !types.Identical(withoutRecv(use.sig), sig) || !s.p.mayStartBubble(use) {
+		if use.sig == nil || !types.Identical(withoutRecv(use.sig), sig) || !s.startsBubble(use) {
 			continue
 		}
 		if found == nil || use.id < found.id {
@@ -408,9 +408,71 @@ func (s *state) hiddenBubble(site *callSite, uses []*funcNode, starts []*types.F
 	return found.describe(s.p.fset)
 }
 
+// startsBubble reports whether a body reaches testing/synctest's Test or Run: by a call of one,
+// or by naming one as a value, in itself or in a body it reaches through its direct calls, the
+// function values it names, and the calls the test's fixpoint resolved.
+func (s *state) startsBubble(n *funcNode) bool {
+	if found, ok := s.startsMemo[n]; ok {
+		return found
+	}
+	seen := map[*funcNode]bool{n: true}
+	queue := []*funcNode{n}
+	found := false
+	visit := func(o *object) {
+		var next *funcNode
+		switch {
+		case o.kind == objFunc && isSynctestStart(o.fn):
+			found = true
+		case o.kind == objFunc:
+			next = s.p.decls[o.fn]
+		case o.kind == objLit:
+			next = o.lit
+		}
+		if next != nil && !seen[next] {
+			seen[next] = true
+			queue = append(queue, next)
+		}
+	}
+	for len(queue) > 0 && !found {
+		fn := queue[len(queue)-1]
+		queue = queue[:len(queue)-1]
+		t := s.p.template(fn)
+		if len(t.starts) > 0 {
+			found = true
+			break
+		}
+		for _, use := range t.uses {
+			if !seen[use] {
+				seen[use] = true
+				queue = append(queue, use)
+			}
+		}
+		for _, site := range t.calls {
+			for _, src := range site.callee {
+				if src.obj != nil {
+					visit(src.obj)
+				}
+			}
+			for _, o := range s.siteCallees(site) {
+				visit(o)
+			}
+		}
+		for _, next := range s.successors(fn) {
+			if !seen[next] {
+				seen[next] = true
+				queue = append(queue, next)
+			}
+		}
+	}
+	s.startsMemo[n] = found
+	return found
+}
+
 // classify reads one call of the reach: a callee the walk cannot see, an interface value whose
-// dynamic type it cannot see, a socket operation, a socket handed to code outside the repository,
-// a natsd process, a synctest bubble, and synctest's own start handed to code outside.
+// dynamic type it cannot see, a socket operation, a method of an interface the repository
+// declares called on a NATS value of a real connection, a socket handed to code outside the
+// repository, a natsd process, a synctest bubble, and synctest's own start handed to code
+// outside.
 func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleStart, unresolved *[]unresolvedCall) {
 	holder := site.holder
 	info := holder.pkg.info
@@ -421,18 +483,27 @@ func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleSta
 	callees := s.siteCallees(site)
 	var unseen []string
 	for _, o := range callees {
-		if o.kind == objUnknown {
+		switch {
+		case o.kind == objUnknown:
 			unseen = append(unseen, o.why)
+		case o.kind == objFunc && s.p.decls[o.fn] == nil && s.p.inRepo(o.fn.Pkg()):
+			unseen = append(unseen, funcLabel(o.fn)+", a repository function whose body the walk cannot enter")
 		}
 	}
 	if site.iface != nil && s.p.repoInterface(site.iface) {
+		onNATS := false
 		for _, o := range s.sourceObjects(site.recv) {
 			switch o.kind {
 			case objUnknown:
 				unseen = append(unseen, "an interface value whose dynamic type the walk cannot see: "+o.why)
 			case objMade:
 				unseen = append(unseen, "an interface value code outside the repository made, whose dynamic type the walk cannot see")
+			case objConn:
+				onNATS = onNATS || !s.inProcess(o)
 			}
+		}
+		if onNATS {
+			add(kindSocket, site.call.Pos(), funcLabel(site.method)+" on a NATS value of a connection that is not in-process")
 		}
 	}
 	if len(unseen) > 0 {
@@ -445,12 +516,16 @@ func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleSta
 		*unresolved = append(*unresolved, unresolvedCall{site, why})
 	}
 	for _, o := range callees {
-		if o.kind != objFunc || s.p.decls[o.fn] != nil {
+		var outside string
+		switch {
+		case o.kind == objMade:
+			outside = "a function value made outside the repository"
+		case o.kind == objUnknown:
+			outside = "a function value the walk cannot see"
+		case o.kind == objFunc && s.p.decls[o.fn] == nil:
+			outside = funcLabel(o.fn)
+		default:
 			continue
-		}
-		fn := o.fn
-		if label := s.socketCall(site, fn); label != "" {
-			add(kindSocket, site.call.Pos(), label)
 		}
 		for i, arg := range site.argExprs {
 			t := info.TypeOf(arg)
@@ -458,31 +533,37 @@ func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleSta
 			if name == "" || (isNATSConn(t) && !s.onRealConnection(site.args[i])) {
 				continue
 			}
-			add(kindSocket, arg.Pos(), fmt.Sprintf("passes a %s to %s", name, funcLabel(fn)))
+			add(kindSocket, arg.Pos(), fmt.Sprintf("passes a %s to %s", name, outside))
 		}
-		if fn.Pkg() != nil && fn.Pkg().Path() == "os/exec" && recvTypeName(fn) == "" && (fn.Name() == "Command" || fn.Name() == "CommandContext") {
-			for _, arg := range site.argExprs {
-				if tv := info.Types[arg]; tv.Value != nil && tv.Value.Kind() == constant.String {
-					if value := constant.StringVal(tv.Value); path.Base(value) == "natsd" || path.Base(value) == "nats-server" {
-						add(kindNATS, site.call.Pos(), fmt.Sprintf("exec.%s(%q)", fn.Name(), value))
+		if o.kind == objFunc {
+			fn := o.fn
+			if label := s.socketCall(site, fn); label != "" {
+				add(kindSocket, site.call.Pos(), label)
+			}
+			if fn.Pkg() != nil && fn.Pkg().Path() == "os/exec" && recvTypeName(fn) == "" && (fn.Name() == "Command" || fn.Name() == "CommandContext") {
+				for _, arg := range site.argExprs {
+					if tv := info.Types[arg]; tv.Value != nil && tv.Value.Kind() == constant.String {
+						if value := constant.StringVal(tv.Value); path.Base(value) == "natsd" || path.Base(value) == "nats-server" {
+							add(kindNATS, site.call.Pos(), fmt.Sprintf("exec.%s(%q)", fn.Name(), value))
+						}
 					}
 				}
 			}
-		}
-		if isSynctestStart(fn) {
-			index := 0
-			if fn.Name() == "Test" {
-				index = 1
+			if isSynctestStart(fn) {
+				index := 0
+				if fn.Name() == "Test" {
+					index = 1
+				}
+				if index < len(site.args) {
+					*bubbles = append(*bubbles, bubbleStart{holder: holder, site: site, callback: site.args[index], pos: site.call.Pos()})
+				}
+				continue
 			}
-			if index < len(site.args) {
-				*bubbles = append(*bubbles, bubbleStart{holder: holder, site: site, callback: site.args[index], pos: site.call.Pos()})
-			}
-			continue
 		}
 		for i, arg := range site.argExprs {
 			for _, a := range s.sourceObjects(site.args[i]) {
 				if a.kind == objFunc && isSynctestStart(a.fn) {
-					add(kindClockUnresolved, arg.Pos(), fmt.Sprintf("%s: passes testing/synctest.%s to %s, outside the repository, so the bubble it starts cannot be judged", types.ExprString(site.call), a.fn.Name(), funcLabel(fn)))
+					add(kindClockUnresolved, arg.Pos(), fmt.Sprintf("%s: passes testing/synctest.%s to %s, outside the repository, so the bubble it starts cannot be judged", types.ExprString(site.call), a.fn.Name(), outside))
 				}
 			}
 		}
