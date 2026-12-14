@@ -122,8 +122,8 @@ func blockIDsNamed(markdown, id string) int {
 // reconciliation, which a version whose predecessor the index holds does not, so version 2 is an
 // owed upload and the paste is version 3. The reconciliation indexes the first copy of a listed
 // version 3 and keeps version 1, which the read answers; it carries no row through an unlisted
-// version 3 whose group of identical siblings changed its count, and the read answers the owed
-// version, 4.
+// version 3 whose group of identical siblings changed its count, so it records a version after 1,
+// and the read answers the owed version, 4.
 // Where a version 4 holds A as version 3 does (A, B, A, A), the reconciliation records version 3
 // and the read answers 3 or 4, the owed one, since a change between the indexed version and the
 // owed one may leave the owed version standing. A listed version is uploaded through the route,
@@ -142,6 +142,9 @@ func TestTheOwedReadOfABlockAnswersNoEarlierVersionThanTheReconciliationRecords(
 		pastedListed
 		pastedUnlisted
 	)
+	// laterThanFirst is a row's records where the reconciliation records some version after
+	// version 1, which the row does not fix.
+	const laterThanFirst = -1
 	for _, block := range []string{"d0", "g1"} {
 		for _, row := range []struct {
 			name   string
@@ -149,7 +152,8 @@ func TestTheOwedReadOfABlockAnswersNoEarlierVersionThanTheReconciliationRecords(
 			text   string
 			third  kind
 			fourth bool
-			// records is the version the reconciliation records, where the row fixes it.
+			// records is the version the reconciliation records, where the row fixes it, or
+			// laterThanFirst.
 			records int
 			want    []int
 		}{
@@ -161,7 +165,7 @@ func TestTheOwedReadOfABlockAnswersNoEarlierVersionThanTheReconciliationRecords(
 			{"A, X, A with no markdown", noMarkdown, a, listed, false, 0, []int{3}},
 			{"A, X, A refused by the parse", refused, a, listed, false, 0, []int{3}},
 			{"A, A, P, A listed", pastedListed, a, listed, false, 1, []int{1}},
-			{"A, A, P, A unlisted", pastedUnlisted, a, unlisted, false, 0, []int{4}},
+			{"A, A, P, A unlisted", pastedUnlisted, a, unlisted, false, laterThanFirst, []int{4}},
 		} {
 			t.Run(block+" "+row.name, func(t *testing.T) {
 				t.Parallel()
@@ -250,7 +254,10 @@ func TestTheOwedReadOfABlockAnswersNoEarlierVersionThanTheReconciliationRecords(
 					reconcileBlockIndexPass(t, deps)
 				}
 				recorded := read("?to= " + block + " once indexed")
-				if row.records != 0 && recorded != row.records {
+				if row.records == laterThanFirst && recorded <= 1 {
+					t.Errorf("the reconciliation records %s at version %d, want a version after 1", block, recorded)
+				}
+				if row.records > 0 && recorded != row.records {
 					t.Errorf("the reconciliation records %s at version %d, want version %d", block, recorded, row.records)
 				}
 				if owedRead < recorded || owedRead > owed {
