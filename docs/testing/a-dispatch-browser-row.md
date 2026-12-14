@@ -23,10 +23,11 @@ A row of the Dispatch browser suite (`packages/dispatch/e2e`) follows these rule
   Their sequential waits total less than 55 s, with concurrent waits counted at their largest bound.
   Driver rows still use `rowLimit(...)`.
 
-- `bun run test:harness` warms the listings in `e2e/__tests__/harness-listings.ts` before Bun starts the rows.
-  Name test files to warm just their listings; no file or a directory warms the whole table.
-  At most two listings run at once, each under its own bound.
-  If a listing fails, the warm step names it and no rows run.
+- `bun run test:harness` preloads the listings in `e2e/__tests__/harness-listings.ts` before each file's rows.
+  Bun's parallel workers give the preload that file's path; it warms only the listings whose readers name the file.
+  With no file in the package named in argv it warms the whole table; a file with no listing reader starts none.
+  Each preload runs at most two listings at once, each under its own bound.
+  A failed or over-bound listing rejects the preload with the listing's error and fails that file; other files still run.
 
 - Successful `playwright test --list` JSON is shared in `node_modules/.cache/dispatch-listings`.
   The key covers the config path, arguments, extra reporters, child environment, Bun and Playwright versions, and the paths and contents of the suite, source and manifest inputs.

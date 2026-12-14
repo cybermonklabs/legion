@@ -1,9 +1,6 @@
-/** Fill the harness's listing cache before Bun starts its test workers. Bun and Playwright
- * cannot share one Playwright listing among many Bun processes (INFRA-7720 R4); this step and
- * the workers use the same content keys. Each listing keeps its own subprocess bound.
- *
- * `test:harness` passes its argv here and to `bun test`. Only test file paths select listings;
- * Bun's flags and their values are not passed to Playwright or to the listing scheduler.
+/** Job: Bun cannot share one Playwright listing across its test workers. The preload and
+ * readers use the same content keys so each file starts with its listings already cached,
+ * outside its rows' guards. A rejected preload fails that file without starting its rows.
  */
 import { statSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
@@ -91,28 +88,26 @@ export async function warmListings(
   if (failure) throw failure;
 }
 
-async function main(args: readonly string[]): Promise<void> {
-  const started = performance.now();
-  if (process.env.DISPATCH_E2E_NO_LISTING_CACHE === "1") {
-    console.log("warm listings: bypassed (DISPATCH_E2E_NO_LISTING_CACHE=1)");
-    return;
-  }
-  const specs = selectListings(harnessListings, args);
-  await warmListings(specs, async (spec) => {
-    await readHarnessListing(import.meta.url, spec, (state, ms) => {
-      console.log(`warm listings: ${spec.name} | ${state} | ${ms} ms`);
-    });
+export async function warmBeforeFile(
+  argv: readonly string[],
+  {
+    specs = harnessListings,
+    root = dispatchPackage,
+    bypass = process.env.DISPATCH_E2E_NO_LISTING_CACHE === "1",
+    read = (spec: HarnessListing) =>
+      readHarnessListing(import.meta.url, spec, (state, ms) => {
+        console.log(`warm listings: ${spec.name} | ${state} | ${ms} ms`);
+      }),
+  }: {
+    specs?: readonly HarnessListing[];
+    root?: string;
+    bypass?: boolean;
+    read?: (spec: HarnessListing) => Promise<unknown>;
+  } = {}
+): Promise<void> {
+  if (bypass) return;
+  const selected = selectListings(specs, argv.slice(1), root);
+  await warmListings(selected, async (spec) => {
+    await read(spec);
   });
-  console.log(
-    `warm listings: ${specs.length} total | ${Math.round(performance.now() - started)} ms`
-  );
-}
-
-if (import.meta.main) {
-  try {
-    await main(process.argv.slice(2));
-  } catch (error) {
-    console.error(error);
-    process.exitCode = 1;
-  }
 }

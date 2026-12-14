@@ -1,5 +1,5 @@
-/** Job: the table of listings that `test:harness` fills before Bun starts its rows. Callers read
- * these specs, so the warm step and rows run the same command under the same bound.
+/** Job: the table of listings that `test:harness` preloads before each file's rows. Callers read
+ * these specs, so the preload and rows run the same command under the same bound.
  *
  * Two raw listings run each time instead, each named by its file and the text of its config
  * argument: the `row-keys.config.ts` call in `shard-split-fixtures.test.ts`, whose reporter

@@ -29,19 +29,20 @@ Each `web/src/` and `e2e/` path below is under `packages/dispatch`, and each com
   Once a projection passes the deadline, the script stops the leg then, and the summary names that file with its runs ended, its fastest run and the projection; a file whose projection stays inside the deadline stops nothing.
   The artifact keeps the wrapper's record, the deadline status and Bun's stderr.
 
-- Before Bun starts its workers, `bun run test:harness` fills the Playwright listing cache
-  for the named test files, or for the whole listing table if given no file or a directory.
-  It first runs one listing alone to fill Playwright's transform cache, then runs at most two
-  at a time. Each has its own subprocess bound. If any fails, the command names it and runs
-  no tests. All test arguments still go to Bun, including the repeat lane's seed and reruns.
+- `bun run test:harness` is one `bun test` whose preload fills the Playwright listing cache
+  before each file's rows start.
+  Under `--parallel`, Bun loads the preload for each file with that file in `process.argv`.
+  It warms only that file's listings, or the whole table when argv names no file in the package.
+  A file with no listing reader starts none.
+  Within each preload, the first listing runs alone, then at most two run at once, each under its own subprocess bound.
+  A failed or over-bound listing rejects the preload with the listing's error and fails that file; other files still run.
+  All test arguments go directly to Bun, including the repeat lane's seed and reruns.
 
-- The harness shares successful JSON listings across files, processes and reruns in
-  `packages/dispatch/node_modules/.cache/dispatch-listings`. The key includes the config path,
-  arguments, extra reporters, child environment, Bun and Playwright versions, and the paths
-  and contents of the listing's suite, source and manifest inputs. Any changed input misses.
-  A wait for another process's key ends with an error if the owner fails to publish the entry;
-  it does not start another listing. Set `DISPATCH_E2E_NO_LISTING_CACHE=1` to skip warming and
-  have the rows run Playwright without reading or writing the listing cache.
+- The harness shares successful JSON listings across files, processes and reruns in `packages/dispatch/node_modules/.cache/dispatch-listings`.
+  The key includes the config path, arguments, extra reporters, child environment, Bun and Playwright versions, and the paths and contents of the listing's suite, source and manifest inputs.
+  Any changed input misses.
+  A wait for another process's key ends with an error if the owner fails to publish the entry; it does not start another listing.
+  Set `DISPATCH_E2E_NO_LISTING_CACHE=1` to skip warming and have the rows run Playwright without reading or writing the listing cache.
 
 - A rerun of a file keeps every module the run before loaded, so a module-level store or cache keeps what that run left in it.
   Where a row needs such state empty, the module exports a reset and the preload (`web/src/__tests__/setup.ts`) runs it after each row (`resetRowReferenceReadings`, for the readings and key-list ids `row-references.ts` keeps, runs before each row too).

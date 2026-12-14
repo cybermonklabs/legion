@@ -152,7 +152,9 @@
         // README.md gives its command.
         "tools/module-timing-records.ts",
         // __tests__/row-map.test.ts runs it as a process.
-        "tools/row-map.ts"
+        "tools/row-map.ts",
+        // packages/dispatch/package.json's test:harness preloads it.
+        "tools/warm-listings-preload.ts"
       ],
       "playwright": {
         // packages/dispatch/package.json's e2e scripts run
