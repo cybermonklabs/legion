@@ -21,6 +21,7 @@ import {
   observeBrowserTimings,
   startBrowserVisit,
 } from "../../../lib/browser-timings";
+import { setPeriodForTests } from "../../../lib/periods";
 import { TIMING_MARK } from "../../../lib/timing-contract";
 import asksOpenBody from "../../dashboard/fixtures/asks-open.json";
 import type { WaitingItem } from "../../dashboard/useWaitingItems";
@@ -320,42 +321,49 @@ function raceViews(mounted: string[], drawn: string[] = [], cleaned: string[] = 
   };
 }
 
+// A destination mounts in a zero-delay task its frame queues (`afterComponents`), which a turn
+// of the event loop does not run for certain, so a case that reads the mount at once runs that
+// task on the fake clock.
 test("a superseded view never mounts, including a return to the view just left and history addresses", async () => {
-  const reads = stubReads();
-  const frames = framesByHand();
-  const mounted: string[] = [];
-  const spec = presetPath(KEY, "spec");
-  const plan = presetPath(KEY, "plan");
-  const decisions = presetPath(KEY, "decisions");
-  const stage = drawAtBrowserEntry(spec, issueDetails(), { views: raceViews(mounted) });
-  try {
-    expect(mounted).toEqual([spec]);
-    expect(stage.queryByRole("status", { name: PRESET_NAMES.spec })).toBeNull();
-    stage.follow(plan);
-    expect(stage.getByRole("status", { name: PRESET_NAMES.plan })).toHaveAttribute(
-      "aria-busy",
-      "true"
-    );
-    // Its frame has run, but its task has not: a newer address still wins.
-    act(() => frames.runNow());
-    stage.follow(spec);
-    stage.follow(decisions);
-    await waitInAct(frames.runNow);
-    expect(mounted).toEqual([spec, decisions]);
-    expect(stage.getByRole("treeitem")).toHaveTextContent(decisions);
+  await onFakeClock(async () => {
+    const reads = stubReads();
+    const frames = framesByHand();
+    const mounted: string[] = [];
+    const spec = presetPath(KEY, "spec");
+    const plan = presetPath(KEY, "plan");
+    const decisions = presetPath(KEY, "decisions");
+    const stage = drawAtBrowserEntry(spec, issueDetails(), { views: raceViews(mounted) });
+    try {
+      expect(mounted).toEqual([spec]);
+      expect(stage.queryByRole("status", { name: PRESET_NAMES.spec })).toBeNull();
+      stage.follow(plan);
+      expect(stage.getByRole("status", { name: PRESET_NAMES.plan })).toHaveAttribute(
+        "aria-busy",
+        "true"
+      );
+      // Its frame has run, but its task has not: a newer address still wins.
+      act(() => frames.runNow());
+      stage.follow(spec);
+      stage.follow(decisions);
+      act(() => frames.runNow());
+      await tick(0);
+      expect(mounted).toEqual([spec, decisions]);
+      expect(stage.getByRole("treeitem")).toHaveTextContent(decisions);
 
-    for (const path of [spec, decisions]) {
-      stage.follow(path);
-      expect(stage.queryByRole("treeitem")).toBeNull();
-      await waitInAct(frames.runNow);
-      expect(stage.getByRole("treeitem")).toHaveTextContent(path);
+      for (const path of [spec, decisions]) {
+        stage.follow(path);
+        expect(stage.queryByRole("treeitem")).toBeNull();
+        act(() => frames.runNow());
+        await tick(0);
+        expect(stage.getByRole("treeitem")).toHaveTextContent(path);
+      }
+      expect(mounted).toEqual([spec, decisions, spec, decisions]);
+    } finally {
+      stage.unmount();
+      frames.restore();
+      for (const read of reads) read.mockRestore();
     }
-    expect(mounted).toEqual([spec, decisions, spec, decisions]);
-  } finally {
-    stage.unmount();
-    frames.restore();
-    for (const read of reads) read.mockRestore();
-  }
+  });
 });
 
 // A switch keeps the view it leaves in the page, hidden and drawn no more, until the mount's task
@@ -366,45 +374,48 @@ test("a superseded view never mounts, including a return to the view just left a
 // the click's commit, the row leaves the page and the cleanup runs at the first follow, and the
 // case fails there.
 test("a switch keeps the view it leaves in the page, hidden and drawn no more, until its destination mounts", async () => {
-  const reads = stubReads();
-  const frames = framesByHand();
-  const drawn: string[] = [];
-  const cleaned: string[] = [];
-  const spec = presetPath(KEY, "spec");
-  const decisions = presetPath(KEY, "decisions");
-  const stage = drawAtBrowserEntry(spec, issueDetails(), {
-    views: raceViews([], drawn, cleaned),
+  await onFakeClock(async () => {
+    const reads = stubReads();
+    const frames = framesByHand();
+    const drawn: string[] = [];
+    const cleaned: string[] = [];
+    const spec = presetPath(KEY, "spec");
+    const decisions = presetPath(KEY, "decisions");
+    const stage = drawAtBrowserEntry(spec, issueDetails(), {
+      views: raceViews([], drawn, cleaned),
+    });
+    try {
+      const row = stage.getByRole("treeitem");
+      act(() => row.focus());
+      expect(row).toHaveFocus();
+      const drawnBefore = drawn.length;
+      stage.follow(presetPath(KEY, "plan"));
+      expect(stage.getByRole("status", { name: PRESET_NAMES.plan })).toHaveAttribute(
+        "aria-busy",
+        "true"
+      );
+      expect(row.isConnected, "the click's commit took the view it leaves off the page").toBe(true);
+      expect(row.closest("[hidden]"), "the view it leaves stands under no `hidden`").not.toBeNull();
+      expect(
+        stage.queryByRole("treeitem"),
+        "the view it leaves is still in the accessibility tree"
+      ).toBeNull();
+      expect(document.activeElement, "the focus stayed on the view it leaves").toBe(document.body);
+      stage.follow(decisions);
+      expect(row.isConnected, "a newer preset took the kept view off the page").toBe(true);
+      expect(drawn.slice(drawnBefore), "the kept view drew again during the wait").toEqual([]);
+      expect(cleaned, "the kept view's effect was cleaned up before the mount").toEqual([]);
+      act(() => frames.runNow());
+      await tick(0);
+      expect(row.isConnected, "the mount left the view it replaced in the page").toBe(false);
+      expect(cleaned, "the mount did not clean up the view it replaced").toEqual([spec]);
+      expect(stage.getByRole("treeitem")).toHaveTextContent(decisions);
+    } finally {
+      stage.unmount();
+      frames.restore();
+      for (const read of reads) read.mockRestore();
+    }
   });
-  try {
-    const row = stage.getByRole("treeitem");
-    act(() => row.focus());
-    expect(row).toHaveFocus();
-    const drawnBefore = drawn.length;
-    stage.follow(presetPath(KEY, "plan"));
-    expect(stage.getByRole("status", { name: PRESET_NAMES.plan })).toHaveAttribute(
-      "aria-busy",
-      "true"
-    );
-    expect(row.isConnected, "the click's commit took the view it leaves off the page").toBe(true);
-    expect(row.closest("[hidden]"), "the view it leaves stands under no `hidden`").not.toBeNull();
-    expect(
-      stage.queryByRole("treeitem"),
-      "the view it leaves is still in the accessibility tree"
-    ).toBeNull();
-    expect(document.activeElement, "the focus stayed on the view it leaves").toBe(document.body);
-    stage.follow(decisions);
-    expect(row.isConnected, "a newer preset took the kept view off the page").toBe(true);
-    expect(drawn.slice(drawnBefore), "the kept view drew again during the wait").toEqual([]);
-    expect(cleaned, "the kept view's effect was cleaned up before the mount").toEqual([]);
-    await waitInAct(frames.runNow);
-    expect(row.isConnected, "the mount left the view it replaced in the page").toBe(false);
-    expect(cleaned, "the mount did not clean up the view it replaced").toEqual([spec]);
-    expect(stage.getByRole("treeitem")).toHaveTextContent(decisions);
-  } finally {
-    stage.unmount();
-    frames.restore();
-    for (const read of reads) read.mockRestore();
-  }
 });
 
 /** The page's focused node as `FocusedNodeProbe` last read it, by its id. */
@@ -613,6 +624,8 @@ test.each(["before its frame", "after its frame queued its task"] as const)(
       views: raceViews([]),
     });
     const timers = timersByHand();
+    // The real clock holds the period past the row's guard; timers held by hand never fire.
+    setPeriodForTests("frameWait", FRAME_WAIT_MS);
     try {
       const before = new Set(frames.asked());
       stage.follow(presetPath(KEY, "plan"));
@@ -955,36 +968,41 @@ test("a press of a view control the stage takes times its view's first screen fr
 });
 
 test("a reader who moves focus or presses blank space before the destination mounts keeps that place", async () => {
-  const reads = stubReads();
-  const control = document.body.appendChild(document.createElement("button"));
-  const frames = framesByHand();
-  try {
-    for (const to of [control, document.body]) {
-      const mounted: string[] = [];
-      const stage = drawAtBrowserEntry(presetPath(KEY, "spec"), issueDetails(), {
-        views: raceViews(mounted),
-      });
-      try {
-        stage.follow(presetPath(KEY, "plan"));
-        act(() => {
-          to.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
-          if (to === document.body) (document.activeElement as HTMLElement | null)?.blur();
-          else to.focus();
+  await onFakeClock(async () => {
+    const reads = stubReads();
+    const control = document.body.appendChild(document.createElement("button"));
+    const frames = framesByHand();
+    try {
+      for (const to of [control, document.body]) {
+        const mounted: string[] = [];
+        const stage = drawAtBrowserEntry(presetPath(KEY, "spec"), issueDetails(), {
+          views: raceViews(mounted),
         });
-        expect(document.activeElement).toBe(to);
-        await waitInAct(frames.runNow);
-        expect(stage.getByRole("treeitem")).toHaveTextContent(presetPath(KEY, "plan"));
-        expect(document.activeElement).toBe(to);
-        expect(stage.getAllByRole("treeitem").filter((row) => row.tabIndex === 0)).toHaveLength(1);
-      } finally {
-        stage.unmount();
+        try {
+          stage.follow(presetPath(KEY, "plan"));
+          act(() => {
+            to.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+            if (to === document.body) (document.activeElement as HTMLElement | null)?.blur();
+            else to.focus();
+          });
+          expect(document.activeElement).toBe(to);
+          act(() => frames.runNow());
+          await tick(0);
+          expect(stage.getByRole("treeitem")).toHaveTextContent(presetPath(KEY, "plan"));
+          expect(document.activeElement).toBe(to);
+          expect(stage.getAllByRole("treeitem").filter((row) => row.tabIndex === 0)).toHaveLength(
+            1
+          );
+        } finally {
+          stage.unmount();
+        }
       }
+    } finally {
+      control.remove();
+      frames.restore();
+      for (const read of reads) read.mockRestore();
     }
-  } finally {
-    control.remove();
-    frames.restore();
-    for (const read of reads) read.mockRestore();
-  }
+  });
 });
 
 test("an addressed-row fallback does not undo a reader's act made before the view mounted", async () => {

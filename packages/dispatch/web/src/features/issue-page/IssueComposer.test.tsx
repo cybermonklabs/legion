@@ -50,6 +50,7 @@ import { parseIssuePath } from "../refs/page-routes";
 import { settleRefPickerSearch } from "../refs/ref-picker-fixture";
 import { relativeTimeLabel } from "../refs/relative-time";
 import { nodeRouteFromHref, shortForm } from "../refs/routes";
+import { SEARCH_DEBOUNCE_MS } from "../refs/useRefPicker";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { KEY_HOURS } from "../writes/write-words";
@@ -2993,6 +2994,16 @@ async function drawn(words: string): Promise<void> {
   await waitFor(() => expect(composerBox().textContent ?? "").toContain(words));
 }
 
+/** Runs `step` on the fake clock and crosses the pause after which the box reads the parties its
+ *  draft and its target name (`composerTargetsDebounce`): on the real clock that pause outlasts
+ *  the row. */
+async function crossTargetsPause(step: (user: UserEvent) => Promise<void>): Promise<void> {
+  await onFakeClock(async () => {
+    await step(userOnFakeClock());
+    await jump(SEARCH_DEBOUNCE_MS);
+  });
+}
+
 /** The planner's thread as the issue's messages read sends it: bob's message to the session the
  *  registry lists as Planner, so a reply to it goes to that session in its thread's mode. */
 function plannerThread(): MessageRead {
@@ -3319,7 +3330,7 @@ test("every string the box draws, in each of its states, is a word or sentence o
     listen(page.client, [plannerAgent({ capabilities })]);
   await advertises(["aside"]);
   await user.click(writeField());
-  await user.paste(`${PLANNER_SEED} status please`);
+  await crossTargetsPause((clocked) => clocked.paste(`${PLANNER_SEED} status please`));
   await drawn(delivery.plain.before);
   found.push(...unlisted("a mention of a session that takes Aside alone"));
   await advertises(["btw"]);
@@ -3333,7 +3344,7 @@ test("every string the box draws, in each of its states, is a word or sentence o
   found.push(...unlisted("a mention of a session that advertises no mode this page knows"));
   await advertises(["aside"]);
   await user.keyboard("{Control>}a{/Control}{Backspace}");
-  await user.paste(`/btw ${PLANNER_SEED} status please`);
+  await crossTargetsPause((clocked) => clocked.paste(`/btw ${PLANNER_SEED} status please`));
   await drawn(`${delivery.unsupported.instead.before}/aside`);
   found.push(...unlisted("a mention of a session in a mode it does not advertise"));
   await advertises(["steer"]);
@@ -3350,11 +3361,15 @@ test("every string the box draws, in each of its states, is a word or sentence o
   const both = `Planner${COMPOSER_ANSWER_WORDS.titles_joiner}Builder`;
   await bothAdvertise(["aside"], ["aside"]);
   await user.click(writeField());
-  await user.paste(`${PLANNER_SEED} ${BUILDER_MENTION} status please`);
+  await crossTargetsPause((clocked) =>
+    clocked.paste(`${PLANNER_SEED} ${BUILDER_MENTION} status please`)
+  );
   await drawn(`${both}${delivery.plain.after.many}`);
   found.push(...unlisted("a mention of two sessions that take Aside alone", ["Builder"]));
   await user.keyboard("{Control>}a{/Control}{Backspace}");
-  await user.paste(`/btw ${PLANNER_SEED} ${BUILDER_MENTION} status please`);
+  await crossTargetsPause((clocked) =>
+    clocked.paste(`/btw ${PLANNER_SEED} ${BUILDER_MENTION} status please`)
+  );
   await drawn(`${both}${delivery.unsupported.before.many}`);
   found.push(...unlisted("a mention of two sessions in a mode they do not advertise", ["Builder"]));
   await bothAdvertise([], []);
@@ -3673,12 +3688,13 @@ async function offeredModeWarnings(): Promise<string[]> {
     });
     await listen(page.client, agents);
     if (reply) {
-      await page.press(user, "message-1", "r");
+      await crossTargetsPause((clocked) => page.press(clocked, "message-1", "r"));
       await waitFor(() => expect(writeField()).toHaveFocus());
+      await user.paste(words);
     } else {
       await user.click(writeField());
+      await crossTargetsPause((clocked) => clocked.paste(words));
     }
-    await user.paste(words);
     await drawn(sign);
     warnings.push(
       ...[...composerBox().querySelectorAll("p")]

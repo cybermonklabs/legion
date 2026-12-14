@@ -1,7 +1,7 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
 import type { IssueClaimHolderState } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
@@ -103,17 +103,20 @@ function issueDetails(
 }
 
 interface Stubs {
+  /** Gives the issue read's answer inside `act`. */
+  readonly answerIssue: () => Promise<void>;
   readonly createAgentMessage: Mock<typeof api.createAgentMessage>;
   readonly queryClient: QueryClient;
   readonly restore: () => void;
 }
 
-/** The bar over the issue page, with the issue read answering the claim given and the send
- *  stubbed. The registry answers nothing: the claim's own `holder_state` is what the issue read
- *  reports, and it is what the bar judges the holder by. */
+/** The bar over the issue page, with the issue read answering the claim given once the row gives
+ *  it, and the send stubbed. The registry answers nothing: the claim's own `holder_state` is what
+ *  the issue read reports, and it is what the bar judges the holder by. */
 function openBar(claim: IssueClaim | null, holderState: IssueClaimHolderState | null): Stubs {
   const search = spyOn(api, "search").mockResolvedValue(oneHit());
-  const getIssue = spyOn(api, "getIssue").mockResolvedValue(issueDetails(claim, holderState));
+  const issueRead = Promise.withResolvers<IssueDetails>();
+  const getIssue = spyOn(api, "getIssue").mockReturnValue(issueRead.promise);
   const listAgentStates = spyOn(api, "listAgentStates").mockRejectedValue(new Error("no registry"));
   const createAgentMessage = spyOn(api, "createAgentMessage").mockResolvedValue({
     deliveries: [{ delivery: "aside", state: "sent" }],
@@ -129,6 +132,7 @@ function openBar(claim: IssueClaim | null, holderState: IssueClaimHolderState | 
     </MemoryRouter>
   );
   return {
+    answerIssue: () => act(async () => issueRead.resolve(issueDetails(claim, holderState))),
     createAgentMessage,
     queryClient,
     restore: () => {
@@ -142,11 +146,14 @@ function openBar(claim: IssueClaim | null, holderState: IssueClaimHolderState | 
 }
 
 /** Puts the words in the box and waits for the hits, so a row still absent after this is absent
- *  because the bar does not offer it and not because the bar has not answered yet. */
-async function typeWords(user: UserEvent): Promise<void> {
+ *  because the bar does not offer it and not because the bar has not answered yet. The words ask
+ *  for the issue, whose answer is given once the paste is out: on the fake clock the paste ends a
+ *  few turns after its last event, and an answer given at once would reach the bar outside `act`. */
+async function typeWords(user: UserEvent, bar: Stubs): Promise<void> {
   await user.click(screen.getByRole("combobox", { name: "Search" }));
   await onFakeClock(async () => {
     await userOnFakeClock().paste(words);
+    await bar.answerIssue();
     await jump(KEYSTROKE_DEBOUNCE_MS);
   });
   await waitFor(() => expect(screen.getAllByRole("option").length).toBeGreaterThan(0));
@@ -186,7 +193,7 @@ test("offers the words to the agent holding the claim, and sends nothing until t
   const user = userEvent.setup();
   const bar = openBar(sessionClaim, "live");
   try {
-    await typeWords(user);
+    await typeWords(user, bar);
     await waitFor(() => expect(screen.getByText(offerLabel)).toBeDefined());
     expect(bar.createAgentMessage).not.toHaveBeenCalled();
   } finally {
@@ -198,7 +205,7 @@ test("approving sends one message naming the issue and the words, and the bar sa
   const user = userEvent.setup();
   const bar = openBar(sessionClaim, "live");
   try {
-    await typeWords(user);
+    await typeWords(user, bar);
     await user.click(await waitFor(() => screen.getByText(offerLabel)));
 
     await waitFor(() => expect(bar.createAgentMessage).toHaveBeenCalled());
@@ -230,7 +237,7 @@ test("a send the listener queued for a session that has stopped says so, and is 
     deliveries: [{ delivery: "aside", state: "queued" }],
   } as Message);
   try {
-    await typeWords(user);
+    await typeWords(user, bar);
     await user.click(await waitFor(() => screen.getByText(offerLabel)));
 
     await waitFor(() =>
@@ -261,7 +268,7 @@ test("the row is absent with no claim, a person's claim, a holder that stopped, 
   for (const [what, claim, holderState] of absent) {
     const bar = openBar(claim, holderState);
     try {
-      await typeWords(user);
+      await typeWords(user, bar);
       expect(screen.queryByText(offerLabel), what).toBeNull();
     } finally {
       bar.restore();
@@ -279,7 +286,7 @@ test("Backspace widens the chip to the project, which no agent holds, so the row
   try {
     // Backspace acts on an empty box alone, so it is pressed before the words are typed.
     await pressOnBox(user, "Backspace");
-    await typeWords(user);
+    await typeWords(user, bar);
 
     expect(screen.getByTestId("search-scope").textContent).toContain("the project CORE");
     expect(screen.queryByText(offerLabel)).toBeNull();
@@ -295,7 +302,7 @@ test("Tab narrows the chip to the block, and the message names that block before
   const bar = openBar(sessionClaim, "live");
   try {
     await pressOnBox(user, "Tab");
-    await typeWords(user);
+    await typeWords(user, bar);
 
     expect(screen.getByTestId("search-scope").textContent).toContain(block.chip);
     await user.click(await waitFor(() => screen.getByText(offerLabel)));
@@ -321,7 +328,7 @@ test("a send the person stopped says it may have been sent, not that it could no
     bar.createAgentMessage.mockRejectedValue(
       new NetworkError("/api/v1/agents/session-one/messages", new TypeError("Failed to fetch"))
     );
-    await typeWords(user);
+    await typeWords(user, bar);
     const row = await waitFor(() => screen.getByText(offerLabel));
     jest.useFakeTimers();
     await userOnFakeClock().click(row);

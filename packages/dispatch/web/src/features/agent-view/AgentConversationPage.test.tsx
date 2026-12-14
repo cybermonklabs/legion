@@ -64,8 +64,9 @@ import {
   createApiClient,
   NetworkError,
 } from "../../api/client";
-import { useEventFeed } from "../../api/event-feed";
+import { BATCH_WINDOW_MS, useEventFeed } from "../../api/event-feed";
 import { liveSocketFor } from "../../api/live-socket";
+import { MIN_REFETCH_INTERVAL_MS } from "../../api/query-refresh";
 import type { Agent, Message, UserAgentStates } from "../../api/types";
 import * as browserTimings from "../../lib/browser-timings";
 import { setPeriodForTests } from "../../lib/periods";
@@ -82,7 +83,6 @@ import { DIALOG_RETURN_ATTRIBUTE, useDialog } from "../shell/useDialog";
 import { Sidebar } from "../sidebar/Sidebar";
 import {
   FIRST_BACKOFF_MS,
-  KEYED_SEND_ATTEMPT_MS,
   SEND_DEADLINE_MS,
   SendStoppedError,
   stoppedWriteNote,
@@ -101,10 +101,14 @@ import {
 import { useAgentWorkspace } from "./agent-workspace";
 import { liveViewsOf } from "./live-views";
 
+// The attempt deadline each send carries (`keyedSendAttempt`), held at the row guard: the rows that
+// send through the HTTP client arm it on the real clock, and no row waits it out.
+const ATTEMPT_DEADLINE_MS = 60_000;
+
 /** What each attempt of the live view's send is held to, beside the message it carries: its own
  *  deadline, nothing that would cut it short once it is out, and the key that names the press. */
 const keyedAttempt = expect.objectContaining({
-  deadlineMs: KEYED_SEND_ATTEMPT_MS,
+  deadlineMs: ATTEMPT_DEADLINE_MS,
   key: expect.any(String),
 });
 
@@ -200,8 +204,7 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
-  // The mocked writes report the attempt deadline without arming a request timer.
-  setPeriodForTests("keyedSendAttempt", KEYED_SEND_ATTEMPT_MS);
+  setPeriodForTests("keyedSendAttempt", ATTEMPT_DEADLINE_MS);
   sockets = installFakeLiveSockets();
 });
 
@@ -727,29 +730,34 @@ describe("Stop", () => {
     read.mockResolvedValue([withdrawnRead("m1", "Queued for the session")]);
     const socket = sockets.latest();
     const { sub } = socket.subscribed("events");
-    act(() => {
-      socket.receive({ type: "events_start", sub, since: "0", replay_complete: true });
-      socket.receive({
-        type: "event",
-        sub,
-        id: "1",
-        event: {
-          actor: { id: "sami", kind: "user" },
-          created_at: "2026-09-27T21:16:17Z",
-          id: 1,
-          issue_key: null,
-          notify: false,
-          payload: {
-            attempt: 1,
-            message_id: "m1",
-            session_id: SESSION,
-            target: `session:${SESSION}`,
-            turn_id: "turn-1",
+    await onFakeClock(async () => {
+      act(() => {
+        socket.receive({ type: "events_start", sub, since: "0", replay_complete: true });
+        socket.receive({
+          type: "event",
+          sub,
+          id: "1",
+          event: {
+            actor: { id: "sami", kind: "user" },
+            created_at: "2026-09-27T21:16:17Z",
+            id: 1,
+            issue_key: null,
+            notify: false,
+            payload: {
+              attempt: 1,
+              message_id: "m1",
+              session_id: SESSION,
+              target: `session:${SESSION}`,
+              turn_id: "turn-1",
+            },
+            seq: 1,
+            type: "message.withdrawn",
           },
-          seq: 1,
-          type: "message.withdrawn",
-        },
+        });
       });
+      await jump(BATCH_WINDOW_MS);
+      // The refresh reads the conversation no sooner than a second after its last read.
+      await jump(MIN_REFETCH_INTERVAL_MS);
     });
     expect(await screen.findByText("Not run")).toBeInTheDocument();
     expect(read).toHaveBeenCalledTimes(before + 1);
@@ -996,9 +1004,7 @@ describe("Stop", () => {
     expect(await screen.findByTestId("agent-stop-outcome")).toHaveTextContent(
       "The session did not answer. The turn may still stop."
     );
-    const first = sockets.latest();
-    act(() => first.restart());
-    await waitFor(() => expect(sockets.latest()).not.toBe(first));
+    await restartSocket(sockets.latest());
     const second = sockets.latest();
     act(() => second.open());
     answer(second, [{ ...IDLE_TURN, seq: 1 }]);
@@ -1098,9 +1104,7 @@ describe("Stop", () => {
     await screen.findByText("Not run");
     await userEvent.setup().click(stopButton());
     await screen.findByTestId("agent-stop-outcome");
-    const first = sockets.latest();
-    act(() => first.restart());
-    await waitFor(() => expect(sockets.latest()).not.toBe(first));
+    await restartSocket(sockets.latest());
     const second = sockets.latest();
     act(() => second.open());
     answer(second, [IDLE_TURN, RUNNING_TURN]);
@@ -3346,10 +3350,10 @@ test("the live view shows nothing for a session whose client reports no model", 
 });
 
 /** A restart disconnects immediately; the reconnect timer creates its replacement socket. */
-async function restartSocket(socket: FakeLiveSocket, duringGap: () => void): Promise<void> {
+async function restartSocket(socket: FakeLiveSocket, duringGap?: () => void): Promise<void> {
   await onFakeClock(async () => {
     act(() => socket.restart());
-    duringGap();
+    duringGap?.();
     await jump(RESTART_RECONNECT_MS);
     expect(sockets.latest()).not.toBe(socket);
   });

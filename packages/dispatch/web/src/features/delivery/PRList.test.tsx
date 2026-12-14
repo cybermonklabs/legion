@@ -233,15 +233,17 @@ test("arrowing past the last rendered row renders and focuses the next, and Home
 });
 
 test("End's pending row removed before its draw never takes focus when a live update puts it back", async () => {
+  setPeriodForTests("scrollEndReset", WINDOW_SCROLL_END_MS);
   const restore = measureBoxAt(10 * ROW_HEIGHT_PX);
   const all = prs(200);
-  const view = renderList(all);
+  jest.useFakeTimers();
   try {
+    const view = renderList(all);
     const box = screen.getByTestId("delivery-pr-list");
     Object.defineProperty(box, "scrollHeight", { get: () => 200 * ROW_HEIGHT_PX });
     const first = box.querySelector<HTMLElement>("[data-pr-row]");
     act(() => first?.focus());
-    await userEvent.setup().keyboard("{End}");
+    await userOnFakeClock().keyboard("{End}");
     expect(box.scrollTop).toBe(190 * ROW_HEIGHT_PX);
     expect(drawnRows()).not.toContain("acme/widgets#200");
     view.update(all.slice(0, -1));
@@ -254,15 +256,18 @@ test("End's pending row removed before its draw never takes focus when a live up
   } finally {
     cleanup();
     restore();
+    realClock();
   }
 });
 
 test("End's pending row leaves focus in the search box the reader moved to before its draw", async () => {
+  setPeriodForTests("scrollEndReset", WINDOW_SCROLL_END_MS);
   const restore = measureBoxAt(10 * ROW_HEIGHT_PX);
-  const view = renderList(prs(200));
-  render(<input aria-label="Search" />);
-  const user = userEvent.setup();
+  jest.useFakeTimers();
   try {
+    renderList(prs(200));
+    render(<input aria-label="Search" />);
+    const user = userOnFakeClock();
     const box = screen.getByTestId("delivery-pr-list");
     Object.defineProperty(box, "scrollHeight", { get: () => 200 * ROW_HEIGHT_PX });
     act(() => box.querySelector<HTMLElement>("[data-pr-row]")?.focus());
@@ -274,9 +279,9 @@ test("End's pending row leaves focus in the search box the reader moved to befor
     expect(drawnRows()).toContain("acme/widgets#200");
     expect(document.activeElement?.getAttribute("aria-label")).toBe("Search");
   } finally {
-    view.unmount();
     cleanup();
     restore();
+    realClock();
   }
 });
 

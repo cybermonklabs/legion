@@ -27,6 +27,7 @@ import "../features/margin/Margin";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { COMPACT_VIEWPORT_QUERY } from "../features/shell/useDialog";
+import { setPeriodForTests } from "../lib/periods";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -465,6 +466,9 @@ test("the desktop collapse control paints a rail and reserves its own gutter", a
 // is. happy-dom lays out nothing, so the bar is drawn as wide as the sidebar's rail or the sidebar
 // leaves it, and its observers are told it resized, as a browser tells them in the next frame.
 test("Shift+S that shows the sidebar and narrows the Artifacts bar under a focused Upload hands the focus to More", async () => {
+  // The sidebar's reads start on the fake clock and may rearm their deadline as their headers
+  // arrive after the real clock is back.
+  setPeriodForTests("requestDeadline", 60_000);
   const sidebar = "dispatch.shell.sidebar:alice";
   window.localStorage.setItem(sidebar, "hidden");
   const sizes = installResizeObserver();

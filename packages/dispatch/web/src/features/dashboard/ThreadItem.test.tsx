@@ -1,10 +1,12 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { jump, onFakeClock } from "../../__tests__/fake-clock";
 import { answerRegistry } from "../../__tests__/registry-states";
+import { userOnFakeClock } from "../../__tests__/user";
 import { api } from "../../api/client";
 import type {
   AskRead,
@@ -24,6 +26,7 @@ import { DASHBOARD_WORDS } from "../issue-page/page-words";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
 import { AgentRegistryPoller } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { SEARCH_DEBOUNCE_MS } from "../refs/useRefPicker";
 import { replyRow } from "../threads/replies-fixture";
 import asksOpenBody from "./fixtures/asks-open.json";
 import changesBody from "./fixtures/changes.json";
@@ -248,11 +251,12 @@ test("the reply control sends no agents read while its draft names nobody, and r
     expect(listAgents).not.toHaveBeenCalled();
     expect(listAgentStates).not.toHaveBeenCalled();
     await user.click(box);
-    await user.paste(`[@Planner](dispatch://agent/${PLANNER.id}) `);
-    await waitFor(() =>
-      expect(listAgentStates.mock.calls.some(([sessions]) => sessions.includes(PLANNER.id))).toBe(
-        true
-      )
+    await onFakeClock(async () => {
+      await userOnFakeClock().paste(`[@Planner](dispatch://agent/${PLANNER.id}) `);
+      await jump(SEARCH_DEBOUNCE_MS);
+    });
+    expect(listAgentStates.mock.calls.some(([sessions]) => sessions.includes(PLANNER.id))).toBe(
+      true
     );
     expect(listAgents).not.toHaveBeenCalled();
   } finally {

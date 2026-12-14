@@ -25,7 +25,7 @@ import { BeforeEffectsOfRead, stepBeforeEffects } from "../../__tests__/before-e
 import { controlBar, layOutBar } from "../../__tests__/chips-line";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { precedes } from "../../__tests__/document-order";
-import { onFakeClock, settle } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
 import { recordedEditors, writeAtEnd } from "../../__tests__/recorded-editors";
 import {
   answerPriorityPatches,
@@ -34,6 +34,7 @@ import {
   PRIORITY_TITLE_CHANGED,
 } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
+import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, priorityPatchRequest } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
 import type { DisplayTree, IssueSummary, Priorities, Priority, PriorityRow } from "../../api/types";
@@ -1931,8 +1932,13 @@ test("a description is written on the open row: the empty editor under the promp
   expect(screen.getByText("No description is written. Write one below.")).toBeDefined();
   expect(box.textContent).toBe("");
   handle.view.focus();
-  writeAtEnd(handle, "What it is.", "it");
-  await user.tab();
+  await onFakeClock(async () => {
+    writeAtEnd(handle, "What it is.", "it");
+    // Tab lands on the block's handle, inside the description's box, so the editor is not left:
+    // the write waits for the typing to rest.
+    await userOnFakeClock().tab();
+    await jump(SAVE_AFTER_MS);
+  });
   await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
   expect(patch.mock.calls[0]?.slice(0, 2)).toEqual([
     "oss-verify",

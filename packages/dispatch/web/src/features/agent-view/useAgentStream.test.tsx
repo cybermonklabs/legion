@@ -1276,8 +1276,11 @@ test("a cursorless replay after an outage keeps both sets of turns with a notice
       pages: 0,
     });
 
-    act(() => first.restart());
-    await waitFor(() => expect(sockets.latest()).not.toBe(first));
+    await onFakeClock(async () => {
+      act(() => first.restart());
+      await jump(RESTART_RECONNECT_MS);
+    });
+    expect(sockets.latest()).not.toBe(first);
     const second = sockets.latest();
     act(() => second.open());
     responder(second, PLANNER, true);
