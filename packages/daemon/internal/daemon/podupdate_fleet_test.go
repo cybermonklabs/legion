@@ -255,7 +255,8 @@ func newWiredFleetRig(t *testing.T, wire fleetWiring, issues ...fleetIssue) *fle
 	rig.api = api.NewServer("127.0.0.1", 0, api.Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: sup, Project: podUpdateProject, DispatchProject: "LEGION", PluginRelaunchable: true,
-		Pool: pool, Handlers: []intake.Handler{engine}, Record: records, Grants: rig.grants, Log: quietLogger(),
+		Pool: pool, Handlers: []intake.Handler{engine}, Completions: completionRunner(pool, engine), Record: records,
+		Grants: rig.grants, Log: quietLogger(),
 		Dispatch: rig.handoffs,
 	}).Handler
 	return rig
@@ -409,7 +410,8 @@ func (r *fleetRig) restart() *fleetRig {
 	next.api = api.NewServer("127.0.0.1", 0, api.Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: sup, Project: podUpdateProject, DispatchProject: "LEGION", PluginRelaunchable: true,
-		Pool: r.pool, Handlers: []intake.Handler{engine}, Record: r.records, Grants: next.grants, Log: quietLogger(),
+		Pool: r.pool, Handlers: []intake.Handler{engine}, Completions: completionRunner(r.pool, engine), Record: r.records,
+		Grants: next.grants, Log: quietLogger(),
 		Dispatch: next.handoffs,
 	}).Handler
 	return next

@@ -54,8 +54,7 @@ func TestOnlyAStartedStepOfThisRunCanReportALeftPhase(t *testing.T) {
 				fact.HandoffRecord, fact.HandoffVersion = "", 0
 			}
 			before := reportedOf(t, pool, engine, issue.Key, claim.RoleTester, false)
-			apply := applyFacts(t, pool, engine)
-			result := apply("first", fact)
+			result := complete(t, pool, engine, "first", fact)
 			want := "HANDOFF_NOT_CURRENT_PHASE"
 			if which == "started" {
 				want = ""
@@ -80,7 +79,7 @@ func TestOnlyAStartedStepOfThisRunCanReportALeftPhase(t *testing.T) {
 					t.Fatalf("late report = %+v", after)
 				}
 				fact.HandoffRecord = "test-late-2"
-				if again := apply("second", fact); again.Refusal == nil || again.Refusal.Code != "HANDOFF_NOT_CURRENT_PHASE" {
+				if again := complete(t, pool, engine, "second", fact); again.Refusal == nil || again.Refusal.Code != "HANDOFF_NOT_CURRENT_PHASE" {
 					t.Fatalf("second report = %+v, want refused", again.Refusal)
 				}
 			}
@@ -89,7 +88,7 @@ func TestOnlyAStartedStepOfThisRunCanReportALeftPhase(t *testing.T) {
 				// the new run, on the run it starts.
 				raised := entryOf(t, pool, issue.Key, claim.RoleTester).Entry.Entry + 1
 				seedEntry(t, pool, issue.Key, claim.RoleTester, record.RunEntry{Entry: raised, Task: "test the new run"}, stepClock)
-				if next := apply("new-start", fact); next.Refusal != nil {
+				if next := complete(t, pool, engine, "new-start", fact); next.Refusal != nil {
 					t.Fatalf("new generation's started step refused: %+v", next.Refusal)
 				}
 			}
@@ -117,7 +116,7 @@ func TestAStoppedStepsLateReportNeedsItsStartedRun(t *testing.T) {
 				}
 			}
 			before := reportedOf(t, pool, engine, root.Key, claim.RoleTester, true)
-			result := applyFacts(t, pool, engine)("late", intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleTester, Claim: token, Summary: "tests pass", Verdict: "pass", Commit: "c0ffee", HandoffRecord: "test-late-1", HandoffVersion: 1})
+			result := complete(t, pool, engine, "late", intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleTester, Claim: token, Summary: "tests pass", Verdict: "pass", Commit: "c0ffee", HandoffRecord: "test-late-1", HandoffVersion: 1})
 			want := "HANDOFF_NOT_CURRENT_PHASE"
 			if started {
 				want = "TASK_STOPPED"

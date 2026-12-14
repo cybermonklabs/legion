@@ -819,7 +819,7 @@ func TestACompletionOfAPhaseTheWaitStoppedIsRefused(t *testing.T) {
 				t.Fatalf("seed the tester's claim: %v", err)
 			}
 
-			result := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))("late", completion)
+			result := complete(t, pool, testEngine(config.DesignGateRootIssues, nil), "late", completion)
 
 			if refused := refusalCode(result) == "HANDOFF_NOT_CURRENT_PHASE"; refused != tc.refused {
 				t.Fatalf("the late completion = %+v, want refused %t", result.Refusal, tc.refused)

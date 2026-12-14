@@ -1605,6 +1605,13 @@ type SuperviseRequest struct {
 	// architect start, a production check look, a pod wake, a cancelled idle release's resume,
 	// and a start queued only for design news.
 	Entry int64 `json:"entry,omitempty"`
+	// OwedEffect is the id of the workflow core's owe_task effect whose task this start delivers
+	// (internal/corerun/workflowcore): the daemon applies that task's delivery to the core under its
+	// id once the outbox hands the task to its claim, and the core closes the task's wait. 0 for a
+	// start the core owes no task of. A release before this field refuses a row that carries it
+	// (DisallowUnknownFields), so the way back of store migration 20261214120540_core_runner takes
+	// the key off every supervise row.
+	OwedEffect int64 `json:"owedEffect,omitempty"`
 	// News marks a start queued for news of the approved design alone: the reconcile of a tree's
 	// news (the daemon's design_changes executor) queues it as a row of its own (Store.Enqueue),
 	// never through workflow.StartOrOwe, which would take the issue's owed phase start out in its
@@ -4899,6 +4906,11 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // lostStop), whose notice names that role. The task's owner reads which task, and which step,
 // which architect or which role, in its reason.
 //
+// `late-report` is the completion of a step whose task was stopped where it stood after the run
+// that completes it started and before it reported, which the workflow core refuses TASK_STOPPED
+// and tells the task's owner of (the core's late-report stop): which task, which step and which
+// handoff record, so the owner can read the report its stop left unread.
+//
 // `retro-held` is a parent whose task's last step is not the owner's acceptance, held before its
 // retro because it passed its last step, or moved back out of merging, while a hold on its
 // acceptance holds it: issues beneath it whose work has still to happen (WorkBeneath), roots that
@@ -5053,7 +5065,7 @@ var validNoticeKinds = []NoticeKind{
 	"catch-up", "checks-red", "review-stuck", "status-reasserted", VolumeNearFullNotice,
 	"session-lost", "session-forgotten", "session-store-fault", ProviderErrorsNotice,
 	ClaimWriteRefusedNotice,
-	"task-stopped", "plan-not-taken", "retro-held",
+	"task-stopped", "late-report", "plan-not-taken", "retro-held",
 	"pr-closed-others-open", "pr-holds-close", "pr-link-refused",
 	"next-change-workspace",
 	"close-waits", "check-failed", "check-unknown", "defect-reported", "next-change", CloseWaitNoResultNotice,

@@ -42,7 +42,7 @@ func TestTheImplementersAskIsWithdrawnIntoTheRound(t *testing.T) {
 	pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
 	confirmsConflict(t, pool, requiresCurrent)
 	legacyRoundAsk(t, pool, conflictConfirmWait, record.ConflictRequiresCurrent)
-	result := applyFacts(t, pool, mergingEngineAt(firstConflictRead.Add(4*time.Minute)))("naming no head", intake.HandoffComplete{
+	result := complete(t, pool, mergingEngineAt(firstConflictRead.Add(4*time.Minute)), "naming no head", intake.HandoffComplete{
 		Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "tester-claim", Summary: "tested", Verdict: "pass",
 		HandoffRecord: "handoff-1", HandoffVersion: 1})
 	if result.Refusal != nil {

@@ -567,9 +567,8 @@ func TestAReviewersReportAfterItsApprovalHeldAParentForItsChildrenIsTaken(t *tes
 	}
 	report := intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "approved",
 		Commit: "c0ffee", HandoffRecord: "review-late", HandoffVersion: 1}
-	apply := applyFacts(t, pool, engine)
 
-	if result := apply("the reviewer's report", report); result.Refusal != nil {
+	if result := complete(t, pool, engine, "the reviewer's report", report); result.Refusal != nil {
 		t.Fatalf("the reviewer's report after its approval held %s was refused %+v, want it taken", root.Key, result.Refusal)
 	}
 	if row := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer); !row.Completed() || row.HandoffRecord != "review-late" {
@@ -586,7 +585,7 @@ func TestAReviewersReportAfterItsApprovalHeldAParentForItsChildrenIsTaken(t *tes
 	again := report
 	again.HandoffRecord = "review-again"
 	want := intake.NotCurrentPhase(claim.RoleReviewer, phase.Held, root.Key)
-	if result := apply("the reviewer's second report", again); !reflect.DeepEqual(result.Refusal, want) {
+	if result := complete(t, pool, engine, "the reviewer's second report", again); !reflect.DeepEqual(result.Refusal, want) {
 		t.Fatalf("the reviewer's second report = %+v, want %+v", result.Refusal, want)
 	}
 }
