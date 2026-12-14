@@ -20,20 +20,24 @@
 #            ci.yaml's lint job runs it, and lint runs on every non-draft run. A change that
 #            names a third-party registry again can touch any file of the tree, and an image
 #            job's targets hold few of those files, so this half must read every change.
-#   package  the two refusals that read the package, over the network. ci.yaml's ci-images job
+#   package  the refusals that read the package, over the network. ci.yaml's ci-images job
 #            runs them, after the copy of that same job. The changes job selects that job when
 #            the tool reaches one of its targets, whose data hold every file that decides what
 #            the copy and these reads do: .github/ci-images.yaml, the two scripts,
 #            .github/scripts/ci_images.py (the reference grammar both read a row with, and the
 #            Dockerfiles it registers), each registered build context (rule 10 hashes it),
-#            .github/workflows/ci-image-build.yaml (rule 10 hashes it too) and
-#            .github/actions/install-crane. The package can also change under a run that touches
-#            none of them, and a re-run reads it again.
+#            .github/workflows/ci-image-build.yaml (rule 10 hashes it too),
+#            .github/actions/install-crane, and every file of CI's reach, whose pins rule 9
+#            reads. The package can also change under a run that touches none of them, and a
+#            re-run reads it again.
 #
 # Both modes read .github/ci-images.yaml, because the package mode asks ghcr.io about each row's
 # digest, and both read the Dockerfile a `built` row names: the tree mode to see that this tree
-# holds it and that it is the file the build workflow builds, the package mode to hash it. The
-# package mode leaves the shape of a row to the tree mode, which runs on every change.
+# holds it and that it is the file the build workflow builds, the package mode to hash it. Both
+# read CI'S REACH too: the tree mode judges each reference in it, and the package mode asks
+# ghcr.io about each digest of the package a reference names and no row holds. The package mode
+# leaves the shape of a row and of a reference to the tree mode, which runs on every change, and
+# refuses only a file of CI's reach it could not read, since it read no pin of that file.
 #
 # It fails, naming the file, the line and the remedy, on:
 #
@@ -68,18 +72,26 @@
 #      repository to both of them.
 #   4. a reference in CI's reach that names a registry other than ghcr.io/cybermonklabs/legion/ci,
 #   5. a reference in CI's reach that is not pinned by digest (`@sha256:` and 64 hex characters):
-#      a tag is a name the registry can move, so only a digest names the bytes a job ran. The
-#      digest need not be a row's: a row's digest moves when its image moves, and the package
-#      keeps the digest it left under the tag it had, so a branch pinned on it still pulls it. A
-#      digest the package lacks fails where a job pulls it, in that change's own run,
+#      a tag is a name the registry can move, so only a digest names the bytes a job ran. Outside
+#      a Dockerfile the digest need not be a row's: a row's digest moves when its image moves,
+#      and the package keeps the digest it left under the tag it had, so a branch pinned on it
+#      still pulls it. Rule 9 reads that the package holds it, in the ci-images job of the
+#      change's own run, so a pin a job pulls only after the merge, on a schedule or by hand is
+#      refused before the merge,
+#   6. a FROM of a Dockerfile in CI's reach whose digest no row holds. Rule 7 and
+#      .github/scripts/check-bun-version.sh read a base image's Go or Bun release from its row,
+#      so a FROM on a digest no row holds would build with a release no check read: the package
+#      still serves copies whose rows are gone. A bump keeps the row its FROMs leave for this
+#      reason, and a kept row may go once no pin or FROM names it,
 #   7. a reference in CI's reach whose row copies library/golang at a version other than
 #      ARG GO_VERSION of packages/daemon/docker/worker.Dockerfile. Rule 3 asks for one row at
 #      that version and admits a row beside it, so without this rule a FROM could name the
 #      other row: that stage would build with the other Go, and the worker's toolchain stage
 #      downloads the ARG's. A bump's second commit moves the ARG and every FROM together, so it
 #      passes, and it keeps the row the ARG left, so a FROM left behind on that row still fails
-#      here. A reference whose digest no row holds says no Go version, and this rule passes it.
-#      .github/scripts/check-bun-version.sh holds a Bun FROM to .bun-version this way.
+#      here. A reference outside a Dockerfile whose digest no row holds says no Go version, and
+#      this rule passes it. .github/scripts/check-bun-version.sh holds a Bun FROM to
+#      .bun-version this way.
 #   8. a `built` row naming a Dockerfile that .github/scripts/ci_images.py's BUILT_IMAGES does
 #      not register. .github/workflows/ci-image-build.yaml builds those files and no other, so
 #      a row built from anything else is a row nothing builds and nothing pushes: no image of
@@ -96,17 +108,18 @@
 #
 # IN PACKAGE MODE:
 #
-#   9. a row whose digest the package does not hold: the manifest is read with an anonymous
-#      `HEAD` against ghcr.io. A `built` row is in the package like any other, because the
-#      build pushes it there. The message of an `upstream` row names .github/ci-images.yaml and
-#      says that ci.yaml's ci-images job copies a row before this mode reads the package, so
-#      the usual remedy is to merge the row and let that job run. The message of a `built` row
-#      names its Dockerfile and .github/workflows/ci-image-build.yaml instead: that build runs
-#      in the push that adds the Dockerfile, and the row carrying the digest it pushed lands in
-#      a later push.
-#      A row ghcr.io gave no answer for is refused too, as a row this mode could not read and
-#      never as one the package lacks: "CHECKS 9 AND 10 AND THE NETWORK" below says which tries
-#      are made again, and for how long.
+#   9. a row whose digest the package does not hold, and a reference in CI's reach that names a
+#      digest of the package no row holds and the package does not hold: each digest is read
+#      once, with an anonymous manifest `HEAD` against ghcr.io. A `built` row is in the package
+#      like any other, because the build pushes it there. The message of an `upstream` row names
+#      .github/ci-images.yaml and says that ci.yaml's ci-images job copies a row before this mode
+#      reads the package, so the usual remedy is to merge the row and let that job run. The
+#      message of a `built` row names its Dockerfile and .github/workflows/ci-image-build.yaml
+#      instead: that build runs in the push that adds the Dockerfile, and the row carrying the
+#      digest it pushed lands in a later push. The message of a pin names its file and line.
+#      A row or a pin ghcr.io gave no answer for is refused too, as one this mode could not read
+#      and never as one the package lacks: "CHECKS 9 AND 10 AND THE NETWORK" below says which
+#      tries are made again, and for how long.
 #  10. a `built` row whose published image was built from another build recipe than the one
 #      this tree holds. THE RECIPE IS NOT THE DOCKERFILE ALONE: it is the row's own Dockerfile
 #      path, every file of the build context directory that Dockerfile sits in,
@@ -116,13 +129,16 @@
 #      into the image it pushes, under the label BUILT_IMAGES registers for that Dockerfile, and
 #      this rule reads that label back out of every registered platform at the row's digest
 #      and holds it equal to the hash of the recipe this tree holds.
-#      Without it an edit to the recipe merges green and changes nothing CI runs: the row still
-#      names a digest the package holds, so rule 9 passes, the tag still matches that digest,
-#      so rule 2 passes, and every `shard` and `alone` leg keeps running the image built before
-#      the edit. The tree mode cannot make this comparison, because the label is on the
-#      published image and only a read of the registry can see it.
+#      Without it an edit to the recipe merges green while the row still names the image built
+#      before the edit: the row's digest is in the package, so rule 9 passes, and the tag still
+#      matches that digest, so rule 2 passes. What this rule holds is the row: it names an image
+#      built from this recipe. Which jobs run that image is each pin's, and the push that moves
+#      the row moves each pin that must run the new image (.github/ci-images.yaml's header).
+#      The tree mode cannot make this comparison, because the label is on the published image
+#      and only a read of the registry can see it.
 #      The remedy is the build: let .github/workflows/ci-image-build.yaml push the image this
-#      recipe makes, then move the row's digest onto what it pushed.
+#      recipe makes, then move the row's digest, and each pin that must run the image, onto
+#      what it pushed.
 #      What this rule does NOT prove is where the published bytes came from: it reads only the
 #      image's label, which the run that published the image writes, so it passes any image at
 #      the row's digest whose label carries this tree's recipe hash, whatever built its bytes.
@@ -180,7 +196,8 @@
 #
 # CHECKS 9 AND 10 AND THE NETWORK. The package mode's read of the package is one anonymous token
 # request (`GET https://ghcr.io/token?scope=repository:cybermonklabs/legion/ci:pull&service=ghcr.io`)
-# and one `HEAD https://ghcr.io/v2/cybermonklabs/legion/ci/manifests/<digest>` per row, with an
+# and one `HEAD https://ghcr.io/v2/cybermonklabs/legion/ci/manifests/<digest>` per row and per
+# pinned digest no row holds, with an
 # `Accept` naming the four index and manifest media types. Rule 10 adds, for each platform of
 # each `built` row the package holds, `crane config --platform <platform>
 # ghcr.io/cybermonklabs/legion/ci@<digest>`, which answers the image config a label is written
@@ -215,7 +232,8 @@
 # out before the deadline. A registry that answers nothing at all refuses the pull token after
 # about 91.5 seconds, and no row is read.
 # CI_IMAGES_MANIFEST_HEAD stands in for both reads. The check runs it with `<digest>` for a
-# copied row, or with `<digest> <label> <platform>` for each platform of a built row, once per
+# copied row or a pinned digest no row holds, or with `<digest> <label> <platform>` for each
+# platform of a built row, once per
 # try of that read, instead of reaching ghcr.io or running crane, and reads what it prints on
 # stdout. Where its first word is an HTTP status code, that is the HEAD's status (200 = the
 # package holds the digest, 404 = it does not, 429 or a 5xx = a transport error), and the word
@@ -381,6 +399,9 @@ CRANE_TIMEOUT = 120
 REACH = (
     *BUILT_IMAGES,
     "packages/envoy/docker/Dockerfile",
+    # The merge window worker's image, which ci.yaml's merge-window-image job builds and
+    # release-envoy-listener.yaml releases.
+    "packages/envoy/docker/merge-window.Dockerfile",
     "packages/envoy/infra/host/heldportwrapper/Dockerfile",
     "packages/daemon/docker/worker.Dockerfile",
     "packages/daemon/internal/testnats/nats.go",
@@ -400,6 +421,7 @@ REACH = (
     "scripts/e2e/lib/kind-sandbox.sh",
     "scripts/e2e/tar-pin.sh",
     "scripts/e2e/broker-boot-recovery.sh",
+    "scripts/e2e/controller-exchange.sh",
     # The quality report's two image constants, ShellCheckImage and SqruffImage, which the lint
     # job's report runs with docker.
     "tools/quality/internal/tools/shellcheck.go",
@@ -437,6 +459,12 @@ IMAGE_FROM = {
         "the reference in it"
     ),
     ("scripts/e2e/automatic-upgrade-kind.sh", "image"): (
+        "the worker image of the checkout under test: LEGION_E2E_IMAGE, else "
+        "kind_sandbox_worker_image of scripts/e2e/lib/kind-sandbox.sh, which resolves "
+        "ghcr.io/cybermonklabs/legion-worker:sha-<head> to its digest; worker-image.yaml builds it "
+        "from that commit, and .github/ci-images.yaml pins no copy of it to compare"
+    ),
+    ("scripts/e2e/controller-exchange.sh", "image"): (
         "the worker image of the checkout under test: LEGION_E2E_IMAGE, else "
         "kind_sandbox_worker_image of scripts/e2e/lib/kind-sandbox.sh, which resolves "
         "ghcr.io/cybermonklabs/legion-worker:sha-<head> to its digest; worker-image.yaml builds it "
@@ -824,10 +852,11 @@ def read_ghcr(what: str, once: Callable[[], Reply], deadline: float) -> tuple[Re
     )
 
 
-def package_reads(rows: list[Row]) -> dict[str, PackageRead]:
-    """What the package says about each row, by digest. CI_IMAGES_MANIFEST_HEAD stands in for
-    both reads, so a test drives this mode without the network, and its tries go through
-    read_ghcr as the network's do."""
+def package_reads(rows: list[Row], pins: list[str]) -> dict[str, PackageRead]:
+    """What the package says about each row, and about each pinned digest no row holds, by
+    digest. A pin gets the manifest HEAD alone: no recipe is held to it. CI_IMAGES_MANIFEST_HEAD
+    stands in for both reads, so a test drives this mode without the network, and its tries go
+    through read_ghcr as the network's do."""
     deadline = time.monotonic() + DEADLINE_SECONDS
     command = os.environ.get("CI_IMAGES_MANIFEST_HEAD", "")
     if command:
@@ -863,6 +892,11 @@ def package_reads(rows: list[Row]) -> dict[str, PackageRead]:
                     break
                 reads[platform] = reply.value
             out[row.digest] = PackageRead(status, reads, trouble, unread=unread)
+        for digest in pins:
+            reply, unread = read_ghcr(
+                "a manifest HEAD", partial(seam_once, command, digest), deadline
+            )
+            out[digest] = PackageRead(reply.status if reply else "", {}, "", unread=unread)
         return out
     reply, unread = read_ghcr(
         "the pull token request",
@@ -880,7 +914,7 @@ def package_reads(rows: list[Row]) -> dict[str, PackageRead]:
     if reply is None or unread:
         problems.append(
             f"{CI_IMAGES}:1: ghcr.io would not issue a pull token for {REPOSITORY}: {unread}, "
-            f"so this check cannot tell which rows the package holds."
+            f"so this check cannot tell which rows and pins the package holds."
         )
         return {}
     token = reply.value
@@ -907,113 +941,16 @@ def package_reads(rows: list[Row]) -> dict[str, PackageRead]:
                     break
                 labels[platform] = label
         out[row.digest] = PackageRead(status, labels, trouble, unread=unread)
+    for digest in pins:
+        head_once = partial(
+            ghcr_once,
+            f"https://ghcr.io/v2/{REPOSITORY}/manifests/{digest}",
+            {"Authorization": f"Bearer {token}", "Accept": ACCEPT},
+            "HEAD",
+        )
+        head, unread = read_ghcr("a manifest HEAD", head_once, deadline)
+        out[digest] = PackageRead(head.status if head else "", {}, "", unread=unread)
     return out
-
-
-if MODE == PACKAGE:
-    # Rule 1, a row's own shape, is the tree mode's, and that mode reads every change. A row
-    # this mode cannot read is one it asks ghcr.io nothing about, so this mode names the rows
-    # the package lacks, the rows ghcr.io gave no answer for, and the built rows the package
-    # holds at other bytes than this tree's, and nothing else.
-    problems = []
-    held = 0
-    compared = 0
-    if readable:
-        reads = package_reads(readable)
-        for line, kind, source, tag, digest in readable:
-            # The label the build writes for this row's Dockerfile; rule 8 refuses a `built`
-            # row BUILT_IMAGES does not register, and rule 10 below refuses it here too.
-            image = built_image(source) if kind == BUILT else None
-            read = reads.get(digest)
-            if read is None:
-                continue
-            if read.status == "200":
-                held += 1
-            elif read.unread:
-                # Every try ended in a transport error, a try failed in another way, or the run's
-                # deadline left the row untried: none of these says what the package holds, so
-                # the row is unverified rather than missing, and a re-run is what reads it.
-                problems.append(
-                    f"{CI_IMAGES}:{line}: {REGISTRY}@{digest} ({tag}) could not be read: "
-                    f"{read.unread}, so this check cannot tell whether the package holds it. "
-                    f"Re-run {MIRROR_JOB} once ghcr.io answers."
-                )
-            elif kind == UPSTREAM:
-                problems.append(
-                    f"{CI_IMAGES}:{line}: {REGISTRY}@{digest} ({tag}, the copy of "
-                    f"{one_line(source)}) is not in the package: a manifest HEAD answered "
-                    f"{read.status}. {MIRROR_JOB} copies a row of {CI_IMAGES} before this mode "
-                    f"reads the package, so merge this row, or re-run that job, before a job "
-                    f"pins the digest."
-                )
-            else:
-                # A built row is in the package like any other, because the build pushes it
-                # there; nothing copies it, so the remedy names the build and not the mirror.
-                problems.append(
-                    f"{CI_IMAGES}:{line}: {REGISTRY}@{digest} ({tag}, the image "
-                    f"{BUILT_WORKFLOW} builds from {one_line(source)}) is not in the package: a "
-                    f"manifest HEAD answered {read.status}. That build runs in the push that "
-                    f"adds {one_line(source)}, and the row carrying the digest it pushed lands "
-                    f"in a later push, so let that build run, or re-run it, before a job pins "
-                    f"the digest."
-                )
-            # Rule 10: the published image carries the hash of the build recipe the row's
-            # Dockerfile belongs to, because the build writes it there. Every `built` row the
-            # package holds is compared, and a read that gave no label is refused below on its
-            # `trouble`: a row this rule read nothing for is a row nothing held to a recipe.
-            if kind != BUILT or read.status != "200":
-                continue
-            if image is None:
-                problems.append(
-                    f"{CI_IMAGES}:{line}: {REGISTRY}@{digest} ({tag}) is built from "
-                    f"{one_line(source)}, for which .github/scripts/ci_images.py's BUILT_IMAGES "
-                    f"registers no label, so no build of {BUILT_WORKFLOW} stamped this recipe's "
-                    f"hash into an image and there is nothing to compare. Name a registered "
-                    f"Dockerfile, or register this one."
-                )
-                continue
-            label_name = image.label
-            # A tree without the workflow cannot hash a row against it.
-            if not Path(BUILT_WORKFLOW).is_file():
-                problems.append(
-                    f"{CI_IMAGES}:{line}: this tree holds no {BUILT_WORKFLOW}, and that "
-                    f"workflow's own text is part of the build recipe this row's published "
-                    f"image is held to, so there is nothing to compare its {label_name} "
-                    f"label with. Restore that workflow, or delete the row nothing builds."
-                )
-                continue
-            recipe = Path(source).parent.as_posix()
-            tree_sha256 = recipe_sha256(source, BUILT_WORKFLOW)
-            carried = read.trouble
-            if not carried:
-                for platform in image.platforms:
-                    label = read.labels[platform]
-                    if label != tree_sha256:
-                        carried = (
-                            f"the image at that digest carries sha256 {label} in its {label_name} "
-                            f"label for {platform}"
-                        )
-                        break
-            if not carried:
-                compared += 1
-                continue
-            problems.append(
-                f"{CI_IMAGES}:{line}: {REGISTRY}@{digest} ({tag}) is not the image this tree's "
-                f"build recipe makes: the name {one_line(source)}, every file of {recipe} and "
-                f"{BUILT_WORKFLOW} hash to sha256 {tree_sha256} as this tree holds them "
-                f"with platforms {', '.join(image.platforms)}, and "
-                f"{carried}. "
-                f"{BUILT_WORKFLOW} writes that recipe's own sha256 into the image it pushes, "
-                f"as that label, so the two differ when a file of the recipe changed and no "
-                f"build pushed the change: every job pinning this row would keep running the "
-                f"image built before it. Let that build push the image this recipe makes, then "
-                f"move this row's digest onto what it pushed."
-            )
-    verdict(
-        f"between {CI_IMAGES} and the package",
-        f"{CI_IMAGES} holds {len(readable)} row(s), {held} of them in the package, "
-        f"{compared} built row(s) at the build recipe this tree holds",
-    )
 
 
 # Rule 2's tag is .github/scripts/ci_images.py's row_tag, the rule the build writes a tag with
@@ -1087,8 +1024,9 @@ for row in readable:
 # is enough, and a row for another version is admitted, because a bump lands its row in the
 # commit before the pin: ci.yaml's ci-images job copies the row, and the commit that moves the
 # pin and the FROMs then pulls a digest the package already holds. Nothing loosens by admitting
-# the extra row: rule 7 refuses a FROM on a library/golang row of any Go but the pinned one, and
-# .github/scripts/check-bun-version.sh refuses a FROM on a row of any Bun but the pinned one.
+# the extra row: rule 6 refuses a FROM whose digest no row holds, rule 7 refuses a FROM on a
+# library/golang row of any Go but the pinned one, and .github/scripts/check-bun-version.sh
+# refuses a FROM on a row of any Bun but the pinned one.
 if not BUN_PIN.is_file():
     fatal(f"{BUN_PIN} is missing: the oven/bun rows of {CI_IMAGES} carry the version it pins")
 bun_pin = BUN_PIN.read_text().strip()
@@ -1131,6 +1069,8 @@ if not any(carried.partition("-")[0] == go_pin for carried in carried_by[GOLANG_
     )
 
 # ---------------------------------------------------------------- CI's reach
+# Both modes read it: the tree mode judges each reference (rules 4 to 7), and the package mode
+# reads whether the package holds each digest a reference names (rule 9).
 workflows = sorted(Path(".github/workflows").glob("*.yaml"))
 actions = sorted(Path(".github/actions").glob("*/action.yml"))
 for stray in sorted(Path(".github/workflows").glob("*.yml")) + sorted(
@@ -1142,15 +1082,24 @@ for stray in sorted(Path(".github/workflows").glob("*.yml")) + sorted(
         f"two globs in this check."
     )
 reach: list[Path] = list(workflows) + list(actions)
+# The reach a mode could not read. Each line is a refusal in both modes: a file either mode skips
+# is a file whose images neither checked.
+unread_reach: list[str] = []
 for name in REACH:
     path = Path(name)
     if not path.is_file():
-        problems.append(
+        unread_reach.append(
             f"{name}:1: CI's reach names this file, and it is gone. Delete its line from REACH in "
             f"this check, or restore the file."
         )
         continue
     reach.append(path)
+if not workflows:
+    unread_reach.append(
+        ".github/workflows:1: this tree holds no .github/workflows/*.yaml, so no workflow's "
+        "image was read. Run this check from the root of a checkout that holds them."
+    )
+problems.extend(unread_reach)
 reach_names = {str(path) for path in reach}
 
 references: list[tuple[str, int, str, str]] = []  # file, line, text, how
@@ -1160,8 +1109,12 @@ def note(path: Path, line: int, text: str, how: str) -> None:
     references.append((str(path), line, text, how))
 
 
+def is_dockerfile(path: Path) -> bool:
+    return path.name == "Dockerfile" or path.name.endswith(".Dockerfile")
+
+
 def judge(path: str, line: int, text: str, how: str) -> None:
-    """Rules 4, 5 and 7: one reference, read against the package and the rows."""
+    """Rules 4, 5, 6 and 7: one reference, read against the package and the rows."""
     parts = split_reference(text)
     if parts is None:
         problems.append(
@@ -1185,11 +1138,23 @@ def judge(path: str, line: int, text: str, how: str) -> None:
             f"name the digest instead: {REGISTRY}@<digest> from {CI_IMAGES}."
         )
         return
+    row = by_digest.get(digest)
+    # Rule 6. Rule 7 below and .github/scripts/check-bun-version.sh read a base image's Go or Bun
+    # release from its row, so a FROM on a digest no row holds builds with a release no check
+    # read. Every reference of a Dockerfile is a FROM.
+    if row is None and is_dockerfile(Path(path)):
+        problems.append(
+            f"{path}:{line}: {how} names a digest no row of {CI_IMAGES} holds. Rule 7 of this "
+            f"check and the Bun version check read a base image's Go or Bun "
+            f"release from its row, so a FROM names a row's digest. Name one, or add the row; "
+            f"a bump keeps the row it leaves for this reason."
+        )
+        return
     # Rule 7. Rule 3 admits a library/golang row beside the one the ARG names, which is what a
     # bump's first commit lands, so the row a Go FROM names is read here against that ARG. A
-    # digest no row holds says no Go version, and a built row is an image this repository builds
-    # and never a copy of library/golang, so neither carries an upstream tag to read one out of.
-    row = by_digest.get(digest)
+    # digest no row holds outside a Dockerfile says no Go version, and a built row is an image
+    # this repository builds and never a copy of library/golang, so neither carries an upstream
+    # tag to read one out of.
     if row is None or row.kind != UPSTREAM:
         return
     _, row_repository, carried, _ = upstream_parts(row.source)
@@ -1311,7 +1276,7 @@ def expand(text: str, defaults: dict[str, str]) -> str:
 
 
 def scan_dockerfile(path: Path, lines: list[str]) -> None:
-    """Rules 4, 5 and 7 over a Dockerfile: every FROM, read with the ARG defaults substituted
+    """Rules 4 to 7 over a Dockerfile: every FROM, read with the ARG defaults substituted
     into it. A FROM naming an earlier stage of the same Dockerfile is not a reference, and
     neither is a FROM on a variable the Dockerfile declares with no default anywhere."""
     defaults: dict[str, str] = {}
@@ -1464,12 +1429,13 @@ def scan_workflow(path: Path, lines: list[str]) -> None:
 for path in reach:
     text = read_text(path)
     if text is None:
-        problems.append(f"{path}:1: this file is in CI's reach and is not readable as text")
+        unread_reach.append(f"{path}:1: this file is in CI's reach and is not readable as text")
+        problems.append(unread_reach[-1])
         continue
     lines = text.splitlines()
     if path.suffix in {".yaml", ".yml"}:
         scan_workflow(path, lines)
-    elif path.name == "Dockerfile" or path.name.endswith(".Dockerfile"):
+    elif is_dockerfile(path):
         scan_dockerfile(path, lines)
     elif path.suffix in {".go", ".ts"}:
         scan_source(path, lines)
@@ -1480,6 +1446,147 @@ for path in reach:
             f"{path}:1: CI's reach names this file, and this check reads no references out of a "
             f"{path.suffix or 'suffixless'} file. Teach it how, or drop the file from REACH."
         )
+
+if MODE == PACKAGE:
+    # Rule 1, a row's own shape, is the tree mode's, and that mode reads every change. A row
+    # this mode cannot read is one it asks ghcr.io nothing about, so this mode names the rows and
+    # the pins the package lacks, the rows and pins ghcr.io gave no answer for, and the built rows
+    # the package holds at other bytes than this tree's, and nothing else of the tree mode's but a
+    # file of CI's reach it could not read, whose pins it therefore did not check.
+    problems = list(unread_reach)
+    held = 0
+    compared = 0
+    pinned = 0
+    row_digests = {row.digest for row in readable}
+    # Rule 9's second half: each digest of the package that a reference of CI's reach names and
+    # no row holds, read once, and named at the first reference that names it. A row's digest is
+    # read with its row.
+    pins: dict[str, tuple[str, int, str]] = {}
+    for path, line, text, how in references:
+        parts = split_reference(text)
+        if parts is None:
+            continue
+        host, repository, _, digest = parts
+        named = f"{host}/{repository}" if host else repository
+        if named == REGISTRY and digest and digest not in row_digests:
+            pins.setdefault(digest, (path, line, how))
+    if readable or pins:
+        reads = package_reads(readable, list(pins))
+        for line, kind, source, tag, digest in readable:
+            # The label the build writes for this row's Dockerfile; rule 8 refuses a `built`
+            # row BUILT_IMAGES does not register, and rule 10 below refuses it here too.
+            image = built_image(source) if kind == BUILT else None
+            read = reads.get(digest)
+            if read is None:
+                continue
+            if read.status == "200":
+                held += 1
+            elif read.unread:
+                # Every try ended in a transport error, a try failed in another way, or the run's
+                # deadline left the row untried: none of these says what the package holds, so
+                # the row is unverified rather than missing, and a re-run is what reads it.
+                problems.append(
+                    f"{CI_IMAGES}:{line}: {REGISTRY}@{digest} ({tag}) could not be read: "
+                    f"{read.unread}, so this check cannot tell whether the package holds it. "
+                    f"Re-run {MIRROR_JOB} once ghcr.io answers."
+                )
+            elif kind == UPSTREAM:
+                problems.append(
+                    f"{CI_IMAGES}:{line}: {REGISTRY}@{digest} ({tag}, the copy of "
+                    f"{one_line(source)}) is not in the package: a manifest HEAD answered "
+                    f"{read.status}. {MIRROR_JOB} copies a row of {CI_IMAGES} before this mode "
+                    f"reads the package, so merge this row, or re-run that job, before a job "
+                    f"pins the digest."
+                )
+            else:
+                # A built row is in the package like any other, because the build pushes it
+                # there; nothing copies it, so the remedy names the build and not the mirror.
+                problems.append(
+                    f"{CI_IMAGES}:{line}: {REGISTRY}@{digest} ({tag}, the image "
+                    f"{BUILT_WORKFLOW} builds from {one_line(source)}) is not in the package: a "
+                    f"manifest HEAD answered {read.status}. That build runs in the push that "
+                    f"adds {one_line(source)}, and the row carrying the digest it pushed lands "
+                    f"in a later push, so let that build run, or re-run it, before a job pins "
+                    f"the digest."
+                )
+            # Rule 10: the published image carries the hash of the build recipe the row's
+            # Dockerfile belongs to, because the build writes it there. Every `built` row the
+            # package holds is compared, and a read that gave no label is refused below on its
+            # `trouble`: a row this rule read nothing for is a row nothing held to a recipe.
+            if kind != BUILT or read.status != "200":
+                continue
+            if image is None:
+                problems.append(
+                    f"{CI_IMAGES}:{line}: {REGISTRY}@{digest} ({tag}) is built from "
+                    f"{one_line(source)}, for which .github/scripts/ci_images.py's BUILT_IMAGES "
+                    f"registers no label, so no build of {BUILT_WORKFLOW} stamped this recipe's "
+                    f"hash into an image and there is nothing to compare. Name a registered "
+                    f"Dockerfile, or register this one."
+                )
+                continue
+            label_name = image.label
+            # A tree without the workflow cannot hash a row against it.
+            if not Path(BUILT_WORKFLOW).is_file():
+                problems.append(
+                    f"{CI_IMAGES}:{line}: this tree holds no {BUILT_WORKFLOW}, and that "
+                    f"workflow's own text is part of the build recipe this row's published "
+                    f"image is held to, so there is nothing to compare its {label_name} "
+                    f"label with. Restore that workflow, or delete the row nothing builds."
+                )
+                continue
+            recipe = Path(source).parent.as_posix()
+            tree_sha256 = recipe_sha256(source, BUILT_WORKFLOW)
+            carried = read.trouble
+            if not carried:
+                for platform in image.platforms:
+                    label = read.labels[platform]
+                    if label != tree_sha256:
+                        carried = (
+                            f"the image at that digest carries sha256 {label} in its {label_name} "
+                            f"label for {platform}"
+                        )
+                        break
+            if not carried:
+                compared += 1
+                continue
+            problems.append(
+                f"{CI_IMAGES}:{line}: {REGISTRY}@{digest} ({tag}) is not the image this tree's "
+                f"build recipe makes: the name {one_line(source)}, every file of {recipe} and "
+                f"{BUILT_WORKFLOW} hash to sha256 {tree_sha256} as this tree holds them "
+                f"with platforms {', '.join(image.platforms)}, and "
+                f"{carried}. "
+                f"{BUILT_WORKFLOW} writes that recipe's own sha256 into the image it pushes, "
+                f"as that label, so the two differ when a file of the recipe changed and no "
+                f"build pushed the change: every job pinning this row would keep running the "
+                f"image built before it. Let that build push the image this recipe makes, then "
+                f"move this row's digest onto what it pushed."
+            )
+        for digest, (path, line, how) in pins.items():
+            read = reads.get(digest)
+            if read is None:
+                continue
+            if read.status == "200":
+                pinned += 1
+            elif read.unread:
+                problems.append(
+                    f"{path}:{line}: {how} names {REGISTRY}@{digest}, which could not be read: "
+                    f"{read.unread}, so this check cannot tell whether the package holds it. "
+                    f"Re-run {MIRROR_JOB} once ghcr.io answers."
+                )
+            else:
+                problems.append(
+                    f"{path}:{line}: {how} names {REGISTRY}@{digest}, which the package does not "
+                    f"hold: a manifest HEAD answered {read.status}. A job that pulls it fails "
+                    f"whenever it runs, in this change's run, after the merge, on a schedule or "
+                    f"by hand. Name a digest the package holds, such as a row's of {CI_IMAGES}."
+                )
+    verdict(
+        f"between {CI_IMAGES}, CI's reach and the package",
+        f"{CI_IMAGES} holds {len(readable)} row(s), {held} of them in the package, "
+        f"{compared} built row(s) at the build recipe this tree holds; {pinned} pinned "
+        f"digest(s) no row holds, each of them in the package",
+    )
+
 
 for path, line, text, how in references:
     judge(path, line, text, how)

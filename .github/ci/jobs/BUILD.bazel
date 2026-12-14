@@ -294,8 +294,9 @@ filegroup(
     ],
 )
 
-# check-ci-images.sh's shared inputs: its tree mode scans image references for lint, and its
-# package mode hashes the shared publishing workflow and both registered image contexts.
+# check-ci-images.sh's shared inputs: its tree mode scans image references for lint, its package
+# mode hashes the shared publishing workflow and both registered image contexts, and both modes
+# read the files of CI's reach for the image references they hold.
 # .github/scripts/check-ci-images.sh
 filegroup(
     name = "check_ci_images",
@@ -319,11 +320,13 @@ filegroup(
         "//:github_pgvector_textsearch",
         "//docs/site:media/walkthroughs/legion-operator/record-casts.sh",
         "//packages/daemon:docker/worker.Dockerfile",
+        "//packages/daemon/internal/ompsessions:searchpath_test.go",
         "//packages/daemon/internal/testnats:nats.go",
         "//packages/dispatch:e2e/visual-run.sh",
         "//packages/envoy:deploy/compose/dispatch.acceptance.compose.yml",
         "//packages/envoy:deploy/compose/single-node.compose.yml",
         "//packages/envoy:docker/Dockerfile",
+        "//packages/envoy:docker/merge-window.Dockerfile",
         "//packages/envoy-client:test/nats-server.ts",
         "//packages/envoy/deploy/scripts:compose-2.12.2_test.sh",
         "//packages/envoy/infra/host/heldportwrapper:Dockerfile",
@@ -343,6 +346,7 @@ filegroup(
         "//scripts:e2e/broker-boot-recovery.sh",
         "//scripts:e2e/burstable-kind.sh",
         "//scripts:e2e/claude-backend-tmux.sh",
+        "//scripts:e2e/controller-exchange.sh",
         "//scripts:e2e/controller-sweep-kind.sh",
         "//scripts:e2e/issue-pod-start-kind.sh",
         "//scripts:e2e/role-profile-kind.sh",
@@ -354,6 +358,7 @@ filegroup(
         "//tools/quality/internal/tools:shellcheck.go",
         "//tools/quality/internal/tools:sqruff.go",
     ],
+    visibility = ["//.github/scripts:__pkg__"],
 )
 
 # .github/scripts/ci-tools-proof.sh

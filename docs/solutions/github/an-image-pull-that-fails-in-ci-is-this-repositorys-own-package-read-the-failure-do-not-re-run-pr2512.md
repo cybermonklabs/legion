@@ -64,19 +64,13 @@ own fault.
   one to a new version is two commits: the new version's row first, which the `ci-images` job of
   that run copies while nothing pulls it yet, then the pin (`.bun-version`, or `ARG GO_VERSION` of
   `packages/daemon/docker/worker.Dockerfile`) and every `FROM` onto it, with the row they leave
-  kept: rule 7 of `.github/scripts/check-ci-images.sh` and `.github/scripts/check-bun-version.sh`
-  read which Go or Bun a `FROM` carries from its row alone, so a `FROM` left behind fails while
-  that row stays. A kept row may go once no pin or `FROM` names it. The gate admits the extra
-  row for this reason: it asks for one row at each version this repository pins, and refuses no
-  row beside it.
+  deleted. `.github/scripts/check-ci-images.sh` admits that extra row for this reason: it asks
+  for one row at each version this repository pins, and refuses no row beside it.
 - `.github/scripts/check-ci-images.sh` is the gate, and it takes one mode. Its `tree` mode
-  refuses a reference in CI's reach that names a registry other than
-  `ghcr.io/cybermonklabs/legion/ci`, or names no digest, and names each file outside CI's reach
-  that still names `mirror.gcr.io`, with the one ground that admits it. It does not hold a
-  reference to a row: the package keeps a digest a row moved off, under the tag it had, so a
-  branch pinned on it still pulls. `lint` runs that mode on every change. Its `package` mode
-  reads ghcr.io and refuses a row the package does not hold, and the `ci-images` job runs it
-  after the copy.
+  refuses a reference in CI's reach that names anything but a digest that file holds, and names
+  each file outside CI's reach that still names `mirror.gcr.io`, with the one ground that admits
+  it. `lint` runs that mode on every change. Its `package` mode reads ghcr.io and refuses a row
+  the package does not hold, and the `ci-images` job runs it after the copy.
 - Both three-attempt `docker pull` retry loops are gone: the one in
   `.github/actions/pull-test-images/action.yml`, and the one in `ci.yaml`'s step that starts the
   file store. The registry is this repository's own, so a failed pull must be seen.
@@ -101,9 +95,8 @@ own fault.
    - The registry refused the read. The package is public, and a public package answers an
      anonymous pull, so a `403` means the package's visibility changed. That is an act by a
      person, not a branch's doing.
-   - The reference names a digest the package never held: a pin typed or copied wrong. The tree
-     gate does not catch it, because it holds a reference to the package and a digest, not to a
-     row. Name a digest the package holds, as its row or the step that built it gives it.
+   - The reference is not a row of `.github/ci-images.yaml` at all. Then
+     `.github/scripts/check-ci-images.sh` would have refused it, so read why the gate did not run.
 
 ## Evidence
 

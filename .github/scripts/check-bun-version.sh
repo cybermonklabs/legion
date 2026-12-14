@@ -50,11 +50,11 @@
 #      with this gate green,
 #  10. a `FROM oven/bun` (case-insensitive) whose tag does not come from `${BUN_VERSION}`, a
 #      `FROM` on `ghcr.io/cybermonklabs/legion/ci` — the package every image a CI job fetches is copied
-#      into, named by digest — whose row of `.github/ci-images.yaml` copies another Bun release,
-#      an `ARG BUN_VERSION` default that disagrees with the pin, or a `RUN` of a Dockerfile
-#      (backslash continuations joined) that installs Bun. A `FROM` whose digest no row holds
-#      says no Bun release, and this rule passes it: a Bun raise keeps the `oven/bun` row it
-#      leaves, so a `FROM` left behind on that row still fails here,
+#      into, named by digest — whose digest no row of `.github/ci-images.yaml` holds, or whose row
+#      copies another Bun release, an `ARG BUN_VERSION` default that disagrees with the pin, or
+#      a `RUN` of a Dockerfile (backslash continuations joined) that installs Bun. The row is the
+#      one place that says which Bun a base image carries, so a Bun raise keeps the `oven/bun`
+#      row its FROMs leave, and a kept row may go once no pin or FROM names it,
 #  11. a tool-manager manifest (any mise file, `.tool-versions`) naming bun,
 #  12. a `MODULE.bazel` that does not call `bun_toolchain`, the rule bazel/bun/repositories.bzl
 #      defines, exactly once with `version_file = "//:.bun-version"`, or that names a Bun archive
@@ -522,6 +522,13 @@ def joined_lines(text: str):
 mirror_upstreams: dict[str, str] | None = None
 
 
+def from_image(instruction: str) -> str:
+    """The image a FROM names: its first word after FROM that is no flag, so
+    `FROM --platform=linux/amd64 <image>` is read at the image and not at the flag."""
+    words = [word for word in instruction.split()[1:] if not word.startswith("--")]
+    return words[0] if words else ""
+
+
 def mirror_rows() -> dict[str, str]:
     """digest -> upstream, from CI_IMAGES. Read once, and only when a FROM names the package: a
     repository that mirrors nothing never has to hold the file."""
@@ -572,21 +579,29 @@ for dockerfile in dockerfiles:
                     f"locks {pinned} — raise both together"
                 )
         elif upper.startswith("FROM ") and "oven/bun" in stripped.lower():
-            image = stripped.split()[1]
+            image = from_image(stripped)
             if BUN_ARG not in reference_parts(image)[2]:
                 problems.append(
                     f"{dockerfile}:{number}: {one_line(image)} hardcodes its Bun tag — use "
                     f"oven/bun:${{BUN_VERSION}} and ARG BUN_VERSION={pinned}"
                 )
         elif upper.startswith("FROM ") and MIRROR_REGISTRY in stripped.lower():
-            image = stripped.split()[1]
+            image = from_image(stripped)
             digest = reference_parts(image)[3]
             upstream = mirror_rows().get(digest) if digest else None
-            if upstream and "oven/bun" in upstream.lower() and not bun_tag_is_pinned(upstream, pinned):
+            if upstream is None:
+                problems.append(
+                    f"{dockerfile}:{number}: {one_line(image)} names a digest no row of "
+                    f"{CI_IMAGES} holds — the row is the one place that says which Bun a base "
+                    f"image carries, so a FROM on {MIRROR_REGISTRY} names the digest of one of "
+                    f"its rows, which ci.yaml's ci-images job publishes"
+                )
+            elif "oven/bun" in upstream.lower() and not bun_tag_is_pinned(upstream, pinned):
                 problems.append(
                     f"{dockerfile}:{number}: {one_line(image)} is the copy of "
-                    f"{one_line(upstream)}, but {PIN_FILE} locks {pinned} — raise both together: "
-                    f"edit that row of {CI_IMAGES} to oven/bun:{pinned} and name its digest here"
+                    f"{one_line(upstream)}, but {PIN_FILE} locks {pinned} — add a row for "
+                    f"oven/bun:{pinned} to {CI_IMAGES} and name its digest here, and keep the row "
+                    f"this FROM names: a kept row may go once no pin or FROM names it"
                 )
         elif upper.startswith("RUN ") and installs_bun(stripped, pinned):
             problems.append(

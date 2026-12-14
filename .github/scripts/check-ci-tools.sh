@@ -196,7 +196,8 @@
 #      refused.
 #      .github/scripts/check-ci-images.sh reads a reference of that shape as an image a CI job
 #      pulls, and a tool blob's digest names no image manifest, so a pull of it fails, and that
-#      gate, which holds a reference to the package and a digest alone, passes it.
+#      gate's package mode refuses it as a digest the package does not hold: a refusal for the
+#      wrong reason.
 #      Every reference this repository writes to a tool blob is the full
 #      https://ghcr.io/v2/…/blobs/sha256:… URL .github/scripts/ci-tools.sh builds, and this rule
 #      keeps it so.

@@ -909,14 +909,16 @@ exports_files(
 )
 
 # Files the step targets of //.github/ci/jobs read: docker/Dockerfile, whose base images
-# envoy-smoke's steps read (envoy-smoke_steps), and the compose files and docker/Dockerfile that
-# .github/scripts/check-ci-images.sh reads image references out of (check_ci_images).
+# envoy-smoke's steps read (envoy-smoke_steps), and the compose files, docker/Dockerfile and
+# docker/merge-window.Dockerfile that .github/scripts/check-ci-images.sh reads image references
+# out of (check_ci_images).
 # keep
 exports_files(
     [
         "deploy/compose/dispatch.acceptance.compose.yml",
         "deploy/compose/single-node.compose.yml",
         "docker/Dockerfile",
+        "docker/merge-window.Dockerfile",
     ],
     visibility = ["//.github/ci/jobs:__pkg__"],
 )

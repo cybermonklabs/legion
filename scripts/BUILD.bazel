@@ -250,6 +250,7 @@ exports_files(
         "e2e/broker-boot-recovery.sh",
         "e2e/burstable-kind.sh",
         "e2e/claude-backend-tmux.sh",
+        "e2e/controller-exchange.sh",
         "e2e/controller-sweep-kind.sh",
         "e2e/issue-pod-start-kind.sh",
         "e2e/role-profile-kind.sh",

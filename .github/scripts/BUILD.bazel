@@ -252,7 +252,8 @@ harness_test(
 # image list, whose built rows it holds each to the recipe ci_images.recipe_sha256 hashes: every
 # file of that row's Dockerfile directory (.github/docker for the browser image,
 # .github/pgvector-textsearch for the pgvector-textsearch image) and
-# .github/workflows/ci-image-build.yaml, the build workflow.
+# .github/workflows/ci-image-build.yaml, the build workflow, and whose pins it reads in every file
+# of CI's reach.
 harness_test(
     name = "check_ci_images_test",
     src = "check-ci-images.test.sh",
@@ -261,15 +262,19 @@ harness_test(
         "ci_images.py",
         "test-lib.sh",
         "workflow_paths.py",
+        "//.github/actions:tree",
+        "//.github/ci/jobs:check_ci_images",
         "//:.github/ci-images.yaml",
         "//:.github/workflows/ci-image-build.yaml",
         "//:github_docker",
         "//:github_pgvector_textsearch",
+        "//:github_workflows",
     ],
 )
 
 # Job test: the CI image mirror. A case hashes this repository's recipes as the check above does:
-# both Dockerfile directories and the build workflow.
+# both Dockerfile directories and the build workflow, and runs the check's package mode, which
+# reads the pins of every file of CI's reach.
 harness_test(
     name = "mirror_ci_images_test",
     src = "mirror-ci-images.test.sh",
@@ -279,10 +284,13 @@ harness_test(
         "mirror-ci-images.sh",
         "test-lib.sh",
         "workflow_paths.py",
+        "//.github/actions:tree",
+        "//.github/ci/jobs:check_ci_images",
         "//:.github/ci-images.yaml",
         "//:.github/workflows/ci-image-build.yaml",
         "//:github_docker",
         "//:github_pgvector_textsearch",
+        "//:github_workflows",
     ],
 )
 
@@ -1145,8 +1153,10 @@ harness_test(
 # package (ghcr.io) for each row with crane, which the job's install-crane puts on PATH, and holds
 # each built row to the recipe ci_images.recipe_sha256 hashes: every file of that row's Dockerfile
 # directory (.github/docker for the browser image, .github/pgvector-textsearch for the
-# pgvector-textsearch image) and .github/workflows/ci-image-build.yaml, the build workflow. The
-# job's other two steps copy into the package, outside Bazel.
+# pgvector-textsearch image) and .github/workflows/ci-image-build.yaml, the build workflow. It
+# also asks for each digest of the package a file of CI's reach pins and no row holds, so every
+# workflow, action and reach file is in its data, and a change to any of them selects the job.
+# The job's other two steps copy into the package, outside Bazel.
 harness_test(
     name = "check_ci_images_package",
     src = "check-ci-images.sh",
@@ -1154,10 +1164,13 @@ harness_test(
     data = [
         "ci_images.py",
         "workflow_paths.py",
+        "//.github/actions:tree",
+        "//.github/ci/jobs:check_ci_images",
         "//:.github/ci-images.yaml",
         "//:.github/workflows/ci-image-build.yaml",
         "//:github_docker",
         "//:github_pgvector_textsearch",
+        "//:github_workflows",
     ],
     tags = ["requires-network"],
 )
