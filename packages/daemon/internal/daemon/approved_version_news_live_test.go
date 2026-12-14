@@ -24,8 +24,9 @@
 // What is stood in for lies outside the approval path. The broker is a native nats-server the
 // script starts and names in LEGION_E2E_NATS_URL. GitHub is versionNewsGitHub, which the daemon
 // is booted with: each repository with default branch main, as the package's repositoriesGitHub
-// answers it, the pull request of each member seeded in testing or reviewing at its head on a
-// base tip of its own, which a reviewer's launch reads, and every other request answered 404.
+// answers it, main's head and no role file at it, which each launch of one of Legion's roles reads,
+// the pull request of each member seeded in testing or reviewing at its head on a base tip of its
+// own, which a reviewer's launch reads, and every other request answered 404.
 // Envoy's listener is the package's noticeListener, the two
 // Apps' tokens are workflowTokenRecorder's placeholders, and no agent runs: each claim is launched
 // by the package's fake runtime, which provisions each workspace in its own pod. A merged pull
@@ -367,9 +368,14 @@ type versionNewsPull struct {
 
 // versionNewsGitHub is GitHub's REST API as a daemon of the proof reads it, part one's and part
 // two's: each repository with default branch main, as the package's repositoriesGitHub answers
-// it, and each pull request of pulls, by its number, open at its head on its issue's base tip
-// (versionNewsBase), mergeable and clean, from which a reviewer's launch reads its base
-// (readReviewBase). Every other request is answered 404, as repositoriesGitHub answers it.
+// it; main's head, a commit of each repository's own (versionNewsCommit), and no role file at it
+// (404), which each launch of one of Legion's roles reads before it starts
+// (repositoryRoles.fetch), as answerRoleFileRead answers both; and each pull request of pulls, by
+// its number, open at its head on its issue's base tip (versionNewsBase), mergeable and clean,
+// from which a reviewer's launch reads its base (readReviewBase). Every other request is answered
+// 404, as repositoriesGitHub answers it. The role file's reads are answered here rather than by
+// answerRoleFileRead because part one's control copies this file onto a base that has no such
+// function.
 func versionNewsGitHub(t *testing.T, pulls map[int]versionNewsPull) string {
 	t.Helper()
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
@@ -387,6 +393,11 @@ func versionNewsGitHub(t *testing.T, pulls map[int]versionNewsPull) string {
 			repo := parts[0] + "/" + parts[1]
 			_, _ = fmt.Fprintf(w, `{"number":%d,"state":"open","head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","sha":%q,"repo":{"full_name":%q}},"updated_at":"2026-10-28T00:00:00Z","mergeable":true,"mergeable_state":"clean"}`,
 				number, "legion/"+pull.key, pull.head, repo, versionNewsBase(pull.key), repo)
+		case req.Method == http.MethodGet && isRepository && len(parts) == 6 && strings.HasSuffix(rest, "/git/ref/heads/main"):
+			_, _ = fmt.Fprintf(w, `{"ref":"refs/heads/main","object":{"sha":%q,"type":"commit"}}`, versionNewsCommit("the head of main of "+parts[0]+"/"+parts[1]))
+		case req.Method == http.MethodGet && isRepository && len(parts) == 6 && strings.Join(parts[2:5], "/") == "contents/.legion/roles":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
