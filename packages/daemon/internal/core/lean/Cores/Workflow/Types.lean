@@ -216,6 +216,7 @@ structure Task where
   joinBlocked : Bool
   pullState : String
   pullHead : String
+  pullMergeForward : MergeForward
   rounds : Int64
   conflictRounds : Int64
   capTold : Int64
@@ -230,6 +231,7 @@ structure Run where
   movedBack : Bool
   given : Bool
   reviewed : String
+  phase : Phase
   reviewType : Bool
   beforeWait : Bool
   deriving DecidableEq, Repr, Inhabited

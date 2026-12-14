@@ -212,7 +212,8 @@ instance : Wire Task where
     Wire.put x.stoppedReason <| Wire.put x.pass <| Wire.put x.ownersRetro <| Wire.put x.retroHeldTold <|
     Wire.put x.needs <| Wire.put x.passedHead <| Wire.put x.joinedHead <| Wire.put x.joinedInputs <|
     Wire.put x.joinAttempt <| Wire.put x.wait <| Wire.put x.joinBlocked <| Wire.put x.pullState <|
-    Wire.put x.pullHead <| Wire.put x.rounds <| Wire.put x.conflictRounds <| Wire.put x.capTold rest
+    Wire.put x.pullHead <| Wire.put x.pullMergeForward <| Wire.put x.rounds <| Wire.put x.conflictRounds <|
+    Wire.put x.capTold rest
   get bs := do
     let (id, bs) ← Wire.get (α := String) bs
     let (line, bs) ← Wire.get (α := List LineStep) bs
@@ -231,18 +232,19 @@ instance : Wire Task where
     let (joinBlocked, bs) ← Wire.get (α := Bool) bs
     let (pullState, bs) ← Wire.get (α := String) bs
     let (pullHead, bs) ← Wire.get (α := String) bs
+    let (pullMergeForward, bs) ← Wire.get (α := MergeForward) bs
     let (rounds, bs) ← Wire.get (α := Int64) bs
     let (conflictRounds, bs) ← Wire.get (α := Int64) bs
     let (capTold, bs) ← Wire.get (α := Int64) bs
     pure (⟨id, line, at_, state, stoppedReason, pass, ownersRetro, retroHeldTold, needs, passedHead,
-      joinedHead, joinedInputs, joinAttempt, wait, joinBlocked, pullState, pullHead, rounds,
-      conflictRounds, capTold⟩, bs)
+      joinedHead, joinedInputs, joinAttempt, wait, joinBlocked, pullState, pullHead, pullMergeForward,
+      rounds, conflictRounds, capTold⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire Run where
   put x rest := Wire.put x.task <| Wire.put x.place <| Wire.put x.role <| Wire.put x.claim <|
     Wire.put x.entry <| Wire.put x.movedBack <| Wire.put x.given <| Wire.put x.reviewed <|
-    Wire.put x.reviewType <| Wire.put x.beforeWait rest
+    Wire.put x.phase <| Wire.put x.reviewType <| Wire.put x.beforeWait rest
   get bs := do
     let (task, bs) ← Wire.get (α := String) bs
     let (place, bs) ← Wire.get (α := Int64) bs
@@ -252,9 +254,10 @@ instance : Wire Run where
     let (movedBack, bs) ← Wire.get (α := Bool) bs
     let (given, bs) ← Wire.get (α := Bool) bs
     let (reviewed, bs) ← Wire.get (α := String) bs
+    let (phase, bs) ← Wire.get (α := Phase) bs
     let (reviewType, bs) ← Wire.get (α := Bool) bs
     let (beforeWait, bs) ← Wire.get (α := Bool) bs
-    pure (⟨task, place, role, claim, entry, movedBack, given, reviewed, reviewType, beforeWait⟩, bs)
+    pure (⟨task, place, role, claim, entry, movedBack, given, reviewed, phase, reviewType, beforeWait⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire ReviewRead where
@@ -810,13 +813,14 @@ instance : Mark Task where
     Mark.mark (p + 10) x.passedHead, Mark.mark (p + 11) x.joinedHead,
     Mark.mark (p + 12) x.joinedInputs, Mark.mark (p + 13) x.joinAttempt, Mark.mark (p + 14) x.wait,
     Mark.mark (p + 15) x.joinBlocked, Mark.mark (p + 16) x.pullState, Mark.mark (p + 17) x.pullHead,
-    Mark.mark (p + 18) x.rounds, Mark.mark (p + 19) x.conflictRounds, Mark.mark (p + 20) x.capTold⟩
+    Mark.mark (p + 18) x.pullMergeForward, Mark.mark (p + 19) x.rounds,
+    Mark.mark (p + 20) x.conflictRounds, Mark.mark (p + 21) x.capTold⟩
 
 instance : Mark Run where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.place, Mark.mark (p + 3) x.role,
     Mark.mark (p + 4) x.claim, Mark.mark (p + 5) x.entry, Mark.mark (p + 6) x.movedBack,
-    Mark.mark (p + 7) x.given, Mark.mark (p + 8) x.reviewed, Mark.mark (p + 9) x.reviewType,
-    Mark.mark (p + 10) x.beforeWait⟩
+    Mark.mark (p + 7) x.given, Mark.mark (p + 8) x.reviewed, Mark.mark (p + 9) x.phase,
+    Mark.mark (p + 10) x.reviewType, Mark.mark (p + 11) x.beforeWait⟩
 
 instance : Mark ReviewRead where
   mark p x := ⟨Mark.mark (p + 1) x.claim, Mark.mark (p + 2) x.head, Mark.mark (p + 3) x.entry⟩
