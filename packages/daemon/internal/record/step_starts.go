@@ -360,7 +360,11 @@ func stepRoleSQL(key, generation string) string {
 }
 
 // stepRolePhasesSQL projects pods.RunPhase's step-role mapping into SQL once, from the same
-// built-in role definitions. An unknown, nonempty role runs as step.
+// built-in role definitions. An unknown, nonempty role runs as step. It maps the role of a run
+// (stepRoleSQL, stepStandsFence) and the role word of a plan step (standsAtStepSQL) alike, and for
+// a plan step it answers what plan.RunsAs answers: no plan step holds the empty role
+// (plan.ParseSteps), nor architect, the role of the owner's acceptance run, which plan.Validate
+// refuses as the role of a step.
 var stepRolePhasesSQL = builtSQL(func() string {
 	cases := " when '' then null when '" + string(claim.RoleArchitect) + "' then '" + string(phase.Accepting) + "'"
 	for _, role := range plan.BuiltinRolesInOrder() {
@@ -376,41 +380,33 @@ var stepRolePhasesSQL = builtSQL(func() string {
 // the one function of where an issue stands (workflow's derivedStanding over issuePhaseOfTasks and
 // tasksPhaseBesides, with TaskStanding and PhaseAt), so a change of that rule changes both. Each
 // task in the state running, held or stopped stands at the phase its place derives: the phase the
-// role of its plan step there runs as (plan.RunsAs, planStepPhasesSQL), retro, merging, or
+// role of its plan step there runs as (plan.RunsAs, stepRolePhasesSQL), retro, merging, or
 // admitted at no act. Where a task runs, the issue stands where the running task first by its
 // rank in today's order (orderRankSQL) and then by task id stands; the task whose start the wait
 // on its open children holds (Issue.WaitHolds) counts as none, and where it is the one running
 // task the issue waits in awaiting_children whatever else is held. Where no task runs, the issue is
-// held from where the held or stopped task first in that order stands: from no phase where its
-// hold's origin is unknown, and at its retro where it is held for its children. A generation with
-// no plan rows has no task row, and stands at no step.
+// held from where the held or stopped task first in that order stands, at its retro where it is
+// held for its children. A hold whose origin is unknown (plan_tasks.hold_origin_unknown) needs no
+// term of its own: the table holds it to a task at no act (plan_tasks_hold_origin_unknown_check),
+// which stands at admitted, ranked 0 as no phase is, and never at step. A generation with no plan
+// rows has no task row, and stands at no step. Task ids are compared in the database's own
+// collation, as Plan orders the tasks whose order the workflow's rule takes (Plan's
+// `order by plan_tasks.task`): that rule compares no two ids itself.
 func standsAtStepSQL(issue string) string {
-	from := `case when w.state <> 'running' and w.hold_origin_unknown then '' else w.at end`
-	return (`coalesce((select (w.state = 'running' or not w.hold_origin_unknown and not (w.state = 'held'
+	return (`coalesce((select (w.state = 'running' or not (w.state = 'held'
 		and w.hold_reason = '` + string(HoldForChildren) + `')) and w.at = '` + string(phase.Step) + `'
 		from (select p.*, bool_or(p.owner) over () as owned from (select t.task, t.state, coalesce(t.hold_reason, '') as hold_reason,
-			t.hold_origin_unknown, a.at, coalesce(`) +
+			a.at, coalesce(`) +
 		(issue + `.children_wait_start = a.at and ` + issue + `.children_wait_owner = t.task and t.state = 'running', false) as owner
 			from plan_tasks t cross join lateral (select case t.running_kind when '` + PlaceRetro + `' then '` + string(phase.Retro) + `'
 				when '` + PlaceMerge + `' then '` + string(phase.Merging) + `'
-				when '` + PlaceStep + `' then coalesce((select case s.role` + string(planStepPhasesSQL) + ` from plan_steps s
+				when '` + PlaceStep + `' then coalesce((select case s.role` + string(stepRolePhasesSQL) + ` from plan_steps s
 					where s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.position = t.position), '')
 				else '` + string(phase.Admitted) + `' end as at) a`) +
 		(` where t.issue = ` + issue + `.key and t.generation = ` + issue + `.generation and t.state in ('running', 'held', 'stopped')) p) w
 		where not w.owner and (w.state = 'running' or not w.owned)
-		order by w.state <> 'running', ` + orderRankSQL(from) + `, w.task collate "C" limit 1), false)`)
+		order by w.state <> 'running', ` + orderRankSQL("w.at") + `, w.task limit 1), false)`)
 }
-
-// planStepPhasesSQL projects plan.RunsAs into SQL once, over the role of a plan step: each of
-// Legion's own roles of a step the phase it runs as, and step for every other role, as the line of
-// a task's steps reads them (Line).
-var planStepPhasesSQL = builtSQL(func() string {
-	cases := ""
-	for _, role := range plan.BuiltinRolesInOrder() {
-		cases += " when '" + role.Name + "' then '" + string(plan.RunsAs(role.Name)) + "'"
-	}
-	return cases + " else '" + string(phase.Step) + "' end"
-}())
 
 // orderRankSQL is the rank of the SQL phase p in today's order (phase.Order) from 1, step ranked as
 // implementing, a step of a role the deployment defines standing at the place of implementing, and

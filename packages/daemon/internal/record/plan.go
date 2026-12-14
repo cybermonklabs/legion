@@ -868,9 +868,10 @@ func (p *StoredPlan) Running() ([]RunningStep, error) {
 }
 
 // PutPlan stores version v of the plan of v.Issue at v.Generation, with the tasks it gives and the
-// steps of those tasks, and records which tasks v added. Invalid identities and duplicate versions
-// are refused before writing. Existing tasks keep their runtime state, including unknown-origin
-// holds. Each step stores the name NameAgents assigned, and KeyNames retains its key's identity.
+// steps of those tasks, and records which tasks v added. Invalid identities, a step of role
+// architect and duplicate versions are refused before writing. Existing tasks keep their runtime
+// state, including unknown-origin holds. Each step stores the name NameAgents assigned, and
+// KeyNames retains its key's identity.
 func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks []PlanTask, steps []PlanStep) error {
 	describe := fmt.Sprintf("put version %d of the plan of %s at generation %d", v.Version, v.Issue, v.Generation)
 	given := make([]string, 0, len(tasks))
@@ -886,6 +887,13 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 		}
 		if !slices.Contains(given, step.Task) {
 			return fmt.Errorf("%s: step %d names task %s, which the version does not give", describe, step.Position, step.Task)
+		}
+		// plan.Validate refuses this role before any caller gets here. The check is kept at the
+		// writer because stepRolePhasesSQL reads architect, the role of the owner's acceptance
+		// run, as accepting where plan.RunsAs reads it as step, and plan_steps_role_check holds a
+		// role only to its grammar.
+		if step.Role == string(claim.RoleArchitect) {
+			return fmt.Errorf("%s: step %d of task %s names the role %s, which no plan step takes", describe, step.Position, step.Task, step.Role)
 		}
 	}
 	added := v.Added

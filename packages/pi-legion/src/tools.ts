@@ -648,7 +648,7 @@ function toolSchema(pi: PiApi): unknown {
     task: z
       .string()
       .describe(
-        "stop_task's task: the id of its plan_task block in the plan Legion runs for the issue, default for the project's default steps. sign_off, retry_or_escalate and request_backward_move take it too, naming the task of the plan the call is of, needed only when two or more tasks stand at that act"
+        "stop_task's task: the id of its plan_task block in the plan Legion runs for the issue, default for the project's default steps. sign_off, retry_or_escalate and request_backward_move take it too, naming the task of the plan the call is of: retry_or_escalate needs it when two or more tasks are held, and sign_off and request_backward_move need it when two or more tasks of the issue each have a step that started and has not ended, or two or more stand in accepting"
       )
       .optional(),
     to: phaseOp.to,
@@ -792,8 +792,10 @@ function giveUpSelection(
 
 /** The task of the issue's plan an owner's call names (entry 20261130093045, owner-acts-task),
  * `{}` where it names none: the daemon reads the one task at the act the call answers, and
- * answers TASK_REQUIRED where two or more stand there. One named is passed on as given; a blank
- * one is refused before any grant. */
+ * answers TASK_REQUIRED where two or more stand there, and for sign_off and request_backward_move
+ * also where two or more tasks of the issue each have a step that started and has not ended
+ * (entry 20261214162916). One named is passed on as given; a blank one is refused before any
+ * grant. */
 function namedTask(
   parameters: Record<string, unknown>,
   operation: string
@@ -1103,8 +1105,9 @@ export function createLegionTool(deps: {
         "of the issue that ended before Legion applied it: read the issue again (TASK_STALE_GENERATION). " +
         "sign_off (issue, task) is the architect's acceptance of a task of an issue in accepting, moving the task to its next step; where the " +
         "acceptance is the task's last step, it moves the task that no task needs to merging, starting the merger and the retro together, " +
-        "and any other task is done. task names the task where two or more tasks of the issue stand in accepting " +
-        "(TASK_REQUIRED where it names none, TASK_NOT_AT_PHASE for a task that does not stand there). The daemon refuses, changing nothing, a " +
+        "and any other task is done. task names the task the sign-off accepts; a sign-off that names none is refused TASK_REQUIRED, naming " +
+        "the tasks, where two or more tasks of the issue each have a step that started and has not ended, or two or more stand in accepting, " +
+        "and TASK_NOT_AT_PHASE refuses a task that does not stand in accepting. The daemon refuses, changing nothing, a " +
         "sign-off of an issue you no longer own (ISSUE_NOT_OWNED, or ISSUE_OUTSIDE_TREE once it left your tree), one of a run of the " +
         "issue or of accepting that ended before Legion applied it (SIGNOFF_STALE_GENERATION, SIGNOFF_STALE_ENTRY: read the issue and " +
         "its evidence again), one in every other phase (SIGNOFF_OUTSIDE_ACCEPTING) and one on an issue in awaiting_children " +

@@ -986,9 +986,10 @@ test("request_backward_move reports an older daemon's refusal of step and return
 
 // The owner-acts-task contract entry: a move back may name the task of the issue's plan it is of,
 // `task`, which goes on the wire as the daemon's own `task`: an architect's names the task it
-// returns from accepting where two or more tasks stand there, and a phase worker's may name the
-// task of its own step. A move that names none sends none, and a blank one is refused before any
-// request.
+// returns from accepting where two or more tasks stand there or two or more tasks of the issue each
+// have a step that started and has not ended (entry 20261214162916), and a phase worker's may name
+// the task of its own step. A move that names none sends none, and a blank one is refused before
+// any request.
 test("request_backward_move sends the task it names as task", async () => {
   const architect = runtime({ ...implementer, role: "architect" });
   await expect(

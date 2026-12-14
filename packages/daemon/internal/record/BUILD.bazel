@@ -9,6 +9,7 @@ go_library(
         "agents.go",
         "attestations.go",
         "branch_refusals.go",
+        "check_worker.go",
         "children_first.go",
         "close_wait.go",
         "close_wait_document.go",

@@ -1410,12 +1410,12 @@ const legionIssue = z.object({
   phaseEntry: z.number().int().nonnegative().optional(),
   givenEntry: z.number().int().nonnegative().optional(),
   /** The role `phaseEntry` and `givenEntry` are of (entry 20261214073354), where that pair is no
-   * task's: on an issue with no plan rows, the role of its one running step, and the architect at
-   * `admitted`, where no step runs. On an issue whose `tasks` are served, each running task carries
-   * its own pair and role (`tasks[].phaseEntryRole`), and wherever a step runs at the issue's
-   * phase this is absent: the issue's own pair is then its first running step's, kept for a
-   * reader of one worker per issue. Absent too for a phase no role works, and from a daemon or for
-   * a caller before that entry. Where present, either number is absent where it is 0. */
+   * task's: the architect at `admitted`, where no step runs. On an issue whose `tasks` are served,
+   * each running task carries its own pair and role (`tasks[].phaseEntryRole`), and wherever a step
+   * runs at the issue's phase this is absent: the issue's own pair is then its first running
+   * step's, kept for a reader of one worker per issue. Absent too for a phase no role works, and
+   * from a daemon or for a caller before that entry. Where present, either number is absent where
+   * it is 0. */
   phaseEntryRole: z.string().optional(),
   /** The two times of a claim's handshake of the last entry it was queued a task of (contract
    * 146): when a task of that entry was first queued to the claim, and when a turn of that
@@ -3657,10 +3657,12 @@ export const LegionPhaseBackwardRequest = z.strictObject({
   returnTo: z.number().int().positive().optional(),
   /** The task of the issue's plan the move is of (entry 20261130093045, owner-acts-task): an
    * architect's move that names none is of the one task at `accepting`, and the daemon answers
-   * `409 TASK_REQUIRED` where two or more stand there and `409 TASK_NOT_AT_PHASE` for a named
-   * task that does not; a phase worker's move is of the task of its own step, and a task it names
-   * must be that one (`400 TASK_NOT_GRANTS`). On an issue with no plan rows, which holds no task,
-   * either move that names a task is refused `409 TASK_NOT_AT_PHASE`. */
+   * `409 TASK_REQUIRED`, naming the tasks, where two or more tasks of the issue each have a step
+   * that started and has not ended (entry 20261214162916, open-steps-task-required) or two or more
+   * stand at `accepting`, and `409 TASK_NOT_AT_PHASE` for a named task that does not stand there;
+   * a phase worker's move is of the task of its own step, and a task it names must be that one
+   * (`400 TASK_NOT_GRANTS`). On an issue with no plan rows, which holds no task, either move that
+   * names a task is refused `409 TASK_NOT_AT_PHASE`. */
   task: nonEmptyString.optional(),
 });
 
@@ -3737,8 +3739,10 @@ export const LegionStallStoppedRequest = z.strictObject({
  * issue in `awaiting_children` it is refused `WAITING_ON_CHILDREN`, naming its open Dispatch
  * children and the start it holds, before any of those (R11). `task` names the task of the
  * issue's plan it accepts (entry 20261130093045, owner-acts-task): a sign-off that names none is
- * of the one task at `accepting`, and the daemon answers `409 TASK_REQUIRED` where two or more
- * stand there and `409 TASK_NOT_AT_PHASE` for a named task that does not. A sign-off that accepts
+ * of the one task at `accepting`, and the daemon answers `409 TASK_REQUIRED`, naming the tasks,
+ * where two or more tasks of the issue each have a step that started and has not ended (entry
+ * 20261214162916, open-steps-task-required) or two or more stand at `accepting`, and
+ * `409 TASK_NOT_AT_PHASE` for a named task that does not stand there. A sign-off that accepts
  * the issue writes `retro` in Dispatch before the daemon records it, and the daemon records nothing
  * where that write is refused or not made: `409 SIGNOFF_CHILD_OPEN`, `409 ISSUE_CHANGED`,
  * `500 RECORD_UNAVAILABLE`, or a `502` that carries `DISPATCH_FAILED` or Dispatch's own code. The

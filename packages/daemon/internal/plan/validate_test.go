@@ -83,6 +83,36 @@ func TestValidateRefusesARoleThatNobodyDefines(t *testing.T) {
 	}
 }
 
+// No plan step is the architect's: Validate refuses a step whose role word is architect, a name
+// Legion holds (LegionNames), whether the plan's role blocks leave it undefined or define it. The
+// record's SQL map of a role to the phase it runs as reads a plan step's role word beside a run's
+// role (its stepRolePhasesSQL), and there architect, the role of the owner's acceptance run, runs as
+// accepting, where RunsAs answers step; so a plan step of the architect would stand at another phase
+// in SQL than in Go. The control is the owner's acceptance itself, `acceptance:owner`, whose run is
+// the architect's and which Validate takes. Its controls are Validate taking architect as a defined
+// step role, which fails the first case, and roleReasons dropping IsLegionName, which fails the
+// second.
+func TestValidateRefusesAStepWhoseRoleIsTheArchitect(t *testing.T) {
+	t.Parallel()
+	if !IsLegionName(string(claim.RoleArchitect)) {
+		t.Fatalf("IsLegionName(%s) = false, want it among Legion's names: the case's premise", claim.RoleArchitect)
+	}
+	undefined := oneTask("a", "implementer architect")
+	if got, want := Validate(undefined, builtin), []Refusal{{Task: "a",
+		Reason: "step 2 of task a names the role architect, which neither the deployment nor the plan defines."}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Validate(implementer architect) = %+v, want %+v", got, want)
+	}
+	defined := oneTask("a", "implementer architect")
+	defined.Roles = []PlanRole{{Name: string(claim.RoleArchitect), Type: TypeTesting}}
+	want := "the plan defines the role architect, which the deployment or Legion defines already; a role of a plan takes a name of its own."
+	if got := Validate(defined, builtin); !slices.ContainsFunc(got, func(r Refusal) bool { return r.Reason == want }) {
+		t.Errorf("Validate(implementer architect, with a role block of architect) = %+v, want the refusal %q", got, want)
+	}
+	if got := Validate(oneTask("a", "implementer acceptance:owner"), builtin); len(got) != 0 {
+		t.Errorf("Validate(implementer acceptance:owner) = %+v, want none: the owner's acceptance is a step of Legion's own role", got)
+	}
+}
+
 // A role the plan defines is never named as a second or later agent of another role
 // (claim.NumberedAgentName), Legion's, the deployment's or the plan's own, and its own such agent
 // is never named as a role of the deployment: an agent of each role would hold one claim. Each

@@ -1848,6 +1848,13 @@ func planTasksOf(t *testing.T, h *harness, key string) map[string]record.PlanTas
 //     TASK_NOT_AT_PHASE, naming where it stands, nothing moved;
 //   - a named task at the act: taken on that task alone, leaving the other task at the act.
 //
+// sign_off and an architect's request_backward_move name on their fact the open run the route
+// read (openStep), which the workflow fences under the fact lock. So for these two also:
+//   - no task named with one task running a step, at the act: taken;
+//   - no task named with two tasks running steps, one of them at the act: refused 409
+//     TASK_REQUIRED, naming both tasks, nothing moved, since the run read would be one task's
+//     guessed among two.
+//
 // It also covers a phase worker's move back naming its own task (taken) vs another task, or a task
 // while its agent runs no step (refused 400 TASK_NOT_GRANTS). An issue at a working phase always
 // has plan rows (the workflow's derivedStanding), so no case stands one on a run with none.
@@ -1905,12 +1912,15 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 		seedTwo   func(t *testing.T, key string) (*harness, liveClaim)
 		checkA    func(t *testing.T, h *harness, key string)
 		checkHeld func(t *testing.T, h *harness, key string, ids ...string)
+		// readsOpenStep is a route that names on its fact the open run a request is of (openStep).
+		readsOpenStep bool
 	}
 	acts := []actSpec{
 		{
-			name:    "sign_off",
-			route:   "/legion/v1/signoff",
-			atPhase: phase.Accepting,
+			name:          "sign_off",
+			route:         "/legion/v1/signoff",
+			atPhase:       phase.Accepting,
+			readsOpenStep: true,
 			body: func(grant, issue, task string) map[string]any {
 				b := map[string]any{"grantId": grant, "issue": issue}
 				if task != "" {
@@ -1944,9 +1954,10 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 			},
 		},
 		{
-			name:    "request_backward_move",
-			route:   "/legion/v1/phase/backward",
-			atPhase: phase.Accepting,
+			name:          "request_backward_move",
+			route:         "/legion/v1/phase/backward",
+			atPhase:       phase.Accepting,
+			readsOpenStep: true,
 			body: func(grant, issue, task string) map[string]any {
 				b := map[string]any{"grantId": grant, "issue": issue, "to": "implementing", "reason": "needs another pass"}
 				if task != "" {
@@ -2094,6 +2105,43 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 			}
 			act.checkA(t, h, key)
 			act.checkHeld(t, h, key, "b")
+		})
+		if !act.readsOpenStep {
+			continue
+		}
+		t.Run(act.name+"/one running task, no task named taken", func(t *testing.T) {
+			h, architect := newActHarness(t, key, phase.Accepting, nil,
+				ownerActTaskSeed{id: "a", steps: acceptingSteps("implementer", "tester"), state: record.TaskRunning, place: 2})
+			ranStep(t, h, key, "a", 2, architect.token, true)
+			resp := h.request(http.MethodPost, act.route, act.body(architect.grant(t), key, ""), nil)
+			if resp.Code != http.StatusOK {
+				t.Fatalf("%s naming no task while task a alone runs a step = %d: %s", act.name, resp.Code, resp.Body)
+			}
+			act.checkA(t, h, key)
+		})
+		t.Run(act.name+"/two running tasks, no task named refused TASK_REQUIRED", func(t *testing.T) {
+			h, architect := newActHarness(t, key, phase.Implementing, nil,
+				ownerActTaskSeed{id: "a", steps: acceptingSteps("implementer", "tester"), state: record.TaskRunning, place: 2},
+				ownerActTaskSeed{id: "b", steps: acceptingSteps("implementer-2", "tester-2"), state: record.TaskRunning, place: 1})
+			implementer, err := claim.AgentToken(testProject, key, "implementer-2")
+			if err != nil {
+				t.Fatal(err)
+			}
+			// a's acceptance runs on the architect's own claim; b's implementer's step, started
+			// later, is the latest open run, which a read that names no task would take.
+			ranStep(t, h, key, "a", 2, architect.token, true)
+			ranStep(t, h, key, "b", 1, implementer, true)
+			msg := refused(t, h.request(http.MethodPost, act.route, act.body(architect.grant(t), key, ""), nil),
+				http.StatusConflict, "TASK_REQUIRED")
+			if want := fmt.Sprintf("tasks a, b of %s each run a step: name the task with task.", key); msg != want {
+				t.Errorf("TASK_REQUIRED message = %q, want %q", msg, want)
+			}
+			tasks := planTasksOf(t, h, key)
+			for id, at := range map[string]int{"a": 2, "b": 1} {
+				if got := tasks[id]; got.State != record.TaskRunning || got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: at}) {
+					t.Errorf("task %s after the refusal = %+v, want still running at step %d", id, got, at)
+				}
+			}
 		})
 	}
 

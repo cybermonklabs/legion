@@ -112,7 +112,7 @@ func TestEachTaskOfAParentGetsTheStartItsChildrenHeld(t *testing.T) {
 
 		onTask(t, pool, engine, root.Key, "b", func(_ context.Context, _ pgx.Tx, s TaskScope) error {
 			if s.run != (record.StepRef{}) || s.issue.ChildrenWait == nil || s.issue.ChildrenWait.Owner != s.taskID || s.at() != phase.AwaitingChildren {
-				t.Fatalf("task b before its first run = run %+v, wait %+v, standing %s; want no run, the wait naming b's own identity, and awaiting_children",
+				t.Errorf("task b before its first run = run %+v, wait %+v, standing %s; want no run, the wait naming b's own identity, and awaiting_children",
 					s.run, s.issue.ChildrenWait, s.at())
 			}
 			return nil
@@ -127,29 +127,31 @@ func TestEachTaskOfAParentGetsTheStartItsChildrenHeld(t *testing.T) {
 			t.Fatalf("b's implementer's starts while the child is open = %+v, want none", starts)
 		}
 
-		returnsFromChildren(t, pool, engine, root.Key)
+		mirrorChild(t, pool, cwChild, root.Key, "done", 2)
+		if err := returnRefused(t, pool, engine, root.Key); err != nil {
+			t.Errorf("the return of %s refused task b's own held start before b's first run: %v; want it released", root.Key, err)
+		}
+		joinsEnd(t, pool, engine, root.Key)
 
 		starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "b")
 		if len(starts) != 1 {
-			t.Fatalf("b's implementer's starts after the return = %+v, want one", starts)
-		}
-		start := starts[0]
-		if start.Phase != phase.Implementing || startClaim(t, root.Key, start) != agentClaim(t, root.Key, "impl-b") ||
+			t.Errorf("b's implementer's starts after the return = %+v, want one", starts)
+		} else if start := starts[0]; start.Phase != phase.Implementing || startClaim(t, root.Key, start) != agentClaim(t, root.Key, "impl-b") ||
 			!strings.HasPrefix(start.Task, wait.Task) || strings.Contains(start.Task, "Do a.") {
-			t.Fatalf("the return's start = %+v (claim %s), want implementing on b's claim impl-b with the task the wait held, %q, and nothing of a's",
+			t.Errorf("the return's start = %+v (claim %s), want implementing on b's claim impl-b with the task the wait held, %q, and nothing of a's",
 				start, startClaim(t, root.Key, start), wait.Task)
 		}
 		if others := roleStartsOf(t, pool, root.Key, claim.RoleImplementer); len(others) != 1 {
-			t.Fatalf("the implementer's starts after the return = %+v, want b's alone", others)
+			t.Errorf("the implementer's starts after the return = %+v, want b's alone", others)
 		}
 		if got := len(startsOfTask(t, pool, root.Key, claim.RoleTester, "a")); got != testers {
-			t.Fatalf("a's tester's starts after the return = %d, want the %d it had: a held no start", got, testers)
+			t.Errorf("a's tester's starts after the return = %d, want the %d it had: a held no start", got, testers)
 		}
 		tasks := tasksOf(t, pool, engine, root.Key)
 		assertRuns(t, tasks, "b", stepPlace(1))
 		assertRuns(t, tasks, "a", stepPlace(2))
 		if back := issueOf(t, pool, engine, root.Key); back.Phase != phase.Implementing || back.ChildrenWait != nil {
-			t.Fatalf("%s after the return stands in %s holding %+v, want implementing, b's step, holding nothing", root.Key, back.Phase, back.ChildrenWait)
+			t.Errorf("%s after the return stands in %s holding %+v, want implementing, b's step, holding nothing", root.Key, back.Phase, back.ChildrenWait)
 		}
 	})
 }
@@ -238,7 +240,7 @@ func TestTheReturnFromChildrenStartsNoTaskThatHoldsNoStart(t *testing.T) {
 		}
 		stopped := issueOf(t, pool, engine, root.Key)
 		if stopped.ChildrenWait != nil || stopped.Phase != phase.Implementing {
-			t.Fatalf("%s after the stop of b stands in %s holding %+v, want implementing, a's, with no wait", root.Key, stopped.Phase, stopped.ChildrenWait)
+			t.Errorf("%s after the stop of b stands in %s holding %+v, want implementing, a's, with no wait", root.Key, stopped.Phase, stopped.ChildrenWait)
 		}
 		if b := tasksOf(t, pool, engine, root.Key)["b"]; b.State != record.TaskStopped {
 			t.Fatalf("task b after its owner's stop is %s, want stopped", b.State)
@@ -256,23 +258,23 @@ func TestTheReturnFromChildrenStartsNoTaskThatHoldsNoStart(t *testing.T) {
 
 		reused := issueOf(t, pool, engine, root.Key)
 		if reused.ChildrenWait != nil {
-			t.Fatalf("%s after a later task of b's name holds %+v, want no wait: the reuse inherits none", root.Key, reused.ChildrenWait)
+			t.Errorf("%s after a later task of b's name holds %+v, want no wait: the reuse inherits none", root.Key, reused.ChildrenWait)
 		}
 		onTask(t, pool, engine, root.Key, "b", func(_ context.Context, _ pgx.Tx, s TaskScope) error {
 			if s.at() == phase.AwaitingChildren {
-				t.Fatal("the later task b stands in awaiting_children, want it to inherit no wait")
+				t.Error("the later task b stands in awaiting_children, want it to inherit no wait")
 			}
 			return nil
 		})
 		starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "b")
 		if len(starts) != 1 || strings.HasPrefix(starts[0].Task, cwOwnedTask) {
-			t.Fatalf("the later b's starts while the child is open = %+v, want its own one start, with nothing of the old wait's task", starts)
+			t.Errorf("the later b's starts while the child is open = %+v, want its own one start, with nothing of the old wait's task", starts)
 		}
 
 		returnsFromChildren(t, pool, engine, root.Key)
 
 		if got := len(startsOfTask(t, pool, root.Key, claim.RoleImplementer, "b")); got != 1 {
-			t.Fatalf("b's starts after the return = %d, want the one it had: no wait stood, and no start is sent again", got)
+			t.Errorf("b's starts after the return = %d, want the one it had: no wait stood, and no start is sent again", got)
 		}
 		if after := len(startsOfTask(t, pool, root.Key, claim.RoleImplementer, "a")); after != before {
 			t.Fatalf("a's implementer's starts after the return = %d, want the %d it had", after, before)
@@ -294,13 +296,13 @@ func TestTheReturnFromChildrenStartsNoTaskThatHoldsNoStart(t *testing.T) {
 		err := returnRefused(t, pool, engine, root.Key)
 
 		if err == nil || !strings.Contains(err.Error(), root.Key) || !strings.Contains(err.Error(), "task b") {
-			t.Fatalf("the return of %s whose owner's row is gone = %v, want a refusal naming the issue and task b", root.Key, err)
+			t.Errorf("the return of %s whose owner's row is gone = %v, want a refusal naming the issue and task b", root.Key, err)
 		}
 		if got := storedIssue(t, pool, root.Key); !sameOwnedWait(got.ChildrenWait, &wait) {
-			t.Fatalf("%s after the refused return holds %+v, want the wait unchanged: %+v", root.Key, got.ChildrenWait, wait)
+			t.Errorf("%s after the refused return holds %+v, want the wait unchanged: %+v", root.Key, got.ChildrenWait, wait)
 		}
 		if got := outboxRowsOf(t, pool, root.Key); got != outbox {
-			t.Fatalf("the refused return wrote %d outbox rows, want none", got-outbox)
+			t.Errorf("the refused return wrote %d outbox rows, want none", got-outbox)
 		}
 		if after := len(startsOfTask(t, pool, root.Key, claim.RoleImplementer, "a")); after != before {
 			t.Fatalf("a's implementer's starts after the refused return = %d, want the %d it had: no other task takes the start", after, before)
@@ -634,6 +636,10 @@ func TestAWaitOnChildrenStandsOverTheStartOfAnyRunningTask(t *testing.T) {
 //   - a later version adds f, `reviewer:f`, whose first step is at the wait's own phase;
 //   - c, which runs at its one step and does not merge, passes it, and d, which needs c, comes due.
 //
+// And where no wait stands at all, an open child still binds no task of a plan of two: c,
+// `implementer:c`, which does not merge, passes its one step, and d, `implementer:d`, which needs c,
+// comes due and starts once while the child is open, and the issue holds no wait.
+//
 // The fault it catches is a blanket gate of an unbound child over a plan of several tasks:
 // the new task stands at its first step and starts nothing while the child is open.
 func TestTheFirstStepOfAnUnrelatedTaskDoesNotInheritAParentsChildWait(t *testing.T) {
@@ -719,6 +725,32 @@ func TestTheFirstStepOfAnUnrelatedTaskDoesNotInheritAParentsChildWait(t *testing
 			}
 		})
 	}
+	t.Run("an open child of an issue that holds no wait", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		engine := returnEngine()
+		root := stepRoot(t, pool, phase.Implementing)
+		seedTasks(t, pool, root.Key, root.Generation,
+			planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "d", steps: []string{"implementer:d"}, agents: []claim.Agent{"impl-d"}, needs: []string{"c"}, state: record.TaskWaiting})
+		seedTaskPRs(t, pool, root.Key, "c")
+		mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
+		if got := storedIssue(t, pool, root.Key); got.ChildrenWait != nil {
+			t.Fatalf("premise: %s holds the wait %+v before d comes due, want none", root.Key, got.ChildrenWait)
+		}
+
+		taskMoves(t, pool, engine, root.Key, "c", TriggerImplementationReady, "")
+		if done := tasksOf(t, pool, engine, root.Key)["c"]; done.State != record.TaskDone {
+			t.Fatalf("task c after its implementation is %s, want done: it does not merge, and its one step passed", done.State)
+		}
+
+		if starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "d"); len(starts) != 1 || starts[0].Phase != phase.Implementing {
+			t.Errorf("the implementer's starts of task d while the child is open = %+v, want one of implementing: no unbound child holds a plan of two", starts)
+		}
+		if got := storedIssue(t, pool, root.Key); got.ChildrenWait != nil {
+			t.Errorf("%s while the child is open holds the wait %+v, want none: its open child binds no task", root.Key, got.ChildrenWait)
+		}
+	})
 }
 
 // Each existing move that opens a generation of an issue clears its wait on its open children with

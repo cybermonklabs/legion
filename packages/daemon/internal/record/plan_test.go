@@ -108,6 +108,34 @@ func TestALaterVersionIsThePlanInForceAndItsTasksAreItsOwn(t *testing.T) {
 	})
 }
 
+// A plan step of role architect is refused before anything is written, naming its task and its
+// place: the record's SQL reads the role architect as accepting (the owner's acceptance run), where
+// plan.RunsAs reads it as step, so such a row would stand at another phase in SQL than in Go. The
+// table's own check takes the word (plan_steps_role_check holds a role to its grammar alone).
+//
+// Its control is PutPlan without the refusal, which stores the version and fails the first
+// assertion.
+func TestAPlanStepOfTheArchitectIsRefusedBeforeAnythingIsWritten(t *testing.T) {
+	st := migratedStore(t)
+	ctx := context.Background()
+	v, tasks, steps := ownersPlan(planIssue, 3, 1, planOwner, planGivenAt)
+	steps[1].Role = string(claim.RoleArchitect)
+	inTx(t, st, func(tx pgx.Tx) {
+		err := NewStore().PutPlan(ctx, tx, v, tasks, steps)
+		if err == nil || !strings.Contains(err.Error(), "step 2 of task a") || !strings.Contains(err.Error(), string(claim.RoleArchitect)) {
+			t.Fatalf("a plan whose step 2 of task a is the architect's = %v, want it refused naming the task, the step and the role", err)
+		}
+		if got := readPlan(t, tx, planIssue, 3); got != nil {
+			t.Fatalf("the plan of %s after the refusal = %#v, want none", planIssue, got)
+		}
+		var rows int
+		must(t, tx.QueryRow(ctx, `select count(*) from plan_steps where issue = $1 and generation = 3`, planIssue).Scan(&rows))
+		if rows != 0 {
+			t.Fatalf("plan_steps holds %d rows of %s at generation 3 after the refusal, want none", rows, planIssue)
+		}
+	})
+}
+
 // A phases row carries the step its role runs, the task and the step's place in it, which enter
 // writes for an issue with plan rows (record.PhaseRow.StepTask and StepPlace). A row written with
 // neither, which is the row of every issue with no plan rows, reads no task and place 0.

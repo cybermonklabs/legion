@@ -90,6 +90,7 @@ go_library(
         "contract_20261214073354_phase-entry-role.go",
         "contract_20261214081458_linger-and-promotion-deleted.go",
         "contract_20261214082508_several-sinks.go",
+        "contract_20261214162916_open-steps-task-required.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",

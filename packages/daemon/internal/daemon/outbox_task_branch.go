@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -175,12 +176,26 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 		// Keep missing coverage explicit; a conflict is the agent's to repair, not a proof.
 		if len(conflicts) == 0 && !unmerged {
 			if !maps.Equal(inputs, sourceHeads) {
-				return fmt.Errorf("join task %s of %s: its resulting head does not contain every input", task.Task, issue.Key)
+				return fmt.Errorf("join task %s of %s: its resulting head does not contain every input: inputs not contained: %s",
+					task.Task, issue.Key, inputsNotContained(sourceHeads, inputs))
 			}
 		}
 	}
 	return r.joined(ctx, row, intake.TaskJoined{Issue: issue.Key, Generation: payload.Generation, Task: task.Task, Branch: branch, Needs: task.Needs,
 		Conflicts: conflicts, Unmerged: unmerged, Attempt: payload.Attempt, Head: head, Inputs: inputs, SourceHeads: sourceHeads})
+}
+
+// inputsNotContained names each input of sources that contained lacks, in the order of their ids,
+// with the head it was joined from (`<id>=<sha>, …`), so the log of a held join says which input
+// to merge.
+func inputsNotContained(sources, contained map[string]string) string {
+	var missing []string
+	for _, id := range slices.Sorted(maps.Keys(sources)) {
+		if _, ok := contained[id]; !ok {
+			missing = append(missing, id+"="+sources[id])
+		}
+	}
+	return strings.Join(missing, ", ")
 }
 
 // openTaskPullRequest opens the pull request of task of issue, on branch against base

@@ -222,9 +222,12 @@ func recordedContractAtOrBelow(n int) int {
 // this daemon stopped writing put back at restore, and the keys it began writing after strip
 // left out again (contractsFor decides the two).
 //
-// Every answer of the table has a row here, and the answers whose shape has not moved since
-// ServingFloor are named one by one, in the table of identity answers (identityAnswer), rather
-// than left to a default. A shape change that lands with no row of its own is then an answer
+// Every answer of the table has a row here: a case of its own, or, for an answer whose shape has
+// not moved since it arrived, a place in the table of identity answers (identityAnswer), rather
+// than a default. The cases run before the identity check, so an identity answer that a later
+// entry gave a key is shaped by the case that entry added and is not served unchanged to every
+// contract: AnswerOwed is an identity answer, and its case takes `wait` off a caller below the
+// step-run waits entry. A shape change that lands with no row of its own is then an answer
 // this function does not name, which TestShapeAnswerShapesEveryAnswer catches, where a default
 // would quietly serve the new key to a reader that refuses the whole body for it. A body of a
 // type its row does not name is the same mistake and ends the same way, in a panic: a route
@@ -419,22 +422,26 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 	}
 }
 
-// identityAnswer is whether shapeAnswer serves id's body to every contract as this daemon writes
-// it: an answer of the numbered entries' identity answers (frozenIdentityAnswers), or of an
-// entry's (contracts.go).
+// identityAnswer is whether id is an identity answer: one of the numbered entries'
+// (frozenIdentityAnswers) or of an entry's (contracts.go), each an answer no case of shapeAnswer
+// named when its entry merged. shapeAnswer reads its cases before this check, so it serves an
+// identity answer's body to every contract as this daemon writes it only where no case names the
+// answer: AnswerOwed is an identity answer, and its case takes `wait` off a caller below the
+// step-run waits entry.
 func identityAnswer(id AnswerID) bool { return registry().identityAnswers[id] }
 
-// frozenIdentityAnswers is the identity answers of the numbered entries, one row each: every
-// contract this daemon serves one of these answers reads the body it writes. No key has arrived
-// on any of them since that answer arrived. One key has gone: AnswerHandoffComplete lost its
-// `note` at stateMachineContract, and no reader from ServingFloor to 85 requires it, so no
-// stand-in is written for it (version.go's 86). AnswerTurnOutcome arrived whole at
+// frozenIdentityAnswers is the identity answers of the numbered entries, one row each: no key had
+// arrived on any of them by the last numbered contract. One key has gone: AnswerHandoffComplete
+// lost its `note` at stateMachineContract, and no reader from ServingFloor to 85 requires it, so
+// no stand-in is written for it (version.go's 86). AnswerTurnOutcome arrived whole at
 // stateMachineContract, AnswerProjectPause and AnswerProjectResume arrived whole at
 // pauseContract, AnswerPlanRegister arrived whole at OwnerPlanContract, and AnswerIntakeReplay and
 // AnswerIntakeDiscard arrived whole at intakeGiveUpsContract, so no older contract records any of
 // the six at all. The two registration answers, a role's and the controller's, were identity
 // answers of the numbered entries too, until the replaces entry added `replaces` to both: they
-// have rows of their own in shapeAnswer now.
+// have rows of their own in shapeAnswer now. AnswerPlanRegister keeps its row here although the
+// running-step and several-tasks entries later added `running`, `needs` and `added` to it: its case
+// of shapeAnswer, which runs before the identity check, takes each off a caller below its entry.
 var frozenIdentityAnswers = []AnswerID{AnswerHealth, AnswerNoContent,
 	AnswerGrant, AnswerHandoffComplete, AnswerEmptyObject, AnswerFreshSession,
 	AnswerCompact, AnswerTurnOutcome, AnswerProjectPause, AnswerProjectResume,
