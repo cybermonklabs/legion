@@ -154,7 +154,7 @@ type askEventTexts struct {
 // Activity tab's `was:` line draws: such a label can name an option the ask no longer holds, so
 // no option's tree in the same payload stands for it. The current answer's labels take the path
 // of the option each one names, the tab's drawing of the chosen option. Both read the rendering
-// their own answer stored (chosen).
+// their own answer stored, else the label's own text (chosen).
 //
 // A payload no text can be read from - one that is not a JSON object, which no payload Dispatch
 // appends is - decodes to no texts, and a field of an unexpected type is left as it stood, which

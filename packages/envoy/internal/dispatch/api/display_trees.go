@@ -330,7 +330,8 @@ func shapedAsks(asks []model.Ask, reader *displayTreeReader) []shapedAsk {
 
 // askAnswerReads is a thread's answers with the trees of their texts and of the labels each
 // chose. An earlier answer can name an option the ask no longer holds, so each label's tree is
-// read from the rendering that answer stored, never from an option of the row.
+// read from the rendering that answer stored, else from the label's own text, never from an
+// option of the row (resolveLabelSources).
 func askAnswerReads(askID string, answers []model.AskAnswer, reader *displayTreeReader) []displaymodel.AskAnswerWithTree {
 	if answers == nil {
 		return nil
@@ -979,7 +980,8 @@ func askAnswerWithTree(answer *model.AskAnswer) *displaymodel.AskAnswerWithTree 
 // SelectedTrees at its own index, so the page draws a chosen option from the tree of exactly the
 // label beside it and never parses one. The tree is read from the rendering the answer's own
 // transaction stored (queueChosenLabelSources), so a later rename, reorder or removal of the
-// option changes nothing the answer shows.
+// option changes nothing the answer shows; an answer that stored none reads the label's own
+// text (resolveLabelSources).
 //
 // Every answer a read gives carries the list, the ask's own current answer too, so a reader of an
 // answer is never handed a chosen label without its tree. With no reader the list stays nil and
