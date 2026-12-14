@@ -75,9 +75,10 @@ func TestAReadyWorkersPhaseTaskReachesItsAgentAtOnceWhateverTheIssuesOtherAgents
 // task's prompt, is the negotiation and the question of whether the agent is in a turn
 // (promptWithin refuses any other frame), whatever runtime and App identity the daemon is wired
 // with, while the tester is in a turn: a phase task of the implementer, and the first task of a
-// next change, whose start row names the start of the issue's working copy at its branch. That
-// task's send raises the issue's mark that its generation's start at the branch was handed to a
-// role (record.Issue.BranchStartedGeneration), which shows the delivery carried the start.
+// next change, whose start row names the start of the issue's working copy at its branch. The
+// turn of that task, which Oh My Pi starts once it acknowledged the prompt, raises the issue's mark
+// that a role read its generation's start at the branch (record.Issue.BranchStartedGeneration),
+// which shows the delivery carried the start.
 func TestATaskDeliverySendsTheAgentNothingButItsPrompt(t *testing.T) {
 	t.Parallel()
 	t.Run("a phase task while the tester is in a turn", func(t *testing.T) {
@@ -104,7 +105,8 @@ func TestATaskDeliverySendsTheAgentNothingButItsPrompt(t *testing.T) {
 			t.Fatalf("the implementer was prompted %q, want the next change's task, ending %q", prompt.Message, task)
 		}
 		implementer.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
-		r.eventually("the send of the next change's task to raise the issue's branch-start mark to generation 1", func() bool {
+		implementer.send(shimwire.AgentStart{})
+		r.eventually("the turn of the next change's task to raise the issue's branch-start mark to generation 1", func() bool {
 			recorded := r.recordOf(issue)
 			return recorded != nil && recorded.BranchStartedGeneration == 1
 		})
