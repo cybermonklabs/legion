@@ -28,11 +28,6 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# colon is the colon of a path:line that the check under test prints. It is built at run
-# time so that this file's text holds no path followed by a colon and a line number, which
-# ci_citations.py refuses wherever it stands under .github.
-colon=':'
-
 # The header line uv writes above the command, and the compile command requirements.in gives:
 # the text of its comment line that starts, after the hash and spaces, with `uv pip compile`,
 # each run of whitespace read as one space.
@@ -135,7 +130,7 @@ line=$(grep -n '^azure-cli>=2.93$' "$root/$lock_dir/requirements.in" | cut -d: -
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "refuses it in an ::error line on requirements.in" "$(contains "$out" "^::error file=$lock_dir/requirements\.in")"
-check "by its line" "$(holds "$out" "requirements.in${colon}${line}: azure-cli>=2.93")"
+check "by its line" "$(holds "$out" "requirements.in:${line}: azure-cli>=2.93")"
 
 echo "case: a lock whose header holds another compile command"
 root=$(fixture other-command)

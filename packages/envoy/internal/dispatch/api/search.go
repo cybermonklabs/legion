@@ -194,14 +194,24 @@ func (scope searchProjectScope) of(column string) string {
 // rows by it, and the comment and ask arms, whose rows can belong to no project, by
 // ofOwnedReadable.
 func (scope searchProjectScope) ofReadable(column string) string {
-	return scope.of(column) + " and " + searchReadable(column)
+	return scope.ofReadableBy(column, searchViewer)
+}
+
+// ofReadableBy is ofReadable for the viewer expression viewer, as searchBM25OwnerFilter binds it.
+func (scope searchProjectScope) ofReadableBy(column, viewer string) string {
+	return scope.of(column) + " and " + searchPlanNeutral(access.ProjectClause(column, viewer))
 }
 
 // ofOwnedReadable is of beside searchOwnedReadable: the rows of the projects the scope names that
 // the caller may read now, and with every project named, the rows of no project whose owner rule
 // admits the caller. session is the session of the conversation file such a row sits on.
 func (scope searchProjectScope) ofOwnedReadable(column, session string) string {
-	return scope.of(column) + " and " + searchOwnedReadable(column, session)
+	return scope.ofOwnedReadableBy(column, session, searchViewer)
+}
+
+// ofOwnedReadableBy is ofOwnedReadable for the viewer expression viewer, as searchBM25OwnerFilter binds it.
+func (scope searchProjectScope) ofOwnedReadableBy(column, session, viewer string) string {
+	return scope.of(column) + " and " + searchPlanNeutral(access.OwnedRowClause(column, session, viewer))
 }
 
 // searchWindow is the date window a statement's legs keep: from its start alone (searchSince); or
@@ -673,10 +683,12 @@ const searchViewer = `(select q.viewer from q)`
 // searchReadable passes a row of the project the expression project names when the caller may
 // read that project now (access.ProjectClause over searchViewer), and no row of no project: it is
 // the test of an arm whose rows each belong to a project - an issue, a document of a project, a
-// message on an issue. Every arm of every search statement binds it, or searchOwnedReadable or
-// searchLabelReadable, inside its own select, beside its project scope and before its candidate
-// limit, so a row of a project the caller may not read takes no place in a limit, no count and no
-// rank. Each is written in the form searchPlanNeutral gives it.
+// message on an issue. Candidate arms bind it, searchOwnedReadable or searchLabelReadable before
+// their limit. A search of the present binds its own viewer's form of searchReadable and
+// searchOwnedReadable (ofReadableBy and ofOwnedReadableBy, in searchBM25OwnerFilter) in two
+// places: in every scan of its BM25 read, and in its page statement's count (searchBM25Filters in
+// searchBM25Totals). So unreadable rows take no place in a limit, count or rank. Each is written
+// in the form searchPlanNeutral gives it.
 func searchReadable(project string) string {
 	return searchPlanNeutral(access.ProjectClause(project, searchViewer))
 }
@@ -1152,12 +1164,19 @@ var searchKeywordScan = []string{
 // hedge inside it (Deps.SearchHedgeAfter).
 const SearchStatementBound = 15 * time.Second
 
-// searchStatementBound is the bound each regular search statement runs under, SearchStatementBound.
-// A search at a cut splits it between its meaning statement and the keyword statement a meaning
-// timeout falls back to (searchBoundsAtACut), and a hedged search of the present ends its keyword
-// statement within it too (runHedgedMeaningSearch).
-// endSearchStatementsAt shortens the bound in timeout tests.
-var searchStatementBound = SearchStatementBound
+// searchStatementBound is the bound of each regular search statement on a server that sets no
+// bound of its own (server.searchBound), read where no server is at hand.
+const searchStatementBound = SearchStatementBound
+
+// statementBound is the bound each regular search statement runs under on s:
+// searchStatementBound on every server the deployment builds, since register sets no searchBound,
+// and whatever a test set on its own server otherwise (endSearchStatementsAt). A search at a cut
+// splits it between its meaning statement and the keyword statement a meaning timeout falls back
+// to (searchBoundsAtACut), and a hedged search of the present ends its keyword statement within
+// it too (runHedgedMeaningSearch).
+func (s *server) statementBound() time.Duration {
+	return cmp.Or(s.searchBound, searchStatementBound)
+}
 
 // The fallback of a search of the present uses a short budget so a slow meaning search cannot
 // consume two full allowances. A search at a cut keeps a budget of its own out of the bound
@@ -1165,7 +1184,7 @@ var searchStatementBound = SearchStatementBound
 // statement beside the meaning statement rather than after it (runHedgedMeaningSearch).
 const searchTimeoutFallbackBudget = time.Second
 
-// searchKeywordBudgetAtACut is the part of searchStatementBound that a search at a cut keeps for
+// searchKeywordBudgetAtACut is the part of SearchStatementBound that a search at a cut keeps for
 // the keyword statement at the cut (searchAsOfQuery), which its meaning timeout falls back to:
 // 6 s, so the meaning statement at a cut runs under the other 9 s (searchBoundsAtACut).
 //
@@ -1174,19 +1193,18 @@ const searchTimeoutFallbackBudget = time.Second
 // takes milliseconds. 6 s is about twice that, and the meaning statement keeps the other 9 s. The
 // cost: a meaning statement at a cut that runs past 9 s is answered by its keyword hits, marked.
 //
-// Tests shorten it with the bound (splitSearchStatementsAtACut) and call no t.Parallel
-// (endSearchStatementsAt says why). A parallel test sets its own server's searchCutKeywordBudget.
-var searchKeywordBudgetAtACut = 6 * time.Second
+// A test that shortens the bound on its own server can give that server a budget of its own
+// beside it (server.searchCutKeywordBudget, splitSearchStatementsAtACut).
+const searchKeywordBudgetAtACut = 6 * time.Second
 
-// searchBoundsAtACut splits bound, which its caller passes (searchBounds), between a search at a
-// cut's meaning statement on s and the keyword statement its timeout falls back to: the keyword
-// statement keeps s's searchCutKeywordBudget where a test set one, and otherwise
-// searchKeywordBudgetAtACut, read at the call since tests shorten it, and the meaning statement
-// has the rest, so a search whose meaning statement runs out answers its keyword hits with its
-// two statements together within the bound. A bound no longer than the budget, which only a test
-// sets, is split in half, which keeps both statements inside it: the budget would give the
-// keyword statement more than the whole bound and leave the meaning statement none.
-func (s *server) searchBoundsAtACut(bound time.Duration) (meaning, keyword time.Duration) {
+// searchBoundsAtACut splits s's whole bound at a cut (server.cutStatementBound, or statementBound
+// when unset) between its meaning statement and the keyword statement its timeout falls back to.
+// The keyword statement keeps s's budget at a cut, searchKeywordBudgetAtACut unless a test set its
+// own (server.searchCutKeywordBudget), and the meaning statement has the rest, so the two statements
+// together stay within the bound. A bound no longer than the keyword budget, which only a test
+// sets, is split in half so both statements keep a share.
+func (s *server) searchBoundsAtACut() (meaning, keyword time.Duration) {
+	bound := cmp.Or(s.cutStatementBound, s.statementBound())
 	keyword = cmp.Or(s.searchCutKeywordBudget, searchKeywordBudgetAtACut)
 	if keyword >= bound {
 		keyword = bound / 2
@@ -1194,16 +1212,15 @@ func (s *server) searchBoundsAtACut(bound time.Duration) (meaning, keyword time.
 	return bound - keyword, keyword
 }
 
-// searchBounds is the bound of a search's meaning statement and the budget of the keyword
-// statement its timeout falls back to, both read at the call since tests shorten them: at a cut
-// the two shares of searchStatementBound (searchBoundsAtACut), unless this test server overrides
-// the whole bound, and at the present the whole bound and the server's fallback allowance
-// (searchFallbackAllowance).
+// searchBounds is the bound of a search's meaning statement on s and the budget of the keyword
+// statement its timeout falls back to: at a cut the two shares of s's cut-specific bound, or its
+// regular bound when unset (searchBoundsAtACut), and at the present the regular bound and the
+// server's fallback allowance (searchFallbackAllowance).
 func (s *server) searchBounds(ctx context.Context) (meaning, fallback time.Duration) {
 	if _, atCut := asof.CutFrom(ctx); atCut {
-		return s.searchBoundsAtACut(cmp.Or(s.cutStatementBound, searchStatementBound))
+		return s.searchBoundsAtACut()
 	}
-	return searchStatementBound, s.searchFallbackAllowance()
+	return s.statementBound(), s.searchFallbackAllowance()
 }
 
 // searchFallbackAllowance is the budget the keyword fallback after a meaning timeout of a search
@@ -1433,7 +1450,9 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 // takes a small project's windows through embeddings_kind_project (800 of 800 rows, 13.7 ms)
 // and the unscoped form takes every project's through embeddings_cosine (INFRA-988, migration
 // 20261109120000's header holds the four measured plans). The shapes bind the same base
-// parameters; in the unscoped one $2 is read by the keyword legs alone.
+// parameters. In the unscoped one, at a cut, $2 is read by the keyword legs alone; at the
+// present it is read by the named-key issue arm and by the count (searchBM25Filters in
+// searchBM25Totals), which reads it even where no named-key issue arm runs.
 //
 // kinds unions searchKeywordLegs - the same five-arm keyword text searchQueryBody's own kinds CTE
 // uses verbatim, each arm already carrying 'keyword' as list - with the five meaning_* CTEs
@@ -2539,7 +2558,7 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 	// once (the web app and the dispatch command do not). A timeout that carries no bound of its own
 	// names the whole bound, and is still a 503.
 	if errors.Is(err, errSearchTimedOut) {
-		bound := searchStatementBound
+		bound := s.statementBound()
 		var ended *endedSearchStatement
 		if errors.As(err, &ended) {
 			bound = ended.bound
@@ -2917,7 +2936,7 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 		return displaymodel.SearchResponse{}, err
 	}
 	started := time.Now()
-	deadline := started.Add(cmp.Or(s.searchFallbackBudget, searchStatementBound))
+	deadline := started.Add(cmp.Or(s.searchFallbackBudget, s.statementBound()))
 	read := make(chan hedgedKeywordRead, 1)
 	// cancelKeyword is nil until a keyword read starts, and ends that read's context. It is
 	// written once, under start, and read only after a call of start.Do has returned, which orders
@@ -3001,7 +3020,7 @@ type hedgedKeywordRead struct {
 //
 // A delete clears the post's body and marks it, so the keyword arm drops the post with it: a
 // search at a cut leaves out a post its present row marks deleted, and a search of the present
-// leaves out the search_items row of such a post (searchBM25PostStands), which the search items
+// leaves out the search_items row of such a post (searchBM25OwnerFilter), which the search items
 // worker and the fill rewrite from the cleared body only after the delete commits. The meaning arm
 // drops it too, since the delete drops the post's windows in its own transaction
 // (clearDeletedPostBody, refs.TombstoneItem). This stamp is the backstop for a hit of a deleted
@@ -3076,7 +3095,7 @@ func (s *server) runKeywordBusy(ctx context.Context, parameters searchParameters
 // share embedder_unavailable; keyword-busy distinguishes them in search records.
 func (s *server) runKeywordFallback(ctx context.Context, parameters searchParameters, shape string) (displaymodel.SearchResponse, error) {
 	parameters.noteShape(ctx, shape)
-	response, err := s.runKeywordSearch(ctx, parameters, searchStatementBound)
+	response, err := s.runKeywordSearch(ctx, parameters, s.statementBound())
 	if err == nil {
 		response.Degraded = contracts.SearchDegradedEmbedderUnavailable
 	}
@@ -3087,7 +3106,7 @@ func (s *server) runKeywordFallback(ctx context.Context, parameters searchParame
 // (keywords_only), naming that shape on the request line first (noteShape).
 func (s *server) runKeywordsOnly(ctx context.Context, parameters searchParameters) (displaymodel.SearchResponse, error) {
 	parameters.noteShape(ctx, searchShapeKeyword)
-	return s.runKeywordSearch(ctx, parameters, searchStatementBound)
+	return s.runKeywordSearch(ctx, parameters, s.statementBound())
 }
 
 // runKeywordSearch runs the keyword statement for the requested kinds (searchKinds.statements).
@@ -3127,6 +3146,9 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
+		// The page's keyword arms trust the read's access and delete filters (searchBM25Legs), so
+		// keyword_top must come from readBM25 in this same REPEATABLE READ transaction: a convention,
+		// held only by TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead for the HTTP targets it lists.
 		arguments = searchBM25StatementArguments(arguments, read)
 	}
 	rows, err := tx.Query(ctx, statement, arguments...)
@@ -3174,7 +3196,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	if parameters.versions != nil {
 		// The flag is read only where it can change the statement, a search naming one project,
 		// filtered or not (meaningStatementAtACut says why a filter changes nothing at a cut).
-		filled := parameters.project != "" && embeddingProjectKeysFilled(ctx, tx)
+		filled := parameters.project != "" && s.embeddingProjectKeysFilled(ctx, tx)
 		statement, shape = meaningStatementAtACut(parameters, filled)
 	} else {
 		// Each flag is read only where it can change the statement: a filtered search runs the
@@ -3185,7 +3207,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		filtered := parameters.filtered()
 		statements := parameters.statements()
 		several := parameters.projectScope() == searchSeveralProjects
-		filled := !filtered && (parameters.project != "" || several) && embeddingProjectKeysFilled(ctx, tx)
+		filled := !filtered && (parameters.project != "" || several) && s.embeddingProjectKeysFilled(ctx, tx)
 		statement, shape = meaningStatementFor(statements, parameters.project, filled, filtered)
 		if several {
 			statement, shape = meaningStatementForSeveral(statements, filled, filtered)
@@ -3206,6 +3228,9 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
+		// The page's keyword arms trust the read's access and delete filters (searchBM25Legs), so
+		// keyword_top must come from readBM25 in this same REPEATABLE READ transaction: a convention,
+		// held only by TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead for the HTTP targets it lists.
 		arguments = searchBM25StatementArguments(arguments, read)
 	}
 	rows, err := tx.Query(ctx, statement, arguments...)
@@ -3217,6 +3242,9 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	response, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+	}
+	if s.searchScanned != nil {
+		s.searchScanned(response)
 	}
 	response.TookMS = time.Since(started).Milliseconds()
 	return response, nil
@@ -3368,9 +3396,9 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 // backends holding it full). This way also keeps the read where both callers already make it,
 // on the transaction they pass in (runMeaningSearch, relatedMeaningSearch), rather than in two
 // places that could drift apart.
-func embeddingProjectKeysFilled(ctx context.Context, tx pgx.Tx) bool {
+func (s *server) embeddingProjectKeysFilled(ctx context.Context, tx pgx.Tx) bool {
 	degraded := func(err error) bool {
-		slog.Warn("dispatch: a project-scoped meaning search could not read the embeddings project_key fill's progress, so it searched by each arm's own owner",
+		s.log().Warn("dispatch: a project-scoped meaning search could not read the embeddings project_key fill's progress, so it searched by each arm's own owner",
 			"error", err)
 		return false
 	}

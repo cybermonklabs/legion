@@ -450,12 +450,20 @@ func declareRow(row func(*server) routeRow) bool {
 // and false where no route file declares it: a routeRow that shares a core with a /api/v1 route
 // copies a fact of that route's declaration through it (declaredRead).
 func declaredRoute(name string) (routeDecl, bool) {
-	for _, route := range routeRegistry {
-		if route.Method+" "+route.Pattern == name {
-			return route, true
+	for index := range routeRegistry {
+		if route := &routeRegistry[index]; namesRoute(name, route.Method, route.Pattern) {
+			return *route, true
 		}
 	}
 	return routeDecl{}, false
+}
+
+// namesRoute reports whether name is "<method> <pattern>". The rows that copy a declaration's
+// read class ask declaredRoute each time a server is built, and joining the name of every
+// declaration it walks past would allocate for each.
+func namesRoute(name, method, pattern string) bool {
+	return len(name) == len(method)+1+len(pattern) && name[len(method)] == ' ' &&
+		strings.HasPrefix(name, method) && strings.HasSuffix(name, pattern)
 }
 
 // readClassRefusals names, sorted, the table's invalid read classes and caller-introspection
@@ -674,7 +682,19 @@ func threadPageDescription(entries, filters string) string {
 func (s *server) routes() []apiRoute {
 	replays := s.keyedReplays()
 	declared := slices.SortedFunc(slices.Values(routeRegistry), byPatternThenMethod)
-	var routes []apiRoute
+	rows := s.routeRows()
+	// The table is sized before it is filled: an apiRoute is about a kilobyte, and growing the
+	// table as it fills would throw away about as much again as it holds, for every server built.
+	size := 2 * len(rows)
+	for index := range declared {
+		switch {
+		case !declared[index].TestHook:
+			size++
+		case s.deps.TestHooksEnabled:
+			size += 2
+		}
+	}
+	routes := make([]apiRoute, 0, size)
 	for _, declaration := range declared {
 		switch {
 		case !declaration.TestHook:
@@ -687,7 +707,7 @@ func (s *server) routes() []apiRoute {
 	// route file's successor names its /api/v2 route: each stores nothing, and neither does a
 	// /api/v1 route file that one of them answers for.
 	computations := map[string]bool{}
-	for _, row := range s.routeRows() {
+	for _, row := range rows {
 		if row.Kind == kindComputation {
 			computations[row.Method+" "+row.Pattern] = true
 		}
