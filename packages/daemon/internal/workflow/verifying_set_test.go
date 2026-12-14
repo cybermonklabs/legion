@@ -717,31 +717,34 @@ func TestAMergeAReleaseBeforeRecordedBeforeTheRunsStartMovesTheIssueAsOnMain(t *
 }
 
 // A child whose next run read its own merge of the run before through a link removed and added
-// again has merged nothing in its run, so its owning architect's done on it stands, as on a child
-// that merged nothing (dispatch://INFRA-5910 D6, the rule of the issue's own merge at a leave;
-// mergedThisGeneration): the child leaves the workflow, and its leave opens no check of that earlier
-// merge. LEGION-209's next run reads #43, merged in the run before, and records nothing of it
+// again has merged nothing in its run (dispatch://INFRA-5910 D6, the rule of the issue's own merge
+// at a leave; mergedThisGeneration). Its owning architect's done on it is set back, as every
+// architect's status on a child is (record.EndChildRule), and since its run merged nothing no check
+// decides its close: the architect is told nothing of a close wait, and no check of that earlier
+// merge opens. LEGION-209's next run reads #43, merged in the run before, and records nothing of it
 // (relinkedEarlierRunMerge), and the root's architect then writes done on it.
 //
 // The faults it catches: a read that records the child's merge of the run before, and a reading of
-// such a merged own row as this run's merge, under which the architect's done is set back as on a
-// child whose checks close it, and the child waits on a merge its run never made.
-func TestAnArchitectsDoneOnAChildWithARelinkedEarlierRunMergeStands(t *testing.T) {
+// such a merged own row as this run's merge, under which the architect is told the child's checks
+// close it, and the child waits on a merge its run never made; and a done that takes the child out
+// of the workflow.
+func TestAnArchitectsDoneOnAChildWithARelinkedEarlierRunMergeIsSetBack(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"
 	r := newRetroRig(t)
 	r.seedOwner(t)
 	merge := relinkedEarlierRunMerge(t, r)
+	before := issueRecord(t, r.pool, child)
 
 	r.at(5 * time.Hour)
 	r.owner(t, child, record.DoneStatus)
-	if issue := issueRecord(t, r.pool, child); issue.Phase != phase.Done {
-		t.Fatalf("after the owning architect's done on %s it stands in %s at %s, want done: GitHub merged #43 at %s, before the run began",
-			child, issue.Phase, issue.Status, merge.Format(time.RFC3339))
+	if issue := issueRecord(t, r.pool, child); issue.Phase != before.Phase || issue.Status != before.Status {
+		t.Fatalf("after the owning architect's done on %s it stands in %s at %s, want %s at %s kept: the daemon sets an architect's status on a child back",
+			child, issue.Phase, issue.Status, before.Phase, before.Status)
 	}
 	for _, notice := range noticesOf(t, r.pool, "LEGION-208", "close-waits") {
 		if strings.Contains(notice.Reason, "set your done") {
-			t.Fatalf("the root's architect was told %q, want no set-back of its done on %s", notice.Reason, child)
+			t.Fatalf("the root's architect was told %q, want no close wait of %s: GitHub merged #43 at %s, before the run began", notice.Reason, child, merge.Format(time.RFC3339))
 		}
 	}
 	if check := productionCheck(t, r.pool, child); check != nil {

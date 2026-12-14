@@ -740,13 +740,6 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 		AnswerTurnOutcome: {roots: typesOf(claim.TurnOutcomeResponse{}), bodies: []any{claim.TurnOutcomeResponse{
 			RefusedRun: 3,
 		}}},
-		// Richer than the golden, which releases one child that started nothing: the record
-		// describes the two lists a release fills and the keys of a held child.
-		AnswerWaveRelease: {roots: typesOf(WaveReleaseResponse{}), bodies: []any{WaveReleaseResponse{
-			Released: []string{"LEGION-209", "LEGION-211"},
-			Started:  []string{"LEGION-209"},
-			Held:     []HeldChild{{Issue: "LEGION-211", BlockedBy: []string{"LEGION-210"}}},
-		}}},
 		// The refusal has four Go shapes: claim.Refusal, one sentence under `error`, which the
 		// claim routes answer; api.Failure, which adds the stable `code` the credential and
 		// workflow routes carry; api.PauseFailure, the Failure with what a refusal of the pause

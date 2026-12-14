@@ -10,7 +10,7 @@
  * the tool's `read_build` reads for the contract this stand-in states on it), the phase completion
  * (`handoff/complete`, the tool's `handoff_complete`), and an owner's routes: `signoff`
  * (`sign_off`), `phase/backward` (`request_backward_move`), `tasks/stop` (`stop_task`),
- * `waves/release` (`release_children`), `gates/register` (`register_gate`) and `plans/register`
+ * `children/todo` (`set_child_todo`), `gates/register` (`register_gate`) and `plans/register`
  * (`register_plan`). Each of the last eight redeems a grant. No credential route and no grant
  * file: a pane's `gh` and `git` read the rig's token from the gh files under its `GH_CONFIG_DIR`,
  * which `daemon-pane.go` writes, and no agent runs `legion` from bash.
@@ -119,6 +119,7 @@ import { daemonContract } from "@legion/contracts/daemon-contract";
 import {
   LEGION_PHASES,
   LegionActivityRequest,
+  LegionChildRequest,
   LegionControllerGrantRequest,
   LegionControllerNoticeRequest,
   LegionControllerNoticeResponse,
@@ -135,7 +136,6 @@ import {
   LegionSignOffRequest,
   LegionStateResponse,
   LegionTaskStopRequest,
-  LegionWaveReleaseRequest,
 } from "@legion/contracts/legion-api";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { type ZodSafeParseResult, z } from "zod";
@@ -742,8 +742,8 @@ function ownerBody(
       return parseBody("LegionPhaseBackwardRequest", LegionPhaseBackwardRequest.safeParse(body));
     case "/legion/v1/tasks/stop":
       return parseBody("LegionTaskStopRequest", LegionTaskStopRequest.safeParse(body));
-    case "/legion/v1/waves/release":
-      return parseBody("LegionWaveReleaseRequest", LegionWaveReleaseRequest.safeParse(body));
+    case "/legion/v1/children/todo":
+      return parseBody("LegionChildRequest", LegionChildRequest.safeParse(body));
     case "/legion/v1/gates/register":
       return parseBody("LegionGateRegisterRequest", LegionGateRegisterRequest.safeParse(body));
     default:

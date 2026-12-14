@@ -488,16 +488,14 @@ func TestTheNoticeOfATodoUnderAnAcceptedAncestorNamesTheHeadItsLastStepPassed(t 
 	}
 }
 
-// Notices and refusals over children include the rule for ending a child (record.EndChildRule);
-// all but the children-first notice also include record.StatusNotTakenYet.
-func TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite(t *testing.T) {
+// Notices and refusals over children include the rule for ending a child (record.EndChildRule).
+func TestTheRefusalsOverChildrenInTheWorkflowNameTheEndChildRule(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		lag  bool
 		text func(t *testing.T) string
 	}{
-		{"sign_off", true, func(t *testing.T) string {
+		{"sign_off", func(t *testing.T) string {
 			pool := migratedPool(t)
 			seedAccepting(t, pool)
 			seedBeneath(t, pool, "LEGION-209", "LEGION-208", "LEGION-208", phase.Implementing, "in_progress")
@@ -507,7 +505,7 @@ func TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite(t *testing.T) {
 			}
 			return result.Refusal.Message
 		}},
-		{"close_root", true, func(t *testing.T) string {
+		{"close_root", func(t *testing.T) string {
 			pool := migratedPool(t)
 			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"})
@@ -519,27 +517,23 @@ func TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite(t *testing.T) {
 			}
 			return result.Refusal.Message
 		}},
-		{"pr-merged into a stacked base", true, func(*testing.T) string {
+		{"pr-merged into a stacked base", func(*testing.T) string {
 			return otherIssueBaseReason(record.Issue{Key: "LEGION-209", Tree: "LEGION-208", DefaultBranch: "main"},
 				&record.PullRequest{Number: 41, Base: "legion/LEGION-208"}, stackedCheckPath{waitFor: "legion/LEGION-208"}, true)
 		}},
-		{"children-first", false, func(*testing.T) string {
+		{"children-first", func(*testing.T) string {
 			return ChildrenFirstNotice(record.ChildWait{Parent: "LEGION-208", Open: []record.OpenChild{{Key: "LEGION-209", Status: "triage"}}}).Reason
 		}},
-		{"retro-held", true, func(*testing.T) string {
+		{"retro-held", func(*testing.T) string {
 			return retroHeldNotice("LEGION-208", acceptanceHold{code: signOffChildInWorkflow, names: "LEGION-209"}, false, phase.Retro).Reason
 		}},
-		{"retro-held over an open Dispatch child", true, func(*testing.T) string {
+		{"retro-held over an open Dispatch child", func(*testing.T) string {
 			return retroHeldNotice("LEGION-208", acceptanceHold{code: signOffChildOpen, names: "LEGION-209 (backlog)"}, true, phase.Retro).Reason
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			text := tc.text(t)
-			if !strings.Contains(text, record.EndChildRule) {
+			if text := tc.text(t); !strings.Contains(text, record.EndChildRule) {
 				t.Errorf("the %s text does not include the child ending clause: %q", tc.name, text)
-			}
-			if got := strings.Contains(text, record.StatusNotTakenYet); got != tc.lag {
-				t.Errorf("the %s text includes the status lag clause: %t, want %t: %q", tc.name, got, tc.lag, text)
 			}
 		})
 	}

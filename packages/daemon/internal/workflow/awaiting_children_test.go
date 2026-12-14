@@ -736,10 +736,9 @@ const cwBackAsTesting = "goes back to testing by itself, or to %[1]s, the start 
 // parent holds, and change nothing. A parent whose last open child has gone since the last pass is
 // told that the next pass brings it back. The parent holds a start of reviewing, which comes back as
 // testing, and both refusals say so. The architect's refusals end with its levers, the children:
-// how to act on them, the sentence on a status not taken yet and the rules for ending a child
-// (record.StatusNotTakenYet, record.EndChildRule), as every refusal over children still in the
-// workflow does. A worker acts on no child, so its refusal ends by naming the architect that does
-// and gives none of the architect's rules.
+// set_child_todo on one that should run, and the rule for ending a child (record.EndChildRule), as
+// every refusal over children still in the workflow does. A worker acts on no child, so its refusal
+// ends by naming the architect that does and gives none of the architect's rules.
 func TestABackwardMoveAndASignOffOfAWaitingParentAreRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -747,8 +746,8 @@ func TestABackwardMoveAndASignOffOfAWaitingParentAreRefused(t *testing.T) {
 	seedMirrorChild(t, pool, cwChild, "in_progress", cwParent)
 	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 	back := fmt.Sprintf(cwBackAsTesting, phase.Reviewing)
-	architects := "Act on the children: release one that should run, or move one out from under " + cwParent + " to an issue outside its tree or to no parent. " +
-		otherProjectChild + " " + record.StatusNotTakenYet + " " + record.EndChildRule
+	architects := "Act on the children: set each one that should run todo with set_child_todo. " +
+		otherProjectChild + " " + record.EndChildRule
 	workers := "The architect of " + cwParent + " acts on its children; tell it what you found."
 
 	for _, tc := range []struct {

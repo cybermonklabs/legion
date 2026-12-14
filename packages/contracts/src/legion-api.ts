@@ -3135,15 +3135,15 @@ export const LegionEmptyResponse = z.object({});
 /** `api.HandoffCompleteResponse`: an empty object. The merger merges and the daemon merges
  * nothing, so no completion has anything to answer with. */
 export const LegionHandoffCompleteResponse = z.object({});
-/** `api.WaveReleaseResponse`. A release is accepted whatever the children's links say, so
- * `released` is every issue the request named, each once, in the order the request first named it,
- * and the architect is never asked to send the request again; `started` and `held` then say what
- * the release did with each of them. A child neither started nor held — one the daemon does not
- * record, or one still admitted that waits on nothing — is in neither list. */
-export const LegionWaveReleaseResponse = z.object({
-  released: z.array(nonEmptyString).optional(),
-  started: z.array(issueKey).optional(),
-  held: z.array(legionBlockedIssue).optional(),
+/** `api.ChildTodoResponse`, set_child_todo's answer: the child, its Dispatch status once the call
+ * is done, whether it runs a phase now, and, where it does not, why it cannot start — the record
+ * route's own answer for the child (`why` of `read_record`). The tool hands the answer to its agent
+ * whole, so no field is read (LEGION_ANSWER_READS). */
+export const LegionChildTodoResponse = z.object({
+  issue: nonEmptyString.optional(),
+  status: nonEmptyString.optional(),
+  running: z.boolean().optional(),
+  why: legionWhyView.optional(),
 });
 
 /** `api.PauseView` as the pause and resume answers carry it (contract 178): the pause a pause
@@ -3616,12 +3616,6 @@ export const LegionGateRegisterRequest = z.strictObject({
   reason: nonEmptyString.optional(),
 });
 
-/** `api.WaveReleaseRequest`, the architect's selected child issues. */
-export const LegionWaveReleaseRequest = z.strictObject({
-  grantId: nonEmptyString,
-  issues: z.array(nonEmptyString),
-});
-
 /** `api.PhaseBackwardRequest`, a request to return an issue to an earlier phase: a phase worker's
  * on its own issue, or an architect's on an issue it owns, from `accepting`. An architect may own
  * more issues than its own, so its request names `issue` (required for that grant); a phase
@@ -3746,9 +3740,9 @@ export const LegionRootCloseRequest = z.strictObject({
   reason: nonEmptyString,
 });
 
-/** `api.ChildRequest`, an architect's rerun_child of one issue it owns: any child of its tree for
- * the tree root's architect, and only an issue under its own issue for a child's own architect
- * (`ISSUE_NOT_OWNED` otherwise). */
+/** `api.ChildRequest`, an architect's set_child_todo or rerun_child of one issue it owns: any
+ * child of its tree for the tree root's architect, and only an issue under its own issue for a
+ * child's own architect (`ISSUE_NOT_OWNED` otherwise). */
 export const LegionChildRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
@@ -4114,10 +4108,6 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "holds",
     "holds[].reason",
   ],
-  // No plugin code reads the release answer: the tool hands it to its agent whole. Its `held`
-  // rows name their `issue` all the same, because the census reads the summary's `held.issue` of
-  // the state's admission as a read of this as well (above).
-  LegionWaveReleaseResponse: ["held[].issue"],
   // No plugin code reads the pause and resume answers: the controller hands each to its agent
   // whole. Each names the actor's `kind` and a controller's `session` under `by` and `endedBy`
   // all the same, because the census reads the summary's `by.kind`, `by.session`, `endedBy.kind`

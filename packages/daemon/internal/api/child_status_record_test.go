@@ -61,6 +61,7 @@ func statusHarnessOver(t *testing.T, over func(*statusRecorder) dispatch.Client,
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
 		OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
 		Handlers: handlers, Dispatch: served, PrepareRepository: testRepositories.prepare,
+		State: recordViews{}, StateTransactions: h.store.Pool(),
 		Log: slog.New(slog.NewTextHandler(h.serverLog, nil)),
 	}
 	for _, change := range configure {
@@ -144,18 +145,16 @@ func assertEchoChangesNothing(t *testing.T, h *harness, handlers []intake.Handle
 }
 
 // An older plugin still offers its agents an operation that called a child route this daemon no
-// longer serves. The route stays registered only to refuse that call: 410 ROUTE_REMOVED, with a
-// reason that says which status to write on the child in Dispatch, followed by the rules of that
-// write (record.EndChildRule), so the older plugin's tool shows its agent what to do instead. The
-// refusal reads no body, so a call with no body or with a body that does not decode gets the same
-// answer. It changes nothing: no Dispatch write, no change to the child's record, no outbox row
-// and no fact applied.
-func TestTheRemovedChildRouteAnswersWithTheStatusWrite(t *testing.T) {
+// longer serves. The route stays registered only to refuse that call: 410 ROUTE_REMOVED, with the
+// rule for ending a child (record.EndChildRule), so the older plugin's tool shows its agent what to
+// do instead. The refusal reads no body, so a call with no body or with a body that does not decode
+// gets the same answer. It changes nothing: no Dispatch write, no change to the child's record, no
+// outbox row and no fact applied.
+func TestTheRemovedChildRouteAnswersWithTheEndChildRule(t *testing.T) {
 	h, _, statuses := statusHarness(t)
 	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
 	grant := architect.grant(t)
-	const reason = "This route is removed. Write backlog, icebox or done on the child in Dispatch (dispatch issue-update --issue <KEY> --status <status>). " +
-		"Add --reason when the status is done. The daemon takes the move from the Dispatch event of that write. " + record.EndChildRule
+	const reason = "This route is removed. " + record.EndChildRule
 	count := func(table string) int {
 		t.Helper()
 		var rows int
@@ -192,40 +191,26 @@ func TestTheRemovedChildRouteAnswersWithTheStatusWrite(t *testing.T) {
 	}
 }
 
-// The rules for ending a child, and the sentence on a status the daemon has not taken yet, are
-// each one text in two languages. The daemon's refusals and notices over children carry
-// record.EndChildRule and record.StatusNotTakenYet, and the legion tool's description
+// The rule for ending a child is one text in two languages. The daemon's refusals and notices over
+// children carry record.EndChildRule, and the legion tool's description
 // (`packages/pi-legion/src/tools.ts`) carries the same words. This golden is where the two meet,
 // as stale-entry.json is for HANDOFF_STALE_ENTRY: `packages/pi-legion/src/tools.test.ts` holds the
 // description to the file. So a word changed on the Go side fails here until the fixture is
 // written again (`go test ./internal/api/ -update`), and then fails there until the tool's text
 // says it too.
 func TestTheEndChildRuleGolden(t *testing.T) {
-	golden(t, "end-child-rule.json", map[string]string{"rule": record.EndChildRule, "notTakenYet": record.StatusNotTakenYet})
+	golden(t, "end-child-rule.json", map[string]string{"rule": record.EndChildRule})
 }
 
-// The restart of a running child is its owning architect's backlog, then rerun_child
-// (dispatch://INFRA-3178/spec R5). The root architect writes backlog on the child in Dispatch, and
-// the daemon takes that write from its event as it takes a person's move: the child leaves the
-// workflow at the write's own sequence. rerun_child then starts the child's next run in the record
-// within its own request, as the todo move's event would, without waiting for that event: the
-// rerun writes todo to Dispatch, and the child's entry into planning writes in_progress, the
-// status of that phase, over it. The write's echo, once it arrives, changes nothing.
-func TestTheOwningArchitectsBacklogThenRerunChildRestartsTheChild(t *testing.T) {
+// A person's backlog takes a running child out of the workflow at the write's own sequence, and
+// rerun_child then starts the child's next run in the record within its own request, as the todo
+// move's event would, without waiting for that event: the rerun writes todo to Dispatch, and the
+// child's entry into planning writes in_progress, the status of that phase, over it. The write's
+// echo, once it arrives, changes nothing.
+func TestAPersonsBacklogThenRerunChildRestartsTheChild(t *testing.T) {
 	h, handlers, statuses := statusHarness(t)
 	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-	backlog := intake.DispatchIssue{Key: statusChild, Seq: 5, Type: "issue.updated", Status: "backlog", Title: "the child", Parent: statusRoot, Rank: "B",
-		ResolvedRepo: "acme/widgets", ActorSession: architect.session}
-	if _, err := intake.ApplyFact(context.Background(), h.store.Pool(), "dispatch", "owner-backlog", backlog, handlers...); err != nil {
-		t.Fatalf("apply the root architect's backlog of the child: %v", err)
-	}
-	shown := statuses.issues[statusChild]
-	shown.Status, shown.LastSeq = "backlog", 5
-	statuses.issues[statusChild] = shown
-	out := recordedChild(t, h, statusChild)
-	if out == nil || out.Phase != phase.Done || out.Status != "backlog" || out.LastDispatchSeq != 5 || out.Generation != 1 {
-		t.Fatalf("the child after its owning architect's backlog = %#v, want it out of the workflow (phase done, status backlog) at the write's sequence 5", out)
-	}
+	personsBacklog(t, h, handlers, statuses, statusChild)
 	planners := superviseRows(t, h, "start", claim.RolePlanner)
 
 	recorder := h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": statusChild}, nil)
@@ -233,7 +218,7 @@ func TestTheOwningArchitectsBacklogThenRerunChildRestartsTheChild(t *testing.T) 
 		t.Fatalf("rerun = %d %s, want 200 {}", recorder.Code, recorder.Body)
 	}
 	if want := []statusWrite{{issue: statusChild, status: "todo", seq: 5}}; !reflect.DeepEqual(statuses.writes, want) {
-		t.Fatalf("Dispatch writes = %#v, want %#v: the architect's own backlog is no write of the daemon", statuses.writes, want)
+		t.Fatalf("Dispatch writes = %#v, want %#v: the person's backlog is no write of the daemon", statuses.writes, want)
 	}
 	rerun := recordedChild(t, h, statusChild)
 	if rerun == nil || rerun.Phase != phase.Planning || rerun.Status != "in_progress" || rerun.LastDispatchSeq != 6 || rerun.Generation != 2 {
@@ -270,13 +255,13 @@ func TestControllerStatusParksTheRecordWithoutWaitingForItsDispatchEvent(t *test
 	assertEchoChangesNothing(t, h, handlers, statusEcho(5, "backlog"))
 }
 
-// close_root ends only a tree root. Its refusal of a child tells the architect how a child leaves
-// the workflow instead: by the status write of the architect that owns it, in Dispatch
-// (record.EndChildRule), and never by an operation the daemon no longer serves (dispatch://INFRA-3178
-// R6). Each check that refuses it says so: the route's check of the issue the request names
+// close_root ends only a tree root. Its refusal of a child tells the architect how a child ends
+// instead (record.EndChildRule): from its merge and its checks, or by the controller or a person,
+// and never by a status write of the architect nor an operation the daemon no longer serves. Each
+// check that refuses it says so: the route's check of the issue the request names
 // (rootArchitectOf), and the workflow's check of the record the close fact reads (workflow's
-// closeRootRefusal, which closeRoot calls). Each row holds only that much of the wording.
-func TestTheRootRequiredRefusalNamesTheStatusWrite(t *testing.T) {
+// closeRootRefusal, which closeRoot calls).
+func TestTheRootRequiredRefusalNamesTheEndChildRule(t *testing.T) {
 	h, handlers, _ := statusHarness(t)
 	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
 	for _, tc := range []struct {
@@ -298,11 +283,11 @@ func TestTheRootRequiredRefusalNamesTheStatusWrite(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			text := tc.text(t)
-			if !strings.Contains(text, "dispatch issue-update") || !strings.Contains(text, "--status done") {
-				t.Errorf("ROOT_REQUIRED from %s says %q, want it to name the architect's status write (dispatch issue-update … --status done)", tc.name, text)
+			if !strings.Contains(text, record.EndChildRule) {
+				t.Errorf("ROOT_REQUIRED from %s says %q, want it to carry the rule for ending a child", tc.name, text)
 			}
-			if strings.Contains(strings.ToLower(text), "park") {
-				t.Errorf("ROOT_REQUIRED from %s says %q, which names a removed operation or the old word for the move", tc.name, text)
+			if strings.Contains(text, "dispatch issue-update") || strings.Contains(strings.ToLower(text), "park") {
+				t.Errorf("ROOT_REQUIRED from %s says %q, which names a status write of the architect or a removed operation", tc.name, text)
 			}
 		})
 	}

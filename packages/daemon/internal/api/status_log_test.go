@@ -38,7 +38,7 @@ type statusCaller func(t *testing.T, h *harness, handlers []intake.Handler, stat
 
 // statusRoutes is each member of the class of routes that write a status for a caller, by the
 // callers the daemon tells apart: set_status under a controller session's grant and under the
-// operator's, release_children and rerun_child, each under an architect's grant.
+// operator's, set_child_todo and rerun_child, each under an architect's grant.
 var statusRoutes = []struct {
 	name string
 	call statusCaller
@@ -49,17 +49,17 @@ var statusRoutes = []struct {
 	{"set_status under the operator's grant", func(t *testing.T, h *harness, _ []intake.Handler, _ *statusRecorder) statusCall {
 		return setStatusCall(h, controllerGrant(t, h).GrantID, "operator")
 	}},
-	{"release_children", func(t *testing.T, h *harness, _ []intake.Handler, statuses *statusRecorder) statusCall {
+	{"set_child_todo", func(t *testing.T, h *harness, _ []intake.Handler, statuses *statusRecorder) statusCall {
 		architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-		statuses.issues[firstReleased] = childOfStatusRoot(firstReleased, "backlog", 6)
+		statuses.issues[todoChild] = childOfStatusRoot(todoChild, "backlog", 6)
 		grant := architect.grant(t)
-		answer := h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": grant, "issues": []string{firstReleased}}, nil)
-		return statusCall{route: "release_children", issue: firstReleased, status: "todo", caller: "architect claim " + string(architect.token),
+		answer := h.request(http.MethodPost, "/legion/v1/children/todo", map[string]any{"grantId": grant, "issue": todoChild}, nil)
+		return statusCall{route: "set_child_todo", issue: todoChild, status: "todo", caller: "architect claim " + string(architect.token),
 			sequence: 6, grant: grant, answer: answer}
 	}},
 	{"rerun_child", func(t *testing.T, h *harness, handlers []intake.Handler, statuses *statusRecorder) statusCall {
 		architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-		ownersBacklog(t, h, handlers, statuses, architect, statusChild)
+		personsBacklog(t, h, handlers, statuses, statusChild)
 		grant := architect.grant(t)
 		answer := h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": grant, "issue": statusChild}, nil)
 		return statusCall{route: "rerun_child", issue: statusChild, status: "todo", caller: "architect claim " + string(architect.token),
@@ -82,7 +82,7 @@ func childOfStatusRoot(key, status string, seq int64) dispatch.Issue {
 	return dispatch.Issue{Key: key, ResolvedRepo: "acme/widgets", Title: key, Status: status, Parent: &root, Rank: "C", LastSeq: seq}
 }
 
-// Each status write that set_status, release_children or rerun_child makes in Dispatch leaves one
+// Each status write that set_status, set_child_todo or rerun_child makes in Dispatch leaves one
 // line in the daemon's log, naming the route, the issue, the status written, the sequence it was
 // fenced on and the caller: the controller session that minted a controller grant, `operator` for
 // one the operator's bearer minted, and the claim an architect's grant was minted for. The caller
@@ -105,7 +105,7 @@ func TestStatusWritesLogTheirCaller(t *testing.T) {
 	}
 }
 
-// A status write of set_status, release_children or rerun_child that Dispatch refuses, or that
+// A status write of set_status, set_child_todo or rerun_child that Dispatch refuses, or that
 // fails before Dispatch answers, leaves one line naming the route, the issue, the status, the
 // sequence, the caller, the code and the error, and the route's answer carries the cause beside its
 // code: `Dispatch status write of <KEY> to <status> failed: <the error>` for a write that got no

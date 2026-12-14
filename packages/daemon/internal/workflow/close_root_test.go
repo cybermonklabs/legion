@@ -126,8 +126,8 @@ func TestAnArchitectClosesItsRootThatWaitsOnAPerson(t *testing.T) {
 }
 
 // close_root ends a tree only while its root has started no phase, and only a root: past that the
-// tree ends through its workflow or a human, and a child leaves by the status its owning architect
-// writes on it in Dispatch.
+// tree ends through its workflow or a human, and a child closes from its merge and its checks, or
+// by the controller or a person (record.EndChildRule).
 func TestCloseRootIsRefusedOnceATreeHasStartedOrForAChild(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

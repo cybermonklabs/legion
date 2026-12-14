@@ -131,9 +131,9 @@ func PersonHandoverStatusWrite(status, observed string) StatusWrite {
 // ReassertStatusWrite is the daemon's own status set back over a status that the daemon does not
 // take, which the row observes (ReassertStatusRow), at observedSeq, the Dispatch sequence of the
 // write that put that status on the issue. The workflow queues one in these cases. A session with
-// a claim in the issue's tree writes a status, other than the owning architect's move of a child
-// out of the workflow (workflow's sessionStatusWrite). A session with no claim in the tree writes
-// a status on a root that runs or that waits on a person (sessionStatusWrite too). The daemon's own
+// a claim in the issue's tree writes a status, the owning architect's on a child included
+// (workflow's sessionStatusWrite). A session with no claim in the tree writes a status on a root
+// that runs or that waits on a person (sessionStatusWrite too). The daemon's own
 // hand-over todo on a child of a closed tree arrives stale, for example after the root of that tree
 // came back (workflow's rejectStaleHandover). The sign_off and close_root routes queue one before
 // each Dispatch write of their act, observed at the sequence that request is fenced on: the undo

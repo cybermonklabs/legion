@@ -826,8 +826,6 @@
     "LegionSignOffRequest": "schema:strict",
     "LegionStallStoppedRequest": "schema:strict",
     "LegionState": "type",
-    "LegionStateResponse": "schema:tolerant",
-    "LegionWaveReleaseRequest": "schema:strict",
-    "LegionWaveReleaseResponse": "schema:tolerant"
+    "LegionStateResponse": "schema:tolerant"
   }
 }

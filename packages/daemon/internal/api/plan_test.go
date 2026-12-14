@@ -1001,16 +1001,16 @@ func TestRegisterPlanAnswersTheWorkflowsRefusals(t *testing.T) {
 }
 
 // An owner gives the plan before the work starts: a root after its own start and before
-// its gate opens, and a child before release_children records it, which the daemon has no record
+// its gate opens, and a child before set_child_todo records it, which the daemon has no record
 // of yet. The route takes a plan for such a child when Dispatch's parent chain reaches the
 // architect's tree and the child has not entered the workflow, and records it at generation 0;
 // it answers an issue whose chain does not reach the tree, a key Dispatch does not have, one in
-// the workflow already, and a recorded issue of another tree, as release_children answers them.
+// the workflow already, and a recorded issue of another tree, as set_child_todo answers them.
 //
 // This is the route's half: what the engine does with the fact — the
-// root's gate opens and its first step is implementing, the released child's first phase is
-// implementing, and the same child released with no plan given starts planning — is the engine's
-// half, which reads these facts by these names (intake.PlanGiven).
+// root's gate opens and its first step is implementing, the child's first phase once it is set
+// todo is implementing, and the same child set todo with no plan given starts planning — is the
+// engine's half, which reads these facts by these names (intake.PlanGiven).
 func TestAPlanGivenBeforeTheWorkStartsIsTheFirstStep(t *testing.T) {
 	h, facts, statuses := planHarness(t)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)

@@ -86,7 +86,7 @@ const (
 	AnswerFreshSession       AnswerID = "fresh-session"
 	AnswerCompact            AnswerID = "compact"
 	AnswerTurnOutcome        AnswerID = "turn-outcome"
-	AnswerWaveRelease        AnswerID = "wave-release"
+	AnswerChildTodo          AnswerID = "child-todo"
 	AnswerRefusal            AnswerID = "refusal"
 	AnswerProjectPause       AnswerID = "project-pause"
 	AnswerProjectResume      AnswerID = "project-resume"
@@ -153,13 +153,18 @@ var frozenTypedSettings = []TypedSetting{
 	{Key: "review_round_cap", Since: stateMachineContract},
 }
 
-// Answers is one row per answer a plugin parses: the rows of the numbered entries
+// Answers is one row per answer a plugin parses from this daemon: the rows of the numbered entries
 // (frozenAnswers) and then each entry's, in number order, with the routes an entry adds to an
-// older answer and the state's row typing typedSettings (contracts.go). The operator's claim
-// answers, the operator's pause and resume answers (`legion project pause|resume`), the
-// operator's replay and discard of the intake's give-ups (`legion intake replay|discard`) and the
-// controller's secret and credential answers are no rows: no plugin parses them.
-func Answers() []Answer { return registry().answers }
+// older answer and the state's row typing typedSettings (contracts.go), less each answer an entry
+// retired (contractEntry.retiredAnswers), which no route writes. The operator's claim answers, the
+// operator's pause and resume answers (`legion project pause|resume`), the operator's replay and
+// discard of the intake's give-ups (`legion intake replay|discard`) and the controller's secret and
+// credential answers are no rows: no plugin parses them.
+func Answers() []Answer { return registry().live }
+
+// answerRows is Answers with the rows of each retired answer kept: the rows answers.json and the
+// entry fixtures' answerRows compose, which only ever gain.
+func answerRows() []Answer { return registry().answers }
 
 // frozenAnswers is the rows of Answers that the numbered entries wrote. Its state's row types the
 // numbered entries' settings alone (frozenTypedSettings), which the registry's copy replaces with
@@ -219,9 +224,10 @@ var frozenAnswers = []Answer{
 	// (`claim.TurnOutcomeResponse`). The route arrives with the answer, so no contract below 86
 	// records either.
 	{ID: AnswerTurnOutcome, Routes: []string{"POST /legion/v1/claims/turn-outcome"}, Since: stateMachineContract},
-	// Older than the floor: the wave release's answer, which version.go's 38 gave its `started`
-	// and `held` and which 46 is the floor for here.
-	{ID: AnswerWaveRelease, Routes: []string{"POST /legion/v1/waves/release"}, Since: ServingFloor},
+	// Older than the floor: release_children's answer, which version.go's 38 gave its `started`
+	// and `held` and which 46 is the floor for here. The child-todo-replaces-release entry retired
+	// it with its route.
+	{ID: "wave-release", Routes: []string{"POST /legion/v1/waves/release"}, Since: ServingFloor},
 	// Older than the floor: one sentence under `error`, which every route refuses with and which
 	// a client parses on every answer that is not a success. It has no route of its own.
 	{ID: AnswerRefusal, Routes: []string{}, Since: ServingFloor},

@@ -569,8 +569,8 @@ func TestAHeldParentStartsTheMergerAndTheRetroTogether(t *testing.T) {
 		}
 		want := []record.Notice{{Kind: "retro-held", Role: claim.RoleImplementer, Phase: phase.Retro, Reason: "LEGION-208 passed its last step, and Legion holds it before its merge and its retro " +
 			"while these issues beneath it are still in the workflow: LEGION-209. " +
-			"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it. " + retroHeldStarts + " " +
-			record.StatusNotTakenYet + " " + record.EndChildRule}}
+			"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done. " + retroHeldStarts + " " +
+			record.EndChildRule}}
 		if got := noticesOf(t, pool, root.Key, "retro-held"); !reflect.DeepEqual(got, want) {
 			t.Fatalf("the retro-held notices = %+v, want %+v", got, want)
 		}
@@ -705,15 +705,12 @@ func TestACloseAfterAMergersReturnOwesNoSecondRetroAndACloseFromMergingKeepsItsO
 		seed  func(t *testing.T, r *retroRig)
 		close func(t *testing.T, r *retroRig)
 	}{
-		{name: "a child in implementing, its owning architect's done", key: "LEGION-209", run: 3,
+		{name: "a child in implementing, a person's done", key: "LEGION-209", run: 3,
 			seed: func(t *testing.T, r *retroRig) {
 				r.root(t, phase.Implementing)
 				r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
 			},
-			close: func(t *testing.T, r *retroRig) {
-				r.seedOwner(t)
-				r.owner(t, "LEGION-209", "done")
-			}},
+			close: func(t *testing.T, r *retroRig) { r.person(t, "LEGION-209", "done") }},
 		{name: "a root in implementing, a person's done", key: "LEGION-208", run: 1,
 			seed:  func(t *testing.T, r *retroRig) { r.root(t, phase.Admitted) },
 			close: func(t *testing.T, r *retroRig) { r.person(t, "LEGION-208", "done") }},

@@ -1622,13 +1622,15 @@ func (r *retroLive) echo(key string) {
 	r.publishIssue(map[string]string{"kind": "session", "id": dispatch.DaemonSession(key)}, key, issue.status, issue.parent, r.links.of(key), issue.handed)
 }
 
-// releaseBy is by's release_children of keys, as POST /legion/v1/waves/release with a grant by's
-// session buys now, and the daemon's write of todo to each child echoed back as Dispatch delivers it.
+// releaseBy is by's set_child_todo of each of keys, one call per child, as POST
+// /legion/v1/children/todo with a grant by's session buys now, and the daemon's write of todo to
+// each child echoed back as Dispatch delivers it.
 func (r *retroLive) releaseBy(by *retroAgent, keys ...string) {
 	r.t.Helper()
-	status, body := by.post("/legion/v1/waves/release", api.WaveReleaseRequest{GrantID: by.grant(), Issues: keys})
-	if status != http.StatusOK {
-		r.fail("release_children of %v by %s's architect = %d %s, want 200", keys, by.issue, status, strings.TrimSpace(body))
+	for _, key := range keys {
+		if status, body := by.post("/legion/v1/children/todo", api.ChildRequest{GrantID: by.grant(), Issue: key}); status != http.StatusOK {
+			r.fail("set_child_todo of %s by %s's architect = %d %s, want 200", key, by.issue, status, strings.TrimSpace(body))
+		}
 	}
 	for _, key := range keys {
 		if !r.board.wrote(key, "todo") {

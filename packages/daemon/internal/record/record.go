@@ -3597,16 +3597,6 @@ func HandOverHolds(issue, root *Issue, handover *Handover, write StatusWrite) bo
 		handover.Tree == write.HandOverTree && handover.Generation == write.HandOverLinger && root.LingersAt(handover.Generation)
 }
 
-// ReleaseRetry is the bounded wait for a released todo child whose parent event has not reached the
-// daemon yet. A changed Dispatch sequence begins a fresh bounded attempt.
-type ReleaseRetry struct {
-	Issue     string
-	Sequence  int64
-	Attempts  int
-	NextAt    time.Time
-	Exhausted bool
-}
-
 // HandedOverRoot is a root a hand-over created: the generation at which the child became a root of
 // its own, carrying its phase, phase rows and pull request, and whether its old root's gate came
 // with them.
@@ -5226,9 +5216,6 @@ type Store interface {
 	// SweepStatusWrites deletes each identity of project's issues whose outbox row is gone and
 	// whose read sequence is below its issue's record's, and answers how many it deleted.
 	SweepStatusWrites(ctx context.Context, tx pgx.Tx, project string) (int64, error)
-	ReleaseRetry(ctx context.Context, tx pgx.Tx, issue string) (*ReleaseRetry, error)
-	PutReleaseRetry(ctx context.Context, tx pgx.Tx, retry ReleaseRetry) error
-	DeleteReleaseRetry(ctx context.Context, tx pgx.Tx, issue string) error
 	// HandedOverRoot is issue's record as a root a hand-over created, nil for none;
 	// PutHandedOverRoot records it.
 	HandedOverRoot(ctx context.Context, tx pgx.Tx, issue string) (*HandedOverRoot, error)

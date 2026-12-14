@@ -572,11 +572,11 @@ func (p *deliveryRankProof) ownPlace(setting string) {
 	r.before(other.Key, child.Key)
 	session, secret := r.launch(parent.Key, claim.RoleArchitect)
 	grant := sessionGrants(r.t, r.d, session, secret, parent.Key)
-	code, body := r.d.request(http.MethodPost, "/legion/v1/waves/release", api.WaveReleaseRequest{GrantID: grant(), Issues: []string{child.Key}}, false)
+	code, body := childrenTodo(r.d, grant(), child.Key)
 	if code != http.StatusOK {
-		r.t.Fatalf("release %s: %d %s", child.Key, code, body)
+		r.t.Fatalf("set_child_todo of %s: %d %s", child.Key, code, body)
 	}
-	p.note("architect of %s released %s: HTTP %d", parent.Key, child.Key, code)
+	p.note("architect of %s set %s todo: HTTP %d", parent.Key, child.Key, code)
 	r.todo(other)
 	r.wait("both starts waiting", func(s api.State) bool {
 		return slices.Contains(s.Admission.Waiting, child.Key) && slices.Contains(s.Admission.Waiting, other.Key)

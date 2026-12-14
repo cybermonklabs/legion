@@ -558,7 +558,7 @@ test("posts every Stage 3 workflow request through its matching route", async ()
     readonly intakeReplay: (body: object) => Promise<unknown>;
     readonly intakeDiscard: (body: object) => Promise<unknown>;
     readonly gateRegister: (body: object) => Promise<unknown>;
-    readonly waveRelease: (body: object) => Promise<unknown>;
+    readonly childTodo: (body: object) => Promise<unknown>;
     readonly phaseBackward: (body: object) => Promise<unknown>;
     readonly phaseRetry: (body: object) => Promise<unknown>;
     readonly signOff: (body: object) => Promise<unknown>;
@@ -735,10 +735,10 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       "gate-register.json",
     ],
     [
-      "waveRelease",
-      "/legion/v1/waves/release",
-      { grantId: "grant-208", issues: ["LEGION-209"] },
-      "wave-release.json",
+      "childTodo",
+      "/legion/v1/children/todo",
+      { grantId: "grant-208", issue: "LEGION-209" },
+      "child-todo.json",
     ],
     [
       "phaseBackward",

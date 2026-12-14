@@ -107,10 +107,9 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 				t.Fatalf("the plan of %s at generation 2 = %+v, want its owner's plan of generation 1 from its start, task a running at step 1", root, again)
 			}
 
-			status, body := r.d.request(http.MethodPost, "/legion/v1/waves/release",
-				api.WaveReleaseRequest{GrantID: r.worker(claim.RoleArchitect).grant(), Issues: []string{child}}, false)
+			status, body := childrenTodo(r.d, r.worker(claim.RoleArchitect).grant(), child)
 			if status != http.StatusOK {
-				t.Fatalf("release_children of %s = %d %s, want 200", child, status, body)
+				t.Fatalf("set_child_todo of %s = %d %s, want 200", child, status, body)
 			}
 			r.waitPhaseOf(child, tc.first)
 			r.awaitLaunch(r.tokenOf(child, tc.starts))

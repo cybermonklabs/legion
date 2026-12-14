@@ -84,38 +84,32 @@ func TestSetStatusOnAnotherProjectsIssueIsRefusedBeforeAnyDispatchWrite(t *testi
 	}
 }
 
-// An architect's release_children that names a child of another Dispatch project is refused 403
-// ISSUE_OF_ANOTHER_PROJECT for the whole wave, naming that project and the daemon's, before the
-// release reads any child: no child of the wave is read, adopted, recorded or written, wherever the
-// foreign child stands in the wave and whether Dispatch shows it backlog or already todo, which a
-// release records in the tree (enterTodoChild).
-func TestReleaseChildrenRefusesAChildOfAnotherProjectBeforeAnyWrite(t *testing.T) {
-	const own, foreign = "LEGION-301", foreignProject + "-31"
+// An architect's set_child_todo of a child of another Dispatch project is refused 403
+// ISSUE_OF_ANOTHER_PROJECT, naming that project and the daemon's, before the call reads the child:
+// nothing is read, adopted, recorded or written, whether Dispatch shows the child backlog or
+// already todo, which the call would otherwise record in the tree (observeTodoChild).
+func TestSetChildTodoRefusesAChildOfAnotherProjectBeforeAnyWrite(t *testing.T) {
+	const foreign = foreignProject + "-31"
 	for _, foreignStatus := range []string{"backlog", "todo"} {
-		for _, wave := range [][]string{{own, foreign}, {foreign, own}} {
-			t.Run(foreignStatus+" "+strings.Join(wave, ","), func(t *testing.T) {
-				h, _, statuses := statusHarness(t)
-				statuses.issues[own] = childOfStatusRoot(own, "backlog", 6)
-				statuses.issues[foreign] = childOfStatusRoot(foreign, foreignStatus, 9)
-				architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-				grant := architect.grant(t)
-				statuses.reads = nil
+		t.Run(foreignStatus, func(t *testing.T) {
+			h, _, statuses := statusHarness(t)
+			statuses.issues[foreign] = childOfStatusRoot(foreign, foreignStatus, 9)
+			architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
+			grant := architect.grant(t)
+			statuses.reads = nil
 
-				recorder := h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": grant, "issues": wave}, nil)
-				wantBothProjects(t, refused(t, recorder, http.StatusForbidden, "ISSUE_OF_ANOTHER_PROJECT"))
-				if len(statuses.reads) != 0 {
-					t.Errorf("the refused release read %v from Dispatch, want no read of either child", statuses.reads)
-				}
-				if len(statuses.writes) != 0 {
-					t.Errorf("Dispatch took the writes %#v, want none", statuses.writes)
-				}
-				for _, key := range wave {
-					if got := recordedChild(t, h, key); got != nil {
-						t.Errorf("the record of %s = %#v, want none", key, got)
-					}
-				}
-			})
-		}
+			recorder := h.request(http.MethodPost, "/legion/v1/children/todo", map[string]any{"grantId": grant, "issue": foreign}, nil)
+			wantBothProjects(t, refused(t, recorder, http.StatusForbidden, "ISSUE_OF_ANOTHER_PROJECT"))
+			if len(statuses.reads) != 0 {
+				t.Errorf("the refused call read %v from Dispatch, want no read", statuses.reads)
+			}
+			if len(statuses.writes) != 0 {
+				t.Errorf("Dispatch took the writes %#v, want none", statuses.writes)
+			}
+			if got := recordedChild(t, h, foreign); got != nil {
+				t.Errorf("the record of %s = %#v, want none", foreign, got)
+			}
+		})
 	}
 }
 

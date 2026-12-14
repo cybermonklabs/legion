@@ -3,6 +3,7 @@ import {
   type LegionActivityRequest,
   LegionAgentActionResponse,
   LegionChildRequest,
+  LegionChildTodoResponse,
   LegionClaimRequest,
   LegionCompactResponse,
   LegionControllerGrantRequest,
@@ -68,8 +69,6 @@ import {
   LegionWaitNewsResponse,
   LegionWaitRequest,
   LegionWaitResponse,
-  LegionWaveReleaseRequest,
-  LegionWaveReleaseResponse,
 } from "@legion/contracts/legion-api";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { messageFor } from "@legion/envoy-client/errors";
@@ -362,9 +361,9 @@ export interface LegionDaemonClient {
   readonly intakeDiscard: (
     input: z.input<typeof LegionIntakeDiscardRequest>
   ) => Promise<z.output<typeof LegionIntakeDiscardResponse>>;
-  readonly waveRelease: (
-    input: z.input<typeof LegionWaveReleaseRequest>
-  ) => Promise<z.output<typeof LegionWaveReleaseResponse>>;
+  readonly childTodo: (
+    input: z.input<typeof LegionChildRequest>
+  ) => Promise<z.output<typeof LegionChildTodoResponse>>;
   readonly phaseBackward: (
     input: z.input<typeof LegionPhaseBackwardRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
@@ -1159,8 +1158,8 @@ export function createLegionDaemonClient(
       ),
     gateRegister: (input) =>
       post("/legion/v1/gates/register", LegionGateRegisterRequest, LegionEmptyResponse, input),
-    waveRelease: (input) =>
-      post("/legion/v1/waves/release", LegionWaveReleaseRequest, LegionWaveReleaseResponse, input),
+    childTodo: (input) =>
+      post("/legion/v1/children/todo", LegionChildRequest, LegionChildTodoResponse, input),
     phaseBackward: (input) =>
       post("/legion/v1/phase/backward", LegionPhaseBackwardRequest, LegionEmptyResponse, input),
     phaseRetry: (input) =>

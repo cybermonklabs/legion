@@ -15,7 +15,7 @@ import (
 )
 
 // issueOfOwnProject is the project step of every route that writes an issue's status for its
-// caller (set_status, release_children, rerun_child). Each route takes it before it reads or writes
+// caller (set_status, set_child_todo, rerun_child). Each route takes it before it reads or writes
 // anything of the issue, and the step makes no Dispatch call of its own. A key that is no issue key
 // is refused 400 INVALID_ISSUE. An issue of another Dispatch project than the daemon's is refused
 // 403 ISSUE_OF_ANOTHER_PROJECT, and the refusal names the issue, its project and the daemon's
@@ -51,7 +51,7 @@ const (
 // (setDispatchStatus): its name, which the write's log line names, and its answer to Dispatch's
 // ISSUE_CHANGED, which says what its caller does next.
 type statusWriteRoute struct {
-	// name is the route's operation: set_status, release_children or rerun_child.
+	// name is the route's operation: set_status, set_child_todo or rerun_child.
 	name string
 	// changed is the text of the route's 409 ISSUE_CHANGED for the write at reading, which
 	// Dispatch refused because the reading's sequence is not the issue's last_seq.
@@ -96,7 +96,7 @@ func callerOf(grant credential.Grant) statusWriteCaller {
 }
 
 // setDispatchStatus is the one status write of the routes that write an issue's status in Dispatch
-// for a caller (set_status, release_children, rerun_child). It writes as the daemon, fenced on
+// for a caller (set_status, set_child_todo, rerun_child). It writes as the daemon, fenced on
 // reading, the issue as the caller decided the status on it (dispatch.Client.SetStatusAt), so a
 // change Dispatch recorded after that reading, a person's move among them, is refused rather than
 // written over. It returns the issue as Dispatch answered the write, which applyOwnStatusWrite
@@ -205,7 +205,7 @@ type ownWriteFailure struct {
 }
 
 // recordOwnStatusWrite is applyOwnStatusWrite's work, answering nothing, for a route that does not
-// fail its call when the record does not take a write that landed: release_children, whose write's
+// fail its call when the record does not take a write that landed: set_child_todo, whose write's
 // event records the child when the consumer delivers it. It reports why the record did not take the
 // write, or nil when it did or when there was nothing to apply. The write's event says who asked
 // (intake.OwnStatusWrite): requester, and person where a person asked through the operator's grant.

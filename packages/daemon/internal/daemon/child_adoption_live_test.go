@@ -298,11 +298,11 @@ func (r *childAdoptionLive) grant() string {
 	return granted.GrantID
 }
 
-// release is T's architect's release_children of keys, as POST /legion/v1/waves/release: the
-// status and, for any answer but 200, the failure it names.
+// release is T's architect's set_child_todo of each of keys, one call per child, as POST
+// /legion/v1/children/todo: the status and, for any answer but 200, the failure it names.
 func (r *childAdoptionLive) release(keys ...string) (int, api.Failure) {
 	r.t.Helper()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/waves/release", api.WaveReleaseRequest{GrantID: r.grant(), Issues: keys}, false)
+	status, body := childrenTodo(r.d, r.grant(), keys...)
 	var failure api.Failure
 	if status != http.StatusOK {
 		if err := json.Unmarshal(body, &failure); err != nil {

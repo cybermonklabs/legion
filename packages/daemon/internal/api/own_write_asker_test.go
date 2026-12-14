@@ -96,23 +96,23 @@ func TestTheRoutesOwnWriteSaysWhoAsked(t *testing.T) {
 		t.Parallel()
 		h, handlers, statuses, writes := harnessWith(t)
 		architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-		ownersBacklog(t, h, handlers, statuses, architect, statusChild)
+		personsBacklog(t, h, handlers, statuses, statusChild)
 		if recorder := h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": statusChild}, nil); recorder.Code != http.StatusOK {
 			t.Fatalf("rerun = %d %s, want 200", recorder.Code, recorder.Body)
 		}
 		asked(t, writes.of(t, statusChild), claim.RoleArchitect, "")
 	})
 
-	t.Run("release_children is an architect's", func(t *testing.T) {
+	t.Run("set_child_todo is an architect's", func(t *testing.T) {
 		t.Parallel()
 		h, _, statuses, writes := harnessWith(t)
-		const released = "LEGION-210"
+		const child = "LEGION-210"
 		root := statusRoot
-		statuses.issues[released] = dispatch.Issue{Key: released, ResolvedRepo: "acme/widgets", Title: "a released child", Status: "backlog", Parent: &root, Rank: "C", LastSeq: 2}
+		statuses.issues[child] = dispatch.Issue{Key: child, ResolvedRepo: "acme/widgets", Title: "a child set todo", Status: "backlog", Parent: &root, Rank: "C", LastSeq: 2}
 		architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-		if recorder := h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": architect.grant(t), "issues": []string{released}}, nil); recorder.Code != http.StatusOK {
-			t.Fatalf("wave release = %d %s, want 200", recorder.Code, recorder.Body)
+		if recorder := h.request(http.MethodPost, "/legion/v1/children/todo", map[string]any{"grantId": architect.grant(t), "issue": child}, nil); recorder.Code != http.StatusOK {
+			t.Fatalf("set_child_todo = %d %s, want 200", recorder.Code, recorder.Body)
 		}
-		asked(t, writes.of(t, released), claim.RoleArchitect, "")
+		asked(t, writes.of(t, child), claim.RoleArchitect, "")
 	})
 }
