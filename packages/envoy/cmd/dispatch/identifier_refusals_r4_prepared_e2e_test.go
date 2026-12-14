@@ -717,6 +717,22 @@ func (s *r4PreparedStack) restart(t *testing.T, env map[string]string) {
 // canonical host, and answers what came back.
 func (s *r4PreparedStack) call(t *testing.T, kind identifierCredentialKind, method, path, body string, extra http.Header) httpAnswer {
 	t.Helper()
+	return doHTTPRequest(t, s.DirectHTTP, method, s.Process.url(path), idRefCanonicalHost, s.callHeader(t, kind, method, path, extra), body)
+}
+
+// callWitnessed is call with the witness of each mapped clock value its answer can carry, which
+// records the exchange the answer's framing is read from (identifierWitnessedExchange).
+func (s *r4PreparedStack) callWitnessed(t *testing.T, kind identifierCredentialKind, method, path, body string, extra http.Header) (httpAnswer, map[string]identifierClockValue) {
+	t.Helper()
+	header := s.callHeader(t, kind, method, path, extra)
+	bracket := s.beginClockBracket(t, method, path)
+	answer, transferEncoding := doHTTPRequestWithTE(t, s.DirectHTTP, method, s.Process.url(path), idRefCanonicalHost, header, body)
+	bracket.exchanged(header, transferEncoding)
+	return answer, bracket.end(t)
+}
+
+func (s *r4PreparedStack) callHeader(t *testing.T, kind identifierCredentialKind, method, path string, extra http.Header) http.Header {
+	t.Helper()
 	header := s.credentialHeaders(t, kind, method, path)
 	for key, values := range extra {
 		header[key] = values
@@ -724,7 +740,7 @@ func (s *r4PreparedStack) call(t *testing.T, kind identifierCredentialKind, meth
 	if header.Get("User-Agent") == "" {
 		header.Set("User-Agent", s.harness.nextUserAgent("r4p-"+s.Role))
 	}
-	return doHTTPRequest(t, s.DirectHTTP, method, s.Process.url(path), idRefCanonicalHost, header, body)
+	return header
 }
 
 // r4PreparedPoll reads until ready answers true or the bound ends, and fails the test naming what

@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -197,12 +198,12 @@ func identifierRetainAlignment(t *testing.T, record *identifierProcessAlignment)
 // that generates the mapped clock values its answer can carry: its own clock for a Dispatch
 // process sample, the database's clock_timestamp() for a database sample.
 type identifierClockBracket struct {
-	stack   *identifierRoleStack
-	what    string
-	mapped  map[string]identifierMappedClock
-	clock   identifierClock
-	before  identifierClockReading
-	request *identifierWitnessedRequest
+	stack    *identifierRoleStack
+	what     string
+	mapped   map[string]identifierMappedClock
+	clock    identifierClock
+	before   identifierClockReading
+	exchange *identifierWitnessedExchange
 }
 
 func (s *identifierRoleStack) beginClockBracket(t *testing.T, method, target string) *identifierClockBracket {
@@ -227,13 +228,14 @@ func (s *identifierRoleStack) beginClockBracket(t *testing.T, method, target str
 	return bracket
 }
 
-// sends records the headers the bracketed request is written with, from which the server reads
-// how to encode the answer that carries the bracketed values.
-func (b *identifierClockBracket) sends(header http.Header) {
+// exchanged records, once the answer is read, the headers the bracketed request was written with,
+// from which the server reads how to encode its answer, and the transfer coding the client reports
+// for that answer.
+func (b *identifierClockBracket) exchanged(header http.Header, transferEncoding []string) {
 	values, _ := headerValuesCanonical(header, "Accept-Encoding")
-	b.request = &identifierWitnessedRequest{}
+	b.exchange = &identifierWitnessedExchange{TransferEncoding: slices.Clone(transferEncoding)}
 	if len(values) > 0 {
-		b.request.AcceptEncoding = values[0]
+		b.exchange.AcceptEncoding = values[0]
 	}
 }
 
@@ -255,7 +257,7 @@ func (b *identifierClockBracket) end(t *testing.T) map[string]identifierClockVal
 		witness.Provenance = "harness time.Now bracket of " + b.what
 	}
 	witness.DispatchPID = b.stack.Process.Cmd.Process.Pid
-	witness.Request = b.request
+	witness.Exchange = b.exchange
 	witness.Alignment = b.stack.ClockAlignment
 	return identifierWitnessedClocks(b.mapped, witness)
 }
