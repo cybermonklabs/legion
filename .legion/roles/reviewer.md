@@ -7,7 +7,7 @@
 
 - **CI lanes.**
   `.github/ci/pull-request-held-back.json` lists the held-back jobs, and `.github/workflows/ci.yaml` also keeps `worker-image` and `private-names` off pull requests; no label changes that.
-  A `before_merge` `ci_check` names none of these jobs.
+  A `before_merge` `ci_check` names none of the jobs or legs it lists, nor `worker-image` or `private-names`.
   A change that puts a slow suite on the pull request is a smaller finding.
   So is a job that runs the same tests twice on one tree.
 

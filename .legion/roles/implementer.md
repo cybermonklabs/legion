@@ -40,7 +40,7 @@
 
 - **CI lanes.**
   `.github/ci/pull-request-held-back.json` lists the held-back jobs, and `.github/workflows/ci.yaml` also keeps `worker-image` and `private-names` off pull requests; no label changes that.
-  A `before_merge` `ci_check` names none of these jobs.
+  A `before_merge` `ci_check` names none of the jobs or legs it lists, nor `worker-image` or `private-names`.
   Check a held-back job's targets with its own commands, as `CONTRIBUTING.md` says, and start no whole `ci.yaml` run by hand.
 
 - **No test of a prompt's words.**

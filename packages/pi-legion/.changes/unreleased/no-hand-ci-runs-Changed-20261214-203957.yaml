@@ -1,8 +1,7 @@
 kind: Changed
 body: |-
   `legion-retro` reads a `ci_check` that names a job the pull request's run holds back as wrong
-  words for the architect, with no label exemption, and `legion-pr-state` lets the run that
-  marking a draft ready starts decide, so a draft's failed `ci-ok` holds nothing once it is ready.
+  words for the architect, with no label exemption.
 time: 2026-12-14T20:39:57Z
 custom:
     Issue: no-hand-ci-runs

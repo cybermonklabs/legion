@@ -21,7 +21,7 @@
 
 - **A check that CI proves** names the CI job of the pull request's run that runs it.
   `.github/ci/pull-request-held-back.json` lists the held-back jobs, and `.github/workflows/ci.yaml` also keeps `worker-image` and `private-names` off pull requests; no label changes that.
-  Name none of these jobs in a `before_merge` `ci_check`: for a held-back job, the check's `run` is that job's own commands for what the change reaches, as `CONTRIBUTING.md` says.
+  A `before_merge` `ci_check` names none of the jobs or legs it lists, nor `worker-image` or `private-names`: for a held-back job, the check's `run` is that job's own commands for what the change reaches, as `CONTRIBUTING.md` says.
 
 - **A live proof of a launch, a pod or the daemon's run** is a script of `scripts/e2e/`.
   Some of these scripts run only on a hosted runner.
