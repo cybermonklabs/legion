@@ -91,6 +91,5 @@ A target whose `env_inherit` names a service key takes the client's value over t
 Service connection addresses remain ordinary connection settings, never proof that a job-owned service belongs to a target.
 
 The Go macros and shell `harness_test` and `step_test` macros accept the per-target `cacheable` opt-out of automatic `external` tagging.
-No target currently uses that opt-out.
-A later opt-out requires both target-owned service lifecycle from declared inputs and a matching scheduled comparison for the target's current configuration.
+An opt-out requires target-owned services and declared inputs.
 An explicit `external` tag supplied on that target still wins; a part's opt-out is its own and is not inherited from the base target.

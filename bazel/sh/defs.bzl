@@ -35,7 +35,6 @@ def test_tags(tags, cacheable = False):
 
     cacheable is an eligibility opt-out, not an assertion that keyed job services
     belong to the target. It never removes an explicitly supplied external tag.
-    No current target opts out.
     """
     tags = list(tags or [])
     if not cacheable and ("no-sandbox" in tags or "requires-network" in tags) and "external" not in tags:

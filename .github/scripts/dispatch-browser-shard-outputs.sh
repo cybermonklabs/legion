@@ -6,9 +6,8 @@
 #
 #   dispatch-browser-shard-outputs.sh <shard> <full|pull-request|references> <bep.json>
 #
-# The workflow passes --nozip_undeclared_test_outputs. Every shard target is external, so Bazel
-# runs it on the runner and its outputs are local; a result served from the cache would bring its
-# outputs through setup-bazel's --remote_download_regex=.*testlogs/.* (remote-cache.sh).
+# The workflow passes --nozip_undeclared_test_outputs. A cached result brings its outputs through
+# setup-bazel's --remote_download_regex=.*testlogs/.* (remote-cache.sh).
 # This consumer copies only this target's reports, record and traces. Missing required output
 # fails by target and leg, while any available diagnostics remain available for upload.
 set -euo pipefail

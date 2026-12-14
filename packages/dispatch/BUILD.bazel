@@ -287,9 +287,8 @@ filegroup(
 # (_BUILT). with_tools_test activates the declared Bun, its exact checkout install and PostgreSQL
 # clients. The workflow keys the browser image, its server and tools, the contracts it builds and
 # the effective settings through the shared runtime-input contract.
-# Reports and diagnostics are cached test outputs. Every target here stays `external` until the
-# daily uncached run on main exists; whether one may then be served from the cache is decided in a
-# later change, once that run has compared it.
+# Full-lane shards own their stores and key the job-supplied browser runtime, so Bazel may reuse
+# their results and the reports in their test outputs.
 filegroup(
     name = "e2e_data",
     testonly = True,
@@ -399,11 +398,11 @@ sh_binary(
             str(_SHARDS),
         ]],
         data = _FULL_BUILT_DATA if lane == "full" else _BUILT_DATA,
+        cacheable = lane == "full",
         tags = [
             "browser",
             "cpu:4",
             "daily-compare",
-            "external",
             "no-sandbox",
         ],
         test = ":e2e_shard_command",
