@@ -682,14 +682,12 @@ func heldOpenResume(t *testing.T, st *Store, role claim.Role) (int64, bool) {
 	return pause, open
 }
 
-// Decision 14 of dispatch://INFRA-3759: the stuck warning's read and the stranded read measure a
-// resume from its stuck clock (clock_at), never from the wake's own moment, and pass over every
-// resume of a project paused now. Decision 15: the stranded read keeps a resume a pause held,
-// which pairs with no release, until a release that suspended a role is recorded after it.
-// dispatch://INFRA-5682 R1: both reads pass over a resume whose clock a wait in the wake pacing's
-// queue stopped, however long ago its wake was, until the end of that wait or the next daemon's
-// boot starts the clock.
-func TestTheStuckAndStrandedReadsMeasureTheStuckClockAndPassOverAPausedProject(t *testing.T) {
+// Decision 14 of dispatch://INFRA-3759: the stuck warning's read measures a resume from its stuck
+// clock (clock_at), never from the wake's own moment, and passes over every resume of a project
+// paused now. dispatch://INFRA-5682 R1: the read passes over a resume whose clock a wait in the
+// wake pacing's queue stopped, however long ago its wake was, until the end of that wait or the
+// next daemon's boot starts the clock.
+func TestTheStuckReadMeasuresTheStuckClockAndPassesOverAPausedProject(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -700,17 +698,13 @@ func TestTheStuckAndStrandedReadsMeasureTheStuckClockAndPassOverAPausedProject(t
 		t.Fatalf("take the architect's wake = %t, %v", taken, err)
 	}
 	clock := woke.Add(30 * time.Minute)
-	reads := func(before time.Time) (stuck, unfinished []PodResume) {
+	read := func(before time.Time) []PodResume {
 		t.Helper()
 		stuck, err := st.StuckPodResumes(ctx, "legion", before)
 		if err != nil {
 			t.Fatalf("the stuck read: %v", err)
 		}
-		unfinished, err = unfinishedResumes(ctx, st, "legion", before)
-		if err != nil {
-			t.Fatalf("the stranded read: %v", err)
-		}
-		return stuck, unfinished
+		return stuck
 	}
 
 	queue := func() {
@@ -718,8 +712,8 @@ func TestTheStuckAndStrandedReadsMeasureTheStuckClockAndPassOverAPausedProject(t
 		if err := st.SetResumeQueued(ctx, "legion", rootIssue, rootToken(claim.RoleArchitect)); err != nil {
 			t.Fatalf("stop the architect's stuck clock for its wait in the queue: %v", err)
 		}
-		if stuck, unfinished := reads(woke.Add(24 * time.Hour)); len(stuck) != 0 || len(unfinished) != 0 {
-			t.Fatalf("while the wake is queued the reads = %+v and %+v, want neither, a day after the wake", stuck, unfinished)
+		if stuck := read(woke.Add(24 * time.Hour)); len(stuck) != 0 {
+			t.Fatalf("while the wake is queued the read = %+v, want nothing, a day after the wake", stuck)
 		}
 	}
 	queue()
@@ -727,8 +721,8 @@ func TestTheStuckAndStrandedReadsMeasureTheStuckClockAndPassOverAPausedProject(t
 	if started, err := st.StartQueuedResumeClocks(ctx, "legion", boot); err != nil || started != 1 {
 		t.Fatalf("the boot started %d stopped clocks, %v; want the architect's", started, err)
 	}
-	if stuck, unfinished := reads(boot); len(stuck) != 1 || len(unfinished) != 1 || !stuck[0].ClockAt.Equal(boot) {
-		t.Fatalf("after the boot the reads = %+v and %+v, want the architect's resume with its clock at the boot", stuck, unfinished)
+	if stuck := read(boot); len(stuck) != 1 || !stuck[0].ClockAt.Equal(boot) {
+		t.Fatalf("after the boot the read = %+v, want the architect's resume with its clock at the boot", stuck)
 	}
 	queue()
 	if _, err := st.SetResumeClock(ctx, "legion", rootIssue, rootToken(claim.RoleArchitect), clock); err != nil {
@@ -736,44 +730,16 @@ func TestTheStuckAndStrandedReadsMeasureTheStuckClockAndPassOverAPausedProject(t
 	}
 
 	// Ten minutes after the wake, but before the clock: the wake waited its turn and is not stuck.
-	if stuck, unfinished := reads(woke.Add(10 * time.Minute)); len(stuck) != 0 || len(unfinished) != 0 {
-		t.Fatalf("before the stuck clock the reads = %+v and %+v, want neither", stuck, unfinished)
+	if stuck := read(woke.Add(10 * time.Minute)); len(stuck) != 0 {
+		t.Fatalf("before the stuck clock the read = %+v, want nothing", stuck)
 	}
-	stuck, unfinished := reads(clock)
-	if len(stuck) != 1 || len(unfinished) != 1 || !stuck[0].ClockAt.Equal(clock) || !unfinished[0].ClockAt.Equal(clock) {
-		t.Fatalf("at the stuck clock the reads = %+v and %+v, want the architect's resume with its clock", stuck, unfinished)
-	}
-
-	pause, _ := pauseLegion(t, st, pausedAt)
-	if stuck, unfinished := reads(pausedAt); len(stuck) != 0 || len(unfinished) != 0 {
-		t.Fatalf("while paused the reads = %+v and %+v, want none: the pause holds every launch", stuck, unfinished)
-	}
-	records := podRecords(t, st)
-	inTx(t, st, func(tx pgx.Tx) error {
-		if taken, err := records.TakePodWake(ctx, tx, rootIssue, releasedToken, claim.RoleImplementer, pods.WakeChecks, pausedAt, pause.ID); err != nil || !taken {
-			t.Fatalf("take the implementer's held wake = %t, %v", taken, err)
-		}
-		return nil
-	})
-	endPause(t, st, pause.ID, pausedAt.Add(time.Minute))
-
-	_, unfinished = reads(pausedAt.Add(time.Hour))
-	var held []PodResume
-	for _, resume := range unfinished {
-		if resume.Pause == pause.ID {
-			held = append(held, resume)
-		}
-	}
-	if len(unfinished) != 2 || len(held) != 1 || held[0].Release != 0 || held[0].Role != string(claim.RoleImplementer) {
-		t.Fatalf("after the resume the stranded read = %+v, want the architect's and the implementer's held resume", unfinished)
+	if stuck := read(clock); len(stuck) != 1 || !stuck[0].ClockAt.Equal(clock) {
+		t.Fatalf("at the stuck clock the read = %+v, want the architect's resume with its clock", stuck)
 	}
 
-	recordRelease(t, st, pausedAt.Add(2*time.Hour))
-	_, unfinished = reads(pausedAt.Add(3 * time.Hour))
-	for _, resume := range unfinished {
-		if resume.Pause != 0 {
-			t.Fatalf("after a later release the stranded read keeps the held resume %+v; that release let its pod go", resume)
-		}
+	pauseLegion(t, st, pausedAt)
+	if stuck := read(pausedAt); len(stuck) != 0 {
+		t.Fatalf("while paused the read = %+v, want nothing: the pause holds every launch", stuck)
 	}
 }
 

@@ -11,8 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// A release that suspends no role is no wake's to end, and the two reads that pair a resume with
-// a release say so. The release of a pod no claim owns changes no claim and saves no bundle, so
+// A release that suspends no role is no wake's to end, and the read that pairs a resume with a
+// release says so. The release of a pod no claim owns changes no claim and saves no bundle, so
 // nothing of it comes back on a wake: its pod comes back at the next start of a claim of the
 // issue, and no resume measures it.
 //
@@ -62,38 +62,6 @@ func TestAReleaseThatSuspendsNoRoleEndsNoWake(t *testing.T) {
 		if len(written.Resumes) != 1 || written.Resumes[0].Release != idle {
 			t.Fatalf("resumes = %+v, want the one wake paired with the idle release %d rather than the release %d, which suspended no role",
 				written.Resumes, idle, unowned)
-		}
-	})
-
-	t.Run("the stranded read keeps a resume a release of no role came after", func(t *testing.T) {
-		st := migratedStore(t)
-		ctx := context.Background()
-		at := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
-		idle, _, err := st.RecordPodRelease(ctx, PodRelease{Project: "legion", Issue: rootIssue,
-			Generation: 1, Roles: []string{"architect"}, At: at})
-		if err != nil {
-			t.Fatalf("record the idle release: %v", err)
-		}
-		if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
-			_, _, err := RecordPodWakeTx(ctx, tx, PodResume{Release: idle, Project: "legion", Issue: rootIssue,
-				Role: "architect", Claim: "legion-legion-legion-208-architect", Kind: pods.WakeDelivery, At: at.Add(time.Minute)})
-			return err
-		}); err != nil {
-			t.Fatalf("record the wake of the architect: %v", err)
-		}
-
-		// The premise of reading the newest release alone is that the claim of an older one has
-		// been released again since. A release that changes no claim makes that premise false:
-		// the architect is still released, still woken, and still without a first turn, which is
-		// exactly the stranded claim the report is for.
-		if _, _, err := st.RecordPodRelease(ctx, PodRelease{Project: "legion", Issue: rootIssue,
-			Generation: 1, At: at.Add(30 * time.Minute)}); err != nil {
-			t.Fatalf("record the release of the pod no claim owns: %v", err)
-		}
-		unfinished, err := unfinishedResumes(ctx, st, "legion", time.Now().UTC())
-		if err != nil || len(unfinished) != 1 || unfinished[0].Release != idle {
-			t.Fatalf("unfinished wakes = %+v, %v; want the architect's wake of release %d, which no later release ended",
-				unfinished, err, idle)
 		}
 	})
 }

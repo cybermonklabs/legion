@@ -456,9 +456,9 @@ func TestARecordedReleasePointsTheWakeTakenUnderItsMarkAtItself(t *testing.T) {
 }
 
 // A release closes the resumes of the pod it stops, and closing is its own column: the role can
-// be woken again afterwards, the records report no first turn for the closed row, and the stranded
-// and stuck reports pass it over, since a wake of a pod that is gone is nothing either warns
-// about. Writing first_turn_at to close a row, as this branch first did, reports a turn the daemon
+// be woken again afterwards, the records report no first turn for the closed row, and the stuck
+// report passes it over, since a wake of a pod that is gone is nothing it warns about. Writing
+// first_turn_at to close a row, as this branch first did, reports a turn the daemon
 // never saw: the release records serve that field and the plugin measures each wake's wait by it.
 func TestClosingAResumeWritesNoFirstTurnAndFreesTheRole(t *testing.T) {
 	t.Parallel()
@@ -494,18 +494,9 @@ func TestClosingAResumeWritesNoFirstTurnAndFreesTheRole(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the stuck resumes: %v", err)
 	}
-	stranded, err := unfinishedResumes(ctx, store, "legion", at.Add(2*time.Hour))
-	if err != nil {
-		t.Fatalf("read the unfinished resumes: %v", err)
-	}
-	for _, read := range []struct {
-		what    string
-		resumes []PodResume
-	}{{"stuck", stuck}, {"stranded", stranded}} {
-		for _, r := range read.resumes {
-			if r.ID == records.Resumes[0].ID {
-				t.Errorf("the %s report lists the closed resume %d, want it passed over", read.what, r.ID)
-			}
+	for _, r := range stuck {
+		if r.ID == records.Resumes[0].ID {
+			t.Errorf("the stuck report lists the closed resume %d, want it passed over", r.ID)
 		}
 	}
 }

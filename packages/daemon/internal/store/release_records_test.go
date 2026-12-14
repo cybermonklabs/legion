@@ -46,20 +46,6 @@ func holdRows(t *testing.T, st *Store, issue string) []struct {
 	return out
 }
 
-// unfinishedResumes is the stranded read a test makes, in a transaction of its own:
-// UnfinishedPodResumesTx is the only form of it, because every caller of those rows in the
-// daemon already holds a transaction of this pool (release_records.go). The error comes back
-// rather than failing here, so each caller keeps saying what it expected of the rows.
-func unfinishedResumes(ctx context.Context, st *Store, project string, before time.Time) ([]PodResume, error) {
-	var out []PodResume
-	err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		out, err = st.UnfinishedPodResumesTx(ctx, tx, project, before)
-		return err
-	})
-	return out, err
-}
-
 // A hold row is a streak and not a tally of a pod's whole life: every pass of the same reason
 // counts into the running streak, and the streak ends when the pod is released, when the rule
 // reads another reason for the pod, or when a pass reads no reason worth a row. A pod held for
@@ -127,60 +113,6 @@ func TestAPodsHoldStreakEndsWhenItIsReleasedOrItsReasonChanges(t *testing.T) {
 	}
 	if len(records.Holds) != 4 || len(records.Releases) != 1 {
 		t.Fatalf("the window holds %d holds and %d releases, want 4 and 1", len(records.Holds), len(records.Releases))
-	}
-}
-
-// R6: the stranded report reads the wakes of a pod's newest release alone. A wake of an older
-// release that never reached a first turn is a pod the daemon has released again since, not one
-// a wake never brought back, and reading it would list that role as stranded the moment its next
-// release was recorded. The stuck pass, which warns about a wake once whatever came after it,
-// keeps reading every unfinished wake.
-func TestTheStrandedReadSeesOnlyTheWakesOfTheNewestRelease(t *testing.T) {
-	t.Parallel()
-	st := migratedStore(t)
-	ctx := context.Background()
-	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
-	first, _, err := st.RecordPodRelease(ctx, PodRelease{Project: "legion", Issue: rootIssue, Generation: 1,
-		Roles: []string{"implementer"}, At: at})
-	if err != nil {
-		t.Fatalf("record the first release: %v", err)
-	}
-	wake := func(release int64, role string, when time.Time) {
-		t.Helper()
-		if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
-			_, _, err := RecordPodWakeTx(ctx, tx, PodResume{Release: release, Project: "legion", Issue: rootIssue,
-				Role: role, Claim: "legion-legion-legion-208-" + role, Kind: pods.WakeDelivery, At: when})
-			return err
-		}); err != nil {
-			t.Fatalf("record the wake of %s: %v", role, err)
-		}
-	}
-	wake(first, "implementer", at.Add(time.Minute))
-
-	bound := time.Now().UTC()
-	if unfinished, err := unfinishedResumes(ctx, st, "legion", bound); err != nil || len(unfinished) != 1 {
-		t.Fatalf("unfinished wakes of the only release = %+v, %v; want the one wake", unfinished, err)
-	}
-
-	// The pod was released again: the wake of the release before it is over, whatever became of
-	// it, and only the new release's wakes measure anything.
-	second, _, err := st.RecordPodRelease(ctx, PodRelease{Project: "legion", Issue: rootIssue, Generation: 1,
-		Roles: []string{"implementer"}, At: at.Add(30 * time.Minute)})
-	if err != nil {
-		t.Fatalf("record the second release: %v", err)
-	}
-	unfinished, err := unfinishedResumes(ctx, st, "legion", bound)
-	if err != nil || len(unfinished) != 0 {
-		t.Fatalf("unfinished wakes after the second release = %+v, %v; want none of the release that is over", unfinished, err)
-	}
-	if stuck, err := st.StuckPodResumes(ctx, "legion", bound); err != nil || len(stuck) != 1 {
-		t.Fatalf("the stuck pass reads %+v, %v; want the unfinished wake it has still to warn about", stuck, err)
-	}
-
-	wake(second, "tester", at.Add(31*time.Minute))
-	unfinished, err = unfinishedResumes(ctx, st, "legion", bound)
-	if err != nil || len(unfinished) != 1 || unfinished[0].Role != "tester" {
-		t.Fatalf("unfinished wakes of the newest release = %+v, %v; want the tester's alone", unfinished, err)
 	}
 }
 
