@@ -1174,8 +1174,8 @@ issue to `icebox`, then to `done`, which starts no change.
 The next request on the issue carries an open request on.
 A request that waits for its merge read, or that Legion keeps for a child its tree cannot place
 yet, ends the same way.
-Where Legion could not tell who asked, as for a `todo` it reads only in its boot listing or one
-through the operator's grant, any person's own `done` ends the request.
+Where Legion could not tell who asked, as for a `todo` a session wrote or one through the
+operator's grant, any person's own `done` ends the request.
 A request of the controller or of an architect ends so when the owner withdraws it with evidence
 that the work is done.
 Where the record shows no merge, Legion first looks for one: in the issue's links, in its checks'

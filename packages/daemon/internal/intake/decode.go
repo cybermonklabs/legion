@@ -649,11 +649,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		if event.Actor.Kind == "session" && !daemonActor {
 			actorSession = event.Actor.ID
 		}
-		// Only a user actor with an id is a person who wrote the event (DispatchIssue.PersonActor).
-		personActor := ""
-		if dispatch.Actor(event.Actor).Person() && event.Actor.ID != "" {
-			personActor = event.Actor.ID
-		}
+		personActor := personOf(dispatch.Actor(event.Actor))
 		claimedBy, claimKnown := issueEventClaim(issue.Claim, unread)
 		links, linksKnown := issueEventLinks(issue.ExternalLinks, unread)
 		// The event that carries a write id is that write's status event, so its own sequence is

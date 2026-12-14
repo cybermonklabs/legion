@@ -1015,15 +1015,15 @@ func TestAnIssueWithNoEvidenceWaitsUnread(t *testing.T) {
 
 // Only a person confirms that closed work with no proof of its merge (PARTIAL or NONE) never merged:
 // a person's backlog in Dispatch, then a todo, runs the child again as today and takes the
-// confirmation. The operator's, the controller's, an architect's, the boot listing's and an event of
-// no actor cannot: their backlog, then todo, waits for the merge read, and the record keeps the
-// issue closed meanwhile. The operator's grant proves no person, since under `controller: operator`
-// the controller's agent holds the operator token too: a request through it is still a person's,
-// and its backlog confirms nothing. A rank or label edit at backlog confirms nothing. A confirmation
-// allows one rerun: the child closed again waits at its next request. A merge that comes before the
-// todo wins, a merge snapshot or a merged pull request row: it starts one next change, and the
-// confirmation is gone. The class never moves for a confirmation. A child the controller parked
-// while it ran, and which never closed, runs as today.
+// confirmation. The operator's, the controller's, an architect's, a boot listing's whose log names
+// no person's change, and an event of no actor cannot: their backlog, then todo, waits for the merge
+// read, and the record keeps the issue closed meanwhile. The operator's grant proves no person,
+// since under `controller: operator` the controller's agent holds the operator token too: a request
+// through it is still a person's, and its backlog confirms nothing. A rank or label edit at backlog
+// confirms nothing. A confirmation allows one rerun: the child closed again waits at its next
+// request. A merge that comes before the todo wins, a merge snapshot or a merged pull request row:
+// it starts one next change, and the confirmation is gone. The class never moves for a
+// confirmation. A child the controller parked while it ran, and which never closed, runs as today.
 func TestOnlyAPersonCanConfirmNeverMergedWork(t *testing.T) {
 	t.Parallel()
 	for _, partial := range []bool{false, true} {

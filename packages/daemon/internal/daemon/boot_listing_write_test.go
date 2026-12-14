@@ -566,6 +566,45 @@ func TestABootListingOfAClosedChildTakesTheAuthorOfItsNewestStatusChange(t *test
 	}
 }
 
+// The boot listing's request on a closed child names the person whose own todo the issue's event
+// log shows (listedWrite), as that todo's own event would (intake's decoder). The child has no
+// proof of its merge, so the request waits for its merge read, which keeps who asked: only that
+// person's done then ends it with no pull request. A session's todo names nobody, and any person's
+// done ends that request.
+func TestABootListingsRequestNamesThePersonWhoseTodoTheLogShows(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, by, person string
+	}{
+		{name: "a person's todo", by: "person", person: "a-person"},
+		{name: "a session's todo", by: "session"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, client, _ := writeBoard(t, noIdentity, "", "todo", 2, []json.RawMessage{writeEvent(2, tc.by, "todo", "")}, nil)
+			putOutboxIssue(t, w.pool, w.records, closedWriteChild())
+
+			if err := w.reconcile(context.Background()); err != nil {
+				t.Fatalf("reconcile: %v", err)
+			}
+
+			if got := client.logReads[writeChild]; got != 1 {
+				t.Fatalf("the event log of %s was read %d times, want once", writeChild, got)
+			}
+			var pending *record.PendingMergeRead
+			if err := store.Transact(context.Background(), w.pool, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				pending, err = w.records.PendingMergeRead(ctx, tx, writeChild)
+				return err
+			}); err != nil {
+				t.Fatalf("read the merge read of %s: %v", writeChild, err)
+			}
+			if pending == nil || pending.Read.Requester != record.RequesterPerson || pending.Read.Person != tc.person {
+				t.Fatalf("the merge read of %s after the listing's todo = %+v, want a person's request naming %q", writeChild, pending, tc.person)
+			}
+		})
+	}
+}
+
 // The HTTP history route excludes a person's status change at the record's applied sequence.
 // The boot therefore sees only the newer title edit, not authority to replace the committed done
 // with the already observed testing. This exercises the consumer state, not the server by itself.

@@ -291,7 +291,7 @@ func (s *server) setDispatchStatus(w http.ResponseWriter, r *http.Request, route
 	if s.statusWriteRead != nil {
 		s.statusWriteRead(r.Context(), route.name, reading.Key)
 	}
-	var held *ownWriteHeld
+	var held *intake.OwnWriteHeld
 	var unsettled *ownWriteUnsettled
 	var refusal *dispatch.Error
 	written, err := s.sendOwnWrite(r.Context(), reading, record.OwnWriteAsker{Issue: reading.Key, ReadingSeq: reading.LastSeq, Status: status,
@@ -300,12 +300,12 @@ func (s *server) setDispatchStatus(w http.ResponseWriter, r *http.Request, route
 	case err == nil:
 		s.log.Info(statusWriteLanded, named...)
 		return written, true
-	case errors.Is(err, errOwnWriteUnrecorded):
+	case errors.Is(err, intake.ErrOwnWriteUnrecorded):
 		s.logRequestFailure(r, err, statusWriteNotLanded, append(named, "code", "RECORD_UNAVAILABLE")...)
 		return answerFailure(http.StatusInternalServerError, "RECORD_UNAVAILABLE",
 			fmt.Sprintf("could not record who asked for the status write of %s to %s, so nothing was written; retry", reading.Key, status))
 	case errors.As(err, &held):
-		s.fenceHeldWrite(r.Context(), held.held, named)
+		s.fenceHeldWrite(r.Context(), held.Held, named)
 		s.log.Warn(statusWriteNotLanded, append(named, "code", "ISSUE_CHANGED", "error", err.Error())...)
 		var message string
 		if route.held != nil {
@@ -322,24 +322,6 @@ func (s *server) setDispatchStatus(w http.ResponseWriter, r *http.Request, route
 	return answerRefused(refusal)
 }
 
-// errOwnWriteUnrecorded is sendOwnWrite's error where the write's row could not be recorded, so
-// nothing was sent.
-var errOwnWriteUnrecorded = errors.New("could not record the row of the status write")
-
-// ownWriteHeld is the error of a status write the daemon did not send because another write's row
-// holds its reading (held): a write that may still land, whose asker no other write may take. A
-// held row with no issue is one another transaction recorded while this write's insert waited on
-// it (record.Store.RecordOwnWriteAsker), which names nothing to fence.
-type ownWriteHeld struct{ held record.OwnWriteAsker }
-
-func (e *ownWriteHeld) Error() string {
-	if e.held.Issue == "" {
-		return "another status write was recorded at that reading beside this one, and may still land"
-	}
-	return fmt.Sprintf("the status write of %s to %s at sequence %d, for %s, holds that reading and may still land",
-		e.held.Issue, e.held.Status, e.held.ReadingSeq, cmp.Or(e.held.Person, string(e.held.Requester), "the daemon itself"))
-}
-
 // ownWriteUnsettled is sendOwnWrite's error where Dispatch's answer leaves the write unsettled, so
 // its row stands: an answer that settles nothing (dispatch.Unsettled), a transport failure among
 // them; KEY_COMMITTED (dispatch.Committed); and a refusal that settles nothing of the row's first
@@ -352,10 +334,10 @@ func (e *ownWriteUnsettled) Error() string { return e.err.Error() }
 
 func (e *ownWriteUnsettled) Unwrap() error { return e.err }
 
-// fenceHeldWrite posts the fence of held (fenceOwnWrite), the write whose row holds the reading of
-// a route's status write that setDispatchStatus refuses, where held's writer in this daemon's
-// registry no longer waits on Dispatch's answer: held's write was never sent, or
-// its answer settled nothing, and nothing else need move the issue past its reading. Without the
+// fenceHeldWrite posts the fence of held (intake.FenceOwnWrite), the write whose row holds the
+// reading of a route's status write that setDispatchStatus refuses, where held's writer in this
+// daemon's registry no longer waits on Dispatch's answer: held's write was never sent, or its
+// answer settled nothing, and nothing else need move the issue past its reading. Without the
 // fence each later call read the issue at that same reading and was refused again, for ever. After
 // it, held has landed before the fence or never lands, and the caller's next read of the issue is
 // past the reading. The fence is a message, no status write, and it changes no row: held's row
@@ -368,7 +350,7 @@ func (s *server) fenceHeldWrite(ctx context.Context, held record.OwnWriteAsker, 
 		return
 	}
 	named = append(named, "held", held.Status, "requester", cmp.Or(held.Person, string(held.Requester)), "operation", held.Operation)
-	if err := s.fenceOwnWrite(ctx, held); err != nil {
+	if err := intake.FenceOwnWrite(ctx, s.dispatch, held); err != nil {
 		s.log.Warn("api: could not post the fence of a status write that holds a refused route's reading; the next call at that reading posts it again",
 			append(named, "error", err)...)
 		return
@@ -377,44 +359,37 @@ func (s *server) fenceHeldWrite(ctx context.Context, held record.OwnWriteAsker, 
 }
 
 // sendOwnWrite makes write, a status write fenced on reading that a caller asked for, as
-// setDispatchStatus states it: it records write's row before the write goes (recordOwnWrite), or
-// takes the row of the same write that stands at the reading (record.OwnWriteAsker.SameWrite), and
-// sends the write under that row's key (dispatch.Client.SetStatusAtKeyed), answering the issue as
-// Dispatch answered it. The write is in flight in this daemon's registry (store.InFlight) from
-// before its row is recorded until its answer is kept, so an event of its issue that would take
-// its asker waits for that answer, and a route refused at its reading posts no fence of it
-// meanwhile (fenceHeldWrite). A landed write keeps on its row the sequence Dispatch answered it at
-// (landOwnWrite), which bounds its events, before the route applies its own fact. Dispatch's
-// refusal deletes the row (dropOwnWrite) only where it settles that the row's write never lands:
-// a Refused verdict, but KEY_REUSED, of the request that recorded the row, or one its key's stored
-// answer replays; that refusal is answered as it is. Every other answer keeps the row, since the
-// write may have landed, and is answered wrapped in an *ownWriteUnsettled, so the row and the
-// caller's words follow one rule. It answers errOwnWriteUnrecorded, wrapped, and an
-// *ownWriteHeld, where it sent no status write. setDispatchStatus and an acceptance's write back
-// (writeBack) make every such write.
+// setDispatchStatus states it, by the protocol of the daemon's fenced status writes
+// (intake.WriteOwnStatus): it records write's row before the write goes, or takes the row of the
+// same write that stands at the reading (record.OwnWriteAsker.SameWrite), and sends the write under
+// that row's key (dispatch.Client.SetStatusAtKeyed), answering the issue as Dispatch answered it.
+// The write is in flight in this daemon's registry until its answer is kept, so a route refused at
+// its reading posts no fence of it meanwhile (fenceHeldWrite). A landed write keeps on its row the
+// sequence Dispatch answered it at (landOwnWrite), which bounds its events, before the route
+// applies its own fact. Dispatch's refusal deletes the row only where it settles that the row's
+// write never lands: a Refused verdict, but KEY_REUSED, of the request that recorded the row, or
+// one its key's stored answer replays; that refusal is answered as it is. Every other answer keeps
+// the row, since the write may have landed, and is answered wrapped in an *ownWriteUnsettled, so the
+// row and the caller's words follow one rule. It answers intake.ErrOwnWriteUnrecorded, wrapped, and
+// an *intake.OwnWriteHeld, where it sent no status write. setDispatchStatus and an acceptance's
+// write back (writeBack) make every such write.
 func (s *server) sendOwnWrite(ctx context.Context, reading dispatch.Issue, write record.OwnWriteAsker) (dispatch.Issue, error) {
-	defer s.ownWrites().Begin(write.Operation)()
-	held, recorded, err := s.recordOwnWrite(ctx, write)
-	switch {
-	case err != nil:
-		return dispatch.Issue{}, fmt.Errorf("%w of %s at sequence %d: %w", errOwnWriteUnrecorded, write.Issue, write.ReadingSeq, err)
-	case !recorded && !held.SameWrite(write):
-		return dispatch.Issue{}, &ownWriteHeld{held: held}
-	}
-	if !recorded {
-		defer s.ownWrites().Begin(held.Operation)()
-	}
-	written, err := s.dispatch.SetStatusAtKeyed(ctx, reading, write.Status, held.Operation)
-	var refusal *dispatch.Error
-	switch {
-	case err == nil:
-		s.landOwnWrite(ctx, held, written.LastSeq)
-		return written, nil
-	case dispatch.VerdictOf(err) == dispatch.Refused && errors.As(err, &refusal) && refusal.Code != dispatch.IdempotencyKeyReused && (recorded || refusal.Replayed):
-		s.dropOwnWrite(ctx, held)
-		return written, err
-	}
-	return written, &ownWriteUnsettled{err: err}
+	var written dispatch.Issue
+	err := intake.WriteOwnStatus(ctx, s.pool, s.records, intake.OwnWrite{Asker: write, RetakesSameWrite: true, DropFailed: s.ownWriteDropFailed,
+		Send: func(row record.OwnWriteAsker, recorded bool) (bool, error) {
+			var err error
+			written, err = s.dispatch.SetStatusAtKeyed(ctx, reading, write.Status, row.Operation)
+			var refusal *dispatch.Error
+			switch {
+			case err == nil:
+				s.landOwnWrite(ctx, row, written.LastSeq)
+				return false, nil
+			case dispatch.VerdictOf(err) == dispatch.Refused && errors.As(err, &refusal) && refusal.Code != dispatch.IdempotencyKeyReused && (recorded || refusal.Replayed):
+				return true, err
+			}
+			return false, &ownWriteUnsettled{err: err}
+		}})
+	return written, err
 }
 
 // ownWrites is this daemon's registry, or nil for a server with no store, which tracks no writes.
@@ -448,37 +423,12 @@ func ownWriteKey(writer, issue string) string {
 	return "legion:" + writer + ":" + issue + ":" + uuid.NewString()
 }
 
-// recordOwnWrite records write, a fenced status write the daemon is about to make in Dispatch, and
-// who asked for it (record.Store.RecordOwnWriteAsker), in a transaction of its own that commits
-// before the write goes, and answers the row that holds write's reading and whether this call
-// recorded it. A server with no store (a test's) records nothing, and answers write as recorded.
-func (s *server) recordOwnWrite(ctx context.Context, write record.OwnWriteAsker) (record.OwnWriteAsker, bool, error) {
-	if s.pool == nil {
-		return write, true, nil
-	}
-	var held record.OwnWriteAsker
-	var recorded bool
-	err := store.Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		held, recorded, err = s.records.RecordOwnWriteAsker(ctx, tx, write)
-		return err
-	})
-	return held, recorded, err
-}
-
-// dropOwnWrite deletes write's row (record.Store.DropOwnWriteAsker), once Dispatch refused that very
-// write, so no event of it comes. A drop that fails leaves the row to the issue's next real event
-// past the reading, which takes it, and is logged: the refusal is answered all the same.
-func (s *server) dropOwnWrite(ctx context.Context, write record.OwnWriteAsker) {
-	if s.pool == nil {
-		return
-	}
-	if err := store.Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return s.records.DropOwnWriteAsker(ctx, tx, write)
-	}); err != nil {
-		s.log.Warn("api: could not drop the row of a status write Dispatch refused; the issue's next event past its reading takes it",
-			"issue", write.Issue, "sequence", write.ReadingSeq, "operation", write.Operation, "error", err)
-	}
+// ownWriteDropFailed logs a delete of write's row that failed once Dispatch refused that very write
+// (intake.OwnWrite.DropFailed): the row is left to the issue's next real event past the reading,
+// which takes it, and the refusal is answered all the same.
+func (s *server) ownWriteDropFailed(write record.OwnWriteAsker, err error) {
+	s.log.Warn("api: could not drop the row of a status write Dispatch refused; the issue's next event past its reading takes it",
+		"issue", write.Issue, "sequence", write.ReadingSeq, "operation", write.Operation, "error", err)
 }
 
 // applyOwnStatusWrite applies the daemon's own status write to the record in the request that made
@@ -521,9 +471,12 @@ func (s *server) applyOwnStatusWrite(w http.ResponseWriter, r *http.Request, wri
 const operatorPerson = "operator"
 
 // ownWriteAsker is who asked set_status for its write, by the grant it redeemed: a person
-// (record.RequesterPerson), named operatorPerson, for the operator's grant (`legion issue status`,
-// credential.Grant.Operator), and the controller for a controller session's. A person's request
-// ends with no pull request only on that person's word.
+// (record.RequesterPerson) for the operator's grant (`legion issue status`,
+// credential.Grant.Operator), and the controller for a controller session's. The operator's write
+// names operatorPerson on its event, but no Dispatch user wrote it
+// (intake.DispatchIssue.DispatchUser), so the request it makes names no person: any person's own
+// done in Dispatch ends that request with no pull request, and neither the owner's withdrawal nor a
+// done the daemon writes does.
 func ownWriteAsker(grant credential.Grant) (claim.Role, string) {
 	if grant.Operator {
 		return record.RequesterPerson, operatorPerson

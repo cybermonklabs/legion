@@ -61,10 +61,11 @@ func (w *workflowRuntime) listedWriteLeftOut(key string, err error) bool {
 // person's change carries no daemon author and applies. A person's change also gives the fact its
 // Seq as StatusMoveSeq, the proof of a move the engine takes only while the record has not applied
 // that change when the fact applies (workflow's statusMoved), since the consumer can apply it while
-// this reads the log. Only the newest change at or below the listing's sequence gives the fact its
-// author, never the newest event of another kind or a change after the listing; with no change
-// there, the fact has none. A change committed after the listing is never taken: the listing does
-// not show it, and its own event comes to the consumer in its turn.
+// this reads the log, and its person as PersonActor (intake.StatusChange.Person), as the change's
+// own event names who asked. Only the newest change at or below the listing's sequence gives the
+// fact its author, never the newest event of another kind or a change after the listing; with no
+// change there, the fact has none. A change committed after the listing is never taken: the
+// listing does not show it, and its own event comes to the consumer in its turn.
 //
 // A newer listing of an issue still in the workflow reads the log even when its status matches
 // the record or no marked write is open: the record can commit a close before admission applies

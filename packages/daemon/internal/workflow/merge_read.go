@@ -63,12 +63,13 @@ type Request struct {
 // RequestOf is the request fact makes, a move of its issue to todo: who asked is the route's own
 // (intake.DispatchIssue.Requester) for a route's own write, and a person's for every other event,
 // a boot listing's among them. A request of a person names as its Person the Dispatch user whose
-// own event wrote it (intake.DispatchIssue.DispatchUser), and only then. The daemon's own write
-// names none, though the operator's grant gives it a PersonActor: that name is no Dispatch user's,
-// so a person's own done ends the request. The boot listing, a session's event and an event of no
-// user name none either. Its text names the event that made it, and who wrote it, the operator's
-// grant among them. The daemon never reads the comment a controller writes beside its request: the
-// owner reads it.
+// own event wrote it (intake.DispatchIssue.DispatchUser), and only then: the boot listing names the
+// person whose status change it shows, read from the issue's event log (the daemon's listedWrite).
+// The daemon's own write names none, though the operator's grant gives it a PersonActor: that name
+// is no Dispatch user's, so a person's own done ends the request. A session's event, an event of no
+// user and a listing whose log shows no person's change name none either. Its text names the event
+// that made it, and who wrote it, the operator's grant among them. The daemon never reads the
+// comment a controller writes beside its request: the owner reads it.
 func RequestOf(fact intake.DispatchIssue) Request {
 	requester := fact.Requester
 	if requester == "" {
