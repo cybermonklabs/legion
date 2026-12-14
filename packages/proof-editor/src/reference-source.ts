@@ -15,7 +15,10 @@ interface ReferenceSource {
 
 export function remarkInlineLinksWithSource() {
   const inline = remarkInlineLinks();
-  const withSource: typeof inline = (tree) => {
+  const withSource = (tree: Parameters<typeof inline>[0], file?: { value?: unknown }): void => {
+    // remark-inline-links reads only definitions and link and image references, and each opens
+    // with a `[` of the Markdown, so a tree read from Markdown with none holds nothing it reads.
+    if (typeof file?.value === "string" && !file.value.includes("[")) return;
     let references: ReferenceSource[] | undefined;
     const remember = (parent: SourceNode) => {
       if (parent.children === undefined) return;

@@ -14,14 +14,14 @@ import (
 
 // A document a caller writes is stored as its rendering, so one whose rendering does not read back
 // as the document is refused rather than stored: the next read of what was stored would give
-// another document, or refuse it. Each document here is read as the browser editor's engine reads
-// it, and each one's rendering reads back as another document (ErrMisreadRendering).
+// another document, or refuse it. An empty link keeps HTML inline when read but writes no text,
+// leaving a block of HTML the strict reader refuses.
 func TestParseForWriteRefusesADocumentItsRenderingReadsBackOtherwise(t *testing.T) {
 	t.Parallel()
 	for markdown, want := range map[string]error{
-		"> [^n]: -\n> -\n":                    ErrMisreadRendering,
-		"> [^n]: *\n> 10. text x[^n]\n":       ErrMisreadRendering,
-		"2. [^N]:\n       12. *\n       --\n": ErrMisreadRendering,
+		"> [^n]: -\n> -\n":                     ErrMisreadRendering,
+		"> [^n]: *\n> 10. text x[^n]\n":        ErrMisreadRendering,
+		"[](https://x.test)<div>x</div> bar\n": ErrRenderingRefused,
 	} {
 		if _, err := Parse(markdown); err != nil {
 			t.Fatalf("Parse(%q) = %v, want it read", markdown, err)
@@ -30,6 +30,30 @@ func TestParseForWriteRefusesADocumentItsRenderingReadsBackOtherwise(t *testing.
 		if !errors.Is(err, want) {
 			t.Errorf("ParseForWrite(%q) = %v, want %v", markdown, err, want)
 		}
+	}
+}
+
+func TestParseForWriteStoresAFootnoteListItsRenderingKeeps(t *testing.T) {
+	t.Parallel()
+	const markdown = "2. [^N]:\n       12. *\n       --\n"
+	const want = "2. [^N]:\n       12. -\n       \\--\n"
+	doc, err := Parse(markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	written, err := Render(doc)
+	if err != nil || written != want {
+		t.Fatalf("Render(Parse(%q)) = %q (%v), want %q", markdown, written, err, want)
+	}
+	back, err := Parse(written)
+	if err != nil {
+		t.Fatalf("Parse(%q) = %v", written, err)
+	}
+	if difference := readDifference(asWritten(doc), back, skip{}); difference != "" {
+		t.Fatalf("%q reads back otherwise: %s", written, difference)
+	}
+	if _, err := ParseForWrite(markdown, nil); err != nil {
+		t.Fatalf("ParseForWrite(%q) = %v, want its faithful rendering stored", markdown, err)
 	}
 }
 

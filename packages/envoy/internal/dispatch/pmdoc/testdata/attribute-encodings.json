@@ -35,6 +35,7 @@
     "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='legion/LINUX-3461.pmdoctriage on c9fc45d812e77ed6c56997815ef74cd97ad70ecc' PMDOC_CAPTURE_ROWS='colspan-2^53,colspan-absent,colspan-fraction,nul-characters,table,table-colwidth,testdata/corpus/nul-characters.md,testdata/corpus/table.md' PMDOC_CAPTURE_REASON='spelling ledger: table cell padding' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/",
     "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='8b873693820471e5e506a4eb7a51696e9a65bcde' PMDOC_CAPTURE_ROWS='testdata/corpus/empty-items-before-a-block-outside-their-item.md,testdata/corpus/empty-items-holding-the-next-line.md,testdata/corpus/generated-indented-code-g22-g9908-round6.md,testdata/corpus/nested-empty-items.md,testdata/corpus/tables-then-empty-items.md,empty-items-before-a-block-outside-their-item,empty-items-holding-the-next-line,generated-indented-code-g22-g9908-round6,nested-empty-items,tables-then-empty-items' PMDOC_CAPTURE_REASON='dispatch://LINUX-3425/spec' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/",
     "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='legion/LINUX-3461.colspan-tb1 on 2126cf4fd84ec36e290576be3da5ec8ddbb4feb8' PMDOC_CAPTURE_ROWS='colspan-2^53+1' PMDOC_CAPTURE_REASON='spelling ledger: table cell padding' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/",
+    "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='b5d250267c3126086841c5cf2901874bfeb7a212' PMDOC_CAPTURE_ROWS='callout,testdata/corpus/callout.md' PMDOC_CAPTURE_REASON='dispatch://LINUX-3461/comment/5bef7c6a-043f-4c6a-9ad4-d709ac6caf9e' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/",
     "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='380300521e7f24762564cf188773949d70c06fd7' PMDOC_CAPTURE_CLASS=corrected-reference PMDOC_CAPTURE_ROWS='testdata/corpus/empty-items-in-a-quote-after-indented-code.md,empty-items-in-a-quote-after-indented-code,testdata/corpus/generated-indented-code-g21-g7991-round6.md,generated-indented-code-g21-g7991-round6,testdata/corpus/generated-indented-code-g22-g1471-round6.md,generated-indented-code-g22-g1471-round6,testdata/corpus/lists-after-code-after-a-list.md,lists-after-code-after-a-list,testdata/corpus/lists-after-code-after-a-quote.md,lists-after-code-after-a-quote,testdata/corpus/lists-opening-in-a-container-after-code.md,lists-opening-in-a-container-after-code,testdata/corpus/tab-indented-list-markers.md,tab-indented-list-markers' PMDOC_CAPTURE_REASON='dispatch://LINUX-3830/comment/fcb603a0-7dc1-4f95-90e8-9d2f08591c69' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/"
   ],
   "inputs": [
@@ -235,15 +236,15 @@
     {
       "source": "corpus",
       "name": "testdata/corpus/callout.md",
-      "input_sha256": "f886cdd70eba79b414fd1cb24c05e39c2239f92b002e731322ba6053e3bceeb5",
+      "input_sha256": "c3e143127d44acd29a166a56a9dec8b1e31ddc547556cf068adf767b9b17b198",
       "fields": {
-        "full_json": "sha256:a92b27814087b528d18130f5eea2a03917a70ca6ebb4b22336a3136f52021265",
-        "markdown": "sha256:dd377cec426515e5b8218c1fafd926d7ab504ef08723f8f57a53ac273320a1e1",
-        "token": "sha256:d9a3622c36e3dc3fb4d2a1433c45cd232f403665dfde1d790d5dd4c8d08ba9d5",
-        "token_block_spans": "sha256:22beade9de5edfe13adccade1e46d0941272100edb26d432b8784da34113e8b6"
+        "full_json": "sha256:d6b6474bfb8ffe9a97656b4a01bd2bf86d65188688504e760b241b962ad3e370",
+        "markdown": "sha256:7bba72be8a24d0d67e0ebf08697ed237f6a9e07666e03b68af1b3034cdc37ee1",
+        "token": "sha256:e81a829d4f18327ce04c4e252bd61a4cddafe8217722d8442c980bae01bd93e5",
+        "token_block_spans": "sha256:d1c8f000b9917a6c995560704411df9ec408695ced1875f6fa3f7081906398b6"
       },
-      "captured_at": "legion/LINUX-3461.pmdoctriage on c9fc45d812e77ed6c56997815ef74cd97ad70ecc",
-      "reason": "spelling ledger: empty attribute bare, bullet marker *"
+      "captured_at": "b5d250267c3126086841c5cf2901874bfeb7a212",
+      "reason": "dispatch://LINUX-3461/comment/5bef7c6a-043f-4c6a-9ad4-d709ac6caf9e"
     },
     {
       "source": "corpus",
@@ -3059,20 +3060,20 @@
     {
       "source": "fixtures.json",
       "name": "callout",
-      "input_sha256": "7b6479b6270daf942340dd2c45822cff06f9ed8c3109b274d36902538a19367a",
+      "input_sha256": "b7ac9b60bd0b7497878e3ad10eaaed713991dd04a105970fcd64e94627c18296",
       "fields": {
-        "after_append_paragraph": "sha256:886202ec6fd6b39cb01563162458758f8897a3a389e98b6a67f2909a0912eb74",
-        "after_append_table": "sha256:f37bfe9a3e437daa6c4446a65e7ace3ea058d5d46be46500619dd9e98805475c",
-        "after_copy_marked_run": "sha256:886202ec6fd6b39cb01563162458758f8897a3a389e98b6a67f2909a0912eb74",
+        "after_append_paragraph": "sha256:4a44b9379f75d897fb3dd93b0abefe6cb7b43bc6ba8dd8abe27bace801214c84",
+        "after_append_table": "sha256:d89b64ef4af9108226d3cd3ba7997f47eebb766a4234cea326cd2c50d35e6ecc",
+        "after_copy_marked_run": "sha256:4a44b9379f75d897fb3dd93b0abefe6cb7b43bc6ba8dd8abe27bace801214c84",
         "appended_table_colspans": "[{\"any_tag\":125,\"number\":1},{\"any_tag\":125,\"number\":1}]",
-        "full_json": "sha256:8cff53b53650c36164605f3d5dbc792da9961be8cde2590f6f1c2a5e30f3662c",
-        "markdown": "sha256:dd377cec426515e5b8218c1fafd926d7ab504ef08723f8f57a53ac273320a1e1",
+        "full_json": "sha256:52d12496d263c9281ea8dbfffa5bcf5464500a57d749d352be4a0da554681b75",
+        "markdown": "sha256:7bba72be8a24d0d67e0ebf08697ed237f6a9e07666e03b68af1b3034cdc37ee1",
         "no_write": "true",
-        "token": "sha256:d9a3622c36e3dc3fb4d2a1433c45cd232f403665dfde1d790d5dd4c8d08ba9d5",
-        "token_block_spans": "sha256:22beade9de5edfe13adccade1e46d0941272100edb26d432b8784da34113e8b6"
+        "token": "sha256:e81a829d4f18327ce04c4e252bd61a4cddafe8217722d8442c980bae01bd93e5",
+        "token_block_spans": "sha256:d1c8f000b9917a6c995560704411df9ec408695ced1875f6fa3f7081906398b6"
       },
-      "captured_at": "legion/LINUX-3461.pmdoctriage on c9fc45d812e77ed6c56997815ef74cd97ad70ecc",
-      "reason": "spelling ledger: empty attribute bare, bullet marker *"
+      "captured_at": "b5d250267c3126086841c5cf2901874bfeb7a212",
+      "reason": "dispatch://LINUX-3461/comment/5bef7c6a-043f-4c6a-9ad4-d709ac6caf9e"
     },
     {
       "source": "fixtures.json",

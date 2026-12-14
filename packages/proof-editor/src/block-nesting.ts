@@ -38,6 +38,7 @@
  */
 
 import { blockQuote, list } from "micromark-core-commonmark";
+import { markdownLineEnding } from "micromark-util-character";
 import type {
   Code,
   Construct,
@@ -248,10 +249,16 @@ function bound(
       nok
     );
     return (code: Code) => {
-      depth = isFresh(state) ? blocksAround(this) + opens : 0;
-      const point = this.now();
-      at = point.offset;
-      line = point.line;
+      // A start that reads a later part of an open container takes no depth, so it is never
+      // refused and needs no place: a quote's continuation runs this start on every line.
+      if (isFresh(state)) {
+        depth = blocksAround(this) + opens;
+        const point = this.now();
+        at = point.offset;
+        line = point.line;
+      } else {
+        depth = 0;
+      }
       return inner(code);
     };
   };
@@ -270,7 +277,11 @@ function bound(
       this,
       effects,
       (code: Code) => {
-        if (state._nestDepth !== undefined) recordContinued(this, state._nestDepth);
+        // Only a start later on the same line reads the depth, and a line that ends here holds
+        // none: every open item goes on through each blank line.
+        if (state._nestDepth !== undefined && code !== null && !markdownLineEnding(code)) {
+          recordContinued(this, state._nestDepth);
+        }
         return ok(code);
       },
       nok

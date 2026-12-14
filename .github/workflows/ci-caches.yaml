@@ -1128,8 +1128,8 @@ jobs:
           echo "platforms=$(bazel/cache-fill.sh platforms)" >> "$GITHUB_OUTPUT"
 
   # One shared repository cache per OS and architecture, analysed with --nobuild over //... and
-  # every configuration a job on that platform runs, then kept to what this fill used and saved
-  # under this commit (bazel/cache-fill.sh says how).
+  # every configuration a job on that platform runs, and the module graph bazel-diff reads, then
+  # kept to what this fill used and saved under this commit (bazel/cache-fill.sh says how).
   # why: .github/ci-notes/ci-caches.md#the-bazel-caches
   bazel-repository:
     needs: bazel-units

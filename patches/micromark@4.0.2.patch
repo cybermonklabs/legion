@@ -1,8 +1,37 @@
 diff --git a/dev/lib/create-tokenizer.js b/dev/lib/create-tokenizer.js
-index abd242f2cdd975ab0081394299b3e9194384ce8e..0c948d894ec8080724cccd724dc37732586d3cfa 100644
+index abd242f2cdd975ab0081394299b3e9194384ce8e..7445934c256a6b9d9f7cecfeb7335a21c062b478 100644
 --- a/dev/lib/create-tokenizer.js
 +++ b/dev/lib/create-tokenizer.js
-@@ -152,6 +152,8 @@ export function createTokenizer(parser, initialize, from) {
+@@ -35,6 +35,13 @@
+  *   Info.
+  * @returns {undefined}
+  *   Nothing.
++ *
++ * @typedef OpenToken
++ *   An open token and the ones it stands in.
++ * @property {Token} token
++ *   Token.
++ * @property {OpenToken | undefined} below
++ *   The token open around it.
+  */
+ 
+ import createDebug from 'debug'
+@@ -79,8 +86,12 @@ export function createTokenizer(parser, initialize, from) {
+   const resolveAllConstructs = []
+   /** @type {Array<Chunk>} */
+   let chunks = []
+-  /** @type {Array<Token>} */
+-  let stack = []
++  // The open tokens, innermost first, as a list no write changes in place: `store` keeps the list
++  // it finds rather than a copy. The document tokenizer holds the token of every open container
++  // here, and runs an attempt for each of them on each line, so a copy for each attempt cost the
++  // depth for each container on each line.
++  /** @type {OpenToken | undefined} */
++  let stack
+   /** @type {boolean | undefined} */
+   let consumed = true
+ 
+@@ -152,6 +163,8 @@ export function createTokenizer(parser, initialize, from) {
      // Otherwise, resolve, and exit.
      context.events = resolveAll(resolveAllConstructs, context.events, context)
  
@@ -11,7 +40,37 @@ index abd242f2cdd975ab0081394299b3e9194384ce8e..0c948d894ec8080724cccd724dc37732
      return context.events
    }
  
-@@ -599,6 +601,111 @@ export function createTokenizer(parser, initialize, from) {
+@@ -310,7 +323,7 @@ export function createTokenizer(parser, initialize, from) {
+ 
+     context.events.push(['enter', token, context])
+ 
+-    stack.push(token)
++    stack = {token, below: stack}
+ 
+     return token
+   }
+@@ -320,8 +333,9 @@ export function createTokenizer(parser, initialize, from) {
+     assert(typeof type === 'string', 'expected string type')
+     assert(type.length > 0, 'expected non-empty string')
+ 
+-    const token = stack.pop()
+-    assert(token, 'cannot close w/o open tokens')
++    assert(stack, 'cannot close w/o open tokens')
++    const token = stack.token
++    stack = stack.below
+     token.end = now()
+ 
+     assert(type === token.type, 'expected exit token to match current token')
+@@ -563,7 +577,7 @@ export function createTokenizer(parser, initialize, from) {
+     const startPrevious = context.previous
+     const startCurrentConstruct = context.currentConstruct
+     const startEventsIndex = context.events.length
+-    const startStack = Array.from(stack)
++    const startStack = stack
+ 
+     return {from: startEventsIndex, restore}
+ 
+@@ -599,6 +613,111 @@ export function createTokenizer(parser, initialize, from) {
    }
  }
  
@@ -124,7 +183,7 @@ index abd242f2cdd975ab0081394299b3e9194384ce8e..0c948d894ec8080724cccd724dc37732
   * Get the chunks from a slice of chunks in the range of a token.
   *
 diff --git a/dev/lib/initialize/document.js b/dev/lib/initialize/document.js
-index bca159ead63c2ccb5910d09076ef63b94c307e90..3bf38690662834b0931a6d77d8309a7d681705c7 100644
+index bca159ead63c2ccb5910d09076ef63b94c307e90..c782c99c4c835015ad8dfe2af49e935aca71681e 100644
 --- a/dev/lib/initialize/document.js
 +++ b/dev/lib/initialize/document.js
 @@ -18,7 +18,9 @@
@@ -137,7 +196,7 @@ index bca159ead63c2ccb5910d09076ef63b94c307e90..3bf38690662834b0931a6d77d8309a7d
  import {markdownLineEnding} from 'micromark-util-character'
  import {splice} from 'micromark-util-chunked'
  import {codes, constants, types} from 'micromark-util-symbol'
-@@ -46,6 +48,22 @@ function initializeDocument(effects) {
+@@ -46,6 +48,20 @@ function initializeDocument(effects) {
    let childToken
    /** @type {number} */
    let lineStartOffset
@@ -155,32 +214,34 @@ index bca159ead63c2ccb5910d09076ef63b94c307e90..3bf38690662834b0931a6d77d8309a7d
 +   * @type {unknown}
 +   */
 +  let lazyScanPrevious
-+  /** @type {State | undefined} */
-+  let blankListContinue
  
    return start
  
-@@ -68,6 +86,19 @@ function initializeDocument(effects) {
+@@ -68,6 +84,23 @@ function initializeDocument(effects) {
          item[0].continuation,
          'expected `continuation` to be defined on container construct'
        )
-+      // A blank line or the end succeeds the native list's continuation without consuming:
-+      // every open item takes the same attempt, so one state serves each such line instead
-+      // of a fresh attempt hook for each item on each line.
++      // A blank line or the end succeeds the native list's continuation without consuming
++      // anything, so it runs without the attempt, whose store and restore of the state would
++      // only guard a failure that cannot come. Every open item runs it on each such line.
 +      if (
 +        item[0] === list &&
 +        (code === codes.eof || markdownLineEnding(code))
 +      ) {
-+        blankListContinue =
-+          blankListContinue ||
-+          effects.attempt(list.continuation, documentContinue, checkNewContainers)
-+        return blankListContinue(code)
++        assert(list.continuation, 'expected `continuation` on `list`')
++        self.currentConstruct = list.continuation
++        return list.continuation.tokenize.call(
++          self,
++          effects,
++          documentContinue,
++          checkNewContainers
++        )(code)
 +      }
 +
        return effects.attempt(
          item[0].continuation,
          documentContinue,
-@@ -173,7 +204,9 @@ function initializeDocument(effects) {
+@@ -173,7 +206,9 @@ function initializeDocument(effects) {
        // To do: next major: remove `_gfmTableDynamicInterruptHack` (no longer
        // needed in micromark-extension-gfm-table@1.0.6).
        self.interrupt = Boolean(
@@ -191,7 +252,7 @@ index bca159ead63c2ccb5910d09076ef63b94c307e90..3bf38690662834b0931a6d77d8309a7d
        )
      }
  
-@@ -223,6 +256,23 @@ function initializeDocument(effects) {
+@@ -223,6 +258,23 @@ function initializeDocument(effects) {
      )
      continued++
      stack.push([self.currentConstruct, self.containerState])
@@ -215,7 +276,7 @@ index bca159ead63c2ccb5910d09076ef63b94c307e90..3bf38690662834b0931a6d77d8309a7d
      // Try another.
      return documentContinued(code)
    }
-@@ -230,13 +280,21 @@ function initializeDocument(effects) {
+@@ -230,13 +282,21 @@ function initializeDocument(effects) {
    /** @type {State} */
    function flowStart(code) {
      if (code === codes.eof) {
@@ -239,7 +300,7 @@ index bca159ead63c2ccb5910d09076ef63b94c307e90..3bf38690662834b0931a6d77d8309a7d
      effects.enter(types.chunkFlow, {
        _tokenizer: childFlow,
        contentType: constants.contentTypeFlow,
-@@ -285,6 +343,28 @@ function initializeDocument(effects) {
+@@ -285,6 +345,28 @@ function initializeDocument(effects) {
      childToken = token
      childFlow.defineSkip(token.start)
      childFlow.write(stream)
@@ -268,7 +329,7 @@ index bca159ead63c2ccb5910d09076ef63b94c307e90..3bf38690662834b0931a6d77d8309a7d
  
      // Alright, so we just added a lazy line:
      //
-@@ -320,21 +400,43 @@ function initializeDocument(effects) {
+@@ -320,21 +402,43 @@ function initializeDocument(effects) {
      // whether the lazy line started a new flow block.
      // If it did, we exit the current containers between the two flow blocks.
      if (self.parser.lazy[token.start.line]) {
@@ -323,7 +384,7 @@ index bca159ead63c2ccb5910d09076ef63b94c307e90..3bf38690662834b0931a6d77d8309a7d
        }
  
        // Note: this algorithm for moving events around is similar to the
-@@ -409,17 +511,39 @@ function initializeDocument(effects) {
+@@ -409,17 +513,39 @@ function initializeDocument(effects) {
      stack.length = size
    }
  
@@ -515,10 +576,39 @@ index 7192e70a0972e808d779999e57153bf3ed7bfc3a..c0b5911e2d864c93914a94614ee43827
    return events
  }
 diff --git a/lib/create-tokenizer.js b/lib/create-tokenizer.js
-index 50aded8a5da95a3a2dad07427ba60b8ffcf836f1..a16261c2b9d9d7fabd0eae0700ff04b78c6db5c0 100644
+index 50aded8a5da95a3a2dad07427ba60b8ffcf836f1..916af52613ad4bd179fcc40249eddef2a0a05c0f 100644
 --- a/lib/create-tokenizer.js
 +++ b/lib/create-tokenizer.js
-@@ -143,6 +143,7 @@ export function createTokenizer(parser, initialize, from) {
+@@ -35,6 +35,13 @@
+  *   Info.
+  * @returns {undefined}
+  *   Nothing.
++ *
++ * @typedef OpenToken
++ *   An open token and the ones it stands in.
++ * @property {Token} token
++ *   Token.
++ * @property {OpenToken | undefined} below
++ *   The token open around it.
+  */
+ 
+ import { markdownLineEnding } from 'micromark-util-character';
+@@ -73,8 +80,12 @@ export function createTokenizer(parser, initialize, from) {
+   const resolveAllConstructs = [];
+   /** @type {Array<Chunk>} */
+   let chunks = [];
+-  /** @type {Array<Token>} */
+-  let stack = [];
++  // The open tokens, innermost first, as a list no write changes in place: `store` keeps the list
++  // it finds rather than a copy. The document tokenizer holds the token of every open container
++  // here, and runs an attempt for each of them on each line, so a copy for each attempt cost the
++  // depth for each container on each line.
++  /** @type {OpenToken | undefined} */
++  let stack;
+   /** @type {boolean | undefined} */
+   let consumed = true;
+ 
+@@ -143,6 +154,7 @@ export function createTokenizer(parser, initialize, from) {
  
      // Otherwise, resolve, and exit.
      context.events = resolveAll(resolveAllConstructs, context.events, context);
@@ -526,7 +616,36 @@ index 50aded8a5da95a3a2dad07427ba60b8ffcf836f1..a16261c2b9d9d7fabd0eae0700ff04b7
      return context.events;
    }
  
-@@ -510,6 +511,119 @@ export function createTokenizer(parser, initialize, from) {
+@@ -279,13 +291,17 @@ export function createTokenizer(parser, initialize, from) {
+     token.type = type;
+     token.start = now();
+     context.events.push(['enter', token, context]);
+-    stack.push(token);
++    stack = {
++      token,
++      below: stack
++    };
+     return token;
+   }
+ 
+   /** @type {Effects['exit']} */
+   function exit(type) {
+-    const token = stack.pop();
++    const token = stack.token;
++    stack = stack.below;
+     token.end = now();
+     context.events.push(['exit', token, context]);
+     return token;
+@@ -473,7 +489,7 @@ export function createTokenizer(parser, initialize, from) {
+     const startPrevious = context.previous;
+     const startCurrentConstruct = context.currentConstruct;
+     const startEventsIndex = context.events.length;
+-    const startStack = Array.from(stack);
++    const startStack = stack;
+     return {
+       from: startEventsIndex,
+       restore
+@@ -510,6 +526,119 @@ export function createTokenizer(parser, initialize, from) {
    }
  }
  
@@ -647,7 +766,7 @@ index 50aded8a5da95a3a2dad07427ba60b8ffcf836f1..a16261c2b9d9d7fabd0eae0700ff04b7
   * Get the chunks from a slice of chunks in the range of a token.
   *
 diff --git a/lib/initialize/document.js b/lib/initialize/document.js
-index 75e47495681f63306f98a1146f15b9ff4682a063..5cb81acb81d71a1ca36002eb5a0a0b8dfac1e94e 100644
+index 75e47495681f63306f98a1146f15b9ff4682a063..4035bff86a29ee1ee5a0b7afc8729cb994e73711 100644
 --- a/lib/initialize/document.js
 +++ b/lib/initialize/document.js
 @@ -17,6 +17,8 @@
@@ -659,7 +778,7 @@ index 75e47495681f63306f98a1146f15b9ff4682a063..5cb81acb81d71a1ca36002eb5a0a0b8d
  import { factorySpace } from 'micromark-factory-space';
  import { markdownLineEnding } from 'micromark-util-character';
  import { splice } from 'micromark-util-chunked';
-@@ -47,6 +49,22 @@ function initializeDocument(effects) {
+@@ -47,6 +49,20 @@ function initializeDocument(effects) {
    let childToken;
    /** @type {number} */
    let lineStartOffset;
@@ -677,26 +796,24 @@ index 75e47495681f63306f98a1146f15b9ff4682a063..5cb81acb81d71a1ca36002eb5a0a0b8d
 +   * @type {unknown}
 +   */
 +  let lazyScanPrevious;
-+  /** @type {State | undefined} */
-+  let blankListContinue;
    return start;
  
    /** @type {State} */
-@@ -64,6 +82,13 @@ function initializeDocument(effects) {
+@@ -64,6 +80,13 @@ function initializeDocument(effects) {
      if (continued < stack.length) {
        const item = stack[continued];
        self.containerState = item[1];
-+      // A blank line or the end succeeds the native list's continuation without consuming:
-+      // every open item takes the same attempt, so one state serves each such line instead
-+      // of a fresh attempt hook for each item on each line.
++      // A blank line or the end succeeds the native list's continuation without consuming
++      // anything, so it runs without the attempt, whose store and restore of the state would
++      // only guard a failure that cannot come. Every open item runs it on each such line.
 +      if (item[0] === list && (code === null || markdownLineEnding(code))) {
-+        blankListContinue = blankListContinue || effects.attempt(list.continuation, documentContinue, checkNewContainers);
-+        return blankListContinue(code);
++        self.currentConstruct = list.continuation;
++        return list.continuation.tokenize.call(self, effects, documentContinue, checkNewContainers)(code);
 +      }
        return effects.attempt(item[0].continuation, documentContinue, checkNewContainers)(code);
      }
  
-@@ -146,7 +171,7 @@ function initializeDocument(effects) {
+@@ -146,7 +169,7 @@ function initializeDocument(effects) {
        // construct.
        // To do: next major: remove `_gfmTableDynamicInterruptHack` (no longer
        // needed in micromark-extension-gfm-table@1.0.6).
@@ -705,7 +822,7 @@ index 75e47495681f63306f98a1146f15b9ff4682a063..5cb81acb81d71a1ca36002eb5a0a0b8d
      }
  
      // Check if there is a new container.
-@@ -179,6 +204,16 @@ function initializeDocument(effects) {
+@@ -179,6 +202,16 @@ function initializeDocument(effects) {
    function containerContinue(code) {
      continued++;
      stack.push([self.currentConstruct, self.containerState]);
@@ -722,7 +839,7 @@ index 75e47495681f63306f98a1146f15b9ff4682a063..5cb81acb81d71a1ca36002eb5a0a0b8d
      // Try another.
      return documentContinued(code);
    }
-@@ -186,12 +221,18 @@ function initializeDocument(effects) {
+@@ -186,12 +219,18 @@ function initializeDocument(effects) {
    /** @type {State} */
    function flowStart(code) {
      if (code === null) {
@@ -743,7 +860,7 @@ index 75e47495681f63306f98a1146f15b9ff4682a063..5cb81acb81d71a1ca36002eb5a0a0b8d
      effects.enter("chunkFlow", {
        _tokenizer: childFlow,
        contentType: "flow",
-@@ -236,6 +277,25 @@ function initializeDocument(effects) {
+@@ -236,6 +275,25 @@ function initializeDocument(effects) {
      childToken = token;
      childFlow.defineSkip(token.start);
      childFlow.write(stream);
@@ -769,7 +886,7 @@ index 75e47495681f63306f98a1146f15b9ff4682a063..5cb81acb81d71a1ca36002eb5a0a0b8d
  
      // Alright, so we just added a lazy line:
      //
-@@ -271,19 +331,36 @@ function initializeDocument(effects) {
+@@ -271,19 +329,36 @@ function initializeDocument(effects) {
      // whether the lazy line started a new flow block.
      // If it did, we exit the current containers between the two flow blocks.
      if (self.parser.lazy[token.start.line]) {
@@ -815,7 +932,7 @@ index 75e47495681f63306f98a1146f15b9ff4682a063..5cb81acb81d71a1ca36002eb5a0a0b8d
        }
  
        // Note: this algorithm for moving events around is similar to the
-@@ -341,12 +418,34 @@ function initializeDocument(effects) {
+@@ -341,12 +416,34 @@ function initializeDocument(effects) {
      }
      stack.length = size;
    }

@@ -301,9 +301,9 @@ func TestMarkdownRoundTripTakesTheLargestTextAnInlineUploadStores(t *testing.T) 
 const askAfterOptions = ":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich database?\n\n" +
 	"- Postgres\n- SQLite\n\nPick one by Friday.\n:::\n"
 
-// misreadRendering is markdown whose rendering no reader reads back, which every upload refuses,
-// a replacement included (pmdoc.ErrRenderingRefused).
-const misreadRendering = "2. [^N]:\n       12. *\n       --\n"
+// An empty link keeps the tag inline on read, but its textless mark is not written, so the
+// rendering opens a block of HTML and is refused on read-back (pmdoc.ErrRenderingRefused).
+const misreadRendering = "[](https://x.test)<div>x</div> bar\n"
 
 // repeatedCheckID is two check blocks naming one block id, c1, written as the store renders them
 // (renderedCheck), which only a new document's seed refuses: a replacement over a document that

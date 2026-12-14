@@ -1,4 +1,4 @@
-# Native package and test-group assignments retained for envoy-go's five unit legs and the
+# Native package and test-group assignments retained for envoy-go's eight unit legs and the
 # document service's three race legs. Other jobs' entries document the original partition that
 # go_legs.py validates; their current execution is declared in their workflows.
 # ci-ok reads every native leg through the caller's result.
@@ -26,10 +26,10 @@ packages/envoy:
   # envoy-go (.github/workflows/ci-job-envoy-go.yaml, job envoy-go-legs): plain, through
   # packages/envoy/scripts/database-skips.sh, which counts the skips of the broker's packages among
   # a leg's packages; every package of the module but the race lane's, the text checks, the
-  # integration suite and envoy-go-build's. Every native call runs all five legs:
-  # legs 1-2 the broker, 3-4 Dispatch, 5 the rest. Each leg lists its
-  # longest package first. The times beside the packages are each package's `Elapsed` in throwaway
-  # run 45676312472 (2026-11-25, main at 7102278681e2), which ran these legs, each on an
+  # integration suite and envoy-go-build's. Every native call runs all eight legs:
+  # legs 1-2 the broker, 3-4 Dispatch, 5-7 the three groups of pmdoc's tests, 8 the rest. Each leg
+  # lists its longest package first. The times beside the packages are each package's `Elapsed` in
+  # throwaway run 45676312472 (2026-11-25, main at 7102278681e2), which ran these legs, each on an
   # ubuntu-24.04-arm runner of its own with this job's setup (unit legs 1-5: jobs 139424681543,
   # 139424681329, 139424680750, 139424681174, 139424681322; race legs 3-5: 139424681558,
   # 139424681328, 139424681325, and cmd/listener alone, which legs 1-2 split, 139424681394).
@@ -164,7 +164,6 @@ packages/envoy:
     # Dispatch's heavier packages.
     4:
       - internal/dispatch/outbox                # 320 s
-      - internal/dispatch/pmdoc                 # 242 s
       - internal/dispatch/refs                  # 186 s
       - internal/dispatch/cireconcile           # 171 s
       - internal/dispatch/embedqueue            # 99 s
@@ -216,9 +215,17 @@ packages/envoy:
       - internal/dispatch/pmdoc/pmdoctest/crafted
       - internal/dispatch/refs/refstest
       - internal/dispatch/textversions/textversionstest
+    # pmdoc's serial engine-cost rows can exceed the 20-minute -timeout together, so its measured
+    # test groups each get a runner (.github/go-legs/packages/envoy/internal/dispatch/pmdoc.yaml).
+    5:
+      - internal/dispatch/pmdoc: 1
+    6:
+      - internal/dispatch/pmdoc: 2
+    7:
+      - internal/dispatch/pmdoc: 3
     # Everything else: the NATS rig, the migrations both stores apply, the Postgres helpers, the
     # load test and the small packages.
-    5:
+    8:
       - internal/testnats                       # 142 s
       - internal/pgmigrate                      # 84 s
       - internal/dispatch/legionfacts           # 50 s (run 47345337242)
@@ -290,7 +297,7 @@ packages/envoy:
       - internal/weborigin
       - loadtest/listenerclient
       - internal/envconf
-      - internal/tlsalert
+      - tlsalert
       - listenfd
       - internal/explaintest
       - internal/ghrename
@@ -334,7 +341,7 @@ packages/envoy:
       - internal/testpg/roundtrips
       - internal/tests3
       - internal/testsocks5
-      - internal/tlsalert/tlsalerttest
+      - tlsalert/tlsalerttest
       - sessiontiming
       - subjectforms
       - testnatsimages

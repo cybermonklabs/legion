@@ -744,6 +744,7 @@ export function AgentRuntimeThread({
     <AssistantRuntimeProvider runtime={runtime}>
       <AgentThread
         commands={commands}
+        composer={runtime.thread.composer}
         contentIds={contentIds}
         earlierIds={earlierIds}
         earlierTurns={history.control}

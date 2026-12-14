@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Server Markdown writes retain directive-colon escapes in image labels without changing image
+  destinations, titles or the browser writer.
+time: 2026-12-14T05:15:16Z
+custom:
+  Issue: LINUX-3461

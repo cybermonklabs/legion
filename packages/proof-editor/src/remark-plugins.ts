@@ -62,6 +62,7 @@ import {
 import { remarkSyntaxFacts } from "./syntax-facts.js";
 import {
   type MdastNode,
+  markdownSource,
   remarkDisplayBlocks,
   remarkUnfitTypedBlocks,
 } from "./typed-block-drawing.js";
@@ -270,7 +271,7 @@ function remarkTypedBlocksPolicy(
             unclosed === undefined
               ? tree
               : { ...tree, children: tree.children?.slice(0, unclosed.index) };
-          const definition = firstRefusedTypedDefinition(judged);
+          const definition = firstRefusedTypedDefinition(judged, markdownSource(file));
           if (definition !== undefined || unclosed !== undefined) {
             const bound = typedNestingBoundRefusal(tree, file);
             if (bound !== undefined) throw new Error(bound);

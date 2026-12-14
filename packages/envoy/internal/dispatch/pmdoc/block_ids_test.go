@@ -332,9 +332,8 @@ func TestRepeatedBlockIDJudgesOnlyWhatTheWriteAdds(t *testing.T) {
 // makes, and which ParseWritten over a live document holding the same does not make either. A
 // repeated id stays on its first block and the next is minted another, as any write's ids are
 // (EnsureBlockIDs), and an element this build cannot create is rendered as it is written. Every
-// other refusal of ParseWritten it makes alike: the read-back's among them, which the relaxed
-// refusal no longer comes before. Main refused the misread list as unreadable (ErrRenderingRefused);
-// the engine reads its rendering as another document.
+// other refusal of ParseWritten it makes alike: a rendering that reads back otherwise must still
+// be refused where the relaxed gate would have hidden that mismatch.
 func TestParseWrittenAsReplacementMakesNoRefusalALiveDocumentRelaxes(t *testing.T) {
 	restore, err := UseStagedBlockForTest("future", false)
 	if err != nil {
@@ -343,7 +342,7 @@ func TestParseWrittenAsReplacementMakesNoRefusalALiveDocumentRelaxes(t *testing.
 	t.Cleanup(restore)
 	const note = ":::callout{#note}\nA note.\n:::\n"
 	const future = ":::future{#future-1}\nBody.\n:::\n"
-	const misread = "2. [^N]:\n       12. *\n       --\n"
+	const misread = "> [^n]: -\n> -\n"
 	repeated, err := Parse(note + "\n" + ":::callout{#other}\nA note.\n:::\n")
 	if err != nil {
 		t.Fatalf("parse the live document: %v", err)

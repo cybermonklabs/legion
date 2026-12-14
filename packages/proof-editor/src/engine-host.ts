@@ -1,11 +1,10 @@
 /**
  * The Markdown engine behind one seam of plain JSON requests and answers.
  *
- * `createEngineHost` answers requests over `createHeadlessProof` (./lib-headless.ts): a read of
+ * `createEngineHost` answers requests over `createHeadlessEngine` (./headless-engine.ts): a read of
  * Markdown into a ProseMirror document, a write of a document into Markdown, and the install of a
- * block schema. The browser calls it directly, and the Go server runs it as one bundle in V8
- * (./engine-bundle.ts, packages/envoy/internal/dispatch/mdengine), so both sides read and write a
- * document through one parser and one writer.
+ * block schema. The Go server runs it as one bundle in V8 (./engine-bundle.ts,
+ * packages/envoy/internal/dispatch/mdengine), through the parser and writer the browser uses.
  *
  * Each answer also says where each block stands in the Markdown, in UTF-8 byte offsets, which is how
  * Go indexes the text. A read takes a block's place from the mdast node the parse built it from. A
@@ -31,13 +30,9 @@ import { blockIdOf } from "./editor/schema/block-ids.js";
 import { countElements, type ElementBudget } from "./element-budget.js";
 import { EarlyElementStop, refusedPadding, waitingRefusal, weighing } from "./element-stop.js";
 import type { EngineReadOptions } from "./engine-read-options.js";
+import { createHeadlessEngine, type HeadlessEngine } from "./headless-engine.js";
 import { joinSplitReferences } from "./inline-attention.js";
-import {
-  createHeadlessProof,
-  type HeadlessProofEditor,
-  type RawHtml,
-  type SoftBreaks,
-} from "./lib-headless.js";
+import type { RawHtml, SoftBreaks } from "./lib-headless.js";
 import { TYPED_BLOCK_OPENING } from "./paragraph-lines.js";
 import type { MarkdownParsedSpec } from "./proof-schema.js";
 import { withoutCommentsMeasured } from "./raw-html.js";
@@ -184,14 +179,14 @@ function assemblyKey(typedBlocks: TypedBlocks, mintIds: boolean): string {
 /**
  * Answers engine requests for `blockSchema` until an `install` request replaces it.
  *
- * `createHeadlessProof` is asynchronous and a call is not, so every assembly is built as soon as a
+ * `createHeadlessEngine` is asynchronous and a call is not, so every assembly is built as soon as a
  * schema is installed, once, and `ready` settles when they are: through microtasks alone, so a host
  * that runs no event loop (V8 under Go) settles it with a microtask checkpoint.
  */
 export function createEngineHost(blockSchema: BlockSchema): EngineHost {
   const tracer = new Tracer();
   let currentSchema = blockSchema;
-  let assemblies: Map<string, HeadlessProofEditor> | undefined;
+  let assemblies: Map<string, HeadlessEngine> | undefined;
   let failure: unknown;
   let generation = 0;
   let ready: Promise<void> = Promise.resolve();
@@ -207,7 +202,7 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
     failure = undefined;
     ready = Promise.all(
       ASSEMBLIES.map(async ([typedBlocks, mintIds]) => {
-        const engine = await createHeadlessProof({
+        const engine = await createHeadlessEngine({
           blockId: mintIds ? undefined : null,
           blockSchema: typedBlocks === "none" ? undefined : schema,
           readOnly: typedBlocks === "readOnly",
@@ -229,7 +224,7 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
     });
   };
 
-  const assembly = (typedBlocks: TypedBlocks, mintIds: boolean): HeadlessProofEditor => {
+  const assembly = (typedBlocks: TypedBlocks, mintIds: boolean): HeadlessEngine => {
     if (assemblies === undefined) {
       if (failure !== undefined) throw failure;
       throw new Error("the Markdown engine is not built yet: await `ready` after an install");
@@ -323,7 +318,7 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
     const budget = policy.elements;
     const weighed =
       budget === undefined || policy.typedBlocks !== "strict"
-        ? { result: parse(), nodes: undefined }
+        ? { result: parse(), nodes: undefined, stopped: undefined }
         : weighing(
             budget,
             Math.max(utf16Offset(markdown, budget.server) - leadingMark(markdown), 0),
@@ -331,6 +326,20 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
             parse
           );
     const parsed = weighed.result;
+    const { stopped } = weighed;
+    if (stopped !== undefined) {
+      // The parse read on past its stop as the stop's nesting read would; only a misplaced typed
+      // block, which leaves that read to the display recovery, still needs the read itself.
+      if ("misplaced" in parsed) return pastTheStop(markdown, policy, stopped);
+      const refused = "answer" in parsed ? nestingRefusal(parsed.answer, stopped) : undefined;
+      return (
+        refused ??
+        stoppedAt(
+          markdown,
+          lineStartPast(markdown, stopped.at + leadingMark(markdown), stopped.linesPast)
+        )
+      );
+    }
     if ("answer" in parsed) return parsed.answer;
     if ("stop" in parsed) return pastTheStop(markdown, policy, parsed.stop);
     if ("misplaced" in parsed) {
@@ -369,6 +378,30 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
         };
   };
 
+  /** `answer` where it is the nesting refusal a read after `stop` gives in place of the stop's own
+   *  refusal: a block's, a typed block's, or for an inline stop, the inline nesting refusal. */
+  const nestingRefusal = (
+    answer: EngineAnswer,
+    stop: EarlyElementStop
+  ): EngineAnswer | undefined => {
+    if (!("refusal" in answer)) return undefined;
+    const { kind, message } = answer.refusal;
+    return kind === "nesting" ||
+      refusesTypedNesting(message) ||
+      (stop.phase === "inline" && kind === "inlineNesting")
+      ? answer
+      : undefined;
+  };
+
+  /** The refusal of a read stopped at its element guard, at `at`, that no nesting refusal comes
+   *  before. */
+  const stoppedAt = (markdown: string, at: number): EngineAnswer => ({
+    refusal: {
+      message: JSON.stringify({ at: utf8Offsets(markdown)(at), stopped: true }),
+      kind: "elements",
+    },
+  });
+
   /** The answer of a read whose parse stopped at its element guard. `stop` names its places as
    *  the parse counts them, past the byte order mark `markdown` may start with (`leadingMark`). */
   const pastTheStop = (
@@ -404,23 +437,13 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
           : stop.typedBlocks || stop.reReadWhole
             ? markdown
             : markdown.slice(0, at);
-      const first = read(source, { ...policy, elements: undefined }, false, false);
-      if ("refusal" in first) {
-        const { kind, message } = first.refusal;
-        if (
-          kind === "nesting" ||
-          refusesTypedNesting(message) ||
-          (stop.phase === "inline" && kind === "inlineNesting")
-        )
-          return first;
-      }
+      const refused = nestingRefusal(
+        read(source, { ...policy, elements: undefined }, false, false),
+        stop
+      );
+      if (refused !== undefined) return refused;
     }
-    return {
-      refusal: {
-        message: JSON.stringify({ at: utf8Offsets(markdown)(at), stopped: true }),
-        kind: "elements",
-      },
-    };
+    return stoppedAt(markdown, at);
   };
 
   /** The construction ceiling bounds each writing in UTF-16 units. The byte cap excludes a second
@@ -439,7 +462,7 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
     tracer.write = trace;
     let markdown: string;
     try {
-      markdown = underTheLimits(cap, json, () => engine.serializeMarkdown(doc));
+      markdown = underTheLimits(cap, json, () => engine.serializeMarkdown(doc, "server"));
     } catch (error) {
       if (error instanceof PastTheCeiling) {
         return { refusal: { message: error.message, kind: "ceiling" } };
@@ -477,7 +500,7 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
     const trace = new WriteTrace(doc, { name, attributes: written });
     tracer.write = trace;
     try {
-      engine.serializeMarkdown(doc);
+      engine.serializeMarkdown(doc, "server");
     } finally {
       tracer.write = undefined;
     }

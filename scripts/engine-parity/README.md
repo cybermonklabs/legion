@@ -46,6 +46,10 @@ The parity adapter's headless read-only and live display factories request that 
 A read or a fact the engine does not give is counted as uncompared, with its reason, never as equal.
 Until the server's engine host (`packages/proof-editor/src/engine-host.ts`) is in the head, the engine is the headless entry point (`createHeadlessProof`), which gives no source facts, block offsets or layouts, reads no fragment without front matter and has no inline-only or typed-block-children read.
 `engine.ts` is the one module the run reaches the engine through: it takes the host where the head has it, with its block offsets and source starts, and the headless entry point otherwise.
+The host writes in the server caller context; the public headless facade writes in the browser caller context.
+`engine-dump.ts` names that role in its log.
+A comparison with the Go dump compares matching writer roles only when the candidate uses the host.
+An explicit `--engine headless` compares the browser writer with the server writer; it retains every byte difference and is not evidence that the server preserves its own frozen bytes.
 
 ## The kinds
 

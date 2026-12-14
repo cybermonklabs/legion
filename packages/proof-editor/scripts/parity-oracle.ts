@@ -7,15 +7,19 @@ export const packages = [
     sources: [
       { file: "lib/initialize/document.js", marker: "lazyScanFrom" },
       { file: "lib/initialize/document.js", marker: "elementCount" },
-      { file: "lib/initialize/document.js", marker: "blankListContinue" },
+      { file: "lib/initialize/document.js", marker: "list.continuation.tokenize.call(self" },
       { file: "lib/initialize/text.js", marker: "elementCount" },
       { file: "lib/initialize/text.js", marker: "elementGuard" },
       { file: "lib/create-tokenizer.js", marker: "lastFinishedChunks" },
+      { file: "lib/create-tokenizer.js", marker: "below: stack" },
     ],
   },
   {
     name: "micromark-util-subtokenize",
-    sources: [{ file: "index.js", marker: "events.left = eventsArray" }],
+    sources: [
+      { file: "index.js", marker: "events.left = eventsArray" },
+      { file: "index.js", marker: "exits.concat(" },
+    ],
   },
   {
     name: "micromark-core-commonmark",
@@ -36,6 +40,7 @@ export const packages = [
       { file: "lib/autolink.js", marker: "inlineSourceFact" },
       { file: "lib/label-start-image.js", marker: "inlineSourceFact" },
       { file: "lib/thematic-break.js", marker: "stopsInChunk" },
+      { file: "lib/attention.js", marker: "events !== input" },
     ],
   },
   {
@@ -68,6 +73,7 @@ export const packages = [
       { file: "lib/syntax.js", marker: "inlineSourceFact" },
       { file: "lib/syntax.js", marker: "noOpenerBelow" },
       { file: "lib/syntax.js", marker: "strikethroughResolvedSpan" },
+      { file: "lib/syntax.js", marker: "events !== input" },
     ],
   },
   {

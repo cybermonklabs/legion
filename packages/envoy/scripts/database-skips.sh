@@ -8,7 +8,7 @@
 # On CI, tee keeps the same events in $RUNNER_TEMP/go-test-events/database-skips-*.jsonl for
 # the job's artifact. Locally only the temporary report is written, and it is removed on exit.
 #
-#   database-skips.sh [--var NAME]... [--race] [--timeout D] [--skip PATTERN] [--count-table] [PACKAGE...]
+#   database-skips.sh [--var NAME]... [--race] [--timeout D] [--skip PATTERN] [-run=PATTERN] [--count-table] [PACKAGE...]
 #   database-skips.sh --report FILE [-run=PATTERN] [-skip=PATTERN] [PACKAGE...]
 #
 # PACKAGE is a pattern under packages/envoy: `./dir/`, that package alone, or `./dir/...`, it
@@ -16,7 +16,7 @@
 # its command and the writer hold's client, which need BROKER_TEST_DATABASE_URL, less the packages
 # DEFAULT_EXCEPT takes out of them. From packages/envoy it runs one
 #
-#   go test -json -count=1 [-race] [-skip PATTERN] -timeout D PACKAGE...
+#   go test -json -count=1 [-race] [-skip PATTERN] [-run PATTERN] -timeout D PACKAGE...
 #
 # and reads that report. `--var NAME` names a variable the packages need, and repeats; with none
 # it is BROKER_TEST_DATABASE_URL. When a named variable is unset or empty it prints
@@ -36,13 +36,18 @@
 # fails on go test's result alone. It needs a PACKAGE.
 # `--report FILE` reads FILE instead: it runs no test and writes no events. The five options
 # that shape a run of its own (--var, --race, --timeout, --skip, --count-table) are refused beside
-# it. Beside it, `-run=PATTERN` and `-skip=PATTERN` say which tests the run that wrote FILE took,
-# as a Bazel target's -test.run and -test.skip do, each in one shape: `^(Name|Name|...)$`, each
-# alternative a whole test name, as a test group lists them. Any other shape is refused rather
+# it.
+# `-run=PATTERN` says which tests run: in a run of its own it is go test's -run, as go_legs.py
+# prints one for a leg that runs a group of a package's tests, and beside --report it says which
+# tests the run that wrote FILE took, as a Bazel target's -test.run does. `-skip=PATTERN` says
+# which tests that run left out, as a target's -test.skip does; it is refused without --report,
+# since a run of its own leaves tests out with --skip. Each takes one shape: `^(Name|Name|...)$`,
+# each alternative a whole test name, as a test group lists them. Any other shape is refused rather
 # than read, since this script reads the names off the pattern's own text. An EXPECTED_SKIPS line
 # whose test the pattern leaves out (-run does not name it, or -skip does) is not held; every
 # other line is, whether or not the package still has its test, so a deleted or renamed test's
-# line reads UNKNOWN in the report whose pattern takes it. Both are refused without --report.
+# line reads UNKNOWN in the run or the report whose pattern takes it. A -run that GOFLAGS hands go
+# test is not read here, so it leaves every line held.
 #
 # It prints each skipped test of a package the patterns name (as `go list` names them under the
 # run's own flags) as `SKIP PACKAGE TEST`, then `database_skips=N`, and for a run of its own
@@ -174,7 +179,7 @@ unknown() {
 }
 
 usage() {
-  echo "database-skips.sh: $1 (usage: database-skips.sh [--var NAME]... [--race] [--timeout D] [--skip PATTERN] [--count-table] [PACKAGE...], or --report FILE [-run=PATTERN] [-skip=PATTERN] [PACKAGE...])" >&2
+  echo "database-skips.sh: $1 (usage: database-skips.sh [--var NAME]... [--race] [--timeout D] [--skip PATTERN] [-run=PATTERN] [--count-table] [PACKAGE...], or --report FILE [-run=PATTERN] [-skip=PATTERN] [PACKAGE...])" >&2
   exit 1
 }
 
@@ -211,7 +216,7 @@ test_names() {
 vars=()
 race=()
 skip=()
-selected=""
+run=()
 timeout=""
 count_table=""
 from_report=""
@@ -253,7 +258,7 @@ while [ $# -gt 0 ]; do
       ;;
     -run=*)
       test_names -run "${1#-run=}" "$work/selected"
-      selected=yes
+      run=(-run "${1#-run=}")
       shift
       ;;
     -skip=*)
@@ -268,8 +273,8 @@ done
 if [ -n "$from_report" ] && { [ ${#vars[@]} -gt 0 ] || [ ${#race[@]} -gt 0 ] || [ -n "$timeout" ] || [ ${#skip[@]} -gt 0 ] || [ -n "$count_table" ]; }; then
   usage "--report reads a run made elsewhere, so --var, --race, --timeout, --skip and --count-table, which shape a run of its own, are refused beside it"
 fi
-if [ -z "$from_report" ] && { [ -n "$selected" ] || [ -n "$left_out" ]; }; then
-  usage "-run= and -skip= say which tests the run that wrote a --report took, so they are refused without --report"
+if [ -z "$from_report" ] && [ -n "$left_out" ]; then
+  usage "-skip= says which tests the run that wrote a --report left out, so it is refused without --report; a run of its own leaves tests out with --skip"
 fi
 if [ -n "$count_table" ] && [ ${#packages[@]} -eq 0 ]; then
   usage "--count-table counts the table's packages among the packages it is given, so it needs a PACKAGE"
@@ -351,7 +356,7 @@ if [ -z "$report" ]; then
     artifacts+=("$(mktemp --suffix=.jsonl "$RUNNER_TEMP/go-test-events/database-skips-XXXXXX")")
   fi
   pipeline_status=(0 0)
-  go test -json -count=1 "${race[@]}" "${skip[@]}" -timeout "${timeout:-${GO_TEST_TIMEOUT:-15m}}" "${tested[@]}" 2>"$work/stderr" |
+  go test -json -count=1 "${race[@]}" "${skip[@]}" "${run[@]}" -timeout "${timeout:-${GO_TEST_TIMEOUT:-15m}}" "${tested[@]}" 2>"$work/stderr" |
     tee "${artifacts[@]}" >"$report" || pipeline_status=("${PIPESTATUS[@]}")
   go_test_exit=${pipeline_status[0]}
   [ "${pipeline_status[1]}" -eq 0 ] || unknown "tee could not write the test events"
@@ -380,8 +385,8 @@ else
   awk 'NF == 3 && $1 == "skip" { print $2, $3 }' "$work/ended" | sort -u >"$work/skipped"
   awk 'NF == 3 { print $2, $3 }' "$work/ended" | sort -u >"$work/held"
   printf '%s\n' "$EXPECTED_SKIPS" | jq -R -r --argjson listed "$listed" "$under"' select(length > 0) | split(" ") | select(under(.[0])) | "\(.[0]) \(.[1])"' | sort -u >"$work/expected"
-  # -run= and -skip= beside --report (the header).
-  if [ -n "$selected" ]; then
+  # -run= and -skip= (the header).
+  if [ ${#run[@]} -gt 0 ]; then
     awk 'FILENAME == ARGV[1] { selected[$0]; next } ($2 in selected)' "$work/selected" "$work/expected" >"$work/expected.run"
     mv "$work/expected.run" "$work/expected"
   fi

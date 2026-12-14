@@ -778,6 +778,7 @@ func mergeUpdates(updates [][]byte) ([]byte, error) {
 // of a text alone is the round trip's too, in the same words, and the seed makes these before any
 // check that reads the database.
 func SeedRendering(markdown string) (string, error) {
+	defer pmdoc.HoldSharedReads()()
 	seeded, _, err := seedRendering(markdown)
 	return seeded.markdown, err
 }
@@ -822,6 +823,7 @@ func seedRendering(markdown string) (renderedTree, pmdoc.WrittenReadBack, error)
 // (askRefusalInstead), and a render that fails. It reads and writes nothing. The markdown round
 // trip asked for no new document's refusals answers from it.
 func ReplacementRendering(markdown string) (string, error) {
+	defer pmdoc.HoldSharedReads()()
 	parsed, _, err := pmdoc.ParseWrittenAsReplacement(markdown)
 	tree, err := writtenInput(markdown, parsed, err)
 	if err != nil {
@@ -2479,6 +2481,7 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 		}
 		return EditOutcome{}, fmt.Errorf("apply live document operations: %w", err)
 	}
+	ledgerFrom(ctx).wroteReadBack(artifactID, write.readBack)
 	return outcome, nil
 }
 
@@ -2487,10 +2490,11 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 // operation stores rather than rendering the fork again, and whose text the batch judges as an
 // upload's would be (judgeStored).
 type batchWrite struct {
-	ops     []model.EditOp
-	batch   editBatch
-	valid   pmdoc.ValidDocument
-	written renderedTree
+	ops      []model.EditOp
+	batch    editBatch
+	valid    pmdoc.ValidDocument
+	written  renderedTree
+	readBack pmdoc.WrittenReadBack
 }
 
 // options is the operation's options for the write w's mutate fills in.
@@ -2520,6 +2524,7 @@ func (w *batchWrite) judgeStored(beforeValid bool, previous string, after *pmdoc
 	if verdict.Refusal != nil {
 		return nil, w.batch.storedRefusal(w.ops, w.valid, verdict)
 	}
+	w.readBack = verdict.Read
 	return verdict.Excused, nil
 }
 
@@ -2612,6 +2617,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 		}
 		return EditOutcome{}, fmt.Errorf("apply live document operations: %w", err)
 	}
+	ledgerFrom(ctx).wroteReadBack(artifactID, write.readBack)
 	return outcome, nil
 }
 
