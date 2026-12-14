@@ -449,9 +449,8 @@ func testRigMoments(t *testing.T) {
 			r.wantMomentDelivery(pane, file, tc.at)
 			if file.Moment == "reviewing" {
 				r.relayMomentReview(rigPaneReview{Pull: r.number, Event: "REQUEST_CHANGES", Head: r.world.head}, pane.session)
-				handoffID, version := r.writeHandoffOf(r.key, pane.session, "review")
 				if status, body := r.complete(pane, api.HandoffCompleteRequest{
-					Summary: "reviewed the changes", Commit: r.world.head, HandoffID: handoffID, HandoffVersion: version,
+					Summary: "reviewed the changes", Commit: r.world.head, Report: reportOf(r.key, pane.session, "review"),
 				}); status != http.StatusOK {
 					t.Fatalf("the reviewer's handoff_complete = %d %s, want 200 after its review", status, body)
 				}

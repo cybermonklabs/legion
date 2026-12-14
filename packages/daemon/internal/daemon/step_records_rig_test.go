@@ -690,14 +690,13 @@ func (r *stepRecordsRig) finish(c *stepClaimant, word string, req api.HandoffCom
 	r.finishOf(r.key, c, word, req, next)
 }
 
-// finishOf is the end of c's turn on issue: it writes issue's handoff record of word to Dispatch
-// under c's own session (none for word ""), completes, ends its turn, and waits for issue to reach
-// next.
+// finishOf is the end of c's turn on issue: it completes with issue's handoff report of word
+// (reportOf; none for word ""), ends its turn, and waits for issue to reach next.
 func (r *stepRecordsRig) finishOf(issue string, c *stepClaimant, word string, req api.HandoffCompleteRequest, next phase.Phase) {
 	t := r.t
 	t.Helper()
 	if word != "" {
-		req.HandoffID, req.HandoffVersion = r.writeHandoffOf(issue, c.session, word)
+		req.Report = reportOf(issue, c.session, word)
 	}
 	if status, body := r.complete(c, req); status != http.StatusOK {
 		t.Fatalf("the %s's completion of %s = %d %s, want 200", c.role, issue, status, body)
@@ -958,19 +957,15 @@ func (r *stepRecordsRig) relayIssueEvent(key, status, kind string, moved created
 	r.publishEnvelope("notifications.dispatch.issue."+key+"."+kind, "dispatch", fmt.Sprintf("dispatch-%d", id), string(event))
 }
 
-// writeHandoff is writeHandoffOf the walk's issue.
-func (r *stepRecordsRig) writeHandoff(session, word string) (string, int) {
-	r.t.Helper()
-	return r.writeHandoffOf(r.key, session, word)
+// report is reportOf the walk's issue.
+func (r *stepRecordsRig) report(session, word string) string {
+	return reportOf(r.key, session, word)
 }
 
-// writeHandoffOf writes issue's handoff record of word under session, its body the record's
-// schema, phase, issue and a summary naming session (writeHandoffBodyOf), and answers its id and
-// version.
-func (r *stepRecordsRig) writeHandoffOf(issue, session, word string) (string, int) {
-	r.t.Helper()
-	body := fmt.Sprintf(`{"schemaVersion": 1, "phase": %q, "issue": %q, "summary": "written by %s"}`, word, issue, session)
-	return r.writeHandoffBodyOf(issue, session, word, body)
+// reportOf is the handoff report of issue's phase word a completion by session carries: the
+// record's schema, phase, issue and a summary naming session.
+func reportOf(issue, session, word string) string {
+	return fmt.Sprintf(`{"schemaVersion": 1, "phase": %q, "issue": %q, "summary": "written by %s"}`, word, issue, session)
 }
 
 // writeHandoffBodyOf writes issue's handoff record of word under session with body, as
