@@ -126,12 +126,12 @@
 #   HEAD_TREE     the tree HEAD_SHA names, from `git rev-parse --verify "$HEAD_SHA^{tree}"` in the
 #                 workflow's checkout, which fetched that very commit.
 #   BASE_SHA      the commit main pointed at before this push, from `github.event.before`.
-#   HEAD_HISTORY  a JSON array of HEAD_SHA and the commits under it, first parents only, the head
+#   HEAD_HISTORY_FILE  path to a JSON array of HEAD_SHA and the commits under it, first parents only, the head
 #                 first, each {"sha": "…", "tree": "…"}. From the commit objects alone, 100 deep:
 #                   git fetch --filter=tree:0 --depth=100 origin "$HEAD_SHA"
 #                   git log --first-parent -n 100 --format='%H %T' "$HEAD_SHA"
 #                 A group of more merges than that cannot meet part 9, and starts a run.
-#   TREE_RUNS     a JSON array of the ci.yaml runs whose head names HEAD_TREE, each {"id": …,
+#   TREE_RUNS_FILE path to a JSON array of the ci.yaml runs whose head names HEAD_TREE, each {"id": …,
 #                 "event": "…", "headBranch": "…", "headSha": "…", "treeId": "…", "conclusion":
 #                 "success|failure|…|null", "ciOk": [{"name": "…", "conclusion": "…"}, …],
 #                 "inputs": {…} or null, "history": [{"sha": "…", "tree": "…"}, …]}; a tree no
@@ -144,19 +144,18 @@
 #                   gh api "repos/$GITHUB_REPOSITORY/commits/<headSha>/check-runs?check_name=ci-ok%20(dispatch)&filter=all&per_page=100" \
 #                     --jq '[.check_runs[] | select(.check_suite.id == <checkSuiteId>) | {name, conclusion}]'
 #                 (`ci-ok (dispatch)` is the name ci-ok takes in a dispatch of any branch but
-#                 main); its dispatch inputs, the `inputs` of its event-fields artifact, null where
-#                 the artifact cannot be read (ci.yaml keeps it 7 days):
-#                   gh run download <id> -n event-fields
-#                 and its head's history, read as HEAD_HISTORY is, [] where GitHub no longer
-#                 serves that head. Those reads bound what reaches this script; it still holds
-#                 every run to all of B, so a run they let through counts only where it meets B.
+#                 main). For a dispatch on a force-march/ branch, it also reads its dispatch
+#                 inputs from the event-fields artifact, null when it cannot be read (ci.yaml
+#                 keeps it 7 days), and its head's history, [] when GitHub no longer serves it.
+#                 For other runs inputs are null and history is []. The decision holds every run
+#                 to all of B, so a run the reads let through counts only where it meets B.
 #
 # The runs and checks it reads are the push's head's alone: none at another commit of the push,
 # and no compare route for a payload GitHub cut at its documented 2048-commit cap. The head
 # answers for all of them; the commits under it are read only as the trees part 9 matches. So the
 # check costs the same few API calls per push however many commits the push carries: the two
 # reads at the head, a page of dispatch runs for each hundred, and, for each run whose head names
-# the head's tree, its ci-ok read and its artifact download.
+# the head's tree, its ci-ok read; group dispatches also need an artifact download.
 #
 # It prints one line on stdout, `dispatch <sha>`, naming the head when it reached main untested;
 # a head the queue or a group run tested, or one carrying a skip marker, prints nothing. The
@@ -165,8 +164,8 @@
 # non-zero only on a bad input, which it names.
 #
 # Run from anywhere:
-#   HEAD_SHA=... HEAD_MESSAGE=... RUNS=... CI_OK=... HEAD_TREE=... BASE_SHA=... HEAD_HISTORY=... \
-#     TREE_RUNS=... .github/scripts/main-bypass-check.sh
+#   HEAD_SHA=... HEAD_MESSAGE=... RUNS=... CI_OK=... HEAD_TREE=... BASE_SHA=... HEAD_HISTORY_FILE=... \
+#     TREE_RUNS_FILE=... .github/scripts/main-bypass-check.sh
 # Its tests are in main-bypass-check.test.sh, which ci.yaml's test job runs.
 set -euo pipefail
 shopt -s inherit_errexit
@@ -176,7 +175,7 @@ fail() {
   exit 1
 }
 
-for input in HEAD_SHA RUNS CI_OK HEAD_TREE BASE_SHA HEAD_HISTORY TREE_RUNS; do
+for input in HEAD_SHA RUNS CI_OK HEAD_TREE BASE_SHA HEAD_HISTORY_FILE TREE_RUNS_FILE; do
   if [ -z "${!input:-}" ]; then
     fail "main-bypass-check.sh needs $input in its environment"
   fi
@@ -189,16 +188,18 @@ HEAD_MESSAGE=${HEAD_MESSAGE:-}
 [[ $HEAD_TREE =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || fail "HEAD_TREE is no whole tree id: $HEAD_TREE"
 [[ $BASE_SHA =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || fail "BASE_SHA is no whole commit sha: $BASE_SHA"
 
-for input in RUNS CI_OK TREE_RUNS; do
+for input in RUNS CI_OK; do
   jq -e 'type == "array" and all(.[]; type == "object")' <<<"${!input}" >/dev/null 2>&1 ||
     fail "$input is not a JSON array of what was read at the push's head: ${!input}"
 done
+jq -se 'length == 1 and (.[0] | type == "array" and all(.[]; type == "object"))' "$TREE_RUNS_FILE" >/dev/null 2>&1 ||
+  fail "TREE_RUNS_FILE does not contain one JSON array of runs"
 # The push's head and its tree open the history, as the workflow's git log gives it.
-jq -e --arg sha "$HEAD_SHA" --arg tree "$HEAD_TREE" '
-  type == "array" and length > 0
+jq -se --arg sha "$HEAD_SHA" --arg tree "$HEAD_TREE" '
+  length == 1 and (.[0] | type == "array" and length > 0
   and all(.[]; type == "object" and (.sha | type) == "string" and (.tree | type) == "string")
-  and .[0].sha == $sha and .[0].tree == $tree' <<<"$HEAD_HISTORY" >/dev/null 2>&1 ||
-  fail "HEAD_HISTORY is not a JSON array of HEAD_SHA, with HEAD_TREE, and the commits under it"
+  and .[0].sha == $sha and .[0].tree == $tree)' "$HEAD_HISTORY_FILE" >/dev/null 2>&1 ||
+  fail "HEAD_HISTORY_FILE does not contain one JSON array of HEAD_SHA, with HEAD_TREE, and the commits under it"
 
 read -r -d '' program <<'JQ' || true
 def markers: ["[skip ci]", "[ci skip]", "[no ci]", "[skip actions]", "[actions skip]"];
@@ -299,7 +300,9 @@ def tree_said($tree; $before; $main; $tree_runs):
       | map(run_said($tree; $before; $main)) | join("; "))"
   end;
 
-($message | skip_marker) as $marker
+($main_file[0]) as $main
+| ($tree_runs_file[0]) as $tree_runs
+| ($message | skip_marker) as $marker
 | [$runs[] | select(.headSha == $sha)] as $heads
 | (($heads | length) > 0 and ($ci_ok | any(.conclusion == "success"))) as $queue_tested
 | ($tree_runs | any(group_run_miss($tree; $before; $main) == null)) as $group_tested
@@ -321,8 +324,8 @@ def tree_said($tree; $before; $main; $tree_runs):
 | @tsv
 JQ
 rows=$(jq -rn --arg sha "$HEAD_SHA" --arg message "$HEAD_MESSAGE" --arg tree "$HEAD_TREE" \
-  --arg before "$BASE_SHA" --argjson main "$HEAD_HISTORY" \
-  --argjson runs "$RUNS" --argjson ci_ok "$CI_OK" --argjson tree_runs "$TREE_RUNS" "$program")
+  --arg before "$BASE_SHA" --slurpfile main_file "$HEAD_HISTORY_FILE" \
+  --argjson runs "$RUNS" --argjson ci_ok "$CI_OK" --slurpfile tree_runs_file "$TREE_RUNS_FILE" "$program")
 
 while IFS=$'\t' read -r kind text; do
   case $kind in

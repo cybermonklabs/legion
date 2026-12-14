@@ -144,9 +144,11 @@ gm81_run() {
 run_bypass() {
   local tree=${5-$untested_tree} main
   main=${8-$(jq -nc --arg sha "$1" --arg tree "$tree" '[{sha: $sha, tree: $tree}]')}
+  printf '%s\n' "${6-[]}" > "$work/tree-runs.json"
+  printf '%s\n' "$main" > "$work/head-history.json"
   set +e
-  out=$(HEAD_SHA=$1 HEAD_MESSAGE=$2 RUNS=$3 CI_OK=$4 HEAD_TREE=$tree TREE_RUNS=${6-[]} \
-    BASE_SHA=${7-$untested_base} HEAD_HISTORY=$main \
+  out=$(HEAD_SHA=$1 HEAD_MESSAGE=$2 RUNS=$3 CI_OK=$4 HEAD_TREE=$tree \
+    TREE_RUNS_FILE="$work/tree-runs.json" BASE_SHA=${7-$untested_base} HEAD_HISTORY_FILE="$work/head-history.json" \
     timeout 60 "$script_dir/main-bypass-check.sh" 2>"$work/err")
   status=$?
   set -e
@@ -297,16 +299,16 @@ run_bypass "$landed" 'feat: one' '[]' '[]' "${landed_tree:0:12}"
 check "a HEAD_TREE that is no whole tree id fails" "$(is "$status" 1)"
 check "names it" "$(contains "$err" "^::error::HEAD_TREE is no whole tree id: ${landed_tree:0:12}\$")"
 run_bypass "$landed" 'feat: one' '[]' '[]' "$landed_tree" '{"workflow_runs": []}'
-check "a TREE_RUNS that is no array fails" "$(is "$status" 1)"
+check "a TREE_RUNS_FILE that holds no array fails" "$(is "$status" 1)"
 check "names it" \
-  "$(contains "$err" "^::error::TREE_RUNS is not a JSON array of what was read at the push's head")"
+  "$(contains "$err" "^::error::TREE_RUNS_FILE does not contain one JSON array of runs$")"
 run_bypass "$landed" 'feat: one' '[]' '[]' "$landed_tree" '[]' "${landed_before:0:12}"
 check "a BASE_SHA that is no whole commit sha fails" "$(is "$status" 1)"
 check "names it" "$(contains "$err" "^::error::BASE_SHA is no whole commit sha: ${landed_before:0:12}\$")"
 run_bypass "$landed" 'feat: one' '[]' '[]' "$landed_tree" '[]' "$landed_before" "$main_history_81"
 check "a HEAD_HISTORY that does not open with the head fails" "$(is "$status" 1)"
 check "names it" \
-  "$(contains "$err" "^::error::HEAD_HISTORY is not a JSON array of HEAD_SHA, with HEAD_TREE, and the commits under it\$")"
+  "$(contains "$err" "^::error::HEAD_HISTORY_FILE does not contain one JSON array of HEAD_SHA, with HEAD_TREE, and the commits under it\$")"
 
 echo "case: the skip-checks words on a line no trailer block holds are no trailer"
 # GitHub reads skip-checks only as a trailer: at the end of the message, after two empty lines
@@ -403,6 +405,25 @@ shape "the words with no empty line above them" \
 shape "the words as the whole message, which makes them its subject" 'skip-checks: true' read
 shape "skip-checks: false, which is no marker of GitHub's" \
   "$(printf 'plan: record the handoff\n\nCo-authored-by: a <a@example.com>\nskip-checks: false\n')" read
+
+echo "case: more than 13 runs with full histories still decide an untested push"
+# Sixteen rows of 100 commit objects exceed Linux's single-argument and environment-string limit.
+# Each run failed, so none counts. Feed the decision the file directly, not its content in argv.
+gm77_run failure "$passed_ci_ok" > "$work/one-run.json"
+printf '%s\n' "$group_history_77" > "$work/group-history.json"
+printf '%s\n' "$main_history_77" > "$work/head-history.json"
+jq -nc --slurpfile run "$work/one-run.json" --slurpfile history "$work/group-history.json" \
+  '[range(0; 16) | $run[0] + {id: ., history: (($history[0] + $history[0] + $history[0])[0:100])}]' > "$work/tree-runs.json"
+check "fixture exceeds 131072 bytes" "$(if [ "$(wc -c < "$work/tree-runs.json")" -gt 131072 ]; then echo true; else echo false; fi)"
+set +e
+out=$(HEAD_SHA=$landed HEAD_MESSAGE=$landed_subject RUNS='[]' CI_OK='[]' HEAD_TREE=$landed_tree \
+  BASE_SHA=$landed_before HEAD_HISTORY_FILE="$work/head-history.json" TREE_RUNS_FILE="$work/tree-runs.json" \
+  timeout 60 "$script_dir/main-bypass-check.sh" 2>"$work/err")
+status=$?
+set -e
+check "decides" "$(is "$status" 0)"
+check "starts a run" "$(is "$out" "dispatch $landed")"
+check "reads all sixteen runs" "$(contains "$(cat "$work/err")" '16 ci[.]yaml run(s) were read')"
 
 echo "case: group 77's landing starts nothing"
 # The push of its last commit, from the commit under it: no merge-group run has the commit at its
