@@ -227,7 +227,12 @@ test("a `#id` in the text of an ask whose document the page holds reads that doc
   const view = render(
     withQueries(
       blocks.map((source) => (
-        <MarkdownBody key={source.id} markdown="Or as #q2 says." source={source} />
+        <MarkdownBody
+          taskComments={WHOLE_TEXT}
+          key={source.id}
+          markdown="Or as #q2 says."
+          source={source}
+        />
       ))
     )
   );
