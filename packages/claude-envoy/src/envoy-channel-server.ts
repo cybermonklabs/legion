@@ -178,6 +178,7 @@ import {
   INBOX_STOP_VARIABLE,
   INBOX_VARIABLE,
   InboxGiveUpError,
+  InboxUnrecordedSendError,
 } from "./legion-inbox"
 import {
   createPhaseHookEndpoint,
@@ -2589,7 +2590,9 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
    * `done` once the host confirmed the write (`createChannelDelivery`) and the ledger recorded
    * the frame, or once it is skipped, suppressed (a late BTW), rejected (once the reply is
    * posted) or already shown. A write that fails throws, which the relay answers `nak`, so the
-   * listener sends the frame again (from its third delivery on, `done` with a failure notice).
+   * listener sends the frame again (from its third delivery on, `done` with a failure notice). A
+   * person's Send the bridge could not record (`InboxUnrecordedSendError`) is answered `nak` here
+   * instead, with no throw, so its refusals count toward no give-up and no notice ever names it.
    * Releasing a frame lets the next one prepare without settling this one. Both channel queues
    * stay within the relay's existing window of unacknowledged frames.
    */
@@ -2640,6 +2643,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       claim.release()
       if (error instanceof InboxGiveUpError) {
         await settleGivenUp(owner, frame, error)
+        return
+      }
+      if (error instanceof InboxUnrecordedSendError) {
+        frame.nak()
         return
       }
       throw error

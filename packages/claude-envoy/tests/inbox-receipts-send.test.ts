@@ -54,11 +54,18 @@ interface Line {
   readonly uuid: string
   readonly kind?: string
   readonly message?: string
+  readonly content?: string
 }
 
 /** `legion claude-bridge`'s inbox, answering every line of a person's Send with `code` (`ok` for a
- *  take), once `answered` settles where it is given, and keeping each receipts connection. */
-async function bridge(path: string, code: string, answered?: Promise<void>) {
+ *  take, undefined for a refusal that carries no code), once `answered` settles where it is given,
+ *  and keeping each receipts connection. `answerWith` changes the answer of the lines after it, and
+ *  when they are answered. A stop line is answered stopped, and names the Send only while the
+ *  bridge answers its line `withdrawn`. */
+async function bridge(path: string, code: string | undefined, answered?: Promise<void>) {
+  let answering = code
+  let gate = answered
+  let takes = 0
   const lines: Line[] = []
   const receipts: Socket[] = []
   const server = createServer((socket) => {
@@ -72,12 +79,23 @@ async function bridge(path: string, code: string, answered?: Promise<void>) {
         buffered = buffered.slice(end + 1)
         lines.push(line)
         if (line.kind === "receipts") receipts.push(socket)
+        if (line.kind === "stop") {
+          const withdrawn = answering === "withdrawn" ? [MESSAGE] : []
+          socket.write(
+            `${JSON.stringify({ id: line.id, ok: true, outcome: "stopped", withdrawn })}\n`,
+          )
+        }
         if (line.kind !== undefined) continue
-        const answer =
-          line.message === undefined || code === "ok" ? { ok: true } : { ok: false, code }
+        const take = line.message === undefined || answering === "ok"
+        if (take && line.message !== undefined) takes += 1
+        const answer = take
+          ? { ok: true }
+          : answering === undefined
+            ? { ok: false, error: "Claude Code did not take this delivery" }
+            : { ok: false, code: answering }
         const text = `${JSON.stringify({ id: line.id, ...answer })}\n`
-        if (line.message === undefined || answered === undefined) socket.write(text)
-        else void answered.then(() => socket.write(text))
+        if (line.message === undefined || gate === undefined) socket.write(text)
+        else void gate.then(() => socket.write(text))
       }
     })
   })
@@ -96,6 +114,15 @@ async function bridge(path: string, code: string, answered?: Promise<void>) {
     lines,
     receipts,
     send: () => lines.find((line) => line.message === MESSAGE),
+    sends: () => lines.filter((line) => line.message === MESSAGE),
+    /** The lines of the relay's failure notice, which name no Dispatch message. */
+    notices: () => lines.filter((line) => line.content?.includes("message not shown")),
+    /** How many lines of the Send the bridge answered taken. */
+    takes: () => takes,
+    answerWith: (next: string | undefined, after?: Promise<void>) => {
+      answering = next
+      gate = after
+    },
     settle: () => receipt({ kind: "settled" }),
     refuse: (count: number) =>
       receipt({ kind: "refused", count, error: "the bridge proved the Send not taken" }),
@@ -105,7 +132,11 @@ async function bridge(path: string, code: string, answered?: Promise<void>) {
 /** A pane session behind the bridge's inbox at `directory`, with a Dispatch that records each
  *  write of the Send's attempt. `nativeRows` are the user row ids the restore's read of Claude
  *  Code's transcript finds. */
-async function pane(directory: string, nativeRows?: ReadonlySet<string>) {
+async function pane(
+  directory: string,
+  nativeRows?: ReadonlySet<string>,
+  { stops = false }: { readonly stops?: boolean } = {},
+) {
   const lifetime = new AbortController()
   const path = join(directory, "inbox.sock")
   const notifier = createInboxNotifier(path, path, path, { signal: lifetime.signal })
@@ -147,6 +178,7 @@ async function pane(directory: string, nativeRows?: ReadonlySet<string>) {
       capabilities: () => INBOX_CAPABILITIES,
       client,
       ...(nativeRows === undefined ? {} : { nativeUserRows: async () => nativeRows }),
+      ...(stops ? { claudeStop: { inboxSocket: path, stopSocket: path } } : {}),
       router: (state, _reply, taken) => {
         router = createUserTurnRouter({
           state,
@@ -185,6 +217,17 @@ async function pane(directory: string, nativeRows?: ReadonlySet<string>) {
     router: () => {
       if (router === undefined) throw new Error("the session built no router")
       return router
+    },
+    turnStop: () => {
+      if (session.turnStop === undefined) throw new Error("the session has no turn stop")
+      return session.turnStop
+    },
+    /** The relay hands the Send's frame over for the `delivered`th time, and answers how the
+     *  session settled it. */
+    deliver: (delivered: number): Promise<string> => {
+      const reply = `_INBOX.send-${delivered}`
+      nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply, delivered })
+      return nats.settled(reply)
     },
     savedHolds: async () =>
       (await readUserTurnState(userTurnStateFile(directory, SESSION))).inbox_holds,
@@ -333,6 +376,116 @@ test("a receipt-capable bridge's refusal of a held person's Send whose own row c
     )
     await actOnAttempt(KEY, () => undefined)
     expect(session.dispatchCalls).toEqual([["accept", MESSAGE, 1]])
+  } finally {
+    await session.close()
+  }
+})
+
+// A bridge whose journal cannot record refuses a marked person's Send `frame_unrecorded`: it
+// handed nothing over and keeps nothing, so the relay offers the frame again until the bridge can
+// record it. Such a refusal counts toward no give-up, so no failure notice names the Send while it
+// waits; any other refusal counts as before.
+test("a person's Send the bridge refuses frame_unrecorded past the third time gets no failure notice, stays owned, and is written once when the bridge takes it", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "frame_unrecorded")
+  const session = await pane(directory)
+  try {
+    for (let delivered = 1; delivered <= 5; delivered += 1) {
+      const settled = await session.deliver(delivered)
+      expect(inbox.notices()).toEqual([])
+      expect(settled).toBe("nak")
+    }
+    expect(inbox.sends()).toHaveLength(5)
+    expect(inbox.notices()).toEqual([])
+    expect(inbox.receipts).toEqual([])
+    expect(session.takes).toEqual([])
+    expect(session.replies).toEqual([])
+
+    inbox.answerWith("ok")
+    expect(await session.deliver(6)).toBe("done")
+    // A copy of the frame after its `done` was lost hands nothing over again.
+    expect(await session.deliver(7)).toBe("done")
+    expect(inbox.takes()).toBe(1)
+    expect(inbox.sends()).toHaveLength(6)
+    expect(new Set(inbox.sends().map((line) => line.uuid)).size).toBe(1)
+    expect(session.takes).toEqual([{ sessionId: SESSION, messageId: MESSAGE }])
+    expect(inbox.notices()).toEqual([])
+    expect(session.replies).toEqual([])
+  } finally {
+    await session.close()
+  }
+})
+
+// The bridge's Stop withdraws a Send it refused frame_unrecorded and names it, and answers a later
+// offer of it `withdrawn`: between two offers the session's own record of the Stop answers every
+// later frame, and an offer the bridge has when the Stop lands is answered `withdrawn`. The record
+// is what answers the frame after a restart, which keeps no frame this process settled.
+for (const when of ["between two offers", "while an offer waits on the bridge"] as const) {
+  test(`a person's Send the bridge refused frame_unrecorded three times is offered no more once a Stop names it ${when}, nor after a restart: it never runs, and no failure notice is shown`, async () => {
+    const directory = scratch()
+    const inbox = await bridge(join(directory, "inbox.sock"), "frame_unrecorded")
+    let session = await pane(directory, undefined, { stops: true })
+    let delivered = 0
+    const offer = () => {
+      delivered += 1
+      return session.deliver(delivered)
+    }
+    const named = { outcome: "stopped", withdrawn: [MESSAGE], withdrawn_attempts: [1] } as const
+    try {
+      for (let refused = 0; refused < 3; refused += 1) expect(await offer()).toBe("nak")
+      if (when === "between two offers") {
+        inbox.answerWith("withdrawn")
+        expect(await session.turnStop().stopTurn("bridge-turn")).toEqual(named)
+      } else {
+        const landed = Promise.withResolvers<void>()
+        inbox.answerWith("withdrawn", landed.promise)
+        const waiting = offer()
+        await until("the fourth offer on the bridge", () => inbox.sends().length === 4)
+        const stopped = session.turnStop().stopTurn("bridge-turn")
+        await until("the Stop on the bridge", () =>
+          inbox.lines.some((line) => line.kind === "stop"),
+        )
+        landed.resolve()
+        expect(await stopped).toEqual(named)
+        expect(await waiting).toBe("done")
+      }
+      expect(
+        (await readUserTurnState(userTurnStateFile(directory, SESSION))).withdrawn?.map(
+          ([key]) => key,
+        ),
+      ).toEqual([KEY])
+      const offered = inbox.sends().length
+      for (const restart of [false, false, true]) {
+        if (restart) {
+          await session.close()
+          resetUserTurnAcceptsForTests()
+          session = await pane(directory, undefined, { stops: true })
+        }
+        const settled = await offer()
+        expect(inbox.sends()).toHaveLength(offered)
+        expect(settled).toBe("done")
+      }
+      expect(inbox.takes()).toBe(0)
+      expect(inbox.notices()).toEqual([])
+      expect(session.takes).toEqual([])
+    } finally {
+      await session.close()
+    }
+  })
+}
+
+test("a person's Send the bridge refuses with no code counts toward the give-up: its third refusal shows the failure notice naming it", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), undefined)
+  const session = await pane(directory)
+  try {
+    expect(await session.deliver(1)).toBe("nak")
+    expect(await session.deliver(2)).toBe("nak")
+    expect(inbox.notices()).toEqual([])
+    expect(await session.deliver(3)).toBe("done")
+    expect(inbox.notices()).toHaveLength(1)
+    expect(inbox.notices()[0]?.content).toContain(`evt-${MESSAGE}-1`)
+    expect(inbox.takes()).toBe(0)
   } finally {
     await session.close()
   }

@@ -11,6 +11,7 @@ import {
   InboxGiveUpError,
   type InboxHold,
   type InboxReceiptsHost,
+  InboxUnrecordedSendError,
 } from "../src/legion-inbox"
 
 // Each inbox's unix socket stands in for the bridge's, which Go binds
@@ -305,7 +306,7 @@ test("a refused line the bridge sends again after a lost acknowledgement refuses
   await expect(again.decided).rejects.toThrow("the Legion inbox refused delivery evt-agent")
 })
 
-test("a person's Send answered frame_unrecorded gets the generic refusal, never a hold", async () => {
+test("a person's Send answered frame_unrecorded is refused, never held", async () => {
   const inbox = await bridge(({ id }) => ({ id, ok: false, code: "frame_unrecorded", error: "x" }))
   const notifier = createInboxNotifier(inbox.path, inbox.path, inbox.path, inbox)
   await expect(
@@ -316,6 +317,40 @@ test("a person's Send answered frame_unrecorded gets the generic refusal, never 
       nativeAttempt: SEND,
     }),
   ).rejects.toThrow("the Legion inbox refused delivery evt-send")
+  expect(inbox.receipts).toEqual([])
+})
+
+test("a marked person's Send answered frame_unrecorded rejects as an unrecorded Send, and the same answer to an unmarked line, or a refusal with no code, rejects as any refusal", async () => {
+  const inbox = await bridge(({ id }) =>
+    id === "evt-uncoded"
+      ? { id, ok: false, error: "Claude Code did not take this delivery" }
+      : { id, ok: false, code: "frame_unrecorded", error: "the bridge could not record it" },
+  )
+  const refusal = (receipts: string | undefined, eventId: string): Promise<unknown> =>
+    createInboxNotifier(inbox.path, inbox.path, receipts, inbox)
+      .notification({
+        content: "the person's words",
+        eventId,
+        messageId: SEND.messageId,
+        nativeAttempt: SEND,
+      })
+      .then(
+        (outcome) => {
+          throw new Error(`the inbox answered ${JSON.stringify(outcome)}, not a refusal`)
+        },
+        (error: unknown) => error,
+      )
+  const unrecorded = await refusal(inbox.path, "evt-marked")
+  expect(unrecorded).toBeInstanceOf(InboxUnrecordedSendError)
+  expect(String(unrecorded)).toContain("the bridge could not record it")
+  for (const [receipts, eventId] of [
+    [undefined, "evt-unmarked"],
+    [inbox.path, "evt-uncoded"],
+  ] as const) {
+    const other = await refusal(receipts, eventId)
+    expect(other).toBeInstanceOf(Error)
+    expect(other).not.toBeInstanceOf(InboxUnrecordedSendError)
+  }
   expect(inbox.receipts).toEqual([])
 })
 

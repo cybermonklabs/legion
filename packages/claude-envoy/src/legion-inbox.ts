@@ -184,6 +184,19 @@ export class InboxGiveUpError extends Error {
   }
 }
 
+/** The bridge's refusal of a marked person's Send that it could not record before its hand-over
+ *  (`frame_unrecorded`): it handed nothing over and keeps no line of it, so the relay offers the
+ *  frame again until the bridge records and takes it, or a Stop withdraws it. While its record
+ *  cannot be saved the bridge refuses every offer so, which says nothing of the Send itself, so
+ *  the refusal counts toward no give-up. */
+export class InboxUnrecordedSendError extends Error {
+  override readonly name = "InboxUnrecordedSendError"
+
+  constructor(id: string, reason: string) {
+    super(`the Legion inbox refused delivery ${id}: ${reason}`)
+  }
+}
+
 const RECEIPTS_RECONNECT_MS = 250
 /** The refusal number at which the bridge drops a held frame and the session gives it up. */
 const GIVE_UP_REFUSAL = 3
@@ -204,14 +217,22 @@ const ReceiptLineSchema = z.discriminatedUnion("kind", [
 ])
 
 /** The code of a bridge's answer that holds a line, or undefined. A person's Send (`person`) is
- *  never held unrecorded: the bridge refuses it, and the refusal counts toward its give-up. */
+ *  never held unrecorded: the bridge keeps no line of it and refuses it
+ *  (`InboxUnrecordedSendError`). */
 function holdCode(code: unknown, person: boolean): InboxHoldCode | undefined {
   if (code === "undecided" || code === "take_unrecorded") return code
   if (code === "frame_unrecorded" && !person) return code
   return undefined
 }
 
-function refusal(id: string, answer: Record<string, unknown>, line: string): Error {
+/** The error a refused line rejects with; `markedSend` is a line of a person's Send marked
+ *  `take_receipts`. */
+function refusal(
+  id: string,
+  answer: Record<string, unknown>,
+  line: string,
+  markedSend = false,
+): Error {
   const reason = typeof answer["error"] === "string" ? answer["error"] : `answered ${line}`
   const code = answer["code"]
   if (
@@ -219,6 +240,9 @@ function refusal(id: string, answer: Record<string, unknown>, line: string): Err
     (code === "legacy_unknown" || code === "superseded" || code === "transcript_unread")
   ) {
     return new InboxLegacyConflictError(id, code, reason)
+  }
+  if (markedSend && answer["ok"] === false && code === "frame_unrecorded") {
+    return new InboxUnrecordedSendError(id, reason)
   }
   return new Error(`the Legion inbox refused delivery ${id}: ${reason}`)
 }
@@ -260,7 +284,8 @@ export interface InboxNotifierOptions {
  * rejects as an inbox refusal does, and the relay sends the frame again. A third refusal rejects
  * with `InboxGiveUpError`. A new bridge may hold no `frame_unrecorded` frame at all, so each is
  * written again, byte for byte, whenever a receipts connection opens; a bridge that holds it
- * answers from what it holds and hands nothing over twice.
+ * answers from what it holds and hands nothing over twice. A person's Send answered
+ * `frame_unrecorded` is held by neither side: it rejects with `InboxUnrecordedSendError`.
  */
 export function createInboxNotifier(
   socketPath: string,
@@ -500,11 +525,10 @@ export function createInboxNotifier(
             })
             return
           }
+          const person = notification.messageId !== undefined
           const code =
-            takesReceipts && answer["ok"] === false
-              ? holdCode(answer["code"], notification.messageId !== undefined)
-              : undefined
-          if (code === undefined) settle.reject(refusal(id, answer, line))
+            takesReceipts && answer["ok"] === false ? holdCode(answer["code"], person) : undefined
+          if (code === undefined) settle.reject(refusal(id, answer, line, takesReceipts && person))
           else settle.resolve(hold(id, uuid, code, text))
         },
         failed: settle.reject,
