@@ -225,6 +225,10 @@
 //     phase-finished; or "awaiting-children", the wait on open children (the architect, the phase
 //     left, the report's Summary and Verdict, Why), in place of the move's phase-finished. None opens
 //     an obligation.
+//   - await_agent: Owe names the start a step's busy agent holds in place of owing it (Claim, Role,
+//     Task, Place, Phase, MovedBack, Report and Reason, Entry 0): the runner keeps it on the task's
+//     row, as the engine's waitForAgent does (record.Store.KeepWaitedStart), and the engine starts
+//     it when the agent is free. It opens no wait.
 //   - await_children: Owe names the start a wait on open children holds in place of owing it: Claim,
 //     Role, Task, Place, Phase, MovedBack and Report, Entry 0, since no entry is raised. The runner
 //     writes the issue's wait (record.Issue.SetChildrenWait) from ChildrenWait, with the task that
@@ -461,7 +465,7 @@
 //     Last, whatever r moved, the attestations settle (below).
 //
 // To move on: on an attesting plan the pass is first recorded (below), and a pass the merge's gate
-// holds moves, tells and ends nothing. Past the last place T is done, or passed where Attests and
+// holds moves and tells nothing. Past the last place T is done, or passed where Attests and
 // T's line holds no merge, since only the merge's gate attests the task that merges; otherwise T
 // stands at the next place, which is entered. Either way, notice (phase-finished) tells Owner that
 // T's step it left finished: its role, the phase T stood in, and row's Summary and Verdict.
@@ -498,11 +502,17 @@
 // counts one (To count a review round, ended at the place it left, read on its own pull request),
 // and that place entered moved back, with no phase-finished notice and its owe_task carrying why it
 // failed. A failure that failed no input returns nothing.
-// A move on, a return, a stop and a lost stop each end the run of the step T left, and a pass the
-// merge's gate holds and a return of the inputs end none: end_step names the run (Task, Place, Role,
-// row's Claim, entry's Entry, row's Record) with Result passed for a move on and failed otherwise,
-// ReturnedTo the place a return goes to (0 for a stop), and Commit row's Commit, or the Head of
-// row's review Decision where T left reviewing on a decision.
+// A move on, a return, a stop and a lost stop each end the run of the step T left; so do a pass the
+// merge's gate holds and a return of the inputs, where T did not already wait for attestation (the
+// engine's waitAttestation). end_step names the run (Task, Place, Role, row's Claim, entry's Entry,
+// row's Record) with Result passed for a move on and a held pass, failed otherwise, ReturnedTo the
+// place a return goes to (0 for a stop and a return of the inputs), and Commit row's Commit, or the
+// Head of row's review Decision where T left reviewing on a decision.
+// A step place, not the owner's and not the merge, of a task of a plan waits for its agent instead
+// of being entered where the step's claim is busy (the engine's waitForAgent): another task runs a
+// step under that claim with no wait, or already waits for it. T's Wait becomes "agent"; no row is
+// cleared, no entry rises and no task is owed; await_agent names the start; and the move's
+// phase-finished notice follows.
 // To enter a place, where the move holds no start there: its role's row there loses its completion
 // (Commit, Verdict, Summary, Record, Version, Report, Session, Completed, FailedTasks, Decision,
 // Rating, Reason) and keeps its Claim, ReviewedHead and Reviews; where the issue's key is an issue

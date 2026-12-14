@@ -209,6 +209,9 @@ func newRHRRun(t *testing.T) *rhrRun {
 	overlays := r.writeProfile(work, home, profile)
 
 	rt := newLocalRuntime(t, r.cfg.StateDir, r.legion, omp, home, profile)
+	// The U tester completes through its real legion tool, which takes no LEGION_WORKSPACE but the
+	// issue's working copy where Provision makes it (canonicalWorkspaces).
+	rt.canonicalWorkspaces(liveRepo)
 	rt.daemonURL, rt.envoyURL, rt.natsURLs = r.cfg.DaemonURL, newPaneListener(t), r.cfg.NatsURLs
 	// Each pane is told the real Dispatch, as the tmux runtime tells every pane its daemon's.
 	rt.dispatchURL, rt.dispatchTokenFile = r.dispatch.base, r.cfg.DispatchTokenFile

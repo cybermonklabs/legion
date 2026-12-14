@@ -289,10 +289,16 @@ func endingOf(s State, t Task, stands Phase, row Row, entry Run) (Notice, StepRe
 
 // moveOn moves the task at index ti to its next place and enters it, or finishes the task past its
 // last place, telling the owner the step it left finished (ended), and ends that step's run passed
-// (worked); on an attesting plan a pass that waits for attestation moves, tells and ends nothing
-// (passAttested).
+// (worked); on an attesting plan a pass the merge's gate holds moves and tells nothing, and ends
+// its run passed where the task was not already waiting for attestation (passAttested, the
+// engine's waitAttestation).
 func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRecord) {
+	waited := st.s.Tasks[ti].Wait == WaitAttestation
 	if st.passAttested(ti) {
+		if !waited {
+			worked.Result = ResultPassed
+			st.emit(Effect{Kind: EffectEndStep, Step: worked})
+		}
 		return
 	}
 	t := st.s.Tasks[ti]
@@ -319,9 +325,15 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 // round says so, telling the owner the step it left finished (ended), and ends that step's run
 // failed, returning to the place it sends the work to (worked); with neither place the task stops
 // and its owner is told that instead, the run ending failed, returning nowhere. A task that attests
-// inputs and implements none returns the inputs its failure failed instead (returnAttested).
+// inputs and implements none returns the inputs its failure failed instead (returnAttested), its
+// run ending failed, returning nowhere, where it was not already waiting for attestation.
 func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason string, round bool, ended Notice, worked StepRecord) {
+	waited := st.s.Tasks[ti].Wait == WaitAttestation
 	if st.returnAttested(ti, carried, round) {
+		if !waited {
+			worked.Result = ResultFailed
+			st.emit(Effect{Kind: EffectEndStep, Step: worked})
+		}
 		return
 	}
 	t := st.s.Tasks[ti]
@@ -394,6 +406,15 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string
 		st.tellEnded(ended)
 		return
 	}
+	if agentBusy(st.s, t, step, claim) {
+		ti, _ := taskIndex(st.s.Tasks, t.ID)
+		t.Wait = WaitAgent
+		st.s.Tasks = putTask(st.s.Tasks, ti, t)
+		st.emit(Effect{Kind: EffectAwaitAgent, Owe: Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase,
+			MovedBack: movedBack, Report: carried, Reason: reason}})
+		st.tellEnded(ended)
+		return
+	}
 	if row, stands := enteredRow(st.s, t, step); stands {
 		st.s.Rows = putRow(st.s.Rows, row)
 	}
@@ -414,6 +435,30 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string
 	st.owe(EffectOweTask, Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase, Entry: entry,
 		MovedBack: movedBack, Report: carried, Reason: reason})
 	st.tellEnded(ended)
+}
+
+// EffectAwaitAgent names the start a step's busy agent holds in place of owing it: Owe as owe_task's,
+// Entry 0, since no entry is raised (the engine's waitForAgent and KeepWaitedStart).
+const EffectAwaitAgent EffectKind = "await_agent"
+
+// agentBusy says whether the step of t at its place waits for its agent rather than starts (the
+// engine's waitForAgent): the step's claim works the step of another task, running there with no
+// wait, or another task already waits for that claim. A task with no plan rows, a merge and a step
+// its owner works reserve no agent (stepAgentsAt).
+func agentBusy(s State, t Task, step LineStep, claim string) bool {
+	if t.ID == "" || claim == "" || step.Phase == Merging || step.Owner {
+		return false
+	}
+	for _, u := range s.Tasks {
+		other, ok := stepAt(u, u.At)
+		if u.ID == t.ID || !ok || u.State != TaskRunning || other.Phase == Merging || other.Owner || claimOf(s, u, u.At) != claim {
+			continue
+		}
+		if u.Wait == "" || u.Wait == WaitAgent {
+			return true
+		}
+	}
+	return false
 }
 
 // takesMergeAtMove says whether a move into merging takes a merge already made (the engine's
