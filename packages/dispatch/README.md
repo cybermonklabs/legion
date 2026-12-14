@@ -54,6 +54,7 @@ Its ordinary hint starts with the delivery mode, including while a phone's keybo
 A pending session switch keeps its waiting hint instead.
 The session name and optional shell/command hints may be truncated with an ellipsis; the complete hint remains the input's accessible name and title.
 A nonempty draft still grows to fit multiple lines.
+A redraw of the box while a keystroke is still being stored, such as a width change, keeps the reader's text and caret where they put them, also inside an open composition.
 With a phone keyboard open, the field takes a full-width row and its existing actions wrap below it.
 This uses an additional controls row instead of cutting off the delivery mode.
 
