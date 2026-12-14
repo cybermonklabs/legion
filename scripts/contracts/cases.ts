@@ -8,6 +8,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import ts from "typescript";
 import { z } from "zod";
 import {
   type Entry,
@@ -66,43 +67,61 @@ function parseTable(path: string, text: string): CaseTable | string {
   return parsed.data;
 }
 
-/** Each Go string literal or raw string `text` passes as the second argument of a
- * `contracttest.Cases` call, and each TypeScript string literal it passes as the first argument of
- * a `cases` call. Comments are left out, so a call that is a comment reads nothing. */
-function readPaths(text: string, go: boolean): string[] {
-  const code = withoutComments(text);
-  const call = go
-    ? /\bcontracttest\.Cases\s*\(\s*[^,()]+,\s*("(?:[^"\\\n]|\\.)*"|`[^`]*`)/g
-    : /(?<![\w$.])cases\s*\(\s*("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`[^`$]*`)/g;
-  return [...code.matchAll(call)].map(([, literal = ""]) =>
-    literal.startsWith('"') ? JSON.parse(literal) : literal.slice(1, -1)
-  );
+/** Each path the TypeScript reader at `path` passes a `cases` call as its first argument, where
+ * that argument is a string literal, read with the TypeScript compiler: the text of a call that a
+ * comment or a string holds is no call. */
+function typeScriptPaths(path: string, text: string): string[] {
+  const paths: string[] = [];
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === "cases"
+    ) {
+      const [first] = node.arguments;
+      if (first !== undefined && ts.isStringLiteralLike(first)) paths.push(first.text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(ts.createSourceFile(path, text, ts.ScriptTarget.Latest));
+  return paths;
 }
 
-/** `text` with each `//` and `/* *\/` comment blanked, outside string, rune and template
- * literals, which Go and TypeScript both write with `"`, `'` and a backquote. */
-function withoutComments(text: string): string {
-  let out = "";
-  let quote = "";
-  for (let at = 0; at < text.length; at++) {
-    const char = text.charAt(at);
-    if (quote !== "") {
-      out += char;
-      if (char === "\\" && quote !== "`") out += text.charAt(++at);
-      else if (char === quote || (char === "\n" && quote !== "`")) quote = "";
-    } else if (char === "/" && text[at + 1] === "/") {
-      while (at < text.length && text[at] !== "\n") at++;
-      out += "\n";
-    } else if (char === "/" && text[at + 1] === "*") {
-      const end = text.indexOf("*/", at + 2);
-      at = end === -1 ? text.length : end + 1;
-      out += " ";
-    } else {
-      if (char === '"' || char === "'" || char === "`") quote = char;
-      out += char;
+/** One Go token. The alternatives are tried in this order at each place, and the last takes any
+ * character, so the matches cover the text: a comment, a string or a rune is one token whatever
+ * it holds, and a quote that nothing closes is a token of that one character. */
+const GO_TOKEN =
+  /\s+|\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|`[^`]*`|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|[\p{L}_][\p{L}\p{Nd}_]*|\d[\w.]*|[\s\S]/gu;
+
+const GO_CALL = ["contracttest", ".", "Cases", "("];
+
+/** Each path Go source `text` passes a `contracttest.Cases` call as its second argument, where
+ * that argument is a string literal, read from Go's tokens: the text of a call that a comment or
+ * a string holds is no call. */
+function goPaths(text: string): string[] {
+  const tokens = (text.match(GO_TOKEN) ?? []).filter((token) => !/^(?:\s|\/[/*])/.test(token));
+  const paths: string[] = [];
+  for (let at = 0; at < tokens.length; at++) {
+    if (!GO_CALL.every((token, index) => tokens[at + index] === token)) continue;
+    let comma = at + GO_CALL.length;
+    for (let depth = 0; comma < tokens.length; comma++) {
+      const token = tokens[comma];
+      if (depth === 0 && (token === "," || token === ")")) break;
+      if (token === "(" || token === "[" || token === "{") depth++;
+      else if (token === ")" || token === "]" || token === "}") depth--;
+    }
+    const literal = tokens[comma + 1];
+    const after = tokens[comma + 2];
+    if (
+      tokens[comma] === "," &&
+      literal !== undefined &&
+      /^["`]./s.test(literal) &&
+      (after === "," || after === ")")
+    ) {
+      paths.push(literal.startsWith('"') ? JSON.parse(literal) : literal.slice(1, -1));
     }
   }
-  return out;
+  return paths;
 }
 
 /** Each case-table problem of `entries`, the register at `root` read from `dirs`. */
@@ -135,7 +154,10 @@ export function caseProblems(root: string, entries: Entry[], dirs: RegisterDirs)
         const harness = go ? "contracttest.Cases" : "cases";
         if (!existsSync(join(root, reader))) {
           fail(`case table ${path}: reader ${reader} does not exist`, reader);
-        } else if (!readPaths(readFileSync(join(root, reader), "utf8"), go).includes(path)) {
+          continue;
+        }
+        const text = readFileSync(join(root, reader), "utf8");
+        if (!(go ? goPaths(text) : typeScriptPaths(reader, text)).includes(path)) {
           fail(
             `case table ${path}: reader ${reader} does not call ${harness} with "${path}"`,
             reader

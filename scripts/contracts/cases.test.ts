@@ -185,6 +185,41 @@ describe("bun run contracts:check's case tables", () => {
         failsNaming(root, `case table ${TABLE}`, `reader ${reader}`);
       }
     }, 300_000);
+
+    // A reader is read as code, so the text of a former call held in a string, which still
+    // compiles, reads nothing.
+    test("fails on a reader whose call is only the text of a string", () => {
+      const call = `contracttest.Cases(t, "${TABLE}", func(t *testing.T, input json.RawMessage) any {\n\t\treturn input\n\t})`;
+      const inert: [string, string, string][] = [
+        [
+          "a Go reader whose call is the text of a raw string",
+          GO_READER,
+          `package sign\n\nimport "testing"\n\nfunc TestSign(t *testing.T) {\n\tconst recordedCall = \`${call}\`\n\t_ = recordedCall\n}\n`,
+        ],
+        [
+          "a Go reader whose call is the text of an interpreted string",
+          GO_READER,
+          `package sign\n\nimport "testing"\n\nfunc TestSign(t *testing.T) {\n\tconst recordedCall = "contracttest.Cases(t, \`${TABLE}\`, nil)"\n\t_ = recordedCall\n}\n`,
+        ],
+        [
+          "a TypeScript reader whose call is the text of a quoted string",
+          TS_READER,
+          `const recordedCall = 'cases("${TABLE}", (input) => input);';\nvoid recordedCall;\n`,
+        ],
+      ];
+      for (const [, reader, text] of inert) {
+        const root = suite.copy();
+        write(root, reader, text);
+        failsNaming(root, `case table ${TABLE}: reader ${reader} does not call`);
+      }
+    }, 300_000);
+
+    test("passes on readers that pass the table's path as a raw string and a template literal", () => {
+      const root = suite.copy();
+      edit(root, GO_READER, `"${TABLE}"`, `\`${TABLE}\``);
+      edit(root, TS_READER, `"${TABLE}"`, `\`${TABLE}\``);
+      passes(root);
+    }, 120_000);
   });
 
   // An entry whose compatibility is `cases` names its tables, and each has a reader in each
