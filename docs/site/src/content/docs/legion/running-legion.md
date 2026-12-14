@@ -1782,8 +1782,7 @@ Closing the terminal leaves the project without one, and the daemon logs
    it tells nobody.
    Each decides whether to re-run it, wait for it or fix the code.
    The implementer answers each bot thread and pushes, and the bot runs again.
-   Where the task has a review step, the implementer resolves the threads the reviewer names as
-   accepted; otherwise, each thread it fixed or declined.
+   The implementer resolves each thread it answered and each thread the reviewer names.
    Where the task has a review step, the reviewer also answers each bot thread, and a finding it
    cannot accept becomes its own.
    Where the bot's threads must be closed before a merge, make that the repository's own rule (a

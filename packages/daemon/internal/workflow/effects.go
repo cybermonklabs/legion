@@ -698,11 +698,12 @@ type completionStartKey struct{}
 // at the standing at, which the start reads itself (standingPart): the task begun holds as written
 // (record.WaitedStart.StartTask), the task the return out of awaiting_children hands its start,
 // and else the task composed from where the work stands, begun's report, the report of the step
-// before and the task's pull request as the move read them (startReport), and begun's reason, the
-// move's own (taskReported). A start whose step waits for its agent keeps begun whole on its
-// task's row, and the start after the wait is that start again, so a move back keeps its report,
-// its reason and its mark through the wait, a move forward the report of the step before, and a
-// return from children its task.
+// before and the task's pull request as the move read them (startReport, which keeps only the
+// commit of a deployment step whose verdict and summary at names: deploymentReportInStanding),
+// and begun's reason, the move's own (taskReported). A start whose step waits for its agent keeps
+// begun whole on its task's row, and the start after the wait is that start again, so a move back
+// keeps its report, its reason and its mark through the wait, a move forward the report of the step
+// before, and a return from children its task.
 func startTaskOf(begun record.WaitedStart, issue record.Issue, at Standing) string {
 	if begun.StartTask != "" {
 		return begun.StartTask
