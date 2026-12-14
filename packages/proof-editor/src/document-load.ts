@@ -55,10 +55,6 @@ export function loadDocument(
   options: DocumentLoadOptions = {}
 ): void {
   if (view.isDestroyed) return;
-  if (!options.undoable) {
-    emptyLocalHistory(ctx, view);
-    clearSharedUndo(view);
-  }
   const { state } = view;
   const tr = state.tr
     .replaceWith(0, state.doc.content.size, content)
