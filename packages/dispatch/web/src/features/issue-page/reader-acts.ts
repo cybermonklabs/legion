@@ -13,7 +13,7 @@ import { useNavigate } from "react-router-dom";
 import { useDelayedFocus } from "../../components/reader-acts";
 import { dialogOpenWithin } from "../shell/useDialog";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
-import { type ContinuedFollowing, useFollowing } from "./slots/following";
+import { type ContinuedFollowing, noteActsFollowing, useFollowing } from "./slots/following";
 import type { IssuePageChoice } from "./stored-choice";
 import { FAILED_READ_RETRY, TAB_STOP_ROW } from "./tree-focus";
 
@@ -59,6 +59,7 @@ function FollowingReaderActsWatch({
   into: ReaderActs;
 }): null {
   const watch = useDelayedFocus();
+  const following = useFollowing();
   const opened = useRef(choice);
   const changed = useRef(false);
   useLayoutEffect(() => {
@@ -72,9 +73,10 @@ function FollowingReaderActsWatch({
           )) ||
         detailsDialogOpeningFocus(into)
     );
+    noteActsFollowing(landing, following);
     into.current = landing;
     return () => landing.abort();
-  }, [choice, into, watch]);
+  }, [choice, following, into, watch]);
   return null;
 }
 

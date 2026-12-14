@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  Dispatch serves recorded Legion observations for one project at both API versions through
+  one authenticated read-only route. Required half-open time windows, an optional comparison
+  union, exact issue and field filters, raw JSON values and SQL limit/offset paging preserve
+  retained history, including unknown keys and null tombstones, without calling a daemon.
+  Fractional timestamp bounds preserve PostgreSQL's microsecond boundary semantics.
+  Malformed RFC3339 bounds return 400 INVALID_QUERY, including comma fractions, one-digit hours
+  and zone offsets with hours above 23 or minutes above 59.
+time: 2026-12-11T07:56:30Z
+custom:
+  Issue: pr8901
