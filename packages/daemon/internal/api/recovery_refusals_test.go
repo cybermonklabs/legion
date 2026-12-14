@@ -982,8 +982,9 @@ func failingClaimWrites(h *harness) *failingClaimWriteStore {
 
 // wantSuspendedClaimStarts is the sentence a fresh session that stopped the claim ends its
 // answer with where the step it could not take left the claim suspended (api's
-// notStartedAgain): nothing starts such a claim by itself, so the caller is told what does.
-const wantSuspendedClaimStarts = "It is suspended, and nothing starts a suspended claim by itself, so a fresh session asked again is what starts it"
+// notStartedAgain): the daemon's own suspension lasts until the phase's next start or task, so the
+// caller is told what starts it now.
+const wantSuspendedClaimStarts = "It is suspended until its phase's next start or task resumes it, so a fresh session asked again is what starts it now"
 
 // The fresh session over a dead process stops the claim, forgets the session it recorded and
 // then starts it, and either of the last two can be refused on its own. The claim is stopped by

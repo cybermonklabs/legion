@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // conflictRow is one claim an earlier boot left, for the session-conflict boot tests to seed.
@@ -236,10 +237,14 @@ func TestAClaimWhoseIdIsHeldTwiceFailsAtBoot(t *testing.T) {
 	}
 
 	// first records the shared file name as well, which its own line settles the same way. Once
-	// both of its names are its own, the operator's retry starts it again in its own session.
+	// both of its names are its own, the operator's retry starts it again in its own session; a
+	// retry admits the claim into its tree, so the tree an earlier boot left open is open here.
 	fileSettle, _ := byName["shared.jsonl"]["settle"].(string)
 	if tag, err := st.Pool().Exec(context.Background(), strings.ReplaceAll(fileSettle, "<token>", string(first))); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("the file name's settle statement run for %s moved %d rows (%v), want 1", first, tag.RowsAffected(), err)
+	}
+	if _, err := st.OpenTreeLifecycle(context.Background(), project, "LEGION-901", treelifecycle.AuthorityOperator); err != nil {
+		t.Fatalf("open the lifecycle of LEGION-901: %v", err)
 	}
 	resumes := len(rt.CallsOf("Resume"))
 	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(first)+"/retry", nil, true); status/100 != 2 {
@@ -309,9 +314,10 @@ func TestABootFailsAClaimRecordingANameNoRowCanHold(t *testing.T) {
 }
 
 // A stop that fails at boot for a reason no state explains — here a stop the runtime refuses
-// for every claim — is logged at Error naming the claim, and the boot goes on: the claim is left as
-// it was, its hold refuses every relaunch of it, and the daemon serves, so the operator's steps,
-// which need a serving daemon, can run (review round 11 of #4220). Nothing is launched for it.
+// for every claim — is logged at Error naming the claim, and the boot goes on: the claim's failure
+// is written before its process is stopped, so the claim stands failed for its name, its hold
+// refuses every relaunch of it, and the daemon serves, so the operator's steps, which need a
+// serving daemon, can run (review round 11 of #4220). Nothing is launched for it.
 //
 // The control (the pull request records the run): the boot failing on that error, as before; the
 // daemon never answers, and the test fails at its start.
@@ -335,18 +341,18 @@ func TestABootThatCannotStopAClaimStillServes(t *testing.T) {
 	logs := &syncBuffer{}
 	d := startDaemonLogging(t, cfg, fakeRuntime(rt, &built{}), slog.New(slog.NewJSONHandler(logs, nil)))
 
-	failed := map[string]bool{}
-	for _, line := range loggedLines(t, logs.String(), "does not hold failed; it is left as it is") {
+	refused := map[string]bool{}
+	for _, line := range loggedLines(t, logs.String(), "the runtime refused the suspend or the release of a process whose claim's record is written; the record stands") {
 		if line["level"] == "ERROR" {
-			failed[line["claim"].(string)] = true
+			refused[line["claim"].(string)] = true
 		}
 	}
 	for _, tok := range []claim.Token{first, second} {
-		if !failed[string(tok)] {
+		if !refused[string(tok)] {
 			t.Errorf("the boot logged no Error naming %s, whose stop the runtime refused", tok)
 		}
-		if got := d.claim(tok); got.State != string(supervise.StateIdle) {
-			t.Errorf("%s, whose stop the runtime refused, is %s after the boot, want it left idle as it was", tok, got.State)
+		if got := d.claim(tok); !failedForItsName(got) {
+			t.Errorf("%s, whose stop the runtime refused, is %s with the failure %+v after the boot; want it failed, launch_refused, naming its name", tok, got.State, got.Failure)
 		}
 	}
 	for _, call := range rt.Calls() {

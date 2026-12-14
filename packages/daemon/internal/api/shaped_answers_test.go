@@ -1244,6 +1244,24 @@ func TestTheEdgesOfTheContractACallerIsServed(t *testing.T) {
 	})
 }
 
+// strandedServed is the `strandedClaims` a state body carries, entry for entry, and whether the
+// key is on the wire at all: the stand-in a caller below the suspension-removed entry is served.
+func strandedServed(t *testing.T, body []byte) (stranded []map[string]string, carried bool) {
+	t.Helper()
+	var state map[string]json.RawMessage
+	if err := json.Unmarshal(body, &state); err != nil {
+		t.Fatalf("decode state %s: %v", body, err)
+	}
+	raw, carried := state["strandedClaims"]
+	if !carried {
+		return nil, false
+	}
+	if err := json.Unmarshal(raw, &stranded); err != nil {
+		t.Fatalf("decode strandedClaims %s: %v", raw, err)
+	}
+	return stranded, stranded != nil
+}
+
 // processlessClaims is a project whose claims record contract and hold no process, as every
 // suspended, failed and retired claim does (supervise's letGo): no claim of it is in any pod.
 func processlessClaims(contract int) []supervise.Claim {

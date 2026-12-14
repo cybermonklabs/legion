@@ -426,20 +426,15 @@ func TestPauseRoutes(t *testing.T) {
 	})
 
 	// While the project is paused, every request that would start a turn of a role but the
-	// controller's answers PROJECT_PAUSED and changes nothing, and a stop, a suspension, an issue's
-	// status and the daemon's own status still work.
+	// controller's answers PROJECT_PAUSED and changes nothing, and a stop, an issue's status and the
+	// daemon's own status still work.
 	t.Run("while paused no turn starts but the controller's, and the rest still works", func(t *testing.T) {
 		h := newPauseHarness(t, pauseCapable())
 		grant := h.controllerSession()
 		implementer, _ := h.launch("LEGION-208", claim.RoleImplementer)
 		h.ready(implementer, "ses_implementer", 1)
-		tester, _ := h.launch("LEGION-209", claim.RoleTester)
-		h.ready(tester, "ses_tester", 1)
 		route := func(token claim.Token, action string) string {
 			return "/legion/v1/operator/claims/" + string(token) + "/" + action
-		}
-		if recorder := h.operator(http.MethodPost, route(tester, "suspend"), nil); recorder.Code != http.StatusOK {
-			t.Fatalf("suspend the tester before the pause = %d; body %s", recorder.Code, recorder.Body)
 		}
 		reviewer, _ := h.launch("LEGION-210", claim.RoleReviewer)
 		h.ready(reviewer, "ses_reviewer", 1)
@@ -464,7 +459,6 @@ func TestPauseRoutes(t *testing.T) {
 		}{
 			{"the controller's compact", "/legion/v1/claims/compact", ClaimRequest{GrantID: grant, Issue: "LEGION-208", Role: string(claim.RoleImplementer)}, nil},
 			{"the controller's fresh_session", "/legion/v1/claims/fresh-session", ClaimRequest{GrantID: grant, Issue: "LEGION-208", Role: string(claim.RoleImplementer)}, nil},
-			{"legion claims resume", route(tester, "resume"), nil, bearer},
 			{"legion claims retry", route(implementer, "retry"), nil, bearer},
 			{"legion claims compact", route(implementer, "compact"), nil, bearer},
 			{"legion claims spawn", "/legion/v1/operator/claims", SpawnRequest{Tree: "LEGION-212", Issue: "LEGION-212", Role: claim.RoleArchitect, Task: "Plan it."}, bearer},
@@ -497,12 +491,12 @@ func TestPauseRoutes(t *testing.T) {
 		if recorder := h.operator(http.MethodPost, route(controllerClaim, "deliver"), DeliverRequest{Task: "Read the state."}); recorder.Code != http.StatusOK {
 			t.Fatalf("deliver to the controller while paused = %d, want 200; body %s", recorder.Code, recorder.Body)
 		}
-		// A suspension and a stop are no turn, and still work.
+		// A stop is no turn, and still works.
 		for _, step := range []struct {
 			token  claim.Token
 			action string
 			want   supervise.ClaimState
-		}{{implementer, "suspend", supervise.StateSuspended}, {reviewer, "stop", supervise.StateRetired}} {
+		}{{reviewer, "stop", supervise.StateRetired}} {
 			recorder := h.operator(http.MethodPost, route(step.token, step.action), nil)
 			if recorder.Code != http.StatusOK {
 				t.Fatalf("%s %s while paused = %d, want 200; body %s", step.action, step.token, recorder.Code, recorder.Body)
@@ -543,13 +537,8 @@ func TestPauseRoutes(t *testing.T) {
 		grant := h.controllerSession()
 		architect, _ := h.launch("OTHER-5", claim.RoleArchitect)
 		h.ready(architect, "ses_other_architect", 1)
-		tester, _ := h.launch("OTHER-6", claim.RoleTester)
-		h.ready(tester, "ses_other_tester", 1)
 		route := func(token claim.Token, action string) string {
 			return "/legion/v1/operator/claims/" + string(token) + "/" + action
-		}
-		if recorder := h.operator(http.MethodPost, route(tester, "suspend"), nil); recorder.Code != http.StatusOK {
-			t.Fatalf("suspend the tester of OTHER-6 before the pause = %d; body %s", recorder.Code, recorder.Body)
 		}
 
 		began := beganPause(t, h.pauseOK(operatorPauseRoute, OperatorPauseRequest{Reason: "a provider outage"}, bearer))
@@ -566,7 +555,6 @@ func TestPauseRoutes(t *testing.T) {
 		}{
 			{"the controller's compact", "/legion/v1/claims/compact", ClaimRequest{GrantID: grant, Issue: "OTHER-5", Role: string(claim.RoleArchitect)}, nil},
 			{"the controller's fresh_session", "/legion/v1/claims/fresh-session", ClaimRequest{GrantID: grant, Issue: "OTHER-5", Role: string(claim.RoleArchitect)}, nil},
-			{"legion claims resume", route(tester, "resume"), nil, bearer},
 			{"legion claims retry", route(architect, "retry"), nil, bearer},
 			{"legion claims compact", route(architect, "compact"), nil, bearer},
 			{"legion claims spawn", "/legion/v1/operator/claims", SpawnRequest{Tree: "OTHER-7", Issue: "OTHER-7", Role: claim.RoleArchitect, Task: "Plan it."}, bearer},

@@ -123,8 +123,7 @@ var freshSessionOp = agentAction{
 
 // claimFreshSession is the agent door's fresh session (freshSession). The effect is the
 // operator's own, and so are its refusals; only the authentication differs (agentDoor), and the
-// suspension and the resume it runs are the controller's, so it is refused an agent the
-// operator's own suspension holds (SUSPENDED_BY_OPERATOR). Its log line says which of the three
+// resume it runs names the controller as who asked. Its log line says which of the three
 // successes the effect reported: the agent started again; stopped by this request and not
 // started, whose sentence rides the answer (notStartedAgain); or running nothing before and after,
 // its start waiting for its issue's admission slot or refused after the forget (freshLeft).

@@ -83,7 +83,7 @@ func TestAPlanTaskThatStandsForNoStepOfTheRoleIsRefused(t *testing.T) {
 			launches := len(h.runtime.Calls())
 
 			for _, route := range []string{
-				"/legion/v1/agents/stop", "/legion/v1/agents/retry", "/legion/v1/agents/suspend", "/legion/v1/agents/resume",
+				"/legion/v1/agents/stop", "/legion/v1/agents/retry",
 				"/legion/v1/claims/fresh-session", "/legion/v1/claims/compact",
 			} {
 				for _, named := range []claim.Token{"", implB} {

@@ -487,7 +487,7 @@ func (s *server) forgetSession(w http.ResponseWriter, r *http.Request) {
 	}
 	if !forgettable(c.State) {
 		s.refuse(w, r, http.StatusConflict, fmt.Sprintf(
-			"forget-session refused: %s is %s; suspend, fail, or retire it before starting fresh", c.Token, c.State))
+			"forget-session refused: %s is %s; stop it first, or start it in a new session with legion claims retry --fresh-session", c.Token, c.State))
 		return
 	}
 	if s.beforeForgetSessionHandle != nil {

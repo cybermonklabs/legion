@@ -160,14 +160,14 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 		t.Fatalf("the fixture's state %s says the refresh lane has nothing left; this test proves nothing", full)
 	}
 	for _, tc := range []struct {
-		name    string
-		remote  string
-		claims  []supervise.Claim
-		memory  bool
-		trees   bool
-		rounds  bool
-		steps   bool
-		wakes   bool
+		name   string
+		remote string
+		claims []supervise.Claim
+		memory bool
+		trees  bool
+		rounds bool
+		steps  bool
+		wakes  bool
 		// stall is whether the caller is served the claim views' `step` (stallRecordContract,
 		// 57), so a pod at 57 or above is served the record and a pod still running an older
 		// plugin is not.

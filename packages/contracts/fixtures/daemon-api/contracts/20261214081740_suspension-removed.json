@@ -1,0 +1,26 @@
+{
+  "answers": [
+    {
+      "answer": "state",
+      "removeKeyPaths": [
+        "strandedClaims",
+        "strandedClaims.*",
+        "strandedClaims.*.issue",
+        "strandedClaims.*.role",
+        "strandedClaims.*.state"
+      ]
+    }
+  ],
+  "routes": [
+    {
+      "route": "POST /legion/v1/agents/resume",
+      "change": "remove"
+    },
+    {
+      "route": "POST /legion/v1/agents/suspend",
+      "change": "remove"
+    }
+  ],
+  "answerRows": [],
+  "enumeratedRows": []
+}
