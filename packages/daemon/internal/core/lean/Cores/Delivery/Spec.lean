@@ -108,9 +108,9 @@ def OpensShaped (f : StepFn) : Prop :=
     (∀ x ∈ (f l s e).2, x.kind = EffectOpen → OpenShape x.«open») ∧
     Consecutive s.lastEpisode ((opens (f l s e).2).map (·.«open».episode)) (f l s e).1.lastEpisode
 
-/-- The work outcome of each kind: a deliver obligation is met when a turn of its task starts (a
-turn start, an accepted answer to a prompt whose turn was seen, or a prompt's result), and a notice
-obligation when a turn of its recipient showed it. -/
+/-- The work outcomes accepted by this property: a deliver obligation when a turn of its task
+starts, or a notice obligation when a turn of its recipient showed it. The current step reports
+notice carriage with `notice_carried`, not a Close; the notice branch keeps this property unchanged. -/
 def CloseAt (e : Event) (c : Core.Close) : Prop :=
   (c.kind = KindDeliver ∧ c.outcome = "started" ∧
     (e.kind = EventTurnStarted ∨ e.kind = EventPromptAnswer ∨ e.kind = EventPromptResult)) ∨
