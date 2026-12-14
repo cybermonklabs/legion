@@ -64,6 +64,26 @@ func TestNoAddressOutsideTheSandboxAnswers(t *testing.T) {
 	}
 }
 
+// The sandbox shows the host's files read-only, and a read-only mount stops no connect() on a
+// socket. Through these the test would reach past its network namespace: Docker's daemon runs
+// containers on the network, the system bus and systemd-resolved resolve names, and Postgres's
+// socket is a job's server. setup-bazel blocks each in the sandbox.
+func TestNoSocketOfTheHostAnswers(t *testing.T) {
+	for _, path := range []string{
+		"/run/docker.sock",
+		"/var/run/docker.sock",
+		"/run/dbus/system_bus_socket",
+		"/run/systemd/resolve/io.systemd.Resolve",
+		"/run/postgresql/.s.PGSQL.5432",
+	} {
+		conn, err := net.DialTimeout("unix", path, reachTimeout)
+		if err == nil {
+			_ = conn.Close()
+			t.Errorf("connected to %s: the test reaches a socket of the host", path)
+		}
+	}
+}
+
 // A job's Postgres listens on the runner's 127.0.0.1:5432. In the sandbox's own namespace nothing
 // answers there until the test listens on that port itself, and then a connection reaches the
 // test's own listener, not the job's server.

@@ -973,7 +973,7 @@ A part of such a target whose own tests use no service gives an empty list, `tag
 A test whose target starts its servers itself is eligible for reuse on the terms of every other test: its target names them in `services` (`bazel/go/services.bzl`), its action starts them from the pinned binaries in its runfiles and stops them, and it runs under linux-sandbox with `block-network` ([The sandbox](#the-sandbox)), so it reaches no server and no address outside its declared inputs.
 Such a target reads no job's server: one that names `job_services` keeps `external` (`bazel/go/defs.bzl#service_test_tags`), and so does one tagged `no-sandbox` or `requires-network`.
 Neither a test's duration nor a comparison of its own results is a condition of its eligibility.
-The daily run with no cache on `main` runs every target and fails naming each one whose result differs from the cached one: it watches the whole set, and no target waits on it to become eligible.
+The daily run with no cache on `main` runs every target and fails naming each one whose result differs from the cached one: it watches the whole set, and no target waits on a comparison of its own results.
 No test of a server drops `external` before that daily run has run once on `main`; after it, a target moves by naming its `services` and deleting its `no-sandbox` and `requires-network` tags.
 `no-sandbox` alone exempts no test for good: a test that reads files outside its runfiles declares them instead, and only a test whose purpose is to observe something outside the tree, a live service or the runner itself, keeps `external`.
 
@@ -1011,8 +1011,10 @@ The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact
 Service JSON must be well-formed Unicode: invalid UTF-8 and unpaired UTF-16 surrogate escapes are refused before decoding can replace them.
 
 These keys invalidate inputs but confer no cache eligibility.
-The `cacheable` argument of the Go macros and shell `harness_test` and `step_test` macros is a per-target opt-out of the `external` that `no-sandbox` and `requires-network` add, and no current target uses it; it does not lift the `external` of a target that names `job_services`.
+The `cacheable` argument of the Go macros and shell `harness_test` and `step_test` macros is a per-target opt-out of the `external` that `no-sandbox` adds, for a target that runs outside the sandbox and still declares every file it reads, and no current target uses it.
+It never lifts the `external` of a target that reads the network (`requires-network`) or a job's server (`job_services`, which a part of such a target takes too): such a test is never served from the cache.
 A test of a job's server keeps `external` until its target starts that server itself.
+The URLs of the job's servers, which `.bazelrc` passes to every test, reach only a target that is `external` or names them: the macros set them empty in the env of every other target, and in an owner's env but those of its `job_services` (`bazel/go/services.bzl#without_job_urls`).
 
 The BEP artifact retains reused logs but records their provenance in `test-results.jsonl`.
 Only results with neither `cachedLocally` nor `executionInfo.cachedRemotely` become this run's Go execution events.
@@ -1028,16 +1030,19 @@ linux-sandbox gives each action namespaces of its own, and an action tagged `blo
 Such an action reaches no address outside the runner, nor a server a job runs on the runner's loopback, such as the job's Postgres on 127.0.0.1:5432, and each port its own servers take is free whatever else runs on the runner.
 An action tagged `no-sandbox` or `local` runs under `local`.
 linux-sandbox mounts all but an action's own directories read-only, so where `export-go-env` exports `GOCACHE` and `GOMODCACHE`, which `.bazelrc` passes to the tests, the action also writes `--sandbox_writable_path` for each: a test that runs `go` writes those caches, as it did under processwrapper-sandbox, and go keys each entry by its inputs, so no write reaches a result.
+A read-only mount stops no `connect()` on a socket, so the action also writes `--sandbox_block_path` for each host socket that reaches past the network namespace and exists on the runner: Docker's (`/run/docker.sock`, which `/var/run/docker.sock` names too), the system bus, systemd-resolved's and Postgres's directory.
+It blocks them by path rather than hide `/run` under a tmpfs, since `/etc/resolv.conf` links into `/run` and the tests tagged `requires-network` that run in the sandbox resolve names through it.
+The sandbox is a test input: the action writes `test --test_env=LEGION_TEST_SANDBOX=linux-sandbox`, so a result made under another sandbox, where a test can pass that fails under linux-sandbox, is never served to a run under it.
 
 Bazel registers linux-sandbox only where it can make those namespaces.
 With no strategy named, it then runs sandboxed actions under processwrapper-sandbox, which ignores `block-network`, and says nothing.
 The pin turns that fallback into a refusal: Bazel 8.9.0 stops before the build with `'linux-sandbox' was requested for explicit default strategies but no strategy with that identifier was registered`.
-`setup-bazel` fails earlier still, where `unshare --user` fails on a bare runner.
-A container job, the browser shards and alone legs, cannot set the host's sysctl, and Docker's default seccomp profile refuses it a user namespace.
-There `setup-bazel` pins processwrapper-sandbox and prints a notice, and no target tagged `block-network` may run in such a job.
+`setup-bazel` fails earlier still, in every job where `unshare --user` fails, a container job's included.
+A container job, the browser shards and alone legs, cannot set the host's sysctl, and Docker's defaults refuse it a user namespace and mask parts of `/proc`.
+Their `container.options` in `dispatch-browser.yaml` therefore add `--security-opt seccomp=unconfined`, `--security-opt apparmor=linux-sandbox`, the profile Ubuntu 24.04's `apparmor` package ships for Bazel's linux-sandbox, which allows user namespaces, and `--security-opt systempaths=unconfined`, which leaves `/proc` whole for the sandbox's own procfs.
 
-`//tools/testservices/sandboxcanary:sandboxcanary_test` is tagged `block-network` and fails where its action shares a network namespace.
-It fails when an interface other than loopback is up, when it reaches an address or a resolver outside the runner, and when 127.0.0.1:5432 answers before it listens there itself.
+`//tools/testservices/sandboxcanary:sandboxcanary_test` is tagged `block-network` and fails where its action shares a network namespace or reaches a socket of the host.
+It fails when an interface other than loopback is up, when it reaches an address or a resolver outside the runner, when one of those sockets accepts a connection, and when 127.0.0.1:5432 answers before it listens there itself; that last row can fail only in a job that runs a Postgres on the runner's loopback.
 It is also tagged `external`, since what it observes is the runner, which no key holds; text-checks runs it as part of `//tools/...`.
 
 ### Native evidence readers
