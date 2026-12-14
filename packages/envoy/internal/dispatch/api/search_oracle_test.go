@@ -2372,16 +2372,19 @@ func searchKeptByKeywords(t *testing.T, ctx context.Context, database *store.Sto
 // limit ($3) and the offset ($6) only in the page's `limit $3 offset $6`, its totals never read
 // the page, and the page's order ends in the id, so main's page at either offset is that slice
 // of its answer. A second read would run main's exact candidate scans again for the same answer.
+//
+// Each kind's searches run beside the other kinds', each kind on a clone of the corpus of its own
+// (newSearchResultsFixture): main's meaning reads delete the unkept windows in their transactions,
+// and on one database those deletions would wait on each other's row locks.
 func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	t.Parallel()
-	fixture := newSearchResultsFixture(t)
 	ctx := context.Background()
 	for bit, kind := range searchResultsKinds {
 		if kind.kind != mainAt4975KindNames[bit] || kind.kind != searchIndexedKinds[bit] {
 			t.Fatalf("kind %d of the fixture is %q, but main's bit %d names %q and this build's %q", bit, kind.kind, bit, mainAt4975KindNames[bit], searchIndexedKinds[bit])
 		}
 	}
-	every, one := "", fixture.projects[0]
+	every, one := "", searchResultsProjects[0]
 	statements := []struct {
 		name     string
 		meaning  bool
@@ -2406,6 +2409,8 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	}
 	for index, kind := range searchResultsKinds {
 		t.Run(kind.word, func(t *testing.T) {
+			t.Parallel()
+			fixture := newSearchResultsFixture(t)
 			vectors, err := fixture.embedder.Embed(ctx, []string{kind.word}, embed.InputQuery)
 			if err != nil {
 				t.Fatalf("embed %q: %v", kind.word, err)
