@@ -35,6 +35,7 @@ go_test(
     srcs = [
         "carriers_test.go",
         "completion_test.go",
+        "groups_test.go",
         "report_test.go",
         "rig_test.go",
         "scope_test.go",
@@ -55,6 +56,7 @@ go_test(
         "//packages/daemon/internal/corerun",
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/plan",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/record/recordtest",
         "//packages/daemon/internal/store/storetext",
