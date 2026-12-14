@@ -463,3 +463,77 @@ func stoppedWaitWakesOnce(t *testing.T, plant func(delivery.Event) (delivery.Eve
 	}
 	return nil
 }
+
+// obligationKey identifies one entry of the modeled obligation table.
+type obligationKey struct {
+	kind    string
+	subject string
+	episode int64
+}
+
+// TestWorkflowAndDeliveryNoticesOfOneNameStayDistinct models the composed step's obligation table:
+// the workflow core's notice for task "a" of LEG-7 and a delivery notice named "LEG-7/a" open two
+// entries, and delivery's carriage ends only its own. The workflow Open is generated here, with the
+// same episode as delivery's, since each core numbers its episodes independently; the delivery Open
+// and NoticeCarried come from the delivery core. It does not exercise the real composed table or
+// the workflow core, neither of which is in this package.
+func TestWorkflowAndDeliveryNoticesOfOneNameStayDistinct(t *testing.T) {
+	t.Parallel()
+	if err := noticeProducersStayDistinct(t, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestNoticeProducersCaseCatchesUnqualifiedSubjects is the case's control: with both producers'
+// subjects unqualified, as before the shared constructors, the two opens are one table entry.
+func TestNoticeProducersCaseCatchesUnqualifiedSubjects(t *testing.T) {
+	t.Parallel()
+	err := noticeProducersStayDistinct(t, true)
+	if err == nil || !strings.Contains(err.Error(), "became 1 table entries") {
+		t.Fatalf("the case passed with unqualified subjects: %v", err)
+	}
+}
+
+func noticeProducersStayDistinct(t *testing.T, unqualified bool) error {
+	const workflowTask = "a"
+	notice := issue + "/" + workflowTask
+	subject := func(s string) string {
+		if unqualified {
+			return notice
+		}
+		return s
+	}
+	p := startedWorker(t)
+	p.ext = nil
+	p.delivery(delivery.NewNoticeReady(10_000, delivery.NoticeReady{Notice: notice, To: impl, Issue: issue}))
+	opened := p.deliveryEffect(delivery.EffectOpen).Open
+	if want := core.DeliveryNoticeSubject(impl, notice); opened.Subject != want {
+		return fmt.Errorf("delivery opened subject %q, want %q", opened.Subject, want)
+	}
+	workflowEntry := obligationKey{"notice", subject(core.WorkflowNoticeSubject(issue, workflowTask)), opened.Episode}
+	table := map[obligationKey]bool{
+		workflowEntry: true,
+		{opened.Kind, subject(opened.Subject), opened.Episode}: true,
+	}
+	if len(table) != 2 {
+		return fmt.Errorf("two independent producer opens became %d table entries: %+v", len(table), table)
+	}
+
+	publish := p.deliveryEffect(delivery.EffectPublish)
+	p.delivery(delivery.NewPublished(10_100, publish.ID, delivery.PublishAccepted))
+	p.delivery(delivery.NewNoticeShown(10_200, delivery.NoticeShown{
+		Agent:   publish.Publish.Recipient,
+		Launch:  publish.Publish.Launch,
+		Notice:  notice,
+		Attempt: publish.Publish.Attempt,
+	}))
+	carried := p.deliveryEffect(delivery.EffectNoticeCarried).NoticeCarried
+	if carried.Subject != opened.Subject || carried.Episode != opened.Episode {
+		return fmt.Errorf("carriage reported %q/%d, want %q/%d", carried.Subject, carried.Episode, opened.Subject, opened.Episode)
+	}
+	delete(table, obligationKey{"notice", subject(carried.Subject), carried.Episode})
+	if len(table) != 1 || !table[workflowEntry] {
+		return fmt.Errorf("after delivery's carriage the table is %+v, want the workflow notice alone", table)
+	}
+	return nil
+}

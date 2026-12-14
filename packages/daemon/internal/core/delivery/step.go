@@ -603,8 +603,10 @@ func (st *stepping) workPoint(ev WorkPoint) {
 			u.Phase, u.Doubt = TaskQueued, false
 		}
 	case KindNotice:
-		ni, ok := st.noticeIndex(ev.Subject)
-		if !ok {
+		ni := slices.IndexFunc(st.s.Notices, func(n Notice) bool {
+			return core.DeliveryNoticeSubject(n.To, n.ID) == ev.Subject
+		})
+		if ni < 0 {
 			return
 		}
 		if n := &st.s.Notices[ni]; n.Phase == NoticeWaiting && n.RetryAt > st.s.Now {
