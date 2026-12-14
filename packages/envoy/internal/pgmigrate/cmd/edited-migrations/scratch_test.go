@@ -196,7 +196,7 @@ func TestTheBackstopRefusesAChangeNoRuleAttributes(t *testing.T) {
 			if err := run.markBase(ctx, records, records); err != nil {
 				t.Fatal(err)
 			}
-			s, err := run.openSession(ctx, false, run.roles["issues"])
+			s, err := run.openSession(ctx, false, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -415,10 +415,10 @@ const writingTriggerSetup = `create table public.issues_touch_src (id bigint);
 	create trigger issues_touch after insert on public.issues_touch_src for each row execute function public.issues_touch();
 	`
 
-// issuesTrigRefusal is the refusal of issues_trig's body, which deletes from events once the file
-// has dropped its temporary table, read as a call of issues_trig.
-const issuesTrigRefusal = `cannot write or alter table "events", owned by "platform"; put it in a migration of its own whose ` +
-	"`-- owner:`" + ` line names platform (through function issues_trig)`
+// triggerFunctionRefusal is the refusal of issues_trig's body, which deletes from events: the check
+// reads the body as it resolves after the file, where no temporary table holds the name.
+const triggerFunctionRefusal = `cannot write or alter table "events", owned by "platform"; put it in a migration of its own whose ` +
+	"`-- owner:`" + ` line names platform`
 
 // A body's names resolve before it runs, under the search_path in effect where PostgreSQL resolves
 // them: a called function's own search_path among them. A body that changes search_path, or renames,
@@ -510,6 +510,9 @@ func TestABodyResolvesItsNamesWhereTheyRun(t *testing.T) {
 		callRefusal = "it changes search_path and calls function"
 		changePath  = `create function public.issues_change_path() returns text language sql as $$ select pg_catalog.set_config('search_path', 'public, pg_temp', false) $$;`
 		clearEvents = `create function public.issues_clear_events() returns text language sql as $$ delete from events returning ''::text $$;`
+		// The function of the temporary schema lives in the file's session alone, so its body keeps the
+		// names it has there, the temporary table among them.
+		clearEventsHere = `create function pg_temp.issues_clear_events() returns text language sql as $$ delete from events returning ''::text $$;`
 		// issues_trig deletes from events, which the file's temporary table holds until the file drops
 		// it: PostgreSQL resolves the name each time a write of issues_trig_src fires the trigger.
 		triggerFunctionSetup = `create table public.issues_trig_src (id bigint);
@@ -554,36 +557,36 @@ func TestABodyResolvesItsNamesWhereTheyRun(t *testing.T) {
 			do $$ begin perform set_path(); delete from events; end $$;`, pathRefusal},
 		{"local helper without function scope", `create function set_path() returns text language sql as $$ select set_config('search_path', 'public, pg_temp', true) $$;
 			do $$ begin perform set_path(); delete from events; end $$;`, pathRefusal},
-		{"one command of a block that changes search_path and calls a body", changePath + clearEvents + `
-			do $$ begin perform public.issues_change_path() || public.issues_clear_events(); end $$;`, callRefusal},
-		{"one statement that changes search_path and calls a body", changePath + clearEvents + `
-			select public.issues_change_path() || public.issues_clear_events();`, callRefusal},
-		{"one statement that calls set_config and a body", clearEvents + `
-			select pg_catalog.set_config('search_path', 'public, pg_temp', false), issues_clear_events();`, callRefusal},
+		{"one command of a block that changes search_path and calls a body", changePath + clearEventsHere + `
+			do $$ begin perform public.issues_change_path() || pg_temp.issues_clear_events(); end $$;`, callRefusal},
+		{"one statement that changes search_path and calls a body", changePath + clearEventsHere + `
+			select public.issues_change_path() || pg_temp.issues_clear_events();`, callRefusal},
+		{"one statement that calls set_config and a body", clearEventsHere + `
+			select pg_catalog.set_config('search_path', 'public, pg_temp', false), pg_temp.issues_clear_events();`, callRefusal},
 		{"one body reached under two functions' search_paths", clearEvents + `
 			create function public.issues_fn_temp() returns text language sql set search_path = pg_temp as $$ select public.issues_clear_events() $$;
 			create function public.issues_fn_pub() returns text language sql set search_path = public, pg_temp as $$ select public.issues_clear_events() $$;
 			select public.issues_fn_temp(), public.issues_fn_pub();`, `cannot write or alter table "events"`},
-		{"a drop before a call whose body names the dropped relation", clearEvents + `
-			do $$ begin drop table pg_temp.events; perform public.issues_clear_events(); end $$;`, "which another of its commands names"},
+		{"a drop before a call whose body names the dropped relation", clearEventsHere + `
+			do $$ begin drop table pg_temp.events; perform pg_temp.issues_clear_events(); end $$;`, "which another of its commands names"},
 		{"a write fires a trigger that names a dropped temporary table", triggerSetup + `
 			drop table pg_temp.events;
-			insert into public.issues_trig_src values (1);`, issuesTrigRefusal},
+			insert into public.issues_trig_src values (1);`, triggerRefusal},
 		{"a trigger function with its own search_path still reads the temporary table first", triggerOwnPathSetup + `
 			drop table pg_temp.events;
-			insert into public.issues_trig_src values (1);`, issuesTrigRefusal},
+			insert into public.issues_trig_src values (1);`, triggerRefusal},
 		{"a block drops the temporary table and writes a table with a trigger that names it", triggerSetup + `
-			do $$ begin drop table pg_temp.events; insert into public.issues_trig_src values (1); end $$;`, "which another of its commands names"},
+			do $$ begin drop table pg_temp.events; insert into public.issues_trig_src values (1); end $$;`, triggerRefusal},
 		{"a block drops the temporary table and calls a function whose write fires a trigger that names it", triggerSetup + `
 			create function public.issues_fire() returns void language sql as $$ insert into public.issues_trig_src values (1) $$;
-			do $$ begin drop table pg_temp.events; perform public.issues_fire(); end $$;`, "which another of its commands names"},
+			do $$ begin drop table pg_temp.events; perform public.issues_fire(); end $$;`, triggerRefusal},
 		{"a call whose body writes a table with a trigger that names a dropped temporary table", triggerSetup + `
 			create function public.issues_fire() returns void language sql as $$ insert into public.issues_trig_src values (1) $$;
 			drop table pg_temp.events;
 			select public.issues_fire();`, triggerRefusal},
 		{"a truncate fires a trigger that names a dropped temporary table", triggerSetup + `
 			drop table pg_temp.events;
-			truncate public.issues_trig_src;`, issuesTrigRefusal},
+			truncate public.issues_trig_src;`, triggerRefusal},
 		{"a cascade fires a trigger that names a dropped temporary table", writingTriggerSetup + `create table public.issues_trig_src (id bigint primary key);
 			create table public.issues_trig_child (id bigint, src bigint references public.issues_trig_src (id) on delete cascade);
 			create function public.issues_trig() returns trigger language plpgsql as $$ begin delete from events; return old; end $$;
@@ -591,14 +594,14 @@ func TestABodyResolvesItsNamesWhereTheyRun(t *testing.T) {
 			insert into public.issues_trig_src values (1);
 			insert into public.issues_trig_child values (1, 1);
 			drop table pg_temp.events;
-			delete from public.issues_trig_src;`, issuesTrigRefusal},
+			delete from public.issues_trig_src;`, triggerRefusal},
 		{"a block creates a trigger, writes the table it fires on and drops it", triggerFunctionSetup + `
 			do $$ begin create trigger issues_trig after insert on public.issues_trig_src for each row execute function public.issues_trig(); drop table pg_temp.events; insert into public.issues_trig_src values (1); drop trigger issues_trig on public.issues_trig_src; end $$;`,
-			"it changes trigger issues_trig on table issues_trig_src" + routineRefusal},
+			triggerRefusal},
 		{"a block enables a disabled trigger, writes the table it fires on and disables it", triggerSetup + `
 			alter table public.issues_trig_src disable trigger issues_trig;
 			do $$ begin alter table public.issues_trig_src enable trigger issues_trig; drop table pg_temp.events; insert into public.issues_trig_src values (1); alter table public.issues_trig_src disable trigger issues_trig; end $$;`,
-			"it changes trigger issues_trig on table issues_trig_src" + routineRefusal},
+			triggerRefusal},
 		{"a block replaces a trigger's function, writes the table it fires on and replaces it back", quietTriggerSetup + `
 			do $$ begin create or replace function public.issues_trig() returns trigger language plpgsql as 'begin delete from events; return new; end'; drop table pg_temp.events; insert into public.issues_trig_src values (1); create or replace function public.issues_trig() returns trigger language plpgsql as 'begin return new; end'; end $$;`,
 			"it changes function issues_trig" + routineRefusal},
@@ -607,10 +610,10 @@ func TestABodyResolvesItsNamesWhereTheyRun(t *testing.T) {
 			do $$ begin create or replace function public.issues_helper() returns text language sql as 'delete from events returning null::text'; drop table pg_temp.events; perform public.issues_call_helper(); end $$;`,
 			"it changes function issues_helper" + routineRefusal},
 		{"a block creates a function and calls only a built-in", `do $$ begin create function public.issues_noop() returns int language sql as 'select 1'; perform pg_catalog.length('x'); end $$;`, ""},
-		{"a write fires a trigger that names the temporary table, which stays", triggerSetup + `
-			insert into public.issues_trig_src values (1);`, ""},
-		{"a write fires a trigger with its own search_path that names the temporary table, which stays", triggerOwnPathSetup + `
-			insert into public.issues_trig_src values (1);`, ""},
+		{"a trigger that names the temporary table, which stays, is refused: it runs after the file", triggerSetup + `
+			insert into public.issues_trig_src values (1);`, triggerRefusal},
+		{"a trigger with its own search_path that names the temporary table, which stays, is refused: it runs after the file", triggerOwnPathSetup + `
+			insert into public.issues_trig_src values (1);`, triggerRefusal},
 		{"top-level SET control", `set search_path = public, pg_temp; delete from issues;`, ""},
 		{"top-level set_config control", `select pg_catalog.set_config('search_path', 'public, pg_temp', false); delete from issues;`, ""},
 		{"set_config that extends search_path alone", `select set_config('search_path', pg_catalog.current_setting('search_path') || ', archive', false);`, ""},
@@ -731,8 +734,8 @@ func TestACommitTimeTriggerResolvesItsNamesAtCommit(t *testing.T) {
 		refusal   string // Text the refusal holds, or "" where the file passes.
 	}{
 		{"the file drops the temporary table before its commit", setup + `
-			drop table pg_temp.events;`, issuesTrigRefusal},
-		{"the file keeps the temporary table", setup, ""},
+			drop table pg_temp.events;`, triggerFunctionRefusal},
+		{"the file keeps the temporary table", setup, triggerFunctionRefusal},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			for _, sentinel := range []bool{false, true} {
@@ -790,7 +793,8 @@ func TestACommitTimeTriggerResolvesItsNamesAtCommit(t *testing.T) {
 }
 
 // COPY ... PROGRAM must fail before the program executes, in either direction, in constant EXECUTE,
-// and through called-function bodies, while non-PROGRAM COPY keeps its existing rules.
+// and through called-function bodies, while non-PROGRAM COPY keeps its existing rules; a COPY TO a
+// server file fails in PostgreSQL, since the owner's role may write no server file.
 func TestCopyProgramIsRefusedBeforeExecution(t *testing.T) {
 	t.Parallel()
 	all := loadTestRecords(t)
@@ -864,9 +868,9 @@ func TestCopyProgramIsRefusedBeforeExecution(t *testing.T) {
 			refusal: "COPY PROGRAM is not allowed",
 		},
 		{
-			name:    "non-PROGRAM COPY TO positive control",
+			name:    "non-PROGRAM COPY TO a server file, which the owner's role may not write",
 			sql:     func(string) string { return `copy issues to '/dev/null';` },
-			refusal: "",
+			refusal: "permission denied to COPY to a file",
 		},
 		{
 			name:    "non-PROGRAM COPY FROM positive control",
@@ -1537,7 +1541,7 @@ func TestSessionCreateTargetAndConsolidatedOwnerLookup(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		s, err := run.openSession(ctx, false, run.roles["issues"])
+		s, err := run.openSession(ctx, false, "issues")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1662,7 +1666,7 @@ func TestARoutineReadIgnoresAFunctionPutAheadOfPgCatalog(t *testing.T) {
 	if err := run.markBase(ctx, records, records); err != nil {
 		t.Fatal(err)
 	}
-	s, err := run.openSession(ctx, false, run.roles["graph"])
+	s, err := run.openSession(ctx, false, "graph")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1716,7 +1720,7 @@ func TestTriggerFunctionsAreTheOwnersFunctionsOfEnabledTriggers(t *testing.T) {
 	if err := run.markBase(ctx, records, records); err != nil {
 		t.Fatal(err)
 	}
-	s, err := run.openSession(ctx, false, run.roles["issues"])
+	s, err := run.openSession(ctx, false, "issues")
 	if err != nil {
 		t.Fatal(err)
 	}

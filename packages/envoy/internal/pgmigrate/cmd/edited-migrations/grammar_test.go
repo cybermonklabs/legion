@@ -187,3 +187,5 @@ func (grammarCatalog) stored(object, bool) (storedRelation, error) { return stor
 func (grammarCatalog) holdsBody(string) (bool, error) { return true, nil }
 
 func (grammarCatalog) under(_ string, read func() error) error { return read() }
+
+func (grammarCatalog) outside(read func() error) error { return read() }

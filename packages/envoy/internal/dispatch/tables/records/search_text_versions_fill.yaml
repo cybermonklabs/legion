@@ -3,8 +3,8 @@ owner: search
 class: backfill
 lifecycle: lasting
 lifecycle_reason: >-
-  its fill runs again when `store.TextVersionsRules` rises (`textVersionsCursorQuery`, `rules >= $1`,
-  `D/store/text_versions.go:85`), and its reach decides whether a search at a cut is answered
+  its fill runs again when `store.TextVersionsRules` rises (`textVersionsCursorQuery` in
+  `D/store/text_versions.go`, `rules >= $1`), and its reach decides whether a search at a cut is answered
 as_of: machinery
 triggers: []
 functions: []

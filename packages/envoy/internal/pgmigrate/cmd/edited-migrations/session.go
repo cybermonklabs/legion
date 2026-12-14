@@ -22,8 +22,13 @@ type session struct {
 	run  *scratchRun
 	conn *pgx.Conn
 	tx   pgx.Tx
+	// login is the owner ID whose role the session logged in as, or "" for the server's superuser.
+	login string
 	// depth counts the reads under another search_path that are open (under).
 	depth int
+	// outsideDepth counts the reads of a body that runs after the file that are open (outside):
+	// their relation names resolve as outside the file's session, with no temporary object.
+	outsideDepth int
 }
 
 type querier interface {
@@ -34,44 +39,41 @@ type querier interface {
 
 // openSession connects to the run's database and readies it as Dispatch's runner readies a
 // migration's session (pgmigrate.Pin, pgmigrate.PinSession): inside a transaction unless
-// nonTransactional, and, where role is not empty, as that role, so what the file creates is that
-// role's from the start.
-func (r *scratchRun) openSession(ctx context.Context, nonTransactional bool, role string) (*session, error) {
-	conn, err := pgx.Connect(ctx, r.url)
+// nonTransactional, and, where owner is not empty, logged in as that owner's role (scratchRun), so
+// what the file creates is that role's from the start and PostgreSQL refuses what the role may not
+// do. An empty owner logs in as the server's superuser.
+func (r *scratchRun) openSession(ctx context.Context, nonTransactional bool, owner string) (*session, error) {
+	config, err := pgx.ParseConfig(r.url)
+	if err != nil {
+		return nil, errors.New("the Postgres URL does not parse")
+	}
+	if owner != "" {
+		if config, err = r.login(owner); err != nil {
+			return nil, err
+		}
+	}
+	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
 		return nil, fmt.Errorf("connect to the scratch database: %w", err)
 	}
-	s := &session{ctx: ctx, run: r, conn: conn}
-	if err := s.ready(nonTransactional, role); err != nil {
+	s := &session{ctx: ctx, run: r, conn: conn, login: owner}
+	if err := s.ready(nonTransactional); err != nil {
 		_ = conn.Close(context.Background())
 		return nil, err
 	}
 	return s, nil
 }
 
-func (s *session) ready(nonTransactional bool, role string) error {
-	setRole := "set local role "
+func (s *session) ready(nonTransactional bool) error {
 	if nonTransactional {
-		if err := pgmigrate.PinSession(s.ctx, s.conn); err != nil {
-			return err
-		}
-		setRole = "set role "
-	} else {
-		tx, err := s.conn.Begin(s.ctx)
-		if err != nil {
-			return err
-		}
-		s.tx = tx
-		if err := pgmigrate.Pin(s.ctx, tx); err != nil {
-			return err
-		}
+		return pgmigrate.PinSession(s.ctx, s.conn)
 	}
-	if role != "" {
-		if _, err := s.q().Exec(s.ctx, setRole+pgx.Identifier{role}.Sanitize()); err != nil {
-			return fmt.Errorf("take the owner's role: %w", err)
-		}
+	tx, err := s.conn.Begin(s.ctx)
+	if err != nil {
+		return err
 	}
-	return nil
+	s.tx = tx
+	return pgmigrate.Pin(s.ctx, tx)
 }
 
 func (s *session) q() querier {
@@ -99,15 +101,6 @@ func (s *session) finish(commit bool) error {
 		}
 	}
 	return errors.Join(err, s.conn.Close(context.Background()))
-}
-
-// postgresRefusal is the refusal of a statement PostgreSQL raised an error for, carrying its message.
-func postgresRefusal(statement int, err error) error {
-	var pgError *pgconn.PgError
-	if errors.As(err, &pgError) {
-		return fmt.Errorf("PostgreSQL refused statement %d: %s (SQLSTATE %s)", statement, pgError.Message, pgError.Code)
-	}
-	return fmt.Errorf("PostgreSQL refused statement %d: %w", statement, err)
 }
 
 // relationColumns read a relation for a rule: its kind and name, its owner's role and whether an
@@ -178,7 +171,33 @@ func relationKind(relkind string) pg.ObjectType {
 }
 
 func (s *session) relation(name relation, _ pg.ObjectType) (object, error) {
+	if s.outsideDepth > 0 {
+		if temporarySchema(name.schema) {
+			return object{}, fmt.Errorf("a body that runs after the file cannot name relation %s: its schema exists only in the file's session", name)
+		}
+		if name.schema == "" {
+			return s.one(`c.oid = (select k.oid from pg_catalog.unnest(pg_catalog.current_schemas(true)) with ordinality p(nspname, place)
+				join pg_catalog.pg_namespace n on n.nspname = p.nspname
+				join pg_catalog.pg_class k on k.relnamespace = n.oid and k.relname = $1
+				where n.oid <> pg_catalog.pg_my_temp_schema() order by p.place limit 1)`, name.name)
+		}
+	}
 	return s.one("c.oid = pg_catalog.to_regclass($1)", name.quoted())
+}
+
+// temporarySchema reports whether schema names the session's temporary schema: pg_temp, or its own
+// name, pg_temp_<n>.
+func temporarySchema(schema string) bool {
+	return schema == "pg_temp" || strings.HasPrefix(schema, "pg_temp_")
+}
+
+// outside runs read with each relation name resolved as outside the file's session (relation): the
+// temporary schema is left out, also where search_path names pg_temp first, and a name qualified
+// with it is refused.
+func (s *session) outside(read func() error) error {
+	s.outsideDepth++
+	defer func() { s.outsideDepth-- }()
+	return read()
 }
 
 func (s *session) createTarget(name relation, temporary bool) (string, object, error) {

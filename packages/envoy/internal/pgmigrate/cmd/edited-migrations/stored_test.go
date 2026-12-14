@@ -173,8 +173,8 @@ func TestWhatARelationRunsIsJudgedAsTheStatementsOwn(t *testing.T) {
 		{"a statement reads a view whose query calls set_config",
 			`create view public.issues_view as select pg_catalog.set_config('search_path', 'public, pg_temp', false) as p;
 			select * from public.issues_view;`, ""},
-		{"XML table_to_xml with a literal writing view is refused by name", clearEvents +
-			`create view public.issues_view as select public.issues_del_ev() as n;` + dropTemporary +
+		{"XML table_to_xml with a literal writing view is refused by name", touchIssues +
+			`create view public.issues_view as select public.issues_touch() as n;` + dropTemporary +
 			`select pg_catalog.table_to_xml('public.issues_view', true, false, '');`, "built-in pg_catalog.table_to_xml is not allowed:"},
 		{"XML table_to_xml with a literal read-only table is refused by name",
 			`select table_to_xml('public.issues'::regclass, true, false, '');`, "built-in table_to_xml is not allowed:"},
@@ -220,9 +220,9 @@ func TestWhatARelationRunsIsJudgedAsTheStatementsOwn(t *testing.T) {
 			`create table public.issues_pt (id int) partition by list (id);
 			create table public.issues_pt_1 partition of public.issues_pt for values in (1);
 			select pg_get_partition_constraintdef('public.issues_pt_1'::regclass);`, "built-in pg_get_partition_constraintdef is not allowed:"},
-		{"XML a decoy user overload does not hide an unqualified table_to_xml", clearEvents +
+		{"XML a decoy user overload does not hide an unqualified table_to_xml", touchIssues +
 			`create function public.table_to_xml(int) returns int language sql as $$ select $1 $$;
-			create view public.issues_view as select public.issues_del_ev() as n;` + dropTemporary +
+			create view public.issues_view as select public.issues_touch() as n;` + dropTemporary +
 			`select table_to_xml('public.issues_view', true, false, '');`, "built-in table_to_xml is not allowed:"},
 		{"XML a schema-qualified user function with an export's name passes",
 			`create function public.table_to_xml(text) returns text language sql as $$ select $1 $$;

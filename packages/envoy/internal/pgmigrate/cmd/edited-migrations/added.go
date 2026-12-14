@@ -181,6 +181,9 @@ func runAddedFiles(ctx context.Context, files []addedFile, definitions []map[str
 	if err := run.markBase(ctx, base, head); err != nil {
 		return nil, fmt.Errorf("mark the base's objects: %w", err)
 	}
+	if err := run.giveExecutionRoles(ctx, functions); err != nil {
+		return nil, fmt.Errorf("give the baseline's functions their execution roles: %w", err)
+	}
 	created := map[ownerObject]bool{}
 	for i := range files {
 		f := &files[i]
@@ -209,14 +212,23 @@ type fileRules interface {
 	end() error
 }
 
-// judge runs a judged file on its own connection, as its owner's role, under the rules that rules
-// makes for the file's session: before each statement the rules read what it changes, the statement
-// runs, each object it created takes its mark, and the backstop refuses each change to an object of
-// another owner that no rule attributed to the file's owner. An error PostgreSQL raises refuses the
-// file with its message. A statement that changes an owner alone does not run, so the marks stay the
-// records'.
+// judge runs a judged file on its own connection, logged in as its owner's role, under the rules
+// that rules makes for the file's session: before each statement the rules read what it changes, the
+// statement runs, each object it created takes its mark and each trigger function it created its
+// owner's rights (definers), and the backstop refuses each change to an object of another owner that
+// no rule attributed to the file's owner. An error PostgreSQL raises refuses the file, a refused
+// privilege in the check's words (session.postgresRefusal). A statement that changes an owner alone
+// does not run, so the marks stay the records'; one that the role may run only with a superuser's
+// rights runs through the run's token (tokenStatement).
 func (r *scratchRun) judge(ctx context.Context, f addedFile, rules func(*session) fileRules) (err error) {
-	s, err := r.openSession(ctx, f.migration.NonTransactional, r.roles[f.owner])
+	return r.judgeAs(ctx, f, f.owner, rules)
+}
+
+// judgeAs is judge with the file's session logged in as login's role, "" for the server's superuser,
+// which the backstop's tests take so that the backstop alone judges a change PostgreSQL would refuse
+// the owner's role.
+func (r *scratchRun) judgeAs(ctx context.Context, f addedFile, login string, rules func(*session) fileRules) (err error) {
+	s, err := r.openSession(ctx, f.migration.NonTransactional, login)
 	if err != nil {
 		return err
 	}
@@ -241,11 +253,24 @@ func (r *scratchRun) judge(ctx context.Context, f addedFile, rules func(*session
 				return err
 			}
 		}
-		if err := s.exec(statementSource(stmt, f.migration.SQL)); err != nil {
-			return postgresRefusal(i+1, err)
+		token, err := s.tokenStatement(stmt)
+		if err != nil {
+			return err
+		}
+		source := statementSource(stmt, f.migration.SQL)
+		if token {
+			err = s.runToken(source)
+			if err == nil {
+				err = s.executedDefiners()
+			}
+		} else {
+			err = s.exec(source)
+		}
+		if err != nil {
+			return s.postgresRefusal(i+1, err)
 		}
 		if role := r.roles[restore.owner]; restore.found() && restore.table == nil && role != "" {
-			if err := s.exec("alter table " + restore.name.quoted() + " owner to " + pgx.Identifier{role}.Sanitize()); err != nil {
+			if err := s.asSuperuser("alter table " + restore.name.quoted() + " owner to " + pgx.Identifier{role}.Sanitize()); err != nil {
 				return fmt.Errorf("give %s its mark back: %w", restore.name, err)
 			}
 		}
@@ -258,9 +283,18 @@ func (r *scratchRun) judge(ctx context.Context, f addedFile, rules func(*session
 		if err != nil {
 			return err
 		}
-		if marked, err := s.mark(objects, func(markableObject) string { return f.owner }); err != nil {
+		marked, err := s.mark(objects, func(markableObject) string { return f.owner })
+		if err != nil {
 			return err
-		} else if marked {
+		}
+		if functions := addedOIDs(found, "pg_proc"); len(functions) > 0 {
+			defined, err := s.definers(functions)
+			if err != nil {
+				return err
+			}
+			marked = marked || defined
+		}
+		if marked {
 			if after, err = s.snapshot(); err != nil {
 				return err
 			}

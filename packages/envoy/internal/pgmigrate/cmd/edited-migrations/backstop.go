@@ -267,9 +267,10 @@ func triggerKey(table uint32, name string) string {
 // publicationKey is the backstop's key of a publication's row, by which a rule attributes it.
 func publicationKey(name string) string { return rowKey("pg_publication", name) }
 
-// snapshot reads every row of the definition catalogs in the session.
+// snapshot reads every row of the definition catalogs in the session, through the schema of the
+// check, which reads catalogs that the file's role may not read.
 func (s *session) snapshot() (snapshot, error) {
-	rows, err := s.q().Query(s.ctx, snapshotQuery, s.run.platform)
+	rows, err := s.q().Query(s.ctx, "select catalog, key, owner, classid, objid, objsub, hash from "+checkSchema+".snapshot($1)", s.run.platform)
 	if err != nil {
 		return nil, fmt.Errorf("read the catalogs: %w", err)
 	}
