@@ -25,16 +25,7 @@ go_test(
         "//packages/envoy:fixturebuckets_go_srcs",  # keep
         "//packages/envoy:listener_go_srcs",  # keep
     ],
-    # Its listeners take the NATS server the job runs (testnats's pool, through both URLs), whose
-    # state no key holds: requires-network keeps the target external, and env_inherit names the URLs.
-    env_inherit = [
-        "LEGION_TEST_NATS_MONITOR_URL",
-        "LEGION_TEST_NATS_URL",
-    ],  # keep
-    tags = [
-        "requires-network",
-        "x86_64",
-    ],  # keep
+    tags = ["x86_64"],
     deps = [
         ":testenvoy",
         "//packages/daemon/internal/testbuild",
