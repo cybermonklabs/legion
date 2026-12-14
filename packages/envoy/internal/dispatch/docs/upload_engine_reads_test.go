@@ -59,7 +59,7 @@ func TestARepeatedUploadOfItsOwnRenderingReadsTheEngineTwice(t *testing.T) {
 	}
 }
 
-func TestAnEditVersionsItsAlreadyReadRenderingWithoutAnotherEngineRead(t *testing.T) {
+func TestAnEditVersionsItsAlreadyReadRenderingReadingOnlyTheEarlierBlockText(t *testing.T) {
 	// Not parallel: the engine's read count belongs to the process.
 	service, artifactID := newTestService(t)
 	const initial = "# Edits\n\nRevision token r0 beside dispatch://DOC-1.\n"
@@ -84,11 +84,13 @@ func TestAnEditVersionsItsAlreadyReadRenderingWithoutAnotherEngineRead(t *testin
 		if read := ledgerFrom(ctx).ReadBackOf(artifactID, wanted); read == nil {
 			t.Error("the edit discarded the strict read of the rendering it stores")
 		}
+		// The earlier version was indexed by an earlier request, so this request has no
+		// strict-with-syntax reading of its block text.
 		before := engine.Reads()
 		version, err := service.SnapshotVersion(ctx, artifactID, alice)
 		reads := engine.Reads() - before
-		if reads != 0 {
-			t.Errorf("versioning the edit made %d more engine reads, want 0", reads)
+		if reads != 1 {
+			t.Errorf("versioning the edit made %d more engine reads, want 1 for the earlier block text", reads)
 		}
 		if err == nil && !version.Wrote {
 			t.Error("the changed document wrote no version")
