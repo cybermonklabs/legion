@@ -107,10 +107,11 @@ func TestACatchupClusterCarriesASessionsRequestThroughItsImportToTheAnsweringUse
 
 // A session user publishes its own requests and subscribes to its own live subject and reply
 // prefix, which the server takes without a refusal, and a store-side publish on its live subject
-// crosses the stream import to it. The server refuses each of its publishes on another session's
-// request subject, on JetStream's API and on a subject of each stream ENVOY_NOTIFICATIONS,
-// ENVOY_MAILBOXES, ENVOY_CATCHUP_REQUESTS and ENVOY_CI_REVISIONS stores, its own context's among
-// them, and its subscription to another session's live subject.
+// crosses the stream import to it. Its publish on its own direct subject crosses the send import,
+// and ENVOY_NOTIFICATIONS stores it with the Nats-Msg-Id the session chose. The server refuses each
+// of its publishes on another session's request subject, on JetStream's API and on another subject
+// of each stream ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES, ENVOY_CATCHUP_REQUESTS and ENVOY_CI_REVISIONS
+// stores, its own context's among them, and its subscription to another session's live subject.
 func TestACatchupClusterHoldsEachSessionToItsOwnSubjects(t *testing.T) {
 	sid, ctx := catchupSession(t, "ses_catchup_own")
 	other, otherCtx := catchupSession(t, "ses_catchup_other")
