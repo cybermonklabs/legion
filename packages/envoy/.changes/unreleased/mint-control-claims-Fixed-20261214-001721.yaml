@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The development OIDC mint control signs explicit issuer, issued-at and expiry claims for verifier tests.
+  Omitted controls keep the token-file defaults.
+time: 2026-12-14T00:17:21.755375822Z
+custom:
+  Issue: pr7481

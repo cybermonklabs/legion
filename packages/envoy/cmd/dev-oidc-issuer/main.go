@@ -61,6 +61,8 @@
 // the audience and, when it matters, the pod uid, and whose answer is {"token": "…"}. The browser
 // suite's request seeder (internal/cipher/ciphertest/requestseed) enrolls each of its pods that
 // way, since every pod needs a uid of its own.
+// The body can override issuer, iat and exp, with times in Unix seconds.
+// The issuer still signs with its own key, so tests can isolate invalid claims from invalid signatures.
 //
 // --actions-token stands in for GitHub's token request, where a GitHub Actions job asks for its
 // OIDC token (ACTIONS_ID_TOKEN_REQUEST_URL, with ACTIONS_ID_TOKEN_REQUEST_TOKEN as its bearer),
@@ -339,12 +341,8 @@ func approveDeviceCodeHandler(issuer *oidctest.Issuer) http.Handler {
 	})
 }
 
-// mintHandler is POST /_dev/mint: it mints one ServiceAccount token for the subject, audience and
-// pod uid its JSON body names, as a --token file's token is minted, and answers {"token": "…"}.
-// A caller that names no pod uid gets a random one, as the API server assigns a pod's. The token
-// is issued at c's present and lives lifetime, the same span a file's does. It answers loopback
-// callers only, for the reason the sign-in control does: whoever can reach it mints a token for
-// any account the broker lists.
+// The mint control is loopback-only because it can sign a token for any account
+// the broker lists, including deliberately invalid claims used by verifier tests.
 func mintHandler(c clock.Clock, issuer *oidctest.Issuer, key *oidctest.Key, p *process, lifetime time.Duration) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !loopbackCaller(w, r, "the mint control") {
@@ -354,18 +352,27 @@ func mintHandler(c clock.Clock, issuer *oidctest.Issuer, key *oidctest.Key, p *p
 			Subject  string `json:"subject"`
 			Audience string `json:"audience"`
 			PodUID   string `json:"pod_uid"`
+			signingControls
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&want); err != nil || want.Subject == "" || want.Audience == "" {
-			http.Error(w, `want {"subject": "system:serviceaccount:<namespace>:<name>", "audience": "…", "pod_uid": "…"}`, http.StatusBadRequest)
+			http.Error(w, "Send a JSON object with subject and audience. pod_uid, issuer, iat and exp are optional. iat and exp use Unix seconds.", http.StatusBadRequest)
 			return
 		}
 		if want.PodUID == "" {
 			want.PodUID = uuid.NewString()
 		}
-		token := mintToken(c, issuer, key, p, want.Subject, want.Audience, want.PodUID, lifetime)
+		token := mintToken(c, issuer, key, p, want.Subject, want.Audience, want.PodUID, lifetime, want.signingControls)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{"token": token})
 	})
+}
+
+// Verifier tests need valid signatures with intentionally invalid claims,
+// so the mint control does not validate these overrides.
+type signingControls struct {
+	Issuer   *string `json:"issuer"`
+	IssuedAt *int64  `json:"iat"`
+	Expiry   *int64  `json:"exp"`
 }
 
 // tokenSpec is one --token: the audience and the service account a token is minted for, the file
@@ -573,15 +580,21 @@ func serve(ctx context.Context, c clock.Clock, specs []tokenSpec, actions []acti
 	}
 }
 
-// mintToken mints one ServiceAccount token: the claims a projected service-account token carries
-// for account at audience, bound to the pod podUID, issued at c's present and expiring lifetime
-// from then. Both the token a --token file holds and the one the mint control answers are minted
-// here, so the two can never drift.
-func mintToken(c clock.Clock, issuer *oidctest.Issuer, key *oidctest.Key, p *process, account, audience, podUID string, lifetime time.Duration) string {
+// One signing path keeps token-file and mint-control defaults aligned.
+func mintToken(c clock.Clock, issuer *oidctest.Issuer, key *oidctest.Key, p *process, account, audience, podUID string, lifetime time.Duration, controls signingControls) string {
 	now := c.Now()
 	claims := issuer.Claims(account, audience)
 	claims["iat"] = now.Unix()
 	claims["exp"] = now.Add(lifetime).Unix()
+	if controls.Issuer != nil {
+		claims["iss"] = *controls.Issuer
+	}
+	if controls.IssuedAt != nil {
+		claims["iat"] = *controls.IssuedAt
+	}
+	if controls.Expiry != nil {
+		claims["exp"] = *controls.Expiry
+	}
 	claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"uid": podUID}}
 	return issuer.Mint(p, key, claims)
 }
@@ -589,7 +602,7 @@ func mintToken(c clock.Clock, issuer *oidctest.Issuer, key *oidctest.Key, p *pro
 // writeToken mints spec's token, issued at c's present and expiring lifetime from then, and
 // replaces spec.file with it.
 func writeToken(c clock.Clock, issuer *oidctest.Issuer, key *oidctest.Key, p *process, spec tokenSpec, lifetime time.Duration) error {
-	return replaceFile(spec.file, mintToken(c, issuer, key, p, spec.account, spec.audience, spec.podUID, lifetime)+"\n")
+	return replaceFile(spec.file, mintToken(c, issuer, key, p, spec.account, spec.audience, spec.podUID, lifetime, signingControls{})+"\n")
 }
 
 // replaceFile replaces file with content in one rename, so a reader sees the old content or the
