@@ -605,16 +605,15 @@ func settleTables(doc *Node, spans []mdengine.BlockSpan) []paddedRow {
 	}
 	collect(doc, nil)
 	var padded []paddedRow
+	// A padded row is placed by its span. The spans are indexed once, and only for a read that pads
+	// a row: looking each row's path up among every span would cost the rows times the spans.
+	var froms map[string]int
 	for _, table := range tables {
 		header := table.node.Children[0]
 		width := len(header.Children)
 		for index, row := range table.node.Children {
 			if index == 0 || len(row.Children) == 0 {
 				continue
-			}
-			from := -1
-			if span, ok := spanAt(spans, append(append([]int(nil), table.path...), index)); ok {
-				from = span.From
 			}
 			if len(row.Children) > width {
 				row.Children = row.Children[:width]
@@ -626,11 +625,41 @@ func settleTables(doc *Node, spans []mdengine.BlockSpan) []paddedRow {
 						Type: "table_cell", Attrs: tableCellAttrs(alignment), Children: []*Node{{Type: "paragraph"}},
 					})
 				}
+				if froms == nil {
+					froms = spanFroms(spans)
+				}
+				from, placed := froms[pathKey(append(append([]int(nil), table.path...), index))]
+				if !placed {
+					from = -1
+				}
 				padded = append(padded, paddedRow{from: from, cells: missing})
 			}
 		}
 	}
 	return padded
+}
+
+// spanFroms is where each span starts, by its path (pathKey): the first span of a path where two
+// share one, as spanAt finds it.
+func spanFroms(spans []mdengine.BlockSpan) map[string]int {
+	froms := make(map[string]int, len(spans))
+	for _, span := range spans {
+		key := pathKey(span.Path)
+		if _, held := froms[key]; !held {
+			froms[key] = span.From
+		}
+	}
+	return froms
+}
+
+// pathKey is path as a map key.
+func pathKey(path []int) string {
+	key := make([]byte, 0, 4*len(path))
+	for _, index := range path {
+		key = strconv.AppendInt(key, int64(index), 10)
+		key = append(key, ',')
+	}
+	return string(key)
 }
 
 // walkSyntax calls visit with node and each node below it, a node ahead of its children, and
