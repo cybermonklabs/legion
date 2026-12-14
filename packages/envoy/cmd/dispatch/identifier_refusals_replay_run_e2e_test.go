@@ -977,3 +977,43 @@ func famReplayRunNativeCaptured(t *testing.T, h *identifierRefusalsHarness, upgr
 		})
 	}
 }
+
+func TestStoredReplayCorrectionPreservesOtherText(t *testing.T) {
+	for _, quoted := range []bool{false, true} {
+		t.Run(strconv.FormatBool(quoted), func(t *testing.T) {
+			value := "REPLAYLEFT\rREPLAYRIGHT.md"
+			slot, replacement := value, famKeyedValuePlaceholder
+			if quoted {
+				slot, replacement = strconv.Quote(value), strconv.Quote(replacement)
+			}
+			c := famReplayCase{SlotLoneCR: true, SlotValues: []string{value}}
+			stored := "before [" + slot + "] after 23"
+			want := "before [" + replacement + "] after 23"
+			if problems := famReplayErrorCorrectionProblems(c, stored, want); len(problems) != 0 {
+				t.Fatal("the exact component replacement must be accepted")
+			}
+			for _, changed := range []string{
+				replacement,
+				"changed " + want,
+				strings.Replace(want, "23", "24", 1),
+				strings.TrimSuffix(want, " after 23"),
+			} {
+				if len(famReplayErrorCorrectionProblems(c, stored, changed)) == 0 {
+					t.Fatal("protecting an identifier cannot authorize changing or dropping surrounding text")
+				}
+			}
+		})
+	}
+	t.Run("whole-question", func(t *testing.T) {
+		question := "Approve REPLAYLEFT\rREPLAYRIGHT.md? Keep the summary."
+		c := famReplayCase{SlotLoneCR: true, Question: true, SlotValues: []string{question}}
+		stored := "before " + strconv.Quote(question) + " after"
+		want := "before " + strconv.Quote(famKeyedQuestionPlaceholder) + " after"
+		if problems := famReplayErrorCorrectionProblems(c, stored, want); len(problems) != 0 {
+			t.Fatal("the exact whole-question replacement must be accepted")
+		}
+		if len(famReplayErrorCorrectionProblems(c, stored, strings.TrimSuffix(want, " after"))) == 0 {
+			t.Fatal("the question replacement cannot authorize dropping surrounding text")
+		}
+	})
+}
