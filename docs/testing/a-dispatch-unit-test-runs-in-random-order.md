@@ -42,7 +42,12 @@ Each `web/src/` and `e2e/` path below is under `packages/dispatch`, and each com
   The key includes the config path, arguments, extra reporters, child environment, Bun and Playwright versions, and the paths and contents of the listing's suite, source and manifest inputs.
   Any changed input misses.
   A wait for another process's key ends with an error if the owner fails to publish the entry; it does not start another listing.
-  Set `DISPATCH_E2E_NO_LISTING_CACHE=1` to skip warming and have the rows run Playwright without reading or writing the listing cache.
+  A process that makes a listing first takes one of two run slots, lock directories in the cache directory that every process using it shares, so at most two listing children run at once across the eight workers.
+  The first listing of a run takes a slot alone, and its success writes a marker for the run, named by the PID and start time of the `bun test` process, that opens the second slot.
+  A later run, even one whose `bun test` has a reused PID, starts alone again, and each made listing removes the markers of runs that have ended.
+  A slot whose holder died is retired at the next look.
+  The wait for a slot has no bound of its own: each holder keeps its slot for one listing, under that listing's own bound.
+  Set `DISPATCH_E2E_NO_LISTING_CACHE=1` to skip warming and have the rows run Playwright without reading or writing the listing cache or taking a run slot.
 
 - A rerun of a file keeps every module the run before loaded, so a module-level store or cache keeps what that run left in it.
   Where a row needs such state empty, the module exports a reset and the preload (`web/src/__tests__/setup.ts`) runs it after each row (`resetRowReferenceReadings`, for the readings and key-list ids `row-references.ts` keeps, runs before each row too).

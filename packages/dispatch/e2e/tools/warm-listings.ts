@@ -73,8 +73,8 @@ export async function warmListings(
       failure ??= new Error(`warm listings: ${spec.name} failed`, { cause: error });
     }
   };
-  // Playwright shares its transform cache across keys. Let the first read fill it before
-  // another Node process tries the same transform; then allow at most two listings at once.
+  // The cache caps listing children across processes (listing-cache.ts); reading on its own
+  // schedule, the first alone and then two at once, one file asks for no more slots than it opens.
   const first = pending.next();
   if (!first.done) await run(first.value);
   const worker = async () => {

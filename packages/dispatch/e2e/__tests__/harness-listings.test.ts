@@ -122,7 +122,7 @@ test("file paths select their listings, and Bun option values do not select file
       "2",
       "-t",
       other,
-      "--reporter=junit",
+      "--reporter=dots",
       "--reporter-outfile",
       other,
       "--preload",
@@ -176,14 +176,18 @@ const warmModule = fileURLToPath(new URL("../tools/warm-listings.ts", import.met
 const plantedPreload = String.raw`import { appendFileSync } from "node:fs";
 import { basename } from "node:path";
 import { warmBeforeFile } from ${JSON.stringify(warmModule)};
-import { readHarnessListing } from ${JSON.stringify(fileURLToPath(new URL("./harness-listings.ts", import.meta.url)))};
+import { listing } from ${JSON.stringify(fileURLToPath(new URL("./playwright-listing.ts", import.meta.url)))};
 import planted from "./warm.json";
 
 await warmBeforeFile(process.argv, {
   ...planted.options,
   read: async (spec) => {
     appendFileSync(planted.log, spec.name + " " + basename(Bun.main) + "\n");
-    if (planted.realRead) return readHarnessListing(import.meta.url, spec);
+    // The real listing child under its own bound, outside the shared cache and its run slots.
+    if (planted.realRead) {
+      const { configPath, environment, extra, reporters, bound, name } = spec;
+      return listing(import.meta.url, configPath, environment, extra, reporters, bound, { cache: false, name });
+    }
     if (spec.name.startsWith("failing")) {
       throw new Error("listing " + spec.name + " exited 1: planted stderr");
     }

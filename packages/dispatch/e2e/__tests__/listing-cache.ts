@@ -1,6 +1,14 @@
-/** Successful Playwright listings, shared by content key within and across Bun processes.
- * Each key has one producer. A caller that finds a live owner waits for its entry, never
- * starts another producer if that owner fails, and never waits for a different key. */
+/** Job: Playwright cannot share one listing among Bun's test workers, so this module shares
+ * successful listings by content key within and across Bun processes. Each key has one producer.
+ * A caller that finds a live owner waits for its entry, never starts another producer if that
+ * owner fails, and never waits for a different key's entry.
+ *
+ * A producer first takes one of two run slots, which every process that shares this cache
+ * shares, and the first producer of a run takes it alone. Bun runs `test:harness`'s preload in
+ * each of its eight workers, so without a shared cap each worker's listings would run beside
+ * every other's and beside the rows, each slower than its bound allows; the first runs alone so
+ * it fills Playwright's transform cache before another process transforms the same files. A
+ * bypassed or uncached listing takes no slot. */
 import { createHash, randomUUID } from "node:crypto";
 import {
   linkSync,
@@ -172,9 +180,11 @@ export function listingKey(
 let realInputDigest: Promise<string> | undefined;
 const flights = new Map<string, { promise: Promise<Listing>; complete: boolean }>();
 const entryName = /^[a-f0-9]{64}\.json$/;
-const retiredLockName = /^[a-f0-9]{64}\.lock\.[\d.]+\.stale$/;
+const retiredLockName = /^(?:[a-f0-9]{64}\.lock|run-slot\.\d+)\.[\d.]+\.stale$/;
+const runMarkerName = /^run-first\.(\d+)(?:\.(\d+))?$/;
 const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
 const pidPublicationGraceMs = 2000;
+const runSlots = 2;
 
 export type CacheStatus = "made" | "hit" | "waited" | "bypassed";
 export type CacheLog = (state: CacheStatus, elapsedMs: number) => void;
@@ -213,10 +223,18 @@ function writeEntry(cacheDir: string, key: string, entry: string, result: Listin
     return;
   }
   for (const name of names) {
+    const run = runMarkerName.exec(name);
     const retired = retiredLockName.test(name);
-    if (!retired && !entryName.test(name)) continue;
+    if (run === null && !retired && !entryName.test(name)) continue;
     const path = join(cacheDir, name);
     try {
+      if (run !== null) {
+        // A marker goes once its run has ended, so markers do not pile up across runs.
+        const [, pid, start] = run;
+        const live = start === undefined ? !pidIsDead(Number(pid)) : startOf(Number(pid)) === start;
+        if (!live) rmSync(path, { force: true });
+        continue;
+      }
       const stat = statSync(path, { throwIfNoEntry: false });
       // The ctime of a retired lock starts at its rename, not when the old owner took it.
       if (stat !== undefined && (retired ? stat.ctimeMs : stat.mtimeMs) < cutoff) {
@@ -312,6 +330,46 @@ function retireStaleLock(path: string, dir: Stats, pid: number | undefined): boo
   }
 }
 
+/** When process `pid` started, in clock ticks since boot (proc(5) `stat` field 22), or
+ *  undefined where it is gone or the system has no /proc. */
+function startOf(pid: number): string | undefined {
+  const stat = optional(() => readFileSync(`/proc/${pid}/stat`, "utf8"));
+  return stat?.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+}
+
+// Bun's test workers are children of the one `bun test`, and with a single file that process runs
+// the file itself, so the parent names the run; its start time tells it from an earlier process
+// that had the same PID, whose marker this run must not read as its own.
+const parentStart = startOf(process.ppid);
+const runKey = parentStart === undefined ? `${process.ppid}` : `${process.ppid}.${parentStart}`;
+
+/** The owner of `lock` to wait for, or none where it is absent or was stale and is retired. */
+function liveOwner(lock: string): { lock: Stats; pid: number | undefined } | undefined {
+  const held = statSync(lock, { throwIfNoEntry: false });
+  if (held === undefined) return undefined;
+  const pid = lockPid(lock);
+  return retireStaleLock(lock, held, pid) ? undefined : { lock: held, pid };
+}
+
+/** Takes a run slot, waiting while each open one is held. The wait has no bound of its own: a
+ *  holder keeps its slot for one listing, which its own bound ends, and a dead holder's slot is
+ *  retired at the next look. */
+async function takeRunSlot(cacheDir: string): Promise<string> {
+  // The run's first successful listing writes this marker, which opens the second slot.
+  const marker = join(cacheDir, `run-first.${runKey}`);
+  let taken: string | undefined;
+  await pollUntil(() => {
+    const open = statSync(marker, { throwIfNoEntry: false }) === undefined ? 1 : runSlots;
+    for (let index = 0; taken === undefined && index < open; index += 1) {
+      const slot = join(cacheDir, `run-slot.${index}`);
+      if (tryLock(slot) || (liveOwner(slot) === undefined && tryLock(slot))) taken = slot;
+    }
+    return taken !== undefined;
+  }, 25);
+  if (taken === undefined) throw new Error(`no run slot was taken in ${cacheDir}`);
+  return taken;
+}
+
 function waitError(
   options: CacheOptions,
   path: string,
@@ -332,51 +390,56 @@ async function diskListing(
   cacheDir: string,
   key: string,
   entry: string,
-  deadline: number,
   status: (state: CacheStatus) => void
 ): Promise<Listing> {
   const lock = join(cacheDir, `${key}.lock`);
   const hit = readEntry(entry);
   if (hit !== undefined) return hit;
   mkdirSync(cacheDir, { recursive: true });
-  if (!tryLock(lock)) {
-    const ownerLock = statSync(lock, { throwIfNoEntry: false });
-    let owner = lockPid(lock);
-    // Reclaim only a lock already stale on arrival. After waiting, there is no second
-    // subprocess budget: the owner must publish this entry or the waiter fails.
-    if (!(ownerLock && retireStaleLock(lock, ownerLock, owner) && tryLock(lock))) {
-      status("waited");
-      let answer: Listing | undefined;
-      const ended = await pollUntil(
-        () => {
-          answer = readEntry(entry);
-          if (answer !== undefined) return true;
-          if (!ownerLock || !sameLock(ownerLock, statSync(lock, { throwIfNoEntry: false }))) {
-            return true;
-          }
-          owner ??= lockPid(lock);
-          return owner !== undefined && pidIsDead(owner);
-        },
-        25,
-        { deadline }
-      );
-      const published = answer ?? (ended ? readEntry(entry) : undefined);
-      if (published !== undefined) return published;
-      throw waitError(options, lock, owner, !ended);
+  // Reclaim only a lock already stale on arrival. After waiting, there is no second
+  // subprocess budget: the owner must publish this entry or the waiter fails. A live owner holds
+  // a run slot, so its waiters take none.
+  let owner = liveOwner(lock);
+  while (owner === undefined) {
+    const slot = await takeRunSlot(cacheDir);
+    try {
+      if (tryLock(lock)) {
+        try {
+          // The previous owner may have committed between our read and mkdir.
+          const hit = readEntry(entry);
+          if (hit !== undefined) return hit;
+          status("made");
+          const result = await options.run();
+          writeEntry(cacheDir, key, entry, result);
+          writeFileSync(join(cacheDir, `run-first.${runKey}`), "");
+          return result;
+        } finally {
+          releaseLock(lock);
+        }
+      }
+    } finally {
+      releaseLock(slot);
     }
+    owner = liveOwner(lock);
   }
-
-  try {
-    // The previous owner may have committed between our read and mkdir.
-    const hit = readEntry(entry);
-    if (hit !== undefined) return hit;
-    status("made");
-    const result = await options.run();
-    writeEntry(cacheDir, key, entry, result);
-    return result;
-  } finally {
-    releaseLock(lock);
-  }
+  status("waited");
+  const ownerLock = owner.lock;
+  let ownerPid = owner.pid;
+  let answer: Listing | undefined;
+  const ended = await pollUntil(
+    () => {
+      answer = readEntry(entry);
+      if (answer !== undefined) return true;
+      if (!sameLock(ownerLock, statSync(lock, { throwIfNoEntry: false }))) return true;
+      ownerPid ??= lockPid(lock);
+      return ownerPid !== undefined && pidIsDead(ownerPid);
+    },
+    25,
+    { deadline: performance.now() + (options.waitBoundMs ?? bounds[options.bound]) }
+  );
+  const published = answer ?? (ended ? readEntry(entry) : undefined);
+  if (published !== undefined) return published;
+  throw waitError(options, lock, ownerPid, !ended);
 }
 
 export async function cachedListing(options: CacheOptions): Promise<Listing> {
@@ -396,19 +459,19 @@ export async function cachedListing(options: CacheOptions): Promise<Listing> {
     }
     key = listingKey(options, digest);
 
-    const deadline = started + (options.waitBoundMs ?? bounds[options.bound]);
     const entry = join(cacheDir, `${key}.json`);
     const existing = flights.get(entry);
     if (existing !== undefined) {
       if (existing.complete) return await existing.promise;
       state = "waited";
+      const deadline = started + (options.waitBoundMs ?? bounds[options.bound]);
       const result = await beforeDeadline(existing.promise, deadline);
       if (result === pastDeadline)
         throw waitError(options, join(cacheDir, `${key}.lock`), process.pid, true);
       return result;
     }
     const flight = {
-      promise: diskListing(options, cacheDir, key, entry, deadline, (next) => {
+      promise: diskListing(options, cacheDir, key, entry, (next) => {
         state = next;
       }),
       complete: false,
