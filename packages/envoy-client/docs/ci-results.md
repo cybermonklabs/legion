@@ -175,10 +175,8 @@ step, asks GitHub for the job's own OIDC token, for the audience Dispatch's resu
 `DISPATCH_FORMER_ORIGINS` entry), and gives it to each
 `dispatch result --project` that `cmd/ci-report` runs as `DISPATCH_RESULTS_TOKEN`. The command
 presents it as `Bearer <token>`, and Dispatch's results route takes it for a `pull_request`, a
-`merge_group` or a `schedule` run of `ci.yaml`, or a `pull_request_review` run of
-`large-pr-lanes.yaml`, a caller of `ci.yaml` at a pull request's approval, which no workflow of
-this repository starts: it holds the result to the token's check run, its `head_sha` the result's
-commit, and to the checks whose job that check run's name maps to.
+`merge_group` or a `schedule` run of `ci.yaml`: it holds the result to the token's check run, its
+`head_sha` the result's commit, and to the checks whose job that check run's name maps to.
 A failed Tailscale join prints a notice and still runs the reporter against the configured URL.
 The action's own description says what it reads and when it joins no network and writes nothing.
 

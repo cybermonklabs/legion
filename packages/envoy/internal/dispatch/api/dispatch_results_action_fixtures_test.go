@@ -159,24 +159,6 @@ const resultsActionNoAudience = "(no audience)"
 // resultsActionCalledPath is the file the job of a leg ran, as its job_workflow_ref names it.
 const resultsActionCalledPath = ".github/workflows/ci-job-envoy-go.yaml"
 
-// resultsActionCallerPath is the file a pull request review's run enters through, and
-// resultsActionCaller that file as its jobs are named: approval calls ci.yaml, so the check run of
-// a leg of ci.yaml's envoy-go is `approval / envoy-go / envoy-go (leg 3)` in that run.
-const (
-	resultsActionCallerPath = ".github/workflows/large-pr-lanes.yaml"
-	resultsActionCaller     = `name: Large PR lanes
-on:
-  pull_request_review:
-    types: [submitted]
-jobs:
-  lead:
-    runs-on: ubuntu-24.04-arm
-  approval:
-    needs: lead
-    uses: ./.github/workflows/ci.yaml
-`
-)
-
 // resultsActionDefaultBranch is the scratch repository's default branch as the event payload of
 // each run names it, and the base of the pull request whose run writes results.
 const resultsActionDefaultBranch = "main"
@@ -204,9 +186,9 @@ func resultsActionGit(t *testing.T, dir string, args ...string) string {
 }
 
 // newResultsActionRepo makes the scratch repository: the branch queue, one commit of the spec
-// files, the workflow file and the caller file, which a merge queue's run tested; the branch head,
-// a pull request's head on that commit; the branch base, which adds base.yaml to it; and the
-// branch pull, the merge commit of head into base, which a pull request's run checks out.
+// files and the workflow file, which a merge queue's run tested; the branch head, a pull
+// request's head on that commit; the branch base, which adds base.yaml to it; and the branch
+// pull, the merge commit of head into base, which a pull request's run checks out.
 func newResultsActionRepo(t *testing.T) resultsActionRepo {
 	t.Helper()
 	origin := t.TempDir()
@@ -214,7 +196,6 @@ func newResultsActionRepo(t *testing.T) resultsActionRepo {
 	for path, content := range map[string]string{
 		".dispatch/spec/probes.yaml": resultsActionSpec,
 		resultsActionCalledPath:      resultsActionWorkflow,
-		resultsActionCallerPath:      resultsActionCaller,
 	} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(origin, path)), 0o755); err != nil {
 			t.Fatal(err)
@@ -317,16 +298,14 @@ func (g *resultsActionGitHub) serve(t *testing.T, rig *actionsResultsRig, tokens
 }
 
 // The legs' check runs, a job's that no check names, and a job's whose name two jobs of the
-// file can make, each of a run of ci.yaml that calls ci-job-envoy-go.yaml, and the leg's of a
-// pull request review's run of large-pr-lanes.yaml that calls ci.yaml; and the inputs every
+// file can make, each of a run of ci.yaml that calls ci-job-envoy-go.yaml; and the inputs every
 // case gives.
 const (
-	resultsActionLegCheckRun       = 146600000003
-	resultsActionAloneCheckRun     = 146600000010
-	resultsActionNatsliveCheckRun  = 146600000011
-	resultsActionTwinCheckRun      = 146600000012
-	resultsActionPullLegCheckRun   = 146600000023
-	resultsActionReviewLegCheckRun = 146600000033
+	resultsActionLegCheckRun      = 146600000003
+	resultsActionAloneCheckRun    = 146600000010
+	resultsActionNatsliveCheckRun = 146600000011
+	resultsActionTwinCheckRun     = 146600000012
+	resultsActionPullLegCheckRun  = 146600000023
 )
 
 func (s *resultsActionSuite) queueRunOf(checkRun int64) []func(map[string]any) {
@@ -339,21 +318,10 @@ func (s *resultsActionSuite) pullRunInto(base string) []func(map[string]any) {
 		func(claims map[string]any) { claims["base_ref"] = base }}
 }
 
-// reviewRun is the claims of the leg of the pull request review's run of large-pr-lanes.yaml,
-// with no base_ref and no head_ref, as GitHub mints them on that event (run 47834167184).
-func (s *resultsActionSuite) reviewRun() []func(map[string]any) {
-	return []func(map[string]any){eventRun("pull_request_review", "refs/pull/7753/merge", s.repo.merged, resultsActionReviewLegCheckRun), workflowRefs(resultsActionCalledPath),
-		func(claims map[string]any) {
-			claims["workflow_ref"] = actionsRepository + "/" + resultsActionCallerPath + "@refs/pull/7753/merge"
-			claims["sub"] = "repo:cybermonklabs@351170127/legion@1146927990:pull_request"
-		}}
-}
-
 var resultsActionTailnetPairs = map[string]map[string]string{
-	"pull_request":        {"oauth-client-id": "pull-request-client", "audience": "tailnet.example.test/dispatch-results-pr"},
-	"merge_group":         {"oauth-client-id": "merge-group-client", "audience": "tailnet.example.test/dispatch-results-queue"},
-	"schedule":            {"oauth-client-id": "schedule-client", "audience": "tailnet.example.test/dispatch-results-schedule"},
-	"pull_request_review": {"oauth-client-id": "review-client", "audience": "tailnet.example.test/dispatch-results-review"},
+	"pull_request": {"oauth-client-id": "pull-request-client", "audience": "tailnet.example.test/dispatch-results-pr"},
+	"merge_group":  {"oauth-client-id": "merge-group-client", "audience": "tailnet.example.test/dispatch-results-queue"},
+	"schedule":     {"oauth-client-id": "schedule-client", "audience": "tailnet.example.test/dispatch-results-schedule"},
 }
 
 // configOf is the config a job passes from its DISPATCH_RESULTS secret, for project at the
@@ -379,19 +347,18 @@ func (s *resultsActionSuite) inputsOf(served, project string, given map[string]s
 
 // newRig is a Dispatch of the results route on a test Postgres, served on a port of its own,
 // whose GitHub holds the check runs of these cases, the spec files at each commit, and the
-// workflow file and the caller file at each commit a job ran them at.
+// workflow file at each commit a job ran it at.
 func (s *resultsActionSuite) newRig(t *testing.T) (*actionsResultsRig, string) {
 	t.Helper()
 	rig := newActionsResultsRig(t)
 	rig.github.mu.Lock()
 	defer rig.github.mu.Unlock()
 	for id, run := range map[int64]specCheckRunAnswer{
-		resultsActionLegCheckRun:       {name: "envoy-go / envoy-go (leg 3)", headSHA: s.repo.queue},
-		resultsActionAloneCheckRun:     {name: "envoy-go / envoy-go (alone)", headSHA: s.repo.queue},
-		resultsActionNatsliveCheckRun:  {name: "envoy-go / envoy-go (natslive)", headSHA: s.repo.queue},
-		resultsActionTwinCheckRun:      {name: twinJob, headSHA: s.repo.queue},
-		resultsActionPullLegCheckRun:   {name: "envoy-go / envoy-go (leg 3)", headSHA: s.repo.head},
-		resultsActionReviewLegCheckRun: {name: "approval / envoy-go / envoy-go (leg 3)", headSHA: s.repo.head},
+		resultsActionLegCheckRun:      {name: "envoy-go / envoy-go (leg 3)", headSHA: s.repo.queue},
+		resultsActionAloneCheckRun:    {name: "envoy-go / envoy-go (alone)", headSHA: s.repo.queue},
+		resultsActionNatsliveCheckRun: {name: "envoy-go / envoy-go (natslive)", headSHA: s.repo.queue},
+		resultsActionTwinCheckRun:     {name: twinJob, headSHA: s.repo.queue},
+		resultsActionPullLegCheckRun:  {name: "envoy-go / envoy-go (leg 3)", headSHA: s.repo.head},
 	} {
 		rig.github.checkRuns[id] = run
 	}
@@ -399,7 +366,7 @@ func (s *resultsActionSuite) newRig(t *testing.T) (*actionsResultsRig, string) {
 	rig.github.files[s.repo.head] = map[string]string{"probes.yaml": resultsActionSpec}
 	rig.github.files[s.repo.merged] = map[string]string{"probes.yaml": resultsActionSpec, "base.yaml": resultsActionBaseSpec}
 	for _, commit := range []string{s.repo.queue, s.repo.merged} {
-		rig.github.workflows[commit] = map[string]string{resultsActionCalledPath: resultsActionWorkflow, resultsActionCallerPath: resultsActionCaller}
+		rig.github.workflows[commit] = map[string]string{resultsActionCalledPath: resultsActionWorkflow}
 	}
 	served := httptest.NewServer(rig.handler)
 	testcleanup.Add(t, served.Close)

@@ -532,18 +532,16 @@ func JobOfCalled(checkRun string, caller Caller, jobs Jobs) (string, error) {
 
 // JobFlagsProblem is why the flags by which spec-check's checks and ci-report name the job whose
 // checks they read do not name it one way, or "" where they do: --job, or --check-run-name with
-// --workflow, and --caller-workflow only beside them. A run that names neither way reads as one
-// with no --job. Each command prints the problem with its own prefix and usage.
-func JobFlagsProblem(job, checkRun, workflow, callerWorkflow string) string {
+// --workflow. A run that names neither way reads as one with no --job. Each command prints the
+// problem with its own prefix and usage.
+func JobFlagsProblem(job, checkRun, workflow string) string {
 	switch {
-	case job != "" && (checkRun != "" || workflow != "" || callerWorkflow != ""):
+	case job != "" && (checkRun != "" || workflow != ""):
 		return "takes --job, or --check-run-name with --workflow, and not both"
-	case job == "" && checkRun == "" && workflow == "" && callerWorkflow == "":
+	case job == "" && checkRun == "" && workflow == "":
 		return "--job is required"
 	case checkRun == "" && workflow != "":
 		return "--check-run-name is required with --workflow"
-	case checkRun == "" && callerWorkflow != "":
-		return "--check-run-name is required with --caller-workflow"
 	case checkRun != "" && workflow == "":
 		return "--workflow is required with --check-run-name"
 	}

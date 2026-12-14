@@ -101,39 +101,6 @@ func TestEachTestThatRanWritesOneResult(t *testing.T) {
 		expectCalls(t, stub, nil)
 	})
 
-	// --caller-workflow names the file a pull_request_review run entered through, whose job that
-	// calls ci.yaml starts each check run's name (R5, checkrunjob.JobOfCalled): the rest picks the
-	// checks of its job as a check run of a run of ci.yaml does, and a name that does not start so
-	// makes no call.
-	callerWorkflow := filepath.Join(t.TempDir(), "large-pr-lanes.yaml")
-	writeFile(t, callerWorkflow, "on:\n  pull_request_review:\njobs:\n  lead:\n    runs-on: ubuntu-24.04\n  approval:\n    needs: lead\n    uses: ./.github/workflows/ci.yaml\n")
-	t.Run("with the caller workflow file, the name after its job that calls ci.yaml picks the checks of its job", func(t *testing.T) {
-		t.Parallel()
-		dir, commit := checkout(t, probeSpec)
-		stub := newStub(t)
-		got := runReporter(t, binary, dir, stub.env("store"), append(p.checkRunArgs(stub.path, "approval / go-checks (leg 2)", workflow), "--caller-workflow", callerWorkflow)...)
-		if got.code != 0 {
-			t.Fatalf("exit %d, want 0; stderr:\n%s", got.code, got.stderr)
-		}
-		expectLines(t, got.stdout, p.stored())
-		expectCalls(t, stub, p.wantCalls(t, commit))
-		if want := fmt.Sprintf("ci-report: the check run %q is a run of the job %q, as %s says\n", "approval / go-checks (leg 2)", job, workflow); !strings.Contains(got.stderr, want) {
-			t.Errorf("stderr holds no line %q:\n%s", want, got.stderr)
-		}
-	})
-	t.Run("with the caller workflow file, a name that does not start with its job writes no result, says why and exits 0", func(t *testing.T) {
-		t.Parallel()
-		dir, commit := checkout(t, probeSpec)
-		stub := newStub(t)
-		got := runReporter(t, binary, dir, stub.env("store"), append(p.checkRunArgs(stub.path, "go-checks (leg 2)", workflow), "--caller-workflow", callerWorkflow)...)
-		want := fmt.Sprintf("ci-report: %s: the check run \"go-checks (leg 2)\" is a run of no job of this file: \"go-checks (leg 2)\" does not start with \"approval\", the name of the caller workflow file's job that calls ./.github/workflows/ci.yaml, and \" / \"; so no check of %s at %s is its job's, and no result is written\n",
-			workflow, filepath.Join(dir, ".dispatch", "spec"), commit)
-		if got.code != 0 || got.stdout != "" || !strings.HasSuffix(got.stderr, want) {
-			t.Errorf("exit %d, stdout %q, stderr %q; want exit 0, no line and stderr ending %q", got.code, got.stdout, got.stderr, want)
-		}
-		expectCalls(t, stub, nil)
-	})
-
 	// The step reads the check nodes of the files at its commit, through git, and never the files
 	// of the working tree (R12). A step before it that changes the files and commits nothing
 	// changes no line and no call.
@@ -961,7 +928,7 @@ func TestTheArguments(t *testing.T) {
 		}{
 			{[]string{"--dir", ".dispatch/spec", "--check-run-name", "go-checks (leg 2)"}, "--workflow is required with --check-run-name"},
 			{[]string{"--dir", ".dispatch/spec", "--workflow", "ci.yaml"}, "--check-run-name is required with --workflow"},
-			{[]string{"--dir", ".dispatch/spec", "--caller-workflow", "large-pr-lanes.yaml"}, "--check-run-name is required with --caller-workflow"},
+			{[]string{"--dir", ".dispatch/spec", "--caller-workflow", "caller.yaml"}, "flag provided but not defined: -caller-workflow"},
 			{[]string{"--dir", ".dispatch/spec", "--job", job, "--check-run-name", "go-checks (leg 2)", "--workflow", "ci.yaml"}, "takes --job, or --check-run-name with --workflow, and not both"},
 			{[]string{"--dir", ".dispatch/spec", "--job", job, "--workflow", "ci.yaml"}, "takes --job, or --check-run-name with --workflow, and not both"},
 		} {

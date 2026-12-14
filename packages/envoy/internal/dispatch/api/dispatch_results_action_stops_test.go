@@ -56,13 +56,12 @@ func (s *resultsActionSuite) stopsAPullRequestIntoAnotherBranch(t *testing.T) {
 	}
 }
 
-// The payload names the base of a pull request review's pull request, where GitHub sets no
-// GITHUB_BASE_REF: a review of a pull request into another branch stops as a pull request's
-// run into it does.
-func (s *resultsActionSuite) stopsAReviewIntoAnotherBranch(t *testing.T) {
+// R5 admits a pull_request, merge_group or schedule run alone: a pull request review's run stops
+// at its event, before it asks GitHub for a token, builds anything or reads config.
+func (s *resultsActionSuite) stopsAReviewRun(t *testing.T) {
 	rig, served := s.newRig(t)
-	run := s.runActionInto(t, rig, s.repo.checkout(t, "pull"), "pull_request_review", "feature", s.reviewRun(), s.inputsOf(served, actionsProject, map[string]string{"report": s.report}), true)
-	s.wroteNothing(t, rig, run, "this pull request's base is feature, and Dispatch takes the results of a pull request into "+resultsActionDefaultBranch+", the repository's default branch, alone, so nothing is written")
+	run := s.runActionInto(t, rig, s.repo.checkout(t, "pull"), "pull_request_review", resultsActionDefaultBranch, s.pullRunInto(resultsActionDefaultBranch), s.inputsOf(served, actionsProject, map[string]string{"report": s.report}), true)
+	s.wroteNothing(t, rig, run, "this run's event is pull_request_review, and Dispatch takes the results of a pull_request, merge_group or schedule run alone, so nothing is written")
 	if len(run.built) != 0 || run.tokens != 0 {
 		t.Errorf("the run built %q and asked for %d tokens, want neither", run.built, run.tokens)
 	}
@@ -121,7 +120,7 @@ func (s *resultsActionSuite) stopsACheckRunTwoJobsCanMake(t *testing.T) {
 func (s *resultsActionSuite) stopsAPushRun(t *testing.T) {
 	rig, served := s.newRig(t)
 	run := s.runAction(t, rig, s.repo.checkout(t, "queue"), "push", s.queueRunOf(resultsActionLegCheckRun), s.inputsOf(served, actionsProject, map[string]string{"report": s.report}), true)
-	s.wroteNothing(t, rig, run, "this run's event is push, and Dispatch takes the results of a pull_request, merge_group, schedule or pull_request_review run alone, so nothing is written")
+	s.wroteNothing(t, rig, run, "this run's event is push, and Dispatch takes the results of a pull_request, merge_group or schedule run alone, so nothing is written")
 	if len(run.built) != 0 {
 		t.Errorf("the run built %q, want nothing", run.built)
 	}

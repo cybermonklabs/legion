@@ -17,9 +17,6 @@ Add a new item next to the item it belongs with, never at the end of a list unle
 The action asks GitHub for a token of the job with GitHub's default audience, since it reads only the token's claims, and reads the job's check run.
 It reads the workflow file at the token's `job_workflow_sha` and the spec files at the check run's `head_sha`, then lists the checks of the job with `packages/envoy/cmd/spec-check`.
 Dispatch accepts a result only for that mapped job and that check run's `head_sha`.
-On `pull_request_review`, the action reads the workflow file the run entered through too, `large-pr-lanes.yaml`, at the token's `workflow_sha`, and hands it to `spec-check` and `ci-report` as `--caller-workflow`, since that run's check runs are named `approval / <ci.yaml's job> / <called file's job>`; no workflow of this repository starts this path.
-For such a run whose token names no `base_ref`, as GitHub writes these tokens, Dispatch also checks the tested merge commit: it has exactly two parents, its first parent is on the default branch and its second parent is the check run's `head_sha`.
-This rejects a stale `refs/pull/<n>/merge` whose code tests an older head than its check runs name.
 The action then checks `config`, installs Bun and the workspace with `--ignore-scripts`, since the dispatch command needs no lifecycle script's output, tries to join the tailnet, asks GitHub for a new token of the job for `config`'s `audience`, and runs `packages/envoy/cmd/ci-report`, which writes one result for each check through the dispatch command with that token.
 A token lives five minutes, and a job's calls can outlast it, so the action gives `ci-report` `config`'s `audience` in `DISPATCH_RESULTS_AUDIENCE`.
 Before each call that the token it holds would not outlast by a call's bound and a margin, `ci-report` asks GitHub's token endpoint for a new token of that audience and writes `::add-mask::<token>` on its standard error before any call presents it, since the runner reads a workflow command on either stream, as it read the action's own mask of the first token.
@@ -30,13 +27,13 @@ Once it has masked and read the token, it prints one notice that names the run t
 
 It writes nothing, and succeeds, in these cases:
 
-- **The event is not `pull_request`, `merge_group`, `schedule` or `pull_request_review`.**
+- **The event is not `pull_request`, `merge_group` or `schedule`.**
   Dispatch takes results of these runs alone.
   The action prints a notice and stops before it reads `config`.
 
 - **The pull request is into another branch than the repository's default branch.**
   Its run tests the pull request's head merged into code the default branch does not hold, and Dispatch takes no result of such a run.
-  On `pull_request` and `pull_request_review`, the action compares the base that the event's payload names (`.pull_request.base.ref` of the file at `GITHUB_EVENT_PATH`) with the default branch it names (`.repository.default_branch`), since GitHub sets `GITHUB_BASE_REF` on `pull_request` and `pull_request_target` alone.
+  On `pull_request`, the action compares the base that the event's payload names (`.pull_request.base.ref` of the file at `GITHUB_EVENT_PATH`) with the default branch it names (`.repository.default_branch`).
   It prints a notice that names both branches, and stops before it asks for the token and before it reads `config`.
 
 - **The runner gives the job no token.**
@@ -48,7 +45,7 @@ It writes nothing, and succeeds, in these cases:
   The action prints a warning that names the patterns, and stops before it asks for the token.
 
 - **The run did not enter through `ci.yaml`.**
-  Dispatch takes the results of a run whose token's `workflow_ref` is the repository's `.github/workflows/ci.yaml` at the run's `ref`, or on `pull_request_review` its `.github/workflows/large-pr-lanes.yaml`.
+  Dispatch takes the results of a run whose token's `workflow_ref` is the repository's `.github/workflows/ci.yaml` at the run's `ref`.
   For a run of another workflow file that calls the job's file, the action prints a notice that names both, and stops before it builds anything, installs Bun or joins the tailnet.
 
 - **No check names the job.**
@@ -71,8 +68,7 @@ So a run whose caller passes no `DISPATCH_RESULTS` fails the step only in a job 
     "tailnet": {
       "pull_request": {"client_id": "<id>", "audience": "<audience>"},
       "merge_group": {"client_id": "<id>", "audience": "<audience>"},
-      "schedule": {"client_id": "<id>", "audience": "<audience>"},
-      "pull_request_review": {"client_id": "<id>", "audience": "<audience>"}
+      "schedule": {"client_id": "<id>", "audience": "<audience>"}
     }
   }
   ```
@@ -81,7 +77,7 @@ So a run whose caller passes no `DISPATCH_RESULTS` fails the step only in a job 
   So the action masks every string value of the object before it prints anything, part by part, since the runner masks only the secret as a whole.
   It also masks `url` with every trailing slash removed, since the dispatch client's failed-write error can print that form.
   Once a check names the job, it checks each field that the run's event needs, by name, and an error names the field and never its value.
-  The action picks the entry of `tailnet` by the run's event name, `tailnet.pull_request_review` on a pull request review's run.
+  The action picks the entry of `tailnet` by the run's event name.
   `audience` is Dispatch's resolved canonical URL, exactly as it is configured, or one of its `DISPATCH_SERVED_ORIGINS`.
   The canonical URL is `DISPATCH_SERVER_URL`, or the `dispatch.serverUrl` setting of the server's envoy.json file.
   `DISPATCH_FORMER_ORIGINS` never admits a token.
