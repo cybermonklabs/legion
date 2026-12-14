@@ -441,9 +441,10 @@ func r4PreparedObserveReferenceHead(t *testing.T, obs *r4Observation, s *r4Prepa
 		table: "issues", selectors: map[string]any{"key": issueKey}, columns: []string{"created_at", "updated_at"},
 	})
 	// The comment's event moves the issue row's updated_at on (events.Broker's append), so the
-	// issue.created payload's copy binds to the value the create left.
+	// issue.created payload's copy binds to the value the create left, read while the row's
+	// last_seq still names that event.
 	r4PreparedArchRememberCopies(t, obs, s, `type = 'issue.created' and issue_key = $1`, issueKey, issues, "issues",
-		map[string]any{"key": issueKey}, map[string]string{"updated_at": "updated_at"})
+		map[string]any{"key": issueKey}, "last_seq", map[string]string{"updated_at": "updated_at"})
 	before = r4PreparedArchCatalog(t, s, "comments", "comment_blocks", "comment_block_refs")
 	posted := identifierTimeWindow{Start: time.Now()}
 	commented := s.call(t, credPersonalPerson, http.MethodPost, "/api/v1/issues/"+url.PathEscape(issueKey)+"/comments",
@@ -461,7 +462,7 @@ func r4PreparedObserveReferenceHead(t *testing.T, obs *r4Observation, s *r4Prepa
 		r4PreparedArchWatch{table: "comment_blocks", selectors: map[string]any{"comment_id": commentID}, columns: []string{"made_at", "changed_at"}},
 		r4PreparedArchWatch{table: "comment_block_refs", selectors: map[string]any{"comment_id": commentID}, columns: []string{"created_at"}})
 	r4PreparedArchRememberCopies(t, obs, s, `type = 'comment.created' and payload->>'id' = $1`, commentID, comments, "comments",
-		map[string]any{"id": commentID}, map[string]string{"id": "id", "created_at": "created_at"})
+		map[string]any{"id": commentID}, "", map[string]string{"id": "id", "created_at": "created_at"})
 	from := "dispatch://" + issueKey + "/comment/" + commentID
 	r4PreparedObserveRows(t, obs, "reference_comment|comments", []string{"issue_key"}, s, `
 		select row_to_json(r)::text from (select issue_key, id::text as id from comments where issue_key = $1) r`, issueKey)
@@ -604,23 +605,41 @@ func r4PreparedArchRememberWrites(t *testing.T, obs *r4Observation, s *r4Prepare
 
 // r4PreparedArchRememberCopies remembers, as the source of each named payload member of the one
 // event where selects, the column of the table row selectors picks that the member copies, as
-// catalog holds that row.
-func r4PreparedArchRememberCopies(t *testing.T, obs *r4Observation, s *r4PreparedStack, where string, arg any, catalog r4PreparedSourceCatalog, table string, selectors map[string]any, members map[string]string) {
+// catalog holds that row (r4PreparedArchCopySources).
+func r4PreparedArchRememberCopies(t *testing.T, obs *r4Observation, s *r4PreparedStack, where string, arg any, catalog r4PreparedSourceCatalog, table string, selectors map[string]any, newest string, members map[string]string) {
 	t.Helper()
-	var id int64
-	if err := s.Pool.QueryRow(context.Background(), `select id from events where `+where, arg).Scan(&id); err != nil {
+	var id, seq int64
+	if err := s.Pool.QueryRow(context.Background(), `select id, seq from events where `+where, arg).Scan(&id, &seq); err != nil {
 		t.Fatalf("%s read the event that copies a %s row: %v", s.Role, table, err)
 	}
-	row := catalog.find(table, selectors)
+	sources, err := r4PreparedArchCopySources(catalog, table, catalog.find(table, selectors), newest, seq, members)
+	if err != nil {
+		t.Errorf("%s event %d: %v", s.Role, id, err)
+		return
+	}
+	for member, source := range sources {
+		r4PreparedArchRememberSource(t, obs, fmt.Sprintf("table:events[id=%d].payload.%s", id, member), source)
+	}
+}
+
+// r4PreparedArchCopySources answers, for each named payload member of the event of sequence seq,
+// the source of the column of row the member copies. Where newest names the row's column that
+// holds its owner's newest event sequence (events.Broker's append sets issues.last_seq with every
+// event), the row must stand at seq: one a later event's write reached may no longer hold what the
+// event copied, so it is no source of the copy.
+func r4PreparedArchCopySources(catalog r4PreparedSourceCatalog, table string, row map[string]any, newest string, seq int64, members map[string]string) (map[string]r4PreparedSource, error) {
 	source := r4PreparedArchRowSource(catalog, table, row)
 	if source == "" {
-		t.Fatalf("%s the %s row event %d copies has no source identity", s.Role, table, id)
+		return nil, fmt.Errorf("the %s row the event copies has no source identity", table)
 	}
+	if newest != "" && fmt.Sprint(row[newest]) != fmt.Sprint(seq) {
+		return nil, fmt.Errorf("the %s row's %s is %v, not %d, the sequence of the event that copies it: a later write reached the row", table, newest, row[newest], seq)
+	}
+	sources := map[string]r4PreparedSource{}
 	for member, column := range members {
-		r4PreparedArchRememberSource(t, obs, fmt.Sprintf("table:events[id=%d].payload.%s", id, member), r4PreparedSource{
-			Value: row[column], Source: source + "." + column, Clock: r4PreparedSameTime(row[column], row[column]),
-		})
+		sources[member] = r4PreparedSource{Value: row[column], Source: source + "." + column, Clock: r4PreparedSameTime(row[column], row[column])}
 	}
+	return sources, nil
 }
 
 // r4PreparedArchRememberSource remembers source at path, where the binder's catalog places none.

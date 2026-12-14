@@ -196,6 +196,32 @@ func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
 			})
 		}
 	})
+	t.Run("payload-copy-of-a-row-a-later-event-reached", func(t *testing.T) {
+		// The copied row reads unchanged, as a later event whose created_at is not past it leaves
+		// it (events.Broker's greatest), so only its last_seq tells the later write apart.
+		makeCopy := func(t *testing.T, role string, at time.Time, lastSeq json.Number) *r4Observation {
+			obs := r4PreparedNewObservation(role)
+			obs.Window = identifierTimeWindow{Start: leftTime, End: leftTime.Add(time.Minute)}
+			stamp := at.Format(time.RFC3339Nano)
+			r4PreparedObserveRow(obs, "events", "id=2", map[string]any{"type": "issue.created", "payload": map[string]any{"updated_at": stamp}})
+			row := map[string]any{"key": "R4AT-1", "updated_at": stamp, "last_seq": lastSeq}
+			sources, err := r4PreparedArchCopySources(r4PreparedSourceCatalog{"issues": {row}}, "issues", row, "last_seq", 1, map[string]string{"updated_at": "updated_at"})
+			switch {
+			case err == nil:
+				r4PreparedRememberSource(obs, "table:events[id=2].payload.updated_at", sources["updated_at"])
+			case lastSeq == "1":
+				t.Fatalf("the copy of a row its own event's write left was refused: %v", err)
+			}
+			return obs
+		}
+		inside := leftTime.Add(time.Second)
+		if result := compare(makeCopy(t, "B copy", inside, "1"), makeCopy(t, "H copy", inside.Add(time.Second), "1")); !result.Equal {
+			t.Fatalf("a copy of the row its own event's write left did not bind: %v", result.Differences)
+		}
+		if result := compare(makeCopy(t, "B reached copy", inside, "1"), makeCopy(t, "H reached copy", inside.Add(time.Second), "2")); result.Equal {
+			t.Fatal("a copy bound to a row a later event's write had reached")
+		}
+	})
 }
 
 type r4PreparedSource struct {
