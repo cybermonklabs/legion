@@ -132,7 +132,7 @@ func (r *workflowDeliveryRouting) workflow(e WorkflowEvent) {
 			continue
 		}
 		stop := f.Workflow
-		ref := ID{Kind: workflow.ObligationNotice, Subject: f.Issue + "/" + stop.Notice.Task, Episode: int64(stop.ID)}
+		ref := ID{Kind: workflow.ObligationNotice, Subject: core.WorkflowNoticeSubject(f.Issue, stop.Notice.Task), Episode: int64(stop.ID)}
 		if !slices.ContainsFunc(r.state.Workflow.Table.Entries, func(entry Entry) bool { return entry.ID == ref }) {
 			continue
 		}
