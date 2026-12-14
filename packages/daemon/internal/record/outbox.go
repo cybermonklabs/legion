@@ -4894,7 +4894,7 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // another claim (the daemon's deliverNotice); or by a failed step that no step before it of the
 // type implementation can take the work back from (workflow's stopUnreturned); or by a step whose
 // role the deployment no longer defines, stopped on a move onto it or at the daemon's boot
-// (workflow's stopLostRole), whose notice names that role. The task's owner reads which task, and
+// (workflow's stopLostRole), whose notice, which lostStop writes, names that role. The task's owner reads which task, and
 // which step, which architect or which role, in its reason.
 //
 // `retro-held` is a parent whose task's last step is not the owner's acceptance, held before its
