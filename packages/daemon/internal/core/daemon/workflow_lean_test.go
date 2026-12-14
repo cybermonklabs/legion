@@ -319,6 +319,12 @@ func (g *wfGen) issue(key string) workflow.State {
 					State: []string{"", workflow.DecisionApproved, workflow.DecisionChangesRequested}[r.IntN(3)],
 					Head:  "h2"}})
 		}
+		if step := line[t.At-1]; step.Phase == workflow.Implementing && r.IntN(2) == 0 {
+			// The implementer's completion at h3 was taken while the pull request stood at another head,
+			// and held: a pull request event at h3 moves the task on.
+			s.Rows = append(s.Rows, workflow.Row{Task: id, Place: t.At, Role: step.Role, Claim: step.Claim, Commit: "h3",
+				Summary: "implemented", Record: "rec-impl-" + id, Version: 1, Report: `{"head":"h3"}`, Session: "s-impl"})
+		}
 		s.Tasks = append(s.Tasks, t)
 	}
 	slices.SortFunc(s.Runs, func(x, y workflow.Run) int {
@@ -344,8 +350,10 @@ func (g *wfGen) event() daemon.WorkflowEvent {
 	g.at += core.Time(1 + r.Int64N(2_000))
 	is := g.s.Issues[r.IntN(len(g.s.Issues))]
 	switch k := r.IntN(100); {
-	case k < 40:
+	case k < 34:
 		return daemon.WorkflowCoreEvent(is.Issue, workflow.NewReport(g.at, g.report(is)))
+	case k < 40:
+		return daemon.WorkflowCoreEvent(is.Issue, g.pullRequest(is))
 	case k < 52:
 		effect := is.LastEffect + 1
 		if len(is.Owed) > 0 && r.IntN(4) != 0 {
@@ -375,6 +383,27 @@ func (g *wfGen) event() daemon.WorkflowEvent {
 		return daemon.WorkflowCoreEvent("LEG-404", workflow.NewReport(g.at, g.report(is)))
 	}
 	return daemon.WorkflowCoreEvent(is.Issue, workflow.NewReport(g.at, g.report(is)))
+}
+
+// pullRequest is a pull request event of a task of is: most often at the commit its implementer's
+// held completion reports, so that it moves the task on, else at another head, open, merged or
+// closed, of the issue's own or not.
+func (g *wfGen) pullRequest(is workflow.State) workflow.Event {
+	r := g.r
+	task := is.Tasks[r.IntN(len(is.Tasks))].ID
+	pr := is.PullRequest
+	pr.Head = wfHeads[r.IntN(len(wfHeads))]
+	for _, row := range is.Rows {
+		if row.Role == workflow.Implementer && row.Commit != "" && r.IntN(4) != 0 {
+			task, pr.Head = row.Task, row.Commit
+			break
+		}
+	}
+	pr.State = []string{workflow.PullRequestOpen, workflow.PullRequestOpen, workflow.PullRequestOpen,
+		workflow.PullRequestMerged, workflow.PullRequestClosed}[r.IntN(5)]
+	pr.MergedIntoIssueBase = pr.State == workflow.PullRequestMerged && r.IntN(3) == 0
+	return workflow.NewPullRequest(g.at, workflow.PullRequestEvent{Task: task, PullRequest: pr, Own: r.IntN(5) != 0,
+		Tells: r.IntN(2) == 0})
 }
 
 // ref is an entry of the table, or now and then an identity it holds no entry of.
@@ -497,6 +526,7 @@ var wfRules = []string{
 	"work point whose owner is told", "notice carried ends its entry", "restart of the table",
 	"restart of a core", "work point sent to a core", "table event the runner does not send",
 	"event of an issue not held", "event of no part", "core effect passed",
+	"pull request event whose open makes its entry",
 }
 
 func wfReached(seen map[string]bool) func(daemon.WorkflowState, daemon.WorkflowEvent, daemon.WorkflowState, []daemon.WorkflowEffect) {
@@ -539,6 +569,9 @@ func wfReached(seen map[string]bool) func(daemon.WorkflowState, daemon.WorkflowE
 					id, name = daemon.ID{Kind: f.Open.Kind, Subject: f.Open.Subject, Episode: f.Open.Episode}, "open "+f.Open.Kind
 					if _, made := wfFind(after.Table, id); made {
 						seen[name+" makes its entry"] = true
+						if e.Workflow.Kind == workflow.EventPullRequest {
+							seen["pull request event whose open makes its entry"] = true
+						}
 					}
 					continue
 				case workflow.EffectClose:

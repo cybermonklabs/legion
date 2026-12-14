@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
+	"github.com/sjawhar/legion/daemon/internal/core/leancodec"
 	"github.com/sjawhar/legion/daemon/internal/core/leanlink"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow/leancopy"
@@ -24,7 +25,7 @@ import (
 // run.
 const (
 	stepSeedBase  uint64 = 6532
-	stepSeedCount        = 256
+	stepSeedCount        = 1024
 )
 
 func requireLean(tb testing.TB) {
@@ -34,7 +35,14 @@ func requireLean(tb testing.TB) {
 	}
 }
 
-type goStep func(workflow.State, workflow.Event) (workflow.State, []workflow.Effect)
+// goCore is the Go side of a comparison: workflow.Step and workflow.Recorded, or a planted fault
+// around one of them.
+type goCore struct {
+	step     func(workflow.State, workflow.Event) (workflow.State, []workflow.Effect)
+	recorded func(workflow.State, workflow.Report) bool
+}
+
+var goWorkflow = goCore{workflow.Step, workflow.Recorded}
 
 // disagreement is the first event after which Go and the copy answer differently, and the first field
 // of the next state, or else of an effect, where they do.
@@ -51,20 +59,40 @@ func (d *disagreement) String() string {
 		d.leanValue)
 }
 
-// compareWithLean applies events from start to step and to lean, and answers the first event after
-// which their encodings differ, or nil. answered, where not nil, is given each event both agree on with
-// Go's answer.
-func compareWithLean(lean leanlink.Module, step goStep, start workflow.State, events []workflow.Event,
+// compareWithLean applies events from start to Go and to lean, and answers the first event at which
+// they differ, or nil: first Recorded of its report against the state before it (the runner asks it
+// before it steps; leancopy.Recorded answers the copy's), then the encodings of the next state and
+// the effects. answered, where not nil, is given each event both agree on with Go's answer.
+func compareWithLean(lean leanlink.Module, core goCore, start workflow.State, events []workflow.Event,
 	answered func(before workflow.State, e workflow.Event, after workflow.State, effects []workflow.Effect)) (*disagreement, error) {
 	h, err := lean.Load(leancopy.EncodeState(start))
 	if err != nil {
 		return nil, err
 	}
 	defer h.Close()
+	rh, err := leancopy.Recorded.Load(leancopy.EncodeState(start))
+	if err != nil {
+		return nil, err
+	}
+	defer rh.Close()
 	s := start
 	for i, e := range events {
-		next, effects := step(s, e)
-		got, err := h.Step(leancopy.EncodeEvent(e))
+		event := leancopy.EncodeEvent(e)
+		got, err := rh.Step(event)
+		if err != nil {
+			return nil, fmt.Errorf("events[%d] (%s): %w", i, e.Kind, err)
+		}
+		r := leancodec.NewReader(got)
+		leanRecorded := r.Bool()
+		if err := r.Done(); err != nil {
+			return nil, fmt.Errorf("events[%d] (%s): the copy's Recorded: %w", i, e.Kind, err)
+		}
+		if goRecorded := e.Kind == workflow.EventReport && core.recorded(s, e.Report); goRecorded != leanRecorded {
+			return &disagreement{event: i, kind: e.Kind, field: "Recorded", goValue: strconv.FormatBool(goRecorded),
+				leanValue: strconv.FormatBool(leanRecorded)}, nil
+		}
+		next, effects := core.step(s, e)
+		got, err = h.Step(event)
 		if err != nil {
 			return nil, fmt.Errorf("events[%d] (%s): %w", i, e.Kind, err)
 		}
@@ -340,7 +368,7 @@ func (g *stepGen) start() workflow.State {
 		}
 	}
 	g.s.RoundCap = []int64{0, 0, 1, 2, 3}[r.IntN(5)]
-	g.at = core.Time(1 + r.IntN(100))
+	g.at = g.epoch()
 	g.held = r.IntN(4) == 0
 	var tasks []workflow.Task
 	switch k := r.IntN(8); {
@@ -349,13 +377,22 @@ func (g *stepGen) start() workflow.State {
 		tasks = g.attestingPlan()
 		g.s.Tasks = tasks
 		owner := tasks[r.IntN(len(tasks))]
-		if c, ok := genTask(tasks, "c"); ok && r.IntN(2) == 0 {
+		row, _ := g.rowOf("c", 1, workflow.Reviewer)
+		approved := row.Decision.State == workflow.DecisionApproved && r.IntN(4) != 0
+		if c, ok := genTask(tasks, "c"); ok && (approved || r.IntN(2) == 0) {
 			// The attester's own pull request, at the head its review decided on, lets its rounds move.
 			owner = c
 		}
 		g.s.PullRequest = g.pullRequest(owner.ID)
 		if g.s.PullRequest.State != "" && owner.PullHead != "" && r.IntN(3) != 0 {
 			g.s.PullRequest.Head = owner.PullHead
+		}
+		if approved {
+			// An approval the round moves on: the record's pull request is open at the head it approved,
+			// in a merge state that ends the round.
+			pr := &g.s.PullRequest
+			pr.State, pr.Head, pr.MergeState, pr.Pushes, pr.MergedIntoIssueBase = workflow.PullRequestOpen, "c1",
+				workflow.MergeStateClean, nil, false
 		}
 	default:
 		g.s.Attests = r.IntN(8) == 0
@@ -373,6 +410,10 @@ func (g *stepGen) start() workflow.State {
 			}
 			g.beforeRetro, g.inTree, g.shape = r.IntN(4) != 0, true, "tree"
 		case review:
+			if r.IntN(3) == 0 {
+				// A round past year 9999: the hold's words name a five-digit year.
+				g.at = core.Time(300_000_000_000_000 + r.Int64N(86_400_000))
+			}
 			g.reviewRound()
 			tasks = []workflow.Task{{ID: g.pick("", "a"), Line: genDefaultLine(r.IntN(3) != 0)}}
 			g.place, g.shape = 4, "review round"
@@ -499,8 +540,10 @@ func (g *stepGen) pullRequest(task string) workflow.PullRequest {
 	return pr
 }
 
-// mergeState draws what GitHub last reported of a pull request's merge state, read at a time the
-// event times reach, so a run of null `mergeable` reads can outlive its bounds.
+// mergeState draws what GitHub last reported of a pull request's merge state, read near the time the
+// events start, so a run of null `mergeable` reads can outlive its bounds. The run's first read is
+// mostly near that read, else on another day or year, before 1970, before year 1, or an int64
+// extreme: Go names it as a date in its words, and subtracts it from the event's time.
 func (g *stepGen) mergeState(pr *workflow.PullRequest) {
 	r := g.r
 	pr.MergeState = g.pick("", workflow.MergeStateClean, workflow.MergeStateUnstable, workflow.MergeStateHasHooks,
@@ -510,15 +553,72 @@ func (g *stepGen) mergeState(pr *workflow.PullRequest) {
 	pr.Checks = g.pick("", genChecks, genChecks)
 	pr.ReviewRequests = r.Int64N(3)
 	pr.ReviewRequestsRead = r.IntN(3) != 0
-	pr.StateReadAt = core.Time(1 + r.Int64N(200000))
+	pr.StateReadAt = core.Time(max(1, int64(g.at)-100_000+r.Int64N(200_000)))
 	pr.EvidenceReadAt = pr.StateReadAt
 	if r.IntN(4) == 0 {
 		pr.EvidenceReadAt = pr.StateReadAt / 2
 	}
 	pr.NullMergeableReads = r.Int64N(4)
 	if pr.NullMergeableReads > 0 {
-		pr.NullMergeableSince = max(1, pr.StateReadAt-core.Time([]int64{0, 60000, 120000}[r.IntN(3)]))
+		pr.NullMergeableSince = g.since(pr.StateReadAt)
 	}
+}
+
+func (g *stepGen) since(read core.Time) core.Time {
+	r := g.r
+	switch r.IntN(10) {
+	case 0:
+		return core.Time(-1 - r.Int64N(2_208_988_800_000))
+	case 1:
+		return core.Time(-62_135_596_800_001 - r.Int64N(100_000_000_000_000))
+	case 2:
+		return core.Time(g.pick64(math.MinInt64+r.Int64N(1000), math.MaxInt64-r.Int64N(1000)))
+	case 3:
+		return read - core.Time(r.Int64N(400*86_400_000))
+	}
+	return read - core.Time([]int64{0, 60000, 120000}[r.IntN(3)])
+}
+
+// holdingMergeState makes pr's merge state hold an approved round, told: GitHub's null `mergeable`
+// on reads since a first one, or review requests still open, each read with its evidence.
+func (g *stepGen) holdingMergeState(pr *workflow.PullRequest) {
+	r := g.r
+	pr.State, pr.MergedIntoIssueBase, pr.ConflictRead, pr.ConflictingHead, pr.Pushes = workflow.PullRequestOpen, false, "", "", nil
+	pr.MergeState, pr.Checks, pr.HeadChecks, pr.EvidenceReadAt = workflow.MergeStateBlocked, genChecks, "concluded", pr.StateReadAt
+	if r.IntN(3) != 0 {
+		pr.MergeState = g.pick(workflow.MergeStateBlocked, workflow.MergeStateUnknown)
+		pr.Mergeability, pr.NullMergeableReads, pr.NullMergeableSince = workflow.MergeabilityUnknown, 1+r.Int64N(3), g.since(pr.StateReadAt)
+		if r.IntN(2) == 0 {
+			pr.NullMergeableSince = core.Time(g.pick64(int64(pr.StateReadAt)-86_400_000-r.Int64N(400*86_400_000),
+				-1-r.Int64N(2_208_988_800_000), -62_135_596_800_001-r.Int64N(100_000_000_000_000)))
+		}
+		if pr.NullMergeableSince > pr.StateReadAt-90_000 {
+			// Reads 90 s apart or more outlive the floor, so the round tells the hold at once.
+			pr.NullMergeableReads, pr.NullMergeableSince = 2+r.Int64N(2), pr.StateReadAt-90_000-core.Time(r.Int64N(60_000))
+		}
+		return
+	}
+	pr.Mergeability, pr.ReviewRequestsRead, pr.ReviewRequests = workflow.MergeabilityMergeable, true, 1+r.Int64N(2)
+}
+
+func (g *stepGen) pick64(values ...int64) int64 { return values[g.r.IntN(len(values))] }
+
+// epoch is the runner time a seed's events start from: the first milliseconds since the Unix epoch,
+// a time now, a minute or two before a date's day, month and year turn over (a leap day, the century
+// years 2000 and 2100, the end of year 9999), or a time past year 9999.
+func (g *stepGen) epoch() core.Time {
+	r := g.r
+	switch r.IntN(6) {
+	case 0:
+		return core.Time(1 + r.IntN(100))
+	case 1, 2:
+		return core.Time(1_700_000_000_000 + r.Int64N(400*86_400_000))
+	case 3, 4:
+		turn := g.pick64(951_868_800_000, 1_709_251_200_000, 1_798_761_600_000, 1_835_481_600_000, 4_107_542_400_000,
+			253_402_300_800_000)
+		return core.Time(turn - 60_000 - r.Int64N(60_000))
+	}
+	return core.Time(300_000_000_000_000 + r.Int64N(86_400_000))
 }
 
 // mergeForward draws the record's ask to merge a base forward onto head: landed already, asked after
@@ -577,10 +677,18 @@ func (g *stepGen) reviewRound() {
 	g.mergeState(pr)
 	if r.IntN(2) == 0 {
 		pr.MergeForward = workflow.MergeForward{Head: pr.Head, Base: "main"}
+		if r.IntN(2) == 0 {
+			// Earlier merges of this work landed: a report at the head one replaced is refused.
+			pr.MergeForward.Earlier = []workflow.LandedMergeForward{{Head: "h0", Landed: pr.Head}}
+		}
 	}
-	if r.IntN(3) == 0 {
+	if r.IntN(2) == 0 {
 		pr.ConflictingHead = pr.Head
+		if r.IntN(3) != 0 {
+			pr.MergeForward = workflow.MergeForward{}
+		}
 	}
+	g.s.OutOfWorkflow = r.IntN(2) == 0
 	g.s.RoundCap = []int64{1, 1, 2, 3}[r.IntN(4)]
 }
 
@@ -593,15 +701,18 @@ func (g *stepGen) reviewDecisions() {
 			continue
 		}
 		row := g.row(t.ID, t.At, t.Line[t.At-1].Role)
-		switch r.IntN(3) {
-		case 0:
+		switch r.IntN(4) {
+		case 0, 1:
 			row.Decision = workflow.ReviewDecision{State: workflow.DecisionApproved, Head: g.s.PullRequest.Head}
-			if pr := &g.s.PullRequest; r.IntN(2) == 0 {
+			switch pr := &g.s.PullRequest; r.IntN(4) {
+			case 0:
 				// GitHub reports the approved head as one it will not merge from, which the round tells.
 				pr.State, pr.MergeState, pr.Checks, pr.ConflictRead, pr.ConflictingHead, pr.Pushes =
 					workflow.PullRequestOpen, g.pick("behind", "dirty"), genChecks, "", "", nil
+			default:
+				g.holdingMergeState(pr)
 			}
-		case 1:
+		case 2:
 			row.Decision = workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: g.s.PullRequest.Head, Body: "fix it"}
 		}
 		g.putRow(row)
@@ -641,8 +752,10 @@ func (g *stepGen) linked() {
 		pr := workflow.PullRequest{Head: head, Repo: "o/r", Number: int64(9 + i),
 			State:    g.pick(workflow.PullRequestOpen, workflow.PullRequestOpen, workflow.PullRequestMerged, workflow.PullRequestClosed),
 			Decision: g.decision(g.pick(head, head, "l0"))}
-		if r.IntN(2) == 0 {
-			g.mergeState(&pr)
+		g.mergeState(&pr)
+		if r.IntN(3) == 0 {
+			pr.Decision = workflow.ReviewDecision{State: workflow.DecisionApproved, Head: head}
+			g.holdingMergeState(&pr)
 		}
 		g.s.Linked = append(g.s.Linked, pr)
 	}
@@ -1095,7 +1208,7 @@ func (g *stepGen) attestingPlan() []workflow.Task {
 	}
 	if r.IntN(4) != 0 {
 		phase, role := workflow.Testing, workflow.Tester
-		if r.IntN(2) == 0 {
+		if r.IntN(3) != 0 {
 			phase, role = workflow.Reviewing, workflow.Reviewer
 		}
 		c := workflow.Task{ID: "c", At: 1, State: workflow.TaskRunning, Needs: inputs, JoinAttempt: 1, JoinedHead: "c1",
@@ -1138,6 +1251,9 @@ func (g *stepGen) attestingPlan() []workflow.Task {
 				d = workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "c1"}
 			}
 			g.s.Rows = append(g.s.Rows, workflow.Row{Task: "c", Place: 1, Role: role, Decision: d})
+			if i := len(tasks) - 1; d.State == workflow.DecisionApproved && r.IntN(4) != 0 {
+				tasks[i].Wait = ""
+			}
 		}
 	}
 	if r.IntN(3) == 0 {
@@ -1165,8 +1281,13 @@ func (g *stepGen) attestingPlan() []workflow.Task {
 func (g *stepGen) event() workflow.Event {
 	r := g.r
 	g.at += core.Time(1 + r.IntN(30))
-	if r.IntN(25) == 0 {
+	switch r.IntN(40) {
+	case 0, 1:
 		g.at += 2_000_000
+	case 2:
+		g.at += 86_400_000
+	case 3:
+		g.at += 366 * 86_400_000
 	}
 	pulls := 18
 	if g.held {
@@ -1428,7 +1549,11 @@ func (g *stepGen) attesting(rep *workflow.Report, t workflow.Task, place int64) 
 	if genImplements(t) || len(inputs) == 0 {
 		inputs = []string{t.ID}
 	}
-	if rep.Verdict == workflow.VerdictFail || rep.Role == workflow.Reviewer || r.IntN(6) == 0 {
+	approved := false
+	if row, ok := g.rowOf(t.ID, place, workflow.Reviewer); ok {
+		approved = row.Decision.State == workflow.DecisionApproved
+	}
+	if rep.Verdict == workflow.VerdictFail || rep.Role == workflow.Reviewer && !(approved && r.IntN(3) != 0) || r.IntN(6) == 0 {
 		switch r.IntN(6) {
 		case 0, 1:
 			rep.FailedTasks = inputs[:1]
@@ -1628,16 +1753,23 @@ var stepRules = []string{
 	"task held before its retro", "retro hold told already", "owner's retro owed to its own architect",
 	"retro held under a resting root with no steps", "review round counted on an input", "conflict round counted on an input",
 	"report of a run whose start recorded another phase", "report of a role its task gives no place",
+	"reviewer's completion at the conflicting head, out of the workflow",
+	"stuck round told for GitHub's null mergeable", "stuck round told for review requests",
+	"stuck round told on a linked pull request", "reviewer's approval attests its inputs",
+	"merged-forward refusal while the head's own ask holds the reporter",
+	"null-mergeable stuck words naming a day after 1970-01-01", "null-mergeable stuck words naming a day before 1970-01-01",
+	"null-mergeable stuck words naming a year before year 1", "null-mergeable stuck words naming a year after 9999",
+	"Recorded by the receipt of a merger's repeat", "Recorded not by a receipt for a merger's report that serves a run",
 }
 
 func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow.State, []workflow.Effect) {
 	return func(before workflow.State, e workflow.Event, after workflow.State, effects []workflow.Effect) {
-		refused, owedAgain, toldRetro := "", false, false
+		refused, refusedWords, owedAgain, toldRetro := "", "", false, false
 		for _, f := range effects {
 			seen["effect "+string(f.Kind)] = true
 			switch f.Kind {
 			case workflow.EffectRefuse:
-				refused = f.Refuse.Code
+				refused, refusedWords = f.Refuse.Code, f.Refuse.Words
 				seen["refuse "+f.Refuse.Code] = true
 			case workflow.EffectStop, workflow.EffectNotice:
 				seen["notice "+f.Notice.Kind] = true
@@ -1723,6 +1855,44 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 				seen["review history filed"] = true
 			}
 		}
+		// The merge state's holds (mergeOutcomeOf), told on the pull request whose decision gains
+		// them: the task's own, through a row, or a linked one.
+		told := map[string][]workflow.PullRequest{}
+		gained := func(was, now workflow.ReviewDecision, pr workflow.PullRequest) {
+			for _, hold := range []string{"mergeable-null", "review-requested"} {
+				if genHolds(now, hold) > genHolds(was, hold) {
+					told[hold] = append(told[hold], pr)
+				}
+			}
+		}
+		for _, row := range after.Rows {
+			old, _ := genRowOf(before.Rows, row)
+			gained(old.Decision, row.Decision, before.PullRequest)
+		}
+		for i := range min(len(before.Linked), len(after.Linked)) {
+			if len(after.Linked[i].Decision.Told) > len(before.Linked[i].Decision.Told) {
+				seen["stuck round told on a linked pull request"] = true
+			}
+			gained(before.Linked[i].Decision, after.Linked[i].Decision, before.Linked[i])
+		}
+		if len(told["review-requested"]) > 0 {
+			seen["stuck round told for review requests"] = true
+		}
+		for _, pr := range told["mergeable-null"] {
+			seen["stuck round told for GitHub's null mergeable"] = true
+			// Its words name NullMergeableSince as a date: one of 1970-01-01 tests no day, month or
+			// year arithmetic.
+			switch since := pr.NullMergeableSince; {
+			case since >= 253_402_300_800_000:
+				seen["null-mergeable stuck words naming a year after 9999"] = true
+			case since >= 86_400_000:
+				seen["null-mergeable stuck words naming a day after 1970-01-01"] = true
+			case since < -62_135_596_800_000:
+				seen["null-mergeable stuck words naming a year before year 1"] = true
+			case since < 0:
+				seen["null-mergeable stuck words naming a day before 1970-01-01"] = true
+			}
+		}
 		switch e.Kind {
 		case workflow.EventRestart:
 			seen["restart"] = true
@@ -1753,6 +1923,32 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 			return
 		}
 		rep := e.Report
+		if t, ok := genTask(before.Tasks, rep.Task); ok && rep.Role == workflow.Reviewer && t.At >= 1 {
+			// approveAttestation: the evidence a reviewer's approval adds; a request for changes adds
+			// pass evidence too (keepAttestations), so the decision must be an approval.
+			row, _ := genRowOf(before.Rows, workflow.Row{Task: t.ID, Place: t.At, Role: workflow.Reviewer})
+			if row.Decision.State == workflow.DecisionApproved && slices.ContainsFunc(after.Evidence, func(a workflow.Attestation) bool {
+				return a.Verdict == workflow.VerdictPass && !slices.Contains(before.Evidence, a)
+			}) {
+				seen["reviewer's approval attests its inputs"] = true
+			}
+		}
+		// mergedForwardRefusal's hold of the reporter, which only its words tell: the record's ask is
+		// still owed and reaches r's role, which is not the role asked.
+		if refused == "HANDOFF_HEAD_MERGED_FORWARD" && strings.Contains(refusedWords, "Wait for the daemon's message that this merge landed") {
+			seen["merged-forward refusal while the head's own ask holds the reporter"] = true
+		}
+		if !slices.ContainsFunc(before.Applied, func(a workflow.Applied) bool { return a.Key == rep.Key }) &&
+			rep.Role == workflow.Merger && slices.ContainsFunc(before.Receipts, func(m workflow.MergerReceipt) bool {
+			return m.Claim == rep.Claim && m.Commit == rep.Commit && m.Generation == before.Generation
+		}) {
+			switch recorded := workflow.Recorded(before, rep); {
+			case recorded && rep.Serving == 0:
+				seen["Recorded by the receipt of a merger's repeat"] = true
+			case !recorded && rep.Serving != 0 && rep.Write != workflow.WriteKeyReused && rep.Write != workflow.WriteFailed:
+				seen["Recorded not by a receipt for a merger's report that serves a run"] = true
+			}
+		}
 		if !slices.Contains([]string{"INVALID_RETURN_TO", "HANDOFF_RETRY_CHANGED", "DISPATCH_WRITE_FAILED",
 			"HANDOFF_STALE_GENERATION", "ACCEPTANCE_IS_SIGN_OFF"}, refused) {
 			if t, ok := genTask(before.Tasks, rep.Task); ok {
@@ -1812,6 +2008,17 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 			if before.MergerOwed && !after.MergerOwed {
 				seen["taken, merger no longer owed"] = true
 			}
+			// technicalReadOwed's first test: out of the workflow, a reviewer's completion with no
+			// decision at the confirmed conflicting head owes no read of the merge state.
+			pr := before.PullRequest
+			if before.OutOfWorkflow && rep.Role == workflow.Reviewer && t.State == workflow.TaskRunning && t.At >= 1 &&
+				t.Line[t.At-1].Phase == workflow.Reviewing && pr.State == workflow.PullRequestOpen &&
+				pr.ConflictingHead != "" && pr.ConflictingHead == pr.Head && pr.MergeForward.Head == "" &&
+				rep.Commit == pr.Head && rep.Record != "" {
+				if old, _ := genRowOf(before.Rows, workflow.Row{Task: t.ID, Place: t.At, Role: workflow.Reviewer}); old.Decision.State == "" {
+					seen["reviewer's completion at the conflicting head, out of the workflow"] = true
+				}
+			}
 		}
 	}
 }
@@ -1823,6 +2030,16 @@ func genRowOf(rows []workflow.Row, row workflow.Row) (workflow.Row, bool) {
 		}
 	}
 	return workflow.Row{}, false
+}
+
+func genHolds(d workflow.ReviewDecision, hold string) int {
+	n := 0
+	for _, f := range d.Told {
+		if f.Hold == hold {
+			n++
+		}
+	}
+	return n
 }
 
 type stepSeedPlan struct {
@@ -2235,7 +2452,7 @@ func TestStepAgreesWithLean(t *testing.T) {
 			t.Parallel()
 			states, effects := goAnswers(c.start, c.events)
 			c.check(t, states, effects)
-			d, err := compareWithLean(leancopy.Copy, workflow.Step, c.start, c.events, nil)
+			d, err := compareWithLean(leancopy.Copy, goWorkflow, c.start, c.events, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2264,7 +2481,7 @@ func TestStepAgreesWithLean(t *testing.T) {
 				break
 			}
 			start, evs := generateSteps(seed)
-			d, err := compareWithLean(leancopy.Copy, workflow.Step, start, evs, agreed)
+			d, err := compareWithLean(leancopy.Copy, goWorkflow, start, evs, agreed)
 			seeds++
 			if err == nil && d == nil {
 				continue
@@ -2297,7 +2514,7 @@ func TestStepAgreesWithLean(t *testing.T) {
 // fuzzSeeds are the fuzz target's corpus, which testdata/fuzz/FuzzStepAgreesWithLean holds too: the
 // first seed from stepSeedBase of each of genShapes, in its order, so the fuzzer starts from every
 // shape and spends its time on new inputs, the fixed seeds being TestStepAgreesWithLean's.
-var fuzzSeeds = []uint64{6532, 6537, 6547, 6608, 6574, 6555, 6540, 6533}
+var fuzzSeeds = []uint64{6535, 6532, 6536, 6533, 6560, 6585, 6537, 6544}
 
 func FuzzStepAgreesWithLean(f *testing.F) {
 	requireLean(f)
@@ -2311,7 +2528,7 @@ func FuzzStepAgreesWithLean(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, seed uint64) {
 		start, events := generateSteps(seed)
-		d, err := compareWithLean(leancopy.Copy, workflow.Step, start, events, nil)
+		d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil)
 		if err != nil {
 			t.Fatalf("seed %d: %v", seed, err)
 		}
@@ -2333,6 +2550,23 @@ func faultRun() (workflow.State, []workflow.Event) {
 		workflow.NewDelivered(250, 2),
 		workflow.NewReport(300, caseReport("tester-fail", workflow.Tester, 1, workflow.VerdictFail, "tests fail", caseFailBody)),
 	}
+}
+
+// recordedFaultRun is the planted Recorded fault's events: the merger's completion at verifying,
+// which keeps its receipt, then the same completion under another key, still serving its run.
+func recordedFaultRun() (workflow.State, []workflow.Event) {
+	merger := caseReport("merger", workflow.Merger, 1, "", "merged", "")
+	merger.Commit = "m1"
+	again := merger
+	again.Key = "merger-again"
+	return caseVerifying(), []workflow.Event{workflow.NewReport(200, merger), workflow.NewReport(300, again)}
+}
+
+// servingIgnored is Recorded with the acceptance's mutant M4 in recoversByReceipt: a merger's report
+// that serves a run is taken for the repeat its receipt holds.
+func servingIgnored(s workflow.State, r workflow.Report) bool {
+	r.Serving = 0
+	return workflow.Recorded(s, r)
 }
 
 func passKeptOnReturn(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
@@ -2388,24 +2622,32 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 	t.Parallel()
 	requireLean(t)
 	start, events := faultRun()
-	if d, err := compareWithLean(leancopy.Copy, workflow.Step, start, events, nil); err != nil || d != nil {
+	if d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil); err != nil || d != nil {
 		t.Fatalf("the Go step and the copy disagree on the planted faults' events before any fault: %v %v", d, err)
 	}
+	recordedStart, recordedEvents := recordedFaultRun()
+	if d, err := compareWithLean(leancopy.Copy, goWorkflow, recordedStart, recordedEvents, nil); err != nil || d != nil {
+		t.Fatalf("Go and the copy disagree on the planted Recorded fault's events before any fault: %v %v", d, err)
+	}
 	for _, c := range []struct {
-		name  string
-		lean  leanlink.Module
-		step  goStep
-		event int
-		field string
+		name   string
+		lean   leanlink.Module
+		core   goCore
+		start  workflow.State
+		events []workflow.Event
+		event  int
+		field  string
 	}{
-		{"lean_moved_at", leancopy.FaultMovedAt, workflow.Step, 1, "State.MovedAt"},
-		{"lean_moved_back", leancopy.FaultMovedBack, workflow.Step, 3, "effects[0].Owe.MovedBack"},
-		{"go_state_field", leancopy.Copy, passKeptOnReturn, 3, "State.Tasks[0].Pass"},
-		{"go_effect_field", leancopy.Copy, bodyDroppedFromOwedTask, 1, "effects[0].Owe.Report.Body"},
+		{"lean_moved_at", leancopy.FaultMovedAt, goWorkflow, start, events, 1, "State.MovedAt"},
+		{"lean_moved_back", leancopy.FaultMovedBack, goWorkflow, start, events, 3, "effects[0].Owe.MovedBack"},
+		{"go_state_field", leancopy.Copy, goCore{passKeptOnReturn, workflow.Recorded}, start, events, 3, "State.Tasks[0].Pass"},
+		{"go_effect_field", leancopy.Copy, goCore{bodyDroppedFromOwedTask, workflow.Recorded}, start, events, 1,
+			"effects[0].Owe.Report.Body"},
+		{"go_recorded_serving", leancopy.Copy, goCore{workflow.Step, servingIgnored}, recordedStart, recordedEvents, 1, "Recorded"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			d, err := compareWithLean(c.lean, c.step, start, events, nil)
+			d, err := compareWithLean(c.lean, c.core, c.start, c.events, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2427,7 +2669,7 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 			runs = append(runs, stepCase{name: fmt.Sprintf("seed %d", stepSeedBase+i), start: s, events: evs})
 		}
 		for _, c := range runs {
-			d, err := compareWithLean(leancopy.Copy, emptyForNil, c.start, c.events, nil)
+			d, err := compareWithLean(leancopy.Copy, goCore{emptyForNil, workflow.Recorded}, c.start, c.events, nil)
 			if err != nil {
 				t.Fatalf("%s: %v", c.name, err)
 			}

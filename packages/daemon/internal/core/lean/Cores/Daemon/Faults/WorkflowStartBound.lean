@@ -42,7 +42,7 @@ theorem start_bound_breaks_workflow_obligation_created : ¬ WorkflowCreated step
     obtain ⟨⟨hkind, hwp⟩, -⟩ := hw
     have hfind : find? x.id (stepStartBound defaultLimits opening passed).1.table.entries = some x := by
       rw [hent]; simp [find?]
-    obtain ⟨-, -, -, hk⟩ := hmade inv_empty x.id x hfind (by simp [opening, Table.empty, find?])
+    obtain ⟨-, -, -, hk⟩ := hmade.1 inv_empty x.id x hfind (by simp [opening, Table.empty, find?])
     rcases hk with ⟨-, hwp'⟩ | ⟨hkind', -⟩
     · rw [hwp] at hwp'; exact absurd hwp' (by decide)
     · rw [hkind] at hkind'; exact absurd hkind' (by decide)

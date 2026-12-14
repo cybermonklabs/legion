@@ -164,9 +164,23 @@ func TestLean_valid_report_advances_coverage_14(t *testing.T) {
 	proofs.Check(t, "Workflow.valid_report_advances_coverage_14")
 }
 
-var l15 = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.L15", "Workflow.Faults.L15.refutes")
+var l15 = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.L15", "Workflow.Faults.L15.refutes",
+	"Workflow.Faults.L15.refuses_the_valid_pass")
 
 func TestLean_Faults_L15_refutes(t *testing.T) { l15.Check(t, "Workflow.Faults.L15.refutes") }
+func TestLean_Faults_L15_refuses_the_valid_pass(t *testing.T) {
+	l15.Check(t, "Workflow.Faults.L15.refuses_the_valid_pass")
+}
+
+var refusalReceipt = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RefusalReceipt",
+	"Workflow.Faults.RefusalReceipt.refutes", "Workflow.Faults.RefusalReceipt.refusal_changes_a_later_report")
+
+func TestLean_Faults_RefusalReceipt_refutes(t *testing.T) {
+	refusalReceipt.Check(t, "Workflow.Faults.RefusalReceipt.refutes")
+}
+func TestLean_Faults_RefusalReceipt_refusal_changes_a_later_report(t *testing.T) {
+	refusalReceipt.Check(t, "Workflow.Faults.RefusalReceipt.refusal_changes_a_later_report")
+}
 
 var c5 = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Workflow.C5", Names: []string{
 	"Workflow.open_once", "Workflow.close_only_at_outcome", "Workflow.moot_only_at_withdrawal",
@@ -174,6 +188,7 @@ var c5 = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Workflow.C5", 
 	"Workflow.open_once_coverage", "Workflow.close_only_at_outcome_coverage",
 	"Workflow.moot_only_at_withdrawal_coverage", "Workflow.work_point_closes_nothing_coverage",
 	"Workflow.refused_again_opens_nothing_coverage",
+	"Workflow.restart_changes_nothing", "Workflow.restart_changes_nothing_coverage",
 }}
 
 func TestLean_open_once(t *testing.T)               { c5.Check(t, "Workflow.open_once") }
@@ -197,6 +212,10 @@ func TestLean_refused_again_opens_nothing(t *testing.T) {
 }
 func TestLean_refused_again_opens_nothing_coverage(t *testing.T) {
 	c5.Check(t, "Workflow.refused_again_opens_nothing_coverage")
+}
+func TestLean_restart_changes_nothing(t *testing.T) { c5.Check(t, "Workflow.restart_changes_nothing") }
+func TestLean_restart_changes_nothing_coverage(t *testing.T) {
+	c5.Check(t, "Workflow.restart_changes_nothing_coverage")
 }
 
 var openTwice = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Workflow.Faults.OpenTwice",
@@ -232,4 +251,15 @@ var oweAgain = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Workflow
 
 func TestLean_Faults_OweAgain_refutes(t *testing.T) {
 	oweAgain.Check(t, "Workflow.Faults.OweAgain.refutes")
+}
+
+var restartMoots = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Workflow.Faults.RestartMoots",
+	Names: []string{"Workflow.Faults.RestartMoots.refutes", "Workflow.Faults.RestartMoots.refutes_moot"}}
+
+func TestLean_Faults_RestartMoots_refutes(t *testing.T) {
+	restartMoots.Check(t, "Workflow.Faults.RestartMoots.refutes")
+}
+
+func TestLean_Faults_RestartMoots_refutes_moot(t *testing.T) {
+	restartMoots.Check(t, "Workflow.Faults.RestartMoots.refutes_moot")
 }

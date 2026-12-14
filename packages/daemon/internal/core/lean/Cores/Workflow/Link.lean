@@ -6,9 +6,10 @@ import Cores.Workflow.Faults.Compare
 # `Workflow.Link`: the exports Go's `internal/core/workflow/leancopy` links
 
 `load` decodes the state a comparison starts from; `stepBytes` applies one encoded event to the
-state Lean keeps and answers the next state with the encoding of it and the effects; `roundtrip`
-decodes, marks and encodes a value of one workflow type for the codec's test. The two fault exports
-are `stepBytes` over the planted comparison faults of `Faults/Compare.lean`.
+state Lean keeps and answers the next state with the encoding of it and the effects; `recordedBytes`
+steps the same way and answers Go's `Recorded` of the event's report instead; `roundtrip` decodes,
+marks and encodes a value of one workflow type for the codec's test. The two fault exports are
+`stepBytes` over the planted comparison faults of `Faults/Compare.lean`.
 -/
 
 namespace Workflow.Link
@@ -35,6 +36,13 @@ def stepMovedAtBytes (s : State) (b : ByteArray) : Option (State × ByteArray) :
 @[export cores_workflow_step_fault_moved_back]
 def stepMovedBackBytes (s : State) (b : ByteArray) : Option (State × ByteArray) :=
   answer Faults.Compare.stepMovedBack s b
+
+/-- `recorded` of a report event's report, against the state before the step, `false` for any other
+event: the runner asks it before it steps, and the step does not answer it. -/
+@[export cores_workflow_recorded]
+def recordedBytes (s : State) (b : ByteArray) : Option (State × ByteArray) :=
+  (decode (α := Event) b).map fun e =>
+    ((step s e).1, ⟨(Wire.put (e.kind == EventReport && recorded s e.report) []).toArray⟩)
 
 /-- The type numbers of `leancopy`'s `KindState` to `KindFailedInput`. -/
 @[export cores_workflow_roundtrip]

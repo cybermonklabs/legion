@@ -42,6 +42,11 @@
       "name": "Workflow.refused_again_opens_nothing",
       "module": "Cores.Workflow.C5",
       "test": "TestLean_refused_again_opens_nothing"
+    },
+    {
+      "name": "Workflow.restart_changes_nothing",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_restart_changes_nothing"
     }
   ],
   "faults": [
@@ -51,6 +56,13 @@
       "module": "Cores.Workflow.Faults.L15",
       "refutes": "Workflow.valid_report_advances",
       "witness": "Workflow.Faults.L15.refutes"
+    },
+    {
+      "id": "b3-refusal-writes-receipt",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.RefusalReceipt",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.RefusalReceipt.refutes"
     },
     {
       "id": "c5-open-twice",
@@ -88,6 +100,13 @@
       "witness": "Workflow.Faults.OweAgain.refutes"
     },
     {
+      "id": "c5-restart-moots",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.RestartMoots",
+      "refutes": "Workflow.restart_changes_nothing",
+      "witness": "Workflow.Faults.RestartMoots.refutes"
+    },
+    {
       "id": "lean-moved-at",
       "kind": "go",
       "test": "TestStepAgreesWithLean_PlantedFault/lean_moved_at",
@@ -109,6 +128,12 @@
       "id": "go-effect-field",
       "kind": "go",
       "test": "TestStepAgreesWithLean_PlantedFault/go_effect_field",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "go-recorded-serving",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_PlantedFault/go_recorded_serving",
       "refutes": "TestStepAgreesWithLean"
     },
     {

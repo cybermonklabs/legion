@@ -7,19 +7,20 @@ Its owner issue is INFRA-6532; its entry is [`entries/step-workflow.json`](../..
 
 ## Modules
 
-One Lean module per Go file, each a copy of that file's functions under their lowerCamel names, branch for branch:
+One Lean module per Go file, each a copy of that file's functions under their lowerCamel names, branch for branch.
+A function that moves a task calls into every group, so [Step.lean](Step.lean), which imports them all, holds each such function of `attest.go`, `review.go` and `held.go`:
 
 | Go | Lean |
 | --- | --- |
 | `types.go` | [Types.lean](Types.lean) |
-| `words*.go`, and Go's `strconv.Quote` and `time.Format` | [Words.lean](Words.lean), [GoText.lean](GoText.lean) |
-| `step.go` | [Stepping.lean](Stepping.lean) (the `stepping` helpers), [Step.lean](Step.lean) |
-| `attest.go` (attestation of inputs, the merge-forward fence) | [Attest.lean](Attest.lean) |
-| `review.go` (review rounds, linked pull requests, stuck, the round cap) | [Review.lean](Review.lean) |
+| `words.go`, and Go's `strconv.Quote`, `strings.SplitN` and `time.Format` | [Words.lean](Words.lean), [GoText.lean](GoText.lean) |
+| `step.go` | [Stepping.lean](Stepping.lean) (the `stepping` helpers and the functions that move no task), [Step.lean](Step.lean) (`enter`, `moveOn`, `returnWork`, `report`, `Step`, `Recorded`) |
+| `attest.go`, `words_attest.go` (attestation of inputs, the merge-forward fence) | [Attest.lean](Attest.lean); `returnAttested` and `settleAttestations` in [Step.lean](Step.lean) |
+| `review.go`, `words_review.go` (review rounds, linked pull requests, stuck, the round cap) | [Review.lean](Review.lean); `settleRound` in [Step.lean](Step.lean) |
 | `techread.go` (the technical review read) | [Techread.lean](Techread.lean) |
 | `merger.go` (the merger's completion and its receipt) | [Merger.lean](Merger.lean) |
-| `held.go` (the held implementation's resume) | [Held.lean](Held.lean) |
-| `tree.go` (children holds, the owner's retro) | [Tree.lean](Tree.lean) |
+| `held.go`, `words_held.go` (the held implementation's resume) | [Held.lean](Held.lean); `pullRequestEvent` in [Step.lean](Step.lean) |
+| `tree.go`, `words_tree.go` (children holds, the owner's retro) | [Tree.lean](Tree.lean); the three constants `standing` reads in [Stepping.lean](Stepping.lean) |
 
 [Codec.lean](Codec.lean) and Go's `leancopy/codec.go` encode every one of the 40 structures, every field in Go's order, so the comparison compares the whole state and every effect.
 [Link.lean](Link.lean) exports the load, the step, the round trip and the two planted comparison faults of [Faults/Compare.lean](Faults/Compare.lean).
@@ -27,8 +28,8 @@ Every definition is structural, so `decide` evaluates a concrete step.
 
 ## Theorems
 
-- [Proofs.lean](Proofs.lean): `valid_report_advances`, the report rules of v51 R34 and R7 (a valid passing report advances, a failed one returns or stops, a retry, a stale attempt, another author and an invalid report change nothing), and the v-live-n3 cases. [Faults/L15.lean](Faults/L15.lean) puts back the two-call hand-off's stale-entry fence and refutes it.
-- [C5.lean](C5.lean): the workflow core's part of contract C5. Each owed task and each stop is followed by one `Open`; a `Close` comes only at the task's delivery or the report of its run; a `Moot` only at `Core.TaskStopped` or `Core.EntrySuperseded`; a work point changes nothing; and a report refused without spending its key, sent again, opens nothing. One fault module under `Faults/` refutes each.
+- [Proofs.lean](Proofs.lean): `valid_report_advances`, the report rules of v51 R34 and R7. A retry, a stale attempt, another author and an invalid report leave the issue's tasks, runs, rows, owed tasks, `mergerOwed` and `movedAt` as they were (`Unchanged`). On a plan that does not attest (`State.attests` false), a valid passing report advances and a failed one returns or stops. On a plan that attests, the statement covers only the late review and a pass the merge's gate holds; it states no outcome for the plan's other valid reports. The module also holds the v-live-n3 cases. [Faults/L15.lean](Faults/L15.lean) puts back the two-call hand-off's stale-entry fence and refutes it.
+- [C5.lean](C5.lean): the workflow core's part of contract C5. Each owed task and each stop is followed by one `Open`; a `Close` comes only at the task's delivery or the report of its run; a `Moot` comes only for a task owed before the step or earlier in it, by `Core.TaskStopped` where the step stops that task, or by `Core.EntrySuperseded` where it owes that task's place and role again or asks the task to rejoin; a work point changes nothing; and a report refused without spending its key, sent again, opens nothing. One fault module under `Faults/` refutes each.
 - [ProofsBase.lean](ProofsBase.lean): the case predicates both use, in the order the step tests its rules, and one lemma per refusal.
 
 The workflow core has no `Limits`: its step reads none, so no theorem takes one.
@@ -37,7 +38,7 @@ The workflow core has no `Limits`: its step reads none, so no theorem takes one.
 
 | Mechanic | Element of the copy | What the step does with it |
 | --- | --- | --- |
-| Timers | none of its own: `State.movedAt` and `Row.completed` keep the runner time of the event that applied a report, from `Event.at` | The step reads no clock and stores no deadline. Each wait it begins is an `open` effect (`Core.Open`, `until` 0) whose work limit is a `Bound` (`DeliverBound` for an owed task, `NoticeBound` for a stop's notice); the composed step computes its deadline and work point, and a work point it reaches comes back as an event that changes nothing here. |
+| Timers | Two age bounds of its own, on GitHub's null `mergeable`. `review.go` states them in milliseconds, "read to read, and from the first read by the event's time": `nullMergeableFloor = 90 * 1000` (90 s) and `nullMergeableTellAfter = 30 * 60 * 1000` (30 min). [Review.lean](Review.lean) holds the same two definitions. `State.movedAt` and `Row.completed` keep the runner time of the event that applied a report, from `Event.at` | The step reads no clock and stores no deadline. `mergeOutcomeOf` holds an approved round stuck on a null `mergeable`, and tells the owner, only where `nullOutlived` holds. `nullOutlived` asks for at least one null read with the time of the first (`NullMergeableSince`), and then for either two or more null reads with at least `nullMergeableFloor` between the first and the last (`StateReadAt`), or at least `nullMergeableTellAfter` between the first and the event's time (`Event.at`). Only a report evaluates the round (`report` and `settleRound` call `reviewRound`), so the step reads these bounds when a report arrives; no point event brings them. Each wait it begins is an `open` effect (`Core.Open`, `until` 0) whose work limit is a `Bound` (`DeliverBound` for an owed task, `NoticeBound` for a stop's notice); the composed step computes its deadline and work point, and a work point it reaches comes back as an event that changes nothing here. |
 | Retries | `State.applied`, by report key, with the body it was applied with | A report whose key is applied with the same body has no effect; with another body it is refused `HANDOFF_RETRY_CHANGED`. A refusal the rules mark unspent leaves the key out, so the same report is judged again, and C5 proves it opens nothing the second time; one marked spent adds it. The runner's retry of an event and of an effect is the runner's (R8). |
 | Queues | `State.owed`, by the effect that owed each task (its obligation's episode); `Task.line` and `Task.at`, the steps a task runs in order and where it stands | A task is owed (`owe_task`, `owe_entry`, each followed by its `open`) and stays in `owed` until its delivery (`close`, outcome `delivered`), the report of its run (`close`, `advanced`), or its withdrawal (`moot`, by `Core.TaskStopped` or `Core.EntrySuperseded`). |
 | Caches | none: `runs`, `rows`, `applied` and the attestations are the rows the step reads, not copies of another store; `Run.entry` numbers each start of a role's step, so a report names the entry it serves | A report behind its role's entry is taken only when it answers for the entry that stands; otherwise the entry's own task is owed to it again. |

@@ -322,7 +322,7 @@ theorem refutes : ¬ MootOnlyAtWithdrawal step := by
   have hno : ∀ g ∈ (step (owing auditing (owedAt 2 Implementer "i" "b")) (NewReport 200 auditorFail)).2,
       ¬ (g.kind = EffectOweTask ∨ g.kind = EffectJoin) := by
     decide
-  obtain ⟨o, -, -, ⟨hb, -⟩ | ⟨-, g, hg, hk⟩⟩ :=
+  obtain ⟨-, o, -, -, ⟨hb, -⟩ | ⟨-, g, hg, hk⟩⟩ :=
     h (owing auditing (owedAt 2 Implementer "i" "b")) (NewReport 200 auditorFail)
       ((step (owing auditing (owedAt 2 Implementer "i" "b")) (NewReport 200 auditorFail)).2.getD 0 default)
       (by decide) (by decide)

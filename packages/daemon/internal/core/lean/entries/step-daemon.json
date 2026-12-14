@@ -40,8 +40,10 @@
       "Cores.Daemon.Faults.IgnoreBadMoot",
       "Cores.Daemon.WorkflowProofs",
       "Cores.Daemon.Faults.WorkflowStartBound",
+      "Cores.Daemon.Faults.WorkflowDropsOpen",
       "Cores.Daemon.Faults.WorkflowMootPassed",
-      "Cores.Daemon.Faults.WorkflowNoOwnerCheck"
+      "Cores.Daemon.Faults.WorkflowNoOwnerCheck",
+      "Cores.Daemon.Faults.WorkflowSkipsOutage"
     ],
     "archive": "Cores.Daemon.WorkflowLink"
   },
@@ -124,6 +126,11 @@
       "test": "TestLean_workflow_owner_told_at_check"
     },
     {
+      "name": "Daemon.workflow_outage_item_holds",
+      "module": "Cores.Daemon.WorkflowProofs",
+      "test": "TestLean_workflow_outage_item_holds"
+    },
+    {
       "name": "Daemon.workflow_keeps_inv",
       "module": "Cores.Daemon.WorkflowProofs",
       "test": "TestLean_workflow_keeps_inv"
@@ -142,6 +149,11 @@
       "name": "Daemon.workflow_owner_told_at_check_coverage",
       "module": "Cores.Daemon.WorkflowProofs",
       "test": "TestLean_workflow_owner_told_at_check_coverage"
+    },
+    {
+      "name": "Daemon.workflow_outage_item_holds_coverage",
+      "module": "Cores.Daemon.WorkflowProofs",
+      "test": "TestLean_workflow_outage_item_holds_coverage"
     }
   ],
   "faults": [
@@ -358,6 +370,14 @@
       "test": "TestLean_start_bound_breaks_workflow_obligation_created"
     },
     {
+      "id": "workflow-drops-open",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WorkflowDropsOpen",
+      "refutes": "Daemon.workflow_obligation_created",
+      "witness": "Daemon.Faults.drops_open_breaks_workflow_obligation_created",
+      "test": "TestLean_drops_open_breaks_workflow_obligation_created"
+    },
+    {
       "id": "workflow-moot-passed",
       "kind": "lean",
       "module": "Cores.Daemon.Faults.WorkflowMootPassed",
@@ -372,6 +392,14 @@
       "refutes": "Daemon.workflow_owner_told_at_check",
       "witness": "Daemon.Faults.no_owner_check_breaks_workflow_owner_told_at_check",
       "test": "TestLean_no_owner_check_breaks_workflow_owner_told_at_check"
+    },
+    {
+      "id": "workflow-skips-outage",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WorkflowSkipsOutage",
+      "refutes": "Daemon.workflow_outage_item_holds",
+      "witness": "Daemon.Faults.skips_outage_breaks_workflow_outage_item_holds",
+      "test": "TestLean_skips_outage_breaks_workflow_outage_item_holds"
     },
     {
       "id": "lean-route-no-owner-check",

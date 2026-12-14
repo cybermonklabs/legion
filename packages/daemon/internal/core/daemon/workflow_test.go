@@ -142,6 +142,30 @@ func TestStepWorkflow(t *testing.T) {
 		}
 	})
 
+	t.Run("a pull request at the held completion's commit moves its task on and gives the table its next step's open", func(t *testing.T) {
+		t.Parallel()
+		issue := wfAt(1, wfLine())
+		issue.Rows = []workflow.Row{{Task: "a", Place: 1, Role: workflow.Implementer, Claim: wfClaim(workflow.Implementer),
+			Commit: "h3", Summary: "implemented", Record: "rec-impl", Version: 1, Report: `{"head":"h3"}`, Session: "s-impl"}}
+		s := wfOpened(l, issue)
+		pr := issue.PullRequest
+		pr.Head = "h3"
+		e := daemon.WorkflowCoreEvent(wfIssue, workflow.NewPullRequest(5_000,
+			workflow.PullRequestEvent{Task: "a", PullRequest: pr, Own: true}))
+		next, _ := daemon.StepWorkflow(l, s, e)
+		moved, _ := workflow.Step(issue, e.Workflow)
+		if len(moved.Owed) == 0 || moved.Tasks[0].At != 2 {
+			t.Fatalf("the core did not move task a on to testing at the pull request: %+v", moved.Tasks)
+		}
+		owed := moved.Owed[len(moved.Owed)-1]
+		id := daemon.ID{Kind: workflow.ObligationStep, Subject: wfSubject(wfIssue, "a", 2, workflow.Tester, 1),
+			Episode: int64(owed.Effect)}
+		entry, held := wfFind(next.Table, id)
+		if !held || entry.Created != 5_000 || entry.WorkPoint != 5_000+l.WorkDeliver {
+			t.Fatalf("the tester's obligation in the table is %+v (held %v), want it created at 5000 with the deliver limit", entry, held)
+		}
+	})
+
 	t.Run("a delivery's close ends its obligation and answers nothing", func(t *testing.T) {
 		t.Parallel()
 		issue := wfAt(2, wfLine())

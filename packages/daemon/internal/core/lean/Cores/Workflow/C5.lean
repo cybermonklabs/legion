@@ -1267,13 +1267,25 @@ def OpenOnce (stepFn : State → Event → State × List Effect) : Prop :=
 def CloseOnlyAtOutcome (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), ∀ f ∈ (stepFn s e).2, f.kind = EffectClose → CloseOK s e f
 
-/-- C5 (c) over a step function. -/
+/--
+C5 (c) over a step function. The event itself must be one at which the core withdraws: a report it
+takes, or a pull request event that moves the task. No other event may answer a `Moot`, a restart
+included.
+-/
 def MootOnlyAtWithdrawal (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (e : Event), ∀ f ∈ (stepFn s e).2, f.kind = EffectMoot → MootOK s (stepFn s e).2 f
+  ∀ (s : State) (e : Event), ∀ f ∈ (stepFn s e).2, f.kind = EffectMoot →
+    (e.kind = EventReport ∨ e.kind = EventPullRequest) ∧ MootOK s (stepFn s e).2 f
 
 /-- C5 (d) over a step function. -/
 def WorkPointClosesNothing (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventWorkPoint → stepFn s e = (s, [])
+
+/--
+C5 (d) for a restart (R7, "a restart included"): it changes nothing and emits nothing, so it closes
+and withdraws nothing.
+-/
+def RestartChangesNothing (stepFn : State → Event → State × List Effect) : Prop :=
+  ∀ (s : State) (e : Event), e.kind = EventRestart → stepFn s e = (s, [])
 
 /-- C5 (a) for a report the step refuses without spending its key: sent again, it opens nothing. -/
 def RefusedAgainOpensNothing (stepFn : State → Event → State × List Effect) : Prop :=
@@ -1315,11 +1327,24 @@ delivered event naming its effect, and `advanced` only on a taken report of that
 theorem close_only_at_outcome : CloseOnlyAtOutcome step := fun s e => (step_good s e).2.1
 
 /--
-C5 (c): a `Moot` is emitted only for a task owed before the step or earlier in it, by `task stopped`
-where the step stops that task, or by `entry superseded` where the step owes that task's place and
-role again or asks the task to rejoin.
+C5 (c): a `Moot` comes only at a report the step takes or a pull request event that moves the task,
+and then only for a task owed before the step or earlier in it, by `task stopped` where the step
+stops that task, or by `entry superseded` where the step owes that task's place and role again or
+asks the task to rejoin.
 -/
-theorem moot_only_at_withdrawal : MootOnlyAtWithdrawal step := fun s e => (step_good s e).2.2
+theorem moot_only_at_withdrawal : MootOnlyAtWithdrawal step := by
+  intro s e f hf hk
+  refine ⟨?_, (step_good s e).2.2 f hf hk⟩
+  by_cases h1 : (e.kind == EventReport) = true
+  · exact Or.inl (beq_iff_eq.mp h1)
+  by_cases h2 : (e.kind == EventDelivered) = true
+  · exfalso
+    simp only [step, h1, h2, Bool.false_eq_true, ↓reduceIte, closeOwed_eq, List.nil_append] at hf
+    exact absurd ((mem_emitted_close hf).symm.trans hk) (by decide)
+  by_cases h3 : (e.kind == EventPullRequest) = true
+  · exact Or.inr (beq_iff_eq.mp h3)
+  · exfalso
+    simp only [step, h1, h2, h3, Bool.false_eq_true, ↓reduceIte, List.not_mem_nil] at hf
 
 /-- C5 (d): a work point changes nothing and emits nothing, so no `Close` and no `Moot`. -/
 theorem work_point_closes_nothing : WorkPointClosesNothing step := by
@@ -1327,6 +1352,13 @@ theorem work_point_closes_nothing : WorkPointClosesNothing step := by
   simp only [step, hk, show (EventWorkPoint == EventReport) = false by decide,
     show (EventWorkPoint == EventDelivered) = false by decide,
     show (EventWorkPoint == EventPullRequest) = false by decide, Bool.false_eq_true, ↓reduceIte]
+
+/-- C5 (d) for a restart: it changes nothing and emits nothing, so it withdraws no owed task. -/
+theorem restart_changes_nothing : RestartChangesNothing step := by
+  intro s e hk
+  simp only [step, hk, show (EventRestart == EventReport) = false by decide,
+    show (EventRestart == EventDelivered) = false by decide,
+    show (EventRestart == EventPullRequest) = false by decide, Bool.false_eq_true, ↓reduceIte]
 
 /-! ### A report refused unspent, sent again -/
 
@@ -1586,6 +1618,16 @@ theorem moot_only_at_withdrawal_coverage :
       (fun f => f.kind == EffectMoot && f.moot.by_ == Core.EntrySuperseded) := by
   decide
 
+/--
+A restart occurs while a task is owed: the step must leave the owed task, and the acceptance's
+faulted step (`Faults/RestartMoots.lean`) withdraws it.
+-/
+theorem restart_changes_nothing_coverage :
+    (NewRestart 300).kind = EventRestart ∧
+    (owing (at_ 2) (owedAt 2 Implementer "i")).owed.any (fun o => o.effect == 9) ∧
+    (step (owing (at_ 2) (owedAt 2 Implementer "i")) (NewRestart 300)).1.owed ≠ [] := by
+  decide
+
 /-- A work point names an owed task's episode while that task is owed. -/
 theorem work_point_closes_nothing_coverage :
     (NewWorkPoint 300 ObligationStep (subjectOf "L-7" "a" 2 Implementer 1) 9).kind = EventWorkPoint ∧
@@ -1602,6 +1644,8 @@ theorem work_point_closes_nothing_coverage :
 #guard_msgs in #print axioms moot_only_at_withdrawal
 /-- info: 'Workflow.work_point_closes_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms work_point_closes_nothing
+/-- info: 'Workflow.restart_changes_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms restart_changes_nothing
 /-- info: 'Workflow.refused_again_opens_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refused_again_opens_nothing
 /-- info: 'Workflow.open_once_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -1612,6 +1656,10 @@ theorem work_point_closes_nothing_coverage :
 #guard_msgs in #print axioms moot_only_at_withdrawal_coverage
 /-- info: 'Workflow.work_point_closes_nothing_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms work_point_closes_nothing_coverage
+/--
+info: 'Workflow.restart_changes_nothing_coverage' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms restart_changes_nothing_coverage
 /-- info: 'Workflow.refused_again_opens_nothing_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refused_again_opens_nothing_coverage
 

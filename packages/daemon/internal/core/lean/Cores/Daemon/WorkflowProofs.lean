@@ -13,20 +13,23 @@ owner check after the core's step at each work point. With the core's own part o
 nothing), each table theorem holds for the obligations the workflow core opens:
 
 - `workflow_obligation_created`: the routed step never answers `refuse_open`; every Open the core
-  emits reaches the table, which raises its Highest to it; and every entry a step makes was opened
-  at that step's runner time, owed by the issue's owner, with its work point that time plus the
-  deliver limit for a step and the notice limit for a notice.
+  emits reaches the table, which raises its Highest to it; every entry a step makes was opened at
+  that step's runner time, owed by the issue's owner, with its work point that time plus the deliver
+  limit for a step and the notice limit for a notice; and an Open above its Highest, the only Open
+  of its kind and subject in the core's answer, makes its entry unless the same answer ends it.
 - `workflow_obligation_kept`: an entry a Close or Moot of the core names is gone after the step, and
   is never made again; any other entry stays with its fixed fields, unless the step is a carried
   notice of it.
 - `workflow_owner_told_at_check`: at a point event of an entry's work point the owner is told in
   the same step, after the core's step; and the owner is told at no other event.
+- `workflow_outage_item_holds`: the table's outage invariant holds across a routed step, and at a
+  point event of an entry's outage point the entry joins the open outage item in the same step.
 
 Each statement is a `def` over a routed step function, so a planted fault refutes it:
-`Faults/WorkflowStartBound.lean`, `Faults/WorkflowMootPassed.lean` and
-`Faults/WorkflowNoOwnerCheck.lean`. The statements that follow an entry through a step assume the
-table's invariant `Inv` (each identity at most once, each episode at or below its Highest), which
-holds from the empty table (`workflow_keeps_inv`).
+`Faults/WorkflowStartBound.lean`, `Faults/WorkflowDropsOpen.lean`, `Faults/WorkflowMootPassed.lean`,
+`Faults/WorkflowNoOwnerCheck.lean` and `Faults/WorkflowSkipsOutage.lean`. The statements that follow
+an entry through a step assume the table's invariant `Inv` (each identity at most once, each episode
+at or below its Highest), which holds from the empty table (`workflow_keeps_inv`).
 
 With LEGION's workflow core the order of the core's step and the owner check cannot be observed: the
 core answers a work point with nothing (`Workflow.work_point_closes_nothing`). The route still gives
@@ -57,7 +60,23 @@ def CoreEnds (s : WorkflowState) (e : WorkflowEvent) (id : ID) : Prop :=
   ∃ f ∈ coreAnswer s e, (f.kind = Workflow.EffectClose ∧ closeID f.close = id) ∨
     (f.kind = Workflow.EffectMoot ∧ mootID f.moot = id)
 
-/-- The table's `obligation_created` for the obligations of the workflow core. -/
+/-- An Open of `k` and `s`: the effects that set the table's Highest of that kind and subject. -/
+def opensOf (k s : String) (g : Workflow.Effect) : Bool :=
+  g.kind == Workflow.EffectOpen && g.open.kind == k && g.open.subject == s
+
+/-- An entry's creation time, owner and work point, as the routed step makes it for the core's event
+`e`: the event's runner time, the issue's owner, and that time plus the deliver limit for a step and
+the notice limit for a notice. -/
+def MadeBy (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (id : ID) (x : Entry) : Prop :=
+  e.part = partWorkflow ∧ x.created = e.workflow.«at» ∧ x.owner = issueOwner s e ∧
+    (id.kind = Workflow.ObligationStep ∧ x.workPoint = e.workflow.«at» + l.workDeliver ∨
+     id.kind = Workflow.ObligationNotice ∧ x.workPoint = e.workflow.«at» + l.workNotice)
+
+/-- The table's `obligation_created` for the obligations of the workflow core. The routed step never
+answers `refuse_open`; every Open the core answers raises the Highest of its kind and subject to its
+episode; every entry a step makes is `MadeBy` that step; and, from a table with `Inv`, an Open the
+core answers above the Highest of its kind and subject, and the only Open of them in the answer,
+makes its entry, unless a Close or Moot of the same answer ends it. -/
 def WorkflowCreated (R : RouteFn) : Prop :=
   ∀ l s e,
     (∀ f ∈ (R l s e).2, f.part = partTable → f.table.kind ≠ "refuse_open") ∧
@@ -65,10 +84,12 @@ def WorkflowCreated (R : RouteFn) : Prop :=
       ∃ h, highestOf f.open.kind f.open.subject (R l s e).1.table.highest = some h ∧
         f.open.episode ≤ h) ∧
     (Inv s.table → ∀ id x, find? id (R l s e).1.table.entries = some x →
-      find? id s.table.entries = none →
-      e.part = partWorkflow ∧ x.created = e.workflow.«at» ∧ x.owner = issueOwner s e ∧
-      (id.kind = Workflow.ObligationStep ∧ x.workPoint = e.workflow.«at» + l.workDeliver ∨
-       id.kind = Workflow.ObligationNotice ∧ x.workPoint = e.workflow.«at» + l.workNotice))
+      find? id s.table.entries = none → MadeBy l s e id x) ∧
+    (Inv s.table → ∀ f ∈ coreAnswer s e, f.kind = Workflow.EffectOpen →
+      above s.table.highest (openID f.open) = true →
+      (coreAnswer s e).countP (opensOf f.open.kind f.open.subject) = 1 →
+      (∃ x, find? (openID f.open) (R l s e).1.table.entries = some x ∧ MadeBy l s e (openID f.open) x) ∨
+        CoreEnds s e (openID f.open))
 
 /-- The table's `obligation_kept` for the obligations of the workflow core. -/
 def WorkflowKept (R : RouteFn) : Prop :=
@@ -91,6 +112,17 @@ def WorkflowOwnerTold (R : RouteFn) : Prop :=
       e.table.ref = f.table.ref ∧
       ∃ x, find? f.table.ref s.table.entries = some x ∧ x.workPoint ≤ e.table.at_ ∧
         x.workDue = false ∧ f.table.to = x.owner)
+
+/-- The table's `outage_item_holds` for the routed step. From a table whose entries in an outage item
+are in the item open now, the routed step keeps it so; and at a point event of an entry's outage
+point, at or after it, the entry is after the step in the open outage item, with its fixed fields. -/
+def WorkflowOutageHolds (R : RouteFn) : Prop :=
+  ∀ l s e, OutageInv s.table →
+    OutageInv (R l s e).1.table ∧
+    (∀ x, e.part = partTable → e.table.kind = "point" → e.table.point = pointOutage →
+      find? e.table.ref s.table.entries = some x → x.outagePoint ≤ e.table.at_ →
+      ∃ x', find? e.table.ref (R l s e).1.table.entries = some x' ∧ x'.fixed = x.fixed ∧
+        x'.outage ≠ 0 ∧ x'.outage = (R l s e).1.table.outage)
 
 /-! ## The workflow core's effects -/
 
@@ -121,8 +153,10 @@ theorem core_open {si : Workflow.State} {ev : Workflow.Event} {f : Workflow.Effe
 theorem core_moot {si : Workflow.State} {ev : Workflow.Event} {f : Workflow.Effect}
     (hf : f ∈ (Workflow.step si ev).2) (hk : f.kind = Workflow.EffectMoot) :
     withdrawing f.moot.by_ = true := by
-  obtain ⟨_, _, _, h⟩ := Workflow.moot_only_at_withdrawal si ev f hf hk
-  rcases h with ⟨hb, _⟩ | ⟨hb, _⟩ <;> rw [hb] <;> decide
+  obtain ⟨-, hm⟩ := Workflow.moot_only_at_withdrawal si ev f hf hk
+  unfold Workflow.MootOK at hm
+  obtain ⟨o, -, -, h⟩ := hm
+  rcases h with ⟨hb, -⟩ | ⟨hb, -⟩ <;> rw [hb] <;> decide
 
 theorem work_deliver (l : Limits) : l.work DeliverBound = (l.workDeliver, true) := by
   simp [Limits.work, DeliverBound, StartBound]
@@ -569,10 +603,135 @@ theorem open_raises (l : Limits) (t : Table) (at_ : Time) (o : Core.Open) (hv : 
   · exact absurd hv hinv
   · exact ⟨o.episode, by rw [hh]; exact highestOf_set_same _ _ _ _, Int64.le_rfl⟩
 
+/-- Only an Open of a kind and subject changes their Highest. -/
+theorem highest_step_other (l : Limits) (t : Table) (ev : TableEvent) (k s' : String)
+    (h : ev.kind = "open" → ¬ (ev.open_.kind = k ∧ ev.open_.subject = s')) :
+    highestOf k s' (stepTable l t ev).1.highest = highestOf k s' t.highest := by
+  rcases step_cases l t ev with h1 | ⟨hko, h1⟩ | ⟨id, _, _, _, h1⟩ | ⟨id, _, _, h1⟩ | ⟨_, h1⟩ | ⟨_, h1⟩ |
+      ⟨_, _, h1⟩
+  · rw [h1]
+  · rw [h1]
+    rcases stepOpen_cases l t ev.at_ ev.open_ with ⟨_, h2⟩ | ⟨_, _, h2⟩ | ⟨_, _, _, h2, _⟩
+    · rw [h2]
+    · rw [h2]; rfl
+    · rw [h2]; exact highestOf_set_other (h hko) _
+  · rw [h1, prune_highest]
+  · rw [h1]; unfold stepUnheld; split <;> rfl
+  · rw [h1, stepPoint_highest]
+  · rw [h1, (stepOwnerCheck_fst t ev.ref).1]
+  · rw [h1]; rfl
+
+theorem highest_run_other (l : Limits) (k s' : String) : ∀ (evs : List TableEvent) (t : Table),
+    (∀ ev ∈ evs, ev.kind = "open" → ¬ (ev.open_.kind = k ∧ ev.open_.subject = s')) →
+    highestOf k s' (runOf stepTable l t evs).highest = highestOf k s' t.highest
+  | [], _, _ => rfl
+  | ev :: es, t, h => by
+    change highestOf k s' (runOf stepTable l (stepTable l t ev).1 es).highest = _
+    rw [highest_run_other l k s' es _ fun ev' hev' => h ev' (List.mem_cons_of_mem _ hev'),
+      highest_step_other l t ev k s' (h ev List.mem_cons_self)]
+
+/-- A table with `Inv` holds no entry of an identity above its Highest. -/
+theorem not_held_of_above (t : Table) (hinv : Inv t) (id : ID) (ha : above t.highest id = true) :
+    find? id t.entries = none := by
+  cases hx : find? id t.entries with
+  | none => rfl
+  | some y =>
+    obtain ⟨h, hh, hle⟩ := hinv.2 y (find?_mem hx)
+    rw [find?_id hx] at hh hle
+    unfold above at ha
+    rw [hh] at ha
+    exact absurd (of_decide_eq_true ha) (Int64.not_lt.mpr hle)
+
+theorem made_by_new (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (hinv : Inv s.table) (id : ID)
+    (x : Entry) (hx : find? id (stepWorkflow l s e).1.table.entries = some x)
+    (hn : find? id s.table.entries = none) : MadeBy l s e id x := by
+  obtain ⟨evs, hF, hev⟩ := route_follows l s e
+  have ht := hF.1
+  simp only at ht
+  rw [ht] at hx
+  obtain ⟨ev, hmem, hk, hid, -, hc, hw, ho⟩ := run_made l id evs _ x hinv hx hn
+  rcases hev ev hmem with ⟨hp, g, hg, hcg⟩ | ⟨-, rfl, hs⟩ | ⟨-, hoc⟩
+  · rcases c5Event_some hcg with ⟨hgk, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩
+    · obtain ⟨hu, hown, hb⟩ := core_open (mem_coreAnswer hg).2 hgk
+      refine ⟨hp, hc, ho.trans hown, ?_⟩
+      have hwork : x.workPoint = e.workflow.«at» + (l.work g.open.workLimit).1 := by
+        rw [hw]; simp [workOf, openEvent, hu]
+      rw [← hid]
+      rcases hb with ⟨hkind, hbound⟩ | ⟨hkind, hbound⟩
+      · exact Or.inl ⟨hkind, by rw [hwork, hbound, work_deliver]⟩
+      · exact Or.inr ⟨hkind, by rw [hwork, hbound, work_notice]⟩
+    · simp [closeEvent] at hk
+    · simp [mootEvent] at hk
+  · rcases hs with h | h | h <;> rw [hk] at h <;> exact absurd h (by decide)
+  · rw [hk] at hoc; exact absurd hoc (by decide)
+
+/-- An Open the core answers above its Highest, and the only Open of its kind and subject in the
+answer, makes its entry, which stays unless a Close or Moot of the same answer ends it. -/
+theorem open_makes_entry (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (hinv : Inv s.table)
+    (f : Workflow.Effect) (hf : f ∈ coreAnswer s e) (hk : f.kind = Workflow.EffectOpen)
+    (habove : above s.table.highest (openID f.open) = true)
+    (hone : (coreAnswer s e).countP (opensOf f.open.kind f.open.subject) = 1) :
+    (∃ x, find? (openID f.open) (stepWorkflow l s e).1.table.entries = some x ∧
+      MadeBy l s e (openID f.open) x) ∨ CoreEnds s e (openID f.open) := by
+  obtain ⟨hp, hstep⟩ := mem_coreAnswer hf
+  have hF := route_workflow l s e hp
+  obtain ⟨pre, post, hsplit⟩ := List.append_of_mem hf
+  have hself : opensOf f.open.kind f.open.subject f = true := by simp [opensOf, hk]
+  have hcount := hone
+  rw [hsplit, List.countP_append, List.countP_cons_of_pos hself] at hcount
+  have hpre : pre.countP (opensOf f.open.kind f.open.subject) = 0 := by omega
+  rw [List.countP_eq_zero] at hpre
+  have hc : c5Event e.workflow.«at» f = some (openEvent e.workflow.«at» f.open) := by simp [c5Event, hk]
+  have ht := hF.1
+  simp only at ht
+  rw [hsplit, List.filterMap_append, List.filterMap_cons_some hc, runOf_append] at ht
+  have hinv1 := inv_run l (pre.filterMap (c5Event e.workflow.«at»)) _ hinv
+  have hhigh : highestOf f.open.kind f.open.subject
+      (runOf stepTable l s.table (pre.filterMap (c5Event e.workflow.«at»))).highest =
+      highestOf f.open.kind f.open.subject s.table.highest := by
+    refine highest_run_other l _ _ _ _ fun ev hev hko hks => ?_
+    obtain ⟨g, hg, hcg⟩ := List.mem_filterMap.mp hev
+    rcases c5Event_some hcg with ⟨hgk, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩
+    · apply hpre g hg
+      simp only [openEvent] at hks
+      simp [opensOf, hgk, hks.1, hks.2]
+    · simp [closeEvent] at hko
+    · simp [mootEvent] at hko
+  have habove1 : above (runOf stepTable l s.table (pre.filterMap (c5Event e.workflow.«at»))).highest
+      (openID f.open) = true := by
+    unfold above at habove ⊢
+    simp only [openID] at habove ⊢
+    rw [hhigh]
+    exact habove
+  obtain ⟨x, hent, hxid, -⟩ := obligation_created.1 l _ (openEvent e.workflow.«at» f.open) rfl habove1
+    (core_open_valid l hstep hk)
+  have hx2 := find?_append_none x hxid (not_held_of_above _ hinv1 _ habove1)
+  rw [← hent] at hx2
+  have hinv2 := inv_step l _ (openEvent e.workflow.«at» f.open) hinv1
+  have hnone := not_held_of_above _ hinv _ habove
+  rcases run_persist l (openID f.open) (post.filterMap (c5Event e.workflow.«at»)) _ x hinv2 hx2 with
+    ⟨x', hx', -⟩ | ⟨-, ev, hev, y, hyid, hperm⟩
+  · have hx'' : find? (openID f.open) (stepWorkflow l s e).1.table.entries = some x' := by
+      rw [ht]; exact hx'
+    exact Or.inl ⟨x', hx'', made_by_new l s e hinv _ x' hx'' hnone⟩
+  · obtain ⟨g, hg, hcg⟩ := List.mem_filterMap.mp hev
+    have hgans : g ∈ coreAnswer s e := by rw [hsplit]; simp [hg]
+    rcases c5Event_some hcg with ⟨-, rfl⟩ | ⟨hgk, rfl⟩ | ⟨hgk, rfl⟩
+    · rcases hperm with ⟨hko, -⟩ | ⟨hko, -⟩ | ⟨hko, -⟩ <;> simp [openEvent] at hko
+    · rcases hperm with ⟨-, hid⟩ | ⟨hko, -⟩ | ⟨hko, -⟩
+      · exact Or.inr ⟨g, hgans, Or.inl ⟨hgk, by simpa [closeEvent, hyid] using hid⟩⟩
+      · simp [closeEvent] at hko
+      · simp [closeEvent] at hko
+    · rcases hperm with ⟨hko, -⟩ | ⟨-, hid, -⟩ | ⟨hko, -⟩
+      · simp [mootEvent] at hko
+      · exact Or.inr ⟨g, hgans, Or.inr ⟨hgk, by simpa [mootEvent, hyid] using hid⟩⟩
+      · simp [mootEvent] at hko
+
 theorem workflow_obligation_created : WorkflowCreated stepWorkflow := by
   intro l s e
   obtain ⟨evs, hF, hev⟩ := route_follows l s e
-  refine ⟨?_, ?_, ?_⟩
+  refine ⟨?_, ?_, made_by_new l s e, fun hinv f hf hk habove hone =>
+    open_makes_entry l s e hinv f hf hk habove hone⟩
   · intro f hf hpt hk
     rcases hF.2 f hf with h | h | ⟨-, t, ev, hmem, ha⟩
     · simp at h
@@ -598,25 +757,6 @@ theorem workflow_obligation_created : WorkflowCreated stepWorkflow := by
       (core_open_valid l hstep hk)
     obtain ⟨h', hh', hle'⟩ := run_highestKept l post _ _ _ h hh
     exact ⟨h', hh', Int64.le_trans hle hle'⟩
-  · intro hinv id x hx hn
-    have ht := hF.1
-    simp only at ht
-    rw [ht] at hx
-    obtain ⟨ev, hmem, hk, hid, -, hc, hw, ho⟩ := run_made l id evs _ x hinv hx hn
-    rcases hev ev hmem with ⟨hp, g, hg, hcg⟩ | ⟨-, rfl, hs⟩ | ⟨-, hoc⟩
-    · rcases c5Event_some hcg with ⟨hgk, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩
-      · obtain ⟨hu, hown, hb⟩ := core_open (mem_coreAnswer hg).2 hgk
-        refine ⟨hp, hc, ho.trans hown, ?_⟩
-        have hwork : x.workPoint = e.workflow.«at» + (l.work g.open.workLimit).1 := by
-          rw [hw]; simp [workOf, openEvent, hu]
-        rw [← hid]
-        rcases hb with ⟨hkind, hbound⟩ | ⟨hkind, hbound⟩
-        · exact Or.inl ⟨hkind, by rw [hwork, hbound, work_deliver]⟩
-        · exact Or.inr ⟨hkind, by rw [hwork, hbound, work_notice]⟩
-      · simp [closeEvent] at hk
-      · simp [mootEvent] at hk
-    · rcases hs with h | h | h <;> rw [hk] at h <;> exact absurd h (by decide)
-    · rw [hk] at hoc; exact absurd hoc (by decide)
 
 theorem workflow_obligation_kept : WorkflowKept stepWorkflow := by
   intro l s e hinv id x hx
@@ -746,6 +886,26 @@ theorem workflow_owner_told_at_check : WorkflowOwnerTold stepWorkflow := by
     · rw [route_other l s e hw ht] at hf
       simp at hf
 
+theorem workflow_outage_item_holds : WorkflowOutageHolds stepWorkflow := by
+  intro l s e hinv
+  refine ⟨?_, ?_⟩
+  · obtain ⟨evs, hF, -⟩ := route_follows l s e
+    have ht := hF.1
+    simp only at ht
+    rw [ht]
+    exact outage_inv_run l evs _ hinv
+  · intro x hp hk hpo hx hat
+    rw [route_table l s e hp]
+    rcases table_cases l ⟨s, []⟩ e.table with ⟨hn, _⟩ | ⟨-, -, h⟩ | ⟨x', -, hpw, -⟩
+    · exact absurd (Or.inl hk) hn
+    · rw [h]
+      obtain ⟨x1, hx1, hne, heq⟩ := joins_at_outage_point l s.table e.table x hinv hk hpo hx hat
+      obtain ⟨x2, hx2, hfix, -⟩ := outage_point_lands l s.table e.table x hk hpo hx hat
+      rw [hx1] at hx2
+      obtain rfl := Option.some.inj hx2
+      exact ⟨x1, hx1, hfix, hne, heq⟩
+    · rw [hpo] at hpw; simp [pointOutage, pointWork] at hpw
+
 /-! ## Coverage: each statement's cases occur in a routed step -/
 
 namespace WorkflowWitness
@@ -824,17 +984,26 @@ def stopped : WorkflowEvent := workflowCoreEvent "L-7" (NewReport 200 auditorFai
 def failed : WorkflowEvent := workflowCoreEvent "L-7" (NewReport 200 (reportOf Tester "t" VerdictFail "{}"))
 def delivered : WorkflowEvent := workflowCoreEvent "L-7" (NewDelivered 300 9)
 def workDue : WorkflowEvent := workflowTableEvent (pointEvent 120100 owedID pointWork)
+/-- The outage point event of the implementer's obligation, at its outage point. -/
+def outageDue : WorkflowEvent := workflowTableEvent (pointEvent 3880100 owedID pointOutage)
 
 end WorkflowWitness
 
 open WorkflowWitness in
 /-- A planner's pass makes the implementer's step obligation, and a stop makes its notice
-obligation, each created at the report's time with the work point of its bound. -/
+obligation, each created at the report's time with the work point of its bound; each is the only
+Open of its kind and subject in its answer, above the empty table's Highest. -/
 theorem workflow_obligation_created_coverage :
     (stepWorkflow defaultLimits opening passed).1.table.entries.map
         (fun x => (x.id.kind, x.created, x.workPoint, x.owner)) = [("step", 200, 120200, "L-1/architect")] ∧
     (stepWorkflow defaultLimits stopping stopped).1.table.entries.map
-        (fun x => (x.id.kind, x.created, x.workPoint, x.owner)) = [("notice", 200, 900200, "L-1/architect")] := by
+        (fun x => (x.id.kind, x.created, x.workPoint, x.owner)) = [("notice", 200, 900200, "L-1/architect")] ∧
+    ((coreAnswer opening passed).filter (·.kind == Workflow.EffectOpen)).map
+        (fun f => (above opening.table.highest (openID f.open),
+          (coreAnswer opening passed).countP (opensOf f.open.kind f.open.subject))) = [(true, 1)] ∧
+    ((coreAnswer stopping stopped).filter (·.kind == Workflow.EffectOpen)).map
+        (fun f => (above stopping.table.highest (openID f.open),
+          (coreAnswer stopping stopped).countP (opensOf f.open.kind f.open.subject))) = [(true, 1)] := by
   decide
 
 open WorkflowWitness Workflow in
@@ -856,6 +1025,16 @@ theorem workflow_owner_told_at_check_coverage :
       [(partTable, "owner_notice", owedID, "L-1/architect")] := by
   decide
 
+open WorkflowWitness in
+/-- The implementer's obligation, in no outage item, reaches its outage point; at the outage point
+event it joins the open item. -/
+theorem workflow_outage_item_holds_coverage :
+    (find? owedID delivering.table.entries).map (fun x => (x.outagePoint, x.outage)) = some (3880100, 0) ∧
+    (find? owedID (stepWorkflow defaultLimits delivering outageDue).1.table.entries).map
+      (fun x => decide (x.outage ≠ 0) && x.outage == (stepWorkflow defaultLimits delivering outageDue).1.table.outage) =
+      some true := by
+  decide
+
 /-! ## The axioms check: `lake build` fails when a theorem rests on any other axiom -/
 
 /-- info: 'Daemon.workflow_obligation_created' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -874,5 +1053,11 @@ theorem workflow_owner_told_at_check_coverage :
 info: 'Daemon.workflow_owner_told_at_check_coverage' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms workflow_owner_told_at_check_coverage
+/-- info: 'Daemon.workflow_outage_item_holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms workflow_outage_item_holds
+/--
+info: 'Daemon.workflow_outage_item_holds_coverage' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms workflow_outage_item_holds_coverage
 
 end Daemon
