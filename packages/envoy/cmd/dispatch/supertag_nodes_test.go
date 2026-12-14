@@ -250,7 +250,8 @@ const (
 
 // TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema compares the block
 // schema after migrating the release before with blocks.json. Without this migration, the later
-// migrations 20261210181500_graph_supertags_plan_task_size_skills_docs and
+// migrations 20261210181500_graph_supertags_plan_task_size_skills_docs,
+// 20261211210457_graph_supertags_plan_task_issue and
 // 20261211221433_graph_supertags_check_branches still write ask's full attributes before Migrate
 // finishes; requireTypeNodeValuesAreTheirTuples catches the missing waits_on_person tuple rather
 // than schemaDrift.
