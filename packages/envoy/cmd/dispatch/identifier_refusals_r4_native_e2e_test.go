@@ -2324,7 +2324,12 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 			select {
 			case <-fired:
 				lastFired = true
-				if lastAns.status == http.StatusServiceUnavailable {
+				_, lastErr := r4NativeJSONErrorField(t, lastAns.body)
+				// BoundedOn returns a bare deadline when the cut overtakes an already-started
+				// call. Only the reconnect-wait outcome satisfies this case's staging.
+				if lastAns.status == http.StatusServiceUnavailable &&
+					strings.Contains(lastErr, "read role holder session: read session ") &&
+					strings.Contains(lastErr, "from the bucket: bus: NATS is reconnecting:") {
 					return lastAns, r4Observation{
 						Role:    role,
 						Answers: map[string]identifierObservedAnswer{"send_503": lastObs},
@@ -2468,8 +2473,11 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 				if firedCh != nil {
 					select {
 					case <-firedCh:
-						// Require the RefreshFromLeader error for holderID, not an earlier read of cleanSid.
-						if strings.Contains(*mPtr, "from the bucket") && !strings.Contains(*mPtr, cleanSid) {
+						// A bare deadline means the cut overtook a started read; retry that
+						// race rather than compare it with the required reconnect-wait outcome.
+						if strings.Contains(*mPtr, "read role holder session: read session ") &&
+							!strings.Contains(*mPtr, cleanSid) &&
+							strings.Contains(*mPtr, "from the bucket: bus: NATS is reconnecting:") {
 							var recPtr *string
 							r4NativeWaitUntil(t, 10*time.Second, role+" D06 receipt payload.error", func() bool {
 								return eph.Stack.Pool.QueryRow(context.Background(),
