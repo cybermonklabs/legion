@@ -903,12 +903,12 @@ function surfaces(seeded: Seeded): Surface[] {
         await expect(bold(page, "sighting")).toBeVisible();
         await expect(contentsLine(page, "The sighting question is")).toBeVisible();
         await expect(foldedLine(page, plain("A **thread** alice opened."))).toBeVisible();
-        // The row and its Contents line cite the ask by what the batched read of the page's
-        // references answers (`<KEY> · question by <author>`, `post-citation.ts`), so both walks
-        // read their words once each draws that citation rather than the ask's address.
+        // Until the batched read of the page's references answers, the row draws the ask's
+        // address; then it cites the ask (`<KEY> · question by <author>`, `post-citation.ts`), so
+        // both walks read its words once it does. The Contents line is cut before the reference
+        // either way (`ContentsList`).
         const citedAsk = `${key} · question by ${plannerSession.title}`;
         await expect.poll(() => wordsAround(bold(page, "sighting"))).toContain(citedAsk);
-        await expect(contentsLine(page, "The sighting question is")).toContainText(citedAsk);
       },
       words: async (page) => [
         await wordsAround(bold(page, "sighting")),
