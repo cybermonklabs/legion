@@ -7750,15 +7750,16 @@ func (r *outbox) createBranch(ctx context.Context, issue record.Issue) error {
 // GraphQL updateRefs, made only while the branch still points at the merged head, so a push that
 // lands after the row's read stays on the branch. A base GitHub no longer has, or one the start
 // merge does not name, is the recorded default branch. A tip that is neither the merged head nor
-// holds the base is left where it stands: its commits are someone's work. The
-// owning architect is told so (`next-change-workspace`), and has the base merged forward before the
-// change's work goes on, which the start of the working copy at the branch also says to the role
-// whose task's send runs it, where the branch is behind the base (supervise's startedNote). Only a
-// write GitHub took (Moved, Made) clears the issue's refusals (branchWritten): a branch left or
-// already at the base was written by nobody, so a refusal of its write still stands. Each outcome
-// writes in one transaction at most: the clear, or the notice. An outcome Reset gains later is the
-// row's error, naming it, until this switch names it too: read as one of these, it would clear a
-// refusal or tell the architect of a branch left for something neither is.
+// holds the base is left where it stands: its commits are someone's work. The owning architect is
+// told so (`next-change-workspace`) once for the issue generation (branchLeftSource), and has the
+// base merged forward before the change's work goes on, which the start of the working copy at the
+// branch also says to the role whose task's send runs it, where the branch is behind the base
+// (supervise's startedNote). Only a write GitHub took (Moved, Made) clears the issue's refusals
+// (branchWritten): a branch left or already at the base was written by nobody, so a refusal of its
+// write still stands. Each outcome writes in one transaction at most: the clear, or the notice. An
+// outcome Reset gains later is the row's error, naming it, until this switch names it too: read as
+// one of these, it would clear a refusal or tell the architect of a branch left for something
+// neither is.
 func (r *outbox) startBranchAtBase(ctx context.Context, row record.OutboxRow, issue record.Issue, from record.BranchFrom) error {
 	base := from.Base
 	if base == "" {
@@ -7783,18 +7784,27 @@ func (r *outbox) startBranchAtBase(ctx context.Context, row record.OutboxRow, is
 	case ghbranch.Stands:
 		return nil
 	case ghbranch.Left:
-		// The branch is someone's work, and the owning architect is told.
 		notice, err := record.NewOutboxRow(issue.Key, branchLeftNotice(issue.Key, from, result), r.now().UTC())
 		if err != nil {
 			return err
 		}
 		return store.TransactWith(ctx, r.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+			fresh, err := r.records.MarkProcessed(ctx, tx, branchLeftSource, fmt.Sprintf("%s:%d", issue.Key, issue.Generation))
+			if err != nil || !fresh {
+				return err
+			}
 			return r.records.Enqueue(ctx, tx, notice)
 		})
 	}
 	return fmt.Errorf("move the branch of %s to %s for its next change: the move answered the outcome %q, which the row does not handle",
 		issue.Key, result.Base, result.Outcome)
 }
+
+// branchLeftSource is the processed-events source of an issue generation whose next change's
+// branch a branch row left where it stands and told the owning architect of (startBranchAtBase),
+// keyed by the issue and that generation: the admission's branch row and the gate opening's both
+// find the branch left, and the architect is told once.
+const branchLeftSource = "branch-left"
 
 // startMergedHead is the final head of the merge a next change's branch starts from, for that
 // change's start (supervise), from the first of three places that names one: the head the start

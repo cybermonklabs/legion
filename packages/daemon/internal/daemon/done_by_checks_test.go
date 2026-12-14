@@ -1645,9 +1645,10 @@ func closesOnTheNewAssessment(r *doneByChecksRig, issue string, first record.Pro
 }
 
 // A person's todo on a merged issue whose branch holds a commit after its merged head starts the
-// next change with the branch left where it stands. The owning architect is told so and that the
-// base is to be merged into it, and the planner's first task, whose working copy starts at the
-// branch behind main, opens by telling it to merge main first.
+// next change with the branch left where it stands. The owning architect is told once that the
+// branch was left and that the base is to be merged into it, though the admission and the gate's
+// opening each queue a branch row that finds the branch left. The planner's first task, whose
+// working copy starts at the branch behind main, opens by telling it to merge main first.
 func TestANextChangesBranchWithLaterCommitsTellsTheOwnerAndTheWorkerToMergeItsBase(t *testing.T) {
 	t.Parallel()
 	r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester,
@@ -1662,6 +1663,8 @@ func TestANextChangesBranchWithLaterCommitsTellsTheOwnerAndTheWorkerToMergeItsBa
 	key := r.key
 	branch := claim.IssueBranch(key)
 	closedByAPersonAfterItsMerge(r, key)
+	pool := r.st.Pool()
+	recordOutboxWrites(t, pool)
 	writes := len(r.standIn.refWritesOf(branch))
 	later := r.standIn.commitOnBranch(branch, doneByChecksBranchLaterCommit)
 	r.rt.ScriptStartAtBranch(runtime.StartedAt{From: later, At: later, BehindBase: true})
@@ -1675,21 +1678,24 @@ func TestANextChangesBranchWithLaterCommitsTellsTheOwnerAndTheWorkerToMergeItsBa
 		t.Fatalf("GitHub took the writes %+v of %s after the person's todo, want none: its tip %s is work the merge does not hold", moves[writes:], branch, later)
 	}
 
-	// Each issue_branch row of the change, the admission's and the gate opening's, finds the branch
-	// left and queues its own notice, so the owner may be told more than once.
-	var notices []listenerPublish
-	testwait.Eventually(t, "the owning architect's next-change-workspace notice of "+key, func() bool {
-		notices = r.architectNotices(key, "next-change-workspace")
-		return len(notices) > 0
+	// The planner's start waited for every older issue_branch row of the issue (record's
+	// outboxInOrder), so by its task each branch row has run and queued whatever notice it queues.
+	if written, standing := outboxWrites(t, pool, key, record.OutboxKindIssueBranch), outboxRowsOfKind(t, pool, key, record.OutboxKindIssueBranch); written < 2 || standing != 0 {
+		t.Fatalf("%s's next change wrote %d issue_branch rows, %d of them standing, at the planner's first task; want the admission's and the gate opening's, each run", key, written, standing)
+	}
+	testwait.Eventually(t, "the delivery of every next-change-workspace notice of "+key, func() bool {
+		return len(noticesOfKind(t, pool, key, "next-change-workspace")) == 0
 	})
-	for _, notice := range notices {
-		for _, want := range []string{
-			"Legion left branch " + branch + " where it stands, at " + later + ".",
-			"is told to merge main into " + branch + ".",
-		} {
-			if !strings.Contains(notice.Payload, want) {
-				t.Fatalf("the owning architect of %s was told %q, want it to say %q", key, notice.Payload, want)
-			}
+	notices := r.architectNotices(key, "next-change-workspace")
+	if len(notices) != 1 {
+		t.Fatalf("the owning architect of %s was told %d next-change-workspace notices of its one next change, want one: %+v", key, len(notices), notices)
+	}
+	for _, want := range []string{
+		"Legion left branch " + branch + " where it stands, at " + later + ".",
+		"is told to merge main into " + branch + ".",
+	} {
+		if !strings.Contains(notices[0].Payload, want) {
+			t.Fatalf("the owning architect of %s was told %q, want it to say %q", key, notices[0].Payload, want)
 		}
 	}
 

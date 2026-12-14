@@ -2609,15 +2609,15 @@ type BranchFrom struct {
 // next change (Issue.NextChange is the generation) and such a merge stands, and nil for any other
 // generation. It never reads the merge snapshot (Issue.Merge), which can be a linked merge of
 // another repository. The engine builds the row of every first phase here (workflow's
-// gateOpened), so the first phase of a next change queues a
-// row with From. Admit builds its two rows directly, with no From. The root a promotion opens a
-// tree for (admit's promoteHolds) stands on no next change: a queued root never ran, or a
-// re-admission took it back, a hand-over's among them, which clears Issue.NextChange (admit's
-// readmit), and a root on a next change kept its opened design gate, which says it ran
-// (QueuedRoot). A member past admitted that a re-admitted tree's first run brings back (admit's
-// startMidPhaseMembers) keeps its own generation, so it can stand on a next change: that change's
-// first phase queued its row with From already, and the later row, with none, moves no branch
-// GitHub has (the daemon's issueBranch).
+// gateOpened), and admission builds its two rows here too: the row of the root a promotion opens a
+// tree for (admit's promoteHolds, LineQueuedRoot) and the row of each member past admitted that a
+// re-admitted tree's first run brings back (admit's startMidPhaseMembers). Either can stand on a
+// next change: a root on the next change a request started waits in the line as a queued root
+// until that promotion (QueuedRoot, ran), and a member keeps its own generation. Such a change
+// queues two rows with the same From, the promotion's before its first phase's for a root, the
+// first phase's before the return's for a member, and the later row finds the branch where the
+// earlier one left it (the daemon's startBranchAtBase): at the base, which it leaves as it stands,
+// or left as someone's work, which the earlier row already told the owning architect of.
 func IssueBranchOf(issue Issue) IssueBranch {
 	row := IssueBranch{Generation: issue.Generation}
 	if issue.NextChange != 0 && issue.NextChange == issue.Generation && issue.NextChangeStart.Merged() {

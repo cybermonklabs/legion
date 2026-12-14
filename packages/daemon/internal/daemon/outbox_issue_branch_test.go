@@ -465,7 +465,9 @@ func TestARowOfARunWhoseOwnMergeIsRecordedMakesNoBranch(t *testing.T) {
 }
 
 // A second branch row of the same next change finds the branch already at the base's head, or at
-// a commit that holds it, and leaves it as it stands: nothing is written and nobody is told.
+// a commit that holds it, and leaves it as it stands: nothing is written and nobody is told. A
+// second row after the first left the branch as someone's work writes nothing either, and the
+// owning architect, whom the first row told, is not told again.
 func TestASecondRowOfTheGenerationChangesNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -499,6 +501,20 @@ func TestASecondRowOfTheGenerationChangesNothing(t *testing.T) {
 		}
 		if told := r.told(); len(told) != 0 {
 			t.Fatalf("told %v, want nobody", told)
+		}
+	})
+
+	t.Run("a row after the first left it", func(t *testing.T) {
+		t.Parallel()
+		r := newNextBranchRig(t, map[string]string{"main": nextBaseHead, nextBranch: nextLater},
+			map[string]string{nextBaseHead + "..." + nextLater: "diverged"})
+		r.run(mergedFrom("main"))
+		r.run(mergedFrom("main"))
+		if creates, moves, tip := r.github.writes(); len(creates) != 0 || len(moves) != 0 || tip != nextLater {
+			t.Fatalf("creates %v and moves %v, the branch at %s; want it left at %s", creates, moves, tip, nextLater)
+		}
+		if told := r.told(); len(told) != 1 || told[0][0] != "next-change-workspace" || !strings.Contains(told[0][1], nextLater) {
+			t.Fatalf("told %v, want the first row's one next-change-workspace notice naming %s", told, nextLater)
 		}
 	})
 }
