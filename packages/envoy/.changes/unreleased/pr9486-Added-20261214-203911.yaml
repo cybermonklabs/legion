@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  Dispatch stores the exact native input of each document version it writes, in the version's own
+  transaction, with the version's Markdown hash and a content digest. A decision Keep records the
+  input it consumed, and a carried approval records how it carried and which version it compared.
+  The stored history and upload origin that a version without a stored input needs are copied
+  before any build rewrites or deletes them.
+  A background walker records, in bounded batches, the inputs that Keeps written by earlier builds
+  still owe, and removes the capture rows of documents that a build without capture deleted.
+  `envoy-dispatch census --versions` and a daily log line report source, classification and Keep
+  coverage by document id, with no document text.
+  Each version write logs one line, `dispatch: a version write captured its source`, with the
+  artifact id, the version number and the microseconds the source took to prepare (`prepare_us`)
+  and to insert (`insert_us`).
+  An upload whose bytes are this build's own rendering of a document that names each block id once
+  keeps the document as it stands, writes the version it asks for and carries a qualifying approval
+  to that version.
+time: 2026-12-14T20:39:11Z
+custom:
+  Issue: pr9486
