@@ -93,7 +93,11 @@ export type RoleCatchupOutcome =
  *
  * The ordered-read backend supplies stored history to role-read-stand-in.ts, which writes the
  * declared catch-up frames and answer on NATS. It answers only the lease holder and keeps deleted
- * copies and retention descriptors in stored order. A restore forgets that old history.
+ * copies and retention descriptors in stored order: above the requested position it names the whole
+ * history, and at or below it each decided gap and descriptor whose evidence the stand-in still
+ * owes, since INFRA-8631's role catch-up answer keeps gap evidence at or below the requested
+ * position. Evidence is owed until the stand-in sends it once, in a gap frame or a read. A restore
+ * forgets that old history.
  *
  * It leaves out the rest of the role service: sends, the lease bucket and its compare-and-set,
  * holder changes of its own, sweeps and the deadlines that decide a gap.
@@ -206,8 +210,9 @@ export interface RoleStandIn {
   readonly position: bigint;
   /** How many receipts moved the committed position, each a write of the lease. */
   readonly leaseWrites: number;
-  /** The mailbox's history above `after` in stored order, for session `sid`: `lost` unless `sid`
-   *  holds the lease. role-read-stand-in.ts writes it on the declared role catch-up wire. */
+  /** The mailbox's history in stored order for session `sid`: every item above `after`, and at or
+   *  below it each decided gap and descriptor still owed; `lost` unless `sid` holds the lease.
+   *  role-read-stand-in.ts writes it on the declared role catch-up wire. */
   orderedRead(sid: string, after: bigint): Promise<RoleCatchupOutcome>;
   /** Sets the committed position, which a later commit and a duplicate's success name. */
   setPosition(position: bigint): void;
@@ -219,10 +224,10 @@ export interface RoleStandIn {
    *  `covered` (a `lost` marker covers itself), or a retention descriptor (`from`, `through`]. */
   storeGapMarker(marker: RoleGapMarker): Promise<StoredRoleItem>;
   /** Deletes the stored item at `sequence` as a decided gap of `kind`, which role catch-up names
-   *  in its place. */
+   *  in its place, and owes its evidence. */
   expire(sequence: bigint, kind: RoleGapKind): Promise<void>;
   /** Installs the retention descriptor (`from`, `through`] and deletes every item stored in it,
-   *  which role catch-up then names as one range gap. */
+   *  which role catch-up then names as one range gap, and owes its evidence. */
   compact(from: bigint, through: bigint): Promise<void>;
   /** ENVOY_MAILBOXES was replaced: every item, removal and descriptor of the old stream is
    *  forgotten. */
@@ -231,7 +236,8 @@ export interface RoleStandIn {
    *  subject, under the lease's holder and pair and the stream's identity now. */
   sendFrame(sequence: bigint): Promise<void>;
   /** Publishes a live role frame of a gap stored nowhere, as the item at `sequence` after
-   *  `predecessor`: a gap the service decided without a marker. */
+   *  `predecessor`: a gap the service decided without a marker, whose evidence is then owed no
+   *  longer. */
   sendGapFrame(gap: {
     readonly sequence: bigint;
     readonly predecessor: bigint;
@@ -275,6 +281,8 @@ interface MailboxItem {
     readonly originProject: string;
   };
   removed?: RoleGapKind | "compacted";
+  /** The stand-in sent the evidence of the gap it decided here, in a gap frame or a read. */
+  gapSent?: boolean;
 }
 
 /** Starts the stand-in on `options.connection`, subscribed once the returned promise resolves. */
@@ -290,7 +298,7 @@ export async function roleStandIn(options: RoleStandInOptions): Promise<RoleStan
   const catchupReads: RoleCatchupReadRecord[] = [];
   const actions: ReceiptAction[] = [];
   let items: MailboxItem[] = [];
-  let descriptors: { readonly from: bigint; readonly through: bigint }[] = [];
+  let descriptors: { readonly from: bigint; readonly through: bigint; sent: boolean }[] = [];
   let lease = options.lease;
   let position = options.position ?? 0n;
   let leaseWrites = 0;
@@ -471,28 +479,50 @@ export async function roleStandIn(options: RoleStandInOptions): Promise<RoleStan
     message.respond(encodeRoleLeaseRead(read));
   }
 
+  /** The evidence of the gap frame `marker` at `sequence` was sent: the gap or descriptor it
+   *  names is owed no longer. */
+  function evidenceSent(sequence: bigint, marker: RoleGapMarker): void {
+    if ("from" in marker) {
+      for (const descriptor of descriptors) {
+        if (descriptor.from === marker.from && descriptor.through === marker.through) {
+          descriptor.sent = true;
+        }
+      }
+      return;
+    }
+    const covered = items.find((item) => item.sequence === (marker.covered ?? sequence));
+    if (covered !== undefined) covered.gapSent = true;
+  }
+
   async function catchup(sid: string, after: bigint): Promise<RoleCatchupOutcome> {
     catchupReads.push({ sid, after, receivedAt: now() });
     if (lease.kind !== "held" || lease.sid !== sid) return { type: "lost" };
     const { identity } = await mailboxesState(jsm);
     const answer: RoleCatchupItem[] = [];
     const owed = descriptors
-      .filter((descriptor) => descriptor.through > after)
+      .filter((descriptor) => descriptor.through > after || !descriptor.sent)
       .sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0));
-    const above = items
-      .filter((item) => item.sequence > after)
+    const read = items
+      .filter(
+        (item) =>
+          item.sequence > after ||
+          (item.removed !== undefined && item.removed !== "compacted" && item.gapSent !== true)
+      )
       .sort((a, b) => (a.sequence < b.sequence ? -1 : 1));
-    for (const item of above) {
+    const named = (descriptor: (typeof descriptors)[number]): RoleCatchupItem => {
+      descriptor.sent = true;
+      const { from, through } = descriptor;
+      return { type: "gap", gap: { form: "range", kind: "retention", from, through } };
+    };
+    for (const item of read) {
       // A descriptor is named before any item above its `from`.
       for (let next = owed[0]; next !== undefined && next.from < item.sequence; next = owed[0]) {
         owed.shift();
-        answer.push({
-          type: "gap",
-          gap: { form: "range", kind: "retention", from: next.from, through: next.through },
-        });
+        answer.push(named(next));
       }
       if (item.removed === "compacted") continue;
       if (item.removed !== undefined) {
+        item.gapSent = true;
         answer.push({
           type: "gap",
           gap: { form: "scalar", kind: item.removed, coveredSeq: item.sequence },
@@ -502,17 +532,7 @@ export async function roleStandIn(options: RoleStandInOptions): Promise<RoleStan
       const { stored, payload } = await storedItem(item.sequence);
       answer.push({ type: "frame", headers: roleFrameHeaders(stored, identity), payload });
     }
-    for (const descriptor of owed) {
-      answer.push({
-        type: "gap",
-        gap: {
-          form: "range",
-          kind: "retention",
-          from: descriptor.from,
-          through: descriptor.through,
-        },
-      });
-    }
+    for (const descriptor of owed) answer.push(named(descriptor));
     return { type: "answer", mailboxStreamId: identity, items: answer };
   }
 
@@ -603,7 +623,7 @@ export async function roleStandIn(options: RoleStandInOptions): Promise<RoleStan
         await jsm.streams.deleteMessage(ENVOY_MAILBOXES_STREAM, Number(item.sequence));
         item.removed = "compacted";
       }
-      descriptors.push({ from, through });
+      descriptors.push({ from, through, sent: false });
     },
     streamReplaced() {
       items = [];
@@ -619,6 +639,7 @@ export async function roleStandIn(options: RoleStandInOptions): Promise<RoleStan
         { subject: mailbox, sequence, storedAtNs, headers: roleGapHeaders(predecessor, marker) },
         new Uint8Array()
       );
+      evidenceSent(sequence, marker);
     },
     retryNext: (retryAfterMs, times = 1) => queue({ kind: "retry", retryAfterMs }, times),
     refuseNext: (reason, times = 1) => queue({ kind: "refuse", reason }, times),

@@ -33,7 +33,7 @@ import { wireText } from "./wire-text";
  * of the claimant's scope, the handled position and the expiry floor; each project is one role
  * mailbox. The adapter keeps three positions for each mailbox:
  * - committed: the role service's handled position, from the claim, raised only by a later claim at
- *   the same pair and by a successful receipt's position;
+ *   the same pair and by a successful receipt's position, and void under a new stream identity;
  * - head: how far the mailbox's stored order is passed, at or above committed, moved by each copy
  *   handed to the host and each gap reported, and through a retention descriptor's interval;
  * - floor: the claim's expiry floor. A data copy above head and at or below the floor has expired,
@@ -52,14 +52,18 @@ import { wireText } from "./wire-text";
  *
  * An ordered read is the contracts' role catch-up request, under a fresh request id each attempt.
  * Its frames are catch-up frames of that request on the context's live subject, taken only in the
- * chain their `Nats-Last-Sequence` keeps from the request's position, and decided as they arrive.
- * Its answer completes the read only when it names the chain's last frame; its gaps then go among
- * the read's frames in stored order. A broken chain, an answer missing its last frame and no answer
- * each end the read, and the mailbox is read again; a read from where the last one started waits the
- * retry interval first (`delayed`). Waiting frames are held within the live buffer's bound; a full
- * buffer discards them, each counted, and reads each mailbox that held one again. While the context
- * holds no stream identity no read is asked, and each read under way ends. A replaced stream
- * discards the old identity's frames and starts each traversal again at its committed position.
+ * chain their `Nats-Last-Sequence` keeps from the request's position, and held until the read
+ * ends, since its answer's gaps, at or below the requested position too, can come before any of
+ * them. Its answer completes the read only when it names the chain's last frame; its gaps then go
+ * among the read's frames in stored order. A broken chain, an answer missing its last frame and no
+ * answer each end the read, and the mailbox is read again; a read from where the last one started
+ * waits the retry interval first (`delayed`). Waiting frames are held within the live buffer's
+ * bound; a full buffer discards them, each counted, and reads each mailbox that held one again.
+ * While the context holds no stream identity no read is asked, and each read under way ends. A
+ * replaced stream discards the old identity's frames and starts each mailbox again from the new
+ * identity's first copy: the committed position, head and floor are sequences of the old identity,
+ * which a restore reuses for other messages, and the receiver's durable record answers for each
+ * copy it handled already.
  */
 
 /** A held role: the role its claim request named, since the answer names none, and the granted
@@ -164,11 +168,14 @@ interface Mailbox {
   floor: bigint;
   /** Live frames that wait on their predecessor, in arrival order. */
   waiting: FrameItem[];
-  /** The ordered read's frames not decided yet, with its answer's gaps among them, in stored
+  /** The ended read's frames not decided yet, with its answer's gaps among them, in stored
    *  order. */
   chain: (FrameItem | AnswerGap)[];
-  /** The ordered read under way, and the last frame its chain took. */
-  read: { readonly request: RoleCatchupRequest; head: bigint } | undefined;
+  /** The ordered read under way, the last frame its chain took, and the frames it took, which
+   *  wait for the read to end. */
+  read:
+    | { readonly request: RoleCatchupRequest; head: bigint; readonly frames: FrameItem[] }
+    | undefined;
   /** Where the last read that ended started: a read from there again waits its interval. */
   answeredFrom: bigint | undefined;
   /** The buffer discarded frames of this mailbox, which a read must bring again. */
@@ -347,7 +354,7 @@ export class RoleMailboxes {
         return out;
       }
       read.head = frame.sequence;
-      mailbox.chain.push(item);
+      read.frames.push(item);
     } else {
       const request = frame.role_request;
       if (
@@ -421,13 +428,16 @@ export class RoleMailboxes {
     return out;
   }
 
-  /** The mailbox stream was replaced: every traversal starts again at its committed position, and
-   *  the old identity's frames, reads and recorded descriptors go. */
+  /** The mailbox stream was replaced: each mailbox starts again from the new identity's first copy,
+   *  and the old identity's frames, reads and positions go, a recorded descriptor's interval with
+   *  them. */
   streamReplaced(): RoleDecision[] {
     const out: RoleDecision[] = [];
     for (const mailbox of this.mailboxes.values()) {
       this.discard(mailbox, "stream_replaced", out);
-      mailbox.head = mailbox.committed;
+      mailbox.committed = 0n;
+      mailbox.head = 0n;
+      mailbox.floor = 0n;
       mailbox.read = undefined;
       mailbox.answeredFrom = undefined;
       mailbox.owed = false;
@@ -442,9 +452,11 @@ export class RoleMailboxes {
     return undefined;
   }
 
-  /** Ends the read under way; the frames its chain took stay, in stored order. */
+  /** Ends the read under way: the frames it took go to the chain, in stored order. */
   private endRead(mailbox: Mailbox): void {
-    mailbox.answeredFrom = mailbox.read?.request.position;
+    const { read } = mailbox;
+    if (read !== undefined) mailbox.chain.push(...read.frames);
+    mailbox.answeredFrom = read?.request.position;
     mailbox.read = undefined;
   }
 
@@ -454,7 +466,7 @@ export class RoleMailboxes {
     this.forgetChain(mailbox);
     const { project, role } = mailbox.hold;
     const request = { request: this.newRequestId(), project, role, position: mailbox.head };
-    mailbox.read = { request, head: request.position };
+    mailbox.read = { request, head: request.position, frames: [] };
     return { type: "read", request, delayed };
   }
 
@@ -468,20 +480,25 @@ export class RoleMailboxes {
     this.bytes -= item.bytes;
   }
 
+  /** Forgets the frames of the chain and of the read under way. */
   private forgetChain(mailbox: Mailbox): void {
-    for (const item of mailbox.chain) if (item.type === "frame") this.forget(item);
+    for (const item of [...mailbox.chain, ...(mailbox.read?.frames ?? [])]) {
+      if (item.type === "frame") this.forget(item);
+    }
     mailbox.chain = [];
+    mailbox.read?.frames.splice(0);
   }
 
   /** Drops every frame `mailbox` holds for `reason`. */
   private discard(mailbox: Mailbox, reason: RoleDropReason, out: RoleDecision[]): void {
-    for (const item of [...mailbox.waiting, ...mailbox.chain]) {
+    for (const item of [...mailbox.waiting, ...mailbox.chain, ...(mailbox.read?.frames ?? [])]) {
       if (item.type !== "frame") continue;
       this.forget(item);
       out.push(this.drop(reason));
     }
     mailbox.waiting = [];
     mailbox.chain = [];
+    mailbox.read?.frames.splice(0);
   }
 
   private letGo(mailbox: Mailbox, out: RoleDecision[]): void {
@@ -493,7 +510,9 @@ export class RoleMailboxes {
    *  from its head, in place of any read under way. */
   private overflow(out: RoleDecision[]): void {
     for (const mailbox of this.mailboxes.values()) {
-      if (mailbox.waiting.length === 0 && mailbox.chain.length === 0) continue;
+      const held =
+        mailbox.waiting.length + mailbox.chain.length + (mailbox.read?.frames.length ?? 0);
+      if (held === 0) continue;
       this.discard(mailbox, "buffer_full", out);
       mailbox.owed = true;
       mailbox.read = undefined;

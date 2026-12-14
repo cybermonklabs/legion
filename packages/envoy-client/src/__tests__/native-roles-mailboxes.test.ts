@@ -178,16 +178,14 @@ describe("the canonical held role", () => {
   });
 
   test("a copy at or below the expiry floor waits for the read's gap evidence, and the floor moves no committed position", () => {
-    const { roles, receive, answer } = holding(10, { floor: 20 });
+    const { receive, answer } = holding(10, { floor: 20 });
     const asked = receive(roleFrame(roleCopyHeaders(10n), 20n));
     expect(said(asked)).toEqual(["read after 10"]);
     const expired: FrameGap = { form: "scalar", kind: "expired", covered_seq: 20n };
     expect(said(answer(requestOf(asked), [expired]))).toEqual(["gap expired 20", "drop repeat"]);
-    roles.streamReplaced();
-    expect(said(receive(roleFrame(roleCopyHeaders(20n), 30n)))).toEqual(["read after 10"]);
   });
 
-  test("a receipt's success above its sequence raises the committed position, which a replaced stream starts from", async () => {
+  test("a receipt's success above its sequence raises the committed position and the head with it", async () => {
     const { roles, receive } = holding();
     expect(said(receive(roleFrame(roleCopyHeaders(10n), 20n)))).toEqual(["deliver 20"]);
     const [hold] = roles.holdsOf(ROLE);
@@ -211,7 +209,6 @@ describe("the canonical held role", () => {
     receipts.enqueue(hold, 20n);
     await until("the receipt completed", () => receipts.counters().completed === 1);
     receipts.close();
-    roles.streamReplaced();
     expect(said(receive(roleFrame(roleCopyHeaders(30n), 40n)))).toEqual(["drop repeat"]);
     expect(said(receive(roleFrame(roleCopyHeaders(40n), 50n)))).toEqual(["deliver 50"]);
   });
@@ -287,11 +284,11 @@ describe("the ordered role read", () => {
     expect(Object.values(roles.counters()).every((count) => count === 0)).toBe(true);
   });
 
-  test("the read's catch-up frames keep a chain of their own beside the session's attempt, and the answer's gaps go among them in stored order", () => {
+  test("the read's catch-up frames keep a chain of their own beside the session's attempt and wait for its answer, whose gaps go among them in stored order", () => {
     const { acceptance, receive, frame, answer } = holding();
     const read = requestOf(receive(roleFrame(roleCopyHeaders(35n), 40n)));
     acceptance.catchupSent("a".repeat(32), 0n);
-    expect(said(frame(read, 10n, 12n))).toEqual(["deliver 12"]);
+    expect(said(frame(read, 10n, 12n))).toEqual([]);
     expect(said(frame(read, 35n, 40n, 12n))).toEqual([]);
     const decisions = answer(
       read,
@@ -303,13 +300,30 @@ describe("the ordered role read", () => {
     );
     expect(said(decisions)).toEqual([
       "gap retention 11",
+      "deliver 12",
       "gap retention (12, 35]",
       "deliver 40",
       "drop repeat",
     ]);
-    const range = decisions[1] as Extract<RoleDecision, { type: "gap" }>;
+    const range = decisions[2] as Extract<RoleDecision, { type: "gap" }>;
     expect(range.report.identity.digest).toBe(gapRangeDigest(ROLE_MAILBOX, IDENTITY_I, 12n, 35n));
     expect(acceptance.pendingCatchup()).toBe("a".repeat(32));
+  });
+
+  test("an answer's gap at or below the requested position reaches the host before the read's frames", () => {
+    const { roles, receive, frame, answer } = holding(20);
+    const read = requestOf(receive(roleFrame(roleCopyHeaders(30n), 40n)));
+    expect(read.position).toBe(20n);
+    expect(said(frame(read, 20n, 30n))).toEqual([]);
+    expect(said(frame(read, 30n, 40n, 30n))).toEqual([]);
+    const expired: FrameGap = { form: "scalar", kind: "expired", covered_seq: 20n };
+    expect(said(answer(read, [expired], 40n))).toEqual([
+      "gap expired 20",
+      "deliver 30",
+      "deliver 40",
+      "drop repeat",
+    ]);
+    expect(roles.counters().repeat).toBe(1);
   });
 
   test("an answer that leaves a frame waiting, and a lost read, read again after the interval under a new id; an earlier read's answer changes nothing", () => {
@@ -369,7 +383,7 @@ describe("the ordered role read", () => {
 });
 
 describe("a claim's pair and the stream's identity", () => {
-  test("a replaced stream forgets a recorded descriptor's interval and starts from the committed position", () => {
+  test("a replaced stream forgets a recorded descriptor's interval and starts again from the new identity's first copy", () => {
     const { acceptance, act, receive } = holding();
     const descriptor = roleFrame(
       roleGapHeaders(10n, { kind: "retention", from: 10n, through: 35n }),
@@ -384,6 +398,23 @@ describe("a claim's pair and the stream's identity", () => {
       identity: IDENTITY_N,
     });
     expect(said(receive(copy))).toEqual(["deliver 32"]);
+  });
+
+  test("a replaced stream voids the old identity's committed position and expiry floor: a copy at a sequence they passed reaches the host, and a later success raises the position from the new identity's own", () => {
+    const { roles, acceptance, act, receive } = holding(40, { floor: 45 });
+    const [hold] = roles.holdsOf(ROLE);
+    if (hold === undefined) throw new Error("no held mailbox");
+    const reused = roleFrame(roleCopyHeaders(0n, { identity: IDENTITY_N }), 31n, {
+      identity: IDENTITY_N,
+    });
+    expect(said(receive(reused))).toEqual([]);
+    acceptance.tailSent(TAIL_1);
+    expect(said(act(acceptance.tailAnswered(TAIL_1, tail(IDENTITY_N))))).toEqual(["deliver 31"]);
+    expect(said(roles.committed(hold, 31n))).toEqual([]);
+    const next = roleFrame(roleCopyHeaders(31n, { identity: IDENTITY_N }), 32n, {
+      identity: IDENTITY_N,
+    });
+    expect(said(receive(next))).toEqual(["deliver 32"]);
   });
 
   test("a claim at a newer pair replaces the earlier pair's work, one at an older pair changes nothing, and a release lets the mailbox go", () => {
