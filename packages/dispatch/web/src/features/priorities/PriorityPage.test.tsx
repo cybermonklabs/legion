@@ -8,7 +8,7 @@ import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router-dom
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { BeforeEffectsOfRead, stepBeforeEffects } from "../../__tests__/before-effects";
 import { displayTree } from "../../__tests__/display-trees";
-import { jump, onFakeClock, onRealTurns, settle } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { issue as pickedIssue, pickIn, shownBy } from "../../__tests__/issue-picks";
 import { keptWrites } from "../../__tests__/kept-sends-harness";
@@ -677,7 +677,7 @@ test("the work's first page draws at once in the server's order, and the rest lo
   const { description, listing, pages } = page("rocq-lean", manyIssues(450), true, "", gate);
   const work = await screen.findByRole("region", { name: "Work advancing this priority" });
   // The rows drawn are the first page's, in the server's order: consecutive keys, none past 200.
-  await waitFor(() => expect(drawnNumbers(work).length).toBeGreaterThan(0), { timeout: 5000 });
+  await waitFor(() => expect(drawnNumbers(work).length).toBeGreaterThan(0));
   const firstPage = drawnNumbers(work);
   expect(firstPage).toEqual(firstPage.map((_, index) => (firstPage[0] ?? 0) + index));
   expect(Math.max(...firstPage)).toBeLessThanOrEqual(200);
@@ -735,7 +735,7 @@ test("while the work's whole read is out, nothing counts its rows, and once it i
   const { gate, release } = heldWhole();
   const { description } = page("rocq-lean", manyIssues(450), true, "", gate);
   const work = await screen.findByRole("region", { name: "Work advancing this priority" });
-  await waitFor(() => expect(drawnNumbers(work).length).toBeGreaterThan(0), { timeout: 5000 });
+  await waitFor(() => expect(drawnNumbers(work).length).toBeGreaterThan(0));
   expect(within(work).getByText(/Loading the rest of the issues… 200 of 450 in\./)).toBeDefined();
   expect(within(work).queryByRole("group", { name: "Issues by status" })).toBeNull();
   const pager = within(work).getByTestId("issues-table-pager");
@@ -784,7 +784,7 @@ test("a link to a page of the work past the rows in waits for the whole read, th
   expect(within(pager).getByText("Page 10")).toBeDefined();
   await act(async () => release());
   await waitFor(() => expect(within(pager).getByText("Page 9 of 9")).toBeDefined());
-  await waitFor(() => expect(drawnNumbers(work).length).toBeGreaterThan(0), { timeout: 5000 });
+  await waitFor(() => expect(drawnNumbers(work).length).toBeGreaterThan(0));
   expect(Math.min(...drawnNumbers(work))).toBeGreaterThan(400);
   await description();
 });
@@ -810,7 +810,7 @@ test("a sort of the work waits for the whole read, then applies to every issue",
   await act(async () => release());
   // Sorted over all 450, not over the first page's 200: the rows drawn, wherever the unit DOM's
   // window over them starts, are consecutive keys counting down from the last page's.
-  await waitFor(() => expect(drawnNumbers(work).length).toBeGreaterThan(0), { timeout: 5000 });
+  await waitFor(() => expect(drawnNumbers(work).length).toBeGreaterThan(0));
   const drawn = drawnNumbers(work);
   expect(drawn).toEqual(drawn.map((_, index) => (drawn[0] ?? 0) - index));
   expect(Math.min(...drawn)).toBeGreaterThan(200);
@@ -1133,11 +1133,8 @@ test.each(titleFlows)(
     expect(within(line).queryByRole("button", { name: "Retry" })).toBeNull();
 
     await user.click(screen.getByRole("link", { name: "Back to the priority" }));
-    // The title notice can return before PriorityDescription finishes creating its editor.
-    await onRealTurns(
-      () => screen.queryByRole("textbox", { name: "Description" }) !== null,
-      "showing the description editor after returning to the priority"
-    );
+    // The page returned holds its description editor until the row lets its commit run in act.
+    await description();
     const notice = await screen.findByRole("alert", { name: "Title, changed by another person" });
     expect(within(notice).getByText(mine)).toBeDefined();
     expect(screen.queryByTestId("pending-writes")).toBeNull();
@@ -1151,7 +1148,6 @@ test.each(titleFlows)(
     ]);
     await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
     expect(keptWrites()).toEqual([]);
-    await description();
   }
 );
 

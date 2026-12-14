@@ -80,6 +80,8 @@ export function chunkNames(values: readonly string[]): {
   return { roles, sessions };
 }
 
+const agentStatesStale = definePeriod("agentStatesStale", 10_000);
+
 /** One chunk of the page's set, its values each a party's address, read as the states of the
  *  sessions and of the holders of the roles they name (`chunkNames`). */
 export const agentStatesQuery = (values: readonly string[]) =>
@@ -90,7 +92,7 @@ export const agentStatesQuery = (values: readonly string[]) =>
       return api.listAgentStates(sessions, roles);
     },
     networkMode: "always",
-    staleTime: 10_000,
+    staleTime: agentStatesStale(),
   });
 
 function chunkValues(queryKey: readonly unknown[]): readonly string[] | undefined {

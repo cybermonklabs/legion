@@ -329,7 +329,7 @@ test("only a frame that scrolls at the foot of the screen is out of the tab orde
   for (const frame of ["mt-2", "pt-3", "card", "block"]) {
     const { view } = renderComposer({ frame });
     const box = screen.getByRole("form", { name: "Comment composer" }).parentElement;
-    expect(box?.className).toBe(frame);
+    expect(box).toHaveClass(frame);
     expect(box?.hasAttribute("tabindex"), `the frame "${frame}" has a tab index`).toBe(false);
     view.unmount();
   }
@@ -492,6 +492,32 @@ test("the draft's pills read the text once the injected pause passes, not before
   } finally {
     view.unmount();
     realClock();
+  }
+});
+
+const composerTargetsMs = 41;
+
+// The parties a draft names are read once its typing rests, as the picker's search is: a mention
+// that lands in one change is read once the pause passes, and not before.
+test("the parties a draft names are read once the injected pause passes, not before", async () => {
+  setPeriodForTests("composerTargetsDebounce", composerTargetsMs);
+  jest.useFakeTimers();
+  const states = spyOn(api, "listAgentStates").mockImplementation(statesOf([planner]));
+  const { view } = renderComposer();
+  try {
+    const field = screen.getByLabelText("Comment");
+    await userOnFakeClock().click(field);
+    states.mockClear();
+    // One change event starts the debounce without user-event advancing the fake clock.
+    fireEvent.change(field, { target: { value: "[@Planner](dispatch://agent/A) please look." } });
+    await jump(composerTargetsMs - 2);
+    expect(states).not.toHaveBeenCalled();
+    await jump(0);
+    expect(states.mock.calls).toEqual([[["A"], []]]);
+  } finally {
+    view.unmount();
+    realClock();
+    states.mockRestore();
   }
 });
 
@@ -772,9 +798,8 @@ test("a key that is the words of a reference's link gets no pill of its own", as
 // will, though the draft wrote the name the session had when the channel seeded it.
 test("a mention's pill reads as @ and the party's current name", async () => {
   clockDraftPills();
-  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(
-    statesOf([{ ...planner, title: "Planner renamed" }])
-  );
+  const answer = Promise.withResolvers<AgentStateRow[]>();
+  const listAgentStates = spyOn(api, "listAgentStates").mockReturnValue(answer.promise);
   const { view } = renderComposer({
     agents: [planner],
     seedMentions: [{ target: "session:A", title: "Planner" }],
@@ -782,7 +807,10 @@ test("a mention's pill reads as @ and the party's current name", async () => {
 
   try {
     const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
-    await waitFor(() => expect(field.value).toBe("[@Planner](dispatch://agent/A) "));
+    await act(async () => {
+      answer.resolve(await statesOf([{ ...planner, title: "Planner renamed" }])(["A"], []));
+    });
+    expect(field.value).toBe("[@Planner](dispatch://agent/A) ");
     await tick(draftPillsMs);
     const pills = await screen.findByRole("region", { name: "References" });
     await waitFor(() =>

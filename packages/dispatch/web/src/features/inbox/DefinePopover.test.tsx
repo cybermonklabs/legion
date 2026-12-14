@@ -1,5 +1,5 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { environmentManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { StrictMode } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -7,6 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
 import { ApiError, api } from "../../api/client";
 import type { Definition } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import type { DefinitionPlace } from "./ask-rewrite";
 import { DefinePopover } from "./DefinePopover";
@@ -238,6 +239,55 @@ test("a reopened popover joins the same running Define without sending another r
       reopened.unmount();
     }
   });
+});
+
+test("the asking agent's answer is read after the injected poll, and not before", async () => {
+  const pollMs = 73;
+  setPeriodForTests("defineAgentPoll", pollMs);
+  const wasServer = environmentManager.isServer();
+  environmentManager.setIsServer(() => false);
+  try {
+    await onFakeClock(async () => {
+      const waiting: Definition = {
+        ...definitionOf("lease", "A timed claim on a shard."),
+        agent: { session: "planner-session", state: "waiting" },
+      };
+      const answered: Definition = {
+        ...waiting,
+        agent: {
+          answer: "The claim the worker renews while it owns the shard.",
+          session: "planner-session",
+          state: "answered",
+        },
+      };
+      const read = spyOn(api, "getDefinition")
+        .mockResolvedValueOnce(waiting)
+        .mockResolvedValue(answered);
+      restores.push(
+        spyOn(api, "defineWords").mockResolvedValue(waiting),
+        spyOn(api, "listAgentStates").mockResolvedValue([]),
+        read
+      );
+      const view = renderPopover();
+      try {
+        await act(settle);
+        expect(read).toHaveBeenCalledTimes(1);
+        expect(screen.getByRole("status", { name: "Asking the agent" })).toBeTruthy();
+        await tick(pollMs - 2);
+        expect(read).toHaveBeenCalledTimes(1);
+        await tick(1);
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(
+          screen.getByText("The claim the worker renews while it owns the shard.")
+        ).toBeTruthy();
+        expect(screen.queryByRole("status", { name: "Asking the agent" })).toBeNull();
+      } finally {
+        view.unmount();
+      }
+    });
+  } finally {
+    environmentManager.setIsServer(() => wasServer);
+  }
 });
 
 test("a press at another document version, document or ask sends and shows its own Define, while one at the same version joins the Define still out", async () => {

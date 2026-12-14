@@ -21,6 +21,7 @@ import {
   timeNamedWrite,
   trackLiveDisplay,
 } from "./browser-timings";
+import { setPeriodForTests } from "./periods";
 import * as rum from "./rum";
 import { readRumConfig, scrubRumEvent } from "./rum";
 import { displayTiming } from "./timing-contract";
@@ -892,6 +893,8 @@ test.each([
 test.each(["element", "timeout", "hidden", "hidden early", "navigation", "sign-out"] as const)(
   "first-screen mark on %s uses only an observed paint or a saved frame bound",
   async (outcome) => {
+    const elementWaitMs = 237;
+    setPeriodForTests("firstScreenElementWait", elementWaitMs);
     // A static import would share the page-lifetime observer across cases.
     const timings: typeof BrowserTimings = await import(`./browser-timings.ts?${outcome}`);
     const main = document.createElement("main");
@@ -921,7 +924,7 @@ test.each(["element", "timeout", "hidden", "hidden early", "navigation", "sign-o
           render_source: "element",
         });
       } else if (outcome === "timeout") {
-        jest.advanceTimersByTime(999);
+        jest.advanceTimersByTime(elementWaitMs - 1);
         expect(mark).not.toHaveBeenCalled();
         jest.advanceTimersByTime(1);
       } else if (outcome === "hidden" || outcome === "hidden early") {

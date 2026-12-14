@@ -38,6 +38,7 @@ import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useFootInset } from "../../hooks/useFootInset";
 import { useSettled } from "../../hooks/useSettled";
 import { beginNamedPress, registerNamedWrite } from "../../lib/browser-timings";
+import { definePeriod } from "../../lib/periods";
 import { TIMING_ACTION, TIMING_MARK } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
 import {
@@ -854,6 +855,8 @@ interface MentionComposerProps {
   readonly onKindChange?: (kind: ComposerKind) => string | undefined;
 }
 
+const composerTargetsDebounce = definePeriod("composerTargetsDebounce", SEARCH_DEBOUNCE_MS);
+
 export function MentionComposer({
   agentNames = "live",
   agents: suppliedAgents,
@@ -1381,7 +1384,7 @@ export function MentionComposer({
   // at once, and removed parties are not retained in the page's set (`keep: false`).
   // Send awaits unanswered states, including a send before the debounce fires.
   const targets = effectiveTargetsOf(owner, replyTo, sendParties).join("\n");
-  const namedTargets = useSettled(targets, targets === "" ? 0 : SEARCH_DEBOUNCE_MS);
+  const namedTargets = useSettled(targets, targets === "" ? 0 : composerTargetsDebounce());
   const parties = useAgentStates(addressNames(namedTargets.split("\n")), readsAgents, {
     keep: false,
   });

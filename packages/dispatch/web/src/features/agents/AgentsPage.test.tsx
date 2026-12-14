@@ -6951,12 +6951,14 @@ test("a session count read tried again after a failure holds the list until the 
   }
 });
 
-// The hold has a bound: a grouping read still out `GROUPING_HOLD_MS` after the page mounted lets
-// the list go then - 1 ms before, the list still holds - and the rows are drawn as after a read
+// The hold has a bound (`groupingHold`): a grouping read still out at it after the page mounted
+// lets the list go then - 1 ms before, the list still holds - and the rows are drawn as after a read
 // that failed: every heading drawn with no count, and nobody in Needs you, though the agent state
 // has answered that the Reviewer has replies the reader has not read. The late answer then moves
 // each row to the group it gives.
-test("a session count read still out 2 s after the page mounted lets the rows draw ungrouped, and its answer moves them", async () => {
+test("a session count read still out at the injected hold after the page mounted lets the rows draw ungrouped, and its answer moves them", async () => {
+  const holdMs = 1_300;
+  setPeriodForTests("groupingHold", holdMs);
   jest.useFakeTimers();
   const held = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
   const page = renderAgents({
@@ -6975,14 +6977,14 @@ test("a session count read still out 2 s after the page mounted lets the rows dr
   try {
     await waitFor(() => expect(askedAt).toBeDefined());
     await waitFor(() => expect(page.queryClient.getQueryData(["agents"])).toBeDefined());
-    await tick(GROUPING_HOLD_MS - 2 - sinceMount());
-    expect(sinceMount()).toBe(GROUPING_HOLD_MS - 1);
+    await tick(holdMs - 2 - sinceMount());
+    expect(sinceMount()).toBe(holdMs - 1);
     expect(screen.getByRole("status", { name: "Loading agents" })).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Agents" })).toBeNull();
 
     // Past the bound, by the 2 ms a `tick` of 1 moves the clock.
     await tick(1);
-    expect(sinceMount()).toBe(GROUPING_HOLD_MS + 1);
+    expect(sinceMount()).toBe(holdMs + 1);
     const region = screen.getByRole("region", { name: "Agents" });
     expect(card(region, "Planner")).toHaveAttribute("data-agent-section", "active");
     expect(card(region, "Reviewer")).toBeDefined();

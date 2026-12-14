@@ -84,6 +84,7 @@ const timingKeys = new Set([
   "deadlineMs",
   "timeoutMs",
   "touchSelectionSettleMs",
+  "endsAfterMs",
 ]);
 const comparisons = new Set([
   ts.SyntaxKind.LessThanToken,
@@ -128,8 +129,7 @@ function location(node: ts.Node): string {
   return `${relative(dispatchDir, source.fileName)}:${line}`;
 }
 
-function productSources() {
-  const { product } = webSources();
+function productSources(product: ReadonlyMap<string, ts.SourceFile> = webSources().product) {
   const files = [...product.keys()];
   if (files.length === 0) throw new Error("UNKNOWN: no web/src product files read");
   const options: ts.CompilerOptions = {
@@ -142,7 +142,8 @@ function productSources() {
   };
   const host = ts.createCompilerHost(options);
   const fileExists = host.fileExists;
-  host.fileExists = (file) => file.startsWith(`${webSrc}/`) && fileExists(file);
+  host.fileExists = (file) =>
+    product.has(file) || (file.startsWith(`${webSrc}/`) && fileExists(file));
   const getSourceFile = host.getSourceFile;
   host.getSourceFile = (file, ...args) => product.get(file) ?? getSourceFile(file, ...args);
   const program = ts.createProgram(files, options, host);
@@ -157,8 +158,8 @@ type PeriodAnalysis = {
   elapsed(expression: ts.Expression): boolean;
 };
 
-function periodAnalysis(): PeriodAnalysis {
-  const { program, sources } = productSources();
+function periodAnalysis(product?: ReadonlyMap<string, ts.SourceFile>): PeriodAnalysis {
+  const { program, sources } = productSources(product);
   const checker = program.getTypeChecker();
   const definitions = new Set<string>();
   const calls = new Map<string, ts.CallExpression[]>();
@@ -265,7 +266,14 @@ function periodAnalysis(): PeriodAnalysis {
         (file.endsWith("/features/refs/agent-registry.ts") &&
           value.getText() === "window.__dispatchAgentRegistryPollMs") ||
         (file.endsWith("/features/writes/keyed-write.ts") &&
-          value.getText() === "error.retryAfterMs")
+          value.getText() === "error.retryAfterMs") ||
+        // The write store forwards the quiet write's bound; each construction is checked below.
+        (file.endsWith("/features/writes/write-store.ts") &&
+          value.getText() === "spec.endsAfterMs") ||
+        // A recovered map restores the client's collection policy, including TanStack's unset
+        // default. Replacing it with a period would discard a client's explicit policy.
+        (file.endsWith("/api/issue-map.ts") &&
+          value.getText() === "client.defaultQueryOptions({ queryKey }).gcTime")
       ) {
         return true;
       }
@@ -325,13 +333,16 @@ function periodAnalysis(): PeriodAnalysis {
         }
         if (target && ts.isBindingElement(target)) {
           if (target.initializer) return registered(target.initializer, seen);
-          // The public API accepts an explicit write deadline; its `deadlineMs` property
-          // assignments are checked at each construction in the timing-site walk.
+          // Both APIs accept a bound at construction, whose timing-key assignments the walk checks.
           return (
-            target.name.getText() === "deadlineMs" &&
-            target.getSourceFile().fileName.endsWith("/api/client.ts") &&
-            ts.isParameter(target.parent.parent) &&
-            target.parent.parent.type?.getText() === "WriteBounds"
+            (target.name.getText() === "deadlineMs" &&
+              target.getSourceFile().fileName.endsWith("/api/client.ts") &&
+              ts.isParameter(target.parent.parent) &&
+              target.parent.parent.type?.getText() === "WriteBounds") ||
+            (target.name.getText() === "endsAfterMs" &&
+              target.getSourceFile().fileName.endsWith("/features/writes/write-store.ts") &&
+              ts.isVariableDeclaration(target.parent.parent) &&
+              target.parent.parent.initializer?.getText() === "entry")
           );
         }
         if (
@@ -440,9 +451,8 @@ function returnedValues(fn: ts.FunctionLikeDeclaration): ts.Expression[] {
   return values;
 }
 
-test("every timer, refetch interval, retry delay and debounce of web/src product code reads a registered period", () => {
-  productAnalysis ??= periodAnalysis();
-  const { sources, registered, clock, elapsed } = productAnalysis;
+function unregisteredTimingSites(analysis: PeriodAnalysis): string[] {
+  const { sources, registered, clock, elapsed } = analysis;
   const missing = new Set<string>();
   const requirePeriod = (site: ts.Node, value: ts.Expression | undefined, kind: string): void => {
     if (value !== undefined && !disabled(value) && !registered(value)) {
@@ -521,8 +531,44 @@ test("every timer, refetch interval, retry delay and debounce of web/src product
       }
     });
   }
-  if (missing.size > 0)
-    throw new Error(`Timing sites without a registered period:\n${[...missing].sort().join("\n")}`);
+  return [...missing].sort();
+}
+
+test("every timer, refetch interval, retry delay and debounce of web/src product code reads a registered period", () => {
+  productAnalysis ??= periodAnalysis();
+  const missing = unregisteredTimingSites(productAnalysis);
+  if (missing.length > 0)
+    throw new Error(`Timing sites without a registered period:\n${missing.join("\n")}`);
+});
+
+test.each([
+  [
+    "a typed timing field with no registered source",
+    `interface Bounds { readonly timeoutMs: number }
+     declare const bounds: Bounds;
+     setTimeout(() => {}, bounds.timeoutMs);
+     const { timeoutMs } = bounds;
+     setTimeout(() => {}, timeoutMs);`,
+    ["setTimeout: bounds.timeoutMs", "setTimeout: timeoutMs"],
+  ],
+  [
+    "a local method named defaultQueryOptions",
+    `const client = { defaultQueryOptions: () => ({ retention: 123 }) };
+     setTimeout(() => {}, client.defaultQueryOptions().retention);`,
+    ["setTimeout: client.defaultQueryOptions().retention"],
+  ],
+  [
+    "unregistered literals in client defaults and quiet-write fields",
+    `const defaults = { gcTime: 123 };
+     const quiet = { endsAfterMs: 456 };`,
+    ["gcTime: 123", "endsAfterMs: 456"],
+  ],
+] as const)("the timer inventory refuses %s", (_, text, expected) => {
+  const file = join(webSrc, "lib/inventory-control.ts");
+  const missing = unregisteredTimingSites(
+    periodAnalysis(new Map([[file, parseSource(file, text)]]))
+  );
+  for (const site of expected) expect(missing.some((entry) => entry.endsWith(site))).toBe(true);
 });
 
 test("each registered period is injected and crossed by a web/src test row", async () => {

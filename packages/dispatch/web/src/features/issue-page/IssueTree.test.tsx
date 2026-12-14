@@ -3897,13 +3897,11 @@ test("the keys that would change a block inside the node's decision leave it as 
     const element = anchor instanceof Element ? anchor : anchor?.parentElement;
     return element?.closest('[data-block-id="r1"]') != null;
   };
-  await waitFor(
-    () =>
-      expect(
-        document.activeElement === editable && caretInDecision(),
-        "Enter did not put the caret in the decision"
-      ).toBe(true),
-    { timeout: 10_000 }
+  await waitFor(() =>
+    expect(
+      document.activeElement === editable && caretInDecision(),
+      "Enter did not put the caret in the decision"
+    ).toBe(true)
   );
   const { view } = await madeEditor(room, "the row's editor was never made");
   /** The words of the decision's block `tag` draws: its heading, `h3`, or its words, `p`. */

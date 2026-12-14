@@ -7,6 +7,7 @@
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
+import { definePeriod } from "../../lib/periods";
 import {
   selectionBarBg,
   selectionBarButtonHoverBg,
@@ -27,7 +28,7 @@ import {
 const MARGIN = 12;
 const GAP = 4;
 /** How long a touch selection stands still before its bar shows, as the document's waits. */
-const TOUCH_SETTLE_MS = 400;
+const touchSettle = definePeriod("selectedWordsTouchSettle", 400);
 
 /** Text a reader may quote in a reply, with what the quote does (`useQuoteTarget`): drawn as its
  *  children are, the wrapper taking no box of its own. `onQuote` absent offers no Quote reply
@@ -149,7 +150,7 @@ export function SelectedWordsBar(): ReactNode {
     };
     const schedule = () => {
       window.clearTimeout(timer);
-      timer = window.setTimeout(read, touch() && !pointerDown ? TOUCH_SETTLE_MS : 0);
+      timer = window.setTimeout(read, touch() && !pointerDown ? touchSettle() : 0);
     };
     const down = (event: PointerEvent) => {
       if (barRef.current?.contains(event.target as Node)) return;

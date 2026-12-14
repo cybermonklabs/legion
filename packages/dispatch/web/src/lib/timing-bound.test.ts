@@ -23,6 +23,7 @@ import {
 } from "../features/inbox/inbox-open-timing";
 import type * as BrowserTimings from "./browser-timings";
 import { identifyBrowserUser, startBrowserVisit, timeInboxRead } from "./browser-timings";
+import { setPeriodForTests } from "./periods";
 import type { rumMark } from "./rum";
 
 /** Moves the harness's held clock (`now`, its `performance.now()`), which starts at 0:
@@ -79,6 +80,7 @@ test.each([
 ] as const)(
   "a comment whose result has not drawn at its bound sends one over-bound mark unless its write was refused or its view was not shown throughout (request %s, view %s)",
   async (request, view) => {
+    setPeriodForTests("pressLimit", 15_000);
     // Each case needs its own page-lifetime state.
     const timings: typeof BrowserTimings = await import(
       `./browser-timings.ts?write-bound-${request}-${view}`

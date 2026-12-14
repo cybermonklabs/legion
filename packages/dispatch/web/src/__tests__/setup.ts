@@ -242,6 +242,7 @@
 // - web/src/features/shell/useQueriesOnScreen.test.ts
 // - web/src/features/steps/StepsTab.test.tsx
 // - web/src/features/steps/steps-refresh.test.tsx
+// - web/src/features/threads/SelectedWordsBar.test.tsx
 // - web/src/features/threads/thread-message-write.test.ts
 // - web/src/features/threads/useMarkThreadRead.test.tsx
 // - web/src/features/writes/KeptWrites.test.tsx

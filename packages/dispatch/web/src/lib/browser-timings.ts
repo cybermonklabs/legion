@@ -13,6 +13,7 @@ import {
   type DrawVisibility,
   type ElementPaint,
   elementDraw,
+  pressLimit,
   untilBound,
   visible,
 } from "./browser-timing-draws";
@@ -409,7 +410,7 @@ export function beginNamedPress(
 
 function pressInTime(press: NamedPress, at = performance.now()): boolean {
   const elapsed = at - press.started;
-  return elapsed >= 0 && elapsed < PRESS_LIMIT_MS;
+  return elapsed >= 0 && elapsed < pressLimit();
 }
 
 function recent(press: NamedPress): boolean {

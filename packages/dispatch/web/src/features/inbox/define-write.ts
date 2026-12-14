@@ -4,6 +4,7 @@ import type { QueryClient } from "@tanstack/react-query";
 
 import { api, apiErrorCodeIn, type WriteBounds } from "../../api/client";
 import type { Definition } from "../../api/types";
+import { definePeriod } from "../../lib/periods";
 import {
   defineWriteKind,
   isLive,
@@ -19,6 +20,7 @@ import type { DefinitionPlace } from "./ask-rewrite";
  *  a Define must end in, which leaves the popover time to draw that end, and under the server's
  *  own 150 s bound on a Define, so the page's reason comes first. */
 export const DEFINE_BOUND_MS = 145_000;
+const defineBound = definePeriod("defineBound", DEFINE_BOUND_MS);
 
 /** Why a Define shows no definition when Dispatch made one and gave no copy of it back: a send
  *  under its key answered `409 KEY_COMMITTED`, or a repeat whose first answer was not kept. */
@@ -129,7 +131,7 @@ export function runningDefine(
     definition: writes
       .run({
         detail: null,
-        endsAfterMs: DEFINE_BOUND_MS,
+        endsAfterMs: defineBound(),
         kind: defineWrite,
         label: `Definition of “${words}”`,
         method: "POST",

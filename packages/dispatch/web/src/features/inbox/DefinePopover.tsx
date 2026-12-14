@@ -8,6 +8,7 @@ import { api } from "../../api/client";
 import type { Definition } from "../../api/types";
 import { boxInSight } from "../../components/focus-place";
 import { useTooltips } from "../../components/tooltips";
+import { definePeriod } from "../../lib/periods";
 import { pageHairBg, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import {
   borderDefault,
@@ -59,6 +60,7 @@ const ON_PAGE = {
  *  for how long at most: the side question waits 60 seconds for its answer (`agent.until`). */
 const AGENT_POLL_MS = 1_000;
 const AGENT_WAIT_MS = 60_000;
+const defineAgentPoll = definePeriod("defineAgentPoll", AGENT_POLL_MS);
 const WIDTH = 340;
 const GAP = 6;
 /** A selection that starts this close to its column's left edge opens the popover on that edge,
@@ -280,7 +282,7 @@ export function DefinePopover({
     queryKey: ["definition", first?.id],
     queryFn: () => api.getDefinition(first?.id ?? ""),
     refetchInterval: (query) =>
-      agentAnswerDue(query.state.data ?? first, pressedAt) ? AGENT_POLL_MS : false,
+      agentAnswerDue(query.state.data ?? first, pressedAt) ? defineAgentPoll() : false,
   });
   const definition = later.data !== undefined && later.data.id === first?.id ? later.data : first;
   const meaning = definition?.definitions?.[0];

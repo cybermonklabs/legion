@@ -13,6 +13,7 @@ import {
 
 import { WINDOW_OVERSCAN } from "../../components/DataTable";
 import { focusLost, focusOwnStop } from "../../components/focus-place";
+import { definePeriod } from "../../lib/periods";
 import { whereTheReaderIs } from "../doc/readers-place";
 import { ROW_ATTRIBUTE } from "./inbox-row";
 import { type InboxListRow, rowId } from "./list-row";
@@ -28,6 +29,7 @@ export const WindowSlotContext = createContext<WindowSlot | undefined>(undefined
 
 /** The list's `gap-3`. */
 const DISMISSED_ROW_GAP = 12;
+const dismissedScrollEndReset = definePeriod("dismissedScrollEndReset", 150);
 
 /** Estimates before the virtualizer has measured the short row or card. */
 export const DISMISSED_SHORT_ROW_PX = 58;
@@ -99,6 +101,7 @@ function useDismissedWindowOptions({ rowHeight, rows }: DismissedWindowProps, ma
     estimateSize: () => rowHeight,
     gap: DISMISSED_ROW_GAP,
     getItemKey,
+    isScrollingResetDelay: dismissedScrollEndReset(),
     // TanStack's visible range already includes one offscreen row at an edge in a row gap.
     overscan: WINDOW_OVERSCAN - 1,
     scrollMargin: margin,

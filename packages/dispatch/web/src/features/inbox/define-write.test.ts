@@ -6,6 +6,7 @@ import { createElement } from "react";
 import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
 import { ApiError, api, NetworkError, RequestTimeoutError } from "../../api/client";
 import type { Definition } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import { WriteBoundError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { plainWrite, Writes, writesOf } from "../writes/write-store";
@@ -187,6 +188,26 @@ test("a re-press shares the first Define's 145-second bound and ignores its late
     held.resolve(definitionOf());
     await tick(60_000);
     expect(send).toHaveBeenCalledTimes(1);
+    expect(writesOf(client).rows()).toEqual([]);
+  });
+});
+
+test("a Define ends at its injected bound from its press, and not before", async () => {
+  const boundMs = 4_000;
+  setPeriodForTests("defineBound", boundMs);
+  await onFakeClock(async () => {
+    const held = Promise.withResolvers<Definition>();
+    restores.push(spyOn(api, "defineWords").mockReturnValue(held.promise));
+    const client = signedIn();
+    let ended: unknown;
+    void runningDefine(client, { ask_id: "ask-1" }, "lease").definition.catch((error: unknown) => {
+      ended = error;
+    });
+    await tick(boundMs - 2);
+    expect(ended).toBeUndefined();
+    await tick(1);
+    expect(ended).toBeInstanceOf(WriteBoundError);
+    expect((ended as Error).message).toBe("Dispatch did not answer within 4 seconds");
     expect(writesOf(client).rows()).toEqual([]);
   });
 });

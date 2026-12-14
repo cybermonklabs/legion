@@ -10,7 +10,7 @@ import {
   pageWaitingBg,
 } from "../../theme/classes";
 import { pageQuietText, pageSegmentDoneBg, textMutedOnSurface } from "../../theme/shell-classes";
-import { SEND_DEADLINE_MS } from "../writes/keyed-write";
+import { sendDeadline } from "../writes/keyed-write";
 import {
   awaitsAcknowledgement,
   type ConnectionState,
@@ -64,10 +64,10 @@ export function ConnectionDot({
       return;
     }
     if (oldestAt === undefined) {
-      const deadline = setTimeout(() => setWaitLate(true), SEND_DEADLINE_MS);
+      const deadline = setTimeout(() => setWaitLate(true), sendDeadline());
       return () => clearTimeout(deadline);
     }
-    const remaining = oldestAt + SEND_DEADLINE_MS - Date.now();
+    const remaining = oldestAt + sendDeadline() - Date.now();
     if (remaining <= 0) {
       return;
     }
@@ -77,7 +77,7 @@ export function ConnectionDot({
   const acknowledgementLate =
     oldestAt === undefined
       ? waitLate
-      : lateForOldestAt === oldestAt || oldestAt + SEND_DEADLINE_MS <= Date.now();
+      : lateForOldestAt === oldestAt || oldestAt + sendDeadline() <= Date.now();
   const notice = pendingNotice(connection, pending, acknowledgementLate);
   const label = connectionLabel(connection, notice);
   // Inside `NoTooltips` the dot is named by `aria-label`, not by a `title`: that surface draws

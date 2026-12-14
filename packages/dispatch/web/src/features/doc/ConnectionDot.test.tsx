@@ -40,7 +40,7 @@ test("each connection state names itself to a reader", () => {
 
 test("a pending-edit notice shows its words beside the dot", () => {
   const pending = { count: 2, readOnly: false, rebuiltAt: undefined, stored: true };
-  const notice = "2 edits saved in this browser, not sent yet.";
+  const notice = "2 edits saved in this browser, not confirmed by Dispatch yet.";
   const fullLabel = `offline · ${notice}`;
 
   const outside = render(<ConnectionDot connection="offline" pending={pending} />);

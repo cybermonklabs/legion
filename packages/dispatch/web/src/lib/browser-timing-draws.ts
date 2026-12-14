@@ -1,3 +1,4 @@
+import { definePeriod } from "./periods";
 import { PRESS_LIMIT_MS, RENDER_SOURCE, type RenderTiming } from "./timing-contract";
 
 export interface ElementPaint extends PerformanceEntry {
@@ -13,7 +14,8 @@ export interface Draw {
 
 export type DrawVisibility = "visible" | "allow-hidden";
 
-const FIRST_SCREEN_ELEMENT_WAIT_MS = 1_000;
+const firstScreenElementWait = definePeriod("firstScreenElementWait", 1_000);
+export const pressLimit = definePeriod("pressLimit", PRESS_LIMIT_MS);
 export const DRAW_ATTRIBUTES = [
   "aria-hidden",
   "class",
@@ -93,7 +95,7 @@ function twoFrameBound(since: number) {
 /** The time left, on the performance clock, until a step that started at `started` reaches
  *  `PRESS_LIMIT_MS`: none once it has. */
 export function untilBound(started: number): number {
-  return Math.max(0, started + PRESS_LIMIT_MS - performance.now());
+  return Math.max(0, started + pressLimit() - performance.now());
 }
 
 export class BrowserDraws {
@@ -275,7 +277,7 @@ export class BrowserDraws {
       if (!isCurrent() || !Number.isFinite(renderTime) || renderTime <= since || renderTime > at) {
         return;
       }
-      if (frameBound !== undefined && at - frameBound.at >= FIRST_SCREEN_ELEMENT_WAIT_MS) {
+      if (frameBound !== undefined && at - frameBound.at >= firstScreenElementWait()) {
         reportFrameBound();
         return;
       }
@@ -313,7 +315,7 @@ export class BrowserDraws {
       frameBound = draw;
       watch.pause();
       clearTimeout(timeout);
-      timeout = setTimeout(reportFrameBound, FIRST_SCREEN_ELEMENT_WAIT_MS);
+      timeout = setTimeout(reportFrameBound, firstScreenElementWait());
     };
     // A target added after our frame callback may paint before the next one.
     const onMutation = () => {

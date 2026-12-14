@@ -3,16 +3,18 @@ import { onlineManager, QueryClient } from "@tanstack/react-query";
 import { act, screen } from "@testing-library/react";
 import { type ReactNode, StrictMode, useMemo } from "react";
 import { Route, Routes, useLocation } from "react-router-dom";
-import { tick } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, tick } from "../../__tests__/fake-clock";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { NOW, page, session } from "../../__tests__/registry-page";
 import { seedChunk, statesOf } from "../../__tests__/registry-states";
 import { ApiError, api, createApiClient, NetworkError } from "../../api/client";
 import type { Agent, AgentStateRow } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import { CachedAuthor } from "../conversation/CachedAuthor";
 import { actorLabelText, useAgentText, useCachedAgentText } from "./AgentName";
 import {
   AGENT_REGISTRY_POLL_MS,
+  agentStatesQuery,
   CachedNaming,
   DraftNaming,
   namesValues,
@@ -65,6 +67,28 @@ function Citation({
 }
 
 const text = (name: string) => screen.getByTestId(name).textContent;
+
+test("a states chunk is read again once its injected staleness passes, not before", async () => {
+  const staleMs = 67;
+  setPeriodForTests("agentStatesStale", staleMs);
+  await onFakeClock(async () => {
+    const states = spyOn(api, "listAgentStates").mockImplementation(statesOf([session("s-1")]));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const query = agentStatesQuery(["session:s-1"]);
+    try {
+      const cached = await client.fetchQuery(query);
+      await jump(staleMs - 2);
+      expect(await client.fetchQuery(query)).toBe(cached);
+      expect(states).toHaveBeenCalledTimes(1);
+      await jump(0);
+      await client.fetchQuery(query);
+      expect(states).toHaveBeenCalledTimes(2);
+    } finally {
+      client.clear();
+      states.mockRestore();
+    }
+  });
+});
 
 test("a states reader mounts: its chunk is read once, then polled each 15 s", async () => {
   const listed = [session("s-1")];

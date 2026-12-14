@@ -43,6 +43,7 @@ import { TruncatedText } from "../../components/TruncatedText";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { useSending } from "../../hooks/useSending";
 import { commaListText } from "../../lib/page-address";
+import { definePeriod } from "../../lib/periods";
 import { compareTimestamps } from "../../lib/timestamps";
 import { checkboxAccent, textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -1341,6 +1342,7 @@ function WindowedList({
  *  and is tried again twice, 500 ms apart, usually ends inside it, so on that path too each row is
  *  first drawn in the group the answer gives it. */
 export const GROUPING_HOLD_MS = 2_000;
+const groupingHold = definePeriod("groupingHold", GROUPING_HOLD_MS);
 
 /** What puts a session in Needs you while either read that places a row in its group has not
  *  answered: nothing. */
@@ -1393,7 +1395,7 @@ function useGroupingHold(out: boolean): boolean {
   if (!ended && !out) setEnded(true);
   useEffect(() => {
     if (ended) return;
-    const timer = window.setTimeout(() => setEnded(true), GROUPING_HOLD_MS);
+    const timer = window.setTimeout(() => setEnded(true), groupingHold());
     return () => window.clearTimeout(timer);
   }, [ended]);
   return !ended && out;
@@ -1639,7 +1641,6 @@ export function AgentsPage(): ReactNode {
     row?.focus();
   }, [focusAsked]);
   // A layout effect, so the frame the move paints already has focus where the row went.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `pinned` is the trigger, not a read
   useLayoutEffect(() => {
     const pin = focusAfterPin.current;
     if (pin === null) return;
