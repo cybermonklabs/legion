@@ -408,6 +408,9 @@ test("two live-view sends pressed during an outage go out in press order, each o
 // the first run. The first run then commits the comment and answers; the page's next repeat is
 // answered with the comment, and the mention, sent after the first run's answer, reaches the
 // session once.
+// SLOW(>=2s): the row seeds two live sessions, and the page waits out its one-second backoffs on
+// its running clock before each repeat: one for the repeat Dispatch answers in flight, one for
+// the repeat answered with the comment once the hold ends.
 test("a comment the page gives up on while Dispatch still writes it is answered from its key, its @-mention delivered once", async ({
   browser,
 }) => {

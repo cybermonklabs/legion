@@ -218,7 +218,8 @@ export async function expectOpeningLanded(page: Page): Promise<void> {
  * made before that frame is undone. So the blur waits two frames, for a focus the page has
  * already asked of the next one, and the focus is read two frames after it, failing the row with
  * the element that holds it then. A focus the page has not decided on yet is not one the frames
- * see: after a load, wait for the page's opening first (`expectOpeningLanded`).
+ * see: after a load, or a chord or press that opens a view, wait for the page's opening or the
+ * view's take first (`expectOpeningLanded`).
  */
 export async function focusThePage(page: Page): Promise<void> {
   const holder = await page.evaluate(async () => {
