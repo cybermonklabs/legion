@@ -245,6 +245,24 @@ func cachedBody(caseDir, sha string) (string, bool) {
 	return readFile(filepath.Join(caseDir, "repository-cache", "content_addressable", "sha256", sha, "file"))
 }
 
+func TestHomeRCActionConcurrency(t *testing.T) {
+	home, runnerTemp := t.TempDir(), t.TempDir()
+	rc := exec.Command("bash", os.Getenv("HOME_RC_SCRIPT"))
+	rc.Env = append(os.Environ(), "HOME="+home, "RUNNER_TEMP="+runnerTemp)
+	if out, err := rc.CombinedOutput(); err != nil {
+		t.Fatalf("home-rc.sh: %v\n%s", err, out)
+	}
+	contents, err := os.ReadFile(filepath.Join(home, ".bazelrc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, option := range []string{"common --jobs=64\n", "common --local_resources=cpu=HOST_CPUS\n"} {
+		if !strings.Contains(string(contents), option) {
+			t.Errorf("home-rc.sh did not write %q", option)
+		}
+	}
+}
+
 func TestTheJobsDownloaderConfigInBothWorkspaces(t *testing.T) {
 	versionFile := os.Getenv("BAZEL_VERSION_FILE")
 	pinned, err := os.ReadFile(versionFile)
