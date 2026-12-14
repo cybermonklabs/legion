@@ -611,8 +611,13 @@ func (scanner fixtureLinkScanner) read(label, raw, resolved, form string, offset
 			link.Host = strings.ToLower(address.Hostname())
 			link.Origin = scanner.originOf(link.Host)
 		}
+		// The query is the link's, never the request's, so it is parsed from the text as written,
+		// as unstorableQuery parses a frame's: the package's guards (TestNoV2HandlerReadsTheRawQuery,
+		// TestEveryQueryKeyAHandlerReadsIsNamedByItsParameters) read address.Query() as a request's.
+		_, written, _ := strings.Cut(document, "?")
+		parameters, _ := url.ParseQuery(written)
 		for _, name := range []string{"v", "version"} {
-			if number, err := strconv.Atoi(address.Query().Get(name)); err == nil && number > 0 {
+			if number, err := strconv.Atoi(parameters.Get(name)); err == nil && number > 0 {
 				link.DocumentVersion = number
 			}
 		}
