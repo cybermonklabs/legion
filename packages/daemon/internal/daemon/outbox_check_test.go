@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -1165,7 +1166,9 @@ func TestTheBootFactCarriesTheBootAlone(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	facts := &outboxFactHandler{}
-	w := &workflowRuntime{pool: pool, dispatchProject: "LEGION", handlers: []intake.Handler{facts}, log: quietLogger()}
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: "LEGION"}, quietLogger())
+	w := &workflowRuntime{pool: pool, dispatchProject: "LEGION", handlers: []intake.Handler{facts}, log: quietLogger(),
+		runner: workflowcore.Runner(pool, workflowcore.New(record.NewStore(), engine)).WithClock(engine)}
 	if err := w.booted(context.Background(), 7); err != nil {
 		t.Fatalf("booted = %v", err)
 	}

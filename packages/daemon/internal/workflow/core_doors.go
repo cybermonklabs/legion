@@ -185,7 +185,23 @@ func (e *Engine) AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issu
 	}
 	return e.holdChildrenWait(ctx, tx, s, from, childrenHold{Start: start, Task: task(s.issue, at, handoff, ""), TaskPull: pull.snapshot(),
 		Cause: heldCause(trigger, from, handoff.Role, record.Notice{}, ""), Open: open, Summary: handoff.Summary, Verdict: handoff.Verdict,
-		Readmission: readmissionIn(ctx, issue.Key), Ended: handoff.Role, EndedClaim: handoff.Claim}, false)
+		Readmission: readmissionIn(ctx, issue.Key)}, false)
+}
+
+// RecordPass counts the core's move of task back from from to to as a move back does (recordPass):
+// the task's pass and the move's pair, unless an open merge forward of the head excuses it, and
+// each deployment hook that counts it fires, unless waiting, the move's start held by an open
+// child.
+func (e *Engine) RecordPass(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, from, to phase.Phase, waiting bool) error {
+	s, err := e.scopeOf(ctx, tx, issue, task)
+	if err != nil {
+		return err
+	}
+	pr, err := e.scopePullRequestRow(ctx, tx, s)
+	if err != nil {
+		return err
+	}
+	return e.recordPass(ctx, tx, s, from, to, pr, waiting)
 }
 
 // AttestationReport is the report of row, an attesting step's completion, as a return of its failed
