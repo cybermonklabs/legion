@@ -1736,9 +1736,10 @@ configuration prints (`timingFile`) and the one in "Projects" name `--workers=1`
 `retries: 0`: a switch that misses its bound on the first attempt and meets it on a second would
 be reported `flaky` and leave the run green, which is the paragraph of `aloneProjects`'s reason
 too.
-`trace: "off"`, where the run's own setting is `retain-on-first-failure`: a trace records DOM
-snapshots on the page's main thread around each action and `expect`, so it would add work
-inside the interaction a case times.
+`trace: "off"`, whatever the run's own `trace` holds: a trace with DOM snapshots, which a
+local run turns on to read a failure (the paragraph of `trace`), records them on the page's
+main thread around each action and `expect`, so it would add work inside the interaction a
+case times.
 No `dependencies`: a filter narrows a project it selects and never a project selected to run
 before it, so a dependency would pull the rest of the suite in behind any command that names
 this file, as the paragraph of `aloneProjects` says of the projects that once had them.
@@ -1928,13 +1929,45 @@ which is the one that explains it. `on-first-retry` records on the retry alone (
 `retry === 1`), and a row is flaky exactly when its retry passed, so that mode would keep
 a trace of a green run and leave the failure none. Locally, with `retries: 0`, the first
 attempt is the only attempt, so this is the `retain-on-failure` the suite had before.
+The trace records every action, the console and the sources, and leaves out three things:
+the screencast, a stream of JPEG frames of the page (`screenshots: false`), the DOM snapshot
+Playwright takes before and after each action (`snapshots: false`), and the network, which
+Playwright 1.64.1 records only beside the DOM snapshots (its tracing starts the HAR tracer
+`if (options.snapshotDom)`, node_modules/.bun/playwright-core@1.64.1/node_modules/
+playwright-core/lib/coreBundle.js:26932-26933). So a failed row's trace lists what the row
+did with no view of the page and no request; the `screenshot` below is the page's view. A
+trace is recorded on every first attempt and kept for the few that fail, so what recording
+costs, every row pays, and the shard machines are CPU-bound, so that CPU is the lane's
+machine time. Measured in the shard job's CI image on 4 CPUs, over one leg of the full lane
+(`--shard=1/24`, 158 rows): with the screencast and the DOM snapshots, three runs took 331 to
+342 s and 842 to 885 CPU-seconds; with neither, 277 s and 621 CPU-seconds, and Chromium's GPU
+process used 17 CPU-seconds against 87 to 92; with only the screencast left out, 303 s; with only
+the DOM snapshots left out, 297 s.
+Playwright 1.64.1 applies one `snapshots` value to every attempt it records, so recording
+DOM snapshots on a retry alone would take a fixture of our own, and the suite has none.
+The full trace of a failure, with the screencast, the DOM and the network, comes from a local
+run of the row with `screenshots: true` and `snapshots: true` set in the `trace` of
+`e2e/playwright.config.ts`, from packages/dispatch: `bunx playwright test --config
+e2e/playwright.config.ts --project=<project> e2e/<file>:<line> --retries=0 --trace on`.
+`--trace on` alone, without that edit, replaces the option's mode and keeps the rest of it
+(node_modules/.bun/playwright@1.64.1/node_modules/playwright/lib/common/index.js:583-585).
 Recording every first attempt leaves each worker's trace files in its artifacts directory
-(`<outputDir>/.playwright-artifacts-<n>/traces`) until the worker exits: about 5,500 files
-after a hundred rows. Playwright 1.64.1's runner removed them before it let the worker's
-stop end, and timed that wait by heartbeats of a worker that had already exited, so a slow
-disk printed "worker-<n> process did not exit within 300000ms after stop" for a worker that
-had exited. patches/playwright@1.64.1.patch removes them in the background instead, and
-e2e/__tests__/playwright-worker-exit.test.ts holds that.
+(`<outputDir>/.playwright-artifacts-<n>/traces`) until the worker exits, with no screencast
+frames among them (`screenshots: false`). Playwright 1.64.1's runner removed them before it
+let the worker's stop end, and timed that wait by heartbeats of a worker that had already
+exited, so a slow disk printed "worker-<n> process did not exit within 300000ms after stop"
+for a worker that had exited. patches/playwright@1.64.1.patch removes them in the background
+instead, and e2e/__tests__/playwright-worker-exit.test.ts holds that.
+
+`screenshot`:
+The one picture of the page when a row fails: the trace records neither screencast
+frames (`screenshots: false`) nor DOM snapshots (`snapshots: false`). Each time a context
+closes during a row, Playwright 1.64.1 takes a temporary picture of every page still open
+in it, and keeps those pictures only when the row failed (`captureTemporary` and
+`persistTemporary`, node_modules/.bun/playwright@1.64.1/node_modules/playwright/lib/
+index.js:585-600); a failed row's pages still open when its function ends are pictured
+then. So a passing row still pays one picture for each page open at each context's close,
+and keeps none of them.
 
 `globalSetup`:
 Starts this run's stacks and checks each of them before any row (e2e/global-setup.ts), and
