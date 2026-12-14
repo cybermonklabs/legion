@@ -158,11 +158,11 @@ func TestTheMarkdownWriteHoldsATreeToTheReadersAndTheDocumentsBounds(t *testing.
 	refused(t, "quoted code one line past the bound", quotedCode(under+1), http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE")
 }
 
-// N code spans before a span of B backticks: the first writing sizes every fence by the B-backtick
-// span after it, so its trial spellings are N times longer than the request, while the writing the
-// serializer keeps, which sizes each fence by its own text, fits. The route answers that writing,
-// pmdoc.Render's bytes; without the leading span of spaces the kept writing is the first one, past
-// the document's 1 MiB, and the route answers 413 REQUEST_TOO_LARGE.
+// N code spans before a span of 200,000 backticks, with and without a leading span of two spaces:
+// the route answers each tree with exactly pmdoc.Render's bytes, of the length the serializer
+// writes, and each answer reads back with the backticks whole in one code span under the same
+// marks. A tree whose Markdown passes the 1 MiB a document holds is 413 REQUEST_TOO_LARGE, and a
+// small tree sent after that refusal is written.
 func TestTheMarkdownWriteKeepsAFittingCodeSpelling(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -173,38 +173,74 @@ func TestTheMarkdownWriteKeepsAFittingCodeSpelling(t *testing.T) {
 		}
 		return map[string]any{"type": "text", "text": text, "marks": marks}
 	}
+	backticks := strings.Repeat("`", 200_000)
 	spans := []any{code("  ", false)}
 	for i := range 38 {
 		spans = append(spans, code("a", i%2 == 0))
 	}
-	spans = append(spans, code(strings.Repeat("`", 200_000), false))
-	tree := map[string]any{"type": "doc", "content": []any{map[string]any{"type": "paragraph", "content": spans}}}
-	encoded, err := json.Marshal(tree)
-	if err != nil {
-		t.Fatal(err)
+	spans = append(spans, code(backticks, false))
+	paragraph := func(content []any) map[string]any {
+		return map[string]any{"type": "doc", "content": []any{map[string]any{"type": "paragraph", "content": content}}}
 	}
-	doc, err := pmdoc.FromJSON(encoded)
-	if err != nil {
-		t.Fatal(err)
+	rendered := func(t *testing.T, tree map[string]any) string {
+		t.Helper()
+		encoded, err := json.Marshal(tree)
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc, err := pmdoc.FromJSON(encoded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		markdown, err := pmdoc.Render(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return markdown
 	}
-	want, err := pmdoc.Render(doc)
-	if err != nil || len(want) != 600_197 {
-		t.Fatalf("Render wrote %d bytes, %v; want 600197", len(want), err)
-	}
-	response := dispatchRequest(t, handler, http.MethodPost, "/api/v2/markdown-writes", map[string]any{"doc": tree}, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("the fitting code spelling = %d %.300s, want 200", response.Code, response.Body.String())
-	}
-	if got := decodeBody[markdownRoundTripResponse](t, response).Markdown; got != want {
-		t.Fatalf("the fitting code spelling wrote %d bytes, want Render's %d bytes", len(got), len(want))
+	for _, row := range []struct {
+		name    string
+		content []any
+		size    int
+	}{
+		{"with the leading span of spaces", spans, 200_197},
+		{"without the leading span of spaces", spans[1:], 200_193},
+	} {
+		tree := paragraph(row.content)
+		want := rendered(t, tree)
+		if len(want) != row.size {
+			t.Fatalf("%s: Render wrote %d bytes, want %d", row.name, len(want), row.size)
+		}
+		response := dispatchRequest(t, handler, http.MethodPost, "/api/v2/markdown-writes", map[string]any{"doc": tree}, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: the write = %d %.300s, want 200", row.name, response.Code, response.Body.String())
+		}
+		got := decodeBody[markdownRoundTripResponse](t, response).Markdown
+		if got != want {
+			t.Fatalf("%s: the route wrote %d bytes, want Render's %d bytes", row.name, len(got), len(want))
+		}
+		read, err := pmdoc.Parse(got)
+		if err != nil || len(read.Children) != 1 || len(read.Children[0].Children) == 0 {
+			t.Fatalf("%s: the written markdown does not read back as one paragraph: %v", row.name, err)
+		}
+		// The last one-letter code text has the backtick span's marks, so the read joins the two
+		// into one text, as the editor's tree does.
+		texts := read.Children[0].Children
+		last := texts[len(texts)-1]
+		if last.Text != "a"+backticks || len(last.Marks) != 1 || last.Marks[0].Type != "inlineCode" {
+			t.Errorf("%s: the last code span reads back as %d characters under %+v, want a and the 200,000 backticks under inlineCode alone", row.name, len(last.Text), last.Marks)
+		}
 	}
 
-	withoutSpaces := map[string]any{"type": "doc", "content": []any{map[string]any{"type": "paragraph", "content": spans[1:]}}}
-	response = dispatchRequest(t, handler, http.MethodPost, "/api/v2/markdown-writes", map[string]any{"doc": withoutSpaces}, "alice")
-	if body := decodeBody[apiErrorBody](t, response); response.Code != http.StatusRequestEntityTooLarge || body.Code != "REQUEST_TOO_LARGE" {
-		t.Errorf("the oversized kept first writing = %d %+v, want 413 REQUEST_TOO_LARGE", response.Code, body)
+	past := quotedDoc(100, map[string]any{"type": "code_block", "content": []any{map[string]any{"type": "text", "text": strings.TrimSuffix(strings.Repeat("x\n", 8000), "\n")}}})
+	if written := len(rendered(t, past)); written <= pmdoc.MaxDocumentBytes {
+		t.Fatalf("the tree past the bound writes %d bytes, want more than %d", written, pmdoc.MaxDocumentBytes)
 	}
-	small := map[string]any{"type": "doc", "content": []any{map[string]any{"type": "paragraph", "content": []any{code("a", false)}}}}
+	response := dispatchRequest(t, handler, http.MethodPost, "/api/v2/markdown-writes", map[string]any{"doc": past}, "alice")
+	if body := decodeBody[apiErrorBody](t, response); response.Code != http.StatusRequestEntityTooLarge || body.Code != "REQUEST_TOO_LARGE" {
+		t.Fatalf("a tree whose Markdown passes the bound = %d %+v, want 413 REQUEST_TOO_LARGE", response.Code, body)
+	}
+	small := paragraph([]any{code("a", false)})
 	if response = dispatchRequest(t, handler, http.MethodPost, "/api/v2/markdown-writes", map[string]any{"doc": small}, "alice"); response.Code != http.StatusOK {
 		t.Errorf("a small tree after the refusal = %d %.300s, want 200", response.Code, response.Body.String())
 	}
