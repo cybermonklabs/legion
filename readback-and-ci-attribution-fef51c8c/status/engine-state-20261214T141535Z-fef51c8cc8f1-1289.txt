@@ -1,0 +1,46 @@
+2026-12-14T14:18:18Z ours=fef51c8cc8f10b9a2cae21fc85db24bc94d209fa nproc=8
+2026-12-14T14:19:25Z ours-fef51c8c install exit 0
+2026-12-14T14:19:25Z ours-fef51c8c engine exit 0
+2026-12-14T14:19:40Z ours-fef51c8c probe exit 0
+PROBE fresh: document: 0 of 5 failed; first: 
+PROBE fresh: upload: 0 of 5 failed; first: 
+PROBE fresh: fragment: 0 of 5 failed; first: 
+PROBE render 1000 deep, round 1: mdengine: Maximum call stack size exceeded
+PROBE after deep render 1: document: 0 of 3 failed; first: 
+PROBE after deep render 1: upload: 0 of 3 failed; first: 
+PROBE after deep render 1: fragment: 0 of 3 failed; first: 
+PROBE render 1000 deep, round 2: mdengine: Maximum call stack size exceeded
+PROBE after deep render 2: document: 0 of 3 failed; first: 
+PROBE after deep render 2: upload: 0 of 3 failed; first: 
+PROBE after deep render 2: fragment: 0 of 3 failed; first: 
+PROBE render 1000 deep, round 3: <nil>
+PROBE after deep render 3: document: 0 of 3 failed; first: 
+PROBE after deep render 3: upload: 0 of 3 failed; first: 
+PROBE after deep render 3: fragment: 0 of 3 failed; first: 
+PROBE render 500 deep: <nil>
+PROBE after a render that succeeds: document: 0 of 3 failed; first: 
+PROBE after a render that succeeds: upload: 0 of 3 failed; first: 
+PROBE after a render that succeeds: fragment: 0 of 3 failed; first: 
+2026-12-14T14:19:43Z base-a5139bdd install exit 0
+2026-12-14T14:19:43Z base-a5139bdd engine exit 0
+2026-12-14T14:19:49Z base-a5139bdd probe exit 0
+PROBE fresh: document: 0 of 5 failed; first: 
+PROBE fresh: upload: 0 of 5 failed; first: 
+PROBE fresh: fragment: 0 of 5 failed; first: 
+PROBE render 1000 deep, round 1: mdengine: Maximum call stack size exceeded
+PROBE after deep render 1: document: 0 of 3 failed; first: 
+PROBE after deep render 1: upload: 0 of 3 failed; first: 
+PROBE after deep render 1: fragment: 0 of 3 failed; first: 
+PROBE render 1000 deep, round 2: mdengine: Maximum call stack size exceeded
+PROBE after deep render 2: document: 0 of 3 failed; first: 
+PROBE after deep render 2: upload: 0 of 3 failed; first: 
+PROBE after deep render 2: fragment: 0 of 3 failed; first: 
+PROBE render 1000 deep, round 3: <nil>
+PROBE after deep render 3: document: 0 of 3 failed; first: 
+PROBE after deep render 3: upload: 0 of 3 failed; first: 
+PROBE after deep render 3: fragment: 0 of 3 failed; first: 
+PROBE render 500 deep: <nil>
+PROBE after a render that succeeds: document: 0 of 3 failed; first: 
+PROBE after a render that succeeds: upload: 0 of 3 failed; first: 
+PROBE after a render that succeeds: fragment: 0 of 3 failed; first: 
+2026-12-14T14:19:49Z done

@@ -1,0 +1,12 @@
+2026-12-14T15:18:32Z ours=fef51c8cc8f10b9a2cae21fc85db24bc94d209fa nproc=32
+2026-12-14T15:19:35Z ours-fef51c8c install exit 0
+2026-12-14T15:19:35Z ours-fef51c8c engine exit 0
+2026-12-14T15:19:35Z ours-fef51c8c diag patch exit 0
+2026-12-14T15:37:01Z ours-fef51c8c group 1 run 1 exit 1
+2026-12-14T15:54:34Z ours-fef51c8c group 1 run 2 exit 1
+2026-12-14T15:54:43Z ci-merge-83694905 install exit 0
+2026-12-14T15:54:45Z ci-merge-83694905 engine exit 0
+2026-12-14T15:54:45Z ci-merge-83694905 diag patch exit 0
+2026-12-14T16:04:03Z ci-merge-83694905 group 1 run 1 exit 1
+2026-12-14T16:15:47Z ci-merge-83694905 group 1 run 2 exit 1
+2026-12-14T16:15:48Z done

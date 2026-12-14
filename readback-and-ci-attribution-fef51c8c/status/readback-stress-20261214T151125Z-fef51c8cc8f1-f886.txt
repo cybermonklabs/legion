@@ -1,0 +1,23 @@
+2026-12-14T15:12:33Z ours=fef51c8cc8f10b9a2cae21fc85db24bc94d209fa nproc=32
+2026-12-14T15:13:37Z ours-fef51c8c install exit 0
+2026-12-14T15:13:37Z ours-fef51c8c engine exit 0
+2026-12-14T15:14:06Z ours-fef51c8c probe exit 0
+PROBE 265 inputs
+PROBE fresh: 0 of 1 checks failed
+PROBE serial: 0 of 3000 checks failed
+PROBE concurrent: 0 of 3200 checks failed
+2026-12-14T15:14:16Z base-a5139bdd install exit 0
+2026-12-14T15:14:16Z base-a5139bdd engine exit 0
+2026-12-14T15:14:36Z base-a5139bdd probe exit 0
+PROBE 265 inputs
+PROBE fresh: 0 of 1 checks failed
+PROBE serial: 0 of 3000 checks failed
+PROBE concurrent: 0 of 3200 checks failed
+2026-12-14T15:14:42Z ci-merge-83694905 install exit 0
+2026-12-14T15:14:42Z ci-merge-83694905 engine exit 0
+2026-12-14T15:15:01Z ci-merge-83694905 probe exit 0
+PROBE 265 inputs
+PROBE fresh: 0 of 1 checks failed
+PROBE serial: 0 of 3000 checks failed
+PROBE concurrent: 0 of 3200 checks failed
+2026-12-14T15:15:01Z done

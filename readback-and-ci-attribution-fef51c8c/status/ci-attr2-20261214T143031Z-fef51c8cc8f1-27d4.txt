@@ -1,0 +1,173 @@
+2026-12-14T14:32:34Z ours=fef51c8cc8f10b9a2cae21fc85db24bc94d209fa nproc=8
+2026-12-14T14:34:23Z ours-fef51c8c install exit 0
+2026-12-14T14:34:24Z ours-fef51c8c engine exit 0
+2026-12-14T14:34:42Z ours-fef51c8c CodeRanges x5 exit 0
+TestCodeRangesReadUnclosedInlineHTMLInLinearTime/CDATA_sections: pass 0.04, pass 0.04, pass 0.04, pass 0.04, pass 0.04
+TestCodeRangesReadUnclosedInlineHTMLInLinearTime/comments: pass 0.11, pass 0.05, pass 0.04, pass 0.04, pass 0.04
+TestCodeRangesReadUnclosedInlineHTMLInLinearTime/declarations: pass 0.04, pass 0.04, pass 0.04, pass 0.04, pass 0.04
+TestCodeRangesReadUnclosedInlineHTMLInLinearTime/declarations_on_quoted_lines: pass 0.95, pass 1.33, pass 1.4, pass 1.05, pass 1.02
+TestCodeRangesReadUnclosedInlineHTMLInLinearTime/open_tags: pass 0.95, pass 0.97, pass 0.93, pass 0.76, pass 0.78
+TestCodeRangesReadUnclosedInlineHTMLInLinearTime/processing_instructions: pass 0.05, pass 0.06, pass 0.06, pass 0.06, pass 0.06
+2026-12-14T14:44:01Z ours-fef51c8c delimiter rows x2 exit 1
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/**a_…a*a…/Parse: fail 9.35, pass 8.25
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/**a_…a*a…/ParseRendering: pass 9.67, pass 9.42
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/*a_…a~_…/Parse: fail 6, pass 7.43
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/*a_…a~_…/ParseRendering: pass 9.62, pass 12.25
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/*~a…~*…/Parse: fail 10.16, pass 10.64
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/*~a…~*…/ParseRendering: pass 11.47, pass 14.1
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/<a/Render: pass 15.22, pass 13.45
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/[^a/Render: pass 15.38, pass 16.05
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/[a/Render: pass 15.53, pass 15.96
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/a**a*a_…a*a**a…/Parse: pass 12.4, pass 12.08
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/a**a*a_…a*a**a…/ParseRendering: fail 10.09, pass 13.22
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/a_/ParseRendering: pass 10.58, pass 11.4
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/a_b&/Render: pass 12.11, pass 11.69
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/a_b&/Render_CPU_time: pass 0.9, pass 0.86
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/a_b*/ParseRendering: pass 10.64, pass 10.56
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/a_quadratic_control_repeating_the_whole_input: pass 4.77, pass 5.62
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/a_typed_block_of_spaced_items_in_a_list_item/ParseForWrite: pass 11.83, pass 13.59
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/a~b_/ParseRendering: pass 13.46, pass 9
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/quoted_typed_blocks_ending_on_a_bare_line/ParseForWrite: pass 13.19, pass 9.62
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/~a_[~~a_…a~_…](u)/Parse: pass 9.79, pass 9.22
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/~a_[~~a_…a~_…](u)/ParseRendering: pass 8.82, pass 11.75
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/~a_…a~~_…/Parse: fail 7.97, pass 8.59
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/~a_…a~~_…/ParseRendering: pass 14.14, pass 7.64
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/~~a_…a*_…/Parse: pass 8.8, pass 7.96
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/~~a_…a*_…/ParseRendering: pass 8.77, pass 7.65
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/~~a_…a~_…/Parse: pass 8.94, pass 8.85
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/~~a_…a~_…/ParseRendering: pass 8.52, pass 9.66
+      1 the CPU time grew 2.53 times, from 103.971072ms at 13104 units to 262.901231ms at 26208 units, want at most 2.5 times\n
+      1 the CPU time grew 2.53 times, from 29.64887ms at 4672 units to 74.993378ms at 9344 units, want at most 2.5 times\n
+      1 the CPU time grew 2.53 times, from 35.086401ms at 2432 units to 88.790134ms at 4864 units, want at most 2.5 times\n
+      1 the CPU time grew 2.54 times, from 9.191941ms at 2728 units to 23.356829ms at 5456 units, want at most 2.5 times\n
+      1 the CPU time grew 2.77 times, from 6.256471ms at 2336 units to 17.352274ms at 4672 units, want at most 2.5 times\n
+      1 the CPU time grew 3.53 times, from 411.358µs at 256 units to 1.451083ms at 512 units, want at most 2.5 times\n
+      1 the CPU time grew 3.60 times, from 403.176µs at 256 units to 1.451371ms at 512 units, want at most 2.5 times\n
+2026-12-14T14:44:05Z tree-a5139bdd install exit 0
+2026-12-14T14:44:05Z tree-a5139bdd engine exit 0
+2026-12-14T14:44:17Z tree-a5139bdd CodeRanges x5 exit 0
+TestCodeRangesReadUnclosedInlineHTMLInLinearTime/CDATA_sections: pass 0.04, pass 0.04, pass 0.04, pass 0.04, pass 0.04
+TestCodeRangesReadUnclosedInlineHTMLInLinearTime/comments: pass 0.11, pass 0.05, pass 0.04, pass 0.04, pass 0.04
+TestCodeRangesReadUnclosedInlineHTMLInLinearTime/declarations: pass 0.04, pass 0.05, pass 0.04, pass 0.04, pass 0.04
+TestCodeRangesReadUnclosedInlineHTMLInLinearTime/declarations_on_quoted_lines: pass 0.96, pass 1.16, pass 1.36, pass 1.37, pass 1.04
+TestCodeRangesReadUnclosedInlineHTMLInLinearTime/open_tags: pass 1, pass 0.93, pass 0.93, pass 0.87, pass 0.77
+TestCodeRangesReadUnclosedInlineHTMLInLinearTime/processing_instructions: pass 0.05, pass 0.07, pass 0.06, pass 0.07, pass 0.06
+2026-12-14T14:53:21Z tree-a5139bdd delimiter rows x2 exit 1
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/**a_…a*a…/Parse: fail 8.15, pass 9.81
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/**a_…a*a…/ParseRendering: pass 9.94, pass 8.52
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/*a_…a~_…/Parse: pass 7.49, pass 7.15
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/*a_…a~_…/ParseRendering: pass 10.1, pass 8.32
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/*~a…~*…/Parse: pass 8.56, pass 9.59
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/*~a…~*…/ParseRendering: pass 11.68, pass 12.96
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/<a/Render: pass 15.25, pass 13.59
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/[^a/Render: pass 14.84, pass 18.65
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/[a/Render: pass 15.93, pass 17.14
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/a**a*a_…a*a**a…/Parse: pass 12.28, pass 11.6
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/a**a*a_…a*a**a…/ParseRendering: fail 10.98, fail 9.92
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/a_/ParseRendering: pass 10.73, pass 10.52
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/a_b&/Render: pass 12.5, pass 12.41
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/a_b&/Render_CPU_time: pass 0.88, pass 0.87
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/a_b*/ParseRendering: pass 8.78, pass 9.73
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/a_quadratic_control_repeating_the_whole_input: pass 4.79, pass 4.88
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/a_typed_block_of_spaced_items_in_a_list_item/ParseForWrite: pass 12.54, pass 12.47
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/a~b_/ParseRendering: pass 8.81, pass 8.97
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/quoted_typed_blocks_ending_on_a_bare_line/ParseForWrite: pass 9.64, pass 9.68
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/~a_[~~a_…a~_…](u)/Parse: pass 9.41, pass 9.3
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/~a_[~~a_…a~_…](u)/ParseRendering: pass 13.19, pass 10.25
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/~a_…a~~_…/Parse: pass 8.67, pass 9.09
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/~a_…a~~_…/ParseRendering: pass 11.76, pass 9.42
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/~~a_…a*_…/Parse: pass 8.05, pass 8.29
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/~~a_…a*_…/ParseRendering: pass 8.07, pass 9.16
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/~~a_…a~_…/Parse: pass 7.93, pass 8.79
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/~~a_…a~_…/ParseRendering: pass 9.03, pass 8.61
+      1 the CPU time grew 2.52 times, from 33.259499ms at 2432 units to 83.973202ms at 4864 units, want at most 2.5 times\n
+      1 the CPU time grew 2.55 times, from 29.389435ms at 4672 units to 74.901149ms at 9344 units, want at most 2.5 times\n
+      1 the CPU time grew 2.57 times, from 33.940614ms at 2432 units to 87.36636ms at 4864 units, want at most 2.5 times\n
+      1 the CPU time grew 3.50 times, from 408.021µs at 256 units to 1.428158ms at 512 units, want at most 2.5 times\n
+      1 the CPU time grew 3.66 times, from 403.501µs at 256 units to 1.477176ms at 512 units, want at most 2.5 times\n
+2026-12-14T14:53:22Z tree-70c91540 install exit 0
+2026-12-14T14:53:22Z tree-70c91540 engine exit 0
+2026-12-14T14:53:33Z tree-70c91540 CodeRanges x5 exit 0
+TestCodeRangesReadUnclosedInlineHTMLInLinearTime/CDATA_sections: pass 0.04, pass 0.04, pass 0.04, pass 0.04, pass 0.04
+TestCodeRangesReadUnclosedInlineHTMLInLinearTime/comments: pass 0.11, pass 0.05, pass 0.04, pass 0.04, pass 0.04
+TestCodeRangesReadUnclosedInlineHTMLInLinearTime/declarations: pass 0.04, pass 0.07, pass 0.04, pass 0.04, pass 0.04
+TestCodeRangesReadUnclosedInlineHTMLInLinearTime/declarations_on_quoted_lines: pass 0.94, pass 1.26, pass 1.07, pass 0.99, pass 1.02
+TestCodeRangesReadUnclosedInlineHTMLInLinearTime/open_tags: pass 0.94, pass 0.78, pass 0.77, pass 0.76, pass 0.76
+TestCodeRangesReadUnclosedInlineHTMLInLinearTime/processing_instructions: pass 0.05, pass 0.06, pass 0.06, pass 0.06, pass 0.06
+2026-12-14T14:55:51Z tree-70c91540 delimiter rows x2 exit 1
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/**a_…a*a…/Parse: pass 1.18, pass 1.11
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/**a_…a*a…/ParseRendering: pass 2.98, pass 3.01
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/*a_…a~_…/Parse: pass 0.85, pass 0.86
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/*a_…a~_…/ParseRendering: pass 1.83, pass 1.76
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/*~a…~*…/Parse: pass 1.88, pass 1.84
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/*~a…~*…/ParseRendering: fail 13.32, fail 13.63
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/<a/Render: pass 0.49, pass 0.47
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/[^a/Render: pass 0.28, pass 0.29
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/[a/Render: pass 0.48, pass 0.48
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/a**a*a_…a*a**a…/Parse: pass 1.83, pass 1.78
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/a**a*a_…a*a**a…/ParseRendering: pass 6.03, pass 3.59
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/a_/ParseRendering: pass 1.98, pass 1.98
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/a_b&/Render: pass 0.46, pass 0.44
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/a_b&/Render_CPU_time: pass 0.87, pass 0.87
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/a_b*/ParseRendering: pass 4.51, pass 4.49
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/a_quadratic_control_repeating_the_whole_input: pass 0.15, pass 0.22
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/a_typed_block_of_spaced_items_in_a_list_item/ParseForWrite: pass 6.27, pass 6.13
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/a~b_/ParseRendering: pass 5.11, pass 4.78
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/quoted_typed_blocks_ending_on_a_bare_line/ParseForWrite: pass 5.76, pass 5.89
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/~a_[~~a_…a~_…](u)/Parse: pass 0.72, pass 0.72
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/~a_[~~a_…a~_…](u)/ParseRendering: fail 1.6, fail 1.55
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/~a_…a~~_…/Parse: pass 0.85, pass 0.89
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/~a_…a~~_…/ParseRendering: pass 3.22, pass 2.08
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/~~a_…a*_…/Parse: pass 0.76, pass 0.79
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/~~a_…a*_…/ParseRendering: pass 1.57, pass 1.54
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/~~a_…a~_…/Parse: pass 0.79, pass 0.86
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/~~a_…a~_…/ParseRendering: pass 3.68, pass 2.07
+      1 the CPU time grew 2.62 times, from 9.032106ms at 1024 units to 23.623367ms at 2048 units, want at most 2.5 times\n
+      1 the CPU time grew 2.67 times, from 946.693238ms at 104832 units to 2.526663114s at 209664 units, want at most 2.5 times\n
+      1 the CPU time grew 2.76 times, from 921.307377ms at 104832 units to 2.54225731s at 209664 units, want at most 2.5 times\n
+      1 the CPU time grew 3.24 times, from 77.695262ms at 37376 units to 251.534484ms at 74752 units, want at most 2.5 times\n
+      1 the CPU time grew 3.69 times, from 80.42448ms at 37376 units to 296.947604ms at 74752 units, want at most 2.5 times\n
+      1 the CPU time grew 5.63 times, from 2.105978ms at 512 units to 11.859206ms at 1024 units, want at most 2.5 times\n
+2026-12-14T14:55:52Z tree-ffa9e805 install exit 0
+2026-12-14T14:55:52Z tree-ffa9e805 engine exit 0
+2026-12-14T14:56:03Z tree-ffa9e805 CodeRanges x5 exit 0
+TestCodeRangesReadUnclosedInlineHTMLInLinearTime/CDATA_sections: pass 0.04, pass 0.06, pass 0.04, pass 0.04, pass 0.04
+TestCodeRangesReadUnclosedInlineHTMLInLinearTime/comments: pass 0.11, pass 0.04, pass 0.04, pass 0.04, pass 0.04
+TestCodeRangesReadUnclosedInlineHTMLInLinearTime/declarations: pass 0.04, pass 0.05, pass 0.05, pass 0.04, pass 0.04
+TestCodeRangesReadUnclosedInlineHTMLInLinearTime/declarations_on_quoted_lines: pass 0.94, pass 1.16, pass 1.34, pass 1.04, pass 1.16
+TestCodeRangesReadUnclosedInlineHTMLInLinearTime/open_tags: pass 0.96, pass 0.96, pass 0.81, pass 0.78, pass 0.77
+TestCodeRangesReadUnclosedInlineHTMLInLinearTime/processing_instructions: pass 0.05, pass 0.06, pass 0.06, pass 0.06, pass 0.05
+2026-12-14T14:58:13Z tree-ffa9e805 delimiter rows x2 exit 1
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/**a_…a*a…/Parse: pass 1.17, pass 1.15
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/**a_…a*a…/ParseRendering: pass 2.89, pass 5.04
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/*a_…a~_…/Parse: pass 0.9, pass 0.84
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/*a_…a~_…/ParseRendering: pass 4.54, pass 3.27
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/*~a…~*…/Parse: pass 1.84, pass 1.88
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/*~a…~*…/ParseRendering: fail 13.39, fail 2.67
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/<a/Render: pass 0.46, pass 0.47
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/[^a/Render: pass 0.29, pass 0.28
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/[a/Render: pass 0.47, pass 0.48
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/a**a*a_…a*a**a…/Parse: pass 1.88, pass 1.84
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/a**a*a_…a*a**a…/ParseRendering: pass 3.41, pass 4.78
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/a_/ParseRendering: pass 1.95, pass 1.94
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/a_b&/Render: pass 0.46, pass 0.45
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/a_b&/Render_CPU_time: pass 0.9, pass 0.88
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/a_b*/ParseRendering: pass 5.01, pass 4.55
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/a_quadratic_control_repeating_the_whole_input: pass 0.23, pass 0.21
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/a_typed_block_of_spaced_items_in_a_list_item/ParseForWrite: pass 6.16, pass 6.09
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/a~b_/ParseRendering: pass 5.23, pass 5.21
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/quoted_typed_blocks_ending_on_a_bare_line/ParseForWrite: pass 5.83, pass 5.77
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/~a_[~~a_…a~_…](u)/Parse: pass 0.72, pass 0.74
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/~a_[~~a_…a~_…](u)/ParseRendering: fail 1.44, pass 2.5
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/~a_…a~~_…/Parse: pass 0.76, pass 0.83
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/~a_…a~~_…/ParseRendering: pass 1.52, pass 1.48
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/~~a_…a*_…/Parse: pass 0.77, pass 0.77
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/~~a_…a*_…/ParseRendering: pass 1.62, pass 1.64
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/~~a_…a~_…/Parse: pass 0.73, pass 0.82
+TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText/~~a_…a~_…/ParseRendering: pass 1.7, pass 2.09
+      1 the CPU time grew 2.51 times, from 168.111521ms at 26208 units to 422.503529ms at 52416 units, want at most 2.5 times\n
+      1 the CPU time grew 2.53 times, from 942.145985ms at 104832 units to 2.383454931s at 209664 units, want at most 2.5 times\n
+      1 the CPU time grew 2.61 times, from 81.689242ms at 37376 units to 213.049601ms at 74752 units, want at most 2.5 times\n
+      1 the CPU time grew 2.95 times, from 8.423655ms at 1024 units to 24.808723ms at 2048 units, want at most 2.5 times\n
+      1 the CPU time grew 4.21 times, from 6.491065ms at 1024 units to 27.321676ms at 2048 units, want at most 2.5 times\n
+2026-12-14T14:58:13Z done

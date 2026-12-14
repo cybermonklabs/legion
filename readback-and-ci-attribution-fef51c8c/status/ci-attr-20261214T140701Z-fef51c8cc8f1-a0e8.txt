@@ -1,0 +1,26 @@
+2026-12-14T14:08:43Z ours=fef51c8cc8f10b9a2cae21fc85db24bc94d209fa nproc=32
+2026-12-14T14:10:29Z ours-fef51c8c install exit 0
+2026-12-14T14:10:30Z ours-fef51c8c engine exit 0
+2026-12-14T14:10:54Z ours-fef51c8c nesting x20 exit 0
+  20 pass TestParseRefusesMarkdownNestedPastTheBound
+  20 pass TestParseRefusesMarkdownNestedPastTheBound/callouts_inside_quotes
+  20 pass TestParseRefusesMarkdownNestedPastTheBound/callouts_inside_quotes/upload
+2026-12-14T14:14:12Z ours-fef51c8c heavy plain list x2 exit 0: 0 failed; 
+2026-12-14T14:32:06Z ours-fef51c8c group 1 exit 1
+2026-12-14T14:32:19Z base-a5139bdd install exit 0
+2026-12-14T14:32:19Z base-a5139bdd engine exit 0
+2026-12-14T14:32:36Z base-a5139bdd nesting x20 exit 0
+  20 pass TestParseRefusesMarkdownNestedPastTheBound
+  20 pass TestParseRefusesMarkdownNestedPastTheBound/callouts_inside_quotes
+  20 pass TestParseRefusesMarkdownNestedPastTheBound/callouts_inside_quotes/upload
+2026-12-14T14:35:34Z base-a5139bdd heavy plain list x2 exit 0: 0 failed; 
+2026-12-14T14:53:32Z base-a5139bdd group 1 exit 1
+2026-12-14T14:53:46Z ci-merge-83694905 install exit 0
+2026-12-14T14:53:46Z ci-merge-83694905 engine exit 0
+2026-12-14T14:54:05Z ci-merge-83694905 nesting x20 exit 0
+  20 pass TestParseRefusesMarkdownNestedPastTheBound
+  20 pass TestParseRefusesMarkdownNestedPastTheBound/callouts_inside_quotes
+  20 pass TestParseRefusesMarkdownNestedPastTheBound/callouts_inside_quotes/upload
+2026-12-14T14:56:57Z ci-merge-83694905 heavy plain list x2 exit 0: 0 failed; 
+2026-12-14T15:05:56Z ci-merge-83694905 group 1 exit 1
+2026-12-14T15:05:56Z done

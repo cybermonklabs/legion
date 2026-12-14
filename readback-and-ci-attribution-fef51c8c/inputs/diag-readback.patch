@@ -1,0 +1,57 @@
+--- a/packages/envoy/internal/dispatch/pmdoc/indented_code_test.go
++++ b/packages/envoy/internal/dispatch/pmdoc/indented_code_test.go
+@@ -1,6 +1,7 @@
+ package pmdoc
+ 
+ import (
++	"fmt"
+ 	"slices"
+ 	"testing"
+ )
+@@ -113,6 +114,7 @@
+ 				doc, err := reader.parse(row.markdown)
+ 				if err != nil {
+ 					t.Errorf("%s(%q) = %v", reader.name, row.markdown, err)
++					t.Logf("DIAG %s", zzDiag(row.markdown))
+ 					continue
+ 				}
+ 				check(t, reader.name, doc, row.markdown, row.codes, row.lists, row.items)
+@@ -135,3 +137,28 @@
+ 		}
+ 	})
+ }
++
++// zzDiag is a throwaway diagnosis, never committed: on a failed upload, the same upload again, what
++// Render writes for Parse's tree now, and what each reader reads in that writing, twice.
++func zzDiag(markdown string) string {
++	_, again := ParseForWrite(markdown, nil)
++	parsed, perr := Parse(markdown)
++	if perr != nil {
++		return fmt.Sprintf("upload again: %v; Parse: %v", again, perr)
++	}
++	rendered, rerr := Render(parsed)
++	var reads []string
++	for range 2 {
++		for _, read := range []func(string) (*Node, error){Parse, ParseRendering} {
++			doc, err := read(rendered)
++			if err != nil {
++				reads = append(reads, err.Error())
++				continue
++			}
++			token, _ := doc.TokenJSON()
++			reads = append(reads, string(token))
++		}
++	}
++	parsedToken, _ := parsed.TokenJSON()
++	return fmt.Sprintf("upload again: %v; Parse tree %s; Render %q (%v); its reads %q", again, parsedToken, rendered, rerr, reads)
++}
+--- a/packages/envoy/internal/dispatch/pmdoc/nesting_test.go
++++ b/packages/envoy/internal/dispatch/pmdoc/nesting_test.go
+@@ -79,6 +79,7 @@
+ 			for _, reader := range parsers {
+ 				t.Run(reader.name, func(t *testing.T) {
+ 					if _, err := reader.parse(deepest); err != nil {
++						t.Logf("DIAG %s", zzDiag(deepest))
+ 						t.Fatalf("%d nested blocks: %v, want them read", expectedMaxNesting, err)
+ 					}
+ 					_, err := reader.parse(over)

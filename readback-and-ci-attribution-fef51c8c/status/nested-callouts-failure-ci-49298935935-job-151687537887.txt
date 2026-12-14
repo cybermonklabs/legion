@@ -1,0 +1,9 @@
+--- FAIL: TestTreesDeeperThanTheBoundAreOutsideTheSchema (0.01s)
+=== CONT  TestParseRefusesMarkdownNestedPastTheBound
+=== RUN   TestParseRefusesMarkdownNestedPastTheBound/callouts_inside_quotes
+=== RUN   TestParseRefusesMarkdownNestedPastTheBound/callouts_inside_quotes/upload
+2026/12/14 13:49:04 WARN pmdoc: refused a write whose markdown cannot be read back refusal="outside Proof schema"
+    nesting_test.go:82: 100 nested blocks: the markdown the document would be stored as cannot be read back: outside Proof schema: typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported, want them read
+--- FAIL: TestParseRefusesMarkdownNestedPastTheBound/callouts_inside_quotes/upload (0.16s)
+--- FAIL: TestParseRefusesMarkdownNestedPastTheBound/callouts_inside_quotes (0.48s)
+--- FAIL: TestParseRefusesMarkdownNestedPastTheBound (1.29s)
