@@ -413,6 +413,20 @@
           "at": "2026-12-12T15:04:05Z"
         }
       }
+    },
+    {
+      "name": "a commit answer whose watermark was read at the Unix epoch",
+      "value": "{\"v\":1,\"change\":\"e3b0c44298fc1c149afbf4c8996fb924\",\"seq\":1,\"registration_seq\":1,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":0,\"at\":\"1970-01-01T00:00:00Z\"}}",
+      "record": {
+        "change": "e3b0c44298fc1c149afbf4c8996fb924",
+        "seq": 1,
+        "registration_seq": 1,
+        "registration_stream": "9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab",
+        "watermark": {
+          "seq": 0,
+          "at": "1970-01-01T00:00:00Z"
+        }
+      }
     }
   ],
   "commit_answer_refused": [
