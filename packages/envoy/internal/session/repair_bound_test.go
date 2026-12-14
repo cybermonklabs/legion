@@ -13,8 +13,9 @@ import (
 )
 
 // TestTheRetrysAttemptLetsItsLockGoAtItsBound withholds a bucket lookup or create at the proxy and
-// ends the attempt on its own fake clock. The retry must release repairMu without stopping the
-// store, then start a second attempt with a fresh bound.
+// moves the store's clock past the deadline the attempt arms on it, repairAttemptTimeout after the
+// attempt began. The retry must release repairMu without stopping the store, and its next attempt
+// must arm a deadline of its own.
 func TestTheRetrysAttemptLetsItsLockGoAtItsBound(t *testing.T) {
 	t.Parallel()
 	const retryWait = time.Second
@@ -37,18 +38,11 @@ func TestTheRetrysAttemptLetsItsLockGoAtItsBound(t *testing.T) {
 			held := proxy.Withhold(tc.subject, "")
 			t.Cleanup(held.Release)
 
-			retries := clocktest.New(time.Now())
-			attemptClock := clocktest.New(time.Now())
-			attempts := make(chan context.Context, 2)
+			timers := clocktest.New(time.Now())
 			opts := knownSessionsOpts{
-				replicas: 1,
-				now:      time.Now,
-				clock:    retries,
-				attemptBound: func(ctx context.Context) (context.Context, context.CancelFunc) {
-					attempt, cancel := attemptClock.WithTimeout(ctx, repairAttemptTimeout)
-					attempts <- attempt
-					return attempt, cancel
-				},
+				replicas:   1,
+				now:        time.Now,
+				clock:      timers,
 				retryFirst: retryWait,
 				retryMax:   retryWait,
 				// Neither nats.go's request timeout nor a serving call may release the lock
@@ -83,35 +77,30 @@ func TestTheRetrysAttemptLetsItsLockGoAtItsBound(t *testing.T) {
 			})
 
 			known.armRepair(retryWait)
-			retries.AwaitArmed(t, "the first background repair", 1)
-			retries.Advance(retryWait)
+			timers.AwaitArmedAt(t, "the first background repair", timers.Now().Add(retryWait))
+			timers.Advance(retryWait)
 			testwait.Receive(t, "the proxy to withhold the bucket "+tc.name, held.Held())
+			timers.AwaitArmedAt(t, "the first attempt's deadline", timers.Now().Add(repairAttemptTimeout))
 			if _, unlocked := repairState(); unlocked {
 				t.Fatal("repairMu was not held while the bucket request was unanswered")
 			}
 
-			attemptClock.Advance(repairAttemptTimeout)
-			testwait.Eventually(t, "repairMu to be released once the "+tc.name+" attempt's bound ended", func() bool {
+			timers.Advance(repairAttemptTimeout)
+			testwait.Eventually(t, "repairMu to be released once the "+tc.name+" attempt's deadline passed", func() bool {
 				_, unlocked := repairState()
 				return unlocked
 			})
 			select {
 			case <-known.stopped:
-				t.Fatal("the attempt's bound stopped the store")
+				t.Fatal("the attempt's deadline stopped the store")
 			default:
 			}
-			first := testwait.Receive(t, "the retry to ask for its first attempt bound", attempts)
-			if err := first.Err(); err != context.DeadlineExceeded {
-				t.Fatalf("the first attempt ended with %v, want its own deadline", err)
-			}
 
-			// A queued wake starts the next attempt even if the loop has not armed its
-			// next backoff yet. Keep the request withheld and require a fresh budget.
-			known.wake <- struct{}{}
-			next := testwait.Receive(t, "the next retry to ask for its own attempt bound", attempts)
-			if err := next.Err(); err != nil {
-				t.Fatalf("the next attempt inherited the expired budget: %v", err)
-			}
+			// The request stays withheld. The next attempt must count its deadline from its own
+			// start, not inherit the one that passed.
+			timers.AwaitArmedAt(t, "the retry's wait after the failed attempt", timers.Now().Add(retryWait))
+			timers.Advance(retryWait)
+			timers.AwaitArmedAt(t, "the next attempt's own deadline", timers.Now().Add(repairAttemptTimeout))
 		})
 	}
 }

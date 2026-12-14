@@ -141,12 +141,10 @@ type knownSessionsOpts struct {
 	replicas int
 	log      *slog.Logger
 	now      func() time.Time
-	// clock arms the background repair's waits and the sweep and marker-pass ticks
-	// (repairUntilStopped, sweepUntilStopped): the wall clock unless a test sets a fake
-	// (WithKnownSessionTimers).
+	// clock arms the background repair's waits and each attempt's deadline, and the sweep and
+	// marker-pass ticks (repairUntilStopped, retryRepair, sweepUntilStopped): the wall clock unless
+	// a test sets a fake (WithKnownSessionTimers).
 	clock envoyclock.Clock
-	// attemptBound replaces the background attempt's timeout only in tests.
-	attemptBound func(context.Context) (context.Context, context.CancelFunc)
 	// retryFirst and retryMax are the waits between the background repair's attempts,
 	// knownBucketRetryFirst and knownBucketRetryMax unless a test shortens them
 	// (withKnownSessionRetry, export_test.go).
@@ -198,9 +196,10 @@ func WithKnownSessionClock(now func() time.Time) KnownSessionsOption {
 }
 
 // WithKnownSessionTimers sets the clock the store's timers run on: the background repair's waits
-// (repairUntilStopped) and the sweep's hourly and marker-pass ticks (sweepUntilStopped), the wall
-// clock unless a test sets a fake it moves itself rather than wait an hour. It changes no record's
-// time, which the store's clock stamps (WithKnownSessionClock). The listener passes none.
+// and each of its attempts' deadlines (repairUntilStopped, retryRepair), and the sweep's hourly and
+// marker-pass ticks (sweepUntilStopped), the wall clock unless a test sets a fake it moves itself
+// rather than wait an hour. It changes no record's time, which the store's clock stamps
+// (WithKnownSessionClock). The listener passes none.
 func WithKnownSessionTimers(c envoyclock.Clock) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.clock = c }
 }
@@ -311,12 +310,11 @@ func WithKnownSessionServeWait(d time.Duration) KnownSessionsOption {
 // on a nil receiver, so callers do not need a nil check.
 type KnownSessions struct {
 	now func() time.Time
-	// clock arms the background repair's waits and the sweep and marker-pass ticks; nil, as in a
-	// store built from a struct literal, is the wall clock (repairUntilStopped, sweepUntilStopped).
+	// clock arms the background repair's waits and each attempt's deadline, and the sweep and
+	// marker-pass ticks; nil, as in a store built from a struct literal, is the wall clock
+	// (repairUntilStopped, retryRepair, sweepUntilStopped).
 	clock envoyclock.Clock
 	log   *slog.Logger
-	// attemptBound is nil in production, which uses repairAttemptTimeout (attemptContext).
-	attemptBound func(context.Context) (context.Context, context.CancelFunc)
 	// replicas is the copies the bucket is created with, kept for the attempts that follow a
 	// bucket that did not open, openWait the wait of each attempt's request for the bucket, and
 	// serveWait the wait of every bucket call through the handle an attempt opens; retryFirst and
@@ -426,7 +424,6 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 		now:          opts.now,
 		clock:        opts.clock,
 		log:          opts.log,
-		attemptBound: opts.attemptBound,
 		replicas:     opts.replicas,
 		openWait:     opts.openWait,
 		serveWait:    opts.serveWait,
@@ -581,27 +578,18 @@ func (s *KnownSessions) repairUntilStopped(wait time.Duration) {
 	}
 }
 
-// attemptContext bounds a background repair independently of the store's lifetime. Tests can
-// replace its deadline to end an attempt without waiting for the wall clock.
-func (s *KnownSessions) attemptContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	if s.attemptBound != nil {
-		return s.attemptBound(ctx)
-	}
-	return context.WithTimeout(ctx, repairAttemptTimeout)
-}
-
 // retryRepair is the background retry's attempt (attemptRepair), which retires the retry when it
 // found nothing left to repair. The retirement is made in the same hold as that reading, so no
 // second retry is armed between this goroutine's last attempt and its end, and no attempt of
-// another caller's lands between them either. The attempt ends at repairAttemptTimeout or when
-// the store stops (untilStopped), so a stalled bucket lookup, create or watcher move releases
-// repairMu without waiting for the store's lifetime to end.
+// another caller's lands between them either. The attempt ends repairAttemptTimeout after it
+// began, on the store's clock, or when the store stops (untilStopped), so a stalled bucket lookup,
+// create or watcher move releases repairMu without waiting for the store's lifetime to end.
 func (s *KnownSessions) retryRepair() (repairResult, error) {
 	s.repairMu.Lock()
 	defer s.repairMu.Unlock()
 	ctx, cancel := s.untilStopped()
 	defer cancel()
-	ctx, cancelAttempt := s.attemptContext(ctx)
+	ctx, cancelAttempt := cmp.Or[envoyclock.Clock](s.clock, envoyclock.Real()).WithTimeout(ctx, repairAttemptTimeout)
 	defer cancelAttempt()
 	result, err := s.attemptRepair(ctx)
 	if err == nil && result == repairNothing {
