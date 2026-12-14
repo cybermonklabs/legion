@@ -27,6 +27,7 @@ go_library(
         "engine.go",
         "engine_nocgo.go",
         "engine_v8.go",
+        "testhooks.go",
         "threadclock_linux.go",
         "threadclock_other.go",
         "trace.go",

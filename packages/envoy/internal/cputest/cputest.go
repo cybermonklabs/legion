@@ -90,7 +90,7 @@ const windowSteps = 50
 // calls batch with more runs until a window lasts windowSteps steps of resolution, then divides
 // that window's time by its runs. A window shorter than that is discarded, never averaged in.
 func Measure(batch func(runs int) (time.Duration, error)) (time.Duration, error) {
-	return measure(resolution(), batch)
+	return measure(windowSteps*resolution(), batch)
 }
 
 // MeasureThread is Measure on the thread clock (OnThread): prepare builds the input of runs runs
@@ -98,15 +98,39 @@ func Measure(batch func(runs int) (time.Duration, error)) (time.Duration, error)
 // MeasureThread times window on its thread and calls prepare with more runs until a window lasts
 // windowSteps steps of the thread clock's resolution, then divides that window's time by its runs.
 func MeasureThread(prepare func(runs int) (window func())) time.Duration {
-	took, _ := measure(threadResolution(), func(runs int) (time.Duration, error) { // OnThread has no error to report
+	took, _ := measure(windowSteps*threadResolution(), func(runs int) (time.Duration, error) { // OnThread has no error to report
 		return OnThread(prepare(runs)), nil
 	})
 	return took
 }
 
-// measure is Measure and MeasureThread, on a clock whose resolution is resolution.
-func measure(resolution time.Duration, batch func(runs int) (time.Duration, error)) (time.Duration, error) {
-	want := windowSteps * resolution
+// MeasureThreadEach is MeasureThread with two changes. Each window also lasts at least floor: a
+// window must span the measured work's garbage-collector cadence, or a collection lands in it or
+// misses it by chance, and while windowSteps steps of a coarse clock make a window that long, on a
+// clock that steps in nanoseconds a window shrinks to one call. And the window's time is the sum of
+// its calls' own thread times: prepare builds the calls of runs runs, untimed, and before each call
+// gap runs outside every timed span, told how many calls the window holds and which comes next. A
+// collection that starts inside a call stays in that call's time.
+func MeasureThreadEach(floor time.Duration, prepare func(runs int) (calls []func()), gap func(calls, next int)) time.Duration {
+	took, _ := measure(max(windowSteps*threadResolution(), floor), func(runs int) (time.Duration, error) { // the thread clock has no error to report
+		calls := prepare(runs)
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		var took time.Duration
+		for next, call := range calls {
+			gap(len(calls), next)
+			start := thread()
+			call()
+			took += thread() - start
+		}
+		return took, nil
+	})
+	return took
+}
+
+// measure is Measure, MeasureThread and MeasureThreadEach: it calls batch with more runs until a
+// window lasts want.
+func measure(want time.Duration, batch func(runs int) (time.Duration, error)) (time.Duration, error) {
 	for runs := 1; ; {
 		took, err := batch(runs)
 		if err != nil {
