@@ -108,10 +108,11 @@ function hasGoHeader(text: string): boolean {
 
 /** Each committed output that differs from the scratch run's, and the commit rule
  * (docs/contracts.md): an output its entry marks `tracked` is tracked, with a reason and the
- * child that ends it; any other tracked output is a Go file, with Go's one-line header before its
- * package clause; every other output lies under GENERATED, which git ignores; git tracks no
- * file under GENERATED that no entry names; and git tracks no file at an entry's baseline_path
- * that no entry names as an output or covers by a source path. */
+ * child that ends it; every tracked Go output, marked or not, has Go's one-line header before its
+ * package clause; a tracked output other than a Go file is marked; every other output lies under
+ * GENERATED, which git ignores; git tracks no file under GENERATED that no entry names; and git
+ * tracks no file at an entry's baseline_path that no entry names as an output or covers by a
+ * source path. */
 export function drift(root: string, out: string, entries: Entry[]): Problem[] {
   const named = namedOutputs(entries);
   if (named.size === 0) return [];
@@ -181,7 +182,8 @@ export function drift(root: string, out: string, entries: Entry[]): Problem[] {
               `${entry.id ?? entry.file} marks it tracked with no reason or no child that ends it`
             );
           }
-        } else if (path.endsWith(".go")) {
+        }
+        if (path.endsWith(".go")) {
           if (tracked.has(path) && !hasGoHeader(readFileSync(join(root, path), "utf8"))) {
             fail(
               "header",
@@ -189,13 +191,13 @@ export function drift(root: string, out: string, entries: Entry[]): Problem[] {
               "the committed Go file has no line `// Code generated ... DO NOT EDIT.` before its package clause"
             );
           }
-        } else if (tracked.has(path)) {
+        } else if (mark === undefined && tracked.has(path)) {
           fail(
             "tracking",
             path,
             `git tracks it, and ${entry.id ?? entry.file} marks it no tracked file: a generated file other than a Go file is a build output under ${GENERATED}, which git ignores`
           );
-        } else if (!path.startsWith(GENERATED)) {
+        } else if (mark === undefined && !path.startsWith(GENERATED)) {
           fail("tracking", path, `a build output outside ${GENERATED}, which git ignores`);
         }
       }
