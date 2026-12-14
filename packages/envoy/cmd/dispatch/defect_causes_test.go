@@ -208,7 +208,9 @@ func (run *defectsRun) readDecisions(when string) defectsRead {
 }
 
 // awaitSpecSettled waits for the spec's settlement to finish, so no settlement the seeding
-// queued writes a version of the spec while the test reads it.
+// queued writes a version of the spec while the test reads it. The test then stops the seeding's
+// process, and the process it starts next settles an hour after a write, so a settlement the stop
+// left owed would wait that long: this wait is what lands the seeding's settlement.
 func (run *defectsRun) awaitSpecSettled(when string) {
 	run.t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
@@ -346,10 +348,7 @@ func defectsDatabase(t *testing.T) string {
 //
 // With no setting the process is this head's build (cmdtest.Build). It is given an issue whose
 // spec holds three requirements and an ask, which bob answers, and an agent's decision in another
-// document of the issue, and no decisions.md. A process that settles a document 200 ms after a
-// write seeds the issue; once the spec has settled, the test stops it and starts the same build
-// again over the same database, settling an hour after a write, and every read below is that
-// process's. Then:
+// document of the issue, and no decisions.md. Then:
 //
 //  1. the Decisions read answers every decision the issue holds in its entries member - the
 //     answered ask's node and the decision's block node, and no other - rather than an empty list;
@@ -374,6 +373,11 @@ func defectsDatabase(t *testing.T) string {
 // one this checkout stands on (defectsCheckoutCommit) is held to all three defects all the same,
 // and the run then fails, saying which commit it checked and which it did not, so it records no
 // pass for this checkout: a build of another commit never stands in for this head's.
+//
+// In both modes a process that settles a document the seeding's settle delay after a write seeds
+// the issue. Once the spec has settled, the test stops that process and starts the same binary
+// again over the same database, settling an hour after a write, and every read of the three
+// assertions is that process's.
 func TestTheThreeDefectsOfTheFirstFilingAreGoneFromTheModel(t *testing.T) {
 	ctx := context.Background()
 	base := strings.TrimSpace(os.Getenv(defectsServerBinaryEnv))
@@ -443,8 +447,9 @@ func TestTheThreeDefectsOfTheFirstFilingAreGoneFromTheModel(t *testing.T) {
 	// An upload keeps no server-owned attribute (docs' asUploaded), so the write that ties the ask
 	// leaves the answered ask's block without its state, answerer and time, and the settlement that
 	// write arms puts them back in a version of its own one settle delay later (docs' keptAskState).
-	// At 200 ms a slow runner's first Decisions read after the tie can come after that version, and
-	// the run then cannot hold that read to no second write; an hour outlasts any run.
+	// At the seeding's settle delay a slow runner's first Decisions read after the tie can come
+	// after that version, and the run then cannot hold that read to no second write; an hour
+	// outlasts any run.
 	process.Terminate(t)
 	process.WaitExit(t, "SIGTERM")
 	options.SettleDelay = time.Hour
