@@ -2029,10 +2029,14 @@ func adoptionGatedReady(t *testing.T) (*harness, *gatedAdoption, func(Event)) {
 // The end sends the task again, and that send is still adopting the working copy when the result
 // says the first prompt ran a turn: the result confirms the task and retires it. The second send's
 // prompt is then not written: the result answered that send (sending.resulted), and a task a turn
-// has confirmed is never sent.
+// has confirmed is never sent. The worker lane records the first send's prompt and none of the
+// second's.
 func TestAResultThatConfirmsTheTaskWhileItsResendAdoptsLeavesThatPromptUnsent(t *testing.T) {
 	t.Parallel()
 	h, gated, handle := adoptionGatedReady(t)
+	facts := workerFacts(h)
+	h.m.Wait()
+	h.m.deps.WorkerEvent = h.deps.WorkerEvent
 
 	h.conn.FailPrompt(unansweredPrompt)
 	handle(RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 7})
@@ -2060,6 +2064,15 @@ func TestAResultThatConfirmsTheTaskWhileItsResendAdoptsLeavesThatPromptUnsent(t 
 	h.m.Wait()
 	if prompts := h.prompts(); len(prompts) != 1 {
 		t.Fatalf("the task was prompted %d times, %+v, want once: a prompt went out after the result confirmed the task and retired it", len(prompts), prompts)
+	}
+	var laneSends []string
+	for _, event := range facts() {
+		if event.Kind == WorkerEventPrompt {
+			laneSends = append(laneSends, event.Send)
+		}
+	}
+	if sent := h.prompts()[0].SendID; !slices.Equal(laneSends, []string{sent}) {
+		t.Fatalf("the worker lane recorded prompts of sends %v, want only %s: the second send wrote no prompt", laneSends, sent)
 	}
 	if c := h.claim(); c.Pending != nil {
 		t.Fatalf("after the second send's outcome the claim holds %+v, want nothing", c.Pending)
