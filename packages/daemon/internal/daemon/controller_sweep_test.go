@@ -49,6 +49,11 @@ func (liveTrees) PlanAgents(context.Context, string, string) (map[claim.Agent]cl
 	return nil, nil
 }
 
+// This sweep fixture records no issues, so it has no merged heads to exclude.
+func (liveTrees) MergedHeads(context.Context, string, string) ([]string, error) {
+	return nil, nil
+}
+
 // The orphan sweep is told what knownClaims makes of the daemon's claims, and the Sandbox runtime
 // keeps the controller's Sandbox while a known claim is the controller's or the store holds that
 // claim unretired. So the controller's Sandbox, which holds its saved session, survives a sweep

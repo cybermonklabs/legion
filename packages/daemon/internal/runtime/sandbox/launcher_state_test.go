@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -62,20 +61,15 @@ func TestLauncherExitBeforeStartResultStaysExited(t *testing.T) {
 	}
 }
 
-// A role's start in an issue's pod asks the privacy gate's start rule first (admitStart), with the
-// pod's issue and the claim. A hold answers the start refused and writes nothing to the launcher,
-// so no LauncherStart reaches it: the first frame the launcher reads afterwards is the Start of the
-// next start, the one the rule lets out.
 func TestALauncherStartTheStartRuleHoldsSendsNoFrame(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	launchers := testLaunchers()
-	var asked []string
 	held := true
-	launchers.admitStart = func(_ context.Context, issue string, token claim.Token) error {
-		asked = append(asked, issue+" "+string(token))
+	hold := errors.New("readiness held")
+	launchers.startReady = func(shimwire.LauncherStart) error {
 		if held {
-			return errors.New("privacy: start held: repositoryNotAdmitted")
+			return hold
 		}
 		return nil
 	}
@@ -87,15 +81,17 @@ func TestALauncherStartTheStartRuleHoldsSendsNoFrame(t *testing.T) {
 	if err := writer.WriteFrame(shimwire.LauncherState{}); err != nil {
 		t.Fatal(err)
 	}
-	err := launchers.start(ctx, workerToken, session, shimwire.LauncherStart{ID: "start-1", Generation: 1, Argv: []string{"true"}})
+	first := shimwire.LauncherStart{ID: "start-1", Generation: 1, Argv: []string{"true"}}
+	second := shimwire.LauncherStart{ID: "start-2", Generation: 2, Argv: []string{"true"}}
+	err := launchers.start(ctx, workerToken, session, first)
 	var refusal startRefusal
-	if !errors.As(err, &refusal) || !strings.Contains(err.Error(), "repositoryNotAdmitted") {
-		t.Fatalf("a start the rule holds = %v, want a refusal naming the hold", err)
+	if !errors.As(err, &refusal) || refusal.token != workerToken || refusal.generation != first.Generation || refusal.reason != hold.Error() {
+		t.Fatalf("a start the rule holds = %v, want a refusal naming the claim, generation and hold", err)
 	}
 	held = false
 	started := make(chan error, 1)
 	go func() {
-		started <- launchers.start(ctx, workerToken, session, shimwire.LauncherStart{ID: "start-2", Generation: 2, Argv: []string{"true"}})
+		started <- launchers.start(ctx, workerToken, session, second)
 	}()
 	line, err := shimwire.NewReader(peer).ReadLine()
 	if err != nil {
@@ -105,7 +101,7 @@ func TestALauncherStartTheStartRuleHoldsSendsNoFrame(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if start, ok := frame.(shimwire.LauncherStart); !ok || start.ID != "start-2" {
+	if start, ok := frame.(shimwire.LauncherStart); !ok || start.ID != second.ID || start.Generation != second.Generation {
 		t.Fatalf("the first frame the launcher read is %#v, want the admitted start-2: the held start reached the launcher", frame)
 	}
 	if err := writer.WriteFrame(shimwire.LauncherStartResult{ID: "start-2", OK: true, RunningGeneration: 2}); err != nil {
@@ -113,10 +109,6 @@ func TestALauncherStartTheStartRuleHoldsSendsNoFrame(t *testing.T) {
 	}
 	if err := testwait.Receive(t, "the admitted start's answer", started); err != nil {
 		t.Fatal(err)
-	}
-	want := string(testTree) + " " + string(workerToken)
-	if len(asked) != 2 || asked[0] != want || asked[1] != want {
-		t.Fatalf("the start rule was asked %q, want the pod's issue and the claim for each start", asked)
 	}
 }
 

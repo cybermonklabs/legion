@@ -136,11 +136,10 @@ func (b *transitionBoard) confirmations() []transitionConfirmation {
 	return append([]transitionConfirmation(nil), b.confirmed...)
 }
 
-// This store has one live tree and no extra plan agents. Once the round's supervision exists,
-// the runtime reads that same store's claims, including the real launcher's pod locator.
+// Before a round attaches its records, this fixture has no issue records or merged heads.
 type transitionStore struct {
-	mu         sync.Mutex
-	readClaims func(context.Context) ([]supervise.Claim, error)
+	mu      sync.Mutex
+	records sandbox.Store
 }
 
 func (*transitionStore) TreeLive(context.Context, string, string) (bool, error) { return true, nil }
@@ -151,14 +150,29 @@ func (*transitionStore) IssueSandboxHome(_ context.Context, _ string, issue stri
 	return issue, nil
 }
 func (*transitionStore) ClaimUnretired(context.Context, claim.Token) (bool, error) { return true, nil }
-func (s *transitionStore) Claims(ctx context.Context) ([]supervise.Claim, error) {
+func (s *transitionStore) IssueClaims(ctx context.Context, project, issue string) ([]supervise.Claim, error) {
 	s.mu.Lock()
-	read := s.readClaims
+	records := s.records
 	s.mu.Unlock()
-	if read != nil {
-		return read(ctx)
-	}
-	return nil, nil
+	return records.IssueClaims(ctx, project, issue)
+}
+func (s *transitionStore) IssuesClaims(ctx context.Context, project string, issues []string) ([]supervise.Claim, error) {
+	s.mu.Lock()
+	records := s.records
+	s.mu.Unlock()
+	return records.IssuesClaims(ctx, project, issues)
+}
+func (s *transitionStore) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	s.mu.Lock()
+	records := s.records
+	s.mu.Unlock()
+	return records.ReadClaim(ctx, token)
+}
+func (s *transitionStore) MergedHeads(ctx context.Context, project, issue string) ([]string, error) {
+	s.mu.Lock()
+	records := s.records
+	s.mu.Unlock()
+	return records.MergedHeads(ctx, project, issue)
 }
 func (*transitionStore) PlanAgents(context.Context, string, string) (map[claim.Agent]claim.Role, error) {
 	return nil, nil
@@ -234,7 +248,7 @@ func newTransitionRig(t *testing.T, state dispatch.PrivacyState, since *time.Tim
 func newPlacementRig(t *testing.T, project string, board http.Handler, edit ...func(*sandbox.Options)) *transitionRig {
 	t.Helper()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
-	r := &transitionRig{t: t, ctx: ctx, cancel: cancel, api: newIssueSandboxAPI(), dirs: map[string]string{}, prompt: transitionPrompt(t), store: &transitionStore{}, conns: fake.NewConns()}
+	r := &transitionRig{t: t, ctx: ctx, cancel: cancel, api: newIssueSandboxAPI(), dirs: map[string]string{}, prompt: transitionPrompt(t), store: &transitionStore{records: liveTrees{}}, conns: fake.NewConns()}
 	t.Cleanup(cancel)
 	dispatchServer := httptest.NewServer(board)
 	t.Cleanup(dispatchServer.Close)
@@ -425,10 +439,12 @@ func (r *transitionRig) round(loc runtime.Locator) *podUpdateRig {
 	// actual launcher to read the issue workspace. Use the same claims and worker connection
 	// as supervision; an empty runtime store would correctly keep every round as unreadable.
 	r.store.mu.Lock()
-	r.store.readClaims = got.st.Claims
+	r.store.records = got.st
 	r.store.mu.Unlock()
 	r.conns.Register(loc.Claim, got.workers[claim.RoleReviewer])
-	if work, err := r.runtime.WorkspaceWork(r.ctx, podUpdateIssue, claim.RoleReviewer); err != nil || work.HoldsWork() {
+	if work, err := readWithMergedHeads(r.ctx, r.store, r.options.Project, podUpdateIssue, func(heads []string) (runtime.WorkspaceWork, error) {
+		return r.runtime.WorkspaceWork(r.ctx, podUpdateIssue, loc.Claim, heads)
+	}); err != nil || work.HoldsWork() {
 		r.t.Fatalf("placement round requires a readable clean workspace: work=%+v error=%v", work, err)
 	}
 	return got
@@ -445,7 +461,9 @@ func (r *transitionRig) askAndEnd(round *podUpdateRig, loc runtime.Locator) {
 }
 func (r *transitionRig) readWork() runtime.WorkspaceWork {
 	r.t.Helper()
-	work, err := r.runtime.PodWorkspaceWork(r.ctx, podUpdateIssue, false)
+	work, err := readWithMergedHeads(r.ctx, r.store, r.options.Project, podUpdateIssue, func(heads []string) (runtime.WorkspaceWork, error) {
+		return r.runtime.PodWorkspaceWork(r.ctx, podUpdateIssue, false, heads)
+	})
 	if err != nil {
 		r.t.Fatal(err)
 	}

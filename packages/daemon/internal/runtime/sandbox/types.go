@@ -205,6 +205,9 @@ type Store interface {
 	// whose agent holds no name on the issue. An issue with no plan rows, and one of another
 	// project's record, have none.
 	PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error)
+	// A squash merge can remove its final head from origin; workspace reads must exclude the
+	// merged heads the issue's record already names.
+	MergedHeads(ctx context.Context, project, issue string) ([]string, error)
 }
 
 // Options is what a Runtime is built from. Every field without a stated default is required.

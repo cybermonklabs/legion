@@ -373,15 +373,18 @@ func launchOf(t *testing.T, r *Runtime, spec runtime.SpawnSpec) launch {
 // (to none otherwise), and a claim is stored unretired only when unretired names it. The store's
 // own rule for a Sandbox's home is held by its tests (store.IssueSandboxHome); here a test sets it.
 type fakeStore struct {
-	mu        sync.Mutex
-	closed    map[string]bool
-	running   map[string]runningClaim
-	homes     map[string]string
-	unretired map[claim.Token]bool
-	claims    []supervise.Claim
-	agents    map[string]map[claim.Agent]claim.Role
-	planErr   error
-	planReads int
+	mu          sync.Mutex
+	closed      map[string]bool
+	running     map[string]runningClaim
+	homes       map[string]string
+	unretired   map[claim.Token]bool
+	claims      []supervise.Claim
+	agents      map[string]map[claim.Agent]claim.Role
+	planErr     error
+	planReads   int
+	mergedHeads map[string][]string
+	mergedErr   error
+	mergedReads []string
 	// read is each claims read the runtime made, in order, as `<read>(<arguments>)`: what a test
 	// holds a caller to beside its answer (claimsReads).
 	read []string
@@ -425,6 +428,7 @@ func newFakeStore() *fakeStore {
 	return &fakeStore{
 		closed: map[string]bool{}, running: map[string]runningClaim{}, homes: map[string]string{},
 		unretired: map[claim.Token]bool{}, agents: map[string]map[claim.Agent]claim.Role{},
+		mergedHeads: map[string][]string{},
 	}
 }
 
@@ -436,6 +440,16 @@ func (s *fakeStore) PlanAgents(_ context.Context, _, issue string) (map[claim.Ag
 		return nil, s.planErr
 	}
 	return maps.Clone(s.agents[issue]), nil
+}
+
+func (s *fakeStore) MergedHeads(_ context.Context, project, issue string) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.mergedReads = append(s.mergedReads, project+"/"+issue)
+	if s.mergedErr != nil {
+		return nil, s.mergedErr
+	}
+	return slices.Clone(s.mergedHeads[project+"/"+issue]), nil
 }
 
 // planReadCount is how many reads of a plan's agents the store has answered or failed.

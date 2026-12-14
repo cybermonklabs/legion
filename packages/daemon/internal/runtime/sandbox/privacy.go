@@ -239,7 +239,11 @@ func (r *Runtime) drainPlacementSandbox(ctx context.Context, u *unstructured.Uns
 		kept := ownsKeptVolume(s)
 		released := kept && s.UID != "" && s.Annotations[secretsReleasedAnnotation] == string(s.UID)
 		if (r.storedPod(s.Name) != nil || kept) && !released {
-			work, err := r.PodWorkspaceWork(ctx, issue, true)
+			heads, err := r.store.MergedHeads(ctx, r.project, issue)
+			if err != nil {
+				return fmt.Errorf("privacy: read the merged heads of %s before its workspace: %w", issue, err)
+			}
+			work, err := r.PodWorkspaceWork(ctx, issue, true, heads)
 			if err != nil || work.HoldsWork() {
 				return err
 			}

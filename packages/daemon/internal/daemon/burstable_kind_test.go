@@ -451,6 +451,11 @@ func (firstLaunchStore) PlanAgents(context.Context, string, string) (map[claim.A
 	return nil, nil
 }
 
+// An issue's first launch has no earlier merge record in this fixture.
+func (firstLaunchStore) MergedHeads(context.Context, string, string) ([]string, error) {
+	return nil, nil
+}
+
 // publicCloneTokens is the provisioning token for a public repository, which GitHub never asks
 // git for.
 type publicCloneTokens struct{}

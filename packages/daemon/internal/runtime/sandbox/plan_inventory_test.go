@@ -29,6 +29,10 @@ func (s inventoryStore) PlanAgents(ctx context.Context, project, issue string) (
 	return s.plans.PlanAgents(ctx, project, issue)
 }
 
+func (s inventoryStore) MergedHeads(ctx context.Context, project, issue string) ([]string, error) {
+	return s.plans.MergedHeads(ctx, project, issue)
+}
+
 // An existing implementer claim builds a pod with the prober's own slot before that claim starts.
 // Adding the same plan to an older pod detects that slot as drift. Both paths read real named
 // steps and role definitions; a shared stored key is not a shared effective claim slot.
