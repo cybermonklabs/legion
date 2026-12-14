@@ -1129,16 +1129,15 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 	}
 }
 
-// With every project public, the personal token holding the person scope that lists no project
-// removes a subscription on HIDE's issue on both versions, each removal reaching the listener, as
-// on main: the sight check of a person's removal refuses only an issue the credential does not see.
 func TestAPersonsRemovalOnAPublicProjectsIssueIsTakenAsOnMain(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	bootstrap := newSubscribersHandler(t, database, "")
 	key := createTestIssue(t, bootstrap, "HIDE", "Public issue")
 	topic := issueSubscriberBase(key) + ".>"
-	envoyURL, listener := newFakeListener(t, map[string][]string{"planner": {topic}, "scribe": {topic}}, nil)
+	envoyURL, listener := newFakeListener(t, map[string][]string{
+		"planner": {topic}, "scribe": {topic}, "watcher": {"notifications.dispatch.issue.OTHER-1.>"},
+	}, nil)
 	handler := newSubscribersHandler(t, database, envoyURL)
 	personToken := personalTokenHolding(t, database, model.ScopePerson)
 	for _, removal := range []struct{ version, session string }{{"v1", "planner"}, {"v2", "scribe"}} {
@@ -1153,6 +1152,54 @@ func TestAPersonsRemovalOnAPublicProjectsIssueIsTakenAsOnMain(t *testing.T) {
 		}) {
 			t.Fatalf("the person's removal at %s reached no listener unsubscribe of %s: %#v", target, removal.session, listener.unsubscribeCalls())
 		}
+	}
+
+	for _, removal := range []struct {
+		name, version      string
+		handler            http.Handler
+		login, token, body string
+		status             int
+		code, text         string
+		readsInterest      bool
+	}{
+		{"browser/healthy", "v1", handler, "alice", "", "", http.StatusNotFound, "SUBSCRIBER_NOT_FOUND", "session is not subscribed", true},
+		{"token/healthy", "v1", handler, "", personToken, "", http.StatusNotFound, "SUBSCRIBER_NOT_FOUND", "session is not subscribed", true},
+		{"browser/unconfigured", "v1", bootstrap, "alice", "", "", http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE", "ENVOY_URL is not configured", false},
+		{"token/unconfigured", "v1", bootstrap, "", personToken, "", http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE", "ENVOY_URL is not configured", false},
+		{"browser/malformed/healthy", "v1", handler, "alice", "", "{", http.StatusNotFound, "SUBSCRIBER_NOT_FOUND", "session is not subscribed", true},
+		{"token/malformed/healthy", "v1", handler, "", personToken, "{", http.StatusBadRequest, "INVALID_JSON", "invalid JSON body: unexpected EOF", false},
+		{"browser/malformed/unconfigured", "v1", bootstrap, "alice", "", "{", http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE", "ENVOY_URL is not configured", false},
+		{"token/malformed/unconfigured", "v1", bootstrap, "", personToken, "{", http.StatusBadRequest, "INVALID_JSON", "invalid JSON body: unexpected EOF", false},
+		{"browser/v2/healthy", "v2", handler, "alice", "", "", http.StatusNotFound, "ISSUE_NOT_FOUND", "no issue HIDE-404", false},
+		{"token/v2/healthy", "v2", handler, "", personToken, "", http.StatusNotFound, "ISSUE_NOT_FOUND", "no issue HIDE-404", false},
+		{"browser/v2/unconfigured", "v2", bootstrap, "alice", "", "", http.StatusNotFound, "ISSUE_NOT_FOUND", "no issue HIDE-404", false},
+		{"token/v2/unconfigured", "v2", bootstrap, "", personToken, "", http.StatusNotFound, "ISSUE_NOT_FOUND", "no issue HIDE-404", false},
+	} {
+		t.Run("missing/"+removal.name, func(t *testing.T) {
+			target := "/api/" + removal.version + "/issues/HIDE-404/subscribers/watcher"
+			request := httptest.NewRequest(http.MethodDelete, target, strings.NewReader(removal.body))
+			request.Header.Set("Content-Type", "application/json")
+			if removal.login != "" {
+				request.Header.Set("X-Dispatch-User", removal.login)
+			}
+			if removal.token != "" {
+				request.Header.Set("Authorization", "Bearer "+removal.token)
+			}
+			asked := listener.requestCount()
+			response := httptest.NewRecorder()
+			removal.handler.ServeHTTP(response, request)
+			if code, text := refusalOf(t, response); response.Code != removal.status || code != removal.code || text != removal.text {
+				t.Fatalf("DELETE %s: status=%d body=%s, want %d %s %q",
+					target, response.Code, response.Body.String(), removal.status, removal.code, removal.text)
+			}
+			var want []fakeListenerRequest
+			if removal.readsInterest {
+				want = []fakeListenerRequest{{method: http.MethodGet, path: "/v1/interests/watcher"}}
+			}
+			if calls := listener.requestSnapshot()[asked:]; !slices.Equal(calls, want) {
+				t.Fatalf("DELETE %s sent the listener %#v, want %#v", target, calls, want)
+			}
+		})
 	}
 }
 

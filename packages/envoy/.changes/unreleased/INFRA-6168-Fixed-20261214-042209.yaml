@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  With every project public and an unrestricted reader, a person's v1 issue subscriber removal
+  keeps its existing refusal order for a missing issue: a healthy listener with no matching
+  subscription answers `404 SUBSCRIBER_NOT_FOUND`, an unconfigured listener answers
+  `503 ENVOY_UNAVAILABLE`, and malformed personal-token JSON is refused before the listener.
+  Hidden and missing issues still answer `404 ISSUE_NOT_FOUND` before any listener call when
+  the reader is restricted or any project is private. V2 and document removals are unchanged.
+time: 2026-12-14T04:22:09Z
+custom:
+  Issue: INFRA-6168
