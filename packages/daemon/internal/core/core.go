@@ -1,10 +1,10 @@
 // Package core holds what every pure core of the daemon shares: runner time, effect identities and
 // the three effects through which a core tells the composed step (internal/core/daemon) about its
-// obligations (INFRA-6532, contract C5). A core emits Open once, in the step that applies the event
-// that creates the obligation; Close in the step that applies its work outcome; Moot in the step that
-// applies a withdrawing event of its producer. The composed step owns everything after that: the
-// creation time, the deadline and the points, the owner and controller notices, the outage item and
-// the carriage of a notice. A core stores no deadline or point of an obligation.
+// obligations. A core emits Open once, in the step that applies the event that creates the
+// obligation; Close in the step that applies its work outcome; Moot in the step that applies a
+// withdrawing event of its producer. The composed step owns everything after that: the creation
+// time, the deadline and the points, the owner and controller notices, the outage item and the
+// carriage of a notice. A core stores no deadline or point of an obligation.
 package core
 
 // Time is the runner's monotone time in milliseconds. Each event carries it; a core never reads a
@@ -29,13 +29,16 @@ const (
 	NoticeBound Bound = "notice"
 )
 
-// Open creates the obligation (Kind, Subject, Episode), owed by Owner, with the work limit WorkLimit.
+// Open creates the obligation (Kind, Subject, Episode), owed by Owner. Its work limit is the Bound
+// WorkLimit when Until is 0. A nonzero Until is the time the work limit ends, for a limit the event
+// names itself, such as a declared wait's.
 type Open struct {
 	Kind      string
 	Subject   string
 	Episode   int64
 	Owner     string
 	WorkLimit Bound
+	Until     Time
 }
 
 // Close ends the obligation (Kind, Subject, Episode) at its work outcome.
