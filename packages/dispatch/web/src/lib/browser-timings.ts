@@ -25,7 +25,7 @@ import {
   type SendTiming,
 } from "./browser-timing-live";
 import { DISPATCH_TURN_PREFIX, dispatchId } from "./dispatch-turn-id";
-import { renewInboxOpenBodies } from "./inbox-open-paint";
+import { recoverInboxOpenBodies } from "./inbox-open-paint";
 import { rumMark, rumTracking, setRumUser, startRumView } from "./rum";
 import {
   type AnsweredRequest,
@@ -681,7 +681,7 @@ export function drawInboxOpenResult(
       inboxOpen: {
         identifierPrefix: inboxOpenElementTiming(selectionId, ""),
         held: inboxPaintHolds.get(press)?.held,
-        renew: renewInboxOpenBodies,
+        recover: recoverInboxOpenBodies,
         estimated: () => {
           // Waiting for a saved estimate's native entry must not turn it into a late-content run.
           estimated = true;

@@ -1767,7 +1767,7 @@ test("a delayed registration replays a current element's post-commit paint by th
           estimated: () => {},
           held,
           identifierPrefix: "inbox-open:row-1:",
-          renew: () => {},
+          recover: () => {},
           support: "supported",
         },
         started: 100,
@@ -1804,7 +1804,8 @@ function markdownBody(
   result: HTMLElement,
   content: HTMLElement,
   blocks: readonly (readonly [string, number])[],
-  attached = true
+  attached = true,
+  portalHosts: readonly HTMLElement[] = []
 ) {
   content.remove();
   const body = document.createElement("div");
@@ -1829,7 +1830,7 @@ function markdownBody(
       target = fresh;
     },
     identifier: "inbox-open:row-1:body:paint:1:text:0",
-    portalHosts: [],
+    portalHosts,
     renewed: () => {},
     root: body,
   });
@@ -2026,15 +2027,16 @@ test("an unchanged shown Inbox body with only clipped text does not renew foreve
 });
 
 test.each(["selection", "focus"] as const)(
-  "a continuously shown protected Inbox list item renews when its %s is released",
+  "a continuously shown protected Inbox block of an excluded layout renews when its %s is released",
   async (protection) => {
     const restore = layOutByTop();
     try {
       await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
         const { body, checks, target } = markdownBody(result, content, []);
         body.className = "dispatch-markdown";
-        body.innerHTML = '<ul><li data-top="0" tabindex="-1">Selected list words</li></ul>';
-        const item = body.querySelector("li") as HTMLLIElement;
+        body.innerHTML =
+          '<p data-top="0" tabindex="-1" style="display:inline-block">Selected block words</p>';
+        const item = body.querySelector("p") as HTMLParagraphElement;
         const text = item.firstChild as Text;
         const selection = document.getSelection();
         if (protection === "focus") item.focus({ preventScroll: true });
@@ -2046,7 +2048,7 @@ test.each(["selection", "focus"] as const)(
             frame(at);
             await batchesRun();
             expect(target()).toBeUndefined();
-            expect(body.querySelector("li")).toBe(item);
+            expect(body.querySelector("p")).toBe(item);
           }
           const unchanged = checks();
           document.dispatchEvent(new Event("selectionchange"));
@@ -2063,7 +2065,7 @@ test.each(["selection", "focus"] as const)(
           frame(286);
           await batchesRun();
           const fresh = target();
-          expect(fresh?.tagName).toBe("LI");
+          expect(fresh?.tagName).toBe("P");
           expect(fresh).not.toBe(item);
           expect(screen.mark).not.toHaveBeenCalled();
           to(310);
@@ -2092,7 +2094,7 @@ test.each(["selection", "focus"] as const)(
   }
 );
 
-test("a focused selected Inbox paragraph reattaches after a clipped entry and completes at its fresh paint", async () => {
+test("a focused selected Inbox paragraph keeps its target and reader state through clipped-entry recovery", async () => {
   const restore = layOutByTop();
   try {
     await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
@@ -2151,6 +2153,116 @@ test("a focused selected Inbox paragraph reattaches after a clipped entry and co
       } finally {
         selection?.removeAllRanges();
       }
+    });
+  } finally {
+    restore();
+  }
+});
+
+test("a different untagged holder can enter view while its Inbox body stays continuously shown", async () => {
+  const restore = layOutByTop();
+  try {
+    await withNativeInboxOpen(async ({ timings, press, result, content, pane, screen, frame }) => {
+      pane.setAttribute("data-inbox-pane-scroller", "");
+      pane.setAttribute("data-top", "0");
+      const { body, target } = markdownBody(result, content, [
+        ["Opening paragraph", -100],
+        ["Later paragraph", 1_000],
+      ]);
+      const later = body.lastElementChild as HTMLElement;
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
+      await batchesRun();
+      const first = target();
+      expect(first?.textContent).toBe("Opening paragraph");
+      for (const at of [216, 232, 248]) {
+        frame(at);
+        await batchesRun();
+        expect(target()).toBe(first);
+      }
+      pane.scrollTop = 1_000;
+      later.setAttribute("data-top", "0");
+      pane.dispatchEvent(new Event("scroll"));
+      frame(266);
+      await batchesRun();
+      expect(body.getBoundingClientRect().height).toBeGreaterThan(0);
+      expect(first?.getBoundingClientRect().bottom).toBeLessThanOrEqual(0);
+      expect(target()?.textContent).toBe("Later paragraph");
+      expect(target()).not.toBe(first);
+      expect(screen.mark).not.toHaveBeenCalled();
+    });
+  } finally {
+    restore();
+  }
+});
+
+test("focus outside a still-protected Inbox body does not create a new renewal attempt", async () => {
+  const restore = layOutByTop();
+  const outside = document.createElement("div");
+  outside.innerHTML = "<button>First outside</button><button>Second outside</button>";
+  document.body.append(outside);
+  const selection = document.getSelection();
+  try {
+    await withNativeInboxOpen(async ({ timings, press, result, content, frame }) => {
+      const portalHosts: HTMLElement[] = [];
+      const { body, checks, target } = markdownBody(result, content, [], true, portalHosts);
+      body.className = "dispatch-markdown";
+      body.innerHTML = '<ul><li data-top="0">Selected portal words</li></ul>';
+      const item = body.querySelector("li") as HTMLElement;
+      portalHosts.push(item);
+      const text = item.firstChild as Text;
+      const buttons = outside.querySelectorAll("button");
+      buttons[0].focus();
+      selection?.setBaseAndExtent(text, 2, text, 10);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
+      await batchesRun();
+      for (const at of [216, 232, 248]) {
+        frame(at);
+        await batchesRun();
+      }
+      const before = checks();
+      buttons[1].focus();
+      frame(266);
+      await batchesRun();
+      expect(target()).toBeUndefined();
+      expect(selection?.anchorNode).toBe(text);
+      expect(selection?.anchorOffset).toBe(2);
+      expect(selection?.focusNode).toBe(text);
+      expect(selection?.focusOffset).toBe(10);
+      expect(checks()).toBe(before);
+    });
+  } finally {
+    selection?.removeAllRanges();
+    outside.remove();
+    restore();
+  }
+});
+
+test("an Inbox body with no tagged target renews a holder that later enters view", async () => {
+  const restore = layOutByTop();
+  try {
+    await withNativeInboxOpen(async ({ timings, press, result, content, pane, screen, frame }) => {
+      pane.setAttribute("data-inbox-pane-scroller", "");
+      pane.setAttribute("data-top", "0");
+      const { body, target } = markdownBody(result, content, [
+        ["Removed paragraph", -100],
+        ["Later paragraph", 1_000],
+      ]);
+      const later = body.lastElementChild as HTMLElement;
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
+      await batchesRun();
+      target()?.remove();
+      for (const at of [216, 232, 248]) {
+        frame(at);
+        await batchesRun();
+        expect(body.querySelector("[elementtiming]")).toBeNull();
+      }
+      later.setAttribute("data-top", "0");
+      pane.dispatchEvent(new Event("scroll"));
+      frame(266);
+      await batchesRun();
+      expect(target()?.textContent).toBe("Later paragraph");
+      expect(target()?.isConnected).toBe(true);
+      expect(screen.mark).not.toHaveBeenCalled();
     });
   } finally {
     restore();

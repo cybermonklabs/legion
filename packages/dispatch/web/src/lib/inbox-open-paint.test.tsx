@@ -288,7 +288,7 @@ test("a body renewed again takes its first visible block, unless its renewal was
 });
 
 for (const mode of ["selection", "focused caret"] as const) {
-  test(`completion reattaches the only paragraph's layout without moving its ${mode}`, async () => {
+  test(`completion keeps the only paragraph's target and reader ${mode} unchanged`, async () => {
     const restore = layOut();
     const root = document.createElement("div");
     root.className = "dispatch-markdown";
@@ -329,16 +329,21 @@ for (const mode of ["selection", "focused caret"] as const) {
 }
 
 test("a protected paragraph with an excluded layout keeps its DOM, style and reader state", async () => {
+  const restore = layOut();
   const root = document.createElement("div");
   root.className = "dispatch-markdown";
+  root.setAttribute("data-top", "0");
   root.innerHTML = '<p style="display:inline-block">Selected first words</p>';
   document.body.append(root);
   const paragraph = root.firstElementChild as HTMLElement;
+  paragraph.setAttribute("data-top", "0");
   const text = paragraph.firstChild as Text;
   const selection = document.getSelection();
   selection?.setBaseAndExtent(text, 2, text, 10);
   const original = root.innerHTML;
   try {
+    expect(root.getBoundingClientRect().height).toBeGreaterThan(0);
+    expect(paragraph.getBoundingClientRect().height).toBeGreaterThan(0);
     expect(await renewed(root)).toBeUndefined();
     expect(root.innerHTML).toBe(original);
     expect(paragraph.firstChild).toBe(text);
@@ -348,7 +353,95 @@ test("a protected paragraph with an excluded layout keeps its DOM, style and rea
     expect(selection?.focusOffset).toBe(10);
     expect(selection?.toString()).toBe("lected f");
   } finally {
+    restore();
     selection?.removeAllRanges();
     root.remove();
   }
 });
+
+for (const shape of [
+  {
+    name: "nested paragraph",
+    html: "<blockquote><p data-protected>Selected first words</p></blockquote>",
+    style: "float:none;position:static",
+  },
+  {
+    name: "list item",
+    html: "<ul><li data-protected>Selected first words</li></ul>",
+    style: "float:none;position:static",
+  },
+  {
+    name: "heading",
+    html: "<h2 data-protected>Selected first words</h2>",
+    style: "float:none;position:static",
+  },
+  {
+    name: "code block",
+    html: "<pre data-protected>Selected first words</pre>",
+    style: "overflow-x:auto",
+  },
+  {
+    name: "table cell",
+    html: "<table><tbody><tr><td data-protected>Selected first words</td></tr></tbody></table>",
+    style: "padding:6px",
+    cell: true,
+  },
+  {
+    name: "table header cell",
+    html: "<table><thead><tr><th data-protected>Selected first words</th></tr></thead></table>",
+    style: "padding:6px",
+    cell: true,
+  },
+]) {
+  for (const protection of ["selection", "focused caret"] as const) {
+    test(`a protected ${shape.name} keeps a real timing target while retaining its ${protection}`, async () => {
+      const restore = layOut();
+      const root = document.createElement("div");
+      root.className = "dispatch-markdown";
+      root.setAttribute("data-top", "0");
+      root.innerHTML = shape.html;
+      document.body.append(root);
+      const holder = root.querySelector<HTMLElement>("[data-protected]") as HTMLElement;
+      holder.setAttribute("data-top", "0");
+      holder.tabIndex = -1;
+      holder.style.cssText = shape.style;
+      // The DOM stand-in drops `display: table-cell`; Chromium computes it for a cell.
+      const computed = window.getComputedStyle.bind(window);
+      const styles =
+        "cell" in shape
+          ? spyOn(window, "getComputedStyle").mockImplementation((element, pseudo) =>
+              element === holder
+                ? ({ display: "table-cell" } as CSSStyleDeclaration)
+                : computed(element, pseudo)
+            )
+          : undefined;
+      const text = holder.firstChild as Text;
+      const selection = document.getSelection();
+      if (protection === "focused caret") holder.focus({ preventScroll: true });
+      selection?.setBaseAndExtent(text, 2, text, protection === "selection" ? 10 : 2);
+      const active = document.activeElement;
+      const selected = selection?.toString();
+      const original = root.innerHTML;
+      try {
+        const target = await renewed(root);
+        expect(target?.isConnected).toBe(true);
+        expect(holder.contains(target as HTMLElement)).toBe(true);
+        expect(target?.textContent).toBe("Selected first words");
+        expect(target?.getAttribute("elementtiming")).toBe("inbox-open:thread:body");
+        target?.removeAttribute("elementtiming");
+        expect(root.innerHTML).toBe(original);
+        expect(selection?.anchorNode).toBe(text);
+        expect(selection?.anchorOffset).toBe(2);
+        expect(selection?.focusNode).toBe(text);
+        expect(selection?.focusOffset).toBe(protection === "selection" ? 10 : 2);
+        expect(selection?.toString()).toBe(selected);
+        expect(document.activeElement).toBe(active);
+      } finally {
+        selection?.removeAllRanges();
+        styles?.mockRestore();
+        restore();
+        root.remove();
+      }
+    });
+  }
+}

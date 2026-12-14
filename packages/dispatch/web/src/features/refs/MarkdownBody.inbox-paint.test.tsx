@@ -432,3 +432,44 @@ test("a same-element selected renewal keeps its own completed timing attribute",
     view.unmount();
   }
 });
+
+test("a staged single paragraph keeps its completed target and the reader's already-attached range", async () => {
+  const markdown = `Selected first words. ${"**later** ".repeat(350)}Completed paragraph.`;
+  const tasks = stepPageTasks();
+  const reads = spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 200, 40)
+  );
+  const view = render(
+    <InboxOpenPaintScope threadId="thread-1">
+      <MarkdownBody markdown={markdown} tree={displayTree(markdown)} />
+    </InboxOpenPaintScope>
+  );
+  const selection = document.getSelection();
+  try {
+    const body = bodyOf(view.container);
+    tasks.stepUntil(() => body.querySelector("p strong") !== null);
+    const paragraph = body.querySelector("p") as HTMLElement;
+    const text = paragraph.firstChild as Text;
+    expect(body).toHaveAttribute("data-markdown-pending");
+    selection?.setBaseAndExtent(text, 2, text, 10);
+    const selected = selection?.toString();
+    const active = document.activeElement;
+    tasks.stepUntil(() => !body.hasAttribute("data-markdown-pending"));
+    await taskEnds();
+    expect(body.querySelectorAll("p")).toHaveLength(1);
+    expect(witness(body)).toBe(paragraph);
+    expect(paragraph.querySelectorAll("strong")).toHaveLength(350);
+    expect(paragraph.firstChild).toBe(text);
+    expect(selection?.anchorNode).toBe(text);
+    expect(selection?.anchorOffset).toBe(2);
+    expect(selection?.focusNode).toBe(text);
+    expect(selection?.focusOffset).toBe(10);
+    expect(selection?.toString()).toBe(selected);
+    expect(document.activeElement).toBe(active);
+  } finally {
+    selection?.removeAllRanges();
+    view.unmount();
+    reads.mockRestore();
+    tasks.restore();
+  }
+});

@@ -8,7 +8,7 @@ import {
   useState,
 } from "react";
 
-import { visible } from "./browser-timing-draws";
+import { type InboxOpenRecovery, visible } from "./browser-timing-draws";
 import { INBOX_OPEN_BODY_ATTRIBUTE, inboxOpenElementTiming } from "./timing-contract";
 
 export const InboxOpenInlinePaintContext = createContext<((bodyId: string) => void) | undefined>(
@@ -94,24 +94,72 @@ export interface InboxOpenRenewal {
   readonly done: (fresh: HTMLElement | undefined) => void;
 }
 
-/** A renewal waiting for the end of this task, and whether it renews a body a second time. */
+/** Why a body is renewed: its completion, a readiness change that needs a new paint, a watch's
+ *  rescan of a shown body without a visible witness, or a visible target whose paint was clipped. */
+type RenewalReason = "complete" | "ready" | "clipped" | "rescan";
+
+const REASON_RANK: Readonly<Record<RenewalReason, number>> = {
+  complete: 3,
+  ready: 2,
+  clipped: 1,
+  rescan: 0,
+};
+
 interface QueuedRenewal {
   readonly renewal: InboxOpenRenewal;
-  readonly again: boolean;
+  readonly reason: RenewalReason;
 }
 
 interface RetainedText {
   readonly retained: HTMLElement;
+  readonly display: string;
 }
 
 type PaintTarget = HTMLElement | RetainedText | undefined | null;
+
+/** What a decision chose: a holder moved into a fresh element, a selected or focused holder
+ *  kept in place, the body's own children wrapped, or nothing usable. */
+interface Candidate {
+  readonly kind: "move" | "retain" | "wrap" | "none";
+  readonly holder: Element | undefined;
+  readonly length: number;
+}
+
+/** One completed generation's recovery: the holder its last decision chose (none when nothing
+ *  was usable), the renewal waiting for the batch, and what its last rescan saw. A renewed
+ *  target awaits its native paint until the watch reports that paint clipped. */
+interface Recovery {
+  queued: RenewalReason | undefined;
+  candidate: Candidate | undefined;
+  layout: number | undefined;
+  reader: readonly unknown[] | undefined;
+}
 
 let batch: QueuedRenewal[] | undefined;
 
 /** A root's renewal follows the root through detachment, without keeping an unmounted body alive. */
 const latest = new WeakMap<Element, InboxOpenRenewal>();
+const recoveries = new WeakMap<InboxOpenRenewal, Recovery>();
+/** A fresh element continues the holder it replaced, so the holder's own renewal is not progress. */
+const holders = new WeakMap<Element, Element>();
+/** When each target was last renewed, and the latest clipped paint already answered for it. */
+const renewedAt = new WeakMap<Element, number>();
+const clipAnswered = new WeakMap<Element, number>();
 
-function queueRenewal(queued: QueuedRenewal): void {
+function recoveryOf(renewal: InboxOpenRenewal): Recovery {
+  let recovery = recoveries.get(renewal);
+  if (recovery === undefined) {
+    recovery = { candidate: undefined, layout: undefined, queued: undefined, reader: undefined };
+    recoveries.set(renewal, recovery);
+  }
+  return recovery;
+}
+
+function queueRenewal(renewal: InboxOpenRenewal, reason: RenewalReason): void {
+  const recovery = recoveryOf(renewal);
+  if (recovery.queued !== undefined && REASON_RANK[recovery.queued] >= REASON_RANK[reason]) return;
+  recovery.queued = reason;
+  const queued = { reason, renewal };
   if (batch !== undefined) {
     batch.push(queued);
     return;
@@ -127,49 +175,151 @@ function queueRenewal(queued: QueuedRenewal): void {
  *  microtask still runs before the frame that paints the bodies. */
 export function renewInboxOpenContent(renewal: InboxOpenRenewal): void {
   latest.set(renewal.root, renewal);
-  queueRenewal({ again: false, renewal });
+  queueRenewal(renewal, "complete");
 }
 
-/** Renews each of `bodies`, at the end of this task, against the page as it stands then: a body
- *  whose latest renewal is still current and whose root is on the page takes a fresh target, so
- *  Chromium times a paint of it while it is shown. A body with nothing to time keeps its target. */
+function eachRenewal(body: Element, found: (root: Element, renewal: InboxOpenRenewal) => void) {
+  for (const root of [body, ...body.querySelectorAll(`[${INBOX_OPEN_BODY_ATTRIBUTE}]`)]) {
+    const renewal = latest.get(root);
+    if (renewal !== undefined) found(root, renewal);
+  }
+}
+
+/** Renews each of `bodies` at the end of this task, whose readiness changed after completion: a
+ *  body whose latest renewal is still current and on the page takes a fresh target. */
 export function renewInboxOpenBodies(bodies: readonly Element[]): void {
   for (const body of bodies) {
-    for (const root of [body, ...body.querySelectorAll(`[${INBOX_OPEN_BODY_ATTRIBUTE}]`)]) {
-      const renewal = latest.get(root);
-      if (renewal !== undefined && root.isConnected && renewal.current()) {
-        queueRenewal({ again: true, renewal });
-      }
-    }
+    eachRenewal(body, (root, renewal) => {
+      if (root.isConnected && renewal.current()) queueRenewal(renewal, "ready");
+    });
   }
+}
+
+/** The selection's ends and the focus inside `root`: protection elsewhere frees no holder here.
+ *  Chromium keeps one selection range. */
+function readerIn(root: Element): readonly unknown[] {
+  const selection = root.ownerDocument.getSelection();
+  const range =
+    selection !== null && selection.rangeCount > 0 ? selection.getRangeAt(0) : undefined;
+  const active = root.ownerDocument.activeElement;
+  const start = range !== undefined && root.contains(range.startContainer) ? range : undefined;
+  const end = range !== undefined && root.contains(range.endContainer) ? range : undefined;
+  return [
+    start?.startContainer,
+    start?.startOffset,
+    end?.endContainer,
+    end?.endOffset,
+    active !== null && root.contains(active) ? active : undefined,
+  ];
+}
+
+function sameReader(left: readonly unknown[] | undefined, right: readonly unknown[]): boolean {
+  return left?.every((value, index) => value === right[index]) === true;
+}
+
+/** Asks for a fresh target only where the page changed since the generation's last decision:
+ *  `layout` counts the watch's layout changes, and a clipped paint is answered once. */
+export function recoverInboxOpenBodies(
+  requests: readonly InboxOpenRecovery[],
+  layout: number
+): void {
+  for (const request of requests) {
+    if (request.clipped !== undefined) {
+      const { renderTime, target } = request.clipped;
+      const renewal = latest.get(request.body);
+      if (
+        renewal === undefined ||
+        !request.body.contains(target) ||
+        renderTime <= (renewedAt.get(target) ?? Number.NEGATIVE_INFINITY) ||
+        renderTime <= (clipAnswered.get(target) ?? Number.NEGATIVE_INFINITY) ||
+        !request.body.isConnected ||
+        !renewal.current()
+      ) {
+        continue;
+      }
+      clipAnswered.set(target, renderTime);
+      queueRenewal(renewal, "clipped");
+      continue;
+    }
+    eachRenewal(request.body, (root, renewal) => {
+      const recovery = recoveryOf(renewal);
+      const reader = readerIn(root);
+      if (
+        recovery.queued !== undefined ||
+        (recovery.layout === layout && sameReader(recovery.reader, reader))
+      ) {
+        return;
+      }
+      recovery.layout = layout;
+      recovery.reader = reader;
+      if (root.isConnected && renewal.current()) queueRenewal(renewal, "rescan");
+    });
+  }
+}
+
+function candidateOf(target: PaintTarget): Candidate {
+  if (target === null) return { holder: undefined, kind: "none", length: 0 };
+  if (target === undefined) return { holder: undefined, kind: "wrap", length: 0 };
+  const element = "retained" in target ? target.retained : target;
+  return {
+    holder: holders.get(element) ?? element,
+    kind: "retained" in target ? "retain" : "move",
+    length: element.textContent?.length ?? 0,
+  };
+}
+
+function sameCandidate(left: Candidate | undefined, right: Candidate): boolean {
+  return (
+    left !== undefined &&
+    left.kind === right.kind &&
+    left.holder === right.holder &&
+    left.length === right.length
+  );
 }
 
 function renewBatch(): void {
   const queued = batch ?? [];
   batch = undefined;
-  const renewals = new Map<InboxOpenRenewal, boolean>();
-  for (const { again, renewal } of queued) {
-    if (renewal.root.isConnected && renewal.current() && !renewals.has(renewal)) {
-      renewals.set(renewal, again);
+  const renewals = new Map<InboxOpenRenewal, RenewalReason>();
+  for (const { reason, renewal } of queued) {
+    recoveryOf(renewal).queued = undefined;
+    if (!renewal.root.isConnected || !renewal.current()) continue;
+    const prior = renewals.get(renewal);
+    if (prior === undefined || REASON_RANK[reason] > REASON_RANK[prior]) {
+      renewals.set(renewal, reason);
     }
   }
-  const targets = [...renewals.keys()].map((renewal) =>
-    paintTarget(renewal.root, renewal.portalHosts, renewals.get(renewal) === true)
-  );
+  const decisions = [...renewals].map(([renewal, reason]) => {
+    const target = paintTarget(renewal.root, renewal.portalHosts, reason !== "complete");
+    return { candidate: candidateOf(target), target };
+  });
   let index = 0;
-  for (const [renewal, again] of renewals) {
-    const target = targets[index++];
-    if (target !== null) renewal.done(renew(renewal, target));
-    else if (!again) renewal.done(undefined);
+  for (const [renewal, reason] of renewals) {
+    const { candidate, target } = decisions[index++];
+    const recovery = recoveryOf(renewal);
+    if (reason === "rescan" && sameCandidate(recovery.candidate, candidate)) continue;
+    recovery.candidate = candidate;
+    if (target === null) {
+      if (reason === "complete") renewal.done(undefined);
+      continue;
+    }
+    renewal.done(renew(renewal, target));
   }
 }
 
 const TEXT_BLOCKS = "p, li, pre, h1, h2, h3, h4, h5, h6, td, th";
+/** The text blocks' displays whose box a style-only recalc rebuilds in place. */
+const RETAINED_DISPLAYS: Readonly<Record<string, true>> = {
+  block: true,
+  "list-item": true,
+  "table-cell": true,
+};
 
 /** Only renderer-owned shells are renewed; their real children keep portal hosts and listeners.
- *  Recovery needs a visible target: replacing an offscreen fallback would queue another
- *  ineffective recovery through its own mutation. `undefined` wraps the body's own children;
- *  null leaves a body without available words or an image unchanged. Reads but never moves. */
+ *  A selected or focused holder keeps its nodes and is renewed in place. Recovery needs a visible
+ *  target: replacing an offscreen fallback would queue another ineffective recovery through its
+ *  own mutation. `undefined` wraps the body's own children; null leaves a body without available
+ *  words or an image unchanged. Reads but never moves. */
 function paintTarget(
   root: HTMLElement,
   portalHosts: readonly HTMLElement[],
@@ -197,7 +347,7 @@ function paintTarget(
   const shown = visible(root, true);
   const texts = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   let first: HTMLElement | undefined;
-  let held: HTMLElement | undefined;
+  let held: RetainedText | undefined;
   let inspected: HTMLElement | undefined;
   for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
     if (text.textContent?.trim() === "") continue;
@@ -206,14 +356,10 @@ function paintTarget(
       continue;
     inspected = holder;
     if (!available(holder)) {
-      if (
-        held === undefined &&
-        shown &&
-        available(holder, true) &&
-        reattachable(root, holder) &&
-        visible(holder)
-      )
-        held = holder;
+      if (held === undefined && shown && available(holder, true) && visible(holder)) {
+        const display = retainedDisplay(holder);
+        if (display !== undefined) held = { display, retained: holder };
+      }
       continue;
     }
     first ??= holder;
@@ -224,7 +370,7 @@ function paintTarget(
     first ??= image;
     if (!shown || visible(image)) return image;
   }
-  if (held !== undefined) return { retained: held };
+  if (held !== undefined) return held;
   if (first !== undefined) return again && shown ? null : first;
   if (
     !available(root) ||
@@ -235,23 +381,9 @@ function paintTarget(
   return undefined;
 }
 
-/** The Markdown renderer's direct paragraphs have no float participants in their owned chain.
- *  Inline-only, unstyled descendants give no child margins to collapse and no portal layout
- *  to change. The paragraph's own inline style is restored exactly, before any paint. */
-function reattachable(root: HTMLElement, element: HTMLElement): boolean {
-  if (
-    !root.classList.contains("dispatch-markdown") ||
-    element.parentElement !== root ||
-    element.tagName !== "P" ||
-    element.querySelector(":not(a, strong, em, s, code, br), [style], [class]") !== null
-  )
-    return false;
-  const style = getComputedStyle(element);
-  return (
-    style.display === "block" &&
-    style.getPropertyValue("float") === "none" &&
-    style.position === "static"
-  );
+function retainedDisplay(element: HTMLElement): string | undefined {
+  const { display } = getComputedStyle(element);
+  return RETAINED_DISPLAYS[display] === true ? display : undefined;
 }
 
 function renew(
@@ -259,15 +391,16 @@ function renew(
   target: Exclude<PaintTarget, null>
 ): HTMLElement {
   if (target !== undefined && "retained" in target) {
-    const element = target.retained;
+    const { display, retained: element } = target;
     const style = element.getAttribute("style");
     element.setAttribute("elementtiming", identifier);
-    // Recreate the painted layout object, not its selected nodes. Restore the exact authored
-    // style before the browser can paint, including an inline display's priority.
-    element.style.setProperty("display", "flow-root", "important");
-    void element.offsetWidth;
+    // A computed-style read rebuilds the box without laying out the transient display, so the
+    // next frame lays out the original style in a box Chromium has not reported yet.
+    element.style.setProperty("display", display === "block" ? "flow-root" : "block", "important");
+    void getComputedStyle(element).display;
     if (style === null) element.removeAttribute("style");
     else element.setAttribute("style", style);
+    renewedAt.set(element, performance.now());
     renewed(element, element);
     return element;
   }
@@ -276,6 +409,8 @@ function renew(
       ? root.ownerDocument.createElement("div")
       : (target.cloneNode(false) as HTMLElement);
   fresh.setAttribute("elementtiming", identifier);
+  if (target !== undefined) holders.set(fresh, holders.get(target) ?? target);
+  renewedAt.set(fresh, performance.now());
   if (target === undefined) {
     fresh.append(...root.childNodes);
     root.append(fresh);

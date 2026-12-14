@@ -19,11 +19,19 @@ export interface InboxPaint {
 }
 
 /** Entries collected from an Inbox press, before its result watch can arm. A clipped paint is
- *  never replayed as a visible one: its body needs a fresh target and a new native paint. */
+ *  never replayed as a visible one: its body needs a fresh target and a new native paint. Each
+ *  clipped element keeps the render time of its latest clipped paint. */
 export interface InboxPaintHold {
   readonly entries: ElementPaint[];
-  readonly clipped: WeakSet<Element>;
+  readonly clipped: WeakMap<Element, number>;
   watchers: number;
+}
+
+/** A shown Inbox body without a visible witness, or one whose visible target's latest paint was
+ *  clipped: its renewal owner decides whether the page changed enough to renew it. */
+export interface InboxOpenRecovery {
+  readonly body: Element;
+  readonly clipped?: { readonly target: Element; readonly renderTime: number };
 }
 
 export function latestInboxPaint(
@@ -152,9 +160,12 @@ export class BrowserDraws {
   /** Each watcher's per-entry callback, and what it runs once a batch of entries has passed. */
   readonly #drawings = new Map<(entry: ElementPaint) => void, (() => void) | undefined>();
   readonly #inboxHolds = new Set<InboxPaintHold>();
+  /** Layout changes any Inbox result watch saw: a watch armed again for the same body never
+   *  reuses a count an earlier watch gave its renewal owner. */
+  #layoutChanges = 0;
 
   holdInboxPaints(): InboxPaintHold {
-    const hold: InboxPaintHold = { clipped: new WeakSet(), entries: [], watchers: 0 };
+    const hold: InboxPaintHold = { clipped: new WeakMap(), entries: [], watchers: 0 };
     this.#inboxHolds.add(hold);
     return hold;
   }
@@ -174,9 +185,9 @@ export class BrowserDraws {
     for (const entry of entries as ElementPaint[]) {
       for (const hold of this.#inboxHolds) {
         // Once the result watch is armed it makes this same check, and saves its rejections in
-        // the hold's set. Before then the collector must not keep a clipped paint as visible.
+        // the hold's map. Before then the collector must not keep a clipped paint as visible.
         if (hold.watchers === 0 && entry.element !== null && !visible(entry.element)) {
-          hold.clipped.add(entry.element);
+          hold.clipped.set(entry.element, entry.renderTime);
         }
         hold.entries.push(entry);
       }
@@ -269,7 +280,7 @@ export class BrowserDraws {
         readonly identifierPrefix: string;
         readonly estimated: () => void;
         readonly held?: InboxPaintHold;
-        readonly renew: (bodies: readonly Element[]) => void;
+        readonly recover: (requests: readonly InboxOpenRecovery[], layout: number) => void;
       };
     }
   ): () => void {
@@ -278,65 +289,16 @@ export class BrowserDraws {
     const paints = inboxOpen === undefined ? undefined : new Map<Element, InboxPaint>();
     const visibleTargets = inboxOpen === undefined ? undefined : new Map<Element, string>();
     const clipped =
-      inboxOpen === undefined ? undefined : (inboxOpen.held?.clipped ?? new WeakSet<Element>());
-    const renewalRequests =
       inboxOpen === undefined
         ? undefined
-        : new WeakMap<
-            Element,
-            { target: Element | null; afterClipping: boolean; readerVersion: number }
-          >();
+        : (inboxOpen.held?.clipped ?? new WeakMap<Element, number>());
     const owner = root.ownerDocument ?? document;
-    let readerVersion = 0;
-    let readerStart: Node | undefined;
-    let readerEnd: Node | undefined;
-    let readerStartOffset: number | undefined;
-    let readerEndOffset: number | undefined;
-    let readerFocus: Element | null | undefined;
-    if (inboxOpen?.held !== undefined) inboxOpen.held.watchers++;
-    const renewBodies = (bodies: readonly Element[], afterClipping = false) => {
-      if (inboxOpen === undefined || renewalRequests === undefined) return;
-      const selection = owner.getSelection();
-      const range =
-        selection !== null && selection.rangeCount > 0 ? selection.getRangeAt(0) : undefined;
-      const start = range?.startContainer;
-      const end = range?.endContainer;
-      const startOffset = range?.startOffset;
-      const endOffset = range?.endOffset;
-      const focus = owner.activeElement;
-      // Releasing the reader's range or focus can free the same still-untagged holder, without
-      // any DOM mutation. Unchanged events and our own safe replacements are not progress.
-      if (
-        start !== readerStart ||
-        end !== readerEnd ||
-        startOffset !== readerStartOffset ||
-        endOffset !== readerEndOffset ||
-        focus !== readerFocus
-      ) {
-        readerStart = start;
-        readerEnd = end;
-        readerStartOffset = startOffset;
-        readerEndOffset = endOffset;
-        readerFocus = focus;
-        readerVersion++;
-      }
-      const changed = bodies.filter((body) => {
-        const target =
-          [...body.querySelectorAll("[elementtiming]")].find((element) =>
-            element.getAttribute("elementtiming")?.startsWith(inboxOpen.identifierPrefix)
-          ) ?? null;
-        const previous = renewalRequests.get(body);
-        if (
-          previous?.target === target &&
-          previous.afterClipping === afterClipping &&
-          previous.readerVersion === readerVersion
-        )
-          return false;
-        renewalRequests.set(body, { afterClipping, readerVersion, target });
-        return true;
-      });
-      if (changed.length > 0) inboxOpen.renew(changed);
+    // Mutations, scrolls and resizes can change which holder is visible; selection and focus
+    // changes only queue a sample, whose renewal owner judges them against the body itself.
+    const relayout = () => {
+      this.#layoutChanges++;
     };
+    if (inboxOpen?.held !== undefined) inboxOpen.held.watchers++;
     const finish = (): boolean => {
       if (!watch.stop()) return false;
       clearTimeout(timeout);
@@ -344,6 +306,8 @@ export class BrowserDraws {
         owner.removeEventListener("selectionchange", watch.queue);
         owner.removeEventListener("focusin", watch.queue, true);
         owner.removeEventListener("focusout", watch.queue, true);
+        window.removeEventListener("scroll", relayout, true);
+        window.removeEventListener("resize", relayout);
       }
       if (inboxOpen?.held !== undefined) inboxOpen.held.watchers--;
       stopped();
@@ -366,7 +330,6 @@ export class BrowserDraws {
         if (answer === undefined) {
           answer = body.closest(selector) !== null && visible(body, true);
           shown.set(body, answer);
-          if (!answer) renewalRequests?.delete(body);
         }
         return answer;
       };
@@ -405,7 +368,10 @@ export class BrowserDraws {
         if (!witnessed) unwitnessed.push(body);
       }
       if (unwitnessed.length > 0) {
-        renewBodies(unwitnessed);
+        inboxOpen.recover(
+          unwitnessed.map((body) => ({ body })),
+          this.#layoutChanges
+        );
         return false;
       }
       if (bodies === 0) return false;
@@ -414,13 +380,15 @@ export class BrowserDraws {
       }
       const at = latestInboxPaint(visibleTargets, paints);
       if (at === undefined) {
-        const rejected: Element[] = [];
+        const rejected: InboxOpenRecovery[] = [];
         for (const element of visibleTargets.keys()) {
-          if (!clipped?.has(element)) continue;
+          const renderTime = clipped?.get(element);
           const body = element.closest(INBOX_OPEN_BODIES);
-          if (body !== null) rejected.push(body);
+          if (renderTime !== undefined && body !== null) {
+            rejected.push({ body, clipped: { renderTime, target: element } });
+          }
         }
-        if (rejected.length > 0) renewBodies(rejected, true);
+        if (rejected.length > 0) inboxOpen.recover(rejected, this.#layoutChanges);
         return false;
       }
       output({ at, context: { render_source: RENDER_SOURCE.element } });
@@ -444,7 +412,7 @@ export class BrowserDraws {
             renderTime - started < PRESS_LIMIT_MS)
       ) {
         if (!visible(element)) {
-          clipped?.add(element);
+          clipped?.set(element, renderTime);
           return;
         }
         if (paints === undefined) {
@@ -492,7 +460,7 @@ export class BrowserDraws {
       sample,
       watchScroll,
       inboxOpen === undefined ? DRAW_ATTRIBUTES : INBOX_OPEN_ATTRIBUTES,
-      undefined,
+      inboxOpen === undefined ? undefined : relayout,
       () => {
         if (!painted) return;
         painted = false;
@@ -501,9 +469,13 @@ export class BrowserDraws {
     );
     let timeout = setTimeout(finish, untilBound(started));
     if (inboxOpen !== undefined) {
+      // The page may have changed while no watch observed it.
+      relayout();
       owner.addEventListener("selectionchange", watch.queue);
       owner.addEventListener("focusin", watch.queue, true);
       owner.addEventListener("focusout", watch.queue, true);
+      window.addEventListener("scroll", relayout, { capture: true, passive: true });
+      window.addEventListener("resize", relayout);
     }
     // No completion runs synchronously from replay: the first sample judges completeness, once
     // the caller has the watch's cancel handle. The commit's lower bound and all live checks apply.
