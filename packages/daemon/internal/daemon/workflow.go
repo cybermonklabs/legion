@@ -4059,9 +4059,10 @@ func (w *workflowRuntime) branchStarted(ctx context.Context, c supervise.Claim, 
 	return started, nil
 }
 
-// markBranchStarted raises the issue's mark to d's generation once the send of a task of a next
-// change, written before the generation's start at the branch was sent, carried that start to its
-// role (supervise's Deps.MarkBranchStarted, record.Store.MarkBranchStarted). It answers nil only
+// markBranchStarted raises the issue's mark to d's generation once a turn of a task of a next
+// change, written before the generation's start at the branch was sent, began, an acknowledged
+// prompt of the task having carried that start to its role (supervise's Deps.MarkBranchStarted,
+// record.Store.MarkBranchStarted). It answers nil only
 // once the mark has committed, in its own transaction under ctx, the machine's claim-write bound.
 // The store's statement only raises the mark, so a second task of the generation that raced the
 // first to it, and a late one of an earlier generation, change nothing. A claim of the controller and

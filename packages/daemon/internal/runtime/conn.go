@@ -19,10 +19,10 @@ import (
 // running — is no refusal of the work. Which outcomes charge is supervise.Charges's alone.
 var ErrPromptRefused = errors.New("runtime: the agent refused the prompt")
 
-// ErrBranchStartMarkUnavailable is the daemon's store failing to read or to write the issue's mark
-// that a task of its generation carried the start of the working copy at the branch (supervise's
-// Deps.BranchStarted and Deps.MarkBranchStarted): supervise's Machine.branchStarted and
-// Machine.markBranchStarted wrap it around the error each hook gave, and around nothing else. Like
+// ErrBranchStartMarkUnavailable is the daemon's store failing to read the issue's mark that a turn
+// of a task of its generation that carried the start of the working copy at the branch began
+// (supervise's Deps.BranchStarted): supervise's Machine.branchStarted wraps it around the error
+// the hook gave, and around nothing else. Like
 // a lost frame it is charged nothing (OutcomeBranchStartMarkUnavailable, supervise.Charges) — the
 // mark is the daemon's own record, so the failure is no answer about this workspace or this agent.
 //

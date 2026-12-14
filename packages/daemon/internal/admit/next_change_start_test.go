@@ -114,8 +114,9 @@ func nextChangeParent(t *testing.T, pool *pgxpool.Pool, key string, stands phase
 	nextChangeRecord(t, pool, key, recordtest.LineRole(stands), "")
 }
 
-// markBranchStarted records that a task of key's generation carried the start of its working copy
-// at its branch, as the supervisor marks it once that prompt went (record.Store.MarkBranchStarted).
+// markBranchStarted records that a role read the start of key's working copy at its branch in
+// generation, as the supervisor marks it once a turn of the task that carried it began
+// (record.Store.MarkBranchStarted).
 func markBranchStarted(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {

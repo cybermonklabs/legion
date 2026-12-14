@@ -37,10 +37,9 @@ const (
 	// provider that rejected before any turn began, an agent that will not take the work.
 	// internal/stream mints it from the same frame.
 	OutcomePromptRefused Outcome = "prompt_refused"
-	// OutcomeBranchStartMarkUnavailable is the daemon's store failing to read or to write the
-	// issue's mark that a task of its generation carried the start of the working copy at the
-	// branch (ErrBranchStartMarkUnavailable, supervise's Machine.branchStarted and
-	// Machine.markBranchStarted).
+	// OutcomeBranchStartMarkUnavailable is the daemon's store failing to read the issue's mark
+	// that a turn of a task of its generation that carried the start of the working copy at the
+	// branch began (ErrBranchStartMarkUnavailable, supervise's Machine.branchStarted).
 	OutcomeBranchStartMarkUnavailable Outcome = "branch_start_mark_unavailable"
 	// OutcomeTransportLost is a send that failed with no answer from the agent: a closed
 	// connection, no answer within the RPC timeout, a frame lost on the way (sendOutcome).

@@ -1730,23 +1730,25 @@ type Deps struct {
 	// rest, so without it a root whose wait was held by an untaken task would wait for the next
 	// tick. Nil tells no one. It is called inside the machine's decision, so it returns at once.
 	TaskConfirmed func(c Claim)
-	// BranchStarted reads whether the issue's mark that a task of d's generation carried the
-	// command that starts the working copy at its branch stands (Delivery.StartAt, the daemon's
-	// issues.branch_started_generation), and MarkBranchStarted raises that mark to d's generation,
-	// answering nil only once the mark is durable. Every phase worker's task of a next change
-	// written before the mark stands names the branch, so more than one task of a generation can
-	// carry a start, and every role of the issue works the one working copy: the role given the
-	// command starts it, and the roles after it work in it.
+	// BranchStarted reads whether the issue's mark that a turn of a task of d's generation, whose
+	// prompt carried the command that starts the working copy at its branch, began stands
+	// (Delivery.StartAt, the daemon's issues.branch_started_generation), and MarkBranchStarted
+	// raises that mark to d's generation, answering nil only once the mark is durable. Every phase
+	// worker's task of a next change written before the mark stands names the branch, so more than
+	// one task of a generation can carry a start, and every role of the issue works the one working
+	// copy: the role that read the command starts it, and the roles after it work in it.
 	//
 	// So a send of such a task reads the mark before its prompt, and carries no command where the
-	// mark stands at its task's generation: another role was given it, and may have worked in the
-	// copy since. A send whose prompt carried the command raises the mark once that prompt went.
-	// Each such send writes it, so the write only raises the mark: one made again of a mark that
-	// stands changes nothing. A read that fails is the send's failure
+	// mark stands at its task's generation: another role read it, and may have worked in the copy
+	// since. The mark is raised where a turn of a task whose acknowledged prompt carried the
+	// command begins (raiseBranchStart), never at the prompt: Oh My Pi can acknowledge a prompt and
+	// run no turn of it. The write only raises the mark: one made again of a mark that stands
+	// changes nothing. A read that fails is the send's failure
 	// (runtime.ErrBranchStartMarkUnavailable): no prompt goes, and the task's next send reads
-	// again. A write that fails is logged and fails nothing (markBranchStarted). Both run on the
-	// send's own goroutine, each under the claim-write bound (Machine.bounded), and write no claim
-	// row. Nil reads no mark and writes none: every such task carries the command.
+	// again; it runs on the send's own goroutine. A write that fails is logged and fails nothing;
+	// it runs in the decision of the turn's start. Both run under the claim-write bound
+	// (Machine.bounded) and write no claim row. Nil reads no mark and writes none: every such task
+	// carries the command.
 	BranchStarted     func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	MarkBranchStarted func(ctx context.Context, c Claim, d Delivery) error
 	// LaunchStarted reports the actual process start, before the write that records its locator.
@@ -4307,7 +4309,7 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			return false, nil
 		}
 	case PromptAcked:
-		m.keepCarried(ev)
+		m.keepCarried(ctx, ev)
 		return m.fenceOutcome(ctx, "PromptAcked", ev.Generation, ev.DeliveryID)
 	case PromptRefused:
 		return m.fenceOutcome(ctx, "PromptRefused", ev.Generation, ev.DeliveryID)
@@ -4435,19 +4437,20 @@ func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uin
 
 // keepCarried marks the pending task carried (StartAt.Carried) where an acknowledged prompt
 // carried the start command, whatever the fence then does with the acknowledgement and whatever
-// relaunch came between: the issue's mark stands from that prompt on, so a send that read it
-// would carry the command no more, and the pending task is the one the prompt carried, under its
-// id or the one a take-back or a relaunch gave it. A task that replaced it while its send was in
-// flight is marked too, and carries the command a second time, which moves nothing in a working
-// copy already at the branch (workspace.StartAtBranch). It reaches the store with the delivery's
-// next write (unsaved).
-func (m *Machine) keepCarried(ev PromptAcked) {
+// relaunch came between: the pending task is the one the prompt carried, under its id or the one a
+// take-back or a relaunch gave it, and every later send of it carries the command again. A task
+// that replaced it while its send was in flight is marked too, and carries the command a second
+// time, which moves nothing in a working copy already at the branch (workspace.StartAtBranch).
+// Where a turn already confirmed the task, the send still in flight, the issue's mark is raised
+// here (raiseBranchStart). The flag reaches the store with the delivery's next write (unsaved).
+func (m *Machine) keepCarried(ctx context.Context, ev PromptAcked) {
 	p := m.claim.Pending
 	if !ev.CarriedStart || p == nil || !p.StartAt.Set() || p.StartAt.Carried {
 		return
 	}
 	p.StartAt.Carried = true
 	m.unsaved = true
+	m.raiseBranchStart(ctx)
 }
 
 // fenceRequest is the fence on an agent's own request: it must come from the claim's current
