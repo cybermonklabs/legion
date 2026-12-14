@@ -119,6 +119,8 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	}
 
 	o := r.overrides()
+	tokens := &firstMessagePodTokens{workflowTokenRecorder: &workflowTokenRecorder{}}
+	o.workflowTokens = tokens
 	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source,
 		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
 		external := "tcp://" + podTCPForward(t, host, strings.TrimPrefix(address, "tcp://"))
@@ -164,6 +166,17 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	if _, ok, err := ompsessions.Read(ctx, sessions, impl.SessionFile); err != nil || !ok {
 		t.Fatalf("control: read implementer session %q: found=%t error=%v", impl.SessionFile, ok, err)
 	}
+	r.await("the implementer's phase task in its PostgreSQL transcript", 3*time.Minute, func() bool {
+		body, ok, err := ompsessions.Read(testwait.Context(t), sessions, impl.SessionFile)
+		if err != nil {
+			t.Fatalf("read implementer session %q: %v", impl.SessionFile, err)
+		}
+		if !ok {
+			return false
+		}
+		first, found := firstMessageWorkInput(body)
+		return found && strings.Contains(first, "Implement the issue.")
+	})
 	firstMessagePodSessionCount(t, r, 1)
 
 	text := "FIRST-POD-ENVOY-" + issue
@@ -180,6 +193,9 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	postFirstMessageComment(t, r.scratch.base, issue, reviewer, comment)
 	firstMessagePodInput(t, r, sessions, reviewer, comment, pod)
 	firstMessagePodOneProcess(t, r, kubeconfig, kubecontext, reviewer, pod)
+	if got := r.issue(issue).Phase; got != phase.Implementing {
+		t.Fatalf("issue %s advanced to %s before its implementer completed, want implementing", issue, got)
+	}
 	firstMessagePodSessionCount(t, r, 3)
 }
 
@@ -280,6 +296,9 @@ func firstMessagePodOneProcess(t *testing.T, r *rig, kubeconfig, kubecontext str
 	}
 	if string(c.SessionAgent) != wantAgent {
 		t.Fatalf("%s agent = %q, want %q", token, c.SessionAgent, wantAgent)
+	}
+	if c.Pending != nil || c.GivenEntry != 0 || c.ServedEntry != 0 {
+		t.Fatalf("%s was given a premature phase task: pending=%+v given=%d served=%d", token, c.Pending, c.GivenEntry, c.ServedEntry)
 	}
 }
 
@@ -417,4 +436,21 @@ func podTCPForward(t *testing.T, host, target string) string {
 		}
 	}()
 	return net.JoinHostPort(host, strconv.Itoa(listener.Addr().(*net.TCPAddr).Port))
+}
+
+// firstMessagePodTokens gives the real worker a usable jj identity while retaining the rig's fake leases.
+type firstMessagePodTokens struct {
+	*workflowTokenRecorder
+}
+
+func (s *firstMessagePodTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+	lease, err := s.workflowTokenRecorder.Token(ctx, role, owner)
+	lease.Identity.Email = "legion-" + string(role) + "@example.test"
+	return lease, err
+}
+
+func (s *firstMessagePodTokens) ReadToken(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+	lease, err := s.workflowTokenRecorder.ReadToken(ctx, role, owner)
+	lease.Identity.Email = "legion-" + string(role) + "@example.test"
+	return lease, err
 }
