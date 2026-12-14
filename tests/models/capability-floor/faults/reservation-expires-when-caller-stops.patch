@@ -1,0 +1,12 @@
+# reservation-expires-when-caller-stops: a stopped caller closes its reservation while the provider still works, so a raise strands the operation's images, which violates deploymentsDeclareRaised.
+--- a/tests/models/capability-floor/floor.qnt
++++ b/tests/models/capability-floor/floor.qnt
+@@ -723,7 +723,7 @@
+     route.phase == "applying",
+     left.callerStops > 0,
+     route' = route.with("phase", "orphaned"),
+-    resvOpen' = resvOpen,
++    resvOpen' = false,
+     op' = op,
+     left' = left.with("callerStops", left.callerStops - 1),
+     keepFloor,

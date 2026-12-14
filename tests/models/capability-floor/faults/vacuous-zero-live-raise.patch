@@ -1,0 +1,11 @@
+# vacuous-zero-live-raise: the raise requires no serving-ready process, so with no Live process its Live check holds vacuously and it commits, which violates raisesHadServingCapacity.
+--- a/tests/models/capability-floor/floor.qnt
++++ b/tests/models/capability-floor/floor.qnt
+@@ -454,7 +454,6 @@
+     and {
+       not(resvOpen),
+       not(liveLacking(post)),
+-      SLOTS.exists(s => isReady(s) and declares(s, post)),
+       not(unreconciled(post, rows.filter(row => row.id > cut))),
+       not(openObligation(post)),
+     }

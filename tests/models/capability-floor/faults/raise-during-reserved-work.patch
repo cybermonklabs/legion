@@ -1,0 +1,11 @@
+# raise-during-reserved-work: the raise ignores open reservations, so it commits while the provider works toward a target that lacks the key, which violates deploymentsDeclareRaised.
+--- a/tests/models/capability-floor/floor.qnt
++++ b/tests/models/capability-floor/floor.qnt
+@@ -452,7 +452,6 @@
+   def raiseAllowed(k: str, cut: int): bool = {
+     val post = raised.union(Set(k))
+     and {
+-      not(resvOpen),
+       not(liveLacking(post)),
+       SLOTS.exists(s => isReady(s) and declares(s, post)),
+       not(unreconciled(post, rows.filter(row => row.id > cut))),

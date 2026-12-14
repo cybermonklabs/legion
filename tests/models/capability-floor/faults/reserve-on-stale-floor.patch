@@ -1,0 +1,12 @@
+# reserve-on-stale-floor: OpenReservation uses the floor that floor check read before the registry lock, so a raise between the two leaves a reservation whose target lacks the key, which violates deploymentsDeclareRaised.
+--- a/tests/models/capability-floor/floor.qnt
++++ b/tests/models/capability-floor/floor.qnt
+@@ -633,7 +633,7 @@
+   // Preflight, step 2: OpenReservation takes registry_lock and rereads the floor, so a raise that
+   // committed after the check refuses the target here, before any capacity-removing side effect.
+   action routeReserve: bool = {
+-    val allowed = raised.subseteq(caps(route.target))
++    val allowed = route.read.subseteq(caps(route.target))
+     all {
+       route.phase == "checked",
+       registryHolder == "",
