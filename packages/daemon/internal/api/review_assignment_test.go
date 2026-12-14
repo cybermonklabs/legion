@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -16,7 +17,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // reviewAssignRoute is the route an architect assigns its tree's reviewer a pull request on.
@@ -309,6 +313,101 @@ func TestAnAssignmentRacingARecordOfItsPullRequestIsRefused(t *testing.T) {
 					tc.name, recorder.Code, strings.TrimSpace(recorder.Body.String()), *got)
 			}
 			refused(t, recorder, http.StatusConflict, tc.code)
+		})
+	}
+}
+
+// An assignment is of the run of the tree it was written in, too. A re-admission of the tree's
+// root that lands while the route reads GitHub, as admission's readmit makes it (the root's
+// generation and tree run raised, then ClearTreeGeneration over the old run), leaves LEGION-209
+// its own generation, so the member's generation alone binds the assignment to nothing that
+// moved: the route refuses it, REVIEW_ASSIGNMENT_STALE, and the new run reads none. The control
+// is TestAnAssignmentRacingANextChangeIsRefused's, which records with nothing landing.
+func TestAnAssignmentRacingATreeReadmissionIsRefused(t *testing.T) {
+	readmit := func(pool *store.Pool) {
+		recordWrite(t, pool, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+			root, err := records.Issue(ctx, tx, "LEGION-208")
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, "update issues set generation = generation + 1, tree_generation = generation + 1 where key = 'LEGION-208'"); err != nil {
+				return err
+			}
+			_, err = records.ClearTreeGeneration(ctx, tx, "LEGION-208", root.Generation,
+				func(context.Context, pgx.Tx, string, record.KeptDecisions, []record.QueuedChanges) error { return nil })
+			return err
+		})
+	}
+	h := newReviewAssignHarnessDuring(t, readmit)
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	recorder := h.request(http.MethodPost, reviewAssignRoute, map[string]any{"grantId": architect.grant(t), "issue": "LEGION-209",
+		"repo": "acme/widgets", "pullRequest": 42, "head": sideHead}, nil)
+	if got := reviewAssignmentOf(t, h, "LEGION-209"); got != nil {
+		t.Fatalf("after a re-admission of LEGION-208 inside the route (answered %d %s), its new run's reviewer of LEGION-209 reads the old run's assignment %+v",
+			recorder.Code, strings.TrimSpace(recorder.Body.String()), *got)
+	}
+	refused(t, recorder, http.StatusConflict, "REVIEW_ASSIGNMENT_STALE")
+}
+
+// failedReviewer is the reviewer of issue, of tree, failed on its launch budget: the runtime
+// refused each of the harness's three launches, so the claim's window of failed launches is full.
+func failedReviewer(t *testing.T, h *harness, tree, issue string) (*supervise.Machine, claim.Token) {
+	t.Helper()
+	token, err := claim.NewToken(testProject, issue, claim.RoleReviewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.store.OpenTreeLifecycle(h.ctx, testProject, tree, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatalf("open the lifecycle of %s: %v", tree, err)
+	}
+	refusedLaunch := fake.SpawnResult{Err: errors.New("the runtime refused the launch")}
+	h.runtime.ScriptSpawn(refusedLaunch, refusedLaunch, refusedLaunch)
+	m, _, err := h.supervisor.Create(h.ctx, supervise.Claim{Token: token, Project: testProject, Tree: tree, Issue: issue,
+		Role: claim.RoleReviewer, State: supervise.StateQueued}, "role prompt")
+	if err != nil {
+		t.Fatalf("create %s: %v", token, err)
+	}
+	_ = m.Handle(h.ctx, supervise.RequestSpawn{Claim: token})
+	if c := m.Claim(); c.State != supervise.StateFailed || len(c.LaunchFailureTimes) != 3 {
+		t.Fatalf("setup: the reviewer is %s counting the failed launches %v, want failed with the harness's limit of three", c.State, c.LaunchFailureTimes)
+	}
+	return m, token
+}
+
+// The architect's assignment is its fix for a reviewer that failed on an assigned pull request's
+// moved head, so the route that records it retries a failed reviewer of the issue: the claim's
+// window of failed launches is emptied and the workflow's retry launches it at once, with no
+// controller's step. An assignment the route refuses retries nothing.
+func TestAnAssignmentRetriesTheIssuesFailedReviewer(t *testing.T) {
+	for _, tc := range []struct {
+		name, head string
+		retries    bool
+	}{
+		{name: "an assignment the route records", head: sideHead, retries: true},
+		{name: "control: an assignment the route refuses, HEAD_NOT_CURRENT", head: movedOnHead},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newReviewAssignHarness(t)
+			architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+			m, token := failedReviewer(t, h, "LEGION-208", "LEGION-209")
+			spawns := len(h.runtime.CallsOf("Spawn"))
+			recorder := h.request(http.MethodPost, reviewAssignRoute, map[string]any{"grantId": architect.grant(t), "issue": "LEGION-209",
+				"repo": "acme/widgets", "pullRequest": 42, "head": tc.head}, nil)
+			got := m.Claim()
+			if !tc.retries {
+				refused(t, recorder, http.StatusConflict, "HEAD_NOT_CURRENT")
+				if got.State != supervise.StateFailed || len(h.runtime.CallsOf("Spawn")) != spawns {
+					t.Fatalf("a refused assignment left %s %s after %d launches, want it failed, launched no more", token, got.State, len(h.runtime.CallsOf("Spawn"))-spawns)
+				}
+				return
+			}
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("the assignment = %d %s, want 200", recorder.Code, recorder.Body)
+			}
+			if got.State == supervise.StateFailed || got.Locator == nil || len(got.LaunchFailureTimes) != 0 || len(h.runtime.CallsOf("Spawn")) != spawns+1 {
+				t.Fatalf("after the assignment %s is %s over %+v counting the failed launches %v, launched %d more times; want it launched once at once, counting none",
+					token, got.State, got.Locator, got.LaunchFailureTimes, len(h.runtime.CallsOf("Spawn"))-spawns)
+			}
 		})
 	}
 }

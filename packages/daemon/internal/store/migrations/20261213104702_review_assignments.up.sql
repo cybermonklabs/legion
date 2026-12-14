@@ -3,13 +3,16 @@
 --
 -- review_assignments holds one row for each issue: the pull request (repo, number) and its full
 -- head that an architect of the issue's tree assigned the issue's reviewer, the issue's generation
--- that architect's authority was read at (generation), the claim of that architect (assigned_by)
--- and when (assigned_at). A reviewer's launch reads its commits from this row while the issue
--- records no open pull request of its own and stands at that generation (the daemon's
--- recordedReviewPR, record's ReviewAssignmentOf). A new assignment replaces the row (record's
--- PutReviewAssignment), which writes nothing where the issue left that generation, and each clear
--- of a generation that covers the issue deletes it (record's clearReviewAssignments), the clear
--- of a next change among them.
+-- that architect's authority was read at (generation), the run of the issue's tree read with it
+-- (tree_generation, its root's issues.tree_generation), the number of the issue's own pull
+-- request the write read beside it (own_pull_request, 0 for none), the claim of that architect
+-- (assigned_by) and when (assigned_at). A reviewer's launch reads its commits from this row while
+-- the issue records no open pull request of its own, stands at that generation, its tree at that
+-- run, and its own pull request is still that number (the daemon's recordedReviewPR, record's
+-- ReviewAssignmentOf). A new assignment replaces the row (record's PutReviewAssignment), which
+-- writes nothing where the issue left that generation or its tree that run, and each clear of a
+-- generation that covers the issue deletes it (record's clearReviewAssignments), the clear of a
+-- next change among them.
 --
 -- There is no down file. The way back is the transaction that ends this header, its last
 -- paragraph (migrations.WayBack). The release before reads no assignment, so its reviewer of an
@@ -25,6 +28,8 @@
 create table review_assignments (
   issue text primary key references issues (key) on delete cascade,
   generation bigint not null check (generation >= 0),
+  tree_generation bigint not null check (tree_generation >= 0),
+  own_pull_request integer not null check (own_pull_request >= 0),
   repo text not null check (btrim(repo) <> ''),
   number integer not null check (number > 0),
   head text not null check (head ~ '^[0-9a-f]{40}$'),

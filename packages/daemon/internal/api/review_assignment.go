@@ -12,11 +12,13 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // ReviewAssignRequest is an architect's assignment of a pull request to the reviewer of an issue
@@ -81,7 +83,7 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 			"head %q is no full commit ID: name the pull request's head as GitHub spells it, 40 lower-case hexadecimal characters; nothing was recorded", req.Head))
 		return
 	}
-	grant, issue, ok := s.architectForIssue(w, r, req.GrantID, req.Issue)
+	grant, issue, treeRun, ok := s.assigningArchitect(w, r, req.GrantID, req.Issue)
 	if !ok {
 		return
 	}
@@ -98,15 +100,16 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 	if !s.pullRequestAt(w, r, repository, req.PullRequest, req.Head) {
 		return
 	}
-	assigned := record.ReviewAssignment{Issue: issue.Key, Generation: issue.Generation, Repo: repository.String(), Number: req.PullRequest,
-		Head: req.Head, AssignedBy: string(grant.Claim), AssignedAt: time.Now().UTC()}
+	assigned := record.ReviewAssignment{Issue: issue.Key, Generation: issue.Generation, TreeGeneration: treeRun, Repo: repository.String(),
+		Number: req.PullRequest, Head: req.Head, AssignedBy: string(grant.Claim), AssignedAt: time.Now().UTC()}
 	// The write reads the record again in its own transaction, so a record that landed while the
 	// route read GitHub refuses the assignment as one standing before would. One that lands after
-	// the write hides it from the launch (record's ReviewAssignmentOf).
+	// the write hides it from the launch (record's ReviewAssignmentOf). The issue's own pull request
+	// that read finds is the one the assignment is written beside (ReviewAssignment.OwnPullRequest).
 	var refusal *assignmentRefusal
 	err = store.Transact(r.Context(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		if refusal, err = s.assignmentRefusalOf(ctx, tx, issue.Key, repository, req.PullRequest); err != nil || refusal != nil {
+		if refusal, assigned.OwnPullRequest, err = s.assignmentRefusalOf(ctx, tx, issue.Key, repository, req.PullRequest); err != nil || refusal != nil {
 			return err
 		}
 		return s.records.PutReviewAssignment(ctx, tx, assigned)
@@ -117,7 +120,8 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, record.ErrReviewAssignmentStale):
 		s.writeFailure(w, r, http.StatusConflict, "REVIEW_ASSIGNMENT_STALE", fmt.Sprintf(
-			"%s left generation %d, at which its architect was read, while the route read GitHub; nothing was recorded: assign it again", issue.Key, issue.Generation))
+			"%s left generation %d, or its tree left run %d, at which its architect was read, while the route read GitHub; nothing was recorded: assign it again",
+			issue.Key, issue.Generation, treeRun))
 		return
 	}
 	if err != nil {
@@ -127,7 +131,78 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 	}
 	s.log.Info("api: an architect assigned a review", "issue", issue.Key, "repo", assigned.Repo,
 		"pullRequest", assigned.Number, "head", assigned.Head, "architect", assigned.AssignedBy)
+	s.retryFailedReviewer(r, issue.Key, grant.Claim)
 	s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, EmptyResponse{})
+}
+
+// assigningArchitect authorizes an architect's assignment of the reviewer of issue as
+// architectForIssue does (an architect of the issue's tree now, record.ArchitectOfTree, answering
+// its refusals the same way), and answers the issue's record and the run of its tree, its root's
+// record.Issue.TreeRun, read in one snapshot of the record with that authority: the run the
+// assignment is bound to is the one the architect's authority was read in
+// (record.ReviewAssignment.TreeGeneration).
+func (s *server) assigningArchitect(w http.ResponseWriter, r *http.Request, grantID, issue string) (credential.Grant, record.Issue, uint64, bool) {
+	grant, ok := s.architectGrant(w, r, grantID)
+	if !ok {
+		return credential.Grant{}, record.Issue{}, 0, false
+	}
+	var recorded, root *record.Issue
+	owned := false
+	err := errors.New("record dependencies are unavailable")
+	if s.pool != nil && s.records != nil {
+		err = store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			if recorded, err = s.records.Issue(ctx, tx, issue); err != nil || recorded == nil {
+				return err
+			}
+			if owned, err = record.ArchitectOfTree(ctx, s.records, tx, grant.Claim, *recorded); err != nil {
+				return err
+			}
+			root, err = s.records.Issue(ctx, tx, recorded.Tree)
+			return err
+		})
+	}
+	if s.notOwned(w, r, recorded, owned, err) || s.notRecorded(w, r, recorded) {
+		return credential.Grant{}, record.Issue{}, 0, false
+	}
+	if root == nil {
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf(
+			"could not read %s, the root of %s's tree; nothing was recorded", recorded.Tree, recorded.Key))
+		return credential.Grant{}, record.Issue{}, 0, false
+	}
+	return grant, *recorded, root.TreeRun(), true
+}
+
+// retryFailedReviewer retries the reviewer of issue where its claim failed, once architect's
+// assignment is recorded: an assignment is the architect's fix for a reviewer that failed on an
+// assigned pull request GitHub answers at another head (the daemon's readReviewBase), and the
+// architect's other retry, retry_or_escalate, reaches only a held issue, which a reviewer outside
+// its issue's phase never holds. The claim's window of failed launches is emptied first
+// (supervise.Machine.ForgetLaunchFailures, naming architect), so the workflow's retry
+// (supervise.RequestRetry) launches it at its turn of the pacing rather than at the hour's end, on
+// the assignment just recorded. A claim that is not failed is left as it stands, and a retry that
+// fails is logged and leaves the assignment recorded and the answer as it is.
+func (s *server) retryFailedReviewer(r *http.Request, issue string, architect claim.Token) {
+	token, err := s.workerToken(r.Context(), issue, claim.RoleReviewer)
+	if err != nil {
+		s.logRequestFailure(r, err, "api: read the reviewer an assignment retries", "issue", issue)
+		return
+	}
+	m, ok := s.supervisor.Machine(token)
+	if !ok || m.View().Claim.State != supervise.StateFailed {
+		return
+	}
+	ctx, decided := s.decision(r, token)
+	defer decided()
+	if err := m.ForgetLaunchFailures(ctx, string(architect)); err != nil {
+		s.logRequestFailure(r, err, "api: empty the failed launches of the reviewer an assignment retries", "claim", token)
+		return
+	}
+	if err := m.Handle(ctx, supervise.RequestRetry{Claim: token}); err != nil {
+		s.logRequestFailure(r, err, "api: retry the reviewer an assignment names", "claim", token)
+		return
+	}
+	s.log.Info("api: an assignment retried the issue's failed reviewer", "issue", issue, "claim", token, "architect", architect)
 }
 
 // assignmentRefusal is a refusal of an assignment the record answers (assignmentRefusalOf).
@@ -136,31 +211,37 @@ type assignmentRefusal struct{ code, message string }
 // assignmentRefusalOf is why the record, as tx reads it, refuses an assignment of pull request
 // number of repository to the reviewer of issue, nil where it refuses none: issue's own pull request
 // is open (OWN_PULL_REQUEST_OPEN), and a record names the pull request, an issue's own or an
-// issue's link (PULL_REQUEST_RECORDED).
-func (s *server) assignmentRefusalOf(ctx context.Context, tx pgx.Tx, issue string, repository ghrepo.Repository, number int) (*assignmentRefusal, error) {
-	own, err := s.records.PullRequest(ctx, tx, issue)
+// issue's link (PULL_REQUEST_RECORDED). own is the number of issue's own pull request it read, 0
+// for none, which an assignment written in tx is written beside (record.ReviewAssignment's
+// OwnPullRequest).
+func (s *server) assignmentRefusalOf(ctx context.Context, tx pgx.Tx, issue string, repository ghrepo.Repository, number int) (
+	refusal *assignmentRefusal, own int, err error) {
+	ownRow, err := s.records.PullRequest(ctx, tx, issue)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	if own != nil && own.State == record.PullRequestOpen {
-		return &assignmentRefusal{code: "OWN_PULL_REQUEST_OPEN", message: fmt.Sprintf(
-			"%s's own pull request %s#%d is open, and its reviewer reviews that one; nothing was recorded", issue, own.Repo, own.Number)}, nil
+	if ownRow != nil {
+		own = ownRow.Number
+		if ownRow.State == record.PullRequestOpen {
+			return &assignmentRefusal{code: "OWN_PULL_REQUEST_OPEN", message: fmt.Sprintf(
+				"%s's own pull request %s#%d is open, and its reviewer reviews that one; nothing was recorded", issue, ownRow.Repo, ownRow.Number)}, own, nil
+		}
 	}
 	holder := ""
 	if row, err := s.records.PullRequestRowByNumber(ctx, tx, repository.String(), number); err != nil {
-		return nil, err
+		return nil, own, err
 	} else if row != nil {
 		holder = row.Issue + "'s pull request"
 	} else if link, err := s.records.PullRequestLinkOf(ctx, tx, repository.String(), number); err != nil {
-		return nil, err
+		return nil, own, err
 	} else if link != nil {
 		holder = "a pull request " + link.Issue + " links"
 	}
 	if holder == "" {
-		return nil, nil
+		return nil, own, nil
 	}
 	return &assignmentRefusal{code: "PULL_REQUEST_RECORDED", message: fmt.Sprintf(
-		"%s#%d is %s, which that issue's own reviewer reviews; nothing was recorded", repository, number, holder)}, nil
+		"%s#%d is %s, which that issue's own reviewer reviews; nothing was recorded", repository, number, holder)}, own, nil
 }
 
 // assignmentRefused answers the refusal the record gives an assignment of pull request number of
@@ -170,7 +251,7 @@ func (s *server) assignmentRefused(w http.ResponseWriter, r *http.Request, issue
 	var refusal *assignmentRefusal
 	err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		refusal, err = s.assignmentRefusalOf(ctx, tx, issue, repository, number)
+		refusal, _, err = s.assignmentRefusalOf(ctx, tx, issue, repository, number)
 		return err
 	})
 	if err != nil {

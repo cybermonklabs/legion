@@ -325,11 +325,17 @@ func writeRecords(t *testing.T, pool *store.Pool, writes ...recordWrite) {
 }
 
 // assignReview is the write of an assignment of acme/widgets' pull request number at head to the
-// reviewer of issue.
+// reviewer of issue, written while issue had no own pull request.
 func assignReview(issue string, number int, head string) recordWrite {
+	return assignReviewBeside(issue, number, head, 0)
+}
+
+// assignReviewBeside is assignReview written beside issue's own pull request own (0 for none), as
+// the route writes it (record.ReviewAssignment.OwnPullRequest).
+func assignReviewBeside(issue string, number int, head string, own int) recordWrite {
 	return func(ctx context.Context, tx pgx.Tx, records record.Store) error {
-		return records.PutReviewAssignment(ctx, tx, record.ReviewAssignment{Issue: issue, Generation: 1, Repo: "acme/widgets", Number: number,
-			Head: head, AssignedBy: "legion-CAPTURE-1-architect", AssignedAt: time.Date(2026, 12, 13, 11, 0, 0, 0, time.UTC)})
+		return records.PutReviewAssignment(ctx, tx, record.ReviewAssignment{Issue: issue, Generation: 1, TreeGeneration: 1, OwnPullRequest: own,
+			Repo: "acme/widgets", Number: number, Head: head, AssignedBy: "legion-CAPTURE-1-architect", AssignedAt: time.Date(2026, 12, 13, 11, 0, 0, 0, time.UTC)})
 	}
 }
 
@@ -383,10 +389,12 @@ func TestAnAssignedReviewLaunchesAtTheAssignedHead(t *testing.T) {
 			github: assignedHead, head: ownPushedOverHead, waits: true},
 		{name: "an assignment beside the issue's own open pull request", writes: []recordWrite{ownOpen, assigned},
 			github: assignedHead, head: ownHead, base: ownBase},
-		{name: "an assignment beside the issue's own merged pull request", writes: []recordWrite{ownMerged, assigned},
+		{name: "an assignment beside the issue's own merged pull request", writes: []recordWrite{ownMerged, assignReviewBeside("CAPTURE-1", 42, assignedHead, ownPullRequest)},
 			github: assignedHead, head: assignedHead, base: assignedBase},
-		{name: "an assignment beside the issue's own pull request closed unmerged", writes: []recordWrite{ownClosed, assigned},
+		{name: "an assignment beside the issue's own pull request closed unmerged", writes: []recordWrite{ownClosed, assignReviewBeside("CAPTURE-1", 42, assignedHead, ownPullRequest)},
 			github: assignedHead, head: assignedHead, base: assignedBase},
+		{name: "an assignment written before the issue's own pull request opened and merged", writes: []recordWrite{assigned, ownMerged},
+			github: assignedHead, head: ownHead, base: ownBase},
 		{name: "the issue's own merged pull request and no assignment", writes: []recordWrite{ownMerged},
 			github: assignedHead, head: ownHead, base: ownBase},
 		{name: "an assignment a next change cleared", writes: []recordWrite{assigned, nextChange}, github: assignedHead},

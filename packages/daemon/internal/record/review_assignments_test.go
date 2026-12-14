@@ -14,7 +14,7 @@ import (
 // reviewAssignmentFixture is an assignment of pull request number of acme/widgets at head to the
 // reviewer of issue, written by its tree's architect at the generation of issueFixture.
 func reviewAssignmentFixture(issue string, number int, head string) ReviewAssignment {
-	return ReviewAssignment{Issue: issue, Generation: 3, Repo: "acme/widgets", Number: number, Head: head,
+	return ReviewAssignment{Issue: issue, Generation: 3, TreeGeneration: 3, Repo: "acme/widgets", Number: number, Head: head,
 		AssignedBy: "legion-LEGION-301-architect", AssignedAt: time.Date(2026, 12, 13, 11, 0, 0, 0, time.UTC)}
 }
 
@@ -140,6 +140,80 @@ func TestAReviewAssignmentIsOfItsGeneration(t *testing.T) {
 		}
 		if got := readReviewAssignment(t, records, tx, issue.Key); got != nil {
 			t.Fatalf("the assignment of %s once it moved past generation %d = %+v, want none", issue.Key, assigned.Generation, got)
+		}
+	})
+}
+
+// An assignment is bound to the run of its issue's tree as well: a write for a run the tree's root
+// no longer runs records nothing (ErrReviewAssignmentStale), and an assignment whose tree's root
+// took a new run, as a re-admission gives it, reads none while the issue keeps its own generation.
+// The control reads the assignment at the run it names.
+func TestAReviewAssignmentIsOfItsTreesRun(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	issue := issueFixture("LEGION-301")
+	assigned := reviewAssignmentFixture(issue.Key, 42, strings.Repeat("a", 40))
+	stale := reviewAssignmentFixture(issue.Key, 43, strings.Repeat("b", 40))
+	stale.TreeGeneration = assigned.TreeGeneration - 1
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, issue))
+		if err := records.PutReviewAssignment(ctx, tx, stale); !errors.Is(err, ErrReviewAssignmentStale) {
+			t.Fatalf("an assignment of tree run %d of %s, whose tree runs %d = %v, want ErrReviewAssignmentStale", stale.TreeGeneration, issue.Key, assigned.TreeGeneration, err)
+		}
+		if got := readReviewAssignment(t, records, tx, issue.Key); got != nil {
+			t.Fatalf("the stale assignment of %s was recorded: %+v", issue.Key, got)
+		}
+		must(t, records.PutReviewAssignment(ctx, tx, assigned))
+		if got := readReviewAssignment(t, records, tx, issue.Key); got == nil || !reflect.DeepEqual(*got, assigned) {
+			t.Fatalf("control: the assignment of %s at its tree's run = %+v, want %+v", issue.Key, got, assigned)
+		}
+		if _, err := tx.Exec(ctx, "update issues set tree_generation = tree_generation + 1 where key = $1", issue.Tree); err != nil {
+			t.Fatal(err)
+		}
+		if got := readReviewAssignment(t, records, tx, issue.Key); got != nil {
+			t.Fatalf("the assignment of %s once its tree moved past run %d = %+v, want none", issue.Key, assigned.TreeGeneration, got)
+		}
+	})
+}
+
+// A repository's rename writes its new name over the repository of each assignment of the issue
+// it renames (RenameIssueRepository), as over the issue's pull requests and links, and counts it
+// among the rows that name the old name (RenameCandidates, RenameTableReviewAssignments). The
+// control is another issue's assignment on the old name, which the rename of this one leaves.
+func TestARenameWritesTheNewNameOverAReviewAssignment(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	const from, to = "acme/widgets", "acme/gadgets"
+	issue, other := issueFixture("LEGION-301"), issueFixture("LEGION-302")
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, recorded := range []Issue{issue, other} {
+			recorded.Repo, recorded.GitHubRepo = from, from
+			must(t, records.PutIssue(ctx, tx, recorded))
+		}
+		must(t, records.PutReviewAssignment(ctx, tx, reviewAssignmentFixture(issue.Key, 42, strings.Repeat("a", 40))))
+		must(t, records.PutReviewAssignment(ctx, tx, reviewAssignmentFixture(other.Key, 44, strings.Repeat("c", 40))))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		candidates, err := RenameCandidates(ctx, tx, issue.Project, from, []string{issue.Key})
+		must(t, err)
+		if len(candidates) != 1 || candidates[0].Rows[RenameTableReviewAssignments] != 1 {
+			t.Fatalf("the rename candidates of %s = %+v, want its assignment counted on %s", issue.Key, candidates, from)
+		}
+		written, err := RenameIssueRepository(ctx, tx, issue.Key, from, to)
+		must(t, err)
+		if written.Rows[RenameTableReviewAssignments] != 1 {
+			t.Fatalf("the rename of %s wrote %v, want its assignment", issue.Key, written.Rows)
+		}
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		for key, want := range map[string]string{issue.Key: to, other.Key: from} {
+			var repo string
+			must(t, tx.QueryRow(ctx, "select repo from review_assignments where issue = $1", key).Scan(&repo))
+			if repo != want {
+				t.Fatalf("the assignment of %s is on %s after the rename of %s, want %s", key, repo, issue.Key, want)
+			}
 		}
 	})
 }

@@ -521,12 +521,15 @@ func (s specs) reviewerEnvironment(ctx context.Context, c supervise.Claim, spec 
 
 // recordedReviewPR is the pull request whose commits issue's reviewer reviews, nil where there is
 // none: issue's own pull request while it is open, else the pull request its tree's architect
-// assigned its reviewer (record.ReviewAssignment), else issue's own merged or closed pull request,
-// read in one read-only transaction at repeatable read, so its reads are of one snapshot of the
-// record. The assignment comes before a merged or closed row because an issue keeps that row until
-// a clear of its generation, while the assignment route refuses an issue whose own pull request is
-// open (api's reviewAssign). It says whether the pull request is the assignment. Both reviewHead
-// and reviewCommits read it, so the head that fences delivery is the head the launch reviews.
+// assigned its reviewer (record.ReviewAssignment) while issue's own pull request is still the one
+// that assignment was written beside (its OwnPullRequest, 0 for none), else issue's own merged or
+// closed pull request, read in one read-only transaction at repeatable read, so its reads are of
+// one snapshot of the record. The assignment comes before a merged or closed row because an issue
+// keeps that row until a clear of its generation, while the assignment route refuses an issue
+// whose own pull request is open (api's reviewAssign); an assignment written while issue had no
+// own pull request is not read once that pull request opens and merges. It says whether the pull
+// request is the assignment. Both reviewHead and reviewCommits read it, so the head that fences
+// delivery is the head the launch reviews.
 func (w *workflowRuntime) recordedReviewPR(ctx context.Context, issue string) (pr *record.PullRequest, assigned bool, err error) {
 	err = store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		own, err := w.records.PullRequest(ctx, tx, issue)
@@ -541,7 +544,11 @@ func (w *workflowRuntime) recordedReviewPR(ctx context.Context, issue string) (p
 		if err != nil {
 			return err
 		}
-		if assignment != nil {
+		ownNumber := 0
+		if own != nil {
+			ownNumber = own.Number
+		}
+		if assignment != nil && assignment.OwnPullRequest == ownNumber {
 			assignedPR := assignment.PullRequest()
 			pr, assigned = &assignedPR, true
 			return nil

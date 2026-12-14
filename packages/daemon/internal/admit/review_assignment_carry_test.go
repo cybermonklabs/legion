@@ -42,7 +42,7 @@ func TestACarriedChildReadsNoReviewAssignmentOfItsOldTree(t *testing.T) {
 					records.PutHandover(ctx, tx, record.Handover{Issue: child, Tree: root, Generation: 1}),
 				}
 				if withAssignment {
-					writes = append(writes, records.PutReviewAssignment(ctx, tx, record.ReviewAssignment{Issue: child, Generation: 1, Repo: "acme/widgets",
+					writes = append(writes, records.PutReviewAssignment(ctx, tx, record.ReviewAssignment{Issue: child, Generation: 1, TreeGeneration: 1, Repo: "acme/widgets",
 						Number: 77, Head: "77777777777777777777777777777777777777aa", AssignedBy: "legion-legion-legion-208-architect", AssignedAt: fixedNow}))
 				}
 				for _, err := range writes {
