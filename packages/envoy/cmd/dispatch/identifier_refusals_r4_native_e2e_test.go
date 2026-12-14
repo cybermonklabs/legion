@@ -1326,12 +1326,18 @@ func r4NativeCaseDeliveryModeTitle(t *testing.T, h *identifierRefusalsHarness) {
 }
 
 func r4NativeCaseSlotDRead(t *testing.T, h *identifierRefusalsHarness) {
+	// One issue per stack serves every form: the near-copy gate refuses a second create whose title differs only by the form name (409 POSSIBLE_DUPLICATE).
+	issues := map[string]string{"H": r4NativeCreateIssue(t, h.ensureHeadStack(t), "P03 slot D read H")}
+	if h.Inputs.Mode == idRefModeComplete {
+		issues["B"] = r4NativeCreateIssue(t, h.ensureBaseStack(t), "P03 slot D read B")
+		issues["W"] = r4NativeCreateIssue(t, r4NativeEnsureWarningStack(t, h), "P03 slot D read W")
+	}
 	for _, form := range r4NativeIdentifierForms("SLDRD") {
-		t.Run(form.name, func(t *testing.T) { r4NativeSlotDReadForm(t, h, form) })
+		t.Run(form.name, func(t *testing.T) { r4NativeSlotDReadForm(t, h, form, issues) })
 	}
 }
 
-func r4NativeSlotDReadForm(t *testing.T, h *identifierRefusalsHarness, form r4NativeIdentifierForm) {
+func r4NativeSlotDReadForm(t *testing.T, h *identifierRefusalsHarness, form r4NativeIdentifierForm, issues map[string]string) {
 	head := h.ensureHeadStack(t)
 	var base, warn *identifierRoleStack
 	if h.Inputs.Mode == idRefModeComplete {
@@ -1377,12 +1383,12 @@ func r4NativeSlotDReadForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 		}
 	}
 
-	hIssue := r4NativeCreateIssue(t, head, "P03 slot D read H "+form.name)
+	hIssue := issues["H"]
 	var wObs *r4Observation
 	var wAttempts *r4NativeAttemptSet
 	var bObs slotDObs
 	if warn != nil {
-		wo := probe(t, warn, r4NativeCreateIssue(t, warn, "P03 slot D read W "+form.name))
+		wo := probe(t, warn, issues["W"])
 		if wo.roleAns.status != http.StatusNotFound {
 			t.Fatalf("W slot-d/read GET /v1/roles status=%d, want 404", wo.roleAns.status)
 		}
@@ -1390,7 +1396,7 @@ func r4NativeSlotDReadForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 		wAttempts = &wo.attempts
 	}
 	if base != nil {
-		bObs = probe(t, base, r4NativeCreateIssue(t, base, "P03 slot D read B "+form.name))
+		bObs = probe(t, base, issues["B"])
 		if bObs.roleAns.status != http.StatusNotFound {
 			t.Fatalf("B slot-d/read GET /v1/roles status=%d, want 404", bObs.roleAns.status)
 		}
@@ -2279,7 +2285,8 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 			issueKey := r4NativeCreateIssue(t, eph.Stack, "D06 Dispatch attempt "+role)
 			natsProxy := eph.Stack.Probes.ListenerNATS
 			for attempt := range 5 {
-				roleName := fmt.Sprintf("r4-d06-disp-role-%d", attempt)
+				// One name on every try: W, B and H can win the race on different tries, and the attempt row and receipt carry the target, so a per-try name breaks their comparison. r4NativeResetRoleFixtures clears the role's claim, lane and wake state before each try.
+				const roleName = "r4-d06-disp-role"
 				natsProxy.Restore()
 				if attempt > 0 {
 					r4NativeWaitUntil(t, 10*time.Second, role+" listener NATS reconnected", func() bool {

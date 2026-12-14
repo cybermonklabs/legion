@@ -1333,7 +1333,7 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 		}
 		allLogs = append(allLogs, repUnavailLogs...)
 		absent := map[string]bool{}
-		// W predates the successor read of a direct conversation (internal/dispatch/api/messages.go readableThreadAs at 6cece6d2 answers THREAD_FORBIDDEN without threadReplacedSession) and the comment-handover predecessor read (no commentDeliveryPredecessor at 6cece6d2), so its answer there is an absence, not a baseline.
+		// W predates three of these reads, so its answer there is an absence, not a baseline: the successor read of a direct conversation (internal/dispatch/api/messages.go readableThreadAs at 6cece6d2 answers THREAD_FORBIDDEN without threadReplacedSession), the comment-handover predecessor read (no commentDeliveryPredecessor at 6cece6d2), and read_pending (listenerwire.SessionSuccessors.ReadPending and its lookUpRoleHolderReply branch arrive in #7574).
 		expectUnavailable := func(name string, ans httpAnswer) {
 			if ans.status == http.StatusServiceUnavailable {
 				return
@@ -1376,9 +1376,7 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 			Method: http.MethodPost, Path: "/api/v1/messages/" + msgOut.ID + "/reply", Body: string(repBody),
 			Credential: credSharedAgent, UserAgent: h.nextUserAgent("d31-rep-pending-" + role),
 		})
-		if repPend.status != http.StatusServiceUnavailable {
-			t.Fatalf("%s reply read_pending status=%d, want 503", role, repPend.status)
-		}
+		expectUnavailable("reply_pending", repPend)
 		allLogs = append(allLogs, repPendLogs...)
 
 		dmPend, dmPendObs, dmPendLogs := r4NativeSendObserved(t, eph.Stack, identifierBuiltRequest{
