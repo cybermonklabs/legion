@@ -299,6 +299,59 @@ func testerEnd(id core.EffectID, entry int64, result string, returnedTo int64) E
 		ReturnedTo: returnedTo, Record: "rec-test", Commit: "h2"})
 }
 
+// lostWhy is why task a's step 4 can no longer start: its role is one the deployment lost.
+const lostWhy = "step 4 names the role reviewer, which the deployment no longer defines"
+
+// lostAtReview is atTesting with the reviewer's step 4 lost to the deployment.
+func lostAtReview() State {
+	return with(atTesting(), func(s *State) { s.Tasks[0].Line[3].Lost = lostWhy })
+}
+
+// lostStopped is lostAtReview once the tester's report at 200 met the lost step: the task stopped
+// where it stood, at step 3.
+func lostStopped() State {
+	return with(lostAtReview(), func(s *State) {
+		s.Applied = []Applied{{Key: "tester-pass", Report: testBody}}
+		s.Rows = append(s.Rows, testedRow(200))
+		s.MovedAt = 200
+		s.Tasks[0].State, s.Tasks[0].StoppedReason = TaskStopped, lostWhy
+		s.LastEffect = 3
+	})
+}
+
+// lostStop is the stop of task a at step 3 on its lost step 4, from effect id: the owner told, the
+// notice's wait opened, and the tester's run ended as the move would have ended it.
+func lostStop(id core.EffectID, result string, returnedTo int64) []Effect {
+	return []Effect{{ID: id, Kind: EffectStop, Notice: Notice{To: owner, Kind: NoticeTaskStopped, Task: "a", Place: 3, Role: Reviewer, Phase: Testing,
+		Why: "task a of LEG-7 was stopped: " + lostWhy}}, openNotice(id+1, "LEG-7/a", int64(id)), testerEnd(id+2, 1, result, returnedTo)}
+}
+
+// busyReviewer is atTesting with task m's step, the reviewer's, under the reviewer's claim, so the
+// claim of task a's step 4 is busy; waits is m's step's wait.
+func busyReviewer(waits string) State {
+	return with(atTesting(), func(s *State) {
+		s.Tasks = append(s.Tasks, Task{ID: "m", At: 1, State: TaskRunning, Wait: waits, Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer}}})
+	})
+}
+
+// waitsForReviewer is start once the tester's pass at 200 moved task a to step 4, which waits for
+// its busy agent.
+func waitsForReviewer(start State) State {
+	return with(start, func(s *State) {
+		s.Applied = []Applied{{Key: "tester-pass", Report: testBody}}
+		s.Rows = append(s.Rows, testedRow(200))
+		s.MovedAt = 200
+		s.Tasks[0].At, s.Tasks[0].Wait = 4, WaitAgent
+		s.LastEffect = 3
+	})
+}
+
+func awaitReviewer() []Effect {
+	return []Effect{{ID: 1, Kind: EffectAwaitAgent, Owe: Owe{Claim: cReviewer, Role: Reviewer, Task: "a", Place: 4, Phase: Reviewing,
+		Report: testHandoff(VerdictPass, "tests pass", testBody)}},
+		finished(2, "a", 3, Tester, Testing, "tests pass", VerdictPass), testerEnd(3, 1, ResultPassed, 0)}
+}
+
 // reviewerEnd is the end, with result, of task a's reviewer run of entry 1, its completion's record
 // rec-review, at the head its decision names (h2), the work returning to returnedTo (0 for none).
 func reviewerEnd(id core.EffectID, result string, returnedTo int64) Effect {
@@ -430,6 +483,39 @@ func retroReport(rating int64, reason string) Report {
 		Commit: "h2", Summary: "retro", Rating: rating, Reason: reason, MustRate: true}
 }
 
+// mergedAtRetro is atRetro with the task's pull request, acme/widgets#12, already merged as the
+// issue's own.
+func mergedAtRetro() State {
+	return with(atRetro(), func(s *State) {
+		s.PullRequest.State, s.PullRequest.Repo, s.PullRequest.Number = PullRequestMerged, "acme/widgets", 12
+	})
+}
+
+// retroOwesMerger is start once the rated retro's completion at 300 moved the task into merging and
+// owed the merger its task.
+func retroOwesMerger(start State) State {
+	return with(start, func(s *State) {
+		s.Applied = []Applied{{Key: "retro"}}
+		s.Rows = append(s.Rows, Row{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Commit: "h2", Summary: "retro",
+			Completed: 300, Rating: 4, Reason: "fit"})
+		s.MovedAt = 300
+		s.Tasks[0].At = 6
+		s.Runs = append(s.Runs, run(6, Merger, cMerger, 1))
+		s.Owed = []Owed{{Effect: 1, Claim: cMerger, Task: "a", Place: 6, Role: Merger, Entry: 1}}
+		s.LastEffect = 6
+	})
+}
+
+func retroOwesMergerEffects() []Effect {
+	return []Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cMerger, Role: Merger, Task: "a", Place: 6, Phase: Merging, Entry: 1,
+		Report: Handoff{Role: Implementer, Head: "h2", Summary: "retro"}}}, openStep(2, "LEG-7/a/6/merger/1", 1),
+		finished(3, "a", 5, Implementer, Retro, "retro", ""),
+		{ID: 4, Kind: EffectTellCloseHolds, Merge: PullRequestKey{Repo: "acme/widgets", Number: 12}},
+		stepEnd(5, StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2, Result: ResultPassed, Commit: "h2"}),
+		{ID: 6, Kind: EffectRateRetro, Step: StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2,
+			Rating: 4, Reason: "fit"}}}
+}
+
 // verifying is task a merged, its issue waiting in verifying for the merger's completion.
 func verifying() State {
 	return with(atRetro(), func(s *State) {
@@ -446,6 +532,25 @@ func mergerReport() Report {
 }
 
 func sequences() []sequence {
+	// offLine is task a of LEG-7 at its implementing step under a plan whose later version took the
+	// tester's step 3 off the line, the tester's run of step 3 under the earlier version given and
+	// unreported; offLineFail is that run's fail, naming returnTo.
+	offLine := State{
+		Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner,
+		PullRequest: PullRequest{State: PullRequestOpen, Head: "h2"},
+		MovedAt:     100,
+		Tasks: []Task{{ID: "a", At: 1, State: TaskRunning, Line: []LineStep{
+			{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true},
+			{Phase: Reviewing, Role: Reviewer, Claim: cReviewer},
+		}}},
+		Runs: []Run{run(1, Implementer, cImplementer, 1), {Task: "a", Place: 3, Role: Tester, Claim: cTester, Entry: 1, Given: true, Phase: Testing}},
+	}
+	offLineFail := func(returnTo int64) Report {
+		return testerReport(func(r *Report) {
+			r.Key = fmt.Sprintf("tester-off-line-%d", returnTo)
+			r.Verdict, r.Summary, r.Body, r.ReturnTo = VerdictFail, "tests fail", failBody, returnTo
+		})
+	}
 	stale := testerReport(func(r *Report) { r.Commit = "h1" })
 	staleWords := "LEG-7 handed the tester phase testing again: this completion is of entry 1, which is 1 behind the entry 2 the phase is on, and this completion is at commit h1 while the pull request the record holds is at head h2; nothing was recorded. " + staleInstruction
 	const staleSubject = "LEG-7/a/3/tester/2"
@@ -584,6 +689,23 @@ func sequences() []sequence {
 			},
 		},
 		{
+			name:    "after a generation clear a role's new entry rises above the highest entry the record holds for it",
+			control: "a new entry rises above the role's runs of the generation alone",
+			start:   with(atTesting(), func(s *State) { s.Entries = []RoleEntry{{Role: Reviewer, Entry: 3}} }),
+			steps: []step{
+				{NewReport(200, testerPass()), with(afterTesterPass(), func(s *State) {
+					s.Entries = []RoleEntry{{Role: Reviewer, Entry: 3}}
+					s.Runs[3].Entry = 4
+					s.Owed[0].Entry = 4
+				}), func() []Effect {
+					owed := reviewerOwed(1)
+					owed[0].Owe.Entry = 4
+					owed[1].Open.Subject = "LEG-7/a/4/reviewer/4"
+					return owed
+				}()},
+			},
+		},
+		{
 			name:    "the same report sent again is already recorded",
 			control: "rule 1 removed: an applied key is judged again",
 			start:   atTesting(),
@@ -603,9 +725,9 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name: "a stale entry owes the current entry's task once and answers the refusal",
-			control: "the stale-entry branch emits the refusal alone; and, at the second event, owe_entry is emitted while " +
-				"Owed still holds that claim's task of the entry",
+			name: "a stale entry owes the current entry's task at every refusal, as the engine re-sends it, marked as a re-send while its wait stands, and opens its wait once",
+			control: "the stale-entry branch emits the refusal alone; or, at the second event, owe_entry is not sent again " +
+				"while Owed still holds that claim's task of the entry; or it opens a second wait; or the re-send is not marked",
 			start: staleTester(),
 			steps: []step{
 				{NewReport(200, stale), with(staleTester(), func(s *State) {
@@ -614,13 +736,13 @@ func sequences() []sequence {
 				}), []Effect{oweStale(1), openStep(2, staleSubject, 1), refuse(3, 409, "HANDOFF_STALE_ENTRY", staleWords)}},
 				{NewReport(300, stale), with(staleTester(), func(s *State) {
 					s.Owed = []Owed{{Effect: 1, Claim: cTester, Task: "a", Place: 3, Role: Tester, Entry: 2}}
-					s.LastEffect = 4
-				}), []Effect{refuse(4, 409, "HANDOFF_STALE_ENTRY", staleWords)}},
-				{NewDelivered(350, 1), refused(staleTester(), 5), []Effect{closeStep(5, staleSubject, 1, OutcomeDelivered)}},
+					s.LastEffect = 5
+				}), []Effect{func() Effect { e := oweStale(4); e.Owe.Resent = true; return e }(), refuse(5, 409, "HANDOFF_STALE_ENTRY", staleWords)}},
+				{NewDelivered(350, 1), refused(staleTester(), 6), []Effect{closeStep(6, staleSubject, 1, OutcomeDelivered)}},
 				{NewReport(400, stale), with(staleTester(), func(s *State) {
-					s.Owed = []Owed{{Effect: 6, Claim: cTester, Task: "a", Place: 3, Role: Tester, Entry: 2}}
-					s.LastEffect = 8
-				}), []Effect{oweStale(6), openStep(7, staleSubject, 6), refuse(8, 409, "HANDOFF_STALE_ENTRY", staleWords)}},
+					s.Owed = []Owed{{Effect: 7, Claim: cTester, Task: "a", Place: 3, Role: Tester, Entry: 2}}
+					s.LastEffect = 9
+				}), []Effect{oweStale(7), openStep(8, staleSubject, 7), refuse(9, 409, "HANDOFF_STALE_ENTRY", staleWords)}},
 			},
 		},
 		{
@@ -754,16 +876,69 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name:    "a report of a step its stop ended tells the owner and is refused",
-			control: "the late branch emits the refusal alone, with no stop to the owner",
+			name:    "a report of a step its stop ended is refused and tells no one",
+			control: "the late branch tells the owner",
 			start:   stopped,
 			steps: []step{
-				{NewReport(200, testerPass()), spent(stopped, 2, testerPass()), []Effect{
-					{ID: 1, Kind: EffectStop, Notice: Notice{To: owner, Kind: NoticeLateReport, Task: "a", Place: 3,
-						Why: "the tester reported step 3 of task a of LEG-7 after the stop that ended its run: task a of LEG-7 was stopped by LEG-1/architect: the plan changed. Its report moved nothing. Read it as handoff record rec-test version 1."}},
-					refuse(2, 409, "TASK_STOPPED", "task a of LEG-7 was stopped by LEG-1/architect: the plan changed. Step 3 (tester) has ended. This report moved nothing. dispatch steps --issue LEG-7 shows how that run ended."),
+				{NewReport(200, testerPass()), spent(stopped, 1, testerPass()), []Effect{
+					refuse(1, 409, "TASK_STOPPED", "task a of LEG-7 was stopped by LEG-1/architect: the plan changed. Step 3 (tester) has ended. This report moved nothing. dispatch steps --issue LEG-7 shows how that run ended."),
 				}},
 			},
+		},
+		{
+			name:    "a report of a step held for another cause than its stop stands at no phase: it is refused as of no current phase and moves nothing",
+			control: "a held task reads as a stopped one; or a held task stands at no phase the words name",
+			start:   with(atTesting(), func(s *State) { s.Tasks[0].State = TaskHeld }),
+			steps: []step{
+				{NewReport(200, testerPass()), spent(with(atTesting(), func(s *State) { s.Tasks[0].State = TaskHeld }), 1, testerPass()), []Effect{
+					refuse(1, 409, "HANDOFF_NOT_CURRENT_PHASE", "the tester does not run phase held of LEG-7; this completion changed nothing"),
+				}},
+			},
+		},
+		{
+			name:    "a report naming no task from a claim that runs none is read on the held task whose step is its role's",
+			control: "the scope reads no held task",
+			start:   with(atTesting(), func(s *State) { s.Tasks[0].State = TaskHeld }),
+			steps: []step{
+				{NewReport(200, runsNone("tester-3", false)), refused(with(atTesting(), func(s *State) { s.Tasks[0].State = TaskHeld }), 1), []Effect{refuse(1, 409, "HANDOFF_NOT_THE_STEPS_WORKER",
+					"LEG-7/tester-3 is a claim of the tester of LEG-7, and LEG-7/tester works its step: only that claim's completion reports the step; this completion changed nothing")}},
+			},
+		},
+		{
+			name:    "a move into a step whose role the deployment lost stops the task where it stands, telling the owner, and ends the step it left as the move would",
+			control: "a move into a lost step owes its role; or the lost stop moves the task to the lost step; or it names no lost role",
+			start:   lostAtReview(),
+			steps:   []step{{NewReport(200, testerPass()), lostStopped(), lostStop(1, ResultPassed, 0)}},
+		},
+		{
+			name:    "a return into a step whose role the deployment lost stops the task where it stands",
+			control: "a return into a lost step owes its role",
+			start: with(atTesting(), func(s *State) {
+				s.Tasks[0].Line[1].Lost = "step 2 names the role implementer, which the deployment no longer defines"
+			}),
+			steps: []step{{NewReport(200, returnAt(2)), with(atTesting(), func(s *State) {
+				why := "step 2 names the role implementer, which the deployment no longer defines"
+				s.Tasks[0].Line[1].Lost = why
+				s.Applied = []Applied{{Key: "tester-fail-to", Report: failBody}}
+				s.Rows = append(s.Rows, failedRow(200))
+				s.MovedAt = 200
+				s.Tasks[0].State, s.Tasks[0].StoppedReason = TaskStopped, why
+				s.LastEffect = 3
+			}), []Effect{{ID: 1, Kind: EffectStop, Notice: Notice{To: owner, Kind: NoticeTaskStopped, Task: "a", Place: 3, Role: Implementer, Phase: Testing,
+				Why: "task a of LEG-7 was stopped: step 2 names the role implementer, which the deployment no longer defines"}},
+				openNotice(2, "LEG-7/a", 1), testerEnd(3, 1, ResultFailed, 2)}}},
+		},
+		{
+			name:    "a move into a step whose agent works another task's step waits for the agent: no entry, no run, no task owed",
+			control: "a step whose agent is busy is owed its task",
+			start:   busyReviewer(""),
+			steps:   []step{{NewReport(200, testerPass()), waitsForReviewer(busyReviewer("")), awaitReviewer()}},
+		},
+		{
+			name:    "a move into a step whose agent another task already waits for waits behind it",
+			control: "a task that waits for the agent does not hold it",
+			start:   busyReviewer(WaitAgent),
+			steps:   []step{{NewReport(200, testerPass()), waitsForReviewer(busyReviewer(WaitAgent)), awaitReviewer()}},
 		},
 		{
 			name:    "a restart between events keeps every record and owed task",
@@ -862,6 +1037,33 @@ func sequences() []sequence {
 			},
 		},
 		{
+			name: "a fail of a run whose step a later plan took off its task's line is read at the phase its start recorded: " +
+				"a returnTo names no step to return from, and the fail without one is recorded on the role's row of the step it ran and moves nothing",
+			control: "rule 9 reads a run off its task's line at the phase the task stands in; or a role its task gives no place reads no entry; " +
+				"or the step record of a report of an ended run names the place of the role's row",
+			start: offLine,
+			steps: []step{
+				{NewReport(200, offLineFail(1)), spent(offLine, 1, offLineFail(1)), []Effect{refuse(1, 409, "RETURN_REFUSED",
+					"returnTo is 1, and task a of LEG-7 has no step that runs as testing now (its steps are implementer reviewer), so this fail names no step of the task to return to; send the fail again without returnTo; this report moved nothing")}},
+				{NewReport(300, offLineFail(0)), with(spent(offLine, 1, offLineFail(1)), func(s *State) {
+					s.Applied = []Applied{{Key: "tester-off-line-0", Report: failBody}, {Key: "tester-off-line-1", Report: failBody}}
+					s.Rows = []Row{{Task: "a", Place: 3, Role: Tester, Claim: cTester, Commit: "h2", Verdict: VerdictFail, Summary: "tests fail",
+						Record: "rec-test", Version: 1, Report: failBody, Session: "s-tester", Completed: 300}}
+					s.MovedAt = 300
+					s.LastEffect = 2
+				}), []Effect{{ID: 2, Kind: EffectReportStep, Step: StepRecord{Task: "a", Place: 3, Role: Tester, Claim: cTester, Entry: 1, Record: "rec-test"}}}},
+			},
+		},
+		{
+			name:    "a fail of a run whose place a later plan gave another role is read at the phase its start recorded, not at the place's new phase",
+			control: "rule 9 reads the phase of the run's place on the line before the phase its start recorded",
+			start:   with(offLine, func(s *State) { s.Runs[1].Place = 2 }),
+			steps: []step{
+				{NewReport(200, offLineFail(1)), spent(with(offLine, func(s *State) { s.Runs[1].Place = 2 }), 1, offLineFail(1)), []Effect{refuse(1, 409, "RETURN_REFUSED",
+					"returnTo is 1, and task a of LEG-7 has no step that runs as testing now (its steps are implementer reviewer), so this fail names no step of the task to return to; send the fail again without returnTo; this report moved nothing")}},
+			},
+		},
+		{
 			name:    "a fail that names a step past the task's last is refused, and one naming the first step returns there",
 			control: "rule 13 counts the retro and the merge among the task's steps, so returnTo 5 names the retro and is judged not before",
 			start:   atTesting(),
@@ -882,6 +1084,15 @@ func sequences() []sequence {
 				}), []Effect{{ID: 2, Kind: EffectOweTask, Owe: Owe{Claim: cPlanner, Role: Planner, Task: "a", Place: 1, Phase: Planning,
 					Entry: 2, MovedBack: true, Report: testHandoff(VerdictFail, "tests fail", failBody)}}, openStep(3, "LEG-7/a/1/planner/2", 2),
 					finished(4, "a", 3, Tester, Testing, "tests fail", VerdictFail), testerEnd(5, 1, ResultFailed, 1)}},
+			},
+		},
+		{
+			name:    "a fail naming a returnTo on an issue with no plan rows is refused: it has no step to name",
+			control: "rule 13 reads the steps of the default line of an issue with no plan rows",
+			start:   noPlan(atTesting()),
+			steps: []step{
+				{NewReport(200, withTask(returnAt(1), "")), spent(noPlan(atTesting()), 1, withTask(returnAt(1), "")), []Effect{refuse(1, 409, "RETURN_REFUSED",
+					"returnTo is 1, and LEG-7 has no plan of tasks in Legion's record, so it has no step to name; send the fail again without returnTo; this report moved nothing")}},
 			},
 		},
 		{
@@ -1141,6 +1352,73 @@ func sequences() []sequence {
 					finished(4, "a", 5, Implementer, Retro, "retro", ""),
 					stepEnd(5, StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2, Result: ResultPassed, Commit: "h2"}),
 					{ID: 6, Kind: EffectRateRetro, Step: StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2,
+						Rating: 4, Reason: "fit"}}}},
+			},
+		},
+		{
+			name:    "the retro's completion moves into merging over a pull request already merged as the issue's own, and the issue enters verifying with no merger owed",
+			control: "a move into merging owes the merger over a merge already made",
+			start:   mergedAtRetro(),
+			steps: []step{
+				{NewReport(300, retroReport(4, "fit")), with(mergedAtRetro(), func(s *State) {
+					s.Applied = []Applied{{Key: "retro"}}
+					s.Rows = append(s.Rows, Row{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Commit: "h2", Summary: "retro",
+						Completed: 300, Rating: 4, Reason: "fit"})
+					s.MovedAt = 300
+					s.Tasks[0].At, s.Tasks[0].State = 6, TaskVerifying
+					s.LastEffect = 4
+				}), []Effect{finished(1, "a", 5, Implementer, Retro, "retro", ""),
+					{ID: 2, Kind: EffectTakeMerge, Step: StepRecord{Task: "a", Place: 6, Role: Merger, Claim: cMerger}, Merge: PullRequestKey{Repo: "acme/widgets", Number: 12}},
+					stepEnd(3, StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2, Result: ResultPassed, Commit: "h2"}),
+					{ID: 4, Kind: EffectRateRetro, Step: StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2,
+						Rating: 4, Reason: "fit"}}}},
+			},
+		},
+		{
+			name:    "a merge already made taken at the move into merging owes the merger's completion where a merger's run given its task stands at the merge",
+			control: "the take of a merge already made never owes the merger's completion",
+			start:   with(mergedAtRetro(), func(s *State) { s.Runs = append(s.Runs, run(6, Merger, cMerger, 1)) }),
+			steps: []step{
+				{NewReport(300, retroReport(4, "fit")), with(mergedAtRetro(), func(s *State) {
+					s.Runs = append(s.Runs, run(6, Merger, cMerger, 1))
+					s.Applied = []Applied{{Key: "retro"}}
+					s.Rows = append(s.Rows, Row{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Commit: "h2", Summary: "retro",
+						Completed: 300, Rating: 4, Reason: "fit"})
+					s.MovedAt = 300
+					s.Tasks[0].At, s.Tasks[0].State = 6, TaskVerifying
+					s.MergerOwed = true
+					s.LastEffect = 4
+				}), []Effect{finished(1, "a", 5, Implementer, Retro, "retro", ""),
+					{ID: 2, Kind: EffectTakeMerge, Step: StepRecord{Task: "a", Place: 6, Role: Merger, Claim: cMerger}, Merge: PullRequestKey{Repo: "acme/widgets", Number: 12}},
+					stepEnd(3, StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2, Result: ResultPassed, Commit: "h2"}),
+					{ID: 4, Kind: EffectRateRetro, Step: StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2,
+						Rating: 4, Reason: "fit"}}}},
+			},
+		},
+		{
+			name:    "a move into merging over a merge already made owes the merger where the issue's set holds the close, and has the owner told what holds it",
+			control: "the take of a merge already made reads no hold of the issue's set; or the move that owes the merger tells no hold of the close",
+			start:   with(mergedAtRetro(), func(s *State) { s.CloseHeld = true }),
+			steps: []step{
+				{NewReport(300, retroReport(4, "fit")), retroOwesMerger(with(mergedAtRetro(), func(s *State) { s.CloseHeld = true })), retroOwesMergerEffects()},
+			},
+		},
+		{
+			name:    "a move into merging over a merge into another issue's branch starts no merger and takes nothing: the task stands at its merge",
+			control: "a merge into another issue's branch is taken as the issue's own; or a move into merging over a merge into another issue's branch owes the merger",
+			start:   with(mergedAtRetro(), func(s *State) { s.PullRequest.MergedIntoIssueBase = true }),
+			steps: []step{
+				{NewReport(300, retroReport(4, "fit")), with(mergedAtRetro(), func(s *State) {
+					s.PullRequest.MergedIntoIssueBase = true
+					s.Applied = []Applied{{Key: "retro"}}
+					s.Rows = append(s.Rows, Row{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Commit: "h2", Summary: "retro",
+						Completed: 300, Rating: 4, Reason: "fit"})
+					s.MovedAt = 300
+					s.Tasks[0].At = 6
+					s.LastEffect = 3
+				}), []Effect{finished(1, "a", 5, Implementer, Retro, "retro", ""),
+					stepEnd(2, StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2, Result: ResultPassed, Commit: "h2"}),
+					{ID: 3, Kind: EffectRateRetro, Step: StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2,
 						Rating: 4, Reason: "fit"}}}},
 			},
 		},

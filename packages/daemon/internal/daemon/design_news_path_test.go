@@ -257,18 +257,21 @@ func (r *newsPathRig) dispatchEvent(kind intake.DispatchArtifactKind, version in
 
 // complete applies the completion of key's phase by the role its phase names, as the handoff route
 // applies one once it has read the handoff record back: the tester's with a pass. It reports the
-// run the issue stands in, its generation, and names a handoff record of that run.
+// run the issue stands in, its generation, and, for a phase that ends with a handoff record, names
+// a handoff record of that run.
 func (r *newsPathRig) complete(key string) {
 	r.t.Helper()
 	issue := readIssue(r.t, r.pool, key)
 	role := recordtest.LineRole(issue.Phase)
-	word, _, _ := phase.Handoff(issue.Phase)
 	fact := intake.HandoffComplete{Generation: issue.Generation, Issue: key, Role: role, Claim: mustClaimToken(r.t, key, role), Summary: "done",
-		Commit: pathHead(key), HandoffRecord: fmt.Sprintf("%s-%d", word, issue.Generation), HandoffVersion: 1}
+		Commit: pathHead(key)}
+	if word, _, _ := phase.Handoff(issue.Phase); word != "" {
+		fact.HandoffRecord, fact.HandoffVersion = fmt.Sprintf("%s-%d", word, issue.Generation), 1
+	}
 	if role == claim.RoleTester {
 		fact.Verdict = "pass"
 	}
-	applyFact(r.t, r.pool, "api", fmt.Sprintf("complete-%s-%s-%d", key, issue.Phase, issue.Generation), fact, r.engine, r.admission)
+	applyCompletion(r.t, r.pool, fmt.Sprintf("complete-%s-%s-%d", key, issue.Phase, issue.Generation), fact, r.engine, r.admission)
 }
 
 // completeThroughTheRoute is machine's worker completing its phase through the daemon's handoff
@@ -283,7 +286,8 @@ func (r *newsPathRig) completeThroughTheRoute(machine *supervise.Machine, verdic
 	handoffs := &fleetHandoffs{handoffs: map[string]dispatch.Handoff{}}
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
 		Steps: config.DesignGateRootIssues.Steps(), Supervisor: r.sup, Project: "legion", DispatchProject: "LEGION",
-		Pool: r.pool, Handlers: []intake.Handler{r.engine, r.admission}, Record: r.records, Grants: grants, Dispatch: handoffs,
+		Pool: r.pool, Handlers: []intake.Handler{r.engine, r.admission}, Completions: completionRunner(r.pool, r.engine),
+		Record: r.records, Grants: grants, Dispatch: handoffs,
 		Log: quietLogger(),
 	}).Handler
 	grant, err := grants.Mint(held)

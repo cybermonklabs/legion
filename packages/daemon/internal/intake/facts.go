@@ -1281,9 +1281,9 @@ type PullRequestOpened struct {
 	// completion of implementing made, which the completion route (api's implementationPullRequest)
 	// applies ahead of that completion in the same request; OpenedRead, which builds that opened,
 	// marks it. The completion decides the issue then, so the opened tells the architect nothing of
-	// a completion held at another head than the pull request's (workflow's
-	// heldImplementationReady); it still moves the issue on one held at its head. False for the
-	// webhook's opened and the daemon's per-issue read.
+	// a completion held at another head than the pull request's (the workflow core's pull_request
+	// event); it still moves the issue on one held at its head. False for the webhook's opened and
+	// the daemon's per-issue read.
 	ForCompletion bool
 }
 
@@ -1919,8 +1919,8 @@ type HandoffComplete struct {
 	// GitHubUnread is whether the route could not read GitHub's open pull request on the branch of
 	// an implementer completing implementing (api's implementationPullRequest: a repository the
 	// record cannot name, a failed token mint or a failed read), so that only the record says where
-	// that pull request stands. The workflow then moves the issue on a pull request the record
-	// holds open only at Commit, and holds the completion otherwise (workflow's handoff). A
+	// that pull request stands. The workflow core then moves the issue on a pull request the record
+	// holds open only at Commit, and holds the completion otherwise. A
 	// completion the route read GitHub for found its pull request open at Commit, a push the
 	// record's head can lag, or found none open with the record holding it merged, and it moves
 	// on the record as it stands.
@@ -1953,17 +1953,24 @@ type HandoffComplete struct {
 	// returns to the step the workflow reads from the steps' types.
 	ReturnTo int
 	// Entry is the entry of the role's phase the completing claim serves (the claim's
-	// ServingEntry, or the held task's on the route's fallback): the one value the route's entry
-	// fence reads. The workflow judges it again on the role's phases row under the fact's lock,
-	// with the same rule (EntryFence), and holds a review step's commit to it: only a
-	// completion of the entry that stands, on a row that holds that entry's task, moves the step's
-	// reviewed commit. 0 where the claim serves no entry, which is judged by neither and moves no
+	// ServingEntry, or the held task's on the route's fallback). The workflow core judges it on the
+	// role's entry under the fact's lock, and holds a review step's commit to it: only a completion
+	// of the entry that stands, on a row that holds that entry's task, moves the step's reviewed
+	// commit. 0 where the claim serves no entry, which is judged by no entry rule and moves no
 	// commit.
 	Entry int64
 	// FailedTasks names failed implementation inputs; every other input passed this read.
 	FailedTasks []string
 	// AttestationRead is daemon-read ancestry evidence, never request metadata.
 	AttestationRead *AttestationRead
+	// Serving is the run the claim serves, 0 where it serves none, which the workflow core judges
+	// apart from Generation (its rule 3). ClaimHolds is what such a claim holds, in the route's
+	// words, which the core's refusal of a completion of no run names.
+	Serving    uint64
+	ClaimHolds string
+	// OwnClaim says Claim is the role's own claim of the issue (claim.NewToken), which the core reads
+	// for a completion that names no task.
+	OwnClaim bool
 }
 
 func (f HandoffComplete) namedIssue() (string, bool) { return f.Issue, true }
@@ -3044,10 +3051,8 @@ type Handler interface {
 //
 // Unspent is a handler leaving the event unmarked, so the same id applies again when it is next
 // sent (ApplyFact), where this transaction marked it. A handler sets it for a refusal whose cause
-// can clear while the fact's id stays the same, and for the entry fence's refusal of a completion
-// under the fact's lock (workflow's handoff, EntryFence): the completion route refuses on the same
-// rule before the fact and records nothing under the completion's key, so the workflow records
-// nothing either, and a later call under that key is judged by the fence again. A handler writes
+// can clear while the fact's id stays the same, the workflow core's refusal of a completion of an
+// earlier entry among them, so a later call under that key is judged again. A handler writes
 // nothing where it sets it. A PlanGiven applies whatever its mark (factApplies), so its Unspent
 // changes only what a release before reads, which decides by the mark alone.
 //
@@ -3449,23 +3454,12 @@ func ChildNotAdoptable(key, tree, reason string) *Refusal {
 	return &Refusal{Status: 409, Code: "CHILD_NOT_ADOPTABLE", Message: fmt.Sprintf("%s cannot join the tree of %s: %s", key, tree, reason)}
 }
 
-// NotCurrentPhase is the 409 HANDOFF_NOT_CURRENT_PHASE refusal of a completion from role, which
-// does not work p, the phase issue stands in. The workflow's handoff
-// answers it for such a completion it does not record (its leftItsPhase), and the entry fence
-// (EntryFence) for one whose entry differs from the role's phases row, which the completion route
-// judges before the fact (api's answerCompletion) and the workflow's handoff again under the
-// fact's lock, so a worker reads the same words from either.
-func NotCurrentPhase(role claim.Role, p phase.Phase, issue string) *Refusal {
-	return &Refusal{Status: 409, Code: "HANDOFF_NOT_CURRENT_PHASE", Message: fmt.Sprintf("the %s does not run phase %s of %s; this completion changed nothing", role, p, issue)}
-}
-
 // StepWorkerFence is the 409 HANDOFF_NOT_THE_STEPS_WORKER refusal of a completion from token, a
 // claim of role on issue, whose step another claim, worker, works (the claim of the step's open
 // run, workflow's StepWorker; "" where the role runs no step), and nil when the completion goes
-// on. Two judges ask it, as they ask EntryFence: the completion route, before it records the pull
-// request GitHub shows (api's answerCompletion), whose refusal wrote nothing, and the workflow's
-// handoff in the fact's transaction, for a step that moved since. A refusal there leaves that pull
-// request recorded, which is GitHub's state and nothing of the completion's.
+// on. The completion route asks it before it records the pull request GitHub shows (api's
+// answerCompletion), so its refusal writes nothing; the workflow core holds the completion to the
+// step's worker again under the fact's lock.
 func StepWorkerFence(issue string, role claim.Role, token, worker claim.Token) *Refusal {
 	if worker == "" || token == "" || token == worker {
 		return nil
@@ -3478,225 +3472,12 @@ func StepWorkerFence(issue string, role claim.Role, token, worker claim.Token) *
 // NoStepOfPlan is the 409 HANDOFF_NOT_CURRENT_PHASE refusal of a completion from role on issue,
 // whose plan holds no task the completion is of: the run its claim runs, or last ran, at the
 // issue's generation (record.Store.RunOfClaim) is of no task of the plan, or the claim runs none
-// there and the task that merges does not stand in for one. Two judges answer it: the completion
-// route before the fact (api's completingTask), for which the task that merges stands in wherever
-// the plan holds one, and the workflow's handoff on its own read (workflow's completionScope), for
-// which it stands in for the role's own claim alone. The completion completes no phase, whatever
-// phase issue stands in, so the words say that rather than NotCurrentPhase's, which would name a
-// phase the role may well work.
+// there and the task that merges does not stand in for one. The completion route answers it before
+// the fact (api's completingTask), for which the task that merges stands in wherever the plan holds
+// one. The completion completes no phase, whatever phase issue stands in, so the words name none.
 func NoStepOfPlan(role claim.Role, issue string) *Refusal {
 	return &Refusal{Status: 409, Code: "HANDOFF_NOT_CURRENT_PHASE", Message: fmt.Sprintf(
 		"the %s's agent runs no step of any task of the plan of %s, so the completion completes no phase; this completion changed nothing", role, issue)}
-}
-
-// EntryFence is the one rule a phase completion's entry is held to, and the refusal it answers,
-// nil when the completion goes on. Two judges ask it, each on its own read of the run whose start
-// raised the entry the role stands on: the completion route on its read, before the fact (api's
-// answerCompletion, through completionPosition.roleEntry), which is the early refusal, and the
-// workflow's handoff on the run the fact's own transaction reads (workflow's Engine.handoff,
-// through entryRunOn), which refuses a completion of an entry raised between the two reads. entry
-// is the entry the claim's worker is on (HandoffComplete.Entry), current the entry that run's
-// start raised (record.RunEntry.Entry; for the architect, which runs no step, its own phases row's
-// entry, record.ArchitectRow), and movedBack whether the move that raised it was a move back
-// (record.RunEntry.MovedBack); issue is the record as the same read holds it, its running steps
-// among it, at the phase the completion's task stands at as that judge reads it (the workflow's
-// scope of the task, TaskScope.at; the route's position of it), never the copy of the issue's
-// phase the record keeps, pr the pull request it holds, and pending the claim's queued task, which
-// only the route reads.
-//
-// Like a completion of a run that is over (HANDOFF_STALE_GENERATION), a completion of a phase
-// entry the issue's phase has moved past is refused, and for the reason the run alone cannot
-// carry: every phase entry of one run carries that run, so a turn that outlived its phase — the
-// daemon ends no turn when a phase ends — would otherwise complete the next entry of the same
-// phase with the work of the entry before. The two numbers differ exactly while the worker is
-// still on the earlier entry, because a second delivery is refused while one is pending, so the
-// claim serves the first entry while the row already names the second. Every refusal is written
-// before anything is recorded under the completion's key.
-//
-// Either number zero is nothing to compare, as an empty assignment was before the entry replaced
-// it: a daemon upgraded in place has roles no start has stamped, whose row answers 0, and workers
-// that confirmed no task carrying an entry, whose claim answers 0 (supervise.Claim.ServingEntry).
-// A completion level with its row's entry is not this rule's: the workflow decides it, and records
-// one that arrives after the daemon moved the issue on by an event (workflow's leftItsPhase), or,
-// for a task its owner or a failed step stopped, refuses it as the report of the step the stop
-// ended (workflow's lateReport).
-//
-// Where the two differ, the rule first asks whether the role works at, the phase the task stands
-// at, a running step of the role standing there (record.Issue.RunsAt), because the entry it
-// compares is the role's entry now where the task gives the role no place there
-// (record.EntryRunAt, RoleEntryRun), which stays where the role's last phase left it. A claim can
-// still serve an earlier entry after the issue has left the role's phase: a
-// taken completion always moves the phase on, so a behind completion taken here leaves its claim
-// serving the entry it was behind on, and an issue can leave the phase again before a turn that
-// outlived an earlier entry reports. A completion from such a claim — the taken one sent again
-// after a dropped connection, as pi-shared's retryWhileDaemonRestarts sends it, one naming a newer
-// record, or one of an entry before the one the role was handed and left unreported — meets this
-// rule in another role's phase, where StaleEntry's words would tell the worker that the task of
-// the entry the phase is on is owed to it and comes by itself. That task is queued for the phase
-// the issue has left, and is dropped rather than sent (supervise's stepStands), so a worker that
-// obeyed would wait for a task nobody sends. Such a completion is answered
-// HANDOFF_NOT_CURRENT_PHASE instead (NotCurrentPhase), the code every worker's prompt names for a
-// completion of a phase it no longer works, and is recorded nowhere: the row keeps the run it
-// stands on.
-//
-// A completion at admitted is answered so too, whichever role sends it: no step runs there
-// (record.RunningOf), so no role works it, the architect, whose own phase it is, among them.
-//
-// An entry above the row's is refused with the entry below it (unraisedEntry), though the record
-// should never produce it: the transition raises the row's entry in the transaction that composes
-// that entry's task, so no delivery can carry an entry the row does not already name, and a row's
-// entry only rises. An entry behind the row's is refused (StaleEntry) unless BehindEntryClause
-// takes it.
-func EntryFence(issue record.Issue, at phase.Phase, role claim.Role, entry, current int64, movedBack bool, commit string, pr *record.PullRequest, pending *supervise.Delivery) *Refusal {
-	if !record.EntriesDiffer(entry, current) {
-		return nil
-	}
-	if !issue.RunsAt(at, role) {
-		return NotCurrentPhase(role, at, issue.Key)
-	}
-	if entry > current {
-		return &Refusal{Status: 409, Code: StaleEntryCode, Message: unraisedEntry(issue.Key, role, at, current, entry)}
-	}
-	// The role works at, so the record at ends with, if any, is this role's (phase.Handoff).
-	_, _, recordBacked := phase.Handoff(at)
-	if clause := BehindEntryClause(recordBacked, commit, pr, movedBack); clause != "" {
-		return StaleEntry(issue.Key, role, at, current, entry, pending, clause)
-	}
-	return nil
-}
-
-// unraisedEntry is the refusal of a completion of a phase entry above the one the role's phases
-// row names, the other side of StaleEntry: the record should never produce it, since the
-// transition raises the row's entry in the transaction that composes that entry's task, so no
-// task the daemon hands out carries an entry the row does not already name. It is said rather
-// than taken, because a daemon that recorded it would be recording a completion of work no
-// transition ever wrote. It names neither a queued task nor an owed one, as StaleEntry does:
-// there is no later entry for the worker to wait for, and what the worker does is tell the
-// architect.
-func unraisedEntry(issue string, role claim.Role, p phase.Phase, current, serving int64) string {
-	return fmt.Sprintf("this completion is of entry %d of phase %s of %s, and the %s's phases row is on entry %d: the daemon raises that entry in the transaction that composes the entry's task, so no task it hands out carries an entry above it. Nothing was recorded; end this turn without completing and tell the architect",
-		serving, p, issue, role, current)
-}
-
-// StaleEntryCode is the code of a completion refused for its phase entry: one of an entry behind
-// the one the role's phases row names (StaleEntry), and one of an entry above it (unraisedEntry).
-const StaleEntryCode = "HANDOFF_STALE_ENTRY"
-
-// StaleEntryInstruction is what StaleEntry tells the worker to do, after the clause that names the
-// entries. It is one text with the sentence the `legion` tool's description gives for
-// StaleEntryCode (STALE_ENTRY_INSTRUCTION in `packages/pi-shared/src/legion-phase-ops.ts`), so a
-// worker reads the same words in the refusal and in its tool: api's TestStaleEntryInstructionGolden
-// writes both values to `packages/contracts/fixtures/daemon-api/stale-entry.json`, and
-// pi-shared's own test holds the description to that file.
-const StaleEntryInstruction = "End this turn without completing. The daemon has queued the task of the entry the phase is on to this claim, and it comes as your next prompt. That task is work of its own: do what it asks at the head it names and complete it with a report of its own, never this completion's report, commit or verdict"
-
-// BehindEntryClause decides a completion of a phase entry the issue has moved past, one found
-// behind the role's phases row (EntryFence), and says what decided it: it answers "" where the
-// completion is taken, and otherwise the clause StaleEntry carries of what decided the refusal,
-// the one place that wording lives.
-//
-// recordBacked says the phase ends with a Dispatch handoff record of this role's report
-// (phase.Handoff), which is what makes the completion readable as this phase's own answer: the
-// completion carries the phase's report, and the daemon writes it as the record of the phase's
-// word (api's writeHandoffRecord). Retro, merging and step end with no record at all, so a
-// completion of theirs carries nothing that says which entry's work it is, whatever its commit
-// reads, and it is refused. Its clause says that and names no head, because no head such a
-// completion reported on could have taken it — a clause naming the two heads would answer a
-// worker refused at the very
-// head the record holds with the one reading under which a completion is taken. The move that
-// raised the entry is left unsaid there too: the missing record refuses that completion whatever
-// the move was.
-//
-// pr is the pull request the daemon's record holds for the issue, nil when it holds none; its
-// head is the record's own and never GitHub's: the rule answers from what the daemon holds, so a
-// GitHub that is slow, rate-limited or unreachable decides no completion.
-//
-// The completion is taken when the commit it names is that head, a verdict on the head the record
-// holds. What a worker reports is a fact about a head, not about an entry: when the phase was
-// entered again at that same head, the work the current entry's task asks for is the work this
-// completion did, and refusing it would have the worker do the same work again at the same head
-// for the same answer. A completion naming no commit says nothing about a head, and one at any
-// other commit is a verdict on a head the record has left — the head the entry before this one was
-// for among them.
-//
-// Unless the move that entered the phase again moved it back (movedBack). The architect's move
-// back and the reviewer's request for changes send the work back at the head that is already
-// there, so the two heads read alike and the heads alone would take this completion — over an
-// entry that exists to have the work done again, which the verdict of the entry before it is
-// exactly what must not stand in for. The record says which it was, written onto the entry by the
-// transition that raised it, so the rule reads the move rather than guessing at it from the heads
-// (record.PhaseRow.EntryMovedBack, which says why no count can tell it either).
-//
-// Otherwise the clause is the commit the completion gave, or that it gave none, against the head
-// the record holds for the issue, or that it holds no pull request at all; and, where movedBack,
-// that the entry the phase stands on was raised by a move back, which is what refuses this
-// completion whatever those two heads read.
-func BehindEntryClause(recordBacked bool, commit string, pr *record.PullRequest, movedBack bool) string {
-	if !recordBacked {
-		return "this phase ends with no handoff record this role writes, so nothing this completion names says which entry's work it is"
-	}
-	head := ""
-	if pr != nil {
-		head = pr.HeadSHA
-	}
-	if !movedBack && commit != "" && commit == head {
-		return ""
-	}
-	gave := "this completion names no commit"
-	if commit != "" {
-		gave = "this completion is at commit " + commit
-	}
-	holds := "the record holds no pull request for the issue"
-	if head != "" {
-		holds = "the pull request the record holds is at head " + head
-	}
-	clause := gave + " while " + holds
-	if movedBack {
-		clause += ", and the move that handed the phase out again moved the issue back, which asks for this phase's work to be done again, so no verdict on either head answers for it"
-	}
-	return clause
-}
-
-// StaleEntry is the 409 HANDOFF_STALE_ENTRY refusal of a completion of a phase entry the issue's
-// phase has moved past: the role was given this phase's work again — the issue left the phase and
-// came back, or the phase ended under the worker and another role's round sent it here — and the
-// turn reporting this completion is on the earlier entry, current - serving entries behind. It
-// names the queued task of the entry the phase hands the role now when the claim already holds it
-// (pending, which only the completion route reads; the workflow passes nil), as api's
-// staleCompletion does for a run. Either way that entry's task is queued to this claim: the claim
-// is behind the entry its phases row names, and both judges queue that entry's own work in the
-// same request when the claim is owed it (workflow's SendStaleEntry, the owed-entry send
-// SendOwedEntry makes), so the worker waits for no sweep and asks nobody for it. Both judges
-// write it only for a role that works the phase the issue stands in, so a worker reads the same
-// words from either.
-//
-// Where staleCompletion sends the same completion again — a run's completion is the right work,
-// arrived early — this one does not, and that is the whole difference between the two: an entry
-// is new only because the phase was entered again, so the task it hands the role is work of its
-// own. A move back raises a new entry of the step it returns to, whose work is done again, so a
-// verdict reported for the earlier entry would stand as the new entry's. The worker does the new
-// task's work and completes it with a report of its own, which StaleEntryInstruction says.
-//
-// clause says what refused this completion (BehindEntryClause).
-func StaleEntry(issue string, role claim.Role, p phase.Phase, current, serving int64, pending *supervise.Delivery, clause string) *Refusal {
-	stale := fmt.Sprintf("%s handed the %s phase %s again: this completion is of entry %d, which is %d behind the entry %d the phase is on, and %s; nothing was recorded",
-		issue, role, p, serving, current-serving, current, clause)
-	if pending != nil && pending.Entry == current {
-		stale = fmt.Sprintf("%s, and your turn began before the daemon's task for entry %d (%s) reached this session", stale, current, pending.ID)
-	}
-	return &Refusal{Status: 409, Code: StaleEntryCode, Message: stale + ". " + StaleEntryInstruction}
-}
-
-// LateReportOfStoppedTask is the 409 TASK_STOPPED refusal of a report of step, run by role, of task
-// of issue, which was stopped at that step for reason, the stop reason the task stores
-// (record.PlanTask.StoppedReason): the stop ended the step's run, and the report moves nothing
-// (workflow's lateReport). Its first sentence is the stored reason (stoppedSentence). The task's row
-// holds no stop time, so the text names none, and it names no result, because the daemon holds no
-// record of how that run ended: the step record in Dispatch does (dispatch steps).
-func LateReportOfStoppedTask(issue, task, reason string, step int, role string) *Refusal {
-	why := stoppedSentence(issue, task, reason)
-	return &Refusal{Status: 409, Code: "TASK_STOPPED", Message: fmt.Sprintf("%s. Step %d (%s) has ended. This report moved nothing. dispatch steps --issue %s shows how that run ended.",
-		why, step, role, issue)}
 }
 
 // InvalidReturnTo is the 400 INVALID_RETURN_TO refusal of a completion whose returnTo, returnTo,
@@ -3709,7 +3490,7 @@ func InvalidReturnTo(returnTo int64) *Refusal {
 
 // PlanRatingRequired is the 400 PLAN_RATING_REQUIRED refusal of what, the completion that ends the
 // retro, which carries no rating of the plan though its caller must rate (HandoffComplete.MustRate).
-// The workflow answers it where it ends the retro (its planRatingRefusal), and records nothing.
+// The completion route answers it before the fact, and records nothing.
 func PlanRatingRequired(what string) *Refusal {
 	return &Refusal{Status: 400, Code: "PLAN_RATING_REQUIRED", Message: fmt.Sprintf(
 		"%s carries no rating of the plan, and the completion that ends the retro rates it: rate the plan the issue ran from %d (the plan cost the work) to %d (the plan fit the work) in planRating, say why in planReason, and send it again; nothing was recorded", what, steprecord.RatingLeast, steprecord.RatingMost)}
@@ -3717,10 +3498,9 @@ func PlanRatingRequired(what string) *Refusal {
 
 // PlanRatingUnexpected is the 400 PLAN_RATING_UNEXPECTED refusal of what, a completion or a report
 // that names planRating or planReason and does not end the retro, which alone rates the plan.
-// Dropping them unread would let an agent believe it had rated the plan. The workflow answers it
-// for a completion that does not end the retro on the issue it reads (its planRatingRefusal), and
-// the completion route for a report on a look of a production check, which ends no phase (api's
-// checkReport), so an agent reads the same words from either. Neither records anything.
+// Dropping them unread would let an agent believe it had rated the plan. The completion route
+// answers it, for a report on a look of a production check (api's checkReport) among them, and
+// records nothing.
 func PlanRatingUnexpected(what string) *Refusal {
 	return &Refusal{Status: 400, Code: "PLAN_RATING_UNEXPECTED", Message: fmt.Sprintf(
 		"%s names planRating or planReason, and only the completion that ends the retro rates the plan; send it again without both, and nothing was recorded", what)}

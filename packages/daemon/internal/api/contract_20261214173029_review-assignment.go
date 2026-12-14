@@ -1,6 +1,6 @@
 package api
 
-// 20261213110235 review-assignment: an architect of a tree assigns the reviewer of an issue of the
+// 20261214173029 review-assignment: an architect of a tree assigns the reviewer of an issue of the
 // tree a pull request at a head, and that reviewer launches on it. `POST /legion/v1/reviews/assign`
 // takes `api.ReviewAssignRequest` (`grantId`; `issue`, the reviewer's issue; `repo`, that issue's
 // own repository; `pullRequest`, the number; and `head`, the full commit ID the reviewer reviews)
@@ -37,7 +37,7 @@ package api
 // only its own pull request, so that reviewer was refused at each launch. A plugin below this
 // entry calls no such route, and a daemon below it answers the route with the catch-all `404`. No
 // other route, request, key or value moves; the merge route's checks of an approval do not change.
-const reviewAssignmentContract = 20261213110235
+const reviewAssignmentContract = 20261214173029
 
 func init() {
 	registerEntry(contractEntry{

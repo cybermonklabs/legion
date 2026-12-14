@@ -1,11 +1,11 @@
 package api
 
-// 20261214072435 declared-wait-line: a phase worker's declared wait gives its issue's admission
+// 20261214173030 declared-wait-line: a phase worker's declared wait gives its issue's admission
 // slot back, and the issue then stands in the waiting line with the kind `waiting_on_issue`. Each
 // issue's `waitingLine` gains `waitingOn`, the text the worker declared, on such a member alone,
 // so a program tells a worker's wait from a wait on an issue. Older callers receive no
 // `waitingOn`. No existing field or value is removed.
-const declaredWaitLineContract = 20261214072435
+const declaredWaitLineContract = 20261214173030
 
 func init() {
 	registerEntry(contractEntry{

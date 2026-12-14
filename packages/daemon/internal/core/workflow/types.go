@@ -39,6 +39,10 @@ const (
 	TaskStopped   TaskState = "stopped"
 	TaskVerifying TaskState = "verifying"
 	TaskDone      TaskState = "done"
+
+	// TaskHeld is a task held for a cause other than its stop or its children (its worker's claim
+	// failed, for one): it stands held, where no role works, so a report of its step is of no phase.
+	TaskHeld TaskState = "held"
 )
 
 // Pull request states the record holds.
@@ -92,6 +96,15 @@ type State struct {
 	Resting          []RestingRoot
 	RoundCap         int64
 	Linked           []PullRequest
+	CloseHeld        bool
+	Entries          []RoleEntry
+}
+
+// RoleEntry is the highest entry the record holds for Role: over its runs of every generation and
+// step and its phases rows, as the engine raises a new entry above it.
+type RoleEntry struct {
+	Role  string
+	Entry int64
 }
 
 type PullRequest struct {
@@ -123,23 +136,24 @@ type PullRequest struct {
 }
 
 type Task struct {
-	ID            string
-	Line          []LineStep
-	At            int64
-	State         TaskState
-	StoppedReason string
-	Pass          int64
-	OwnersRetro   bool
-	RetroHeldTold []string
-	Needs         []string
-	PassedHead    string
-	JoinedHead    string
-	JoinedInputs  []Input
-	JoinAttempt   int64
-	Wait          string
-	JoinBlocked   bool
-	PullState     string
-	PullHead      string
+	ID               string
+	Line             []LineStep
+	At               int64
+	State            TaskState
+	StoppedReason    string
+	Pass             int64
+	OwnersRetro      bool
+	RetroHeldTold    []string
+	Needs            []string
+	PassedHead       string
+	JoinedHead       string
+	JoinedInputs     []Input
+	JoinAttempt      int64
+	Wait             string
+	JoinBlocked      bool
+	PullState        string
+	PullHead         string
+	PullMergeForward MergeForward
 
 	Rounds         int64
 	ConflictRounds int64
@@ -154,6 +168,10 @@ type LineStep struct {
 	Attests    bool
 	Type       string
 	Owner      bool
+	// Lost is why no role may start the step, in the engine's words (Walk.lostWork): its role
+	// is one the deployment and the plan no longer define, or the plan defines it on a model the
+	// deployment does not list; "" for a step a role may start.
+	Lost string
 }
 
 type Run struct {
@@ -165,6 +183,7 @@ type Run struct {
 	MovedBack bool
 	Given     bool
 	Reviewed  string
+	Phase     Phase
 
 	ReviewType bool
 	BeforeWait bool
@@ -234,7 +253,8 @@ type WorkPoint struct {
 	Episode int64
 }
 
-// Write is the outcome of the runner's write of a report's handoff record.
+// Write is the outcome of the completion route's write of a report's handoff record, made before
+// the fact.
 type Write string
 
 const (
@@ -329,6 +349,10 @@ const EffectJudgeClose EffectKind = "judge_close"
 
 const EffectReadMergeState EffectKind = "read_merge_state"
 
+// EffectTakeMerge has the runner take, at the move into merging, a merge GitHub already made of the
+// task's pull request as the issue's own: no merger starts, and the issue enters verifying.
+const EffectTakeMerge EffectKind = "take_merge"
+
 // PullRequestKey names a pull request by its repository and number, as workflow.PullRequestKey does
 // for the engine's Config.ReadMergeState.
 type PullRequestKey struct {
@@ -347,6 +371,7 @@ type Effect struct {
 	Moot   core.Moot
 	Step   StepRecord
 	Read   PullRequestKey
+	Merge  PullRequestKey
 	Tell   Tell
 	Late   LateReview
 	Inputs ReadInputs
@@ -392,6 +417,9 @@ type Owe struct {
 	Report    Handoff
 	Reason    string
 	Failed    FailedInput
+	// Resent marks an owe_entry that sends again a task Owed still holds (rule 8c): it opens no
+	// wait, so the runner keeps no second owed copy of it.
+	Resent bool
 }
 
 // Handoff is the report a next task carries: the record's word and version, its author's role and
@@ -411,7 +439,6 @@ type Handoff struct {
 const (
 	NoticePhaseFinished      = "phase-finished"
 	NoticeTaskStopped        = "task-stopped"
-	NoticeLateReport         = "late-report"
 	NoticePullRequestMissing = "pull-request-missing"
 	NoticeReviewStuck        = "review-stuck"
 	NoticePullRequestBlocked = "pr-blocked"

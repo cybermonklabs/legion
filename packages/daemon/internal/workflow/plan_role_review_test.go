@@ -1,9 +1,6 @@
 package workflow
 
 import (
-	"bytes"
-	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -91,20 +88,15 @@ func TestAReviewStepOfARoleOfAPlanGetsTheCommitTheReviewBeforeItRead(t *testing.
 	}
 }
 
-// A review step of a role of the plan moves the commit its agent read only where stepCommitStays
-// gives no reason, and otherwise logs that reason with the completion's fields and leaves the
-// agent's earlier head where it stands, so the step's next task still names it: the
-// critic, a role of the plan of the type review, fails at X on its first entry, the implementer
-// pushes Y, and the critic completes its second entry at a commit not spelled as a head (Y's short
-// form), at entry 0, or with the entry's task taken off its row. The controls stay in the suite: a
-// head of the entry that stands moves the commit to Y and logs nothing, and a role of the
-// deployment of the same name keeps main's branch, whose completion of entry 0 writes nothing and
-// logs nothing.
+// A review step of a role of the plan moves the commit its agent read only inside its fences, and
+// otherwise leaves the agent's earlier head where it stands, so the step's next task still names
+// it: the critic, a role of the plan of the type review, fails at X on its first entry, the
+// implementer pushes Y, and the critic completes its second entry at a commit not spelled as a
+// head (Y's short form), at entry 0, or with the entry's task taken off its row. The controls stay
+// in the suite: a head of the entry that stands moves the commit to Y, and a role of the
+// deployment of the same name keeps main's branch, whose completion of entry 0 writes nothing.
 func TestAPlanRolesReviewStepMovesNoCommitOutsideItsFences(t *testing.T) {
 	t.Parallel()
-	// stays begins the line a role of the plan's review step logs where its completion moves no
-	// reviewed commit (stepCommitStaysLog), followed by its reason (stepCommitStays).
-	const stays = "workflow: a review step's completion moves no reviewed commit: "
 	// stepCommitZ is the commit the implementer pushes after the critic's second completion.
 	const stepCommitZ = "4444444444444444444444444444444444444444"
 	for _, tc := range []struct {
@@ -116,28 +108,19 @@ func TestAPlanRolesReviewStepMovesNoCommitOutsideItsFences(t *testing.T) {
 		// taskless takes the entry's task off the critic's row before its second completion.
 		taskless bool
 		want     string
-		// why is the reason logged after stays, nil for no line.
-		why func(standing int64) string
 	}{
-		{name: "a commit not spelled as a head", commit: stepCommitY[:7], want: stepCommitX,
-			why: func(int64) string { return "its commit is not spelled as a head is" }},
-		{name: "a completion of entry 0", commit: stepCommitY, zero: true, want: stepCommitX,
-			why: func(standing int64) string {
-				return fmt.Sprintf("it completes entry 0 and the step's row stands at entry %d", standing)
-			}},
-		{name: "a row that holds no entry's task", commit: stepCommitY, taskless: true, want: stepCommitX,
-			why: func(int64) string { return "the step's row holds no entry's task" }},
+		{name: "a commit not spelled as a head", commit: stepCommitY[:7], want: stepCommitX},
+		{name: "a completion of entry 0", commit: stepCommitY, zero: true, want: stepCommitX},
+		{name: "a row that holds no entry's task", commit: stepCommitY, taskless: true, want: stepCommitX},
 		{name: "the control: a head of the entry that stands", commit: stepCommitY, want: stepCommitY},
 		{name: "the control: a role of the deployment, a completion of entry 0", deployment: true, commit: stepCommitY, zero: true, want: stepCommitX},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			var logs bytes.Buffer
 			engine := returnEngine()
 			if tc.deployment {
 				engine = deploymentEngine()
 			}
-			engine.log = slog.New(slog.NewTextHandler(&logs, nil))
 			root := stepRoot(t, pool, phase.Admitted)
 			key, gen := root.Key, root.Generation
 			if tc.deployment {
@@ -172,23 +155,10 @@ func TestAPlanRolesReviewStepMovesNoCommitOutsideItsFences(t *testing.T) {
 			if tc.zero {
 				entry = 0
 			}
-			logs.Reset()
 			reportsAtEntry(t, pool, engine, "fail-2", key, gen, "critic", "fail", tc.commit, entry)
 
 			if head := rowNowOf(t, pool, key, "critic").ReviewedHead; head != tc.want {
 				t.Fatalf("the critic's step holds the commit %q after its completion of entry %d at %q, want %q", head, entry, tc.commit, tc.want)
-			}
-			lines := strings.Count(logs.String(), stays)
-			if tc.why == nil {
-				if lines != 0 {
-					t.Fatalf("logs = %s, want no line that the completion moves no reviewed commit", logs.String())
-				}
-			} else {
-				want := stays + tc.why(second.Entry)
-				fields := fmt.Sprintf("issue=%s role=critic task=a step=2 commit=%s completion_entry=%d entry=%d", key, tc.commit, entry, second.Entry)
-				if lines != 1 || !strings.Contains(logs.String(), want) || !strings.Contains(logs.String(), fields) {
-					t.Fatalf("logs = %s, want the one line %q with %s", logs.String(), want, fields)
-				}
 			}
 
 			reportsAtEntry(t, pool, engine, "impl-3", key, gen, claim.RoleImplementer, "", stepCommitZ, 0)
@@ -281,7 +251,7 @@ func TestDistinctReviewAgentsKeepOnlyTheirOwnReviewedCommit(t *testing.T) {
 			if tc.moved {
 				tester := roleEntryRowOf(t, pool, engine, key, claim.RoleTester)
 				testerClaim := claim.Token(treeRoleToken(t, key, claim.RoleTester))
-				mustTake(t, "tester pass", applyFacts(t, pool, engine)("tester-pass", intake.HandoffComplete{
+				mustTake(t, "tester pass", complete(t, pool, engine, "tester-pass", intake.HandoffComplete{
 					Generation: generation, Issue: key, Role: claim.RoleTester, Claim: testerClaim,
 					Verdict: "pass", Commit: stepCommitY, Entry: tester.Entry, HandoffRecord: "test-1", HandoffVersion: 1,
 				}))
@@ -319,7 +289,9 @@ func TestDistinctReviewAgentsKeepOnlyTheirOwnReviewedCommit(t *testing.T) {
 	}
 }
 
-// A deciding review's stored footer identifies the historical run before an agent key changes.
+// A reviewer's legacy reviewed head with no historical provenance stays uncredited
+// (reviewround: "such a head stays uncredited"): after the agent key changes, the row keeps it
+// only for the agent whose run left it, and no reviewer's task names it.
 func TestAReviewerKeyChangeDoesNotInheritAnotherAgentsReviewedHead(t *testing.T) {
 	t.Parallel()
 	for _, agent := range []string{"one", "two"} {
@@ -357,8 +329,8 @@ func TestAReviewerKeyChangeDoesNotInheritAnotherAgentsReviewedHead(t *testing.T)
 			if agent == "one" {
 				want = stepCommitX
 			}
-			if next.ReviewedHead != want || !strings.HasSuffix(next.EntryTask, reviewround.RoundSentence(want)) {
-				t.Fatalf("the next reviewer inherited or lost another agent's history: %+v, want %q", next, want)
+			if next.ReviewedHead != want || !strings.HasSuffix(next.EntryTask, reviewround.RoundSentence("")) {
+				t.Fatalf("the next reviewer inherited or lost another agent's history: %+v, want the row holding %q and the task naming no commit", next, want)
 			}
 		})
 	}

@@ -136,8 +136,8 @@ func TestClaimOwedFollowsThePhaseAsTheWorkflowMovesTheIssue(t *testing.T) {
 }
 
 // Within the role's own phase the answer reads the entry the claim serves against the entry the
-// role stands on, its run's, as the completion route's entry fence reads the two (claimServes,
-// intake.EntryFence), so it never tells a claim it owes a completion that fence refuses
+// role stands on, its run's, as the workflow core's entry rule reads the entry the completion
+// route names (claimServes), so it never tells a claim it owes a completion that rule refuses
 // (dispatch://INFRA-2746 R1). A reviewer level with its entry whose row records its completion
 // owes nothing: its round waits for a review, and the daemon sends a level claim no entry's work.
 // The same reviewer raised to an entry the claim does not serve leaves the claim behind it, and it
@@ -187,16 +187,18 @@ func TestClaimOwedIsNothingWhileTheClaimIsBehindItsEntry(t *testing.T) {
 // no asked role, a request at another head, a request carried from another phase, or a
 // withdrawn request.
 // An answer of nothing owed does not say the route refuses: the route also records a completion of
-// a phase the daemon moved the issue out of (workflow's leftItsPhase), and that phase is not
+// a phase the daemon moved the issue out of (the workflow core's left-phase rule), and that phase is not
 // reminded (R8). An answer of work owed does say the route takes the completion at the head the
 // pull request stands at.
 func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T) {
+	// The implementer's completion sent again once it moved the issue on is of implementing, the
+	// phase its key names, so it is answered as the same completion.
 	t.Run("moved on", func(t *testing.T) {
 		h, _, _ := newEntryHarness(t)
 		owedIssue(t, h)
 		implementer, _ := implemented(t, h)
 		implementer.owesNothing(t)
-		refused(t, h.complete(completionOf(t, implementer, "implement", headSHA, 1)), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
+		refused(t, h.complete(completionOf(t, implementer, "implement", headSHA, 1)), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 	})
 
 	// No review has decided the reviewer's round, so its completion leaves the issue in
@@ -231,7 +233,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		implementer, _ := implemented(t, h)
 		legacyMergeForwardAsked(t, h, phase.Testing)
 		implementer.owesNothing(t)
-		refused(t, h.complete(completionOf(t, implementer, "implement", headSHA, 1)), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
+		refused(t, h.complete(completionOf(t, implementer, "implement", headSHA, 1)), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 	})
 
 	// An ask made in implementing sends no hold: the merge is part of the implementer's own open
@@ -425,7 +427,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 			t.Fatalf("the planner holds %+v, want the wake's task of no phase, unconfirmed: the case's own premise", pending)
 		}
 		planner.owesNothing(t)
-		refused(t, h.complete(completionOf(t, planner, "plan", "", 1)), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
+		refused(t, h.complete(completionOf(t, planner, "plan", "", 1)), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 	})
 
 	// R1's first term alone: the tester works the issue's phase, its row records no completion
@@ -464,7 +466,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		planner := planned(t, h)
 		turnOfItsOwn(t, planner)
 		planner.owesNothing(t)
-		refused(t, h.complete(completionOf(t, planner, "plan", "", 1)), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
+		refused(t, h.complete(completionOf(t, planner, "plan", "", 1)), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 	})
 
 	// The workflow holds the issue on the fact that its tester's claim failed, and held is a phase
@@ -485,7 +487,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 	// The reviewer's own move back to testing raises the tester's entry to a second one on the run
 	// it starts, marked as raised by a move back, while the tester's claim still serves the first:
 	// the work is to be done again at the same head, so the route refuses the first entry's
-	// completion whatever its commit reads (intake.BehindEntryClause), and the daemon sends the
+	// completion whatever its commit reads (the workflow core's behind-entry clause), and the daemon sends the
 	// second entry's task itself.
 	t.Run("behind the entry", func(t *testing.T) {
 		h, _, _ := newEntryHarness(t)
@@ -501,7 +503,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 			t.Fatalf("the tester serves entry %d, want 1: the case's own premise", serving)
 		}
 		tester.owesNothing(t)
-		refused(t, h.complete(completionOf(t, tester, "test", headSHA, 2)), http.StatusConflict, intake.StaleEntryCode)
+		refused(t, h.complete(completionOf(t, tester, "test", headSHA, 2)), http.StatusConflict, "HANDOFF_STALE_ENTRY")
 	})
 
 	t.Run("an open entry with no completion", func(t *testing.T) {

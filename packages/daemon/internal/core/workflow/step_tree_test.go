@@ -2,6 +2,8 @@ package workflow
 
 import (
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -148,6 +150,11 @@ func treeSequences() []sequence {
 	reviewingOpen := with(atReviewing(DecisionChangesRequested, "h2"), openChildren(leg8))
 
 	approvedBeneath := with(atReviewing(DecisionApproved, "h2"), func(s *State) { s.Beneath = []string{"LEG-9"} })
+	// besideMerge is approvedBeneath on the line of the retro beside the merge: no retro place, the
+	// merge at place 5.
+	besideMerge := with(approvedBeneath, func(s *State) {
+		s.Tasks[0].Line = slices.Delete(slices.Clone(s.Tasks[0].Line), 4, 5)
+	})
 	heldBefore := func(start State, told string, last core.EffectID) State {
 		return with(start, func(s *State) {
 			s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
@@ -166,6 +173,9 @@ func treeSequences() []sequence {
 	restingAndOpen := with(atReviewing(DecisionApproved, "h2"), func(s *State) {
 		s.Resting = []RestingRoot{{Key: "LEG-20", Steps: []string{"spec"}, Phase: Implementing}, {Key: "LEG-21", Steps: []string{"criteria", "spec"}, Phase: Planning}}
 		s.OpenChildren = []OpenChild{leg8}
+	})
+	restingNoSteps := with(atReviewing(DecisionApproved, "h2"), func(s *State) {
+		s.Resting = []RestingRoot{{Key: "LEG-20", Phase: Implementing}}
 	})
 	approvedOpen := with(atReviewing(DecisionApproved, "h2"), openChildren(leg8))
 	toldBefore := with(atReviewing(DecisionApproved, "h2"), func(s *State) { s.Tasks[0].RetroHeldTold = []string{signOffChildOpen} })
@@ -315,6 +325,19 @@ func treeSequences() []sequence {
 			},
 		},
 		{
+			name: "on the line of the retro beside the merge, the approval of the last step, with an issue beneath still in the workflow, " +
+				"holds the task before its merge and its retro and tells the owner",
+			control: "the holds on the acceptance are read only at a retro place",
+			start:   besideMerge,
+			steps: []step{
+				{NewReport(200, reviewerReport()), heldBefore(besideMerge, signOffChildInWorkflow, 3), []Effect{reviewFinished,
+					retroHeld(strings.Replace(heldNoticeWords("these issues beneath it are still in the workflow: LEG-9",
+						"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it.", true),
+						"before its retro", "before its merge and its retro", 1)),
+					reviewerEnd(3, ResultPassed, 0)}},
+			},
+		},
+		{
 			name:    "a hold told already in this run of the retro is not told again",
 			control: "the hold is told at every move into it",
 			start:   toldBeneath,
@@ -328,6 +351,17 @@ func treeSequences() []sequence {
 			steps: []step{
 				{NewReport(200, reviewerReport()), heldBefore(restingAndOpen, signOffRestingRoot, 3), []Effect{reviewFinished,
 					retroHeld(heldNoticeWords("these roots that rest on its approval are still in the workflow: LEG-20 (its spec step, in implementing), LEG-21 (its criteria and spec steps, in planning)",
+						"The design-gate step of each rests on an approval of LEG-7, so LEG-7 is accepted after them. Each is a tree of its own: its own architect, or a person, moves it.", false)),
+					reviewerEnd(3, ResultPassed, 0)}},
+			},
+		},
+		{
+			name:    "a resting root that names no step still holds the retro, and its notice names the root and its phase",
+			control: "the steps of a root that names none are sliced to a negative length",
+			start:   restingNoSteps,
+			steps: []step{
+				{NewReport(200, reviewerReport()), heldBefore(restingNoSteps, signOffRestingRoot, 3), []Effect{reviewFinished,
+					retroHeld(heldNoticeWords("these roots that rest on its approval are still in the workflow: LEG-20 (in implementing)",
 						"The design-gate step of each rests on an approval of LEG-7, so LEG-7 is accepted after them. Each is a tree of its own: its own architect, or a person, moves it.", false)),
 					reviewerEnd(3, ResultPassed, 0)}},
 			},

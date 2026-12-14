@@ -25,26 +25,28 @@ import (
 )
 
 // newWorkflowHarness serves the daemon's routes with the workflow of cfg deciding every fact they
-// apply, over a real Postgres and the GitHub stand-in a completing implementer reads; the routes
-// read which role works each place of a task's line from record.PlaceRole, as the daemon's do.
-// The workflow judges sign_off and close_root before they write in Dispatch (Options.Acceptance),
-// and queues the task of a stale completion's entry (Options.StaleEntry), as the daemon wires it.
-// It answers the engine the test applies its own facts with — a
-// settlement, a status a person set, a failed claim — and the recorder of every fact the routes
-// applied.
+// apply, a completion through the workflow core's runner over the same engine
+// (Options.Completions), over a real Postgres and the GitHub stand-in a completing implementer
+// reads; the routes read which role works each place of a task's line from record.PlaceRole, as
+// the daemon's do. The workflow judges sign_off and close_root before they write in Dispatch
+// (Options.Acceptance), as the daemon wires it. It answers the engine the test applies its own
+// facts with — a settlement, a status a person set, a failed claim — and the recorder of every fact
+// the routes applied.
 func newWorkflowHarness(t *testing.T, cfg workflow.Config) (*harness, *workflow.Engine, *factRecorder) {
 	t.Helper()
 	h := newHarness(t)
 	h.handoffs = &statusRecorder{}
 	github := newHandoffGitHub(t)
 	facts := &factRecorder{}
-	engine := workflow.New(record.NewStore(), cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	records := record.NewStore()
+	engine := workflow.New(records, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	h.completions = workflowCompletions(h, records, engine)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Steps:      cfg.Steps,
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
-		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: record.NewStore(),
-		Handlers: []intake.Handler{engine, facts}, Dispatch: h.handoffs,
-		Acceptance: engine, StaleEntry: engine, AcceptanceRetryWait: time.Millisecond,
+		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
+		Handlers: []intake.Handler{engine, facts}, Completions: h.completions, Dispatch: h.handoffs,
+		Acceptance: engine, AcceptanceRetryWait: time.Millisecond,
 		Tokens: handoffTokens{}, GitHubAPI: github.url, Log: slog.New(slog.NewTextHandler(h.serverLog, nil)),
 	}).Handler
 	return h, engine, facts

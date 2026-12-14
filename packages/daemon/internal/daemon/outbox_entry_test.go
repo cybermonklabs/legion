@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -542,13 +543,13 @@ func TestAHeldPhasesRetryReachesAWorkerThatFinishedTheEntrysTask(t *testing.T) {
 // row.
 //
 // What the claim standing below its row then gives the worker is the rest of this case. The
-// tester's completion of entry 1 is refused 409 HANDOFF_STALE_ENTRY with nothing recorded,
-// saying the task of entry 2, the entry the phase is on, is owed to this claim and arrives by
-// itself (intake.StaleEntry). The admission pass passes over the claim while that task
-// is still worked, and on the first pass after the turn ends and the delivery is retired it sends
-// entry 2's own task (admit's resumeSlottedWorkers, workflow's SendOwedEntry). The worker takes
-// that task, and the completion it reports in its turn is the one the daemon takes: the issue
-// moves to reviewing.
+// tester's completion of entry 1 is refused 409 HANDOFF_STALE_ENTRY with nothing recorded, and
+// the refusal queues the task of entry 2, the entry the phase is on, to this claim
+// (coreworkflow.StaleEntryInstruction): one start row carrying the task the tester's run names. The
+// admission pass writes no second row, while that task waits for the turn on entry 1 or after the
+// turn ends. Once the turn ends and the delivery is retired, that row gives the worker entry 2's
+// task. The worker takes it, and the completion it reports in its turn is the one the daemon
+// takes: the issue moves to reviewing.
 //
 // The supervisor writes its claims to the rig's own database here rather than to the outbox
 // tests' in-memory claim store, because what the admission pass weighs against the phases row is
@@ -575,7 +576,7 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 		t.Fatalf("record the pull request the implementer's completion is held to: %v", err)
 	}
 	implementer := rolePhaseRow(t, rig.pool, rig.issue.Key, claim.RoleImplementer)
-	applyFact(t, rig.pool, "api", "implement-complete", intake.HandoffComplete{Generation: 1, Issue: rig.issue.Key,
+	applyCompletion(t, rig.pool, "implement-complete", intake.HandoffComplete{Generation: 1, Issue: rig.issue.Key,
 		Role: claim.RoleImplementer, Claim: implementer.Claim, Summary: "implemented", Commit: "head",
 		HandoffRecord: "implement", HandoffVersion: 1}, engine)
 	if issue := readIssue(t, rig.pool, rig.issue.Key); issue.Phase != phase.Testing {
@@ -676,7 +677,8 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 	handoffs := &fleetHandoffs{handoffs: map[string]dispatch.Handoff{}}
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
 		Steps: config.DesignGateRootIssues.Steps(), Supervisor: rig.sup, Project: "legion", DispatchProject: "LEGION",
-		Pool: rig.pool, Handlers: []intake.Handler{engine}, Record: records, Grants: grants, Dispatch: handoffs,
+		Pool: rig.pool, Handlers: []intake.Handler{engine}, Completions: completionRunner(rig.pool, engine), Record: records,
+		Grants: grants, Dispatch: handoffs,
 		Log: quietLogger(),
 	}).Handler
 	complete := func(report string) (int, string) {
@@ -702,7 +704,7 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 		"HANDOFF_STALE_ENTRY",
 		"this completion is of entry 1, which is 1 behind the entry 2 the phase is on",
 		"nothing was recorded",
-		"The task of the entry the phase is on is owed to this claim, and the daemon sends it by itself",
+		coreworkflow.StaleEntryInstruction,
 	} {
 		if !strings.Contains(refusal, want) {
 			t.Fatalf("the refusal = %s, want it to say %q", refusal, want)
@@ -712,8 +714,15 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 		t.Fatalf("the issue stands at %s after the refused completion, want testing: a refusal before the fact records nothing", got.Phase)
 	}
 
-	// The sweep is what sends the owed entry where nothing else happens in the project, and it
-	// sends nothing while the claim is still working the task it holds.
+	// The refusal queued entry 2's own task to the claim.
+	owed := testerStart(2)
+	if owed.row.ID == second.row.ID || owed.request.Task != entry.Task {
+		t.Fatalf("the start the refusal queued = row %d carrying %q, want a row of its own carrying the task the tester's run names (%q)",
+			owed.row.ID, owed.request.Task, entry.Task)
+	}
+
+	// The admission pass writes no second row for the entry, neither while the claim works the
+	// task it holds nor once its turn ends.
 	admission := admit.New(records, engine, 1, "LEGION", quietLogger())
 	sweeper := &workflowRuntime{pool: rig.pool, records: records, admission: admission,
 		handlers: []intake.Handler{engine, admission}, dispatchProject: "LEGION", bootID: "test-boot", log: quietLogger()}
@@ -723,24 +732,20 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 	// every connection it took before it returns: either way the guard sees the sweep as in
 	// production, rather than refusing nothing on an unmarked context (INFRA-3169).
 	sweeper.applyEntrySweep(store.ForConcurrentWorker(ctx), time.Now())
-	if starts := testerStarts(); len(starts) != 0 {
-		t.Fatalf("the sweep wrote the tester %+v while its worker works entry 1's task, want nothing: the pass passes over a claim whose pending delivery is still worked", starts)
+	if again := testerStart(2); again.row.ID != owed.row.ID {
+		t.Fatalf("the sweep wrote the tester row %d while its worker works entry 1's task, want only the refusal's row %d", again.row.ID, owed.row.ID)
 	}
-
-	// The turn ends, the delivery is retired, and the next pass sends the row's own entry's task.
 	endTurn(ctx, t, machine, tester)
 	if got := machine.Claim(); got.Pending != nil || got.GivenEntry != 1 || got.ServedEntry != 1 {
 		t.Fatalf("the claim after the turn = %+v, want its delivery retired, entry 1 given and entry 1 served", got)
 	}
 	sweeper.applyEntrySweep(store.ForConcurrentWorker(ctx), time.Now().Add(time.Second))
-	owed := testerStart(2)
-	if owed.row.ID == second.row.ID || owed.request.Task != entry.Task {
-		t.Fatalf("the start the sweep wrote = row %d carrying %q, want a row of its own carrying the task the tester's run names (%q)",
-			owed.row.ID, owed.request.Task, entry.Task)
+	if again := testerStart(2); again.row.ID != owed.row.ID {
+		t.Fatalf("the sweep after the turn wrote the tester row %d, want only the refusal's row %d", again.row.ID, owed.row.ID)
 	}
 
 	// The worker is given that task and completes it, which is the completion the daemon takes.
-	run("the start row the sweep wrote", owed)
+	run("the start row the refusal queued", owed)
 	machine.Wait()
 	if got := machine.Claim(); got.Pending == nil || got.Pending.Entry != 2 || got.Pending.Task != entry.Task || got.GivenEntry != 2 {
 		t.Fatalf("the claim after the sweep's start row = %+v, want it queued entry 2's task and given entry 2", got)

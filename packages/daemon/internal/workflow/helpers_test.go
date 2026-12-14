@@ -4,16 +4,21 @@ import (
 	"context"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // refusalCode is the code of a fact's refusal, or "" when it was not refused.
@@ -123,11 +128,17 @@ func applyFacts(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id string
 // (bootBefore), as it comes before any fact the daemon applies, and what the fact left is kept
 // for the next pass's check (factLeft). A plan given carries the read of the plan in force that
 // register_plan makes before its fact (heldAsRead), from the plans given through the same apply.
+// A completion applies as the route applies it (completeRaw), so a table of facts of every kind
+// applies each as the daemon does.
 func applyFactsRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id string, fact intake.Fact) intake.Result {
 	documents := map[string]plan.Plan{}
 	return func(id string, fact intake.Fact) intake.Result {
 		t.Helper()
+		if done, ok := fact.(intake.HandoffComplete); ok {
+			return completeRaw(t, pool, engine, id, done)
+		}
 		bootBefore(t, pool, engine)
+		withCoreEvents(pool, engine)
 		fact = namedReport(t, pool, fact)
 		fact = heldAsRead(t, pool, documents, fact)
 		result, err := intake.ApplyFact(context.Background(), pool, "api", id, fact, engine, admissionStub{})
@@ -137,6 +148,128 @@ func applyFactsRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id str
 		factLeft(t, pool)
 		return result
 	}
+}
+
+// complete applies fact, a phase worker's completion, under id as the completion route applies
+// it (internal/api's handoff.go): the workflow core's runner over engine first (completion), then
+// engine and admission, in the fact's own transaction, with the boot's pass before it and the
+// joins its start waits for ended after it, as applyFacts gives every other fact.
+func complete(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.HandoffComplete) intake.Result {
+	t.Helper()
+	result := completeRaw(t, pool, engine, id, fact)
+	joinsEndAll(t, pool, engine)
+	return result
+}
+
+// completeRaw is complete with the joins left waiting, as applyFactsRaw leaves them.
+func completeRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.HandoffComplete) intake.Result {
+	t.Helper()
+	bootBefore(t, pool, engine)
+	result, err := intake.ApplyFact(context.Background(), pool, "api", id, fact, completion(pool, engine, id), engine, admissionStub{})
+	if err != nil {
+		t.Fatalf("ApplyFact %s: %v", id, err)
+	}
+	factLeft(t, pool)
+	return result
+}
+
+// completion is the handler the completion route applies a completion under id through: the
+// workflow core's runner over engine (runnerOf), given each completion as the route sends it
+// (routed).
+func completion(pool store.TxPool, engine *Engine, id string) intake.Handler {
+	withCoreEvents(pool, engine)
+	return routedCompletion{workflowcore.Completion(runnerOf(pool, workflowcore.New(adapterStore(engine), engine), engine), id)}
+}
+
+// adapterStore is the store the workflow core's adapter reads over engine: engine's own, less the
+// counter of a test that counts the engine's reads up to a start (pullReads), so the count is of
+// the engine's start path alone, not of the core's load of its state.
+func adapterStore(engine *Engine) record.Store {
+	if reads, ok := engine.store.(*pullReads); ok {
+		return reads.Store
+	}
+	return engine.store
+}
+
+// runnerOf is the workflow core's runner of core, the adapter over engine's writes, on engine's
+// clock, as the daemon builds it over its own engine (internal/daemon's openWorkflow).
+func runnerOf(pool store.TxPool, core workflowcore.Core, engine *Engine) workflowcore.CompletionRunner {
+	return workflowcore.Runner(pool, core).WithClock(engine)
+}
+
+// coreEventsSet orders the one setting of each test engine's door to the runner (withCoreEvents)
+// before every apply that reads it.
+var coreEventsSet sync.Mutex
+
+// withCoreEvents has engine raise the workflow core's events through a runner over it on pool, as
+// the daemon's wiring has its own engine, once for each engine: the engine's pull request handlers
+// raise the held implementation's event through it.
+func withCoreEvents(pool store.TxPool, engine *Engine) {
+	coreEventsSet.Lock()
+	defer coreEventsSet.Unlock()
+	if engine.coreEvents == nil {
+		core := workflowcore.New(adapterStore(engine), engine)
+		engine.UseCoreEvents(workflowcore.NewEvents(pool, runnerOf(pool, core, engine), core))
+	}
+}
+
+// routedCompletion is runner, the runner's handler, given each completion as the route sends it.
+type routedCompletion struct{ runner intake.Handler }
+
+func (c routedCompletion) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	if done, ok := fact.(intake.HandoffComplete); ok {
+		records := record.NewStore()
+		issue, err := records.Issue(ctx, tx, done.Issue)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		var stored *record.StoredPlan
+		if issue != nil {
+			if stored, err = records.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
+				return intake.Result{}, err
+			}
+		}
+		fact = routed(done, issue, stored)
+	}
+	return c.runner.Apply(ctx, tx, fact)
+}
+
+// routed is fact as the route sends it of issue and its plan stored (each nil where the store
+// holds none). A test's completion names the generation of the run its claim serves (Generation)
+// and leaves Serving unset, where the route sets both to it. It leaves OwnClaim unset, which the
+// route reads off the claim (api's ownClaim). Of a plan of one task it names no task, where the
+// route names the task it stands on whatever the plan's count of tasks (api's handoffPosition).
+// A completion naming a handoff record of a phase whose record its role writes carries the
+// report the route wrote that record from, which a test that names a record leaves empty.
+func routed(fact intake.HandoffComplete, issue *record.Issue, stored *record.StoredPlan) intake.HandoffComplete {
+	if fact.Serving == 0 {
+		fact.Serving = fact.Generation
+	}
+	if fact.Report == "" && fact.HandoffRecord != "" && writesRecord(fact.Role, issue) {
+		fact.Report = `{"head":` + strconv.Quote(fact.Commit) + `}`
+	}
+	if issue != nil {
+		if project, err := claim.ProjectToken(issue.Project); err == nil {
+			own, err := claim.NewToken(project, issue.Key, fact.Role)
+			fact.OwnClaim = fact.OwnClaim || (err == nil && own == fact.Claim)
+		}
+	}
+	if fact.Task == "" && stored != nil && len(stored.Tasks) == 1 {
+		fact.Task = stored.Tasks[0].Task
+	}
+	return fact
+}
+
+// writesRecord says role's completion is of a phase whose handoff record it writes
+// (phase.Handoff): a role of the deployment or of the plan writes none, nor does the implementer
+// of a retro, the implementer's completion while issue stands in retro or merging.
+func writesRecord(role claim.Role, issue *record.Issue) bool {
+	for _, p := range []phase.Phase{phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing} {
+		if _, writer, _ := phase.Handoff(p); writer == role {
+			return role != claim.RoleImplementer || issue == nil || (issue.Phase != phase.Retro && issue.Phase != phase.Merging)
+		}
+	}
+	return false
 }
 
 // heldAsRead is fact, where it is a plan given that carries no read of the plan in force

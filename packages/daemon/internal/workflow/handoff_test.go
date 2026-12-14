@@ -23,8 +23,8 @@ import (
 // on the implementer's row, so the first push of every later round moved the issue to testing and
 // started the tester on the old commit. Its handoff record is cleared with its commit when the
 // round starts, so neither reads as the new round's completion; the tester's task then names the
-// round's record with the command that reads that version and the one that reads the newest, and
-// the commit the implementer reported with it, which stands whatever a later version names.
+// round's record with the command that reads that version, the commit the implementer reported
+// with it and the report itself.
 func TestReworkRoundAdvancesOnlyOnThatRoundsHandoff(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -39,7 +39,7 @@ func TestReworkRoundAdvancesOnlyOnThatRoundsHandoff(t *testing.T) {
 
 	apply := func(eventID string, fact intake.Fact) {
 		t.Helper()
-		result, err := intake.ApplyFact(ctx, pool, "fact", eventID, fact, engine, admissionStub{})
+		result, err := intake.ApplyFact(ctx, pool, "fact", eventID, fact, completion(pool, engine, eventID), engine, admissionStub{})
 		if err != nil {
 			t.Fatalf("ApplyFact %s: %v", eventID, err)
 		}
@@ -63,7 +63,7 @@ func TestReworkRoundAdvancesOnlyOnThatRoundsHandoff(t *testing.T) {
 		t.Fatalf("read the tester's start task: %v", err)
 	}
 	assertNamesTheHandoff(t, task, "LEGION-208", "implement", 2)
-	if want := "Handoff commit: round-1. Where a later version names another head, the head this task names is still round-1."; !strings.Contains(task, want) {
+	if want := `Its report: {"head":"round-1"} Handoff commit: round-1.`; !strings.Contains(task, want) {
 		t.Fatalf("tester task %q, want it to carry %q", task, want)
 	}
 }
@@ -81,7 +81,7 @@ func TestTheHandoffWriterOfEachPhaseIsTheRoleTheWorkflowStartsOnIt(t *testing.T)
 		}
 		handoffs++
 		if writer != recordtest.LineRole(p) || handoffWord(writer) != word {
-			t.Errorf("phase %s: phase.Handoff names %q written by %q; record.TodaysRole names %q, and handoffWord(%q) is %q", p, word, writer, recordtest.LineRole(p), writer, handoffWord(writer))
+			t.Errorf("phase %s: phase.Handoff names %q written by %q; recordtest.LineRole names %q, and handoffWord(%q) is %q", p, word, writer, recordtest.LineRole(p), writer, handoffWord(writer))
 		}
 	}
 	if handoffs != 4 {
@@ -94,7 +94,7 @@ func TestTheHandoffWriterOfEachPhaseIsTheRoleTheWorkflowStartsOnIt(t *testing.T)
 // reporting a phase of it, and a file-backed phase's completion that carries no report, so names
 // no record the route wrote, which is refused unspent so the same completion with its report
 // applies. A role the issue has moved on without is the other case, and its completion is
-// recorded instead (engine's leftItsPhase).
+// recorded instead (the workflow core's leftItsPhase).
 func TestIgnoredCompletionsAreRefused(t *testing.T) {
 	t.Parallel()
 	// Each completion carries the claim of the worker the seed's runs name (seedAt), so it is
@@ -123,7 +123,8 @@ func TestIgnoredCompletionsAreRefused(t *testing.T) {
 			pool := migratedPool(t)
 			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: tc.current, Generation: 1, Status: PhaseStatus(tc.current), Rank: "U"}, tc.current)
 			seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact", LatestVersion: 1, ApprovedVersion: new(1)})
-			result, err := intake.ApplyFact(t.Context(), pool, "api", tc.name, tc.fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{})
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			result, err := intake.ApplyFact(t.Context(), pool, "api", tc.name, tc.fact, completion(pool, engine, tc.name), engine, admissionStub{})
 			if err != nil {
 				t.Fatalf("ApplyFact: %v", err)
 			}
@@ -146,7 +147,7 @@ func TestIgnoredCompletionsAreRefused(t *testing.T) {
 // R2: a worker's completion that arrives while its issue stands at admitted is refused and
 // records nothing, though the daemon started that worker on the issue and its row holds no
 // handoff, which is what records the completion of a worker the issue moved on without
-// (engine's leftItsPhase). Admitted is the architect's own phase, which no step of a task's line
+// (the workflow core's leftItsPhase). Admitted is the architect's own phase, which no step of a task's line
 // before every phase a worker works, so no worker's phase there is one the issue left, and
 // leftItsPhase records no completion while the issue stands there. The control is the same
 // completion with the issue in implementing, a phase the planner has left, where it is recorded.
@@ -175,9 +176,10 @@ func TestArchitectUnchangedByAWorkersCompletionAtAdmitted(t *testing.T) {
 			seedRunAt(t, pool, "LEGION-208", 1, record.StepPlace{Task: defaultTask, Kind: record.PlaceStep, Place: 1}, token,
 				record.RunEntry{Entry: 1, Task: "plan this change"}, stepClock, false)
 
+			engine := testEngine(config.DesignGateRootIssues, nil)
 			result, err := intake.ApplyFact(t.Context(), pool, "api", "planner-late", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
 				Role: claim.RolePlanner, Claim: token, Commit: "late", HandoffRecord: "plan", HandoffVersion: 2},
-				testEngine(config.DesignGateRootIssues, nil), admissionStub{})
+				completion(pool, engine, "planner-late"), engine, admissionStub{})
 			if err != nil {
 				t.Fatalf("ApplyFact: %v", err)
 			}
@@ -207,7 +209,7 @@ func TestArchitectUnchangedByAWorkersCompletionAtAdmitted(t *testing.T) {
 // can hold a record and no commit. Such a role has reported its phase. Once the issue has left
 // that phase, a further completion of the role - here the reviewer's, naming a newer record after
 // the request for changes moved the issue to implementing - is refused HANDOFF_NOT_CURRENT_PHASE,
-// and the row keeps the completion that was taken (engine's leftItsPhase).
+// and the row keeps the completion that was taken (the workflow core's leftItsPhase).
 func TestAFurtherCompletionOfALeftPhaseWhoseTakenCompletionNamedNoCommitIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -223,7 +225,7 @@ func TestAFurtherCompletionOfALeftPhaseWhoseTakenCompletionNamedNoCommitIsRefuse
 	}
 
 	result, err := intake.ApplyFact(t.Context(), pool, "api", "review-again", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
-		Claim: reviewClaim, Summary: "reviewed again", HandoffRecord: "review-2", HandoffVersion: 2}, engine, admissionStub{})
+		Claim: reviewClaim, Summary: "reviewed again", HandoffRecord: "review-2", HandoffVersion: 2}, completion(pool, engine, "review-again"), engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("ApplyFact: %v", err)
 	}
@@ -371,7 +373,7 @@ func TestAnImplementerHandoffOnAPullRequestClosedWithoutMergingLeavesTheIssueInI
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestClosed, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "handoff-0", Failing: []string{}})
 	engine := testEngine(config.DesignGateRootIssues, nil)
-	result, err := intake.ApplyFact(ctx, pool, "api", "implement-0", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer), Commit: "handoff-0", HandoffRecord: "implement-record-0", HandoffVersion: 1}, engine, admissionStub{})
+	result, err := intake.ApplyFact(ctx, pool, "api", "implement-0", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer), Commit: "handoff-0", HandoffRecord: "implement-record-0", HandoffVersion: 1}, completion(pool, engine, "implement-0"), engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("ApplyFact handoff: %v", err)
 	}
@@ -408,7 +410,7 @@ func TestAnImplementerHandoffAfterAMergeInImplementingMovesTheIssueToTesting(t *
 	}
 	assertPhase(t, pool, phase.Implementing)
 
-	result, err := intake.ApplyFact(ctx, pool, "api", "implement-0", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer), Commit: "handoff-0", HandoffRecord: "implement-record-0", HandoffVersion: 1}, engine, admissionStub{})
+	result, err := intake.ApplyFact(ctx, pool, "api", "implement-0", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer), Commit: "handoff-0", HandoffRecord: "implement-record-0", HandoffVersion: 1}, completion(pool, engine, "implement-0"), engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("ApplyFact handoff: %v", err)
 	}
@@ -440,7 +442,7 @@ func TestACompletionFromAClaimThatDoesNotWorkTheStepIsRefused(t *testing.T) {
 			HandoffRecord: "test-1", HandoffVersion: 1}
 	}
 
-	result, err := intake.ApplyFact(ctx, pool, "api", "own", report(own), engine, admissionStub{})
+	result, err := intake.ApplyFact(ctx, pool, "api", "own", report(own), completion(pool, engine, "own"), engine, admissionStub{})
 	if err != nil || result.Refusal == nil || result.Refusal.Code != "HANDOFF_NOT_THE_STEPS_WORKER" || !result.Unspent {
 		t.Fatalf("the tester's own completion = %+v (unspent %t), %v; want HANDOFF_NOT_THE_STEPS_WORKER, unspent", result.Refusal, result.Unspent, err)
 	}
@@ -449,7 +451,7 @@ func TestACompletionFromAClaimThatDoesNotWorkTheStepIsRefused(t *testing.T) {
 		t.Fatalf("the tester's row = %+v, want it naming %s, unreported", row, keyed)
 	}
 
-	result, err = intake.ApplyFact(ctx, pool, "api", "keyed", report(keyed), engine, admissionStub{})
+	result, err = intake.ApplyFact(ctx, pool, "api", "keyed", report(keyed), completion(pool, engine, "keyed"), engine, admissionStub{})
 	if err != nil || result.Refusal != nil && result.Refusal.Code == "HANDOFF_NOT_THE_STEPS_WORKER" {
 		t.Fatalf("key a's agent's completion = %+v, %v; want it not refused as another claim's", result.Refusal, err)
 	}
@@ -474,9 +476,10 @@ func testerCompletes(t *testing.T, row record.PhaseRow, token claim.Token) intak
 	}
 	seedPhase(t, pool, row)
 	assertPhase(t, pool, phase.Testing)
+	engine := testEngine(config.DesignGateRootIssues, nil)
 	result, err := intake.ApplyFact(context.Background(), pool, "api", "tester", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
 		Role: claim.RoleTester, Claim: token, Summary: "tested", Verdict: "pass", HandoffRecord: "test-1", HandoffVersion: 1},
-		testEngine(config.DesignGateRootIssues, nil), admissionStub{})
+		completion(pool, engine, "tester"), engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("apply the tester's completion: %v", err)
 	}
@@ -571,7 +574,7 @@ func TestAHandoffCompletionsResultNamesTheStartItQueued(t *testing.T) {
 			}
 			seedPhase(t, pool, row)
 			engine := testEngine(config.DesignGateRootIssues, nil)
-			got := applyFacts(t, pool, engine)("completed", intake.HandoffComplete{
+			got := complete(t, pool, engine, "completed", intake.HandoffComplete{
 				Generation: run.Ref.Generation(), Issue: key, Task: run.Ref.Task().String(), Role: tc.role, Claim: run.Claim, Entry: run.Entry.Entry,
 				Commit: pr.HeadSHA, Verdict: "pass", HandoffRecord: "handoff", HandoffVersion: 1,
 			})

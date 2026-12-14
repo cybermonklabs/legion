@@ -54,10 +54,10 @@ func (e *Engine) checkRole() claim.Role { return e.cfg.ProductionCheckRole }
 // openCheck opens issue's production check on its merge and starts its first look: the record
 // (record.ProductionCheck, bound at the project's ProductionCheckBound from now, carrying the role
 // that works it and the issue's generation, as Generation and as OpenedGeneration: the run the
-// check belongs to (checkGeneration), which tells a later leave whether the issue ran again since
-// (ranAgain), and the task whose merge it reads (mergingTask), whose run of the role the looks run
-// on (checkWorker), since two tasks of a plan can each have run the role), the check_bound row due
-// at that bound,
+// check belongs to (record.CheckGeneration), which tells a later leave whether the issue ran again
+// since (ranAgain), and the task whose merge it reads (mergingTask), whose run of the role the looks
+// run on (checkWorker), since two tasks of a plan can each have run the role), the check_bound row
+// due at that bound,
 // then the look (startLook). A project whose `production_check` is off has no role to work a check
 // (checkRole), and opens nothing at all: no record, no bound row and no look, only the line saying
 // it had nothing to check.
@@ -219,22 +219,12 @@ func (e *Engine) checkStands(issue record.Issue, check record.ProductionCheck, m
 }
 
 // checkOfMerge says whether check is the check of merge (checksMerge) of run generation, or of no
-// run: checkGeneration 0, a check an older binary opened that no boot gave a generation. It is
-// checkStands's rule where no close waits on the production term; in verifying the term's own
+// run: record.CheckGeneration 0, a check an older binary opened that no boot gave a generation. It
+// is checkStands's rule where no close waits on the production term; in verifying the term's own
 // rule decides (record.ProductionCheck.CountsFor).
 func (e *Engine) checkOfMerge(check record.ProductionCheck, generation uint64, merge record.Merge) bool {
-	opened := checkGeneration(check)
+	opened := record.CheckGeneration(check)
 	return (opened == 0 || opened == generation) && e.checksMerge(check, merge)
-}
-
-// checkGeneration is the run the check belongs to: its Generation, and where that is 0, its
-// OpenedGeneration, the generation RepairOpenChecks gives an open check that has no Generation.
-// It is 0 for a check that has neither.
-func checkGeneration(check record.ProductionCheck) uint64 {
-	if check.Generation != 0 {
-		return check.Generation
-	}
-	return check.OpenedGeneration
 }
 
 // mergingTask is the task whose merge a production check of issue's run reads, which openCheck
@@ -249,51 +239,14 @@ func (e *Engine) mergingTask(ctx context.Context, tx pgx.Tx, issue record.Issue)
 	return task, nil
 }
 
-// checkWorker is the claim of check's checking worker: the claim of the role's open or last run on
-// check.Task at checkGeneration, even after that run ended or a newer generation started at the
-// same place. A taskless check refuses ambiguous discovery. A missing run or another project's
-// claim falls back to the role's own token (record.RunWorker). A key that names no claim has none ("",
-// recordsSteps). A legacy check with neither generation keeps the open-run/own-token rule, but
-// still respects a recorded task and refuses several matching open runs. The boot normally gives
-// an open check its generation before reissuing its look (RepairOpenChecks). It is the one rule of
-// which claim works a check's looks: their start, retirement and close (checkWorkerNamed), the
-// boot's read of the look task that claim holds (lookTaskGivesAnotherID), the claim failure that
-// ends a look (checksOn), the claim a retro (retroHoldsCheck, stopIssueAfterRetro), a leave and a
-// linger (beginLinger) spare for the check, and the one claim a wake between looks reaches
-// (CheckWakeOf).
+// checkWorker is the claim of check's checking worker, by the one rule of which claim works a
+// check's looks (record.CheckWorker), which the outbox's bound of a look a pause held reads too.
+// The workflow reads it for the looks' start, retirement and close (checkWorkerNamed), the boot's
+// read of the look task that claim holds (lookTaskGivesAnotherID), the claim failure that ends a
+// look (checksOn), the claim a retro (retroHoldsCheck, stopIssueAfterRetro), a leave and a linger
+// (beginLinger) spare for the check, and the one claim a wake between looks reaches (CheckWakeOf).
 func checkWorker(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, check record.ProductionCheck) (claim.Token, error) {
-	generation := checkGeneration(check)
-	if !recordsSteps(issue) {
-		return "", nil
-	}
-	project, err := claim.ProjectToken(issue.Project)
-	if err != nil {
-		return "", err
-	}
-	var run record.Run
-	var found bool
-	if generation == 0 {
-		runs, err := store.OpenRuns(ctx, tx, []string{issue.Key})
-		if err != nil {
-			return "", err
-		}
-		for _, candidate := range runs {
-			if candidate.Role != check.Role || check.Task != "" && candidate.Ref.Task().String() != check.Task {
-				continue
-			}
-			if found {
-				return "", fmt.Errorf("read the checking run of %s's %s: two open runs match tasks %q and %q, so name the check's task and generation",
-					issue.Key, check.Role, run.Ref.Task().String(), candidate.Ref.Task().String())
-			}
-			run, found = candidate, true
-		}
-	} else {
-		run, found, err = store.LastRunOfRole(ctx, tx, issue.Key, generation, check.Task, check.Role)
-	}
-	if err != nil {
-		return "", err
-	}
-	return record.RunWorker(project, issue.Key, check.Role, run, found)
+	return record.CheckWorker(ctx, store, tx, issue.Key, issue.Project, check)
 }
 
 // checkWorkerNamed is the claim a supervise row for check's checking worker names: checkWorker's,
@@ -322,12 +275,12 @@ func (e *Engine) checksOn(ctx context.Context, tx pgx.Tx, issue record.Issue, ch
 	return err == nil && worker == of, err
 }
 
-// ofRunBefore says whether check belongs to a run before generation: its checkGeneration is below
-// it. A check with none (checkGeneration 0) is one an older binary opened that the boot has not
-// given a generation (RepairOpenChecks' OpenedGeneration); it reads as of no earlier run, so no
-// close of an earlier run's checks takes it.
+// ofRunBefore says whether check belongs to a run before generation: its record.CheckGeneration is
+// below it. A check with none (record.CheckGeneration 0) is one an older binary opened that the boot
+// has not given a generation (RepairOpenChecks' OpenedGeneration); it reads as of no earlier run, so
+// no close of an earlier run's checks takes it.
 func ofRunBefore(check record.ProductionCheck, generation uint64) bool {
-	opened := checkGeneration(check)
+	opened := record.CheckGeneration(check)
 	return opened != 0 && opened < generation
 }
 

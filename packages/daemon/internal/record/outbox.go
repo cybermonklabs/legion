@@ -142,7 +142,7 @@ const (
 	OutboxKindPullRequestBranchRead OutboxKind = "pull_request_branch_read"
 	// OutboxKindCapPrompt is a kept prompt to one agent of a task (CapPrompt): the review round
 	// cap's prompt, or an attestation message to a task's agent (workflow's tellInputHead,
-	// clarifyAttestationFailure and deliverLateAttestationReport), which the outbox publishes with
+	// clarifyAttestationFailure, and the workflow core's late_review), which the outbox publishes with
 	// keep, as it publishes a hook prompt.
 	OutboxKindCapPrompt OutboxKind = "cap_prompt"
 )
@@ -1605,6 +1605,13 @@ type SuperviseRequest struct {
 	// architect start, a production check look, a pod wake, a cancelled idle release's resume,
 	// and a start queued only for design news.
 	Entry int64 `json:"entry,omitempty"`
+	// OwedEffect is the id of the workflow core's owe_task effect whose task this start delivers
+	// (internal/corerun/workflowcore): the daemon applies that task's delivery to the core under its
+	// id once the outbox hands the task to its claim, and the core closes the task's wait. 0 for a
+	// start the core owes no task of. A release before this field refuses a row that carries it
+	// (DisallowUnknownFields), so the way back of store migration 20261214120540_core_runner takes
+	// the key off every supervise row.
+	OwedEffect int64 `json:"owedEffect,omitempty"`
 	// News marks a start queued for news of the approved design alone: the reconcile of a tree's
 	// news (the daemon's design_changes executor) queues it as a row of its own (Store.Enqueue),
 	// never through workflow.StartOrOwe, which would take the issue's owed phase start out in its
@@ -3391,7 +3398,7 @@ func OwedMergeForward(pr PullRequest, issue Issue, runs []Run, at phase.Phase) (
 // silence repair or admission's owed-entry send starts (workflow's heldWorker, holdStartedWorker);
 // the owed route (api's owedBy), which tells a held role that it owes no completion; the idle
 // release's reminder hold and the backstop of a released or pause-stopped worker, through the idle
-// view (FillIdleClaims, PhaseOwed); and the completion fence of a merge forward (workflow's
+// view (FillIdleClaims, PhaseOwed); and the completion fence of a merge forward (the workflow core's
 // mergedForwardRefusal), which tells a held role that completes to wait for the landed message
 // rather than to complete at the head pr stands at.
 func MergeForwardHolds(pr *PullRequest, issue Issue, runs []Run, at phase.Phase, role claim.Role) bool {

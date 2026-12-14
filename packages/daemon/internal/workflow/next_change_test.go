@@ -1200,7 +1200,7 @@ func TestAChangeWhosePullRequestMergesInItsRetroEndsAtItsMerge(t *testing.T) {
 	rig.read(waitRoot, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
 	rig.started(waitRoot, changeGeneration, 1)
 	rig.standIn(waitRoot, phase.Retro, "retro")
-	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: "implementer-claim"})
+	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: wakeTokenOf(t, waitRoot, claim.RoleImplementer)})
 	rig.pullRequestMerges(waitRoot, 44, waitLaterMerge, headTwo)
 	if got := rig.issue(waitRoot); got.Phase != phase.Retro || got.NextChange != changeGeneration || got.Merge.Number != 44 {
 		t.Fatalf("%s after #44 merged in its retro stands in %s with change %d open and the snapshot of #%d, want retro, change %d and #44",
@@ -1217,7 +1217,7 @@ func TestAChangeWhosePullRequestMergesInItsRetroEndsAtItsMerge(t *testing.T) {
 		t.Fatalf("the stored wait's end after the read = %+v, want none: change %d opened #44", ended, changeGeneration)
 	}
 
-	if result := rig.fact(intake.HandoffComplete{Issue: waitRoot, Role: claim.RoleImplementer, Claim: "implementer-claim", Generation: changeGeneration,
+	if result := rig.fact(intake.HandoffComplete{Issue: waitRoot, Role: claim.RoleImplementer, Claim: wakeTokenOf(t, waitRoot, claim.RoleImplementer), Generation: changeGeneration,
 		Summary: "retro done", Commit: headTwo}); result.Refusal != nil {
 		t.Fatalf("the change's retro completion = %+v, want it taken", result.Refusal)
 	}

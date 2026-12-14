@@ -11,13 +11,16 @@
 -- lease: a kept effect is no work, and a deadline's delivery is one apply, so neither fits a row a
 -- lane claims and retries.
 --
--- No earlier release reads these tables. The way back drops them, with every daemon sharing the
--- database stopped: what they held is the runner's alone, and the release before has no runner.
+-- No earlier release reads these tables or the owedEffect key a start the core owes carries, which
+-- it refuses to decode. The way back drops the tables and takes the key off every queued start,
+-- with every daemon sharing the database stopped: what the tables held is the runner's alone, and
+-- the release before has no runner.
 --
 -- begin;
 -- drop table if exists core_effects;
 -- drop table if exists core_events;
 -- drop table if exists core_subjects;
+-- update outbox set payload = payload - 'owedEffect' where kind = 'supervise' and payload ? 'owedEffect';
 -- delete from schema_version where version = 20261214120540;
 -- commit;
 create table core_subjects (

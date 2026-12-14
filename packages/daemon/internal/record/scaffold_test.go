@@ -113,7 +113,7 @@ func written(t *testing.T, got *Issue) *Issue {
 		t.Fatalf("issue %s reads back carrying no movement: moved_at is not null and every row is stamped when it is written", got.Key)
 	}
 	if got.Merge.Merged() {
-		t.Fatalf("issue %s reads back with the merge %+v, want none: PutIssue writes none", got.Key, got.Merge)
+		t.Fatalf("issue %s reads back with the merge %+v, want none: PutStanding writes none", got.Key, got.Merge)
 	}
 	// tree_generation is written at the insert, from the record or its generation, and by an update
 	// only where it moves the issue to another tree (TestAWholeTreeRerunRaisesTheTreeGeneration and

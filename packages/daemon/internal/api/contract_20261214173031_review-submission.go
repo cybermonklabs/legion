@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// 20261214074927 review-submission: a role submits its review through the daemon, which records
+// 20261214173031 review-submission: a role submits its review through the daemon, which records
 // whose review it is, so no review body carries a Legion footer and none is read. `POST
 // /legion/v1/reviews/submit` takes `api.ReviewSubmitRequest` (`grantId`; `event`, one of
 // `approve`, `request_changes` and `comment`; `body`, required but for an approval; `comments`,
@@ -29,7 +29,7 @@ import (
 // a review was and which head it read; now the daemon's own record says it, and a review-App review
 // the daemon did not submit for the reviewer decides no round. A daemon below this entry answers
 // the route with the catch-all `404`.
-const reviewSubmissionContract = 20261214074927
+const reviewSubmissionContract = 20261214173031
 
 const AnswerReviewSubmit AnswerID = "review-submit"
 

@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -92,10 +93,15 @@ func readRuntime(pool *store.Pool, api string, log *slog.Logger) *workflowRuntim
 }
 
 // engineOver gives w the engine readRuntime gives it, writing through records, and applies the
-// facts w's reads make with it (workflowRuntime.handlers).
+// facts w's reads make with it (workflowRuntime.handlers). The engine raises the core's
+// pull_request event through the runner, as the daemon wires it (workflow.go's openWorkflow), so an
+// opened a read applies moves the held phase on, not only records the pull request.
 func (w *workflowRuntime) engineOver(records record.Store) {
 	w.engine = workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories,
 		ReadMergeState: w.queueMergeStateOf, ReadBaseMergeStates: w.queueBaseMergeStates}, w.log)
+	adapter := workflowcore.New(records, w.engine)
+	w.runner = workflowcore.Runner(w.pool, adapter).WithClock(w.engine)
+	w.engine.UseCoreEvents(workflowcore.NewEvents(w.pool, w.runner, adapter))
 	w.handlers = []intake.Handler{w.engine}
 }
 

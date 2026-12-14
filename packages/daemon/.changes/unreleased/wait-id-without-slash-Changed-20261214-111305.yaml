@@ -1,7 +1,7 @@
 kind: Changed
 body: >-
   `POST /legion/v1/claims/wait-news` refuses a `waitId` that holds `/` with `WAIT_ID_INVALID`
-  (400) and records nothing (daemon API contract entry `20261214110827`). A declared wait is named
+  (400) and records nothing (daemon API contract entry `20261214173028`). A declared wait is named
   by its agent token and its wait id joined by `/`, and an agent token holds `/`, so a wait id may
   not. The daemon mints every wait id, and a minted id holds no `/`.
 time: 2026-12-14T11:13:05Z

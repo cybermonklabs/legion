@@ -32,6 +32,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	legionclock "github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/core"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
@@ -70,6 +74,9 @@ type workflowRuntime struct {
 	admission *admit.Admission
 	handlers  []intake.Handler
 	dispatch  dispatch.Client
+	// runner is the workflow core's runner (workflowcore.Runner), which decides what a phase
+	// worker's completion advances and is told each delivery of a task it owed.
+	runner *corerun.Runner[coreworkflow.State, coreworkflow.Event, coreworkflow.Effect]
 	// alerts is the route shared by the outbox and watched-workflow intake. Alerts go to this
 	// route, never to the controller; without a topic they are logged as undelivered.
 	alerts *alertline.Route
@@ -976,6 +983,9 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	w.issueLocks = &issuelock.Locks{}
 	engineCfg.IssueLocks = w.issueLocks
 	w.engine = workflow.New(w.records, engineCfg, log)
+	adapter := workflowcore.New(w.records, w.engine)
+	w.runner = workflowcore.Runner(w.pool, adapter).WithClock(w.engine)
+	w.engine.UseCoreEvents(workflowcore.NewEvents(w.pool, w.runner, adapter))
 	w.admission = workflowAdmission(w.records, w.engine, cfg, clock, log)
 	// The tick's slots reading counts a holder `stopped` for a claim nothing will wake, judged as
 	// `legion state` judges it (workflow.Stranded), and a released claim is judged by the wakes
@@ -2954,6 +2964,7 @@ func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, tr
 	runner := newOutbox(w.pool, w.records, w.dispatch, publisher, sup, trees, w.tokens, w.handlers,
 		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, w.acts, controllerLaunched, w.log)
 	runner.putProjectController, runner.controllerP0 = w.putProjectController, w.controllerP0
+	runner.owedDelivered = w.owedTaskDelivered
 	return runner
 }
 
@@ -3248,6 +3259,9 @@ func retryUntilApplied(ctx context.Context, log *slog.Logger, first, most time.D
 func (w *workflowRuntime) booted(ctx context.Context, bootID int64) error {
 	fact := intake.DaemonBooted{Boot: bootID, Links: w.readLinksAtBoot(ctx)}
 	source, eventID := w.bootFact(bootID)
+	if err := w.restartCore(ctx, eventID); err != nil {
+		return fmt.Errorf("restart the workflow core of %s: %w", w.dispatchProject, err)
+	}
 	if _, err := intake.ApplyFact(ctx, w.pool, source, eventID, fact, w.handlers...); err != nil {
 		return fmt.Errorf("apply the boot of %s: %w", w.dispatchProject, err)
 	}
@@ -3267,6 +3281,44 @@ func (w *workflowRuntime) booted(ctx context.Context, bootID int64) error {
 // fact the engine's merges wait for from recordBoot on.
 func (w *workflowRuntime) bootFact(bootID int64) (source, eventID string) {
 	return "daemon", fmt.Sprintf("boot:%s:%d", w.dispatchProject, bootID)
+}
+
+// applyCore applies e to the workflow core's state of issue under key, under the fact lock every
+// writer of the workflow's tables takes: the core's apply settles the engine's fact.
+func (w *workflowRuntime) applyCore(ctx context.Context, issue, key string, e coreworkflow.Event) error {
+	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := intake.SerializeFacts(ctx, tx); err != nil {
+			return err
+		}
+		_, err := w.runner.Apply(ctx, issue, key, e)
+		return err
+	})
+}
+
+// owedTaskDelivered tells the workflow core that the task its effect id owed reached its claim
+// (the outbox's start), which ends the core's wait for it.
+func (w *workflowRuntime) owedTaskDelivered(ctx context.Context, issue string, id core.EffectID) error {
+	return w.applyCore(ctx, issue, workflowcore.DeliveredKey(id), coreworkflow.NewDelivered(0, id))
+}
+
+// restartCore tells the workflow core's state of each issue of this project the runner holds that
+// the runner started again, under key, the boot's: the runner's tables are shared by every project
+// on the database. The restart changes no state, so an issue whose apply fails is logged and holds
+// up neither the other issues nor the boot.
+func (w *workflowRuntime) restartCore(ctx context.Context, key string) error {
+	subjects, err := w.runner.Subjects(ctx)
+	if err != nil {
+		return err
+	}
+	for _, issue := range subjects {
+		if !claim.KeyOfProject(w.dispatchProject, issue) {
+			continue
+		}
+		if err := w.applyCore(ctx, issue, key, coreworkflow.NewRestart(0)); err != nil {
+			w.log.Error("apply the workflow core's restart to an issue", "issue", issue, "error", err)
+		}
+	}
+	return nil
 }
 
 // repairOwnersAcceptances applies the repair of the acceptances a release before this one left

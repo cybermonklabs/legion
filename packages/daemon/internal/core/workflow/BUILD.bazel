@@ -26,6 +26,7 @@ go_library(
 go_test(
     name = "workflow_test",
     srcs = [
+        "resting_root_test.go",
         "step_attest_test.go",
         "step_held_test.go",
         "step_merger_test.go",
@@ -42,7 +43,6 @@ go_test(
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/notify",
         "//packages/daemon/internal/phase",
-        "//packages/daemon/internal/plan",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/reviewround",
     ],

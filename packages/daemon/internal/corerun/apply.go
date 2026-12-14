@@ -64,6 +64,22 @@ func (r *Runner[S, E, F]) Sweep(ctx context.Context) (int, error) {
 	return delivered, nil
 }
 
+// Subjects is every subject the runner holds state of for its core, by subject. The daemon applies
+// its boot's restart to each.
+func (r *Runner[S, E, F]) Subjects(ctx context.Context) ([]string, error) {
+	subjects, err := store.ReadOnly(ctx, r.pool, "read the subjects", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+		rows, err := tx.Query(ctx, `select subject from core_subjects where core = $1 order by subject`, r.core.Name())
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, pgx.RowTo[string])
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the %s subjects: %w", r.core.Name(), err)
+	}
+	return subjects, nil
+}
+
 type deadline struct {
 	Subject string
 	ID      core.EffectID
@@ -192,7 +208,8 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 		name, subject, at, minted); err != nil {
 		return Result[F]{}, fmt.Errorf("record the subject's time and minted id: %w", err)
 	}
-	if r.core.Spent(e, was, next) {
+	spent := r.core.Spent(e, was, next)
+	if spent {
 		body, err := json.Marshal(effects)
 		if err != nil {
 			return Result[F]{}, fmt.Errorf("encode the result: %w", err)
@@ -202,7 +219,7 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 			return Result[F]{}, fmt.Errorf("spend the key: %w", err)
 		}
 	}
-	return Result[F]{At: at, Effects: effects}, nil
+	return Result[F]{At: at, Effects: effects, Spent: spent}, nil
 }
 
 // mintedInOrder refuses effects whose ids do not rise from stored, the last id the subject's state
