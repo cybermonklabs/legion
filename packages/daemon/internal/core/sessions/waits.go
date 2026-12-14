@@ -63,7 +63,16 @@ func (st *stepping) openWait(w Wait) int64 {
 	return st.s.LastEpisode
 }
 
+// waitEnded ends the agent's wait on a cause wait_ended carries from outside: task, news, fresh or
+// run_end. Any other word is refused as received, the wait and its obligation kept: an outside
+// woken would end the work with no wake to carry it.
 func (st *stepping) waitEnded(ev WaitEnded) {
+	switch ev.Cause {
+	case WaitEndedTask, WaitEndedNews, WaitEndedFresh, WaitEndedRunEnd:
+	default:
+		st.emit(Effect{Kind: EffectRefused, Refused: Refusal{Event: EventWaitEnded, Agent: ev.Agent, Wait: ev.Wait, Cause: ev.Cause}})
+		return
+	}
 	j, ok := st.waitOf(ev.Agent)
 	if ev.Wait != "" {
 		j = slices.IndexFunc(st.s.Waits, func(w Wait) bool { return w.ID == ev.Wait && (ev.Agent == "" || w.Agent == ev.Agent) })

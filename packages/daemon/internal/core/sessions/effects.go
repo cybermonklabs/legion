@@ -20,6 +20,7 @@ const (
 	EffectOpen         EffectKind = "open"
 	EffectClose        EffectKind = "close"
 	EffectMoot         EffectKind = "moot"
+	EffectRefused      EffectKind = "refused"
 	// The composed step turns each of these into the delivery core's event of the same name (tell
 	// into notice_ready, wake into task_ready) in the same step.
 	EffectUp    EffectKind = "up"
@@ -47,6 +48,7 @@ type Effect struct {
 	Facts        AgentFacts
 	Tell         Tell
 	Wake         Wake
+	Refused      Refusal
 }
 
 type StartSession struct {
@@ -118,4 +120,12 @@ type Wake struct {
 	Agent string
 	Run   string
 	Wait  string
+}
+
+// Refusal is an event from outside the core that it refused, as received: it changed nothing.
+type Refusal struct {
+	Event EventKind
+	Agent string
+	Wait  string
+	Cause string
 }

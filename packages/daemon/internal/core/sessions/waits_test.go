@@ -301,6 +301,18 @@ func waitSequences() []sequence {
 				agentIn(s, impl).Told = closedCheck
 			}, []Effect{mootEff(12, subjectW1, 1, core.RunEnd), factsEff(13, impl, closedCheck)}},
 		),
+		seq("a wait_ended of a cause the core does not take from outside is refused, the wait stays open, and its work point wakes it",
+			"wait_ended closes the wait with any cause, so an outside woken ends the work with no wake",
+			l, readyImpl(Work{}),
+			declared(),
+			link{NewWaitEnded(50000, WaitEnded{Agent: impl, Wait: "w1", Cause: "woken"}), nil, []Effect{
+				{ID: 12, Kind: EffectRefused, Refused: Refusal{Event: EventWaitEnded, Agent: impl, Wait: "w1", Cause: "woken"}},
+			}},
+			link{NewWorkPoint(101000, KindWait, subjectW1, 1), func(s *State) {
+				s.Waits = nil
+				agentIn(s, impl).Told = readyFacts(1)
+			}, []Effect{wakeEff(13, "wait:"+subjectW1+":1", impl, "r1", "w1"), closeEff(14, subjectW1, 1, "woken"), factsEff(15, impl, readyFacts(1))}},
+		),
 	}
 }
 

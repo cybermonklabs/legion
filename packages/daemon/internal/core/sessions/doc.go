@@ -97,7 +97,9 @@
 // To executors: start_session, stop_session, freeze_pod, thaw_pod, save_work, release_pod,
 // restore_work, drop_saved (each answered by its result); return_slot and tell_ready (facts for the
 // admission and workflow cores); alarm. To the composed step: open, close and moot of a wait's
-// obligation (Kind "wait", Subject "<agent key>/<wait id>", WorkLimit "", Until the wait's Until).
+// obligation (Kind "wait", Subject "<agent key>/<wait id>", WorkLimit "", Until the wait's Until),
+// and refused (an event from outside the core refused as received, with no result: a wait_ended
+// whose cause is none of task, news, fresh, run_end, which changes nothing).
 // To the delivery core: up (ready), down (a stop or a live launch's end; a stop of a busy agent
 // carries its reason as Cause), facts (an agent's computed Facts when they differ from Told), tell
 // (a notice to an owner: failed:<agent>:<launch>, and save:<issue>:<epoch> and
