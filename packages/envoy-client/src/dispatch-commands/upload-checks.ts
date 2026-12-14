@@ -40,7 +40,7 @@ export async function uploadKindOf(
 }
 
 /** The slugs of the documents an issue holds beside its spec: its plan and its Verification
- *  document (`model.RoleDocumentSlugs`, packages/envoy/internal/dispatch/model). */
+ *  document (`text.RoleDocumentSlugs`, packages/envoy/internal/dispatch/text). */
 const ISSUE_ROLE_DOCUMENT_SLUGS: ReadonlySet<string> = new Set(["plan-md", "verification-md"]);
 
 /** Whether Dispatch takes an upload of kind `upload` under `held`'s name as `held`'s next version

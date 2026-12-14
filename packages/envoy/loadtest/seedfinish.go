@@ -15,8 +15,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // seedFinishPoll is how often seed-finish reads a count it waits on.
@@ -79,7 +77,40 @@ type pgSession interface {
 // is what the waits above read Postgres through: a test fakes the reader rather than serving the
 // report over HTTP.
 type coverageReader interface {
-	readCoverage(ctx context.Context) (model.SearchCoverage, error)
+	readCoverage(ctx context.Context) (searchCoverage, error)
+}
+
+// searchCoverage is the part of GET /api/v1/search/coverage's body that the gate reads: the
+// embedder's identity, place and model, null when the deployment has none, and the searchable
+// items' counts in total and for each kind meaning search ranks.
+type searchCoverage struct {
+	Identity *string              `json:"identity"`
+	Place    *string              `json:"place"`
+	Model    *string              `json:"model"`
+	Total    searchCoverageCounts `json:"total"`
+	Kinds    searchCoverageKinds  `json:"kinds"`
+}
+
+// searchCoverageKinds is the counts of each kind of a coverage body: the issue, and the windows
+// of a document's, a comment's or a message's blocks, or of an ask's parts.
+type searchCoverageKinds struct {
+	Issue         searchCoverageCounts `json:"issue"`
+	DocumentBlock searchCoverageCounts `json:"document_block"`
+	CommentBlock  searchCoverageCounts `json:"comment_block"`
+	MessageBlock  searchCoverageCounts `json:"message_block"`
+	AskPart       searchCoverageCounts `json:"ask_part"`
+}
+
+// searchCoverageCounts splits Items, the searchable items, into Current (embedded at the item's
+// current text by the configured embedder), Failed (given up on) and Lacking (the rest).
+// OldestLackingSeconds is how long the longest-waiting lacking item has waited, null when nothing
+// lacks.
+type searchCoverageCounts struct {
+	Items                int64  `json:"items"`
+	Current              int64  `json:"current"`
+	Lacking              int64  `json:"lacking"`
+	Failed               int64  `json:"failed"`
+	OldestLackingSeconds *int64 `json:"oldest_lacking_seconds"`
 }
 
 // dispatchCoverage reads the report over Dispatch's API with the harness's own client (api.go),
@@ -88,8 +119,8 @@ type coverageReader interface {
 // are the same transient condition, a deployment that is not answering for now.
 type dispatchCoverage struct{ a *api }
 
-func (c dispatchCoverage) readCoverage(ctx context.Context) (model.SearchCoverage, error) {
-	var coverage model.SearchCoverage
+func (c dispatchCoverage) readCoverage(ctx context.Context) (searchCoverage, error) {
+	var coverage searchCoverage
 	res := c.a.call(ctx, http.MethodGet, searchCoveragePath, who{}, nil)
 	switch {
 	case res.err != nil:
@@ -317,13 +348,13 @@ type coverageRecord struct {
 }
 
 // coveragePoll is one read of the coverage report: when it was read and the body's total counts
-// (model.SearchCoverageCounts: items, current, lacking, failed and how long the oldest lacking
+// (searchCoverageCounts: items, current, lacking, failed and how long the oldest lacking
 // item has waited). A poll Dispatch did not answer, or answered with a body that does not
 // decode, carries Error and no counts at all, since it saw none.
 type coveragePoll struct {
-	At    time.Time                   `json:"at"`
-	Total *model.SearchCoverageCounts `json:"total"`
-	Error string                      `json:"error,omitempty"`
+	At    time.Time             `json:"at"`
+	Total *searchCoverageCounts `json:"total"`
+	Error string                `json:"error,omitempty"`
 }
 
 // waitEmbedded waits until meaning search covers the seed: every kind the coverage report counts
@@ -334,8 +365,8 @@ type coveragePoll struct {
 // is meant to run against.
 //
 // It refuses rather than waits wherever waiting cannot help. A deployment with no embedder
-// answers identity, place and model as null and never embeds anything
-// (internal/dispatch/model/model.go:397-407), so that is refused at the first poll rather than
+// answers identity, place and model as null and never embeds anything (the server's
+// model.SearchCoverage), so that is refused at the first poll rather than
 // eight hours later. A kind with rows the queue gave up on (failed) is refused as soon as it is
 // read, since those rows do not clear by themselves. A poll Dispatch does not answer, or answers
 // with a body that does not decode, is neither: a deployment restarting under the seed is
@@ -422,15 +453,15 @@ func (f seedFinisher) waitEmbedded(ctx context.Context) (err error) {
 // refusal names what the operator reads in the body.
 type coverageKind struct {
 	name   string
-	counts model.SearchCoverageCounts
+	counts searchCoverageCounts
 }
 
-// coverageKinds is every kind of a coverage body, in the order model.SearchCoverageKinds declares
+// coverageKinds is every kind of a coverage body, in the order searchCoverageKinds declares
 // them. Since INFRA-370 (migration 20261102233625_block_embedding_windows) a vector covers a
 // window of neighbouring blocks rather than an item's whole text, so what the gate waits on are
 // the window kinds: an issue, and a window of a document's, a comment's or a message's blocks,
 // or of an ask's parts.
-func coverageKinds(kinds model.SearchCoverageKinds) []coverageKind {
+func coverageKinds(kinds searchCoverageKinds) []coverageKind {
 	return []coverageKind{
 		{"issue", kinds.Issue}, {"document_block", kinds.DocumentBlock},
 		{"comment_block", kinds.CommentBlock}, {"message_block", kinds.MessageBlock},
@@ -440,7 +471,7 @@ func coverageKinds(kinds model.SearchCoverageKinds) []coverageKind {
 
 // coverageFailed names each kind holding rows the queue gave up on, with how many, "issue 4,
 // comment 1"; empty when no kind holds any.
-func coverageFailed(kinds model.SearchCoverageKinds) string {
+func coverageFailed(kinds searchCoverageKinds) string {
 	var named []string
 	for _, kind := range coverageKinds(kinds) {
 		if kind.counts.Failed > 0 {
@@ -453,7 +484,7 @@ func coverageFailed(kinds model.SearchCoverageKinds) string {
 // coverageLacking names each kind still waiting for vectors, with how many and how long its
 // oldest has waited, "issue 12 (oldest 900 s)"; empty when every kind is covered, which is what
 // the gate waits for.
-func coverageLacking(kinds model.SearchCoverageKinds) string {
+func coverageLacking(kinds searchCoverageKinds) string {
 	var named []string
 	for _, kind := range coverageKinds(kinds) {
 		if kind.counts.Lacking > 0 {

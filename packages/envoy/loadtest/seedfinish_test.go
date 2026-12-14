@@ -20,7 +20,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -181,7 +180,7 @@ func TestSeedFinishFailsAfterTheTimeoutNamingWhatIsPending(t *testing.T) {
 // non-200 answer or a body that does not decode becomes (dispatchCoverage returns both as
 // errors).
 type coverageStep struct {
-	body model.SearchCoverage
+	body searchCoverage
 	err  error
 }
 
@@ -192,7 +191,7 @@ type fakeCoverage struct {
 	reads int
 }
 
-func (c *fakeCoverage) readCoverage(context.Context) (model.SearchCoverage, error) {
+func (c *fakeCoverage) readCoverage(context.Context) (searchCoverage, error) {
 	step := c.steps[min(c.reads, len(c.steps)-1)]
 	c.reads++
 	return step.body, step.err
@@ -200,8 +199,8 @@ func (c *fakeCoverage) readCoverage(context.Context) (model.SearchCoverage, erro
 
 // kindCounts is one kind's counts: current items, lacking ones whose oldest has waited oldest
 // seconds (null when none lacks, as the report answers), and ones the queue gave up on.
-func kindCounts(current, lacking, failed, oldest int64) model.SearchCoverageCounts {
-	counts := model.SearchCoverageCounts{Items: current + lacking + failed, Current: current, Lacking: lacking, Failed: failed}
+func kindCounts(current, lacking, failed, oldest int64) searchCoverageCounts {
+	counts := searchCoverageCounts{Items: current + lacking + failed, Current: current, Lacking: lacking, Failed: failed}
 	if lacking > 0 {
 		counts.OldestLackingSeconds = &oldest
 	}
@@ -210,9 +209,9 @@ func kindCounts(current, lacking, failed, oldest int64) model.SearchCoverageCoun
 
 // coverageBody is a report body of a deployment that has an embedder: the kinds given, and the
 // total Dispatch sums from them (the longest wait of any kind is the total's).
-func coverageBody(kinds model.SearchCoverageKinds) model.SearchCoverage {
+func coverageBody(kinds searchCoverageKinds) searchCoverage {
 	identity, place, name := "azure:stub.invalid/embed-v-4-0", "azure", "embed-v-4-0"
-	var total model.SearchCoverageCounts
+	var total searchCoverageCounts
 	for _, kind := range coverageKinds(kinds) {
 		total.Items += kind.counts.Items
 		total.Current += kind.counts.Current
@@ -222,7 +221,7 @@ func coverageBody(kinds model.SearchCoverageKinds) model.SearchCoverage {
 			total.OldestLackingSeconds = waited
 		}
 	}
-	return model.SearchCoverage{Identity: &identity, Place: &place, Model: &name, Total: total, Kinds: kinds}
+	return searchCoverage{Identity: &identity, Place: &place, Model: &name, Total: total, Kinds: kinds}
 }
 
 // fakeEmbedFinisher is fakeFinisher with the embedding gate wired to cov, its record written to
@@ -254,9 +253,9 @@ func TestSeedFinishEmbeddingGateReturnsOnceEveryKindIsCovered(t *testing.T) {
 	var logged logtest.Buffer
 	path := filepath.Join(t.TempDir(), "seedfinish.embed.json")
 	cov := &fakeCoverage{steps: []coverageStep{
-		{body: coverageBody(model.SearchCoverageKinds{Issue: kindCounts(10, 5, 0, 120), CommentBlock: kindCounts(100, 20, 0, 300)})},
-		{body: coverageBody(model.SearchCoverageKinds{Issue: kindCounts(15, 0, 0, 0), CommentBlock: kindCounts(110, 10, 0, 330)})},
-		{body: coverageBody(model.SearchCoverageKinds{Issue: kindCounts(15, 0, 0, 0), CommentBlock: kindCounts(120, 0, 0, 0)})},
+		{body: coverageBody(searchCoverageKinds{Issue: kindCounts(10, 5, 0, 120), CommentBlock: kindCounts(100, 20, 0, 300)})},
+		{body: coverageBody(searchCoverageKinds{Issue: kindCounts(15, 0, 0, 0), CommentBlock: kindCounts(110, 10, 0, 330)})},
+		{body: coverageBody(searchCoverageKinds{Issue: kindCounts(15, 0, 0, 0), CommentBlock: kindCounts(120, 0, 0, 0)})},
 	}}
 	f, clock := fakeEmbedFinisher(8*time.Hour, cov, path, &logged)
 	start := *clock
@@ -273,7 +272,7 @@ func TestSeedFinishEmbeddingGateReturnsOnceEveryKindIsCovered(t *testing.T) {
 	if len(record.Polls) != 3 {
 		t.Fatalf("the record holds %d polls, want 3: %+v", len(record.Polls), record)
 	}
-	for i, want := range []model.SearchCoverageCounts{{Items: 135, Current: 110, Lacking: 25}, {Items: 135, Current: 125, Lacking: 10}, {Items: 135, Current: 135}} {
+	for i, want := range []searchCoverageCounts{{Items: 135, Current: 110, Lacking: 25}, {Items: 135, Current: 125, Lacking: 10}, {Items: 135, Current: 135}} {
 		poll := record.Polls[i]
 		if poll.Total == nil {
 			t.Fatalf("poll %d holds no counts: %+v", i, poll)
@@ -309,7 +308,7 @@ func TestSeedFinishEmbeddingGateRefusesAKindTheQueueGaveUpOn(t *testing.T) {
 	var logged logtest.Buffer
 	path := filepath.Join(t.TempDir(), "seedfinish.embed.json")
 	cov := &fakeCoverage{steps: []coverageStep{
-		{body: coverageBody(model.SearchCoverageKinds{Issue: kindCounts(10, 0, 0, 0), CommentBlock: kindCounts(100, 4, 3, 90)})},
+		{body: coverageBody(searchCoverageKinds{Issue: kindCounts(10, 0, 0, 0), CommentBlock: kindCounts(100, 4, 3, 90)})},
 	}}
 	f, clock := fakeEmbedFinisher(8*time.Hour, cov, path, &logged)
 	start := *clock
@@ -332,7 +331,7 @@ func TestSeedFinishEmbeddingGateRefusesTheBoundNamingEachLackingKind(t *testing.
 	var logged logtest.Buffer
 	path := filepath.Join(t.TempDir(), "seedfinish.embed.json")
 	cov := &fakeCoverage{steps: []coverageStep{
-		{body: coverageBody(model.SearchCoverageKinds{Issue: kindCounts(80, 12, 0, 900), CommentBlock: kindCounts(500, 4, 0, 60)})},
+		{body: coverageBody(searchCoverageKinds{Issue: kindCounts(80, 12, 0, 900), CommentBlock: kindCounts(500, 4, 0, 60)})},
 	}}
 	f, clock := fakeEmbedFinisher(time.Hour, cov, path, &logged)
 	start := *clock
@@ -364,7 +363,7 @@ func TestSeedFinishEmbeddingGateRefusesTheBoundNamingEachLackingKind(t *testing.
 // waiting out its bound.
 func TestSeedFinishEmbeddingGateRefusesADeploymentWithNoEmbedderAtTheFirstPoll(t *testing.T) {
 	var logged logtest.Buffer
-	cov := &fakeCoverage{steps: []coverageStep{{body: model.SearchCoverage{}}}}
+	cov := &fakeCoverage{steps: []coverageStep{{body: searchCoverage{}}}}
 	f, clock := fakeEmbedFinisher(8*time.Hour, cov, "", &logged)
 	start := *clock
 	err := f.waitEmbedded(context.Background())
@@ -387,7 +386,7 @@ func TestSeedFinishEmbeddingGateRefusesADeploymentWithNoEmbedderAtTheFirstPoll(t
 func TestSeedFinishEmbeddingGateRefusesADatabaseHoldingNoneOfTheSeed(t *testing.T) {
 	var logged logtest.Buffer
 	path := filepath.Join(t.TempDir(), "seedfinish.embed.json")
-	cov := &fakeCoverage{steps: []coverageStep{{body: coverageBody(model.SearchCoverageKinds{})}}}
+	cov := &fakeCoverage{steps: []coverageStep{{body: coverageBody(searchCoverageKinds{})}}}
 	f, clock := fakeEmbedFinisher(8*time.Hour, cov, path, &logged)
 	start := *clock
 	err := f.waitEmbedded(context.Background())
@@ -414,7 +413,7 @@ func TestSeedFinishEmbeddingGateRetriesAnAnswerItCannotRead(t *testing.T) {
 	cov := &fakeCoverage{steps: []coverageStep{
 		{err: errors.New("GET /api/v1/search/coverage: HTTP 502 bad gateway")},
 		{err: errors.New("GET /api/v1/search/coverage: invalid character '<' looking for beginning of value")},
-		{body: coverageBody(model.SearchCoverageKinds{Issue: kindCounts(10, 0, 0, 0)})},
+		{body: coverageBody(searchCoverageKinds{Issue: kindCounts(10, 0, 0, 0)})},
 	}}
 	f, clock := fakeEmbedFinisher(8*time.Hour, cov, path, &logged)
 	start := *clock
@@ -450,7 +449,7 @@ func TestSeedFinishEmbeddingGateRetriesAnAnswerItCannotRead(t *testing.T) {
 func TestSeedFinishRunsTheEmbeddingGateAfterTheBackfillAndBeforeTheVacuum(t *testing.T) {
 	var logged logtest.Buffer
 	cov := &fakeCoverage{steps: []coverageStep{
-		{body: coverageBody(model.SearchCoverageKinds{Issue: kindCounts(5, 0, 2, 0)})},
+		{body: coverageBody(searchCoverageKinds{Issue: kindCounts(5, 0, 2, 0)})},
 	}}
 	f, _ := fakeEmbedFinisher(8*time.Hour, cov, "", &logged)
 	db := &fakeSeedDB{indexed: true, keyed: true, counts: map[string][]int64{sqlUnpublishedEvents: {0}, sqlBlockIndexOwed: {0}, sqlRequestKeysCount: {0}}}
@@ -464,8 +463,8 @@ func TestSeedFinishRunsTheEmbeddingGateAfterTheBackfillAndBeforeTheVacuum(t *tes
 	}
 }
 
-// coverageJSON is the body GET /api/v1/search/coverage answers, as the server writes it
-// (model.SearchCoverage): every kind, and a null oldest wait where nothing lacks.
+// coverageJSON is the body GET /api/v1/search/coverage answers, as the server writes it: every
+// kind, and a null oldest wait where nothing lacks.
 const coverageJSON = `{"identity":"azure:stub.invalid/embed-v-4-0","place":"azure","model":"embed-v-4-0",
  "total":{"items":10,"current":7,"lacking":3,"failed":0,"oldest_lacking_seconds":42},
  "kinds":{"issue":{"items":4,"current":4,"lacking":0,"failed":0,"oldest_lacking_seconds":null},
@@ -500,6 +499,27 @@ func TestDispatchCoverageReadsTheReportAndReportsWhatItCannotRead(t *testing.T) 
 	}
 	if lacking := coverageLacking(coverage.Kinds); lacking != "document_block 1 (oldest 42 s), comment_block 1 (oldest 12 s), ask_part 1 (oldest 5 s)" {
 		t.Errorf("the body's lacking kinds read %q", lacking)
+	}
+	for _, kind := range []struct {
+		name                    string
+		got                     searchCoverageCounts
+		items, current, lacking int64
+		oldest                  int64
+	}{
+		{"total", coverage.Total, 10, 7, 3, 42},
+		{"issue", coverage.Kinds.Issue, 4, 4, 0, 0},
+		{"document_block", coverage.Kinds.DocumentBlock, 2, 1, 1, 42},
+		{"comment_block", coverage.Kinds.CommentBlock, 2, 1, 1, 12},
+		{"message_block", coverage.Kinds.MessageBlock, 1, 1, 0, 0},
+		{"ask_part", coverage.Kinds.AskPart, 1, 0, 1, 5},
+	} {
+		if kind.got.Items != kind.items || kind.got.Current != kind.current || kind.got.Lacking != kind.lacking || kind.got.Failed != 0 {
+			t.Errorf("%s counts %+v, want %d items, %d current, %d lacking and none failed", kind.name, kind.got, kind.items, kind.current, kind.lacking)
+		}
+		oldest := kind.got.OldestLackingSeconds
+		if kind.oldest == 0 && oldest != nil || kind.oldest != 0 && (oldest == nil || *oldest != kind.oldest) {
+			t.Errorf("%s oldest wait %v, want %d s (null when zero)", kind.name, oldest, kind.oldest)
+		}
 	}
 
 	status, body = http.StatusServiceUnavailable, "upstream connect error"

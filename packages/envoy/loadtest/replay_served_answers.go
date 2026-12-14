@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/fold"
 )
 
 // steppedBlockAsks are the asks of is whose typed ask block is in the logged document a and which
@@ -60,7 +60,7 @@ func answerDigest(state, user string, selected []string, text *string) string {
 	if text != nil {
 		words += "\x01" + *text
 	}
-	return fmt.Sprintf("answered by %s, %d selected, %s", model.CanonicalLogin(user), len(selected), textDigest(words))
+	return fmt.Sprintf("answered by %s, %d selected, %s", fold.Login(user), len(selected), textDigest(words))
 }
 
 // servedAnswersQuery reads the ask of each typed ask block of the document $1, with its row's state

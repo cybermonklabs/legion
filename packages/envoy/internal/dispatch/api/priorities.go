@@ -49,7 +49,7 @@ const priorityIDMax = contracts.PriorityIDMax
 
 // priorityIDPattern is the grammar of a priority id: lowercase letters and digits in groups
 // joined by single hyphens, which is the slug spelling a document's id already takes
-// (model.ArtifactSlug, and text.artifactSlugPattern, which reads one back). An id is written into
+// (text.ArtifactSlug, and text.artifactSlugPattern, which reads one back). An id is written into
 // a path and into the `advances` filter of the issue listing, so one that spells anything else
 // would be stored and then address nothing. The grammar admits two words the filter reads as
 // keywords, noAdvancesFilter and anyAdvancesFilter, and the length is bounded by priorityIDMax;
@@ -731,10 +731,10 @@ func (s *server) refusePriorityWrite(w http.ResponseWriter, r *http.Request, id 
 }
 
 // priorityIDFromTitle is the id a create takes when its body names none: the title written as a
-// slug, by the rule model.ArtifactSlug writes one, so one spelling names every slug this
+// slug, by the rule text.ArtifactSlug writes one, so one spelling names every slug this
 // deployment stores, and then cut to priorityIDMax (priorityIDCut). A title the slug cannot name
 // takes its hash instead (priorityIDHash): one holding no ASCII letter or digit, for which
-// model.ArtifactSlug would answer its own fallback word, and one the cut leaves as
+// text.ArtifactSlug would answer its own fallback word, and one the cut leaves as
 // noAdvancesFilter or anyAdvancesFilter, which no priority may take (priorityIDRefusal). So every
 // title refusePriorityTitle allows derives an id, and the title itself is written whole. The
 // cases of the rule, at the bound, for U+0130 and U+212A and for the hash, are
@@ -747,7 +747,7 @@ func priorityIDFromTitle(title string) string {
 	}) {
 		return priorityIDHash(title)
 	}
-	id := priorityIDCut(model.ArtifactSlug(title))
+	id := priorityIDCut(text.ArtifactSlug(title))
 	if id == noAdvancesFilter || id == anyAdvancesFilter {
 		return priorityIDHash(title)
 	}
@@ -758,7 +758,7 @@ func priorityIDFromTitle(title string) string {
 // whole. A longer one is cut to its longest start of at most priorityIDMax characters that ends at
 // the end of a word, which is where the next character of the slug is a hyphen; when the first
 // word is longer than priorityIDMax, no start ends a word and the id is the first priorityIDMax
-// characters. The slug is ASCII, so a byte is a character. model.ArtifactSlug is not cut, because
+// characters. The slug is ASCII, so a byte is a character. text.ArtifactSlug is not cut, because
 // a document's slug is written by it too.
 func priorityIDCut(slug string) string {
 	if len(slug) <= priorityIDMax {

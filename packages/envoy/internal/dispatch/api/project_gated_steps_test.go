@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // gatedStepsAnswer is what PUT /api/v1/projects/{key}/gated-steps answers.
@@ -195,7 +196,7 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 					return document, true
 				}
 			case model.GatedStepCriteria:
-				if document.Role == model.ArtifactRoleVerification {
+				if document.Role == text.ArtifactRoleVerification {
 					return document, true
 				}
 			}

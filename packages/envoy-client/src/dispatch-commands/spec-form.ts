@@ -149,7 +149,7 @@ function termLines(form: SpecFormRead): string[] {
 /**
  * Whether a document plays the spec or the Verification document of its issue, the two an
  * approval request of an issue under a root is judged on. It is the server's own rule
- * (`isSpecDocument`, and `documentPlays(artifact, model.ArtifactRoleVerification)` with its slug
+ * (`isSpecDocument`, and `documentPlays(artifact, text.ArtifactRoleVerification)` with its slug
  * fallback for a row whose role is still empty, in packages/envoy/internal/dispatch/api/
  * artifacts.go), read off the listed artifact.
  */

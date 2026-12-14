@@ -44,7 +44,7 @@ func SearchNameOfIssue(key, title string) string {
 
 // SearchNameOfDocument is a document's name field: the words of its name with the name's
 // extension left out, then the words of its slug with that same extension left out of its end,
-// and the slug's words left out where they are the name's. A slug model.ArtifactSlug made from
+// and the slug's words left out where they are the name's. A slug text.ArtifactSlug made from
 // the name spells the extension as its last word (`infra-controller.md` is
 // `infra-controller-md`), so a document named for a file and a document named in words give one
 // name: SearchNameOfDocument("infra-controller.md", "infra-controller-md") and

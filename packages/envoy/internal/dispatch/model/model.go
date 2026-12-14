@@ -1556,12 +1556,12 @@ type Artifact struct {
 	Name      string  `json:"name"`
 	Kind      string  `json:"kind"`
 	Primary   bool    `json:"primary"`
-	// Role is the part an issue's document plays beside its spec: ArtifactRoleVerification for
-	// the document created as verification.md, ArtifactRolePlan for the one created as plan.md,
-	// "" for every other document. It is set from the document's slug when the row is created, as
-	// Primary is, and no request field sets it; the one write that clears it is the document's
-	// retirement. A decisions document an earlier release stored answers its stored role,
-	// `decisions`, until the decisions step retires it.
+	// Role is the part an issue's document plays beside its spec: text.ArtifactRoleVerification
+	// for the document created as verification.md, text.ArtifactRolePlan for the one created as
+	// plan.md, "" for every other document. It is set from the document's slug when the row is
+	// created, as Primary is, and no request field sets it; the one write that clears it is the
+	// document's retirement. A decisions document an earlier release stored answers its stored
+	// role, `decisions`, until the decisions step retires it.
 	Role      string    `json:"role,omitempty"`
 	CreatedBy Actor     `json:"created_by"`
 	CreatedAt time.Time `json:"created_at"`
@@ -1582,68 +1582,6 @@ type Artifact struct {
 	// Approval is the document's approval as of its latest version, derived from
 	// version-pinned reviews and any open approval ask; nil for non-documents.
 	Approval *ArtifactApproval `json:"approval,omitempty"`
-}
-
-// ArtifactRoleVerification and ArtifactRolePlan are the parts Artifact.Role names that this build
-// writes. A document that plays none of them holds "".
-const (
-	ArtifactRoleVerification = "verification"
-	ArtifactRolePlan         = "plan"
-)
-
-// ArtifactRoles are the non-empty document roles this build writes.
-var ArtifactRoles = []string{ArtifactRoleVerification, ArtifactRolePlan}
-
-// ArtifactSlug is the slug Dispatch gives an artifact named name, the word its reference key and
-// every `dispatch://.../artifact/<slug>` reference to it name: the name lower-cased, each run of
-// other characters one dash, no dash at either end, and "artifact" for a name that leaves nothing.
-// An upload's slug (api's nextArtifactSlug) and a priority's id taken from its title
-// (priorityIDFromTitle) are spelled by it.
-func ArtifactSlug(name string) string {
-	var slug strings.Builder
-	previousDash := false
-	for _, r := range strings.ToLower(name) {
-		// ASCII only: every grammar that reads a slug back - text.artifactSlugPattern, the
-		// dashboard's own artifactSlugPattern, 0009's cleanup of malformed references - spells it
-		// [a-z0-9]+(-[a-z0-9]+)*, so a slug holding another letter would be stored and then name
-		// nothing, and the picture a `![name](dispatch://.../artifact/<slug>@vN)` line shows would
-		// never load (LEGION-541).
-		if ('a' <= r && r <= 'z') || ('0' <= r && r <= '9') {
-			slug.WriteRune(r)
-			previousDash = false
-			continue
-		}
-		if slug.Len() > 0 && !previousDash {
-			slug.WriteByte('-')
-			previousDash = true
-		}
-	}
-	result := strings.Trim(slug.String(), "-")
-	if result == "" {
-		return "artifact"
-	}
-	return result
-}
-
-// RoleDocumentSlugs pairs each role a document plays (Artifact.Role) with the slug that names it:
-// the one place the two spellings are written. Everything that asks what part a document plays is
-// built from it — api's documentRole, which writes the role on a new row, the SQL predicates that
-// hold a row to a role (documentRolePredicate), documentPlays, which asks the same of a row already
-// read, and documentRoleOf, which names the part one row plays. Read it, never write it.
-var RoleDocumentSlugs = map[string]string{
-	ArtifactRoleVerification: "verification-md",
-	ArtifactRolePlan:         "plan-md",
-}
-
-// RoleOfDocumentSlug is the role of RoleDocumentSlugs whose document slug names, or "" for a slug
-// that names none of them.
-func RoleOfDocumentSlug(slug string) string {
-	for role, named := range RoleDocumentSlugs {
-		if named == slug {
-			return role
-		}
-	}
-	return ""
 }
 
 // ArtifactReview is one human review of a document, pinned to the version it was

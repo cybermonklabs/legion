@@ -61,7 +61,7 @@ export function progressWith(key: string, issue: Json, filed: readonly Json[]): 
   };
 }
 
-/** model.ArtifactSlug (packages/envoy/internal/dispatch/model/model.go): ASCII letters and digits,
+/** text.ArtifactSlug (packages/envoy/internal/dispatch/text/artifact_slug.go): ASCII letters and digits,
  *  each other run one dash, none at either end. */
 export function artifactSlug(name: string): string {
   return name
@@ -70,7 +70,7 @@ export function artifactSlug(name: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
-/** model.RoleDocumentSlugs: the role of an issue's document by its slug. It has no prototype, so
+/** text.RoleDocumentSlugs: the role of an issue's document by its slug. It has no prototype, so
  *  a slug such as `constructor` names no role. */
 const ROLE_SLUGS: Readonly<Record<string, string>> = Object.assign(Object.create(null), {
   "plan-md": "plan",

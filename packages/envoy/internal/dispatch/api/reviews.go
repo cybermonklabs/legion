@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // Document approval: a human review pinned to a document version. Approve, or
@@ -766,7 +767,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if documentPlays(artifact, model.ArtifactRolePlan) {
+	if documentPlays(artifact, text.ArtifactRolePlan) {
 		writeError(w, r, apicode.PlanApprovedByReview, fmt.Sprintf(
 			"a plan is approved by its plan review, not by a person: record it with dispatch plan-approve (POST %s/artifacts/{id}/plan-reviews)",
 			versionPrefix(requestAPIVersion(r))))
@@ -1393,7 +1394,7 @@ func (s *server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if !documentPlays(artifact, model.ArtifactRolePlan) {
+	if !documentPlays(artifact, text.ArtifactRolePlan) {
 		writeError(w, r, apicode.NotPlanDocument,
 			"only an issue's plan document (plan.md) is approved by a plan review")
 		return

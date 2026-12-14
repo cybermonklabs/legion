@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -82,16 +83,16 @@ func refuseFilesUnderRoleNames(t *testing.T, api string, memory *filestest.Memor
 	handler, database, _ := newTestServer(t, options)
 	issue := createInteractionIssue(t, handler, "ROLE", "Role documents", roleDocumentSpec)
 	uploads := api + "/issues/" + issue.Key + "/artifacts"
-	text := []byte("A plan, typed in an editor and saved as a text file.\n")
+	typed := []byte("A plan, typed in an editor and saved as a text file.\n")
 	for _, upload := range []struct {
 		name, filename, contentType string
 		content                     []byte
 		role                        string
 	}{
-		{"plan.md", "plan.txt", "text/plain", text, model.ArtifactRolePlan},
-		{"plan-md", "plan.txt", "text/plain", text, model.ArtifactRolePlan},
-		{"verification.md", "verification.txt", "text/plain", text, model.ArtifactRoleVerification},
-		{"plan.md", "plan.png", "image/png", pngBytes("a plan, drawn"), model.ArtifactRolePlan},
+		{"plan.md", "plan.txt", "text/plain", typed, text.ArtifactRolePlan},
+		{"plan-md", "plan.txt", "text/plain", typed, text.ArtifactRolePlan},
+		{"verification.md", "verification.txt", "text/plain", typed, text.ArtifactRoleVerification},
+		{"plan.md", "plan.png", "image/png", pngBytes("a plan, drawn"), text.ArtifactRolePlan},
 	} {
 		response := multipartRequest(t, handler, uploads, map[string]string{"name": upload.name}, upload.filename, upload.contentType, upload.content, "alice")
 		code, refusal := refusalOf(t, response)
@@ -117,7 +118,7 @@ func refuseFilesUnderRoleNames(t *testing.T, api string, memory *filestest.Memor
 		{api + "/issues/" + issue.Key, "notes.txt"},
 		{api + "/projects/ROLE", "plan.md"},
 	} {
-		response := multipartRequest(t, handler, control.owner+"/artifacts", map[string]string{"name": control.name}, "upload.txt", "text/plain", text, "alice")
+		response := multipartRequest(t, handler, control.owner+"/artifacts", map[string]string{"name": control.name}, "upload.txt", "text/plain", typed, "alice")
 		answer := decodeBody[struct {
 			Artifact roleArtifactRead `json:"artifact"`
 		}](t, response)
@@ -160,12 +161,12 @@ func convertAPlanStoredAsAFile(t *testing.T, api string) {
 		Artifact roleArtifactRead `json:"artifact"`
 		Version  model.Version    `json:"version"`
 	}](t, converted)
-	if answer.Artifact.ID != plan || answer.Artifact.Kind != "doc" || answer.Artifact.Role != model.ArtifactRolePlan || answer.Version.Number != 2 {
+	if answer.Artifact.ID != plan || answer.Artifact.Kind != "doc" || answer.Artifact.Role != text.ArtifactRolePlan || answer.Version.Number != 2 {
 		t.Fatalf("the Markdown upload answered artifact %+v version %d; want %s as the issue's plan document, version 2",
 			answer.Artifact, answer.Version.Number, plan)
 	}
 	read := dispatchRequest(t, handler, http.MethodGet, api+"/artifacts/"+plan, nil, "alice")
-	if artifact := decodeBody[roleArtifactRead](t, read); read.Code != http.StatusOK || artifact.Kind != "doc" || artifact.Role != model.ArtifactRolePlan {
+	if artifact := decodeBody[roleArtifactRead](t, read); read.Code != http.StatusOK || artifact.Kind != "doc" || artifact.Role != text.ArtifactRolePlan {
 		t.Fatalf("the plan reads status=%d body=%s; want kind doc and role plan", read.Code, read.Body.String())
 	}
 	if api == "/api/v2" {
@@ -260,7 +261,7 @@ func convertAVerificationDocumentStoredAsAPicture(t *testing.T, api string) {
 		Version  model.Version    `json:"version"`
 	}](t, converted)
 	if converted.Code != http.StatusCreated || answer.Artifact.ID != verification || answer.Artifact.Kind != "doc" ||
-		answer.Artifact.Role != model.ArtifactRoleVerification || answer.Version.Number != 2 {
+		answer.Artifact.Role != text.ArtifactRoleVerification || answer.Version.Number != 2 {
 		t.Fatalf("a Markdown upload under verification.md onto the picture: status=%d body=%s; want 201 version 2 of %s, "+
 			"the issue's Verification document", converted.Code, converted.Body.String(), verification)
 	}

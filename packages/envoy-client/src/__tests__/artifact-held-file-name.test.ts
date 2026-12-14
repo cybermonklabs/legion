@@ -125,8 +125,8 @@ const refusal = (status: number, code: string, error: string) =>
 /** The upload's route, whose declared answer each stored upload serves (`routeAnswer`). */
 const UPLOAD = "POST /api/v1/issues/{key}/artifacts";
 
-/** The slugs of the documents that play a role on an issue (`model.RoleDocumentSlugs` in
- *  Dispatch's `model/model.go`, which `documentRole` in `artifacts.go` reads): an issue's plan and
+/** The slugs of the documents that play a role on an issue (`text.RoleDocumentSlugs` in
+ *  Dispatch's `text/artifact_slug.go`, which `documentRole` in `artifacts.go` reads): an issue's plan and
  *  Verification document. */
 const ROLE_SLUGS: readonly string[] = ["plan-md", "verification-md"];
 

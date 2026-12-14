@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -489,7 +490,7 @@ func TestTheDeleteRefusesThePrimaryAndARoleDocument(t *testing.T) {
 		what, id, why string
 	}{
 		{"the issue's spec", issue.PrimaryArtifactID, "it is the issue's primary document"},
-		{"the issue's plan.md", plan.ID, "it plays the " + model.ArtifactRolePlan + " role"},
+		{"the issue's plan.md", plan.ID, "it plays the " + text.ArtifactRolePlan + " role"},
 	} {
 		for _, version := range []string{"v1", "v2"} {
 			requireMarkWriteRefused(t, "delete "+refused.what+" at /api/"+version,
