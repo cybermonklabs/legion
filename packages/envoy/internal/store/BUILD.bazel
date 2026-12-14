@@ -63,6 +63,7 @@ go_test(
         "loops_test.go",
         "match_bench_test.go",
         "read_test.go",
+        "reaper_context_test.go",
         "reaper_test.go",
         "record_binding_test.go",
         "replicated_conflict_test.go",
