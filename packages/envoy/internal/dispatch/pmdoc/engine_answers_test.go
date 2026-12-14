@@ -8,10 +8,13 @@ package pmdoc
 // gen/engine-answers.sh sets PMDOC_ENGINE_QUESTIONS to record the questions for regeneration.
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"reflect"
 	"sync"
 	"testing"
 )
@@ -54,7 +57,10 @@ func recordEngineQuestions(t *testing.T, path, kind string, inputs []string) {
 	}
 	enc := json.NewEncoder(file)
 	for _, input := range inputs {
-		if err := enc.Encode(engineQuestion{Kind: kind, Input: input}); err != nil {
+		if err := enc.Encode(struct {
+			engineQuestion
+			Test string `json:"test"`
+		}{engineQuestion{Kind: kind, Input: input}, t.Name()}); err != nil {
 			_ = file.Close()
 			t.Fatalf("recording engine questions: %v", err)
 		}
@@ -114,7 +120,15 @@ func engineReadings(t *testing.T, markdowns []string) []*Node {
 // Browser writes cannot use the server adapter: their directive-colon byte targets differ.
 func engineWritings(t *testing.T, kind string, docs []string) []string {
 	t.Helper()
-	answers := answerEngineQuestions(t, kind, docs...)
+	questions := make([]string, len(docs))
+	for index, doc := range docs {
+		question, err := withOrdinalBrowserQuestionIDs(doc)
+		if err != nil {
+			t.Fatalf("browser engine %s document %.80q: %v", kind, doc, err)
+		}
+		questions[index] = question
+	}
+	answers := answerEngineQuestions(t, kind, questions...)
 	written := make([]string, len(answers))
 	for index, answer := range answers {
 		if err := json.Unmarshal(answer, &written[index]); err != nil {
@@ -122,6 +136,93 @@ func engineWritings(t *testing.T, kind string, docs []string) []string {
 		}
 	}
 	return written
+}
+
+// Non-typed block ids never reach Markdown, but fresh reader-minted ids would make the fixture
+// ask a new question on every run. Typed ids can be written and must keep their literal values.
+func withOrdinalBrowserQuestionIDs(doc string) (string, error) {
+	decoder := json.NewDecoder(bytes.NewReader([]byte(doc)))
+	decoder.UseNumber()
+	var tree any
+	if err := decoder.Decode(&tree); err != nil {
+		return "", err
+	}
+	ordinals := map[string]string{}
+	var walk func(node any)
+	walk = func(node any) {
+		object, ok := node.(map[string]any)
+		if !ok {
+			return
+		}
+		typeName, _ := object["type"].(string)
+		if attrs, ok := object["attrs"].(map[string]any); ok && typeName != "doc" && !isInlineNodeType(typeName) && !IsTypedBlock(typeName) {
+			if id, ok := attrs[BlockIDAttr].(string); ok && id != "" {
+				ordinal, seen := ordinals[id]
+				if !seen {
+					ordinal = fmt.Sprintf("minted-%06d", len(ordinals)+1)
+					ordinals[id] = ordinal
+				}
+				attrs[BlockIDAttr] = ordinal
+			}
+		}
+		if children, ok := object["content"].([]any); ok {
+			for _, child := range children {
+				walk(child)
+			}
+		}
+	}
+	walk(tree)
+	if len(ordinals) == 0 {
+		return doc, nil
+	}
+	var written bytes.Buffer
+	encoder := json.NewEncoder(&written)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(tree); err != nil {
+		return "", err
+	}
+	return string(bytes.TrimSuffix(written.Bytes(), []byte("\n"))), nil
+}
+
+func TestBrowserQuestionsNormalizeOnlyNonTypedBlockIDs(t *testing.T) {
+	t.Parallel()
+	const template = `{"type":"doc","content":[{"type":"paragraph","attrs":{"blockId":"%s","other":9007199254740993},"content":[{"type":"text","text":"literal <tag>","marks":[{"type":"link","attrs":{"href":"#untouched","title":"T"}}]}]},{"type":"callout","attrs":{"blockId":"%s","kind":"note","title":"T"},"content":[{"type":"paragraph","content":[{"type":"text","text":"body"}]}]}]}`
+	const typedID = "ee918e04-907e-4ea7-a7c3-279526b92667"
+	first, err := withOrdinalBrowserQuestionIDs(fmt.Sprintf(template, "first-reader-id", typedID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := withOrdinalBrowserQuestionIDs(fmt.Sprintf(template, "second-reader-id", typedID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first != second {
+		t.Fatalf("one document's non-typed ids make different questions:\n%s\n%s", first, second)
+	}
+	decode := func(raw string) any {
+		t.Helper()
+		var value any
+		decoder := json.NewDecoder(bytes.NewReader([]byte(raw)))
+		decoder.UseNumber()
+		if err := decoder.Decode(&value); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	want := fmt.Sprintf(template, "minted-000001", typedID)
+	if !reflect.DeepEqual(decode(first), decode(want)) {
+		t.Fatalf("normalization changed more than the non-typed block id:\n%s\nwant %s", first, want)
+	}
+	changedTyped, err := withOrdinalBrowserQuestionIDs(fmt.Sprintf(template, "first-reader-id", "another-typed-id"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changedTyped == first {
+		t.Fatal("a typed id change was hidden by question normalization")
+	}
+	if _, err := withOrdinalBrowserQuestionIDs("{"); err == nil {
+		t.Fatal("an invalid JSON question was accepted")
+	}
 }
 
 // liveProofWritings returns the markdown the live Proof editor writes for each document's JSON:
