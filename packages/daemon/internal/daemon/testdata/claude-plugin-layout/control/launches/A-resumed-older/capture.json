@@ -1,0 +1,61 @@
+{
+  "name": "A-resumed-older",
+  "claim": "legion-clf06025-clf06025-1-implementer",
+  "role": "implementer",
+  "generation": 3,
+  "session": "7f52adf1-afc0-4aa8-97cb-a7ecd7ab7bd6",
+  "configuredImage": "ghcr.io/cybermonklabs/legion-worker@sha256:76aed8d4982ad464ae1c823a2318f46ec07e67aec142e9e46c7dfe0a0f80c938",
+  "pod": {
+    "name": "legion-clf06025-clf06025-1",
+    "uid": "12d58388-ef01-4004-914d-d9a06db8facb",
+    "created": "2026-12-13T16:20:15Z",
+    "phase": "Running",
+    "runtimeClass": "gvisor",
+    "image": "ghcr.io/cybermonklabs/legion-worker@sha256:fda4e706d26a5b15a9a5b5dd8bf4f644e3c09fd6605c28ee2607d3fc8d632632",
+    "imageID": "ghcr.io/cybermonklabs/legion-worker@sha256:fda4e706d26a5b15a9a5b5dd8bf4f644e3c09fd6605c28ee2607d3fc8d632632",
+    "restarts": 0
+  },
+  "taskMarker": "claude-layout-A-resumed-older-60A3F872EA71",
+  "deliveredAt": "2026-12-13T16:22:37.771785179Z",
+  "markerRequests": 1,
+  "lastTurnStart": "2026-12-13T16:22:37.781791908Z",
+  "lastTurnEnd": "2026-12-13T16:22:40.438736777Z",
+  "claimState": "idle",
+  "api": [
+    {
+      "at": "2026-12-13T16:21:53.823318663Z",
+      "route": "/legion/v1/claims/register",
+      "method": "POST",
+      "status": 200,
+      "claim": "legion-clf06025-clf06025-1-implementer",
+      "session": "7f52adf1-afc0-4aa8-97cb-a7ecd7ab7bd6",
+      "generation": 3,
+      "generationSource": "registration-response",
+      "pluginContract": 330
+    },
+    {
+      "at": "2026-12-13T16:21:53.838893616Z",
+      "route": "/legion/v1/claims/ready",
+      "method": "POST",
+      "status": 204,
+      "claim": "legion-clf06025-clf06025-1-implementer",
+      "session": "7f52adf1-afc0-4aa8-97cb-a7ecd7ab7bd6",
+      "generation": 3,
+      "requestGeneration": 3,
+      "generationSource": "request"
+    }
+  ],
+  "activity": {
+    "readAt": "2026-12-13T16:22:41.342016382Z",
+    "found": false,
+    "report": {
+      "At": "0001-01-01T00:00:00Z",
+      "Background": false,
+      "Kinds": null
+    }
+  },
+  "podLogBeforeBytes": 13763,
+  "podLogBeforeSHA256": "8a29bb7f0c030919f36eae0d0a11bd535e0b7e3d1002104b7c34a60725b129e4",
+  "capturedAt": "2026-12-13T16:22:41.342019337Z",
+  "complete": true
+}
