@@ -2569,8 +2569,7 @@ var errSendAnswered = errors.New("an answer of the task reached the send before 
 
 // answeredBeforePrompt is whether an answer of the task has made send moot (sending.resulted),
 // read under the machine's lock, which every answer is decided under, just before the send's
-// prompt is written (startSend). An answer that comes after this read finds the prompt written,
-// as before.
+// prompt is written (startSend). An answer decided after this read does not stop the prompt.
 func (m *Machine) answeredBeforePrompt(send *sending) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
