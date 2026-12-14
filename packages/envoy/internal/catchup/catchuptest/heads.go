@@ -3,6 +3,7 @@
 package catchuptest
 
 import (
+	"cmp"
 	"errors"
 	"slices"
 	"strconv"
@@ -275,13 +276,16 @@ type Registration struct {
 	Topics               []string
 	Watermark            listenerwire.CatchupHeadWatermark
 	Transfer             *listenerwire.CatchupHeadTransfer
+	// RegistrationStream is the registration_stream its confirmation names, or, empty, that of
+	// ENVOY_NOTIFICATIONS' identity now.
+	RegistrationStream string
 }
 
 // Register commits r in envoy_context_records as the catch-up service commits a first registration
 // or one again: each topic text and authority part whose key holds none, a creation record where the
 // head key holds nothing, the registration's commit on the head's revision, and once its record has
-// landed its confirmation with that position and the digest of ENVOY_NOTIFICATIONS' identity now.
-// It returns the registration's position, its cut, once the confirmation has landed too.
+// landed its confirmation with that position and r's registration_stream. It returns the
+// registration's position, its cut, once the confirmation has landed too.
 func (w *Writer) Register(r Registration) uint64 {
 	w.t.Helper()
 	digests := make([]string, 0, len(r.Topics))
@@ -342,7 +346,7 @@ func (w *Writer) Register(r Registration) uint64 {
 	}
 	committed := w.WriteHead(r.SessionID, r.ContextID, value, head.Revision)
 	cut := w.Landed(r.SessionID, r.ContextID, committed)
-	return w.Confirm(r.SessionID, r.ContextID, value, committed, cut)
+	return w.confirm(r.SessionID, r.ContextID, value, committed, cut, cmp.Or(r.RegistrationStream, w.RegistrationStream()))
 }
 
 // Confirm writes the confirmation of value, the registration commit of session sid's context ctx at
@@ -351,7 +355,12 @@ func (w *Writer) Register(r Registration) uint64 {
 // the confirmation has landed.
 func (w *Writer) Confirm(sid, ctx string, value listenerwire.CatchupContextHead, revision, cut uint64) uint64 {
 	w.t.Helper()
-	value.Registration.Seq, value.Registration.Stream = &cut, w.RegistrationStream()
+	return w.confirm(sid, ctx, value, revision, cut, w.RegistrationStream())
+}
+
+func (w *Writer) confirm(sid, ctx string, value listenerwire.CatchupContextHead, revision, cut uint64, stream string) uint64 {
+	w.t.Helper()
+	value.Registration.Seq, value.Registration.Stream = &cut, stream
 	w.Landed(sid, ctx, w.WriteHead(sid, ctx, value, revision))
 	return cut
 }

@@ -2,6 +2,7 @@ package catchup
 
 import (
 	"context"
+	"slices"
 	"strconv"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -40,9 +41,13 @@ func (s *Service) serveTail(ctx context.Context, req *bus.ServiceRequest, reques
 				return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
 			}
 		}
-		scope, err := s.authorityScope(ctx, state.head)
-		if err != nil {
-			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+		// Only a predecessor's copies are judged by the context's scope, so a chain of live sessions
+		// costs no read of the authority parts.
+		var scope contextScope
+		if slices.ContainsFunc(chain, func(row ChainRow) bool { return row.State != PredecessorLive }) {
+			if scope, err = s.authorityScope(ctx, state.head); err != nil {
+				return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+			}
 		}
 		in := &inheritance{sid: sid, cid: cid, identity: taken.identity, tail: taken.tail, requestID: request.RequestID, scope: scope}
 		held, err := s.predecessorMail(ctx, in, chain)

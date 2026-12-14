@@ -359,17 +359,18 @@ func (w *Writer) Position(sid, ctx string, p native.NativePosition) uint64 {
 
 // ContextRecord commits in envoy_context_records the change r describes, in the form the catch-up
 // service commits it, and returns the position of its record in ENVOY_NOTIFICATIONS: a registration
-// as Register commits it, with r's scope, topics and pair, its authority parts stored only where r's
-// context id is their hash; a follow, an unfollow or a retirement as a commit on the head in force,
-// following r's whole topic set; and an owner's retirement as the partition owner's request takes
-// effect, a retirement with its term on the head's revision when r names the head in force's
-// record, else no write and 0, as a request a later write voided.
+// as Register commits it, with r's scope, topics, pair and registration_stream, its authority parts
+// stored only where r's context id is their hash; a follow, an unfollow or a retirement as a commit
+// on the head in force, following r's whole topic set; and an owner's retirement as the partition
+// owner's request takes effect, a retirement with its term on the head's revision when r names the
+// head in force's record, else no write and 0, as a request a later write voided.
 func (w *Writer) ContextRecord(r listenerwire.CatchupContextRecord) uint64 {
 	w.t.Helper()
 	if r.Kind == listenerwire.CatchupContextRegistration {
 		return w.Register(Registration{
 			SessionID: r.SessionID, ContextID: r.ContextID, Scope: r.Scope, ReadOnly: r.ReadOnly, Projects: r.Projects,
 			Topics: r.Topics, Watermark: listenerwire.CatchupHeadWatermark{Seq: r.TailSeq, At: r.TailAt}, Transfer: r.Transfer,
+			RegistrationStream: r.RegistrationStream,
 		})
 	}
 	head := w.Head(r.SessionID, r.ContextID)
