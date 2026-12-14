@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -667,4 +668,105 @@ func TestStreamsUpdateKeepsARefusedCreatesCode(t *testing.T) {
 	var api *natsgo.APIError
 	require.ErrorAs(t, failure.Err, &api, "the refused create's finding lost the server's error: %s", failure.What)
 	require.Equal(t, jsClusterNoPeers, api.ErrorCode, "%s", failure.What)
+}
+
+// landedAPI is a server with no JetStream whose JetStream API the test answers as a hub would
+// answer a write of the notification stream that lands before a read after it is answered with an
+// error: STREAM.NAMES lists the stream while it exists, a create or an update sets its
+// configuration to the one sent, and STREAM.INFO answers stream not found while it does not
+// exist, a leaderless group's error (10008) to the first read after a write, as a group just
+// restarted does, and its configuration otherwise. Every request is recorded.
+type landedAPI struct {
+	mu      sync.Mutex
+	stream  *natsgo.StreamConfig
+	written bool
+	failed  bool
+	asked   []string
+}
+
+func startLandedAPI(t *testing.T, stream *natsgo.StreamConfig) (*landedAPI, string) {
+	t.Helper()
+	_, url := testnats.StartConfig(t, "", nil, true)
+	api := &landedAPI{stream: stream}
+	responder := connectPlain(t, url)
+	_, err := responder.Subscribe("$JS.API.>", func(msg *natsgo.Msg) {
+		api.mu.Lock()
+		defer api.mu.Unlock()
+		api.asked = append(api.asked, msg.Subject)
+		var answer any
+		switch msg.Subject {
+		case "$JS.API.STREAM.NAMES":
+			names := []string{}
+			if api.stream != nil {
+				names = append(names, bus.Stream)
+			}
+			answer = map[string]any{"total": len(names), "offset": 0, "limit": 1024, "streams": names}
+		case "$JS.API.STREAM.CREATE." + bus.Stream, "$JS.API.STREAM.UPDATE." + bus.Stream:
+			var config natsgo.StreamConfig
+			_ = json.Unmarshal(msg.Data, &config)
+			api.stream, api.written = &config, true
+			answer = natsgo.StreamInfo{Config: config}
+		case "$JS.API.STREAM.INFO." + bus.Stream:
+			switch {
+			case api.stream == nil:
+				answer = map[string]any{"error": map[string]any{"code": 404, "err_code": 10059, "description": "stream not found"}}
+			case api.written && !api.failed:
+				api.failed = true
+				answer = map[string]any{"error": map[string]any{"code": 503, "err_code": 10008, "description": "JetStream system temporarily unavailable"}}
+			default:
+				answer = natsgo.StreamInfo{Config: *api.stream}
+			}
+		default:
+			answer = map[string]any{"error": map[string]any{"code": 400, "err_code": 10003, "description": "not answered by this test"}}
+		}
+		raw, err := json.Marshal(answer)
+		if err == nil {
+			_ = msg.Respond(raw)
+		}
+	})
+	require.NoError(t, err)
+	require.NoError(t, responder.Flush())
+	return api, url
+}
+
+// A write of the notification stream that lands, after which the hub answers the read for its
+// leader with an error, is no failure of update: update reads the stream again (readAgain), finds
+// it changed, records the change (made where it was missing, raised where its copies were too
+// few) and stops UNKNOWN (exit 2), so the hold records the stream changed rather than left
+// unchanged. Control: an Update that reads nothing again after an answered error (stop given no
+// write) fails the stop (exit 1).
+func TestStreamsUpdateRecordsAWriteThatLandedBeforeAnAnsweredRead(t *testing.T) {
+	settings := streamset.Settings{Replicas: 3}
+	notifications, ok := streamset.Find(streamset.Declared(settings), bus.Stream)
+	require.True(t, ok)
+	oneCopy := notifications.Config
+	oneCopy.Replicas = 1
+	for _, row := range []struct {
+		name   string
+		stream *natsgo.StreamConfig
+		write  string
+		change string
+	}{
+		{"a create", nil, "$JS.API.STREAM.CREATE." + bus.Stream, streams.Made},
+		{"a raise of its copies", &oneCopy, "$JS.API.STREAM.UPDATE." + bus.Stream, "raised: num_replicas is 1, want 3"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			api, url := startLandedAPI(t, row.stream)
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			report, err := streams.Update(ctx, connectPlain(t, url), settings, phase(natsgrant.OperatorPhaseHeld))
+			require.NoError(t, err)
+			api.mu.Lock()
+			asked := slices.Clone(api.asked)
+			api.mu.Unlock()
+			require.True(t, slices.Contains(asked, row.write), "update sent no %s: %v", row.write, asked)
+			require.Equal(t, 2, report.ExitCode(), "%v (asked %v)", report.Lines(), asked)
+			require.Empty(t, report.Failures, "a write that landed is a failure: %v", report.Lines())
+			require.Len(t, report.Changes, 1, "%v", report.Lines())
+			require.Equal(t, bus.Stream, report.Changes[0].Stream)
+			require.True(t, strings.HasPrefix(report.Changes[0].What, row.change), "the change is %q, want %q", report.Changes[0].What, row.change)
+			require.Len(t, report.Unknown, 1)
+			require.Contains(t, report.Unknown[0], "JetStream system temporarily unavailable", "the UNKNOWN does not name the answer that stopped update")
+		})
+	}
 }
