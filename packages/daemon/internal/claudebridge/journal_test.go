@@ -1153,8 +1153,52 @@ func TestJournalRewriteKeepsResponsesAfterAnUnsettledHandover(t *testing.T) {
 	if err := j.Rewrite(holds); err != nil {
 		t.Fatal(err)
 	}
-	if got := journalRead(t, opts.Path); !journalOnlyCheckpoint(got) {
-		t.Fatalf("once the delivery settled the file still holds %+v", got)
+	got := journalRead(t, opts.Path)
+	if len(got) != 2 || got[0].Kind != JournalCaptureStart || got[0].CaptureID != "capture" || got[1].Kind != JournalCheckpoint {
+		t.Fatalf("once the delivery settled the file holds %+v, want the newest capture start and the checkpoint", got)
+	}
+}
+
+// The capture outlives the deliveries it serves: a rewrite between a settled hand-over and the
+// next one keeps its start, or the next hand-over would name a capture with no durable start and
+// a kill would leave it undecided rather than replayed.
+func TestJournalRewriteKeepsTheRunningCapturesStart(t *testing.T) {
+	t.Parallel()
+	sink := &journalStore{}
+	holds := func(a JournalAttempt) (bool, error) { return a.ID == "settled", nil }
+	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), Sink: sink, Holds: holds}
+	j := journalOpen(t, opts)
+	settled, next := journalFrame("settled"), journalFrame("next")
+	settled.CaptureID, next.CaptureID = "capture", "capture"
+	journalAppend(t, j, JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture"}, settled, journalResponse(1, true))
+	if err := j.Rewrite(holds); err != nil {
+		t.Fatal(err)
+	}
+	journalAppend(t, j, next)
+	records := j.Records()
+	handover := records[len(records)-1].Seq
+	if !j.CaptureStarted("capture", handover) {
+		t.Fatalf("after the rewrite the journal holds %+v, with no capture start before the next hand-over", records)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened := journalOpen(t, opts)
+	if !reopened.CaptureStarted("capture", handover) {
+		t.Fatal("a reopened journal lost the running capture's start")
+	}
+	if err := reopened.Close(); err != nil {
+		t.Fatal(err)
+	}
+	local, err := os.ReadFile(opts.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(opts.Path); err != nil {
+		t.Fatal(err)
+	}
+	if !journalOpen(t, opts).CaptureStarted("capture", handover) {
+		t.Fatalf("a journal restored from the store lost the running capture's start; the local file held %s", local)
 	}
 }
 
