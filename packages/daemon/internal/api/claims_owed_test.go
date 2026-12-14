@@ -716,14 +716,15 @@ func movesBack(t *testing.T, h *harness, c liveClaim, to phase.Phase) {
 }
 
 // reviewersOwnReview is reviewer's own review of #42 at headSHA asking for changes, submitted at
-// submitted through the review App, with the Legion footer the reviewer's template has it write:
-// its own session, the head it read and the entry of its round.
+// submitted through the review App, as the review submission route applies it: with the daemon's
+// record of it, naming the reviewer's claim and session, the head it was posted at and the entry
+// of its round.
 func reviewersOwnReview(t *testing.T, h *harness, engine *workflow.Engine, reviewer liveClaim, submitted time.Time) {
 	t.Helper()
-	footer := fmt.Sprintf(`<!-- legion: {"session":%q,"phase":"review","head":%q,"entry":"%d"} -->`,
-		reviewer.session, headSHA, roleEntry(t, h, "LEGION-208", claim.RoleReviewer))
 	applyEntryFact(t, h, engine, "review-changes-requested", intake.PullRequestReview{Repo: "acme/widgets", Number: 42, ID: 1, SubmittedAt: submitted,
-		State: "changes_requested", CommitID: headSHA, HeadSHA: headSHA, Author: owedReviewApp, Body: "The empty list is not covered.\n\n" + footer})
+		State: "changes_requested", CommitID: headSHA, HeadSHA: headSHA, Author: owedReviewApp, Body: "The empty list is not covered.",
+		Submitted: &record.SubmittedReview{Issue: "LEGION-208", Repo: "acme/widgets", Number: 42, Head: headSHA, Event: record.ReviewRequestChanges,
+			Claim: reviewer.token, Session: reviewer.session, Entry: roleEntry(t, h, "LEGION-208", claim.RoleReviewer), ReviewID: 1, SubmittedAt: submitted}})
 }
 
 // mergeForwardAsked has the workflow confirm that #42's head conflicts with main, as the daemon

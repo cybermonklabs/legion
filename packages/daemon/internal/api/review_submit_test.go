@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
@@ -20,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -169,8 +172,8 @@ func reviewerDecision(t *testing.T, h *harness) *record.ReviewDecision {
 
 // The reviewer's approval through submit_review decides its round with no Legion footer in its
 // body: the review App posts it at the head the record holds, and the daemon's record of the
-// submission names the reviewer's claim, so the round holds the approval of that head and the
-// reviewer's completion ends it.
+// submission names the reviewer's claim and session, that head and the entry the claim served, so
+// the round holds the approval of that head.
 func TestASubmittedApprovalDecidesItsRoundWithNoFooter(t *testing.T) {
 	h, _, github := newReviewHarness(t)
 	reviewer := inReview(t, h)
@@ -191,9 +194,18 @@ func TestASubmittedApprovalDecidesItsRoundWithNoFooter(t *testing.T) {
 	if decision == nil || decision.State != "approved" || decision.Head != headSHA {
 		t.Fatalf("the reviewer's round holds %+v, want the approval of %s", decision, headSHA)
 	}
-	completion(t, h.complete(completionOf(t, reviewer, "review", headSHA, 1)))
-	if at := readIssue(t, h, "LEGION-208").Phase; at == phase.Reviewing {
-		t.Fatal("the reviewer's completion after its approval left the issue in reviewing")
+	var recorded map[string][]record.SubmittedReview
+	if err := store.TransactWith(context.Background(), h.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		recorded, err = record.NewStore().SubmittedReviewsOf(ctx, tx, []string{"LEGION-208"})
+		return err
+	}); err != nil {
+		t.Fatalf("read the submitted reviews: %v", err)
+	}
+	if got := recorded["LEGION-208"]; len(got) != 1 || got[0].ReviewID != answer.ReviewID || got[0].Claim != reviewer.token ||
+		got[0].Session != reviewer.session || got[0].Head != headSHA || got[0].Entry != roleEntry(t, h, "LEGION-208", claim.RoleReviewer) {
+		t.Fatalf("the daemon recorded %+v, want review %d of the reviewer's claim %s and session %s at %s and its entry", got, answer.ReviewID,
+			reviewer.token, reviewer.session, headSHA)
 	}
 }
 
