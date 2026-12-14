@@ -2564,7 +2564,9 @@ describe("A long body parsed in the worker", () => {
         view.rerender(
           <MarkdownBody markdown={latest} onRendered={onRendered} preservePaintedNodes />
         );
-        clock.stepUntil(() => worker.requests.length === 1);
+        // The worker's ready handshake comes on a real turn (`FakeParseWorker`), which the held
+        // page tasks leave alone.
+        await worker.waitForRequests(1);
         expect(worker.requests[0]?.markdown).toBe(latest);
         expect(topParagraphs(view.container).length).toBeLessThan(original.length);
 
@@ -2583,7 +2585,7 @@ describe("A long body parsed in the worker", () => {
         expect(fallbackMark(view.container)).toBeNull();
         expect(completed).toBe(0);
       } finally {
-        // The fake worker delivers its answer on a real timer.
+        // The paint of the worker's answer runs on the page's zero-delay tasks.
         clock.restore();
       }
 

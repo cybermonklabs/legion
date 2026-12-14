@@ -12,6 +12,7 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { panelOf, pickNamed } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import { documentSurfaceHandlers, artifact as specDocument } from "../../__tests__/proof-document";
+import { answerStatesRequests } from "../../__tests__/registry-states";
 import { answerAskAnswers } from "../../__tests__/send-answers";
 import {
   type ExportedConstant,
@@ -42,6 +43,7 @@ import { RefusableButton } from "../../components/RefusableButton";
 import * as themeClasses from "../../theme/classes";
 import { PAGE_COLORS } from "../../theme/classes";
 import * as shellClasses from "../../theme/shell-classes";
+import { AskHandOn } from "../ask-body/AskHandOn";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { ConnectionDot } from "../doc/ConnectionDot";
 import { AskCard } from "../inbox/AskCard";
@@ -324,13 +326,20 @@ const source: ArchitectureSource = {
 const GITHUB_ISSUE_URL = "https://github.com/owner/repository/issues/7";
 const GITHUB_PR_URL = "https://github.com/owner/repository/pull/8";
 
+const LISTENER = [
+  listed(LIVE_SESSION, "Implementer"),
+  listed(STALLED_SESSION, "Reviewer", "unresponsive"),
+];
+
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
 /** Builds a QueryClient pre-seeded with every shared control's read query under its own key so
- *  normal read states need no network request or `spyOn(api, ...)`. Pass `configure` to clear or
- *  override specific keys (e.g. for loading or error states answered through MSW). */
+ *  normal read states need no network request or `spyOn(api, ...)`. The agents' states are the
+ *  exception: a page reads them in chunks keyed by every name it draws, which
+ *  `answerStatesRequests` answers through MSW. Pass `configure` to clear or override specific
+ *  keys (e.g. for loading or error states answered through MSW). */
 function createSeededClient(configure?: (client: QueryClient) => void): QueryClient {
   const client = new QueryClient({
     defaultOptions: {
@@ -343,10 +352,7 @@ function createSeededClient(configure?: (client: QueryClient) => void): QueryCli
     kind: "user",
     login: "alice",
   });
-  client.setQueryData(agentsQuery().queryKey, [
-    listed(LIVE_SESSION, "Implementer"),
-    listed(STALLED_SESSION, "Reviewer", "unresponsive"),
-  ]);
+  client.setQueryData(agentsQuery().queryKey, LISTENER);
   client.setQueryData(prioritiesQuery().queryKey, priorities);
   client.setQueryData(["architecture", "CORE"], architecture);
   client.setQueryData(projectArchitectureSourcesQuery("CORE").queryKey, [source]);
@@ -502,6 +508,7 @@ test("draws the named colour of each `colour` entry", async () => {
   };
 
   const user = userEvent.setup();
+  answerStatesRequests(LISTENER);
 
   for (const surface of ["outside", "inside"] as const) {
     // 1. Core shared controls (ApprovalSteps, AssigneeControl, PriorityControl, ClaimChip,
@@ -698,19 +705,7 @@ test("draws the named colour of each `colour` entry", async () => {
       surface
     );
 
-    // Unknown agent state: unseeded agents query with MSW returning 503 on GET /api/v1/agents.
-    answerRequests(
-      http.get("/api/v1/agents", () =>
-        Response.json({ code: "UNAVAILABLE", error: "Envoy listener unreachable" }, { status: 503 })
-      )
-    );
-    const unknownAgent = drawSeeded(
-      <AgentName actor={{ id: LIVE_SESSION, kind: "session" }} />,
-      surface,
-      (client) => {
-        client.removeQueries({ queryKey: agentsQuery().queryKey });
-      }
-    );
+    const drawn = [view];
     const originalClipboard = navigator.clipboard;
 
     try {
@@ -720,12 +715,41 @@ test("draws the named colour of each `colour` entry", async () => {
       const checksMatcher = (_text: string, node: Element | null) =>
         node?.tagName === "SPAN" && /^checks:\s*success$/i.test(node.textContent ?? "");
       await within(caseOf(root, "github pr")).findByText(checksMatcher);
+      // Only an answered states read draws a session unresponsive: the page's read is in before
+      // the listener goes away below.
       await waitFor(() =>
         expect(root.querySelector('[data-agent-state="unresponsive"]')).not.toBeNull()
       );
-      await waitFor(() =>
-        expect(unknownAgent.container.querySelector('[data-agent-state="unknown"]')).not.toBeNull()
+
+      // Unknown agent state: the next states read, a lone name's in a client of its own, finds
+      // the listener unreachable.
+      answerRequests(
+        http.get(
+          "/api/v1/agents/states",
+          () =>
+            Response.json(
+              { code: "UNAVAILABLE", error: "Envoy listener unreachable" },
+              { status: 503 }
+            ),
+          { once: true }
+        )
       );
+      let unknownReads: QueryClient | undefined;
+      const unknownAgent = drawSeeded(
+        <AgentName actor={{ id: LIVE_SESSION, kind: "session" }} />,
+        surface,
+        (client) => {
+          unknownReads = client;
+        }
+      );
+      drawn.push(unknownAgent);
+      await waitFor(() =>
+        expect(
+          unknownReads?.getQueryCache().find({ exact: false, queryKey: ["agent-states"] })?.state
+            .status
+        ).toBe("error")
+      );
+      expect(unknownAgent.container.querySelector('[data-agent-state="unknown"]')).not.toBeNull();
       await settleReads();
 
       // ApprovalSteps
@@ -1026,8 +1050,7 @@ test("draws the named colour of each `colour` entry", async () => {
         configurable: true,
         value: originalClipboard,
       });
-      undraw(view);
-      undraw(unknownAgent);
+      for (const each of drawn) undraw(each);
     }
 
     // 2. MultiSelect (active row, detail, refusal, empty)
@@ -1354,33 +1377,41 @@ test("draws the named colour of each `colour` entry", async () => {
       undraw(docUnloaded);
     }
 
-    // 6. AskCard (blocking card/notch/bullet/kind/hand-on/Answer/Ask back/question-shaped/unsent,
-    //    compact high card/notch/submit hint, question changed, changing Cancel, UnsentReply)
-    const question = openAsk({ id: `ask-colour-${surface}` });
+    const question = openAsk({ id: `ask-colour-${surface}`, options: [] });
     const questionCard = drawSeeded(
-      <AskCard
-        ask={question}
-        getAskThread={async () => threadOf(question)}
-        initialThread={threadOf(question)}
-      />,
+      <>
+        <div data-case="card">
+          <AskCard
+            ask={question}
+            getAskThread={async () => threadOf(question)}
+            initialThread={threadOf(question)}
+          />
+        </div>
+        <div data-case="hand-on">
+          <AskHandOn ask={question} assignee={null} />
+        </div>
+      </>,
       surface
     );
     try {
       await settleReads();
-      const card = within(questionCard.container);
+      const card = within(caseOf(questionCard.container, "card"));
       const article = card.getByRole("article");
       await verify("AskCard card", surface, article);
-      await verify(
-        "AskCard urgency notch",
-        surface,
-        article.querySelector("[data-ask-urgency-notch]")
-      );
       await verify("AskCard bullet", surface, article.querySelector("[data-ask-bullet] > i"));
       await verify("AskCard kind", surface, card.getByText("question", { exact: true }));
-      const handOn = card.getByRole("button", { name: pickNamed("Hand this question to") });
+      const handOn = within(caseOf(questionCard.container, "hand-on")).getByRole("button", {
+        name: pickNamed("Hand this question to"),
+      });
       await verify("AskCard hand-on badge", surface, handOn.querySelector(":scope > span > span"));
       await verify("AskCard Answer", surface, card.getByRole("button", { name: "Answer" }));
-      await verify("AskCard Ask back", surface, card.getByRole("button", { name: "Ask back" }));
+      await user.click(card.getByRole("button", { name: "More actions" }));
+      await verify(
+        "AskCard Ask back",
+        surface,
+        await within(document.body).findByRole("menuitem", { name: "Ask back" })
+      );
+      await user.keyboard("{Escape}");
       await user.type(card.getByRole("textbox", { name: "Your answer" }), "Which one?");
       await user.click(card.getByRole("button", { name: "Answer" }));
       await verify(
@@ -1425,6 +1456,11 @@ test("draws the named colour of each `colour` entry", async () => {
     );
     try {
       await settleReads();
+      await verify(
+        "AskCard urgency notch",
+        surface,
+        unsentView.container.querySelector("[data-ask-urgency-notch]")
+      );
       const unsentAnswerBox = within(caseOf(unsentView.container, "unsent answer")).getByTestId(
         "ask-unsent-answer"
       );
@@ -1459,6 +1495,12 @@ test("draws the named colour of each `colour` entry", async () => {
       id: `ask-changing-${surface}`,
       state: "answered",
     });
+    const compactRecord = openAsk({
+      answer: { at: "2026-10-08T01:00:00Z", selected: ["Ship"], text: null, user: "alice" },
+      id: `ask-compact-record-${surface}`,
+      state: "answered",
+      urgency: "high",
+    });
     answerAskAnswers().mockImplementation(async () => {
       throw new ApiError(409, { code: "ASK_EDITED", error: "question changed" });
     });
@@ -1469,6 +1511,14 @@ test("draws the named colour of each `colour` entry", async () => {
             ask={approval}
             getAskThread={async () => threadOf(approval)}
             initialThread={threadOf(approval)}
+            variant="compact"
+          />
+        </div>
+        <div data-case="compact record">
+          <AskCard
+            ask={compactRecord}
+            getAskThread={async () => threadOf(compactRecord)}
+            initialThread={threadOf(compactRecord)}
             variant="compact"
           />
         </div>
@@ -1498,7 +1548,7 @@ test("draws the named colour of each `colour` entry", async () => {
       await verify(
         "AskCard compact urgency notch",
         surface,
-        compactArticle.querySelector("[data-ask-urgency-notch]")
+        caseOf(moreCards.container, "compact record").querySelector("[data-ask-urgency-notch]")
       );
       await user.click(await compact.findByRole("radio", { name: /Request changes/ }));
       await verify(

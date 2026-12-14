@@ -297,7 +297,7 @@ export const SHARED_CONTROL_HOLDERS: Readonly<Record<string, HolderEntry>> = {
     element: "ApprovalSteps Not requested pill",
     kind: "colour",
     module: CLASSES,
-    mount: "ApprovalSteps, Details' size with versions and reasons",
+    mount: "ApprovalSteps, Details' size with versions and a step not requested",
     onPage: [
       { constant: "pageHairBorder", module: CLASSES },
       { constant: "pagePaperBg", module: CLASSES },
@@ -368,15 +368,14 @@ export const SHARED_CONTROL_HOLDERS: Readonly<Record<string, HolderEntry>> = {
   // AskCard and UnsentReply
   // ---------------------------------------------------------------------------
   "AskCard Answer": {
-    also: [{ constant: "primaryButtonDisabled", module: CLASSES }],
-    constant: "primaryButtonBg",
-    element: "AskCard primary Answer button",
+    constant: "splitButtonRefusedAction",
+    element: "AskCard split button's Answer",
     kind: "colour",
-    module: SHELL,
-    mount: "AskCard, an open blocking question with its session's handles open",
-    onPage: { constant: "PAGE_LOOKS", module: REFUSABLE, property: "primary" },
+    module: CLASSES,
+    mount: "own:askcard-no-options",
+    onPage: { pageColor: "page-quiet", prefix: "refused:text-" },
     refusedAttr: "aria-disabled",
-    state: "primary Answer button refused when no option or text is entered",
+    state: "split button's Answer refused while an ask with no options has an empty box",
   },
   "AskCard Answer with it anyway": {
     constant: "secondaryButtonDisabledText",
@@ -388,14 +387,21 @@ export const SHARED_CONTROL_HOLDERS: Readonly<Record<string, HolderEntry>> = {
     state: "secondary button with refused styling in question-shaped answer choice",
   },
   "AskCard Ask back": {
-    constant: "secondaryButtonDisabledText",
-    element: "AskCard secondary Ask back button",
+    also: [
+      { constant: "textSecondaryOnSurface", module: SHELL },
+      { constant: "menuItemActiveBg", module: CLASSES },
+    ],
+    constant: "menuItemRefusedText",
+    element: "AskCard menu's Ask back item",
     kind: "colour",
-    module: SHELL,
-    mount: "AskCard, an open blocking question with its session's handles open",
-    onPage: { constant: "PAGE_LOOKS", module: REFUSABLE, property: "secondary" },
+    module: CLASSES,
+    mount: "own:askcard-no-options",
+    onPage: [
+      { constant: "pageInkText", module: SHELL },
+      { pageColor: "page-quiet", prefix: "refused:text-" },
+    ],
     refusedAttr: "aria-disabled",
-    state: "secondary Ask back button refused when draft is empty",
+    state: "menu's Ask back refused while an ask with no options has an empty box",
   },
   "AskCard Ask back instead": {
     also: [{ constant: "primaryButtonDisabled", module: CLASSES }],
@@ -433,7 +439,7 @@ export const SHARED_CONTROL_HOLDERS: Readonly<Record<string, HolderEntry>> = {
     mount: "AskCard, an open blocking question with its session's handles open",
     state: "label wrapping AskCard answer textarea",
     title:
-      "the answer box stands in place under the options with Answer, and Save answer beside Cancel while an answer changes",
+      "the answer box stands in place under the options with the split button's action, and Save answer beside Cancel while an answer changes",
   },
   "AskCard approval document": {
     file: "web/src/features/ask-body/AskBody.test.tsx",
@@ -502,21 +508,21 @@ export const SHARED_CONTROL_HOLDERS: Readonly<Record<string, HolderEntry>> = {
   },
   "AskCard compact urgency notch": {
     constant: "badgeHigh",
-    element: "AskCard compact high urgency notch",
+    element: "AskCard compact record's high urgency notch",
     kind: "colour",
     module: CLASSES,
-    mount: "AskCard, an open approval request, compact",
+    mount: "own:askcard-compact-record",
     onPage: { constant: "pageStateText", module: CLASSES, property: "waiting" },
     property: "text",
-    state: "amber HIGH urgency notch label",
+    state: "amber HIGH urgency notch over a settled high-urgency compact card",
   },
   "AskCard hand-on badge": {
     also: [{ constant: "badgeLow", module: CLASSES, property: "text" }],
     constant: "badgeLow",
-    element: "AskCard hand-on unset badge",
+    element: "hand-on unset badge AskHandOn draws beside a card",
     kind: "colour",
     module: CLASSES,
-    mount: "AskCard, an open blocking question with its session's handles open",
+    mount: "own:askhandon-nobody",
     onPage: [
       { constant: "pagePaneBg", module: CLASSES },
       { constant: "pageQuietText", module: SHELL },
@@ -528,8 +534,9 @@ export const SHARED_CONTROL_HOLDERS: Readonly<Record<string, HolderEntry>> = {
     file: "web/src/features/ask-body/AskBody.test.tsx",
     kind: "role",
     mount: "AskCard, an open blocking question with its session's handles open",
-    state: "hand-on control row under ask body",
-    title: "an open question says whom it waits on, and draws Hand on and Decline",
+    state: "turn line under ask body, its hand-on and decline in the card's menu",
+    title:
+      "an open question names whose turn it is only where it is not the reader's, and its menu holds Hand this question to… and Decline to answer",
   },
   "AskCard handed on": {
     file: "web/src/features/inbox/AskCard.test.tsx",
@@ -629,13 +636,13 @@ export const SHARED_CONTROL_HOLDERS: Readonly<Record<string, HolderEntry>> = {
   },
   "AskCard urgency notch": {
     constant: "badgeBlocking",
-    element: "AskCard blocking urgency notch",
+    element: "AskCard record's blocking urgency notch",
     kind: "colour",
     module: SHELL,
-    mount: "AskCard, an open blocking question with its session's handles open",
+    mount: "own:askcard-unsent-answer",
     onPage: { constant: "pageFailedText", module: CLASSES },
     property: "text",
-    state: "rose BLOCKING urgency notch label",
+    state: "rose BLOCKING urgency notch over a settled blocking card",
   },
   "AskThread unsent reply": {
     file: "web/src/features/issue-page/shared-controls.options.test.tsx",
@@ -1623,7 +1630,7 @@ export const SHARED_CONTROL_HOLDERS: Readonly<Record<string, HolderEntry>> = {
     element: "approval pill (draft)",
     kind: "colour",
     module: CLASSES,
-    mount: "ApprovalSteps, Details' size with versions and reasons",
+    mount: "ApprovalSteps, Details' size with versions and a step not requested",
     onPage: [
       { constant: "pageHairBorder", module: CLASSES },
       { constant: "pagePaperBg", module: CLASSES },

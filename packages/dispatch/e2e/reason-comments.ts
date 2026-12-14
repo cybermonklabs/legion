@@ -116,8 +116,7 @@ export function reasonWords(reason: string): string[] {
 /** The half of a refusal that says a reason is too short, where it is: what the reason says, how
  *  many words it runs to against `minimumReasonWords`, and that a line that short names `subject`
  *  rather than saying why it is `purpose`. Nothing where the reason runs long enough. It is
- *  exported because `e2e/row-limits.ts` and `e2e/zero-wait-probes.ts` refuse a short reason in
- *  these words. */
+ *  exported because `e2e/zero-wait-probes.ts` refuses a short reason in these words. */
 export function shortReason(reason: string, subject: string, purpose: string): string | undefined {
   const words = reasonWords(reason);
   if (words.length >= minimumReasonWords) return undefined;
@@ -133,8 +132,7 @@ export function shortReason(reason: string, subject: string, purpose: string): s
  *  ends on the line directly above it, read as one sentence. A run is unbroken when each comment
  *  ends on the line before the next one begins, so `//` lines written together are one reason and
  *  a blank line between them ends it. `ranges` are in the order they stand in the file. It is
- *  exported because `e2e/row-limits.ts` and `e2e/tools/census/rules/source-text-read.ts` read a
- *  reason by this measure. */
+ *  exported because `e2e/tools/census/rules/source-text-read.ts` reads a reason by this measure. */
 export function reasonEndingAbove(
   sourceFile: ts.SourceFile,
   ranges: readonly ts.CommentRange[],

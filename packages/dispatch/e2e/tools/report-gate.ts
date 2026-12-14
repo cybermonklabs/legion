@@ -1104,7 +1104,7 @@ if (typeof value === "number" && Number.isFinite(value) && value >= 0) console.l
     if (!pending) {
       pending = runBounded({
         argv: [process.execPath, "--eval", code],
-        bound: "short",
+        bound: "harnessChild",
         cwd: dirname(spec.fileName),
         from: import.meta.url,
       }).then(({ code, stdout }) => {

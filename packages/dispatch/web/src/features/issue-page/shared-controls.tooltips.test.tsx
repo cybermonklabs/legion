@@ -1503,6 +1503,15 @@ const mountHolders: Readonly<Record<string, { readonly file: string; readonly ti
     title:
       "the compact size draws the chip and both actions at the header's size, with Approve in the ink",
   },
+  "ApprovalSteps, the header's compact size with a step sent back": {
+    file: "web/src/features/issue-page/shared-controls.options.test.tsx",
+    title: "an approval entry links its document at the version the request asks about",
+  },
+  "AskHandOnPicker, the assignee first and the person asked now ticked": {
+    file: "web/src/features/inbox/AskCard.test.tsx",
+    title:
+      "the hand-on list holds a text box that narrows its people, and a pick hands the question on",
+  },
   "ClaimChip, held, lapsed, unresponsive and free to take, at fixed instants": {
     file: "web/src/features/issue/ClaimChip.test.tsx",
     title:
@@ -1511,6 +1520,14 @@ const mountHolders: Readonly<Record<string, { readonly file: string; readonly ti
   "ComponentPicker, saving": {
     file: "web/src/features/issue-page/shared-controls.tooltips.test.tsx",
     title: "inside NoTooltips the words come from the page's word list and carry their marks",
+  },
+  "DefinePopover, a meaning with its links and the asking agent's answer": {
+    file: "web/src/features/issue-page/shared-controls.tooltips.test.tsx",
+    title: "inside NoTooltips every value a shared control draws can wrap",
+  },
+  "DefinePopover, words Dispatch gave no meaning for, and words it refused to define": {
+    file: "web/src/features/issue-page/shared-controls.tooltips.test.tsx",
+    title: "inside NoTooltips a fact that only a title held is drawn",
   },
   "GitHubLink, an issue whose read is still out and a pull request Dispatch holds no token for": {
     file: "web/src/features/issue-page/shared-controls.tooltips.test.tsx",
@@ -1540,6 +1557,10 @@ const mountHolders: Readonly<Record<string, { readonly file: string; readonly ti
   "RepoControl, nothing resolved in a project with a default repository": {
     file: "web/src/features/issue/RepoControl.test.tsx",
     title: "RepoControl says No repository when nothing resolves",
+  },
+  "RewriteBadge, rewriting, rewritten, the original shown and failed": {
+    file: "web/src/features/issue-page/shared-controls.tooltips.test.tsx",
+    title: "inside NoTooltips a fact that only a title held is drawn",
   },
   "SubscribedAgents, one removable and one subscribed more widely, seen at a fixed heartbeat": {
     file: "web/src/features/issue/IssuePage.test.tsx",
