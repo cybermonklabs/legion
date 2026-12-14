@@ -3422,11 +3422,17 @@ func assertCompatEffectSnapshot(t *testing.T, label string, before, after identi
 		t.Errorf("%s: compat form caused disallowed side effects:\n  %s", label, strings.Join(diffs, "\n  "))
 	}
 }
+
+// inventoryFieldWord is the field name a refusal message names: the inventory's leaf after its
+// last element step, so external_links[].url names url and items[].actor.id names actor.id.
 func inventoryFieldWord(field string) string {
 	w := strings.TrimPrefix(field, "?")
 	w = strings.TrimPrefix(w, "form:")
 	w = strings.TrimPrefix(w, "path:")
 	w = strings.TrimSuffix(w, "[]")
+	if i := strings.LastIndex(w, "[]."); i >= 0 {
+		w = w[i+len("[]."):]
+	}
 	return w
 }
 
