@@ -832,18 +832,20 @@ export function startPendingSync({
   // What `onUpdate` does with a transaction. The editor's repair is never stored. A page whose
   // schema lacks an element is admitted read-only, and the server drops what that socket sends.
   // A later writable admission would replay a stored repair, and delete for everyone the element
-  // this editor could not show. While this page holds an unanswered edit, a repair is kept in
-  // memory and off the socket instead, until every edit that was unanswered when it was made has
-  // been answered (`releaseRepairs`): the element it deletes may be one such an edit broke, and a
-  // refusal of the edit must leave the server the element, not its deletion. With no unanswered
-  // edit, the repair goes out as any update does: it is how the page deletes a block the server
-  // sent that the schema does not take. An update that changes only what the editor derives is
-  // held in memory, uncounted and unstored, until the server acknowledges it or a person's edit
-  // stores it. A read-only admission's editor takes no typing, so any other update it makes is
-  // still one the editor derives from the document as loaded, which the server refuses and the
-  // next load derives again: no edit of a person's to keep. Should the admission turn writable,
-  // the reconnect's SyncStep2, which carries all this document holds that the server lacks,
-  // sends it.
+  // this editor could not show. While this page holds an unanswered edit, or handles a refusal, a
+  // repair is kept in memory and off the socket instead, until every edit that was unanswered when
+  // it was made has been answered (`releaseRepairs`): the element it deletes may be one such an
+  // edit broke, and a refusal of the edit must leave the server the element, not its deletion. A
+  // repair made while a refusal is handled, as the editor of a page that renders only after the
+  // refusal does, is kept so that the refusal's recovery row leaves its deletion out, and none is
+  // released once a refusal began. With no unanswered edit and no refusal under way, the repair
+  // goes out as any update does: it is how the page deletes a block the server sent that the
+  // schema does not take. An update that changes only what the editor derives is held in memory,
+  // uncounted and unstored, until the server acknowledges it or a person's edit stores it. A
+  // read-only admission's editor takes no typing, so any other update it makes is still one the
+  // editor derives from the document as loaded, which the server refuses and the next load
+  // derives again: no edit of a person's to keep. Should the admission turn writable, the
+  // reconnect's SyncStep2, which carries all this document holds that the server lacks, sends it.
   const holdsUnanswered = (): boolean =>
     recorded.length > 0 || restoredRows.length > 0 || derived.length > 0;
   const handlingOf = (
@@ -853,9 +855,6 @@ export function startPendingSync({
     if (destroyed || origin === remoteOrigin || origin === RECOVERY) {
       return "ignored";
     }
-    // A repair made while a refusal is handled, as the editor of a page that renders only after
-    // the refusal does, is kept too: the refusal's recovery row must leave its deletion out, and
-    // nothing is released once a refusal began.
     if (isEditorRepair(origin, transaction)) {
       return refusing || holdsUnanswered() ? "repair" : "ignored";
     }

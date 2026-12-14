@@ -315,12 +315,6 @@ export function memoryPendingEdits(
     }
     return rows;
   };
-  const removeWhere = (matches: (row: PendingRow) => boolean): void => {
-    memoryRows.set(
-      artifactId,
-      rowsOf().filter((row) => !matches(row))
-    );
-  };
   let seq = 0;
   for (const row of rowsOf()) {
     if (row.clientId === clientId) {
@@ -338,29 +332,26 @@ export function memoryPendingEdits(
       return { seq: append(update), written: Promise.resolve() };
     },
     async clear(at) {
-      removeWhere((row) => row.clientId === clientId && row.seq === at);
+      dropMemoryRows(artifactId, (row) => row.clientId === clientId && row.seq === at);
     },
     async clearThrough(through) {
-      removeWhere((row) => row.clientId === clientId && row.seq <= through);
+      dropMemoryRows(artifactId, (row) => row.clientId === clientId && row.seq <= through);
     },
     async restoreRows() {
-      if (deleteCount === undefined) {
-        return [...rowsOf()]
-          .sort((left, right) => left.clientId - right.clientId || left.seq - right.seq)
-          .map(restored);
+      if (deleteCount !== undefined) {
+        // As readCurrentRows: a row of a lower count goes, and one of a higher count stays unread.
+        dropMemoryRows(artifactId, (row) => (row.deletes ?? 0) < deleteCount);
       }
-      // As readCurrentRows: a row of a lower count goes, and one of a higher count stays unread.
-      removeWhere((row) => (row.deletes ?? 0) < deleteCount);
       return rowsOf()
-        .filter((row) => (row.deletes ?? 0) === deleteCount)
+        .filter((row) => deleteCount === undefined || (row.deletes ?? 0) === deleteCount)
         .sort((left, right) => left.clientId - right.clientId || left.seq - right.seq)
         .map(restored);
     },
     async drop(keys) {
-      removeWhere((row) => keys.some((key) => sameKey(row, key)));
+      dropMemoryRows(artifactId, (row) => keys.some((key) => sameKey(row, key)));
     },
     async replace(drop, add) {
-      removeWhere((row) => drop.some((key) => sameKey(row, key)));
+      dropMemoryRows(artifactId, (row) => drop.some((key) => sameKey(row, key)));
       for (const { kind, update } of add) {
         append(update, kind);
       }
