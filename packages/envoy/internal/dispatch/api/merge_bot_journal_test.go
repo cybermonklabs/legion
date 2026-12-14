@@ -50,6 +50,7 @@ func TestMergeBotJournalAnswersOnlyTheRequestedRepositoryAndDay(t *testing.T) {
 }
 
 func TestMergeBotJournalIsFeatureOffWithoutRecords(t *testing.T) {
+	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{noMergeBot: true})
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/journal?repo=acme/widgets&day=2026-12-07", nil, "alice")
 	assertRankRouteRefusal(t, response, http.StatusNotFound, "FEATURE_OFF")
