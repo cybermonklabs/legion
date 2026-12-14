@@ -1196,6 +1196,37 @@ func TestSpawnSpecPluginsIsSetOnlyForAStaleKubernetesClaimWithASession(t *testin
 	}
 }
 
+// A claim on an older plugin that this daemon still serves takes the daemon's pair at its next
+// start, though nothing relaunches it for its contract: the launch compares the claim's contract
+// with the pair's, which is the daemon's own. The pair here stands one contract ahead of the
+// claim, as a daemon one entry later than the claim's plugin holds it, with the claim at or above
+// the floor.
+func TestSpawnSpecPluginsInstallsThePairOnAServedOlderClaim(t *testing.T) {
+	t.Parallel()
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("compose the shipped prompts: %v", err)
+	}
+	pair := &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: api.DaemonAPIVersion() + 1}
+	token, err := claim.NewToken("s1", "S1-2", claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := supervise.Claim{Token: token, Issue: "S1-2", Tree: "S1-1", Role: claim.RoleImplementer, Session: "sess-1",
+		PluginContract: api.DaemonAPIVersion()}
+	if !supervise.ServesPlugin(served.PluginContract, api.PluginFloor(), pair.Contract) {
+		t.Fatalf("contract %d is not served between floor %d and %d: this test proves nothing", served.PluginContract, api.PluginFloor(), pair.Contract)
+	}
+	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, runtimeName: "kubernetes", plugins: pair, appOwners: noAppOwners}
+	spec, err := s.SpawnSpec(context.Background(), served)
+	if err != nil {
+		t.Fatalf("SpawnSpec: %v", err)
+	}
+	if spec.Plugins == nil || *spec.Plugins != *pair {
+		t.Fatalf("Plugins = %+v, want the daemon's pair %+v", spec.Plugins, pair)
+	}
+}
+
 // The daemon's own controller (`controller: daemon`) is covered the same way as any claim.
 func TestSpawnSpecPluginsCoversTheDaemonsControllerToo(t *testing.T) {
 	t.Parallel()

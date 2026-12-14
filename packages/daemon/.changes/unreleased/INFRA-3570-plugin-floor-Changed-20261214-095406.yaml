@@ -15,8 +15,9 @@ body: |-
   interval apart, and `dueAt` counts each turn at that interval. An architect's catch-up notice is
   no longer held on the pacing and no later notice waits behind it, so `wakesWaiting` names no
   `catch-up` wake. A migration deletes each catch-up an earlier release held and strips the
-  pacing's account of a wait from queued notices; the architect's next ready writes a fresh
-  catch-up.
+  pacing's account of a wait from queued notices. The cutover boots each project paused
+  (`start_paused`), and the resume of that pause starts each architect again, whose ready writes a
+  fresh catch-up.
 time: 2026-12-14T09:54:06Z
 custom:
   Issue: INFRA-3570

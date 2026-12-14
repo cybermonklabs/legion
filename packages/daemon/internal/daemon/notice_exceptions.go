@@ -471,10 +471,6 @@ func (r *outbox) noticePublished(row record.OutboxRow, payload record.Notice, re
 // The notice goes back through the executor as a new row of its issue, counted in its Resends,
 // so it is routed, fenced and held as any notice is, and it is published under the dedupe key of
 // the row it copies (Notice.Published), so a session that did get the forward recognises the copy.
-// A copy of a catch-up the pacing held carries that row's reserved moments, so that the publish
-// which does reach the architect writes the one wake line (noticeAnswered); a copy an earlier
-// listener's report queues carries none, and is owed none, because that publish was answered and
-// wrote the line already.
 // A copy is due at once when copyDueAtOnce says so, and otherwise after the next of
 // noticeReholdDelays. It is queued again once per delay; the failure of its last copy is logged
 // and queues nothing. Each published copy of a row is queued again once, marked processed under

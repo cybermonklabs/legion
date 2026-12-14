@@ -13,8 +13,8 @@ import (
 type Queue int
 
 const (
-	// Second is the queue of every paced wake nothing marks: a rule resume, a catch-up, a
-	// displaced relaunch. It is the zero value, so a wake goes ahead only when its caller says it
+	// Second is the queue of every paced wake nothing marks: a rule resume, a displaced
+	// relaunch. It is the zero value, so a wake goes ahead only when its caller says it
 	// must.
 	Second Queue = iota
 	// First is the queue of the wakes that must not wait behind a backlog: the merger's start

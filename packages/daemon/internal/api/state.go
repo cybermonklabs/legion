@@ -59,10 +59,9 @@ type State struct {
 	StrandedClaims []StrandedClaim `json:"strandedClaims"`
 	// WakesWaiting is every wake the daemon's pacing holds until its turn
 	// (worker_wakes_per_minute), in claim order: the wave a restart, a re-admission or a
-	// stale-plugin refresh raised, as far as it has not gone out. It is the two places a wake
-	// waits read as one list — the launches and refresh relaunches the machines hold
-	// (supervise.ClaimView.WakeWaiting) and the catch-ups waiting on their outbox rows
-	// (WakesWaitingOf, PacedWakes). A launch held out of the pacing for its claim's failed
+	// stale-plugin refresh raised, as far as it has not gone out: the launches and refresh
+	// relaunches the machines hold (supervise.ClaimView.WakeWaiting, WakesWaitingOf, PacedWakes).
+	// A launch held out of the pacing for its claim's failed
 	// launches (`launch-held`) is no such wake and is not listed: it takes no turn, and only its
 	// claim's view names it (ClaimView.Wake). Never null; empty while nothing waits, which is
 	// every moment outside a wave. With `daemon.startedAt` and ClaimsToRefresh it is what says
@@ -2558,15 +2557,13 @@ func ClaimNameInIssue(role claim.Role, token claim.Token) string {
 // stand. A waiting wake holds a place in a queue and no moment of its own. A change to the queues
 // or to the pace can move that moment earlier or later, so two reads can name two moments: for
 // example, a wake ahead of it in its own queue that leaves moves it earlier, and a wake that joins
-// and is let out ahead of it moves it later. The kinds are the three lanes the daemon paces,
+// and is let out ahead of it moves it later. The kinds are the two lanes the daemon paces,
 // declared once where the machines take their places (supervise.WakeKind) and each named on the
-// wire as the line that wake writes names it (supervise's wakeRan, the outbox's):
+// wire as the line that wake writes names it (supervise's wakeRan):
 //
 //   - `launch`, a role process the daemon is about to start, held by the claim's machine;
-//   - `plugin-refresh`, the relaunch of a process whose plugin speaks an earlier contract than
-//     this daemon's, held by the claim's machine too;
-//   - `catch-up`, the notice a start writes to an architect already running in place of a launch,
-//     which waits on its own outbox row rather than in a machine.
+//   - `plugin-refresh`, the relaunch of a process whose plugin speaks a contract this daemon does
+//     not serve, held by the claim's machine too.
 //
 // A launch the daemon holds out of the pacing because its claim's launches failed
 // launch_failure_limit times within the hour (supervise.WakeLaunchHeld) is no wake of these: it

@@ -5290,7 +5290,7 @@ type Store interface {
 	// root's each take notices of the one tree.
 	// Each row comes whole, its next_at among it, so the holder can wait for the moment the row it
 	// waits behind is due rather than climb a backoff to it (the daemon's deliverNotice, whose
-	// fence waits with wait.Until for a catch-up the wake pacing holds).
+	// fence waits with wait.Until for an earlier row that waits out its architect's parked launch).
 	EarlierNotices(ctx context.Context, tx pgx.Tx, tree string, id int64) ([]OutboxRow, error)
 	// TreeCloses is every tree-close row (SuperviseRequest's "tree_close") queued for tree on an
 	// issue that still stands in tree, oldest first.

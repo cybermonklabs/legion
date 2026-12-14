@@ -3110,7 +3110,7 @@ func (s *supervision) waitingWakes() []supervise.WaitingWake {
 // boot, and after one with it did, which then stamps that boot (Run).
 //
 // pacer is the daemon's one wake pacer (run builds it, then shares it with the workflow):
-// the two queues every paced launch and catch-up takes a place in, and nil while the operator
+// the two queues every paced launch takes a place in, and nil while the operator
 // paces nothing, which is the gate's reading
 // of the pacing off (supervise's reserveWake). interval is that limiter's Interval, and it must
 // come from the same limiter: the gate reads how late a place the boot took may run at once by it

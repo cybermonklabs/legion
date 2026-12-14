@@ -194,6 +194,11 @@ var contractComparisonRows = []contractComparisonRow{
 		// A reviewer on a plugin other than this daemon's gets the launcher's supplementary read of
 		// the ordinary issue workspace when its own shim answers clean.
 		comparedIn("internal/runtime/sandbox/sandbox.go", "Runtime.WorkspaceWork", "held.PluginContract == r.contracts.Daemon"),
+		// A launch installs the current pair for every registered claim on another contract than
+		// the pair's, the daemon's own: a claim below the floor, and an older one this daemon still
+		// serves, which no relaunch replaces for its contract; and for the fresh agent that
+		// replaces a resume the runtime refused for an unknown --resume-in-cwd.
+		comparedIn("internal/daemon/specs.go", "specs.stalePluginInstall", "c.PluginContract == s.plugins.Contract"),
 	}, declares: []declarationSite{
 		{"internal/api/version.go", "PluginFloor"},
 		{"internal/supervise/plugin.go", "Machine.servesPlugin"},
@@ -202,9 +207,6 @@ var contractComparisonRows = []contractComparisonRow{
 		{"internal/supervise/plugin.go", "Machine.refreshOverturned"},
 		{"internal/supervise/plugin.go", "Machine.staleRegistration"},
 		{"internal/daemon/daemon.go", "staleForTheLane"},
-		// A launch installs the current pair for a registered claim below the floor, and for the
-		// fresh agent that replaces a resume the runtime refused for an unknown --resume-in-cwd.
-		{"internal/daemon/specs.go", "specs.stalePluginInstall"},
 		// Which stale claims the lane relaunches without a task, and the pass that posts only
 		// those; refreshPlugin, its other reader, re-checks a working claim by it.
 		{"internal/supervise/machine.go", "RelaunchesWithoutATask"},
