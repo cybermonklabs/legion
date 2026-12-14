@@ -533,6 +533,23 @@
       "frames": ["mergebotstore.Store.ClaimOutcomeStep"]
     },
     {
+      "id": "comment-watermark-row",
+      "title": "a comment list's watermark row (comment_watermarks), which a write of its comments, mentions or deliveries raises at its commit (comment_list_mark, a deferred trigger's upsert): the head takes the list owner's lock before BEGIN instead (writeHoldingCommentOwners)",
+      "role": "moved-wait",
+      "wait": "watermark-row",
+      "kinds": [],
+      "statements": ["\\binsert\\s+into\\s+public\\.comment_watermarks\\b"],
+      "frames": [
+        "api.awaitMentionRoleHolder",
+        "api.claimQueuedMention",
+        "api.holdCommentDeliveryClaim",
+        "api.recordCommentDeliveryResolution",
+        "api.refreshMentionClaims",
+        "api.releaseMentionClaims",
+        "api.writeHoldingCommentOwners"
+      ]
+    },
+    {
       "id": "suggestion-cursor",
       "title": "suggestion outcome cursor (suggestion_outcome_cursor), which the sweep's pass waits for",
       "role": "moved-wait",

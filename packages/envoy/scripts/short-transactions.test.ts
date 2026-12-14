@@ -51,6 +51,7 @@ import {
   commentListRequired,
   commentListSpeedSummary,
   commentListUnwarmed,
+  contentionVerdict,
   DECISIONS_STEP_HELD,
   type DrainPoll,
   drainSettled,
@@ -59,6 +60,7 @@ import {
   fillsSettled,
   firstAdmitted,
   historyReplacedClosed,
+  holdOutboxPublisher,
   invocationWitness,
   type LoadSpanRead,
   type LoggedWindow,
@@ -87,6 +89,7 @@ import {
   readWitnessMissing,
   reconcileEvidence,
   reconcileProblems,
+  restartAuxServer,
   rollbackLines,
   rollbackTable,
   rowHoldStatements,
@@ -95,6 +98,7 @@ import {
   type SearchExclusionRecord,
   SITES,
   type SmallCase,
+  SWEEP_ELIGIBILITY_MARGIN_S,
   samplerCoverage,
   searchExclusionCase,
   searchIndexBuildState,
@@ -102,6 +106,8 @@ import {
   setupSite,
   shutdownProblems,
   siteBounds,
+  siteCaller,
+  type siteEndpoint,
   startListenerGate,
   statementExecutions,
   statementLogWitness,
@@ -118,6 +124,7 @@ import {
   withPostWindowStorage,
   withSamplerCoverage,
   writeLockWaits,
+  writerReach,
 } from "./short-transactions";
 
 test("the production path table covers every driven moved-wait site", () => {
@@ -860,6 +867,28 @@ function rowLockOf(site: PlannedSite, waiters: Tx[], pairing: "separate" | "shar
   };
 }
 
+/**
+ * A watermark row site's captured writes of its own delivery: each waiter's committed write of
+ * its comment_deliveries row, in the transaction that waited ("shared", the base's) or the one its
+ * backend began after the owner's hold ("separate", the head's).
+ */
+function deliveryOf(site: PlannedSite, waiters: Tx[], pairing: "separate" | "shared") {
+  if (site.lock !== "watermark-row") return null;
+  return {
+    comment_id: "c-1",
+    target: "session:s",
+    rows: waiters.map((tx) => ({
+      at_us: tx.to + 0.04 * S,
+      pid: tx.pid,
+      backend_start_us: BACKEND_START,
+      vxid: pairing === "shared" ? tx.vxid : `${tx.vxid}1`,
+      relation: "comment_deliveries",
+      operation: "UPDATE",
+      row: { comment_id: "c-1", target: "session:s" },
+    })),
+  };
+}
+
 function readOf(
   site: PlannedSite,
   waiters: Tx[],
@@ -930,6 +959,8 @@ function wait(
   pairing: "separate" | "shared" = "separate",
   mode: "hold" | "contention" = "hold"
 ) {
+  const competitor = SITES.find((candidate) => candidate.id === site.id)?.competitor;
+  const first = waiters[0];
   const sent =
     site.expected_answer === undefined || mode === "contention"
       ? LOAD_END + S
@@ -955,7 +986,23 @@ function wait(
         mono_ms: 2000 + releasedAfterMs,
       },
     ],
-    reached: { how: reached, t_us: LOAD_END + 2 * S, mono_ms: 2000 },
+    // A competitor site's intended writer is its first waiter, seen while its request was in
+    // flight, and its attempt was created at the load's end, a minute before the sweep may take it.
+    reached: {
+      how: reached,
+      t_us: LOAD_END + 2 * S,
+      mono_ms: 2000,
+      ...(competitor !== undefined && first !== undefined
+        ? {
+            by: {
+              pid: first.pid,
+              backend_start_us: BACKEND_START,
+              vxid: first.vxid,
+              query: first.query,
+            },
+          }
+        : {}),
+    },
     held_ms: mode === "contention" ? 1100 + releasedAfterMs : 8000,
     cursor_calls: null,
     waiters: waiters.map((tx) => ({
@@ -990,6 +1037,10 @@ function wait(
     contention: contentionOf(site, waiters, pairing),
     claim: claimOf(site, waiters, pairing),
     row_lock: rowLockOf(site, waiters, pairing),
+    delivery_rows: deliveryOf(site, waiters, pairing),
+    ...(competitor === undefined
+      ? {}
+      : { owed_attempt: { created_us: LOAD_END, lapse_s: 60, lapse_from: "default" } }),
     contention_drive: null as unknown,
     read_witness: read,
     ...(site.id === "counts-reconcile" ? { reconcile: reconcileOf(mode) } : {}),
@@ -2690,7 +2741,7 @@ test("a lock-wait phase that outlasts the measured load or starts before it is n
   }
 });
 
-test("a target the run did not drive fails the head", () => {
+test("a target the run did not drive fails the head: a site with no record", () => {
   const noCursor = analyze(
     writeRun({ waits: headWaits().filter((record) => record.id !== "suggestion-cursor") }),
     "head"
@@ -2699,6 +2750,9 @@ test("a target the run did not drive fails the head", () => {
   expect(noCursor.failures).toEqual([
     "moved wait suggestion-cursor was not driven: the lock-wait phase holds no record of it",
   ]);
+});
+
+test("a target the run did not drive fails the head: a plan that leaves a site out", () => {
   // A run whose plan leaves a site out is no run of the recipe, whatever it drove; its base run
   // was driven on the same inputs, so the plan is all that fails it.
   const planned = sites().filter((candidate) => candidate.id !== "inbox-read");
@@ -2717,6 +2771,9 @@ test("a target the run did not drive fails the head", () => {
   expect(noInboxRead.failures).toEqual([
     "the run's inputs name another lock-wait plan than this recipe drives: it leaves out inbox-read",
   ]);
+});
+
+test("a target the run did not drive fails the head: a request the server refused", () => {
   // A site whose request the server refused reached its lock but drove nothing whole.
   const refused = analyze(
     writeRun({
@@ -2736,6 +2793,9 @@ test("a target the run did not drive fails the head", () => {
   expect(refused.failures).toEqual([
     "moved wait ask-create was not driven: its request answered 403 FORBIDDEN, not 2xx; its work did not complete: the request was not answered 2xx",
   ]);
+});
+
+test("a target the run did not drive fails the head: an R1 group with no work in the window", () => {
   // The recount's statement never ran in the measured window: the edit's 2xx alone is no evidence
   // of its work, and a call of it in the cold phase drives nothing the head is decided on.
   const recount = R1_STATEMENTS[0] ?? "";
@@ -2877,7 +2937,11 @@ test("a group the base accepts through the commit that removed its cause must no
   ]);
 });
 
-test("the reverted-fix control reproduces each group --historical-fixes names, or the group does not pass", () => {
+/**
+ * historicalFixes is the reverted-fix control's recount commit and flags: production's pair and
+ * the two groups whose fixes it reverts.
+ */
+function historicalFixes() {
   const recount = "a".repeat(40);
   const objectPass = "b".repeat(40);
   const fixes = [
@@ -2886,6 +2950,11 @@ test("the reverted-fix control reproduces each group --historical-fixes names, o
     "--historical-fixes",
     `recount=${recount},object-pass-read=${objectPass}`,
   ];
+  return { recount, fixes };
+}
+
+test("the reverted-fix control reproduces each group --historical-fixes names, or the group does not pass: a reproduced group", () => {
+  const { recount, fixes } = historicalFixes();
   const reproduced = analyzeRaw(
     baselineRun(() => true),
     "reverted",
@@ -2899,6 +2968,10 @@ test("the reverted-fix control reproduces each group --historical-fixes names, o
       new RegExp(`^R1 group recount reproduces with ${recount} reverted: 1 confirmed by R3`)
     )
   );
+});
+
+test("the reverted-fix control reproduces each group --historical-fixes names, or the group does not pass: a group R3 confirms none of", () => {
+  const { recount, fixes } = historicalFixes();
   // R3 confirms none of the recount's long transactions: the control shows nothing of its cause.
   const unconfirmed = analyzeRaw(
     baselineRun((tx) => tx.pid !== 700),
@@ -2914,6 +2987,9 @@ test("the reverted-fix control reproduces each group --historical-fixes names, o
       )
     ),
   ]);
+});
+
+test("the reverted-fix control reproduces each group --historical-fixes names, or the group does not pass: a control that names no group", () => {
   // A control names the groups it is the control of.
   const none = Bun.spawnSync([
     process.execPath,
@@ -3330,7 +3406,7 @@ test("the sampler reports an off-thread output error", async () => {
   await expect(output.close()).rejects.toThrow();
 });
 
-test("document removal is driven by its own 5 s refusal, not an early success", () => {
+test("document removal is driven by its own 5 s refusal, not an early success: the default run", () => {
   const removal = site("document-removal");
   expect(removal.expected_answer).toEqual({
     status: 500,
@@ -3339,10 +3415,15 @@ test("document removal is driven by its own 5 s refusal, not an early success", 
   });
   const positive = analyze(writeRun({}), "head");
   expectProtectedPathsPass(positive);
-  const n = sites().findIndex((planned) => planned.id === removal.id);
-  const short = headTry(n);
-  if (short === null) throw new Error("the removal has no room waiter");
-  for (const status of [200, 500]) {
+});
+
+test.each([200, 500])(
+  "document removal is driven by its own 5 s refusal, not an early success: an early %d",
+  (status) => {
+    const removal = site("document-removal");
+    const n = sites().findIndex((planned) => planned.id === removal.id);
+    const short = headTry(n);
+    if (short === null) throw new Error("the removal has no room waiter");
     const early = wait(removal, [short]);
     early.answer.status = status;
     early.answer.end_us = short.from + 4 * S;
@@ -3356,7 +3437,7 @@ test("document removal is driven by its own 5 s refusal, not an early success", 
     expect(result.failures.join("\n")).toContain("before the 5000 ms wait bound");
     if (status === 200) expect(result.failures.join("\n")).toContain("not the expected 500");
   }
-});
+);
 
 test("a bounded removal still fails when its head transaction stays open past 5 s", () => {
   const removal = site("document-removal");
@@ -4227,26 +4308,39 @@ test("read witness: AccessShareLock must belong to the waiting backend and show 
     expect(pickProtectedRead([row], [waiter], "issues")).toBeUndefined();
 });
 
-test("read witness: a missing witness fails and selects a retry; the holder's queued table lock fails", () => {
-  const id = "existing-external-issue";
+/** missingReadWitness is the waits with site id's protected read witness taken away, and that record. */
+function missingReadWitness(id: string) {
   let missing: WaitRecord | undefined;
   const waits = withRecord(id, (record) => {
     record.read_witness = null;
     missing = record as unknown as WaitRecord;
   });
   if (missing === undefined) throw new Error("no missing read witness fixture");
+  return { waits, missing };
+}
+
+test("read witness: a missing witness fails and selects a retry; the holder's queued table lock fails: a missing witness", () => {
+  const { waits, missing } = missingReadWitness("existing-external-issue");
   expect(readWitnessMissing(missing, "issues")).toBe(true);
   const failed = analyze(writeRun({ waits }), "head");
   expect(failed.failures.join("\n")).toContain(
     "no read of pg_locks saw a waiting backend's protected SELECT"
   );
+});
+
+test("read witness: a missing witness fails and selects a retry; the holder's queued table lock fails: its retry", () => {
+  const id = "existing-external-issue";
+  const { missing } = missingReadWitness(id);
   const n = sites().findIndex((candidate) => candidate.id === id);
   const final = wait(site(id), [headTry(n) as Tx]);
   expect(readWitnessMissing(final as unknown as WaitRecord, "issues")).toBe(false);
   const retried = headWaits();
   retried[n] = { ...final, paused_attempts: [missing] };
   expect(analyze(writeRun({ waits: retried }), "head").failures).toEqual([]);
-  const trapped = withRecord(id, (record) => {
+});
+
+test("read witness: a missing witness fails and selects a retry; the holder's queued table lock fails: the holder's queued table lock", () => {
+  const trapped = withRecord("existing-external-issue", (record) => {
     if (!record.read_witness) throw new Error("no protected read fixture");
     record.read_witness.table_waits = [
       {
@@ -4681,77 +4775,94 @@ test("a write of another connection under the waited key pairs the call, after t
   );
 });
 
-test("the head's cursor passes the no-wait drive only with its three invocations whole", () => {
+/** cursorRun is the head's analysis of a run whose suggestion-cursor drive is record. */
+function cursorRun(record: Record<string, unknown>) {
   const n = sites().findIndex((planned) => planned.id === "suggestion-cursor");
-  const run = (record: Record<string, unknown>) =>
-    analyze(
-      writeRun({ waits: headWaits().map((other, index) => (index === n ? record : other)) }),
-      "head"
-    );
-  const whole = run(noWaitWait());
+  return analyze(
+    writeRun({ waits: headWaits().map((other, index) => (index === n ? record : other)) }),
+    "head"
+  );
+}
+
+test("the head's cursor passes the no-wait drive only with its three invocations whole: three whole invocations", () => {
+  const whole = cursorRun(noWaitWait());
   expect(whole.failures).toEqual([]);
   expect(
     whole.lock_waits.find((wait) => wait.id === "suggestion-cursor")?.contention?.verdict
   ).toBe("no-wait");
-  const cases: [(noWait: NoWaitFixture) => void, string][] = [
-    [
-      (noWait) => {
-        noWait.held_pass.held_calls_at_release = 3;
-      },
-      "no pass found the cursor row held while the holder held it",
-    ],
-    [
-      (noWait) => {
-        noWait.row_writes.unshift({
-          ...noWait.row_writes[1],
-          at_us: LOAD_END + 5 * S,
-          vxid: "6/0",
-        });
-      },
-      "a pass wrote while the holder held the cursor row: suggestion_outcome_cursor UPDATE in 6/0",
-    ],
-    [
-      (noWait) => {
-        noWait.later_pass = null;
-      },
-      "no pass after the release judged the suggestion",
-    ],
-    [
-      (noWait) => {
-        if (noWait.later_pass !== null) noWait.later_pass.cursor_vxid = null;
-      },
-      "did not advance the cursor in the same transaction",
-    ],
-    [
-      (noWait) => {
-        noWait.further_pass = null;
-      },
-      "no further pass ran after the later pass",
-    ],
-    [
-      (noWait) => {
-        noWait.row_writes.push({ ...noWait.row_writes[0], at_us: LOAD_END + 20 * S, vxid: "6/2" });
-      },
-      "the suggestion was written again after the later pass: UPDATE in 6/2",
-    ],
-    [
-      (noWait) => {
-        if (noWait.further_pass !== null)
-          noWait.further_pass.outcome_at = "2026-12-10T10:01:12.000000+00:00";
-      },
-      "after the further pass the suggestion stood overridden at 2026-12-10T10:01:12",
-    ],
-  ];
-  for (const [change, problem] of cases) {
-    const broken = run(noWaitWait(change));
+});
+
+test.each([
+  [
+    "no held pass",
+    (noWait: NoWaitFixture) => {
+      noWait.held_pass.held_calls_at_release = 3;
+    },
+    "no pass found the cursor row held while the holder held it",
+  ],
+  [
+    "a write under the hold",
+    (noWait: NoWaitFixture) => {
+      noWait.row_writes.unshift({
+        ...noWait.row_writes[1],
+        at_us: LOAD_END + 5 * S,
+        vxid: "6/0",
+      });
+    },
+    "a pass wrote while the holder held the cursor row: suggestion_outcome_cursor UPDATE in 6/0",
+  ],
+  [
+    "no later pass",
+    (noWait: NoWaitFixture) => {
+      noWait.later_pass = null;
+    },
+    "no pass after the release judged the suggestion",
+  ],
+  [
+    "a later pass that left the cursor",
+    (noWait: NoWaitFixture) => {
+      if (noWait.later_pass !== null) noWait.later_pass.cursor_vxid = null;
+    },
+    "did not advance the cursor in the same transaction",
+  ],
+  [
+    "no further pass",
+    (noWait: NoWaitFixture) => {
+      noWait.further_pass = null;
+    },
+    "no further pass ran after the later pass",
+  ],
+  [
+    "a write after the later pass",
+    (noWait: NoWaitFixture) => {
+      noWait.row_writes.push({ ...noWait.row_writes[0], at_us: LOAD_END + 20 * S, vxid: "6/2" });
+    },
+    "the suggestion was written again after the later pass: UPDATE in 6/2",
+  ],
+  [
+    "an overridden suggestion",
+    (noWait: NoWaitFixture) => {
+      if (noWait.further_pass !== null)
+        noWait.further_pass.outcome_at = "2026-12-10T10:01:12.000000+00:00";
+    },
+    "after the further pass the suggestion stood overridden at 2026-12-10T10:01:12",
+  ],
+] as const)(
+  "the head's cursor passes the no-wait drive only with its three invocations whole: %s",
+  (_, change, problem) => {
+    const broken = cursorRun(noWaitWait(change));
     expect(broken.exit).toBe(1);
     expect(broken.failures.join("\n")).toContain(problem);
   }
+);
+
+test("the head's cursor passes the no-wait drive only with its three invocations whole: a pass that waited", () => {
+  const n = sites().findIndex((planned) => planned.id === "suggestion-cursor");
   // A pass that asked for the held row and waited is the base's form, which fails the head.
-  const waited = run(wait(site("suggestion-cursor"), [headTry(n) as Tx]));
+  const waited = cursorRun(wait(site("suggestion-cursor"), [headTry(n) as Tx]));
   expect(waited.exit).toBe(1);
   expect(waited.failures.join("\n")).toContain("a pass asked for the held cursor row and waited");
-}, 60_000);
+});
 
 test("a wait the base bounds needs the same virtualtransaction at the base in place of a transaction past 5 s", () => {
   const bounded = {
@@ -4796,29 +4907,31 @@ test("a wait the base bounds needs the same virtualtransaction at the base in pl
   );
 });
 
-test("document removal's contention drive lets go inside the bound and its removal succeeds, or the run does not pass", () => {
-  const removal = site("document-removal");
-  expect(removal.contention).toEqual({
-    release_after_ms: 1000,
-    deadline_ms: 5000,
-    reason: expect.stringContaining("5 s room-wait bound"),
-  });
-  const cases: [(drive: ChangedWait) => void, string][] = [
-    [
-      (drive) => {
-        const released = drive.marks.find((mark) => mark.what === "released");
-        if (released !== undefined) released.mono_ms = 2000 + 6000;
-      },
-      "its contention drive: the holder did not let go within 5000 ms of the waiting request, the site's own deadline (6000 ms)",
-    ],
-    [
-      (drive) => {
-        drive.answer.status = 500;
-      },
-      "its contention drive: its request answered 500, not 2xx",
-    ],
-  ];
-  for (const [change, problem] of cases) {
+test.each([
+  [
+    "a late release",
+    (drive: ChangedWait) => {
+      const released = drive.marks.find((mark) => mark.what === "released");
+      if (released !== undefined) released.mono_ms = 2000 + 6000;
+    },
+    "its contention drive: the holder did not let go within 5000 ms of the waiting request, the site's own deadline (6000 ms)",
+  ],
+  [
+    "a refused removal",
+    (drive: ChangedWait) => {
+      drive.answer.status = 500;
+    },
+    "its contention drive: its request answered 500, not 2xx",
+  ],
+] as const)(
+  "document removal's contention drive lets go inside the bound and its removal succeeds, or the run does not pass: %s",
+  (_, change, problem) => {
+    const removal = site("document-removal");
+    expect(removal.contention).toEqual({
+      release_after_ms: 1000,
+      deadline_ms: 5000,
+      reason: expect.stringContaining("5 s room-wait bound"),
+    });
     const result = analyze(
       writeRun({
         waits: withRecord("document-removal", (record) =>
@@ -4830,6 +4943,9 @@ test("document removal's contention drive lets go inside the bound and its remov
     expect(result.exit).toBe(1);
     expect(result.failures.join("\n")).toContain(problem);
   }
+);
+
+test("document removal's contention drive lets go inside the bound and its removal succeeds, or the run does not pass: no contention drive", () => {
   const missing = analyze(
     writeRun({
       waits: withRecord("document-removal", (record) => {
@@ -5192,7 +5308,8 @@ test("the window's time per block read is a valid pair's, beside production's ow
   });
 });
 
-test.each<[string, Case]>([
+/** Each way a pair of reads of the embedding commit's statement is no pair, as the analysis names it. */
+const PAIR_REJECTIONS: [string, Case][] = [
   [
     "stats_since changed",
     { measuredEndStatements: wholeWith({ ...COMMIT_END, stats_since: "2026-12-09 21:00:00+00" }) },
@@ -5222,21 +5339,39 @@ test.each<[string, Case]>([
     "is not in the read at the measured window's start",
     { measuredEndStatements: wholeWith({ ...COMMIT_END, queryid: "other" }) },
   ],
-])("a pair of reads rejects %s", (problem, given) => {
-  // The load span's end read follows the measured load's end read by default, so both of the
-  // head's pairs fail; the base's pair rule holds over its load span.
-  for (const [expectation, noPair] of [
-    ["head", "the measured window has no valid pair of reads of the embedding commit's statement"],
-    ["head", "the load span has no valid pair of reads of the embedding commit's statement"],
-    ["baseline", "the load span has no valid pair of reads of the embedding commit's statement"],
-  ] as const) {
-    const result = analyze(writeRun(given), expectation);
-    expect(result.exit).toBe(1);
-    expect(result.failures).toContainEqual(expect.stringContaining(noPair));
-    expect(result.failures).toContainEqual(expect.stringContaining(problem));
-    expect(result.pressure.time_per_block_read.measured_window.ms_per_block_read).toBeNull();
-    expect(result.pressure.time_per_block_read.load_span?.ms_per_block_read).toBeNull();
-  }
+];
+
+// The load span's end read follows the measured load's end read by default, so both of the head's
+// pairs fail; the base's pair rule holds over its load span.
+test.each(
+  PAIR_REJECTIONS.flatMap(([problem, given]) =>
+    (
+      [
+        [
+          "the head's measured window",
+          "head",
+          "the measured window has no valid pair of reads of the embedding commit's statement",
+        ],
+        [
+          "the head's load span",
+          "head",
+          "the load span has no valid pair of reads of the embedding commit's statement",
+        ],
+        [
+          "the base's load span",
+          "baseline",
+          "the load span has no valid pair of reads of the embedding commit's statement",
+        ],
+      ] as const
+    ).map(([run, expectation, noPair]) => [problem, run, given, expectation, noPair] as const)
+  )
+)("a pair of reads rejects %s: %s", (problem, _run, given, expectation, noPair) => {
+  const result = analyze(writeRun(given), expectation);
+  expect(result.exit).toBe(1);
+  expect(result.failures).toContainEqual(expect.stringContaining(noPair));
+  expect(result.failures).toContainEqual(expect.stringContaining(problem));
+  expect(result.pressure.time_per_block_read.measured_window.ms_per_block_read).toBeNull();
+  expect(result.pressure.time_per_block_read.load_span?.ms_per_block_read).toBeNull();
 });
 
 /** The first boot's start of the embedding commit's entry, before the window. */
@@ -5557,7 +5692,8 @@ const WINDOW_READS =
 const SPAN_READS =
   "the measured window's start (statements-measured-start.json) and the load span's end (statements-load-span-end.json)";
 
-test.each<[string, Partial<typeof STATEMENTS_STATE>, (reads: string) => string]>([
+/** Each end read's record of pg_stat_statements' own state that differs from the start read's. */
+const STATE_CHANGES: [string, Partial<typeof STATEMENTS_STATE>, (reads: string) => string][] = [
   [
     "a dealloc count that rose",
     { dealloc: 3 },
@@ -5576,15 +5712,39 @@ test.each<[string, Partial<typeof STATEMENTS_STATE>, (reads: string) => string]>
     (reads) =>
       `pg_stat_statements was reset between ${reads}: its stats_reset went from 2027-01-15T06:00:00.000Z (${T0 - 7200 * S} us) to 2027-01-15T08:00:30.000Z (${T0 + 30 * S} us)`,
   ],
-])("a pair of reads with %s between them is no pair", (_, end, problem) => {
-  // The entry and its counters pair as the default run's do; only the end read's record of
-  // pg_stat_statements' own state differs from the start read's. The load span's pair is the base's
-  // and the head's; the whole measured window's is the head's too.
-  for (const [expectation, file, span, reads] of [
-    ["head", "statements-measured-end.json", "measured_window", WINDOW_READS],
-    ["head", "statements-load-span-end.json", "load_span", SPAN_READS],
-    ["baseline", "statements-load-span-end.json", "load_span", SPAN_READS],
-  ] as const) {
+];
+
+// The entry and its counters pair as the default run's do; only the end read's record of
+// pg_stat_statements' own state differs from the start read's. The load span's pair is the base's
+// and the head's; the whole measured window's is the head's too.
+test.each(
+  STATE_CHANGES.flatMap(([what, end, problem]) =>
+    (
+      [
+        [
+          "the head's measured window",
+          "head",
+          "statements-measured-end.json",
+          "measured_window",
+          WINDOW_READS,
+        ],
+        ["the head's load span", "head", "statements-load-span-end.json", "load_span", SPAN_READS],
+        [
+          "the base's load span",
+          "baseline",
+          "statements-load-span-end.json",
+          "load_span",
+          SPAN_READS,
+        ],
+      ] as const
+    ).map(
+      ([run, expectation, file, span, reads]) =>
+        [what, run, end, problem, expectation, file, span, reads] as const
+    )
+  )
+)(
+  "a pair of reads with %s between them is no pair: %s",
+  (_, _run, end, problem, expectation, file, span, reads) => {
     const result = analyze(writeRun({ statementStates: { [file]: end } }), expectation);
     expect(result.exit).toBe(1);
     expect(result.failures).toContain(
@@ -5596,17 +5756,23 @@ test.each<[string, Partial<typeof STATEMENTS_STATE>, (reads: string) => string]>
       ms_per_block_read: null,
     });
   }
-  // A base's pair rule holds over its load span: its whole window's pair is reported, not failed.
-  const base = analyze(
-    writeRun({ statementStates: { "statements-measured-end.json": end } }),
-    "baseline"
-  );
-  expect(base.pressure.time_per_block_read.measured_window.valid).toBe(false);
-  expect(base.pressure.time_per_block_read.load_span?.valid).toBe(true);
-  expect(base.failures).not.toContainEqual(
-    expect.stringContaining("the measured window has no valid pair")
-  );
-});
+);
+
+test.each(STATE_CHANGES)(
+  "a pair of reads with %s between them is no pair: the base's whole window is reported, not failed",
+  (_, end) => {
+    // A base's pair rule holds over its load span: its whole window's pair is reported, not failed.
+    const base = analyze(
+      writeRun({ statementStates: { "statements-measured-end.json": end } }),
+      "baseline"
+    );
+    expect(base.pressure.time_per_block_read.measured_window.valid).toBe(false);
+    expect(base.pressure.time_per_block_read.load_span?.valid).toBe(true);
+    expect(base.failures).not.toContainEqual(
+      expect.stringContaining("the measured window has no valid pair")
+    );
+  }
+);
 
 test("a read with no record of pg_stat_statements' own state is no part of a pair, in the analysis and the early summary", () => {
   const problem =
@@ -5918,23 +6084,27 @@ test("a compared run may run on a node of another size with the same CPU model, 
   });
 });
 
-test("a head requires its base run to meet cache pressure and statement-pair rules", () => {
-  // A base run that is no run under production's cache pressure, or whose time per block read
-  // has no valid pair, is no base run of this head.
-  for (const [given, failure] of [
-    [
-      { share: 0.4 },
-      /^the compared base run \(.*\) read 0\.400 of embeddings_cosine's block accesses from outside the buffer cache, not at least 0\.521/,
-    ],
-    [
-      { share: null },
-      /^the compared base run \(.*\) read no share of embeddings_cosine's block accesses/,
-    ],
-    [
-      { validPair: false },
-      /^the compared base run \(.*\) has no valid pair of reads of the embedding commit/,
-    ],
-  ] as const) {
+// A base run that is no run under production's cache pressure, or whose time per block read has
+// no valid pair, is no base run of this head.
+test.each([
+  [
+    "a base share of 0.400",
+    { share: 0.4 },
+    /^the compared base run \(.*\) read 0\.400 of embeddings_cosine's block accesses from outside the buffer cache, not at least 0\.521/,
+  ],
+  [
+    "a base with no share",
+    { share: null },
+    /^the compared base run \(.*\) read no share of embeddings_cosine's block accesses/,
+  ],
+  [
+    "a base with no valid pair",
+    { validPair: false },
+    /^the compared base run \(.*\) has no valid pair of reads of the embedding commit/,
+  ],
+] as const)(
+  "a head requires its base run to meet cache pressure and statement-pair rules: %s",
+  (_, given, failure) => {
     const weakBase = join(work, `base-weak-${runs++}`);
     writeBaseRun(weakBase, inputs, RESOURCES, given);
     const weak = analyzeRaw(writeRun({}), "head", [
@@ -5946,7 +6116,7 @@ test("a head requires its base run to meet cache pressure and statement-pair rul
     expect(weak.exit).toBe(1);
     expect(weak.failures).toEqual([expect.stringMatching(failure)]);
   }
-});
+);
 
 test("a transaction open across the measured window's start is in the cold inventory and judged in the measured window", () => {
   const spanning: Tx = {
@@ -6051,9 +6221,7 @@ test.each(["slow", "locked", "fastIO", "missingWait"] as const)(
   }
 );
 
-test("the base needs 0.521 of embeddings_cosine's accesses read from outside the buffer cache; the head records its share", () => {
-  const floor =
-    "below the base's floor of 0.521, so it is no run under production's cache pressure";
+test("the base needs 0.521 of embeddings_cosine's accesses read from outside the buffer cache; the head records its share: the base", () => {
   const base = analyze(
     baselineRun(() => true),
     "baseline"
@@ -6064,11 +6232,19 @@ test("the base needs 0.521 of embeddings_cosine's accesses read from outside the
     read_share: 0.6,
     accesses: 1000,
   });
+});
+
+test("the base needs 0.521 of embeddings_cosine's accesses read from outside the buffer cache; the head records its share: a base at the floor", () => {
   const atFloor = analyze(
     baselineRun(() => true, { indexAccesses: { read: 521, hit: 479 } }),
     "baseline"
   );
   expect(atFloor.failures).toEqual([]);
+});
+
+test("the base needs 0.521 of embeddings_cosine's accesses read from outside the buffer cache; the head records its share: a base under the floor", () => {
+  const floor =
+    "below the base's floor of 0.521, so it is no run under production's cache pressure";
   const under = analyze(
     baselineRun(() => true, { indexAccesses: { read: 400, hit: 600 } }),
     "baseline"
@@ -6078,6 +6254,9 @@ test("the base needs 0.521 of embeddings_cosine's accesses read from outside the
   expect(under.failures).toEqual([
     `the load span read 0.400 of embeddings_cosine's 1000 block accesses from outside the buffer cache, ${floor}`,
   ]);
+});
+
+test("the base needs 0.521 of embeddings_cosine's accesses read from outside the buffer cache; the head records its share: the head under it", () => {
   // The head, whose own fix may remove index accesses, records its share and is not held to it.
   const head = analyze(writeRun({ indexAccesses: { read: 400, hit: 600 } }), "head");
   expect(head.failures).toEqual([]);
@@ -6085,12 +6264,18 @@ test("the base needs 0.521 of embeddings_cosine's accesses read from outside the
     read_share: 0.4,
     accesses: 1000,
   });
+});
+
+test("the base needs 0.521 of embeddings_cosine's accesses read from outside the buffer cache; the head records its share: no access of the index", () => {
   // A window with no access of the index, or with no read at its end, gives no share at all.
   const none = analyze(writeRun({ indexAccesses: { read: 0, hit: 0 } }), "head");
   expect(none.exit).toBe(1);
   expect(none.failures).toContainEqual(
     expect.stringContaining("no block of embeddings_cosine was accessed between the two reads")
   );
+});
+
+test("the base needs 0.521 of embeddings_cosine's accesses read from outside the buffer cache; the head records its share: no read at the window's end", () => {
   const dir = writeRun({});
   rmSync(join(dir, "cache-state-measured-end.json"));
   const unread = analyze(dir, "baseline");
@@ -6098,35 +6283,39 @@ test("the base needs 0.521 of embeddings_cosine's accesses read from outside the
   expect(unread.failures).toContainEqual(
     expect.stringContaining("cache-state-measured-end.json is missing")
   );
-  // Reset, identity, decreasing or missing counters never manufacture a valid share.
-  for (const [change, problem] of [
-    [{ database_stats_reset: "2026-12-09T20:00:00Z" }, "statistics were reset"],
-    [
-      {
-        index_statio: [
-          {
-            index: "embeddings_cosine",
-            indexrelid: "other",
-            idx_blks_read: 1600,
-            idx_blks_hit: 1400,
-          },
-        ],
-      },
-      "another index at the end",
-    ],
-    [
-      {
-        index_statio: [
-          { index: "embeddings_cosine", indexrelid: "16400", idx_blks_read: 1, idx_blks_hit: 1400 },
-        ],
-      },
-      "block counts fell",
-    ],
-    [
-      { index_statio: [{ index: "embeddings_cosine", indexrelid: "16400", idx_blks_hit: 1400 }] },
-      "invalid block counts or identity",
-    ],
-  ] as const) {
+});
+
+// Reset, identity, decreasing or missing counters never manufacture a valid share.
+test.each([
+  ["statistics were reset", { database_stats_reset: "2026-12-09T20:00:00Z" }],
+  [
+    "another index at the end",
+    {
+      index_statio: [
+        {
+          index: "embeddings_cosine",
+          indexrelid: "other",
+          idx_blks_read: 1600,
+          idx_blks_hit: 1400,
+        },
+      ],
+    },
+  ],
+  [
+    "block counts fell",
+    {
+      index_statio: [
+        { index: "embeddings_cosine", indexrelid: "16400", idx_blks_read: 1, idx_blks_hit: 1400 },
+      ],
+    },
+  ],
+  [
+    "invalid block counts or identity",
+    { index_statio: [{ index: "embeddings_cosine", indexrelid: "16400", idx_blks_hit: 1400 }] },
+  ],
+] as const)(
+  "the base needs 0.521 of embeddings_cosine's accesses read from outside the buffer cache; the head records its share: %s",
+  (problem, change) => {
     const run = writeRun({});
     const path = join(run, "cache-state-measured-end.json");
     const before = JSON.parse(readFileSync(path, "utf8"));
@@ -6136,9 +6325,7 @@ test("the base needs 0.521 of embeddings_cosine's accesses read from outside the
     expect(invalid.pressure.measured_window.read_share.valid).toBe(false);
     expect(invalid.failures).toContainEqual(expect.stringContaining(problem));
   }
-  // Each case is an analysis process of its own, a dozen in all, so the test outruns bun's 5 s
-  // default on a busy machine; nothing in it waits on a clock.
-}, 60_000);
+);
 
 /** A head's record of a meaning catalog generator that ran, as a drive writes it into run.json. */
 const RAN_GENERATION = {
@@ -6186,7 +6373,7 @@ function editRequests(times: number[]): Record<string, unknown>[] {
   }));
 }
 
-test("load span: the share and time per block read over the load span differ from the whole window's, and the analysis reports both", () => {
+test("load span: the share and time per block read over the load span differ from the whole window's, and the analysis reports both: the head reports both", () => {
   // From the measured window's start to the load span's end: 300 blocks of embeddings_cosine read
   // and 100 found, a share of 0.75, and the embedding commit's 15 blocks read in 15 ms, 1 ms a
   // block. Over the whole window: 600 read and 400 found, 0.6, and 30 blocks in 25 ms, 0.833 ms.
@@ -6233,6 +6420,9 @@ test("load span: the share and time per block read over the load span differ fro
       },
     ],
   });
+});
+
+test("load span: the share and time per block read over the load span differ from the whole window's, and the analysis reports both: a base under the floor over its load span", () => {
   // The base decides on its load span: the floor holds there, and not over its whole window.
   const spanUnder = analyze(
     noPhaseBaseRun({ loadSpanAccesses: { read: 400, hit: 600 } }),
@@ -6241,6 +6431,9 @@ test("load span: the share and time per block read over the load span differ fro
   expect(spanUnder.failures).toEqual([
     "the load span read 0.400 of embeddings_cosine's 1000 block accesses from outside the buffer cache, below the base's floor of 0.521, so it is no run under production's cache pressure",
   ]);
+});
+
+test("load span: the share and time per block read over the load span differ from the whole window's, and the analysis reports both: a base under the floor over its whole window", () => {
   const windowUnder = analyze(
     noPhaseBaseRun({
       indexAccesses: { read: 400, hit: 600 },
@@ -6250,15 +6443,22 @@ test("load span: the share and time per block read over the load span differ fro
   );
   expect(windowUnder.failures).toEqual([]);
   expect(windowUnder.pressure.measured_window.read_share.read_share).toBe(0.4);
-  // 30 blocks read in 10 ms over the whole window, 0.333 ms a block: faster than production's.
-  const windowFaster: Case = {
-    measuredEndStatements: wholeWith(commitRow(3, 6, 40, 15)),
-    loadSpanEndStatements: wholeWith(COMMIT_END),
-  };
+});
+
+/** 30 blocks read in 10 ms over the whole window, 0.333 ms a block: faster than production's. */
+const WINDOW_FASTER: Case = {
+  measuredEndStatements: wholeWith(commitRow(3, 6, 40, 15)),
+  loadSpanEndStatements: wholeWith(COMMIT_END),
+};
+
+test("load span: the share and time per block read over the load span differ from the whole window's, and the analysis reports both: a base faster over its whole window", () => {
   // A base's whole window is reported, its load span decides; at the head every rule holds over
   // the whole window as well, storage no faster than production's among them.
-  expect(analyze(noPhaseBaseRun(windowFaster), "baseline").failures).toEqual([]);
-  const fast = analyze(writeRun(windowFaster), "head");
+  expect(analyze(noPhaseBaseRun(WINDOW_FASTER), "baseline").failures).toEqual([]);
+});
+
+test("load span: the share and time per block read over the load span differ from the whole window's, and the analysis reports both: a head faster over its whole window", () => {
+  const fast = analyze(writeRun(WINDOW_FASTER), "head");
   expect(fast.exit).toBe(1);
   expect(fast.pressure.time_per_block_read.storage).toBe("slower");
   expect(fast.pressure.time_per_block_read.measured_window_storage).toBe("faster");
@@ -6267,6 +6467,9 @@ test("load span: the share and time per block read over the load span differ fro
       /^the drive's storage is faster per block read than production's \(0\.333.* ms against 0\.6869.* ms\), so its pass does not count: run it again on storage no faster than production's; it is faster over the whole measured window \(0\.333.* ms\)$/
     ),
   ]);
+});
+
+test("load span: the share and time per block read over the load span differ from the whole window's, and the analysis reports both: a head that may have warmed the cache", () => {
   // Where the head may warm the cache, the floor holds over both spans.
   const warmed = analyze(
     writeRun({
@@ -6279,15 +6482,18 @@ test("load span: the share and time per block read over the load span differ fro
   expect(warmed.failures).toEqual([
     "the head ran a meaning catalog generator against its database before the measured boot that the compared base is not shown to have run, which can warm the cache its window reads, so the load span and the whole measured window each need the base's floor of 0.521; it read 0.600 of embeddings_cosine's block accesses from outside the buffer cache over the load span and 0.400 over the whole measured window",
   ]);
-}, 60_000);
+});
 
-test("load span: a head run with no lock-wait phase is refused, and a base run with none is accepted as the base", () => {
+test("load span: a head run with no lock-wait phase is refused, and a base run with none is accepted as the base: the head", () => {
   const head = analyze(writeRun({ lockWaitPhase: "none" }), "head");
   expect(head.exit).toBe(1);
   expect(head.phases.measured.lock_wait_phase).toBe("none");
   expect(head.failures).toContainEqual(
     "the head ran no lock-wait phase (--lock-waits none): its measured window ended with the load span, and a head window that ends before its last lock-wait drive ends does not count"
   );
+});
+
+test("load span: a head run with no lock-wait phase is refused, and a base run with none is accepted as the base: the base", () => {
   const base = analyze(noPhaseBaseRun(), "baseline");
   expect(base.failures).toEqual([]);
   expectProtectedPathsPass(base);
@@ -6299,6 +6505,9 @@ test("load span: a head run with no lock-wait phase is refused, and a base run w
       /^the base ran no lock-wait phase \(--lock-waits none\): its measured window ended with the load span, and each moved wait's base control is its own drive of the base on a fresh database/
     )
   );
+});
+
+test("load span: a head run with no lock-wait phase is refused, and a base run with none is accepted as the base: a base whose inputs name the phase", () => {
   // The same base with the phase in its inputs is a drive that ran none: the phase's record is
   // missing and no wait was driven.
   const unrecorded = writeRun({ lockWaitPhase: "none" });
@@ -6310,7 +6519,7 @@ test("load span: a head run with no lock-wait phase is refused, and a base run w
   );
 });
 
-test("load span: the result shows the load's rate through the last drive, and a head whose load stopped before it ended fails", () => {
+test("load span: the result shows the load's rate through the last drive, and a head whose load stopped before it ended fails: the recipe's rate", () => {
   // The default load sends one edit a second, the recipe's rate, through the end of the last
   // drive: one in the 1 s load span and 29 in the drives' 28.7 s after it.
   const head = analyze(writeRun({}), "head");
@@ -6330,6 +6539,9 @@ test("load span: the result shows the load's rate through the last drive, and a 
     through_last_drive: { kinds: { edit: { planned: 30, sent: 30 } } },
     problems: [],
   });
+});
+
+test("load span: the result shows the load's rate through the last drive, and a head whose load stopped before it ended fails: a load that stopped", () => {
   // A load that stopped 10 s in, while its process ran on to the last drive's end.
   const stoppedAt = Array.from({ length: 10 }, (_, n) => LOAD_START + n * S);
   const stopped = analyze(writeRun({ requests: editRequests(stoppedAt) }), "head");
@@ -6341,6 +6553,9 @@ test("load span: the result shows the load's rate through the last drive, and a 
   expect(stopped.failures).toEqual([
     `the measured load began to send 10 edit requests from the load span's start (${isoOf(LOAD_START)}) through the end of the last lock-wait drive (${isoOf(LOCK_END)}), where the recipe's 1/s puts 30, and its last edit request at ${isoOf(LOAD_START + 9 * S + 2000)}: it stopped or fell below the recipe's rate before then`,
   ]);
+});
+
+test("load span: the result shows the load's rate through the last drive, and a head whose load stopped before it ended fails: a load that fell below the rate", () => {
   // A load that fell to one edit every 2 s once the load span ended.
   const slowAt = [LOAD_START, ...Array.from({ length: 15 }, (_, n) => LOAD_END + 2 * n * S)];
   const slow = analyze(writeRun({ requests: editRequests(slowAt) }), "head");
@@ -6348,17 +6563,24 @@ test("load span: the result shows the load's rate through the last drive, and a 
   expect(slow.failures).toEqual([
     expect.stringMatching(/^the measured load began to send 16 edit requests .* puts 30, /),
   ]);
+});
+
+test("load span: the result shows the load's rate through the last drive, and a head whose load stopped before it ended fails: no records of the requests", () => {
   // With no records of its requests, the head's rate is not shown.
   const unread = writeRun({});
   rmSync(join(unread, "load", "measured", "requests.ndjson.gz"));
   expect(analyze(unread, "head").failures).toEqual([
     "load/measured/requests.ndjson.gz is missing, so the load's rate from the load span's start through the last lock-wait drive is not shown",
   ]);
-}, 60_000);
+});
 
-test("load span: --match-run accepts a head and base whose whole windows differ in length but whose cold phase, load span, rate and concurrency match", () => {
-  // The base's window ends with its load span, 28.7 s before the head's, whose drives run on; the
-  // head names the lock-wait phase's binaries, which the base starts none of.
+/**
+ * matchRunCase is the --match-run cases' base, with no lock-wait phase, the head's inputs, and
+ * the flags that compare a head with that base. The base's window ends with its load span, 28.7 s
+ * before the head's, whose drives run on; the head names the lock-wait phase's binaries, which the
+ * base starts none of. A head is compared with its base's own analysis, so analyzed runs it first.
+ */
+function matchRunCase(analyzed = false) {
   const headInputs = {
     ...inputs,
     natsd_sha256: "a".repeat(64),
@@ -6366,8 +6588,18 @@ test("load span: --match-run accepts a head and base whose whole windows differ 
     oidc_issuer_sha256: "c".repeat(64),
   };
   const base = noPhaseBaseRun();
-  expect(analyze(base, "baseline").failures).toEqual([]);
+  if (analyzed) expect(analyze(base, "baseline").failures).toEqual([]);
   const flags = ["--production-io", PRODUCTION_IO, "--compared-run", base];
+  return { headInputs, base, flags };
+}
+
+test("load span: --match-run accepts a head and base whose whole windows differ in length but whose cold phase, load span, rate and concurrency match: the base", () => {
+  const { base } = matchRunCase();
+  expect(analyze(base, "baseline").failures).toEqual([]);
+});
+
+test("load span: --match-run accepts a head and base whose whole windows differ in length but whose cold phase, load span, rate and concurrency match: the head", () => {
+  const { headInputs, flags } = matchRunCase(true);
   const headDir = writeRun({ inputs: headInputs });
   const head = analyzeRaw(headDir, "head", flags);
   expect(head.failures).toEqual([]);
@@ -6375,6 +6607,11 @@ test("load span: --match-run accepts a head and base whose whole windows differ 
     same: { "inputs.json": true, "resources.json": true, "postgres-settings.json": true },
     inputs_differ: [],
   });
+});
+
+test("load span: --match-run accepts a head and base whose whole windows differ in length but whose cold phase, load span, rate and concurrency match: --match-run's own comparison", () => {
+  const { headInputs, base } = matchRunCase();
+  const headDir = writeRun({ inputs: headInputs });
   // --match-run's own comparison, as the drive runs it before its setup.
   const match = (ours: string) =>
     Bun.spawnSync([
@@ -6402,14 +6639,22 @@ test("load span: --match-run accepts a head and base whose whole windows differ 
     expect(refused.exitCode).toBe(1);
     expect(refused.stdout.toString()).toStartWith(`${key}: `);
   }
+});
+
+test("load span: --match-run accepts a head and base whose whole windows differ in length but whose cold phase, load span, rate and concurrency match: a head of another cold phase", () => {
+  const { headInputs, base, flags } = matchRunCase(true);
   const otherCold = analyzeRaw(writeRun({ inputs: { ...headInputs, cold_s: 11 } }), "head", flags);
   expect(otherCold.failures).toEqual([
     `inputs.json is not the compared base run's (${base}): cold_s differ`,
   ]);
-}, 60_000);
+});
 
-test("load span: reads off the load span's end, a phase that starts inside the load span, or a missing read leave no load span", () => {
-  for (const readUs of [LOAD_END + 11 * S, LOAD_END - 0.1 * S]) {
+test.each([
+  ["reads 11 s after the load span's end", LOAD_END + 11 * S],
+  ["reads before the load span's end", LOAD_END - 0.1 * S],
+])(
+  "load span: reads off the load span's end, a phase that starts inside the load span, or a missing read leave no load span: %s",
+  (_, readUs) => {
     const off = analyze(writeRun({ loadSpanReadUs: readUs }), "head");
     expect(off.exit).toBe(1);
     expect(off.failures).toEqual([
@@ -6419,18 +6664,25 @@ test("load span: reads off the load span's end, a phase that starts inside the l
         : []),
     ]);
   }
+);
+
+test("load span: reads off the load span's end, a phase that starts inside the load span, or a missing read leave no load span: a phase that starts inside it", () => {
   const inside = analyze(writeRun({ lockStartUs: LOAD_END - 0.5 * S }), "head");
   expect(inside.failures).toContainEqual(
     `the lock-wait phase started at ${isoOf(LOAD_END - 0.5 * S)}, before the load span ended at ${isoOf(LOAD_END)}, so the load span held drives that a base run without them does not`
   );
-  for (const file of ["statements-load-span-end.json", "cache-state-load-span-end.json"]) {
+});
+
+test.each(["statements-load-span-end.json", "cache-state-load-span-end.json"])(
+  "load span: reads off the load span's end, a phase that starts inside the load span, or a missing read leave no load span: a missing %s",
+  (file) => {
     const dir = writeRun({});
     rmSync(join(dir, file));
     const missing = analyze(dir, "baseline");
     expect(missing.exit).toBe(1);
     expect(missing.failures).toContainEqual(expect.stringContaining(`${file} is missing`));
   }
-}, 60_000);
+);
 
 test("load span: analysis uses the selected later try and keeps the refused early snapshot", () => {
   const dir = writeRun({});
@@ -6970,14 +7222,20 @@ test("the cluster's summed counts and WAL position around a generation are repor
   });
 });
 
-test("a fixture's embeddings_cosine under 2.58 times shared_buffers, or a run without track_io_timing, is no run", () => {
+test("a fixture's embeddings_cosine under 2.58 times shared_buffers, or a run without track_io_timing, is no run: an index of exactly 2.58 times", () => {
   const exact = analyze(writeRun({ indexBytes: (8192 * 1000 * 258) / 100 }), "head");
   expect(exact.failures).toEqual([]);
+});
+
+test("a fixture's embeddings_cosine under 2.58 times shared_buffers, or a run without track_io_timing, is no run: a smaller index", () => {
   const small = analyze(writeRun({ indexBytes: 8192 * 2500 }), "head");
   expect(small.exit).toBe(1);
   expect(small.failures).toEqual([
     "embeddings_cosine is 20480000 bytes, 2.500 times shared_buffers (8192000 bytes), below the 2.58 production's index puts on its buffer cache",
   ]);
+});
+
+test("a fixture's embeddings_cosine under 2.58 times shared_buffers, or a run without track_io_timing, is no run: track_io_timing off", () => {
   const untimed = analyze(
     baselineRun(() => true, { settings: { ...SETTINGS, track_io_timing: "off" } }),
     "baseline"
@@ -7527,7 +7785,7 @@ test("review finding 3 (v18 review): the failover pair ends at the judged window
   expect(restart.cold_case).toMatchObject({ storage: { valid: true, storage: "slower" } });
 });
 
-test("a control that does not reproduce the cold long transaction is reported, never passed", () => {
+test("a control that does not reproduce the cold long transaction is reported, never passed: a control with no long transaction", () => {
   const missed = analyzeCold(writeRun({ coldCase: { case: "restart" } }), "control");
   expect(missed.verdict).toBe("not reproduced");
   expect(missed.exit).toBe(1);
@@ -7535,6 +7793,9 @@ test("a control that does not reproduce the cold long transaction is reported, n
   expect(missed.failures).toContainEqual(
     expect.stringMatching(/^the control did not reproduce the cold long transaction/)
   );
+});
+
+test("a control that does not reproduce the cold long transaction is reported, never passed: the positive control", () => {
   // The positive control: the same case with the long commit reproduces.
   const shown = analyzeCold(
     writeRun({ coldCase: { case: "restart" }, transactions: [COLD_LONG_COMMIT] }),
@@ -7543,6 +7804,9 @@ test("a control that does not reproduce the cold long transaction is reported, n
   expect(shown.verdict).toBe("reproduced");
   expect(shown.exit).toBe(0);
   expect(shown.cold_case).toMatchObject({ reproduced: true });
+});
+
+test("a control that does not reproduce the cold long transaction is reported, never passed: a drive's run", () => {
   // A drive's run takes no control expectation.
   const drive = Bun.spawnSync([
     process.execPath,
@@ -7759,9 +8023,14 @@ function backendEndedLine(us: number, pid: number): string {
 /** PostgreSQL's receipt of a restart's stop, 757 ms before the recipe read stop_us. */
 const STOP_RECEIVED = COLD_STOP - 757_000;
 
-test("a cold case's outage starts at PostgreSQL's own receipt of the stop where its log records one before stop_us", () => {
-  // From the receipt on, the server refused the samplers: the activity sampler took no sample and
-  // each of the clock sampler's queries failed, until the new start.
+/**
+ * stopReceiptCase is the outage-receipt cases' analysis of a restart control by its server log,
+ * and the log's lines that start no outage. From the receipt on, the server refused the samplers:
+ * the activity sampler took no sample and each of the clock sampler's queries failed, until the new
+ * start. A receipt of an earlier stop, before the window, and the stop's other lines start no
+ * outage.
+ */
+function stopReceiptCase() {
   const shuttingDown = "FATAL: the database system is shutting down (SQLSTATE 57P03)";
   const clockErrors = Array.from({ length: 14 }, (_, n) => {
     const at = STOP_RECEIVED + (n + 1) * 50_000;
@@ -7777,12 +8046,16 @@ test("a cold case's outage starts at PostgreSQL's own receipt of the stop where 
       }),
       "control"
     );
-  // A receipt of an earlier stop, before the window, and the stop's other lines start no outage.
   const earlier = stopReceivedLine(WINDOW_START - 60 * S, "fast");
   const ended = [
     `${logTime(STOP_RECEIVED + 9_000)} [5532] @  xid=0 LOG:  aborting any active transactions`,
     backendEndedLine(STOP_RECEIVED + 9_000, 24403),
   ];
+  return { run, earlier, ended };
+}
+
+test("a cold case's outage starts at PostgreSQL's own receipt of the stop where its log records one before stop_us: a receipt before stop_us", () => {
+  const { run, earlier, ended } = stopReceiptCase();
   const received = run([earlier, stopReceivedLine(STOP_RECEIVED, "fast"), ...ended]);
   expect(received.failures).toEqual([]);
   expect(received.verdict).toBe("reproduced");
@@ -7797,6 +8070,10 @@ test("a cold case's outage starts at PostgreSQL's own receipt of the stop where 
   expect(received.notes).toContainEqual(
     `PostgreSQL's log records its receipt of the stop at ${isoOf(STOP_RECEIVED)}, 757 ms before stop_us (${isoOf(COLD_STOP)}): the outage starts at the receipt`
   );
+});
+
+test("a cold case's outage starts at PostgreSQL's own receipt of the stop where its log records one before stop_us: no receipt", () => {
+  const { run, earlier, ended } = stopReceiptCase();
   // Without the receipt, stop_us starts the outage: the clock sampler's failures, the activity
   // sampler's errors and both samplers' gaps from the receipt to stop_us count against the run.
   const unreceived = run([earlier, ...ended]);
@@ -7812,8 +8089,13 @@ test("a cold case's outage starts at PostgreSQL's own receipt of the stop where 
   expect(unreceived.cold_case).toMatchObject({
     outage: { stop_received: null, outage_start: isoOf(COLD_STOP) },
   });
+});
+
+test("a cold case's outage starts at PostgreSQL's own receipt of the stop where its log records one before stop_us: a receipt after stop_us", () => {
+  const { run, earlier, ended } = stopReceiptCase();
   // A receipt after stop_us leaves stop_us the start: the failures before it stand, and the
   // activity sampler's error between stop_us and the receipt is still the outage's.
+  const unreceived = run([earlier, ...ended]);
   const late = run([earlier, stopReceivedLine(COLD_STOP + 90_000, "fast")]);
   expect(late.failures).toEqual(unreceived.failures);
   expect(late.cold_case).toMatchObject({
@@ -8118,13 +8400,19 @@ test("v12: a gap in either sampler alone is a coverage failure", () => {
   }
 });
 
-test("v12: two sampler files must identify separate processes and span the whole run", () => {
+test("v12: two sampler files must identify separate processes and span the whole run: one sampler", () => {
   const one = analyze(writeRun({ clock: null }), "head");
   expect(one.failures).toContainEqual(expect.stringMatching(/^one sampler:/));
+});
+
+test("v12: two sampler files must identify separate processes and span the whole run: one process", () => {
   const same = analyze(writeRun({ clock: { gaps: [], pid: 9001 } }), "head");
   expect(same.failures).toContain(
     "the activity and clock samplers do not identify two separate processes"
   );
+});
+
+test("v12: two sampler files must identify separate processes and span the whole run: a short clock sampler", () => {
   const short = analyze(
     writeRun({
       clock: { gaps: [{ from: T0 - S, to: LOAD_START }] },
@@ -8711,33 +8999,53 @@ test("review finding 4: raw pressure evidence after the summary's 200-gap bound 
   expect(result.failures).toEqual([]);
 });
 
-test("review finding 6: clock failures wholly inside the deliberate outage remain explicit and allowed", () => {
+/** clockFailuresJudged is a restart cold case's failures with the clock sampler's errors given. */
+function clockFailuresJudged(errors: { t_us: number; paced: TestPaced; message: string }[]) {
+  return analyzeCold(
+    writeRun({ coldCase: { case: "restart" }, clock: { gaps: [], errors } }),
+    "head"
+  ).failures;
+}
+
+test("review finding 6: clock failures wholly inside the deliberate outage remain explicit and allowed: a refused connection", () => {
   const at = COLD_STOP + 0.2 * S;
-  const judged = (errors: { t_us: number; paced: TestPaced; message: string }[]) =>
-    analyzeCold(writeRun({ coldCase: { case: "restart" }, clock: { gaps: [], errors } }), "head")
-      .failures;
-  expect(judged([{ t_us: at, paced: [at, at, at, at], message: "connection refused" }])).toEqual(
-    []
-  );
+  expect(
+    clockFailuresJudged([{ t_us: at, paced: [at, at, at, at], message: "connection refused" }])
+  ).toEqual([]);
+});
+
+test("review finding 6: clock failures wholly inside the deliberate outage remain explicit and allowed: an early wake", () => {
+  const at = COLD_STOP + 0.2 * S;
   // The sampler's sleep can wake before its due time, as a successful sample's can: this failure
   // woke 84 µs early, was sent 1 µs after it woke and answered about 20 ms later, every time inside
   // the outage.
   const shuttingDown = "FATAL: the database system is shutting down (SQLSTATE 57P03)";
   const early: TestPaced = [at + 84, at, at + 1, at + 20_058];
-  expect(judged([{ t_us: at + 20_055, paced: early, message: shuttingDown }])).toEqual([]);
-  // Its own times still decide: one sent before it woke, answered before it was sent, or with a
-  // time that is no number is not excused, though every other time lies inside the outage.
-  const malformed: TestPaced[] = [
-    [at + 84, at + 2, at + 1, at + 20_058],
-    [at + 84, at, at + 20_058, at + 1],
-    [at + 84, Number.NaN, at + 1, at + 20_058],
-  ];
-  for (const paced of malformed) {
-    expect(judged([{ t_us: at + 20_055, paced, message: shuttingDown }]).join("\n")).toContain(
-      "clock sampler failed 1 times outside"
-    );
-  }
+  expect(clockFailuresJudged([{ t_us: at + 20_055, paced: early, message: shuttingDown }])).toEqual(
+    []
+  );
 });
+
+// Its own times still decide: one sent before it woke, answered before it was sent, or with a
+// time that is no number is not excused, though every other time lies inside the outage.
+test.each([
+  ["sent before it woke", (at: number): TestPaced => [at + 84, at + 2, at + 1, at + 20_058]],
+  ["answered before it was sent", (at: number): TestPaced => [at + 84, at, at + 20_058, at + 1]],
+  [
+    "a time that is no number",
+    (at: number): TestPaced => [at + 84, Number.NaN, at + 1, at + 20_058],
+  ],
+] as const)(
+  "review finding 6: clock failures wholly inside the deliberate outage remain explicit and allowed: a failure %s",
+  (_, timed) => {
+    const at = COLD_STOP + 0.2 * S;
+    const shuttingDown = "FATAL: the database system is shutting down (SQLSTATE 57P03)";
+    const paced = timed(at);
+    expect(
+      clockFailuresJudged([{ t_us: at + 20_055, paced, message: shuttingDown }]).join("\n")
+    ).toContain("clock sampler failed 1 times outside");
+  }
+);
 
 for (const side of ["before", "after", "straddling"] as const) {
   test(`review finding 6: a clock failure ${side} the outage is not suppressed by that outage`, () => {
@@ -10493,18 +10801,26 @@ function v25Run(tx: Tx, c: Partial<Case>, entries: object[], evidence = true) {
 const V24_FALLBACK_PATH =
   "dispatch/api.(*server).beginSearchRead search.go:1312 < dispatch/api.(*server).runKeywordSearch < dispatch/api.(*server).runMeaningSearchWithFallback.func1 < dispatch/api.(*server).searchHandler";
 
-test("v25: an R3 path that names the initiating search ties a meaning transaction and a fallback, and keyword-only or a bare opener stays in", () => {
-  const tx: Tx = { ...MARGIN_TX, query: MEANING.query, queryId: "42", to: MARGIN_TX.from + 7 * S };
-  for (const [path, excluded] of [
-    [MEANING_STACKS.head("relatedOtherProjects"), true],
-    [V24_FALLBACK_PATH, true],
-    [KEYWORD_STACKS.head, false],
-    [
+test.each([
+  ["a meaning search's path", (): string => MEANING_STACKS.head("relatedOtherProjects"), true],
+  ["the fallback's path", (): string => V24_FALLBACK_PATH, true],
+  ["a keyword search's path", (): string => KEYWORD_STACKS.head, false],
+  [
+    "a bare opener's path",
+    (): string =>
       "dispatch/api.(*server).beginSearchScan search.go:1312 < dispatch/api.(*server).beginSearchRead < dispatch/store.(*Pool).BeginTx",
-      false,
-    ],
-  ] as const) {
-    const dir = v25Run(tx, { r3: { Transactions: [{ ...meaningR3(tx), Path: path }] } }, [
+    false,
+  ],
+] as const)(
+  "v25: an R3 path that names the initiating search ties a meaning transaction and a fallback, and keyword-only or a bare opener stays in: %s",
+  (_, path, excluded) => {
+    const tx: Tx = {
+      ...MARGIN_TX,
+      query: MEANING.query,
+      queryId: "42",
+      to: MARGIN_TX.from + 7 * S,
+    };
+    const dir = v25Run(tx, { r3: { Transactions: [{ ...meaningR3(tx), Path: path() }] } }, [
       v25Entries(null, "other", true, "savepoint s"),
     ]);
     const result = analyzeCold(dir, "head");
@@ -10516,7 +10832,7 @@ test("v25: an R3 path that names the initiating search ties a meaning transactio
       expect.objectContaining({ excluded, ...(excluded ? { tie: "R3 opening path" } : {}) })
     );
   }
-});
+);
 
 test("v25: an evidence line's initiating path ties by pid, backend start and vxid; with the setting off it ties nothing, and only that transaction fails", () => {
   const tx: Tx = {
@@ -10566,23 +10882,32 @@ test("R6: with the evidence setting off, a cold case whose R3 path names the ini
   expect(result.failures).toEqual([]);
 });
 
-test("v25: a catalog query_id ties only where the tested commit proves no path outside the exclusion sends it", () => {
-  const tx: Tx = {
-    ...MARGIN_TX,
-    query: MEANING.query,
-    queryId: "42",
-    to: MARGIN_TX.from + 2.7 * S,
-  };
-  for (const [entries, excluded] of [
-    [[v25Entries("42", "meaning", false)], true],
-    [[v25Entries("42", "meaning", false), v25Entries("42", "bm25-read", true)], false],
-    [[v25Entries("42", "meaning", undefined)], false],
-    [[v25Entries("42", "other", false, "select done from embeddings_project_key_backfill")], false],
-  ] as const) {
-    const result = analyzeCold(v25Run(tx, {}, [...entries]), "head");
+test.each([
+  ["a meaning entry alone", () => [v25Entries("42", "meaning", false)], true],
+  [
+    "a meaning entry beside a keyword read's",
+    () => [v25Entries("42", "meaning", false), v25Entries("42", "bm25-read", true)],
+    false,
+  ],
+  ["a meaning entry with no proof", () => [v25Entries("42", "meaning", undefined)], false],
+  [
+    "another path's entry",
+    () => [v25Entries("42", "other", false, "select done from embeddings_project_key_backfill")],
+    false,
+  ],
+] as const)(
+  "v25: a catalog query_id ties only where the tested commit proves no path outside the exclusion sends it: %s",
+  (_, entries, excluded) => {
+    const tx: Tx = {
+      ...MARGIN_TX,
+      query: MEANING.query,
+      queryId: "42",
+      to: MARGIN_TX.from + 2.7 * S,
+    };
+    const result = analyzeCold(v25Run(tx, {}, [...entries()]), "head");
     expect(result.meaning_search.phases.measured.meaning_search.count).toBe(excluded ? 1 : 0);
   }
-});
+);
 
 test("v25: an untied transaction overlapping an excluded meaning transaction still fails the failover margin", () => {
   const tx: Tx = {
@@ -11319,13 +11644,19 @@ test("v20 lock pause: a query answered before the common interval ends is no sig
   expect(result.verdict).toBe("fail");
 });
 
-test("lock split: the lock reader must identify its own complete process", () => {
-  for (const locks of [null, { pid: 9001 }, { pid: 9002 }, { truncated: true }]) {
+test.each([
+  ["no lock reader record", null],
+  ["a lock reader of pid 9001", { pid: 9001 }],
+  ["a lock reader of pid 9002", { pid: 9002 }],
+  ["a truncated lock reader record", { truncated: true }],
+] as const)(
+  "lock split: the lock reader must identify its own complete process: %s",
+  (_, locks) => {
     const result = analyze(writeRun({ locks }), "head");
     expect(result.failures.join("\n")).toMatch(/lock sampler.*(record|process|counts)/);
     expect(result.verdict).toBe("fail");
   }
-});
+);
 
 test("R3 distinguishes the search coverage route from the recount group", () => {
   const route: Tx = {
@@ -11423,13 +11754,17 @@ test("A7: a re-parent and a display-tree retention open past 5 s in the measured
   ]);
 });
 
-test("A7: a long transaction no sample saw is the census's where R3's stack names no R1 or moved-wait function, and fails the head where it names one", () => {
-  const unseen = (pid: number, Path: string): R3Record => ({
+/** unseenR3 is R3's record of a 9 s transaction of pid that no sample saw, with its stack. */
+function unseenR3(pid: number, Path: string): R3Record {
+  return {
     ...r3Of({ pid, vxid: `13/${pid}`, from: LOAD_END, to: LOAD_END, query: "" }, 9000),
     Path,
-  });
+  };
+}
+
+test("A7: a long transaction no sample saw is the census's where R3's stack names no R1 or moved-wait function, and fails the head where it names one: a stack that names neither", () => {
   const census = analyze(
-    writeRun({ transactions: headTries(), r3: { Transactions: [unseen(901, RETAIN_STACK)] } }),
+    writeRun({ transactions: headTries(), r3: { Transactions: [unseenR3(901, RETAIN_STACK)] } }),
     "head"
   );
   expect(census.failures).toEqual([]);
@@ -11440,13 +11775,21 @@ test("A7: a long transaction no sample saw is the census's where R3's stack name
       indeterminate_because: "no sample saw it",
     })
   );
-  for (const [pid, stack] of [
-    [902, "dispatch/embedqueue.commitEmbeddings commit.go:212 < dispatch/embedqueue.scanPending"],
-    [903, REPARENT_STACK],
-    [904, ""],
-  ] as const) {
+});
+
+test.each([
+  [
+    "an R1 function's stack",
+    902,
+    "dispatch/embedqueue.commitEmbeddings commit.go:212 < dispatch/embedqueue.scanPending",
+  ],
+  ["a moved-wait function's stack", 903, REPARENT_STACK],
+  ["an empty stack", 904, ""],
+] as const)(
+  "A7: a long transaction no sample saw is the census's where R3's stack names no R1 or moved-wait function, and fails the head where it names one: %s",
+  (_, pid, stack) => {
     const result = analyze(
-      writeRun({ transactions: headTries(), r3: { Transactions: [unseen(pid, stack)] } }),
+      writeRun({ transactions: headTries(), r3: { Transactions: [unseenR3(pid, stack)] } }),
       "head"
     );
     expect(result.exit).toBe(1);
@@ -11457,7 +11800,7 @@ test("A7: a long transaction no sample saw is the census's where R3's stack name
     );
     expect(result.census.transactions.filter((tx) => tx.pid === pid)).toEqual([]);
   }
-});
+);
 
 test("lock wait lanes serialize shared resources and cover each object-local site once", () => {
   const ids = [
@@ -15078,4 +15421,425 @@ test("B5: a request carries the extra headers it is given beside its credential,
   } finally {
     server.stop(true);
   }
+});
+
+test("R9-1: a site's request goes to the auxiliary server serving when it is sent, the one booted after its setup stopped the first", async () => {
+  const dir = join(work, `restart-send-${runs++}`);
+  mkdirSync(join(dir, "logs"), { recursive: true });
+  // Each boot is a stand-in server that logs each request it answers under its boot's name.
+  const standin = join(dir, "standin.ts");
+  writeFileSync(
+    standin,
+    [
+      'import { appendFileSync } from "node:fs";',
+      "const [name, requests] = process.argv.slice(2);",
+      "const server = Bun.serve({",
+      '  hostname: "127.0.0.1",',
+      "  port: 0,",
+      "  fetch(request) {",
+      '    const key = request.headers.get("idempotency-key") ?? "-";',
+      '    const line = [name, request.method, new URL(request.url).pathname, key].join(" ");',
+      '    appendFileSync(requests, line + "\\n");',
+      "    return Response.json({ id: name }, { status: 201 });",
+      "  },",
+      "});",
+      'console.log(["listening", server.url.origin, process.pid].join(" "));',
+      'process.on("SIGTERM", () => {',
+      "  server.stop(true);",
+      "  process.exit(0);",
+      "});",
+      "",
+    ].join("\n")
+  );
+  const script = join(dir, "boot.sh");
+  writeFileSync(
+    script,
+    [
+      `echo 'time=2026-12-14T05:00:00Z level=INFO msg="dispatch: transaction evidence threshold" threshold_ms=2500' >"${dir}/logs/$1.log"`,
+      `echo 'time=2026-12-14T05:00:01Z level=INFO msg="dispatch: listening" addr=127.0.0.1:9' >>"${dir}/logs/$1.log"`,
+      `exec "${process.execPath}" "${standin}" "$1" "${dir}/requests.log"`,
+      "",
+    ].join("\n")
+  );
+  const phase = {
+    bootScript: script,
+    gate: { url: "http://127.0.0.1:1" },
+    model: { url: "http://127.0.0.1:1" },
+    plan: { boot_reach_limit_s: 30 },
+    aux: null,
+    natsUrl: "nats://127.0.0.1:1",
+    auxStarts: 0,
+    url: "http://127.0.0.1:1",
+    bearer: { bearer: "token" },
+    person: { cookie: "" },
+  } as unknown as Parameters<typeof siteEndpoint>[0];
+  const planned = SITES.find((candidate) => candidate.id === "mention-queued-claim");
+  if (planned === undefined) throw new Error("no mention-queued-claim site");
+  const body = { body: "a keyed comment" };
+  const c = {
+    session: "s",
+    login: "l",
+    project: "P",
+    otherProject: "Q",
+    o: { key: "LW-1", queuedKey: "k-1", queuedBody: JSON.stringify(body) },
+  };
+  await withBootWork(dir, async () => {
+    // driveSite makes its caller before the site's setup runs.
+    const callRequest = siteCaller(phase, planned, c);
+    try {
+      const first = await callRequest({
+        method: "POST",
+        path: "/api/v1/issues/LW-1/comments",
+        as: "agent",
+        body,
+        headers: { "Idempotency-Key": "k-1" },
+      });
+      expect(first.status).toBe(201);
+      // owed-keyed-mention stops the auxiliary server, its drain gives the claim back, and
+      // another boots for the keyed repeat.
+      await restartAuxServer(phase, async () => {});
+      const repeat = await callRequest(planned.request(c));
+      expect(repeat.status).toBe(201);
+      expect(JSON.parse(repeat.text)).toEqual({ id: "boot-aux-nats-1" });
+      expect(readFileSync(join(dir, "requests.log"), "utf8").trim().split("\n")).toEqual([
+        "boot-aux-nats-0 POST /api/v1/issues/LW-1/comments k-1",
+        "boot-aux-nats-1 POST /api/v1/issues/LW-1/comments k-1",
+      ]);
+    } finally {
+      await phase.aux?.booted.stop();
+    }
+  });
+}, 60_000);
+
+test("R9-2: a parked-lane site's reach is only its intended writer's own statement, or its owner's hold on the site's issue, and the site keeps the intake server's publisher off", () => {
+  const named = (id: string) => {
+    const found = SITES.find((candidate) => candidate.id === id);
+    if (found === undefined) throw new Error(`no ${id} site`);
+    return found;
+  };
+  const refresh = named("mention-claim-refresh");
+  const release = named("mention-claim-release");
+  const queued = named("mention-queued-claim");
+  // The base's statements as pg_stat_activity shows them, and the head's hold before its
+  // transaction (31c9b42d and 444f01fe, api/comment_mention_claims.go, store/hold.go).
+  const refreshed =
+    "\n\t\tupdate comment_deliveries d set claimed_at = now()\n\t\tfrom unnest($1::uuid[], $2::text[], $3::int[], $4::timestamptz[])\n\t\t\tas queued(comment_id, target, attempt, claimed_at)";
+  const released =
+    "\n\t\tupdate comment_deliveries d set claimed_at = null\n\t\tfrom unnest($1::uuid[], $2::text[], $3::int[], $4::timestamptz[])\n\t\t\tas held(comment_id, target, attempt, claimed_at)";
+  const claimed =
+    "\n\t\tupdate comment_deliveries set claimed_at = now()\n\t\twhere comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' and (claimed_at is null or claimed_at < now() - interval '1 minute')\n\t\treturning claimed_at";
+  const hold = "select pg_advisory_lock($1, hashtext($2::text)) as owner_lock_hold";
+  // A take-over retry's renewal and an ordinary send's take, which the holder can block too.
+  const renewed =
+    "\n\t\tupdate comment_deliveries set claimed_at = now()\n\t\twhere comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' and claimed_at = $4\n\t\treturning claimed_at";
+  const taken =
+    "\n\t\tupdate comment_deliveries set claimed_at = now()\n\t\twhere comment_id = $1 and target = $2 and attempt = $3\n\t\treturning claimed_at";
+  const reach = (site: typeof refresh, query: string, ownerKeyWait = false) =>
+    writerReach(site, { query, ownerKeyWait });
+  expect(reach(refresh, refreshed)).toBe(true);
+  expect(reach(release, released)).toBe(true);
+  expect(reach(queued, claimed)).toBe(true);
+  for (const site of [refresh, release, queued]) {
+    expect(reach(site, hold, true)).toBe(true);
+    // The hold for another owner is not this site's writer's.
+    expect(reach(site, hold, false)).toBe(false);
+    for (const other of [renewed, taken, "commit"]) expect(reach(site, other)).toBe(false);
+  }
+  expect(reach(refresh, released)).toBe(false);
+  expect(reach(release, refreshed)).toBe(false);
+  expect(reach(refresh, claimed)).toBe(false);
+  // A site that names no writer takes any blocked backend.
+  expect(reach(named("delivery-resolution"), "commit")).toBe(true);
+  // Every watermark site pairs with its own delivery to the site's listener session.
+  const c = {
+    session: "s",
+    login: "l",
+    project: "P",
+    otherProject: "Q",
+    o: { comment: "c-a", queuedComment: "c-q", listenerSession: "ls" },
+  };
+  expect(WATERMARK_SITES.map((id) => named(id).delivery?.(c))).toEqual([
+    { comment_id: "c-a", target: "session:ls" },
+    { comment_id: "c-a", target: "session:ls" },
+    { comment_id: "c-q", target: "session:ls" },
+    { comment_id: "c-q", target: "session:ls" },
+    { comment_id: "c-q", target: "session:ls" },
+  ]);
+  // No publisher may run beside a parked lane, so no intake site shares its wave.
+  const schedule = lockWaitSchedule(["mention-claim-refresh", "mention-queued-claim"]);
+  for (const lane of schedule.waves.flatMap((wave) => wave.sites))
+    expect(lane.resources).toContain("intake/durables");
+});
+
+test("R9-3: a watermark row wait pairs only with its own backend's write of the site's delivery; a missing, ambiguous or earlier other write leaves the drive without a verdict", () => {
+  const planned = site("mention-claim-refresh");
+  const tx = (pid: number, vxid: string, from: number): Tx => ({
+    pid,
+    vxid,
+    from,
+    to: from + 9 * S,
+    query: "update comment_deliveries d set claimed_at = now() from unnest($1::uuid[])",
+  });
+  const w1 = tx(901, "9/1", LOAD_END + 1.5 * S);
+  const w2 = tx(902, "9/2", LOAD_END + 1.6 * S);
+  const record = (waiters: Tx[], pairing: "separate" | "shared") =>
+    structuredClone(wait(planned, waiters, "blocked waiter", pairing)) as unknown as WaitRecord;
+  const verdict = (one: WaitRecord) => {
+    const judged = contentionVerdict(one);
+    return {
+      verdict: judged.verdict,
+      pairs: judged.pairs.map((pair) => `${pair.pid} ${pair.request_vxid} ${pair.write_vxid}`),
+      problems: judged.problems,
+    };
+  };
+  // The base's form, one writer: its wait and its writes in one transaction.
+  expect(verdict(record([w1], "shared"))).toEqual({
+    verdict: "shared",
+    pairs: ["901 9/1 9/1"],
+    problems: [],
+  });
+  // Two writers whose protected writes came in the other order: each pairs with its own
+  // backend's, and the second writer's write of the delivery first shows another writer reached it.
+  const reordered = record([w1, w2], "shared");
+  const swap = <T extends { at_us: number }>(rows: T[]) => {
+    const [first, second] = rows;
+    if (first === undefined || second === undefined) throw new Error("two rows");
+    [first.at_us, second.at_us] = [second.at_us, first.at_us];
+    rows.reverse();
+  };
+  swap(reordered.row_lock?.rows ?? []);
+  swap(reordered.delivery_rows?.rows ?? []);
+  expect(verdict(reordered)).toEqual({
+    verdict: null,
+    pairs: ["901 9/1 9/1", "902 9/2 9/2"],
+    problems: [
+      "pid 902 wrote the delivery before the call of the transactionid request of pid 901 (9/1) did, so another writer reached it",
+    ],
+  });
+  // A writer whose protected writes are missing pairs with no other's.
+  const missing = record([w1, w2], "shared");
+  for (const kept of [missing.row_lock, missing.delivery_rows])
+    if (kept) kept.rows = kept.rows.filter((row) => row.pid !== 901);
+  expect(verdict(missing)).toEqual({
+    verdict: null,
+    pairs: ["902 9/2 9/2"],
+    problems: [
+      "the transactionid request of pid 901 (9/1) has no write of the watermark row and of its delivery in one transaction of its own backend",
+    ],
+  });
+  // A write of the watermark row in a transaction that wrote no delivery of the site's (another
+  // comment's write raises the same row) is no call's.
+  const noDelivery = record([w1], "shared");
+  if (noDelivery.delivery_rows) noDelivery.delivery_rows.rows = [];
+  expect(verdict(noDelivery)).toEqual({
+    verdict: null,
+    pairs: [],
+    problems: [
+      "the transactionid request of pid 901 (9/1) has no write of the watermark row and of its delivery in one transaction of its own backend",
+    ],
+  });
+  // The head's form: a wait for the owner before the transaction, its backend's own write after.
+  expect(verdict(record([w1], "separate"))).toEqual({
+    verdict: "separate",
+    pairs: ["901 9/1 9/11"],
+    problems: [],
+  });
+  // Where the waiting backend wrote none, one other backend's write of the delivery is its
+  // call's, begun again on another connection; two make it ambiguous; a write under the owner's
+  // key that is not of the delivery is no call's.
+  const other = (pid: number, at: number) => ({
+    at_us: at,
+    pid,
+    backend_start_us: BACKEND_START,
+    vxid: `${pid}/1`,
+    relation: "comment_deliveries",
+    operation: "UPDATE",
+    row: { comment_id: "c-1", target: "session:s" },
+  });
+  const moved = record([w1], "separate");
+  if (moved.delivery_rows) moved.delivery_rows.rows = [other(903, w1.to + 0.1 * S)];
+  expect(verdict(moved)).toEqual({ verdict: "separate", pairs: ["901 9/1 903/1"], problems: [] });
+  const ambiguous = record([w1], "separate");
+  if (ambiguous.delivery_rows)
+    ambiguous.delivery_rows.rows = [other(903, w1.to + 0.1 * S), other(904, w1.to + 0.2 * S)];
+  expect(verdict(ambiguous)).toMatchObject({
+    verdict: null,
+    problems: [
+      "the advisory request of pid 901 (9/1) wrote none of its delivery and 2 other backends did, so its call's write is ambiguous",
+    ],
+  });
+  const unrelated = record([w1], "separate");
+  if (unrelated.delivery_rows) unrelated.delivery_rows.rows = [];
+  if (unrelated.contention)
+    unrelated.contention.writes = [
+      {
+        at_us: w1.to + 0.1 * S,
+        pid: 905,
+        backend_start_us: BACKEND_START,
+        vxid: "905/1",
+        relation: "comment_deliveries",
+        operation: "UPDATE",
+        advisory: [[1, 2, 1]],
+      },
+    ];
+  expect(verdict(unrelated)).toMatchObject({
+    verdict: null,
+    problems: ["the advisory request of pid 901 (9/1) has no write of its delivery"],
+  });
+  // The intended writer the drive saw reach the site must be among the paired calls.
+  const elsewhere = record([w1], "separate");
+  if (elsewhere.reached)
+    elsewhere.reached.by = { pid: 950, backend_start_us: BACKEND_START, vxid: "95/1", query: "x" };
+  expect(verdict(elsewhere)).toMatchObject({
+    verdict: null,
+    problems: ["the intended writer that reached the site, pid 950, has no protected write paired"],
+  });
+});
+
+test("R10-1: a parked mention's site records its outbox publisher hold kept through every renewal and its release, and fails where one found it lost or lapsed", async () => {
+  // The duty_holds row as the recipe's statements find it: each renewal's and the release's
+  // reading of whether the row was still the recipe's and live, or no row at all.
+  const drive = async (renewal: { live: boolean }[], release: { live: boolean }[]) => {
+    const stage = (async (strings: TemplateStringsArray) => {
+      const text = strings.join("$");
+      if (text.includes("insert into duty_holds")) return [{ holder: "h" }];
+      if (text.includes("with before as")) return renewal;
+      if (text.includes("delete from duty_holds")) return release;
+      throw new Error(`unexpected statement: ${text}`);
+    }) as unknown as Parameters<typeof holdOutboxPublisher>[0];
+    const record: Parameters<typeof holdOutboxPublisher>[2] & { failures: string[] } = {
+      failures: [],
+    };
+    const cleanups: (() => void | Promise<void>)[] = [];
+    await holdOutboxPublisher(stage, { reach_limit_s: 1, poll_ms: 10 }, record, cleanups);
+    await Bun.sleep(1150);
+    await runSiteCleanups(record, cleanups);
+    return record;
+  };
+  const live = [{ live: true }];
+  const lapsed = [{ live: false }];
+  const [kept, renewalLapsed, renewalLost, releaseLost] = await Promise.all([
+    drive(live, live),
+    drive(lapsed, live),
+    drive([], live),
+    drive(live, []),
+  ]);
+  expect(kept.failures).toEqual([]);
+  expect(kept.publisher_hold).toMatchObject({ kept: true });
+  expect(kept.publisher_hold?.renewals).toBeGreaterThanOrEqual(1);
+  expect(kept.publisher_hold?.released_us).toBeGreaterThan(kept.publisher_hold?.taken_us ?? 0);
+  const lost =
+    "site cleanup failed: the recipe's outbox publisher hold was lost or lapsed before its site ended, so an event may have been published";
+  for (const failed of [renewalLapsed, renewalLost, releaseLost]) {
+    expect(failed.failures).toEqual([lost]);
+    expect(failed.publisher_hold?.kept).toBe(false);
+  }
+});
+
+test("R10-2: each parked-lane site runs on the auxiliary server with NATS, so its copy rule waits, and only the keyed repeat's names the delivery sweep as its competitor", () => {
+  const parked = SITES.filter((candidate) =>
+    ["mention-claim-refresh", "mention-claim-release", "mention-queued-claim"].includes(
+      candidate.id
+    )
+  );
+  expect(parked.map((candidate) => [candidate.id, candidate.on, candidate.nats])).toEqual([
+    ["mention-claim-refresh", "aux", true],
+    ["mention-claim-release", "aux", true],
+    ["mention-queued-claim", "aux", true],
+  ]);
+  expect(
+    SITES.filter((candidate) => candidate.competitor !== undefined).map((candidate) => candidate.id)
+  ).toEqual(["mention-queued-claim"]);
+});
+
+test("R10-3: the keyed repeat's wait has a verdict only where its writer reached the site while its request was in flight and before the delivery sweep could take its attempt, and never from another backend's write alone", () => {
+  const planned = site("mention-queued-claim");
+  const w1: Tx = {
+    pid: 901,
+    vxid: "9/1",
+    from: LOAD_END + 1.5 * S,
+    to: LOAD_END + 10.5 * S,
+    query: "select pg_advisory_lock($1, hashtext($2::text)) as owner_lock_hold",
+  };
+  const record = () =>
+    structuredClone(wait(planned, [w1], "blocked waiter", "separate")) as unknown as WaitRecord;
+  const verdict = (one: WaitRecord) => {
+    const judged = contentionVerdict(one);
+    return {
+      verdict: judged.verdict,
+      pairs: judged.pairs.map((pair) => `${pair.pid} ${pair.request_vxid} ${pair.write_vxid}`),
+      problems: judged.problems,
+    };
+  };
+  // Its writer reached the site in flight, a minute before the sweep could take the attempt.
+  expect(verdict(record())).toEqual({ verdict: "separate", pairs: ["901 9/1 9/11"], problems: [] });
+  const sweep = "the delivery sweep (api.resumeOwedDeliveries, in the maintenance pass)";
+  // Its delivery's write, at w1.to + 0.04 s, past the margin before an attempt created 56 s
+  // before it may be taken.
+  const lateWrite = record();
+  const written = w1.to + 0.04 * S;
+  if (lateWrite.owed_attempt) lateWrite.owed_attempt.created_us = written - 56 * S;
+  expect(verdict(lateWrite)).toEqual({
+    verdict: null,
+    pairs: ["901 9/1 9/11"],
+    problems: [
+      `pid 901 wrote its delivery at ${isoOf(written)}, less than ${SWEEP_ELIGIBILITY_MARGIN_S} s before ${sweep} may take its attempt from ${isoOf(written + 4 * S)} (created ${isoOf(written - 56 * S)}, plus a 60 s claim lapse from the code's default)`,
+    ],
+  });
+  // The run's own lapse decides: 120 s leaves that write well before the sweep's turn.
+  const setting = record();
+  if (setting.owed_attempt)
+    setting.owed_attempt = { created_us: written - 56 * S, lapse_s: 120, lapse_from: "setting" };
+  expect(verdict(setting).verdict).toBe("separate");
+  // The poll first saw its writer past the margin, though its writes stand earlier.
+  const lateReach = record();
+  const seen = lateReach.waiters[0];
+  if (seen && lateReach.owed_attempt) {
+    seen.first_us = lateReach.owed_attempt.created_us + 56 * S;
+  }
+  expect(verdict(lateReach).problems).toEqual([
+    expect.stringMatching(
+      /^its intended writer reached the site at .*, less than 5 s before the delivery sweep .* may take its attempt from /
+    ),
+  ]);
+  // A writer seen before the keyed request was sent is not that request's.
+  const early = record();
+  if (early.reached && early.answer) early.reached.t_us = early.answer.sent_us - 1;
+  expect(verdict(early)).toMatchObject({
+    verdict: null,
+    problems: [
+      `its intended writer was not seen reaching the site while its request was in flight, so the waiting call cannot be told from ${sweep}`,
+    ],
+  });
+  const unread = record();
+  unread.owed_attempt = null;
+  expect(verdict(unread)).toMatchObject({
+    verdict: null,
+    problems: [
+      `its drive recorded no attempt of its delivery, so when ${sweep} could take it is unknown`,
+    ],
+  });
+  // One other backend's write of the delivery, which a non-competitor site pairs as its call's
+  // retry (R9-3), is no evidence here: the sweep can write it too.
+  const other = record();
+  if (other.delivery_rows)
+    other.delivery_rows.rows = [
+      {
+        at_us: w1.to + 0.1 * S,
+        pid: 903,
+        backend_start_us: BACKEND_START,
+        vxid: "903/1",
+        relation: "comment_deliveries",
+        operation: "UPDATE",
+        row: { comment_id: "c-1", target: "session:s" },
+      },
+    ];
+  expect(verdict(other)).toEqual({
+    verdict: null,
+    pairs: [],
+    problems: [
+      `the advisory request of pid 901 (9/1) wrote none of its delivery, and ${sweep} can write it too, so another backend's write is not known to be its call's`,
+      "the intended writer that reached the site, pid 901, has no protected write paired",
+    ],
+  });
 });
