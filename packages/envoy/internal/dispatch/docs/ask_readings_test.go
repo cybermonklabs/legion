@@ -788,6 +788,67 @@ func TestPlacementAdviceOnADocumentOnlyTheRendererRefuses(t *testing.T) {
 	}
 }
 
+// A trial of an anchor runs the identical batch, and a later operation of it can be refused for
+// its own placement. A trial makes no advice of its own (runBatch), so the refusal names anchors of
+// the refused operation alone: each it names takes the identical batch, and each it does not is
+// refused for the cause it states.
+func TestPlacementAdviceNamesOnlyAnchorsOfTheRefusedOperation(t *testing.T) {
+	t.Parallel()
+	service, document := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, document, "::::decision{#d1}\nWe ship.\n\n:::reading{#r1}\nThe agent reads it as Friday.\n:::\n::::\n\n"+
+		"::::decision{#d2}\nWe move.\n\n:::reading{#r2}\nThe agent reads it as Monday.\n:::\n::::")
+	settleCurrentGeneration(t, service, document)
+	prior := liveTree(t, service, document)
+	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	ops := []model.EditOp{{Op: "insert", After: "block:r1", Markdown: "More context."},
+		{Op: "insert", After: "block:r2", Markdown: "Other context."}}
+	_, err := joinedApplyOps(service, document, ops, actor, nil)
+	var placement *ErrInsertDoesNotFit
+	if !errors.As(err, &placement) || !strings.Contains(err.Error(), "operation 0:") {
+		t.Fatalf("the batch = %T %v, want operation 0's placement refusal", err, err)
+	}
+	if !liveTree(t, service, document).Equal(prior) {
+		t.Fatal("a refused batch changed the document")
+	}
+	named := map[string]bool{}
+	for _, anchor := range namedAnchor.FindAllStringSubmatch(err.Error(), -1) {
+		if !(anchor[1] == "before" && anchor[2] == "r1" || anchor[1] == "after" && anchor[2] == "d1") {
+			t.Fatalf("the refusal names %s, which is no anchor of operation 0: %v", anchor[0], err)
+		}
+		named[anchor[1]] = true
+	}
+	// The anchors the refusal does not name first, so each is retried on the document as it was.
+	for _, offered := range []bool{false, true} {
+		for _, anchor := range []struct{ field, id string }{{field: "before", id: "r1"}, {field: "after", id: "d1"}} {
+			if named[anchor.field] != offered {
+				continue
+			}
+			retry := slices.Clone(ops)
+			retry[0].After = ""
+			if anchor.field == "before" {
+				retry[0].Before = "block:" + anchor.id
+			} else {
+				retry[0].After = "block:" + anchor.id
+			}
+			_, err := joinedApplyOps(service, document, retry, actor, nil)
+			if offered {
+				if err != nil {
+					t.Fatalf("the identical batch at the named anchor %s %s was refused: %v", anchor.field, anchor.id, err)
+				}
+				continue
+			}
+			var later *ErrInsertDoesNotFit
+			if !errors.As(err, &later) || later.Anchor != "block:r2" || !strings.Contains(err.Error(), "operation 1:") {
+				t.Fatalf("the identical batch at %s %s = %T %v, want operation 1's placement refusal, the cause the refusal states", anchor.field, anchor.id, err, err)
+			}
+			if !liveTree(t, service, document).Equal(prior) {
+				t.Fatalf("the refused batch at %s %s changed the document", anchor.field, anchor.id)
+			}
+		}
+	}
+}
+
 func unchangedAskDocument(t *testing.T, service *Service, artifactID, askBlock string) func(*testing.T) {
 	t.Helper()
 	before := liveTree(t, service, artifactID)
