@@ -579,22 +579,22 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 	}{
 		{
 			name: "planner completion", current: phase.Planning, role: claim.RolePlanner,
-			fact: func(*testing.T, *pgxpool.Pool) intake.Fact {
-				return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RolePlanner, Claim: "claim", HandoffRecord: "plan", HandoffVersion: 1}
+			fact: func(t *testing.T, _ *pgxpool.Pool) intake.Fact {
+				return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RolePlanner, Claim: wakeTokenOf(t, "LEGION-208", claim.RolePlanner), HandoffRecord: "plan", HandoffVersion: 1}
 			},
 			wantPhase: phase.Implementing, wantStatus: "in_progress", wantOutbox: []string{"supervise", "notice"},
 		},
 		{
 			name: "tester pass", current: phase.Testing, role: claim.RoleTester,
-			fact: func(*testing.T, *pgxpool.Pool) intake.Fact {
-				return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "claim", Verdict: "pass", HandoffRecord: "test", HandoffVersion: 1}
+			fact: func(t *testing.T, _ *pgxpool.Pool) intake.Fact {
+				return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester), Verdict: "pass", HandoffRecord: "test", HandoffVersion: 1}
 			},
 			wantPhase: phase.Reviewing, wantStatus: "needs_review", wantOutbox: []string{"dispatch_status", "supervise", "notice"},
 		},
 		{
 			name: "tester fail", current: phase.Testing, role: claim.RoleTester,
-			fact: func(*testing.T, *pgxpool.Pool) intake.Fact {
-				return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "claim", Verdict: "fail", HandoffRecord: "test", HandoffVersion: 1}
+			fact: func(t *testing.T, _ *pgxpool.Pool) intake.Fact {
+				return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester), Verdict: "fail", HandoffRecord: "test", HandoffVersion: 1}
 			},
 			wantPhase: phase.Implementing, wantStatus: "in_progress", wantOutbox: []string{"dispatch_status", "supervise", "notice"},
 		},
@@ -615,8 +615,8 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 		},
 		{
 			name: "retro completion", current: phase.Retro, role: claim.RoleImplementer,
-			fact: func(*testing.T, *pgxpool.Pool) intake.Fact {
-				return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "claim", Commit: "retro"}
+			fact: func(t *testing.T, _ *pgxpool.Pool) intake.Fact {
+				return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer), Commit: "retro"}
 			},
 			wantPhase: phase.Merging, wantStatus: "retro", wantOutbox: []string{"supervise", "notice"},
 		},

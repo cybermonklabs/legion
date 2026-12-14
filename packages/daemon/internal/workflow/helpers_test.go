@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -202,14 +203,14 @@ func (c routedCompletion) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact
 // holds none). A test's completion names the generation of the run its claim serves (Generation)
 // and leaves Serving unset, where the route sets both to it. It leaves OwnClaim unset, which the
 // route reads off the claim (api's ownClaim). Of a plan of one task it names no task, where the
-// route names the task it stands on whatever the plan's count of tasks (api's handoffPosition). A
-// completion naming the handoff record the route wrote carries the report it wrote the record
-// from, which a test that names a record leaves empty.
+// route names the task it stands on whatever the plan's count of tasks (api's handoffPosition).
+// A completion naming a handoff record of a phase whose record its role writes carries the
+// report the route wrote that record from, which a test that names a record leaves empty.
 func routed(fact intake.HandoffComplete, issue *record.Issue, stored *record.StoredPlan) intake.HandoffComplete {
 	if fact.Serving == 0 {
 		fact.Serving = fact.Generation
 	}
-	if fact.Report == "" && fact.HandoffRecord != "" {
+	if fact.Report == "" && fact.HandoffRecord != "" && writesRecord(fact.Role, issue) {
 		fact.Report = `{"head":` + strconv.Quote(fact.Commit) + `}`
 	}
 	if issue != nil {
@@ -222,6 +223,18 @@ func routed(fact intake.HandoffComplete, issue *record.Issue, stored *record.Sto
 		fact.Task = stored.Tasks[0].Task
 	}
 	return fact
+}
+
+// writesRecord says role's completion is of a phase whose handoff record it writes
+// (phase.Handoff): a role of the deployment or of the plan writes none, nor does the implementer
+// of a retro, the implementer's completion while issue stands in retro or merging.
+func writesRecord(role claim.Role, issue *record.Issue) bool {
+	for _, p := range []phase.Phase{phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing} {
+		if _, writer, _ := phase.Handoff(p); writer == role {
+			return role != claim.RoleImplementer || issue == nil || (issue.Phase != phase.Retro && issue.Phase != phase.Merging)
+		}
+	}
+	return false
 }
 
 // engineClock is engine's clock as the runner reads it.
