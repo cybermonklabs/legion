@@ -40,6 +40,13 @@ func indexVersionWithTargets(t *testing.T, tx pgx.Tx, artifact string, number, s
 // IndexBlocks would, without writing it.
 func planVersion(t *testing.T, tx pgx.Tx, artifact string, number int, at time.Time, markdown string, blocks []model.ArtifactBlock) BlockIndexing {
 	t.Helper()
+	return planVersionAfter(t, tx, artifact, number, at, markdown, blocks, nil)
+}
+
+// planVersionAfter is planVersion with earlier as the read an earlier indexing made of the version
+// before number (VersionBlocks.Earlier).
+func planVersionAfter(t *testing.T, tx pgx.Tx, artifact string, number int, at time.Time, markdown string, blocks []model.ArtifactBlock, earlier *pmdoc.VersionRead) BlockIndexing {
+	t.Helper()
 	ctx := context.Background()
 	index, err := ReadBlockIndex(ctx, tx, artifact)
 	if err != nil {
@@ -50,7 +57,7 @@ func planVersion(t *testing.T, tx pgx.Tx, artifact string, number int, at time.T
 		t.Fatal(err)
 	}
 	indexing, err := PlanBlocks(ctx, tx, index, BlockIndexMarkingRule, at, VersionBlocks{
-		ArtifactID: artifact, Record: record, Number: number, At: at, Markdown: markdown, Blocks: blocks,
+		ArtifactID: artifact, Record: record, Number: number, At: at, Markdown: markdown, Blocks: blocks, Earlier: earlier,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -58,7 +65,10 @@ func planVersion(t *testing.T, tx pgx.Tx, artifact string, number int, at time.T
 	return indexing
 }
 
-// A missing reading and ambiguous candidates must not be counted as comparisons made.
+// A missing reading and ambiguous candidates must not be counted as comparisons made. A read of
+// the version before, handed over by an earlier indexing (VersionBlocks.Earlier), changes no
+// answer: the plan answers the same with that version's read, and with a read of other bytes,
+// which it does not use, as with none.
 func TestTheReadingsAPlanCannotMakeAreCounted(t *testing.T) {
 	t.Parallel()
 	type cut = struct{ nodeType, text string }
@@ -114,8 +124,25 @@ func TestTheReadingsAPlanCannotMakeAreCounted(t *testing.T) {
 				number, at = 3, at.Add(time.Hour)
 			}
 			insertRenderedVersion(t, tx, artifact, number, markdown, pmdoc.RendererVersion, at)
-			if counts := planVersion(t, tx, artifact, number, at, markdown, blocks).readings; counts != row.want {
-				t.Errorf("version %d of %q, written %q, counts the readings %+v, want %+v", number, row.before, markdown, counts, row.want)
+			previous := row.before
+			if row.skip {
+				previous = markdown
+			}
+			own, err := pmdoc.ReadVersion(previous)
+			if err != nil {
+				t.Fatal(err)
+			}
+			other, err := pmdoc.ReadVersion(previous + "\nA paragraph no version holds.\n")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, earlier := range []struct {
+				name string
+				read *pmdoc.VersionRead
+			}{{"no earlier read", nil}, {"the earlier version's read", own}, {"a read of other bytes", other}} {
+				if counts := planVersionAfter(t, tx, artifact, number, at, markdown, blocks, earlier.read).readings; counts != row.want {
+					t.Errorf("version %d of %q, written %q, with %s, counts the readings %+v, want %+v", number, row.before, markdown, earlier.name, counts, row.want)
+				}
 			}
 		})
 	}

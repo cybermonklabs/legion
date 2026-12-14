@@ -452,12 +452,14 @@ func (s *Service) planBlockIndex(ctx context.Context, tx pgx.Tx, version refs.Ve
 	if err != nil {
 		return nil, nil, graphstore.Uncaused{}, false, err
 	}
+	version.Earlier = s.versionReads.get(version.ArtifactID, version.Number-1)
 	indexing, err := refs.PlanBlocks(ctx, tx, index, s.markingRule, now, version)
 	if err != nil {
 		return nil, nil, graphstore.Uncaused{}, false, err
 	}
 	if indexing.Won() {
 		s.readings.add(indexing.Readings())
+		s.versionReads.put(version.ArtifactID, version.Number, indexing.VersionRead())
 	}
 	if err := indexing.KeepRespelled(ctx, tx); err != nil {
 		return nil, nil, graphstore.Uncaused{}, false, err
