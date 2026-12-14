@@ -51,7 +51,8 @@ var runtimeControls = map[string]runtimeControl{
 	"different-tree":              {"tree", "different", "server", []runtimeMutation{{runtimeBot + "tree_check.go", "if exact.Tree != \"\" && tree == exact.Tree {", "if exact.Tree != \"\" && tree != \"\" {"}}},
 	"earlier-success":             {"tree", "earlier", "server", []runtimeMutation{{runtimeBot + "tree_check.go", "p.Conclusion, p.Title = \"failure\", \"an earlier part of a tested group: the last merge group lands it\"", "p.Conclusion, p.Title = \"success\", \"an earlier part of a tested group: the last merge group lands it\""}}},
 	"earlier-ci":                  {"tree", "earlier", "server", []runtimeMutation{{runtimeBot + "tree_check.go", "c.Verdict, c.Staging = TreeEarlierPart, prefix.ID", "c.Verdict, c.Staging = TreeRunsCI, prefix.ID"}}},
-	"skip-queue":                  {"land", "", "server", []runtimeMutation{{runtimeBot + "landing.go", `if len(queue) > len(s.Members) {`, `if len(queue) >= 0 { return nil }; if len(queue) > len(s.Members) {`}}},
+	"skip-queue":                  {"land", "land", "server", []runtimeMutation{{runtimeBot + "landing.go", `if len(queue) > len(s.Members) {`, `if len(queue) >= 0 { return nil }; if len(queue) > len(s.Members) {`}}},
+	"gate-admits-closed":          {"land", "gate-block", "server", []runtimeMutation{{runtimeBot + "staging_readiness.go", "return open != nil && *open", "return open != nil && *open || true"}}},
 	"repeat-dispatch":             {"tree", "restart", "server", []runtimeMutation{{runtimeBot + "tree_check.go", "if found {\n\t\t\t\tto.CIRun, to.State = run.ID, TreeCIRunning", "if found {\n\t\t\t\t_ = b.Writes.StartCI(ctx, c.Repo, c.HeadRef, c.BaseSHA, c.ID.String())\n\t\t\t\tto.CIRun, to.State = run.ID, TreeCIRunning"}}},
 	"suffix-is-head":              {"tree", "same", "server", []runtimeMutation{{runtimeBot + "tree_check.go", "staged[j] = Member{Number: m.Number, Head: m.Head}", "staged[j] = Member{Number: m.Number, Head: c.HeadRef[len(c.HeadRef)-40:]}"}}},
 	"missing-comment":             {"tell", "", "server", []runtimeMutation{{runtimeBot + "staging.go", "if b.Teller != nil {", "if false && b.Teller != nil {"}}},
@@ -209,6 +210,15 @@ func runtimeDispatchCI(t *testing.T) {
 }
 
 func runtimeLand(t *testing.T) {
+	if runtimeSelect(t, "land", "land") {
+		runtimeLandTestedHeads(t)
+	}
+	if runtimeSelect(t, "land", "gate-block") {
+		t.Run("gate-block", runtimeLandOpenGatesOnly)
+	}
+}
+
+func runtimeLandTestedHeads(t *testing.T) {
 	h := startMergeBotRuntime(t, "land", runtimeScenario{Name: "land"}, false)
 	staging := h.awaitStaging("the staging to pass", func(s mergebot.Staging) bool { return s.Verdict == mergebot.StagingPassed })
 	queued := h.awaitLanded(staging)
@@ -235,6 +245,34 @@ func runtimeLand(t *testing.T) {
 	last := groups[len(groups)-1]
 	check := h.awaitCheck(last.Group, func(c runtimeCheck) bool { return c.Status == "completed" })
 	h.assert("landed-group-passes-at-tested-tree", "c-tree", nil, check.Conclusion == "success", check)
+}
+
+// runtimeLandOpenGatesOnly runs the real process under the default
+// DISPATCH_MERGE_BOT_GATE_ABSENT=block: only a head whose issue published an open gate is
+// grouped, staged and entered.
+func runtimeLandOpenGatesOnly(t *testing.T) {
+	h := startMergeBotRuntime(t, "land", runtimeScenario{Name: "gate-block", Members: 2, Gates: map[int]bool{1: true, 2: false}}, true)
+	var group mergebot.Group
+	testwait.Until(t, "both heads to be judged", func() (withOutput[string], bool) {
+		g, found, err := mergebotstore.New(h.database.Pool).LastGroup(t.Context(), runtimeRepo)
+		group = g
+		return readWith(fmt.Sprintf("%+v %v", g, err), h.process.Output), err == nil && found && len(g.Members)+len(g.LeftOut) == 2
+	})
+	held := len(group.LeftOut) == 1 && group.LeftOut[0].Number == 2 && group.LeftOut[0].Reason == mergebot.LeftOutDesignGateNotOpen
+	h.assert("closed-gate-left-out", "c-staging-runtime", []string{"gate-admits-closed"}, held && len(group.Members) == 1 && group.Members[0].Number == 1, group)
+	var staging mergebot.Staging
+	testwait.Until(t, "a staging to pass", func() (withOutput[string], bool) {
+		rows := h.stagings()
+		for _, row := range rows {
+			if row.Verdict == mergebot.StagingPassed {
+				staging = row
+				return readWith(fmt.Sprintf("%+v", rows), h.process.Output), true
+			}
+		}
+		return readWith(fmt.Sprintf("%+v", rows), h.process.Output), false
+	})
+	queued := h.awaitLanded(staging)
+	h.assert("open-gate-lands-alone", "c-staging-runtime", nil, len(queued) == 1 && queued[0].Number == 1 && queued[0].Head == h.pulls[0].Head, queued)
 }
 
 // awaitLanded waits until every member of a passed land staging is in the

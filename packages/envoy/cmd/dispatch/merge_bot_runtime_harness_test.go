@@ -114,6 +114,9 @@ type runtimeScenario struct {
 	Repo                      string
 	BeforeChecks              func(*mergeBotRuntime)
 	BeforePublish             func(*mergeBotRuntime)
+	// Gates is the open verdict published for each member's issue, by pull-request number. A
+	// scenario that publishes gates runs under DISPATCH_MERGE_BOT_GATE_ABSENT=block, the default.
+	Gates map[int]bool
 }
 type mergeBotRuntime struct {
 	t                                                                      *testing.T
@@ -285,6 +288,11 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 		('ACME-3','ACME',3,'Third member','{"kind":"user","id":"alice"}','C')`); err != nil {
 		t.Fatal(err)
 	}
+	for number, open := range scenario.Gates {
+		if _, err := h.database.Pool.Exec(t.Context(), `insert into design_gate_publications(issue,published_at,open,open_present) values($1,now(),$2,true)`, fmt.Sprintf("ACME-%d", number), open); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if mode == "off" || mode == "print" {
 		h.seedInactiveIntents()
 	}
@@ -432,8 +440,11 @@ func (h *mergeBotRuntime) seedInactiveIntents() {
 }
 func (h *mergeBotRuntime) startServer() {
 	env := map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.merge-bot-runtime", "DISPATCH_APP_ID": "1", "DISPATCH_APP_PEM_B64": h.pem, "DISPATCH_GITHUB_API_BASE": h.githubURL, "DISPATCH_MERGE_WINDOW_REPOS": h.repo(), "DISPATCH_MERGE_BOT_MODES": h.repo() + "=" + h.mode, "DISPATCH_MERGE_BOT_GROUP_SIZES": h.repo() + "=4", "DISPATCH_MERGE_WINDOW_WORKER_URL": h.workerURL, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s", "DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1h"}
-	// This fixture has no Legion daemon to publish design gates.
+	// A scenario without published gates has no Legion daemon to publish them.
 	env["DISPATCH_MERGE_BOT_GATE_ABSENT"] = "allow"
+	if h.scenario.Gates != nil {
+		env["DISPATCH_MERGE_BOT_GATE_ABSENT"] = "block"
+	}
 	env["GOMAXPROCS"] = "4"
 	if strings.HasPrefix(h.scenario.Name, "dispatch-") {
 		env["DISPATCH_MERGE_BOT_CI"] = "dispatch"
