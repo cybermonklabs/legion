@@ -42,12 +42,8 @@ var errNoStreamPoint = errors.New("no intake consumers to read the notification 
 // streamAt is the notification stream's position just before a read of GitHub that can record a
 // pull request (intake.Consumers.StreamPoint): the point at which that read records it, so the facts
 // intake kept for it apply in stream order. A position that cannot be read fails the read, which its
-// caller makes again on its own schedule, rather than recording at no known point. streamPoint, where
-// a test set it, answers in place of the consumers.
+// caller makes again on its own schedule, rather than recording at no known point.
 func (w *workflowRuntime) streamAt(ctx context.Context) (intake.StreamPoint, error) {
-	if w.streamPoint != nil {
-		return w.streamPoint(ctx)
-	}
 	if w.consumers != nil {
 		return w.consumers.StreamPoint(ctx)
 	}

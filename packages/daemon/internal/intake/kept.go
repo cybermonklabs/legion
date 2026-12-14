@@ -32,6 +32,7 @@ package intake
 // stream's MaxAge (Consumers.DeleteExpiredKeptFacts).
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -63,15 +64,19 @@ type StreamPoint struct {
 // Known says whether p names a position.
 func (p StreamPoint) Known() bool { return p.Seq > 0 }
 
-// Before says whether p is strictly before q. The creation times are compared at the microseconds
-// PostgreSQL keeps, since one side is often read back from the store (a kept fact's, a row's
-// recording point) and the other is JetStream's, in nanoseconds.
-func (p StreamPoint) Before(q StreamPoint) bool {
-	pc, qc := p.Created.Truncate(time.Microsecond), q.Created.Truncate(time.Microsecond)
-	if !pc.Equal(qc) {
-		return pc.Before(qc)
-	}
-	return p.Seq < q.Seq
+// Before says whether p is strictly before q (compare).
+func (p StreamPoint) Before(q StreamPoint) bool { return p.compare(q) < 0 }
+
+// compare orders p and q by the creation time first and then the sequence. The creation times are
+// compared at the microseconds PostgreSQL keeps, since one side is often read back from the store
+// (a kept fact's, a row's recording point) and the other is JetStream's, in nanoseconds.
+func (p StreamPoint) compare(q StreamPoint) int {
+	return cmp.Or(p.Created.Truncate(time.Microsecond).Compare(q.Created.Truncate(time.Microsecond)), cmp.Compare(p.Seq, q.Seq))
+}
+
+// keptPoint is the stream position of a kept row's message.
+func keptPoint(row record.KeptPullRequestFact) StreamPoint {
+	return StreamPoint{Created: row.StreamCreated, Seq: row.StreamSeq}
 }
 
 // streamMessageKey is the context key of the message a durable consumer delivered (streamMessage).
@@ -258,29 +263,17 @@ func decodeKept(kind string, raw []byte) (Fact, error) {
 	var err error
 	switch kind {
 	case keptSynchronize:
-		var f PullRequestSynchronized
-		err = json.Unmarshal(raw, &f)
-		fact = f
+		fact, err = decodeKeptAs[PullRequestSynchronized](raw)
 	case keptClosed:
-		var f PullRequestClosed
-		err = json.Unmarshal(raw, &f)
-		fact = f
+		fact, err = decodeKeptAs[PullRequestClosed](raw)
 	case keptMerged:
-		var f PullRequestMerged
-		err = json.Unmarshal(raw, &f)
-		fact = f
+		fact, err = decodeKeptAs[PullRequestMerged](raw)
 	case keptDequeued:
-		var f PullRequestDequeued
-		err = json.Unmarshal(raw, &f)
-		fact = f
+		fact, err = decodeKeptAs[PullRequestDequeued](raw)
 	case keptReview:
-		var f PullRequestReview
-		err = json.Unmarshal(raw, &f)
-		fact = f
+		fact, err = decodeKeptAs[PullRequestReview](raw)
 	case keptChecks:
-		var f PullRequestChecks
-		err = json.Unmarshal(raw, &f)
-		fact = f
+		fact, err = decodeKeptAs[PullRequestChecks](raw)
 	default:
 		return nil, fmt.Errorf("a kept fact of kind %q, which no release keeps", kind)
 	}
@@ -290,9 +283,17 @@ func decodeKept(kind string, raw []byte) (Fact, error) {
 	return fact, nil
 }
 
-// pullRequestNamesOf is repo and the other name of the configured rename pair that names it, the
-// names one pull request's facts can carry.
-func pullRequestNamesOf(renames ghrepo.Renames, repo string) []string {
+// decodeKeptAs is raw decoded as a fact of type F.
+func decodeKeptAs[F Fact](raw []byte) (Fact, error) {
+	var f F
+	err := json.Unmarshal(raw, &f)
+	return f, err
+}
+
+// PullRequestNamesOf is repo and the other name of the configured rename pair that names it, the
+// names one pull request's facts can carry: the keep reads them under its consumer's renames, and a
+// recording under its engine's (workflow.Engine.PullRequestNames).
+func PullRequestNamesOf(renames ghrepo.Renames, repo string) []string {
 	names := []string{repo}
 	if partner, paired := renames.Partner(repo); paired {
 		names = append(names, partner.String())
@@ -582,7 +583,7 @@ func keepOrJudge(ctx context.Context, tx pgx.Tx, source, eventID string, fact Fa
 	if !ok {
 		return false, false, nil
 	}
-	names := pullRequestNamesOf(message.renames, repo)
+	names := PullRequestNamesOf(message.renames, repo)
 	created, seq, found, err := record.PullRequestRecordingPoint(ctx, tx, names, number)
 	if err != nil {
 		return false, false, err
@@ -710,19 +711,10 @@ func replayRecorded(ctx context.Context, tx pgx.Tx, rec *recording, handlers []H
 		if len(kept) == 0 {
 			continue
 		}
-		slices.SortStableFunc(kept, func(a, b record.KeptPullRequestFact) int {
-			pa, pb := StreamPoint{Created: a.StreamCreated, Seq: a.StreamSeq}, StreamPoint{Created: b.StreamCreated, Seq: b.StreamSeq}
-			switch {
-			case pa.Before(pb):
-				return -1
-			case pb.Before(pa):
-				return 1
-			}
-			return 0
-		})
+		slices.SortStableFunc(kept, func(a, b record.KeptPullRequestFact) int { return keptPoint(a).compare(keptPoint(b)) })
 		var applied, older int
 		for _, row := range kept {
-			point := StreamPoint{Created: row.StreamCreated, Seq: row.StreamSeq}
+			point := keptPoint(row)
 			if slices.Contains(stateKinds, row.Kind) && pr.point.Known() && !pr.point.Before(point) {
 				older++
 				continue

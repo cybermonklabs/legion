@@ -1737,7 +1737,7 @@ func consumerOf(metadata *jetstream.MsgMetadata) string {
 // pull request the daemon does not record costs no GitHub read: it is kept with none (kept.go), and
 // the path that records its pull request reads the pull request's reviews from GitHub. A pull
 // request recorded after this read and before the review's transaction is found there, and the
-// review is applied again on its next delivery, which reads it (errRecordedSinceRead).
+// review is applied again on its next delivery, which reads it (errWaitForRecording).
 func recordedPullRequest(ctx context.Context, spec ConsumerSpec, pool store.TxPool, fact Fact) (bool, error) {
 	review, ok := fact.(PullRequestReview)
 	if !ok {

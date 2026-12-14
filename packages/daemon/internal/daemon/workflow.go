@@ -412,9 +412,6 @@ type workflowRuntime struct {
 	// and then their tasks (compareTaskReads), which is what makes a second completion of the same
 	// task, while the first is still queued, one read rather than two.
 	handedOff *wakeSet[taskRead]
-	// streamPoint, where a test sets it, answers streamAt in place of the intake consumers; nil in
-	// production.
-	streamPoint func(ctx context.Context) (intake.StreamPoint, error)
 	// mergeStates is each pull request a fact owes a read of GitHub's merge state (queueMergeStateOf,
 	// the engine's Config.ReadMergeState: a review with unresolved GitHub state or a head move on an
 	// active issue), each the start read

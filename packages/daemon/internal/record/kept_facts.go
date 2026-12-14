@@ -13,10 +13,10 @@ import (
 // that the daemon did not record when the fact applied, kept for the path that records it (intake's
 // kept.go). Kind names the fact's type, Fact is the fact as JSON, and StreamCreated and StreamSeq
 // are its message's stream position. KeptAt is the consumer's clock when it was kept, which its
-// bound is counted from (intake.KeptFactBound). Message is the message that delivered the fact as a
-// give-up record holds it, of which the keep writes the consumer, the subject, the stored time,
-// the header block and the payload, so a kept review GitHub reports gone is given up whole and
-// replayable (GiveUpGoneKeptReview); no read answers it.
+// bound is counted from (intake's Consumers.keptFactsBound). Message is the message that delivered
+// the fact as a give-up record holds it, of which the keep writes the consumer, the subject, the
+// stored time, the header block and the payload, so a kept review GitHub reports gone is given up
+// whole and replayable (GiveUpGoneKeptReview); no read answers it.
 type KeptPullRequestFact struct {
 	ID            int64
 	Project       string
@@ -85,9 +85,9 @@ func SetPullRequestRecordedAt(ctx context.Context, tx pgx.Tx, names []string, nu
 }
 
 // TakeKeptPullRequestFacts deletes and answers the kept facts of pull request number under any of
-// names that the project of the issue the record holds it for kept, in stream order. The delete
-// claims the rows, so a deletion of expired facts that runs beside it (DeleteExpiredKeptFacts)
-// waits on their row locks and then deletes nothing.
+// names that the project of the issue the record holds it for kept. The delete claims the rows, so
+// a deletion of expired facts that runs beside it (DeleteExpiredKeptFacts) waits on their row locks
+// and then deletes nothing.
 func TakeKeptPullRequestFacts(ctx context.Context, tx pgx.Tx, names []string, number int) ([]KeptPullRequestFact, error) {
 	rows, err := tx.Query(ctx, `delete from kept_pull_request_facts k
 		where k.number = $2 and lower(k.repo) = any(select lower(n) from unnest($1::text[]) n)
@@ -97,13 +97,7 @@ func TakeKeptPullRequestFacts(ctx context.Context, tx pgx.Tx, names []string, nu
 	if err != nil {
 		return nil, fmt.Errorf("take the kept facts of #%d of %v: %w", number, names, err)
 	}
-	kept, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (KeptPullRequestFact, error) {
-		var f KeptPullRequestFact
-		var seq int64
-		err := row.Scan(&f.ID, &f.Project, &f.Repo, &f.Number, &f.Kind, &f.Source, &f.EventID, &f.StreamCreated, &seq, &f.Fact, &f.KeptAt)
-		f.StreamSeq = uint64(seq)
-		return f, err
-	})
+	kept, err := pgx.CollectRows(rows, scanKeptPullRequestFact)
 	if err != nil {
 		return nil, fmt.Errorf("take the kept facts of #%d of %v: %w", number, names, err)
 	}
@@ -141,15 +135,19 @@ func KeptReviews(ctx context.Context, tx pgx.Tx, project string, names []string,
 	if err != nil {
 		return nil, fmt.Errorf("read the kept reviews of #%d of %v: %w", number, names, err)
 	}
-	kept, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (KeptPullRequestFact, error) {
-		var f KeptPullRequestFact
-		var seq int64
-		err := row.Scan(&f.ID, &f.Project, &f.Repo, &f.Number, &f.Kind, &f.Source, &f.EventID, &f.StreamCreated, &seq, &f.Fact, &f.KeptAt)
-		f.StreamSeq = uint64(seq)
-		return f, err
-	})
+	kept, err := pgx.CollectRows(rows, scanKeptPullRequestFact)
 	if err != nil {
 		return nil, fmt.Errorf("read the kept reviews of #%d of %v: %w", number, names, err)
 	}
 	return kept, nil
+}
+
+// scanKeptPullRequestFact is a kept row as TakeKeptPullRequestFacts and KeptReviews read it: every
+// column but its message's.
+func scanKeptPullRequestFact(row pgx.CollectableRow) (KeptPullRequestFact, error) {
+	var f KeptPullRequestFact
+	var seq int64
+	err := row.Scan(&f.ID, &f.Project, &f.Repo, &f.Number, &f.Kind, &f.Source, &f.EventID, &f.StreamCreated, &seq, &f.Fact, &f.KeptAt)
+	f.StreamSeq = uint64(seq)
+	return f, err
 }

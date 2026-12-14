@@ -126,13 +126,9 @@ func (e *Engine) noteRecorded(ctx context.Context, tx pgx.Tx, pr record.PullRequ
 }
 
 // PullRequestNames is intake's ReviewResolver's: repo and the other name of its configured rename
-// pair, the names a pull request of repo can be kept under.
+// pair, the names a pull request of repo can be kept under (intake.PullRequestNamesOf).
 func (e *Engine) PullRequestNames(repo string) []string {
-	names := []string{repo}
-	if partner, paired := e.cfg.RepositoryRenames.Partner(repo); paired {
-		names = append(names, partner.String())
-	}
-	return names
+	return intake.PullRequestNamesOf(e.cfg.RepositoryRenames, repo)
 }
 
 // Logger is intake's ReviewResolver's: the engine's log, where a recording writes the give-up of a
