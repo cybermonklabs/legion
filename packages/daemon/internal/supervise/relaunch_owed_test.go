@@ -191,13 +191,12 @@ func TestAClaimOfAPodThatWentLogsWhetherItIsRelaunched(t *testing.T) {
 }
 
 // A claim whose held suspension an end from outside its pod ends is suspended, not continued, so it
-// writes no line saying it is continued in its own session. The suspension is the daemon's, asked
-// mid-turn, which holds until the turn ends. A gate that wrote the continue for every claim it did
-// not let go writes it here too.
+// writes no line saying it is continued in its own session. A gate that wrote the continue for every
+// claim it did not let go writes it here too.
 func TestAHeldSuspensionEndedFromOutsideItsPodWritesNoContinue(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateWorking)
-	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByDaemon, Deadline: h.clock.Now().Add(time.Hour)}); !errors.Is(err, ErrSuspendHeld) {
+	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
 		t.Fatalf("the daemon's suspend mid-turn returned %v, want ErrSuspendHeld", err)
 	}
 

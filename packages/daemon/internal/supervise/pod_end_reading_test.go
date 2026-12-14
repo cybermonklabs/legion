@@ -5,7 +5,9 @@ package supervise
 // the uncharged continue a displacement gets: the role's own session is resumed at once, neither a
 // death nor a launch failure is charged, and the task the role owed is sent again — every time,
 // however many such ends come, whatever the claim's agent was doing and whether it was ready or
-// still starting (endedFromOutside). An end the daemon itself made, and one the runtime read
+// still starting (endedFromOutside); in a daemon with a workflow, only a claim that owes work
+// (Deps.OwesWork) is resumed, and one that owes nothing is let go with its session kept
+// (letGoOwingNothing). An end the daemon itself made, and one the runtime read
 // neither way, are charged exactly as they were before the reading existed — which is what keeps
 // these cases from being an amnesty — but where the claim already records that launch's end as
 // one from outside the pod (recordedFromOutside, endedFromOutside) or as displaced's
@@ -327,8 +329,9 @@ func (h *harness) startEndedFromOutside(shim bool) {
 	h.observePodEnd(runtime.Gone, runtime.PodEndNotOurs)
 }
 
-// A claim whose pod something outside it ends in a turn a message started, again after each
-// relaunch and again while each relaunch starts, is continued uncharged every time, far past
+// In a daemon with no workflow (Deps.OwesWork nil), where every claim owes work, a claim whose pod
+// something outside it ends in a turn a message started, again after each relaunch and again while
+// each relaunch starts, is continued uncharged every time, far past
 // launch_failure_limit, and never fails (endedFromOutside); messages are how an architect's turns
 // and the controller's start. The open turn is work outstanding with no task behind it, the state
 // a death is charged in. An issue's role relaunched so is given the daemon's own relaunch record
@@ -429,10 +432,10 @@ const continuedLine = "supervise: the claim's pod ended from outside it; continu
 
 // Each claim of a pod that ended from outside it says, in a line of its own, what it got for that
 // end (endedFromOutside). The runtime's line for the pod's end is written before any claim is
-// decided and names every role the end ended, so it cannot say what each got. Every end writes the
-// continued line once, at Info, carrying whether the claim's agent was still starting and the
-// observation's detail, however many ends come: for a ready agent holding a task, for an idle one,
-// and for an agent still starting.
+// decided and names every role the end ended, so it cannot say what each got. In a daemon with no
+// workflow (Deps.OwesWork nil), every end writes the continued line once, at Info, carrying whether
+// the claim's agent was still starting and the observation's detail, however many ends come: for a
+// ready agent holding a task, for an idle one, and for an agent still starting.
 func TestEachClaimLogsWhatItGotForAnEndFromOutsideItsPod(t *testing.T) {
 	ends := farPastTheLimit()
 	const detail = "the cluster marked the pod a disruption target (TerminationByKubelet)"
