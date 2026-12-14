@@ -14,6 +14,7 @@ import { withoutLeafMarks } from "./editor/schema/leaf-marks";
 import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
 import { applyEngineReadOptions, type EngineReadOptions } from "./engine-read-options.js";
 import { hardBreakHandlers } from "./hard-break-before-html.js";
+import { imageAltWriter } from "./image-alt.js";
 import { attentionHandlers } from "./inline-attention.js";
 import type { HeadlessProofEditor, HeadlessProofOptions, SyntaxTree } from "./lib-headless.js";
 import type { RawHtml, SoftBreaks } from "./markdown-policies.js";
@@ -278,6 +279,7 @@ export async function createHeadlessEngine(
 
   const wrapHandlers = options.wrapHandlers ?? ((handlers: Record<string, Handle>) => handlers);
   let writerCaller: WriterCaller;
+  const imageAlts = imageAltWriter(readWriterSyntax, () => writerCaller);
 
   // The list's extensions of the Markdown syntax and of how it is written, in its order, since the
   // writer writes what they read.
@@ -293,6 +295,9 @@ export async function createHeadlessEngine(
         ...hardBreakHandlers(readWriterSyntax),
         // An autolink's address is written without escapes (./autolink-address.ts).
         ...autolinkHandlers(readWriterSyntax, () => writerCaller),
+        // A server write keeps an image's alt label as the server wrote it before the one engine,
+        // where that label reads back (./image-alt.ts).
+        ...imageAlts.handlers,
         // Text and the delimiter-run marks, as the live editor writes them: a character beside a
         // run that would keep it from opening or closing is a character reference, and a line
         // ending beside it is as it is (./inline-attention.ts).
@@ -309,6 +314,9 @@ export async function createHeadlessEngine(
     // A letter outside the Basic Multilingual Plane beside a run is one character reference
     // (./whole-character-references.ts).
     .use(remarkWholeCharacterReferences)
+    // Which label each image's handler writes, chosen by reading its textblock and then the whole
+    // writing back (./image-alt.ts).
+    .use(imageAlts.remarkImageAlts)
     // Last, so each textblock it reads back is written as the whole writing writes it: plain text
     // that a GFM literal autolink would read as a link stays plain (./plain-addresses.ts).
     .use(remarkPlainAddresses, readWriterSyntax);

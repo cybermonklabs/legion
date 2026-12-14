@@ -405,11 +405,16 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 96. The shared constructor body lives in `src/headless-engine.ts`, moved from `src/lib-headless.ts`, with its read-policy and mark-counting helpers.
     The core keeps the constructor's schema, processors, parser and serializer, and requires a two-valued caller argument on its write.
-    The link handler receives that write's caller, which varies only the directive-colon precaution in bracketed-link labels and destinations.
+    The link handler receives that write's caller, which varies only the directive-colon precaution in bracketed-link labels and destinations; the image-alt writer receives it too (98).
     `src/lib-headless.ts` retains its public types, signatures and exports, delegates construction to the core, binds browser writes and registers that bound write's assembly identity.
     Its `milkdownMarkOpens` delegates to the moved counter.
     `src/engine-host.ts` uses the same core and supplies server on its two write calls.
     Kinds above that name the constructor body, its helpers or its serializer in `src/lib-headless.ts` apply to their moved definitions in `src/headless-engine.ts`; public types and facade registration stay in `src/lib-headless.ts`.
+
+98. A server write keeps an image's alt label as the server wrote it before the one engine, through legion's own `./image-alt`.
+    `src/headless-engine.ts` builds `imageAltWriter` for the engine's own syntax reader and the write's caller, spreads its `handlers`, an `image` handler, into the serializer's handlers right after `autolinkHandlers`, and installs its `remarkImageAlts` right after `remarkWholeCharacterReferences` (85), before `remarkPlainAddresses` (96), each with a comment naming the module.
+    A browser write writes each image with upstream's image handler, and the wrapper compiles the tree once, as before.
+    In a server write, a label whose alt holds no line ending takes only the escapes of `[`, `]`, a table cell's `|` and `~` where its textblock, written alone with those labels and with them escaped, reads back the same; elsewhere the label stays escaped, and the document is compiled once with the chosen labels.
 
 ## The two micromark copies
 
