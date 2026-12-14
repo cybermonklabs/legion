@@ -227,6 +227,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [task-copies.sh](docs/task-copies.md)
 
+## [plan-task-size.sh](docs/plan-task-size.md)
+
 ## [look-names-its-check.sh](docs/look-names-its-check.md)
 
 ## [production-check-look-id.sh](docs/production-check-look-id.md)

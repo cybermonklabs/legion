@@ -10,8 +10,8 @@ import (
 // validates with, the replacement, in that order, and only then fits the replacement into the
 // range; the document itself was validated once, when the ValidDocument was made. The
 // replacement's validation refuses one holding an element this build may not create yet that d's
-// tree does not hold already (validateTransformed). The zero ValidDocument is a splice whose
-// shape cannot be read.
+// tree does not hold already, judged as a fragment of that tree (refuseUncreatableFragment). The
+// zero ValidDocument is a splice whose shape cannot be read.
 func (d ValidDocument) Splice(r Range, with *Node) (*Node, error) {
 	out, _, err := d.SpliceCut(r, with)
 	return out, err
@@ -60,7 +60,10 @@ func (d ValidDocument) SpliceCut(r Range, with *Node) (*Node, CutRows, error) {
 		return nil, cut, err
 	}
 	doc := d.doc
-	if err := validateTransformed(with, doc); err != nil {
+	if err := with.Validate(); err != nil {
+		return nil, cut, err
+	}
+	if err := refuseUncreatableFragment(with.Children, func() *Node { return doc }); err != nil {
 		return nil, cut, err
 	}
 	if r.From == r.To {
@@ -359,7 +362,7 @@ func (d ValidDocument) InsertTableRows(target Range, markdown string, after bool
 	if err := out.Validate(); err != nil {
 		return nil, true, err
 	}
-	if err := refuseUncreatable(rows, func() *Node { return doc }); err != nil {
+	if err := refuseUncreatableFragment(rows, func() *Node { return doc }); err != nil {
 		return nil, true, err
 	}
 	return out, true, nil

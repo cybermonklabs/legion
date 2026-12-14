@@ -30,8 +30,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const taskMetadataWriter = `{"kind": "system", "id": "block-schema-plan-task-size-skills-docs"}`
-const checkBranchesWriter = `{"kind": "system", "id": "block-schema-check-branches"}`
+const (
+	taskMetadataWriter  = `{"kind": "system", "id": "block-schema-plan-task-size-skills-docs"}`
+	checkBranchesWriter = `{"kind": "system", "id": "block-schema-check-branches"}`
+	sizeCreatableWriter = `{"kind": "system", "id": "block-schema-plan-task-size-creatable-19"}`
+)
 
 // taskIssueWriter is the writer of the type migration after taskMetadataWriter's, which adds
 // plan_task's issue at schema 17.
@@ -39,9 +42,11 @@ const taskIssueWriter = `{"kind": "system", "id": "block-schema-plan-task-issue"
 
 // requireTreeSchemaVersions checks the versions this tree's own declarations name: the decision
 // group (decision, reading, their attributes and choices, and ask's shaped), read from 12 and
-// created from 15, and plan_task's size, skills and docs, read and created from 16. Elements this
-// tree does not declare, such as plan_role or check's ci_repo, belong to other changes, and their
-// versions are not counted; a fourth distinct version among this tree's own declarations fails.
+// created from 15, plan_task's skills and docs, read and created from 16, and its size, read from
+// 16. Elements this tree does not declare, such as plan_role or check's ci_repo, belong to other
+// changes, and their versions are not counted, nor is size's creatable_since, 19, the version of
+// the raise that creates check's branches and size with them; a fourth distinct version among this
+// tree's own declarations fails.
 func requireTreeSchemaVersions(t *testing.T, schema pmdoc.BlockSchema) {
 	t.Helper()
 	types := map[string]pmdoc.BlockTypeSchema{}
@@ -75,18 +80,23 @@ func requireTreeSchemaVersions(t *testing.T, schema pmdoc.BlockSchema) {
 		t.Fatal("the schema does not declare ask.shaped")
 	}
 	add(shaped.Since, shaped.CreatableSince)
-	for _, name := range []string{"size", "skills", "docs"} {
+	for name, creates := range map[string]int{"size": 19, "skills": 16, "docs": 16} {
 		attr, declared := types["plan_task"].Attributes.Lookup(name)
 		if !declared {
 			t.Fatalf("the schema does not declare plan_task.%s", name)
 		}
-		add(attr.Since, attr.CreatableSince)
+		if attr.Since != 16 || attr.CreatableSince != creates {
+			t.Errorf("plan_task.%s is read/created at %d/%d, want 16/%d", name, attr.Since, attr.CreatableSince, creates)
+		}
 		for _, versions := range attr.ChoiceVersions {
 			add(versions.Since, versions.CreatableSince)
 		}
-		if attr.Since != 16 || attr.CreatableSince != 16 {
-			t.Errorf("plan_task.%s is read/created at %d/%d, want 16/16", name, attr.Since, attr.CreatableSince)
+		if name == "size" {
+			// Only the version that reads it is this tree's.
+			add(attr.Since, attr.Since)
+			continue
 		}
+		add(attr.Since, attr.CreatableSince)
 	}
 	versions := make([]int, 0, len(owned))
 	for version := range owned {
@@ -107,15 +117,13 @@ func requireTreeSchemaVersions(t *testing.T, schema pmdoc.BlockSchema) {
 
 // schemaBeforeTaskMetadata keeps the migration ledger at this build's version,
 // but restores just the schema nodes to 15 before either server starts. It
-// deletes the nodes and tuples of the three migrations above 15, the ones
-// 20261210181500 wrote (taskMetadataWriter), the ones 20261211210457 wrote
-// (taskIssueWriter) and the ones 20261211221433 wrote (checkBranchesWriter),
-// since an element any of them adds has a since above 15, which a manifest of
-// version 15 refuses. It then reruns versionFifteenTypeMigration and
-// askWaitsOnPersonMigration, which write back the version 15 attributes of the
-// nodes those two moved. That models processes that have not installed a
-// committed type migration yet; neither process's boot reruns a migration
-// already recorded in the ledger.
+// deletes the nodes and tuples of the task metadata, issue and check branches
+// migrations and the size move's tuple. An element these migrations add has a
+// since above 15, which a manifest of version 15 refuses. It then reruns
+// versionFifteenTypeMigration and askWaitsOnPersonMigration, which write back
+// the version 15 attributes of the nodes those migrations moved. That models
+// processes that have not installed a committed type migration yet; neither
+// process's boot reruns a migration already recorded in the ledger.
 func schemaBeforeTaskMetadata(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -124,7 +132,7 @@ func schemaBeforeTaskMetadata(t *testing.T, database *store.Store) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	for _, writer := range []string{taskMetadataWriter, taskIssueWriter, checkBranchesWriter} {
+	for _, writer := range []string{taskMetadataWriter, taskIssueWriter, checkBranchesWriter, sizeCreatableWriter} {
 		if _, err := tx.Exec(ctx, `delete from graph_tuples where who = $1::jsonb`, writer); err != nil {
 			t.Fatal(err)
 		}
@@ -388,9 +396,16 @@ func (p *dispatchProcess) openSchemaPage(t *testing.T, artifactID string, page s
 	return peer, scope
 }
 
-func writeTaskMetadata(t *testing.T, page *docstest.Peer, id string) {
+// writeTaskMetadata appends skills and docs, which version 16 reads and creates
+// and version 15 does not read. A stale editor also sends the legacy size;
+// the admitted editor omits it because neither process creates size.
+func writeTaskMetadata(t *testing.T, page *docstest.Peer, id string, stale bool) {
 	t.Helper()
-	appendMarkdown(t, page, ":::plan_task{#"+id+" size=\"45m\" skills=\"[]\" docs=\"[]\"}\nMetadata the stale process cannot read.\n:::\n")
+	size := ""
+	if stale {
+		size = ` size="45m"`
+	}
+	appendMarkdown(t, page, ":::plan_task{#"+id+size+" skills=\"[]\" docs=\"[]\"}\nMetadata the stale process cannot read.\n:::\n")
 }
 
 func awaitSchemaFleet(t *testing.T, database *store.Store, version, creatable int) {
@@ -469,17 +484,21 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 		t.Fatalf("before the bump new page is %s, want readonly", scope)
 	}
 	hold.hold()
-	migration, err := store.MigrationText(planTaskMetadataMigration)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The migration that writes the task's metadata and the one that moves size's creatable_since
+	// to 19 commit together, so no process installs a schema that creates size at 16.
 	tx, err := pair.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, migration); err != nil {
-		t.Fatal(err)
+	for _, version := range []int{planTaskMetadataMigration, planTaskSizeCreatableMigration} {
+		migration, err := store.MigrationText(version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, migration); err != nil {
+			t.Fatalf("apply schema migration %d: %v", version, err)
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
@@ -518,7 +537,7 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 			t.Errorf("%s: obsolete editor admitted %s, want readonly", stage, scope)
 		}
 		before := storedHead(t, pair, document)
-		writeTaskMetadata(t, peer, "refused"+strconv.Itoa(stages))
+		writeTaskMetadata(t, peer, "refused"+strconv.Itoa(stages), true)
 		testwait.Span(t, 3*time.Second, "a read-only room drops an update without answering it, so no state "+
 			"or later action on that socket shows the refusal, and the server processes run outside synctest; "+
 			"an update the room accepted would be stored within the span")
@@ -558,7 +577,7 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 			continue
 		}
 		before := storedHead(t, pair, document)
-		writeTaskMetadata(t, peer, "admitted"+strconv.Itoa(index))
+		writeTaskMetadata(t, peer, "admitted"+strconv.Itoa(index), false)
 		head := testwait.Until(t, fmt.Sprintf("installed process %s to store the metadata update", pair.name(process)), func() (int64, bool) {
 			head := storedHead(t, pair, document)
 			return head, head > before

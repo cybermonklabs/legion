@@ -838,13 +838,14 @@ async function theConstruction(
     // engine reads it. `remarkCtx`, the processor behind the shared `parserCtx` and the editor's
     // serializer, holds them, and `stringify` runs none of their transforms. A soft break reads
     // as the commonmark preset's `remarkLineBreak` read it, a hard break drawn as a space, which a
-    // text/plain paste makes a visible one (./clipboard-paste.ts).
+    // text/plain paste makes a visible one (./clipboard-paste.ts). Each of its parses is a write,
+    // so its typed-block step takes only a value a write may set (`written`).
     .use(
       milkdownRemarkPlugins({
         rawHtml: "refuse",
         softBreaks: "inline",
         typedBlocks: opts.blockSchema
-          ? { mode: "live", blockSchema: opts.blockSchema }
+          ? { mode: "live", blockSchema: opts.blockSchema, written: true }
           : { mode: "none" },
       })
     )
