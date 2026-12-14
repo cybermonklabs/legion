@@ -196,6 +196,65 @@ func TestAPausedPodThatHoldsWorkMadeAfterTheSaveStays(t *testing.T) {
 	}
 }
 
+// pausedWithPlannerTurn is the rig's child started with its planner in a turn, then moved to
+// backlog by a person and saved, and the turn ended, with between the save and the turn's end
+// whatever between does; the rows that waited for the stop are made due again and run.
+func pausedWithPlannerTurn(t *testing.T, rig *childArchitectRig, between func()) {
+	t.Helper()
+	startedChild(t, rig)
+	planner := rig.boot(doorChild, claim.RolePlanner, "ses-child-planner")
+	rig.drain()
+	handleAll(t, planner, supervise.StreamTurnStart{Claim: planner.Claim().Token})
+	childToBacklog(rig)
+	between()
+	handleAll(t, planner, supervise.StreamTurnEnd{Claim: planner.Claim().Token})
+	if _, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where issue = $1`, doorChild); err != nil {
+		t.Fatal(err)
+	}
+	rig.drain()
+}
+
+// A pod that is gone by the time every stop has landed leaves no disk to read: the close runs
+// with no last read, whatever a read would have found.
+func TestAPausedIssueWhosePodIsGoneClosesWithNoLastRead(t *testing.T) {
+	t.Parallel()
+	rig := newChildArchitectRig(t)
+	pods := &podEndingRuntime{Runtime: rig.rt}
+	rig.sup.deps.Runtime = pods
+	pausedWithPlannerTurn(t, rig, func() {
+		rig.rt.ScriptWorkspaceWork(doorChild, runtime.WorkspaceWork{Head: "h", Commits: []string{"late1"}, Count: 1})
+		pods.mu.Lock()
+		pods.gone = true
+		pods.mu.Unlock()
+	})
+
+	if ended := pods.endedPods(); !slices.Equal(ended, []string{doorChild}) {
+		t.Fatalf("the closes = %v, want the paused child's run with no read", ended)
+	}
+	if got := readIssue(t, rig.pool, doorChild); got.Backlog == nil || got.Backlog.SaveFailure != "" {
+		t.Fatalf("the pause after its close = %+v, want no failure", got.Backlog)
+	}
+}
+
+// A last read that cannot be made keeps the pod as a read that finds work does: the pause shows
+// why, and the close waits.
+func TestAPausedPodWhoseLastReadFailsStaysAndSaysWhy(t *testing.T) {
+	t.Parallel()
+	rig := newChildArchitectRig(t)
+	pods := &podEndingRuntime{Runtime: rig.rt}
+	rig.sup.deps.Runtime = pods
+	pausedWithPlannerTurn(t, rig, func() {
+		rig.rt.FailWorkspaceWork(doorChild, errors.New("the launcher is not ready"))
+	})
+
+	if ended := pods.endedPods(); len(ended) != 0 {
+		t.Fatalf("the pods %v ended with no read of their workspace, want the pod kept", ended)
+	}
+	if got := readIssue(t, rig.pool, doorChild); got.Backlog == nil || !strings.Contains(got.Backlog.SaveFailure, "the launcher is not ready") {
+		t.Fatalf("the pause = %+v, want it to say the read failed", got.Backlog)
+	}
+}
+
 // (b) A save that fails keeps the pod, the agents and the slot, shows why and tells the owner once;
 // the next save that succeeds stops the agents and frees the slot.
 func TestAFailedBacklogSaveKeepsTheSlotAndShowsWhyUntilASaveSucceeds(t *testing.T) {

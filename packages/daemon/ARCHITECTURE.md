@@ -212,11 +212,12 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 - Task working copies (`.dispatch/architecture/workspace.md`): Each issue pod provisions one clone that the issue's working copy and every task working copy share.
   `Location` places the clone at `<state>/repos/github.com/<owner>/<repo>` and the issue's working copy at `<state>/workspaces/<owner>/<repo>/<issue>`.
   Every role receives that issue working copy as `LEGION_WORKSPACE`.
-  The shim's `adoptionDir` derives the step's working copy from its branch through `TaskDir`.
+  `legion working-copy` (`cmd/legion/working_copy.go`), which a role runs where the first line of its task names it, derives the task's working copy from its branch through `TaskDir`.
   The issue's own branch uses the issue working copy; another task branch uses a sibling directory named for the lower-case branch without `legion/`.
 
 - Task provisioning (`.dispatch/architecture/workspace.md`): `ProvisionTask` fetches the task's branch and registers its working copy as a jj workspace of the existing clone.
-  Each adoption provisions it again so an interrupted checkout can finish before the step runs.
+  The role's `legion working-copy` runs it for each task on that branch, so an interrupted checkout can finish before the step runs.
+  A task's delivery provisions nothing and changes no working copy.
   Changes to the shared clone take its clone lock.
   Each task checkout holds its own working-copy lock and releases the clone lock before writing files, so another task's checkout need not wait for it.
   The issue's removal discovers and removes every task working copy before its own, in the owner's process: the daemon's with no pane user, or the pane user's bounded workspace helper.
@@ -258,7 +259,7 @@ The packages, by what they do, with paths under `internal/` unless a path says o
   A root's pause stops the root's own claims alone.
   While the pause stands, nothing starts the issue's agents and no status of its phase is written (`putStanding`, `Engine.status`, the status repair and the outbox's starts): a start waits while the save runs, and a production check's look waits out the whole pause.
   A `todo` after the save puts the issue in admission's line (`record.LineReturnedFromBacklog`), whose promotion ends the pause (`Engine.ResumeFromBacklog`) and starts each claim on its session at the same generation.
-  Each role's launch puts the working copies back on the saved branches before its shim says hello, once for the launch, and deletes them (`restoreAtLaunch`, `internal/shim/saved_work.go`; `workspace.RestoreSaved`): a launch that cannot put the issue's own copy back fails, and a task's copy past the launch's restore budget is put back at its adoption.
+  Each role's launch puts the working copies back on the saved branches before its shim says hello, once for the launch, and deletes them (`restoreAtLaunch`, `internal/shim/saved_work.go`; `workspace.RestoreSaved`): a launch that cannot put the issue's own copy back fails, and a task's copy past the launch's restore budget is put back by the role's `legion working-copy` of that task (`cmd/legion/working_copy.go`).
 
 - Before an update round suspends a pod, each member durably records the replacement operation, old incarnation and pod UID on its claim (`Claim.PodReplacement`, `internal/store/claim_pod_replacement_hold.go`).
   Shutdown can report a turn's end before the runtime observes displacement; the preparation prevents that end from retiring the task the resumed session still needs.

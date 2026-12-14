@@ -429,9 +429,8 @@ type Options struct {
 	// each change to its Sandbox or pod triggers (probe_interval_seconds).
 	ProbeInterval time.Duration
 	// SlowCommandTimeout bounds each request a role's shim or a pod's launcher answers by running jj
-	// over the issue's working copy (slow_command_timeout_seconds): the adoption of a working copy,
-	// and the read of whether the workspace holds work that origin does not hold. Both snapshot the
-	// same working copy.
+	// over the issue's working copy (slow_command_timeout_seconds): the read of whether the
+	// workspace holds work that origin does not hold.
 	SlowCommandTimeout time.Duration
 	Tokens             ProvisionTokens
 	// GitHubRefreshInterval is how often the runtime's gh refresher ticks once it starts
@@ -481,8 +480,8 @@ type Options struct {
 	// rewritten by each refresh that finds it stale, and its gh volume projects it read-only as
 	// ghconfig.PrepushRepositoriesFile. Empty trusts none: the key holds an empty file.
 	PrepushRepositories []string
-	// Conns is the worker stream listener: Suspend's and Release's shutdown frames, and
-	// AdoptWorkingCopy, go through it.
+	// Conns is the worker stream listener: Suspend's and Release's shutdown frames, and the
+	// workspace read through a role's shim, go through it.
 	Conns runtime.Conns
 	// RepositoryCache is how the runtime makes each repository's cache (runtime.kubernetes
 	// .repository_cache, whose defaults the daemon's configuration supplies): required for

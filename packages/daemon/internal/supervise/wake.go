@@ -354,13 +354,18 @@ func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepac
 		// turn came before the bind — its timer ran inside the Join, or between the Join and the
 		// bind — waited a turn, and writes the join line it would have written parked
 		// (wakeQueued), from the pacer's own record of the join, so its run line names the due
-		// time that join was given and how much later the launch ran.
+		// time that join was given and how much later the launch ran. One its owed start's bound
+		// let out (boundPlace) took no turn, and its join line says so.
 		if !place.Joined().Waited {
 			m.wakeRan(kind, true, let.At.Sub(let.JoinedAt), let, nil)
 			return run(ctx)
 		}
 		ran := &wake{place: place, joined: let.JoinedAt, kind: kind}
-		m.wakeQueued(ran, "the wake gate parked this launch, and its turn came before the gate bound it")
+		came := "its turn came before the gate bound it"
+		if let.Overdue {
+			came = "the bound of its owed start let it out before the gate bound it"
+		}
+		m.wakeQueued(ran, "the wake gate parked this launch, and "+came)
 		m.wakeRan(kind, true, m.deps.Clock.Now().Sub(ran.joined), let, ran)
 		return run(ctx)
 	}

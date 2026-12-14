@@ -339,7 +339,7 @@ func (j *joinedRun) initialAncestry() {
 		}
 	}
 	made, _ := j.copyOf(j.testStep.branch)
-	j.note("c's first joined head %s holds a's final commit %s and b's %s (GitHub holds %s at %s; the adoption made c's working copy at %s)",
+	j.note("c's first joined head %s holds a's final commit %s and b's %s (GitHub holds %s at %s; `legion working-copy` made c's working copy at %s)",
 		head, j.finalA, j.finalB, j.testStep.branch, j.repo.Head(j.t, j.testStep.branch), made.start)
 }
 
@@ -826,7 +826,7 @@ func (j *joinedRun) oldOneTask() {
 }
 
 // onTheOldIssuesCopy fails the check unless each step the walk took of the old issue told its agent
-// the issue's own working copy (issuesCopy), no adoption by a claim of that issue named a branch,
+// the issue's own working copy (issuesCopy), no claim of that issue ran a `legion working-copy`,
 // and the pod made no working copy of a branch of that issue's tasks: the check of
 // TestAnIssueOfTheReleaseBeforeKeepsItsBranchAndItsCopy (onTheIssuesCopy) read for the one issue of
 // a run that also walks the joined issue's tasks, each on a branch of its own.
@@ -840,13 +840,14 @@ func (j *joinedRun) onTheOldIssuesCopy() {
 		}
 	}
 	part := j.issuePart(j.old)
-	for _, call := range j.rt.CallsOf("AdoptWorkingCopy") {
-		if of, _, ok := call.Locator.Claim.Cut(); ok && of == part && call.Branch != "" {
-			j.t.Fatalf("an adoption of %s names the branch %s: want each of %s to name none, the issue's own", call.Locator.Claim, call.Branch, j.old)
-		}
-	}
 	j.pod.mu.Lock()
 	defer j.pod.mu.Unlock()
+	for _, run := range j.pod.runs {
+		token, _, _ := strings.Cut(run, " ")
+		if of, _, ok := claim.Token(token).Cut(); ok && of == part {
+			j.t.Fatalf("%s ran `legion working-copy` (%s): want no task of %s to name one, the issue's own working copy", token, run, j.old)
+		}
+	}
 	for branch := range j.pod.copies {
 		if strings.HasPrefix(branch, claim.IssueBranch(j.old)+".") {
 			j.t.Fatalf("the pod made a working copy of %s, a task's branch of %s: want none beside the issue's", branch, j.old)

@@ -52,8 +52,10 @@ func (q Queue) String() string {
 // goes to the head of First, except that while both queues hold places the turn after three First
 // let-outs in a row goes to the head of Second: First takes three turns in a row and Second the
 // fourth while both wait. The share is between the queues and reads no rank: a first-queue wake of
-// a low rank still goes ahead of a second-queue wake of a high one, since each reason that puts a
-// wake in First (supervise's WakeQueue) is one not to wait behind a backlog of any rank.
+// a low rank still goes ahead of a second-queue wake of a high one. Rank orders the places of one
+// queue among themselves; the share keeps the bound below for every First place, whatever ranks
+// wait in Second. A Second place of a high rank waits behind at most firstRun First let-outs for
+// each Second let-out up to its own, and a place bound to a moment (LetOutBy) leaves at it.
 //
 // A place that enters First — at its Join, a later Mark, or the return of a kept place
 // (KeptPlace.Rejoin) — is let out within k+2+floor(k/3) turns of that entry, whatever Second
@@ -187,9 +189,10 @@ type Let struct {
 	Overdue bool
 }
 
-// Rank is where the issue a wake is for stands in the order admission reads (supervise's
-// Deps.IssueRank), as it stood at the wake's join. A place whose rank was not read goes after every
-// ranked place: a read that failed is no word that the issue ranks above another.
+// Rank is where the issue a wake is for stands among issues, by its priority band and then its
+// board rank (supervise's Deps.IssueRank), as it stood at the wake's join. A place whose
+// rank was not read goes after every ranked place: a read that failed is no word that the issue
+// ranks above another.
 type Rank struct {
 	Ranked bool
 	// Band is the band the issue ranks in, the lower first, and Board the issue's Dispatch board
@@ -221,10 +224,12 @@ func (p *Pacer) Join(q Queue, rank Rank) *Place {
 
 // LetOutBy lets the place out at at if it still waits then, whatever waits ahead of it: it leaves
 // its queue as a Leave does, takes no turn and draws no token, and its Let says so (Let.Overdue).
-// A moment that has come lets it out here, on the caller's goroutine, calling a release bound
-// already there too, so a caller that holds a lock its release takes calls this before Bind. Of two
-// moments the earlier stands. A place let out already, or gone, is left as it is.
-func (pl *Place) LetOutBy(at time.Time) {
+// now is the caller's reading of the clock, which judges whether at has come: the pacer reads its
+// own clock only at a Join and when a timer it armed fires. A moment that has come lets the place
+// out here at now, on the caller's goroutine, calling a release bound already there too, so a
+// caller that holds a lock its release takes calls this before Bind. Of two moments the earlier
+// stands. A place let out already, or gone, is left as it is.
+func (pl *Place) LetOutBy(at, now time.Time) {
 	p := pl.pacer
 	at = at.Round(0)
 	p.mu.Lock()
@@ -234,19 +239,18 @@ func (pl *Place) LetOutBy(at time.Time) {
 	}
 	pl.by = at
 	p.mu.Unlock()
-	if !at.After(p.now()) {
-		p.overdue(pl)
+	if now = now.Round(0); !at.After(now) {
+		p.overdue(pl, now)
 		return
 	}
-	p.at(at, func() { p.overdue(pl) })
+	p.at(at, func() { p.overdue(pl, p.now().Round(0)) })
 }
 
-// overdue is the moment its caller bound pl to come (LetOutBy): a place that still waits leaves
-// its queue, counted by every waiting place it was ahead of as one that left (countLeave), and is
-// let out at once with no turn of its own. The release is called once the lock is let go, so
-// that it may Join or Leave.
-func (p *Pacer) overdue(pl *Place) {
-	now := p.now().Round(0)
+// overdue is the moment its caller bound pl to come (LetOutBy), read at now: a place that still
+// waits leaves its queue, counted by every waiting place it was ahead of as one that left
+// (countLeave), and is let out at once with no turn of its own. The release is called once the lock
+// is let go, so that it may Join or Leave.
+func (p *Pacer) overdue(pl *Place, now time.Time) {
 	p.mu.Lock()
 	if pl.state != stateWaiting || now.Before(pl.by) {
 		p.mu.Unlock()

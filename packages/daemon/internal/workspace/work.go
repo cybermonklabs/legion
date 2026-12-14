@@ -126,8 +126,8 @@ func CheckMergedHeads(mergedHeads []string) error {
 // commit id the caller has already validated, named as mergedAncestry names a merged head. A start
 // needs the merged head — without it the start cannot tell the merged pull request's commits from
 // work only this workspace holds — so an empty mergedHead is refused before the revset is built
-// (StartAt.MergedHead, shimwire.StartAtBranch.Validate, StartAtBranch), where the read takes no head
-// as no merged pull request to leave out.
+// (runtime.StartAt.MergedHead, StartAtBranch), where the read takes no head as no merged pull
+// request to leave out.
 func leftBehindRevset(mergedHead string) string {
 	return fmt.Sprintf(`(::@ ~ (::(bookmarks() | remote_bookmarks() | tags() | (working_copies() ~ @)) | %s)) ~ (empty() & description(exact:""))`, mergedAncestry([]string{mergedHead}))
 }

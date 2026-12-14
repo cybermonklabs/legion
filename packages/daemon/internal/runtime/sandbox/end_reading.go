@@ -638,9 +638,10 @@ func podEnding(pod *corev1.Pod, gone bool) bool {
 // of every claim of that pod the runtime watches, which is its role's name for a role's own claim.
 // The line names what ended and nothing of what any claim got for it. It is written before any
 // claim is decided on the reading it names, and the supervisor decides each claim on its own — a
-// pod_end_not_ours end continued uncharged however often it comes, an end read neither way charged
-// as the claim's own death wherever that claim had work outstanding — so each claim's own
-// supervise line says what that claim got (supervise's endedFromOutside, died).
+// pod_end_not_ours end charged nothing however often it comes, and continued where the claim owes
+// work, an end read neither way charged as the claim's own death wherever that claim had work
+// outstanding — so each claim's own supervise line says what that claim got (supervise's
+// endedFromOutside, died).
 // One line per pod end and not one per role: every role of an issue pod ends with it, and the
 // runtime knows every watched claim whose locator names the pod. A restart an eviction from outside
 // the pod caused has this line, and one an out-of-memory kill caused has none, which is how a

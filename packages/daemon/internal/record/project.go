@@ -166,7 +166,7 @@ func RunsAgain(issue Issue) bool {
 // StartNextChange), still open. The branch row of such a generation starts from the newest merge
 // of the run it left in the issue's own repository (Issue.NextChangeStart, IssueBranchOf), from
 // none where that run merged nothing there, and while such a merge stands each start of a phase
-// worker moves the working copy to that branch until a start there has run
+// worker names that branch to its role until a task of the generation has carried it
 // (Issue.BranchStartedGeneration, workflow's started), its first step takes no
 // plan of an earlier generation (workflow's planFirstStep), and neither the hold under an accepted
 // ancestor nor another tree's release takes it (acceptedAncestorHolding, workflow's

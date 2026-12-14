@@ -779,11 +779,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// fact before this line.
 		workflow.totalsClock, workflow.totalsRead = plan.totalsClock, o.totalsRead
 		workflow.taskConfirmedApplied = o.taskConfirmedApplied
-		// The git identity reads each role's App over the boot's one reader of a claim's App
-		// (claimApps: plan.deploymentApps, and a role of an issue's plan by its type), set before
-		// the plan lends it below: nothing asks it while openWorkflow runs.
-		workflow.roleApps = claimApps
-		plan.identity, plan.identityAs = workflow.identity, workflow.identityAs
+		plan.identityAs = workflow.identityAs
 		plan.knownIdentity = workflow.knownIdentity
 		plan.repository, plan.launchRepository = workflow.issueRepository, workflow.issueLaunchRepository
 		// The repository the record holds for an issue, which the update-round sweep reads a pod
@@ -818,7 +814,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.taskConfirmed = workflow.taskConfirmed
 		plan.launchStarted = workflow.launchStarted
 		plan.sessionLost, plan.sessionStoreFault = workflow.sessionLost, workflow.sessionStoreFault
-		plan.startAtRefused = workflow.startAtRefused
 		plan.branchStarted, plan.markBranchStarted = workflow.branchStarted, workflow.markBranchStarted
 		plan.claimWriteRefused = workflow.claimWriteRefused
 		// The run's boot event, and from it on the state event of every write the run makes. The
@@ -1739,13 +1734,10 @@ func whoamiValue(value *string) string {
 
 // plan is what the daemon resolved from its configuration before touching anything.
 type plan struct {
-	// identity is the role's App bot identity on an issue, whose plan can define the role, for
-	// the owner whose installation holds the repository it works, from the workflow's token
-	// source (workflowRuntime.identity, which maps the record's repository to the one GitHub
-	// serves); nil without one.
-	identity func(ctx context.Context, issue string, role claim.Role, repository ghrepo.Repository) (runtime.GitIdentity, error)
-	// identityAs is identity for a launch that resolved the App its role acts as already
-	// (workflowRuntime.identityAs, specs.identity); nil without a workflow.
+	// identityAs is the bot identity of the App a launch resolved its role to act as, for the owner
+	// whose installation holds the repository it works, from the workflow's token source
+	// (workflowRuntime.identityAs, which maps the record's repository to the one GitHub serves,
+	// specs.identity); nil without a workflow.
 	identityAs func(ctx context.Context, app appauth.AppRole, role claim.Role, repository ghrepo.Repository) (runtime.GitIdentity, error)
 	// knownIdentity is the bot identity of an App that the workflow's token source already holds,
 	// read with no mint (workflowRuntime.knownIdentity); nil without a workflow.
@@ -1754,9 +1746,8 @@ type plan struct {
 	// (workflowRuntime.issueRepository: its record's, or, for an issue the workflow does not
 	// record, the one Dispatch resolves it to, read at the first launch and kept while the issue
 	// holds its workspace); nil without a workflow. It is the narrow half of the read below, for
-	// the two consumers that want the repository and its branch alone: the runtime factory, whose
-	// tmux runtime reads a pane's repository through it (claimRepository), and a claim's adopted
-	// identity (adoptIdentity).
+	// the consumer that wants the repository and its branch alone: the runtime factory, whose tmux
+	// runtime reads a pane's repository through it (claimRepository).
 	repository func(ctx context.Context, issue string) (ghrepo.Repository, string, error)
 	// launchRepository is what one read of an issue's record tells a launch of its claims
 	// (workflowRuntime.issueLaunchRepository, which prepares a recorded issue's repository the
@@ -1835,7 +1826,7 @@ type plan struct {
 	// each runtime's bundle source (appauth.GitHubBundles, in tmuxRuntime and sandboxRuntime), the
 	// Kubernetes runtime's pods' Apps (sandbox.Options.RoleApps, which its drift check reads), a
 	// launch's addressing (appOwners, over sandbox.PodAppRoles) and role identities
-	// (specs.deployed), and the workflow's git identity (workflowRuntime.roleApps).
+	// (specs.deployed).
 	deploymentApps appauth.DeploymentApps
 	// stepStands, lookHolds, retroWakeHolds, retroAfterCloseHolds, rootHears, rootTask, designNews,
 	// taskText, workingCopy and treeClosable are the workflow's answers to the supervisor's
@@ -1858,7 +1849,7 @@ type plan struct {
 	// without a workflow, where no role is the phase worker.
 	phaseRole func(ctx context.Context, issue string) (claim.Role, error)
 	// owesWork and issueRank are the workflow's answers to whether a claim owes work and to the rank
-	// admission reads of an issue (supervise.Deps.OwesWork, Deps.IssueRank); nil without a workflow,
+	// of an issue (supervise.Deps.OwesWork, Deps.IssueRank); nil without a workflow,
 	// where every claim owes work and no launch is ranked.
 	owesWork  func(ctx context.Context, c supervise.Claim) (bool, error)
 	issueRank func(ctx context.Context, issue string) (wakepace.Rank, error)
@@ -1889,13 +1880,10 @@ type plan struct {
 	// workflow, where neither is reported to anyone.
 	sessionLost       func(c supervise.Claim, cause supervise.SessionLoss, detail string)
 	sessionStoreFault func(c supervise.Claim, detail string)
-	// startAtRefused tells the owning architect that the shim refused to start a next change's
-	// working copy at its branch, and answers whether that notice is durable; nil without a
-	// workflow, where nobody is told.
-	startAtRefused func(ctx context.Context, c supervise.Claim, d supervise.Delivery, reason string) error
-	// branchStarted and markBranchStarted read and raise the issue's mark that its generation's
-	// start of the working copy at its branch ran, around a next change's task's send; nil without
-	// a workflow, where every start a task owes is made.
+	// branchStarted and markBranchStarted read and raise the issue's mark that a task of its
+	// generation was sent carrying the start of the working copy at its branch, the line of the
+	// next change's task that names `legion working-copy`; nil without a workflow, where every task
+	// that owes the start carries that line.
 	branchStarted     func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
 	markBranchStarted func(ctx context.Context, c supervise.Claim, d supervise.Delivery) error
 	// providerErrorRunReached tells of a claim whose turns keep ending in a provider error, to the
@@ -2679,7 +2667,6 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 		Launchers:               launchers,
 		StopGrace:               cfg.WorkerStopTimeout,
 		ProbeInterval:           cfg.ProbeInterval,
-		AdoptTimeout:            cfg.SlowCommandTimeout,
 		ProviderEnvDir:          providerEnvDir,
 		RoleConfigFiles:         cfg.RoleConfigFiles,
 		LeakCheckManifestSHA256: cfg.LeakCheck.ManifestSHA256,
@@ -3266,7 +3253,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Conns:                   listener,
 		Store:                   pruning(gateLaunch(tokens.Recording(st), p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
 		Specs:                   launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
-		Identity:                adoptIdentity(p.identity, p.repository),
 		ReviewHead:              p.reviewHead,
 		Secrets:                 p.secretsEnroller,
 		Registrar:               p.secretsRegistrar,
@@ -3290,7 +3276,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		LaunchStarted:           p.launchStarted,
 		SessionLost:             p.sessionLost,
 		SessionStoreFault:       p.sessionStoreFault,
-		StartAtRefused:          p.startAtRefused,
 		BranchStarted:           p.branchStarted,
 		MarkBranchStarted:       p.markBranchStarted,
 		ProviderErrorRunReached: p.providerErrorRunReached,
@@ -3746,7 +3731,7 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 	deaths := recordedDeaths(s.claims)
 	s.bootStalePlugins(slices.DeleteFunc(slices.Clone(s.claims), func(c supervise.Claim) bool { return slices.Contains(deaths, c.Token) }), stalePluginBootBound())
 	if len(deaths) > 0 {
-		s.log.Info("supervise: the previous daemon found these claims' processes dead and their relaunches waiting; this boot raises each relaunch again",
+		s.log.Info("supervise: the previous daemon found these claims' processes dead and their relaunches waiting; this boot raises each relaunch again, except that a claim an end from outside the pod left owing no work is let go with its session kept",
 			"claims", len(deaths))
 	}
 	if len(unfinished) > 0 || len(deaths) > 0 {
@@ -5570,26 +5555,6 @@ func (s *source) daemonInfo(version, boots int, firstBootAt time.Time, published
 		StateSeq:      &published.Seq,
 		StateID:       published.StateID,
 		StateRun:      s.stateRun,
-	}
-}
-
-// adoptIdentity is the supervisor's identity for a working copy's adoption (supervise.Deps.Identity)
-// over identity, for the repository the claim's issue works (repository): its record's, or, for an
-// issue the workflow does not record, the one kept for it at its first launch, or read from
-// Dispatch where none is (workflowRuntime.issueRepository), and on the claim's issue, whose plan
-// can define the role. The owner the lease is minted for is identity's own to decide, since a
-// record written before a transfer names an owner whose installation no longer holds the
-// repository. nil without a workflow.
-func adoptIdentity(identity func(context.Context, string, claim.Role, ghrepo.Repository) (runtime.GitIdentity, error), repository func(context.Context, string) (ghrepo.Repository, string, error)) func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
-	if identity == nil || repository == nil {
-		return nil
-	}
-	return func(ctx context.Context, role claim.Role, issue string) (runtime.GitIdentity, error) {
-		repo, _, err := repository(ctx, issue)
-		if err != nil {
-			return runtime.GitIdentity{}, err
-		}
-		return identity(ctx, issue, role, repo)
 	}
 }
 

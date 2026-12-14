@@ -12,10 +12,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// shimWith runs a shim as taskPod.shim does, with env added to its environment.
+// shimWith runs a shim of the pod's issue with env added to its environment, and answers the
+// daemon's end of its stream once the shim has said hello.
 func (pod *taskPod) shimWith(t *testing.T, env ...string) *peer {
 	t.Helper()
 	_, daemon := pod.launch(t, nil, env...)
@@ -45,7 +45,7 @@ func (pod *taskPod) launch(t *testing.T, change func(*shim.Config), env ...strin
 func (pod *taskPod) savedAndLost(t *testing.T) (task string, saved shimwire.WorkspaceWorkResult) {
 	t.Helper()
 	saving := pod.shimWith(t)
-	task = pod.unsavedWork(t, saving)
+	task = pod.unsavedWork(t)
 	if saved = pod.save(t, saving); !saved.OK {
 		t.Fatalf("the save answered %#v", saved)
 	}
@@ -76,7 +76,7 @@ func TestARestoringLaunchThatCannotPutTheIssuesCopyBackFails(t *testing.T) {
 
 // The restore is the launch's alone: a shim whose stream to the daemon drops and comes back makes
 // and restores no working copy again, not even a task's copy its launch could not make, since the
-// agent may already work beside it. That copy waits for its adoption.
+// agent may already work beside it. That copy waits for its task's `legion working-copy`.
 func TestARestoringLaunchRestoresOnceWhateverItsReconnects(t *testing.T) {
 	testbin.RequireJJFilters(t)
 	pod := newTaskPod(t)
@@ -105,15 +105,15 @@ func TestARestoringLaunchRestoresOnceWhateverItsReconnects(t *testing.T) {
 		t.Fatal("a reconnect made the task's copy again and restored it")
 	}
 	if refs := pod.savedRefs(t); !strings.Contains(refs, "refs/heads/legion-saved/INFRA-1/infra-1.d ") {
-		t.Fatalf("the remote's saved refs after a reconnect are %q, want the task copy's kept for its adoption", refs)
+		t.Fatalf("the remote's saved refs after a reconnect are %q, want the task copy's kept for its `legion working-copy`", refs)
 	}
 }
 
 // The task copies a launch makes again share the launch's restore budget, so a large repository
 // cannot hold the agent past its registration deadline: a copy the budget does not reach is made
-// and put back at its adoption, and its saved branch waits on origin for it. The issue's own copy
-// is put back all the same.
-func TestARestoringLaunchLeavesATaskCopyPastItsBudgetToItsAdoption(t *testing.T) {
+// and put back by its task's `legion working-copy`, and its saved branch waits on origin for it.
+// The issue's own copy is put back all the same.
+func TestARestoringLaunchLeavesATaskCopyPastItsBudgetToItsWorkingCopyCommand(t *testing.T) {
 	testbin.RequireJJFilters(t)
 	pod := newTaskPod(t)
 	task, _ := pod.savedAndLost(t)
@@ -127,7 +127,7 @@ func TestARestoringLaunchLeavesATaskCopyPastItsBudgetToItsAdoption(t *testing.T)
 		t.Fatal("the task's copy was made again past the launch's restore budget")
 	}
 	if refs := pod.savedRefs(t); !strings.Contains(refs, "refs/heads/legion-saved/INFRA-1/infra-1.d ") {
-		t.Fatalf("the remote's saved refs are %q, want the task copy's kept for its adoption", refs)
+		t.Fatalf("the remote's saved refs are %q, want the task copy's kept for its `legion working-copy`", refs)
 	}
 }
 
@@ -149,16 +149,11 @@ func (pod *taskPod) savedRefs(t *testing.T) string {
 }
 
 // unsavedWork leaves the issue's own working copy holding a commit origin does not hold and an
-// edit, and the working copy of task d holding an edit, after an adoption made that copy.
-func (pod *taskPod) unsavedWork(t *testing.T, p *peer) string {
+// edit, and the working copy of task d, made as a role's `legion working-copy` makes it, holding
+// an edit.
+func (pod *taskPod) unsavedWork(t *testing.T) string {
 	t.Helper()
-	if got := pod.adopt(t, p, "legion/INFRA-1.d"); !got.OK {
-		t.Fatalf("the adoption of legion/INFRA-1.d answered %#v", got)
-	}
-	task, err := workspace.TaskDir(pod.issue, "legion/INFRA-1.d")
-	if err != nil {
-		t.Fatal(err)
-	}
+	task := pod.taskCopy(t, "legion/INFRA-1.d")
 	for dir, name := range map[string]string{pod.issue: "committed.txt", task: "task.txt"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(name+"\n"), 0o644); err != nil {
 			t.Fatal(err)
@@ -172,8 +167,7 @@ func (pod *taskPod) unsavedWork(t *testing.T, p *peer) string {
 }
 
 // freshCopies puts the issue's own working copy on a new commit at its branch, which leaves its
-// work beside it, and removes the task's working copy, so the next adoption provisions both as a
-// new pod's disk holds them.
+// work beside it, and removes the task's working copy, as a new pod's disk holds them.
 func (pod *taskPod) freshCopies(t *testing.T, task string) {
 	t.Helper()
 	pod.jj(t, pod.issue, "new", "-R", pod.issue, "legion/INFRA-1@origin")
@@ -189,7 +183,7 @@ func TestAWorkspaceSaveFramePushesEachWorkingCopysUnsavedWork(t *testing.T) {
 	testbin.RequireJJFilters(t)
 	pod := newTaskPod(t)
 	p := pod.shimWith(t)
-	task := pod.unsavedWork(t, p)
+	task := pod.unsavedWork(t)
 
 	got := pod.save(t, p)
 	if err := got.Validate(); err != nil || !got.OK || !got.Save {
@@ -206,45 +200,14 @@ func TestAWorkspaceSaveFramePushesEachWorkingCopysUnsavedWork(t *testing.T) {
 	}
 }
 
-// A launch that asks for the restore puts each working copy its adoptions provision back on its
-// saved work before the adoption runs: the issue's own copy at any adoption, and the task's copy at
-// the adoption that makes it. The saved refs are gone once the copies are back.
-func TestAnAdoptionOfARestoringLaunchPutsEachCopyBackOnItsSavedWork(t *testing.T) {
-	testbin.RequireJJFilters(t)
-	pod := newTaskPod(t)
-	saving := pod.shimWith(t)
-	task := pod.unsavedWork(t, saving)
-	if got := pod.save(t, saving); !got.OK {
-		t.Fatalf("the save answered %#v", got)
-	}
-	pod.freshCopies(t, task)
-
-	p := pod.shimWith(t, shimwire.RestoreSavedWorkEnv+"=1")
-	if got := pod.adopt(t, p, "legion/INFRA-1.d"); !got.OK {
-		t.Fatalf("the adoption of legion/INFRA-1.d answered %#v", got)
-	}
-	for _, file := range []string{filepath.Join(pod.issue, "committed.txt"), filepath.Join(pod.issue, "edit.txt"), filepath.Join(task, "task.txt")} {
-		if _, err := os.Stat(file); err != nil {
-			t.Fatalf("the restored copy lacks %s: %v", file, err)
-		}
-	}
-	if got := pod.jj(t, pod.issue, "log", "-R", pod.issue, "--ignore-working-copy", "-r", "@-", "--no-graph", "-T", "description"); strings.TrimSpace(got) != "unpushed work" {
-		t.Fatalf("the issue's copy's parent is described %q, want the unpushed commit", got)
-	}
-	if refs := pod.savedRefs(t); refs != "" {
-		t.Fatalf("the remote still holds the saved refs %q", refs)
-	}
-}
-
 // A launch that asks for the restore puts each working copy back on its saved work before its
-// agent starts, with no adoption: a role that resumes still holding its phase task is sent no
-// adoption, and must not work on a copy without its work. A task's copy is made again on its
-// task's branch, then put back.
-func TestARestoringLaunchPutsEachCopyBackBeforeAnyAdoption(t *testing.T) {
+// agent starts: a role that resumes mid-task must not work on a copy without its work. A task's
+// copy is made again on its task's branch, then put back.
+func TestARestoringLaunchPutsEachCopyBackBeforeItsAgentStarts(t *testing.T) {
 	testbin.RequireJJFilters(t)
 	pod := newTaskPod(t)
 	saving := pod.shimWith(t)
-	task := pod.unsavedWork(t, saving)
+	task := pod.unsavedWork(t)
 	if got := pod.save(t, saving); !got.OK {
 		t.Fatalf("the save answered %#v", got)
 	}
@@ -261,22 +224,19 @@ func TestARestoringLaunchPutsEachCopyBackBeforeAnyAdoption(t *testing.T) {
 	}
 }
 
-// A launch that does not ask for the restore leaves the saved work on origin and the copies as the
-// adoption provisions them.
-func TestAnAdoptionOfALaunchThatAsksNoRestoreLeavesTheSavedWork(t *testing.T) {
+// A launch that does not ask for the restore leaves the saved work on origin and makes no task
+// copy.
+func TestALaunchThatAsksNoRestoreLeavesTheSavedWork(t *testing.T) {
 	testbin.RequireJJFilters(t)
 	pod := newTaskPod(t)
 	saving := pod.shimWith(t)
-	task := pod.unsavedWork(t, saving)
+	task := pod.unsavedWork(t)
 	if got := pod.save(t, saving); !got.OK {
 		t.Fatalf("the save answered %#v", got)
 	}
 	pod.freshCopies(t, task)
 
-	p := pod.shimWith(t)
-	if got := pod.adopt(t, p, "legion/INFRA-1.d"); !got.OK {
-		t.Fatalf("the adoption of legion/INFRA-1.d answered %#v", got)
-	}
+	pod.shimWith(t)
 	if _, err := os.Stat(filepath.Join(task, "task.txt")); err == nil {
 		t.Fatal("the task's copy holds its saved edit with no restore asked for")
 	}
