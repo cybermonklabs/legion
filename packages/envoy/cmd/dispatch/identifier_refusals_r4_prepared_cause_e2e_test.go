@@ -439,6 +439,14 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 			r4PreparedObserveRow(obs, prefix+"github_read_attempts", key, map[string]any{
 				"at": at.UTC().Format(time.RFC3339Nano), "succeeded": false, "cause": dbCause,
 			})
+			// A later mode's pass rewrites the read's one attempt row before the source catalog is
+			// read, so the stored at is recorded as r4PreparedAwaitCause read it.
+			attempt := map[string]any{"read": string(family), "at": at.UTC().Format(time.RFC3339Nano)}
+			r4PreparedRememberSource(obs, "table:"+prefix+"github_read_attempts["+key+"].at", r4PreparedSource{
+				Value:  attempt["at"],
+				Source: r4PreparedSourceCatalog{"github_read_attempts": {attempt}}.identity("github_read_attempts", attempt) + ".at",
+				Clock:  true,
+			})
 			r4PreparedObserveRow(obs, prefix+"healthz", key, map[string]any{"state": "failed", "cause": healthCause})
 			// The loop's log line carries the error the read returned, which no conversion touches.
 			lines := stack.Process.logLines("level=", r4PreparedCauseLogMessage[family], r4PreparedCauseLogToken[mode])
