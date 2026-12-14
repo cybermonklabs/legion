@@ -437,6 +437,7 @@ async function seedStoredTexts(): Promise<Seeded> {
     {
       check: "c1",
       commit: HEAD_SHA,
+      negative_control: "Drew no gauge reading and the row failed.",
       observed: observedWords,
       role: "tester",
       run: "bun run e2e",
