@@ -1456,7 +1456,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// change: of the two faults, the resend is the one that loses nothing. Its start is not run
 	// under a turn of the agent's own, as a send that meets such a turn otherwise would be, since
 	// the start puts the working copy on the branch's tree, under the files of the turn the agent
-	// is in. So the agent is asked before the start, as before an adoption (adoptionHeld), and a
+	// is in. So the agent is asked before the start, as before an adoption (below), and a
 	// turn of its own is recorded working (recordAgentTurn): the task waits, unconfirmed and
 	// unstarted, and the turn's end starts it and sends it.
 	restarted := m.askFirst
@@ -1481,19 +1481,18 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	if m.raiseStaleTaskRelaunchFor(ctx, *p) {
 		return nil
 	}
-	// The roles of an issue can share a working copy, so a phase task that adopts its task's
-	// working copy waits while another claim of the issue is in a turn there, other than an
-	// architect's, or sending there, while a claim of the issue that may work there, or this claim
-	// in any copy, reports background work running, or while this claim's own agent says it is in a
-	// turn (adoptionHeld).
-	//
-	// A task that must still start the working copy at its issue's branch (Delivery.StartAt) is
-	// held the same way, whatever adopts answers: the start moves that working copy too, and
-	// the branch moved whether or not this daemon mints the role's identity.
-	if m.adopts(*p) || p.StartAt.owed() {
-		held, err := m.adoptionHeld(ctx, conn, *p, askAgent)
-		if err != nil || held {
-			return err
+	// A phase task adopts its working copy before its prompt (adopts), and a task that must still
+	// start the working copy at its issue's branch moves it (Delivery.StartAt): neither runs under a
+	// turn of this claim's own agent that the daemon has not seen start, such as one an Envoy
+	// message started. The agent is asked, unless the restart's question above has just asked it,
+	// and a turn of its own records the claim working, whose end sends the task.
+	if (m.adopts(*p) || p.StartAt.owed()) && !askAgent {
+		if streaming, _ := m.streaming(ctx, conn); streaming {
+			line := "supervise: the agent is in a turn the daemon has not seen start; its phase task waits for that turn's end rather than adopt the working copy under it"
+			if m.awaitsResult() {
+				line = adoptionOutstandingTurnLog
+			}
+			return m.recordAgentTurn(ctx, line)
 		}
 	}
 	// A resume task is written at its send, wherever that send is decided: one on a daemon that
@@ -1514,6 +1513,8 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	}
 	return m.startSend(ctx, conn)
 }
+
+const adoptionOutstandingTurnLog = "supervise: the agent is in a turn the daemon has not seen start, for an earlier prompt of this phase task; nothing is adopted or sent, and that prompt's result settles the task"
 
 // pendingKept is which drop takes the pending task p, if any (pendingDrop), and says whether a
 // task no drop takes has anything to say: a task queued for news of the approved design alone can
@@ -2403,10 +2404,8 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 		}
 	}
 	p := m.claim.Pending
-	// The ladder's wait is this task's, so it ends with it (providererror.go), and so does the
-	// grace deadline of a hold on its adoption (armAdoptionRetry).
+	// The ladder's wait is this task's, so it ends with it (providererror.go).
 	m.disarm(TimerPromptRetry)
-	m.disarm(TimerAdoptionRetry)
 	retired := m.stored()
 	var completion PhaseCompletion
 	if completed && p.PhaseAssignment {
@@ -2591,13 +2590,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	if p := m.claim.Pending; p != nil && p.ID == d.ID {
 		p.Prompted = true
 	}
-	// A phase task's prompt puts the agent to work in its task's working copy, which its send
-	// adopts first. Until the agent takes that prompt (takeAck), it may work in either copy.
-	at, _ := d.phaseCopy(m.claim.Issue)
-	if at != "" && at != m.agentCopy {
-		m.agentCopy = ""
-	}
-	send := &sending{id: d.ID, generation: generation, copy: at}
+	send := &sending{id: d.ID, generation: generation}
 	m.send, m.helloDuringSend, m.heldSend = send, false, ""
 	if seq := conn.Sequence(); seq > m.sentThrough {
 		m.sentThrough = seq
@@ -2702,22 +2695,9 @@ func (m *Machine) adopts(d Delivery) bool {
 	return m.deps.Identity != nil && m.claim.Role != claim.RoleController && m.claim.Role != claim.RoleReviewer && d.Phase != ""
 }
 
-// issueInTurn names another claim of this claim's issue whose turn or send holds this claim's
-// adoption of the working copy adoption is of, if any: a turn other than an architect's, or a send,
-// that may be in that copy (ClaimView.TurnIn). Deps.IssueInTurn identifies the holding turns and
-// sends from the machines' own state, rather than a second record of who is in a turn. That state
-// moves with everything that ends a turn, including an agent's end, a process found dead, a
-// suspension or a close.
-func (m *Machine) issueInTurn(adoption AdoptionCopy) (claim.Token, bool) {
-	if m.deps.IssueInTurn == nil || adoption.Issue == "" {
-		return "", false
-	}
-	return m.deps.IssueInTurn(adoption)
-}
-
 // adopt hands the working copy the role's App identity before the phase task d reaches the agent,
 // so the task's commits are authored by the bot. A failure keeps the task from being sent. Who
-// adopts, and when, is adopts and sendPending's hold.
+// adopts, and when, is adopts and sendPending.
 //
 // A mint that failed is marked as what it is (runtime.ErrIdentityUnavailable) rather than left to
 // read as the transport's silence: it is raised here, before any frame leaves the daemon, and the
@@ -3513,9 +3493,7 @@ const ordinaryEnd = false
 // clearReadMark is a prompt that came to nothing unread, so the copy of the news an unconfirmed
 // task holds (Delivery.Carried) goes back to that of the first prompt still outstanding, or to none
 // (copyTurnNews): the prompt that set it starts no turn. A confirmed task keeps the copy its
-// confirmation credited, which only that confirmation's own take-back moves. The working copy
-// the prompt's acknowledgement put the agent in goes too (agentCopy, takeAck): the agent never
-// took the prompt, so it may still work in the copy it worked in before.
+// confirmation credited, which only that confirmation's own take-back moves.
 func (m *Machine) markRead(p *Delivery) {
 	p.DeliveredAt, p.MarkedBy, p.Prompted = m.deps.Clock.Now(), p.ID, true
 }
@@ -3523,9 +3501,6 @@ func (m *Machine) markRead(p *Delivery) {
 func (m *Machine) clearReadMark(p *Delivery) {
 	p.DeliveredAt, p.MarkedBy, p.Prompted = time.Time{}, "", true
 	m.copyTurnNews(p)
-	if at, phase := p.phaseCopy(m.claim.Issue); phase && at == m.agentCopy {
-		m.agentCopy = ""
-	}
 }
 
 // markUnread drops the pending task's read mark without touching its id or its budget: an
