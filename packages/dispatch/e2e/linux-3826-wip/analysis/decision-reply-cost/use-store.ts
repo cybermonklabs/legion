@@ -1,0 +1,20 @@
+import { QueryClient } from "@tanstack/react-query";
+import { registryOf } from "/legion/workspaces/cybermonklabs/legion/linux-3826/packages/dispatch/web/src/features/refs/agent-registry-store";
+
+const { page } = registryOf(new QueryClient());
+const ids = Array.from({ length: 100 }, (_, i) => `session:s-${String(i).padStart(3, "0")}`);
+page.name(ids, true);
+await Promise.resolve();
+const empty1 = page.chunksOf([]);
+const first1 = page.chunksOf([ids[0]]);
+page.name(["session:s-100"], true);
+await Promise.resolve();
+const empty2 = page.chunksOf([]);
+const first2 = page.chunksOf([ids[0]]);
+const last = page.chunksOf(["session:s-100"]);
+console.log("empty view kept:", empty1 === empty2, "first-chunk view kept:", first1 === first2, "last chunk:", JSON.stringify(last));
+page.name(["session:s-101"], true);
+await Promise.resolve();
+const last2 = page.chunksOf(["session:s-100"]);
+console.log("grown last chunk is a new view:", last !== last2, JSON.stringify(last2), "first still kept:", page.chunksOf([ids[0]]) === first1);
+console.log("unknown value:", JSON.stringify(page.chunksOf(["session:nobody"])), "same as empty:", page.chunksOf(["session:nobody"]) === empty1);

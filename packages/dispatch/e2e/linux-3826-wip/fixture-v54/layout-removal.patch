@@ -1,0 +1,22 @@
+diff --git a/packages/dispatch/web/src/lib/inbox-open-paint.tsx b/packages/dispatch/web/src/lib/inbox-open-paint.tsx
+index d87778c..85e9b81 100644
+--- a/packages/dispatch/web/src/lib/inbox-open-paint.tsx
++++ b/packages/dispatch/web/src/lib/inbox-open-paint.tsx
+@@ -676,17 +676,6 @@ function renew(
+     const style = element.getAttribute("style");
+     element.setAttribute("elementtiming", identifier);
+     tagged.add(element);
+-    // A computed-style read rebuilds the box without laying out the transient display, so the
+-    // next frame lays out the original style in a box Chromium has not reported yet. A CSSOM
+-    // write would leave an empty style attribute behind on a holder that had none.
+-    const transient = display === "block" ? "flow-root" : "block";
+-    element.setAttribute("style", `${style ?? ""};display:${transient} !important`);
+-    try {
+-      void getComputedStyle(element).display;
+-    } finally {
+-      if (style === null) element.removeAttribute("style");
+-      else element.setAttribute("style", style);
+-    }
+     renewedAt.set(element, performance.now());
+     renewed(element, element);
+     return element;

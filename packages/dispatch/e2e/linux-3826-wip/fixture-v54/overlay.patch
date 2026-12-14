@@ -1,0 +1,289 @@
+diff --git a/packages/dispatch/web/src/lib/browser-timing-draws.ts b/packages/dispatch/web/src/lib/browser-timing-draws.ts
+index da7de9e..889d96d 100644
+--- a/packages/dispatch/web/src/lib/browser-timing-draws.ts
++++ b/packages/dispatch/web/src/lib/browser-timing-draws.ts
+@@ -7,6 +7,20 @@ import {
+   type RenderTiming,
+ } from "./timing-contract";
+ 
++export interface InboxOpenDiagnostic {
++  readonly at: number;
++  readonly event: string;
++  readonly [field: string]: unknown;
++}
++
++declare global {
++  interface Window {
++    __INBOX_OPEN_DIAG?: InboxOpenDiagnostic[];
++    __INBOX_OPEN_DIAG_BEFORE_RENEW?: () => Promise<void> | undefined;
++    __INBOX_OPEN_DIAG_RELEASE_RENEWAL?: () => void;
++  }
++}
++
+ export interface ElementPaint extends PerformanceEntry {
+   readonly element: Element | null;
+   readonly identifier: string;
+@@ -309,11 +323,19 @@ export class BrowserDraws {
+     // or visibility transition or animation ending can each change which holder is usable;
+     // selection and focus changes only queue a sample, whose renewal owner judges them against the
+     // body itself.
+-    const relayout = () => {
++    const relayout = (cause = "mutation") => {
+       this.#layoutChanges++;
++      if (window.__INBOX_OPEN_DIAG !== undefined) {
++        window.__INBOX_OPEN_DIAG.push({
++          at: performance.now(),
++          cause,
++          count: this.#layoutChanges,
++          event: "page-change",
++        });
++      }
+     };
+-    const pageChanged = () => {
+-      relayout();
++    const pageChanged = (cause: string) => {
++      relayout(cause);
+       watch.queue();
+     };
+     const inBody = (target: EventTarget | null) =>
+@@ -323,7 +345,9 @@ export class BrowserDraws {
+     // The observer reports a box crossing the edge of the view; an image growing from nothing where
+     // it lies, or an opacity or visibility that a transition or an animation ends, crosses none.
+     const loaded = (event: Event) => {
+-      if (event.target instanceof HTMLImageElement && inBody(event.target)) pageChanged();
++      if (event.target instanceof HTMLImageElement && inBody(event.target)) {
++        pageChanged("image-load");
++      }
+     };
+     const restyled = (event: Event) => {
+       const property = "propertyName" in event ? event.propertyName : undefined;
+@@ -331,7 +355,7 @@ export class BrowserDraws {
+         (property === undefined || property === "opacity" || property === "visibility") &&
+         inBody(event.target)
+       ) {
+-        pageChanged();
++        pageChanged(property === undefined ? "animation" : "transition");
+       }
+     };
+     // A scroll, a resize, or a font or an image above a holder can each move it into or out of
+@@ -358,7 +382,7 @@ export class BrowserDraws {
+               known.set(target, inView);
+               changed = true;
+             }
+-            if (changed) pageChanged();
++            if (changed) pageChanged("visibility");
+           },
+           { threshold: VIEW_CROSSINGS }
+         );
+@@ -509,6 +533,16 @@ export class BrowserDraws {
+             renderTime < prior.at
+           ) {
+             paints.set(element, { at: renderTime, identifier: entry.identifier });
++            if (window.__INBOX_OPEN_DIAG !== undefined) {
++              window.__INBOX_OPEN_DIAG.push({
++                at: performance.now(),
++                event: "accepted",
++                identifier: entry.identifier,
++                renderTime,
++                tag: element.tagName,
++                words: element.textContent?.slice(0, 80) ?? null,
++              });
++            }
+           }
+           // The content is checked once the batch has passed, not per entry: Chromium hands over
+           // a long thread's paints in batches of thousands.
+@@ -554,7 +588,7 @@ export class BrowserDraws {
+     let timeout = setTimeout(finish, untilBound(started));
+     if (inboxOpen !== undefined) {
+       // The page may have changed while no watch observed it.
+-      relayout();
++      relayout("arming");
+       owner.addEventListener("selectionchange", watch.queue);
+       owner.addEventListener("focusin", watch.queue, true);
+       owner.addEventListener("focusout", watch.queue, true);
+diff --git a/packages/dispatch/web/src/lib/browser-timings.ts b/packages/dispatch/web/src/lib/browser-timings.ts
+index 4e93cb3..fd62999 100644
+--- a/packages/dispatch/web/src/lib/browser-timings.ts
++++ b/packages/dispatch/web/src/lib/browser-timings.ts
+@@ -656,13 +656,31 @@ export function drawInboxOpenResult(
+   selectionId: string
+ ): (() => void) | undefined {
+   const root = document.getElementById("main-content");
+-  if (root === null || press.marked || !recent(press) || !isCurrent()) return;
++  if (root === null || press.marked || !recent(press) || !isCurrent()) {
++    if (window.__INBOX_OPEN_DIAG !== undefined) {
++      window.__INBOX_OPEN_DIAG.push({
++        at: performance.now(),
++        event: "arm-skipped",
++        selectionId,
++      });
++    }
++    return;
++  }
+   const request = matchesResponse ? press.request : undefined;
+   const requestStart = matchesResponse ? press.answeredRequestStart : undefined;
+   let estimated = false;
+   const current = () =>
+     !press.marked && stillHere(press.visit) && isCurrent() && (estimated || pressInTime(press));
+   const committedAt = performance.now();
++  if (window.__INBOX_OPEN_DIAG !== undefined) {
++    window.__INBOX_OPEN_DIAG.push({
++      at: committedAt,
++      committedAt,
++      event: "watch-armed",
++      selectionId,
++      started: press.started,
++    });
++  }
+   makeRoomForNamedDraw();
+   // The watch claims renewal until it stops, past its press's paint hold where that ends first.
+   const releaseRenewal = claimInboxOpenRenewal();
+diff --git a/packages/dispatch/web/src/lib/inbox-open-paint.tsx b/packages/dispatch/web/src/lib/inbox-open-paint.tsx
+index 927463e..d87778c 100644
+--- a/packages/dispatch/web/src/lib/inbox-open-paint.tsx
++++ b/packages/dispatch/web/src/lib/inbox-open-paint.tsx
+@@ -240,6 +240,20 @@ export function claimInboxOpenRenewal(): () => void {
+     released = true;
+     claims--;
+     if (claims > 0) return;
++    if (window.__INBOX_OPEN_DIAG !== undefined) {
++      window.__INBOX_OPEN_DIAG.push({
++        at: performance.now(),
++        event: "untagged",
++        removed: [...tagged].map((element) => ({
++          connected: element.isConnected,
++          identifier: element.getAttribute("elementtiming"),
++          tag: element.tagName,
++          words: element.textContent?.slice(0, 80) ?? null,
++        })),
++        tags: tagged.size,
++        wait: waits,
++      });
++    }
+     for (const element of tagged) element.removeAttribute("elementtiming");
+     tagged.clear();
+   };
+@@ -425,10 +439,62 @@ function sameCandidate(left: Candidate | undefined, right: Candidate): boolean {
+   );
+ }
+ 
++/** The longest a diagnostic hold may keep queued renewals before it fails as an instrument: the
++ *  driver's clip screenshot took up to about 760 ms in run 1e19. */
++const DIAGNOSTIC_HOLD_LIMIT_MS = 2_000;
++
++/** A diagnostic hook may hold one batch once, before the batch takes its queue. A throw, a
++ *  rejection or no release within the limit is recorded as an instrument failure, then the same
++ *  queue drains under the unchanged guards. */
++function holdRenewalBatch(): boolean {
++  const diagnostics = window.__INBOX_OPEN_DIAG;
++  const before = window.__INBOX_OPEN_DIAG_BEFORE_RENEW;
++  if (diagnostics === undefined || before === undefined) return false;
++  let waiting: Promise<void> | undefined;
++  try {
++    waiting = before();
++  } catch (error) {
++    window.__INBOX_OPEN_DIAG_BEFORE_RENEW = undefined;
++    diagnostics.push({
++      at: performance.now(),
++      error: String(error),
++      event: "renewal-hold-failed",
++      queued: batch?.length ?? 0,
++    });
++    return false;
++  }
++  if (waiting === undefined) return false;
++  window.__INBOX_OPEN_DIAG_BEFORE_RENEW = undefined;
++  const heldAt = performance.now();
++  diagnostics.push({ at: heldAt, event: "renewal-held", queued: batch?.length ?? 0 });
++  let settled = false;
++  const drain = (event: string, error?: unknown) => {
++    if (settled) return;
++    settled = true;
++    clearTimeout(limit);
++    diagnostics.push({
++      at: performance.now(),
++      event,
++      heldAt,
++      queued: batch?.length ?? 0,
++      ...(error === undefined ? {} : { error: String(error) }),
++    });
++    renewBatch();
++  };
++  const limit = setTimeout(() => drain("renewal-hold-expired"), DIAGNOSTIC_HOLD_LIMIT_MS);
++  waiting.then(
++    () => drain("renewal-released"),
++    (error: unknown) => drain("renewal-hold-failed", error ?? "rejected")
++  );
++  return true;
++}
++
+ function renewBatch(): void {
++  if (holdRenewalBatch()) return;
+   const queued = batch ?? [];
+   batch = undefined;
+   const remounts = new Set(queuedHolders);
++  const rescanned = remounts.size;
+   queuedHolders.clear();
+   const renewals = new Map<InboxOpenRenewal, RenewalReason>();
+   for (const { reason, renewal } of queued) {
+@@ -437,6 +503,14 @@ function renewBatch(): void {
+     // The renewal stays registered, so the next open's watch renews this body when it rescans; the
+     // completion still hands back no target, which ends the body's deferred drawing.
+     if (claims === 0) {
++      if (window.__INBOX_OPEN_DIAG !== undefined) {
++        window.__INBOX_OPEN_DIAG.push({
++          at: performance.now(),
++          event: "unclaimed",
++          reason,
++          root: renewal.root.textContent?.slice(0, 80) ?? "",
++        });
++      }
+       if (reason === "complete") renewal.done(undefined);
+       continue;
+     }
+@@ -453,6 +527,29 @@ function renewBatch(): void {
+   for (const [renewal, reason] of renewals) {
+     const { candidate, target } = decisions[index++];
+     const recovery = recoveryOf(renewal);
++    if (window.__INBOX_OPEN_DIAG !== undefined) {
++      const skipped =
++        reason === "rescan" &&
++        recovery.wait === waits &&
++        sameCandidate(recovery.candidate, candidate);
++      const element =
++        target === null || target === undefined
++          ? undefined
++          : "retained" in target
++            ? target.retained
++            : target;
++      window.__INBOX_OPEN_DIAG.push({
++        at: performance.now(),
++        event: "decision",
++        kind: candidate.kind,
++        reason,
++        renewed: target !== null && !skipped,
++        root: renewal.root.textContent?.slice(0, 80) ?? "",
++        skipped,
++        tag: element?.tagName ?? null,
++        words: element?.textContent?.slice(0, 80) ?? null,
++      });
++    }
+     if (
+       reason === "rescan" &&
+       recovery.wait === waits &&
+@@ -471,6 +568,15 @@ function renewBatch(): void {
+     renewal.done(renew(renewal, target));
+   }
+   if (claims === 0 || remounts.size === 0) return;
++  if (window.__INBOX_OPEN_DIAG !== undefined) {
++    window.__INBOX_OPEN_DIAG.push({
++      at: performance.now(),
++      event: "holder-renewal",
++      holders: remounts.size,
++      rescanned,
++      wait: waits,
++    });
++  }
+   // Remounted now, the holders paint in the same frame as the nodes this batch moved.
+   flushSync(() => {
+     for (const holder of remounts) {

@@ -1,0 +1,1832 @@
+import { createHash } from "node:crypto";
+import { writeFile } from "node:fs/promises";
+import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts/dispatch-api-constants";
+import type {
+  APIResponse,
+  Browser,
+  BrowserContext,
+  CDPSession,
+  Locator,
+  Page,
+  Request,
+  Response,
+  Route,
+  TestInfo,
+} from "@playwright/test";
+import { chromium } from "@playwright/test";
+import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
+import type {
+  ConversationInteraction,
+  ConversationObservation,
+  ConversationReadActivity,
+  ConversationReadScope,
+  ConversationReadSetup,
+  ConversationRequest,
+  ConversationStage,
+  ConversationTurn,
+  Json,
+  NativePaintFrame,
+  PaintedApplication,
+  ParityRecord,
+  ParitySnapshot,
+  RegistrySideDelivery,
+  ReversePinStage,
+  Surface,
+} from "./acceptance/inbox-thread-parity-compare";
+import {
+  aliasConversationDrawn,
+  browserRequestTiming,
+  CONVERSATION_TEXT_BLOCKS,
+  conversationNameSelector,
+  conversationStageDifferences,
+  conversationTreeText,
+  createRegistryDeliveryGate,
+  cropPaintPNG,
+  decodePaintPNG,
+  FROZEN_THREAD_BASE,
+  isThreadRegistryRead,
+  paintWitnessGreen,
+  refetchIntervalWaitMs,
+  reversePinDifferences,
+  threadRegistryHasTitle,
+  withPaintDeadline,
+} from "./acceptance/inbox-thread-parity-compare";
+import { processPinHeader, responseAttributionHeader } from "./harness-processes";
+import { inboxPane, selectRow } from "./inbox-pane";
+import type { ParitySeed, ParityThread } from "./inbox-thread-parity-seed";
+import { THREAD_SESSION } from "./inbox-threads";
+import { settledState, settledValue } from "./settled";
+import { expect } from "./test";
+
+interface SnapshotWindow extends Window {
+  __threadParity?: {
+    selector: string;
+    captured: Surface | null;
+    read: () => Surface;
+  };
+}
+
+export async function watchThreadSurface(
+  page: Page,
+  seed: ParitySeed,
+  selector: string
+): Promise<void> {
+  await page.evaluate(
+    ({ aliases, selector }) => {
+      const host = window as SnapshotWindow;
+      const normalize = (value: string): string => {
+        let text = value.replace(/\s+/g, " ").trim();
+        for (const [id, alias] of Object.entries(aliases)) text = text.replaceAll(id, alias);
+        return text;
+      };
+      const textOf = (element: Element): string => {
+        const copy = element.cloneNode(true) as Element;
+        for (const time of copy.querySelectorAll("time")) time.remove();
+        return normalize(copy.textContent ?? "");
+      };
+      const read = (): Surface => {
+        const pane = document.querySelector('[data-testid="inbox-pane"]');
+        if (pane === null) throw new Error("the Inbox pane is absent");
+        const bodies = [...pane.querySelectorAll(selector)];
+        const owns = (node: Element) => bodies.some((body) => body === node || body.contains(node));
+        const turns = [...pane.querySelectorAll("[data-inbox-thread-turn], [data-reply]")]
+          .filter(owns)
+          .map((node, index) => {
+            const id = node.getAttribute("data-inbox-thread-turn");
+            return {
+              id: id === null ? `ask-reply/${index}` : (aliases[id] ?? id),
+              text: textOf(node),
+              unread: node.hasAttribute("data-inbox-thread-unread"),
+            };
+          });
+        const question = bodies.find((body) =>
+          body.matches("[data-ask-card], [data-ask-record], [data-inbox-approval-question]")
+        );
+        if (question !== undefined) {
+          const root = question.cloneNode(true) as Element;
+          for (const replies of root.querySelectorAll("[data-ask-thread]")) replies.remove();
+          turns.unshift({ id: "question", text: textOf(root), unread: false });
+        }
+        const controls = [
+          ...pane.querySelectorAll(
+            "button, [role=button], input[type=radio], input[type=checkbox]"
+          ),
+        ].filter((node) => {
+          if (!owns(node) && node.closest("header") === null) return false;
+          return node.checkVisibility({ visibilityProperty: true });
+        });
+        const name = (node: Element) =>
+          normalize(
+            node.getAttribute("aria-label") ?? node.textContent ?? node.getAttribute("value") ?? ""
+          );
+        return {
+          turns,
+          actions: controls
+            .filter((node) => !/^Show (\d+ earlier replies|fewer replies)$/.test(name(node)))
+            .map((node) => ({
+              name: name(node),
+              disabled: node.matches(":disabled, [aria-disabled=true]"),
+            })),
+          folds: controls
+            .filter((node) => /^Show (\d+ earlier replies|fewer replies)$/.test(name(node)))
+            .map((node) => ({
+              name: name(node),
+              expanded: node.getAttribute("aria-expanded") === "true",
+            })),
+          quotes: [...pane.querySelectorAll("[data-inbox-thread-quote]")].map(textOf),
+        };
+      };
+      const state = { captured: null as Surface | null, read, selector };
+      host.__threadParity = state;
+      const scan = () => {
+        if (host.__threadParity !== state || state.captured !== null) {
+          observer.disconnect();
+          return;
+        }
+        const pane = document.querySelector('[data-testid="inbox-pane"]');
+        const result = pane?.querySelector(selector);
+        if (
+          result === null ||
+          result === undefined ||
+          !result.checkVisibility({ visibilityProperty: true }) ||
+          result.querySelector("[data-markdown-pending]") !== null
+        )
+          return;
+        const surface = read();
+        if (surface.turns.length > 0 && surface.turns.every((turn) => turn.text.length > 0))
+          state.captured = surface;
+      };
+      const observer = new MutationObserver(() => requestAnimationFrame(scan));
+      observer.observe(document, {
+        subtree: true,
+        attributes: true,
+        childList: true,
+        characterData: true,
+      });
+      requestAnimationFrame(scan);
+    },
+    { aliases: seed.aliases, selector }
+  );
+}
+
+export function threadSelector(thread: ParityThread, id = thread.id): string {
+  return thread.storage === "ask"
+    ? `[data-inbox-thread="${id}"], [data-ask-card="${id}"], [data-ask-record="${id}"], [data-inbox-approval-question="${id}"], [data-testid="thread-${id}"]`
+    : `[data-inbox-thread="${id}"]`;
+}
+
+async function firstThreadSurface(page: Page): Promise<Surface> {
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as SnapshotWindow).__threadParity?.captured !== null &&
+          (window as SnapshotWindow).__threadParity?.captured !== undefined
+      )
+    )
+    .toBe(true);
+  return page.evaluate(() => {
+    const value = (window as SnapshotWindow).__threadParity?.captured;
+    if (value === undefined || value === null) throw new Error("no completed thread surface");
+    return value;
+  });
+}
+
+export async function readThreadSurface(page: Page): Promise<Surface> {
+  return settledValue("the selected thread's surface", () =>
+    page.evaluate(() => {
+      const state = (window as SnapshotWindow).__threadParity;
+      if (state === undefined) throw new Error("thread observer not installed");
+      return state.read();
+    })
+  );
+}
+
+export async function openParityThread(
+  page: Page,
+  seed: ParitySeed,
+  thread: ParityThread
+): Promise<Surface> {
+  await watchThreadSurface(page, seed, threadSelector(thread));
+  await selectRow(page, thread.row);
+  return firstThreadSurface(page);
+}
+
+export function waitForRegistryTitle(
+  page: Page,
+  session: string,
+  title: string
+): Promise<Response> {
+  return page.waitForResponse(
+    async (response) =>
+      response.request().method() === "GET" &&
+      response.ok() &&
+      isThreadRegistryRead(new URL(response.url()), session) &&
+      threadRegistryHasTitle(await response.json(), session, title)
+  );
+}
+
+export async function expandThread(page: Page): Promise<void> {
+  const pane = inboxPane(page);
+  const fold = pane.getByRole("button", { name: /^Show \d+ earlier repl/ });
+  const state = await settledState("the thread fold", [
+    ["folded", fold],
+    ["expanded", pane.getByRole("button", { name: "Show fewer replies", exact: true })],
+    [
+      "no-fold",
+      pane
+        .locator(
+          "[data-inbox-thread]:not(:has(button[aria-controls])), [data-ask-thread]:not(:has(button[aria-controls]))"
+        )
+        .first(),
+    ],
+  ]);
+  if (state === "folded") await fold.click();
+}
+
+/** Opens the selected conversation's fold, and answers for a pane that draws no conversation. */
+async function expandConversation(page: Page): Promise<void> {
+  const pane = inboxPane(page);
+  const fold = pane.getByRole("button", { name: /^Show \d+ earlier repl/ });
+  const state = await settledState("the selected conversation's fold", [
+    ["folded", fold],
+    ["expanded", pane.getByRole("button", { name: "Show fewer replies", exact: true })],
+    ["no-fold", pane.locator("[data-inbox-thread]:not(:has(button[aria-controls]))").first()],
+    ["absent", page.locator("main:not(:has([data-inbox-thread]))")],
+  ]);
+  if (state === "folded") await fold.click();
+}
+
+export async function writeParity(
+  info: TestInfo,
+  records: ParityRecord[],
+  updates: ParitySnapshot["updates"] = []
+): Promise<void> {
+  const snapshot: ParitySnapshot = {
+    schema: 1,
+    fixture: "inbox-thread-parity-1",
+    records,
+    updates,
+  };
+  const path = info.outputPath("parity.json");
+  await writeFile(path, `${JSON.stringify(snapshot, null, 2)}\n`);
+  await info.attach("Inbox thread parity", { path, contentType: "application/json" });
+}
+
+export async function showReplyBox(page: Page): Promise<Locator> {
+  const pane = inboxPane(page);
+  const box = pane.getByRole("textbox", { name: /^(Reply|Comment)$/ }).first();
+  const write = pane.getByRole("button", { name: /^(Write a reply|Reply)$/ }).first();
+  const state = await settledState("the thread's reply composer", [
+    ["box", box],
+    ["closed", write],
+  ]);
+  if (state === "closed") await write.click();
+  await expect(box).toBeVisible();
+  return box;
+}
+
+export async function readAskMenu(page: Page): Promise<Json[]> {
+  const pane = inboxPane(page);
+  const trigger = pane.locator("[data-ask-menu-button]").first();
+  const state = await settledState("the selected question's action menu", [
+    ["offered", trigger],
+    ["settled", pane.locator("[data-ask-record], [data-inbox-approval-question]").first()],
+  ]);
+  if (state === "settled") return [];
+  await trigger.click();
+  const menu = page.locator("[data-ask-menu]");
+  await expect(menu).toBeVisible();
+  const items = await menu.locator("[data-ask-menu-item]").evaluateAll((nodes) =>
+    nodes.map((node) => ({
+      action: node.getAttribute("data-ask-menu-item"),
+      name: node.textContent?.replace(/\s+/g, " ").trim() ?? "",
+      disabled: node.matches(":disabled, [aria-disabled=true]"),
+    }))
+  );
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  return items;
+}
+
+export function normalizedJson(value: unknown, aliases: Record<string, string>): Json {
+  const text = JSON.stringify(value);
+  let normalized = text;
+  for (const [id, alias] of Object.entries(aliases)) normalized = normalized.replaceAll(id, alias);
+  return JSON.parse(normalized) as Json;
+}
+
+export function watchReplyView(
+  page: Page,
+  id: string,
+  aliases: Record<string, string>
+): { seen: boolean; block: Json; pending: Promise<void>[] } {
+  const state = { seen: false, block: null as Json, pending: [] as Promise<void>[] };
+  page.on("response", (response) => {
+    if (
+      response.request().method() !== "GET" ||
+      response.status() !== 200 ||
+      !/\/api\/v1\/(comments\/|issues\/[^/]+\/comments|artifacts\/[^/]+\/comments)/.test(
+        new URL(response.url()).pathname
+      )
+    )
+      return;
+    state.pending.push(
+      response.json().then((value: unknown) => {
+        const visit = (node: unknown): void => {
+          if (node === null || typeof node !== "object") return;
+          if (Array.isArray(node)) {
+            for (const child of node) visit(child);
+            return;
+          }
+          const row = node as Record<string, unknown>;
+          if (row.id === id && "reply_block" in row) {
+            state.seen = true;
+            state.block = normalizedJson(row.reply_block, aliases);
+          }
+          for (const child of Object.values(row)) visit(child);
+        };
+        visit(value);
+      })
+    );
+  });
+  return state;
+}
+
+export async function watchUpdate(page: Page, text: string, present = true): Promise<void> {
+  await page.evaluate(
+    ({ text, present }) => {
+      const host = window as Window & { __parityUpdate?: { at: number | null } };
+      const state = { at: null as number | null };
+      host.__parityUpdate = state;
+      const observer = new MutationObserver(() => {
+        const found = [
+          ...document.querySelectorAll(
+            "#inbox-pane [data-inbox-thread-turn], #inbox-pane [data-reply]"
+          ),
+        ].some((node) => node.textContent?.includes(text));
+        if (found !== present) return;
+        requestAnimationFrame(() => {
+          state.at = Date.now();
+          observer.disconnect();
+        });
+      });
+      observer.observe(document, { childList: true, subtree: true, characterData: true });
+    },
+    { text, present }
+  );
+}
+
+export async function updateDelay(page: Page, answeredAt: number): Promise<number> {
+  await page.waitForFunction(
+    () => (window as Window & { __parityUpdate?: { at: number | null } }).__parityUpdate?.at != null
+  );
+  // The observer stops after storing this timestamp, so the awaited value cannot change.
+  const drawnAt = await page.evaluate(
+    () => (window as Window & { __parityUpdate?: { at: number | null } }).__parityUpdate?.at
+  );
+  if (drawnAt === null || drawnAt === undefined) throw new Error("the live change never appeared");
+  return Math.max(0, drawnAt - answeredAt);
+}
+
+interface ReadMessage {
+  id: string;
+  tree: unknown;
+  deletedAt: string | null;
+  editedAt: string | null;
+  deliveries: unknown[];
+}
+
+function field(value: unknown, name: string): unknown {
+  return value !== null && typeof value === "object" && name in value
+    ? Object.getOwnPropertyDescriptor(value, name)?.value
+    : undefined;
+}
+
+function text(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+function readMessage(value: unknown): ReadMessage {
+  const id = text(field(value, "id"));
+  if (id === null) throw new Error("the conversation read answered a message without an id");
+  const deliveries = field(value, "deliveries");
+  return {
+    id,
+    tree: field(value, "body_tree"),
+    deletedAt: text(field(value, "deleted_at")),
+    editedAt: text(field(value, "edited_at")),
+    deliveries: Array.isArray(deliveries) ? deliveries : [],
+  };
+}
+
+/** `withdrawnFromSession`'s rule over the server's attempts: the latest one to the session. */
+function withdrawnFor(deliveries: unknown[], session: string): boolean {
+  const latest = deliveries.filter((attempt) => field(attempt, "session_id") === session).at(-1);
+  return text(field(latest, "withdrawn_at")) !== null;
+}
+
+/**
+ * What the reader signed into `context` is owed for the conversation now: whether their own Inbox
+ * lists its row, and the conversation read Dispatch answers them, each message with its unread
+ * mark from that row.
+ */
+export async function readAuthoritativeConversation(
+  context: BrowserContext,
+  reader: string,
+  thread: ParityThread,
+  aliases: Record<string, string>,
+  frozenCommit: string
+): Promise<ConversationStage["authoritative"]> {
+  expect(frozenCommit, "the content oracle must run frozen existing-server code").toBe(
+    FROZEN_THREAD_BASE
+  );
+  const alias = (id: string) => aliases[id] ?? id;
+  const membershipPath = "/api/v1/me/replies?kind=agent&state=inbox";
+  const listed = await context.request.get(membershipPath, {
+    headers: { [processPinHeader]: "b" },
+  });
+  expectFrozenResponse(listed);
+  expect(listed.status()).toBe(200);
+  const rows = field(await listed.json(), "rows");
+  const row = (Array.isArray(rows) ? rows : []).find(
+    (candidate) => field(candidate, "thread_id") === thread.id
+  );
+  if (row !== undefined) {
+    expect(field(row, "kind")).toBe("agent");
+    expect(field(field(row, "session"), "id")).toBe(THREAD_SESSION.session_id);
+  }
+  const unreadIds = field(row, "unread_reply_ids");
+  const unread = new Set(
+    Array.isArray(unreadIds) ? unreadIds.filter((id) => text(id) !== null) : []
+  );
+  const response = await context.request.get(`/api/v1/messages/${thread.id}`, {
+    headers: { "Dispatch-Trees": "1", [processPinHeader]: "b" },
+  });
+  expectFrozenResponse(response);
+  const answer: unknown = await response.json();
+  const replies = field(answer, "replies");
+  const messages =
+    response.status() === 200
+      ? [field(answer, "message"), ...(Array.isArray(replies) ? replies : [])].map(readMessage)
+      : [];
+  return {
+    reader,
+    root: alias(thread.id),
+    admitted: row !== undefined,
+    status: response.status(),
+    code: response.status() === 200 ? null : text(field(answer, "code")),
+    source: {
+      commit: frozenCommit,
+      process: "b",
+      path: `/api/v1/messages/${alias(thread.id)}`,
+      membershipPath,
+    },
+    turns: messages.map(
+      (message): ConversationTurn => ({
+        id: alias(message.id),
+        body: message.deletedAt === null ? conversationTreeText(message.tree) : "",
+        deleted: message.deletedAt !== null,
+        edited: message.editedAt !== null && message.deletedAt === null,
+        withdrawn: withdrawnFor(message.deliveries, THREAD_SESSION.session_id),
+        unread: unread.has(message.id),
+      })
+    ),
+  };
+}
+
+interface ConversationWindow extends Window {
+  __selectedConversation?: {
+    row: string;
+    observations: ConversationObservation[];
+    read: () => ConversationObservation;
+    stop: () => void;
+  };
+}
+
+export async function watchConversation(
+  page: Page,
+  thread: ParityThread,
+  aliases: Record<string, string>
+): Promise<void> {
+  await page.evaluate(
+    async ({ row, root, nameSelector, aliases, textBlocks }) => {
+      const host = window as ConversationWindow;
+      host.__selectedConversation?.stop();
+      const whoami: unknown = await (await fetch("/auth/whoami")).json();
+      const reader =
+        whoami !== null && typeof whoami === "object" && "login" in whoami
+          ? String(whoami.login)
+          : "";
+      const words = (node: Element) => (node.textContent ?? "").replace(/\s+/g, " ").trim();
+      const bodyWords = (node: Node): string => {
+        if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? "";
+        const content = [...node.childNodes].map(bodyWords).join("");
+        return textBlocks.includes(node.nodeName.toLowerCase()) ? `${content}\n` : content;
+      };
+      const alias = (id: string) => aliases[id] ?? id;
+      const read = (): ConversationObservation => {
+        const pane = document.querySelector('[data-testid="inbox-pane"]');
+        const selected =
+          document.querySelector(`[data-inbox-row="${row}"][data-inbox-selected="true"]`) !== null;
+        const shown = pane?.querySelector("[data-inbox-thread]") ?? null;
+        const body = selected || shown?.getAttribute("data-inbox-thread") === root ? shown : null;
+        const fold = [...(pane?.querySelectorAll("button") ?? [])].find((button) =>
+          /^Show (\d+ earlier replies|fewer replies)$/.test(words(button))
+        );
+        const turns = [...(body?.querySelectorAll("[data-inbox-thread-turn]") ?? [])].map(
+          (node) => {
+            const copy = node.cloneNode(true) as Element;
+            const byline = copy.firstElementChild;
+            const deleted = copy.querySelector("[data-post-deleted]") !== null;
+            const withdrawn = copy.querySelector('[data-testid="agent-reply-withdrawn"]') !== null;
+            const edited = byline !== null && /(^|\W)edited(\W|$)/.test(words(byline));
+            byline?.remove();
+            for (const note of copy.querySelectorAll(
+              '[data-testid="agent-reply-withdrawn"], [data-testid="agent-reply-accepted"]'
+            ))
+              note.closest("p")?.remove();
+            return {
+              id: alias(node.getAttribute("data-inbox-thread-turn") ?? ""),
+              body: deleted ? "" : bodyWords(copy).replace(/\s+/g, " ").trim(),
+              deleted,
+              edited,
+              withdrawn,
+              unread: node.hasAttribute("data-inbox-thread-unread"),
+            };
+          }
+        );
+        const pending = pane?.querySelector('[aria-busy="true"], [data-markdown-pending]') != null;
+        const input = pane?.querySelector(
+          '[data-inbox-agent-composer] textarea, [data-inbox-agent-composer] [role="textbox"]'
+        );
+        const focused =
+          input !== null &&
+          input !== undefined &&
+          (input === document.activeElement || input.contains(document.activeElement));
+        const selection = getSelection();
+        const name = pane?.querySelector(nameSelector);
+        return {
+          at: Date.now(),
+          drawn: {
+            reader,
+            root: body === null ? null : alias(body.getAttribute("data-inbox-thread") ?? ""),
+            selected,
+            unavailable: selected && !pending && turns.length === 0,
+            pending,
+            expanded: fold === undefined || fold.getAttribute("aria-expanded") === "true",
+            turns,
+          },
+          title: name === null || name === undefined ? "" : words(name),
+          interaction: {
+            draft:
+              input instanceof HTMLTextAreaElement || input instanceof HTMLInputElement
+                ? input.value
+                : (input?.textContent ?? null),
+            focused,
+            start:
+              input instanceof HTMLTextAreaElement || input instanceof HTMLInputElement
+                ? input.selectionStart
+                : focused
+                  ? (selection?.anchorOffset ?? null)
+                  : null,
+            end:
+              input instanceof HTMLTextAreaElement || input instanceof HTMLInputElement
+                ? input.selectionEnd
+                : focused
+                  ? (selection?.focusOffset ?? null)
+                  : null,
+          },
+        };
+      };
+      const observations: ConversationObservation[] = [];
+      let previous = "";
+      let frame: number | undefined;
+      const sample = (frameObserved = false) => {
+        const observation = read();
+        const value = JSON.stringify({
+          drawn: observation.drawn,
+          title: observation.title,
+          interaction: observation.interaction,
+        });
+        if (!frameObserved && value === previous) return;
+        previous = value;
+        observations.push({ ...observation, frame: frameObserved });
+      };
+      const schedule = () => {
+        if (frame !== undefined) return;
+        frame = requestAnimationFrame(() => {
+          frame = undefined;
+          sample(true);
+        });
+      };
+      const observer = new MutationObserver(() => {
+        sample();
+        schedule();
+      });
+      observer.observe(document, {
+        attributes: true,
+        childList: true,
+        characterData: true,
+        subtree: true,
+      });
+      document.addEventListener("focusin", schedule, true);
+      document.addEventListener("selectionchange", schedule);
+      host.__selectedConversation = {
+        row,
+        observations,
+        read,
+        stop: () => {
+          observer.disconnect();
+          if (frame !== undefined) cancelAnimationFrame(frame);
+          document.removeEventListener("focusin", schedule, true);
+          document.removeEventListener("selectionchange", schedule);
+        },
+      };
+      sample();
+    },
+    {
+      row: thread.row,
+      root: thread.id,
+      nameSelector: conversationNameSelector(THREAD_SESSION.session_id),
+      aliases,
+      textBlocks: CONVERSATION_TEXT_BLOCKS,
+    }
+  );
+}
+
+export async function conversationObservation(page: Page): Promise<ConversationObservation> {
+  return page.evaluate(() => {
+    const state = (window as ConversationWindow).__selectedConversation;
+    if (state === undefined) throw new Error("the selected conversation observer is not installed");
+    const observation = state.read();
+    state.observations.push(observation);
+    return observation;
+  });
+}
+
+export async function conversationObservations(page: Page): Promise<ConversationObservation[]> {
+  return page.evaluate(async () => {
+    const frame = Promise.withResolvers<void>();
+    requestAnimationFrame(() => frame.resolve());
+    await frame.promise;
+    const state = (window as ConversationWindow).__selectedConversation;
+    if (state === undefined) throw new Error("the selected conversation observer is not installed");
+    state.observations.push({ ...state.read(), frame: true });
+    return state.observations;
+  });
+}
+
+async function readDrawnConversation(
+  page: Page,
+  thread: ParityThread,
+  aliases: Record<string, string>
+): Promise<ConversationStage["drawn"]> {
+  // Whether this page already watches the row is a fact of this instant, not a state that settles.
+  const installed = await page.evaluate(
+    (row) => (window as ConversationWindow).__selectedConversation?.row === row,
+    thread.row
+  );
+  if (!installed) await watchConversation(page, thread, aliases);
+  return aliasConversationDrawn((await conversationObservation(page)).drawn, aliases);
+}
+
+/**
+ * One stage of the named correction: the reader's authoritative read and the pane, read together
+ * until they agree or the bound passes. The last pair is returned either way, with whether it
+ * agreed, so the row writes the evidence of a stage that never agreed before it fails.
+ */
+export async function recordConversationStage(
+  key: string,
+  page: Page,
+  context: BrowserContext,
+  reader: string,
+  thread: ParityThread,
+  aliases: Record<string, string>,
+  frozenCommit: string
+): Promise<{ stage: ConversationStage; agreed: boolean }> {
+  let stage: ConversationStage | undefined;
+  const read = async () => {
+    await expandConversation(page);
+    const authoritative = await readAuthoritativeConversation(
+      context,
+      reader,
+      thread,
+      aliases,
+      frozenCommit
+    );
+    stage = { key, authoritative, drawn: await readDrawnConversation(page, thread, aliases) };
+    return conversationStageDifferences(stage, "alice", aliases[thread.id] ?? thread.id);
+  };
+  const agreed = await expect
+    .poll(read, { timeout: 15_000 })
+    .toEqual([])
+    .then(
+      () => true,
+      () => false
+    );
+  if (stage === undefined) throw new Error(`the ${key} stage was never read`);
+  return { stage, agreed };
+}
+
+/**
+ * One check of the candidate's page against the build its API is pinned to: that build's
+ * authoritative read, the pane, and whether the pane says a release is in progress, read together
+ * until they meet `reversePinDifferences` or the bound passes. The last reading is returned with
+ * whether it agreed, so the row writes the evidence before it fails.
+ */
+export async function recordReversePinStage(
+  key: string,
+  page: Page,
+  context: BrowserContext,
+  thread: ParityThread,
+  aliases: Record<string, string>,
+  upstream: ReversePinStage["upstream"],
+  answer: ReversePinStage["answer"],
+  frozenCommit: string
+): Promise<{ entry: ReversePinStage; agreed: boolean }> {
+  let entry: ReversePinStage | undefined;
+  const read = async () => {
+    await expandConversation(page);
+    const authoritative = await readAuthoritativeConversation(
+      context,
+      "alice",
+      thread,
+      aliases,
+      frozenCommit
+    );
+    const drawn = await readDrawnConversation(page, thread, aliases);
+    const release = await inboxPane(page)
+      .getByRole("status")
+      .filter({ hasText: NO_ROUTE_ROLLING_RELEASE_MESSAGE })
+      .isVisible();
+    entry = { key, upstream, answer, release, stage: { key, authoritative, drawn } };
+    return reversePinDifferences(entry, aliases[thread.id] ?? thread.id);
+  };
+  const agreed = await expect
+    .poll(read, { timeout: 15_000 })
+    .toEqual([])
+    .then(
+      () => true,
+      () => false
+    );
+  if (entry === undefined) throw new Error(`the ${key} check was never read`);
+  return { entry, agreed };
+}
+
+function expectFrozenResponse(response: APIResponse): void {
+  const value = response.headers()[responseAttributionHeader.toLowerCase()];
+  if (value === undefined) throw new Error("the frozen oracle response has no proxy attribution");
+  const attribution: unknown = JSON.parse(value);
+  expect(field(attribution, "process"), "the oracle must not execute candidate helpers").toBe("b");
+}
+
+export async function frozenConversationWindow(
+  context: BrowserContext,
+  aliases: Record<string, string>
+): Promise<string[]> {
+  const response = await context.request.get(
+    `/api/v1/agents/${THREAD_SESSION.session_id}/messages`,
+    { headers: { [processPinHeader]: "b" } }
+  );
+  expectFrozenResponse(response);
+  expect(response.status()).toBe(200);
+  const value: unknown = await response.json();
+  if (!Array.isArray(value)) throw new Error("the frozen window is not a conversation list");
+  return value.map((row) => {
+    const id = text(field(field(row, "message"), "id"));
+    if (id === null) throw new Error("the frozen window has a root without an id");
+    return aliases[id] ?? id;
+  });
+}
+
+export function conversationMembership(value: unknown): { roots: string[]; members: string[] } {
+  const rows = Array.isArray(value) ? value : [value];
+  const roots: string[] = [];
+  const members: string[] = [];
+  for (const row of rows) {
+    const root = text(field(field(row, "message"), "id"));
+    if (root === null) continue;
+    roots.push(root);
+    members.push(root);
+    const replies = field(row, "replies");
+    if (Array.isArray(replies))
+      for (const reply of replies) {
+        const id = text(field(reply, "id"));
+        if (id !== null) members.push(id);
+      }
+  }
+  return { roots, members };
+}
+
+export function returnedConversation(
+  value: unknown,
+  root: string,
+  before: ConversationStage["authoritative"],
+  aliases: Record<string, string>
+): ConversationTurn[] {
+  const rows = Array.isArray(value) ? value : [value];
+  const row = rows.find((row) => field(field(row, "message"), "id") === root);
+  if (row === undefined) throw new Error("the computed old response does not contain its root");
+  const replies = field(row, "replies");
+  const unread = new Set(before.turns.filter((turn) => turn.unread).map((turn) => turn.id));
+  return [field(row, "message"), ...(Array.isArray(replies) ? replies : [])].map((value) => {
+    const message = readMessage(value);
+    const id = aliases[message.id] ?? message.id;
+    return {
+      id,
+      body: message.deletedAt === null ? conversationTreeText(message.tree) : "",
+      deleted: message.deletedAt !== null,
+      edited: message.editedAt !== null && message.deletedAt === null,
+      withdrawn: withdrawnFor(message.deliveries, THREAD_SESSION.session_id),
+      unread: unread.has(id),
+    };
+  });
+}
+
+export function watchConversationReads(
+  page: Page,
+  thread: ParityThread,
+  aliases: Record<string, string>
+): {
+  finish: (members: string[], windows: string[][]) => Promise<ConversationReadScope>;
+} {
+  const requests: ConversationRequest[] = [];
+  const registryRequests: ConversationRequest[] = [];
+  const pending: Promise<void>[] = [];
+  const normalize = (value: string) => {
+    let result = value;
+    for (const [id, alias] of Object.entries(aliases)) result = result.replaceAll(id, alias);
+    return result;
+  };
+  const capture = (request: Request) => {
+    const url = new URL(request.url());
+    if (request.method() !== "GET") return;
+    const registry = url.pathname === "/api/v1/agents" || url.pathname === "/api/v1/agents/states";
+    const conversation = /^\/api\/v[12]\/(agents\/[^/]+\/messages|messages\/[^/]+)$/.test(
+      url.pathname
+    );
+    if (!registry && !conversation) return;
+    const read: ConversationRequest = {
+      method: request.method(),
+      path: normalize(`${url.pathname}${url.search}`),
+      status: 0,
+      roots: [],
+      members: [],
+      timing: browserRequestTiming(request.timing()),
+      upstream: null,
+    };
+    (registry ? registryRequests : requests).push(read);
+    pending.push(
+      request
+        .response()
+        .then(async (response) => {
+          if (response === null) return;
+          read.status = response.status();
+          const attribution = response.headers()[responseAttributionHeader.toLowerCase()];
+          if (attribution !== undefined)
+            read.upstream = text(field(JSON.parse(attribution), "process"));
+          const value: unknown = await response.json();
+          if (registry) {
+            const rows = Array.isArray(value) ? value : field(value, "items");
+            const selected = Array.isArray(rows)
+              ? rows.find((row) => field(row, "session_id") === THREAD_SESSION.session_id)
+              : undefined;
+            read.registryTitle = text(field(selected, "title"));
+          } else {
+            const membership = conversationMembership(value);
+            read.roots = membership.roots.map((id) => aliases[id] ?? id);
+            read.members = membership.members.map((id) => aliases[id] ?? id);
+          }
+          await response.finished();
+        })
+        .catch(() => {
+          read.status = 0;
+        })
+        .finally(() => {
+          read.timing = browserRequestTiming(request.timing());
+        })
+    );
+  };
+  page.on("request", capture);
+  return {
+    finish: async (members, windows) => {
+      page.off("request", capture);
+      await Promise.all(pending);
+      return {
+        session: THREAD_SESSION.session_id,
+        root: aliases[thread.id] ?? thread.id,
+        members,
+        windows,
+        requests,
+        registryRequests,
+      };
+    },
+  };
+}
+
+export interface ComputedConversationRead {
+  arrived: () => Promise<{ value: unknown; computedAt: number }>;
+  release: () => Promise<number>;
+}
+
+export async function holdComputedConversationRead(
+  page: Page,
+  matches: (url: URL) => boolean
+): Promise<ComputedConversationRead> {
+  type Computed = { route: Route; response: APIResponse; value: unknown; computedAt: number };
+  const ready = Promise.withResolvers<Computed | Error>();
+  let armed = true;
+  await page.route(matches, async (route) => {
+    if (!armed || route.request().method() !== "GET") return route.fallback();
+    armed = false;
+    try {
+      const response = await route.fetch();
+      const value: unknown = await response.json();
+      ready.resolve({ route, response, value, computedAt: Date.now() });
+    } catch (error) {
+      ready.resolve(error instanceof Error ? error : new Error(String(error)));
+    }
+  });
+  const arrived = async () => {
+    const result = await ready.promise;
+    if (result instanceof Error) throw result;
+    return result;
+  };
+  let released: Promise<number> | undefined;
+  return {
+    arrived,
+    release: () => {
+      released ??= (async () => {
+        const held = await arrived();
+        const delivered = page.waitForResponse(
+          (response) => response.request() === held.route.request()
+        );
+        const [response] = await Promise.all([
+          delivered,
+          held.route.fulfill({ response: held.response }),
+        ]);
+        await response.finished();
+        return Date.now();
+      })();
+      return released;
+    },
+  };
+}
+
+export async function holdAgentReadMark(page: Page): Promise<{
+  arrived: Promise<unknown>;
+  release: () => Promise<number>;
+}> {
+  const ready = Promise.withResolvers<Route>();
+  const release = Promise.withResolvers<void>();
+  let armed = true;
+  await page.route(`**/api/v1/me/agents/${THREAD_SESSION.session_id}/state`, async (route) => {
+    if (
+      !armed ||
+      route.request().method() !== "PUT" ||
+      !Array.isArray(route.request().postDataJSON()?.read_replies)
+    )
+      return route.fallback();
+    armed = false;
+    ready.resolve(route);
+    await release.promise;
+    await route.continue();
+  });
+  return {
+    arrived: ready.promise.then((route) => route.request().postDataJSON() as unknown),
+    release: async () => {
+      const route = await ready.promise;
+      const marked = page.waitForResponse((response) => response.request() === route.request());
+      release.resolve();
+      const response = await marked;
+      expect(response.ok()).toBe(true);
+      return Date.now();
+    },
+  };
+}
+
+export async function holdConversationEvents(page: Page): Promise<{
+  hold: () => void;
+  events: () => { id: string; type: string; message: string | null; arrivedAt: number }[];
+  release: () => void;
+}> {
+  type Queued = {
+    send: (frame: string | Buffer) => void;
+    frame: string | Buffer;
+    arrivedAt: number;
+  };
+  const queued: Queued[] = [];
+  let held = false;
+  await page.routeWebSocket(
+    (url) => url.pathname === "/ws/live",
+    (route) => {
+      const server = route.connectToServer();
+      server.onMessage((frame) => {
+        const value: unknown = JSON.parse(frame.toString());
+        if (held && field(value, "type") === "event")
+          queued.push({ send: (frame) => route.send(frame), frame, arrivedAt: Date.now() });
+        else route.send(frame);
+      });
+    }
+  );
+  return {
+    hold: () => {
+      held = true;
+    },
+    events: () =>
+      queued.map(({ frame, arrivedAt }) => {
+        const value: unknown = JSON.parse(frame.toString());
+        const event = field(value, "event");
+        return {
+          id: text(field(value, "id")) ?? "",
+          arrivedAt,
+          type: text(field(event, "type")) ?? "",
+          message:
+            text(field(field(event, "payload"), "message_id")) ??
+            text(field(field(event, "payload"), "id")),
+        };
+      }),
+    release: () => {
+      held = false;
+      for (const { send, frame } of queued.splice(0)) send(frame);
+    },
+  };
+}
+
+export async function conversationInteraction(page: Page): Promise<ConversationInteraction> {
+  // The observer records the interaction in the same read, so this one instant is the answer.
+  const interaction = (await conversationObservation(page)).interaction;
+  if (interaction === undefined) throw new Error("the conversation interaction was not recorded");
+  return interaction;
+}
+
+export async function whileObservingResponse(
+  page: Page,
+  matches: (response: Response) => boolean | Promise<boolean>,
+  action: () => Promise<unknown>
+): Promise<Response> {
+  const [response] = await Promise.all([page.waitForResponse(matches), action()]);
+  return response;
+}
+
+export async function frozenRegistryTitle(
+  context: BrowserContext,
+  session: string
+): Promise<string> {
+  const response = await context.request.get("/api/v1/agents", {
+    headers: { [processPinHeader]: "b" },
+  });
+  expectFrozenResponse(response);
+  expect(response.status()).toBe(200);
+  const value: unknown = await response.json();
+  if (!Array.isArray(value)) throw new Error("the frozen registry did not return its list");
+  const row = value.find((row) => field(row, "session_id") === session);
+  const title = text(field(row, "title"));
+  if (title === null) throw new Error("the frozen registry did not name the selected session");
+  return title;
+}
+
+export const PAINT_FRAME_INTERVAL_MS = 1_000 / 60;
+export const PAINT_BROWSER_FLAGS = ["--run-all-compositor-stages-before-draw"] as const;
+
+export async function launchPaintBrowsers(
+  stages: PaintStages
+): Promise<readonly [Browser, Browser]> {
+  // External BeginFrames from different targets overlap in a browser's shared GPU process.
+  const selected = await stages.run("selected/browser-launch", () =>
+    chromium.launch({ args: [...PAINT_BROWSER_FLAGS] })
+  );
+  try {
+    const control = await stages.run("control/browser-launch", () =>
+      chromium.launch({ args: [...PAINT_BROWSER_FLAGS] })
+    );
+    return [selected, control];
+  } catch (error) {
+    await stages
+      .run("selected/failed-launch-close", () => selected.close(), 5_000, true)
+      .catch(() => undefined);
+    throw error;
+  }
+}
+
+export interface PaintStages {
+  run: <T>(
+    stage: string,
+    operation: () => Promise<T>,
+    milliseconds?: number,
+    cleanup?: boolean,
+    persist?: boolean
+  ) => Promise<T>;
+  observe: (key: string, value: unknown) => void;
+  save: () => Promise<void>;
+}
+
+export function paintStages(info: TestInfo, name: string, budgetMs: number): PaintStages {
+  const deadlineAt = Date.now() + budgetMs;
+  const observed: Record<string, unknown> = {};
+  const records: {
+    stage: string;
+    startedAt: number;
+    finishedAt: number | null;
+    error: string | null;
+  }[] = [];
+  let writes = Promise.resolve();
+  const save = () => {
+    const body = JSON.stringify({ deadlineAt, observed, records }, null, 2);
+    writes = writes.then(() => writeFile(info.outputPath(`${name}.json`), body));
+    return writes;
+  };
+  return {
+    observe: (key, value) => {
+      observed[key] = value;
+    },
+    save,
+    run: async (stage, operation, milliseconds = 10_000, cleanup = false, persist = true) => {
+      const record = {
+        stage,
+        startedAt: Date.now(),
+        finishedAt: null as number | null,
+        error: null as string | null,
+      };
+      records.push(record);
+      if (persist) await save();
+      try {
+        return await withPaintDeadline(
+          stage,
+          operation,
+          cleanup ? milliseconds : Math.min(milliseconds, deadlineAt - Date.now()),
+          () => ({
+            observed,
+            waiting: records
+              .filter((entry) => entry.finishedAt === null)
+              .map((entry) => entry.stage),
+          })
+        );
+      } catch (error) {
+        record.error = String(error);
+        throw error;
+      } finally {
+        record.finishedAt = Date.now();
+        if (persist || record.error !== null) await save();
+      }
+    },
+  };
+}
+
+interface WitnessWindow extends Window {
+  __paintWitness?: {
+    read: () => {
+      matches: boolean;
+      contentAt: number | null;
+      observation: ConversationObservation;
+      rect: { x: number; y: number; width: number; height: number } | null;
+    };
+    stop: () => void;
+  };
+}
+
+export interface NativePaintResult {
+  frame: NativePaintFrame;
+  image: ReturnType<typeof decodePaintPNG>;
+  state: ReturnType<NonNullable<WitnessWindow["__paintWitness"]>["read"]>;
+}
+function watchReadActivity(
+  page: Page,
+  reads: (url: URL) => boolean
+): {
+  read: () => ConversationReadActivity;
+  stop: () => void;
+} {
+  const requests: ConversationReadActivity["requests"] = [];
+  const inFlight = new Map<Request, ConversationReadActivity["requests"][number]>();
+  let lastObservedAt: number | null = null;
+  const start = (request: Request) => {
+    const url = new URL(request.url());
+    if (request.method() !== "GET" || !reads(url)) return;
+    const observedAt = Date.now();
+    const record = {
+      path: `${url.pathname}${url.search}`,
+      observedAt,
+      timing: browserRequestTiming(request.timing()),
+      upstream: null as string | null,
+      status: 0,
+    };
+    requests.push(record);
+    inFlight.set(request, record);
+    lastObservedAt = observedAt;
+  };
+  const response = (response: Response) => {
+    const record = inFlight.get(response.request());
+    if (record === undefined) return;
+    record.status = response.status();
+    const attribution = response.headers()[responseAttributionHeader.toLowerCase()];
+    if (attribution !== undefined)
+      record.upstream = text(field(JSON.parse(attribution), "process"));
+  };
+  const finish = (request: Request) => {
+    const record = inFlight.get(request);
+    if (record === undefined) return;
+    record.timing = browserRequestTiming(request.timing());
+    inFlight.delete(request);
+  };
+  page.on("request", start);
+  page.on("response", response);
+  page.on("requestfinished", finish);
+  page.on("requestfailed", finish);
+  return {
+    read: () => ({
+      inFlight: inFlight.size,
+      lastObservedAt,
+      requests: requests.map((record) => ({ ...record, timing: { ...record.timing } })),
+    }),
+    stop: () => {
+      page.off("request", start);
+      page.off("response", response);
+      page.off("requestfinished", finish);
+      page.off("requestfailed", finish);
+    },
+  };
+}
+
+export interface ControlledPaintPair {
+  pages: readonly [Page, Page];
+  version: string;
+  browserVersion: unknown;
+  stages: PaintStages;
+  pause: () => Promise<void>;
+  resume: () => void;
+  frame: () => Promise<[NativePaintResult, NativePaintResult]>;
+  index: () => number;
+  readActivity: () => readonly [ConversationReadActivity, ConversationReadActivity];
+  stop: () => Promise<void>;
+}
+
+function isSelectedConversationRead(url: URL): boolean {
+  return url.pathname === `/api/v1/agents/${THREAD_SESSION.session_id}/messages`;
+}
+
+export async function controlledPaintPair(
+  contexts: readonly [BrowserContext, BrowserContext],
+  stages: PaintStages,
+  reads: (url: URL) => boolean = isSelectedConversationRead
+): Promise<ControlledPaintPair> {
+  const browsers = contexts.map((context) => {
+    const browser = context.browser();
+    if (browser === null)
+      throw new Error("comparative proof unavailable: native frame context has no browser");
+    return browser;
+  });
+  if (browsers[0] === browsers[1])
+    throw new Error(
+      "comparative proof unavailable: paired native frames require independent browser GPU processes"
+    );
+  if (browsers[0].version() !== browsers[1].version())
+    throw new Error(
+      "comparative proof unavailable: paired native browsers have different versions"
+    );
+  const send = async <T>(
+    side: string,
+    method: string,
+    operation: () => Promise<T>,
+    persist = true
+  ): Promise<T> => {
+    stages.observe(side, { method, answered: false });
+    return stages
+      .run(
+        `${side}/${method}`,
+        async () => {
+          try {
+            const answer = await operation();
+            const png = text(field(answer, "screenshotData"));
+            stages.observe(side, {
+              method,
+              answered: true,
+              answer:
+                png === null
+                  ? answer
+                  : { hasDamage: field(answer, "hasDamage"), screenshotCharacters: png.length },
+            });
+            return answer;
+          } catch (error) {
+            throw new Error(`comparative proof unavailable: ${String(error)}`, { cause: error });
+          }
+        },
+        5_000,
+        false,
+        persist
+      )
+      .catch((error: unknown) => {
+        const message = String(error);
+        if (message.includes("comparative proof unavailable")) throw error;
+        throw new Error(`comparative proof unavailable: ${message}`, { cause: error });
+      });
+  };
+  const roots = await Promise.all(
+    browsers.map((browser, side) =>
+      stages.run(`browser-${side}/session`, () => browser.newBrowserCDPSession())
+    )
+  );
+  const browserVersion: unknown = await Promise.all(
+    roots.map((root, side) =>
+      send(`browser-${side}`, "Browser.getVersion", () => root.send("Browser.getVersion"))
+    )
+  );
+  const createPage = async (
+    context: BrowserContext,
+    side: "selected" | "control"
+  ): Promise<{ page: Page; cdp: CDPSession; side: string }> => {
+    const root = roots[side === "selected" ? 0 : 1];
+    const temporary = await stages.run(`${side}/temporary-page`, () => context.newPage());
+    const tempSession = await stages.run(`${side}/temporary-session`, () =>
+      context.newCDPSession(temporary)
+    );
+    const info: unknown = await send(side, "Target.getTargetInfo", () =>
+      tempSession.send("Target.getTargetInfo")
+    );
+    const browserContextId = text(field(field(info, "targetInfo"), "browserContextId"));
+    if (browserContextId === null)
+      throw new Error(
+        "comparative proof unavailable: Chromium did not identify the browser context"
+      );
+    const opened = context.waitForEvent("page", { timeout: 15_000 });
+    void opened.catch(() => undefined);
+    await send(side, "Target.createTarget", () =>
+      root.send("Target.createTarget", {
+        url: "about:blank",
+        browserContextId,
+        enableBeginFrameControl: true,
+        width: 1280,
+        height: 720,
+      })
+    );
+    const page = await stages.run(`${side}/controlled-page-published`, () => opened);
+    await stages.run(`${side}/temporary-close`, () => temporary.close());
+    const cdp = await stages.run(`${side}/controlled-session`, () => context.newCDPSession(page));
+    await send(side, "HeadlessExperimental.enable", () => cdp.send("HeadlessExperimental.enable"));
+    await send(side, "Performance.enable", () => cdp.send("Performance.enable"));
+    return { page, cdp, side };
+  };
+  let targets: [
+    { page: Page; cdp: CDPSession; side: string },
+    { page: Page; cdp: CDPSession; side: string },
+  ];
+  try {
+    targets = await Promise.all([
+      createPage(contexts[0], "selected"),
+      createPage(contexts[1], "control"),
+    ]);
+  } catch (error) {
+    await Promise.all(
+      roots.map((root, side) =>
+        stages
+          .run(`browser-${side}/failed-setup-detach`, () => root.detach(), 5_000, true)
+          .catch(() => undefined)
+      )
+    );
+    throw new Error(`comparative proof unavailable: native begin-frame control: ${String(error)}`, {
+      cause: error,
+    });
+  }
+  const activity = targets.map(({ page }) => watchReadActivity(page, reads));
+  const timestamp = async (cdp: CDPSession, side: string): Promise<number> => {
+    const value: unknown = await send(
+      side,
+      "Performance.getMetrics",
+      () => cdp.send("Performance.getMetrics"),
+      false
+    );
+    const metrics = field(value, "metrics");
+    const item = Array.isArray(metrics)
+      ? metrics.find((metric) => field(metric, "name") === "Timestamp")
+      : undefined;
+    const time = field(item, "value");
+    if (typeof time !== "number")
+      throw new Error("comparative proof unavailable: Chromium supplied no monotonic timestamp");
+    return time * 1_000;
+  };
+  const startTicks = Math.max(
+    ...(await Promise.all(targets.map(({ cdp, side }) => timestamp(cdp, side))))
+  );
+  let frameIndex = 0;
+  let stopped = false;
+  let paused = false;
+  let failure: unknown;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let pending: Promise<void> = Promise.resolve();
+  const command = async (capture: boolean): Promise<NativePaintResult[] | undefined> => {
+    if (failure !== undefined) throw failure;
+    frameIndex += 1;
+    const index = frameIndex;
+    const frameTimeTicks = startTicks + index * PAINT_FRAME_INTERVAL_MS;
+    const values = await Promise.all(
+      targets.map(async ({ page, cdp, side }) => {
+        const commandedAt = Date.now();
+        const answer: unknown = await send(
+          side,
+          `HeadlessExperimental.beginFrame-${index}`,
+          () =>
+            cdp.send("HeadlessExperimental.beginFrame", {
+              frameTimeTicks,
+              interval: PAINT_FRAME_INTERVAL_MS,
+              noDisplayUpdates: false,
+              ...(capture ? { screenshot: { format: "png", optimizeForSpeed: true } } : {}),
+            }),
+          index === 1
+        );
+        const completedAt = Date.now();
+        if (!capture) return undefined;
+        const encoded = text(field(answer, "screenshotData"));
+        if (encoded === null)
+          throw new Error("comparative proof unavailable: a completed native frame has no PNG");
+        const png = Buffer.from(encoded, "base64");
+        const image = decodePaintPNG(png);
+        const state = await stages.run(
+          `${side}/witness-${index}`,
+          () =>
+            page.evaluate(() => {
+              const witness = (window as WitnessWindow).__paintWitness;
+              if (witness === undefined) throw new Error("native paint witness is not installed");
+              return witness.read();
+            }),
+          5_000,
+          false,
+          false
+        );
+        return {
+          frame: {
+            index,
+            frameTimeTicks,
+            commandedAt,
+            completedAt,
+            chromiumPostCompletionTimestamp: await timestamp(cdp, side),
+            hasDamage: field(answer, "hasDamage") === true,
+            witness: paintWitnessGreen(image),
+            pngSHA256: createHash("sha256").update(png).digest("hex"),
+          },
+          image,
+          state,
+        };
+      })
+    );
+    return capture ? (values as NativePaintResult[]) : undefined;
+  };
+  const pump = () => {
+    if (paused || stopped || failure !== undefined) return;
+    const startedAt = Date.now();
+    pending = command(false)
+      .then(() => undefined)
+      .catch((error: unknown) => {
+        failure = error;
+      })
+      .finally(() => {
+        if (!paused && !stopped && failure === undefined)
+          timer = setTimeout(pump, Math.max(0, PAINT_FRAME_INTERVAL_MS - (Date.now() - startedAt)));
+      });
+  };
+  pump();
+  return {
+    pages: [targets[0].page, targets[1].page],
+    version: browsers[0].version(),
+    browserVersion,
+    stages,
+    pause: async () => {
+      paused = true;
+      clearTimeout(timer);
+      await stages.run("frames/pause", () => pending);
+      if (failure !== undefined) throw failure;
+    },
+    resume: () => {
+      if (stopped) return;
+      paused = false;
+      pump();
+    },
+    frame: async () => {
+      if (!paused) throw new Error("native measurement requires the setup frame pump to be paused");
+      return (await command(true)) as [NativePaintResult, NativePaintResult];
+    },
+    index: () => frameIndex,
+    readActivity: () => [activity[0].read(), activity[1].read()],
+    stop: async () => {
+      stopped = true;
+      paused = true;
+      clearTimeout(timer);
+      for (const tracker of activity) tracker.stop();
+      await stages.run("frames/stop-pending", () => pending, 6_000, true);
+      await Promise.all(
+        roots.map((root, side) =>
+          stages.run(`browser-${side}/detach`, () => root.detach(), 5_000, true)
+        )
+      );
+      if (failure !== undefined) throw failure;
+    },
+  };
+}
+
+export async function preparePaintWitness(
+  page: Page,
+  authoritative: ConversationStage["authoritative"],
+  aliases: Record<string, string>,
+  focus: { turn: string; title: boolean },
+  expectedTitle?: string
+): Promise<void> {
+  await page.evaluate(
+    ({ expected, aliases, focus, expectedTitle, nameSelector }) => {
+      const host = window as WitnessWindow & ConversationWindow;
+      host.__paintWitness?.stop();
+      const marker = document.createElement("div");
+      marker.setAttribute("aria-hidden", "true");
+      marker.style.cssText =
+        "position:fixed;left:0;top:0;width:6px;height:6px;background:#ff0000;z-index:2147483647;pointer-events:none";
+      document.body.append(marker);
+      let matches = false;
+      let contentAt: number | null = null;
+      let observation: ConversationObservation;
+      let rect: { x: number; y: number; width: number; height: number } | null = null;
+      const tuple = (turn: ConversationTurn) => [
+        aliases[turn.id] ?? turn.id,
+        turn.body,
+        turn.deleted,
+        turn.edited,
+        turn.withdrawn,
+        turn.unread,
+      ];
+      const expectedTurns = JSON.stringify(expected.turns.map(tuple));
+      const update = () => {
+        const reader = host.__selectedConversation;
+        if (reader === undefined) throw new Error("native paint has no independent DOM reader");
+        observation = reader.read();
+        const drawn = observation.drawn;
+        const pane = document.querySelector('[data-testid="inbox-pane"]');
+        const turn = pane?.querySelector(`[data-inbox-thread-turn="${focus.turn}"]`);
+        const changed = focus.title ? pane?.querySelector(nameSelector) : turn;
+        const scroller = pane?.querySelector("[data-inbox-pane-scroller]");
+        const bound = scroller?.getBoundingClientRect();
+        const box = changed?.getBoundingClientRect();
+        const visible =
+          document.visibilityState === "visible" &&
+          bound !== undefined &&
+          box !== undefined &&
+          box.width > 0 &&
+          box.height > 0 &&
+          box.top >= Math.max(0, bound.top) &&
+          box.bottom <= Math.min(innerHeight, bound.bottom) &&
+          box.left >= Math.max(0, bound.left) &&
+          box.right <= Math.min(innerWidth, bound.right);
+        rect =
+          box === undefined ? null : { x: box.x, y: box.y, width: box.width, height: box.height };
+        matches =
+          drawn.reader === expected.reader &&
+          drawn.selected &&
+          !drawn.pending &&
+          !drawn.unavailable &&
+          drawn.expanded &&
+          (drawn.root === null ? null : (aliases[drawn.root] ?? drawn.root)) === expected.root &&
+          JSON.stringify(drawn.turns.map(tuple)) === expectedTurns &&
+          visible &&
+          (expectedTitle === undefined || changed?.textContent?.trim() === expectedTitle);
+        if (matches && contentAt === null) contentAt = Date.now();
+        const color = matches ? "rgb(0, 255, 0)" : "rgb(255, 0, 0)";
+        if (marker.style.backgroundColor !== color) marker.style.backgroundColor = color;
+      };
+      const observer = new MutationObserver(update);
+      observer.observe(document, {
+        attributes: true,
+        childList: true,
+        characterData: true,
+        subtree: true,
+      });
+      update();
+      host.__paintWitness = {
+        read: () => ({ matches, contentAt, observation, rect }),
+        stop: () => {
+          observer.disconnect();
+          marker.remove();
+        },
+      };
+    },
+    {
+      expected: authoritative,
+      aliases,
+      focus,
+      expectedTitle,
+      nameSelector: conversationNameSelector(THREAD_SESSION.session_id),
+    }
+  );
+}
+
+export async function registryResponsePair(
+  pages: readonly [Page, Page],
+  title: string
+): Promise<{
+  ready: () => boolean;
+  release: (releasedAt?: number) => Promise<number>;
+  sides: () => { selected: RegistrySideDelivery; control: RegistrySideDelivery };
+  stop: () => Promise<void>;
+}> {
+  const gate = createRegistryDeliveryGate(title, ["selected", "control"]);
+  const before = await Promise.all(
+    pages.map((page) =>
+      page.evaluate(() => {
+        const value: unknown = Reflect.get(window, "__dispatchAgentRegistryPollMs");
+        return typeof value === "number" ? value : null;
+      })
+    )
+  );
+  const sides = ["selected", "control"] as const;
+  const handlers = pages.map((page, index) => {
+    const matches = (url: URL) => isThreadRegistryRead(url, THREAD_SESSION.session_id);
+    const handler = async (route: Route) => {
+      const requestedAt = Date.now();
+      const response = await route.fetch();
+      const value: unknown = await response.json();
+      await gate.receive({
+        side: sides[index],
+        path: new URL(route.request().url()).pathname + new URL(route.request().url()).search,
+        requestedAt,
+        hasTitle: threadRegistryHasTitle(value, THREAD_SESSION.session_id, title),
+        deliver: async () => {
+          await route.fulfill({ response });
+        },
+      });
+    };
+    return { page, matches, handler };
+  });
+  await Promise.all(handlers.map(({ page, matches, handler }) => page.route(matches, handler)));
+  const after = [...before];
+  return {
+    ready: gate.ready,
+    release: (releasedAt) => gate.releaseTogether(releasedAt),
+    sides: () => ({
+      selected: {
+        pollIntervalBeforeMs: before[0],
+        pollIntervalAfterMs: after[0],
+        reads: gate.readsOf("selected"),
+      },
+      control: {
+        pollIntervalBeforeMs: before[1],
+        pollIntervalAfterMs: after[1],
+        reads: gate.readsOf("control"),
+      },
+    }),
+    stop: async () => {
+      await Promise.all(
+        handlers.map(async ({ page, matches, handler }, index) => {
+          await page.unroute(matches, handler);
+          after[index] = await page.evaluate(() => {
+            const value: unknown = Reflect.get(window, "__dispatchAgentRegistryPollMs");
+            return typeof value === "number" ? value : null;
+          });
+        })
+      );
+    },
+  };
+}
+
+async function savePaintCrop(
+  info: TestInfo,
+  key: string,
+  before: NativePaintResult,
+  after: NativePaintResult
+): Promise<{ before: string; after: string; changedPixels: boolean }> {
+  const rect = after.state.rect;
+  if (rect === null) throw new Error("native paint witness has no changed-element crop");
+  const oldPNG = cropPaintPNG(before.image, rect);
+  const newPNG = cropPaintPNG(after.image, rect);
+  const beforePath = info.outputPath(`${key}-before.png`);
+  const afterPath = info.outputPath(`${key}-paint.png`);
+  await writeFile(beforePath, oldPNG);
+  await writeFile(afterPath, newPNG);
+  await info.attach(`${key}-before`, { path: beforePath, contentType: "image/png" });
+  await info.attach(`${key}-paint`, { path: afterPath, contentType: "image/png" });
+  return { before: beforePath, after: afterPath, changedPixels: !oldPNG.equals(newPNG) };
+}
+
+async function settleConversationReads(pair: ControlledPaintPair, key: string): Promise<void> {
+  // Sequential opens must not leave only one side inside the app's refetch interval.
+  await pair.stages.run(`${key}/refetch-interval-ready`, async () => {
+    for (;;) {
+      const activity = pair.readActivity();
+      const wait = refetchIntervalWaitMs(
+        activity.map((side) => side.lastObservedAt),
+        Date.now(),
+        MIN_REFETCH_INTERVAL_MS
+      );
+      pair.stages.observe("conversation-read-setup", activity);
+      if (wait === 0 && activity.every((side) => side.inFlight === 0)) return;
+      await new Promise((resolve) => setTimeout(resolve, Math.max(10, wait)));
+    }
+  });
+}
+
+/** How a measured update's release treats the two pages' conversation reads. `quiescent`, the
+ *  identical-build diagnostics' setup, waits until neither page has a read out or inside the app's
+ *  refetch interval and refuses a pair whose reads restart before the release: their sequential
+ *  opens are harness order, not product scheduling. `scheduled`, the candidate/base rows, releases
+ *  on the row's own schedule, so a refetch interval that the product leaves running stays in the
+ *  comparison; both record each side's reads at the release. */
+export type ReadStart = ConversationReadSetup["readStart"];
+
+export async function measureNativePaint(
+  pair: ControlledPaintPair,
+  release: (releasedAt: number) => unknown,
+  info: TestInfo,
+  key: string,
+  readStart: ReadStart
+): Promise<{
+  releasedAt: number;
+  readSetup: ConversationReadSetup;
+  applications: [PaintedApplication, PaintedApplication];
+  evidence: [
+    {
+      baselineWitness: boolean;
+      frames: NativePaintFrame[];
+      crop: Awaited<ReturnType<typeof savePaintCrop>> | null;
+    },
+    {
+      baselineWitness: boolean;
+      frames: NativePaintFrame[];
+      crop: Awaited<ReturnType<typeof savePaintCrop>> | null;
+    },
+  ];
+  states: [NativePaintResult["state"], NativePaintResult["state"]];
+}> {
+  if (readStart === "quiescent") await settleConversationReads(pair, key);
+  await pair.pause();
+  try {
+    const baseline = await pair.frame();
+    const releaseFrame = pair.index();
+    const releasedAt = Date.now();
+    const activity = pair.readActivity();
+    const readSetup: ConversationReadSetup = {
+      readStart,
+      minimumIntervalMs: MIN_REFETCH_INTERVAL_MS,
+      checkedAt: releasedAt,
+      selected: activity[0],
+      control: activity[1],
+    };
+    pair.stages.observe("conversation-read-setup", readSetup);
+    if (
+      readStart === "quiescent" &&
+      (activity.some((side) => side.inFlight !== 0) ||
+        refetchIntervalWaitMs(
+          activity.map((side) => side.lastObservedAt),
+          releasedAt,
+          MIN_REFETCH_INTERVAL_MS
+        ) !== 0)
+    )
+      throw new Error(
+        `comparative proof unavailable: conversation read restarted during baseline capture: ${JSON.stringify(readSetup)}`
+      );
+    const released = Promise.resolve(release(releasedAt));
+    const frames: [NativePaintFrame[], NativePaintFrame[]] = [[], []];
+    const first: [NativePaintResult | null, NativePaintResult | null] = [null, null];
+    let latest = baseline;
+    const deadline = releasedAt + 15_000;
+    while (Date.now() < deadline && first.some((value) => value === null)) {
+      const wait =
+        releasedAt + (pair.index() - releaseFrame + 1) * PAINT_FRAME_INTERVAL_MS - Date.now();
+      if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+      latest = await pair.frame();
+      for (const side of [0, 1] as const) {
+        const result = latest[side];
+        result.frame.index -= releaseFrame;
+        frames[side].push(result.frame);
+        if (result.frame.witness && first[side] === null) first[side] = result;
+      }
+    }
+    await pair.stages.run(`${key}/delivery-completed`, () => released, 5_000);
+    const applications = [0, 1].map(
+      (side): PaintedApplication => ({
+        releasedAt,
+        releaseFrame: 0,
+        deliveredAt: releasedAt,
+        deliveryFrame: 0,
+        contentAt: latest[side].state.contentAt,
+        paintedAt: first[side]?.frame.completedAt ?? null,
+        paintedFrame: first[side]?.frame.index ?? null,
+        framePeriodMs: PAINT_FRAME_INTERVAL_MS,
+        focusVisible: first[side]?.state.rect !== null && first[side] !== null,
+      })
+    ) as [PaintedApplication, PaintedApplication];
+    const evidence = await Promise.all(
+      ([0, 1] as const).map(async (side) => ({
+        baselineWitness: baseline[side].frame.witness,
+        frames: frames[side],
+        crop:
+          first[side] === null
+            ? null
+            : await savePaintCrop(info, `${key}-${side}`, baseline[side], first[side]),
+      }))
+    );
+    return {
+      releasedAt,
+      readSetup,
+      applications,
+      evidence: evidence as [(typeof evidence)[number], (typeof evidence)[number]],
+      states: [latest[0].state, latest[1].state],
+    };
+  } finally {
+    pair.resume();
+  }
+}

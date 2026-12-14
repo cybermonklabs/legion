@@ -1,0 +1,17 @@
+diff --git a/packages/dispatch/web/src/lib/inbox-open-paint.tsx b/packages/dispatch/web/src/lib/inbox-open-paint.tsx
+index d87778c..29d3342 100644
+--- a/packages/dispatch/web/src/lib/inbox-open-paint.tsx
++++ b/packages/dispatch/web/src/lib/inbox-open-paint.tsx
+@@ -37,9 +37,9 @@ export function InboxOpenPaintScope({
+ }
+ 
+ export function useInboxOpenElementTiming(): string | undefined {
+-  const threadId = useContext(InboxOpenPaintContext);
+-  const bodyId = useId();
+-  return threadId === undefined ? undefined : inboxOpenElementTiming(threadId, bodyId);
++  useContext(InboxOpenPaintContext);
++  useId();
++  return undefined;
+ }
+ 
+ /** What a React-owned holder of a body's words or picture draws its element with. `ref` registers
