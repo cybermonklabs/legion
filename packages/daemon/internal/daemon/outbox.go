@@ -5399,6 +5399,15 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
 	if err != nil {
 		return err
 	}
+	// A paused issue a todo has brought back into the workflow (ReturnsFromBacklog) is on its way to
+	// resume on the slot and pod its pause still holds: the close waits until its promotion ends
+	// the pause, which drains this row as a no-op, or a backlog takes it out of the workflow again,
+	// which this row then closes. Without the wait the row would finish here having closed nothing,
+	// since the store authorizes no close of an issue in the workflow, and a backlog before the
+	// promotion would leave the pod and the slot with no row to release them.
+	if issue != nil && issue.ReturnsFromBacklog() {
+		return routineWaiting{err: wait.Errorf("the close of %s waits for its todo to resume it or a backlog to take it out of the workflow", row.Issue)}
+	}
 	paused := issue != nil && issue.StoppedForBacklog()
 	suspender, ok := r.supervisor.deps.Runtime.(runtime.IssueSuspender)
 	if !ok {
@@ -5459,9 +5468,12 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
 }
 
 // releasePause records that issue's pause gave its slot back, its work safe
-// (intake.BacklogReleased).
+// (intake.BacklogReleased). The fact is keyed by the pause's moment, not the generation, since a
+// todo restores the issue at the same generation and a second pause's release would otherwise
+// reuse the first's event id and be dropped as a duplicate, so the second pause would never give
+// its slot back.
 func (r *outbox) releasePause(ctx context.Context, issue record.Issue) error {
-	_, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("backlog-released:%s:%d", issue.Key, issue.Generation),
+	_, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("backlog-released:%s:%d", issue.Key, issue.Backlog.At.UnixNano()),
 		intake.BacklogReleased{Issue: issue.Key, Generation: issue.Generation}, r.handlers...)
 	return err
 }

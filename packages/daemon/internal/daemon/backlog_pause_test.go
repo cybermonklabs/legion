@@ -227,6 +227,51 @@ func TestAPausedPodThatHoldsWorkMadeAfterTheSaveStays(t *testing.T) {
 	}
 }
 
+// A todo restores a paused issue at the same generation, so a second pause of it has the same
+// generation as the first. Its release at the close must still give the slot back: the release
+// fact is keyed by the pause's moment, not the generation, so the second does not reuse the
+// first's event id and get dropped.
+func TestASecondPauseAtTheSameGenerationGivesItsSlotBack(t *testing.T) {
+	t.Parallel()
+	rig := newChildArchitectRig(t)
+	before, _ := pausedChild(t, rig)
+	if slotHeld(t, rig.pool, doorChild) {
+		t.Fatal("the first pause did not give back its slot")
+	}
+	rig.dispatch.issue = childAt("todo", 4)
+	rig.apply("person-todo", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated",
+		Status: "todo", Title: doorChild, Parent: doorRoot, Rank: "V"})
+	rig.drain()
+	if got := readIssue(t, rig.pool, doorChild); got.Backlog != nil || got.Generation != before.Generation || !slotHeld(t, rig.pool, doorChild) {
+		t.Fatalf("the child after its todo = pause %+v, generation %d, slot held %t; want it resumed at generation %d on a slot", got.Backlog, got.Generation, slotHeld(t, rig.pool, doorChild), before.Generation)
+	}
+	// The todo resumed every claim of the child, which the second pause suspends again; each stop
+	// lands once its launch has booted and its turn has ended, as the first pause's workers did.
+	var resumed []*supervise.Machine
+	for _, role := range []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer} {
+		if m, found := rig.sup.Machine(mustClaimToken(t, doorChild, role)); found && m.Claim().State == supervise.StateLaunching {
+			resumed = append(resumed, rig.boot(doorChild, role, "ses-child-"+string(role)))
+		}
+	}
+	rig.drain()
+
+	rig.dispatch.issue = childAt("backlog", 5)
+	rig.apply("person-backlog-again", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
+		Status: "backlog", Title: doorChild, Parent: doorRoot, Rank: "V"})
+	rig.drain()
+	for _, m := range resumed {
+		handleAll(t, m, supervise.StreamTurnEnd{Claim: m.Claim().Token})
+	}
+	if _, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where issue = $1`, doorChild); err != nil {
+		t.Fatal(err)
+	}
+	rig.drain()
+
+	if got := readIssue(t, rig.pool, doorChild); got.Backlog == nil || got.Backlog.ReleasedAt == nil || slotHeld(t, rig.pool, doorChild) {
+		t.Fatalf("the child after its second pause and close = pause %+v, slot held %t; want its slot given back", got.Backlog, slotHeld(t, rig.pool, doorChild))
+	}
+}
+
 // A todo on a paused issue that still holds its slot, its pod kept for work made after the save,
 // resumes it at once on that slot: the work was never safe, so the slot was never given back, and
 // no second admission is asked of a full cap. The close that waited takes nothing.
