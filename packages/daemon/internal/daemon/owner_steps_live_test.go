@@ -153,7 +153,7 @@ func TestOwnerStepsLive(t *testing.T) {
 		l.on(oneCall)
 		implementer = l.oneCallImplementer(ownerStepsCompletionPlan)
 		completion = api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead,
-			Report: ownerStepsReport(oneCall, "the empty list is covered")}
+			Report: ownerStepsReport(oneCall, stepRecordsHead, "the empty list is covered")}
 		reportless := completion
 		reportless.Report = ""
 		status, body := l.complete(implementer, reportless)
@@ -203,7 +203,7 @@ func TestOwnerStepsLive(t *testing.T) {
 		status, body := l.complete(implementer, completion)
 		refusedCompletion(t, fmt.Sprintf("the implementer's completion of %s sent again", oneCall), status, body, http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 		changed := completion
-		changed.Report = ownerStepsReport(oneCall, "reworded")
+		changed.Report = ownerStepsReport(oneCall, stepRecordsHead, "reworded")
 		changedStatus, changedBody := l.complete(implementer, changed)
 		refusedCompletion(t, fmt.Sprintf("the implementer's completion of %s sent again with another report", oneCall), changedStatus, changedBody, http.StatusConflict, "HANDOFF_RETRY_CHANGED")
 		if _, err := l.handoffRecorded(oneCall, "implement", implementer.session, completion.Report); err != nil {
@@ -245,13 +245,13 @@ func TestOwnerStepsLive(t *testing.T) {
 			t.Fatalf("the wait of %s ended at or after its wake time %s, so its end says nothing of CI", oneCall, declared.WakeAt.Format(time.RFC3339))
 		}
 		l.note("CI settled on %s's pull request and %s's tester was told %q, well before the wait's time %s; the wait ended and %s holds its admission slot again",
-			oneCall, oneCall, told, declared.WakeAt.Format(time.RFC3339), oneCall)
+			oneCall, oneCall, told.Payload, declared.WakeAt.Format(time.RFC3339), oneCall)
 	})
 	l.check("control-ci-unsettled-keeps-the-wait", func() {
 		l.on(unsettled)
 		waiter := l.oneCallImplementer(ownerStepsCompletionPlan)
 		if status, body := l.complete(waiter, api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead,
-			Report: ownerStepsReport(unsettled, "the work this issue reports")}); status != http.StatusOK {
+			Report: ownerStepsReport(unsettled, stepRecordsHead, "the work this issue reports")}); status != http.StatusOK {
 			t.Fatalf("the implementer's one call finishing its step of %s = %d %s, want 200", unsettled, status, body)
 		}
 		waiter.endTurn()
@@ -583,8 +583,8 @@ func decodeInto(t *testing.T, what, body string, into any) {
 // the work it reports was done against, with the spacing, the line break and the key order a
 // re-encoding would lose, so a record read back byte for byte proves the daemon wrote what the
 // completion carried. note tells one report of another.
-func ownerStepsReport(issue, note string) string {
-	return fmt.Sprintf("{ \"schemaVersion\": 1,\n  \"phase\": \"implement\", \"issue\": %q,\n  \"head\": %q, \"note\": %q }", issue, stepRecordsHead, note)
+func ownerStepsReport(issue, head, note string) string {
+	return fmt.Sprintf("{ \"schemaVersion\": 1,\n  \"phase\": \"implement\", \"issue\": %q,\n  \"head\": %q, \"note\": %q }", issue, head, note)
 }
 
 // oneCallImplementer gives the walk's issue the plan steps, opens its gate, lists its pull request
@@ -633,7 +633,7 @@ type ownerStepsHandoff struct {
 // (GET /api/v1/issues/{key}/handoffs) narrowed to that word, then each of them read whole
 // (GET /api/v1/handoffs/{id}). The error names what does not hold: no record, more than one, an
 // author that is not that session, or a body that is not report byte for byte.
-func (l *ownerStepsLive) handoffRecorded(issue, word, session, report string) (ownerStepsHandoff, error) {
+func (l *ownerStepsRig) handoffRecorded(issue, word, session, report string) (ownerStepsHandoff, error) {
 	t := l.t
 	t.Helper()
 	var listed []ownerStepsHandoff
@@ -693,7 +693,7 @@ func (l *ownerStepsLive) waitNews(c *stepClaimant, id string) api.WaitNewsRespon
 
 // holdsNoSlot is nil when the daemon's state holds no admission slot for key, and otherwise says
 // which slot holders name it.
-func (l *ownerStepsLive) holdsNoSlot(key string) error {
+func (l *ownerStepsRig) holdsNoSlot(key string) error {
 	l.t.Helper()
 	if active := l.d.state().Admission.Active; slices.Contains(active, key) {
 		return fmt.Errorf("the issues holding an admission slot are %v, and %s is among them", active, key)
@@ -703,7 +703,7 @@ func (l *ownerStepsLive) holdsNoSlot(key string) error {
 
 // standingWait is the declared wait the state holds for key, nil for an issue whose worker holds
 // none.
-func (l *ownerStepsLive) standingWait(key string) *api.WaitView {
+func (l *ownerStepsRig) standingWait(key string) *api.WaitView {
 	l.t.Helper()
 	for _, wait := range l.d.state().Issues[key].Waits {
 		if wait != nil {
@@ -715,7 +715,7 @@ func (l *ownerStepsLive) standingWait(key string) *api.WaitView {
 
 // awaitNoSlot waits for key to hold no admission slot while the state names declared as the wait
 // its worker declared.
-func (l *ownerStepsLive) awaitNoSlot(key string, declared api.WaitView) {
+func (l *ownerStepsRig) awaitNoSlot(key string, declared api.WaitView) {
 	t := l.t
 	t.Helper()
 	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, key+" to give its admission slot back for its worker's declared wait "+declared.ID, func() bool {
@@ -726,7 +726,7 @@ func (l *ownerStepsLive) awaitNoSlot(key string, declared api.WaitView) {
 
 // awaitSlot waits for key to hold an admission slot again with no declared wait standing, which is
 // where the end of its worker's wait leaves it.
-func (l *ownerStepsLive) awaitSlot(key string) {
+func (l *ownerStepsRig) awaitSlot(key string) {
 	t := l.t
 	t.Helper()
 	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, key+" to take its admission slot back once its worker's wait ended", func() bool {
@@ -737,13 +737,13 @@ func (l *ownerStepsLive) awaitSlot(key string) {
 // settlementTold is every message the daemon has published to c's role topic that names the pull
 // request numbered number of the run's repository, which is what a CI settlement tells the workers
 // of its pull request.
-func (l *ownerStepsLive) settlementTold(c *stepClaimant, number int) []string {
+func (l *ownerStepsRig) settlementTold(c *stepClaimant, number int) []listenerPublish {
 	l.t.Helper()
 	named := fmt.Sprintf("%s#%d", liveRepo, number)
-	var told []string
+	var told []listenerPublish
 	for _, published := range l.notices.acceptedOn(notify.RoleTopicPrefix + string(c.token)) {
 		if strings.Contains(published.Payload, named) {
-			told = append(told, published.Payload)
+			told = append(told, published)
 		}
 	}
 	return told
@@ -751,10 +751,10 @@ func (l *ownerStepsLive) settlementTold(c *stepClaimant, number int) []string {
 
 // awaitSettlementTold waits for the daemon to tell c of the settlement of the pull request
 // numbered number, and answers the first message it told.
-func (l *ownerStepsLive) awaitSettlementTold(c *stepClaimant, number int) string {
+func (l *ownerStepsRig) awaitSettlementTold(c *stepClaimant, number int) listenerPublish {
 	t := l.t
 	t.Helper()
-	var told []string
+	var told []listenerPublish
 	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, fmt.Sprintf("the settlement of %s#%d told to %s", liveRepo, number, c.token), func() bool {
 		told = l.settlementTold(c, number)
 		return len(told) > 0
