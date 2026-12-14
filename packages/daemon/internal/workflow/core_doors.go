@@ -8,26 +8,30 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The doors below are the engine's writes the workflow core's adapter (internal/corerun/workflowcore)
-// carries the core's effects through. They take and answer record types alone, since the adapter
-// reaches the engine through an interface of its own and imports no internal/workflow: the engine's
-// own tests build that adapter over their engine.
+// The doors below are the engine's writes and reads the workflow core's adapter
+// (internal/corerun/workflowcore) carries the core's effects through and loads its state with. They
+// take and answer record types alone, since the adapter reaches the engine through an interface of
+// its own and imports no internal/workflow: the engine's own tests build that adapter over their
+// engine.
 
 // StartStep starts role's step of task on issue, the step the task stands at as the record holds it
 // once its move is written, as a move's start does (start): the task its worker is told is composed
-// from where the work stands and the report of the step that ended, handoff, the row that report
-// completed (startReport); the entry is raised and the run opened (enter), and the start is queued
-// (started). from is the phase the move left and movedBack whether it went back.
+// from where the work stands, the report of the step that ended, handoff, the row that report
+// completed (startReport), and the move's reason; the entry is raised and the run opened (enter),
+// and the start is queued (started). from is the phase the move left and movedBack whether it went
+// back.
 func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, handoff record.PhaseRow,
-	from phase.Phase, movedBack bool,
+	from phase.Phase, movedBack bool, reason string,
 ) error {
 	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {
 		return err
 	}
-	return e.start(ctx, tx, s, role, record.WaitedStart{StartReport: startReport(issue, handoff), StepWaitFrom: from, StartMovedBack: movedBack}, taskPull{})
+	return e.start(ctx, tx, s, role, record.WaitedStart{StartReport: startReport(issue, handoff), StartReason: reason, StepWaitFrom: from,
+		StartMovedBack: movedBack}, taskPull{})
 }
 
 // SendOwedEntryOfStep is SendOwedEntry on the scope of step of issue (ScopeOfStep).
@@ -40,7 +44,107 @@ func (e *Engine) SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue recor
 }
 
 // JudgeClose is the judge of issue's close (judgeClose), which the merger's completion in verifying
-// asks again once the record no longer owes it (mergerCompleted).
+// asks again once the record no longer owes it.
 func (e *Engine) JudgeClose(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	return e.judgeClose(ctx, tx, issue)
+}
+
+// FactOpen says whether ctx carries one of the engine's facts already (OpenFact): the fact of a
+// handler whose event the core applies inside it, which that fact settles.
+func (e *Engine) FactOpen(ctx context.Context) bool {
+	_, ok := ctx.Value(factRunsKey{}).(*factRuns)
+	return ok
+}
+
+// NameStepEnd names how the run of the step at place of issue ended, which the fact's settle, or
+// the start of the next step before it (settleStart), writes (nameEnd): result, the step place the
+// work returns to (nil for none), the handoff record of the completion that ended it, and the commit
+// it ended at ("" for the head of the run's pull request).
+func (e *Engine) NameStepEnd(ctx context.Context, issue record.Issue, place record.StepPlace, result string, returnedTo *int, report, commit string) error {
+	return e.nameEnd(ctx, issue, standing{place: place}, StepEnd{Result: StepResult(result), ReturnedTo: returnedTo, Report: report, Commit: commit})
+}
+
+// ReportEndedStep adds report, a completion's handoff record, to the record of ref, a run of task's
+// step that a move already ended (reportEndedStep).
+func (e *Engine) ReportEndedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, ref record.StepRef, report string) error {
+	s, err := e.scopeOf(ctx, tx, issue, task)
+	if err != nil {
+		return err
+	}
+	return e.reportEndedStep(ctx, tx, s, ref, report)
+}
+
+// RateRetro writes the retro's rating of the plan onto the record of task's retro (rateRetro).
+func (e *Engine) RateRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, rating record.PlanRating) error {
+	s, err := e.scopeOf(ctx, tx, issue, task)
+	if err != nil {
+		return err
+	}
+	return e.rateRetro(ctx, tx, s, rating)
+}
+
+// ReadMergeStateOnCommit asks GitHub's merge state of the pull request repo#number once the
+// transaction on ctx commits, as a reviewer's completion whose read is owed asks it; nothing where
+// the deployment reads none.
+func (e *Engine) ReadMergeStateOnCommit(ctx context.Context, repo string, number int) {
+	if e.cfg.ReadMergeState == nil {
+		return
+	}
+	read := PullRequestKey{Repo: repo, Number: number}
+	store.OnCommit(ctx, func() { e.cfg.ReadMergeState(read) })
+}
+
+// ReviewRoundCap is the deployment's review round cap (Config.ReviewRoundCap).
+func (e *Engine) ReviewRoundCap() int { return e.cfg.ReviewRoundCap }
+
+// LinkedPullRequests is each open linked pull request issue's roles work beside own, its own pull
+// request (nil for none), as the review round reads them (issuePullRequests).
+func (e *Engine) LinkedPullRequests(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) ([]record.PullRequest, error) {
+	pulls, err := e.issuePullRequests(ctx, tx, issue, own)
+	return pulls.scoped, err
+}
+
+// PutLinkedDecision writes decision, nil for none, as the review decision the linked pull request
+// repo#number holds of its own, as the reviewer's start clears it (clearLinkedDecisions) and a stuck
+// round's told mark writes it.
+func (e *Engine) PutLinkedDecision(ctx context.Context, tx pgx.Tx, repo string, number int, decision *record.ReviewDecision) error {
+	pr, err := e.pullRequest(ctx, tx, repo, number)
+	if err != nil || pr == nil {
+		return err
+	}
+	pr.ReviewDecision = decision
+	return e.putPullRequest(ctx, tx, *pr)
+}
+
+// HeadChecks is the line of each check run GitHub reported on pr's head (headChecks).
+func (e *Engine) HeadChecks(pr record.PullRequest) string { return headChecks(pr) }
+
+// ProvenReview is the head run proves a review read (provenReview), "" for none: the head
+// reviewHistoryRow credits from before the review history to such a run.
+func (e *Engine) ProvenReview(run record.Run) string { return provenReview(run) }
+
+// TaskWorker is the claim of the worker on role's step of task on issue (taskWorkerOf): the claim of
+// the task's open run of role where it is the project's, else the role's own claim.
+func (e *Engine) TaskWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role) (claim.Token, error) {
+	s, err := e.scopeOf(ctx, tx, issue, task)
+	if err != nil {
+		return "", err
+	}
+	return e.taskWorkerOf(ctx, tx, s, role)
+}
+
+// ChildrenOpen is each open Dispatch child under issue that holds a phase's start (childrenOpen).
+func (e *Engine) ChildrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.OpenChild, error) {
+	return e.childrenOpen(ctx, tx, issue, nil)
+}
+
+// AttestationReport is the report of row, an attesting step's completion, as a return of its failed
+// input and the late report of a rejected review tell it (attestationReport).
+func (e *Engine) AttestationReport(issue record.Issue, row record.PhaseRow) string {
+	return attestationReport(issue, row)
+}
+
+// Enqueue queues payload for issue now, as the engine queues each of its own rows (enqueue).
+func (e *Engine) Enqueue(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload) error {
+	return e.enqueue(ctx, tx, issue, payload)
 }

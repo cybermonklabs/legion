@@ -62,6 +62,23 @@ func (r *rig) seedEntry(role claim.Role, entry record.RunEntry) {
 	})
 }
 
+// seedPullRequest writes pr as the pull request of the issue's task default, sjawhar/legion#42 on
+// the issue's branch unless pr names another.
+func (r *rig) seedPullRequest(pr record.PullRequest) {
+	r.t.Helper()
+	pr.Issue, pr.Repo, pr.Task, pr.Generation = issueKey, "sjawhar/legion", "default", 7
+	if pr.Number == 0 {
+		pr.Number = 42
+	}
+	if pr.Branch == "" {
+		pr.Branch = claim.IssueBranch(issueKey)
+	}
+	if pr.Failing == nil {
+		pr.Failing = []string{}
+	}
+	r.write(func(ctx context.Context, tx pgx.Tx) error { return record.NewStore().PutPullRequest(ctx, tx, pr) })
+}
+
 func (r *rig) write(write func(ctx context.Context, tx pgx.Tx) error) {
 	r.t.Helper()
 	tx, err := r.pool.Begin(r.t.Context())
