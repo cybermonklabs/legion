@@ -94,8 +94,10 @@ func (s *server) apply(ctx context.Context, source, eventID string, fact intake.
 // handlerChain applies the server's handlers as one handler (intake.ApplyHandlers), so a handler a
 // route names runs ahead of them in a list of two that no append builds: the daemon's walk of what
 // each handler reads (textcheck/claimwalk) follows a slice literal and a struct field, and no
-// append. It is the Settler of the handlers it holds (intake.OpenSettlers), so the fact opens and
-// settles each of them, the workflow's among them, as it does when they apply alone.
+// append. It carries every hook intake.ApplyFact gives a handler to the handlers it holds, in their
+// order, so each runs as it does when they apply alone: it is their Reader (ReadFact, before the
+// fact's transaction: the workflow's read of an agent's calls among them) and their Settler
+// (intake.OpenSettlers).
 type handlerChain struct {
 	handlers []intake.Handler
 	settle   func(context.Context, pgx.Tx) error
@@ -115,4 +117,13 @@ func (c *handlerChain) SettleFact(ctx context.Context, tx pgx.Tx) error {
 		return nil
 	}
 	return c.settle(ctx, tx)
+}
+
+func (c *handlerChain) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fact) context.Context {
+	for _, handler := range c.handlers {
+		if reader, ok := handler.(intake.Reader); ok {
+			ctx = reader.ReadFact(ctx, pool, fact)
+		}
+	}
+	return ctx
 }
