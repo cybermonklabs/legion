@@ -38,13 +38,17 @@ test("the parity adapters pair browser and server writes with their own frozen b
   const read = host.read("[section:alpha](h2:abc)\n", strict);
   if (!("doc" in read)) throw new Error(JSON.stringify(read));
   const frozen = {
-    server: { markdown: "[section:alpha](h2:abc)\n" },
-    browser: { markdown: "[section\\:alpha](h2\\:abc)\n" },
+    server: "[section:alpha](h2:abc)\n",
+    browser: "[section\\:alpha](h2\\:abc)\n",
   };
-  const writePair = (server: typeof host, browser: typeof headless) => ({
-    server: server.write(read.doc),
-    browser: browser.write(read.doc),
-  });
+  const writePair = (server: typeof host, browser: typeof headless) => {
+    const serverWrite = server.write(read.doc);
+    const browserWrite = browser.write(read.doc);
+    if (!("markdown" in serverWrite) || !("markdown" in browserWrite)) {
+      throw new Error(JSON.stringify({ serverWrite, browserWrite }));
+    }
+    return { server: serverWrite.markdown, browser: browserWrite.markdown };
+  };
   expect(writePair(host, headless)).toEqual(frozen);
   expect(writePair(headless, host)).not.toEqual(frozen);
 });

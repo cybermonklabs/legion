@@ -1,11 +1,10 @@
 package pmdoc
 
-// testdata/engine-answers.json holds the browser editor's answer to each question these tests ask
-// that the server's engine adapter cannot answer: an Update result's y-prosemirror decoding, one
-// browser edit of a document, and the entity names the engine decodes, each beside its input. A
-// markdown's reading and a document's writing go through the adapter itself (engineReadings,
-// engineWritings). gen.ts writes the fixture, and `bun run check` (envoy-go-build's "Check pmdoc
-// fixtures are up to date" step) fails when an answer is stale. No Go test runs Bun.
+// testdata/engine-answers.json holds the browser editor's answers to questions the server's
+// adapter cannot answer for that caller: the actual live and headless browser writings, an Update
+// result's y-prosemirror decoding, one browser edit, and entity names. Markdown readings use the
+// adapter (engineReadings). gen.ts writes the fixture, and its --check fails when an answer is stale.
+// No Go test runs Bun.
 // gen/engine-answers.sh sets PMDOC_ENGINE_QUESTIONS to record the questions for regeneration.
 
 import (
@@ -112,21 +111,15 @@ func engineReadings(t *testing.T, markdowns []string) []*Node {
 	return readings
 }
 
-// engineWritings writes each document through the server's adapter of the one serializer. kind
-// identifies which caller asked, not another writer: the live and headless entry points share it.
+// Browser writes cannot use the server adapter: their directive-colon byte targets differ.
 func engineWritings(t *testing.T, kind string, docs []string) []string {
 	t.Helper()
-	written := make([]string, len(docs))
-	for index, raw := range docs {
-		doc, err := FromJSON([]byte(raw))
-		if err != nil {
-			t.Fatalf("engine %s document %.80q: %v", kind, raw, err)
+	answers := answerEngineQuestions(t, kind, docs...)
+	written := make([]string, len(answers))
+	for index, answer := range answers {
+		if err := json.Unmarshal(answer, &written[index]); err != nil {
+			t.Fatalf("browser engine %s answer for %.80q is not Markdown: %s (%v)", kind, docs[index], answer, err)
 		}
-		result, err := engineWrite(doc)
-		if err != nil {
-			t.Fatalf("engine %s writing of %.80q: %v", kind, raw, err)
-		}
-		written[index] = result.Markdown
 	}
 	return written
 }
