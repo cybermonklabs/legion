@@ -1,5 +1,5 @@
 diff --git a/lib/index.js b/lib/index.js
-index aa0cf0da162c5e4d20568180115de410068f8da3..aae88e86026e1a2b9319a1cfb3f6ba2863b97623 100644
+index aa0cf0da162c5e4d20568180115de410068f8da3..1d6af48143b43652665c48fae187ce80fd424d06 100644
 --- a/lib/index.js
 +++ b/lib/index.js
 @@ -63,11 +63,22 @@ var ParserState = class extends Stack {
@@ -39,7 +39,7 @@ index aa0cf0da162c5e4d20568180115de410068f8da3..aae88e86026e1a2b9319a1cfb3f6ba28
  			return this;
  		};
  		this.toDoc = () => this.build();
-@@ -206,11 +218,22 @@ var SerializerState = class extends Stack {
+@@ -206,19 +218,27 @@ var SerializerState = class extends Stack {
  	constructor(schema) {
  		super();
  		this.#openMarks = [];
@@ -66,6 +66,27 @@ index aa0cf0da162c5e4d20568180115de410068f8da3..aae88e86026e1a2b9319a1cfb3f6ba28
  				return x.spec.toMarkdown.match(node);
  			});
  			if (!result) throw serializerMatchError(node.type);
+ 			return result;
+ 		};
+-		this.#runProseNode = (node) => {
+-			return this.#matchTarget(node).spec.toMarkdown.runner(this, node);
+-		};
+ 		this.#runProseMark = (mark, node) => {
+ 			return this.#matchTarget(mark).spec.toMarkdown.runner(this, mark, node);
+ 		};
+@@ -242,8 +262,11 @@ var SerializerState = class extends Stack {
+ 			}
+ 			for (let i = this.#openMarks.length - 1; i >= keep; i--) this.#closeMark(this.#openMarks[i].mark);
+ 		};
++		// A node's runner is called here, and `next` walks a fragment's children in a loop of its
++		// own, so each level of a document's nesting stands on the stack as its runner's frame and
++		// two more, this one and `next`'s, rather than five more.
+ 		this.#runNode = (node, next) => {
+-			if (this.#orderMarks(node.marks).every((mark) => !this.#runProseMark(mark, node))) this.#runProseNode(node);
++			if (this.#orderMarks(node.marks).every((mark) => !this.#runProseMark(mark, node))) this.#matchTarget(node).spec.toMarkdown.runner(this, node);
+ 			this.#closeEndedMarks(next);
+ 		};
+ 		this.#maybeMergeChildren = (node) => {
 @@ -260,10 +283,13 @@ var SerializerState = class extends Stack {
  							...prevRest,
  							children: [...prevChildren, ...currChildren]
@@ -91,3 +112,22 @@ index aa0cf0da162c5e4d20568180115de410068f8da3..aae88e86026e1a2b9319a1cfb3f6ba28
  		};
  		this.withMark = (mark, type, value, props) => {
  			this.#openMark(mark, type, value, props);
+@@ -363,9 +389,7 @@ var SerializerState = class extends Stack {
+ 		};
+ 		this.next = (nodes) => {
+ 			if (isFragment(nodes)) {
+-				nodes.forEach((node, _offset, index) => {
+-					this.#runNode(node, nodes.maybeChild(index + 1) ?? void 0);
+-				});
++				for (let index = 0; index < nodes.childCount; index++) this.#runNode(nodes.child(index), nodes.maybeChild(index + 1) ?? void 0);
+ 				return this;
+ 			}
+ 			this.#runNode(nodes);
+@@ -380,7 +404,6 @@ var SerializerState = class extends Stack {
+ 		this.schema = schema;
+ 	}
+ 	#matchTarget;
+-	#runProseNode;
+ 	#runProseMark;
+ 	#orderMarks;
+ 	#closeEndedMarks;
