@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -4366,11 +4365,6 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 			if handoff.Decision != nil && (trigger == TriggerReviewApproved ||
 				trigger == TriggerSignOff && lastPassed && handoff.Role == claim.RoleReviewer && handoff.Decision.State == "approved") {
 				head = handoff.Decision.Head
-				// An approval carried across merges of the base stands at the head they left,
-				// whose ancestry the merge reads (passedHeadCurrent).
-				if pr != nil && classify.ApprovalStands(*pr, head) {
-					head = pr.HeadSHA
-				}
 			}
 			if head == "" && pr != nil {
 				head = pr.HeadSHA
