@@ -697,59 +697,84 @@ func wakePluginOldCalls(r *rig, observer *wakePluginHTTP, token claim.Token, mod
 }
 
 // wakePluginIdleActivity has token's loaded old plugin start an owned job that outlives the
-// message turn that starts it. The plugin reads its jobs every 5 s and reports its activity
-// between turns when that reading changes, so the job's end sends a report of the plugin's own
-// while the daemon reads the claim idle on its old process. The claim is read after the turn's
-// own report and again after the between-turns report's answer: the same process, session,
-// generation and turn start in both reads show that no turn or relaunch came between them.
+// message turn that starts it, and keeps the plugin's own activity report that says the job
+// runs and reaches the daemon after the daemon recorded that turn's end. The claim is read all
+// along: the last read that ended before the report reached the daemon shows the claim idle on
+// its old process with the message turn ended, and the first read that began after the answer
+// shows the same process, session, generation and turn, so the daemon read the claim idle when
+// it answered. The job's end starts a turn of its own, since Oh My Pi hands the session the
+// job's result, and the helper waits that turn out before it returns.
 func wakePluginIdleActivity(r *rig, observer *wakePluginHTTP, token claim.Token, model *wakePluginModel, session string, pane *localPane, oldContract int, evidence string) {
 	r.t.Helper()
-	const job = "sleep 6"
+	const job = "sleep 12"
 	marker := "OLD-IDLE-JOB-" + randomSuffix(r.t)
 	model.callBash(marker, job)
 	since := time.Now()
 	wakePluginPublish(r, token, marker, true)
-	samePane := func(c api.OperatorClaim) bool {
-		return c.State == "idle" && pane.running() && r.rt.current(token) == pane && c.Session == session && c.PluginContract == oldContract
+	turnEnded := func(c api.OperatorClaim) bool {
+		return c.State == "idle" && pane.running() && r.rt.current(token) == pane && c.Session == session && c.PluginContract == oldContract &&
+			c.LastTurnStart != nil && c.LastTurnStart.After(since) && c.LastTurnEnd != nil && !c.LastTurnEnd.Before(*c.LastTurnStart)
 	}
-	activity := func(at time.Time, running bool) (wakePluginHTTPCall, bool) {
-		for _, c := range observer.callsSince(at, session) {
-			if c.Route == "/legion/v1/claims/activity" && c.Activity != nil && c.Activity.Running == running {
+	activity := func(after time.Time, running bool) (wakePluginHTTPCall, bool) {
+		for _, c := range observer.callsSince(after, session) {
+			if c.Route == "/legion/v1/claims/activity" && c.Activity != nil && c.Activity.Running == running && c.Received.After(after) {
 				return c, true
 			}
 		}
 		return wakePluginHTTPCall{}, false
 	}
-	var before api.OperatorClaim
-	var beforeAt time.Time
-	idle := testwait.Holds(time.Minute, 50*time.Millisecond, func() bool {
-		_, turnEnd := activity(since, true)
-		beforeAt, before = time.Now(), r.claim(token)
-		return turnEnd && samePane(before)
-	})
+	var reads []wakePluginClaimRead
+	var idleAt time.Time
 	var report wakePluginHTTPCall
-	reported := idle && testwait.Holds(30*time.Second, 50*time.Millisecond, func() bool {
+	answered := testwait.Holds(time.Minute, 25*time.Millisecond, func() bool {
+		read := wakePluginClaimRead{Began: time.Now(), Claim: r.claim(token)}
+		read.Ended = time.Now()
+		reads = append(reads, read)
+		if idleAt.IsZero() {
+			if turnEnded(read.Claim) {
+				idleAt = read.Ended
+			}
+			return false
+		}
 		var sent bool
-		report, sent = activity(beforeAt, false)
-		return sent
+		report, sent = activity(idleAt, true)
+		return sent && read.Began.After(report.At)
 	})
-	after := r.claim(token)
+	var before, after wakePluginClaimRead
+	for _, read := range reads {
+		if answered && read.Ended.Before(report.Received) {
+			before = read
+		}
+		if answered && after.Began.IsZero() && read.Began.After(report.At) {
+			after = read
+		}
+	}
 	wakePluginEvidence(r, evidence+".json", map[string]any{"claim": token, "session": session, "job": job,
-		"trigger": "the old plugin's own between-turns activity report at its job's end",
-		"before":  before, "beforeAt": beforeAt, "report": report, "after": after, "calls": observer.callsSince(since, session),
+		"trigger": "the old plugin's own activity report that its job runs, sent after the daemon recorded its message turn's end",
+		"before":  before, "report": report, "after": after, "calls": observer.callsSince(since, session),
 		"turns": model.turnsCarrying(since, marker)})
-	if !idle {
-		r.fails("old-process-idle-with-its-job-running", "%s did not read idle on its old process after reporting its running job: %+v", token, before)
+	if !answered {
+		r.fails("old-plugin-reports-its-running-job-while-idle", "%s's old plugin sent no activity report of its running job after the daemon read its message turn ended (idle from %v); its calls: %+v",
+			token, idleAt, observer.callsSince(since, session))
 	}
-	if !reported {
-		r.fails("between-turns-activity-sent", "%s's old plugin sent no activity report after its job ended; its calls: %+v", token, observer.callsSince(since, session))
-	}
-	if !samePane(after) || after.Generation != before.Generation || !sameMoment(after.LastTurnStart, before.LastTurnStart) {
+	if !turnEnded(before.Claim) || !turnEnded(after.Claim) || after.Claim.Generation != before.Claim.Generation ||
+		!sameMoment(after.Claim.LastTurnStart, before.Claim.LastTurnStart) || !sameMoment(after.Claim.LastTurnEnd, before.Claim.LastTurnEnd) {
 		r.fails("activity-sent-while-idle", "a turn or a relaunch came between the reads around %s's report: before %+v, after %+v", token, before, after)
 	}
 	if report.Status < 200 || report.Status >= 300 {
-		r.fails("idle-old-activity-served", "%s's between-turns activity report at contract %d was answered %d %s", token, report.Contract, report.Status, report.Body)
+		r.fails("idle-old-activity-served", "%s's activity report at contract %d, sent while the daemon read it idle, was answered %d %s", token, report.Contract, report.Status, report.Body)
 	}
+	if !testwait.Holds(time.Minute, 50*time.Millisecond, func() bool { _, ended := activity(report.At, false); return ended }) {
+		r.fails("owned-job-ended", "%s's old plugin reported no end of its job %q; its calls: %+v", token, job, observer.callsSince(since, session))
+	}
+	wakePluginQuiet(r, token)
+}
+
+// wakePluginClaimRead is one read of a claim from the daemon, with when it began and ended.
+type wakePluginClaimRead struct {
+	Began time.Time         `json:"began"`
+	Ended time.Time         `json:"ended"`
+	Claim api.OperatorClaim `json:"claim"`
 }
 
 func sameMoment(a, b *time.Time) bool {
@@ -1295,6 +1320,8 @@ func (m *wakePluginModel) turnsCarrying(at time.Time, text string) []string {
 }
 
 type wakePluginHTTPCall struct {
+	// Received is when the call reached the observer, and At when the daemon's answer left it.
+	Received time.Time `json:"received"`
 	At       time.Time `json:"at"`
 	Route    string    `json:"route"`
 	Session  string    `json:"session"`
@@ -1339,6 +1366,7 @@ func newWakePluginHTTP(t *testing.T, target string) *wakePluginHTTP {
 }
 
 func (o *wakePluginHTTP) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	received := time.Now()
 	body, err := io.ReadAll(req.Body)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -1369,7 +1397,7 @@ func (o *wakePluginHTTP) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	capture := &wakePluginStatus{ResponseWriter: w, status: http.StatusOK}
 	o.proxy.ServeHTTP(capture, req)
 	o.mu.Lock()
-	o.calls = append(o.calls, wakePluginHTTPCall{At: time.Now(), Route: req.URL.Path, Session: identity.Session, Claim: identity.Claim,
+	o.calls = append(o.calls, wakePluginHTTPCall{Received: received, At: time.Now(), Route: req.URL.Path, Session: identity.Session, Claim: identity.Claim,
 		Contract: contract, Status: capture.status, Body: capture.refused.String(), Activity: activity})
 	o.mu.Unlock()
 }
