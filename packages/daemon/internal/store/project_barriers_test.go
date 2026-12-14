@@ -228,3 +228,51 @@ func TestUnderSerialAWriteToAnotherProjectsTreeCommits(t *testing.T) {
 		})
 	}
 }
+
+// A shared approval of LEGION on BET's pull request takes BET's tree, and so holds BET's barrier,
+// then finds under the key that the issue moved to reviewing (a fact committed between its read
+// before the take and the take): the recheck ends the attempt (ErrConditionFailed) from inside the
+// take, and the write runs again exclusive holding BET's barrier too, the project of the tree the
+// attempt resolved (spec R2). Control: the runner keeping the projects only of a take that
+// returned nil, so the exclusive rerun holds LEGION's barrier alone.
+func TestAnExclusiveRerunAfterAFailedRecheckKeepsTheProjectsOfItsAttempt(t *testing.T) {
+	// Not parallel: treelock.UseHooks sets the process's one AfterTake hook.
+	legion, bet := twoProjectStores(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if _, err := legion.Pool().Exec(ctx, `insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at,
+		failing, fix_attempts, blocked_attempts, check_runs, generation, snapshot, head_counted, state, mergeability, merge_sha)
+		values ('BET-1', 'acme/widgets', 7, 'legion/BET-1', 'a1', now(), '[]', 0, 0, '[]', 1, '', '', 'open', 'MERGEABLE', '')`); err != nil {
+		t.Fatal(err)
+	}
+	moved := false
+	restore := treelock.UseHooks(treelock.Hooks{AfterTake: func(ctx context.Context, scope treelock.Scope, _ []string) error {
+		if scope.Approval == nil || scope.Kind != treelock.KindTrees || moved {
+			return nil
+		}
+		moved = true
+		_, err := bet.Pool().Exec(ctx, "update issues set phase = 'reviewing' where key = 'BET-1'")
+		return err
+	}})
+	defer restore()
+	var writes int
+	var barriers, projects []string
+	err := TransactScoped(ctx, legion.Pool(), "LEGION's approval of BET's pull request", treelock.ForApproval("acme/widgets", 7), func(ctx context.Context, tx pgx.Tx) error {
+		writes++
+		var pid uint32
+		if err := tx.QueryRow(ctx, "select pg_backend_pid()").Scan(&pid); err != nil {
+			return err
+		}
+		barriers, projects = barrierLocks(t, legion, pid, "BET", "LEGION"), treelock.HeldOf(ctx).Projects()
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !moved || writes != 1 {
+		t.Fatalf("premise: the issue moved %t and the write ran %d times, want the move and one write, after the recheck ended the shared attempt", moved, writes)
+	}
+	if want := []string{"BET ExclusiveLock true", "LEGION ExclusiveLock true"}; !slices.Equal(barriers, want) {
+		t.Fatalf("the exclusive rerun held the barriers %v (projects %v), want %v: it dropped BET, whose tree its attempt resolved", barriers, projects, want)
+	}
+}
