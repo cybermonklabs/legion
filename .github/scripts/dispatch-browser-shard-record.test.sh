@@ -88,6 +88,7 @@ echo "worker-1 dispatch says" > "$run/worker-1/log/dispatch.log"
   reset_line 21 12
 } > "$run/worker-1/postgres.log"
 echo "weed says" > "$dir/weed.log"
+printf '%s\n' "Running 2 tests using 2 workers" "  ✓  1 [chromium] › e2e/a.e2e.ts:3:1 › a row (1.2s)" > "$dir/playwright-log.txt"
 run_record "$dir"
 check "exits 0" "$(is "$status" 0)"
 record="$dir/dispatch-e2e-record"
@@ -98,6 +99,8 @@ check "keeps worker-0's Postgres log whole" \
 check "keeps worker-1's Postgres log whole" \
   "$(is "$(cat "$record/workers/worker-1/postgres.log")" "$(cat "$run/worker-1/postgres.log")")"
 check "keeps the file store's log" "$(is "$(cat "$record/weed.log")" "weed says")"
+check "keeps the leg's Playwright log whole" \
+  "$(is "$(cat "$record/playwright-log.txt")" "$(cat "$dir/playwright-log.txt")")"
 check "counts the server's reset lines and no copy of the block" \
   "$(contains "$out" "worker-0/postgres.log (7 resets)")"
 check "counts a stack of fewer resets" "$(contains "$out" "worker-1/postgres.log (2 resets)")"
