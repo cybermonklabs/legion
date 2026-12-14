@@ -24,12 +24,19 @@ nothing), each table theorem holds for the obligations the workflow core opens:
   the same step, after the core's step; and the owner is told at no other event.
 - `workflow_outage_item_holds`: the table's outage invariant holds across a routed step, and at a
   point event of an entry's outage point the entry joins the open outage item in the same step.
+- `workflow_notice_kept`: an open workflow notice can leave only on matching `notice_carried` or
+  a valid withdrawal. This core's Close and Moot effects both name step, never notice, obligations.
+  A matching carried notice ends it without requiring a prior escalation notice.
+
+The delivery core, publish results and listener confirmations are not events of this composition.
+The delivery-to-table translation is unknown; `notice_carried` is the table event it would need.
 
 Each statement is a `def` over a routed step function, so a planted fault refutes it:
 `Faults/WorkflowStartBound.lean`, `Faults/WorkflowDropsOpen.lean`, `Faults/WorkflowMootPassed.lean`,
-`Faults/WorkflowNoOwnerCheck.lean` and `Faults/WorkflowSkipsOutage.lean`. The statements that follow
-an entry through a step assume the table's invariant `Inv` (each identity at most once, each episode
-at or below its Highest), which holds from the empty table (`workflow_keeps_inv`).
+`Faults/WorkflowNoOwnerCheck.lean`, `Faults/WorkflowSkipsOutage.lean` and
+`Faults/WorkflowNoticePublish.lean`. The statements that follow an entry through a step assume the
+table's invariant `Inv` (each identity at most once, each episode at or below its Highest), which
+holds from the empty table (`workflow_keeps_inv`).
 
 With LEGION's workflow core the order of the core's step and the owner check cannot be observed: the
 core answers a work point with nothing (`Workflow.work_point_closes_nothing`). The route still gives
@@ -123,6 +130,24 @@ def WorkflowOutageHolds (R : RouteFn) : Prop :=
       find? e.table.ref s.table.entries = some x → x.outagePoint ≤ e.table.at_ →
       ∃ x', find? e.table.ref (R l s e).1.table.entries = some x' ∧ x'.fixed = x.fixed ∧
         x'.outage ≠ 0 ∧ x'.outage = (R l s e).1.table.outage)
+
+/-- A workflow notice remains open unless the runner supplies a matching carried-notice event, or
+the workflow core withdraws that identity for a valid reason. `notice_carried` is the table event
+intended to receive delivery's carried-notice result; this composition has no delivery core or
+events for a publish result or listener confirmation, so the statement cannot identify those results
+or prove a translation from them. -/
+def WorkflowNoticeKept (R : RouteFn) : Prop :=
+  ∀ l s e id x, Inv s.table → id.kind = Workflow.ObligationNotice →
+    find? id s.table.entries = some x →
+    (∃ x', find? id (R l s e).1.table.entries = some x' ∧ x'.fixed = x.fixed) ∨
+    (e.part = partTable ∧ e.table.kind = "notice_carried" ∧ e.table.ref = id) ∨
+    (∃ f ∈ coreAnswer s e, f.kind = Workflow.EffectMoot ∧ mootID f.moot = id ∧
+      withdrawing f.moot.by_ = true)
+
+/-- A matching carried event ends a held notice without requiring an escalation notice first. -/
+def WorkflowNoticeCarried (R : RouteFn) : Prop :=
+  ∀ l s at_ id x, id.kind = Workflow.ObligationNotice → find? id s.table.entries = some x →
+    find? id (R l s (workflowTableEvent (noticeCarriedEvent at_ id))).1.table.entries = none
 
 /-! ## The workflow core's effects -/
 
@@ -253,7 +278,7 @@ theorem refuse_open_from (l : Limits) (t : Table) (ev : TableEvent) (a : TableEf
     (ha : a ∈ (stepTable l t ev).2) (hk : a.kind = "refuse_open") :
     ev.kind = "open" ∧ ¬ OpenValid l ev.open_ := by
   rcases step_cases l t ev with h | ⟨hko, h⟩ | ⟨id, _, _, _, h⟩ | ⟨id, _, _, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ |
-      ⟨_, _, h⟩ <;>
+      ⟨_, _, h⟩ | ⟨_, _, h⟩ <;>
     rw [h] at ha
   · simp at ha
   · rcases stepOpen_cases l t ev.at_ ev.open_ with ⟨_, h'⟩ | ⟨_, hinv, _⟩ | ⟨_, _, _, _, _, heff⟩
@@ -283,6 +308,8 @@ theorem refuse_open_from (l : Limits) (t : Table) (ev : TableEvent) (a : TableEf
       rw [ha] at hk; simp at hk
   · simp only [emit, List.nil_append, List.mem_singleton] at ha
     rw [ha] at hk; simp at hk
+  · simp only [emit, List.nil_append, List.mem_singleton] at ha
+    rw [ha] at hk; simp at hk
 
 /-- A `work_point` effect answers only a point event of an entry's work point, at or after it, whose
 work point had not come: the entry is then due. -/
@@ -293,7 +320,7 @@ theorem work_point_from (l : Limits) (t : Table) (ev : TableEvent) (a : TableEff
         stepTable l t ev = emit { t with entries := put ev.ref { x with workDue := true } t.entries } []
           { kind := "work_point", ref := ev.ref } := by
   rcases step_cases l t ev with h | ⟨_, h⟩ | ⟨id, _, _, _, h⟩ | ⟨id, _, _, h⟩ | ⟨hkp, h⟩ | ⟨_, h⟩ |
-      ⟨_, _, h⟩ <;>
+      ⟨_, _, h⟩ | ⟨_, _, h⟩ <;>
     rw [h] at ha
   · simp at ha
   · rcases stepOpen_cases l t ev.at_ ev.open_ with ⟨_, h'⟩ | ⟨_, _, h'⟩ | ⟨_, _, _, _, _, heff⟩
@@ -332,6 +359,8 @@ theorem work_point_from (l : Limits) (t : Table) (ev : TableEvent) (a : TableEff
     · simp at ha
     · simp only [emit, List.nil_append, List.mem_singleton] at ha
       rw [ha] at hk; simp at hk
+  · simp only [emit, List.nil_append, List.mem_singleton] at ha
+    rw [ha] at hk; simp at hk
   · simp only [emit, List.nil_append, List.mem_singleton] at ha
     rw [ha] at hk; simp at hk
 
@@ -608,7 +637,7 @@ theorem highest_step_other (l : Limits) (t : Table) (ev : TableEvent) (k s' : St
     (h : ev.kind = "open" → ¬ (ev.open_.kind = k ∧ ev.open_.subject = s')) :
     highestOf k s' (stepTable l t ev).1.highest = highestOf k s' t.highest := by
   rcases step_cases l t ev with h1 | ⟨hko, h1⟩ | ⟨id, _, _, _, h1⟩ | ⟨id, _, _, h1⟩ | ⟨_, h1⟩ | ⟨_, h1⟩ |
-      ⟨_, _, h1⟩
+      ⟨_, _, h1⟩ | ⟨_, _, h1⟩
   · rw [h1]
   · rw [h1]
     rcases stepOpen_cases l t ev.at_ ev.open_ with ⟨_, h2⟩ | ⟨_, _, h2⟩ | ⟨_, _, _, h2, _⟩
@@ -619,6 +648,7 @@ theorem highest_step_other (l : Limits) (t : Table) (ev : TableEvent) (k s' : St
   · rw [h1]; unfold stepUnheld; split <;> rfl
   · rw [h1, stepPoint_highest]
   · rw [h1, (stepOwnerCheck_fst t ev.ref).1]
+  · rw [h1]; rfl
   · rw [h1]; rfl
 
 theorem highest_run_other (l : Limits) (k s' : String) : ∀ (evs : List TableEvent) (t : Table),
@@ -718,7 +748,7 @@ theorem open_makes_entry (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (h
     have hgans : g ∈ coreAnswer s e := by rw [hsplit]; simp [hg]
     rcases c5Event_some hcg with ⟨-, rfl⟩ | ⟨hgk, rfl⟩ | ⟨hgk, rfl⟩
     · rcases hperm with ⟨hko, -⟩ | ⟨hko, -⟩ | ⟨hko, -⟩ <;> simp [openEvent] at hko
-    · rcases hperm with ⟨-, hid⟩ | ⟨hko, -⟩ | ⟨hko, -⟩
+    · rcases hperm with ⟨-, hid, -⟩ | ⟨hko, -⟩ | ⟨hko, -⟩
       · exact Or.inr ⟨g, hgans, Or.inl ⟨hgk, by simpa [closeEvent, hyid] using hid⟩⟩
       · simp [closeEvent] at hko
       · simp [closeEvent] at hko
@@ -758,19 +788,42 @@ theorem workflow_obligation_created : WorkflowCreated stepWorkflow := by
     obtain ⟨h', hh', hle'⟩ := run_highestKept l post _ _ _ h hh
     exact ⟨h', hh', Int64.le_trans hle hle'⟩
 
+/-- Workflow's Close and Moot effects name step obligations, not notice obligations. -/
+theorem workflow_no_notice_end (s : WorkflowState) (e : WorkflowEvent) (id : ID)
+    (hn : id.kind = Workflow.ObligationNotice) : ¬ CoreEnds s e id := by
+  rintro ⟨f, hf, hend⟩
+  have hstep := (mem_coreAnswer hf).2
+  rcases hend with ⟨hk, hid⟩ | ⟨hk, hid⟩
+  · obtain ⟨o, _, hc, _⟩ := Workflow.close_only_at_outcome _ _ f hstep hk
+    have hkind : f.close.kind = Workflow.ObligationStep := by rw [hc]
+    have heq : f.close.kind = id.kind := congrArg ID.kind hid
+    rw [hkind, hn] at heq
+    exact absurd heq (by decide)
+  · obtain ⟨_, hm⟩ := Workflow.moot_only_at_withdrawal _ _ f hstep hk
+    obtain ⟨o, _, hm, _⟩ := hm
+    have hkind : f.moot.kind = Workflow.ObligationStep := by rw [hm]
+    have heq : f.moot.kind = id.kind := congrArg ID.kind hid
+    rw [hkind, hn] at heq
+    exact absurd heq (by decide)
+
 theorem workflow_obligation_kept : WorkflowKept stepWorkflow := by
   intro l s e hinv id x hx
   refine ⟨?_, ?_⟩
   · rintro ⟨f, hf, hend⟩
     obtain ⟨hp, hstep⟩ := mem_coreAnswer hf
+    have hnot : id.kind ≠ noticeKind := by
+      intro hn
+      apply workflow_no_notice_end s e id
+        (by simpa [noticeKind, Workflow.ObligationNotice] using hn)
+      exact ⟨f, hf, hend⟩
     have hF := route_workflow l s e hp
     obtain ⟨ev, hc, hev⟩ : ∃ ev, c5Event e.workflow.«at» f = some ev ∧
-        ((ev.kind = "close" ∧ closeID ev.close = id) ∨
+        ((ev.kind = "close" ∧ closeID ev.close = id ∧ id.kind ≠ noticeKind) ∨
           (ev.kind = "moot" ∧ mootID ev.moot = id ∧ withdrawing ev.moot.by_ = true)) := by
       rcases hend with ⟨hk, hid⟩ | ⟨hk, hid⟩
       · exact ⟨closeEvent e.workflow.«at» f.close,
           by simp [c5Event, hk, show Workflow.EffectClose ≠ Workflow.EffectOpen by decide],
-          Or.inl ⟨rfl, hid⟩⟩
+          Or.inl ⟨rfl, hid, hnot⟩⟩
       · exact ⟨mootEvent e.workflow.«at» f.moot,
           by simp [c5Event, hk, show Workflow.EffectMoot ≠ Workflow.EffectOpen by decide,
             show Workflow.EffectMoot ≠ Workflow.EffectClose by decide],
@@ -795,7 +848,7 @@ theorem workflow_obligation_kept : WorkflowKept stepWorkflow := by
     · rcases hev ev hmem with ⟨-, g, hg, hcg⟩ | ⟨hp, rfl, hs⟩ | ⟨-, hoc⟩
       · rcases c5Event_some hcg with ⟨-, rfl⟩ | ⟨hgk, rfl⟩ | ⟨hgk, rfl⟩
         · rcases hperm with ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ <;> kind_contra hk
-        · rcases hperm with ⟨-, hid⟩ | ⟨hk, -⟩ | ⟨hk, -⟩
+        · rcases hperm with ⟨-, hid, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩
           · exact Or.inr (Or.inl ⟨g, hg, Or.inl ⟨hgk, hid.trans hyid⟩⟩)
           · kind_contra hk
           · kind_contra hk
@@ -808,6 +861,31 @@ theorem workflow_obligation_kept : WorkflowKept stepWorkflow := by
         · rcases hs with h | h | h <;> rw [hk] at h <;> exact absurd h (by decide)
         · exact Or.inr (Or.inr ⟨hp, hk, hr.trans hyid⟩)
       · rcases hperm with ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ <;> rw [hk] at hoc <;> exact absurd hoc (by decide)
+
+/-- An open workflow notice can leave only at its matching carried-notice event or a valid
+withdrawal. The present workflow core emits neither a Close nor a Moot of a notice. -/
+theorem workflow_notice_kept : WorkflowNoticeKept stepWorkflow := by
+  intro l s e id x hinv hn hx
+  rcases (workflow_obligation_kept l s e hinv id x hx).2 with h | hend | hcarried
+  · exact Or.inl h
+  · exact False.elim (workflow_no_notice_end s e id hn hend)
+  · exact Or.inr (Or.inl hcarried)
+
+/-- A carried event of a held notice ends it, even before an owner or controller was told. -/
+theorem workflow_notice_carried : WorkflowNoticeCarried stepWorkflow := by
+  intro l s at_ id x hn hx
+  have htable :
+      find? id (stepTable l s.table (noticeCarriedEvent at_ id)).1.entries = none := by
+    apply notice_carried_ends
+    all_goals first | assumption | rfl
+  rw [route_table l s (workflowTableEvent (noticeCarriedEvent at_ id)) rfl]
+  change find? id (table l ⟨s, []⟩ (noticeCarriedEvent at_ id)).s.table.entries = none
+  rcases table_cases l ⟨s, []⟩ (noticeCarriedEvent at_ id) with
+    ⟨hnot, _⟩ | ⟨_, _, htableRoute⟩ | ⟨_, hk, _⟩
+  · exact False.elim (hnot (Or.inr (Or.inl rfl)))
+  · rw [htableRoute]
+    exact htable
+  · simp [noticeCarriedEvent] at hk
 
 theorem stepTable_ownerCheck (l : Limits) (t : Table) (at_ : Time) (ref : ID) :
     stepTable l t (ownerCheckEvent at_ ref) = stepOwnerCheck t ref := by
@@ -987,6 +1065,21 @@ def workDue : WorkflowEvent := workflowTableEvent (pointEvent 120100 owedID poin
 /-- The outage point event of the implementer's obligation, at its outage point. -/
 def outageDue : WorkflowEvent := workflowTableEvent (pointEvent 3880100 owedID pointOutage)
 
+
+/-- The notice opened by the auditor's stopped task. -/
+def noticeOpened : WorkflowState := (stepWorkflow defaultLimits stopping stopped).1
+def noticeRef : ID := (noticeOpened.table.entries.headD default).id
+
+/-- The work point tells the notice's owner; the later carried event may then remove it. -/
+def noticeWork : WorkflowEvent := workflowTableEvent (pointEvent 900200 noticeRef pointWork)
+def noticeTold : WorkflowState := (stepWorkflow defaultLimits noticeOpened noticeWork).1
+def noticeCarried : WorkflowEvent := workflowTableEvent (noticeCarriedEvent 900201 noticeRef)
+def anotherNoticeCarried : WorkflowEvent :=
+  workflowTableEvent (noticeCarriedEvent 900201 { noticeRef with episode := noticeRef.episode + 1 })
+
+/-- A held notice followed by a planner's pass, which emits a workflow notice effect. -/
+def noticePublishState : WorkflowState := { noticeOpened with issues := opening.issues }
+
 end WorkflowWitness
 
 open WorkflowWitness in
@@ -1034,6 +1127,28 @@ theorem workflow_outage_item_holds_coverage :
       (fun x => decide (x.outage ≠ 0) && x.outage == (stepWorkflow defaultLimits delivering outageDue).1.table.outage) =
       some true := by
   decide
+
+open WorkflowWitness in
+/-- The notice is open, and a matching carried event removes it even before escalation. A work
+point can instead tell its owner; a different identity's carried event then leaves it present. -/
+theorem workflow_notice_kept_coverage :
+    noticeRef.kind = Workflow.ObligationNotice ∧
+    (find? noticeRef noticeOpened.table.entries).map (fun x => (x.ownerTold, x.controllerTold)) =
+      some (false, false) ∧
+    find? noticeRef (stepWorkflow defaultLimits noticeOpened noticeCarried).1.table.entries = none ∧
+    (find? noticeRef noticeTold.table.entries).map (·.ownerTold) = some true ∧
+    find? noticeRef (stepWorkflow defaultLimits noticeTold noticeCarried).1.table.entries = none ∧
+    (find? noticeRef (stepWorkflow defaultLimits noticeTold anotherNoticeCarried).1.table.entries).isSome = true := by
+  decide
+
+/-- info: 'Daemon.workflow_notice_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms workflow_notice_kept
+/-- info: 'Daemon.workflow_notice_carried' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms workflow_notice_carried
+/-- info: 'Daemon.workflow_no_notice_end' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms workflow_no_notice_end
+/-- info: 'Daemon.workflow_notice_kept_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms workflow_notice_kept_coverage
 
 /-! ## The axioms check: `lake build` fails when a theorem rests on any other axiom -/
 

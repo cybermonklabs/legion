@@ -43,7 +43,8 @@
       "Cores.Daemon.Faults.WorkflowDropsOpen",
       "Cores.Daemon.Faults.WorkflowMootPassed",
       "Cores.Daemon.Faults.WorkflowNoOwnerCheck",
-      "Cores.Daemon.Faults.WorkflowSkipsOutage"
+      "Cores.Daemon.Faults.WorkflowSkipsOutage",
+      "Cores.Daemon.Faults.WorkflowNoticePublish"
     ],
     "archive": "Cores.Daemon.WorkflowLink"
   },
@@ -154,6 +155,31 @@
       "name": "Daemon.workflow_outage_item_holds_coverage",
       "module": "Cores.Daemon.WorkflowProofs",
       "test": "TestLean_workflow_outage_item_holds_coverage"
+    },
+    {
+      "name": "Daemon.workflow_notice_kept",
+      "module": "Cores.Daemon.WorkflowProofs",
+      "test": "TestLean_workflow_notice_kept"
+    },
+    {
+      "name": "Daemon.workflow_notice_kept_coverage",
+      "module": "Cores.Daemon.WorkflowProofs",
+      "test": "TestLean_workflow_notice_kept_coverage"
+    },
+    {
+      "name": "Daemon.workflow_no_notice_end",
+      "module": "Cores.Daemon.WorkflowProofs",
+      "test": "TestLean_workflow_no_notice_end"
+    },
+    {
+      "name": "Daemon.workflow_notice_carried",
+      "module": "Cores.Daemon.WorkflowProofs",
+      "test": "TestLean_workflow_notice_carried"
+    },
+    {
+      "name": "Daemon.Faults.notice_publish_witness",
+      "module": "Cores.Daemon.Faults.WorkflowNoticePublish",
+      "test": "TestLean_notice_publish_witness"
     }
   ],
   "faults": [
@@ -400,6 +426,14 @@
       "refutes": "Daemon.workflow_outage_item_holds",
       "witness": "Daemon.Faults.skips_outage_breaks_workflow_outage_item_holds",
       "test": "TestLean_skips_outage_breaks_workflow_outage_item_holds"
+    },
+    {
+      "id": "workflow-notice-publish",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WorkflowNoticePublish",
+      "refutes": "Daemon.workflow_notice_kept",
+      "witness": "Daemon.Faults.notice_publish_breaks_workflow_notice_kept",
+      "test": "TestLean_notice_publish_breaks_workflow_notice_kept"
     },
     {
       "id": "lean-route-no-owner-check",
