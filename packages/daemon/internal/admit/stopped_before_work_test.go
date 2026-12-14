@@ -3,7 +3,6 @@ package admit
 import (
 	"context"
 	"fmt"
-	"reflect"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -76,17 +75,16 @@ func implementerEntries(t *testing.T, pool *pgxpool.Pool, key string) []int64 {
 }
 
 // stopWaitingTask has key take its owner's version 1 before its first step, and then has the owner
-// stop task a there (stop_task). It fails unless key then stands held from admitted for the stopped
-// task, task a stopped at no act, and no worker of key started.
+// stop task a there (stop_task). It fails unless key then stands at admitted with no hold, its
+// tasks stopped, task a stopped at no act, and no worker of key started.
 func stopWaitingTask(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string) {
 	t.Helper()
 	applyOwnersCall(t, pool, admission, "plan-v1", ownersVersion(t, key, 1, "Build the widget."))
 	applyOwnersCall(t, pool, admission, "stop", intake.TaskStopped{Issue: key, Task: "a", By: architectClaim(t, pathsRoot), Generation: 1})
 	got, task := issue(t, pool, key), taskOf(t, pool, key)
-	if got.Phase != phase.Held || !reflect.DeepEqual(got.Hold, &record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped, Since: new(fixedNow)}) ||
-		task.State != record.TaskStopped || task.Place != (record.TaskPlace{}) {
-		t.Fatalf("the premise: %s stands in %s (hold %+v), its task a %s at %+v, want it held from admitted for task a since %s, stopped at no act",
-			key, got.Phase, got.Hold, task.State, task.Place, fixedNow)
+	if got.Phase != phase.Admitted || got.Hold != nil || !got.TasksStopped || task.State != record.TaskStopped || task.Place != (record.TaskPlace{}) {
+		t.Fatalf("the premise: %s stands in %s (hold %+v, tasks stopped %t), its task a %s at %+v, want it at admitted with no hold, task a stopped at no act",
+			key, got.Phase, got.Hold, got.TasksStopped, task.State, task.Place)
 	}
 	if starts := workerStarts(t, pool, key); len(starts) != 0 {
 		t.Fatalf("the premise: the worker starts of %s = %v, want none before its first step", key, starts)
@@ -127,45 +125,32 @@ func assertStartsItsFirstStepOnce(t *testing.T, pool *pgxpool.Pool, key string) 
 	}
 }
 
-// A task stopped before its first step went out never ran, so neither a later version of its plan
-// that changes it nor a person's todo on its root starts that step: each ends the stop, and the task
-// goes back the way a task that was never stopped goes into its first step, where the design gate,
-// the waiting line and admission decide when it starts. A root whose design gate is closed stays at
-// admitted with no worker started, and the approval that opens the gate starts its first step,
-// once. A child that waits on an unfinished Dispatch issue stays at admitted with no worker started,
-// and the close of that issue starts its first step, once. The control is a task whose work ran: it
-// is stopped at its first step, and a later version that changes it starts it again there at once,
-// its pass raised, as a stopped task restarts.
+// A task stopped before its first step went out never ran, so a later version of its plan that
+// changes it does not start that step: it ends the stop, and the task goes back the way a task
+// that was never stopped goes into its first step, where the design gate, the waiting line and
+// admission decide when it starts. A root whose design gate is closed stays at admitted with no
+// worker started, and the approval that opens the gate starts its first step, once. A child that
+// waits on an unfinished Dispatch issue stays at admitted with no worker started, and the close of
+// that issue starts its first step, once. The control is a task whose work ran: it is stopped at
+// its first step, and a later version that changes it starts it again there at once, its pass
+// raised, as a stopped task restarts.
 func TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep(t *testing.T) {
 	t.Parallel()
 	const blocker = "LEGION-BLOCKER"
 	openGate := intake.GateRegistered{Issue: pathsRoot, ArtifactID: "artifact-root", Version: 1, ApprovedVersion: 1,
 		ApprovedMark: record.EventMark{Seq: 9, At: reviewedAt}}
-	for _, end := range []struct {
-		name string
-		end  func(*testing.T, *pgxpool.Pool, *Admission)
-	}{
-		{"a later version that changes the task", func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-			applyOwnersCall(t, pool, admission, "plan-v2", ownersVersion(t, pathsRoot, 2, "Build the widget, and its manual."))
-		}},
-		{"a person's todo", func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-			apply(t, pool, admission, "root-todo", intake.DispatchIssue{Key: pathsRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-				Status: "todo", Title: pathsRoot, Rank: "A", HandedOver: handed}, admission.engine)
-		}},
-	} {
-		t.Run("a root whose design gate is closed, after "+end.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			admission := quiet(t, 1)
-			seedSlotted(t, pool, pathsRoot, "A")
-			stopWaitingTask(t, pool, admission, pathsRoot)
+	t.Run("a root whose design gate is closed, after a later version that changes the task", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 1)
+		seedSlotted(t, pool, pathsRoot, "A")
+		stopWaitingTask(t, pool, admission, pathsRoot)
 
-			end.end(t, pool, admission)
+		applyOwnersCall(t, pool, admission, "plan-v2", ownersVersion(t, pathsRoot, 2, "Build the widget, and its manual."))
 
-			assertWaitsForItsFirstStep(t, pool, pathsRoot, "with its design gate closed")
-			applyFact(t, pool, admission, "root-gate", openGate)
-			assertStartsItsFirstStepOnce(t, pool, pathsRoot)
-		})
-	}
+		assertWaitsForItsFirstStep(t, pool, pathsRoot, "with its design gate closed")
+		applyFact(t, pool, admission, "root-gate", openGate)
+		assertStartsItsFirstStepOnce(t, pool, pathsRoot)
+	})
 
 	t.Run("a child that waits on an unfinished issue, after a later version that changes the task", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -196,8 +181,9 @@ func TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep(t *testing.T) 
 		assertStartsItsFirstStepOnce(t, pool, pathsRoot)
 		first := implementerEntries(t, pool, pathsRoot)
 		applyOwnersCall(t, pool, admission, "stop", intake.TaskStopped{Issue: pathsRoot, Task: "a", By: architectClaim(t, pathsRoot), Generation: 1})
-		if got := issue(t, pool, pathsRoot); got.Phase != phase.Held || got.Hold == nil || got.Hold.From != phase.Implementing {
-			t.Fatalf("the premise: %s stands in %s (hold %+v), want it held from implementing for its stopped task", pathsRoot, got.Phase, got.Hold)
+		if got := issue(t, pool, pathsRoot); got.Phase != phase.Implementing || got.Hold != nil || !got.TasksStopped {
+			t.Fatalf("the premise: %s stands in %s (hold %+v, tasks stopped %t), want implementing, its stopped task's place, with no hold",
+				pathsRoot, got.Phase, got.Hold, got.TasksStopped)
 		}
 
 		applyOwnersCall(t, pool, admission, "plan-v2", ownersVersion(t, pathsRoot, 2, "Build the widget, and its manual."))

@@ -106,11 +106,11 @@ const registerPlanRoute = "register_plan"
 // OwnerPlanContract is the daemon contract that added the owner's plan (version.go's 219): the
 // routes register_plan and stop_task with register_plan's answer (answers.go's
 // AnswerPlanRegister) and the `reasons` of its refusal (PlanRefusal), a failed step's returnTo on
-// handoff_complete, the hold reason children of an issue's holdReason and its word in
-// `admission.held` (children_before_retro), and a stopped task's hold reason and word, which
-// stoppedTaskHoldsNothingContract took out of both. The declared table records the two values
-// at it (answers.go's holdReasons and heldReasons), and the value strips hold each back from a
-// caller below it (shaping.go's valueStrips).
+// handoff_complete, the hold reasons task-stopped and children of an issue's holdReason, and the
+// words of those two holds in `admission.held` (children_before_retro and task_stopped), the
+// stopped task's two of which no answer carries since stoppedTaskHoldsNothingContract. The
+// declared table records the four values at it (answers.go's holdReasons and heldReasons), and
+// the value strips hold each back from a caller below it (shaping.go's valueStrips).
 //
 // It is a literal of its own and never DaemonAPIVersion: the number a later contract takes moves
 // that constant, and the contract these keys and values arrived at stays where it is. It moves

@@ -30,9 +30,9 @@ import (
 // finishes it without acting (the generation fence), and the role's process stops through the
 // suspend of the old tree that the move queues for every role (workflow.Engine.StopLeftTree), which
 // the outbox runs for a claim still standing there (stopInLeftTree). The hand-over's promotion then
-// queues a start of every role of the held member that has run, the stopped step's among them
-// (admit's startMidPhaseMembers), and that start finishes at the outbox, the one place every start
-// row of a role runs (workflow.StoppedStepRole).
+// queues a start of every role of the member that has run, the stopped step's among them (admit's
+// startMidPhaseMembers), and that start finishes at the outbox, the one place every start row of a
+// role runs (workflow.StoppedTaskRole).
 func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 	t.Parallel()
 	const rootKey, childKey = "LEGION-207", "LEGION-208"
@@ -144,12 +144,12 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 		if carried, err = records.Issue(ctx, tx, childKey); err != nil || carried == nil {
 			return err
 		}
-		stopped, err = workflow.StoppedStepRole(ctx, records, tx, *carried, "")
+		stopped, err = workflow.StoppedTaskRole(ctx, records, tx, *carried, "")
 		return err
 	}); err != nil || carried == nil || carried.Tree != childKey || carried.Generation != 2 || stopped != claim.RoleImplementer {
-		t.Fatalf("the handed-over child = %+v (its stopped step's role %q), %v; want its own tree at generation 2, held for its stopped task", carried, stopped, err)
+		t.Fatalf("the handed-over child = %+v (its stopped step's role %q), %v; want its own tree at generation 2, its task stopped", carried, stopped, err)
 	}
-	// The promotion brings back the held member's roles that have run, the stopped step's among them.
+	// The promotion brings back the member's roles that have run, the stopped step's among them.
 	var restarts int
 	if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
 		and payload->>'role' = 'implementer'`, childKey).Scan(&restarts); err != nil || restarts != 1 {

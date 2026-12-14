@@ -7,7 +7,8 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 // before it of the type implementation to take the work back, and a step whose role the deployment
 // no longer defines each stop the task where it stands: the issue's other tasks go on, and the
 // issue stands where its tasks put it. So `GET /legion/v1/state` no longer serves an issue's
-// `holdReason` as `task-stopped`, nor an `admission.held` row's `reason` as `task_stopped`. An
+// `holdReason` as `task-stopped`, nor an `admission.held` row's `reason` as `task_stopped`; both
+// stay admitted, as a value a contract once admitted does (answers.go's heldReasons). An
 // issue whose tasks are each stopped, done or left, one of them stopped, keeps no admission slot,
 // and its `admission.held` row reads the new word `tasks_stopped` (record.HeldTasksStopped) with
 // no `heldBy`, which `LEGION_HELD_REASONS` names from this entry on. A caller below this entry

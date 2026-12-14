@@ -1241,17 +1241,17 @@ func productionOf(issue api.Issue) *api.CloseWaitProductionView {
 
 // A fresh generation-2 read passes a before_merge check outside the production look's set while
 // its after_merge check still has no result, so the production repair stays open. The admitted
-// case awaits gate registration; the held case stops its planner's task through the owner's route.
+// case awaits gate registration; the stopped case stops its planner's task through the owner's route.
 // Both keep the production failure and unfinished task at the read, then ordinary gate
 // registration or the owner's replan starts the repair on its own new PR.
 func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []struct {
 		name string
-		held bool
+		stopped bool
 	}{
 		{name: "admitted"},
-		{name: "held", held: true},
+		{name: "stopped", stopped: true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			t.Parallel()
@@ -1296,17 +1296,17 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 				return *got
 			}
 			r.worker(claim.RoleTester)
-			if scenario.held {
+			if scenario.stopped {
 				registerGate()
 				planner := r.worker(claim.RolePlanner)
 				r.taskOf(planner)
 				stopTheTask(r.stepRecordsRig)
 				planner.endTurn()
-				r.awaitIssue(r.key, "the owner's stop of the repair", inPhase(phase.Held))
+				r.awaitIssue(r.key, "the owner's stop of the repair", inPhase(phase.Planning))
 				testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the stopped planner to be suspended", func() bool {
 					return r.d.claim(planner.token).State == "suspended"
 				})
-				owner.holds(r.key, record.HoldTaskStopped)
+				owner.standsStopped(r.key, phase.Planning)
 			} else {
 				r.awaitIssue(r.key, "the repair awaiting its gate registration", inPhase(phase.Admitted))
 			}
@@ -1316,7 +1316,7 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 				t.Fatal("the repair's plan holds no default task")
 			}
 			wantState := record.TaskWaiting
-			if scenario.held {
+			if scenario.stopped {
 				wantState = record.TaskStopped
 			}
 			if before.Generation != 2 || before.NextChange != 2 || taskBefore.State != wantState ||
@@ -1391,7 +1391,7 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 				t.Fatalf("the repair has %d production checks and %d queued looks, want only the predecessor's failed check and no new look", checks, looks)
 			}
 
-			if scenario.held {
+			if scenario.stopped {
 				// Replacing the stopped task is the supported release; no store edit or
 				// forced execution stands in for the owner's decision.
 				owner.givePlan("implementer", "tester")
