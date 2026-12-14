@@ -658,7 +658,7 @@ func (w *openStepWalk) passOverPrompts(name string) bool {
 	w.queue = nil
 	for _, held := range queued {
 		if w.claims[held.agent.token] != held.agent {
-			w.note("dropped a prompt to %s, whose pane has ended: %s", held.agent.token, firstLine(held.prompt))
+			w.note("dropped a prompt to %s, whose pane has ended: %s", held.agent.token, openStepFirstLine(held.prompt))
 			continue
 		}
 		w.passOverOne(name, held.agent, held.prompt)
@@ -691,13 +691,13 @@ func (w *openStepWalk) passOverPrompts(name string) bool {
 func (w *openStepWalk) passOverOne(name string, c *stepClaimant, prompt shimwire.Prompt) {
 	w.t.Helper()
 	if step, ok := taskStepOf(prompt); ok && w.open[step.task] != c.token {
-		w.t.Fatalf("%s: %s was given task %s, %s step %d, which is not its open step: %s", name, c.token, step.task, step.phase, step.place, firstLine(prompt))
+		w.t.Fatalf("%s: %s was given task %s, %s step %d, which is not its open step: %s", name, c.token, step.task, step.phase, step.place, openStepFirstLine(prompt))
 	}
-	w.note("%s passed over: %s", c.token, firstLine(prompt))
+	w.note("%s passed over: %s", c.token, openStepFirstLine(prompt))
 	w.passOver(c, prompt)
 }
 
-func firstLine(prompt shimwire.Prompt) string {
+func openStepFirstLine(prompt shimwire.Prompt) string {
 	first, _, _ := strings.Cut(prompt.Message, "\n")
 	return first
 }
