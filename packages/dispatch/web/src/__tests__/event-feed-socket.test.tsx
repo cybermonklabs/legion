@@ -162,6 +162,11 @@ function signIn(queryClient: QueryClient, eventHead = "0"): void {
   queryClient.setQueryData(["whoami"], user);
 }
 
+interface IssueTitle {
+  readonly key: string;
+  readonly title: string;
+}
+
 test("a batch of events refreshes once its injected window passes, not before", async () => {
   const batchMs = 73;
   setPeriodForTests("eventBatchWindow", batchMs);
@@ -179,10 +184,16 @@ test("a batch of events refreshes once its injected window passes, not before", 
       served = "title-2";
       receive(socket, eventFrame(sub, issueUpdated(1)), eventFrame(sub, issueUpdated(2)));
       await jump(batchMs - 2);
-      expect(client.getQueryData(queryKey)).toEqual({ key: "CORE-1", title: "title-0" });
+      expect(client.getQueryData<IssueTitle>(queryKey)).toEqual({
+        key: "CORE-1",
+        title: "title-0",
+      });
       expect(queryFn).toHaveBeenCalledTimes(1);
       await jump(0);
-      expect(client.getQueryData(queryKey)).toEqual({ key: "CORE-1", title: "title-2" });
+      expect(client.getQueryData<IssueTitle>(queryKey)).toEqual({
+        key: "CORE-1",
+        title: "title-2",
+      });
       expect(queryFn).toHaveBeenCalledTimes(2);
     } finally {
       hook.unmount();
