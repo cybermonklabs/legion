@@ -3178,7 +3178,8 @@ const CATCH_UP_REFUSALS: [string, string, CatchUpStaging, string][] = [
     },
     registerGateRefusal("in Python eval code, by tool.legion, naming the op register_gate"),
   ],
-  // Each of the next four cells writes register_gate, though the op its source names is another.
+  // The source of each of the next four cells names another op. Three of them write
+  // register_gate; the spread's call writes nothing, since the tool bridge cannot clone a toJSON.
   // Control: contentOp reads the argument of a call of any method named stringify.
   [
     "the owner's eval call after its last catch-up whose op a custom stringify codec can change",
@@ -3218,7 +3219,7 @@ await tool.write(path="xd://legion", content=json.dumps({"op": "register_plan"},
   ],
   // Control: fields drops the fields before a spread and reads the ones after it.
   [
-    "the owner's eval call after its last catch-up whose op a spread carrying toJSON can change",
+    "the owner's eval call after its last catch-up whose object has a spread carrying toJSON",
     "DEMO-20",
     {
       session: [
