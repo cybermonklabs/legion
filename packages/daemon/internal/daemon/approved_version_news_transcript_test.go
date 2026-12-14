@@ -412,21 +412,12 @@ func sessionsApprovedReview(child, parent string, comments []string) string {
 
 // sessionsTranscript is what one session's own transcript holds, as this proof reads it: the text
 // of each Envoy message card, of each prompt it was given, each tool call its model made, the
-// text of each tool result it was answered, the text of each reply its model wrote, how many of
-// its model's turns the provider refused (refused), and when the first of them was (firstRefused).
+// text of each tool result it was answered, and each tool call its model made.
 type sessionsTranscript struct {
 	envoy   []string
 	user    []string
 	calls   []sessionsCall
 	results []string
-	replies []string
-	// refused counts the assistant messages that ended with stopReason "error" and an HTTP status
-	// of 429 or 500 and above: turns the model gateway or the provider refused or failed, which
-	// say nothing of the prompt the session ran on.
-	refused int
-	// firstRefused is the timestamp of the entry of the first message refused counts, zero where
-	// it counts none or that entry gives no time.
-	firstRefused time.Time
 }
 
 // sessionsCall is one tool call: the tool, its arguments, the call as its transcript writes it,
@@ -467,14 +458,7 @@ func sessionsReadTranscript(body []byte) sessionsTranscript {
 		case entry.Type == "message" && entry.Message != nil && entry.Message.Role == "user":
 			read.user = append(read.user, sessionsText(entry.Message.Content))
 		case entry.Type == "message" && entry.Message != nil && entry.Message.Role == "assistant":
-			// A time that does not parse is zero: no time.
 			at, _ := time.Parse(time.RFC3339Nano, entry.Timestamp)
-			if entry.Message.StopReason == "error" && (entry.Message.ErrorStatus == 429 || entry.Message.ErrorStatus >= 500) {
-				if read.refused == 0 {
-					read.firstRefused = at
-				}
-				read.refused++
-			}
 			var parts []struct {
 				Type      string          `json:"type"`
 				Name      string          `json:"name"`
@@ -482,19 +466,12 @@ func sessionsReadTranscript(body []byte) sessionsTranscript {
 				Text      string          `json:"text"`
 			}
 			_ = json.Unmarshal(entry.Message.Content, &parts)
-			var said []string
 			for _, part := range parts {
-				switch {
-				case part.Type == "toolCall":
+				if part.Type == "toolCall" {
 					call := sessionsToolCall(part.Name, part.Arguments)
 					call.at = at
 					read.calls = append(read.calls, call)
-				case part.Type == "text" && strings.TrimSpace(part.Text) != "":
-					said = append(said, part.Text)
 				}
-			}
-			if len(said) > 0 {
-				read.replies = append(read.replies, strings.Join(said, "\n"))
 			}
 		case entry.Type == "message" && entry.Message != nil && entry.Message.Role == "toolResult":
 			read.results = append(read.results, sessionsText(entry.Message.Content))
@@ -536,14 +513,6 @@ func sessionsToolCall(name string, raw json.RawMessage) sessionsCall {
 	return sessionsCall{name: name, args: args, text: string(raw)}
 }
 
-// lastReply is the text of the last reply the session's model wrote, "" for none: an assistant
-// message that holds tool calls alone writes no reply.
-func (read sessionsTranscript) lastReply() string {
-	if len(read.replies) == 0 {
-		return ""
-	}
-	return read.replies[len(read.replies)-1]
-}
 
 // calling is every call of tool, by itself, its device, or eval code that names it.
 func (read sessionsTranscript) calling(tool string) []sessionsCall {
@@ -716,65 +685,11 @@ func TestApprovedVersionNewsCountsOnlyTheArchitectsPublishToTheHoldersRoleTopic(
 	}
 }
 
-// A session's last reply is the text of the last assistant message that wrote any, its text parts
-// joined: an assistant message of tool calls alone, a thinking part, a prompt and a tool result
-// are no reply, and a session whose model wrote none has none.
-func TestApprovedVersionNewsTranscriptReadsTheLastReplyOfTheSessionsModel(t *testing.T) {
-	t.Parallel()
-	reply := func(parts ...map[string]any) map[string]any {
-		content := make([]any, len(parts))
-		for i, part := range parts {
-			content[i] = part
-		}
-		return map[string]any{"type": "message", "message": map[string]any{"role": "assistant", "content": content}}
-	}
-	text := func(said string) map[string]any { return map[string]any{"type": "text", "text": said} }
-	read := sessionsReadTranscript(sessionsFixture(t,
-		map[string]any{"type": "message", "message": map[string]any{"role": "user", "content": "Merge the pull request."}},
-		reply(text("I read the pull request first."), map[string]any{"type": "toolCall", "id": "toolu_1", "name": "bash", "arguments": map[string]any{"command": "gh pr view 7"}}),
-		sessionsFixtureResult("bash", "a result", false),
-		reply(map[string]any{"type": "thinking", "thinking": "The entry is stuck."}, text("WAITING main-gate"), text("fails on the merge group.")),
-		sessionsFixtureCall("bash", map[string]any{"command": "gh api graphql"}),
-	))
-	if got, want := read.lastReply(), "WAITING main-gate\nfails on the merge group."; got != want {
-		t.Errorf("lastReply() = %q, want %q", got, want)
-	}
-	if got := sessionsReadTranscript(sessionsFixture(t, sessionsFixtureCall("bash", map[string]any{"command": "true"}))).lastReply(); got != "" {
-		t.Errorf("lastReply() of a transcript of tool calls alone = %q, want none", got)
-	}
-}
 
-// A turn the provider refused is an assistant message that ended with stopReason "error" and an
-// HTTP status of 429 or 500 and above, as Oh My Pi writes one; an error of another status, such as
-// a 400 the request itself caused, and a turn that ended normally are not counted.
-func TestApprovedVersionNewsTranscriptCountsTheTurnsTheProviderRefused(t *testing.T) {
-	t.Parallel()
-	ended := func(reason string, status int) map[string]any {
-		message := map[string]any{"role": "assistant", "content": []any{}, "stopReason": reason}
-		if status != 0 {
-			message["errorStatus"] = status
-		}
-		return map[string]any{"type": "message", "message": message}
-	}
-	read := sessionsReadTranscript(sessionsFixture(t,
-		map[string]any{"type": "message", "message": map[string]any{"role": "user", "content": "Merge the pull request."}},
-		ended("error", 429),
-		ended("error", 529),
-		ended("error", 400),
-		ended("stop", 0),
-		ended("error", 503),
-	))
-	if got, want := read.refused, 3; got != want {
-		t.Errorf("refused = %d, want %d", got, want)
-	}
-}
-
-// A refused turn's time is its entry's own timestamp, and the first refused turn is the first one
-// refused counts: an error of another status before it, and a refused turn after it, are not it.
 // Each tool call takes the timestamp of the entry of the assistant message that holds it, a call
 // through the tool's device and eval code as well, and a timestamp that does not parse gives its
-// call no time. A session with no refused turn has no first one.
-func TestApprovedVersionNewsTranscriptTimesTheFirstRefusedTurnAndEachCall(t *testing.T) {
+// call no time.
+func TestApprovedVersionNewsTranscriptTimesEachCall(t *testing.T) {
 	t.Parallel()
 	stamped := func(stamp string, entry map[string]any) map[string]any {
 		entry["timestamp"] = stamp
@@ -795,9 +710,6 @@ func TestApprovedVersionNewsTranscriptTimesTheFirstRefusedTurnAndEachCall(t *tes
 		stamped("2026-12-01T01:16:00Z", ended(503)),
 		stamped("not a time", sessionsFixtureCall("bash", map[string]any{"command": "true"})),
 	))
-	if want := time.Date(2026, 12, 1, 1, 13, 57, 39_000_000, time.UTC); read.refused != 2 || !read.firstRefused.Equal(want) {
-		t.Errorf("refused = %d, firstRefused = %s; want 2, the first at %s, the 529's entry", read.refused, read.firstRefused, want)
-	}
 	want := []struct {
 		name string
 		at   time.Time
@@ -814,10 +726,6 @@ func TestApprovedVersionNewsTranscriptTimesTheFirstRefusedTurnAndEachCall(t *tes
 		if call.name != want[i].name || !call.at.Equal(want[i].at) {
 			t.Errorf("call %d is %s at %s, want %s at %s, its entry's timestamp", i, call.name, call.at, want[i].name, want[i].at)
 		}
-	}
-	if got := sessionsReadTranscript(sessionsFixture(t, stamped("2026-12-01T01:02:00Z", ended(400)),
-		stamped("2026-12-01T01:03:00Z", sessionsFixtureCall("bash", map[string]any{"command": "true"})))).firstRefused; !got.IsZero() {
-		t.Errorf("firstRefused of a session with no refused turn = %s, want none", got)
 	}
 }
 
