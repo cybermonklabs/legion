@@ -36,19 +36,14 @@ import (
 // only when a tree is re-admitted, and the next start is the next phase's. This is the one trigger
 // main did not have, so it acts on no other source: a suspension that holds stays until a resume
 // lifts it, and a suspension recorded before the source existed (unknown) may be
-// a drain made before the upgrade, so both are left as they are. A released claim is the one ByRule
-// source the boot leaves too: the daemon released its idle pod, which held no unpushed work, and
-// what brings the pod back is the next wake for its role, not a daemon restart, so a boot that
-// started it would raise a pod nothing asked for. Two other boot steps can start a released claim.
-// Admission's pass at the boot sends the work of an entry to a released claim that stands behind
-// the entry its run names (admit's owedEntryRoles), as each of its passes does. And the
-// cutover's repair (cutoverMergerRepair), a fact of its own that the boot applies once per project,
-// before its consumers start, owes a start to each merger the `awaiting_merge` cutover left
-// released with no wake to come.
+// a drain made before the upgrade, so both are left as they are. Admission's pass at the boot also
+// sends the work of an entry to a suspended claim that stands behind the entry its run names
+// (admit's owedEntryRoles), as each of its passes does. A project's resume starts the phase owners
+// its pause stopped the same way (projectResumed).
 //
 // The claims it weighs are the suspended owners of the project's unfinished phases in running
-// trees (suspendedPhaseOwners), the read the cutover's repair picks its mergers from too, and it
-// starts each of them whose claim a ByRule source suspended. Each is given the start
+// trees (suspendedPhaseOwners), and it starts each of them whose claim a ByRule source suspended.
+// Each is given the start
 // admission gives a re-admitted tree's mid-phase child, built where every start of a phase worker
 // is built (Engine.started) and so written through the outbox's start like every other
 // (StartOrOwe), and what that start carries is decided by the entry the role's run names,

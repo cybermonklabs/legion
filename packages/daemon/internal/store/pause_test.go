@@ -331,8 +331,8 @@ func TestAResumeEndsThePauseAndWhatItStillWaitedOn(t *testing.T) {
 // issue, whose stop the pause records under its own project, among them, and so is such a spawn
 // whose issue another project's daemon records on the same database: that record is of another
 // project, so it is no record of this one's. Not a spawn whose stop was owed nothing, not a claim
-// that runs again or that the operator has suspended since, and not a stop of an earlier pause that
-// ended before this one began.
+// that runs again or that the operator has suspended since, not a claim of an issue moved to
+// backlog, and not a stop of an earlier pause that ended before this one began.
 func TestTheResumeStartsTheClaimsItsPauseStopped(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -340,8 +340,9 @@ func TestTheResumeStartsTheClaimsItsPauseStopped(t *testing.T) {
 	operator := PauseActor{Kind: PauseByOperator}
 	if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 		values ('LEGION-208', 'LEGION-208', 'LEGION', 'root', 'implementing', 1, 'in_progress', 'A', 1),
+			('LEGION-90', 'LEGION-90', 'LEGION', 'parked', 'implementing', 1, 'backlog', 'A', 1),
 			('OTHER-6', 'OTHER-6', 'OTHER', 'root', 'planning', 1, 'in_progress', 'A', 1)`); err != nil {
-		t.Fatalf("record LEGION-208 and OTHER's OTHER-6: %v", err)
+		t.Fatalf("record LEGION-208, the backlogged LEGION-90 and OTHER's OTHER-6: %v", err)
 	}
 	stopOf := func(issue string, state supervise.ClaimState, by supervise.SuspendSource) PauseStopClaim {
 		t.Helper()
@@ -378,6 +379,7 @@ func TestTheResumeStartsTheClaimsItsPauseStopped(t *testing.T) {
 	inWorkflow := stopOf("LEGION-208", suspended, daemon)
 	stopped(pause, inWorkflow, pausedAt.Add(time.Minute), true)
 	stopped(pause, stopOf("LEGION-79", supervise.StateIdle, ""), pausedAt.Add(time.Minute), true)
+	stopped(pause, stopOf("LEGION-90", suspended, daemon), pausedAt.Add(time.Minute), true)
 	stopped(pause, stopOf("LEGION-80", suspended, supervise.SuspendedByOperator), pausedAt.Add(time.Minute), true)
 	// A spawn of another project's issue, stopped under this project's pause, and one whose issue
 	// the OTHER project's daemon records.
