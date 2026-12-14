@@ -2430,6 +2430,8 @@ type Machine struct {
 	// than guessing one, which is the safe answer — the empty value says "this turn names
 	// no delivery" for both a turn that is no task's and a turn this daemon never saw begin, and
 	// both are lines a reader can trust.
+	// An answer that takes back the confirmation the turn's start took clears it while the turn
+	// runs (disownTurn), so that turn's end names no delivery either.
 	turnsDelivery string
 	// cutTurnOf is the id of the pending task the decision that lets the claim's process go takes
 	// back from that process (interrupted), and "" while no decision has taken one back from it.
@@ -4226,9 +4228,24 @@ func (m *Machine) startTurn(delivery string) {
 // daemon never saw begin — a restart mid-turn, or a turn a busy answer recorded whose own start
 // was never read — holds no identity here, and its end line names no delivery rather than the
 // claim's pending task, which is the safe answer for a turn nobody can say the task of.
+// An answer that took back the task its start confirmed has cleared that name already
+// (disownTurn).
 func (m *Machine) endTurn() {
 	m.logTurn(turnEndedLine, m.turnsDelivery)
 	m.turnsDelivery = ""
+}
+
+// disownTurn follows an answer of the task's prompt that took back the confirmation the running
+// turn's start took for the task (beginTurn): the prompt that start was taken for ran no turn, was
+// refused, or was never sent, so the turn is another input's, and its end line names no delivery
+// (endTurn), as the end of a turn that started naming none does. The turn itself runs on and still
+// ends through turnEnded. A take-back that kept the confirmation for a prompt of the task still
+// outstanding (takeBackPending) leaves the turn that prompt's, and its name with it. A provider
+// error's take-back does not come here (providerErrored): its turn did run the task's prompt.
+func (m *Machine) disownTurn() {
+	if m.claim.Pending.ConfirmedAt.IsZero() {
+		m.turnsDelivery = ""
+	}
 }
 
 // Wait blocks until every send and registration event the machine started has been handled,

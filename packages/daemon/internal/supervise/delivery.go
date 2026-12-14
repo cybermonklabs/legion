@@ -3066,7 +3066,9 @@ func (m *Machine) sendUnproven() bool {
 // stays outstanding, since its turn at the pin is still the session's next. Whatever stays
 // outstanding is what the take-back reads (takeBackPending).
 func (m *Machine) promptFailed(ctx context.Context, o runtime.Outcome, read bool) error {
-	if err := m.takeBackPending(ctx, read); err != nil {
+	err := m.takeBackPending(ctx, read)
+	m.disownTurn()
+	if err != nil {
 		return err
 	}
 	return m.chargePrompt(ctx, o)
