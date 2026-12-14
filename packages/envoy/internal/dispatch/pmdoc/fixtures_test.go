@@ -169,7 +169,7 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 		"math-lookahead", "math-marks", "math-parity", "math-reading-walk", "math-reference-lines", "math-release",
 		"math-search-cut-display-end", "math-search-cut-display-start", "math-search-cut-fence-end",
 		"math-search-cut-fence-start", "math-search-cut-inline-end", "math-search-cut-inline-start",
-		"math-source-rebuild", "mention", "nested-code",
+		"math-source-rebuild", "math-unchanged-options", "mention", "nested-code",
 		"nested-empty-items", "nested-marks", "nul-characters", "nul-in-a-directive-attribute",
 		"nul-in-a-fence-info-string", "nul-in-a-link-destination", "nul-in-an-image",
 		"ordered-list-prefixes", "ordered-sublists-starting-at-1-under-words",

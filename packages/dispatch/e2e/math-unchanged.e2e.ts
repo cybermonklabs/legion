@@ -7,16 +7,18 @@ import { expect, type Locator, test } from "@playwright/test";
 import { z } from "zod";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import {
+  answerAsk,
   baseUrl,
   createIssue,
   createProject,
   e2eAgentToken,
+  editArtifact,
   getAsk,
   getComment,
   getMessage,
 } from "./api";
 import { runDispatch } from "./dispatch-cli";
-import { documentEditor } from "./editor";
+import { documentEditor, indexedBlockAsk } from "./editor";
 import { askCard } from "./inbox-pane";
 import { conversationTurn } from "./reference-surfaces";
 import { asUser } from "./users";
@@ -137,6 +139,61 @@ test("ordinary release preserves CLI writes, document disposition and drawing fr
     await unchanged(turns.locator(conversationTurn(page, "message", ids.message)));
     await page.goto("/");
     await unchanged(await askCard(page, ids.ask));
+    // A block ask whose options hold no formula, open and then answered twice in the live
+    // document, draws its option rows, the answered card's chosen rows and the earlier answer's
+    // labels as the base draws them: the same characters, marks and links.
+    const asked = await createIssue({
+      project: "MATH",
+      spec: "Context.\n",
+      title: "Ordinary block ask",
+    });
+    await editArtifact(
+      asked.primary_artifact_id,
+      {
+        ops: [{ after: "end", markdown: fixture("math-unchanged-options").markdown, op: "insert" }],
+      },
+      { as: "agent" }
+    );
+    const blockAsk = await indexedBlockAsk(asked.key, "options");
+    const block = documentEditor(page).locator('[data-dispatch-ask-block="options"]');
+    const optionDrawing = (scope: Locator) =>
+      scope.evaluate((root) => {
+        const drawn = (node: Element) => ({
+          marks: Array.from(node.querySelectorAll("strong, em, a"), (mark) =>
+            [mark.tagName, mark.textContent, mark.getAttribute("href")].join(" ")
+          ),
+          text: node.textContent,
+        });
+        return {
+          choices: Array.from(root.querySelectorAll("label"))
+            .filter((label) => label.querySelector("input") !== null)
+            .map(drawn),
+          earlier: Array.from(root.querySelectorAll("details > div > div > p:first-child"), drawn),
+          rows: Array.from(root.querySelectorAll('ul[aria-label="Options"] > li'), (row) => ({
+            ...drawn(row),
+            selected: row.getAttribute("data-selected"),
+          })),
+        };
+      });
+    await page.goto(`/issues/${asked.key}`);
+    await expect(block.locator("label").filter({ hasText: "second reason" })).toBeVisible();
+    const open = await optionDrawing(block);
+    const first = await answerAsk(
+      blockAsk.id,
+      { expected_edited_at: null, selected: ["Pick now"] },
+      { login: "alice" }
+    );
+    if (first.answer === null)
+      throw new Error("the first answer is missing from the write response");
+    await answerAsk(
+      blockAsk.id,
+      { expected_answer_at: first.answer.at, expected_edited_at: null, selected: ["Same"] },
+      { login: "alice" }
+    );
+    await page.reload();
+    await expect(block.locator('ul[aria-label="Options"] > li')).toHaveCount(3);
+    await expect(block.locator("details > div > div")).toHaveCount(1);
+    const answered = await optionDrawing(block);
     await page.waitForLoadState("networkidle");
     expect(
       requests.filter((url) => /(?:math-katex|katex|KaTeX)[^/]*\.(?:js|css|woff2?|ttf)/i.test(url))
@@ -149,6 +206,7 @@ test("ordinary release preserves CLI writes, document disposition and drawing fr
       },
       stored: read.stdout.slice(0, canonical.length),
       drawings,
+      blockAsk: { answered, open },
     };
     const json = JSON.stringify(observed, null, 2);
     await testInfo.attach("ordinary-document-and-drawing.json", {
