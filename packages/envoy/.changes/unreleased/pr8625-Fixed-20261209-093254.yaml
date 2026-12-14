@@ -61,7 +61,10 @@ body: |-
   the task that receives the names answer, so that task builds no tree. Every part of the page
   draws the prepared result in one later task. A newer answer stops an older preparation, so no
   part draws names that a newer answer has replaced. An answer of any other read is still drawn
-  at once, with the names the page already holds.
+  at once, with the names the page already holds. Once the Markdown engine has loaded, the names
+  store names every reference in the render that takes the page's names, rather than in a later
+  commit for each projection, and a row draws its words again only where something the names
+  hold of a reference in its words changed.
 time: 2026-12-09T09:32:54Z
 custom:
     Issue: pr8625

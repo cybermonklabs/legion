@@ -13,7 +13,13 @@ import {
 
 import type { Actor, DisplayTree } from "../../api/types";
 import { type AgentText, actorLabelText } from "./AgentName";
-import { type ReferenceNaming, useMarkdownHeadline } from "./markdown-engine";
+import {
+  loadedEngine,
+  type MarkdownEngine,
+  type ReferenceNaming,
+  treeHeadline,
+  useMarkdownHeadline,
+} from "./markdown-engine";
 import { type CitedPost, citedPostName, citesPost } from "./post-citation";
 import type { PostDeletion } from "./post-marks";
 import { type DispatchReferenceRoute, parseNodeReference } from "./routes";
@@ -546,14 +552,85 @@ const NOT_NAMED: Named = { line: undefined, name: undefined, pointer: undefined 
  *  nothing of it has answered and as it leaves. */
 type NameReport = (reference: string, named: Named | undefined) => void;
 
-/** One target's name, projected from the reading the page published for it as a link to the
- *  target reads it: a post by its citation (`postCitation`), its author and the actor of its
- *  delete (`deletion`) named as the store names an actor (`NAMES_TEXT`), with no mark of an edit,
- *  which a surface adds after any cut of its own (`KnownReferences.edited`); and any other target
- *  by the whole of its reading, cut as the link cuts its title (`linkTitleMax`). Beside an ask's
- *  citation, its reading cut the same way, which a `#id` naming it reads it by
- *  (`KnownReferences.pointers`). For a block or a whole document, the line a chip names it by
- *  beside it (`chipLineReading`). It draws nothing. */
+/** Where one target's name is read from in the reading the page published for it: a post by its
+ *  citation (`postCitation`) and no words of it, but an ask, the one post a `#id` names, whose
+ *  words are read too, which a `#id` naming it reads it by (`KnownReferences.pointers`); any
+ *  other target by the whole of its reading, cut as the link cuts its title (`linkTitleMax`);
+ *  and, for a block or a whole document, the reading of the line a chip names it by
+ *  (`chipLineReading`). */
+interface Projection {
+  readonly lineReading: ReferenceNameReading | undefined;
+  readonly nameMax: number;
+  readonly nameReading: ReferenceNameReading | undefined;
+  readonly pointed: boolean;
+  readonly route: DispatchReferenceRoute | undefined;
+}
+
+function projectionOf(reference: string, reading: ReferenceNameReading): Projection {
+  const route = parseNodeReference(reference);
+  const isPost = citesPost(route);
+  const pointed = isPost && route !== undefined && referenceTargetKind(route) === "ask";
+  return {
+    lineReading: chipLineReading(reference, reading),
+    nameMax: linkTitleMax(route),
+    nameReading: isPost && !pointed ? undefined : reading,
+    pointed,
+    route,
+  };
+}
+
+/** What one target is named by (`Named`), from its projection's parts as they read: the words
+ *  its name reading projected to (`projected`) and its line's (`line`). A post is named by its
+ *  citation, its author and the actor of its delete (`deletion`) named as the store names an
+ *  actor (`NAMES_TEXT`), with no mark of an edit, which a surface adds after any cut of its
+ *  own (`KnownReferences.edited`). */
+function namedOf(
+  { pointed, route }: Projection,
+  reading: ReferenceNameReading,
+  deletion: PostDeletion | undefined,
+  projected: string | undefined,
+  line: string | undefined
+): Named {
+  const name =
+    route !== undefined && citesPost(route)
+      ? citedPostName(route, reading.cited, NAMES_TEXT, { deleted: deletion })
+      : projected;
+  return { line, name, pointer: pointed ? projected : undefined };
+}
+
+/** The name `reading` projects to (`useReadingName`), read in this task with the loaded
+ *  `engine`. */
+function readingNameNow(
+  reading: ReferenceNameReading | undefined,
+  max: number,
+  engine: MarkdownEngine
+): string | undefined {
+  if (reading === undefined) return undefined;
+  if ("words" in reading) return reading.words;
+  const headline = treeHeadline(engine, reading.tree, max, NAME_NAMING);
+  return headline === undefined ? undefined : headline.text || (reading.fallback ?? "");
+}
+
+/** One target's name (`namedOf`), read in this task with the loaded `engine`, as its projection
+ *  would report it (`NameProjection`). */
+function namedNow(
+  reference: string,
+  reading: ReferenceNameReading,
+  deletion: PostDeletion | undefined,
+  engine: MarkdownEngine
+): Named {
+  const projection = projectionOf(reference, reading);
+  return namedOf(
+    projection,
+    reading,
+    deletion,
+    readingNameNow(projection.nameReading, projection.nameMax, engine),
+    readingNameNow(projection.lineReading, Number.POSITIVE_INFINITY, engine)
+  );
+}
+
+/** One target's name (`namedOf`), projected through the engine's own load where the store
+ *  cannot read it in its render: the engine has not loaded. It draws nothing. */
 function NameProjection({
   deletion,
   onName,
@@ -565,18 +642,10 @@ function NameProjection({
   reading: ReferenceNameReading;
   reference: string;
 }): ReactNode {
-  const route = useMemo(() => parseNodeReference(reference), [reference]);
-  const isPost = citesPost(route);
-  // A post's words are projected for an ask alone, the one post a `#id` names.
-  const pointed = isPost && route !== undefined && referenceTargetKind(route) === "ask";
-  const projected = useReadingName(isPost && !pointed ? undefined : reading, linkTitleMax(route));
-  const name =
-    route !== undefined && isPost
-      ? citedPostName(route, reading.cited, NAMES_TEXT, { deleted: deletion })
-      : projected;
-  const pointer = pointed ? projected : undefined;
-  const lineReading = useMemo(() => chipLineReading(reference, reading), [reading, reference]);
-  const line = useReadingName(lineReading, Number.POSITIVE_INFINITY);
+  const projection = useMemo(() => projectionOf(reference, reading), [reading, reference]);
+  const projected = useReadingName(projection.nameReading, projection.nameMax);
+  const line = useReadingName(projection.lineReading, Number.POSITIVE_INFINITY);
+  const { name, pointer } = namedOf(projection, reading, deletion, projected, line);
   // In the layout phase, so a name lands in the commit its projection answered in, before the
   // page is painted with the reference still unnamed.
   useLayoutEffect(() => {
@@ -644,6 +713,21 @@ export function ReferenceNamesProvider({ children }: { children: ReactNode }): R
     setVersion((count) => count + 1);
   }, []);
   const { ambiguous, asked, deleted, edited, gone, readings, statuses, unnamed } = value;
+  // Once the engine has loaded, every reading is projected in the render that takes the page's
+  // value, so readers draw the names in that commit: a projection's own report named them in a
+  // commit of its own, after every reader had drawn the references asked for and unnamed, and
+  // every reader drew again for it. Read here rather than through its load, so the store asks
+  // for no load of its own; a projection asks for it while it has not loaded.
+  const engine = loadedEngine();
+  // Each reading's name as read in a render, by its reference, kept while the reading and its
+  // delete are the very same, so a publisher that publishes the same readings again projects
+  // none of them again.
+  const projectedNow = useRef(
+    new Map<
+      string,
+      { deletion: PostDeletion | undefined; named: Named; reading: ReferenceNameReading }
+    >()
+  );
   // What was handed to readers last, kept where a publisher publishes the same posts again in
   // new objects: a post's name is read here from each new reading, where a projection reported
   // only a name that changed.
@@ -653,23 +737,37 @@ export function ReferenceNamesProvider({ children }: { children: ReactNode }): R
     const lines = new Map<string, string>();
     const pointers = new Map<string, string>();
     const blank = new Set<string>();
+    const readNow = new Map<
+      string,
+      { deletion: PostDeletion | undefined; named: Named; reading: ReferenceNameReading }
+    >();
     for (const [reference, reading] of readings) {
       const route = parseNodeReference(reference);
-      const { line, name, pointer } =
-        route !== undefined && namedByCitation(route, reference, reading)
-          ? {
-              line: undefined,
-              name: citedPostName(route, reading.cited, NAMES_TEXT, {
-                deleted: deleted.get(reference),
-              }),
-              pointer: undefined,
-            }
-          : (reported.current.get(reference) ?? NOT_NAMED);
+      const deletion = deleted.get(reference);
+      let named: Named;
+      if (route !== undefined && namedByCitation(route, reference, reading)) {
+        named = {
+          line: undefined,
+          name: citedPostName(route, reading.cited, NAMES_TEXT, { deleted: deletion }),
+          pointer: undefined,
+        };
+      } else if (engine !== undefined) {
+        const held = projectedNow.current.get(reference);
+        named =
+          held !== undefined && held.reading === reading && held.deletion === deletion
+            ? held.named
+            : namedNow(reference, reading, deletion, engine);
+        readNow.set(reference, { deletion, named, reading });
+      } else {
+        named = reported.current.get(reference) ?? NOT_NAMED;
+      }
+      const { line, name, pointer } = named;
       if (name === "") blank.add(reference);
       else if (name !== undefined) names.set(reference, name);
       if (line !== undefined && line !== "") lines.set(reference, line);
       if (pointer !== undefined && pointer !== "") pointers.set(reference, pointer);
     }
+    projectedNow.current = readNow;
     const last = lastProjected.current;
     const next = {
       blank: keptReferences(blank, last.blank),
@@ -683,7 +781,7 @@ export function ReferenceNamesProvider({ children }: { children: ReactNode }): R
       next.names === last.names &&
       next.pointers === last.pointers;
     return same ? last : next;
-  }, [deleted, readings, version]);
+  }, [deleted, engine, readings, version]);
   lastProjected.current = projected;
   const known = useMemo<KnownReferences>(
     () => ({
@@ -701,26 +799,29 @@ export function ReferenceNamesProvider({ children }: { children: ReactNode }): R
     }),
     [ambiguous, asked, cited, deleted, edited, gone, projected, statuses, unnamed]
   );
-  // Drawn again only where the readings, or the deletes a post's citation ends on, do, so a
-  // publisher that publishes the same readings again projects none of them again. A post named
-  // by its citation alone needs no projection (`namedByCitation`).
+  // Drawn while the engine has not loaded alone, and then again only where the readings, or the
+  // deletes a post's citation ends on, do, so a publisher that publishes the same readings again
+  // projects none of them again. A post named by its citation alone needs no projection
+  // (`namedByCitation`).
   const projections = useMemo(
     () =>
-      [...readings]
-        .filter(([reference, reading]) => {
-          const route = parseNodeReference(reference);
-          return route === undefined || !namedByCitation(route, reference, reading);
-        })
-        .map(([reference, reading]) => (
-          <NameProjection
-            deletion={deleted.get(reference)}
-            key={reference}
-            onName={onName}
-            reading={reading}
-            reference={reference}
-          />
-        )),
-    [deleted, onName, readings]
+      engine !== undefined
+        ? null
+        : [...readings]
+            .filter(([reference, reading]) => {
+              const route = parseNodeReference(reference);
+              return route === undefined || !namedByCitation(route, reference, reading);
+            })
+            .map(([reference, reading]) => (
+              <NameProjection
+                deletion={deleted.get(reference)}
+                key={reference}
+                onName={onName}
+                reading={reading}
+                reference={reference}
+              />
+            )),
+    [deleted, engine, onName, readings]
   );
   return (
     <ReferenceNamesRegistry.Provider value={publish}>
@@ -799,6 +900,92 @@ export function PublishedReferenceNames({
     return kept ? known : value;
   }, [ambiguous, asked, gone, known, unnamed]);
   return <ReferenceNamesContext.Provider value={own}>{children}</ReferenceNamesContext.Provider>;
+}
+
+/** The references of `set` among `references`, `kept` where it holds the same ones. */
+function heldSet(
+  set: ReadonlySet<string>,
+  references: ReadonlySet<string>,
+  kept: ReadonlySet<string> | undefined
+): ReadonlySet<string> {
+  const held = new Set<string>();
+  for (const reference of references) {
+    if (set.has(reference)) held.add(reference);
+  }
+  if (kept !== undefined && held.size === kept.size && holdsEvery(kept, held)) return kept;
+  return held.size === 0 ? NO_REFERENCES : held;
+}
+
+/** The entries of `map` for `references`, `kept` where it holds the very same entries. */
+function heldMap<V>(
+  map: ReadonlyMap<string, V>,
+  references: ReadonlySet<string>,
+  kept: ReadonlyMap<string, V> | undefined,
+  none: ReadonlyMap<string, V>
+): ReadonlyMap<string, V> {
+  const held = new Map<string, V>();
+  for (const reference of references) {
+    const value = map.get(reference);
+    if (value !== undefined) held.set(reference, value);
+  }
+  if (
+    kept !== undefined &&
+    held.size === kept.size &&
+    [...held].every(([reference, value]) => kept.get(reference) === value)
+  ) {
+    return kept;
+  }
+  return held.size === 0 ? none : held;
+}
+
+/** `known` held to `references`: every part of it holds only their entries, and each part, and
+ *  the whole, is the one `kept` holds where its entries are the very same. */
+function knownFor(
+  known: KnownReferences,
+  references: ReadonlySet<string>,
+  kept: KnownReferences | undefined
+): KnownReferences {
+  const next: KnownReferences = {
+    ambiguous: heldSet(known.ambiguous, references, kept?.ambiguous),
+    asked: heldSet(known.asked, references, kept?.asked),
+    cited: heldMap(known.cited, references, kept?.cited, NO_CITED),
+    deleted: heldMap(known.deleted, references, kept?.deleted, NO_DELETED),
+    edited: heldSet(known.edited, references, kept?.edited),
+    gone: heldSet(known.gone, references, kept?.gone),
+    lines: heldMap(known.lines, references, kept?.lines, NO_NAMES),
+    names: heldMap(known.names, references, kept?.names, NO_NAMES),
+    pointers: heldMap(known.pointers, references, kept?.pointers, NO_NAMES),
+    statuses: heldMap(known.statuses, references, kept?.statuses, NO_STATUSES),
+    unnamed: heldSet(known.unnamed, references, kept?.unnamed),
+  };
+  if (
+    kept !== undefined &&
+    (Object.keys(next) as (keyof KnownReferences)[]).every((part) => next[part] === kept[part])
+  ) {
+    return kept;
+  }
+  return next;
+}
+
+/**
+ * Hands `children` what readers see (`useKnownReferences`) held to `references`: every part holds
+ * only their entries, and the value handed is the one handed before wherever those entries are
+ * the same. So a surface that reads only those references draws again only where something
+ * the store holds of one of them changed, and not for every answer that names others. Every
+ * reference the surface reads must be among `references`: it reads no other.
+ */
+export function ReferenceNamesFor({
+  children,
+  references,
+}: {
+  children: ReactNode;
+  references: ReadonlySet<string>;
+}): ReactNode {
+  const known = useContext(ReferenceNamesContext);
+  const kept = useRef<KnownReferences | undefined>(undefined);
+  const held = useMemo(() => knownFor(known, references, kept.current), [known, references]);
+  kept.current = held;
+  return <ReferenceNamesContext.Provider value={held}>{children}</ReferenceNamesContext.Provider>;
 }
 
 /** Everything the page published, with the names its readings projected to: what the

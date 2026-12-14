@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import { render } from "@testing-library/react";
 import type { ReactNode } from "react";
 
+import { displayTree } from "../../__tests__/display-trees";
+import { warmMarkdownRenderer } from "./markdown-engine";
 import {
   PublishedReferenceNames,
   type PublishedReferences,
@@ -190,6 +192,47 @@ test("a post the page publishes is named in the render that takes the page's val
     expect(
       seen.filter(({ asked, name }) => asked && name === undefined),
       "a reader drew the comment asked for and not named"
+    ).toEqual([]);
+  } finally {
+    view.unmount();
+  }
+});
+
+// An issue named by its title and a block by its words are named in the render that takes the
+// page's value too, once the reader's engine has loaded: a projection's own report named them in
+// a commit of its own, and every reader of the store - each row of the issue page among them -
+// drew again for that commit, after the one in which it drew them asked for and unnamed.
+test("a reading the page publishes is named in the render that takes the page's value once the engine has loaded", async () => {
+  await warmMarkdownRenderer();
+  const issue = "dispatch://CORE-7";
+  const block = "dispatch://CORE-1/artifact/plan-md#b-t1";
+  const tree = displayTree("Hang the lanterns first.");
+  if (tree === undefined) throw new Error("the engine refused the block's words");
+  const page: PublishedReferences = {
+    ...publication({ [issue]: "in_progress" }),
+    asked: new Set([issue, block]),
+    readings: new Map([
+      [issue, { words: "The cited issue" }],
+      [block, { tree }],
+    ]),
+  };
+  const issueSeen: Seen[] = [];
+  const blockSeen: Seen[] = [];
+  const view = render(
+    <ReferenceNamesProvider>
+      <Publisher published={page} />
+      <Watcher reference={issue} seen={issueSeen} />
+      <Watcher reference={block} seen={blockSeen} />
+    </ReferenceNamesProvider>
+  );
+  try {
+    expect(issueSeen.at(-1)?.name, "the store never named the issue").toBe("The cited issue");
+    expect(blockSeen.at(-1)?.name, "the store never named the block").toBe(
+      "Hang the lanterns first."
+    );
+    expect(
+      [...issueSeen, ...blockSeen].filter(({ asked, name }) => asked && name === undefined),
+      "a reader drew a reference asked for and not named"
     ).toEqual([]);
   } finally {
     view.unmount();

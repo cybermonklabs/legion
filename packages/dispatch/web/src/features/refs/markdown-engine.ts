@@ -1055,6 +1055,19 @@ export function useMarkdownHeadline(
   return headline;
 }
 
+/** The headline `useMarkdownHeadline` gives `tree` with no first line, read in this task with
+ *  `engine` (`loadedEngine`): `undefined` for a tree the schema refuses, as there. What a caller
+ *  that must answer in the render that asks reads, where the hook answers a commit later. */
+export function treeHeadline(
+  engine: MarkdownEngine,
+  tree: DisplayTree,
+  max: number,
+  naming: ReferenceNaming
+): MarkdownHeadline | undefined {
+  const document = engine.draw(tree);
+  return document === undefined ? undefined : headlineOf(document, max, naming, false);
+}
+
 /** Whether two lists of references are the same, in the same order. */
 function sameReferences(one: readonly string[], other: readonly string[]): boolean {
   return one.length === other.length && one.every((reference, at) => other[at] === reference);

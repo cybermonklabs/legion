@@ -1,5 +1,6 @@
 import {
   type MouseEvent,
+  memo,
   type ReactNode,
   type RefObject,
   useCallback,
@@ -21,7 +22,7 @@ import { useLoadedEngine } from "../refs/parsed-references";
 import { isPlainClick, opensInThisTab } from "../refs/picture-lightbox";
 import { useReferenceNames } from "../refs/plain-text";
 import { WordedLinksMarked } from "../refs/RefLink";
-import { useKnownReferences } from "../refs/reference-names";
+import { ReferenceNamesFor, useKnownReferences } from "../refs/reference-names";
 import { issueOfRoute, parseNodeReference } from "../refs/routes";
 import type { TextSource } from "../refs/text-references";
 import { wordsOf } from "../refs/tree-fragment";
@@ -405,29 +406,68 @@ function rowFocusOf(focused: boolean | undefined): RowFocus | undefined {
   return focused ? "held" : "elsewhere";
 }
 
-/** A text drawn from its reading, with every control it holds taken out of the tab order unless
- *  `tabStops` holds: the ones it is drawn with, and the ones the reading puts in after - a
- *  reference's link once its target answers, a picture once it loads - as they arrive. A
- *  reference to a corrected post carries its mark (`RowText`). */
-function DrawnText({
-  focused,
-  markdown,
-  onRedrawn,
-  source,
-  tabStops,
-  tree,
-}: {
+/** No reference: what a row whose words cite none reads names for. */
+const NO_REFERENCES: ReadonlySet<string> = new Set();
+
+/**
+ * Every reference `words` cite that the row reads anything of from the page's names
+ * (`useRowNames`): found as the row finds them, by every issue key the names name, and with none
+ * of them read as ambiguous, so a key the names come to name and a reference they come to read
+ * as ambiguous are among them. The same set while those references are the same.
+ */
+function useRowReferences(words: string): ReadonlySet<string> {
+  const { names } = useKnownReferences();
+  const issues = useMemo(() => knownIssueKeys(names), [names]);
+  const kept = useRef(NO_REFERENCES);
+  const references = useMemo(() => {
+    const found = new Set(rowReferences(words, issues, NO_REFERENCES).map((one) => one.reference));
+    const held = kept.current;
+    const same = found.size === held.size && [...found].every((reference) => held.has(reference));
+    return same ? held : found.size === 0 ? NO_REFERENCES : found;
+  }, [issues, words]);
+  kept.current = references;
+  return references;
+}
+
+interface DrawnTextProps {
   focused: boolean | undefined;
   markdown: string;
   onRedrawn: (() => void) | undefined;
   source: TextSource | undefined;
   tabStops: boolean;
   tree: DisplayTree;
-}): ReactNode {
-  const box = useRef<HTMLDivElement>(null);
+}
+
+/** A text drawn from its reading (`RowWords`), which reads the page's names held to the
+ *  references its words cite (`ReferenceNamesFor`): it draws again only where its own props or
+ *  something the names hold of one of those references changed, and not for every names answer
+ *  that names other references. */
+function DrawnText(props: DrawnTextProps): ReactNode {
   // What the reading's words cite, read from the reading itself: a block's stored text is an
   // excerpt, or plain words with its link targets left out (`TreeNode.text`).
-  const words = useMemo(() => wordsOf(tree), [tree]);
+  const words = useMemo(() => wordsOf(props.tree), [props.tree]);
+  const references = useRowReferences(words);
+  return (
+    <ReferenceNamesFor references={references}>
+      <RowWords {...props} words={words} />
+    </ReferenceNamesFor>
+  );
+}
+
+/** A text drawn from its reading, with every control it holds taken out of the tab order unless
+ *  `tabStops` holds: the ones it is drawn with, and the ones the reading puts in after - a
+ *  reference's link once its target answers, a picture once it loads - as they arrive. A
+ *  reference to a corrected post carries its mark (`RowText`). */
+const RowWords = memo(function RowWords({
+  focused,
+  markdown,
+  onRedrawn,
+  source,
+  tabStops,
+  tree,
+  words,
+}: DrawnTextProps & { words: string }): ReactNode {
+  const box = useRef<HTMLDivElement>(null);
   const issue = source?.issue;
   const rowNames = useRowNames(words, issue);
   // After every paint of the reading, and again when the references take their names. The
@@ -494,4 +534,4 @@ function DrawnText({
       </TextAskCard.Provider>
     </div>
   );
-}
+});

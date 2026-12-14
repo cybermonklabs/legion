@@ -8,12 +8,20 @@ import { MemoryRouter } from "react-router-dom";
 import { countEngineParses, displayTree, type EngineParses } from "../../__tests__/display-trees";
 import { stepPageTasks } from "../../__tests__/page-tasks";
 import { api } from "../../api/client";
+import * as markdownBodyModule from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { NOTHING_PUBLISHED, ReferenceNamesProvider } from "../refs/reference-names";
+import {
+  NOTHING_PUBLISHED,
+  PublishedReferenceNames,
+  type PublishedReferences,
+  ReferenceNamesProvider,
+} from "../refs/reference-names";
 import { useKeymapScope } from "../shell/keymap";
 import { issueTree, node } from "./decisions-filter/decisions-fixtures";
 import { IssueTree } from "./IssueTree";
+import { Publisher } from "./projection-fixture";
 import { RowText } from "./RowText";
+import * as rowReferencesModule from "./row-references";
 import { AppProviders } from "./slots/stage-fixtures";
 
 /**
@@ -355,5 +363,186 @@ test("a large row transitioning from client parse to server tree on unchanged ma
   } finally {
     drawn.unmount();
     restoreTasks?.();
+  }
+});
+
+const CITED = "dispatch://CORE-7";
+
+/** Each row's reading, one object per words for the whole file, as the page's read hands a row
+ *  the reading it held while its words are the same. */
+const READINGS = new Map<string, ReturnType<typeof displayTree>>();
+
+function readingOf(text: string) {
+  if (!READINGS.has(text)) READINGS.set(text, displayTree(text));
+  const tree = READINGS.get(text);
+  if (tree === undefined) throw new Error(`the engine refused the words ${text}`);
+  return tree;
+}
+
+/** What a page publishes while its batched read of the issue `CITED` is out: it asks for it, so
+ *  no row reads it on its own. */
+const CITED_ASKED: PublishedReferences = { ...NOTHING_PUBLISHED, asked: new Set([CITED]) };
+
+/** What a page publishes once its batched read names the issue `CITED` by `title`, in progress. */
+function citedNamed(title: string): PublishedReferences {
+  return {
+    ...NOTHING_PUBLISHED,
+    asked: new Set([CITED]),
+    readings: new Map([[CITED, { words: title }]]),
+    statuses: new Map([[CITED, "in_progress"]]),
+  };
+}
+
+/** Rows of the words `texts`, each drawn from the server's reading of them, under a page that
+ *  publishes `published` and hands it to its own rows in the render that draws them, as the
+ *  outline does (`PublishedReferenceNames`). */
+function rows(texts: readonly string[], published: PublishedReferences): ReactNode {
+  return (
+    <>
+      <Publisher published={published} />
+      <PublishedReferenceNames published={published}>
+        {texts.map((text) => (
+          <RowText key={text} markdown={text} tree={readingOf(text)} />
+        ))}
+      </PublishedReferenceNames>
+    </>
+  );
+}
+
+/** Counts, from here on, each render of the rendered body every row draws its words with
+ *  (`MarkdownBody`), by the row's words, and each pass of the row's link pass over a row's
+ *  words (`linkRowReferences`), by the words it ran over: the real component and the real pass,
+ *  each counted as it is called. */
+function countRowDraws() {
+  const body = markdownBodyModule.MarkdownBody;
+  const link = rowReferencesModule.linkRowReferences;
+  const bodies = new Map<string, number>();
+  const links = new Map<HTMLElement, number>();
+  const bodySpy = spyOn(markdownBodyModule, "MarkdownBody").mockImplementation((props) => {
+    bodies.set(props.markdown, (bodies.get(props.markdown) ?? 0) + 1);
+    return body(props);
+  });
+  const linkSpy = spyOn(rowReferencesModule, "linkRowReferences").mockImplementation(
+    (root, naming, issue) => {
+      links.set(root, (links.get(root) ?? 0) + 1);
+      link(root, naming, issue);
+    }
+  );
+  return {
+    /** The renders of the body of the row whose words are `text`. */
+    bodies: (text: string) => bodies.get(text) ?? 0,
+    /** The link passes over the row whose words hold `words`. */
+    links: (words: string) =>
+      [...links].reduce(
+        (sum, [root, count]) => sum + ((root.textContent ?? "").includes(words) ? count : 0),
+        0
+      ),
+    restore: () => {
+      bodySpy.mockRestore();
+      linkSpy.mockRestore();
+    },
+  };
+}
+
+/** The link a row drew for `CITED`, in the row whose words hold `words`. */
+function citedLink(container: HTMLElement, words: string): HTMLAnchorElement | undefined {
+  return [
+    ...container.querySelectorAll<HTMLAnchorElement>(`a[data-row-reference="${CITED}"]`),
+  ].find((anchor) => anchor.closest(".dispatch-markdown")?.textContent?.includes(words) === true);
+}
+
+/** The accessible name of the link a row drew for `CITED` (`citedLink`), and words that say
+ *  there is none. */
+function citedName(container: HTMLElement, words: string): string {
+  return citedLink(container, words)?.getAttribute("aria-label") ?? "(no link to the issue)";
+}
+
+// A row draws its words again, and runs its link pass again, only where something it draws from
+// changed: a names answer that names another row's reference leaves a row that cites nothing as
+// it was. The page's rows each drew again for every names answer, and each such draw is a render
+// of the row's rendered body and a pass over its words.
+test("a row whose names did not change is drawn again neither in its body nor in its link pass when another row's names land", async () => {
+  const plain = "Plain words, and no reference in them.";
+  const citing = `See ${CITED} for the plan.`;
+  const counted = countRowDraws();
+  const drawn = renderRowText(rows([plain, citing], CITED_ASKED));
+  try {
+    await waitFor(() =>
+      expect(drawn.view.container.textContent).toContain("Plain words, and no reference")
+    );
+    const bodies = counted.bodies(plain);
+    const links = counted.links("Plain words");
+    const citingBodies = counted.bodies(citing);
+    await act(async () => {
+      drawn.rerender(rows([plain, citing], citedNamed("The cited issue")));
+    });
+    await waitFor(() =>
+      expect(citedName(drawn.view.container, "for the plan")).toContain("The cited issue")
+    );
+    expect(
+      counted.bodies(citing),
+      "the row that cites the issue drew its words no more once it was named"
+    ).toBeGreaterThan(citingBodies);
+    expect(
+      counted.bodies(plain) - bodies,
+      "the row that cites nothing drew its body again for another row's names"
+    ).toBe(0);
+    expect(
+      counted.links("Plain words") - links,
+      "the row that cites nothing ran its link pass again for another row's names"
+    ).toBe(0);
+  } finally {
+    drawn.unmount();
+    counted.restore();
+  }
+});
+
+// A row that held no reference before holds one once a names answer names a bare key in its
+// words as an issue: the row reads its references from the names, so its draw follows them.
+test("a row whose words hold a bare key the names now name as an issue links the key", async () => {
+  const bare = "Blocked on CORE-7 until the plan lands.";
+  const plain = "Plain words, and no reference in them.";
+  const drawn = renderRowText(rows([bare, plain], NOTHING_PUBLISHED));
+  try {
+    await waitFor(() => expect(drawn.view.container.textContent).toContain("Blocked on CORE-7"));
+    expect(
+      citedLink(drawn.view.container, "until the plan lands"),
+      "the row linked a bare key no names answer named"
+    ).toBeUndefined();
+    await act(async () => {
+      drawn.rerender(rows([bare, plain], citedNamed("The cited issue")));
+    });
+    await waitFor(() =>
+      expect(
+        citedName(drawn.view.container, "until the plan lands"),
+        "the row did not link the bare key the names answer named an issue"
+      ).toContain("The cited issue")
+    );
+  } finally {
+    drawn.unmount();
+  }
+});
+
+// Whatever a row draws from that changes draws it again: the issue it cites renamed, its link is
+// named anew.
+test("a row whose cited issue is renamed draws the new name", async () => {
+  const citing = `See ${CITED} for the plan.`;
+  const plain = "Plain words, and no reference in them.";
+  const drawn = renderRowText(rows([citing, plain], citedNamed("The cited issue")));
+  try {
+    await waitFor(() =>
+      expect(citedName(drawn.view.container, "for the plan")).toContain("The cited issue")
+    );
+    await act(async () => {
+      drawn.rerender(rows([citing, plain], citedNamed("The renamed issue")));
+    });
+    await waitFor(() =>
+      expect(
+        citedName(drawn.view.container, "for the plan"),
+        "the row kept the issue's old name"
+      ).toContain("The renamed issue")
+    );
+  } finally {
+    drawn.unmount();
   }
 });
