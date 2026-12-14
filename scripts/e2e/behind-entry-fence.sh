@@ -14,7 +14,7 @@
 # (`stale head refused`), the same completion naming no commit is answered 409 HANDOFF_STALE_ENTRY
 # (`behind with no head`), and the same completion naming the head the record holds is answered 200,
 # which puts the issue in reviewing (`behind at the head`). From reviewing, a phase the tester no
-# longer works, the same completion sent again and one naming a newer record of the phase are each
+# longer works, the same completion sent again and one carrying a corrected report are each
 # answered 409 HANDOFF_NOT_CURRENT_PHASE in the engine's words, naming no task as owed, recording
 # nothing and leaving the issue in reviewing (`after a taken behind completion`). The registered
 # reviewer then requests the move back to testing, with nothing pushed between, and the same
