@@ -84,8 +84,9 @@ nats_version=v2.15.3
 test_timeout=20m
 # The prefix `go test -v` gives every line the test logs from its own file.
 driver_line='^[[:blank:]]+assigned_merger_wake_live_test\.go:[0-9]+: '
-removal_lost="timed out waiting for the removal to reach .+'s resumed merger session while the design gate is closed$"
-settlement_lost="timed out waiting for the settlement to reach .+'s resumed merger session while the design gate is closed$"
+# A lost delivery's line ends with the issue's outbox rows, or with why the driver read none.
+removal_lost="timed out waiting for the removal to reach .+'s resumed merger session while the design gate is closed([;,] .+)?$"
+settlement_lost="timed out waiting for the settlement to reach .+'s resumed merger session while the design gate is closed([;,] .+)?$"
 removal_received="assertion: .+'s resumed merger session .+ received the removal once$"
 
 begin() {
