@@ -18,22 +18,23 @@ import { useStatementExcerpts } from "../decision-card/useStatementExcerpts";
 import { useTextBelowHeading } from "../decision-card/useTextBelowHeading";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
+import { decisionTextSource } from "../issue/decision-entries";
 import { decisionHeading, useDecisionHeadingWords } from "../issue/decision-heading";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
-import { type TextSource, textSourceOf } from "../refs/text-references";
+import type { TextSource } from "../refs/text-references";
 import { useCardStack } from "./card-stack";
 import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
 
 /** The margin's renderer of a decision's text (R21): the text whole, by `MarkdownBody`, below
  *  the heading the card draws, so neither a heading of the text nor the plain block that names
- *  it is drawn again (`textBelowHeading`, as the Dashboard's renderer reads it). The passage is a
- *  record of the document the decision is written in (`source`), read with the extent the text
- *  below the heading has (`DecisionText.wholeText`): below a reading, its references are read from
- *  the decision's whole markdown with the decision's own extent; with none, from its blocks
- *  joined, read as a piece and spelled as one for the parse that draws it (`pieceMarkdown`),
- *  since `blocksBelowHeading` drops a whole text's one leading byte order mark before it splits
- *  and every block is a piece of the text.
+ *  it is drawn again (`textBelowHeading`, as the Dashboard's renderer reads it). The passage's
+ *  source is the entry's (`source`, `decisionTextSource`), read with the extent the text below the
+ *  heading has (`DecisionText.wholeText`): below a reading, its references are read from the
+ *  decision's whole markdown with the decision's own extent; with none, from its blocks joined,
+ *  read as a piece and spelled as one for the parse that draws it (`pieceMarkdown`), since
+ *  `blocksBelowHeading` drops a whole text's one leading byte order mark before it splits and
+ *  every block is a piece of the text.
  *  The card hands its renderer a new text object on each of its renders - a placement the margin
  *  moved, a hover, the card selected - so the body is made again only when the words, their
  *  reading, their extent or the name change: a body made from a reading holds a new copy of it
@@ -66,8 +67,9 @@ function MarginDecisionText({
  *  Selecting the card lights up the block, as selecting an anchored comment lights up its text.
  *  The name names the card and words a link, neither of which holds markup, so there it is read
  *  as its plain words (`useDecisionHeadingWords`); with no page to link to it is drawn by the
- *  renderer, as the passage is. Both are the record of the document the decision is written
- *  in, which its Keep and Change write against (`DecisionMarginItem.documentId`). */
+ *  renderer, as the passage is. Both read the entry's source (`decisionTextSource`): an ask's
+ *  words the ask's, and a decision's the document it is written in, which its Keep and Change
+ *  write against (`DecisionMarginItem.documentId`). */
 export function DecisionCard({
   hovered = false,
   isClosed,
@@ -104,8 +106,8 @@ export function DecisionCard({
   const href = route === undefined ? undefined : referenceHref(route);
   const active = selected || hovered;
   const unsure = decision.uncertainty === "high";
-  const source = textSourceOf(
-    "artifact",
+  const source = decisionTextSource(
+    decision,
     item.documentId,
     route !== undefined && "key" in route ? route.key : undefined
   );

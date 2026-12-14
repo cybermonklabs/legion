@@ -12,8 +12,11 @@ import {
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { installIntersectionObserver } from "../__tests__/intersection-observer";
+import { questionsQuery } from "../features/refs/reference-target";
+import type { TextSource } from "../features/refs/text-references";
 import { useQueriesOnScreen } from "../features/shell/useQueriesOnScreen";
-import { ApiError } from "./client";
+import { ApiError, type ReferenceSourceKind } from "./client";
+import { questionMapTargets } from "./event-refresh";
 import { GITHUB } from "./queries";
 import { replaceQueryData } from "./query-client";
 import {
@@ -22,6 +25,7 @@ import {
   refreshQueries,
   trackQueryFetches,
 } from "./query-refresh";
+import type { DispatchEvent } from "./types";
 
 // The scheduler runs on the clock: every test drives fake timers, and each answer from the server
 // is a timer too, so a fetch takes exactly as long as the test says.
@@ -608,12 +612,9 @@ test("whole-cache refresh leaves GitHub answers fresh but refreshes Dispatch ans
   }
 });
 
-// Every fetch the scheduler starts says what it is for in TanStack's fetch metadata, which
-// `DispatchQueryClient` reads for the read's purpose: a background read, and where it comes from -
-// an event's targets, or an owner's read (`targeted`), or the whole-cache refresh after an
-// incomplete replay (`recovery`), which a correction must not wait behind. A query that owes both
-// when its fetch starts is `targeted`, whichever was asked first; one whose targeted debt a fetch
-// already paid owes only the recovery.
+// Every scheduler fetch says why it started: targets are background `targeted` reads, while
+// the whole-cache refresh after incomplete replay is `recovery`. A targeted debt takes priority
+// over recovery, and a targeted fetch already out pays only the debt it started for.
 test("the scheduler fetches as a background read, targeted for targets, recovery for the whole cache, and targeted for a query owed both", async () => {
   const queryClient = newClient();
   const metas = new Map<string, unknown[]>();
@@ -637,8 +638,8 @@ test("the scheduler fetches as a background read, targeted for targets, recovery
   const target = (key: string) => ({ exact: true, queryKey: ["issue", key] });
   try {
     await advance(2_000);
-    // Three reads go out for their targets; while they are out, CORE-3 owes its target again,
-    // then every query owes the whole cache's refresh, then CORE-1 owes its target again.
+    // Three reads go out for their targets; CORE-3 then owes its target again. Recovery reaches
+    // every query while those reads are out, followed by another CORE-1 target.
     refreshQueries(queryClient, [target("CORE-1"), target("CORE-2"), target("CORE-3")]);
     refreshQueries(queryClient, [target("CORE-3")]);
     refreshQueries(queryClient);
@@ -656,6 +657,134 @@ test("the scheduler fetches as a background read, targeted for targets, recovery
   } finally {
     for (const unsubscribe of observers) unsubscribe();
     queryClient.clear();
+  }
+});
+
+/**
+ * What each kind `GET /api/v1/references/questions` reads a source as is to the whole-cache
+ * refresh after a gap in the feed: a document's own map (`artifact`), which every text bound to
+ * the document draws its `#id`s from and which the refresh reads again, or a source's binding
+ * (`ask`, `comment`, `message`), which only says which document a text no read named belongs to
+ * and which the refresh passes by (`isSourceBindingQuery`). A record over every kind the route's
+ * own query schema declares, so a kind added to the route fails the typecheck until it is given
+ * its place here.
+ */
+const QUESTION_READS: Record<ReferenceSourceKind, "document map" | "source binding"> = {
+  artifact: "document map",
+  ask: "source binding",
+  comment: "source binding",
+  message: "source binding",
+};
+
+const SOURCE_KINDS = Object.keys(QUESTION_READS) as ReferenceSourceKind[];
+
+/** A text of `kind` held with no document named, whose question-map read is `questionsQuery` of
+ *  it: its own map for a document, else its binding. */
+function textOf(kind: ReferenceSourceKind, id = `${kind}-1`): TextSource {
+  return { document: undefined, id, issue: "CORE-1", kind };
+}
+
+/** A change of a project's access, whose question-map targets reach every question-map read. */
+const ACCESS_CHANGED = {
+  actor: { id: "alice", kind: "user" },
+  artifact_id: null,
+  created_at: "2026-12-05T00:00:00Z",
+  id: 1,
+  issue_key: null,
+  notify: false,
+  payload: { change: "visibility", project: "CORE" },
+  project: "CORE",
+  seq: 1,
+  type: "project.access_changed",
+} as unknown as DispatchEvent;
+
+test("the whole-cache refresh reads every document's map and no source's binding, which an access change still reads", async () => {
+  const client = newClient();
+  const served = SOURCE_KINDS.map((kind) => {
+    const options = questionsQuery(textOf(kind));
+    return { kind, query: servedQuery(client, options.queryKey, 10, undefined, options.meta) };
+  });
+  try {
+    await advance(100);
+    refreshQueries(client);
+    await advance(MIN_REFETCH_INTERVAL_MS + 100);
+    for (const { kind, query } of served) {
+      const { queryKey } = questionsQuery(textOf(kind));
+      const read = QUESTION_READS[kind];
+      expect(query.starts.length, `${kind}: ${read}`).toBe(read === "document map" ? 2 : 1);
+      expect(client.getQueryState(queryKey)?.isInvalidated, `${kind}: ${read}`).toBe(false);
+    }
+
+    // An explicit target is no whole-cache refresh: a change of access reads every question-map
+    // read the page holds, the binding of each source among them.
+    refreshQueries(client, questionMapTargets(ACCESS_CHANGED));
+    await advance(MIN_REFETCH_INTERVAL_MS + 100);
+    for (const { kind, query } of served) {
+      expect(query.starts.length, `${kind}: ${QUESTION_READS[kind]}`).toBe(
+        QUESTION_READS[kind] === "document map" ? 3 : 2
+      );
+    }
+  } finally {
+    for (const { query } of served) query.stop();
+    client.clear();
+  }
+});
+
+// A binding no text renders any more is passed by as a rendered one is, and the access change
+// marks it stale for its next mount. A binding whose read failed - a 404 for a text of no
+// document - is asked nothing by the gap, and asked again by the access change, which can change
+// that answer. A document's map whose read is out when the gap's refresh comes keeps that read and
+// is read again once it settles, since its answer may predate what the gap moved.
+test("the whole-cache refresh passes an inactive or failed binding by, and reads a document map that was in flight once more", async () => {
+  const client = newClient();
+  // Each binding is observed under the key and the mark `questionsQuery` gives it.
+  const inactive = questionsQuery(textOf("comment", "comment-inactive"));
+  const unmounted = new QueryObserver(client, {
+    meta: inactive.meta,
+    queryFn: async () => ({ document: "doc-1", questions: [] }),
+    queryKey: inactive.queryKey,
+  });
+  const failed = questionsQuery(textOf("message", "message-404"));
+  let failedFetches = 0;
+  const failing = new QueryObserver(client, {
+    meta: failed.meta,
+    queryFn: async () => {
+      failedFetches += 1;
+      throw new ApiError(404, { code: "NOT_FOUND", error: "the text belongs to no document" });
+    },
+    queryKey: failed.queryKey,
+    retry: false,
+  });
+  const document = questionsQuery(textOf("artifact", "doc-slow"));
+  try {
+    unmounted.subscribe(() => {})();
+    const stopFailing = failing.subscribe(() => {});
+    await advance(100);
+    expect(client.getQueryState(failed.queryKey)?.status).toBe("error");
+    const slow = servedQuery(client, document.queryKey, 500, undefined, document.meta);
+    try {
+      await advance(100);
+      // The gap's refresh lands while the document map's first read is out.
+      refreshQueries(client);
+      await advance(2_000);
+      expect(slow.starts.length, "the document map is read again after its read settles").toBe(2);
+      expect(slow.starts[1]).toBeGreaterThanOrEqual(500);
+      expect(slow.mostInFlight()).toBe(1);
+      expect(client.getQueryState(inactive.queryKey)?.isInvalidated).toBe(false);
+      // A failed read already stands stale (TanStack marks an error so); what the gap would add is
+      // a fetch, and it sends none.
+      expect(failedFetches).toBe(1);
+
+      refreshQueries(client, questionMapTargets(ACCESS_CHANGED));
+      await advance(MIN_REFETCH_INTERVAL_MS + 100);
+      expect(client.getQueryState(inactive.queryKey)?.isInvalidated).toBe(true);
+      expect(failedFetches).toBe(2);
+    } finally {
+      slow.stop();
+      stopFailing();
+    }
+  } finally {
+    client.clear();
   }
 });
 

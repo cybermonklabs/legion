@@ -194,7 +194,7 @@ function AnswerBy({ entry }: { entry: MyAnswerRow }): ReactNode {
  */
 function RecordEntry({ entry, replaced }: { entry: MyAnswerRow; replaced: boolean }): ReactNode {
   const view = useContext(DoneViewContext);
-  const source = textSourceOf("ask", entry.ask_id, entry.owner.issue?.key);
+  const source = textSourceOf("ask", entry.ask_id, entry.owner.issue?.key, entry.question_document);
   const meta = `flex flex-wrap items-center gap-x-2 gap-y-1 text-xs ${textMutedOnCanvas}`;
   if (entry.kind === "reply" && entry.reply !== undefined) {
     const reply = entry.reply;

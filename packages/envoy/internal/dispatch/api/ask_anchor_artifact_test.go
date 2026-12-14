@@ -156,7 +156,8 @@ func TestRefsAndSearchPutAnAskWhoseAnchorDoesNotCastOnItsBlockDocument(t *testin
 	storeAnchorArtifactID(t, database, ask, blockDocument, `"not-a-uuid"`)
 
 	node := graphEdges(t, handler, url.Values{"to": {"dispatch://" + issue.Key + "/ask/" + ask}}).Node
-	wantParent := model.NodeParent{Kind: "artifact", ID: blockDocument, Ref: "dispatch://" + issue.Key + "/artifact/" + blockSlug}
+	wantParent := model.NodeParent{Kind: "artifact", ID: blockDocument, Ref: "dispatch://" + issue.Key + "/artifact/" + blockSlug,
+		NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: blockDocument})}
 	if node.Parent == nil || *node.Parent != wantParent {
 		t.Fatalf("ask node's parent = %#v, want its ask block's document %#v", node.Parent, wantParent)
 	}

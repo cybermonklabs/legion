@@ -85,6 +85,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/AmbiguousTargetError"
+                },
+                {
+                  "$ref": "#/components/schemas/AmbiguousIDError"
                 }
               ]
             }

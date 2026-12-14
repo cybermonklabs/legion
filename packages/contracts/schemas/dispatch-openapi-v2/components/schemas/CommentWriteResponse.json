@@ -111,6 +111,12 @@
         "null"
       ]
     },
+    "question_document": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "reply_block": {
       "anyOf": [
         {

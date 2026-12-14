@@ -1421,3 +1421,76 @@ test.each([390, 1024])(
     }
   }
 );
+
+test("Done's four text fields use their supplied document map without an ask-scope read", async () => {
+  const widthWas = widenToReadingPane();
+  doneReads({
+    answers: () =>
+      answersPage([
+        replyEntry({
+          question: "Subject #q2",
+          question_document: "design-1",
+          reply: { body: "Reply #q2", id: "comment-9" },
+        }),
+        answerEntry({
+          answer: { ...SHIP_ANSWER, selected: ["Option #q2"], text: "Answer #q2" },
+          question: "Subject #q2",
+          question_document: "design-1",
+        }),
+      ]),
+  });
+  restores.push(
+    spyOn(api, "getAsk").mockImplementation(async (id) =>
+      askRead(
+        answeredQuestion(SHIP_ANSWER, {
+          id,
+          question: "The card's question",
+          question_document: null,
+        }),
+        [SHIP_ANSWER]
+      )
+    )
+  );
+  const getMap = spyOn(api, "getReferenceQuestions").mockImplementation(async (kind, id) => {
+    const design = kind === "artifact" && id === "design-1";
+    return {
+      document: design ? "design-1" : "spec-1",
+      questions: [
+        {
+          ask: design ? "ask-design" : "ask-spec",
+          block_id: "q2",
+          reference: `dispatch://CORE-1/ask/${design ? "ask-design" : "ask-spec"}`,
+        },
+      ],
+    };
+  });
+  restores.push(getMap);
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    const links = (element: Element | null) =>
+      [...(element?.querySelectorAll("[data-dispatch-ref]") ?? [])].map((node) =>
+        node.getAttribute("data-dispatch-ref")
+      );
+    await waitFor(() =>
+      expect(links(row("ask-1").querySelector("[data-inbox-row-head]"))).toEqual([
+        "dispatch://CORE-1/ask/ask-design",
+      ])
+    );
+    await waitFor(() =>
+      expect(links(pane.querySelector('[data-done-entry="answer"]'))).toEqual([
+        "dispatch://CORE-1/ask/ask-design",
+        "dispatch://CORE-1/ask/ask-design",
+      ])
+    );
+    await waitFor(() =>
+      expect(links(pane.querySelector('[data-done-entry="reply"]'))).toEqual([
+        "dispatch://CORE-1/ask/ask-design",
+      ])
+    );
+    expect(getMap.mock.calls).toEqual([["artifact", "design-1"]]);
+  } finally {
+    unmount();
+    widthWas();
+  }
+});

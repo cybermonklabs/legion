@@ -50,7 +50,7 @@ import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
 import { usePlainHeadline } from "../refs/plain-text";
 import { EVENT_FRESH } from "../refs/reference-target";
-import { type TextSource, textSourceOf } from "../refs/text-references";
+import { documentSourceOf, type TextSource } from "../refs/text-references";
 import { SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
 import { refusedRetryNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { DISCARD_LABEL } from "../writes/write-words";
@@ -227,10 +227,7 @@ function DecisionControls({
   // block a Change is anchored to, and its words, which the write anchors to.
   const block = useMemo(() => anchorBlock(decision), [decision]);
   const quote = useMemo(() => anchorQuote(decision), [decision]);
-  const source = useMemo(
-    () => textSourceOf("artifact", documentId, issueKey),
-    [documentId, issueKey]
-  );
+  const source = useMemo(() => documentSourceOf(documentId, issueKey), [documentId, issueKey]);
   // The heading as plain words, which Keep and Change are named after: a write's label and a
   // form's name hold no markup (the reading list's `decision-heading-words`).
   const { reads, words: name } = useDecisionHeadingWords(decision, source);

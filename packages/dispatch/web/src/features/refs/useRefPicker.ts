@@ -51,7 +51,7 @@ import {
   parseNodeReference,
   shortForm,
 } from "./routes";
-import { textSourceKind, textSourceOf } from "./text-references";
+import { excerptSource, textSourceKind, textSourceOf } from "./text-references";
 import { bodyWordsOf } from "./tree-fragment";
 
 /** The draft's reference pills share the picker's keystroke debounce. */
@@ -142,7 +142,9 @@ function matchedWords(hit: SearchResult): Pick<RefPickerRow, "label" | "prose"> 
     !body ? markdown : tree === undefined ? withoutComments(markdown) : bodyWordsOf(tree)
   );
   const issue = hit.owner.kind === "issue" ? hit.owner.key : undefined;
-  const source = textSourceOf(textSourceKind(hit.kind), hit.id, issue);
+  // Every hit names its text's document for this reader (`question_document`); a block's hit is
+  // of a kind that names no reference source (`textSourceKind`), so it answers none.
+  const source = textSourceOf(textSourceKind(hit.kind), hit.id, issue, hit.question_document);
   return tree === undefined ? { label } : { label, prose: { markdown, source, tree } };
 }
 
@@ -309,7 +311,8 @@ function blockDetail(
  *  edge's excerpt carries the block's own first words, with the tree the server read them into
  *  (`RefPickerRow.prose`). A block's record is the one its node names as its parent - its
  *  document, or the ask, comment or message it is a part of - whose document names a `#id` in
- *  it. */
+ *  it: the document itself, or the one the read names for the holder on that `parent`
+ *  (`question_document`). */
 function blockRows(
   holder: Pick<RefPickerRow, "kind" | "label">,
   address: string,
@@ -325,12 +328,7 @@ function blockRows(
     if (blockRoute === undefined) return [];
     const markdown = edge.excerpt?.text ?? "";
     const tree = edge.excerpt?.text_tree;
-    const parent = edge.node.parent;
-    const source = textSourceOf(
-      textSourceKind(parent?.kind ?? ""),
-      parent?.id,
-      edge.node.issue_key
-    );
+    const source = excerptSource(edge.node);
     return [
       {
         detail: blockDetail(holder, blockRoute),

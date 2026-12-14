@@ -178,6 +178,20 @@ func askWaitingOnPerson(ctx context.Context, q queryer, owner owner, askedOf *st
 var askReadColumns = askRowColumns + `, lr.author, lr.created_at, ` + waitingOnExpression +
 	` as waiting_on, ` + askedOfPersonExpression + ` as waiting_on_person, ` + asks.NodeAnswerColumn("a") + ` as node_answer`
 
+// askReaderScopeColumn is the document the texts of the ask aliased a resolve against for the
+// reader whose credential the placeholder $n binds (refs.ScopeColumn), which every read of asks
+// that answers its reader selects last, after askReadColumns and the columns of its own, and scans
+// into the ask's Scope. Each placeholder is rendered once (askReaderScopeColumns), so a read
+// renders none of it. It is not askScopeColumn, the scope for no reader an ask.* event and a
+// /api/v2 ask row name as scope_artifact_id.
+func askReaderScopeColumn(n int) string {
+	return askReaderScopeColumns.at(n)
+}
+
+// askReaderScopeColumns is askReaderScopeColumn at each placeholder a read binds its reader at
+// (readerSQL).
+var askReaderScopeColumns = newReaderSQL(func(param string) string { return refs.ScopeColumn("ask", "a.id", param) })
+
 // askOpenOf checks both the row and node state. The row predicate uses the asks_open partial
 // index to select candidates; the node state decides whether the ask is open. During a rolling
 // release, an older process can answer an ask on its row before catch-up updates the node, so

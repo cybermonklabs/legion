@@ -78,6 +78,11 @@ type SearchResult struct {
 	// api.attachItemAuthors), so a reader of the hit alone can say who said it. It is nil on an
 	// issue hit and a document hit, and on an item removed after the search ran.
 	Author *model.Actor `json:"author,omitempty"`
+	// NamedDocument names, for the reader of the search, the document a `#id` in the snippet
+	// resolves against: for a comment, an ask or a message hit its scope (api's
+	// attachItemAuthors), null where its text resolves against none for that reader; for a
+	// document hit the document itself; and null on every hit of another kind.
+	model.NamedDocument
 }
 
 // SearchResponse is one page of the fused search result list.

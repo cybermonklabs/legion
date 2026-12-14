@@ -57,7 +57,7 @@ import {
 } from "./routes";
 import { referenceTargetKind } from "./target-id";
 import { targetTextIsWhole } from "./target-text-extent";
-import { type TextSource, textSourceOf } from "./text-references";
+import { documentSourceOf, type TextSource, textSourceOf } from "./text-references";
 import { WorkspaceLink } from "./WorkspaceLink";
 
 /** Every hover-card trigger: a Markdown anchor `collectReferenceAnchors` tagged, a Proof link
@@ -484,7 +484,7 @@ function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
       {specMarkdown === undefined || specMarkdown.trim() === "" ? null : (
         <Body
           markdown={specMarkdown}
-          source={textSourceOf("artifact", spec?.id, issue.key)}
+          source={documentSourceOf(spec?.id, issue.key)}
           tree={specTree}
           wholeText
         />
@@ -531,7 +531,7 @@ function DocumentPreview({ route }: { route: DispatchReferenceRoute }): ReactNod
       {markdown === undefined || markdown.trim() === "" ? null : (
         <Body
           markdown={markdown}
-          source={textSourceOf("artifact", artifact.id, "key" in route ? route.key : undefined)}
+          source={documentSourceOf(artifact.id, "key" in route ? route.key : undefined)}
           tree={markdownTree}
           wholeText
         />
@@ -562,11 +562,10 @@ function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
   const { block, blockDeletion } = useReferenceData(route, { text: false });
   const artifact = useBlockDocument(route);
   const item = itemOfBlock(route);
-  // The post a block of a comment or message is of, whose delete the card says in its place.
-  const post =
-    item === undefined
-      ? undefined
-      : textSourceOf(item.kind, item.id, "key" in route ? route.key : undefined);
+  const issue = "key" in route ? route.key : undefined;
+  // The post a block of a comment or message is of, whose delete the card says in its place. The
+  // card draws no word of that post, so its document is left unnamed and no question map is read.
+  const post = item === undefined ? undefined : textSourceOf(item.kind, item.id, issue, undefined);
   const holder = item === undefined ? artifact?.name : BLOCK_HOLDER_LABELS[item.kind];
   if (block === undefined && blockDeletion !== null) {
     return (
@@ -589,6 +588,12 @@ function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
     return <Heading>{shortForm(route)}</Heading>;
   }
   const { node } = block;
+  // The block's text is its holder's: its document's own, or its item's, whose document the
+  // node's parent names for this reader (`question_document`).
+  const source =
+    item === undefined
+      ? documentSourceOf(artifact?.id, issue)
+      : textSourceOf(item.kind, item.id, issue, node.parent?.question_document);
   const pin = node.pin;
   const text = blockText(node);
   const textTree = blockTextTree(node);
@@ -626,7 +631,7 @@ function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
       ) : text === undefined || text.trim() === "" ? null : (
         <Body
           markdown={text}
-          source={textSourceOf("artifact", artifact?.id, "key" in route ? route.key : undefined)}
+          source={source}
           tree={textTree}
           wholeText={targetTextIsWhole(route)}
         />
@@ -647,7 +652,7 @@ function AskPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
         <MarkdownPreview
           lines={2}
           markdown={ask.ask.question}
-          source={textSourceOf("ask", ask.ask.id, ask.ask.issue_key)}
+          source={textSourceOf("ask", ask.ask.id, ask.ask.issue_key, ask.ask.question_document)}
           surface="reference-hover-card-ask"
           tree={ask.ask.question_tree}
           wholeText
@@ -675,7 +680,12 @@ function CommentPreview({ route }: { route: DispatchReferenceRoute }): ReactNode
       <Body
         deleted={postDeletion(comment.comment)}
         markdown={comment.comment.body}
-        source={textSourceOf("comment", comment.comment.id, comment.comment.issue_key)}
+        source={textSourceOf(
+          "comment",
+          comment.comment.id,
+          comment.comment.issue_key,
+          comment.comment.question_document
+        )}
         tree={comment.comment.body_tree}
         wholeText
       />
@@ -697,7 +707,12 @@ function MessagePreview({ route }: { route: DispatchReferenceRoute }): ReactNode
       <Body
         deleted={postDeletion(message.message)}
         markdown={message.message.body}
-        source={textSourceOf("message", message.message.id, message.message.issue_key)}
+        source={textSourceOf(
+          "message",
+          message.message.id,
+          message.message.issue_key,
+          message.message.question_document
+        )}
         tree={message.message.body_tree}
         wholeText
       />

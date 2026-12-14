@@ -30,7 +30,7 @@ import { referenceTriggerProps } from "./reference-trigger";
 import type { DispatchReferenceRoute } from "./routes";
 import { parseNodeReference, referenceHref } from "./routes";
 import { Timestamp } from "./Timestamp";
-import { type TextSource, textSourceKind, textSourceOf } from "./text-references";
+import { excerptSource, type TextSource } from "./text-references";
 
 /** Every node kind a read of the graph answers, which `GraphNode.kind` names, each with the
  *  word the panel reads it under. A kind a newer build adds is skipped where it is met, since no
@@ -300,18 +300,6 @@ function excerptIsWholeText(edge: GraphEdge): boolean {
   if (kind === "artifact") return (edge.excerpt?.block_id ?? "") === "";
   if (kind !== "block") return true;
   return parent?.kind !== "artifact" && parent?.kind !== "comment" && parent?.kind !== "message";
-}
-
-/** The record a body excerpt is the head of, where the citing node is one a `TextSource` names:
- *  an ask, a comment or a message, or a document. A citing block is a block of its holder - a
- *  comment, an ask, a message or a document - which the node carries as its `parent`
- *  (`refs/graph.go`), so its excerpt is the holder's text and a `#id` in it names a question of
- *  the holder's document. */
-function excerptSource(node: GraphEdge["node"]): TextSource | undefined {
-  const holder = node.kind === "block" ? node.parent : node;
-  return holder === null
-    ? undefined
-    : textSourceOf(textSourceKind(holder.kind), holder.id, node.issue_key);
 }
 
 function Excerpt({

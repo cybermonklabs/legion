@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 const (
@@ -71,10 +72,19 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, response)
 }
 
+// myAnswerScopeColumns are the two scopes readMyAnswers' statement selects last, for the reader
+// bound at $4: the document its row's ask's texts resolve against (askReaderScopeColumn), and on a
+// reply the document its own body resolves against (refs.ScopeColumn). They are built once, not
+// per read.
+var myAnswerScopeColumns = askReaderScopeColumn(4) + `,
+		       case when m.reply_id is not null then ` + refs.ScopeColumn("comment", "m.reply_id", "$4") + ` end`
+
 // readMyAnswers reads limit of the caller's answers and replies from offset, newest first, with
 // the display trees of their texts where the request asks for them (Dispatch-Trees): the page GET
 // /api/v1/me/answers answers and GET /api/v2/me/answers answers in the envelope. Total is the count
-// of the whole list as the page's rows carry it, so a page past the end carries none.
+// of the whole list as the page's rows carry it, so a page past the end carries none. Each row
+// names, for the caller, the document its ask's texts resolve against, and a reply the document
+// its own body resolves against, read by the page's statement (refs.ScopeColumn).
 //
 // An answer row carries the id of the ask.answered event it reads (event_id), which an agree mark
 // names the answer by, and, where that event's act names a personal token, the token it was made
@@ -82,7 +92,8 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 // (waiting_on_person), by the rule every read of that person shares (askedOfPersonExpression).
 // History filters apply before the total and page are computed.
 func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offset int, filters historyFilters) (displaymodel.MyAnswersResponse, error) {
-	args := []any{model.CanonicalLogin(caller.ID), limit, offset}
+	// The reader is bound at $4 (myAnswerScopeColumns), before the filters bind theirs from $5.
+	args := []any{model.CanonicalLogin(caller.ID), limit, offset, refs.VisibilityArg(caller)}
 	where := filters.where(&args, "coalesce(i.project_key, ar.project_key)", "coalesce(a.issue_key, ar.issue_key)", "m.act", "m.at")
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `
 		with answered as (
@@ -104,7 +115,8 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 		       `+askItemRefExpression+` as ref,
 		       a.question, a.kind, a.state, a.answer, `+asks.NodeAnswerColumn("a")+`, a.edited_at,
 		       i.key, i.title, ar.project_key, ar.slug, ar.name, `+askedOfPersonExpression+` as waiting_on_person,
-		       count(*) over () as total, i.project_key, `+historyRoot("coalesce(a.issue_key, ar.issue_key)")+`
+		       count(*) over () as total, i.project_key, `+historyRoot("coalesce(a.issue_key, ar.issue_key)")+`,
+		       `+myAnswerScopeColumns+`
 		from mine m
 		join asks a on a.id = m.ask_id::uuid`+askedOfPersonJoins+`
 		where true `+where+`
@@ -134,6 +146,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 		var issueKey, issueTitle, project, slug, name, waitingOnPerson *string
 		var total int64
 		var issueProject, root *string
+		var askScope, replyScope *string
 		if err := rows.Scan(
 			&row.At,
 			&row.Kind,
@@ -162,6 +175,8 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 			&total,
 			&issueProject,
 			&root,
+			&askScope,
+			&replyScope,
 		); err != nil {
 			return displaymodel.MyAnswersResponse{}, fmt.Errorf("scan my answer: %w", err)
 		}
@@ -202,8 +217,10 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 			}
 			row.Reply = &displaymodel.MyAnswerReply{
 				ID: *replyID, Body: *body, EditedAt: replyEditedAt, DeletedAt: deletedAt, DeletedBy: deletedBy,
+				NamedDocument: model.NamedDocumentOf(model.ScopeNamed(replyScope)),
 			}
 		}
+		row.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(askScope))
 		ask, err := asks.ReadAnswer(row.AskID, askState, askAnswer, nodeAnswer)
 		if err != nil {
 			return displaymodel.MyAnswersResponse{}, err
