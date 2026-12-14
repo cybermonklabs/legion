@@ -5,7 +5,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { realClock } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { READING_MATH_LINE } from "../../__tests__/reading-math";
+import { READING_MATH_TEXT } from "../../__tests__/reading-math";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
@@ -824,8 +824,8 @@ test("a denial the reader stopped says it may have been made, not that it failed
   }
 });
 
-test("credential-request-reason: a looked-up machine login keeps inline math as characters", async () => {
-  const reason = READING_MATH_LINE;
+test("credential-request-reason: a looked-up machine login keeps multiline math as characters", async () => {
+  const reason = READING_MATH_TEXT;
   const lookup = spyOn(api, "lookupMachineCredential").mockResolvedValue(machineRecord({ reason }));
   const logins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
   const user = userEvent.setup();
@@ -838,7 +838,7 @@ test("credential-request-reason: a looked-up machine login keeps inline math as 
     const quote = screen
       .getByRole("heading", { name: "The agent's stated reason" })
       .parentElement?.querySelector("blockquote");
-    expect(quote?.textContent).toBe(READING_MATH_LINE);
+    expect(quote?.textContent).toBe(READING_MATH_TEXT);
     expect(quote?.querySelector("[data-math]")).toBeNull();
   } finally {
     cleanup();

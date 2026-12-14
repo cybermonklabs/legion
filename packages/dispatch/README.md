@@ -64,7 +64,7 @@ Every attempt of one press sends that one token, because the idempotency key cov
 A first upload of a name replaces no version and names no token, and neither does a document whose tree is outside the Proof schema: it renders no markdown and so has no token, and an upload is how it is repaired.
 Any other failure of that read ends the upload and says so, rather than uploading with no token: the page does not know what it would be replacing.
 
-Schema 17 reads `math_inline` and `math_block`; schema 18 creates them.
+Schema 18 reads `math_inline` and `math_block`; schema 19 creates them.
 An ordinary dashboard always reads native math nodes, but never offers to create them.
 No browser runtime setting enables math.
 An ordinary build keeps the earlier Markdown grammar, including fenced `math` code blocks, and loads no KaTeX for that content.
@@ -330,7 +330,9 @@ Its inputs are the harness's own. `DATABASE_URL`, when set, is used as given: it
 `postgres://` URL whose host (its `host` query parameter when it has one, as for libpq) is
 `127.0.0.1`, `localhost`, `[::1]` or a Unix socket directory, and it is emptied and reseeded on
 every start. Unset, the command runs `packages/envoy/scripts/dev-postgres.sh`, which creates,
-starts or reuses the `dispatch-pg` container, and creates database `dispatch_local` in it once.
+starts or reuses the `dispatch-pg` container, or refuses one whose image or server settings are
+not its own (`packages/envoy/cmd/dispatch/README.md`, "Local Postgres"); the command then creates
+database `dispatch_local` in it once.
 That script runs the container from its pinned image, pgvector on PostgreSQL 18 with `pg_textsearch` 1.5.1 preloaded.
 PostgreSQL 18 is the version Dispatch's tests and dev databases run.
 Dispatch's migrations need `vector`, `btree_gin` (a contrib extension that PostgreSQL includes) and `pg_textsearch`.

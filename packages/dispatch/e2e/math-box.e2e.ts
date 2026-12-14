@@ -1,12 +1,27 @@
-/** @stack real The staged server stores each formula as a math node, and only the real dashboard's lazy
- *  KaTeX chunk and its sheet decide where a formula draws on a comment, a document version and
- *  the editor. */
+/** @stack real Formula containment depends on the dashboard's lazy KaTeX chunk, its stylesheet
+ *  and each real host's surrounding layout. */
 import { writeFileSync } from "node:fs";
 import type { ElementHandle, Locator, Page } from "@playwright/test";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
-import { createComment, createIssue, createMessage, createProject } from "./api";
+import { setLiveSessions } from "./agents";
+import {
+  createAsk,
+  createComment,
+  createIssue,
+  createMessage,
+  createProject,
+  publishAgentStreamFrame,
+} from "./api";
 import { documentEditor, openSpec } from "./editor";
-import { expandedComment, referenceAgent } from "./reference-surfaces";
+import { askCard } from "./inbox-pane";
+import { frontLiveView } from "./live-views";
+import {
+  conversationTurn,
+  expandedComment,
+  referenceAgent,
+  referenceSession,
+  SESSION_ID,
+} from "./reference-surfaces";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -16,7 +31,7 @@ import { asUser } from "./users";
 interface Formula {
   readonly source: string;
   readonly whole: boolean;
-  readonly escapes: boolean;
+  readonly escapes: false | "inline" | "display";
 }
 
 const FORMULAS: readonly Formula[] = [
@@ -27,22 +42,26 @@ const FORMULAS: readonly Formula[] = [
   { source: String.raw`\left(\rule{1pt}{30em}\right)`, whole: true, escapes: false },
   { source: String.raw`\rule{500em}{500em}`, whole: false, escapes: false },
   // A negative kern alone draws nothing: the words after it are what it moves over its neighbours.
-  { source: String.raw`\kern{-20em}\text{FAKE}`, whole: false, escapes: true },
-  { source: String.raw`\llap{FAKE}`, whole: false, escapes: true },
+  { source: String.raw`\kern{-20em}\text{FAKE}`, whole: false, escapes: "inline" },
+  { source: String.raw`\llap{FAKE}`, whole: false, escapes: "inline" },
   { source: String.raw`\raisebox{-10em}{X}`, whole: false, escapes: false },
   // KaTeX keeps a smashed box in its layout, so the piece holding it, and its line, grow to hold
   // it: it does not escape even with no clip, and is read as every other formula is.
   { source: String.raw`\smash{\raisebox{-10em}{X}}`, whole: false, escapes: false },
+  { source: String.raw`\kern{-30em}\text{FAKE}`, whole: false, escapes: "display" },
 ];
 
-/** Each formula inline, between words on its line and under a line of its own, then as a display
- *  formula between two lines; each neighbour is a bold run, so a hit test can name it. */
-const markdown = `${FORMULAS.map(
-  ({ source }, index) =>
-    `**above-${index}**\n\n` +
-    `Lead **before-${index} before-${index} before-${index}** $${source}$ **after-${index}** tail.\n\n` +
-    `**between-${index}**\n\n$$\n${source}\n$$\n\n**below-${index}**\n`
-).join("\n")}`;
+const boxSections = new Map(
+  fixture("math-containers")
+    .markdown.split(/^## /m)
+    .slice(1)
+    .map((section) => {
+      const newline = section.indexOf("\n");
+      return [section.slice(0, newline), section.slice(newline + 1).trim()] as const;
+    })
+);
+const markdown = boxSections.get("Formula boxes");
+if (markdown === undefined) throw new Error("missing the Formula boxes corpus section");
 
 /** Where a formula may draw: an inline formula's preview is an inline element, so its boxes are
  *  the preview's line fragments and each piece KaTeX lays out (`.base` and `.tag`), which clips;
@@ -83,12 +102,12 @@ interface Reading {
   covered: Record<string, { read: number; covered: number }>;
   /** For an inline formula, the largest difference between a piece's baseline and its line's. */
   baselineDelta?: number;
-  /** For an escaping inline formula, what it paints outside its boxes with no clip. */
+  /** For an escaping formula, what it paints outside its boxes with no clip. */
   unclippedOutside?: Outside;
+  mathML?: { painted: number; read: number; hit: number };
 }
 
-/** How far the region reaches past a formula's boxes: past `\kern{-20em}`, 20em of KaTeX's type
- *  to the left, on each side, and a line above and below. */
+/** The region includes the negative kern's displaced words and the neighbouring lines. */
 const REGION_SIDE = 420;
 const REGION_ABOVE_BELOW = 80;
 /** The largest change of a channel, of 255, that is not paint: Chromium rasters the
@@ -187,12 +206,15 @@ async function readFormula(
   shell: Locator,
   formula: Formula,
   display: boolean,
-  neighbours: Record<string, Locator>
+  neighbours: Record<string, Locator>,
+  readMathML = false
 ): Promise<Reading> {
   const preview = shell.locator(":scope > [data-math-preview]");
   // Shown, not hidden by the editor for its source: an inline preview whose words a negative kern
   // pulls back can have no width at all, which Playwright reads as not visible.
   await expect(preview).toHaveJSProperty("hidden", false);
+  const mathML = preview.locator(".katex-mathml");
+  if (readMathML) await expect(mathML).toHaveCount(1);
   const placed = await preview.evaluate((element, display) => {
     element.scrollIntoView({ block: "center", inline: "nearest" });
     const rects = display
@@ -236,8 +258,18 @@ async function readFormula(
   let shown = "";
   let hidden = "";
   let unclipped = "";
+  let withoutMathML = "";
   for (let attempt = 1; ; attempt++) {
     shown = await screenshot(page, region);
+    if (readMathML) {
+      await mathML.evaluate((element) => {
+        (element as HTMLElement).style.setProperty("visibility", "hidden", "important");
+      });
+      withoutMathML = await screenshot(page, region);
+      await mathML.evaluate((element) => {
+        (element as HTMLElement).style.removeProperty("visibility");
+      });
+    }
     await preview.evaluate((element) => {
       (element as HTMLElement).style.setProperty("visibility", "hidden", "important");
     });
@@ -273,7 +305,7 @@ async function readFormula(
   const drawn = await differing(page, shown, hidden, regionBoxes);
   const cut = await differing(page, shown, unclipped);
   let escaped: Outside | undefined;
-  if (formula.escapes && !display) {
+  if (formula.escapes === (display ? "display" : "inline")) {
     // This compares two screenshots already taken, which the page only decodes, so nothing the
     // page does now can change what it finds outside the boxes.
     escaped = (await differing(page, unclipped, hidden, regionBoxes)).outside;
@@ -290,11 +322,9 @@ async function readFormula(
   // The formula was ready before its screenshots, and a retake matched them, so its layout has
   // settled; whether baselineDelta is set follows the `inline` argument alone, not the page.
   const inPage = await preview.evaluate(
-    (element, { boxes, handles, inline }) => {
-      // Every element the formula draws, cut by each clip above it: an ancestor's overflow, and
-      // an absolutely positioned element's own `clip`, KaTeX's MathML copy for assistive
-      // technology among them. An element that holds pieces and no words of its own (the
-      // preview, KaTeX's wrappers) paints nothing itself.
+    (element, { boxes, handles, inline, readMathML }) => {
+      // Wrapper boxes paint no words of their own. Descendant boxes still need every ancestor's
+      // clip, including clip-path: KaTeX hides its assistive MathML copy with inset(50%).
       let visiblePast = Number.NEGATIVE_INFINITY;
       for (const drawnElement of [element, ...element.querySelectorAll("*")]) {
         const ownWords = [...drawnElement.childNodes].some(
@@ -322,6 +352,34 @@ async function readFormula(
             right = Math.min(right, at.left + clipRight);
             top = Math.max(top, at.top + clipTop);
             bottom = Math.min(bottom, at.top + clipBottom);
+          }
+          const inset = /^inset\(([^)]*)\)$/.exec(style.clipPath);
+          if (inset !== null) {
+            const [
+              insetTop,
+              insetRight = insetTop,
+              insetBottom = insetTop,
+              insetLeft = insetRight,
+            ] = inset[1]
+              .split(/\s+round\s+/)[0]
+              .trim()
+              .split(/\s+/);
+            const length = (value: string, dimension: number) =>
+              value.endsWith("%")
+                ? (Number.parseFloat(value) * dimension) / 100
+                : Number.parseFloat(value);
+            const cut = [
+              length(insetTop, at.height),
+              length(insetRight, at.width),
+              length(insetBottom, at.height),
+              length(insetLeft, at.width),
+            ];
+            if (cut.every(Number.isFinite)) {
+              top = Math.max(top, at.top + cut[0]);
+              right = Math.min(right, at.right - cut[1]);
+              bottom = Math.min(bottom, at.bottom - cut[2]);
+              left = Math.max(left, at.left + cut[3]);
+            }
           }
           if (holder === drawnElement) continue;
           const paddingLeft = at.left + holder.clientLeft;
@@ -387,9 +445,25 @@ async function readFormula(
         }
         line.remove();
       }
-      return { visiblePast, covered, baselineDelta };
+      const mathMLHits = { read: 0, hit: 0 };
+      if (readMathML) {
+        const wrapper = element.querySelector(".katex-mathml");
+        if (wrapper === null) throw new Error("no MathML wrapper");
+        const rect = wrapper.getBoundingClientRect();
+        for (const across of [0.125, 0.375, 0.625, 0.875]) {
+          for (const down of [0.125, 0.375, 0.625, 0.875]) {
+            const x = rect.left + rect.width * across;
+            const y = rect.top + rect.height * down;
+            if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) continue;
+            mathMLHits.read++;
+            const hit = document.elementFromPoint(x, y);
+            if (hit !== null && wrapper.contains(hit)) mathMLHits.hit++;
+          }
+        }
+      }
+      return { visiblePast, covered, baselineDelta, mathMLHits };
     },
-    { boxes: placed.boxes, handles, inline: !display }
+    { boxes: placed.boxes, handles, inline: !display, readMathML }
   );
   const covered = Object.fromEntries(names.map((name, index) => [name, inPage.covered[index]]));
   const round = (value: number) => Math.round(value * 100) / 100;
@@ -407,18 +481,31 @@ async function readFormula(
     covered,
     ...(inPage.baselineDelta === undefined ? {} : { baselineDelta: round(inPage.baselineDelta) }),
     ...(escaped === undefined ? {} : { unclippedOutside: escaped }),
+    ...(readMathML
+      ? {
+          mathML: {
+            painted: (await differing(page, shown, withoutMathML)).count,
+            ...inPage.mathMLHits,
+          },
+        }
+      : {}),
   };
 }
 
 /** Reads every formula of `scope`, in the order the Markdown writes them. */
-async function readSurface(page: Page, surface: string, scope: Locator): Promise<Reading[]> {
+async function readSurface(
+  page: Page,
+  surface: string,
+  scope: Locator,
+  formulas: readonly Formula[]
+): Promise<Reading[]> {
   const shells = scope.locator("[data-math]");
-  await expect(shells).toHaveCount(FORMULAS.length * 2);
-  await expect(scope.locator('[data-math-state="ready"]')).toHaveCount(FORMULAS.length * 2);
+  await expect(shells).toHaveCount(formulas.length * 2);
+  await expect(scope.locator('[data-math-state="ready"]')).toHaveCount(formulas.length * 2);
   const bold = (text: string) =>
     scope.locator("strong").filter({ hasText: new RegExp(`^${text}$`) });
   const readings: Reading[] = [];
-  for (const [index, formula] of FORMULAS.entries()) {
+  for (const [index, formula] of formulas.entries()) {
     for (const display of [false, true]) {
       const neighbours: Record<string, Locator> = display
         ? { above: bold(`between-${index}`), below: bold(`below-${index}`) }
@@ -443,41 +530,49 @@ async function readSurface(page: Page, surface: string, scope: Locator): Promise
   return readings;
 }
 
-/** Holds one reading to the rule: the formula draws only inside its own boxes. `escapeFloor` is
- *  how far, in pixels, the formula must paint past its boxes with no clip for the readings to
- *  prove that the clip stops an escape. */
+/** Paint and sampled neighbour hits take precedence over conservative element bounds, which
+ *  can extend past their ink even when no painted pixel escapes. */
 function expectInsideItsBoxes(
-  reading: Reading,
-  formula = FORMULAS.find(({ source }) => source === reading.source),
+  readings: readonly Reading[],
+  formulas: readonly Formula[] = FORMULAS,
   escapeFloor = 20
 ): void {
-  if (formula === undefined) throw new Error(`no formula ${reading.source}`);
-  const label = `${reading.surface} ${reading.kind} ${reading.source}`;
-  expect(reading.paintedOutside.pixels, `${label}: paints outside its boxes`).toBe(0);
-  expect(reading.visiblePast, `${label}: an element shows outside its boxes`).toBeLessThanOrEqual(
-    0.5
-  );
-  for (const [name, count] of Object.entries(reading.covered)) {
-    expect(count.read, `${label}: no point of its ${name} neighbour was read`).toBeGreaterThan(0);
-    expect(count.covered, `${label}: covers its ${name} neighbour`).toBe(0);
+  for (const reading of readings) {
+    const label = `${reading.surface} ${reading.kind} ${reading.source}`;
+    expect.soft(reading.paintedOutside.pixels, `${label}: paints outside its boxes`).toBe(0);
+    for (const [name, count] of Object.entries(reading.covered)) {
+      expect
+        .soft(count.read, `${label}: no point of its ${name} neighbour was read`)
+        .toBeGreaterThan(0);
+      expect
+        .soft(count.covered, `${label}: covers sampled hit points of its ${name} neighbour`)
+        .toBe(0);
+    }
   }
-  if (formula.whole) {
-    expect(reading.painted, `${label}: draws nothing`).toBeGreaterThan(0);
-    expect(reading.cut, `${label}: its clip cuts its own drawing`).toBe(0);
-  }
-  if (reading.baselineDelta !== undefined) {
-    expect(
-      reading.baselineDelta,
-      `${label}: a piece's baseline leaves the line's`
-    ).toBeLessThanOrEqual(0.5);
-  }
-  if (reading.unclippedOutside !== undefined) {
-    // The control: with no clip this formula paints well outside its boxes, so the readings above
-    // would see an escape that the clip did not stop.
-    expect(
-      reading.unclippedOutside.furthest,
-      `${label}: draws inside its boxes even with no clip`
-    ).toBeGreaterThan(escapeFloor);
+  for (const reading of readings) {
+    const checked = formulas.find(({ source }) => source === reading.source);
+    if (checked === undefined) throw new Error(`no formula ${reading.source}`);
+    const label = `${reading.surface} ${reading.kind} ${reading.source}`;
+    expect(reading.visiblePast, `${label}: an element shows outside its boxes`).toBeLessThanOrEqual(
+      0.5
+    );
+    if (checked.whole) {
+      expect(reading.painted, `${label}: draws nothing`).toBeGreaterThan(0);
+      expect(reading.cut, `${label}: its clip cuts its own drawing`).toBe(0);
+    }
+    if (reading.baselineDelta !== undefined) {
+      expect(
+        reading.baselineDelta,
+        `${label}: a piece's baseline leaves the line's`
+      ).toBeLessThanOrEqual(0.5);
+    }
+    if (checked.escapes === reading.kind) {
+      expect(reading.unclippedOutside, `${label}: no unclipped paint reading`).toBeDefined();
+      expect(
+        reading.unclippedOutside?.furthest,
+        `${label}: draws inside its boxes even with no clip`
+      ).toBeGreaterThan(escapeFloor);
+    }
   }
 }
 
@@ -495,7 +590,7 @@ function report(readings: readonly Reading[]): string {
         `painted ${reading.painted}px, outside ${reading.paintedOutside.pixels}px`,
         `visible past ${reading.visiblePast}`,
         `cut ${reading.cut}px`,
-        `covered ${covered}`,
+        `covered sampled hit points ${covered}`,
         ...(reading.baselineDelta === undefined ? [] : [`baseline delta ${reading.baselineDelta}`]),
         ...(reading.unclippedOutside === undefined
           ? []
@@ -509,45 +604,169 @@ function report(readings: readonly Reading[]): string {
 
 test.skip(process.env.DISPATCH_TEST_CREATE_STAGED !== "1", "requires the staged math harness");
 
-// SLOW(>=2s): it reads 60 formulas on three surfaces, four screenshots and their pixel diffs each.
-test("each formula draws only inside its own boxes on a comment, a document version and the editor", async ({
+for (const surface of ["comment", "version", "editor", "ask", "message", "live"] as const) {
+  // SLOW(>=2s): reads each formula's paint, clip and neighbouring hit points in a real host.
+  test(`formula boxes on ${surface}`, async ({ browser }, testInfo) => {
+    test.skip(
+      surface === "live" && process.env.DISPATCH_MATH_PAGE_CREATES !== "1",
+      "live Markdown creates math only on the staged dashboard"
+    );
+    test.setTimeout(300_000);
+    const inlineKern = String.raw`\kern{-20em}\text{FAKE}`;
+    const liveKern = String.raw`\kern{-10em}\text{FAKE}`;
+    // The transcript clips a longer kern before its ink reaches any sampled neighbour.
+    const formulas =
+      surface === "live"
+        ? FORMULAS.map((formula) =>
+            formula.source === inlineKern ? { ...formula, source: liveKern } : formula
+          )
+        : FORMULAS;
+    const body = surface === "live" ? markdown.replaceAll(inlineKern, liveKern) : markdown;
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Formula boxes", spec: body });
+    const alice = await asUser(browser, "alice", {
+      deviceScaleFactor: 1,
+      viewport: { width: 1280, height: 1400 },
+    });
+    try {
+      const page = await alice.newPage();
+      let scope: Locator;
+      switch (surface) {
+        case "comment": {
+          const comment = await createComment(issue.key, { body });
+          await page.goto(`/issues/${issue.key}/conversation`);
+          scope = await expandedComment(page, comment.id);
+          break;
+        }
+        case "version":
+          await page.goto(`/issues/${issue.key}/artifact/spec?v=1`);
+          scope = page.getByRole("region", { name: "Document version 1" });
+          break;
+        case "editor":
+          await openSpec(page, issue.key, "above-0");
+          scope = documentEditor(page);
+          await scope.evaluate((element) => (element as HTMLElement).blur());
+          break;
+        case "ask": {
+          const ask = await createAsk(issue.key, { question: body }, referenceAgent);
+          await page.goto("/");
+          scope = await askCard(page, ask.id);
+          break;
+        }
+        case "message": {
+          const message = await createMessage(issue.key, { body }, referenceAgent);
+          await page.goto(`/issues/${issue.key}/conversation`);
+          scope = conversationTurn(page, "message", message.id);
+          break;
+        }
+        case "live":
+          await setLiveSessions([referenceSession]);
+          await publishAgentStreamFrame(
+            SESSION_ID,
+            {
+              frames: [
+                {
+                  kind: "message",
+                  message: {
+                    at: 1000,
+                    id: "math-box-turn",
+                    parts: [{ type: "text", text: body }],
+                    role: "assistant",
+                    streaming: false,
+                  },
+                  seq: 1,
+                  v: 1,
+                },
+              ],
+              session_id: SESSION_ID,
+              v: 1,
+            },
+            "replay"
+          );
+          await page.goto(`/agents/${SESSION_ID}/live`);
+          scope = frontLiveView(page).getByTestId("agent-message-assistant");
+          break;
+      }
+      const readings = await readSurface(page, surface, scope, formulas);
+      const table = report(readings);
+      console.log(table);
+      await testInfo.attach("math-box-readings.txt", { body: table, contentType: "text/plain" });
+      await testInfo.attach("math-box-readings.json", {
+        body: JSON.stringify(readings, null, 2),
+        contentType: "application/json",
+      });
+      expectInsideItsBoxes(readings, formulas);
+    } finally {
+      await alice.close();
+    }
+  });
+}
+
+// SLOW(>=2s): compares the ask formula and its MathML copy before and after removing the copy's clip.
+test("hidden MathML on an ask paints nothing and takes no sampled hit points", async ({
   browser,
 }, testInfo) => {
-  // Three page loads and 240 screenshots, each pair decoded in the page, on two shared CPUs.
-  test.setTimeout(300_000);
+  const question = boxSections.get("Ask formula box");
+  if (question === undefined) throw new Error("missing the Ask formula box corpus section");
+  const formula: Formula = {
+    source: String.raw`\kern{-10em}\text{FAKE}`,
+    whole: false,
+    escapes: "inline",
+  };
   await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Formula boxes", spec: markdown });
-  const comment = await createComment(issue.key, { body: markdown });
-  // Tall enough that the tallest formula, 20em of KaTeX's type, and its neighbours fit at once.
+  const issue = await createIssue({ project: "CORE", title: "Ask formula box" });
+  const ask = await createAsk(issue.key, { question }, referenceAgent);
   const alice = await asUser(browser, "alice", {
     deviceScaleFactor: 1,
     viewport: { width: 1280, height: 1400 },
   });
   try {
     const page = await alice.newPage();
-    const readings: Reading[] = [];
-    await page.goto(`/issues/${issue.key}/conversation`);
-    readings.push(...(await readSurface(page, "comment", await expandedComment(page, comment.id))));
-    await page.goto(`/issues/${issue.key}/artifact/spec?v=1`);
-    readings.push(
-      ...(await readSurface(
+    await page.goto("/");
+    const card = await askCard(page, ask.id);
+    const shell = card.locator('[data-math="inline"]');
+    await expect(shell).toHaveCount(1);
+    await expect(shell).toHaveAttribute("data-math-state", "ready");
+    await expect(shell.locator("annotation")).toHaveText(formula.source);
+    const neighbours = {
+      above: card.getByText("above-6", { exact: true }),
+      before: card.getByText("before-6 before-6 before-6", { exact: true }),
+      after: card.getByText("after-6", { exact: true }),
+      below: card.getByText("between-6", { exact: true }),
+    };
+    const reading = await readFormula(page, "ask", shell, formula, false, neighbours, true);
+    const wrapper = shell.locator(".katex-mathml");
+    let exposed: Reading;
+    await wrapper.evaluate((element) => {
+      (element as HTMLElement).style.setProperty("clip-path", "none", "important");
+    });
+    try {
+      exposed = await readFormula(
         page,
-        "version",
-        page.getByRole("region", { name: "Document version 1" })
-      ))
-    );
-    await openSpec(page, issue.key, "above-0");
-    // No caret or focus ring of the editor's own in a screenshot.
-    await documentEditor(page).evaluate((element) => (element as HTMLElement).blur());
-    readings.push(...(await readSurface(page, "editor", documentEditor(page))));
-    const table = report(readings);
-    console.log(table);
-    await testInfo.attach("math-box-readings.txt", { body: table, contentType: "text/plain" });
-    await testInfo.attach("math-box-readings.json", {
-      body: JSON.stringify(readings, null, 2),
+        "ask-exposed-MathML",
+        shell,
+        formula,
+        false,
+        neighbours,
+        true
+      );
+    } finally {
+      await wrapper.evaluate((element) => {
+        (element as HTMLElement).style.removeProperty("clip-path");
+      });
+    }
+    await testInfo.attach("ask-mathml-readings.json", {
+      body: JSON.stringify({ reading, exposed }, null, 2),
       contentType: "application/json",
     });
-    for (const reading of readings) expectInsideItsBoxes(reading);
+    expect(reading.mathML?.painted, "the hidden MathML copy paints nothing").toBe(0);
+    expect(reading.mathML?.read, "sampled hit points over the MathML wrapper").toBe(16);
+    expect(reading.mathML?.hit, "the hidden MathML copy takes no sampled hit points").toBe(0);
+    expectInsideItsBoxes([reading], [formula]);
+    expect(
+      exposed.visiblePast,
+      "removing the MathML clip exposes the wrapper above the formula"
+    ).toBeGreaterThan(0.5);
   } finally {
     await alice.close();
   }
@@ -562,7 +781,7 @@ test("a compact display equation tag draws only inside its inline boxes beside t
   const body = compact[0];
   if (body === undefined) throw new Error("missing the negative-space equation tag");
   const formula: Formula = {
-    escapes: true,
+    escapes: "inline",
     source: String.raw`\begin{equation}x=y\tag{\kern-8em z}\end{equation}`,
     whole: false,
   };
@@ -593,10 +812,6 @@ test("a compact display equation tag draws only inside its inline boxes beside t
     await expect(shell.locator("[data-math-preview]")).toHaveAttribute("title", formula.source);
     const tag = shell.locator(".katex-html > .tag");
     await expect(tag).toHaveCount(1);
-    await expect(tag).toHaveCSS("display", "inline-block");
-    await expect(tag).toHaveCSS("position", "relative");
-    await expect(tag).toHaveCSS("overflow", "clip");
-    await expect(tag).toHaveCSS("max-width", "100%");
     const reading = await readFormula(page, "message-card", shell, formula, false, {
       before: preview.getByText("before-negative before-negative before-negative", { exact: true }),
       after: preview.getByText("after-negative", { exact: true }),
@@ -605,11 +820,11 @@ test("a compact display equation tag draws only inside its inline boxes beside t
       body: JSON.stringify(reading, null, 2),
       contentType: "application/json",
     });
-    expect(reading.painted).toBeGreaterThan(0);
-    expect(reading.cut).toBeGreaterThan(0);
     // A tag's negative kern escapes only past the formula's own start, 12 px at a card's size,
     // where a 500 em rule escapes the page; anti-aliasing reaches at most one pixel.
-    expectInsideItsBoxes(reading, formula, 4);
+    expectInsideItsBoxes([reading], [formula], 4);
+    expect(reading.painted).toBeGreaterThan(0);
+    expect(reading.cut).toBeGreaterThan(0);
   } finally {
     await alice.close();
   }

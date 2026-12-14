@@ -451,24 +451,11 @@ func TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 	}
 }
 
-// The plan_role block, which manifest version 13 adds (a role a plan defines: the block's id is the
-// role's name, its type and model attributes are the role's type and model, and its body, in
-// Markdown, is the role's prompt), is read from version 13, N, and created from version 18, a later
-// one: none of the raises to 14, 15, 16 and 17 came from a change that writes plan_role, and a raise
-// of the version to V by a change that is not an element's writer sets that element's
-// creatable_since to V+1 where it stands at V or below
-// (TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo). A build at each version from N
-// to 17 reads a stored plan_role, with the headings, lists and code a prompt holds, and writes one
-// only into a document that already holds it, so no write of one of them puts one into a document
-// that holds none; a build at 18 writes one into a document that holds none; and a build at N-1,
-// the release before, declares no plan_role, so it creates none and reads a stored document holding
-// one as an element it does not know (ErrUnknownElement, answered 409 DOC_NEWER_CONTENT;
-// requireReadFromAndWrittenFrom), while it still reads a plan task carrying parent. Each build is
-// the embedded manifest as of its version (manifestAsOf), so each assertion holds whether this
-// build is 17 or later.
+// A schema raise that adds no plan-role writer must keep refusing new plan roles while
+// retaining roles already stored by a later writer.
 func TestThePlanRoleIsReadAtNAndCreatedFromALaterVersion(t *testing.T) {
-	// Not parallel: it installs the process-wide manifest at seven versions.
-	const n, creates = 13, 18
+	// Not parallel: it installs the process-wide manifest at each reader and writer version.
+	const n, creates = 13, 19
 	const markdown = ":::plan_role{#prober type=\"testing\" model=\"listed-model\"}\n# Prober\n\nProbe the change.\n\n- one\n- two\n:::\n"
 	element := Element{Kind: TypedBlockElement, Name: "plan_role"}
 	stored := requireReadFromAndWrittenFrom(t, element, n, creates, markdown, "More.\n")
@@ -699,19 +686,7 @@ func TestThisBuildCreatesTheTaskMerges(t *testing.T) {
 	}
 }
 
-// This build, at version 17, creates the decision and reading blocks, every attribute of decision
-// and an ask's shaped, each read from version 12 and created from version 15, the release of the
-// typed-node pass that writes their nodes. It reads the plan_role block, read from version 13, and
-// check's ci_repo, read from version 14, and creates neither: each is created only from version 18.
-// A raise of the version by a change that is not an element's writer sets that element's
-// creatable_since to the new version plus one, so the raises to 15, 16 and 17, which write
-// neither, moved both from 15 to 16, then from 16 to 17 and then from 17 to 18. This build reads a
-// document that holds one of them and edits beside it; it writes an element of the decision group
-// into a document that holds none, and refuses a write that puts plan_role or ci_repo into one,
-// saying it cannot write it yet (api's TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass runs
-// the write routes under the manifest of the build at 12, which reads the decision group and
-// creates none of it). This case reads the shipped manifest as it is, so it fails when blocks.json
-// moves one of their numbers.
+// Reader-only schema raises must not stop existing writers or activate staged ones.
 func TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo(t *testing.T) {
 	t.Parallel()
 	version := SchemaVersion()
@@ -719,11 +694,12 @@ func TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo(t *testing.T
 	// want is the version from which this build reads each element and the one from which it
 	// creates it.
 	want := map[Element]BlockElementVersions{
-		{Kind: TypedBlockElement, Name: "decision"}:               decisionGroup,
-		{Kind: TypedBlockElement, Name: "reading"}:                decisionGroup,
-		{Kind: AttributeElement, Block: "ask", Name: "shaped"}:    decisionGroup,
-		{Kind: TypedBlockElement, Name: "plan_role"}:              {Since: 13, CreatableSince: 18},
-		{Kind: AttributeElement, Block: "check", Name: "ci_repo"}: {Since: 14, CreatableSince: 18},
+		{Kind: TypedBlockElement, Name: "decision"}:                 decisionGroup,
+		{Kind: TypedBlockElement, Name: "reading"}:                  decisionGroup,
+		{Kind: AttributeElement, Block: "ask", Name: "shaped"}:      decisionGroup,
+		{Kind: TypedBlockElement, Name: "plan_role"}:                {Since: 13, CreatableSince: 19},
+		{Kind: AttributeElement, Block: "check", Name: "ci_repo"}:   {Since: 14, CreatableSince: 19},
+		{Kind: AttributeElement, Block: "plan_task", Name: "issue"}: {Since: 17, CreatableSince: 19},
 	}
 	for _, name := range []string{"uncertainty", "uncertainty_reason", "shaped", "from_ask", "replaced", "decided_by", "kept_by", "kept_text_sum"} {
 		want[Element{Kind: AttributeElement, Block: "decision", Name: name}] = decisionGroup
@@ -749,6 +725,7 @@ func TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo(t *testing.T
 		{"an ask's shaped", Element{Kind: AttributeElement, Block: "ask", Name: "shaped"}, ":::ask{#a1 shaped=\"dispatch://CORE-1/spec#b-r1\"}\nWhich day?\n\n- Friday\n- Monday\n:::\n"},
 		{"a plan_role", Element{Kind: TypedBlockElement, Name: "plan_role"}, question + "\n:::plan_role{#prober type=\"testing\" model=\"listed-model\"}\n# Prober\n\nProbe the change.\n:::\n"},
 		{"a check's ci_repo", Element{Kind: AttributeElement, Block: "check", Name: "ci_repo"}, question + "\n" + checkWithCIRepo},
+		{"a task's issue", Element{Kind: AttributeElement, Block: "plan_task", Name: "issue"}, question + "\n:::plan_task{#t issue=\"dispatch://CORE-2\"}\nBuild.\n:::\n"},
 	} {
 		stored, err := Parse(write.markdown)
 		if err != nil {
@@ -776,14 +753,11 @@ const (
 	checkWithCIRepo    = ":::check{#k ci_check=\"go-checks\" ci_repo=\"acme/widgets\" negative_control=\"Break the build and watch this fail.\"}\nThe build passes.\n:::\n"
 )
 
-// Version 14 reads check.ci_repo without creating it, and only version 18 creates it (this build,
-// at 17, does not: TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo): it reads a
-// stored check that names a repository and edits a document that holds one, and refuses a write
-// that puts ci_repo into a document that holds none, saying it cannot write it yet. Version 13
-// reads and writes a check, but it cannot read or write one that holds ci_repo.
+// An earlier reader must refuse new ci_repo attributes without losing stored ones, and a
+// build from before the attribute's introduction must refuse documents that hold it.
 func TestTheAttributeCIRepoIsUnknownToABuildOneVersionBack(t *testing.T) {
 	// Not parallel: it installs the process-wide manifest at two versions.
-	const reads, creates = 14, 18
+	const reads, creates = 14, 19
 	attribute := Element{Kind: AttributeElement, Block: "check", Name: "ci_repo"}
 	if versions, declared := attribute.Versions(); !declared || versions != (BlockElementVersions{Since: reads, CreatableSince: creates}) {
 		t.Fatalf("attribute ci_repo of check = %+v, %t; want since %d and creatable_since %d", versions, declared, reads, creates)

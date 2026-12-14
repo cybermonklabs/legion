@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { READING_MATH_LINE } from "../../__tests__/reading-math";
+import { READING_MATH_TEXT } from "../../__tests__/reading-math";
 import { statesOf } from "../../__tests__/registry-states";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -627,21 +627,21 @@ test("reads the states of its sessions once for the whole list, not once per pen
   }
 });
 
-test("credential-request-reason: a pending sign-in keeps inline math as characters", () => {
+test("credential-request-reason: a pending sign-in keeps multiline math as characters", () => {
   const view = renderSection({
     requests: [
       pendingSecretRow({
         dispatch_scopes: ["person"],
         identifiers: ["workstation.example.com"],
         kind: "launcher_credential",
-        reason: READING_MATH_LINE,
+        reason: READING_MATH_TEXT,
       }),
     ],
     status: "listed",
   });
   try {
-    const shown = screen.getByText(READING_MATH_LINE);
-    expect(shown.textContent).toBe(READING_MATH_LINE);
+    const shown = screen.getByText(READING_MATH_TEXT, { normalizer: (text) => text });
+    expect(shown.textContent).toBe(READING_MATH_TEXT);
     expect(view.container.querySelector("[data-math]")).toBeNull();
   } finally {
     view.unmount();

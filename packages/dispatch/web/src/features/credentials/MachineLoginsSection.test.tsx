@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { READING_MATH_LINE } from "../../__tests__/reading-math";
+import { READING_MATH_TEXT } from "../../__tests__/reading-math";
 import { userOnFakeClock } from "../../__tests__/user";
 import { api } from "../../api/client";
 import type { ApproverGrantResp, LauncherCredentialResp } from "../../api/types";
@@ -600,14 +600,14 @@ test("a Dispatch sign-in's row names its reason, and its Revoke asks about the s
   }
 });
 
-test("credential-request-reason: an approved sign-in keeps inline math as characters", async () => {
+test("credential-request-reason: an approved sign-in keeps multiline math as characters", async () => {
   const logins = spyOn(api, "getMachineLogins").mockResolvedValue({
-    credentials: [{ ...devbox, dispatch_scopes: ["person"], reason: READING_MATH_LINE }],
+    credentials: [{ ...devbox, dispatch_scopes: ["person"], reason: READING_MATH_TEXT }],
   });
   const view = renderPage();
   try {
-    const shown = await screen.findByText(READING_MATH_LINE);
-    expect(shown.textContent).toBe(READING_MATH_LINE);
+    const shown = await screen.findByText(READING_MATH_TEXT, { normalizer: (text) => text });
+    expect(shown.textContent).toBe(READING_MATH_TEXT);
     expect(view.container.querySelector("[data-math]")).toBeNull();
   } finally {
     view.unmount();

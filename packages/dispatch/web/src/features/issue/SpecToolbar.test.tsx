@@ -3,7 +3,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { openList } from "../../__tests__/list-picks";
-import { READING_MATH_LINE } from "../../__tests__/reading-math";
+import { READING_MATH_TEXT } from "../../__tests__/reading-math";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SpecToolbar } from "./SpecToolbar";
@@ -52,7 +52,7 @@ test("SpecToolbar reports whether copying a document link succeeded", async () =
   }
 });
 
-test("spec-version-summary: a named version keeps its summary's math as characters", async () => {
+test("spec-version-summary: a named version keeps its multiline summary's math as characters", async () => {
   const view = render(
     <SpecToolbar
       isClosed={false}
@@ -72,7 +72,7 @@ test("spec-version-summary: a named version keeps its summary's math as characte
             created_at: "2026-09-10T00:00:00Z",
             named: true,
             number: 1,
-            summary: READING_MATH_LINE,
+            summary: READING_MATH_TEXT,
           },
         ],
       }}
@@ -82,9 +82,9 @@ test("spec-version-summary: a named version keeps its summary's math as characte
   try {
     const list = await openList(userEvent.setup(), "Version");
     const option = [...list.querySelectorAll('[role="option"]')].find(
-      (item) => item.textContent === `Version 1 — ${READING_MATH_LINE}`
+      (item) => item.textContent === `Version 1 — ${READING_MATH_TEXT}`
     );
-    expect(option?.textContent).toBe(`Version 1 — ${READING_MATH_LINE}`);
+    expect(option?.textContent).toBe(`Version 1 — ${READING_MATH_TEXT}`);
     expect(list.querySelector("[data-math]")).toBeNull();
   } finally {
     view.unmount();

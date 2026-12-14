@@ -931,7 +931,7 @@
   },
   {
     "name": "math-containers",
-    "markdown": "# Heading $x_1$\n\n> Formula $a+b$.\n>\n> $$\n> x_{raw} * y\n> $$\n\n- Formula $c+d$.\n\n  ```math\n  \\frac{x}{y}\n  ```\n\n| Formula | Text |\n| --- | --- |\n| $a_b$ | kept |\n\n:::callout{kind=\"note\"}\n$$\nx^2\n$$\n:::\n",
+    "markdown": "# Heading $x_1$\n\n> Formula $a+b$.\n>\n> $$\n> x_{raw} * y\n> $$\n\n- Formula $c+d$.\n\n  ```math\n  \\frac{x}{y}\n  ```\n\n| Formula | Text |\n| --- | --- |\n| $a_b$ | kept |\n\n:::callout{kind=\"note\"}\n$$\nx^2\n$$\n:::\n\n## Formula boxes\n\n**above-0**\n\nLead **before-0 before-0 before-0** $\\displaystyle\\sum_{i=0}^{n}\\frac{a_i}{b_i}$ **after-0** tail.\n\n**between-0**\n\n$$\n\\displaystyle\\sum_{i=0}^{n}\\frac{a_i}{b_i}\n$$\n\n**below-0**\n\n**above-1**\n\nLead **before-1 before-1 before-1** $\\left(\\frac{\\frac{a}{b}}{c}\\right)$ **after-1** tail.\n\n**between-1**\n\n$$\n\\left(\\frac{\\frac{a}{b}}{c}\\right)\n$$\n\n**below-1**\n\n**above-2**\n\nLead **before-2 before-2 before-2** $\\begin{pmatrix}a\\\\b\\\\c\\end{pmatrix}$ **after-2** tail.\n\n**between-2**\n\n$$\n\\begin{pmatrix}a\\\\b\\\\c\\end{pmatrix}\n$$\n\n**below-2**\n\n**above-3**\n\nLead **before-3 before-3 before-3** $\\Huge x$ **after-3** tail.\n\n**between-3**\n\n$$\n\\Huge x\n$$\n\n**below-3**\n\n**above-4**\n\nLead **before-4 before-4 before-4** $\\left(\\rule{1pt}{30em}\\right)$ **after-4** tail.\n\n**between-4**\n\n$$\n\\left(\\rule{1pt}{30em}\\right)\n$$\n\n**below-4**\n\n**above-5**\n\nLead **before-5 before-5 before-5** $\\rule{500em}{500em}$ **after-5** tail.\n\n**between-5**\n\n$$\n\\rule{500em}{500em}\n$$\n\n**below-5**\n\n**above-6**\n\nLead **before-6 before-6 before-6** $\\kern{-20em}\\text{FAKE}$ **after-6** tail.\n\n**between-6**\n\n$$\n\\kern{-20em}\\text{FAKE}\n$$\n\n**below-6**\n\n**above-7**\n\nLead **before-7 before-7 before-7** $\\llap{FAKE}$ **after-7** tail.\n\n**between-7**\n\n$$\n\\llap{FAKE}\n$$\n\n**below-7**\n\n**above-8**\n\nLead **before-8 before-8 before-8** $\\raisebox{-10em}{X}$ **after-8** tail.\n\n**between-8**\n\n$$\n\\raisebox{-10em}{X}\n$$\n\n**below-8**\n\n**above-9**\n\nLead **before-9 before-9 before-9** $\\smash{\\raisebox{-10em}{X}}$ **after-9** tail.\n\n**between-9**\n\n$$\n\\smash{\\raisebox{-10em}{X}}\n$$\n\n**below-9**\n\n**above-10**\n\nLead **before-10 before-10 before-10** $\\kern{-30em}\\text{FAKE}$ **after-10** tail.\n\n**between-10**\n\n$$\n\\kern{-30em}\\text{FAKE}\n$$\n\n**below-10**\n\n## Ask formula box\n\n**above-6**\n\nLead **before-6 before-6 before-6** $\\kern{-10em}\\text{FAKE}$ **after-6** tail.\n\n**between-6**\n",
     "pm_json": {
       "type": "doc",
       "content": [
@@ -1207,10 +1207,1554 @@
               ]
             }
           ]
+        },
+        {
+          "type": "heading",
+          "attrs": {
+            "id": "",
+            "level": 2,
+            "blockId": "b-000022"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Formula boxes"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000023"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "above-0"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000024"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Lead "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "before-0 before-0 before-0"
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "\\displaystyle\\sum_{i=0}^{n}\\frac{a_i}{b_i}"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "after-0"
+            },
+            {
+              "type": "text",
+              "text": " tail."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000025"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "between-0"
+            }
+          ]
+        },
+        {
+          "type": "math_block",
+          "attrs": {
+            "blockId": "b-000026"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "\\displaystyle\\sum_{i=0}^{n}\\frac{a_i}{b_i}"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000027"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "below-0"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000028"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "above-1"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000029"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Lead "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "before-1 before-1 before-1"
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "\\left(\\frac{\\frac{a}{b}}{c}\\right)"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "after-1"
+            },
+            {
+              "type": "text",
+              "text": " tail."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000030"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "between-1"
+            }
+          ]
+        },
+        {
+          "type": "math_block",
+          "attrs": {
+            "blockId": "b-000031"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "\\left(\\frac{\\frac{a}{b}}{c}\\right)"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000032"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "below-1"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000033"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "above-2"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000034"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Lead "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "before-2 before-2 before-2"
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "\\begin{pmatrix}a\\\\b\\\\c\\end{pmatrix}"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "after-2"
+            },
+            {
+              "type": "text",
+              "text": " tail."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000035"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "between-2"
+            }
+          ]
+        },
+        {
+          "type": "math_block",
+          "attrs": {
+            "blockId": "b-000036"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "\\begin{pmatrix}a\\\\b\\\\c\\end{pmatrix}"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000037"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "below-2"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000038"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "above-3"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000039"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Lead "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "before-3 before-3 before-3"
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "\\Huge x"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "after-3"
+            },
+            {
+              "type": "text",
+              "text": " tail."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000040"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "between-3"
+            }
+          ]
+        },
+        {
+          "type": "math_block",
+          "attrs": {
+            "blockId": "b-000041"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "\\Huge x"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000042"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "below-3"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000043"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "above-4"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000044"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Lead "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "before-4 before-4 before-4"
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "\\left(\\rule{1pt}{30em}\\right)"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "after-4"
+            },
+            {
+              "type": "text",
+              "text": " tail."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000045"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "between-4"
+            }
+          ]
+        },
+        {
+          "type": "math_block",
+          "attrs": {
+            "blockId": "b-000046"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "\\left(\\rule{1pt}{30em}\\right)"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000047"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "below-4"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000048"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "above-5"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000049"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Lead "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "before-5 before-5 before-5"
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "\\rule{500em}{500em}"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "after-5"
+            },
+            {
+              "type": "text",
+              "text": " tail."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000050"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "between-5"
+            }
+          ]
+        },
+        {
+          "type": "math_block",
+          "attrs": {
+            "blockId": "b-000051"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "\\rule{500em}{500em}"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000052"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "below-5"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000053"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "above-6"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000054"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Lead "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "before-6 before-6 before-6"
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "\\kern{-20em}\\text{FAKE}"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "after-6"
+            },
+            {
+              "type": "text",
+              "text": " tail."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000055"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "between-6"
+            }
+          ]
+        },
+        {
+          "type": "math_block",
+          "attrs": {
+            "blockId": "b-000056"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "\\kern{-20em}\\text{FAKE}"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000057"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "below-6"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000058"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "above-7"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000059"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Lead "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "before-7 before-7 before-7"
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "\\llap{FAKE}"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "after-7"
+            },
+            {
+              "type": "text",
+              "text": " tail."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000060"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "between-7"
+            }
+          ]
+        },
+        {
+          "type": "math_block",
+          "attrs": {
+            "blockId": "b-000061"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "\\llap{FAKE}"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000062"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "below-7"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000063"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "above-8"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000064"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Lead "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "before-8 before-8 before-8"
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "\\raisebox{-10em}{X}"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "after-8"
+            },
+            {
+              "type": "text",
+              "text": " tail."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000065"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "between-8"
+            }
+          ]
+        },
+        {
+          "type": "math_block",
+          "attrs": {
+            "blockId": "b-000066"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "\\raisebox{-10em}{X}"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000067"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "below-8"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000068"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "above-9"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000069"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Lead "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "before-9 before-9 before-9"
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "\\smash{\\raisebox{-10em}{X}}"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "after-9"
+            },
+            {
+              "type": "text",
+              "text": " tail."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000070"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "between-9"
+            }
+          ]
+        },
+        {
+          "type": "math_block",
+          "attrs": {
+            "blockId": "b-000071"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "\\smash{\\raisebox{-10em}{X}}"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000072"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "below-9"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000073"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "above-10"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000074"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Lead "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "before-10 before-10 before-10"
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "\\kern{-30em}\\text{FAKE}"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "after-10"
+            },
+            {
+              "type": "text",
+              "text": " tail."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000075"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "between-10"
+            }
+          ]
+        },
+        {
+          "type": "math_block",
+          "attrs": {
+            "blockId": "b-000076"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "\\kern{-30em}\\text{FAKE}"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000077"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "below-10"
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "attrs": {
+            "id": "",
+            "level": 2,
+            "blockId": "b-000078"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Ask formula box"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000079"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "above-6"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000080"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Lead "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "before-6 before-6 before-6"
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "math_inline",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "\\kern{-10em}\\text{FAKE}"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "after-6"
+            },
+            {
+              "type": "text",
+              "text": " tail."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000081"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "between-6"
+            }
+          ]
         }
       ]
     },
-    "yjs_update_v1_b64": "AVwBAAcBC3Byb3NlbWlycm9yAwdoZWFkaW5nBwABAAYEAAEBCEhlYWRpbmcghwEBAwttYXRoX2lubGluZQcAAQoGBAABCwN4XzEoAAEAAmlkAXcAKAABAAVsZXZlbAF9ASgAAQAHYmxvY2tJZAF3CGItMDAwMDAxhwEAAwpibG9ja3F1b3RlBwABEgMJcGFyYWdyYXBoBwABEwYEAAEUCEZvcm11bGEghwEUAwttYXRoX2lubGluZQcAAR0GBAABHgNhK2KHAR0GBAABIgEuKAABEwdibG9ja0lkAXcIYi0wMDAwMDOHARMDCm1hdGhfYmxvY2sHAAElBgQAASYLeF97cmF3fSAqIHkoAAElB2Jsb2NrSWQBdwhiLTAwMDAwNCgAARIHYmxvY2tJZAF3CGItMDAwMDAyhwESAwtidWxsZXRfbGlzdAcAATQDCWxpc3RfaXRlbQcAATUDCXBhcmFncmFwaAcAATYGBAABNwhGb3JtdWxhIIcBNwMLbWF0aF9pbmxpbmUHAAFABgQAAUEDYytkhwFABgQAAUUBLigAATYHYmxvY2tJZAF3CGItMDAwMDA3hwE2AwptYXRoX2Jsb2NrBwABSAYEAAFJC1xmcmFje3h9e3l9KAABSAdibG9ja0lkAXcIYi0wMDAwMDgoAAE1BWxhYmVsAXcD4oCiKAABNQhsaXN0VHlwZQF3BmJ1bGxldCgAATUGc3ByZWFkAXgoAAE1B2Jsb2NrSWQBdwhiLTAwMDAwNigAATQGc3ByZWFkAXkoAAE0B2Jsb2NrSWQBdwhiLTAwMDAwNYcBNAMFdGFibGUHAAFcAxB0YWJsZV9oZWFkZXJfcm93BwABXQMMdGFibGVfaGVhZGVyBwABXgMJcGFyYWdyYXBoBwABXwYEAAFgB0Zvcm11bGEoAAFfB2Jsb2NrSWQBdwhiLTAwMDAxMigAAV4HY29sc3BhbgF9ASgAAV4Hcm93c3BhbgF9ASgAAV4HYmxvY2tJZAF3CGItMDAwMDExhwFeAwx0YWJsZV9oZWFkZXIHAAFsAwlwYXJhZ3JhcGgHAAFtBgQAAW4EVGV4dCgAAW0HYmxvY2tJZAF3CGItMDAwMDE0KAABbAdjb2xzcGFuAX0BKAABbAdyb3dzcGFuAX0BKAABbAdibG9ja0lkAXcIYi0wMDAwMTMoAAFdB2Jsb2NrSWQBdwhiLTAwMDAxMIcBXQMJdGFibGVfcm93BwABeAMKdGFibGVfY2VsbAcAAXkDCXBhcmFncmFwaAcAAXoDC21hdGhfaW5saW5lBwABewYEAAF8A2FfYigAAXoHYmxvY2tJZAF3CGItMDAwMDE3KAABeQdjb2xzcGFuAX0BKAABeQdyb3dzcGFuAX0BKAABeQdibG9ja0lkAXcIYi0wMDAwMTaHAXkDCnRhYmxlX2NlbGwHAAGEAQMJcGFyYWdyYXBoBwABhQEGBAABhgEEa2VwdCgAAYUBB2Jsb2NrSWQBdwhiLTAwMDAxOSgAAYQBB2NvbHNwYW4BfQEoAAGEAQdyb3dzcGFuAX0BKAABhAEHYmxvY2tJZAF3CGItMDAwMDE4KAABeAdibG9ja0lkAXcIYi0wMDAwMTUoAAFcB2Jsb2NrSWQBdwhiLTAwMDAwOYcBXAMHY2FsbG91dAcAAZEBAwptYXRoX2Jsb2NrBwABkgEGBAABkwEDeF4yKAABkgEHYmxvY2tJZAF3CGItMDAwMDIxKAABkQEEa2luZAF3BG5vdGUoAAGRAQV0aXRsZQF3ACgAAZEBB2Jsb2NrSWQBdwhiLTAwMDAyMAA="
+    "yjs_update_v1_b64": "AbIEAQAHAQtwcm9zZW1pcnJvcgMHaGVhZGluZwcAAQAGBAABAQhIZWFkaW5nIIcBAQMLbWF0aF9pbmxpbmUHAAEKBgQAAQsDeF8xKAABAAJpZAF3ACgAAQAFbGV2ZWwBfQEoAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMKYmxvY2txdW90ZQcAARIDCXBhcmFncmFwaAcAARMGBAABFAhGb3JtdWxhIIcBFAMLbWF0aF9pbmxpbmUHAAEdBgQAAR4DYStihwEdBgQAASIBLigAARMHYmxvY2tJZAF3CGItMDAwMDAzhwETAwptYXRoX2Jsb2NrBwABJQYEAAEmC3hfe3Jhd30gKiB5KAABJQdibG9ja0lkAXcIYi0wMDAwMDQoAAESB2Jsb2NrSWQBdwhiLTAwMDAwMocBEgMLYnVsbGV0X2xpc3QHAAE0AwlsaXN0X2l0ZW0HAAE1AwlwYXJhZ3JhcGgHAAE2BgQAATcIRm9ybXVsYSCHATcDC21hdGhfaW5saW5lBwABQAYEAAFBA2MrZIcBQAYEAAFFAS4oAAE2B2Jsb2NrSWQBdwhiLTAwMDAwN4cBNgMKbWF0aF9ibG9jawcAAUgGBAABSQtcZnJhY3t4fXt5fSgAAUgHYmxvY2tJZAF3CGItMDAwMDA4KAABNQVsYWJlbAF3A+KAoigAATUIbGlzdFR5cGUBdwZidWxsZXQoAAE1BnNwcmVhZAF4KAABNQdibG9ja0lkAXcIYi0wMDAwMDYoAAE0BnNwcmVhZAF5KAABNAdibG9ja0lkAXcIYi0wMDAwMDWHATQDBXRhYmxlBwABXAMQdGFibGVfaGVhZGVyX3JvdwcAAV0DDHRhYmxlX2hlYWRlcgcAAV4DCXBhcmFncmFwaAcAAV8GBAABYAdGb3JtdWxhKAABXwdibG9ja0lkAXcIYi0wMDAwMTIoAAFeB2NvbHNwYW4BfQEoAAFeB3Jvd3NwYW4BfQEoAAFeB2Jsb2NrSWQBdwhiLTAwMDAxMYcBXgMMdGFibGVfaGVhZGVyBwABbAMJcGFyYWdyYXBoBwABbQYEAAFuBFRleHQoAAFtB2Jsb2NrSWQBdwhiLTAwMDAxNCgAAWwHY29sc3BhbgF9ASgAAWwHcm93c3BhbgF9ASgAAWwHYmxvY2tJZAF3CGItMDAwMDEzKAABXQdibG9ja0lkAXcIYi0wMDAwMTCHAV0DCXRhYmxlX3JvdwcAAXgDCnRhYmxlX2NlbGwHAAF5AwlwYXJhZ3JhcGgHAAF6AwttYXRoX2lubGluZQcAAXsGBAABfANhX2IoAAF6B2Jsb2NrSWQBdwhiLTAwMDAxNygAAXkHY29sc3BhbgF9ASgAAXkHcm93c3BhbgF9ASgAAXkHYmxvY2tJZAF3CGItMDAwMDE2hwF5Awp0YWJsZV9jZWxsBwABhAEDCXBhcmFncmFwaAcAAYUBBgQAAYYBBGtlcHQoAAGFAQdibG9ja0lkAXcIYi0wMDAwMTkoAAGEAQdjb2xzcGFuAX0BKAABhAEHcm93c3BhbgF9ASgAAYQBB2Jsb2NrSWQBdwhiLTAwMDAxOCgAAXgHYmxvY2tJZAF3CGItMDAwMDE1KAABXAdibG9ja0lkAXcIYi0wMDAwMDmHAVwDB2NhbGxvdXQHAAGRAQMKbWF0aF9ibG9jawcAAZIBBgQAAZMBA3heMigAAZIBB2Jsb2NrSWQBdwhiLTAwMDAyMSgAAZEBBGtpbmQBdwRub3RlKAABkQEFdGl0bGUBdwAoAAGRAQdibG9ja0lkAXcIYi0wMDAwMjCHAZEBAwdoZWFkaW5nBwABmwEGBAABnAENRm9ybXVsYSBib3hlcygAAZsBAmlkAXcAKAABmwEFbGV2ZWwBfQIoAAGbAQdibG9ja0lkAXcIYi0wMDAwMjKHAZsBAwlwYXJhZ3JhcGgHAAGtAQYGAAGuAQZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAa8BB2Fib3ZlLTCGAbYBBnN0cm9uZwRudWxsKAABrQEHYmxvY2tJZAF3CGItMDAwMDIzhwGtAQMJcGFyYWdyYXBoBwABuQEGBAABugEFTGVhZCCGAb8BBnN0cm9uZw57Im1hcmtlciI6IioifYQBwAEaYmVmb3JlLTAgYmVmb3JlLTAgYmVmb3JlLTCGAdoBBnN0cm9uZwRudWxshAHbAQEghwG6AQMLbWF0aF9pbmxpbmUHAAHdAQYEAAHeASpcZGlzcGxheXN0eWxlXHN1bV97aT0wfV57bn1cZnJhY3thX2l9e2JfaX2HAd0BBgQAAYkCASCGAYoCBnN0cm9uZw57Im1hcmtlciI6IioifYQBiwIHYWZ0ZXItMIYBkgIGc3Ryb25nBG51bGyEAZMCBiB0YWlsLigAAbkBB2Jsb2NrSWQBdwhiLTAwMDAyNIcBuQEDCXBhcmFncmFwaAcAAZsCBgYAAZwCBnN0cm9uZw57Im1hcmtlciI6IioifYQBnQIJYmV0d2Vlbi0whgGmAgZzdHJvbmcEbnVsbCgAAZsCB2Jsb2NrSWQBdwhiLTAwMDAyNYcBmwIDCm1hdGhfYmxvY2sHAAGpAgYEAAGqAipcZGlzcGxheXN0eWxlXHN1bV97aT0wfV57bn1cZnJhY3thX2l9e2JfaX0oAAGpAgdibG9ja0lkAXcIYi0wMDAwMjaHAakCAwlwYXJhZ3JhcGgHAAHWAgYGAAHXAgZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAdgCB2JlbG93LTCGAd8CBnN0cm9uZwRudWxsKAAB1gIHYmxvY2tJZAF3CGItMDAwMDI3hwHWAgMJcGFyYWdyYXBoBwAB4gIGBgAB4wIGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAHkAgdhYm92ZS0xhgHrAgZzdHJvbmcEbnVsbCgAAeICB2Jsb2NrSWQBdwhiLTAwMDAyOIcB4gIDCXBhcmFncmFwaAcAAe4CBgQAAe8CBUxlYWQghgH0AgZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAfUCGmJlZm9yZS0xIGJlZm9yZS0xIGJlZm9yZS0xhgGPAwZzdHJvbmcEbnVsbIQBkAMBIIcB7wIDC21hdGhfaW5saW5lBwABkgMGBAABkwMiXGxlZnQoXGZyYWN7XGZyYWN7YX17Yn19e2N9XHJpZ2h0KYcBkgMGBAABtgMBIIYBtwMGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAG4AwdhZnRlci0xhgG/AwZzdHJvbmcEbnVsbIQBwAMGIHRhaWwuKAAB7gIHYmxvY2tJZAF3CGItMDAwMDI5hwHuAgMJcGFyYWdyYXBoBwAByAMGBgAByQMGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAHKAwliZXR3ZWVuLTGGAdMDBnN0cm9uZwRudWxsKAAByAMHYmxvY2tJZAF3CGItMDAwMDMwhwHIAwMKbWF0aF9ibG9jawcAAdYDBgQAAdcDIlxsZWZ0KFxmcmFje1xmcmFje2F9e2J9fXtjfVxyaWdodCkoAAHWAwdibG9ja0lkAXcIYi0wMDAwMzGHAdYDAwlwYXJhZ3JhcGgHAAH7AwYGAAH8AwZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAf0DB2JlbG93LTGGAYQEBnN0cm9uZwRudWxsKAAB+wMHYmxvY2tJZAF3CGItMDAwMDMyhwH7AwMJcGFyYWdyYXBoBwABhwQGBgABiAQGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAGJBAdhYm92ZS0yhgGQBAZzdHJvbmcEbnVsbCgAAYcEB2Jsb2NrSWQBdwhiLTAwMDAzM4cBhwQDCXBhcmFncmFwaAcAAZMEBgQAAZQEBUxlYWQghgGZBAZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAZoEGmJlZm9yZS0yIGJlZm9yZS0yIGJlZm9yZS0yhgG0BAZzdHJvbmcEbnVsbIQBtQQBIIcBlAQDC21hdGhfaW5saW5lBwABtwQGBAABuAQjXGJlZ2lue3BtYXRyaXh9YVxcYlxcY1xlbmR7cG1hdHJpeH2HAbcEBgQAAdwEASCGAd0EBnN0cm9uZw57Im1hcmtlciI6IioifYQB3gQHYWZ0ZXItMoYB5QQGc3Ryb25nBG51bGyEAeYEBiB0YWlsLigAAZMEB2Jsb2NrSWQBdwhiLTAwMDAzNIcBkwQDCXBhcmFncmFwaAcAAe4EBgYAAe8EBnN0cm9uZw57Im1hcmtlciI6IioifYQB8AQJYmV0d2Vlbi0yhgH5BAZzdHJvbmcEbnVsbCgAAe4EB2Jsb2NrSWQBdwhiLTAwMDAzNYcB7gQDCm1hdGhfYmxvY2sHAAH8BAYEAAH9BCNcYmVnaW57cG1hdHJpeH1hXFxiXFxjXGVuZHtwbWF0cml4fSgAAfwEB2Jsb2NrSWQBdwhiLTAwMDAzNocB/AQDCXBhcmFncmFwaAcAAaIFBgYAAaMFBnN0cm9uZw57Im1hcmtlciI6IioifYQBpAUHYmVsb3ctMoYBqwUGc3Ryb25nBG51bGwoAAGiBQdibG9ja0lkAXcIYi0wMDAwMzeHAaIFAwlwYXJhZ3JhcGgHAAGuBQYGAAGvBQZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAbAFB2Fib3ZlLTOGAbcFBnN0cm9uZwRudWxsKAABrgUHYmxvY2tJZAF3CGItMDAwMDM4hwGuBQMJcGFyYWdyYXBoBwABugUGBAABuwUFTGVhZCCGAcAFBnN0cm9uZw57Im1hcmtlciI6IioifYQBwQUaYmVmb3JlLTMgYmVmb3JlLTMgYmVmb3JlLTOGAdsFBnN0cm9uZwRudWxshAHcBQEghwG7BQMLbWF0aF9pbmxpbmUHAAHeBQYEAAHfBQdcSHVnZSB4hwHeBQYEAAHnBQEghgHoBQZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAekFB2FmdGVyLTOGAfAFBnN0cm9uZwRudWxshAHxBQYgdGFpbC4oAAG6BQdibG9ja0lkAXcIYi0wMDAwMzmHAboFAwlwYXJhZ3JhcGgHAAH5BQYGAAH6BQZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAfsFCWJldHdlZW4tM4YBhAYGc3Ryb25nBG51bGwoAAH5BQdibG9ja0lkAXcIYi0wMDAwNDCHAfkFAwptYXRoX2Jsb2NrBwABhwYGBAABiAYHXEh1Z2UgeCgAAYcGB2Jsb2NrSWQBdwhiLTAwMDA0MYcBhwYDCXBhcmFncmFwaAcAAZEGBgYAAZIGBnN0cm9uZw57Im1hcmtlciI6IioifYQBkwYHYmVsb3ctM4YBmgYGc3Ryb25nBG51bGwoAAGRBgdibG9ja0lkAXcIYi0wMDAwNDKHAZEGAwlwYXJhZ3JhcGgHAAGdBgYGAAGeBgZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAZ8GB2Fib3ZlLTSGAaYGBnN0cm9uZwRudWxsKAABnQYHYmxvY2tJZAF3CGItMDAwMDQzhwGdBgMJcGFyYWdyYXBoBwABqQYGBAABqgYFTGVhZCCGAa8GBnN0cm9uZw57Im1hcmtlciI6IioifYQBsAYaYmVmb3JlLTQgYmVmb3JlLTQgYmVmb3JlLTSGAcoGBnN0cm9uZwRudWxshAHLBgEghwGqBgMLbWF0aF9pbmxpbmUHAAHNBgYEAAHOBh1cbGVmdChccnVsZXsxcHR9ezMwZW19XHJpZ2h0KYcBzQYGBAAB7AYBIIYB7QYGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAHuBgdhZnRlci00hgH1BgZzdHJvbmcEbnVsbIQB9gYGIHRhaWwuKAABqQYHYmxvY2tJZAF3CGItMDAwMDQ0hwGpBgMJcGFyYWdyYXBoBwAB/gYGBgAB/wYGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAGABwliZXR3ZWVuLTSGAYkHBnN0cm9uZwRudWxsKAAB/gYHYmxvY2tJZAF3CGItMDAwMDQ1hwH+BgMKbWF0aF9ibG9jawcAAYwHBgQAAY0HHVxsZWZ0KFxydWxlezFwdH17MzBlbX1ccmlnaHQpKAABjAcHYmxvY2tJZAF3CGItMDAwMDQ2hwGMBwMJcGFyYWdyYXBoBwABrAcGBgABrQcGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAGuBwdiZWxvdy00hgG1BwZzdHJvbmcEbnVsbCgAAawHB2Jsb2NrSWQBdwhiLTAwMDA0N4cBrAcDCXBhcmFncmFwaAcAAbgHBgYAAbkHBnN0cm9uZw57Im1hcmtlciI6IioifYQBugcHYWJvdmUtNYYBwQcGc3Ryb25nBG51bGwoAAG4BwdibG9ja0lkAXcIYi0wMDAwNDiHAbgHAwlwYXJhZ3JhcGgHAAHEBwYEAAHFBwVMZWFkIIYBygcGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAHLBxpiZWZvcmUtNSBiZWZvcmUtNSBiZWZvcmUtNYYB5QcGc3Ryb25nBG51bGyEAeYHASCHAcUHAwttYXRoX2lubGluZQcAAegHBgQAAekHE1xydWxlezUwMGVtfXs1MDBlbX2HAegHBgQAAf0HASCGAf4HBnN0cm9uZw57Im1hcmtlciI6IioifYQB/wcHYWZ0ZXItNYYBhggGc3Ryb25nBG51bGyEAYcIBiB0YWlsLigAAcQHB2Jsb2NrSWQBdwhiLTAwMDA0OYcBxAcDCXBhcmFncmFwaAcAAY8IBgYAAZAIBnN0cm9uZw57Im1hcmtlciI6IioifYQBkQgJYmV0d2Vlbi01hgGaCAZzdHJvbmcEbnVsbCgAAY8IB2Jsb2NrSWQBdwhiLTAwMDA1MIcBjwgDCm1hdGhfYmxvY2sHAAGdCAYEAAGeCBNccnVsZXs1MDBlbX17NTAwZW19KAABnQgHYmxvY2tJZAF3CGItMDAwMDUxhwGdCAMJcGFyYWdyYXBoBwABswgGBgABtAgGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAG1CAdiZWxvdy01hgG8CAZzdHJvbmcEbnVsbCgAAbMIB2Jsb2NrSWQBdwhiLTAwMDA1MocBswgDCXBhcmFncmFwaAcAAb8IBgYAAcAIBnN0cm9uZw57Im1hcmtlciI6IioifYQBwQgHYWJvdmUtNoYByAgGc3Ryb25nBG51bGwoAAG/CAdibG9ja0lkAXcIYi0wMDAwNTOHAb8IAwlwYXJhZ3JhcGgHAAHLCAYEAAHMCAVMZWFkIIYB0QgGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAHSCBpiZWZvcmUtNiBiZWZvcmUtNiBiZWZvcmUtNoYB7AgGc3Ryb25nBG51bGyEAe0IASCHAcwIAwttYXRoX2lubGluZQcAAe8IBgQAAfAIF1xrZXJuey0yMGVtfVx0ZXh0e0ZBS0V9hwHvCAYEAAGICQEghgGJCQZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAYoJB2FmdGVyLTaGAZEJBnN0cm9uZwRudWxshAGSCQYgdGFpbC4oAAHLCAdibG9ja0lkAXcIYi0wMDAwNTSHAcsIAwlwYXJhZ3JhcGgHAAGaCQYGAAGbCQZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAZwJCWJldHdlZW4tNoYBpQkGc3Ryb25nBG51bGwoAAGaCQdibG9ja0lkAXcIYi0wMDAwNTWHAZoJAwptYXRoX2Jsb2NrBwABqAkGBAABqQkXXGtlcm57LTIwZW19XHRleHR7RkFLRX0oAAGoCQdibG9ja0lkAXcIYi0wMDAwNTaHAagJAwlwYXJhZ3JhcGgHAAHCCQYGAAHDCQZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAcQJB2JlbG93LTaGAcsJBnN0cm9uZwRudWxsKAABwgkHYmxvY2tJZAF3CGItMDAwMDU3hwHCCQMJcGFyYWdyYXBoBwABzgkGBgABzwkGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAHQCQdhYm92ZS03hgHXCQZzdHJvbmcEbnVsbCgAAc4JB2Jsb2NrSWQBdwhiLTAwMDA1OIcBzgkDCXBhcmFncmFwaAcAAdoJBgQAAdsJBUxlYWQghgHgCQZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAeEJGmJlZm9yZS03IGJlZm9yZS03IGJlZm9yZS03hgH7CQZzdHJvbmcEbnVsbIQB/AkBIIcB2wkDC21hdGhfaW5saW5lBwAB/gkGBAAB/wkLXGxsYXB7RkFLRX2HAf4JBgQAAYsKASCGAYwKBnN0cm9uZw57Im1hcmtlciI6IioifYQBjQoHYWZ0ZXItN4YBlAoGc3Ryb25nBG51bGyEAZUKBiB0YWlsLigAAdoJB2Jsb2NrSWQBdwhiLTAwMDA1OYcB2gkDCXBhcmFncmFwaAcAAZ0KBgYAAZ4KBnN0cm9uZw57Im1hcmtlciI6IioifYQBnwoJYmV0d2Vlbi03hgGoCgZzdHJvbmcEbnVsbCgAAZ0KB2Jsb2NrSWQBdwhiLTAwMDA2MIcBnQoDCm1hdGhfYmxvY2sHAAGrCgYEAAGsCgtcbGxhcHtGQUtFfSgAAasKB2Jsb2NrSWQBdwhiLTAwMDA2MYcBqwoDCXBhcmFncmFwaAcAAbkKBgYAAboKBnN0cm9uZw57Im1hcmtlciI6IioifYQBuwoHYmVsb3ctN4YBwgoGc3Ryb25nBG51bGwoAAG5CgdibG9ja0lkAXcIYi0wMDAwNjKHAbkKAwlwYXJhZ3JhcGgHAAHFCgYGAAHGCgZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAccKB2Fib3ZlLTiGAc4KBnN0cm9uZwRudWxsKAABxQoHYmxvY2tJZAF3CGItMDAwMDYzhwHFCgMJcGFyYWdyYXBoBwAB0QoGBAAB0goFTGVhZCCGAdcKBnN0cm9uZw57Im1hcmtlciI6IioifYQB2AoaYmVmb3JlLTggYmVmb3JlLTggYmVmb3JlLTiGAfIKBnN0cm9uZwRudWxshAHzCgEghwHSCgMLbWF0aF9pbmxpbmUHAAH1CgYEAAH2ChNccmFpc2Vib3h7LTEwZW19e1h9hwH1CgYEAAGKCwEghgGLCwZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAYwLB2FmdGVyLTiGAZMLBnN0cm9uZwRudWxshAGUCwYgdGFpbC4oAAHRCgdibG9ja0lkAXcIYi0wMDAwNjSHAdEKAwlwYXJhZ3JhcGgHAAGcCwYGAAGdCwZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAZ4LCWJldHdlZW4tOIYBpwsGc3Ryb25nBG51bGwoAAGcCwdibG9ja0lkAXcIYi0wMDAwNjWHAZwLAwptYXRoX2Jsb2NrBwABqgsGBAABqwsTXHJhaXNlYm94ey0xMGVtfXtYfSgAAaoLB2Jsb2NrSWQBdwhiLTAwMDA2NocBqgsDCXBhcmFncmFwaAcAAcALBgYAAcELBnN0cm9uZw57Im1hcmtlciI6IioifYQBwgsHYmVsb3ctOIYByQsGc3Ryb25nBG51bGwoAAHACwdibG9ja0lkAXcIYi0wMDAwNjeHAcALAwlwYXJhZ3JhcGgHAAHMCwYGAAHNCwZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAc4LB2Fib3ZlLTmGAdULBnN0cm9uZwRudWxsKAABzAsHYmxvY2tJZAF3CGItMDAwMDY4hwHMCwMJcGFyYWdyYXBoBwAB2AsGBAAB2QsFTGVhZCCGAd4LBnN0cm9uZw57Im1hcmtlciI6IioifYQB3wsaYmVmb3JlLTkgYmVmb3JlLTkgYmVmb3JlLTmGAfkLBnN0cm9uZwRudWxshAH6CwEghwHZCwMLbWF0aF9pbmxpbmUHAAH8CwYEAAH9Cxtcc21hc2h7XHJhaXNlYm94ey0xMGVtfXtYfX2HAfwLBgQAAZkMASCGAZoMBnN0cm9uZw57Im1hcmtlciI6IioifYQBmwwHYWZ0ZXItOYYBogwGc3Ryb25nBG51bGyEAaMMBiB0YWlsLigAAdgLB2Jsb2NrSWQBdwhiLTAwMDA2OYcB2AsDCXBhcmFncmFwaAcAAasMBgYAAawMBnN0cm9uZw57Im1hcmtlciI6IioifYQBrQwJYmV0d2Vlbi05hgG2DAZzdHJvbmcEbnVsbCgAAasMB2Jsb2NrSWQBdwhiLTAwMDA3MIcBqwwDCm1hdGhfYmxvY2sHAAG5DAYEAAG6DBtcc21hc2h7XHJhaXNlYm94ey0xMGVtfXtYfX0oAAG5DAdibG9ja0lkAXcIYi0wMDAwNzGHAbkMAwlwYXJhZ3JhcGgHAAHXDAYGAAHYDAZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAdkMB2JlbG93LTmGAeAMBnN0cm9uZwRudWxsKAAB1wwHYmxvY2tJZAF3CGItMDAwMDcyhwHXDAMJcGFyYWdyYXBoBwAB4wwGBgAB5AwGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAHlDAhhYm92ZS0xMIYB7QwGc3Ryb25nBG51bGwoAAHjDAdibG9ja0lkAXcIYi0wMDAwNzOHAeMMAwlwYXJhZ3JhcGgHAAHwDAYEAAHxDAVMZWFkIIYB9gwGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAH3DB1iZWZvcmUtMTAgYmVmb3JlLTEwIGJlZm9yZS0xMIYBlA0Gc3Ryb25nBG51bGyEAZUNASCHAfEMAwttYXRoX2lubGluZQcAAZcNBgQAAZgNF1xrZXJuey0zMGVtfVx0ZXh0e0ZBS0V9hwGXDQYEAAGwDQEghgGxDQZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAbINCGFmdGVyLTEwhgG6DQZzdHJvbmcEbnVsbIQBuw0GIHRhaWwuKAAB8AwHYmxvY2tJZAF3CGItMDAwMDc0hwHwDAMJcGFyYWdyYXBoBwABww0GBgABxA0Gc3Ryb25nDnsibWFya2VyIjoiKiJ9hAHFDQpiZXR3ZWVuLTEwhgHPDQZzdHJvbmcEbnVsbCgAAcMNB2Jsb2NrSWQBdwhiLTAwMDA3NYcBww0DCm1hdGhfYmxvY2sHAAHSDQYEAAHTDRdca2VybnstMzBlbX1cdGV4dHtGQUtFfSgAAdINB2Jsb2NrSWQBdwhiLTAwMDA3NocB0g0DCXBhcmFncmFwaAcAAewNBgYAAe0NBnN0cm9uZw57Im1hcmtlciI6IioifYQB7g0IYmVsb3ctMTCGAfYNBnN0cm9uZwRudWxsKAAB7A0HYmxvY2tJZAF3CGItMDAwMDc3hwHsDQMHaGVhZGluZwcAAfkNBgQAAfoND0FzayBmb3JtdWxhIGJveCgAAfkNAmlkAXcAKAAB+Q0FbGV2ZWwBfQIoAAH5DQdibG9ja0lkAXcIYi0wMDAwNziHAfkNAwlwYXJhZ3JhcGgHAAGNDgYGAAGODgZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAY8OB2Fib3ZlLTaGAZYOBnN0cm9uZwRudWxsKAABjQ4HYmxvY2tJZAF3CGItMDAwMDc5hwGNDgMJcGFyYWdyYXBoBwABmQ4GBAABmg4FTGVhZCCGAZ8OBnN0cm9uZw57Im1hcmtlciI6IioifYQBoA4aYmVmb3JlLTYgYmVmb3JlLTYgYmVmb3JlLTaGAboOBnN0cm9uZwRudWxshAG7DgEghwGaDgMLbWF0aF9pbmxpbmUHAAG9DgYEAAG+Dhdca2VybnstMTBlbX1cdGV4dHtGQUtFfYcBvQ4GBAAB1g4BIIYB1w4Gc3Ryb25nDnsibWFya2VyIjoiKiJ9hAHYDgdhZnRlci02hgHfDgZzdHJvbmcEbnVsbIQB4A4GIHRhaWwuKAABmQ4HYmxvY2tJZAF3CGItMDAwMDgwhwGZDgMJcGFyYWdyYXBoBwAB6A4GBgAB6Q4Gc3Ryb25nDnsibWFya2VyIjoiKiJ9hAHqDgliZXR3ZWVuLTaGAfMOBnN0cm9uZwRudWxsKAAB6A4HYmxvY2tJZAF3CGItMDAwMDgxAA=="
   },
   {
     "name": "math-display-environment",

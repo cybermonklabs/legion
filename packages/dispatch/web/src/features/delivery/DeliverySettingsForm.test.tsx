@@ -87,20 +87,29 @@ async function replace(user: UserEvent, label: string, value: string): Promise<v
   await user.paste(value);
 }
 
-test("the form starts from the stored record, one list entry per line", async () => {
-  const getDeliverySettings = spyOn(api, "getDeliverySettings").mockResolvedValue(record);
+test("the form starts from the stored record, one list entry per line, keeping math as characters", async () => {
+  const productionJobs = READING_MATH_TEXT.split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const authorsAndRepositories = READING_MATH_TEXT.split(/[\s,]+/u).filter(Boolean);
+  const stored: DeliverySettings = {
+    ...record,
+    excluded_repos: authorsAndRepositories,
+    population_authors: authorsAndRepositories,
+    production_job_names: productionJobs,
+  };
+  const getDeliverySettings = spyOn(api, "getDeliverySettings").mockResolvedValue(stored);
 
   try {
     renderForm();
 
     expect(await screen.findByDisplayValue("acme/widgets")).toBeDefined();
     expect(field("Deploy workflow").value).toBe(".github/workflows/deploy.yml");
-    expect(field("Production jobs").value).toBe(
-      "widgets-release / widgets-release\nrelease / release"
-    );
+    expect(field("Production jobs").value).toBe(productionJobs.join("\n"));
     expect(field("PR checks workflow").value).toBe(".github/workflows/pr-checks.yml");
-    expect(field("Population authors").value).toBe("octocat\noctocat-agent[bot]");
-    expect(field("Excluded repositories").value).toBe("acme/dojo\nacme/widgets-smoke");
+    expect(field("Population authors").value).toBe(authorsAndRepositories.join("\n"));
+    expect(field("Excluded repositories").value).toBe(authorsAndRepositories.join("\n"));
+    expect(field("Production jobs").closest("form")?.querySelector("[data-math]")).toBeNull();
   } finally {
     cleanup();
     getDeliverySettings.mockRestore();

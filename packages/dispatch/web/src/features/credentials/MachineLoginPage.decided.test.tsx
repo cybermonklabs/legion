@@ -4,7 +4,7 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
-import { READING_MATH_LINE } from "../../__tests__/reading-math";
+import { READING_MATH_TEXT } from "../../__tests__/reading-math";
 import { api } from "../../api/client";
 import type { RecordResponse } from "../../api/types";
 import { MachineLoginPage } from "./MachineLoginPage";
@@ -212,7 +212,7 @@ for (const [state, message] of [
 }
 
 for (const alreadyApproved of [true, false]) {
-  test(`credential-request-reason: the ${alreadyApproved ? "looked-up" : "new"} sign-in decision keeps inline math as characters`, async () => {
+  test(`credential-request-reason: the ${alreadyApproved ? "looked-up" : "new"} sign-in decision keeps multiline math as characters`, async () => {
     const lookup = spyOn(api, "lookupMachineCredential").mockResolvedValue({
       ...machineRecord(
         alreadyApproved
@@ -220,7 +220,7 @@ for (const alreadyApproved of [true, false]) {
           : null
       ),
       dispatch_scopes: ["person"],
-      reason: READING_MATH_LINE,
+      reason: READING_MATH_TEXT,
     });
     const logins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
     const approve = spyOn(api, "approveCredentialRecord").mockResolvedValue({
@@ -233,7 +233,11 @@ for (const alreadyApproved of [true, false]) {
         await userEvent.setup().click(screen.getByRole("button", { name: "Approve" }));
       }
       const line = await screen.findByText(/^Approved\./);
-      expect(line.textContent?.match(/\((.*)\)/)?.[1]).toBe(READING_MATH_LINE);
+      expect(line.textContent).toBe(
+        alreadyApproved
+          ? `Approved. worker-7.example.com (${READING_MATH_TEXT}) is signed in to Dispatch. It asked for Act as you; Machine logins below names the scopes approved.`
+          : `Approved. worker-7.example.com (${READING_MATH_TEXT}) is signed in to Dispatch with Act as you.`
+      );
       expect(line.querySelector("[data-math]")).toBeNull();
     } finally {
       cleanup();

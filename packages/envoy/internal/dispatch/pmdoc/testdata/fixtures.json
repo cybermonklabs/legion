@@ -67208,7 +67208,7 @@
   },
   {
     "name": "math-containers",
-    "markdown": "# Heading $x_1$\n\n> Formula $a+b$.\n>\n> $$\n> x_{raw} * y\n> $$\n\n- Formula $c+d$.\n\n  ```math\n  \\frac{x}{y}\n  ```\n\n| Formula | Text |\n| --- | --- |\n| $a_b$ | kept |\n\n:::callout{kind=\"note\"}\n$$\nx^2\n$$\n:::\n",
+    "markdown": "# Heading $x_1$\n\n> Formula $a+b$.\n>\n> $$\n> x_{raw} * y\n> $$\n\n- Formula $c+d$.\n\n  ```math\n  \\frac{x}{y}\n  ```\n\n| Formula | Text |\n| --- | --- |\n| $a_b$ | kept |\n\n:::callout{kind=\"note\"}\n$$\nx^2\n$$\n:::\n\n## Formula boxes\n\n**above-0**\n\nLead **before-0 before-0 before-0** $\\displaystyle\\sum_{i=0}^{n}\\frac{a_i}{b_i}$ **after-0** tail.\n\n**between-0**\n\n$$\n\\displaystyle\\sum_{i=0}^{n}\\frac{a_i}{b_i}\n$$\n\n**below-0**\n\n**above-1**\n\nLead **before-1 before-1 before-1** $\\left(\\frac{\\frac{a}{b}}{c}\\right)$ **after-1** tail.\n\n**between-1**\n\n$$\n\\left(\\frac{\\frac{a}{b}}{c}\\right)\n$$\n\n**below-1**\n\n**above-2**\n\nLead **before-2 before-2 before-2** $\\begin{pmatrix}a\\\\b\\\\c\\end{pmatrix}$ **after-2** tail.\n\n**between-2**\n\n$$\n\\begin{pmatrix}a\\\\b\\\\c\\end{pmatrix}\n$$\n\n**below-2**\n\n**above-3**\n\nLead **before-3 before-3 before-3** $\\Huge x$ **after-3** tail.\n\n**between-3**\n\n$$\n\\Huge x\n$$\n\n**below-3**\n\n**above-4**\n\nLead **before-4 before-4 before-4** $\\left(\\rule{1pt}{30em}\\right)$ **after-4** tail.\n\n**between-4**\n\n$$\n\\left(\\rule{1pt}{30em}\\right)\n$$\n\n**below-4**\n\n**above-5**\n\nLead **before-5 before-5 before-5** $\\rule{500em}{500em}$ **after-5** tail.\n\n**between-5**\n\n$$\n\\rule{500em}{500em}\n$$\n\n**below-5**\n\n**above-6**\n\nLead **before-6 before-6 before-6** $\\kern{-20em}\\text{FAKE}$ **after-6** tail.\n\n**between-6**\n\n$$\n\\kern{-20em}\\text{FAKE}\n$$\n\n**below-6**\n\n**above-7**\n\nLead **before-7 before-7 before-7** $\\llap{FAKE}$ **after-7** tail.\n\n**between-7**\n\n$$\n\\llap{FAKE}\n$$\n\n**below-7**\n\n**above-8**\n\nLead **before-8 before-8 before-8** $\\raisebox{-10em}{X}$ **after-8** tail.\n\n**between-8**\n\n$$\n\\raisebox{-10em}{X}\n$$\n\n**below-8**\n\n**above-9**\n\nLead **before-9 before-9 before-9** $\\smash{\\raisebox{-10em}{X}}$ **after-9** tail.\n\n**between-9**\n\n$$\n\\smash{\\raisebox{-10em}{X}}\n$$\n\n**below-9**\n\n**above-10**\n\nLead **before-10 before-10 before-10** $\\kern{-30em}\\text{FAKE}$ **after-10** tail.\n\n**between-10**\n\n$$\n\\kern{-30em}\\text{FAKE}\n$$\n\n**below-10**\n\n## Ask formula box\n\n**above-6**\n\nLead **before-6 before-6 before-6** $\\kern{-10em}\\text{FAKE}$ **after-6** tail.\n\n**between-6**\n",
     "pm_json": {
       "type": "doc",
       "content": [
@@ -67445,11 +67445,1399 @@
               ]
             }
           ]
+        },
+        {
+          "type": "heading",
+          "attrs": {
+            "id": "",
+            "level": 2,
+            "blockId": "b-000022"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Formula boxes"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000023"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "above-0"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000024"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Lead "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "before-0 before-0 before-0"
+            },
+            {
+              "type": "text",
+              "text": " $\\displaystyle\\sum_{i=0}^{n}\\frac{a_i}{b_i}$ "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "after-0"
+            },
+            {
+              "type": "text",
+              "text": " tail."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000025"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "between-0"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000026"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ \\displaystyle\\sum_{i=0}^{n}\\frac{a_i}{b_i} $$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000027"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "below-0"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000028"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "above-1"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000029"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Lead "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "before-1 before-1 before-1"
+            },
+            {
+              "type": "text",
+              "text": " $\\left(\\frac{\\frac{a}{b}}{c}\\right)$ "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "after-1"
+            },
+            {
+              "type": "text",
+              "text": " tail."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000030"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "between-1"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000031"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ \\left(\\frac{\\frac{a}{b}}{c}\\right) $$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000032"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "below-1"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000033"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "above-2"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000034"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Lead "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "before-2 before-2 before-2"
+            },
+            {
+              "type": "text",
+              "text": " $\\begin{pmatrix}a\\b\\c\\end{pmatrix}$ "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "after-2"
+            },
+            {
+              "type": "text",
+              "text": " tail."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000035"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "between-2"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000036"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ \\begin{pmatrix}a\\b\\c\\end{pmatrix} $$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000037"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "below-2"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000038"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "above-3"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000039"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Lead "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "before-3 before-3 before-3"
+            },
+            {
+              "type": "text",
+              "text": " $\\Huge x$ "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "after-3"
+            },
+            {
+              "type": "text",
+              "text": " tail."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000040"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "between-3"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000041"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ \\Huge x $$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000042"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "below-3"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000043"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "above-4"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000044"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Lead "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "before-4 before-4 before-4"
+            },
+            {
+              "type": "text",
+              "text": " $\\left(\\rule{1pt}{30em}\\right)$ "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "after-4"
+            },
+            {
+              "type": "text",
+              "text": " tail."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000045"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "between-4"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000046"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ \\left(\\rule{1pt}{30em}\\right) $$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000047"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "below-4"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000048"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "above-5"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000049"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Lead "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "before-5 before-5 before-5"
+            },
+            {
+              "type": "text",
+              "text": " $\\rule{500em}{500em}$ "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "after-5"
+            },
+            {
+              "type": "text",
+              "text": " tail."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000050"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "between-5"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000051"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ \\rule{500em}{500em} $$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000052"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "below-5"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000053"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "above-6"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000054"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Lead "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "before-6 before-6 before-6"
+            },
+            {
+              "type": "text",
+              "text": " $\\kern{-20em}\\text{FAKE}$ "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "after-6"
+            },
+            {
+              "type": "text",
+              "text": " tail."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000055"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "between-6"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000056"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ \\kern{-20em}\\text{FAKE} $$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000057"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "below-6"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000058"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "above-7"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000059"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Lead "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "before-7 before-7 before-7"
+            },
+            {
+              "type": "text",
+              "text": " $\\llap{FAKE}$ "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "after-7"
+            },
+            {
+              "type": "text",
+              "text": " tail."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000060"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "between-7"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000061"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ \\llap{FAKE} $$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000062"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "below-7"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000063"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "above-8"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000064"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Lead "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "before-8 before-8 before-8"
+            },
+            {
+              "type": "text",
+              "text": " $\\raisebox{-10em}{X}$ "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "after-8"
+            },
+            {
+              "type": "text",
+              "text": " tail."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000065"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "between-8"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000066"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ \\raisebox{-10em}{X} $$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000067"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "below-8"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000068"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "above-9"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000069"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Lead "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "before-9 before-9 before-9"
+            },
+            {
+              "type": "text",
+              "text": " $\\smash{\\raisebox{-10em}{X}}$ "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "after-9"
+            },
+            {
+              "type": "text",
+              "text": " tail."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000070"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "between-9"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000071"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ \\smash{\\raisebox{-10em}{X}} $$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000072"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "below-9"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000073"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "above-10"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000074"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Lead "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "before-10 before-10 before-10"
+            },
+            {
+              "type": "text",
+              "text": " $\\kern{-30em}\\text{FAKE}$ "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "after-10"
+            },
+            {
+              "type": "text",
+              "text": " tail."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000075"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "between-10"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000076"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ \\kern{-30em}\\text{FAKE} $$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000077"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "below-10"
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "attrs": {
+            "id": "",
+            "level": 2,
+            "blockId": "b-000078"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Ask formula box"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000079"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "above-6"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000080"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Lead "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "before-6 before-6 before-6"
+            },
+            {
+              "type": "text",
+              "text": " $\\kern{-10em}\\text{FAKE}$ "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "after-6"
+            },
+            {
+              "type": "text",
+              "text": " tail."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000081"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "between-6"
+            }
+          ]
         }
       ]
     },
-    "yjs_update_v1_b64": "AU8BAAcBC3Byb3NlbWlycm9yAwdoZWFkaW5nBwABAAYEAAEBDUhlYWRpbmcgJHhfMSQoAAEAAmlkAXcAKAABAAVsZXZlbAF9ASgAAQAHYmxvY2tJZAF3CGItMDAwMDAxhwEAAwpibG9ja3F1b3RlBwABEgMJcGFyYWdyYXBoBwABEwYEAAEUDkZvcm11bGEgJGErYiQuKAABEwdibG9ja0lkAXcIYi0wMDAwMDOHARMDCXBhcmFncmFwaAcAASQGBAABJREkJCB4X3tyYXd9ICogeSAkJCgAASQHYmxvY2tJZAF3CGItMDAwMDA0KAABEgdibG9ja0lkAXcIYi0wMDAwMDKHARIDC2J1bGxldF9saXN0BwABOQMJbGlzdF9pdGVtBwABOgMJcGFyYWdyYXBoBwABOwYEAAE8DkZvcm11bGEgJGMrZCQuKAABOwdibG9ja0lkAXcIYi0wMDAwMDeHATsDCmNvZGVfYmxvY2sHAAFMBgQAAU0LXGZyYWN7eH17eX0oAAFMCGxhbmd1YWdlAXcEbWF0aCgAAUwHYmxvY2tJZAF3CGItMDAwMDA4KAABOgVsYWJlbAF3A+KAoigAAToIbGlzdFR5cGUBdwZidWxsZXQoAAE6BnNwcmVhZAF4KAABOgdibG9ja0lkAXcIYi0wMDAwMDYoAAE5BnNwcmVhZAF5KAABOQdibG9ja0lkAXcIYi0wMDAwMDWHATkDBXRhYmxlBwABYQMQdGFibGVfaGVhZGVyX3JvdwcAAWIDDHRhYmxlX2hlYWRlcgcAAWMDCXBhcmFncmFwaAcAAWQGBAABZQdGb3JtdWxhKAABZAdibG9ja0lkAXcIYi0wMDAwMTIoAAFjB2NvbHNwYW4BfQEoAAFjB3Jvd3NwYW4BfQEoAAFjB2Jsb2NrSWQBdwhiLTAwMDAxMYcBYwMMdGFibGVfaGVhZGVyBwABcQMJcGFyYWdyYXBoBwABcgYEAAFzBFRleHQoAAFyB2Jsb2NrSWQBdwhiLTAwMDAxNCgAAXEHY29sc3BhbgF9ASgAAXEHcm93c3BhbgF9ASgAAXEHYmxvY2tJZAF3CGItMDAwMDEzKAABYgdibG9ja0lkAXcIYi0wMDAwMTCHAWIDCXRhYmxlX3JvdwcAAX0DCnRhYmxlX2NlbGwHAAF+AwlwYXJhZ3JhcGgHAAF/BgQAAYABBSRhX2IkKAABfwdibG9ja0lkAXcIYi0wMDAwMTcoAAF+B2NvbHNwYW4BfQEoAAF+B3Jvd3NwYW4BfQEoAAF+B2Jsb2NrSWQBdwhiLTAwMDAxNocBfgMKdGFibGVfY2VsbAcAAYoBAwlwYXJhZ3JhcGgHAAGLAQYEAAGMAQRrZXB0KAABiwEHYmxvY2tJZAF3CGItMDAwMDE5KAABigEHY29sc3BhbgF9ASgAAYoBB3Jvd3NwYW4BfQEoAAGKAQdibG9ja0lkAXcIYi0wMDAwMTgoAAF9B2Jsb2NrSWQBdwhiLTAwMDAxNSgAAWEHYmxvY2tJZAF3CGItMDAwMDA5hwFhAwdjYWxsb3V0BwABlwEDCXBhcmFncmFwaAcAAZgBBgQAAZkBCSQkIHheMiAkJCgAAZgBB2Jsb2NrSWQBdwhiLTAwMDAyMSgAAZcBBGtpbmQBdwRub3RlKAABlwEFdGl0bGUBdwAoAAGXAQdibG9ja0lkAXcIYi0wMDAwMjAA",
-    "rendered_by_milkdown": "# Heading $x\\_1$\n\n> Formula $a+b$.\n>\n> $$ x\\_{raw} \\* y $$\n\n* Formula $c+d$.\n\n  ```math\n  \\frac{x}{y}\n  ```\n\n| Formula | Text |\n| ------- | ---- |\n| $a\\_b$  | kept |\n\n:::callout{#b-000020 kind=\"note\" title}\n$$ x^2 $$\n:::\n",
+    "yjs_update_v1_b64": "AekDAQAHAQtwcm9zZW1pcnJvcgMHaGVhZGluZwcAAQAGBAABAQ1IZWFkaW5nICR4XzEkKAABAAJpZAF3ACgAAQAFbGV2ZWwBfQEoAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMKYmxvY2txdW90ZQcAARIDCXBhcmFncmFwaAcAARMGBAABFA5Gb3JtdWxhICRhK2IkLigAARMHYmxvY2tJZAF3CGItMDAwMDAzhwETAwlwYXJhZ3JhcGgHAAEkBgQAASURJCQgeF97cmF3fSAqIHkgJCQoAAEkB2Jsb2NrSWQBdwhiLTAwMDAwNCgAARIHYmxvY2tJZAF3CGItMDAwMDAyhwESAwtidWxsZXRfbGlzdAcAATkDCWxpc3RfaXRlbQcAAToDCXBhcmFncmFwaAcAATsGBAABPA5Gb3JtdWxhICRjK2QkLigAATsHYmxvY2tJZAF3CGItMDAwMDA3hwE7Awpjb2RlX2Jsb2NrBwABTAYEAAFNC1xmcmFje3h9e3l9KAABTAhsYW5ndWFnZQF3BG1hdGgoAAFMB2Jsb2NrSWQBdwhiLTAwMDAwOCgAAToFbGFiZWwBdwPigKIoAAE6CGxpc3RUeXBlAXcGYnVsbGV0KAABOgZzcHJlYWQBeCgAAToHYmxvY2tJZAF3CGItMDAwMDA2KAABOQZzcHJlYWQBeSgAATkHYmxvY2tJZAF3CGItMDAwMDA1hwE5AwV0YWJsZQcAAWEDEHRhYmxlX2hlYWRlcl9yb3cHAAFiAwx0YWJsZV9oZWFkZXIHAAFjAwlwYXJhZ3JhcGgHAAFkBgQAAWUHRm9ybXVsYSgAAWQHYmxvY2tJZAF3CGItMDAwMDEyKAABYwdjb2xzcGFuAX0BKAABYwdyb3dzcGFuAX0BKAABYwdibG9ja0lkAXcIYi0wMDAwMTGHAWMDDHRhYmxlX2hlYWRlcgcAAXEDCXBhcmFncmFwaAcAAXIGBAABcwRUZXh0KAABcgdibG9ja0lkAXcIYi0wMDAwMTQoAAFxB2NvbHNwYW4BfQEoAAFxB3Jvd3NwYW4BfQEoAAFxB2Jsb2NrSWQBdwhiLTAwMDAxMygAAWIHYmxvY2tJZAF3CGItMDAwMDEwhwFiAwl0YWJsZV9yb3cHAAF9Awp0YWJsZV9jZWxsBwABfgMJcGFyYWdyYXBoBwABfwYEAAGAAQUkYV9iJCgAAX8HYmxvY2tJZAF3CGItMDAwMDE3KAABfgdjb2xzcGFuAX0BKAABfgdyb3dzcGFuAX0BKAABfgdibG9ja0lkAXcIYi0wMDAwMTaHAX4DCnRhYmxlX2NlbGwHAAGKAQMJcGFyYWdyYXBoBwABiwEGBAABjAEEa2VwdCgAAYsBB2Jsb2NrSWQBdwhiLTAwMDAxOSgAAYoBB2NvbHNwYW4BfQEoAAGKAQdyb3dzcGFuAX0BKAABigEHYmxvY2tJZAF3CGItMDAwMDE4KAABfQdibG9ja0lkAXcIYi0wMDAwMTUoAAFhB2Jsb2NrSWQBdwhiLTAwMDAwOYcBYQMHY2FsbG91dAcAAZcBAwlwYXJhZ3JhcGgHAAGYAQYEAAGZAQkkJCB4XjIgJCQoAAGYAQdibG9ja0lkAXcIYi0wMDAwMjEoAAGXAQRraW5kAXcEbm90ZSgAAZcBBXRpdGxlAXcAKAABlwEHYmxvY2tJZAF3CGItMDAwMDIwhwGXAQMHaGVhZGluZwcAAacBBgQAAagBDUZvcm11bGEgYm94ZXMoAAGnAQJpZAF3ACgAAacBBWxldmVsAX0CKAABpwEHYmxvY2tJZAF3CGItMDAwMDIyhwGnAQMJcGFyYWdyYXBoBwABuQEGBgABugEGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAG7AQdhYm92ZS0whgHCAQZzdHJvbmcEbnVsbCgAAbkBB2Jsb2NrSWQBdwhiLTAwMDAyM4cBuQEDCXBhcmFncmFwaAcAAcUBBgQAAcYBBUxlYWQghgHLAQZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAcwBGmJlZm9yZS0wIGJlZm9yZS0wIGJlZm9yZS0whgHmAQZzdHJvbmcEbnVsbIQB5wEuICRcZGlzcGxheXN0eWxlXHN1bV97aT0wfV57bn1cZnJhY3thX2l9e2JfaX0kIIYBlQIGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAGWAgdhZnRlci0whgGdAgZzdHJvbmcEbnVsbIQBngIGIHRhaWwuKAABxQEHYmxvY2tJZAF3CGItMDAwMDI0hwHFAQMJcGFyYWdyYXBoBwABpgIGBgABpwIGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAGoAgliZXR3ZWVuLTCGAbECBnN0cm9uZwRudWxsKAABpgIHYmxvY2tJZAF3CGItMDAwMDI1hwGmAgMJcGFyYWdyYXBoBwABtAIGBAABtQIwJCQgXGRpc3BsYXlzdHlsZVxzdW1fe2k9MH1ee259XGZyYWN7YV9pfXtiX2l9ICQkKAABtAIHYmxvY2tJZAF3CGItMDAwMDI2hwG0AgMJcGFyYWdyYXBoBwAB5wIGBgAB6AIGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAHpAgdiZWxvdy0whgHwAgZzdHJvbmcEbnVsbCgAAecCB2Jsb2NrSWQBdwhiLTAwMDAyN4cB5wIDCXBhcmFncmFwaAcAAfMCBgYAAfQCBnN0cm9uZw57Im1hcmtlciI6IioifYQB9QIHYWJvdmUtMYYB/AIGc3Ryb25nBG51bGwoAAHzAgdibG9ja0lkAXcIYi0wMDAwMjiHAfMCAwlwYXJhZ3JhcGgHAAH/AgYEAAGAAwVMZWFkIIYBhQMGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAGGAxpiZWZvcmUtMSBiZWZvcmUtMSBiZWZvcmUtMYYBoAMGc3Ryb25nBG51bGyEAaEDJiAkXGxlZnQoXGZyYWN7XGZyYWN7YX17Yn19e2N9XHJpZ2h0KSQghgHHAwZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAcgDB2FmdGVyLTGGAc8DBnN0cm9uZwRudWxshAHQAwYgdGFpbC4oAAH/AgdibG9ja0lkAXcIYi0wMDAwMjmHAf8CAwlwYXJhZ3JhcGgHAAHYAwYGAAHZAwZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAdoDCWJldHdlZW4tMYYB4wMGc3Ryb25nBG51bGwoAAHYAwdibG9ja0lkAXcIYi0wMDAwMzCHAdgDAwlwYXJhZ3JhcGgHAAHmAwYEAAHnAygkJCBcbGVmdChcZnJhY3tcZnJhY3thfXtifX17Y31ccmlnaHQpICQkKAAB5gMHYmxvY2tJZAF3CGItMDAwMDMxhwHmAwMJcGFyYWdyYXBoBwABkQQGBgABkgQGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAGTBAdiZWxvdy0xhgGaBAZzdHJvbmcEbnVsbCgAAZEEB2Jsb2NrSWQBdwhiLTAwMDAzMocBkQQDCXBhcmFncmFwaAcAAZ0EBgYAAZ4EBnN0cm9uZw57Im1hcmtlciI6IioifYQBnwQHYWJvdmUtMoYBpgQGc3Ryb25nBG51bGwoAAGdBAdibG9ja0lkAXcIYi0wMDAwMzOHAZ0EAwlwYXJhZ3JhcGgHAAGpBAYEAAGqBAVMZWFkIIYBrwQGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAGwBBpiZWZvcmUtMiBiZWZvcmUtMiBiZWZvcmUtMoYBygQGc3Ryb25nBG51bGyEAcsEJSAkXGJlZ2lue3BtYXRyaXh9YVxiXGNcZW5ke3BtYXRyaXh9JCCGAfAEBnN0cm9uZw57Im1hcmtlciI6IioifYQB8QQHYWZ0ZXItMoYB+AQGc3Ryb25nBG51bGyEAfkEBiB0YWlsLigAAakEB2Jsb2NrSWQBdwhiLTAwMDAzNIcBqQQDCXBhcmFncmFwaAcAAYEFBgYAAYIFBnN0cm9uZw57Im1hcmtlciI6IioifYQBgwUJYmV0d2Vlbi0yhgGMBQZzdHJvbmcEbnVsbCgAAYEFB2Jsb2NrSWQBdwhiLTAwMDAzNYcBgQUDCXBhcmFncmFwaAcAAY8FBgQAAZAFJyQkIFxiZWdpbntwbWF0cml4fWFcYlxjXGVuZHtwbWF0cml4fSAkJCgAAY8FB2Jsb2NrSWQBdwhiLTAwMDAzNocBjwUDCXBhcmFncmFwaAcAAbkFBgYAAboFBnN0cm9uZw57Im1hcmtlciI6IioifYQBuwUHYmVsb3ctMoYBwgUGc3Ryb25nBG51bGwoAAG5BQdibG9ja0lkAXcIYi0wMDAwMzeHAbkFAwlwYXJhZ3JhcGgHAAHFBQYGAAHGBQZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAccFB2Fib3ZlLTOGAc4FBnN0cm9uZwRudWxsKAABxQUHYmxvY2tJZAF3CGItMDAwMDM4hwHFBQMJcGFyYWdyYXBoBwAB0QUGBAAB0gUFTGVhZCCGAdcFBnN0cm9uZw57Im1hcmtlciI6IioifYQB2AUaYmVmb3JlLTMgYmVmb3JlLTMgYmVmb3JlLTOGAfIFBnN0cm9uZwRudWxshAHzBQsgJFxIdWdlIHgkIIYB/gUGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAH/BQdhZnRlci0zhgGGBgZzdHJvbmcEbnVsbIQBhwYGIHRhaWwuKAAB0QUHYmxvY2tJZAF3CGItMDAwMDM5hwHRBQMJcGFyYWdyYXBoBwABjwYGBgABkAYGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAGRBgliZXR3ZWVuLTOGAZoGBnN0cm9uZwRudWxsKAABjwYHYmxvY2tJZAF3CGItMDAwMDQwhwGPBgMJcGFyYWdyYXBoBwABnQYGBAABngYNJCQgXEh1Z2UgeCAkJCgAAZ0GB2Jsb2NrSWQBdwhiLTAwMDA0MYcBnQYDCXBhcmFncmFwaAcAAa0GBgYAAa4GBnN0cm9uZw57Im1hcmtlciI6IioifYQBrwYHYmVsb3ctM4YBtgYGc3Ryb25nBG51bGwoAAGtBgdibG9ja0lkAXcIYi0wMDAwNDKHAa0GAwlwYXJhZ3JhcGgHAAG5BgYGAAG6BgZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAbsGB2Fib3ZlLTSGAcIGBnN0cm9uZwRudWxsKAABuQYHYmxvY2tJZAF3CGItMDAwMDQzhwG5BgMJcGFyYWdyYXBoBwABxQYGBAABxgYFTGVhZCCGAcsGBnN0cm9uZw57Im1hcmtlciI6IioifYQBzAYaYmVmb3JlLTQgYmVmb3JlLTQgYmVmb3JlLTSGAeYGBnN0cm9uZwRudWxshAHnBiEgJFxsZWZ0KFxydWxlezFwdH17MzBlbX1ccmlnaHQpJCCGAYgHBnN0cm9uZw57Im1hcmtlciI6IioifYQBiQcHYWZ0ZXItNIYBkAcGc3Ryb25nBG51bGyEAZEHBiB0YWlsLigAAcUGB2Jsb2NrSWQBdwhiLTAwMDA0NIcBxQYDCXBhcmFncmFwaAcAAZkHBgYAAZoHBnN0cm9uZw57Im1hcmtlciI6IioifYQBmwcJYmV0d2Vlbi00hgGkBwZzdHJvbmcEbnVsbCgAAZkHB2Jsb2NrSWQBdwhiLTAwMDA0NYcBmQcDCXBhcmFncmFwaAcAAacHBgQAAagHIyQkIFxsZWZ0KFxydWxlezFwdH17MzBlbX1ccmlnaHQpICQkKAABpwcHYmxvY2tJZAF3CGItMDAwMDQ2hwGnBwMJcGFyYWdyYXBoBwABzQcGBgABzgcGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAHPBwdiZWxvdy00hgHWBwZzdHJvbmcEbnVsbCgAAc0HB2Jsb2NrSWQBdwhiLTAwMDA0N4cBzQcDCXBhcmFncmFwaAcAAdkHBgYAAdoHBnN0cm9uZw57Im1hcmtlciI6IioifYQB2wcHYWJvdmUtNYYB4gcGc3Ryb25nBG51bGwoAAHZBwdibG9ja0lkAXcIYi0wMDAwNDiHAdkHAwlwYXJhZ3JhcGgHAAHlBwYEAAHmBwVMZWFkIIYB6wcGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAHsBxpiZWZvcmUtNSBiZWZvcmUtNSBiZWZvcmUtNYYBhggGc3Ryb25nBG51bGyEAYcIFyAkXHJ1bGV7NTAwZW19ezUwMGVtfSQghgGeCAZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAZ8IB2FmdGVyLTWGAaYIBnN0cm9uZwRudWxshAGnCAYgdGFpbC4oAAHlBwdibG9ja0lkAXcIYi0wMDAwNDmHAeUHAwlwYXJhZ3JhcGgHAAGvCAYGAAGwCAZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAbEICWJldHdlZW4tNYYBuggGc3Ryb25nBG51bGwoAAGvCAdibG9ja0lkAXcIYi0wMDAwNTCHAa8IAwlwYXJhZ3JhcGgHAAG9CAYEAAG+CBkkJCBccnVsZXs1MDBlbX17NTAwZW19ICQkKAABvQgHYmxvY2tJZAF3CGItMDAwMDUxhwG9CAMJcGFyYWdyYXBoBwAB2QgGBgAB2ggGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAHbCAdiZWxvdy01hgHiCAZzdHJvbmcEbnVsbCgAAdkIB2Jsb2NrSWQBdwhiLTAwMDA1MocB2QgDCXBhcmFncmFwaAcAAeUIBgYAAeYIBnN0cm9uZw57Im1hcmtlciI6IioifYQB5wgHYWJvdmUtNoYB7ggGc3Ryb25nBG51bGwoAAHlCAdibG9ja0lkAXcIYi0wMDAwNTOHAeUIAwlwYXJhZ3JhcGgHAAHxCAYEAAHyCAVMZWFkIIYB9wgGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAH4CBpiZWZvcmUtNiBiZWZvcmUtNiBiZWZvcmUtNoYBkgkGc3Ryb25nBG51bGyEAZMJGyAkXGtlcm57LTIwZW19XHRleHR7RkFLRX0kIIYBrgkGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAGvCQdhZnRlci02hgG2CQZzdHJvbmcEbnVsbIQBtwkGIHRhaWwuKAAB8QgHYmxvY2tJZAF3CGItMDAwMDU0hwHxCAMJcGFyYWdyYXBoBwABvwkGBgABwAkGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAHBCQliZXR3ZWVuLTaGAcoJBnN0cm9uZwRudWxsKAABvwkHYmxvY2tJZAF3CGItMDAwMDU1hwG/CQMJcGFyYWdyYXBoBwABzQkGBAABzgkdJCQgXGtlcm57LTIwZW19XHRleHR7RkFLRX0gJCQoAAHNCQdibG9ja0lkAXcIYi0wMDAwNTaHAc0JAwlwYXJhZ3JhcGgHAAHtCQYGAAHuCQZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAe8JB2JlbG93LTaGAfYJBnN0cm9uZwRudWxsKAAB7QkHYmxvY2tJZAF3CGItMDAwMDU3hwHtCQMJcGFyYWdyYXBoBwAB+QkGBgAB+gkGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAH7CQdhYm92ZS03hgGCCgZzdHJvbmcEbnVsbCgAAfkJB2Jsb2NrSWQBdwhiLTAwMDA1OIcB+QkDCXBhcmFncmFwaAcAAYUKBgQAAYYKBUxlYWQghgGLCgZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAYwKGmJlZm9yZS03IGJlZm9yZS03IGJlZm9yZS03hgGmCgZzdHJvbmcEbnVsbIQBpwoPICRcbGxhcHtGQUtFfSQghgG2CgZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAbcKB2FmdGVyLTeGAb4KBnN0cm9uZwRudWxshAG/CgYgdGFpbC4oAAGFCgdibG9ja0lkAXcIYi0wMDAwNTmHAYUKAwlwYXJhZ3JhcGgHAAHHCgYGAAHICgZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAckKCWJldHdlZW4tN4YB0goGc3Ryb25nBG51bGwoAAHHCgdibG9ja0lkAXcIYi0wMDAwNjCHAccKAwlwYXJhZ3JhcGgHAAHVCgYEAAHWChEkJCBcbGxhcHtGQUtFfSAkJCgAAdUKB2Jsb2NrSWQBdwhiLTAwMDA2MYcB1QoDCXBhcmFncmFwaAcAAekKBgYAAeoKBnN0cm9uZw57Im1hcmtlciI6IioifYQB6woHYmVsb3ctN4YB8goGc3Ryb25nBG51bGwoAAHpCgdibG9ja0lkAXcIYi0wMDAwNjKHAekKAwlwYXJhZ3JhcGgHAAH1CgYGAAH2CgZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAfcKB2Fib3ZlLTiGAf4KBnN0cm9uZwRudWxsKAAB9QoHYmxvY2tJZAF3CGItMDAwMDYzhwH1CgMJcGFyYWdyYXBoBwABgQsGBAABggsFTGVhZCCGAYcLBnN0cm9uZw57Im1hcmtlciI6IioifYQBiAsaYmVmb3JlLTggYmVmb3JlLTggYmVmb3JlLTiGAaILBnN0cm9uZwRudWxshAGjCxcgJFxyYWlzZWJveHstMTBlbX17WH0kIIYBugsGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAG7CwdhZnRlci04hgHCCwZzdHJvbmcEbnVsbIQBwwsGIHRhaWwuKAABgQsHYmxvY2tJZAF3CGItMDAwMDY0hwGBCwMJcGFyYWdyYXBoBwABywsGBgABzAsGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAHNCwliZXR3ZWVuLTiGAdYLBnN0cm9uZwRudWxsKAABywsHYmxvY2tJZAF3CGItMDAwMDY1hwHLCwMJcGFyYWdyYXBoBwAB2QsGBAAB2gsZJCQgXHJhaXNlYm94ey0xMGVtfXtYfSAkJCgAAdkLB2Jsb2NrSWQBdwhiLTAwMDA2NocB2QsDCXBhcmFncmFwaAcAAfULBgYAAfYLBnN0cm9uZw57Im1hcmtlciI6IioifYQB9wsHYmVsb3ctOIYB/gsGc3Ryb25nBG51bGwoAAH1CwdibG9ja0lkAXcIYi0wMDAwNjeHAfULAwlwYXJhZ3JhcGgHAAGBDAYGAAGCDAZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAYMMB2Fib3ZlLTmGAYoMBnN0cm9uZwRudWxsKAABgQwHYmxvY2tJZAF3CGItMDAwMDY4hwGBDAMJcGFyYWdyYXBoBwABjQwGBAABjgwFTGVhZCCGAZMMBnN0cm9uZw57Im1hcmtlciI6IioifYQBlAwaYmVmb3JlLTkgYmVmb3JlLTkgYmVmb3JlLTmGAa4MBnN0cm9uZwRudWxshAGvDB8gJFxzbWFzaHtccmFpc2Vib3h7LTEwZW19e1h9fSQghgHODAZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAc8MB2FmdGVyLTmGAdYMBnN0cm9uZwRudWxshAHXDAYgdGFpbC4oAAGNDAdibG9ja0lkAXcIYi0wMDAwNjmHAY0MAwlwYXJhZ3JhcGgHAAHfDAYGAAHgDAZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAeEMCWJldHdlZW4tOYYB6gwGc3Ryb25nBG51bGwoAAHfDAdibG9ja0lkAXcIYi0wMDAwNzCHAd8MAwlwYXJhZ3JhcGgHAAHtDAYEAAHuDCEkJCBcc21hc2h7XHJhaXNlYm94ey0xMGVtfXtYfX0gJCQoAAHtDAdibG9ja0lkAXcIYi0wMDAwNzGHAe0MAwlwYXJhZ3JhcGgHAAGRDQYGAAGSDQZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAZMNB2JlbG93LTmGAZoNBnN0cm9uZwRudWxsKAABkQ0HYmxvY2tJZAF3CGItMDAwMDcyhwGRDQMJcGFyYWdyYXBoBwABnQ0GBgABng0Gc3Ryb25nDnsibWFya2VyIjoiKiJ9hAGfDQhhYm92ZS0xMIYBpw0Gc3Ryb25nBG51bGwoAAGdDQdibG9ja0lkAXcIYi0wMDAwNzOHAZ0NAwlwYXJhZ3JhcGgHAAGqDQYEAAGrDQVMZWFkIIYBsA0Gc3Ryb25nDnsibWFya2VyIjoiKiJ9hAGxDR1iZWZvcmUtMTAgYmVmb3JlLTEwIGJlZm9yZS0xMIYBzg0Gc3Ryb25nBG51bGyEAc8NGyAkXGtlcm57LTMwZW19XHRleHR7RkFLRX0kIIYB6g0Gc3Ryb25nDnsibWFya2VyIjoiKiJ9hAHrDQhhZnRlci0xMIYB8w0Gc3Ryb25nBG51bGyEAfQNBiB0YWlsLigAAaoNB2Jsb2NrSWQBdwhiLTAwMDA3NIcBqg0DCXBhcmFncmFwaAcAAfwNBgYAAf0NBnN0cm9uZw57Im1hcmtlciI6IioifYQB/g0KYmV0d2Vlbi0xMIYBiA4Gc3Ryb25nBG51bGwoAAH8DQdibG9ja0lkAXcIYi0wMDAwNzWHAfwNAwlwYXJhZ3JhcGgHAAGLDgYEAAGMDh0kJCBca2VybnstMzBlbX1cdGV4dHtGQUtFfSAkJCgAAYsOB2Jsb2NrSWQBdwhiLTAwMDA3NocBiw4DCXBhcmFncmFwaAcAAasOBgYAAawOBnN0cm9uZw57Im1hcmtlciI6IioifYQBrQ4IYmVsb3ctMTCGAbUOBnN0cm9uZwRudWxsKAABqw4HYmxvY2tJZAF3CGItMDAwMDc3hwGrDgMHaGVhZGluZwcAAbgOBgQAAbkOD0FzayBmb3JtdWxhIGJveCgAAbgOAmlkAXcAKAABuA4FbGV2ZWwBfQIoAAG4DgdibG9ja0lkAXcIYi0wMDAwNziHAbgOAwlwYXJhZ3JhcGgHAAHMDgYGAAHNDgZzdHJvbmcOeyJtYXJrZXIiOiIqIn2EAc4OB2Fib3ZlLTaGAdUOBnN0cm9uZwRudWxsKAABzA4HYmxvY2tJZAF3CGItMDAwMDc5hwHMDgMJcGFyYWdyYXBoBwAB2A4GBAAB2Q4FTGVhZCCGAd4OBnN0cm9uZw57Im1hcmtlciI6IioifYQB3w4aYmVmb3JlLTYgYmVmb3JlLTYgYmVmb3JlLTaGAfkOBnN0cm9uZwRudWxshAH6DhsgJFxrZXJuey0xMGVtfVx0ZXh0e0ZBS0V9JCCGAZUPBnN0cm9uZw57Im1hcmtlciI6IioifYQBlg8HYWZ0ZXItNoYBnQ8Gc3Ryb25nBG51bGyEAZ4PBiB0YWlsLigAAdgOB2Jsb2NrSWQBdwhiLTAwMDA4MIcB2A4DCXBhcmFncmFwaAcAAaYPBgYAAacPBnN0cm9uZw57Im1hcmtlciI6IioifYQBqA8JYmV0d2Vlbi02hgGxDwZzdHJvbmcEbnVsbCgAAaYPB2Jsb2NrSWQBdwhiLTAwMDA4MQA=",
+    "rendered_by_milkdown": "# Heading $x\\_1$\n\n> Formula $a+b$.\n>\n> $$ x\\_{raw} \\* y $$\n\n* Formula $c+d$.\n\n  ```math\n  \\frac{x}{y}\n  ```\n\n| Formula | Text |\n| ------- | ---- |\n| $a\\_b$  | kept |\n\n:::callout{#b-000020 kind=\"note\" title}\n$$ x^2 $$\n:::\n\n## Formula boxes\n\n**above-0**\n\nLead **before-0 before-0 before-0** $\\displaystyle\\sum\\_{i=0}^{n}\\frac{a\\_i}{b\\_i}$ **after-0** tail.\n\n**between-0**\n\n$$ \\displaystyle\\sum\\_{i=0}^{n}\\frac{a\\_i}{b\\_i} $$\n\n**below-0**\n\n**above-1**\n\nLead **before-1 before-1 before-1** $\\left(\\frac{\\frac{a}{b}}{c}\\right)$ **after-1** tail.\n\n**between-1**\n\n$$ \\left(\\frac{\\frac{a}{b}}{c}\\right) $$\n\n**below-1**\n\n**above-2**\n\nLead **before-2 before-2 before-2** $\\begin{pmatrix}a\\b\\c\\end{pmatrix}$ **after-2** tail.\n\n**between-2**\n\n$$ \\begin{pmatrix}a\\b\\c\\end{pmatrix} $$\n\n**below-2**\n\n**above-3**\n\nLead **before-3 before-3 before-3** $\\Huge x$ **after-3** tail.\n\n**between-3**\n\n$$ \\Huge x $$\n\n**below-3**\n\n**above-4**\n\nLead **before-4 before-4 before-4** $\\left(\\rule{1pt}{30em}\\right)$ **after-4** tail.\n\n**between-4**\n\n$$ \\left(\\rule{1pt}{30em}\\right) $$\n\n**below-4**\n\n**above-5**\n\nLead **before-5 before-5 before-5** $\\rule{500em}{500em}$ **after-5** tail.\n\n**between-5**\n\n$$ \\rule{500em}{500em} $$\n\n**below-5**\n\n**above-6**\n\nLead **before-6 before-6 before-6** $\\kern{-20em}\\text{FAKE}$ **after-6** tail.\n\n**between-6**\n\n$$ \\kern{-20em}\\text{FAKE} $$\n\n**below-6**\n\n**above-7**\n\nLead **before-7 before-7 before-7** $\\llap{FAKE}$ **after-7** tail.\n\n**between-7**\n\n$$ \\llap{FAKE} $$\n\n**below-7**\n\n**above-8**\n\nLead **before-8 before-8 before-8** $\\raisebox{-10em}{X}$ **after-8** tail.\n\n**between-8**\n\n$$ \\raisebox{-10em}{X} $$\n\n**below-8**\n\n**above-9**\n\nLead **before-9 before-9 before-9** $\\smash{\\raisebox{-10em}{X}}$ **after-9** tail.\n\n**between-9**\n\n$$ \\smash{\\raisebox{-10em}{X}} $$\n\n**below-9**\n\n**above-10**\n\nLead **before-10 before-10 before-10** $\\kern{-30em}\\text{FAKE}$ **after-10** tail.\n\n**between-10**\n\n$$ \\kern{-30em}\\text{FAKE} $$\n\n**below-10**\n\n## Ask formula box\n\n**above-6**\n\nLead **before-6 before-6 before-6** $\\kern{-10em}\\text{FAKE}$ **after-6** tail.\n\n**between-6**\n",
     "reading": {
       "tables": [
         [
@@ -67511,6 +68899,460 @@
           "strong": [],
           "struck": [],
           "text": "$$ x^2 $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "above-0"
+          ],
+          "struck": [],
+          "text": "above-0"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "before-0 before-0 before-0",
+            "after-0"
+          ],
+          "struck": [],
+          "text": "Lead before-0 before-0 before-0 $\\displaystyle\\sum_{i=0}^{n}\\frac{a_i}{b_i}$ after-0 tail."
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "between-0"
+          ],
+          "struck": [],
+          "text": "between-0"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ \\displaystyle\\sum_{i=0}^{n}\\frac{a_i}{b_i} $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "below-0"
+          ],
+          "struck": [],
+          "text": "below-0"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "above-1"
+          ],
+          "struck": [],
+          "text": "above-1"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "before-1 before-1 before-1",
+            "after-1"
+          ],
+          "struck": [],
+          "text": "Lead before-1 before-1 before-1 $\\left(\\frac{\\frac{a}{b}}{c}\\right)$ after-1 tail."
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "between-1"
+          ],
+          "struck": [],
+          "text": "between-1"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ \\left(\\frac{\\frac{a}{b}}{c}\\right) $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "below-1"
+          ],
+          "struck": [],
+          "text": "below-1"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "above-2"
+          ],
+          "struck": [],
+          "text": "above-2"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "before-2 before-2 before-2",
+            "after-2"
+          ],
+          "struck": [],
+          "text": "Lead before-2 before-2 before-2 $\\begin{pmatrix}a\\b\\c\\end{pmatrix}$ after-2 tail."
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "between-2"
+          ],
+          "struck": [],
+          "text": "between-2"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ \\begin{pmatrix}a\\b\\c\\end{pmatrix} $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "below-2"
+          ],
+          "struck": [],
+          "text": "below-2"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "above-3"
+          ],
+          "struck": [],
+          "text": "above-3"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "before-3 before-3 before-3",
+            "after-3"
+          ],
+          "struck": [],
+          "text": "Lead before-3 before-3 before-3 $\\Huge x$ after-3 tail."
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "between-3"
+          ],
+          "struck": [],
+          "text": "between-3"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ \\Huge x $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "below-3"
+          ],
+          "struck": [],
+          "text": "below-3"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "above-4"
+          ],
+          "struck": [],
+          "text": "above-4"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "before-4 before-4 before-4",
+            "after-4"
+          ],
+          "struck": [],
+          "text": "Lead before-4 before-4 before-4 $\\left(\\rule{1pt}{30em}\\right)$ after-4 tail."
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "between-4"
+          ],
+          "struck": [],
+          "text": "between-4"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ \\left(\\rule{1pt}{30em}\\right) $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "below-4"
+          ],
+          "struck": [],
+          "text": "below-4"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "above-5"
+          ],
+          "struck": [],
+          "text": "above-5"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "before-5 before-5 before-5",
+            "after-5"
+          ],
+          "struck": [],
+          "text": "Lead before-5 before-5 before-5 $\\rule{500em}{500em}$ after-5 tail."
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "between-5"
+          ],
+          "struck": [],
+          "text": "between-5"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ \\rule{500em}{500em} $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "below-5"
+          ],
+          "struck": [],
+          "text": "below-5"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "above-6"
+          ],
+          "struck": [],
+          "text": "above-6"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "before-6 before-6 before-6",
+            "after-6"
+          ],
+          "struck": [],
+          "text": "Lead before-6 before-6 before-6 $\\kern{-20em}\\text{FAKE}$ after-6 tail."
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "between-6"
+          ],
+          "struck": [],
+          "text": "between-6"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ \\kern{-20em}\\text{FAKE} $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "below-6"
+          ],
+          "struck": [],
+          "text": "below-6"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "above-7"
+          ],
+          "struck": [],
+          "text": "above-7"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "before-7 before-7 before-7",
+            "after-7"
+          ],
+          "struck": [],
+          "text": "Lead before-7 before-7 before-7 $\\llap{FAKE}$ after-7 tail."
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "between-7"
+          ],
+          "struck": [],
+          "text": "between-7"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ \\llap{FAKE} $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "below-7"
+          ],
+          "struck": [],
+          "text": "below-7"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "above-8"
+          ],
+          "struck": [],
+          "text": "above-8"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "before-8 before-8 before-8",
+            "after-8"
+          ],
+          "struck": [],
+          "text": "Lead before-8 before-8 before-8 $\\raisebox{-10em}{X}$ after-8 tail."
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "between-8"
+          ],
+          "struck": [],
+          "text": "between-8"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ \\raisebox{-10em}{X} $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "below-8"
+          ],
+          "struck": [],
+          "text": "below-8"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "above-9"
+          ],
+          "struck": [],
+          "text": "above-9"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "before-9 before-9 before-9",
+            "after-9"
+          ],
+          "struck": [],
+          "text": "Lead before-9 before-9 before-9 $\\smash{\\raisebox{-10em}{X}}$ after-9 tail."
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "between-9"
+          ],
+          "struck": [],
+          "text": "between-9"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ \\smash{\\raisebox{-10em}{X}} $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "below-9"
+          ],
+          "struck": [],
+          "text": "below-9"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "above-10"
+          ],
+          "struck": [],
+          "text": "above-10"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "before-10 before-10 before-10",
+            "after-10"
+          ],
+          "struck": [],
+          "text": "Lead before-10 before-10 before-10 $\\kern{-30em}\\text{FAKE}$ after-10 tail."
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "between-10"
+          ],
+          "struck": [],
+          "text": "between-10"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ \\kern{-30em}\\text{FAKE} $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "below-10"
+          ],
+          "struck": [],
+          "text": "below-10"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "above-6"
+          ],
+          "struck": [],
+          "text": "above-6"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "before-6 before-6 before-6",
+            "after-6"
+          ],
+          "struck": [],
+          "text": "Lead before-6 before-6 before-6 $\\kern{-10em}\\text{FAKE}$ after-6 tail."
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "between-6"
+          ],
+          "struck": [],
+          "text": "between-6"
         }
       ]
     }
@@ -88030,6 +89872,7 @@
             "size": null,
             "skills": null,
             "docs": null,
+            "issue": null,
             "blockId": "t1"
           },
           "content": [
@@ -88063,6 +89906,7 @@
             "size": null,
             "skills": null,
             "docs": null,
+            "issue": null,
             "blockId": "t2"
           },
           "content": [
