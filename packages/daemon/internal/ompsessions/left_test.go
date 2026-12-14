@@ -1670,12 +1670,16 @@ func (r *leftRun) fixedCases() []leftFixed {
 // with the package's own client sending in that query mode, which the control's name says, or,
 // where endsOnce is set, the case of entry with the package's own client and its backend ended once
 // (leftCase.endsOnce); the condition the control wants to fail, and caught, which reports whether
-// the operations failed as the control names. pause, where set, is the one pause the control's case
-// takes (leftCase.pause). directOnly is a control the pooled run leaves out, and pooledOnly one the
-// direct run leaves out.
+// the operations failed as the control names. precondition, where set, is what a try of the control
+// must have held for its outcome to say anything of the fault: "" where it held, else what did not
+// (leftIdleControl); control runs a try whose precondition did not hold again, up to
+// leftControlTries in all. pause, where set, is the one pause the control's case takes
+// (leftCase.pause). directOnly is a control the pooled run leaves out, and pooledOnly one the direct
+// run leaves out.
 type leftControl struct {
 	entry, fixed, name, named, pause string
 	caught                           func(o *leftOutcome) bool
+	precondition                     func(o *leftOutcome) string
 	directOnly, pooledOnly, endsOnce bool
 	mode                             pgx.QueryExecMode
 }
@@ -1724,15 +1728,28 @@ var leftControls = []leftControl{
 // test's two pauses: its case takes that pause alone, on a connection of its own, and is caught only
 // where after, the outcome the pause comes before, failed as a connection the server ended does (no
 // SQLSTATE, or 25P03), while ahead, the outcome just ahead of the pause, ran on a connection that
-// was still open. A pause that stops working, or a reorder that ends the connection at another place,
-// fails the control rather than passing it on a closed connection.
+// was still open, its precondition. A pause that stops working, or a reorder that ends the connection
+// at another place, fails the control rather than passing it on a closed connection. A try whose
+// connection the left 50 ms ended before the pause says nothing of the pause, and control runs it
+// again (leftControlTries): the helper as it stood before the openings sends each of its statements
+// on its own, so the row of the pause before the ROLLBACK needs its connection through four idle
+// gaps first, and a slow-server run of the test at c3fb305a met one gap longer than 50 ms.
 func leftIdleControl(pause, after, ahead string) leftControl {
 	return leftControl{entry: "idle_in_transaction_session_timeout", name: "idle_in_transaction_session_timeout, the pause " + pause,
-		pause: pause, named: condOperations, caught: func(o *leftOutcome) bool {
+		pause: pause, named: condOperations,
+		precondition: func(o *leftOutcome) string {
+			switch err, ran := o.errs[ahead]; {
+			case !ran:
+				return fmt.Sprintf("%s, just ahead of the pause, never ran", ahead)
+			case err != nil:
+				return fmt.Sprintf("%s, just ahead of the pause, = %v", ahead, err)
+			}
+			return ""
+		},
+		caught: func(o *leftOutcome) bool {
 			err, ran := o.errs[after]
-			aheadErr, aheadRan := o.errs[ahead]
 			code := sqlstate(err)
-			return ran && err != nil && (code == "" || code == "25P03") && aheadRan && aheadErr == nil
+			return ran && err != nil && (code == "" || code == "25P03")
 		}}
 }
 
@@ -1759,13 +1776,35 @@ func (r *leftRun) subtest(t *testing.T, name string, run func(t *testing.T) *lef
 	})
 }
 
+// leftControlTries bounds the tries of a control with a precondition (leftControl.precondition): a
+// try whose precondition did not hold says nothing of the fault, so control runs the control again,
+// up to this many tries in all, and logs each retry with what did not hold; a try whose
+// precondition held is never run again.
+const leftControlTries = 3
+
 // control runs a control as a subtest of t, which fails unless the control's named condition
-// failed as the fault would, and counts it, and whether it was caught.
+// failed as the fault would, in a try whose precondition held, and counts it, and whether it was
+// caught. Through PgBouncer each retry first renews the pool's server connection (renew), as the
+// run does after each subtest.
 func (r *leftRun) control(t *testing.T, control leftControl, name string, run func(t *testing.T) *leftOutcome) {
 	t.Run("control: "+name, func(t *testing.T) {
 		r.controls++
 		o := run(t)
-		if o.failed(control.named) && control.caught(o) {
+		missed := ""
+		for try := 1; control.precondition != nil; try++ {
+			if missed = control.precondition(o); missed == "" || try == leftControlTries {
+				break
+			}
+			t.Logf("left-setting control %s %q, try %d of %d: %s, so the try says nothing of the fault; trying again",
+				r.name, name, try, leftControlTries, missed)
+			if r.pooled {
+				if failure := r.renew(t); failure != "" {
+					t.Fatalf("the pool's server connection cannot be renewed for the next try: %s", failure)
+				}
+			}
+			o = run(t)
+		}
+		if missed == "" && o.failed(control.named) && control.caught(o) {
 			r.caught++
 			t.Logf("left-setting control %s %q caught, %s: %s", r.name, name, control.named, o.failure(control.named))
 			return
@@ -1773,6 +1812,10 @@ func (r *leftRun) control(t *testing.T, control leftControl, name string, run fu
 		runs := "the helper as it stood before the openings"
 		if control.mode != 0 || control.endsOnce {
 			runs = "the client"
+		}
+		if missed != "" {
+			t.Errorf("control: under %s %s held its precondition in none of %d tries, the last: %s", name, runs, leftControlTries, missed)
+			return
 		}
 		t.Errorf("control: under %s %s passes the condition %s as the test reads it (%s), so the test cannot catch the fault it is for",
 			name, runs, control.named, o.summary())
@@ -1962,7 +2005,9 @@ func postgresVersion(t *testing.T, conn *pgx.Conn) string {
 // be its entries plus its fixed cases. Its controls run the helper as it stood before the openings
 // (beforeOpenings) on the entries and the fixed cases it breaks, through PgBouncer the client in
 // pgx's default query mode on one entry, and the client in the statement_timeout case moved to a
-// new connection with no opening refused, and each must fail the condition it names (leftControls).
+// new connection with no opening refused, and each must fail the condition it names (leftControls);
+// a control of a pause runs again, up to three tries in all, where the left value ended its
+// connection before the pause (leftControlTries).
 // At the end of each run the server's jsonlog shows legion-session-client on every statement of
 // every transaction of the client (holdLog). The test's last line is its summary, which CI's run
 // of the test records.
