@@ -1,0 +1,27 @@
+//go:build e2e
+
+// The control tree's daemon reads a Dispatch event from its envelope: it predates the read of
+// each event back by its id, and its liveProof has no board to store an event in. So the copied
+// driver's publishDispatch puts the event on the stream as that tree's own drivers do (publish),
+// under an id of the event's issue and sequence, and answers that id, which the base marks
+// processed under source dispatch.
+package daemon
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+)
+
+func (p *liveProof) publishDispatch(subject string, event map[string]any) string {
+	p.t.Helper()
+	event = maps.Clone(event)
+	if _, ok := event["id"]; !ok {
+		event["id"] = event["seq"]
+	}
+	payload, err := json.Marshal(event)
+	if err != nil {
+		p.t.Fatalf("encode the Dispatch event of %s: %v", subject, err)
+	}
+	return p.publish(subject, "dispatch", fmt.Sprintf("%v-%v", event["issue_key"], event["seq"]), string(payload))
+}

@@ -121,11 +121,14 @@
 # the base's shared live harness is unchanged. Where the base's admission pass runs inside each
 # fact's transaction (it has no owedPasses), lib/live-settlement-control-admission.go.txt replaces
 # the admission helper: it takes the base's real fact turn and transaction serializer and applies
-# no fact. The driver reads the store's columns of the base by SQL and the routes as raw JSON, but
-# the helpers call the base's own Pool.FactTurn, store.Transact, testwait.Context,
-# supervisor.drained, stream.Listener.Drain and overrides.supervising, so the control builds only
-# on a base that holds them; under that variable it sends no lookId, which the base daemon's strict
-# decoder refuses, reads no look id, and runs the parts each check's negative control names. The
+# no fact. Where the base's liveProof has no publishDispatch, since its daemon reads a Dispatch
+# event from its envelope, lib/production-check-look-id-control-dispatch.go.txt adds one that
+# publishes the event that way, as the base's own drivers do. The driver reads the store's columns
+# of the base by SQL and the routes as raw JSON, but the helpers call the base's own
+# Pool.FactTurn, store.Transact, testwait.Context, supervisor.drained, stream.Listener.Drain and
+# overrides.supervising, so the control builds only on a base that holds them; under that variable
+# it sends no lookId, which the base daemon's strict decoder refuses, reads no look id, and runs
+# the parts each check's negative control names. The
 # control passes when that run fails and each step fails at the assertion its check's negative
 # control names, with the refusal that control names: late turn at part 1's report (409
 # HANDOFF_ALREADY_RECORDED, the report taken for look 1, which the claim was left serving) and at
@@ -289,6 +292,12 @@ negative_control() {
     cp "$root/scripts/e2e/lib/live-settlement-control-admission.go.txt" "$base_work/$settlement_admission_file" ||
       fail "could not write the synchronous-admission acknowledgement adapter"
     note "the base's synchronous admission is acknowledged through its real fact transaction"
+  fi
+  if ! grep -q -E '^func \(p \*liveProof\) publishDispatch\(' "$base_work"/packages/daemon/internal/daemon/*.go; then
+    cp "$root/scripts/e2e/lib/production-check-look-id-control-dispatch.go.txt" \
+      "$base_work/packages/daemon/internal/daemon/production_check_look_id_control_dispatch_live_test.go" ||
+      fail "could not write the Dispatch publish adapter"
+    note "the base's liveProof has no publishDispatch, since its daemon reads a Dispatch event from its envelope: the control publishes each Dispatch event that way"
   fi
   note "the tree of $base_sha in $base_work, with this checkout's $driver_file and its isolated settlement helpers laid over it"
   pass
