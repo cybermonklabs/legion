@@ -908,40 +908,38 @@ func identifierHeadLengths(head, get identifierObservedAnswer, cfg identifierCom
 		}
 		return []int{len(get.Body)}, "exact-paired-get-bytes", nil
 	}
-	if head.Window.Start.IsZero() || head.Window.End.IsZero() || head.Window.End.Before(head.Window.Start) {
-		return nil, "", fmt.Errorf("declared volatile timestamps require a bounded HEAD window")
-	}
-	if get.Window.Start.IsZero() || get.Window.End.IsZero() || get.Window.End.Before(get.Window.Start) {
-		return nil, "", fmt.Errorf("declared volatile timestamps require a bounded paired GET window")
-	}
 	root, err := decodeStrictJSON(get.Body)
 	if err != nil {
 		return nil, "", fmt.Errorf("decode paired GET: %w", err)
 	}
 	lengths := []int{len(get.Body)}
+	var native []string
 	seen := map[string]bool{}
 	for _, path := range head.HeadVolatileTimestamps {
 		if seen[path] {
 			return nil, "", fmt.Errorf("duplicate volatile timestamp path %s", path)
 		}
 		seen[path] = true
-		binding, bound := cfg.TimestampPaths[path]
-		if !bound || binding.Preexisting || binding.ImmutableReplay || cfg.ImmutablePaths[path] {
-			return nil, "", fmt.Errorf("%s must have a request-window timestamp binding", path)
+		// The HEAD generated its own value of a mapped clock path and sent none of it, so no witness
+		// reaches that value: only its encoded width does, through the HEAD's Content-Length.
+		clock, mapped := get.Clocks[path]
+		if !mapped || cfg.ImmutablePaths[path] {
+			return nil, "", fmt.Errorf("%s is not a mapped clock value of the paired GET", path)
 		}
 		value, found := identifierJSONPathValue(root, path)
+		if !found {
+			continue
+		}
 		raw, isString := value.(string)
-		if !found || !isString {
+		if !isString {
 			return nil, "", fmt.Errorf("%s must name a paired GET timestamp string", path)
 		}
-		stamp, err := time.Parse(time.RFC3339Nano, raw)
-		if err != nil || !get.Window.contains(stamp) {
-			return nil, "", fmt.Errorf("%s timestamp is outside the paired GET window or invalid", path)
+		if err := identifierClockValueError(raw, clock.identifierMappedClock, clock.Witness); err != nil {
+			return nil, "", fmt.Errorf("%s paired GET: %w", path, err)
 		}
-		widths, err := identifierTimestampWidths(raw, stamp, head.Window)
-		if err != nil {
-			return nil, "", fmt.Errorf("%s: %w", path, err)
-		}
+		stamp, _ := time.Parse(time.RFC3339Nano, raw)
+		widths := identifierNativeWidths(stamp, clock.Precision)
+		native = append(native, fmt.Sprintf("%s:%v", path, widths))
 		next := map[int]bool{}
 		for _, length := range lengths {
 			for _, width := range widths {
@@ -954,9 +952,20 @@ func identifierHeadLengths(head, get identifierObservedAnswer, cfg identifierCom
 		}
 		slices.Sort(lengths)
 	}
-	source := fmt.Sprintf("paths=%v window=[%s,%s]", head.HeadVolatileTimestamps,
-		head.Window.Start.Format(time.RFC3339Nano), head.Window.End.Format(time.RFC3339Nano))
-	return lengths, source, nil
+	return lengths, fmt.Sprintf("paths=%v native-widths=%v", head.HeadVolatileTimestamps, native), nil
+}
+
+// identifierNativeWidths is every byte length the producers' RFC3339Nano encoding in UTC gives a
+// value of precision on stamp's date. The encoder trims trailing zeros and drops the point when
+// none remain, so the position of the value's last nonzero digit, from none to precision's, sets
+// its width.
+func identifierNativeWidths(stamp time.Time, precision time.Duration) []int {
+	second := stamp.UTC().Truncate(time.Second)
+	widths := []int{len(second.Format(time.RFC3339Nano))}
+	for step := time.Second / 10; step > 0 && step >= precision; step /= 10 {
+		widths = append(widths, len(second.Add(step).Format(time.RFC3339Nano)))
+	}
+	return widths
 }
 
 func identifierJSONPathValue(value any, path string) (any, bool) {
@@ -997,43 +1006,6 @@ func identifierJSONPathValue(value any, path string) (any, bool) {
 		}
 	}
 	return value, true
-}
-
-func identifierTimestampWidths(raw string, stamp time.Time, window identifierTimeWindow) ([]int, error) {
-	layout := time.RFC3339Nano
-	location := time.UTC
-	if !strings.HasSuffix(raw, "Z") {
-		layout = "2006-01-02T15:04:05.999999999-07:00"
-		_, offset := stamp.Zone()
-		location = time.FixedZone("", offset)
-	}
-	if stamp.In(location).Format(layout) != raw {
-		return nil, fmt.Errorf("timestamp must use canonical RFC3339Nano with its original zone form")
-	}
-	var widths []int
-	// Precision k exists only at a multiple of its step that is not a multiple of the next coarser step.
-	for precision, step := 0, time.Second; precision <= 9; precision, step = precision+1, step/10 {
-		candidate := window.Start.Truncate(step)
-		if candidate.Before(window.Start) {
-			candidate = candidate.Add(step)
-		}
-		if precision > 0 && candidate.Nanosecond()%int(step*10) == 0 {
-			candidate = candidate.Add(step)
-		}
-		if candidate.After(window.End) {
-			continue
-		}
-		year := candidate.In(location).Year()
-		if year < 0 || year > 9999 {
-			return nil, fmt.Errorf("HEAD timestamp window is outside RFC3339 years")
-		}
-		width := len(candidate.In(location).Format(layout))
-		if !slices.Contains(widths, width) {
-			widths = append(widths, width)
-		}
-	}
-	slices.Sort(widths)
-	return widths, nil
 }
 
 // computeBodyETag matches internal/dispatch/api/conditional_reads.go:339-340 (taggingWriter.finish).
@@ -2405,6 +2377,83 @@ func TestIdentifierClockWitnessesRejectUnalignedValues(t *testing.T) {
 			})
 		}
 	})
+	t.Run("head-as-of-length-differs-from-its-paired-get-only-by-a-native-width", func(t *testing.T) {
+		if got := identifierNativeWidths(leftDB, time.Microsecond); !slices.Equal(got, []int{20, 22, 23, 24, 25, 26, 27}) {
+			t.Fatalf("a microsecond RFC3339Nano value in UTC has widths %v, want none or one to six fractional digits", got)
+		}
+		withLength := func(obs identifierObservedAnswer) identifierObservedAnswer {
+			obs.Header = obs.Header.Clone()
+			obs.Header.Set("Content-Length", strconv.Itoa(len(obs.Body)))
+			return obs
+		}
+		head := func(get identifierObservedAnswer, length int, declared bool) identifierObservedAnswer {
+			obs := identifierObservedAnswer{Method: http.MethodHead, Status: get.Status, Header: get.Header.Clone(), PairedGET: &get}
+			obs.Header.Set("Content-Length", strconv.Itoa(length))
+			if declared {
+				obs.HeadVolatileTimestamps = []string{"$.as_of"}
+			}
+			return obs
+		}
+		failsBecause := func(t *testing.T, result identifierComparisonResult, reason string) {
+			t.Helper()
+			if result.Equal || !slices.ContainsFunc(result.Differences, func(d string) bool { return strings.Contains(d, reason) }) {
+				t.Fatalf("want a failure because of %q, got equal=%t: %v", reason, result.Equal, result.Differences)
+			}
+		}
+		leftGET := withLength(databaseLeft(stamp(leftDB.Add(2*time.Millisecond)), nil))
+		rightGET := withLength(databaseRight)
+		width := len(stamp(leftDB.Add(2 * time.Millisecond)))
+		rightHead := head(rightGET, len(rightGET.Body)-width+20, true)
+
+		result := compare(head(leftGET, len(leftGET.Body)-1, true), rightHead)
+		if !result.Equal {
+			t.Fatalf("HEAD lengths that differ from their paired GETs by native as_of widths did not compare: %v", result.Differences)
+		}
+		if !slices.ContainsFunc(result.Bindings, func(b identifierBindingRecord) bool {
+			return b.Kind == "derived-head-content-length" && strings.Contains(b.Source, "native-widths=[$.as_of:[20 22 23 24 25 26 27]]")
+		}) {
+			t.Fatalf("the HEAD length audit does not name the native widths: %+v", result.Bindings)
+		}
+		t.Run("width-outside-the-native-set", func(t *testing.T) {
+			failsBecause(t, compare(head(leftGET, len(leftGET.Body)-width+21, true), rightHead), "outside allowed lengths")
+			failsBecause(t, compare(head(leftGET, len(leftGET.Body)+1, true), rightHead), "outside allowed lengths")
+		})
+		t.Run("undeclared-width-difference", func(t *testing.T) {
+			failsBecause(t, compare(head(leftGET, len(leftGET.Body)-1, false), rightHead), "outside allowed lengths")
+		})
+		unmapped := leftGET
+		unmapped.Clocks = nil
+		at, err := time.Parse(time.RFC3339Nano, stamp(leftDB.Add(2*time.Millisecond)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, control := range []struct {
+			name     string
+			bindings map[string]identifierTimestampBinding
+		}{
+			{"difference-on-a-route-that-is-not-mapped", nil},
+			{"window-binding-cannot-authorize-a-volatile-head-length", map[string]identifierTimestampBinding{"$.as_of": {SourceColumn: "request-time"}}},
+			{"preexisting-timestamp-cannot-authorize-a-volatile-head-length", map[string]identifierTimestampBinding{
+				"$.as_of": {SourceColumn: "request-time", LeftExpected: at, RightExpected: at, Preexisting: true}}},
+		} {
+			t.Run(control.name, func(t *testing.T) {
+				result := compareIdentifierAnswers(head(unmapped, len(unmapped.Body)-1, true), head(unmapped, len(unmapped.Body), true),
+					identifierComparisonConfig{Mode: compareBToH, TimestampPaths: control.bindings})
+				failsBecause(t, result, "not a mapped clock value of the paired GET")
+			})
+		}
+		t.Run("declared-path-absent-from-a-refusal-stays-exact", func(t *testing.T) {
+			refusal := func(get identifierObservedAnswer) identifierObservedAnswer {
+				get.Body = []byte("{\"code\":\"ACTOR_SESSION_MISMATCH\",\"error\":\"session mismatch\"}\n")
+				return withLength(get)
+			}
+			left, right := refusal(leftGET), refusal(rightGET)
+			if result := compare(head(left, len(left.Body), true), head(right, len(right.Body), true)); !result.Equal {
+				t.Fatalf("an exact HEAD of a refusal with no as_of did not compare: %v", result.Differences)
+			}
+			failsBecause(t, compare(head(left, len(left.Body)-1, true), head(right, len(right.Body), true)), "outside allowed lengths")
+		})
+	})
 }
 
 func compareStorageSnapshots(left, right map[string]string, cfg identifierComparisonConfig, res *identifierComparisonResult) {
@@ -3172,65 +3221,6 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 		nonEmpty.Body = []byte("x")
 		if res := compareIdentifierAnswers(leftHead, nonEmpty, cfg); res.Equal {
 			t.Fatal("HEAD response carrying body bytes must fail")
-		}
-	})
-
-	t.Run("head-volatile-timestamp-length-is-window-bounded", func(t *testing.T) {
-		getTime := baseTime.Add(123450000 * time.Nanosecond)
-		body := fmt.Sprintf("{\"as_of\":%q,\"items\":[]}\n", getTime.Format(time.RFC3339Nano))
-		getObs := makeObs(body, getTime, nil)
-		getObs.Method = http.MethodGet
-		head := func(at time.Time, length int, declared bool) identifierObservedAnswer {
-			obs := getObs
-			obs.Method = http.MethodHead
-			obs.Body = nil
-			obs.Header = getObs.Header.Clone()
-			obs.Header.Set("Content-Length", strconv.Itoa(length))
-			obs.Window = identifierTimeWindow{Start: at, End: at}
-			obs.PairedGET = &getObs
-			if declared {
-				obs.HeadVolatileTimestamps = []string{"$.as_of"}
-			}
-			return obs
-		}
-		cfg := identifierComparisonConfig{
-			Mode: compareBToH,
-			TimestampPaths: map[string]identifierTimestampBinding{
-				"$.as_of": {SourceColumn: "request-time"},
-			},
-		}
-		left := head(baseTime.Add(123400000*time.Nanosecond), len(body)-1, true)
-		right := head(baseTime.Add(123456000*time.Nanosecond), len(body)+1, true)
-		result := compareIdentifierAnswers(left, right, cfg)
-		if !result.Equal {
-			t.Fatalf("declared trailing-zero width change inside HEAD windows must pass: %v", result.Differences)
-		}
-		if !slices.ContainsFunc(result.Bindings, func(b identifierBindingRecord) bool {
-			return b.Kind == "derived-head-content-length" &&
-				strings.Contains(b.Source, "$.as_of") && strings.Contains(b.Source, "window=")
-		}) {
-			t.Fatal("volatile HEAD length audit must name the declared path and HEAD window")
-		}
-		bad := left
-		bad.Header = left.Header.Clone()
-		bad.Header.Set("Content-Length", strconv.Itoa(len(body)))
-		if result := compareIdentifierAnswers(bad, right, cfg); result.Equal {
-			t.Fatal("off-by-one outside the window-derived length set must fail")
-		}
-		undeclared := left
-		undeclared.HeadVolatileTimestamps = nil
-		if result := compareIdentifierAnswers(undeclared, right, cfg); result.Equal {
-			t.Fatal("the same width difference without a declaration must fail")
-		}
-		if result := compareIdentifierAnswers(left, right, identifierComparisonConfig{Mode: compareBToH}); result.Equal {
-			t.Fatal("declared timestamp without an operation-window binding must fail")
-		}
-		preexisting := cfg
-		preexisting.TimestampPaths = map[string]identifierTimestampBinding{
-			"$.as_of": {SourceColumn: "request-time", Preexisting: true},
-		}
-		if result := compareIdentifierAnswers(left, right, preexisting); result.Equal {
-			t.Fatal("preexisting timestamp cannot authorize a volatile HEAD length")
 		}
 	})
 

@@ -727,10 +727,12 @@ func famLegacyRun(t *testing.T, h *identifierRefusalsHarness) {
 	t.Run("session-group", func(t *testing.T) {
 		readGroup := func(t *testing.T) (string, []string) {
 			t.Helper()
-			const path = "/api/v2/delivery/timeline"
-			bracket := stack.beginClockBracket(t, http.MethodGet, path)
-			ans := getJSON(t, path)
-			clocks := bracket.end(t)
+			ans, _, _, _, clocks := stack.sendBuiltWitnessed(t, identifierBuiltRequest{
+				Method:     http.MethodGet,
+				Path:       "/api/v2/delivery/timeline",
+				Credential: credPersonalPerson,
+				UserAgent:  h.nextUserAgent("legacy-read"),
+			})
 			if ans.status != http.StatusOK {
 				t.Fatalf("GET v2 delivery timeline: status=%d body=%s", ans.status, string(ans.body))
 			}
