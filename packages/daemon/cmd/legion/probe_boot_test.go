@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -152,6 +153,21 @@ func TestTheProbeBootCommandRefusesAClosingOrPrivateProject(t *testing.T) {
 	legionState(t)
 	const ownCredential = "probe-boot-own-dispatch"
 	const sandboxes = "/apis/agents.x-k8s.io/v1beta1/namespaces/legion/sandboxes"
+	addresses, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatalf("read this machine's interface addresses: %v", err)
+	}
+	dispatchHost := ""
+	for _, address := range addresses {
+		network, ok := address.(*net.IPNet)
+		if ok && !network.IP.IsLoopback() && !network.IP.IsUnspecified() && network.IP.To4() != nil {
+			dispatchHost = network.IP.String()
+			break
+		}
+	}
+	if dispatchHost == "" {
+		t.Fatalf("no non-loopback IPv4 interface address for Dispatch: %v", addresses)
+	}
 	for _, state := range []string{"closing", "private"} {
 		t.Run(state, func(t *testing.T) {
 			data, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "dispatch-privacy", state+".json"))
@@ -173,7 +189,11 @@ func TestTheProbeBootCommandRefusesAClosingOrPrivateProject(t *testing.T) {
 				t.Fatalf("privacy fixture %s is not a readable %s project: status %d, project %+v, error %v", state, state, answer.Status, project, err)
 			}
 			var privacyReads atomic.Int32
-			dispatch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			listener, err := net.Listen("tcp4", net.JoinHostPort(dispatchHost, "0"))
+			if err != nil {
+				t.Fatalf("listen for Dispatch on this machine's non-loopback address: %v", err)
+			}
+			dispatch := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				privacyReads.Add(1)
 				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/projects/"+project.Project+"/privacy" {
 					t.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL)
@@ -187,6 +207,9 @@ func TestTheProbeBootCommandRefusesAClosingOrPrivateProject(t *testing.T) {
 				w.WriteHeader(answer.Status)
 				_, _ = w.Write(answer.Body)
 			}))
+			_ = dispatch.Listener.Close()
+			dispatch.Listener = listener
+			dispatch.Start()
 			t.Cleanup(dispatch.Close)
 
 			ctx, cancel := context.WithCancel(testwait.Context(t))
@@ -270,7 +293,6 @@ func TestTheProbeBootCommandRefusesAClosingOrPrivateProject(t *testing.T) {
 			}
 			body = bytes.ReplaceAll(body, []byte("DEMO"), []byte(project.Project))
 			body = bytes.ReplaceAll(body, []byte("https://dispatch.internal.example"), []byte(dispatch.URL))
-			body = bytes.ReplaceAll(body, []byte("nats://nats.internal.example:4222"), []byte("nats://"+testport.Refused(t)))
 			kubeconfig := strings.Replace(checkConfigKubeconfig, "https://192.0.2.20:6443", cluster.URL, 1)
 			for path, contents := range map[string][]byte{
 				config:                               body,
