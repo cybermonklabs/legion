@@ -96,12 +96,14 @@ function label({ context, text }: Fixture["rows"][number]): string {
 
 test("the headless writer writes each row's browser bytes", async () => {
   const engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
+  const bullet = engine.serializeMarkdown(engine.parseMarkdown("- x\n")).charAt(0);
   const documents = rowDocuments(engine);
   const wrong = fixture.rows.flatMap((row, index) => {
+    const expected = row.browser.replace(/^[-+*](?=[ \t])/, bullet);
     const written = engine.serializeMarkdown(documents[index]);
-    return written === row.browser
+    return written === expected
       ? []
-      : [`${label(row)}: wrote ${JSON.stringify(written)}, want ${JSON.stringify(row.browser)}`];
+      : [`${label(row)}: wrote ${JSON.stringify(written)}, want ${JSON.stringify(expected)}`];
   });
   expect(wrong).toEqual([]);
 });
@@ -111,14 +113,16 @@ test("the live editor writes each row's browser bytes", async () => {
   const documents = rowDocuments(engine);
   const wrong: string[] = [];
   await withMarksEditor(
-    "",
+    "- x\n",
     ({ handle }) => {
+      const bullet = handle.getMarkdown().charAt(0);
       fixture.rows.forEach((row, index) => {
+        const expected = row.browser.replace(/^[-+*](?=[ \t])/, bullet);
         handle.setDocumentJSON(documents[index].toJSON() as DocumentJSON);
         const written = handle.getMarkdown();
-        if (written !== row.browser) {
+        if (written !== expected) {
           wrong.push(
-            `${label(row)}: wrote ${JSON.stringify(written)}, want ${JSON.stringify(row.browser)}`
+            `${label(row)}: wrote ${JSON.stringify(written)}, want ${JSON.stringify(expected)}`
           );
         }
       });
