@@ -1,8 +1,9 @@
-// The reads and the conditional write of one subject, or one sequence, of any stream the caller
-// names, as methods of a Client on its connection: LastBySubject, NextBySubject, MessageAt and
-// PublishIfLastSubjectSequence. The catch-up service makes them against ENVOY_MAILBOXES,
-// ENVOY_NOTIFICATIONS, ENVOY_CATCHUP_REQUESTS and the streams of its buckets. Each takes and answers
-// bus types alone (SubjectMessage, SubjectWrite), so a service holds no handle of nats.go's.
+// The reads and the conditional writes of one subject, or one sequence, of any stream the caller
+// names, as methods of a Client on its connection: LastBySubject, NextBySubject, MessageAt,
+// PublishIfLastSubjectSequence and PublishIfLastSubjectAndStreamSequence. The catch-up service
+// makes them against ENVOY_MAILBOXES, ENVOY_NOTIFICATIONS, ENVOY_CATCHUP_REQUESTS and the streams
+// of its buckets. Each takes and answers bus types alone (SubjectMessage, SubjectWrite), so a
+// service holds no handle of nats.go's.
 //
 // Each read is a stream message get, `$JS.API.STREAM.MSG.GET.<stream>`, which the stream's leader
 // alone answers (nats-server v2.15.1 jetstream_api.go:3956-3958), and never a direct get,
@@ -15,11 +16,11 @@
 // AllowDirect, and open the stream with a read of its info first, so these send the stream message
 // get themselves, on the client's connection (Connection).
 //
-// The write carries no Nats-Msg-Id. A stream drops a message whose id it already holds, whatever
+// A write carries no Nats-Msg-Id. A stream drops a message whose id it already holds, whatever
 // its subject (nats-server v2.15.1 server/stream.go, checkMsgId), and sessions publish into the
 // streams the catch-up service writes its records to. A session that could predict an id derived
 // from what a record names could store a message under that id first, and the record would be
-// dropped as its duplicate. The write is fenced on the last sequence of its subject, or of a
+// dropped as its duplicate. A write is fenced on the last sequence of its subject, or of a
 // filter, instead, which no session can take ahead of it.
 //
 // A ctx that carries no deadline bounds each call by the client's request wait (jetStreamWait:
@@ -253,6 +254,31 @@ func (c *Client) PublishIfLastSubjectSequence(ctx context.Context, stream string
 		}
 		return fmt.Errorf("bus: store on %s of stream %s at the last sequence %d of %s: %w", msg.Subject, stream, last, fenced, err)
 	}
+	return c.publishIfLast(ctx, stream, msg, filter, last, nil, named)
+}
+
+// PublishIfLastSubjectAndStreamSequence is PublishIfLastSubjectSequence on msg's own subject at
+// last, on the one append that is conditional on the stream's last sequence streamLast too,
+// Nats-Expected-Last-Sequence beside Nats-Expected-Last-Subject-Sequence: a message of any subject
+// the stream stored since streamLast refuses it, as a message of its own subject since last does,
+// each with ErrWrongLastSequence. The leader of a replicated stream judges streamLast against every
+// write it has proposed, so a write still being replicated refuses it too (nats-server v2.15.1
+// checkMsgHeadersPreClusteredProposal). An Expected-Last-Sequence msg carries gives way to
+// streamLast as its other conditions do. Its other refusals, its lost acknowledgement and its
+// single send are PublishIfLastSubjectSequence's.
+func (c *Client) PublishIfLastSubjectAndStreamSequence(ctx context.Context, stream string, msg SubjectWrite, last, streamLast uint64) (uint64, error) {
+	named := func(err error) error {
+		return fmt.Errorf("bus: store on %s of stream %s at the last sequence %d of its subject and %d of the stream: %w", msg.Subject, stream, last, streamLast, err)
+	}
+	return c.publishIfLast(ctx, stream, msg, "", last, &streamLast, named)
+}
+
+// publishIfLast stores msg in stream once (storeOnce), conditional on the last sequence last of
+// msg's subject, or of filter where filter is not empty, and on the stream's last sequence where
+// streamLast is not nil, each error named by named. The conditions are set on a copy of msg's
+// headers, after the refusals that send nothing: headers carrying a Nats-Msg-Id, then a subject or
+// a filter NATS does not accept.
+func (c *Client) publishIfLast(ctx context.Context, stream string, msg SubjectWrite, filter string, last uint64, streamLast *uint64, named func(error) error) (uint64, error) {
 	if _, ok := msg.Header[jetstream.MsgIDHeader]; ok {
 		return 0, named(ErrPublishCarriesMsgID)
 	}
@@ -272,6 +298,9 @@ func (c *Client) PublishIfLastSubjectSequence(ctx context.Context, stream string
 			return 0, named(err)
 		}
 		header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, filter)
+	}
+	if streamLast != nil {
+		header.Set(jetstream.ExpectedLastSeqHeader, strconv.FormatUint(*streamLast, 10))
 	}
 	return c.storeOnce(ctx, stream, &nats.Msg{Subject: msg.Subject, Header: header, Data: msg.Data}, named)
 }

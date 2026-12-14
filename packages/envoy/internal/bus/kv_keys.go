@@ -1,8 +1,8 @@
 // The named key-value writes of one key of a bucket, as methods of a Client on its connection, for a
-// caller that holds no bucket handle: UpdateKey, PutKey and UpdateKeyAtStreamSequence. The catch-up
-// service writes envoy_context_records through them: each write of a key that carries no Nats-TTL
-// is one of them, and a deletion marker that must carry one is PublishIfLastSubjectSequence on the
-// key's own subject.
+// caller that holds no bucket handle: UpdateKey, PutKey, UpdateKeyAtStreamSequence and
+// CreateKeyAtStreamSequence. The catch-up service writes envoy_context_records through them: each
+// write of a key that carries no Nats-TTL is one of them, and a deletion marker that must carry one
+// is PublishIfLastSubjectSequence or PublishIfLastSubjectAndStreamSequence on the key's own subject.
 //
 // Each write is one publish to the key's subject, $KV.<bucket>.<key>, of the bucket's stream,
 // KV_<bucket>, as nats.go's own writes of a key are, with Nats-Expected-Stream naming that stream
@@ -53,6 +53,18 @@ func (c *Client) UpdateKeyAtStreamSequence(ctx context.Context, bucket, key stri
 	}
 	return c.writeKey(ctx, bucket, key, value, fmt.Sprintf("at its revision %d and the stream's last sequence %d", revision, streamLast), func(header nats.Header) {
 		header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(revision, 10))
+		header.Set(jetstream.ExpectedLastSeqHeader, strconv.FormatUint(streamLast, 10))
+	})
+}
+
+// CreateKeyAtStreamSequence stores value under key of bucket only while the key holds no message,
+// a delete marker included, on the one append that is conditional on the bucket stream's last
+// sequence streamLast too: the create UpdateKeyAtStreamSequence refuses, at revision 0. A write of
+// any key of the bucket since streamLast refuses it, as any message of key does, each with
+// ErrWrongLastSequence. Its other refusals are UpdateKey's.
+func (c *Client) CreateKeyAtStreamSequence(ctx context.Context, bucket, key string, value []byte, streamLast uint64) (uint64, error) {
+	return c.writeKey(ctx, bucket, key, value, fmt.Sprintf("while it holds nothing and at the stream's last sequence %d", streamLast), func(header nats.Header) {
+		header.Set(jetstream.ExpectedLastSubjSeqHeader, "0")
 		header.Set(jetstream.ExpectedLastSeqHeader, strconv.FormatUint(streamLast, 10))
 	})
 }
