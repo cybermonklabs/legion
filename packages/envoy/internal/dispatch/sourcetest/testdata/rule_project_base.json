@@ -1,5 +1,5 @@
 {
-  "commit": "d386cd1a0c02a3f475106a5f8d3b98334d45df9c",
+  "commit": "452d49531141dfc83c5e3f425e2c0e7cb80cb639",
   "sha256": "7fbe59e90979494f9ecbdf8cf2449a99cd6d2e5ba0de98496333b8956a940321",
   "role": {
     "base": "20261211150005_dispatch_app_role.up.sql",

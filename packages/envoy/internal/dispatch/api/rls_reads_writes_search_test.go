@@ -3413,7 +3413,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			w.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/issues/"+open.issue, map[string]any{"external_links": pullLink(repo, 99)}, http.StatusOK)
 			seed(t, `delete from pull_request_heads where repo in ('acme/veiled', 'acme/nowhere') and number = 99`)
 			seed(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, merge_commit_sha, merged_at)
-				values ($1, 99, $2, 'feature/99', 'veiled-secret', 'merged', $3, nullif($4, ''), now())`, repo, sha, open.issue, merge)
+				values ($1, 99, $2, 'feature/99', 'veiled-secret', 'merged', $3, $4, now())`, repo, sha, open.issue, merge)
 			seed(t, `update check_results set commit_repo = $1 where id = $2::uuid`, repo, walked.ID)
 		}
 		sameAnswer := func(under, what string, hidden, unreadable any) {

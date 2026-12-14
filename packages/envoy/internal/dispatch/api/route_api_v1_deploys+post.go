@@ -22,7 +22,7 @@ var _ = declareRoute(routeDecl{
 		"If deployed_at is absent, Dispatch uses the server clock. A time more than five minutes ahead gives " +
 		"400 DEPLOY_INPUT.\n\n" +
 		"Dispatch gives 400 DEPLOY_COMMIT_UNKNOWN only when GitHub proves the repository lacks the commit. A " +
-		"failed GitHub read does not prove absence.\n\n" +
+		"failed GitHub read does not prove absence. A repository the caller cannot see is refused 404 NOT_FOUND, as the deploys policy refuses its row, and GitHub is not asked.\n\n" +
 		"recorded_by comes from the credential, not the request body. An unbound personal token records its " +
 		"proved account and the token ID, name and scopes in act. A credential that proves a nonempty session " +
 		"keeps that session as the writer. This field records audit attribution and does not grant person " +
