@@ -370,9 +370,12 @@ var claimKeyWaits = []claimKeyWait{
 	// tries again at its probe interval, each try at the claim's next generation (supervise's
 	// relaunchAtProbe, writeTry). It holds while the retry the machine armed is that spec-read
 	// retry (supervise.Claim.LaunchWaitsForReads), the fact the start's gate refuses on; a launch
-	// left paced or held for its failed launches does not hold the start. During a try in flight
-	// the published claim shows it false, so the recheck lets the row run, and its run's
-	// Machine.Claim waits for the try's answer.
+	// left paced or held for its failed launches does not hold the start. The machine tells the
+	// end of that retry as a change of the claim, also where the probe's launch ends with no try
+	// at the same generation (supervise's claimChanged). During a try in flight the published
+	// claim shows it false, so the recheck lets the row run. Only a start's run reads
+	// Machine.Claim, which waits for the try's answer; a role row's run reads the published claim
+	// (View) as it stands.
 	{supervise.ErrLaunchWaits, func(m *supervise.Machine) bool { return m.Published().LaunchWaitsForReads }},
 }
 

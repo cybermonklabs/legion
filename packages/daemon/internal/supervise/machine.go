@@ -4275,17 +4275,21 @@ func (m *Machine) tellChanged(before, after *publishedView) {
 // claimChanged is whether the claim as after shows it differs from before in what a row of the
 // daemon's outbox waiting for the claim waits on (Deps.ClaimChanged): its state, its launch
 // (Generation), its ready (Readies, as countReady counts them), its turn's start (LastTurnStart),
-// its pending delivery or that delivery's confirmation, the end of its send in flight, or the end
-// of a suspension that holds (RuleHolds).
+// its pending delivery or that delivery's confirmation, the end of its send in flight, the end of
+// a suspension that holds (RuleHolds), or the end of a launch's wait for its spec's reads
+// (LaunchWaitsForReads). That wait can end with no try and so at the same generation: the probe
+// that retries it can find the launch's lifecycle check unanswered, a read of its start's work
+// failed, its failed launches full or its wake parked (launchAfter).
 // A ready is read by its count alone: the first ready of a launch also moves LastReady, but always
 // with the state, which it moves out of registered, and a ready sent again (reready) moves
-// neither. A send or a hold that begins ends no row's wait, and a decision that records a turn's
-// tool step alone (toolStepped) changes none of these.
+// neither. A send, a hold or a spec-read wait that begins ends no row's wait, and a decision that
+// records a turn's tool step alone (toolStepped) changes none of these.
 func claimChanged(before, after ClaimView) bool {
 	return before.State != after.State || before.Generation != after.Generation ||
 		before.Readies != after.Readies || !before.LastTurnStart.Equal(after.LastTurnStart) ||
 		PendingChanged(before.Pending, after.Pending) ||
-		before.SendInFlight && !after.SendInFlight || before.RuleHolds() && !after.RuleHolds()
+		before.SendInFlight && !after.SendInFlight || before.RuleHolds() && !after.RuleHolds() ||
+		before.LaunchWaitsForReads && !after.LaunchWaitsForReads
 }
 
 // PendingChanged is whether the pending delivery after is another than before, or the same with

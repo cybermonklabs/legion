@@ -205,9 +205,10 @@ func TestClaimChangedIsToldAfterEachDecision(t *testing.T) {
 // (Deps.ClaimChanged): with the state the same on both sides, a launch (Generation), a ready
 // (Readies, as a ready the agent sends again moves it alone), a turn's start alone
 // (LastTurnStart, as busyTurnBegun moves it), a pending delivery queued, retired or replaced, its
-// confirmation given or taken back, the end of a send in flight, and the end of a suspension that
-// holds; and it names none of a send that begins, a hold that begins, or a turn's tool step, which
-// writes nothing of the view.
+// confirmation given or taken back, the end of a send in flight, the end of a suspension that
+// holds, and the end of a launch's wait for its spec's reads; and it names none of a send that
+// begins, a hold that begins, a spec-read wait that begins, or a turn's tool step, which writes
+// nothing of the view.
 func TestClaimChangedNamesEachChangeOnItsOwn(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
@@ -222,6 +223,7 @@ func TestClaimChangedNamesEachChangeOnItsOwn(t *testing.T) {
 		return v
 	}
 	held := func(v *ClaimView) { v.SuspensionHeld, v.SuspensionHeldBy = true, SuspendedByOperator }
+	specReads := func(v *ClaimView) { v.LaunchWaitsForReads = true }
 	for _, tc := range []struct {
 		name          string
 		before, after ClaimView
@@ -237,8 +239,10 @@ func TestClaimChangedNamesEachChangeOnItsOwn(t *testing.T) {
 		{"a confirmation taken back", working(nil), working(func(v *ClaimView) { v.Pending = unconfirmed }), true},
 		{"a send that ends", working(func(v *ClaimView) { v.SendInFlight = true }), working(nil), true},
 		{"a hold that ends", working(held), working(nil), true},
+		{"a spec-read wait that ends", working(specReads), working(nil), true},
 		{"a send that begins", working(nil), working(func(v *ClaimView) { v.SendInFlight = true }), false},
 		{"a hold that begins", working(nil), working(held), false},
+		{"a spec-read wait that begins", working(nil), working(specReads), false},
 		{"a turn's tool step", working(nil), working(nil), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

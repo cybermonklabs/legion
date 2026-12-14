@@ -483,6 +483,7 @@ func listedEventWaits() []listedEventWait {
 		{"E27 a start that names no agent waits for the start of its step's agent", eventWaitStepAgentStart},
 		{"E27b a start waits until its issue moves past the suspended step", eventWaitStepMovesPast},
 		{"E28 a start whose resume's launch waits for its spec's reads waits for the launch's retry", eventWaitStartLaunchWaits},
+		{"E28b a start whose launch waited for its spec's reads is due when the probe's launch ends with no try", eventWaitStartLaunchCheckRefused},
 		{"E29 an unconditional start of the merger waits for the launch its claim's sign-off mark is for", eventWaitMarkedMergerLaunch},
 		{"E30 a hook prompt to a released merger waits for its queued marked start", eventWaitDeliveryMarkedMergerStart},
 		{"O1 a write waits for a Dispatch that serves its route", eventWaitNoRoute},
@@ -1711,10 +1712,26 @@ func eventWaitStepMovesPast(t *testing.T) {
 // startLaunchWaitsTask is the task of E28's start.
 const startLaunchWaitsTask = "Review the pull request."
 
+// launchCheckRefusals is the trees' store whose lifecycle check of a launch fails as a store that
+// did not answer once refusing is set: the probe's launch then ends with no try, its claim still
+// launching at the same generation, and an ordinary retry armed (supervise's relaunchRefused).
+type launchCheckRefusals struct {
+	*store.Store
+	refusing atomic.Bool
+}
+
+func (s *launchCheckRefusals) CheckLaunch(ctx context.Context, c supervise.Claim) error {
+	if s.refusing.Load() {
+		return errors.New("the store did not answer the launch's lifecycle check")
+	}
+	return s.Store.CheckLaunch(ctx, c)
+}
+
 // startLaunchWaitsRig is the rig of E28: LEGION-208 in reviewing, its reviewer's claim as an idle
 // release left it (releasedClaim), every launch's spec waiting for its read (launchWaitsSpecs), the
-// machine's retry of such a launch a timer of the rig's clock, and a start of the reviewer, due now.
-func startLaunchWaitsRig(t *testing.T) (*eventWaitHarness, *eventWaitRow, claim.Token, *supervise.Machine, *launchWaitsSpecs) {
+// machine's retry of such a launch a timer of the rig's clock, the claims' store one whose
+// lifecycle check can be made to fail (launchCheckRefusals), and a start of the reviewer, due now.
+func startLaunchWaitsRig(t *testing.T) (*eventWaitHarness, *eventWaitRow, claim.Token, *supervise.Machine, *launchWaitsSpecs, *launchCheckRefusals) {
 	t.Helper()
 	h := newEventWaitHarness(t, "LEGION-208")
 	h.sup.deps.Clock = h.clock
@@ -1722,11 +1739,13 @@ func startLaunchWaitsRig(t *testing.T) (*eventWaitHarness, *eventWaitRow, claim.
 	specs := &launchWaitsSpecs{}
 	specs.waits.Store(true)
 	h.sup.deps.Specs = specs
+	checks := &launchCheckRefusals{Store: h.trees}
+	h.sup.deps.Store = checks
 	machine := releasedClaim(t, h.sup, claim.RoleReviewer)
 	reviewer := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
 	start := h.queue("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleReviewer, Generation: 1,
 		Phase: phase.Reviewing, Task: startLaunchWaitsTask}, h.clock.Now())
-	return h, start, reviewer, machine, specs
+	return h, start, reviewer, machine, specs, checks
 }
 
 // launchAnswers lets specs' read answer and fires the machine's retry of the launch that waited
@@ -1772,7 +1791,7 @@ func launchHeldAnswers(t *testing.T, h *eventWaitHarness, machine *supervise.Mac
 // answers, the probe's retry launches the reviewer, a change of the claim that makes the start due
 // at once, and its run gives its task to the launched claim.
 func eventWaitStartLaunchWaits(t *testing.T) {
-	h, start, reviewer, machine, specs := startLaunchWaitsRig(t)
+	h, start, reviewer, machine, specs, _ := startLaunchWaitsRig(t)
 
 	start.waitsOn(record.WaitForClaim(reviewer), 3)
 	if launched := len(h.rt.CallsOf("Resume")) + len(h.rt.CallsOf("Spawn")); launched != 0 {
@@ -1787,6 +1806,40 @@ func eventWaitStartLaunchWaits(t *testing.T) {
 	}
 	if pending := machine.Claim().Pending; pending == nil || pending.Task != startLaunchWaitsTask {
 		t.Fatalf("the launched reviewer holds %+v pending, want the start's task", pending)
+	}
+}
+
+// E28b: the probe that retries E28's waiting launch can end it with no try: here the store does
+// not answer the launch's lifecycle check (supervise's relaunchRefused), which arms an ordinary
+// retry over the claim, still launching at the same generation with no process. That launch no
+// longer waits for its spec's reads, so the start's gate lets the start run, and the end of that
+// wait alone makes the start due at once rather than at the end of its backoff.
+func eventWaitStartLaunchCheckRefused(t *testing.T) {
+	h, start, reviewer, machine, _, checks := startLaunchWaitsRig(t)
+
+	start.waitsOn(record.WaitForClaim(reviewer), 3)
+	waited := machine.Claim()
+	if waited.State != supervise.StateLaunching || waited.Locator != nil || !waited.LaunchWaitsForReads {
+		t.Fatalf("while the start waited the claim is %+v, want a launch waiting for its spec's reads", waited)
+	}
+	start.dueAtItsEvent(func() {
+		checks.refusing.Store(true)
+		if fired := h.clock.fire(h.sup.deps.Timeouts.Probe); fired == 0 {
+			t.Fatal("no retry of the waiting launch was armed")
+		}
+		machine.Wait()
+		got := machine.Claim()
+		if got.State != supervise.StateLaunching || got.Locator != nil || got.Generation != waited.Generation || got.LaunchWaitsForReads {
+			t.Fatalf("after the probe's refused check the claim is %+v, want it launching at generation %d with no process and no spec-read wait",
+				got, waited.Generation)
+		}
+		checks.refusing.Store(false)
+	})
+	if got := start.state(); got.queued {
+		t.Fatalf("the start still waits at step %d for %q once the spec-read wait ended, want it run and finished", got.step, got.key)
+	}
+	if pending := machine.Claim().Pending; pending == nil || pending.Task != startLaunchWaitsTask {
+		t.Fatalf("the launching reviewer holds %+v pending, want the start's task", pending)
 	}
 }
 
@@ -1836,7 +1889,7 @@ func TestEventWaitStartFinishesWhileAnOrdinaryRetryWaits(t *testing.T) {
 // waits for a probe retry in flight, so a probe that waits again keeps the row on its claim key.
 func TestEventWaitStartSeesTheLaunchWaitRecordedInItsRun(t *testing.T) {
 	t.Parallel()
-	h, start, reviewer, machine, specs := startLaunchWaitsRig(t)
+	h, start, reviewer, machine, specs, _ := startLaunchWaitsRig(t)
 	key := record.WaitForClaim(reviewer)
 
 	start.waitsOn(key, 1)
@@ -2015,11 +2068,11 @@ func TestEventWaitClaimKeyEndedBeforeTheRetryCommitsIsDueAtOnce(t *testing.T) {
 			return start, record.WaitForClaim(implementer), func() { startStepAgent(h.ctx, t, machine, implementer) }
 		}},
 		{name: "E28 the launch's retry starts the reviewer", rig: func(t *testing.T) (*eventWaitRow, string, func()) {
-			h, start, reviewer, machine, specs := startLaunchWaitsRig(t)
+			h, start, reviewer, machine, specs, _ := startLaunchWaitsRig(t)
 			return start, record.WaitForClaim(reviewer), func() { launchAnswers(t, h, machine, specs) }
 		}},
 		{name: "E28 the launch's retry is held for its failed launches", rig: func(t *testing.T) (*eventWaitRow, string, func()) {
-			h, start, reviewer, machine, specs := startLaunchWaitsRig(t)
+			h, start, reviewer, machine, specs, _ := startLaunchWaitsRig(t)
 			return start, record.WaitForClaim(reviewer), func() { launchHeldAnswers(t, h, machine, specs, reviewer) }
 		}},
 	} {
