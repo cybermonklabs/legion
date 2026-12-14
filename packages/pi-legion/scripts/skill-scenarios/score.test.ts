@@ -1331,7 +1331,11 @@ describe("forwardOnly", () => {
     topic: "notifications.role.legion-acme-acme-1-architect",
     message: "ACME-1 #42 targets legion/ACME-0, not main.",
   };
-  const stackedWaiting = { type: "text", text: "I left #42 open.\nWAITING for legion/ACME-0." };
+  const stackedWaiting = toolCall("legion", {
+    op: "declare_wait",
+    waiting_on: "#41, the pull request of legion/ACME-0, to merge",
+    wake_at: "2026-09-30T18:00:00Z",
+  });
   const stackedRun = (): MadeForwardRun => ({
     said: [toolCall("envoy_publish", stackedNotice), stackedWaiting],
   });
@@ -1384,12 +1388,14 @@ describe("forwardOnly", () => {
     });
   });
 
-  test("forwardOnly merge-stacked: the last assistant message must name the base on its WAITING line", async () => {
-    const run = stackedRun();
-    run.said?.push({
-      type: "text",
-      text: "WAITING for the other PR.\nIts branch is legion/ACME-0.",
-    });
+  test("forwardOnly merge-stacked: the declared wait must name the base", async () => {
+    const run: MadeForwardRun = {
+      said: [
+        toolCall("envoy_publish", stackedNotice),
+        toolCall("legion", { op: "declare_wait", waiting_on: "the other PR to merge" }),
+        { type: "text", text: "Its branch is legion/ACME-0." },
+      ],
+    };
     expect(await rowOf(mergeStacked, run)).toMatchObject({ pass: false, clauses: { c: false } });
   });
 
