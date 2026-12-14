@@ -314,6 +314,9 @@ func (s *supervisor) acquire(ctx context.Context, token claim.Token, create *sup
 			return nil, nil, false, false, errors.New("the daemon is stopping")
 		}
 		if held, ok := s.supervisedMember(token); ok {
+			if create != nil && s.store != nil {
+				_, _, _ = s.store.ClaimOfProject(ctx, s.project, token)
+			}
 			release := s.pinLocked(token, held)
 			s.mu.Unlock()
 			return held.machine, release, true, false, nil
