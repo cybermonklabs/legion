@@ -26,7 +26,9 @@ func TestStopFailsOnlyAWriteThatMadeNothing(t *testing.T) {
 	placement := fmt.Errorf("create ENVOY_NOTIFICATIONS: %w", &nats.APIError{Code: 400, ErrorCode: PlacementCode, Description: "no suitable peers for placement"})
 	afterCreate := fmt.Errorf("await the leader of ENVOY_NOTIFICATIONS after its create: %w", &nats.APIError{Code: 503, ErrorCode: 10008, Description: "JetStream system temporarily unavailable"})
 	unanswered := fmt.Errorf("create ENVOY_NOTIFICATIONS: %w", context.DeadlineExceeded)
-	updateThenRead := fmt.Errorf("the update drew no answer when the wait ended: %w, and the read after it: %w", context.DeadlineExceeded, &nats.APIError{Code: 503, ErrorCode: 10008})
+	joined := func(noAnswer error) error {
+		return fmt.Errorf("the update drew no answer when the wait ended: %w, and the read after it: %w", noAnswer, &nats.APIError{Code: 503, ErrorCode: 10008})
+	}
 	copies := streamset.Difference{Setting: "num_replicas", Want: "3", Got: "1", Raise: true}
 	age := streamset.Difference{Setting: "max_age", Want: "720h0m0s", Got: "1h0m0s", Raise: true}
 	missing := reading{missing: true}
@@ -50,7 +52,9 @@ func TestStopFailsOnlyAWriteThatMadeNothing(t *testing.T) {
 		{name: "a stream gone after a raise", err: afterCreate, before: raise, now: missing, reads: true, exit: 2},
 		{name: "a stream that cannot be read again", err: afterCreate, before: missing, unread: "STREAM.NAMES: nats: timeout", reads: true, exit: 2},
 		{name: "a write that drew no answer", err: unanswered, before: missing, now: reading{}, exit: 2},
-		{name: "an update that drew no answer joined to an answered read", err: updateThenRead, before: raise, now: raise, exit: 2},
+		{name: "an update past its deadline joined to an answered read", err: joined(context.DeadlineExceeded), before: raise, now: raise, exit: 2},
+		{name: "an update that timed out joined to an answered read", err: joined(nats.ErrTimeout), before: raise, now: raise, exit: 2},
+		{name: "an update lost with its connection joined to an answered read", err: joined(bus.ErrRequestLostWithConnection), before: raise, now: raise, exit: 2},
 		{name: "Apply's refusal", err: &reconcile.Refusal{Reason: "a lower value would cut stored messages"}, apply: true, exit: 1},
 		{name: "the hub's answer to Apply", err: fmt.Errorf("make stream ENVOY_CI_REVISIONS: %w", &reconcile.APIError{Code: 400, ErrCode: PlacementCode}), apply: true, exit: 1},
 	} {
@@ -69,6 +73,9 @@ func TestStopFailsOnlyAWriteThatMadeNothing(t *testing.T) {
 			require.Equal(t, row.reads, read, "stop read the stream again: %t", read)
 			if row.exit == 1 {
 				require.True(t, errors.Is(report.Failures[0].Err, row.err), "the failure lost its error")
+			} else {
+				require.Empty(t, report.Failures, "RetryPlacement reads Failures whatever Unknown holds: %v", report.Lines())
+				require.Len(t, report.Unknown, 1, "%v", report.Lines())
 			}
 			if row.change == "" {
 				require.Empty(t, report.Changes)

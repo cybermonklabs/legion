@@ -366,7 +366,10 @@ type write struct {
 
 // PlacementCode is JetStream's error code for a stream it cannot place (nats-server's
 // JSClusterNoPeersErrF, "no suitable peers for placement"), which it answers to the create or the
-// raise itself, never to a read after it.
+// raise itself, never to a read after it. stop fails it without reading the stream again, which
+// rests on streamset.Ensure sending no request that can draw it after a write streamset.Drift
+// reads: the session bucket's age update keeps the copies, and a start's move of the role lanes
+// touches only consumers and messages.
 const PlacementCode = 10005
 
 // answered reports whether err holds the hub's own answer refusing a request (*nats.APIError from
