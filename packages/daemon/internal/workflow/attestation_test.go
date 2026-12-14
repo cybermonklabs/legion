@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -882,6 +883,48 @@ func TestAnAttestationWaitKeepsTheHeadOfItsLastOwnStepPass(t *testing.T) {
 	if d.JoinedHead != "head-d" || d.PassedHead != "head-d" || d.State == record.TaskDone ||
 		len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleMerger, "d")) != 0 {
 		t.Fatalf("a gate recheck manufactured an own-step pass at the branch tip: %+v", d)
+	}
+}
+
+// A review approval carried across merges of the base stands at the head those merges left
+// (classify.ApprovalStands), so that head, not the one the reviewer read, is where the task's last
+// step passed: the merge waits for an ancestry read of the pull request's head at that pass
+// (passedHeadCurrent, attestationJoined), and a pass recorded at the approved head would never
+// match the head the pull request stands at. Task d, `implementer reviewer` after task a, is
+// approved at head-d while its pull request stands at a merge of main above it. With the forward
+// read that carries the approval, d passes at the merge; with none, at head-d.
+func TestACarriedReviewApprovalPassesTheTaskAtTheHeadTheMergesOfTheBaseLeft(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		carries bool
+		want    string
+	}{
+		{name: "a read that carries the approval to the merge", carries: true, want: "merged-d"},
+		{name: "control: no read of the merge", want: "head-d"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newAttestationFixture(t,
+				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
+				planTask{id: "d", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"impl-d", "review-d"}, needs: []string{"a"},
+					state: record.TaskRunning, place: stepPlace(2)})
+			pr := f.pulls["d"]
+			pr.HeadSHA = "merged-d"
+			if tc.carries {
+				pr.ForwardRead = &record.ForwardRead{ForwardMergeRead: record.ForwardMergeRead{ID: "read-d", Generation: 1, Task: "d",
+					Repo: pr.Repo, Number: pr.Number, BaseBranch: pr.Base, From: "head-d", Head: "merged-d"},
+					Answer: &dispatch.ForwardMergeAnswer{Read: true, Base: "b1", From: "head-d", To: "merged-d", BaseMergesOnly: true, ConflictMerges: []string{}}}
+			}
+			seedPR(t, f.pool, pr)
+			approval := record.PhaseRow{Issue: f.issue.Key, Role: claim.RoleReviewer, Decision: &record.ReviewDecision{State: "approved", Head: "head-d"}}
+			onTask(t, f.pool, f.engine, f.issue.Key, "d", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+				return f.engine.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, approval, &pr, "")
+			})
+			if got := tasksOf(t, f.pool, f.engine, f.issue.Key)["d"].JoinedHead; got != tc.want {
+				t.Fatalf("task d's last step passed at %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
