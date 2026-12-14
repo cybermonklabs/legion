@@ -135,10 +135,8 @@ func Ready(repo string, pr mergewindow.PullRequest, admission mergewindow.Admiss
 	case pr.ChecksHead != pr.Head:
 		return notRead(LeftOutFactChecks)
 	}
-	for _, name := range required {
-		if !slices.Contains(pr.SuccessfulChecks, name) {
-			return notPassed(name)
-		}
+	if name, failed := mergewindow.FirstUnsuccessfulCheck(pr, required); failed {
+		return notPassed(name)
 	}
 	if results.DesignGateNotOpen {
 		return Readiness{Reason: LeftOutDesignGateNotOpen}

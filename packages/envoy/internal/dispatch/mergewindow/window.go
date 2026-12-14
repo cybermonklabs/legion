@@ -218,11 +218,8 @@ func newWindow(s Snapshot) *window {
 		}
 		w.readiness[i] = ReadyWithChecks(p, s.RequiredChecks, required, s.ApprovalCheck)
 		if s.BotHeadChecks && !queuedAndRead(p) && w.readiness[i].Ready {
-			for _, name := range required {
-				if !slices.Contains(p.SuccessfulChecks, name) {
-					w.readiness[i] = Readiness{Failed: name, Reason: "the required check " + name + " has no successful run at " + p.Head[:min(7, len(p.Head))]}
-					break
-				}
+			if name, failed := FirstUnsuccessfulCheck(p, required); failed {
+				w.readiness[i] = Readiness{Failed: name, Reason: "the required check " + name + " has no successful run at " + p.Head[:min(7, len(p.Head))]}
 			}
 		}
 		w.trunk[i], w.trunkKnown[i] = trunkOf(p, s.DefaultBranch)

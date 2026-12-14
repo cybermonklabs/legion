@@ -24,3 +24,24 @@ func TestRequiredHeadChecksUnionsOnlyApplicableChecks(t *testing.T) {
 		})
 	}
 }
+
+func TestFirstUnsuccessfulCheckNamesTheFirstRequiredCheckWithoutStrictSuccess(t *testing.T) {
+	required := []string{"ci-ok", "pr-title", "private-names"}
+	for _, tc := range []struct {
+		name       string
+		successful []string
+		want       string
+	}{
+		{"all", []string{"private-names", "pr-title", "ci-ok", "other"}, ""},
+		{"first", []string{"pr-title", "private-names"}, "ci-ok"},
+		{"later", []string{"ci-ok"}, "pr-title"},
+		{"none", nil, "ci-ok"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			name, failed := mergewindow.FirstUnsuccessfulCheck(mergewindow.PullRequest{SuccessfulChecks: tc.successful, PassedChecks: required}, required)
+			if name != tc.want || failed != (tc.want != "") {
+				t.Fatalf("first unsuccessful = %q %t, want %q", name, failed, tc.want)
+			}
+		})
+	}
+}
