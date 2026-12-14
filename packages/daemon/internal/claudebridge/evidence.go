@@ -451,8 +451,8 @@ func (b *bridge) holdUndecided(d delivery) {
 	case d.derived && d.message != "" && d.answer != nil:
 		b.refuseHeld(d)
 		d.answer, d.owned = nil, true
-		b.hold(d, HeldBehindUndecided)
 	}
+	b.hold(d, HeldUndecidedInput)
 	b.undecided = append(b.undecided, d)
 	if d.uuid == "" {
 		undecided()

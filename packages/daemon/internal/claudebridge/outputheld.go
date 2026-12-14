@@ -109,31 +109,52 @@ func (b *bridge) refreshOutputHold() {
 	}
 }
 
-// sessionHolds is the distinct union of delivery holds and visibly blocked unsealed output.
-// A message present in both contributes once; agent frames without a message use their UUID.
-func (b *bridge) sessionHolds() (int, HeldReason) {
-	identities := make(map[sessionHeldIdentity]struct{}, len(b.heldSends))
-	if len(b.heldSends) == 0 && !b.outputHoldVisible {
-		return 0, HeldNone
+// heldReasonRank orders the reasons of held deliveries for the session's one reason: a record
+// that cannot be saved before a wait behind undecided input, and that wait before the undecided
+// input alone, which is the session's reason only where nothing waits behind it.
+func heldReasonRank(reason HeldReason) int {
+	switch reason {
+	case HeldRecordUnsaved:
+		return 3
+	case HeldBehindUndecided:
+		return 2
+	case HeldUndecidedInput:
+		return 1
 	}
+	return 0
+}
+
+// sessionHolds is the session's held count and reason. Held deliveries alone count their distinct
+// identities under their strongest reason (heldReasonRank), and visibly blocked unsealed output
+// alone counts its hand-overs under HeldOutputUnsaved. Both at once are HeldOutputAndMessages with
+// the count of held deliveries only, so the count a person reads beside it is of messages. A
+// message contributes once; agent frames without a message use their UUID.
+func (b *bridge) sessionHolds() (int, HeldReason) {
+	deliveries := make(map[sessionHeldIdentity]struct{}, len(b.heldSends))
 	reason := HeldNone
 	for a, held := range b.heldSends {
 		message := held.message
 		if held.byAttempt {
 			message = held.attempt.MessageID
 		}
-		identities[heldIdentity(a, message)] = struct{}{}
-		if held.reason == HeldRecordUnsaved || reason == HeldNone {
+		deliveries[heldIdentity(a, message)] = struct{}{}
+		if heldReasonRank(held.reason) > heldReasonRank(reason) {
 			reason = held.reason
 		}
 	}
+	output := make(map[sessionHeldIdentity]struct{})
 	if b.outputHoldVisible {
 		for _, f := range b.unsealed {
 			if b.outputHeld(f) {
-				identities[heldIdentity(f.attempt, f.message)] = struct{}{}
-				reason = HeldOutputUnsaved
+				output[heldIdentity(f.attempt, f.message)] = struct{}{}
 			}
 		}
 	}
-	return len(identities), reason
+	switch {
+	case len(output) == 0:
+		return len(deliveries), reason
+	case len(deliveries) == 0:
+		return len(output), HeldOutputUnsaved
+	}
+	return len(deliveries), HeldOutputAndMessages
 }

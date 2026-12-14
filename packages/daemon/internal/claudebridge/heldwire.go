@@ -138,7 +138,7 @@ func (b *bridge) reportRecovered() {
 		case s.outcome == recoveredTaken || s.outcome == recoveredReplayed:
 			target.reason = HeldRecordUnsaved
 		case s.outcome == recoveredUndecided || s.outcome == recoveredOwed:
-			target.reason = HeldBehindUndecided
+			target.reason = HeldUndecidedInput
 		default:
 			continue
 		}

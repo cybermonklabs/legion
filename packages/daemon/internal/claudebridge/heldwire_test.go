@@ -295,8 +295,8 @@ func TestARestartClearsHeldStatesAndRunClosesTheReporter(t *testing.T) {
 // After a restart's decisions the bridge reports again, held, each person's Send an earlier bridge
 // handed over that the journal still leaves unsettled, and the session's count with it, so the
 // count shows every Send whose hold Dispatch still shows: record_unsaved for a frame handed over
-// once more until its take is durable, behind_undecided for one the restart leaves undecided or
-// owed.
+// once more until its take is durable, undecided_input for one the restart leaves undecided or
+// owed, which is itself the input Claude Code has not decided.
 func TestARestartReportsEachUnsettledSendHeld(t *testing.T) {
 	start := []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture"}}
 	unreadable := func(config string) {
@@ -310,8 +310,8 @@ func TestARestartReportsEachUnsettledSendHeld(t *testing.T) {
 		prepare func(config string)
 		reason  HeldReason
 	}{
-		{name: "left undecided", reason: HeldBehindUndecided},
-		{name: "owed by a failed read", before: start, prepare: unreadable, reason: HeldBehindUndecided},
+		{name: "left undecided", reason: HeldUndecidedInput},
+		{name: "owed by a failed read", before: start, prepare: unreadable, reason: HeldUndecidedInput},
 		{name: "handed over once more", before: start, reason: HeldRecordUnsaved},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -319,8 +319,11 @@ func TestARestartReportsEachUnsettledSendHeld(t *testing.T) {
 			held := &fakeHeld{}
 			r := heldRig(t, held, &journalFiles{}, nil, seed, row.prepare)
 			r.reported(held, heldCall{method: "Message", message: "dispatch-send", reason: row.reason})
-			calls := r.reported(held, heldCall{method: "Session", count: 1, reason: row.reason})
-			if slices.Contains(calls, heldCall{method: "Session", count: 0, reason: HeldNone}) {
+			report := heldCall{method: "Session", count: 1, reason: row.reason}
+			calls := r.reported(held, report)
+			// A replayed frame's take may clear its hold right after the restart's reports, so only
+			// the reports up to the restart's count are the restart's own.
+			if restart := calls[:slices.Index(calls, report)]; slices.Contains(restart, heldCall{method: "Session", count: 0, reason: HeldNone}) {
 				t.Fatalf("the restart reported a count of 0 beside an unsettled Send:\n%s", heldCallsString(calls))
 			}
 			if row.reason != HeldRecordUnsaved {
@@ -439,7 +442,7 @@ func TestANonTakeAnswerRetiresOnlyTheLocalHeldCount(t *testing.T) {
 			seed, _ := earlierHandover(t, nil, row.after, nil)
 			held := &fakeHeld{}
 			r := heldRig(t, held, &journalFiles{}, nil, seed, row.prepare)
-			report := heldCall{method: "Message", message: "dispatch-send", reason: HeldBehindUndecided}
+			report := heldCall{method: "Message", message: "dispatch-send", reason: HeldUndecidedInput}
 			r.reported(held, report)
 			inbox := r.dialInbox()
 			inbox.writeLine(marked("send", dispatchUUID, sendScript))
@@ -512,7 +515,7 @@ func TestARestartRefusedOrNotTakenRecordNeverClearsAttempt(t *testing.T) {
 			seed, _ := earlierHandover(t, nil, row.after, nil)
 			held := &fakeHeld{}
 			r := heldRig(t, held, &journalFiles{}, nil, seed, nil)
-			r.reported(held, heldCall{method: "Session", count: 1, reason: HeldBehindUndecided})
+			r.reported(held, heldCall{method: "Session", count: 1, reason: HeldUndecidedInput})
 			if calls := held.taken(); slices.Contains(calls, heldCall{method: "Message", message: "dispatch-send", reason: HeldNone}) {
 				t.Fatalf("a restart cleared an attempt without positive take:\n%s", heldCallsString(calls))
 			}
@@ -629,8 +632,8 @@ func TestARestartCountsUnresolvedAgentFramesWithoutAttemptReports(t *testing.T) 
 		reason  HeldReason
 		taken   bool
 	}{
-		{name: "undecided", reason: HeldBehindUndecided},
-		{name: "owed", before: []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture"}}, reason: HeldBehindUndecided,
+		{name: "undecided", reason: HeldUndecidedInput},
+		{name: "owed", before: []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture"}}, reason: HeldUndecidedInput,
 			prepare: func(config string) {
 				if err := os.MkdirAll(filepath.Join(config, "projects", "unreadable", sessionID+".jsonl"), 0o700); err != nil {
 					t.Fatal(err)

@@ -819,6 +819,7 @@ func TestAFrameWithNoStateIsUndecidedAtItsHandOverBound(t *testing.T) {
 	frozen.noAnswer()
 	clock.advance(time.Second)
 	frozen.undecidedAnswer("frozen")
+	r.reported(held, heldCall{method: "Message", message: "dispatch-frozen", reason: HeldUndecidedInput})
 	r.reported(held, heldCall{method: "Attempt", attempt: gAttempt, reason: HeldBehindUndecided})
 	g.undecidedAnswer("g")
 	if waited := clock.time() - gWaits; waited > unreadBound {
@@ -830,7 +831,10 @@ func TestAFrameWithNoStateIsUndecidedAtItsHandOverBound(t *testing.T) {
 	r.logged("Envoy delivery h waits behind an input Claude Code has not decided")
 	r.reported(held, heldCall{method: "Attempt", attempt: hAttempt, reason: HeldBehindUndecided})
 	h.undecidedAnswer("h")
-	r.reported(held, heldCall{method: "Session", count: 2, reason: HeldBehindUndecided})
+	calls := r.reported(held, heldCall{method: "Session", count: 3, reason: HeldBehindUndecided})
+	if slices.Contains(calls, heldCall{method: "Message", message: "dispatch-frozen", reason: HeldBehindUndecided}) {
+		t.Fatalf("the undecided input was reported waiting behind itself:\n%s", heldCallsString(calls))
+	}
 	if strings.Contains(r.log.String(), "Envoy delivery h waits for the next step") {
 		t.Fatalf("Send h waited for the next step of a frame Claude Code never started; the bridge logged:\n%s", r.log)
 	}
@@ -872,6 +876,7 @@ func TestA730SendBehindAFrameWithNoStateReachesTheBridge(t *testing.T) {
 	clock.advance(time.Second)
 	r.logged("Envoy delivery " + releasedCardMessage + " is undecided")
 	chain.plainlyRefused(releasedCardMessage)
+	r.reported(held, heldCall{method: "Message", message: releasedCardMessage, reason: HeldUndecidedInput})
 	for _, send := range sends {
 		chain.writeLine(releasedSendLine(send.message, send.body))
 		r.logged("Envoy delivery " + send.message + " waits behind an input Claude Code has not decided")
@@ -891,7 +896,10 @@ func TestA730SendBehindAFrameWithNoStateReachesTheBridge(t *testing.T) {
 			t.Fatalf("Send %s waited for the next step of a frame Claude Code never started; the bridge logged:\n%s", send.message, r.log)
 		}
 	}
-	r.reported(held, heldCall{method: "Session", count: 3, reason: HeldBehindUndecided})
+	calls := r.reported(held, heldCall{method: "Session", count: 3, reason: HeldBehindUndecided})
+	if slices.Contains(calls, heldCall{method: "Message", message: releasedCardMessage, reason: HeldBehindUndecided}) {
+		t.Fatalf("7.3.0's undecided input was reported waiting behind itself:\n%s", heldCallsString(calls))
+	}
 	r.release("thaw")
 	r.logged("Envoy delivery " + releasedCardMessage + " is taken: its echo")
 	r.stepEnds()
@@ -1267,7 +1275,7 @@ func heldBehindFrozen(t *testing.T, held *fakeHeld, clock *advanceClock, files *
 			t.Fatalf("delivery %s was answered undecided with no undecided mark", line.id)
 		}
 	}
-	c.r.reported(held, heldCall{method: "Session", count: 3, reason: HeldBehindUndecided})
+	c.r.reported(held, heldCall{method: "Session", count: 4, reason: HeldBehindUndecided})
 	return c
 }
 

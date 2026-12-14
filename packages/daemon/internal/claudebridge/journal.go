@@ -117,9 +117,9 @@ const (
 	// JournalCheckpoint is the journal's own record of its highest seq, which only a rewrite
 	// writes and Records leaves out.
 	JournalCheckpoint JournalKind = "checkpoint"
-	// JournalResponse is model response bytes the capture proxy forwards to Claude Code: Request,
-	// Bytes (len of Data), Data (the exact bytes, in seq order), ToolUse, MessageID, Final and
-	// CaptureID, appended before the bytes are forwarded.
+	// JournalResponse is a part of an answer the capture proxy forwards to Claude Code: Request,
+	// Final and CaptureID, appended before the part is forwarded, and, for the answer to a model
+	// message alone, Bytes (len of Data), Data (the exact bytes, in seq order), ToolUse and MessageID.
 	JournalResponse JournalKind = "response"
 	// JournalCaptureStart is the start of a capture: CaptureID, appended before any handover that
 	// names that capture. It is the positive witness that responses since such a handover were
@@ -129,6 +129,12 @@ const (
 	// Reason, the words of the stop's refusal. Every later line or card of that message is refused
 	// with them and never handed over. No record settles it, so every rewrite keeps it.
 	JournalWithdrawn JournalKind = "withdrawn"
+	// JournalStopTarget is a frame a stop targeted: one the bridge had handed over that Claude Code
+	// held no final state of at the stop's interrupt, started or not. ID, UUID, Message (empty for
+	// an agent's message) and Reason, the stop's words. The interrupt may abort the frame's turn
+	// before any model response reaches the capture, and Claude Code may drop a queued frame unrun
+	// at the stop's cancel, so no restart hands it over again.
+	JournalStopTarget JournalKind = "stop_target"
 	// JournalHeld is a line the bridge holds behind an input Claude Code has not decided, whose
 	// client writes no later line while it waits for its answer: ID, UUID, LegacyUUID, Message,
 	// Line, its exact frame, and ReceiptRequired, its take_receipts mark. A marked line, an agent's
@@ -149,8 +155,7 @@ const (
 	// JournalOutcomeTaken settles its delivery. JournalOutcomeNotTaken does too, recorded only
 	// once a refusal reached its requester (a direct answer, or a refused line whose ack is
 	// durable) or the third refusal gave it up. A refusal with no such recorded answer settles
-	// nothing. JournalOutcomeWritten is a restart's replay, made durable before the frame is handed
-	// over again; it settles nothing, and bars a later restart from handing the frame over again.
+	// nothing. JournalOutcomeWritten, a replay, does not settle it.
 	JournalOutcomeTaken    = "taken"
 	JournalOutcomeWritten  = "written"
 	JournalOutcomeNotTaken = "not_taken"
@@ -241,7 +246,7 @@ func checkJournalRecord(r JournalRecord) error {
 			return errors.New("a withdrawn record needs its delivery id and Dispatch message")
 		}
 		return nil
-	case JournalHandover, JournalHeld, JournalTake, JournalDecided, JournalOwed, JournalUndecided, JournalRefused, JournalAck:
+	case JournalHandover, JournalHeld, JournalTake, JournalDecided, JournalOwed, JournalUndecided, JournalRefused, JournalAck, JournalStopTarget:
 		if r.ID == "" || r.UUID == "" {
 			return fmt.Errorf("a %s record needs its delivery id and attempt uuid", r.Kind)
 		}

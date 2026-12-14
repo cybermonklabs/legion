@@ -184,11 +184,13 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 - Claude Code's bridge owns its delivery journal (`internal/claudebridge`), separate from Claude Code's transcript: writing a frame to stdin proves no native take, and, once Claude Code has reported a `command_lifecycle` state of an input the bridge wrote, a missing transcript row proves no non-take (`internal/claudebridge/evidence.go`).
   The journal keeps exact attempt identities and frame bytes, positive take evidence and outstanding receipt obligations so another bridge can continue the protocol without repeating an uncertain delivery.
   Replay additionally needs positive producer-side coverage; absence of an output record after a crash is not coverage.
-  The coverage is the bridge's capture, a loopback proxy that Claude Code's model calls go through (`ANTHROPIC_BASE_URL`) and that records each answer in the journal before Claude Code reads it.
+  The coverage is the bridge's capture, a loopback proxy that Claude Code's calls to `ANTHROPIC_BASE_URL` go through and that records each answer in the journal before Claude Code reads it.
+  It keeps the bytes of a model message's answer alone: under workload identity federation Claude Code also sends its OAuth token exchange and refresh there, and their answers are credentials.
   The bridge opens the journal and starts the capture before it starts Claude Code; where either fails, Claude Code calls its model directly, no hand-over names a capture, and no restart replays one.
   The capture also stays off where a provider switch, a gateway login or a settings source Claude Code applies to its environment could send a model call past `ANTHROPIC_BASE_URL`, since it witnesses nothing it cannot see.
   A take the journal holds does not bar replay where nothing of the delivery's turn survives, in the restored transcript, the session's subagent files or the journal, and the hand-over's capture witnessed no response after it (`internal/claudebridge/recovery.go`, `replayBar`).
-  The restart records the replay before the frame goes out, so a frame reaches Claude Code again once at most, and a `UserPromptSubmit` hook that a settings source names bars it, since its second run may repeat an effect.
+  Each restart judges a delivery's newest hand-over, a replay's own among them, so a replay that a crash cut before any model response is judged again; the restored transcript holding the replay's row, or a response of the replay's capture, keeps it from going out twice.
+  A failed read of the restored transcript decides nothing and leaves the delivery owed; a frame a Stop targeted, and one a `UserPromptSubmit` hook that a settings source names would see again, is never replayed.
   `internal/ompsessions` implements the journal's durable store beside its local file, and `cmd/legion` connects them because the launcher and the bridge run in separate processes.
   The launcher restores the stored journal before starting the child; store compaction preserves the unsettled records and the sequence high-water mark.
 

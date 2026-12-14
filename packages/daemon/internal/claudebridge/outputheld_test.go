@@ -77,8 +77,9 @@ func TestUnconfirmedOutputReportsItsSessionHold(t *testing.T) {
 	}
 }
 
-// Output and delivery holds form an identity union. Draining output restores the independent
-// delivery reason and never issues an attempt clear.
+// Output held while deliveries are held reports output_and_messages with the deliveries' count
+// alone, whether the output is of a held delivery or of another hand-over. Draining output
+// restores the independent delivery reason and count and never issues an attempt clear.
 func TestOutputSessionHoldsDeduplicateAndRestoreDeliveryHolds(t *testing.T) {
 	for _, same := range []bool{true, false} {
 		t.Run(fmt.Sprintf("same_message_%t", same), func(t *testing.T) {
@@ -99,27 +100,27 @@ func TestOutputSessionHoldsDeduplicateAndRestoreDeliveryHolds(t *testing.T) {
 			}, "-p", "--resume", sessionID)
 			release := sync.OnceFunc(func() { close(sink.release) })
 			t.Cleanup(release)
-			r.reported(held, heldCall{method: "Session", count: 2, reason: HeldBehindUndecided})
-			message, count := "new-message", 3
+			r.reported(held, heldCall{method: "Session", count: 2, reason: HeldUndecidedInput})
+			message := "new-message"
 			if same {
-				message, count = "shared-message", 2
+				message = "shared-message"
 			}
 			inbox := r.dialInbox()
 			inbox.writeLine(map[string]any{"id": "output", "uuid": settledUUID, "message": message, "content": "script queued,started,init,tool:first,gate:end,result:self:1", "take_receipts": true})
 			r.expect("agent_start", nil)
 			testwait.Receive(t, "the held output append", sink.entered)
 			clock.raise(15 * time.Second)
-			r.reported(held, heldCall{method: "Session", count: count, reason: HeldReason("output_unsaved")})
+			r.reported(held, heldCall{method: "Session", count: 2, reason: HeldOutputAndMessages})
 			release()
 			if tool := r.tool(); tool != "first" {
 				t.Fatalf("released tool %q", tool)
 			}
 			r.waitFor("the delivery-only count to be restored", func() bool {
 				calls := held.taken()
-				return len(calls) > 0 && calls[len(calls)-1] == (heldCall{method: "Session", count: 2, reason: HeldBehindUndecided})
+				return len(calls) > 0 && calls[len(calls)-1] == (heldCall{method: "Session", count: 2, reason: HeldUndecidedInput})
 			})
 			for _, call := range held.taken() {
-				if call.method != "Session" && call.reason == HeldReason("output_unsaved") {
+				if call.method != "Session" && call.reason.sessionOnly() {
 					t.Fatalf("output reason escaped onto an attempt: %+v", call)
 				}
 				if (call.method == "Message" || call.method == "Attempt") && call.reason == HeldNone {
@@ -284,14 +285,14 @@ func TestOutputUnionIncludesAgentFrameIdentities(t *testing.T) {
 		outputBlocks:      map[JournalAttempt]int{a: 1},
 		outputHoldVisible: true,
 	}
-	if count, reason := b.sessionHolds(); count != 1 || reason != HeldOutputUnsaved {
+	if count, reason := b.sessionHolds(); count != 1 || reason != HeldOutputAndMessages {
 		t.Fatalf("one agent in both sets: count=%d reason=%s", count, reason)
 	}
 	other := JournalAttempt{ID: "other", UUID: otherUUID}
 	b.unsealed = append(b.unsealed, unsealedFrame{attempt: other})
 	b.outputBlocks[other] = 1
-	if count, reason := b.sessionHolds(); count != 2 || reason != HeldOutputUnsaved {
-		t.Fatalf("independent agent output: count=%d reason=%s", count, reason)
+	if count, reason := b.sessionHolds(); count != 1 || reason != HeldOutputAndMessages {
+		t.Fatalf("independent agent output beside a held agent: count=%d reason=%s", count, reason)
 	}
 	b.outputBlocks, b.outputHoldVisible = nil, false
 	if count, reason := b.sessionHolds(); count != 1 || reason != HeldRecordUnsaved {
@@ -311,6 +312,57 @@ func TestOutputUnionIncludesAgentFrameIdentities(t *testing.T) {
 		captured := &bridge{unsealed: row.unsealed, outputBlocks: row.blocks, captureHeld: true, outputHoldVisible: true}
 		if count, reason := captured.sessionHolds(); count != row.count || reason != HeldOutputUnsaved {
 			t.Fatalf("%s: count=%d reason=%s, want %d %s", row.name, count, reason, row.count, HeldOutputUnsaved)
+		}
+	}
+}
+
+func TestOutputAndMessagesReportOnlyTheHeldMessageCount(t *testing.T) {
+	for _, first := range []string{"output", "messages"} {
+		t.Run(first+"_drains_first", func(t *testing.T) {
+			held := &fakeHeld{}
+			message := JournalAttempt{ID: "message", UUID: dispatchUUID}
+			output := JournalAttempt{ID: "output", UUID: otherUUID}
+			b := &bridge{
+				cfg: Config{Held: held},
+				heldSends: map[JournalAttempt]heldLine{
+					message: {message: "dispatch-send", reason: HeldUndecidedInput},
+				},
+				unsealed:          []unsealedFrame{{attempt: output}},
+				outputBlocks:      map[JournalAttempt]int{output: 1},
+				outputHoldVisible: true,
+			}
+			b.reportSession()
+			want := heldCall{method: "Session", count: 1, reason: HeldOutputAndMessages}
+			if calls := held.taken(); len(calls) != 1 || calls[0] != want {
+				t.Fatalf("combined hold = %+v, want %+v (output handoffs are not held messages)", calls, want)
+			}
+			if first == "output" {
+				b.outputBlocks = nil
+				b.refreshOutputHold()
+				want = heldCall{method: "Session", count: 1, reason: HeldUndecidedInput}
+			} else {
+				b.retireHeld(delivery{id: message.ID, uuid: message.UUID})
+				want = heldCall{method: "Session", count: 1, reason: HeldOutputUnsaved}
+			}
+			calls := held.taken()
+			if len(calls) != 2 || calls[1] != want {
+				t.Fatalf("remaining hold = %+v, want %+v", calls, want)
+			}
+		})
+	}
+}
+
+func TestSessionReasonDistinguishesTheUndecidedInputFromItsFollowers(t *testing.T) {
+	b := &bridge{heldSends: map[JournalAttempt]heldLine{
+		{ID: "first"}: {message: "first", reason: HeldUndecidedInput},
+	}}
+	if count, reason := b.sessionHolds(); count != 1 || reason != HeldUndecidedInput {
+		t.Fatalf("undecided input = %d %q, want 1 undecided_input", count, reason)
+	}
+	b.heldSends[JournalAttempt{ID: "later"}] = heldLine{message: "later", reason: HeldBehindUndecided}
+	for range 50 {
+		if count, reason := b.sessionHolds(); count != 2 || reason != HeldBehindUndecided {
+			t.Fatalf("input and follower = %d %q, want 2 behind_undecided", count, reason)
 		}
 	}
 }

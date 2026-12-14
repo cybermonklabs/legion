@@ -10,9 +10,10 @@ package claudebridge
 // An answer is recorded in records of kind response (JournalResponse), each with the capture's
 // id and the request's number in this capture (1, 2, ...). The first, with no bytes, releases the
 // answer's status line and headers, which the journal does not hold. With no body to follow, that
-// record is final. Each later one is a batch of the body: its exact bytes and their count, the
-// message id the answer named, tool_use where the batch closes a tool_use block, and final where
-// it holds message_stop or the end of a body that is not an event stream. An event stream is cut
+// record is final. Each later one releases a batch of the body, final where it holds message_stop
+// or the end of a body that is not an event stream. For an answer to a model message (POST
+// /v1/messages) the record also holds the batch's exact bytes and their count, the message id the
+// answer named, and tool_use where the batch closes a tool_use block. An event stream is cut
 // between whole events only, and a batch ends at the first content_block_stop or message_stop it
 // holds, so Claude Code cannot see a block's end before its record; otherwise a batch is what the
 // provider has sent so far. A body that is not an event stream is held whole, up to the hold. The
@@ -20,6 +21,13 @@ package claudebridge
 // follows a record. A provider that gives no answer gets Claude Code a 502 from the capture,
 // recorded the same way; a request the capture does not answer at all, as when it stops, has its
 // connection closed with no byte written.
+//
+// Every other request Claude Code sends to ANTHROPIC_BASE_URL goes through the capture too:
+// count_tokens, the model list and lookup, /v1/me, and, under workload identity federation, the
+// OAuth token exchange and refresh at /v1/oauth/token, whose answers are access and refresh
+// tokens. Their records keep only the answer's place in the order, so a hand-over still sees
+// that something reached Claude Code after it, and no byte of the answer reaches the journal or
+// the store behind it.
 //
 // While the journal cannot record a batch, Claude Code gets nothing more of that answer: a batch
 // the journal did not write is appended again; one the store has not confirmed is in the file
@@ -37,7 +45,8 @@ package claudebridge
 //
 // The capture adds no credential: Claude Code's own headers go on to the provider as they came,
 // less the hop-by-hop ones, with Accept-Encoding identity so that the journal holds the bytes
-// Claude Code reads. Neither the journal nor the log holds a request's headers or its body.
+// Claude Code reads. Neither the journal nor the log holds a request's headers or its body, or
+// any byte of an answer that is not a model message's.
 
 import (
 	"bytes"
@@ -117,6 +126,7 @@ type CaptureConfig struct {
 
 	transport http.RoundTripper
 	listener  func(net.Listener) net.Listener
+	keepsBody func(method, path string) bool
 }
 
 // StartCapture records the capture's start in cfg.Journal, durably, and then serves on a
@@ -141,7 +151,10 @@ func StartCapture(ctx context.Context, cfg CaptureConfig) (baseURL string, stop 
 	if err := ctx.Err(); err != nil {
 		return "", nil, err
 	}
-	c := &capture{id: cfg.ID, journal: cfg.Journal, gate: cfg.Gate, upstream: cfg.Upstream, log: cfg.Log, limit: cfg.HoldLimit, clock: cfg.Clock, transport: cfg.transport, holds: cfg.holds}
+	c := &capture{id: cfg.ID, journal: cfg.Journal, gate: cfg.Gate, upstream: cfg.Upstream, log: cfg.Log, limit: cfg.HoldLimit, clock: cfg.Clock, transport: cfg.transport, holds: cfg.holds, keepsBody: cfg.keepsBody}
+	if c.keepsBody == nil {
+		c.keepsBody = captureKeepsBody
+	}
 	if c.limit == 0 {
 		c.limit = captureHoldDefault
 	}
@@ -209,6 +222,7 @@ type capture struct {
 	clock     Clock
 	transport http.RoundTripper
 	holds     *captureHolds
+	keepsBody func(method, path string) bool
 	requests  atomic.Uint64
 
 	mu      sync.Mutex
@@ -273,7 +287,14 @@ func (c *capture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, client.Reader)
 		cancel()
 	}()
-	c.relay(ctx, conn, request, r.Method, resp)
+	c.relay(ctx, conn, request, r.Method, c.keepsBody(r.Method, r.URL.Path), resp)
+}
+
+// captureKeepsBody is whether the journal keeps the bytes of the answer to a request: a model
+// message's alone, since every other answer that comes through ANTHROPIC_BASE_URL can be a
+// credential, as the answer to an OAuth token exchange or refresh is.
+func captureKeepsBody(method, path string) bool {
+	return method == http.MethodPost && path == "/v1/messages"
 }
 
 func (c *capture) target(in *url.URL) *url.URL {
@@ -317,8 +338,8 @@ func (b *captureSent) Close() error {
 
 // relay forwards the provider's answer to Claude Code, its status line and headers first and
 // then its body batch by batch, each once its record is durable, and returns when the answer has
-// ended, broken off, or ctx ended.
-func (c *capture) relay(ctx context.Context, conn net.Conn, request uint64, method string, resp *http.Response) {
+// ended, broken off, or ctx ended. keep is whether the records hold the body's bytes.
+func (c *capture) relay(ctx context.Context, conn net.Conn, request uint64, method string, keep bool, resp *http.Response) {
 	hold := newCaptureHold(c.limit)
 	context.AfterFunc(ctx, func() { hold.end(context.Cause(ctx)) })
 	go hold.fill(resp.Body)
@@ -343,9 +364,9 @@ func (c *capture) relay(ctx context.Context, conn net.Conn, request uint64, meth
 				return
 			}
 		}
-		record := JournalRecord{
-			Kind: JournalResponse, CaptureID: c.id, Request: request, Bytes: len(batch), Data: batch,
-			ToolUse: cut.toolUse, MessageID: stream.messageID, Final: cut.final,
+		record := JournalRecord{Kind: JournalResponse, CaptureID: c.id, Request: request, Final: cut.final}
+		if keep {
+			record.Bytes, record.Data, record.ToolUse, record.MessageID = len(batch), batch, cut.toolUse, stream.messageID
 		}
 		if !c.forward(ctx, request, record, framing.frame(batch, last && !broken), conn) {
 			return

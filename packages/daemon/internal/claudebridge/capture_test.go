@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -109,6 +111,7 @@ type captureRigOptions struct {
 	transport http.RoundTripper
 	listener  func(net.Listener) net.Listener
 	clock     Clock
+	keepsBody func(method, path string) bool
 }
 
 // newCaptureRig starts a stand-in provider and a capture in front of it, recording in a journal
@@ -133,7 +136,7 @@ func newCaptureRig(t *testing.T, provider http.Handler, opts captureRigOptions) 
 	rig.journal = journalOpen(t, jopts)
 	base, stop, err := StartCapture(context.Background(), CaptureConfig{
 		ID: rig.id, Journal: rig.journal, Gate: rig.gate, Upstream: upstream, Log: log.New(rig.log, "", 0),
-		HoldLimit: opts.holdLimit, Clock: opts.clock, transport: opts.transport, listener: opts.listener,
+		HoldLimit: opts.holdLimit, Clock: opts.clock, transport: opts.transport, listener: opts.listener, keepsBody: opts.keepsBody,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -736,6 +739,184 @@ func captureOfRequest(responses []JournalRecord, n uint64) []JournalRecord {
 		}
 	}
 	return records
+}
+
+// The credentials of a workload identity federation fixture: only these tests issue them, from a
+// stand-in token endpoint.
+const (
+	captureFixtureAssertion = "fixture-identity-assertion-5d1e"
+	captureFixtureAccess    = "fixture-federated-access-91c2"
+	captureFixtureRefresh   = "fixture-federated-refresh-e08b"
+	captureFixtureRefreshed = "fixture-federated-refreshed-access-3a7f"
+	captureFixtureRotated   = "fixture-federated-rotated-refresh-64d9"
+	captureFederatedMessage = `{"id":"msg_capture_federated","type":"message","role":"assistant","content":[{"type":"text","text":"federated"}],"stop_reason":"end_turn"}`
+)
+
+var captureFederationSecrets = []string{captureFixtureAssertion, captureFixtureAccess, captureFixtureRefresh, captureFixtureRefreshed, captureFixtureRotated}
+
+var (
+	captureExchange = `{"grant_type":"urn:ietf:params:oauth:grant-type:jwt-bearer","assertion":"` + captureFixtureAssertion +
+		`","federation_rule_id":"fdrl_fixture","organization_id":"org_fixture"}`
+	captureExchanged = `{"access_token":"` + captureFixtureAccess + `","token_type":"Bearer","expires_in":3600}`
+	captureRefresh   = `{"grant_type":"refresh_token","refresh_token":"` + captureFixtureRefresh + `","client_id":"client_fixture"}`
+	captureRefreshed = `{"access_token":"` + captureFixtureRefreshed + `","refresh_token":"` + captureFixtureRotated + `","token_type":"Bearer","expires_in":3600}`
+)
+
+// captureFederation runs, through a capture whose journal has a store, the calls Claude Code makes
+// at ANTHROPIC_BASE_URL under workload identity federation: an OAuth token exchange (request 1)
+// and a refresh (2), a hand-over, a model message (3), a second hand-over and a second refresh
+// (4). Each answer reaches the client whole. It fails t unless the model message's answer, and
+// the second refresh's, count as having reached Claude Code after their hand-over.
+func captureFederation(t *testing.T, keepsBody func(method, path string) bool) *captureRig {
+	t.Helper()
+	provider := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/provider/v1/oauth/token":
+			var grant struct {
+				GrantType string `json:"grant_type"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&grant)
+			switch grant.GrantType {
+			case "urn:ietf:params:oauth:grant-type:jwt-bearer":
+				_, _ = io.WriteString(w, captureExchanged)
+			case "refresh_token":
+				_, _ = io.WriteString(w, captureRefreshed)
+			default:
+				w.WriteHeader(http.StatusBadRequest)
+			}
+		case "/provider/v1/messages":
+			_, _ = io.WriteString(w, captureFederatedMessage)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	rig := newCaptureRig(t, provider, captureRigOptions{store: true, keepsBody: keepsBody})
+	client, _ := captureClient(t)
+	call := func(path, body, want string) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, rig.url+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if got := captureCall(client, req); got.err != nil || got.status != http.StatusOK || got.body != want {
+			t.Fatalf("the call to %s got %d %q (%v), want 200 %q", path, got.status, got.body, got.err, want)
+		}
+	}
+	clock := &atomic.Int64{}
+	call("/v1/oauth/token", captureExchange, captureExchanged)
+	call("/v1/oauth/token", captureRefresh, captureRefreshed)
+	before, _, err := rig.handOver("before-the-model-message", clock, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call("/v1/messages?beta=true", `{"model":"claude-standin"}`, captureFederatedMessage)
+	if forwarded, _ := rig.journal.ResponseSince(rig.id, before); !forwarded {
+		t.Fatal("the model message answered after the hand-over left no response after it in the journal, so a restart would replay the hand-over")
+	}
+	after, _, err := rig.handOver("before-the-second-refresh", clock, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call("/v1/oauth/token", captureRefresh, captureRefreshed)
+	if forwarded, _ := rig.journal.ResponseSince(rig.id, after); !forwarded {
+		t.Fatal("the refresh answered after the hand-over left no record of its place in the journal")
+	}
+	return rig
+}
+
+// captureCredentialsHeld names each place that holds a credential of the federation fixture: the
+// journal file and its records' bytes, the store's appends and rows and their records' bytes,
+// and the log.
+func captureCredentialsHeld(t *testing.T, rig *captureRig) []string {
+	t.Helper()
+	file, err := os.ReadFile(rig.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var appends, appended []byte
+	for _, batch := range rig.store.snapshot() {
+		appends = append(appends, batch...)
+		for _, line := range bytes.SplitAfter(batch, []byte{'\n'}) {
+			var record JournalRecord
+			if json.Unmarshal(line, &record) == nil {
+				appended = append(appended, record.Data...)
+			}
+		}
+	}
+	rows, err := rig.store.Load(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	places := map[string]string{
+		"the journal file":                    string(file),
+		"the journal's response bytes":        captureJoined(captureResponses(journalRead(t, rig.path))),
+		"the store's appends":                 string(appends),
+		"the store's appended response bytes": string(appended),
+		"the store's rows":                    string(rows),
+		"the store's rows' response bytes":    captureJoined(captureResponses(rig.store.stored(t))),
+		"the log":                             rig.log.String(),
+	}
+	var held []string
+	for where, text := range places {
+		for _, secret := range captureFederationSecrets {
+			if strings.Contains(text, secret) {
+				held = append(held, where+" holds "+secret)
+			}
+		}
+	}
+	slices.Sort(held)
+	return held
+}
+
+func TestCaptureKeepsTheBytesOfAModelMessagesAnswerAlone(t *testing.T) {
+	t.Parallel()
+	rig := captureFederation(t, nil)
+	if held := captureCredentialsHeld(t, rig); len(held) > 0 {
+		t.Fatalf("a credential the token endpoint issued, or the assertion Claude Code sent it, is kept: %s", strings.Join(held, "; "))
+	}
+	responses := captureResponses(journalRead(t, rig.path))
+	for _, request := range []uint64{1, 2, 4} {
+		records := captureOfRequest(responses, request)
+		if len(records) != 2 || records[0].Final || !records[1].Final {
+			t.Fatalf("token request %d's records are %+v, want its head's, then its body's, final", request, records)
+		}
+		for _, r := range records {
+			if r.Bytes != 0 || len(r.Data) != 0 || r.MessageID != "" || r.ToolUse {
+				t.Fatalf("token request %d's record %+v holds more than its place in the order", request, r)
+			}
+		}
+	}
+	model := captureOfRequest(responses, 3)
+	if len(model) != 2 || model[0].Bytes != 0 || model[0].Final || !model[1].Final || model[1].MessageID != "msg_capture_federated" ||
+		string(model[1].Data) != captureFederatedMessage || model[1].Bytes != len(captureFederatedMessage) {
+		t.Fatalf("the model message's records are %+v, want its head's, then its whole body, final, with its message id", model)
+	}
+}
+
+// The control: a capture that kept the bytes of every answer would hold the issued tokens in the
+// journal and the store, so the credential check above sees them where they are.
+func TestACaptureThatKeptEveryAnswersBytesWouldHoldTheIssuedTokens(t *testing.T) {
+	t.Parallel()
+	rig := captureFederation(t, func(string, string) bool { return true })
+	held := captureCredentialsHeld(t, rig)
+	for _, want := range []string{
+		"the journal's response bytes holds " + captureFixtureAccess,
+		"the journal's response bytes holds " + captureFixtureRotated,
+		"the store's rows' response bytes holds " + captureFixtureRefreshed,
+	} {
+		if !slices.Contains(held, want) {
+			t.Fatalf("the credential check found %q, want it to find %q", held, want)
+		}
+	}
+	for _, never := range []string{captureFixtureAssertion, captureFixtureRefresh} {
+		for _, place := range held {
+			if strings.HasSuffix(place, " holds "+never) {
+				t.Fatalf("%s, though the capture keeps no request body", place)
+			}
+		}
+	}
 }
 
 func TestCaptureRecordsAnAnswerThatIsNoStreamBeforeClaudeCodeSeesItsStatus(t *testing.T) {

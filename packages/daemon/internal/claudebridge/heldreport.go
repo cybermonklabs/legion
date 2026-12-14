@@ -29,8 +29,13 @@ const (
 	HeldNone            HeldReason = ""
 	HeldRecordUnsaved   HeldReason = "record_unsaved"
 	HeldBehindUndecided HeldReason = "behind_undecided"
-	// HeldOutputUnsaved is valid only for the session's distinct-union count.
-	HeldOutputUnsaved HeldReason = "output_unsaved"
+	// HeldUndecidedInput is the hold of the input Claude Code has not decided itself, apart from
+	// the Sends that wait behind it.
+	HeldUndecidedInput HeldReason = "undecided_input"
+	// HeldOutputUnsaved and HeldOutputAndMessages are valid only for the session's count: output
+	// alone, and output while deliveries are held too.
+	HeldOutputUnsaved     HeldReason = "output_unsaved"
+	HeldOutputAndMessages HeldReason = "output_and_messages"
 )
 
 // HeldAttempt is one Dispatch delivery attempt: the message and the attempt's number.
@@ -218,8 +223,13 @@ type heldReplyBody struct {
 	Error   string    `json:"error"`
 }
 
+// sessionOnly is whether reason describes the session's output, which no attempt's report takes.
+func (reason HeldReason) sessionOnly() bool {
+	return reason == HeldOutputUnsaved || reason == HeldOutputAndMessages
+}
+
 func (r *heldReports) Attempt(a HeldAttempt, reason HeldReason) {
-	if r == nil || reason == HeldOutputUnsaved {
+	if r == nil || reason.sessionOnly() {
 		return
 	}
 	r.mu.Lock()
@@ -246,7 +256,7 @@ func (r *heldReports) Session(count int, reason HeldReason) {
 }
 
 func (r *heldReports) Message(message string, reason HeldReason) {
-	if r == nil || reason == HeldOutputUnsaved {
+	if r == nil || reason.sessionOnly() {
 		return
 	}
 	r.mu.Lock()
