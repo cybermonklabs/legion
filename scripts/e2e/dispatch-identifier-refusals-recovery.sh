@@ -34,6 +34,7 @@ say() { printf '%s%s\n' "${notice:+$notice: }" "$*"; }
 # of the launcher's but its environment.
 harness_main() {
   set -euo pipefail
+  exercise_passed=''
   say() { printf '%s%s\n' "${NOTICE:+$NOTICE: }" "$*"; }
   upload() {
     UPLOAD_SOURCE=$1 UPLOAD_NAME=$2 bun -e '
@@ -56,6 +57,12 @@ harness_main() {
     local rc=$? waited
     trap - EXIT
     set +e
+    # Bash can enter an EXIT trap with status 0 when a signal interrupts a command.
+    # Only reaching the final assertion makes that status evidence of a completed exercise.
+    if [ "$rc" -eq 0 ] && [ "$exercise_passed" != 1 ]; then
+      say "the harness stopped before its final assertion"
+      rc=1
+    fi
     touch /coord/done
     if [ -f /coord/start-recovery ]; then
       for waited in {1..60}; do
@@ -80,6 +87,9 @@ harness_main() {
   }
   mkdir -p "$HOME" "$TMPDIR" "$GOCACHE" "$GOMODCACHE" /work/out/go
   trap finish EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
   printf '%s\n' "$INPUT_MANIFEST" > /work/out/inputs.json
   printf '%s\n' "$IMAGE_EVIDENCE" > /work/out/image-evidence.json
   printf '%s\n' "$MEMBERSHIP_EVIDENCE" > /work/out/index-membership.json
@@ -141,6 +151,7 @@ harness_main() {
     if (!ok) throw new Error("the recovery report does not hold every passed assertion");
   '
   say "every recovery assertion passed"
+  exercise_passed=1
 }
 
 recovery_image='' recovery_commit='' recovery_index_digest='' image_evidence='' index_manifest=''
