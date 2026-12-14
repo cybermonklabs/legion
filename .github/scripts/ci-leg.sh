@@ -640,6 +640,19 @@ cmd_service() {
   cat "$rc"
 }
 
+# machine_line: one line of what the runner has left: its available memory, the swap in use, the
+# root file system's free disk, the one-minute load and the three largest processes by resident
+# memory.
+machine_line() {
+  local memory swap disk load largest
+  memory=$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)
+  swap=$(awk '/^SwapTotal:/ { total = $2 } /^SwapFree:/ { free = $2 } END { print total - free }' /proc/meminfo)
+  disk=$(df -Pk / | awk 'NR == 2 { print $4 }')
+  load=$(cut -d ' ' -f 1 /proc/loadavg)
+  largest=$(ps -eo rss=,comm= --sort=-rss | awk 'NR <= 3 { printf "%s%s %d MB", (NR > 1 ? ", " : ""), $2, $1 / 1024 }')
+  echo "ci-leg: machine $(date -u +%H:%M:%SZ): available memory ${memory:-unknown} kB, swap used ${swap:-unknown} kB, free disk ${disk:-unknown} kB, load ${load:-unknown}; largest: ${largest:-unknown}"
+}
+
 cmd_ordinary() {
   frozen_rc
   local fresh=()
@@ -649,12 +662,21 @@ cmd_ordinary() {
     *) fail "CI_LEG_FRESH is $CI_LEG_FRESH; want true, false or empty" ;;
   esac
   mkdir -p "$legdir/ordinary"
-  local status=0
+  # A line of the machine as the run starts and every 15 s while it lasts, in this step's own log,
+  # which GitHub keeps as the step writes it: when a hosted runner is lost mid-run, no later step of
+  # the job runs, and these lines are the only reading of what the runner had left before it went.
+  machine_line || true
+  # The sleep holds none of the step's output open, so a caller that reads this step's output to
+  # its end is not held until the sleep after the kill ends.
+  (while sleep "${CI_LEG_MACHINE_SECONDS:-15}" < /dev/null > /dev/null 2>&1; do machine_line || true; done) &
+  local watch=$! status=0
   # One command, never restarted: a restart after a lost input truncates the BEP file, so a test
   # that failed before it would leave no trace; build:ci --rewind_lost_inputs recovers the input.
   bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" --experimental_remote_cache_eviction_retries=0 \
     --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \
     --nozip_undeclared_test_outputs --target_pattern_file="$part" || status=$?
+  kill "$watch" 2> /dev/null || true
+  wait "$watch" 2> /dev/null || true
   printf '%s\n' "$status" > "$legdir/ordinary/status"
   echo "ci-leg: $job leg $leg: the ordinary run exited $status; the verdict step judges its BEP"
 }

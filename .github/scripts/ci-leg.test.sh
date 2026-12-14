@@ -641,6 +641,9 @@ check "runs bazel test over the part with the frozen file and its BEP in the leg
   "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
 check "Bazel's client environment holds the step's fuzz and property values, the change base and the event" \
   "$(has "$calls" "env LEGION_RUN_FUZZ_ITERS=2000 LEGION_KEPT_PROPERTY_RUNS=8 LEGION_BASE_SHA=$base_sha GITHUB_EVENT_NAME=pull_request CI_COMPARISON_KIND=unset")"
+check "logs the machine as Bazel starts: memory, swap, disk, load and the largest processes" \
+  "$(contains "$out" "^ci-leg: machine [0-9:]*Z: available memory [0-9]* kB, swap used [0-9]* kB, free disk [0-9]* kB, load [0-9.]*; largest: .* [0-9]* MB$")"
+check "stops logging it once Bazel has exited" "$(is "$(count "$out" "ci-leg: machine ")" 1)"
 leg evidence test-arm64 1 ordinary
 check "evidence exits 0" "$(is "$status" 0)"
 check "evidence writes the ordinary run's test-results.jsonl" "$(is "$(wc -l < "$temp/leg/ordinary/test-results.jsonl" | tr -d ' ')" 3)"
