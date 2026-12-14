@@ -1,0 +1,710 @@
+import Cores.Workflow.Stepping
+import Cores.Workflow.GoText
+
+/-!
+# `Workflow` attestation: `internal/core/workflow/attest.go` and `words_attest.go`
+
+`returnAttested` and `settleAttestations` move tasks (they call `enter` and `moveOn`), so their
+copies are in `Step.lean`.
+
+Go walks the plan's needs, which may hold a cycle, with recursion that a list of the ids it has seen
+stops, and with loops that run until a pass adds nothing. Each walk here takes as fuel a bound Go's
+walk cannot pass: the count of ids it can see (each call that goes on adds one to the seen list), or
+the count of tasks (each pass that goes on adds one), plus one. Out of fuel, the copy answers what Go's
+next call would, which no input reaches.
+-/
+
+namespace Workflow
+
+def VerdictRead : String := "read"
+
+def WaitJoin : String := "join"
+def WaitAgent : String := "agent"
+def WaitAttestation : String := "attestation"
+
+def EffectTell : EffectKind := "tell"
+def EffectLateReview : EffectKind := "late_review"
+def EffectReadInputs : EffectKind := "read_attestations"
+def EffectJoin : EffectKind := "join"
+
+def ToldInputHead : String := "attestation-input-told"
+
+def MergeForward.asked (m : MergeForward) : String :=
+  if m.role == "" then Implementer else m.role
+
+def implements (t : Task) : Bool :=
+  t.line.any fun step => step.implements
+
+def stepsPassed (t : Task) : Bool :=
+  t.state == TaskPassed || t.state == TaskVerifying || t.state == TaskDone
+
+def isDone (t : Task) : Bool :=
+  t.state == TaskVerifying || t.state == TaskDone
+
+def taskOf (tasks : List Task) (id : String) : Task × Bool :=
+  let (i, ok) := taskIndex tasks id
+  if ok then (tasks.getD i default, true) else (default, false)
+
+/-- Go's `visit` of `implementationInputs`, over `(seen, found)`. -/
+def visitInputs (tasks : List Task) : Nat → String → List String × List String → List String × List String
+  | 0, _, acc => acc
+  | fuel + 1, id, (seen, found) =>
+    if seen.contains id then (seen, found)
+    else
+      let seen := seen ++ [id]
+      let (u, ok) := taskOf tasks id
+      if !ok then (seen, found)
+      else if implements u then (seen, found ++ [id])
+      else u.needs.foldl (fun acc need => visitInputs tasks fuel need acc) (seen, found)
+
+/-- The ids a walk of the plan's needs from `t` can see, plus one. -/
+def needsFuel (tasks : List Task) (t : Task) : Nat :=
+  t.needs.length + (tasks.map fun u => u.needs.length).sum + 1
+
+def implementationInputs (tasks : List Task) (t : Task) : List String := Id.run do
+  let mut acc : List String × List String := ([], [])
+  for need in t.needs do
+    acc := visitInputs tasks (needsFuel tasks t) need acc
+  let mut inputs : List String := []
+  for u in tasks do
+    if acc.2.contains u.id then
+      inputs := inputs ++ [u.id]
+  return inputs
+
+def lastImplementation (t : Task) : Int64 := Id.run do
+  let mut p := Int64.ofNat t.line.length
+  for step in t.line.reverse do
+    if step.implements then
+      return p
+    p := p - 1
+  return 0
+
+def attestedInputs (s : State) (t : Task) (place : Int64) : List String :=
+  if !s.attests then []
+  else
+    let (step, ok) := stepAt t place
+    if !ok || !step.attests then []
+    else if implements t then
+      if place < lastImplementation t then [] else [t.id]
+    else implementationInputs s.tasks t
+
+def putInput (inputs : List Input) («in» : Input) : List Input :=
+  put inputs «in» fun x y => compare x.key y.key
+
+def joinInputs (tasks : List Task) (t : Task) : List Input × Bool := Id.run do
+  let mut inputs : List Input := []
+  for id in t.needs ++ implementationInputs tasks t do
+    let (need, ok) := taskOf tasks id
+    if !ok || !stepsPassed need || need.passedHead == "" then
+      return ([], false)
+    inputs := putInput inputs { key := id, head := need.passedHead }
+    if t.needs.contains id && need.joinedHead != "" && need.joinedHead != need.passedHead then
+      inputs := putInput inputs { key := "work:" ++ id, head := need.joinedHead }
+  return (inputs, true)
+
+def completionInputs (s : State) (t : Task) (place : Int64) : List Input × Bool := Id.run do
+  let mut inputs : List Input := []
+  if implements t then
+    for «in» in t.joinedInputs do
+      if !("attestation:".toList.isPrefixOf «in».key.toList) && !("head:".toList.isPrefixOf «in».key.toList) then
+        inputs := inputs ++ [«in»]
+  else
+    let (joined, ready) := joinInputs s.tasks t
+    inputs := joined
+    if !ready then
+      return ([], false)
+  for id in attestedInputs s t place do
+    let (input, _) := taskOf s.tasks id
+    if input.passedHead == "" || id != t.id && !stepsPassed input then
+      return ([], false)
+    inputs := putInput inputs { key := id, head := input.passedHead }
+  return (inputs, true)
+
+def headOf (inputs : List Input) (key : String) : String :=
+  let (i, found) := binarySearchFunc inputs key fun «in» key => compare «in».key key
+  if found then (inputs.getD i default).head else ""
+
+def evidenceOf (evidence : List Attestation) (task attester : String) (position : Int64) : Attestation × Bool := Id.run do
+  for a in evidence do
+    if a.task == task && a.attester == attester && a.position == position then
+      return (a, true)
+  return (default, false)
+
+def failedInputs (s : State) (t : Task) (place entry : Int64) : List String := Id.run do
+  let mut failed : List String := []
+  for id in attestedInputs s t place do
+    let (a, ok) := evidenceOf s.evidence id t.id place
+    if ok && a.verdict == VerdictFail && a.entry == entry && a.attempt == t.joinAttempt then
+      failed := failed ++ [id]
+  return failed
+
+def putAttestation (evidence : List Attestation) (a : Attestation) : List Attestation :=
+  let (old, ok) := evidenceOf evidence a.task a.attester a.position
+  if ok && (compare a.attempt old.attempt).then (compare a.entry old.entry) == .lt then evidence
+  else put evidence a fun x y =>
+    (compare x.task y.task).then <| (compare x.attester y.attester).then (compare x.position y.position)
+
+def putTold (told : List Told) (m : Told) : List Told :=
+  put told m fun x y => (compare x.kind y.kind).then (compare x.key y.key)
+
+def workerAt (tasks : List Task) (task : String) (p : Phase) : String := Id.run do
+  for t in tasks do
+    if task != "" && t.id != task then
+      continue
+    let (step, ok) := stepAt t t.«at»
+    if ok && t.state == TaskRunning && step.phase == p then
+      return step.role
+  if p == Admitted then
+    return Architect
+  return ""
+
+def owedMergeForward (s : State) (pr : PullRequest) («at» : Phase) : Bool :=
+  let mf := pr.mergeForward
+  if pr.state != PullRequestOpen || mf.head == "" || mf.head != pr.head || mf.landed != "" || mf.withdrawn then false
+  else if mf.asked == Merger then «at» == Merging
+  else if mf.own then «at» == mf.phase && workerAt s.tasks pr.task «at» == mf.asked
+  else true
+
+def replacedBy (mf : MergeForward) (commit : String) : LandedMergeForward × Bool := Id.run do
+  if mf.landed != "" && mf.head == commit then
+    return ({ head := mf.head, landed := mf.landed }, true)
+  for earlier in mf.earlier.reverse do
+    if earlier.head == commit then
+      return (earlier, true)
+  return (default, false)
+
+def holdReaches (role : String) : Bool :=
+  if role == Planner || role == Tester || role == Reviewer || role == Merger then true
+  else if role == "" || role == Architect || role == Implementer then false
+  else true
+
+def heldWorker (s : State) (pr : PullRequest) («at» : Phase) : String × Bool :=
+  if !owedMergeForward s pr «at» then ("", false)
+  else
+    let worker := workerAt s.tasks pr.task «at»
+    if !holdReaches worker || worker == pr.mergeForward.asked then ("", false)
+    else (worker, true)
+
+def lastRunOfRole (runs : List Run) (task role : String) : Run × Bool := Id.run do
+  let mut found : Run := default
+  let mut ran := false
+  for run in runs do
+    if run.task == task && run.role == role && (!ran || run.entry > found.entry) then
+      found := run
+      ran := true
+  return (found, ran)
+
+def taskWorker (s : State) (t : Task) (role : String) : String :=
+  let (run, ok) := lastRunOfRole s.runs t.id role
+  if ok then run.claim
+  else
+    let (step, ok) := stepAt t (rolePlace t role)
+    if ok then step.claim else ""
+
+def oneAgent (s : State) (t : Task) (a b : String) : Bool :=
+  let worker := taskWorker s t a
+  worker != "" && worker == taskWorker s t b
+
+/-! ## The words -/
+
+def noInputsWords : String := "this step attests no implementation inputs. Nothing was recorded."
+def passNamesFailedWords : String := "a passing report cannot name failedTasks. Nothing was recorded."
+def failedNeedRejectionWords : String := "an approval cannot report failed implementation inputs; nothing was recorded"
+def attestationWaitingWords : String := "This step waits for its inputs or its gate. Nothing was recorded."
+def inputRunningWords : String := "An implementation input has not passed at a recorded head. Nothing was recorded."
+def staleReadWords : String := "the ancestry read belongs to another entry, attempt or source head; nothing was recorded"
+def rejoinReason : String :=
+  "Fetch the task branch and read the corrected joined inputs. Keep your own commits; do not reset the branch."
+
+def failedTaskInvalidWords (id task : String) : String :=
+  s!"failedTasks names {goQuote id}, which is not a distinct implementation input of task {task}. Nothing was recorded."
+
+def failedTasksRequiredWords (task : String) (inputs : List String) : String :=
+  s!"task {task} reads implementation tasks {fmtStrings inputs}; its failure must identify every failed input with failedTasks. Nothing was recorded."
+
+def oldHeadWords (head task source : String) : String :=
+  s!"read head {head} has no proof that it contains task {task} at {source}; nothing was recorded"
+
+def inputHeadWords (input issue verdict head source task : String) : String :=
+  s!"Task {input} of {issue} {verdict} attestation at head {head} (implementation head {source}). Task {task} needs its work. " ++
+    "Your step and session are unchanged. Decide when to take this head. Preserve your own commits."
+
+/-- Go's `mergedForward`. -/
+structure MergedForward where
+  issue : String
+  role : String
+  reported : Phase
+  number : Int64
+  head : String
+  base : String
+  replaced : String
+  landed : String
+  wait : Bool
+  own : String
+  deriving Inhabited
+
+def MergedForward.words (f : MergedForward) : String := Id.run do
+  let mut clause := ""
+  if f.replaced == "" then
+    clause := s!"names no head, so it says nothing about which head its work judged, and a merge of {f.base} forward landed at head {f.landed}"
+  else
+    clause := s!"is at head {f.replaced}, and a merge of {f.base} forward replaced that head with head {f.landed}"
+  let mut again := "complete again at that head"
+  let (word, _) := handoffOf f.reported
+  if word != "" then
+    again := s!"complete again with this phase's {word} report, its `head` set to that head"
+  let mut next := ""
+  if f.wait then
+    next := s!"Pull request #{f.number} stands at head {f.head} now, and the merge of {f.base} forward onto head {f.head} is asked and has not landed. Wait for the daemon's message that this merge landed, do the phase's work at the new head that message names, then {again}; this completion changed nothing"
+  else if f.own != "" then
+    next := s!"Pull request #{f.number} stands at head {f.head} now, and the merge of {f.base} forward onto head {f.head} is asked of you, as the {f.own}, and has not landed: the merge is yours to make. Merge {f.base} forward and push it, do the phase's work at the head that merge leaves, then {again}; this completion changed nothing"
+  else if f.role == Reviewer then
+    let mut since := ""
+    if f.replaced != "" then
+      since := s!" and `git diff {f.replaced} {f.head}`"
+    next := s!"Pull request #{f.number} stands at head {f.head}. Your verdict must name the recorded launch head in `LEGION_REVIEW_HEAD`." ++
+      s!" If that is not head {f.head}, save staged and unstaged tracked edits (`git diff --binary HEAD`), untracked files and evidence under `$TMPDIR` before a merge or relaunch." ++
+      " Before the shared write, tell the implementer which paths you changed and where you saved them through its role topic." ++
+      " If pod or disk replacement would delete `$TMPDIR`, attach the saved diff, files and evidence to Dispatch." ++
+      s!" Then end this turn with no review: the daemon starts your process again at head {f.head}." ++
+      " A kept session does not preserve uncommitted files." ++
+      s!" At recorded head {f.head}, use ordinary tools to check the full pull request with `git diff \"$LEGION_REVIEW_BASE...$LEGION_REVIEW_HEAD\"`" ++
+      s!" and the merge with `git show --remerge-diff {f.landed}`{since}." ++
+      " Name the recorded base, head and range, and distinguish recorded reads from edited builds, tests and debugging." ++
+      s!" Record the source commit and local edits for each run, then {again}. This completion changed nothing"
+  else
+    next := s!"Pull request #{f.number} stands at head {f.head} now. Read what the merge changed with `git show --remerge-diff {f.landed}`, do the phase's work at head {f.head}, then {again}; this completion changed nothing"
+  return s!"the {f.role}'s completion of phase {f.reported} of {f.issue} {clause}. {next}"
+
+/-! ## Judging a report -/
+
+def mergedForwardRefusal (s : State) (t : Task) (r : Report) (reported : Phase) (current : Bool) : String × Bool := Id.run do
+  if !current then
+    return ("", false)
+  else if reported != Planning && reported != Testing && reported != Reviewing && reported != StepPhase &&
+      reported != Retro then
+    return ("", false)
+  let pr := s.pullRequest
+  let mf := pr.mergeForward
+  if mf.head == "" || r.commit == pr.head then
+    return ("", false)
+  let mut f : MergedForward := { issue := s.issue, role := r.role, reported, number := pr.number, head := pr.head,
+                                 base := mf.base, replaced := "", landed := "", wait := false, own := "" }
+  if r.commit == "" then
+    f := { f with landed := mf.landed }
+    if f.landed == "" && mf.earlier.length > 0 then
+      f := { f with landed := (mf.earlier.getLastD default).landed }
+    if f.landed == "" then
+      return ("", false)
+  else
+    let (replaced, ok) := replacedBy mf r.commit
+    if !ok then
+      return ("", false)
+    f := { f with replaced := replaced.head, landed := replaced.landed }
+  let (worker, holds) := heldWorker s pr reported
+  if holds && worker == r.role then
+    f := { f with wait := true }
+    let asked := mf.asked
+    if oneAgent s t r.role asked then
+      f := { f with wait := false, own := asked }
+  return (f.words, true)
+
+def attestationReport (task : String) (inputs failed : List String) (fails : Bool) :
+    List String × String × String := Id.run do
+  if inputs.length == 0 then
+    if failed.length > 0 then
+      return ([], "FAILED_TASKS_UNEXPECTED", noInputsWords)
+    return ([], "", "")
+  if !fails && failed.length > 0 then
+    return ([], "FAILED_TASKS_NEED_FAILURE", passNamesFailedWords)
+  let mut before : List String := []
+  for id in failed do
+    if !inputs.contains id || before.contains id then
+      return ([], "FAILED_TASK_INVALID", failedTaskInvalidWords id task)
+    before := before ++ [id]
+  if fails && failed.length == 0 then
+    if inputs.length != 1 then
+      return ([], "FAILED_TASKS_REQUIRED", failedTasksRequiredWords task inputs)
+    return (inputs, "", "")
+  return (failed, "", "")
+
+def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) :
+    List Attestation × String × String := Id.run do
+  if !current || !s.attests || !isStepPlace t t.«at» then
+    if r.failedTasks.length > 0 then
+      return ([], "FAILED_TASKS_UNEXPECTED", failedTasksUnexpectedWords)
+    return ([], "", "")
+  let inputs := attestedInputs s t t.«at»
+  let fails := r.verdict == VerdictFail ||
+    r.role == Reviewer && (r.failedTasks.length > 0 || row.decision.state == DecisionChangesRequested)
+  let (failed, code, words) := attestationReport t.id inputs r.failedTasks fails
+  if code != "" then
+    return ([], code, words)
+  else if r.role == Reviewer && failed.length > 0 && row.decision.state == DecisionApproved then
+    return ([], "FAILED_TASKS_NEED_REJECTION", failedNeedRejectionWords)
+  else if inputs.length == 0 && !(stepAt t t.«at»).1.implements || late then
+    return ([], "", "")
+  else if t.wait != "" then
+    return ([], "ATTESTATION_WAITING", attestationWaitingWords)
+  let (expected, ready) := completionInputs s t t.«at»
+  if !ready then
+    return ([], "ATTESTATION_INPUT_RUNNING", inputRunningWords)
+  let read := r.read
+  let proved := read.head != ""
+  if proved && (read.task != t.id || read.position != t.«at» || read.entry != entry.entry || read.entry != r.entry ||
+      read.attempt != t.joinAttempt || read.head != r.commit || read.inputs != expected) then
+    return ([], "ATTESTATION_STALE_READ", staleReadWords)
+  for «in» in expected do
+    if r.commit == "" || !(r.commit == «in».head || t.joinedHead == r.commit && headOf t.joinedInputs «in».key == «in».head ||
+        proved) then
+      return ([], "ATTESTATION_OLD_HEAD", oldHeadWords r.commit «in».key «in».head)
+  let mut kept : List Attestation := []
+  for id in inputs do
+    let mut verdict := VerdictPass
+    if r.role == Reviewer && !fails then
+      verdict := VerdictRead
+    if failed.contains id then
+      verdict := VerdictFail
+    kept := kept ++ [{ task := id, attester := t.id, position := t.«at», entry := entry.entry, attempt := t.joinAttempt,
+                       sourceHead := headOf expected id, readHead := r.commit, verdict, report := r.record }]
+  return (kept, "", "")
+
+def lateReviewReport (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : Bool :=
+  s.attests && !implements t && entry.role == Reviewer && entry.place == t.«at» && entry.given && isStepPlace t t.«at» &&
+    t.wait == WaitAttestation && row.place == t.«at» && row.completed == 0 &&
+    row.decision.state == DecisionChangesRequested && row.decision.head == r.commit && r.commit != ""
+
+def keepAttestations (st : Stepping) (ti : Nat) (r : Report) (kept : List Attestation) : Stepping := Id.run do
+  let mut st := st
+  for a in kept do
+    st := { st with s.evidence := putAttestation st.s.evidence a }
+  if r.read.head == "" then
+    return st
+  let mut t := st.s.tasks.getD ti default
+  t := { t with joinedHead := r.commit, joinedInputs := [] }
+  for «in» in r.read.inputs do
+    if «in».key != t.id then
+      t := { t with joinedInputs := t.joinedInputs ++ [«in»] }
+  st := { st with s.tasks := putTask st.s.tasks ti t }
+  return st
+
+def tellLateReview (st : Stepping) (ti : Nat) (entry : Int64) (carried : Handoff) (row : Row) : Stepping := Id.run do
+  let mut st := st
+  let t := st.s.tasks.getD ti default
+  for id in failedInputs st.s t t.«at» entry do
+    let (input, _) := taskOf st.s.tasks id
+    let place := lastImplementation input
+    if place == 0 then
+      continue
+    let role := (stepAt input place).1.role
+    let (run, ok) := lastRunOfRole st.s.runs id role
+    if !ok then
+      continue
+    st := (emit st { (default : Effect) with
+      kind := EffectLateReview
+      late := { claim := run.claim, role, task := id, reviewed := t.id, report := carried,
+                reviewHead := row.decision.head, reviewBody := row.decision.body } }).2
+  return st
+
+/-! ## Whether the plan's work is attested -/
+
+def latestRunAt (runs : List Run) (task : String) (place : Int64) : Run × Bool := Id.run do
+  let mut found : Run := default
+  let mut ran := false
+  for run in runs do
+    if run.task == task && run.place == place && (!ran || run.entry > found.entry) then
+      found := run
+      ran := true
+  return (found, ran)
+
+/-- Go counts `p` from 1 to `place`; past the line no place is a step place, so the line's places
+are the ones that can answer. -/
+def inputHeadRecipient (runs : List Run) (t : Task) (place : Int64) : Run × Bool := Id.run do
+  let mut found : Run := default
+  let mut ok := false
+  let mut p : Int64 := 1
+  for _ in t.line do
+    if !(p <= place) then
+      break
+    if isStepPlace t p then
+      let (run, ran) := latestRunAt runs t.id p
+      if ran && run.given then
+        found := run
+        ok := true
+    p := p + 1
+  return (found, ok)
+
+/-- One pass of Go's `for grew` loop in `tasksWaitingOn`: the ids needing gains, and whether it grew. -/
+def needingPass (tasks : List Task) (needing : List String) : List String × Bool := Id.run do
+  let mut needing := needing
+  let mut grew := false
+  for t in tasks do
+    if !needing.contains t.id && t.needs.any (fun need => needing.contains need) then
+      needing := needing ++ [t.id]
+      grew := true
+  return (needing, grew)
+
+def growNeeding (tasks : List Task) : Nat → List String → List String
+  | 0, needing => needing
+  | fuel + 1, needing =>
+    let (needing, grew) := needingPass tasks needing
+    if grew then growNeeding tasks fuel needing else needing
+
+def tasksWaitingOn (tasks : List Task) (task : String) : List String := Id.run do
+  let needing := growNeeding tasks (tasks.length + 1) [task]
+  let mut waiting : List String := []
+  for t in tasks do
+    if t.id != task && needing.contains t.id && !isDone t then
+      waiting := waiting ++ [t.id]
+  return waiting
+
+def tellInputHead (st : Stepping) (input source verdict head : String) : Stepping := Id.run do
+  let mut st := st
+  for id in tasksWaitingOn st.s.tasks input do
+    let (t, _) := taskOf st.s.tasks id
+    if !implements t || t.«at» == 0 || !(t.state == TaskRunning || t.state == TaskStopped || t.state == TaskPassed) then
+      continue
+    let mut place := t.«at»
+    if t.state == TaskPassed || t.wait == WaitAttestation then
+      place := lastImplementation t
+    let (recipient, ok) := inputHeadRecipient st.s.runs t place
+    if !ok then
+      continue
+    let told : Told := { kind := ToldInputHead,
+                         key := s!"{st.s.issue}:{st.s.generation}:{id}:{input}:{source}:{verdict}:{head}" }
+    if st.s.told.contains told then
+      continue
+    st := { st with s.told := putTold st.s.told told }
+    st := (emit st { (default : Effect) with
+      kind := EffectTell
+      tell := { claim := recipient.claim, role := recipient.role, task := id,
+                why := inputHeadWords input st.s.issue verdict head source id } }).2
+  return st
+
+def inputsDone (tasks : List Task) (t : Task) : Bool := Id.run do
+  for id in t.needs do
+    let (need, ok) := taskOf tasks id
+    if !ok || !isDone need then
+      return false
+  return true
+
+def joinedCurrent (tasks : List Task) (t : Task) : Bool := Id.run do
+  let (inputs, ready) := joinInputs tasks t
+  if !ready then
+    return false
+  for «in» in inputs do
+    if headOf t.joinedInputs «in».key != «in».head && t.joinedHead != «in».head then
+      return false
+  return true
+
+def ownHeadCovered (t : Task) (withPull : Bool) : Bool :=
+  t.joinedHead != "" && (headOf t.joinedInputs ("head:" ++ t.id) == t.joinedHead ||
+    withPull && t.pullState == PullRequestMerged && t.pullHead == t.joinedHead)
+
+def passedHeadCurrent (t : Task) : Bool :=
+  t.joinedHead != "" && (t.pullState == "" || t.pullHead == t.joinedHead) && ownHeadCovered t true
+
+def attesterCovered (s : State) (t : Task) : Bool := Id.run do
+  let mut p : Int64 := 1
+  for _ in t.line do
+    if isStepPlace t p then
+      for id in attestedInputs s t p do
+        let (input, _) := taskOf s.tasks id
+        let (a, ok) := evidenceOf s.evidence id t.id p
+        if !ok || input.passedHead == "" || id != t.id && !stepsPassed input ||
+            a.sourceHead != input.passedHead || a.verdict != VerdictPass || a.readHead == "" then
+          return false
+    p := p + 1
+  return true
+
+/-- One pass of Go's `for grew` loop in `taskAttested`: `none` where an attester it reaches is not
+covered, else the ids required gains and whether it grew. -/
+def attestedPass (s : State) (required : List String) : Option (List String × Bool) := Id.run do
+  let mut required := required
+  let mut grew := false
+  for attester in s.tasks do
+    if !attester.line.any (fun step => step.attests) then
+      continue
+    let mut inputs := [attester.id]
+    if !implements attester then
+      inputs := implementationInputs s.tasks attester
+    if !inputs.any (fun id => required.contains id) then
+      continue
+    if !attesterCovered s attester then
+      return none
+    for id in inputs do
+      if !required.contains id then
+        required := required ++ [id]
+        grew := true
+  return some (required, grew)
+
+def growAttested (s : State) : Nat → List String → Bool
+  | 0, _ => true
+  | fuel + 1, required =>
+    match attestedPass s required with
+    | none => false
+    | some (required, grew) => if grew then growAttested s fuel required else true
+
+def taskAttested (s : State) (task : String) : Bool :=
+  growAttested s (s.tasks.length + 1) [task]
+
+/-- Go's `visit` of `reads`, over the ids seen. -/
+def visitReads (tasks : List Task) («to» : String) : Nat → String → List String → Bool × List String
+  | 0, _, seen => (false, seen)
+  | fuel + 1, id, seen =>
+    if id == «to» then (true, seen)
+    else if seen.contains id then (false, seen)
+    else
+      let seen := seen ++ [id]
+      let (t, ok) := taskOf tasks id
+      if !ok then (false, seen)
+      else t.needs.foldl (fun (found, seen) need => if found then (true, seen) else visitReads tasks «to» fuel need seen)
+        (false, seen)
+
+def reads (tasks : List Task) («from» «to» : String) : Bool :=
+  (visitReads tasks «to» ((tasks.map fun u => u.needs.length).sum + 2) «from» []).1
+
+def containsAttestationHeads (s : State) (t : Task) : Bool := Id.run do
+  let inputs := implementationInputs s.tasks t
+  for a in s.evidence do
+    if !inputs.contains a.task || a.verdict != VerdictPass || reads s.tasks a.attester t.id then
+      continue
+    let (input, ok) := taskOf s.tasks a.task
+    if !ok || input.passedHead != a.sourceHead then
+      continue
+    let key := s!"attestation:{a.task}:{a.attester}:{a.position}"
+    if t.joinedHead != a.readHead && headOf t.joinedInputs key != a.readHead then
+      return false
+  return true
+
+def queueAttestationRead (st : Stepping) (s : State) (t : Task) : Stepping :=
+  if !inputsDone s.tasks t ||
+      t.joinedHead != "" && joinedCurrent s.tasks t && containsAttestationHeads s t && ownHeadCovered t true then st
+  else
+    let (run, ok) := latestRunAt s.runs t.id t.«at»
+    if !ok then st
+    else
+      let read : ReadInputs := { task := t.id, attempt := t.joinAttempt, position := t.«at», entry := run.entry }
+      if st.effects.any (fun e => e.kind == EffectReadInputs && e.inputs == read) then st
+      else (emit st { (default : Effect) with kind := EffectReadInputs, inputs := read }).2
+
+def doneTasks (tasks : List Task) : Nat := Id.run do
+  let mut n := 0
+  for t in tasks do
+    if t.state == TaskDone then
+      n := n + 1
+  return n
+
+/-- One pass of Go's `for` loop in `finishAttested`. -/
+def finishPass (st : Stepping) : Stepping := Id.run do
+  let round := st.s
+  let mut st := st
+  for t in round.tasks do
+    if !implements t || !stepsPassed t then
+      continue
+    for a in round.evidence do
+      if a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass then
+        st := tellInputHead st t.id t.passedHead "passed" a.readHead
+  let mut i := 0
+  for t in round.tasks do
+    if t.state != TaskPassed then
+      i := i + 1
+      continue
+    st := queueAttestationRead st round t
+    if !inputsDone round.tasks t || !joinedCurrent round.tasks t || !taskAttested round t.id ||
+        !attesterCovered round t || !containsAttestationHeads round t || !passedHeadCurrent t then
+      i := i + 1
+      continue
+    let done := st.s.tasks.getD i default
+    st := { st with s.tasks := putTask st.s.tasks i { done with state := TaskDone, wait := "" } }
+    i := i + 1
+  return st
+
+def finishRounds : Nat → Stepping → Stepping
+  | 0, st => st
+  | fuel + 1, st =>
+    let round := st.s
+    let st := finishPass st
+    if doneTasks st.s.tasks == doneTasks round.tasks then st else finishRounds fuel st
+
+def finishAttested (st : Stepping) : Stepping :=
+  finishRounds (st.s.tasks.length + 1) st
+
+def merges (t : Task) : Bool :=
+  t.line.any fun step => step.phase == Merging
+
+def doneState (s : State) (t : Task) : TaskState :=
+  if s.attests && !merges t then TaskPassed else TaskDone
+
+def mergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
+  let mut st := finishAttested st
+  let t := st.s.tasks.getD ti default
+  for u in st.s.tasks do
+    if u.id != t.id && !isDone u then
+      return (false, st)
+  st := queueAttestationRead st st.s t
+  return (passedHeadCurrent t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t && taskAttested st.s t.id &&
+    attesterCovered st.s t && containsAttestationHeads st.s t, st)
+
+def waitAttestation (st : Stepping) (ti : Nat) : Stepping :=
+  let t := st.s.tasks.getD ti default
+  if t.wait != WaitAttestation then { st with s.tasks := putTask st.s.tasks ti { t with wait := WaitAttestation } }
+  else st
+
+def passAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
+  let mut st := st
+  let mut t := st.s.tasks.getD ti default
+  let lastStep := isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1)
+  let implemented := t.«at» == lastImplementation t
+  let mut changed := t.wait != ""
+  if st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation && (implemented || lastStep) then
+    let step := (stepAt t t.«at»).1
+    let row := rowAt st.s.rows t.id t.«at» step.role
+    let mut head := row.commit
+    if step.phase == Reviewing && row.decision.state == DecisionApproved then
+      head := row.decision.head
+    if head == "" && t.pullState != "" then
+      head := t.pullHead
+    if implemented || !implements t then
+      t := { t with passedHead := head }
+    t := { t with joinedHead := head }
+    changed := true
+  if st.s.attests && merges t && lastStep && t.«at» < Int64.ofNat t.line.length then
+    st := { st with s.tasks := putTask st.s.tasks ti t }
+    let (attested, st') := mergeAttested st ti
+    st := st'
+    if !attested then
+      return (true, waitAttestation st ti)
+    t := st.s.tasks.getD ti default
+    changed := t.wait != ""
+  if changed then
+    t := { t with wait := "" }
+    st := { st with s.tasks := putTask st.s.tasks ti t }
+  return (false, st)
+
+def firstAttesting (t : Task) : Int64 := Id.run do
+  let mut p : Int64 := 1
+  for step in t.line do
+    if step.attests then
+      return p
+    p := p + 1
+  return 1
+
+def rejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
+  let mut st := st
+  let mut t := st.s.tasks.getD ti default
+  let place := firstAttesting t
+  let (step, ok) := stepAt t place
+  if implements t || !ok then
+    return st
+  let «from» := standing t
+  st := mootOwed st (fun o => o.task == t.id) MootEntrySuperseded
+  t := { t with «at» := place, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1, joinAttempt := t.joinAttempt + 1 }
+  st := { st with s.tasks := putTask st.s.tasks ti t }
+  st := (emit st { (default : Effect) with
+    kind := EffectJoin
+    join := { task := t.id, attempt := t.joinAttempt, role := step.role, place, phase := step.phase, «from»,
+              reason := rejoinReason } }).2
+  return st
+
+end Workflow

@@ -36,7 +36,7 @@ def stepMovedAtBytes (s : State) (b : ByteArray) : Option (State × ByteArray) :
 def stepMovedBackBytes (s : State) (b : ByteArray) : Option (State × ByteArray) :=
   answer Faults.Compare.stepMovedBack s b
 
-/-- The type numbers of `leancopy`'s `KindState` to `KindWorkPoint`. -/
+/-- The type numbers of `leancopy`'s `KindState` to `KindFailedInput`. -/
 @[export cores_workflow_roundtrip]
 def roundtrip (kind : UInt32) (b : ByteArray) : Option ByteArray :=
   match kind with
@@ -56,6 +56,30 @@ def roundtrip (kind : UInt32) (b : ByteArray) : Option ByteArray :=
   | 13 => marked Notice b
   | 14 => marked Refusal b
   | 15 => marked WorkPoint b
+  | 16 => marked MergerReceipt b
+  | 17 => marked Attestation b
+  | 18 => marked Told b
+  | 19 => marked MergeForward b
+  | 20 => marked LandedMergeForward b
+  | 21 => marked Push b
+  | 22 => marked ReviewDecision b
+  | 23 => marked DeferredStuck b
+  | 24 => marked StuckTold b
+  | 25 => marked ChildrenWait b
+  | 26 => marked OpenChild b
+  | 27 => marked RestingRoot b
+  | 28 => marked Input b
+  | 29 => marked ReviewRead b
+  | 30 => marked AttestationRead b
+  | 31 => marked PullRequestEvent b
+  | 32 => marked StepRecord b
+  | 33 => marked PullRequestKey b
+  | 34 => marked Tell b
+  | 35 => marked LateReview b
+  | 36 => marked ReadInputs b
+  | 37 => marked Join b
+  | 38 => marked Message b
+  | 39 => marked FailedInput b
   | _ => none
 
 end Workflow.Link

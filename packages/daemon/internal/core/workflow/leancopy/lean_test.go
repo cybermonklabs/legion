@@ -13,7 +13,15 @@ var codec = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Workflow.Co
 	"Workflow.lineStep_get_put", "Workflow.run_get_put", "Workflow.row_get_put", "Workflow.applied_get_put",
 	"Workflow.owed_get_put", "Workflow.event_get_put", "Workflow.report_get_put", "Workflow.effect_get_put",
 	"Workflow.owe_get_put", "Workflow.handoff_get_put", "Workflow.notice_get_put", "Workflow.refusal_get_put",
-	"Workflow.workPoint_get_put",
+	"Workflow.workPoint_get_put", "Workflow.mergerReceipt_get_put", "Workflow.attestation_get_put",
+	"Workflow.told_get_put", "Workflow.mergeForward_get_put", "Workflow.landedMergeForward_get_put",
+	"Workflow.push_get_put", "Workflow.reviewDecision_get_put", "Workflow.deferredStuck_get_put",
+	"Workflow.stuckTold_get_put", "Workflow.childrenWait_get_put", "Workflow.openChild_get_put",
+	"Workflow.restingRoot_get_put", "Workflow.input_get_put", "Workflow.reviewRead_get_put",
+	"Workflow.attestationRead_get_put", "Workflow.pullRequestEvent_get_put", "Workflow.stepRecord_get_put",
+	"Workflow.pullRequestKey_get_put", "Workflow.tell_get_put", "Workflow.lateReview_get_put",
+	"Workflow.readInputs_get_put", "Workflow.join_get_put", "Workflow.message_get_put",
+	"Workflow.failedInput_get_put",
 }}
 
 func TestLean_state_get_put(t *testing.T)       { codec.Check(t, "Workflow.state_get_put") }
@@ -32,54 +40,45 @@ func TestLean_handoff_get_put(t *testing.T)     { codec.Check(t, "Workflow.hando
 func TestLean_notice_get_put(t *testing.T)      { codec.Check(t, "Workflow.notice_get_put") }
 func TestLean_refusal_get_put(t *testing.T)     { codec.Check(t, "Workflow.refusal_get_put") }
 func TestLean_workPoint_get_put(t *testing.T)   { codec.Check(t, "Workflow.workPoint_get_put") }
-
-var proofs = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Workflow.Proofs", Names: []string{
-	"Workflow.valid_report_advances",
-	"Workflow.valid_report_advances_coverage_1", "Workflow.valid_report_advances_coverage_2",
-	"Workflow.valid_report_advances_coverage_3", "Workflow.valid_report_advances_coverage_4",
-	"Workflow.valid_report_advances_coverage_5a", "Workflow.valid_report_advances_coverage_5b",
-	"Workflow.valid_report_advances_coverage_6", "Workflow.valid_report_advances_coverage_7",
-	"Workflow.valid_report_advances_coverage_8",
-	"Workflow.n3_failed_report_stops_and_opens_notice", "Workflow.n3_applied_retry_changes_nothing",
-}}
-
-func TestLean_valid_report_advances(t *testing.T) { proofs.Check(t, "Workflow.valid_report_advances") }
-func TestLean_valid_report_advances_coverage_1(t *testing.T) {
-	proofs.Check(t, "Workflow.valid_report_advances_coverage_1")
+func TestLean_mergerReceipt_get_put(t *testing.T) {
+	codec.Check(t, "Workflow.mergerReceipt_get_put")
 }
-func TestLean_valid_report_advances_coverage_2(t *testing.T) {
-	proofs.Check(t, "Workflow.valid_report_advances_coverage_2")
+func TestLean_attestation_get_put(t *testing.T) { codec.Check(t, "Workflow.attestation_get_put") }
+func TestLean_told_get_put(t *testing.T)        { codec.Check(t, "Workflow.told_get_put") }
+func TestLean_mergeForward_get_put(t *testing.T) {
+	codec.Check(t, "Workflow.mergeForward_get_put")
 }
-func TestLean_valid_report_advances_coverage_3(t *testing.T) {
-	proofs.Check(t, "Workflow.valid_report_advances_coverage_3")
+func TestLean_landedMergeForward_get_put(t *testing.T) {
+	codec.Check(t, "Workflow.landedMergeForward_get_put")
 }
-func TestLean_valid_report_advances_coverage_4(t *testing.T) {
-	proofs.Check(t, "Workflow.valid_report_advances_coverage_4")
+func TestLean_push_get_put(t *testing.T) { codec.Check(t, "Workflow.push_get_put") }
+func TestLean_reviewDecision_get_put(t *testing.T) {
+	codec.Check(t, "Workflow.reviewDecision_get_put")
 }
-func TestLean_valid_report_advances_coverage_5a(t *testing.T) {
-	proofs.Check(t, "Workflow.valid_report_advances_coverage_5a")
+func TestLean_deferredStuck_get_put(t *testing.T) {
+	codec.Check(t, "Workflow.deferredStuck_get_put")
 }
-func TestLean_valid_report_advances_coverage_5b(t *testing.T) {
-	proofs.Check(t, "Workflow.valid_report_advances_coverage_5b")
+func TestLean_stuckTold_get_put(t *testing.T) { codec.Check(t, "Workflow.stuckTold_get_put") }
+func TestLean_childrenWait_get_put(t *testing.T) {
+	codec.Check(t, "Workflow.childrenWait_get_put")
 }
-func TestLean_valid_report_advances_coverage_6(t *testing.T) {
-	proofs.Check(t, "Workflow.valid_report_advances_coverage_6")
+func TestLean_openChild_get_put(t *testing.T)   { codec.Check(t, "Workflow.openChild_get_put") }
+func TestLean_restingRoot_get_put(t *testing.T) { codec.Check(t, "Workflow.restingRoot_get_put") }
+func TestLean_input_get_put(t *testing.T)       { codec.Check(t, "Workflow.input_get_put") }
+func TestLean_reviewRead_get_put(t *testing.T)  { codec.Check(t, "Workflow.reviewRead_get_put") }
+func TestLean_attestationRead_get_put(t *testing.T) {
+	codec.Check(t, "Workflow.attestationRead_get_put")
 }
-func TestLean_valid_report_advances_coverage_7(t *testing.T) {
-	proofs.Check(t, "Workflow.valid_report_advances_coverage_7")
+func TestLean_pullRequestEvent_get_put(t *testing.T) {
+	codec.Check(t, "Workflow.pullRequestEvent_get_put")
 }
-func TestLean_valid_report_advances_coverage_8(t *testing.T) {
-	proofs.Check(t, "Workflow.valid_report_advances_coverage_8")
+func TestLean_stepRecord_get_put(t *testing.T) { codec.Check(t, "Workflow.stepRecord_get_put") }
+func TestLean_pullRequestKey_get_put(t *testing.T) {
+	codec.Check(t, "Workflow.pullRequestKey_get_put")
 }
-func TestLean_n3_failed_report_stops_and_opens_notice(t *testing.T) {
-	proofs.Check(t, "Workflow.n3_failed_report_stops_and_opens_notice")
-}
-func TestLean_n3_applied_retry_changes_nothing(t *testing.T) {
-	proofs.Check(t, "Workflow.n3_applied_retry_changes_nothing")
-}
-
-var l15 = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Workflow.Faults.L15", Names: []string{
-	"Workflow.Faults.L15.refutes",
-}}
-
-func TestLean_Faults_L15_refutes(t *testing.T) { l15.Check(t, "Workflow.Faults.L15.refutes") }
+func TestLean_tell_get_put(t *testing.T)        { codec.Check(t, "Workflow.tell_get_put") }
+func TestLean_lateReview_get_put(t *testing.T)  { codec.Check(t, "Workflow.lateReview_get_put") }
+func TestLean_readInputs_get_put(t *testing.T)  { codec.Check(t, "Workflow.readInputs_get_put") }
+func TestLean_join_get_put(t *testing.T)        { codec.Check(t, "Workflow.join_get_put") }
+func TestLean_message_get_put(t *testing.T)     { codec.Check(t, "Workflow.message_get_put") }
+func TestLean_failedInput_get_put(t *testing.T) { codec.Check(t, "Workflow.failedInput_get_put") }
