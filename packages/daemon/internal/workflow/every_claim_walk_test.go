@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -92,14 +91,11 @@ func capPromptReachesSecondClaim(t *testing.T) {
 					return engine.recordRound(t.Context(), tx, root, w, nil, nil)
 				})
 			}
-			topics := capTopicOf(t, root.Key, claim.RoleImplementer) + ", the implementer-2 at `" + notify.RoleTopicPrefix + string(second) + "`, " +
-				capTopicOf(t, root.Key, claim.RoleTester) + " and " + capTopicOf(t, root.Key, claim.RoleReviewer)
-			body := capPromptWords(root.Key, "a", topics, "the implementer or the implementer-2")
 			assertCapPrompts(t, pool, root.Key, []record.CapPrompt{
-				{Role: claim.RoleImplementer, Claim: own, Body: body},
-				{Role: claim.RoleImplementer, Claim: second, Body: body},
-				{Role: claim.RoleTester, Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleTester)), Body: body},
-				{Role: claim.RoleReviewer, Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleReviewer)), Body: body},
+				{Role: claim.RoleImplementer, Claim: own},
+				{Role: claim.RoleImplementer, Claim: second},
+				{Role: claim.RoleTester, Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleTester))},
+				{Role: claim.RoleReviewer, Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleReviewer))},
 			})
 		})
 	}

@@ -60,7 +60,7 @@ test("project filters stay collapsed until needed and margin asks use the compac
   await navigateInApp(page, "/");
   const inboxCard = page.getByTestId(`ask-${scene.ask}`);
   await expect(inboxCard.getByRole("radio", { name: "Ship" })).toBeVisible();
-  await expect(inboxCard.getByLabel("Your answer")).toBeVisible();
+  await expect(inboxCard.getByLabel("Ask a question back")).toBeVisible();
   await page.screenshot({
     path: testInfo.outputPath("polish-inbox-1280.png"),
     fullPage: true,
@@ -70,7 +70,7 @@ test("project filters stay collapsed until needed and margin asks use the compac
   const marginCard = needsYouCards(page).getByTestId(`ask-${scene.ask}`);
   await expect(marginCard.getByRole("radio", { name: "Ship" })).toBeVisible();
   // The compact composer's answer box stands in place.
-  await expect(marginCard.getByLabel("Your answer")).toBeVisible();
+  await expect(marginCard.getByLabel("Ask a question back")).toBeVisible();
   await page.screenshot({
     path: testInfo.outputPath("polish-margin-1280.png"),
     fullPage: true,

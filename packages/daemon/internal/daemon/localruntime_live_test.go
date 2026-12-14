@@ -2,10 +2,9 @@
 
 // The runtime a live proof uses when it needs a real Oh My Pi pane and the host has no tmux. A
 // Legion pod on a worker image from before dispatch://INFRA-3257 carries no tmux and may not have
-// one added for a test (a tool the worker image lacks is an image change,
-// skill://legion-worker/references/tools.md), and LINUX's worker-lean image, which copies the
-// worker image's /usr/local/bin and not its /usr/bin, carries none either. So
-// provider_error_retry_live_test.go — the one proof that must watch a real agent's turns fail —
+// one added for a test (a tool the worker image lacks is an image change), and LINUX's worker-lean
+// image, which copies the worker image's /usr/local/bin and not its /usr/bin, carries none either.
+// So provider_error_retry_live_test.go — the one proof that must watch a real agent's turns fail —
 // starts each worker as a child process group of the test process instead of as a pane on the
 // daemon's private tmux server, wherever it runs.
 //
@@ -69,6 +68,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
@@ -208,7 +208,7 @@ func newLocalRuntime(t *testing.T, stateDir, legion, omp, home, profile string) 
 // what else its daemon needs to the overrides this answers.
 func (r *localRuntime) daemonOverrides(rt runtime.Runtime) overrides {
 	return overrides{
-		runtime: func(_ context.Context, listener *stream.Listener, address string, _ appauth.Source,
+		runtime: func(_ context.Context, listener *stream.Listener, address string, _ appauth.Source, _ appauth.RoleApps,
 			_ func(context.Context, string) (ghrepo.Repository, string, error), _ *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
 			r.conns, r.stream = listener, address
 			return rt, nil
@@ -430,14 +430,14 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 		others = r.secretFiles(r.stateDir, spec)
 	}
 	files := append([]runtime.SecretFile{boot}, others...)
-	if err := runtime.WriteSecretFiles(r.stateDir, files); err != nil {
+	if err := runtime.WriteSecretFiles(r.stateDir, files, paneuser.Modes{}); err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
 	prompt, err := runtime.ComposePrompt(spec.Prompt)
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
-	promptFile, err := runtime.WriteSystemPrompt(r.stateDir, string(spec.Claim), prompt)
+	promptFile, err := runtime.WriteSystemPrompt(r.stateDir, string(spec.Claim), prompt, paneuser.Modes{})
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}

@@ -10,11 +10,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The writer of this release's one-time rename pass (dispatch://INFRA-4401 A10): the daemon writes
+// The writer of this release's one-time rename pass: the daemon writes
 // each configured rename's new name (`repository_renames`' `to`) over its old one (`from`) on every
 // stored column that holds a repository name, once GitHub shows the repository's transfer, at its
-// boot and at the end of an issue's pod (internal/daemon's renamePass), and
-// dispatch://INFRA-3532's own change removes it with these functions. PutIssue never moves a
+// boot and at the end of an issue's pod (internal/daemon's renamePass).
+// PutIssue never moves a
 // recorded issue's repository, and the one writer that moves an issue onto another repository,
 // CorrectIssueRepository, records a correction: the repository the issue left and its moment,
 // which its next task names. A rename is no such move, since a pair's two names are one
@@ -28,21 +28,23 @@ import (
 // cleared_pull_requests.repo (20261120144241), production_checks.repo (0049),
 // repo_notes.resolved_repo (0047), the merge snapshot's issues.merge_repo (20261201223437) and the
 // repository of the merge a next change follows, issues.next_change_follows_repo (20261206031656).
-// No other column holds one the pass writes. The claims' and
-// claim capabilities' locators name a tmux pane or a Sandbox, the outbox's payloads carry no
-// repository, and processed_events.event_id only embeds one in a dedupe key. Four more columns hold
-// a name the pass leaves as it is: issues.repo_before, the repository a correction moved the issue
-// off, which is that correction's history and decides nothing that compares it with a pair;
+// The pass also writes pull_request_links.repo and the queued payloads listed in renamedPayloadKinds.
+// The claims' and claim capabilities' locators name a tmux pane or a Sandbox, and
+// processed_events.event_id only embeds one in a dedupe key. The pass leaves these stored names as
+// they are: issues.repo_before, the repository a correction moved the issue off, which is that
+// correction's history and decides nothing that compares it with a pair;
 // issues.repo_change_pending, Dispatch's own name for a change still to be made, which the issue's
-// next event writes again from Dispatch; and claims.update_repository and
-// claims.working_repository, the repository an update round's pod and a claim's running process
-// were built from, each read only for the round or incarnation it was recorded with. Every
-// comparison is made without case (`lower(col) = lower(from)`), as every read of a repository
-// name in the record is, so a row in any spelling of the old name is written; the new name is
-// written as the caller hands it, on every column alike, which the pass hands in GitHub's spelling
-// of the pair's `to` (Issue.GitHubRepo is the spelling GitHub intake's subjects are built from). A
-// pair never renames a repository to itself in another case (ghrepo.NewRenames), so a row on the
-// new name never matches the old one, and a second run writes nothing.
+// next event writes again from Dispatch; claims.update_repository and claims.working_repository,
+// the repository an update round's pod and a claim's running process were built from, each read
+// only for the round or incarnation it was recorded with; and pull_requests.forward_read.
+// pull_requests.forward_read and queued forward_merge_read payloads keep their original repository.
+// forwardMergeReadAt (workflow) rejects stale reads and answers after a rename without rewriting or
+// retrying them. Every comparison is made without case (`lower(col) = lower(from)`), as every read
+// of a repository name in the record is, so a row in any spelling of the old name is written; the
+// new name is written as the caller hands it, on every column alike, which the pass hands in
+// GitHub's spelling of the pair's `to` (Issue.GitHubRepo is the spelling GitHub intake's subjects
+// are built from). A pair never renames a repository to itself in another case (ghrepo.NewRenames),
+// so a row on the new name never matches the old one, and a second run writes nothing.
 
 // RenameTable is a table whose columns hold a repository name, as a count by table names it
 // (RenameCandidate.Rows, RenameWrite.Rows).

@@ -749,7 +749,8 @@ func GenerationDir(generation uint64) string { return "g" + strconv.FormatUint(g
 // for at the secrets broker, and nothing else: under it the client reads no bearer from any source
 // (packages/envoy-client's dispatch-config.ts, brokerRouteForced), and the role's worker shim
 // refuses a providers-Secret key that would hand it the shared one (shim.ReadProviderEnv). The
-// Sandbox runtime tells it, as 1, under dispatch_token_broker alone.
+// Sandbox runtime tells it, as 1, to every trading role under dispatch_token_broker and to
+// the controller alone under controller_only_exchange.
 const DispatchTokenBrokerVariable = "DISPATCH_TOKEN_BROKER"
 
 // SessionRefusal is why a launcher refused a start over the session it was asked to resume. It is
@@ -898,6 +899,9 @@ type AgentStart struct {
 // is the frame that arrives chunked.
 type AgentEnd struct{}
 
+// PromptStatusCompleted names the status a successfully ended prompt reports.
+const PromptStatusCompleted = "completed"
+
 // PromptResult is Oh My Pi reporting how one prompt's work ended, and the only frame that names
 // the prompt a turn belonged to: ID is the `prompt` command's own request id, where AgentEnd
 // carries no prompt identity at all ("that frame carries no prompt identity, so correlate
@@ -905,14 +909,12 @@ type AgentEnd struct{}
 // either as `data.agentInvoked: false` on its response — it finished locally and started no turn
 // — or as this frame, always written after that response.
 //
-// AgentInvoked is false for a prompt that ran no turn of its own, and Error is Oh My Pi's reason
-// when the work ended in one — an object, never a string (PromptError). Oh My Pi's own
-// prompt_result carries more than these three members — `status`, its word for how the work
-// ended, and `sessionSettled` among them — which nothing in the daemon reads; the decode drops
-// them.
+// AgentInvoked is false for a prompt that ran no turn. Status is the optional result status
+// the sender reports; older senders omit it. Error is the sender's error object, when present.
 type PromptResult struct {
 	ID           string       `json:"id"`
 	AgentInvoked bool         `json:"agentInvoked"`
+	Status       string       `json:"status,omitempty"`
 	Error        *PromptError `json:"error,omitempty"`
 }
 

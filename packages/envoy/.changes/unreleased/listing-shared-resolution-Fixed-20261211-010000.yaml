@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  Issue listings share one statement-local read of stored component ownership, repository and priority resolution, including indexed priority pages.
+  Complete single-priority listings now use the same indexed statement builder without a page limit; corresponding API v2 pages keep their envelope and default limit.
+  Complete listings compare issue, primary-artifact and component-owner keys in byte order, avoiding repeated default-collation index probes on a generic plan.
+  Pages keep their indexed lookups.
+  The primary-artifact join no longer repeats its subject-membership test.
+  The single-priority scanner reuses its row and targets per request and resets all scanned values between rows.
+  It caps paged result capacity by the limit and remaining count, and sorts summaries in place by position without a second result slice.
+  Response fields, ordering, missing-value behavior and before-fill and as-of paths stay unchanged.
+  No cross-request cache or stored projection is added.
+time: 2026-12-11T01:00:00Z
+custom:
+    Issue: listing-shared-resolution

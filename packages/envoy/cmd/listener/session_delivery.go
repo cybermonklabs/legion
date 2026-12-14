@@ -260,7 +260,8 @@ type sessionDelivery struct {
 	// locks keeps the consumer calls made for one session one at a time: a registration's create or
 	// filter update, an unsubscribe's filter update, the relay's restart at the ack floor, which
 	// deletes the consumer and creates it again when a message awaits an ack, and the one delete
-	// a reaped session's record, a deregistration or the sweep asks for, which reads the bucket
+	// a reaped session's record, a deregistration, the sweep or the retry of a failed delete by
+	// name asks for, which reads the bucket
 	// under the lock, removes the consumer only where it holds no record of the session, and
 	// gives it back to a session that registered meanwhile (deleteConsumer, repairRegistered).
 	// An unsubscribe and a restart read the session's stored topics under the
@@ -303,6 +304,12 @@ type sessionDelivery struct {
 	deleteMu   sync.Mutex
 	deletes    inflight
 	deletesOff bool
+	// failed is the name of each session consumer whose delete failed, on every listener, and, on
+	// a listener that runs the sweep's passes and has held the session consumers' grant, of each
+	// session whose record's delete its session copy observed and it did not make, kept outside a
+	// refusal episode (keepObserved). The next interval deletes each by that name with no list
+	// (failedDeletes, retryFailedDeletes, session_consumer_delete.go).
+	failed failedDeletes
 	// grantMu guards the refusal episode below.
 	grantMu sync.Mutex
 	// noGrantUntil is when the registrations' calls may probe the grant again after a refusal for
@@ -931,7 +938,21 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.Sub
 	if resume := delivery.Resume; resume != nil && resume.Seq != nil && resume.StreamID == streamID {
 		startSeq = *resume.Seq + 1
 	}
-	unlock := m.locks.lock(body.SessionID)
+	// The wait for the session's lock is the consumer call's own budget: a relay restart, a
+	// consumer delete, a filter write or another registration of the session can hold the lock,
+	// and a wait with no end would hold this registration past its budget and its client's
+	// attempt. A lock not free within it is a registration refused before any call was sent, so
+	// nothing was filtered and the registration settles nothing.
+	unlock, err := m.locks.lockWithin(ctx, body.SessionID)
+	if err != nil {
+		m.logger.Warn("session consumer call not made: the session's lock was not free within the consumer call's budget; the registration is refused",
+			slog.String("session_id", body.SessionID), slog.String("error", err.Error()))
+		return sessionDeliveryOutcome{}, &deliveryRefusal{
+			status: http.StatusServiceUnavailable,
+			Error:  "the session consumer of " + body.SessionID + " could not be read or created: another call held the session's lock for the whole of the consumer call's budget",
+			Reason: deliveryReasonConsumerError,
+		}, noUnlock
+	}
 	ensure := m.consumers.Ensure
 	if wasStopped {
 		ensure = m.consumers.EnsureAfterStop
@@ -1098,7 +1119,7 @@ func (m *sessionDelivery) grantRefusal(doing, sessionID string, err error) bool 
 	if sessionID != "" {
 		attrs = append(attrs, slog.String("session_id", sessionID))
 	}
-	m.logger.Warn("the NATS user may not manage session consumers; every registration is refused until the grant carries them, and a consumer already on the stream waits out the server's inactive threshold", attrs...)
+	m.logger.Warn("the NATS user may not manage session consumers; every registration is refused until the grant carries them, and a consumer already on the stream goes, once its session's record is gone, by the sweep of a shared listener that holds the grant, or at the server's inactive threshold", attrs...)
 	return true
 }
 
@@ -1130,14 +1151,22 @@ func (m *sessionDelivery) refusingAt(now time.Time) bool {
 	return !m.noGrantUntil.IsZero() && now.Before(m.noGrantUntil)
 }
 
-// granted ends a refusal episode once a consumer call succeeds: the grant now carries session
-// consumers, and a later refusal is logged again.
+// granted caches a successful consumer operation the server answered and ends a refusal episode,
+// so a later refusal is logged again. A cleanup that makes no consumer request must not call it.
 func (m *sessionDelivery) granted() {
 	m.grantMu.Lock()
 	m.noGrantUntil = time.Time{}
 	m.noGrantLogged = false
 	m.grantedAt = m.now()
 	m.grantMu.Unlock()
+}
+
+// consumerGrantHeld reports whether the server has answered a consumer API request on this
+// listener's session-consumer connection (bus.SessionConsumers.ConsumerCallAnswered). keepObserved
+// keeps an observed delete's name only once it has. natsgrant.Listener and natsgrant.ListenerHost,
+// and the grants built on them, allow these calls; a host or Dispatch user is refused every one.
+func (m *sessionDelivery) consumerGrantHeld() bool {
+	return m != nil && m.consumers != nil && m.consumers.ConsumerCallAnswered()
 }
 
 // grantKnown is the grant's answer while one stands, under one hold of grantMu: no while a refusal
@@ -1198,10 +1227,10 @@ func (m *sessionDelivery) holdsConsumerGrant(ctx context.Context) bool {
 // The one failure it returns is a write whose last pass went unanswered because NATS is
 // reconnecting or the request was lost with its connection (unanswered, storedFilterWrite), with
 // the fence's end after it where storedFilterWrite names one. Every other end storedFilterWrite
-// answers - the session's lock not free within the budget, the fence's own ends - is logged there
-// and not returned here. The route answers the unanswered call as store work the bus did not
-// answer (writeStoreError), as a registration's consumer call that fails the same way is
-// answered (deliveryRefusal.unanswered).
+// answers - a budget that had ended before the write began, the session's lock not free within
+// the budget, the fence's own ends - is logged there and not returned here. The route answers the
+// unanswered call as store work the bus did not answer (writeStoreError), as a registration's
+// consumer call that fails the same way is answered (deliveryRefusal.unanswered).
 // envoy-client's retry removes the same topics again and sets the filter; a caller whose retry
 // finds the topics already gone, as Dispatch's unsubscribeSession does, calls this route no more,
 // and the filter waits for the session's next registration. ctx bounds the write:
@@ -1287,12 +1316,16 @@ func (l *sessionLocks) lock(sessionID string) (unlock func()) {
 	return l.releaser(sessionID, held)
 }
 
-// lockWithin is lock waiting no longer than ctx: it answers ctx's error, holding nothing, when
-// the lock is not free before ctx ends. A wait it gave up on takes the lock once it is free and
-// lets it go at once, so the lock passes on as it would have.
+// lockWithin is lock waiting no longer than ctx: it answers ctx's error, holding nothing, only
+// when the lock is held by another call when it asks and is not freed before ctx ends. A free lock
+// is taken whatever ctx is. A wait it gave up on takes the lock once it is free and lets it go at
+// once, so the lock passes on as it would have.
 func (l *sessionLocks) lockWithin(ctx context.Context, sessionID string) (unlock func(), err error) {
 	held := l.join(sessionID)
 	release := l.releaser(sessionID, held)
+	if held.TryLock() {
+		return release, nil
+	}
 	taken := make(chan struct{})
 	go func() {
 		held.Lock()
@@ -1573,17 +1606,17 @@ func leftOutAttrs(sessionID string, left filterLeftOut, from string) []slog.Attr
 // its next heartbeat (90 s by default), takes the topic out, so each such row is named once.
 //
 // A departed session's row still matches on its machine until the interest reaper stops or
-// deletes it (store.Registry.Reap, a pass every 5 minutes), which it does once the row is older
-// than store.InterestReapAllowance, 15 minutes after its last write, and the session reads not
-// live (sessionMayBeLive). That gives two cases. Where the session bucket has a 5-minute maximum
-// age (WithSessionMaxAge), the session's record lapses 5 minutes after its last registration, it
-// then reads not live, and the row stops matching 15 to 20 minutes after its last write: one
-// listener names it at most twice. Where the deployment sets a maximum age past the gone horizon
-// (WithSessionMaxAge), the record stands and notGone holds the session live until
-// session.GoneHorizon, an hour after its last registration: the row stops matching 60 to 65
-// minutes after it, and one listener names it at most seven times. In either case a busy topic
-// costs at most six lines an hour for one session and topic, where a line per message would
-// flood the log, and every such row is named at least once.
+// deletes it (store.Registry.Reap, a pass every 5 minutes), which it does once the later of the
+// row's last write and the session's last heartbeat is older than store.InterestReapAllowance,
+// 15 minutes, and the session reads not live (sessionMayBeLive). That gives two cases. Where the
+// session bucket has a 5-minute maximum age (WithSessionMaxAge), the session's record lapses 5
+// minutes after its last registration, it then reads not live, and the row stops matching 15 to
+// 20 minutes after its last heartbeat: one listener names it at most twice. Where the deployment
+// sets a maximum age past the gone horizon (WithSessionMaxAge), the record stands and notGone
+// holds the session live until session.GoneHorizon, an hour after its last registration: the row
+// stops matching 60 to 65 minutes after it, and one listener names it at most seven times. In
+// either case a busy topic costs at most six lines an hour for one session and topic, where a
+// line per message would flood the log, and every such row is named at least once.
 const fanoutLeftOutLogWindow = 10 * time.Minute
 
 // registrationLeftOutLogWindow is how often a registration logs filterLeftOutLine for one session
@@ -1714,19 +1747,6 @@ func skipLeftOutInterest(logger *logging.Logger, interest store.Interest, subjec
 // which only the whole row tells (sessionFilter, carriedFor).
 func filterTakes(topic string) bool {
 	return bus.CanFilterOn(topic)
-}
-
-// storedTopicFiltered reports whether the consumer filter built from a stored row of sessionID
-// can hold topic, a topic of that row or of the session's known-session record: the row's rule
-// keeps it, with the controller roles the session holds read from their claim records
-// (store.LaneHolders.Keeps), and the filter takes it (filterTakes). It is the per-topic half of the
-// one judgment of a stored topic: storedRowFilter builds every filter of a stored row by it, and a
-// publish counts a session only through a topic it holds that the row's leaking merges leave in
-// (recipientJudgment.keeps, carriedFor), so the count and the filter cannot judge a stored topic
-// apart. holders is the claims of the lanes the caller's answer turns on
-// (store.Registry.ReadLaneHolders); a lane whose role it weighed no claim of is held by nobody.
-func storedTopicFiltered(holders store.LaneHolders, sessionID, topic string) bool {
-	return holders.Keeps(sessionID, topic) && filterTakes(topic)
 }
 
 // storedRowFilter is the filter of sessionID's consumer built from topics, its interest row as

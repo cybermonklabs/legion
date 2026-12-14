@@ -1,6 +1,5 @@
 name: CI job formal-models
 
-# why: .github/ci-notes/ci.md#what-formal-models-runs
 on:
   workflow_call:
     inputs:
@@ -32,15 +31,8 @@ jobs:
       # names (their packages and every package they import), the airlock's Lean model build, and
       # the job's step target, which holds the manifest, every file of each model's directory, each
       # code path a model lists and the files the steps read. No step runs it with bazel test: the
-      # models command runs every model, one leg each, once Bazel reaches any of them
-      # (.github/ci-notes/ci.md#the-formal-models-and-the-code-they-cover).
-      BAZEL_UNIT: formal-models/formal-models
-      BAZEL_TARGETS: >-
-        //packages/envoy/modelreplay/fixturelock:fixturelock_test
-        //packages/envoy/internal/cipher/proxyrules:proxyrules_airlock_test
-        //packages/envoy/internal/cipher/proxyrules:proxyrules_fuzz_test
-        //packages/envoy/internal/cipher/proxyrules:airlock_model
-        //.github/ci/jobs:formal-models_steps
+      # models command runs every model, one leg each, once Bazel reaches any of them.
+      CONFIGURED_GROUP: formal-models/formal-models
     outputs:
       models: ${{ steps.select.outputs.models }}
       save-fuzz-corpus: ${{ steps.select.outputs.save-fuzz-corpus }}
@@ -106,11 +98,9 @@ jobs:
       fail-fast: false
       matrix:
         model: ${{ fromJSON(needs.formal-models.outputs.models) }}
-    # why: .github/ci-notes/ci.md#what-formal-models-runs
     timeout-minutes: ${{ inputs.depth == 'deep' && 350 || 25 }}
     env:
       JOB_TIMEOUT_MINUTES: ${{ inputs.depth == 'deep' && 350 || 25 }}
-    # why: .github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth
     concurrency:
       group: ${{ inputs.depth == 'deep' && format('formal-models-deep-{0}:{1}', github.ref, matrix.model.id) || format('formal-models-ci-{0}:{1}', github.run_id, matrix.model.id) }}
       cancel-in-progress: false
@@ -119,11 +109,11 @@ jobs:
         # An empty image disables the service. Otherwise pgvector with pg_textsearch 1.5.1
         # preloaded (.github/ci-images.yaml's pgvector-textsearch row): the leg hands it to a
         # model's Go tests as DISPATCH_TEST_DATABASE_URL, the database Dispatch's migrations run on.
-        image: ${{ matrix.model.postgres && 'ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037' || '' }}
+        image: ${{ matrix.model.postgres && 'ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6' || '' }}
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -150,7 +140,7 @@ jobs:
           token: ''
           cache: false
       # why: .github/ci-notes/ci-caches.md#the-elan-home
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that writes a path it names: a restore after one replaces what it wrote.
       - id: elan-cache
         if: matrix.model.lean
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -170,7 +160,7 @@ jobs:
         if: matrix.model.fuzz
         id: fuzz-cache
         run: printf 'path=%s/fuzz\n' "$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that writes a path it names: a restore after one replaces what it wrote.
       - name: Restore the Go fuzz corpus
         id: fuzz-restore
         if: matrix.model.fuzz

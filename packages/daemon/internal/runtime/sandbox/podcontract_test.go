@@ -10,10 +10,10 @@ import (
 
 // IssuePodContract answers the contract the live pod of an issue's Sandbox records its maker at,
 // and whether a pod a launch would keep is there to read, by the one reading relaunch keeps a pod
-// by (podLiveness): a launch then keeps that pod, so the daemon holds a reviewer by what that pod
-// records, and a pod the launch would replace is none. Each row is a fresh rig with the issue's
-// pod launched, changed in one way: a Sandbox whose template records the contract and one whose
-// template records none, both live; a suspended Sandbox, an ended pod and a pod whose init
+// by (podLiveness): a launch then keeps that pod, so the daemon reads the features that pod
+// supports from its record, and a pod the launch would replace is none. Each row is a fresh rig
+// with the issue's pod launched, changed in one way: a Sandbox whose template records the contract
+// and one whose template records none, both live; a suspended Sandbox, an ended pod and a pod whose init
 // container failed, none live; and a pod its node has not started past the boot timeout, which a
 // launch replaces on an ephemeral volume and keeps on a kept volume within the kept volume's
 // longer bound (startBound), and replaces on a kept volume past that bound too.

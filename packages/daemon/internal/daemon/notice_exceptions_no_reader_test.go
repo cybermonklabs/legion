@@ -19,7 +19,6 @@ import (
 // runner over it at the rig's clock whose architect claim works on session ses_arch.
 type noReaderReholdRig struct {
 	pool    *store.Pool
-	st      *store.Store
 	records record.Store
 	runner  *outbox
 	clock   time.Time
@@ -44,7 +43,6 @@ func newNoReaderReholdRig(t *testing.T, lingers bool, publisher outboxNotices) *
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	rig.st = st
 	reason := "The daemon keeps the pod pod-a of LEGION-1. No path of the pod can read its workspace."
 	rig.notice = record.Notice{Kind: record.WorkspaceNoReaderNotice, Role: claim.RoleArchitect, Reason: reason}
 	architect := mustOutboxRow(t, "LEGION-1", rig.notice, rig.clock)
@@ -66,14 +64,10 @@ func newNoReaderReholdRig(t *testing.T, lingers bool, publisher outboxNotices) *
 	return rig
 }
 
-// observed is the one record of the read of pod-a, as the routes read it.
+// observed is the one record of the read of pod-a, as the routes read it (noReaderObservation).
 func (rig *noReaderReholdRig) observed(t *testing.T) store.NoReaderObservation {
 	t.Helper()
-	read, err := rig.st.WorkspaceReleaseRecords(context.Background(), "legion", "LEGION-1")
-	if err != nil || len(read.Observations) != 1 {
-		t.Fatalf("the records of LEGION-1 = %+v, %v; want the one observation of pod-a", read, err)
-	}
-	return read.Observations[0]
+	return noReaderObservation(t, rig.pool)
 }
 
 // architectOutcome is the architect's end of the record as workspace_no_reader_observations holds

@@ -120,6 +120,7 @@ func TestWebhookListenerOnNamedSubnetsWaitsForNoEgress(t *testing.T) {
 func TestWebhookListenerWaitsForTheRulesOfTheGroupItMade(t *testing.T) {
 	args := exampleListenerArgs()
 	args.SecurityGroupId = nil
+	args.IngressFromVpcCidr = true
 	children, _ := runListenerOK(t, args)
 	deps := children["example-listener-service"].RPC.GetDependencies()
 	for _, rule := range []string{"example-listener-sg-ingress-9020", "example-listener-sg-egress"} {
@@ -142,11 +143,10 @@ func TestWebhookListenerRefusesASecurityGroupWithoutItsSubnets(t *testing.T) {
 	require.ErrorContains(t, err, "subnetIds names no subnet")
 }
 
-// subnetIds alone names the network: the group the component makes is in the first subnet's VPC,
-// read through the aws provider, and lets in the VPC's CIDR alone.
 func TestWebhookListenerReadsTheVpcOfItsSubnets(t *testing.T) {
 	args := exampleListenerArgs()
 	args.SecurityGroupId = nil
+	args.IngressFromVpcCidr = true
 	children, _ := runListenerOK(t, args)
 	require.Equal(t, map[string]any{
 		"vpcId": subnetsVpc, "description": "The listener task of example-listener", "tags": tags("example-listener"),
@@ -165,6 +165,7 @@ func TestWebhookListenerTakesANamedVpc(t *testing.T) {
 	args := exampleListenerArgs()
 	args.VpcId = pulumi.String("example-vpc")
 	args.SecurityGroupId, args.CloudMapNamespaceId, args.CloudMapNamespaceName = nil, nil, nil
+	args.IngressFromVpcCidr = true
 	children, _ := runListenerOK(t, args)
 	require.Equal(t, "example-vpc", inputsOf(t, children, "example-listener-sg")["vpcId"])
 	require.Equal(t, "example-vpc", inputsOf(t, children, "example-listener-namespace")["vpc"])
@@ -344,7 +345,8 @@ func TestWebhookListenerWithoutAnAlarmTopicMakesItsOwn(t *testing.T) {
 	args := exampleListenerArgs()
 	args.AlarmTopicArn = nil
 	children, _ := runListenerOK(t, args)
-	require.Equal(t, map[string]any{"tags": tags("example-listener")}, inputsOf(t, children, "example-listener-alarms"))
+	require.Equal(t, map[string]any{"tags": tags("example-listener"), "kmsMasterKeyId": "arn:example:example-listener-alarms-key"},
+		inputsOf(t, children, "example-listener-alarms"))
 	requireRegistered(t, children, topicType, "example-listener-alarms")
 	alarm := inputsOf(t, children, "example-listener-publish-failure")
 	require.Equal(t, []any{"arn:example:example-listener-alarms"}, alarm["alarmActions"])
@@ -495,6 +497,7 @@ func TestWebhookListenerOnAnotherComponentsNetworkWaitsForItsEgress(t *testing.T
 		args := minimalListenerArgs()
 		args.VpcId = nats.VpcId
 		args.SubnetIds = []pulumi.StringInput{nats.SubnetIds.Index(pulumi.Int(0)), nats.SubnetIds.Index(pulumi.Int(1))}
+		args.Clients = []envoyaws.TaskClientArgs{{Key: "nats", SecurityGroupId: nats.SecurityGroupId}}
 		_, err = envoyaws.NewWebhookListener(ctx, "example-listener", args, pulumi.Providers(prov, rnd))
 		return err
 	}))
@@ -547,6 +550,32 @@ func TestWebhookListenerRefusesANameTooLongForItsRolesOrItsCloudMapNames(t *test
 	}
 }
 
+// The default log group /ecs/<name> is refused past 100 characters and not at exactly 100.
+func TestWebhookListenerRefusesANameTooLongForItsDefaultLogGroup(t *testing.T) {
+	args := exampleListenerArgs()
+	args.LogGroupName = ""
+	m := newMocks()
+	err := m.Run(func(ctx *pulumi.Context) error {
+		_, err := envoyaws.NewWebhookListener(ctx, strings.Repeat("l", 96), args)
+		return err
+	})
+	requireInputError(t, err, "logGroupName")
+	require.Empty(t, m.Registrations(), "a refused component registers nothing")
+
+	name := strings.Repeat("l", 95)
+	m = newMocks()
+	err = m.Run(func(ctx *pulumi.Context) error {
+		provider, err := newAWSProvider(ctx)
+		if err != nil {
+			return err
+		}
+		_, err = envoyaws.NewWebhookListener(ctx, name, args, pulumi.Providers(provider))
+		return err
+	})
+	require.NoError(t, err)
+	require.Equal(t, "/ecs/"+name, inputsOf(t, childrenOf(t, m), name+"-log-group")["name"])
+}
+
 // A cloudMapServiceName the operator gives is theirs: Cloud Map takes a dotted name of up to 127
 // characters, as an SRV-style _name._tcp is, so the component bounds only the names it derives.
 func TestWebhookListenerTakesALongDottedCloudMapServiceName(t *testing.T) {
@@ -561,6 +590,7 @@ func TestWebhookListenerTakesALongDottedCloudMapServiceName(t *testing.T) {
 func TestWebhookListenerConstructTakesUnknownSubnetsUnderPreview(t *testing.T) {
 	args := exampleListenerArgs()
 	args.SecurityGroupId = nil
+	args.IngressFromVpcCidr = true
 	_, resp, err := construct(t, webhookListenerType, "example-listener", listenerInputsOf(t, args, unknownFromUpstream), true)
 	require.NoError(t, err)
 	require.True(t, resp.State.Get("vpcId").HasComputed(), "the vpcId output is unknown")

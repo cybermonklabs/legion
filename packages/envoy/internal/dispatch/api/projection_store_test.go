@@ -159,7 +159,8 @@ var (
 // (graphstoretest.WriteFunctions), the one list graphstore's register of the store's write sites
 // reads too (TestEveryStoreWriteCallSiteIsListed). Among them are the node writes a projection row
 // follows (Write, QueueWrite, QueueNodes) and the append of what a write stated under its event
-// (Caused, QueueCaused), which gives a link's tuple its legacy_source_seq.
+// (Caused, QueueCaused), which records a link's legacy_source_seq independently of its cause
+// when a late index's refs.QueueStamp publishes it at that transaction's own event.
 var storeWriters = func() []string {
 	var calls []string
 	for _, name := range graphstoretest.WriteFunctions() {
@@ -552,13 +553,6 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	// database of its own.
 	"packages/daemon/internal/record/store.go#record.*Postgres.MoveKeptClaims: update table":    {},
 	"packages/daemon/internal/store/kept_decisions.go#store.releaseKeptDecisions: update table": {},
-	// The repository rename pass (store.RewriteRenamedRepositories): it writes a renamed repository's
-	// name or URL into the issues, projects, check, delivery, pull request head, branch commit,
-	// architecture source, CI reconcile and CI-results read tables, and deletes the rows the new
-	// name would collide with in them, none of which is projected.
-	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.nameWrite: update table":         {},
-	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.urlWrite: update table":          {},
-	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.collisionsOn: delete from table": {},
 	// The advance of a boot fill's cursor and done flag (CursorFill.batch) over its own progress
 	// row: priority_members_fill, priority_members_fields_fill, priority_members_order_fill or
 	// issue_resolved_fill, none of them projected, for the fills cursorFillTables declares alone

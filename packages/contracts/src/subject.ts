@@ -35,9 +35,11 @@ export type LegionWakeSubject<Token extends string = string> =
   `${typeof LEGION_NOTICE_TOPIC_PREFIX}${Token}.wake`;
 
 /** The wake lane of the Legion deployment whose project token is `token`
- * (`legionProjectToken`), beside its controller lane: the role and agent messages the listener
- * reports for a released issue pod of that deployment. Until the listener moves its wakes here,
- * every wake goes to the one `notifications.legion.wake` (`bus.LegionWakeTopic`). */
+ * (`legionProjectToken`), beside its controller lane: the role, agent and followed-topic wakes the
+ * listener reports for a released issue pod of that deployment. The listener stores each wake of a
+ * known project here and on the shared `notifications.legion.wake` (`bus.LegionWakeTopic`), one
+ * envelope but for its topic, which names the subject that stores it; a wake of no known project,
+ * and `listener_ready`, go on the shared subject alone. */
 export function legionWakeSubject<Token extends string>(token: Token): LegionWakeSubject<Token> {
   return `${LEGION_NOTICE_TOPIC_PREFIX}${token}.wake`;
 }
@@ -159,6 +161,9 @@ export type GithubSubject<
   Kind extends string = string,
 > = `notifications.github.${SanitizedSubjectSegment<Owner>}.${SanitizedSubjectSegment<Repo>}.${Kind}`;
 
+/** What every GitHub subject begins with: the topic tree Envoy's GitHub webhook publishes under. */
+export const GITHUB_TOPIC_PREFIX = "notifications.github." as const;
+
 /**
  * Every GitHub subject begins with its repository's owner and name, each one segment: a name may
  * hold a dot, which a NATS subject splits on, so both go through `sanitizeSubjectSegment`
@@ -166,7 +171,7 @@ export type GithubSubject<
  * name; a subscriber matching the subject only is matching a dot and an underscore alike.
  */
 function githubRepositoryPrefix(owner: string, repo: string): string {
-  return `notifications.github.${sanitizeSubjectSegment(owner)}.${sanitizeSubjectSegment(repo)}`;
+  return `${GITHUB_TOPIC_PREFIX}${sanitizeSubjectSegment(owner)}.${sanitizeSubjectSegment(repo)}`;
 }
 
 export function githubSubject<Owner extends string, Repo extends string, Kind extends string>(

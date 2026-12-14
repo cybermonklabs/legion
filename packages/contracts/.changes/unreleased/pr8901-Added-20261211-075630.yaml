@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Both Dispatch OpenAPI documents describe the project Legion observation-history route:
+  required RFC3339 bounds, paired comparison windows, exact filters and the items/total/limit/offset
+  envelope with raw JSON values. Nondecoded query declarations now publish their required tags
+  and integer minimum, maximum and default tags.
+time: 2026-12-11T07:56:30Z
+custom:
+  Issue: pr8901

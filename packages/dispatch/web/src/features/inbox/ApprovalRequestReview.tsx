@@ -1,5 +1,5 @@
 import { hashKey, type QueryClient, useQueries, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 
 import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
@@ -18,9 +18,11 @@ import {
   approvalDocuments,
   approvalRefusalRead,
   type FormRefusalPress,
+  pressOfKeptRetry,
   pressOn,
   requestRefusalKey,
   setFormRefusal,
+  settlePress,
   useFormRefusal,
   useRefusalSurface,
 } from "../doc/form-refusals";
@@ -249,6 +251,8 @@ export function ApprovalRequestReview({
   const formRefusalKey = requestRefusalKey(ask.id);
   const versions = formRefusalVersionsOf(ask);
   const formRefusal = useFormRefusal(formRefusalKey, versions);
+  const approveButton = useRef<HTMLButtonElement>(null);
+  const keptNotice = useRef<HTMLDivElement>(null);
   const [keptRefusal, setKeptRefusal] = useState<{
     readonly askId: string;
     readonly error: Error;
@@ -267,24 +271,29 @@ export function ApprovalRequestReview({
         setFormRefusal(requestRefusalKey(press.ask.id), { error, press: press.at });
       }
       if (error instanceof ApiError && error.code === "ASK_EDITED") {
+        settlePress(press.at);
         // The write restores and refreshes the Inbox. Refresh the documents' approval states too.
         invalidateRequestDocuments(queryClient, press.ask.approval);
       }
     },
     // A refusal for the form of The Spec is kept for the request, which outlives the column
-    // (`setFormRefusal`), so it answers `true`: an Inbox holds nothing of it a second time.
-    onKeptError: (error) => {
+    // (`setFormRefusal`), so it answers `true`: an Inbox holds nothing of it a second time. Its
+    // focus permission is the Retry's captured press, never a grant made at refusal time.
+    onKeptError: (error, write) => {
+      const at = pressOfKeptRetry(queryClient, write.id, refusalSurface, versions);
       if (isSpecFormRefusal(error)) {
-        setFormRefusal(formRefusalKey, { error, press: pressOn(refusalSurface, versions) });
+        setFormRefusal(formRefusalKey, { error, press: at });
         return true;
       }
+      settlePress(at);
       if (error instanceof ApiError && error.code === "ASK_EDITED") {
         invalidateRequestDocuments(queryClient, ask.approval);
       }
       setKeptRefusal({ askId: ask.id, error });
       return false;
     },
-    onKeptSuccess: () => {
+    onKeptSuccess: (_result, write) => {
+      settlePress(pressOfKeptRetry(queryClient, write.id, refusalSurface, versions));
       setKeptRefusal(null);
       setFormRefusal(formRefusalKey, undefined);
       onAnswered(ask.id);
@@ -294,6 +303,7 @@ export function ApprovalRequestReview({
     onSuccess: (_answered, press) => {
       setKeptRefusal(null);
       setFormRefusal(requestRefusalKey(press.ask.id), undefined);
+      settlePress(press.at);
       onAnswered(press.ask.id);
       invalidateRequestReviewReads(queryClient, press.ask, artifact);
     },
@@ -343,13 +353,15 @@ export function ApprovalRequestReview({
           // the page. A kept Approve of this request that is out holds it the same way.
           className={`min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
           data-approval-request-approve=""
+          ref={approveButton}
           {...heldPress(pending, () =>
             submitGuard.guard(() => {
               setKeptRefusal(null);
               setFormRefusal(formRefusalKey, undefined);
+              const button = approveButton.current;
               approve.mutate({
                 ask,
-                at: pressOn(refusalSurface, versions),
+                at: pressOn(refusalSurface, versions, (node) => button?.contains(node) === true),
                 names: documents.map(({ document }) => document.name).join(" and "),
               });
             })
@@ -387,7 +399,22 @@ export function ApprovalRequestReview({
           className="basis-full min-w-0"
           message={keptNote(approve.kept, APPROVAL_REQUEST_WORDS.what, APPROVAL_REQUEST_WORDS.made)}
           onDiscard={approve.kept.discard}
-          onRetry={approve.kept.retry}
+          onRetry={() => {
+            const kept = approve.kept;
+            if (kept === undefined) return;
+            // WebKit may focus main, which also holds controls outside this press's place.
+            // Moving to one ends Retry's focus permission even if a live update removes it.
+            const button = approveButton.current;
+            const notice = keptNotice.current;
+            pressOn(
+              refusalSurface,
+              versions,
+              (node) => button?.contains(node) === true || notice?.contains(node) === true,
+              { id: kept.id, queryClient }
+            );
+            kept.retry();
+          }}
+          ref={keptNotice}
         />
       )}
     </>

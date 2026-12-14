@@ -6,12 +6,19 @@
     "by": {
       "$ref": "#/components/schemas/Actor"
     },
+    "carries_version": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
     "version": {
       "type": "integer"
     }
   },
   "required": [
     "version",
+    "carries_version",
     "at",
     "by"
   ],

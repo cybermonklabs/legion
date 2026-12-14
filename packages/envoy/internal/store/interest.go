@@ -21,9 +21,11 @@ import (
 // its grace (Registry.Reap) if it has subscriptions to keep (keptTopics). The session's next
 // registration merges into the stopped row as into any other (mergeForUpsert), so a process
 // that resumes the session follows them again without naming them. The row goes when the session
-// unsubscribes the last of them or is deregistered (Registry.Remove), or when the row's last
-// write is more than StoppedInterestRetention plus InterestRefreshAge in the past. A partial
-// unsubscribe from a stopped row does not restart that clock.
+// unsubscribes the last of them or is deregistered (Registry.Remove), or once the session's life
+// has passed: StoppedInterestRetention plus InterestRefreshAge after the later of the row's last
+// write and the session's last heartbeat, the time the stop writes as the row's UpdatedAt (the
+// stop's own time where the listener knew no heartbeat). A partial unsubscribe from a stopped row
+// does not restart that clock.
 type Interest struct {
 	SessionID string   `json:"session_id"`
 	MachineID string   `json:"machine_id"`

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { lstat, mkdir, realpath, symlink, utimes, writeFile } from "node:fs/promises";
+import { lstat, mkdir, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { LEGION_ROLES, type LegionRole } from "@legion/contracts";
 import { LEGION_PHASES, type LegionIssue, type LegionPhase } from "@legion/contracts/legion-api";
@@ -52,7 +52,7 @@ function fakeJj(pushed = true, branch?: string): { jj: JjRunner; calls: string[]
   const jj: JjRunner = async (args, cwd) => {
     expect(cwd).toBe(env.LEGION_WORKSPACE);
     calls.push([...args]);
-    const revision = args[2];
+    const revision = args[args.indexOf("-r") + 1];
     if (revision === "@-") return STANDING;
     if (revision === `${REMOTE} & ${STANDING}::`) return pushed ? TIP : "";
     if (revision === REMOTE && branch !== undefined) return branch;
@@ -62,10 +62,10 @@ function fakeJj(pushed = true, branch?: string): { jj: JjRunner; calls: string[]
 }
 
 /** The pane's jj reads: what the workspace stands on, whether `legion/LEGION-208@origin` carries
- * that commit, and the branch at origin alone. */
+ * that commit, and the branch at origin alone, which takes no snapshot of the working copy. */
 const READ_STANDING = ["log", "-r", "@-", "--no-graph", "-T", "commit_id"];
 const READ_CARRIED = ["log", "-r", `${REMOTE} & ${STANDING}::`, "--no-graph", "-T", "commit_id"];
-const READ_BRANCH = ["log", "-r", REMOTE, "--no-graph", "-T", "commit_id"];
+const READ_BRANCH = ["log", "--ignore-working-copy", "-r", REMOTE, "--no-graph", "-T", "commit_id"];
 
 /** The refusal of an implementer's round whose `@-`, `STANDING`, the branch at origin does not
  * carry, beside a record naming `named`. */
@@ -167,6 +167,24 @@ test("every other completion reports the commit the workspace stands on, and rea
   }
 });
 
+// A role of the deployment completes the step it works, `step`, which ends with no handoff record,
+// so it reports the commit its workspace stands on wherever its issue stands.
+test("a role of the deployment reports the commit the workspace stands on, and reads no record", async () => {
+  for (const [phase, role] of [
+    ["step", "checker"],
+    ["step", "code-checker"],
+    ["testing", "checker"],
+  ] as const) {
+    const { jj, calls } = fakeJj();
+    const { latestHandoff, reads } = recordingDispatch();
+    await expect(findHandoffReport({ phase, role, env, jj, latestHandoff })).resolves.toEqual({
+      commit: STANDING,
+    });
+    expect(calls).toEqual([["log", "-r", "@-", "--no-graph", "-T", "commit_id"]]);
+    expect(reads).toEqual([]);
+  }
+});
+
 test("a reviewer whose review moved its issue on reports its own newest review record and the head it names", async () => {
   // A request for changes moves the issue to implementing at once, an approval to its task's next
   // step once the pull request is mergeable (accepting, in the default steps, which this test
@@ -252,7 +270,7 @@ const PUSH_IT = "is not on legion/LEGION-208@origin: push it";
  * finished role, one whose completion of the phase it is of was already taken, read from
  * `packages/daemon/internal`. `phase.Of(role, at)` is the phase a completion is of
  * (`completedPhase` mirrors it). Where it is `at`, the role works the issue's phase
- * (`phase.RoleFor(at)`), and the engine takes a completion naming a new record, or for retro and
+ * (`phase.RoleFor(at)`, or at `step` the issue's `stepRole`), and the engine takes a completion naming a new record, or for retro and
  * merging a commit: 200. Otherwise workflow's `leftItsPhase` records a left phase's completion
  * only while the role's phases row holds no completion of it and some role works the issue's
  * phase, so a finished role's is answered `409 HANDOFF_NOT_CURRENT_PHASE`, and so is every one
@@ -379,7 +397,7 @@ const COMPLETIONS: Readonly<Record<LegionRole, Readonly<Record<LegionPhase, Comp
 };
 
 /** The role that works each phase, as the daemon's `phase.RoleFor` answers; a phase absent here is
- * one no role works. */
+ * one no role works, or `step`, whose role is the issue's `stepRole`. */
 const WORKER: Readonly<Partial<Record<LegionPhase, LegionRole>>> = {
   planning: "planner",
   implementing: "implementer",
@@ -1187,6 +1205,7 @@ test.skipIf(withoutJj)(
     await expect(report()).rejects.toThrow(
       `the commit this workspace stands on, ${change}, is not on legion/${ISSUE}@origin`
     );
+    await expect(findPushedBranchHead({ env: paneEnv })).resolves.toBe("");
 
     // Pushed: the head the record names, the commit the workspace stands on, is reported with the
     // record.
@@ -1197,6 +1216,26 @@ test.skipIf(withoutJj)(
       handoffId: RECORD.id,
       handoffVersion: RECORD.version,
     });
+
+    // Reading the remote head must not snapshot another role's unsaved work.
+    const workspaceHead = () =>
+      jj(
+        workspace,
+        childEnv,
+        "log",
+        "--ignore-working-copy",
+        "-r",
+        "@",
+        "--no-graph",
+        "-T",
+        "commit_id"
+      );
+    const before = await workspaceHead();
+    const pendingEdit = path.join(workspace, "pending-edit.txt");
+    await writeFile(pendingEdit, "an unsnapshotted change\n");
+    await expect(findPushedBranchHead({ env: paneEnv })).resolves.toBe(change);
+    expect(await workspaceHead()).toBe(before);
+    await rm(pendingEdit);
 
     // A head this repository has never seen is the rewrite's refusal, not a jj error about a
     // revision: jj is asked about the commit the workspace stands on, never about the record's

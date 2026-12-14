@@ -141,7 +141,9 @@ func (c Claim) LastRefusal() string {
 // them, or whose report carries no status, fails nothing, and the reminders keep their pace;
 // it counts in the claim's one run of provider-error turns (ProviderErrorRun) beside refused
 // prompts, so the run is handed to Deps.ProviderErrorRunReached once when it reaches
-// providerErrorRunTold.
+// providerErrorRunTold. Such a refusal whose report arrives after the clean report of a later
+// turn is judged all the same, but counts in no run (cleanTurnAfter): that clean turn ended the
+// run the refused turn was part of.
 //
 // A clean report ends that run whether or not it is marked unprompted (providerErrorRunOver), as
 // a clean prompt result does: the provider answered that turn either way. A turn the plugin reads
@@ -186,6 +188,20 @@ func turnOutcome(m *Machine, ctx context.Context, ev Event) error {
 func (m *Machine) newestTurnOutcome(o TurnOutcome) bool {
 	window := m.claim.TurnOutcomes
 	return len(window) > 0 && compareTurnOutcomes(window[len(window)-1], o) == 0
+}
+
+// cleanTurnAfter is whether the claim's window holds a clean report of a turn that ran after o's,
+// in the order the turns ran (compareTurnOutcomes): it walks the reports after o's place, from the
+// newest, as RefusedRun walks the window. A report recordTurnOutcome kept has every later report
+// that has arrived in the window with it, since the trim drops the oldest reports first.
+func (m *Machine) cleanTurnAfter(o TurnOutcome) bool {
+	window := m.claim.TurnOutcomes
+	for i := len(window) - 1; i >= 0 && compareTurnOutcomes(window[i], o) > 0; i-- {
+		if !window[i].Refused {
+			return true
+		}
+	}
+	return false
 }
 
 // freshSession is whether a retry starts a new session rather than relaunching the recorded one,

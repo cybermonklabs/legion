@@ -123,14 +123,14 @@ func newInProcessRig(t *testing.T, options ...bus.ConnectOption) *inProcessRig {
 		leader:  leader,
 		watch:   watch,
 		harness: harness,
-		d: &listenerDeps{
+		d: holdRouteBounds(&listenerDeps{
 			client:      client,
 			registry:    harness.registry,
 			sessions:    harness.sessions,
 			delivery:    &delivery,
 			confirmed:   newConfirmedRecord(t),
 			senderLimit: newSenderLimit(60, 8, func() time.Time { return senderLimitStart }),
-		},
+		}),
 		logs:   logs,
 		logger: logging.NewWithWriter("test", logs),
 	}
@@ -751,7 +751,10 @@ func TestTheAgentSubjectGiveUpStopsAtItsWindowWhileItsHandoffIsStillInProcess(t 
 
 	deadline := fake.Now().Add(legionHandoffGiveUpWindow)
 	answered := make(chan bool, 1)
-	go func() { answered <- offerAgentDeliveryToLegion(cfg, message, item, handoffAgent) }()
+	go func() {
+		offered, _ := offerAgentDeliveryToLegion(cfg, message, item, handoffAgent)
+		answered <- offered
+	}()
 	defer fake.Set(deadline)
 	// The give-up's retry is a marker after its first refusal. It must retry while
 	// the fake still stands at the start of the window.

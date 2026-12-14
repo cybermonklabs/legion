@@ -39,6 +39,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -97,32 +98,10 @@ var (
 	sharedMu      sync.Mutex
 	shared        *accountServer
 	sharedCleanup *sharedTB
-	// startAccounts is how many accounts the shared server declares when it starts: firstAccounts,
-	// unless the package's TestMain asked for more (Accounts).
-	startAccounts = firstAccounts
 )
 
-// firstAccounts is how many accounts the shared server starts with unless its package asks for
-// more (Accounts). Every time a test asks for one past them, the server doubles them by a reload: a
-// server's start time grows faster than its account count (0.9 s for 1,000 on a loaded devbox, 26 s
-// for 5,000), and at half a CPU doubling 4,096 accounts took 36 s and 65 s in two measurements,
-// which the test that asks for account 4,097 waits out through Connect's wait. A reload also holds
-// every client of the server at a message boundary until it ends (0.61 s for 256 to 512 accounts,
-// 1.68 s for 512 to 1,024, measured in #5188's review), which a test running beside it waits out.
-// A package run takes one account for each test and subtest that asks: about 600 for cmd/listener,
-// which therefore starts with Accounts(1024).
-const firstAccounts = 256
-
-// MainOption is a setting of Main.
-type MainOption func()
-
-// Accounts makes the package's shared server declare n accounts when it starts, rather than
-// firstAccounts, for a package whose run asks for more than firstAccounts: none of its tests then
-// waits behind a reload that declares more while other tests run beside it.
-func Accounts(n int) MainOption { return func() { startAccounts = n } }
-
 // init runs in every test binary that imports this package, whichever helper its tests use. Every
-// server these helpers start has no users unless a test configures some, and nats.go refuses an
+// server these helpers start has no nkey user unless a test configures one, and nats.go refuses an
 // nkey when the server sends no nonce ("nats: nkeys not supported by the server"), so an
 // operator's NATS_NKEY_SEED or NATS_NKEY_SEED_FILE never reaches the tests' clients. A test that
 // means to pass a seed sets it itself.
@@ -133,20 +112,17 @@ func init() {
 
 // Main runs the package's tests through m, then shuts the shared server down and removes its store
 // if a test started it, and returns the exit code. A package whose tests use URL calls it from
-// TestMain: os.Exit(testnats.Main(m)), with options such as Accounts. A TestMain that composes
-// with another fixture's Main calls MainRun instead.
-func Main(m *testing.M, options ...MainOption) int {
-	return MainRun(m.Run, options...)
+// TestMain: os.Exit(testnats.Main(m)). A TestMain that composes with another fixture's Main calls
+// MainRun instead.
+func Main(m *testing.M) int {
+	return MainRun(m.Run)
 }
 
 // MainRun runs the package's tests through run, then shuts the shared server down and removes its
 // store if a test started it, and returns the exit code. A package whose tests use URL calls it
 // from TestMain, directly or composed with another fixture's Main:
 // os.Exit(storetest.Run(func() int { return testnats.MainRun(m.Run) })).
-func MainRun(run func() int, options ...MainOption) int {
-	for _, option := range options {
-		option()
-	}
+func MainRun(run func() int) int {
 	mainRuns = true
 	code := run()
 	if sharedCleanup != nil {
@@ -195,7 +171,7 @@ func sharedServer(t testing.TB) *accountServer {
 			attempt.run()
 		}
 	}()
-	server := startShared(attempt, startAccounts)
+	server := startShared(attempt)
 	started = true
 	shared, sharedCleanup = server, attempt
 	return server
@@ -239,28 +215,45 @@ func (s *sharedTB) run() {
 }
 
 // accountServer is a NATS server that hands each test a JetStream account no earlier test used.
+//
+// A hand-out changes no configuration: it registers the next account on the running server, and
+// the server admits that account's user through users, an authentication of this process
+// (accountUsers), so nothing reloads the server. A reload that changes the accounts closes every
+// client whose CONNECT the server has not yet processed, whichever test it belongs to, with
+// "Authorization Violation" (reloadAuthorization: each client isClientAuthorized refuses,
+// server/reload.go:2354-2360 in v2.15.1), and the relay holds what every other client sends until
+// the reload ends (Server.Reload), past a connect's own timeout when the reload is long. The
+// accounts live in the running server alone, which nothing stops before its test ends.
 type accountServer struct {
-	srv  *Server
-	host string
+	srv   *Server
+	host  string
+	users *accountUsers
 
 	mu sync.Mutex
-	// declared is how many accounts the server's configuration declares, and handedOut how many of
-	// them it has handed to a test. handedOut only grows: an account is never handed out twice.
-	declared  int
+	// handedOut is how many accounts the server has handed to a test. It only grows: an account
+	// is never handed out twice.
 	handedOut int
 	// holders maps each test holding an account to that account's URL.
 	holders map[string]string
 }
 
-// startAccountServer starts a server declaring accounts accounts, removed when t ends.
-func startAccountServer(t testing.TB, accounts int) *accountServer {
+// startAccountServer starts a server with JetStream that has handed out no account, removed when t
+// ends.
+func startAccountServer(t testing.TB) *accountServer {
 	t.Helper()
-	srv := start(t, accountsConfig(accounts), []string{"-js"})
+	return startAccountServerWithConfig(t, "")
+}
+
+// startAccountServerWithConfig is startAccountServer with the given server configuration.
+func startAccountServerWithConfig(t testing.TB, config string) *accountServer {
+	t.Helper()
+	users := &accountUsers{accounts: map[string]*natsserver.Account{}}
+	srv := startAuthenticated(t, config, []string{"-js"}, users)
 	return &accountServer{
-		srv:      srv,
-		host:     strings.TrimPrefix(srv.URL(), "nats://"),
-		declared: accounts,
-		holders:  map[string]string{},
+		srv:     srv,
+		host:    strings.TrimPrefix(srv.URL(), "nats://"),
+		users:   users,
+		holders: map[string]string{},
 	}
 }
 
@@ -272,16 +265,18 @@ func (s *accountServer) url(t testing.TB) string {
 	if uri, ok := s.holders[t.Name()]; ok {
 		return uri
 	}
-	if s.handedOut == s.declared {
-		if err := s.srv.Reload(t, accountsConfig(2*s.declared)); err != nil {
-			t.Fatalf("NATS refused %d accounts: %v", 2*s.declared, err)
-		}
-		s.declared *= 2
-	}
 	s.handedOut++
-	account := s.handedOut
-	uri := fmt.Sprintf("nats://t%d:t%d@%s", account, account, s.host)
-	// Wait for the account to answer, after the start or the reload that declared it.
+	user := fmt.Sprintf("t%d", s.handedOut)
+	if err := s.users.add(s.srv.natsServer(), user); err != nil {
+		t.Fatalf("add the NATS account of user %s: %v", user, err)
+	}
+	uri := fmt.Sprintf("nats://%s:%s@%s", user, user, s.host)
+	// Wait for the account to answer a JetStream API request. On a server's first hand-out that
+	// also closes a race in nats-server: the first request through any service export of the system
+	// account makes that account's reply prefix and subscribes to it only after it has handed the
+	// prefix out (newServiceReply, server/accounts.go:2504-2522 in v2.15.1), so the answer to a
+	// request another connection sent in between would be dropped. No test has the server's URL
+	// until this answer has come back through that subscription.
 	Connect(t, uri).Close()
 	name := t.Name()
 	s.holders[name] = uri
@@ -294,16 +289,69 @@ func (s *accountServer) url(t testing.TB) string {
 	return uri
 }
 
-// accountsConfig declares accounts T1 to Tn, each with JetStream and one user, tn, whose password
-// is its name.
-func accountsConfig(n int) string {
-	var config strings.Builder
-	config.WriteString("accounts {\n")
-	for account := 1; account <= n; account++ {
-		fmt.Fprintf(&config, "  T%d: { jetstream: enabled, users: [ { user: t%d, password: t%d } ] }\n", account, account, account)
+// accountUsers is an account server's authentication (nats-server's CustomClientAuthentication):
+// it admits the user tn, whose password is its name, into the account Tn once the server has
+// handed that account out, and refuses every other client.
+type accountUsers struct {
+	mu       sync.Mutex
+	accounts map[string]*natsserver.Account
+}
+
+// Check admits c as the user it names when that user's account has been handed out and c gave the
+// user's password. nats-server calls it as it processes c's CONNECT.
+func (u *accountUsers) Check(c natsserver.ClientAuthentication) bool {
+	opts := c.GetOpts()
+	u.mu.Lock()
+	account, ok := u.accounts[opts.Username]
+	u.mu.Unlock()
+	if !ok || opts.Password != opts.Username {
+		return false
 	}
-	config.WriteString("}\n")
-	return config.String()
+	c.RegisterUser(&natsserver.User{Username: opts.Username, Account: account})
+	return true
+}
+
+// add registers the account of user on srv, the running server, with JetStream and no limits, as a
+// configuration's `jetstream: enabled` gives an account, and admits user into it from then on.
+// EnableJetStream makes the account's store and its imports of the JetStream API before it
+// returns (enableJetStream), on a server whose JetStream is on, as Start turns it on before it
+// accepts a client.
+func (u *accountUsers) add(srv *natsserver.Server, user string) error {
+	if srv == nil {
+		return errors.New("the NATS server is stopped")
+	}
+	account, err := srv.RegisterAccount(strings.ToUpper(user))
+	if err != nil {
+		return err
+	}
+	if err := enableJetStream(account); err != nil {
+		return fmt.Errorf("enable JetStream: %w", err)
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.accounts[user] = account
+	return nil
+}
+
+// enableJetStream turns JetStream on for account with no limits, through the method of
+// nats-server's Account this build links. v2.15.1 takes the limits and a queue its recovery of the
+// account's streams runs on, `EnableJetStream(limits map[string]JetStreamAccountLimits, tq chan<-
+// func()) error`, and a nil queue recovers them on the calling goroutine (server/jetstream.go:1192
+// and :1710-1714); v2.10.29 takes the limits alone, `EnableJetStream(limits
+// map[string]JetStreamAccountLimits) error` (server/jetstream.go:1050). scripts/forced-order.sh
+// -server builds this package against v2.10.29, so the call names neither signature directly.
+func enableJetStream(account *natsserver.Account) error {
+	switch enabler := any(account).(type) {
+	case interface {
+		EnableJetStream(map[string]natsserver.JetStreamAccountLimits, chan<- func()) error
+	}:
+		return enabler.EnableJetStream(nil, nil)
+	case interface {
+		EnableJetStream(map[string]natsserver.JetStreamAccountLimits) error
+	}:
+		return enabler.EnableJetStream(nil)
+	}
+	return fmt.Errorf("nats-server %s's Account has neither EnableJetStream this package calls", natsserver.VERSION)
 }
 
 // deleteStreams deletes every stream in the account uri names, as its test ends.
@@ -371,9 +419,12 @@ type Server struct {
 	store      string
 	configPath string
 	args       []string
-	log        *logCapture
-	relay      *relay
-	url        string
+	// authentication decides which clients the server admits, in place of the configuration's
+	// users, at every start and reload, or is nil (startAuthenticated).
+	authentication natsserver.Authentication
+	log            *logCapture
+	relay          *relay
+	url            string
 	// host is the server's own loopback address (testport.LoopbackIP): the relay listens there,
 	// and so do the server's own client and monitoring listeners, which a client that knows their
 	// port could reach as well as the relay's.
@@ -385,6 +436,9 @@ type Server struct {
 	srv       *natsserver.Server
 	jetStream bool
 	monitor   string
+	// started is when srv's Start began, so a sign of life another member saw before then is not
+	// one of this run's (Cluster.metaReady).
+	started time.Time
 }
 
 // URL is the server's client URL, which stays the same across every Stop and Start: it names the
@@ -578,7 +632,7 @@ func (s *Server) Reload(t testing.TB, config string) error {
 		t.Fatalf("write the new configuration: %v", err)
 	}
 	defer func() { _ = os.Remove(pending) }()
-	opts, err := serverOptions(pending, s.args, s.store, s.host)
+	opts, err := serverOptions(pending, s.args, s.store, s.host, s.authentication)
 	if err != nil {
 		return err
 	}
@@ -763,6 +817,14 @@ func (s *Server) natsServer() *natsserver.Server {
 	return s.srv
 }
 
+// runningSince is the running nats-server and when its Start began, or nil while the server is
+// stopped.
+func (s *Server) runningSince() (*natsserver.Server, time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.srv, s.started
+}
+
 // running reports whether the server is running: started and not stopped since.
 func (s *Server) running() bool { return s.natsServer() != nil }
 
@@ -782,13 +844,22 @@ const hostOnlyConfig = "host: 127.0.0.1\n"
 // directory for temporary files (os.TempDir).
 func start(t testing.TB, config string, serverArgs []string) *Server {
 	t.Helper()
-	return startIn(t, "", config, serverArgs)
+	return startIn(t, "", config, serverArgs, nil)
 }
 
-// startIn is start with the server's directory made in parent, or in the default directory for
-// temporary files when parent is "". It is the one place a server of this package is made: every
-// helper here is a call on it, through start but for StartOnMemoryFilesystem.
-func startIn(t testing.TB, parent, config string, serverArgs []string) *Server {
+// startAuthenticated is start with authentication, when it is not nil, deciding which clients the
+// server admits and the account and permissions of each (nats-server's CustomClientAuthentication)
+// in place of any user config declares, at every start and reload of the server.
+func startAuthenticated(t testing.TB, config string, serverArgs []string, authentication natsserver.Authentication) *Server {
+	t.Helper()
+	return startIn(t, "", config, serverArgs, authentication)
+}
+
+// startIn is startAuthenticated with the server's directory made in parent, or in the default
+// directory for temporary files when parent is "". It is the one place a server of this package is
+// made: every helper here is a call on it, through start or startAuthenticated but for
+// StartOnMemoryFilesystem.
+func startIn(t testing.TB, parent, config string, serverArgs []string, authentication natsserver.Authentication) *Server {
 	t.Helper()
 	if config == "" {
 		config = hostOnlyConfig
@@ -810,12 +881,13 @@ func startIn(t testing.TB, parent, config string, serverArgs []string) *Server {
 	}
 	address := listener.Addr().String()
 	server := &Server{
-		store:      filepath.Join(dir, "store"),
-		configPath: filepath.Join(dir, "nats.conf"),
-		args:       serverArgs,
-		log:        &logCapture{},
-		url:        "nats://" + address,
-		host:       listener.Addr().(*net.TCPAddr).IP.String(),
+		store:          filepath.Join(dir, "store"),
+		configPath:     filepath.Join(dir, "nats.conf"),
+		args:           serverArgs,
+		authentication: authentication,
+		log:            &logCapture{},
+		url:            "nats://" + address,
+		host:           listener.Addr().(*net.TCPAddr).IP.String(),
 	}
 	server.relay = newRelay(tcpListener, server.address, true)
 	registerServer(address, server)
@@ -976,7 +1048,7 @@ func (b waitEnd) gaveUp(t testing.TB, what, reading string) {
 // server would go on running while start's cleanup removes its store.
 func (s *Server) launch(t testing.TB) {
 	t.Helper()
-	opts, err := serverOptions(s.configPath, s.args, s.store, s.host)
+	opts, err := serverOptions(s.configPath, s.args, s.store, s.host, s.authentication)
 	if err != nil {
 		t.Fatalf("read the NATS configuration: %v", err)
 	}
@@ -987,6 +1059,7 @@ func (s *Server) launch(t testing.TB) {
 	s.log.clearFatal()
 	srv.SetLoggerV2(s.log, opts.Debug, opts.Trace, false)
 	returned := make(chan struct{})
+	started := time.Now()
 	go func() {
 		defer close(returned)
 		srv.Start()
@@ -1015,6 +1088,7 @@ func (s *Server) launch(t testing.TB) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.srv = srv
+	s.started = started
 	launched = true
 	s.jetStream = opts.JetStream
 	if addr := srv.MonitorAddr(); addr != nil {
@@ -1070,13 +1144,37 @@ const (
 	rigLameDuckGrace = time.Second
 )
 
+// ListenOn makes host the address of every listener opts has: the client and monitoring ports, and
+// whichever cluster, gateway, leafnode, websocket and MQTT ports its configuration opens, whatever
+// host the configuration names for any of them, so nothing of the server answers on an address
+// another server had. natsd imposes it on the server a script starts.
+func ListenOn(opts *natsserver.Options, host string) {
+	opts.Host = host
+	opts.HTTPHost = host
+	for _, listener := range []struct {
+		port int
+		host *string
+	}{
+		{opts.Cluster.Port, &opts.Cluster.Host},
+		{opts.Gateway.Port, &opts.Gateway.Host},
+		{opts.LeafNode.Port, &opts.LeafNode.Host},
+		{opts.Websocket.Port, &opts.Websocket.Host},
+		{opts.MQTT.Port, &opts.MQTT.Host},
+	} {
+		if listener.port != 0 {
+			*listener.host = host
+		}
+	}
+}
+
 // serverOptions parses the configuration at path and serverArgs as nats-server parses its own
 // command line, then imposes what this rig owns: host, the server's loopback address, for its
 // client and monitoring listeners, a port for each the server picks, the test's own store, no
-// signal handlers, path as the configuration file, and the lame duck's timing when the
-// configuration sets none (rigLameDuck). serverArgs replace nats-server's defaults rather than add
-// to them, as the arguments after the image's own command do.
-func serverOptions(path string, serverArgs []string, store, host string) (*natsserver.Options, error) {
+// signal handlers, path as the configuration file, authentication as the server's own
+// (startAuthenticated), and the lame duck's timing when the configuration sets none
+// (rigLameDuck). serverArgs replace nats-server's defaults rather than add to them, as the
+// arguments after the image's own command do.
+func serverOptions(path string, serverArgs []string, store, host string, authentication natsserver.Authentication) (*natsserver.Options, error) {
 	flags := flag.NewFlagSet("nats-server", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	silent := func() {}
@@ -1097,6 +1195,7 @@ func serverOptions(path string, serverArgs []string, store, host string) (*natss
 	opts.StoreDir = store
 	opts.NoSigs = true
 	opts.ConfigFile = path
+	opts.CustomClientAuthentication = authentication
 	if opts.LameDuckDuration == 0 && opts.LameDuckGracePeriod == 0 {
 		opts.LameDuckDuration = rigLameDuck
 		opts.LameDuckGracePeriod = rigLameDuckGrace
@@ -1225,6 +1324,11 @@ func (g *NkeyGrant) Grant(t testing.TB, allow ...string) {
 	}
 }
 
+// Log is the server's log, with the debug and protocol trace: a publish the grant refuses is
+// there as `Permissions Violation for Publish to "<subject>"`, on the line of the connection
+// (`cid:<id>`, nats.Conn.GetClientID) that sent it.
+func (g *NkeyGrant) Log() string { return g.srv.Log() }
+
 func publishGrantConfig(user string, allow []string) string {
 	return grantConfig(user, "publish", allow)
 }
@@ -1320,12 +1424,12 @@ func awaitAuth(t testing.TB, uri string, admit bool) {
 	})
 }
 
-// ConnectSeed connects to uri as the nkey user whose seed is seed, or with no credential when seed
-// is "", with no reconnect and a connect timeout of half of what is left of the test's wait
-// (connectSeedTimeout), then opts, and returns the connection or the server's answer: a test that
-// expects a refusal reads it from the error. It makes one try at each server uri names and no
-// second at any of them, so a server that counts its connects counts this one once; a caller may
-// replace the timeout by passing natsgo.Timeout among opts.
+// ConnectSeed connects to uri as the nkey user whose seed is seed (SeedOption), or with no
+// credential when seed is "", with no reconnect and a connect timeout of half of what is left of
+// the test's wait (connectSeedTimeout), then opts. It returns the connection or the server's
+// answer: a test that expects a refusal reads it from the error. It makes one try at each server
+// uri names and no second at any of them, so a server that counts its connects counts this one
+// once; a caller may replace the timeout by passing natsgo.Timeout among opts.
 // For a counted attempt, pass a single server URL. Use AwaitConnectSeed when retries are acceptable.
 func ConnectSeed(t testing.TB, uri, seed string, opts ...natsgo.Option) (*natsgo.Conn, error) {
 	t.Helper()
@@ -1345,13 +1449,10 @@ func ConnectSeed(t testing.TB, uri, seed string, opts ...natsgo.Option) (*natsgo
 // wait.
 func connectSeedTimeout(t testing.TB) time.Duration { return left(t) / 2 }
 
-// seedOptions is the option that signs a connect as the nkey user whose seed is seed, or none when
-// seed is "".
-func seedOptions(t testing.TB, seed string) []natsgo.Option {
+// SeedOption has a connection present the nkey user whose seed is seed, as a server started with
+// StartNkeyAuthorized requires of every client.
+func SeedOption(t testing.TB, seed string) natsgo.Option {
 	t.Helper()
-	if seed == "" {
-		return nil
-	}
 	user, err := nkeys.FromSeed([]byte(seed))
 	if err != nil {
 		t.Fatalf("read the seed: %v", err)
@@ -1360,7 +1461,17 @@ func seedOptions(t testing.TB, seed string) []natsgo.Option {
 	if err != nil {
 		t.Fatalf("read the seed's public key: %v", err)
 	}
-	return []natsgo.Option{natsgo.Nkey(public, user.Sign)}
+	return natsgo.Nkey(public, user.Sign)
+}
+
+// seedOptions is the option that signs a connect as the nkey user whose seed is seed
+// (SeedOption), or none when seed is "".
+func seedOptions(t testing.TB, seed string) []natsgo.Option {
+	t.Helper()
+	if seed == "" {
+		return nil
+	}
+	return []natsgo.Option{SeedOption(t, seed)}
 }
 
 // AwaitConnectSeed is ConnectSeed made until the end of a wait on a server's own fact (until,
@@ -1504,16 +1615,18 @@ func (a dialAttempt) String() string {
 // readWait and sent again when it runs out (waitForJetStream): only the leader of a cluster's meta
 // group answers one, so a member asked while that group has no leader answers nothing
 // (nats-server v2.15.1, jsAccountInfoRequest).
-func Connect(t testing.TB, uri string) *natsgo.Conn {
+// opts follow the wait's dial options and can supply a credential (SeedOption).
+func Connect(t testing.TB, uri string, opts ...natsgo.Option) *natsgo.Conn {
 	t.Helper()
-	return connectAs(t, uri, "")
+	return connectAs(t, uri, "", opts...)
 }
 
-// connectAs is Connect as the nkey user whose seed is seed, or with no credential when seed is "".
-func connectAs(t testing.TB, uri, seed string) *natsgo.Conn {
+// connectAs is Connect as the nkey user whose seed is seed, or with no credential when seed is "",
+// with opts after the wait's dial options and the credential.
+func connectAs(t testing.TB, uri, seed string, opts ...natsgo.Option) *natsgo.Conn {
 	t.Helper()
 	end := boundOf(t)
-	options := append([]natsgo.Option{natsgo.NoReconnect(), endDial(end)}, seedOptions(t, seed)...)
+	options := slices.Concat([]natsgo.Option{natsgo.NoReconnect(), endDial(end)}, seedOptions(t, seed), opts)
 	dial := until(t, end, fmt.Sprintf("a connection to the NATS server at %s", uri), func() (dialAttempt, bool) {
 		conn, err := natsgo.Connect(uri, options...)
 		return dialAttempt{conn: conn, err: err}, err == nil

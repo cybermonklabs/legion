@@ -110,7 +110,7 @@ func (d *gatePublishDispatch) ReleaseClaim(context.Context, string) error { retu
 func (d *gatePublishDispatch) HandOver(context.Context, dispatch.Issue, string) error {
 	return errors.New("gatePublishDispatch takes no hand-over")
 }
-func (d *gatePublishDispatch) PostMessage(context.Context, string, string) error { return nil }
+func (d *gatePublishDispatch) PostMessage(context.Context, string, string, string) error { return nil }
 func (d *gatePublishDispatch) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
 	return nil, nil
 }
@@ -257,6 +257,7 @@ func (r *gatePublishRig) apply(id string, fact intake.Fact) {
 	if result.Refusal != nil {
 		r.t.Fatalf("apply %s was refused: %+v", id, result.Refusal)
 	}
+	settleOwedPasses(r.t, r.pool, r.engine, r.admission)
 }
 
 // published runs the board lane over the project's design-gate publications alone and answers what

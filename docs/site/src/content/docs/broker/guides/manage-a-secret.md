@@ -188,9 +188,12 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   installation tokens a minter outside the broker stores again every few minutes, which a
   deployment writes and no person types ([Concepts](/legion/broker/concepts/#requests-and-grants)),
   `google-login` for an
-  authorized-user Google login, `azure-login` for the Entra ids of the one secret the deployment
-  names in `BROKER_AZURE_LOGIN_SECRET`, whose stored value is
-  `{"tenant_id": "<tenant>", "client_id": "<client>"}` and which is `--tier human` alone,
+  authorized-user Google login, `azure-login` for the Entra ids of an Azure identity, whose stored
+  value is `{"tenant_id": "<tenant>", "client_id": "<client>"}`, and which signs in as the
+  Kubernetes ServiceAccount named after the secret, so the identity's federated credential names
+  the subject `system:serviceaccount:cipher-azure:<NAME>` and `NAME` is lowercase (letters,
+  digits, `-` and `.`); the one secret the deployment names in `BROKER_AZURE_LOGIN_SECRET`
+  releases the broker's own projected token instead and is `--tier human` alone,
   `google-service-account` for one Google service account the
   broker mints an access token as, whose stored value names that account:
   `{"service_account": "<id>@<project>.iam.gserviceaccount.com"}`, and `anthropic-federation` for
@@ -198,7 +201,11 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   stored value names the Anthropic organization's ids and that account:
   `{"organization_id": "<uuid>", "federation_rule_id": "fdrl_…", "service_account_id": "svac_…", "service_account": "<id>@<project>.iam.gserviceaccount.com"}`,
   with `"workspace_id": "wrkspc_…"` where the federation rule is enabled for more than one
-  workspace ([Concepts](/legion/broker/concepts/#requests-and-grants)). An `anthropic-federation`
+  workspace ([Concepts](/legion/broker/concepts/#requests-and-grants)). When you delete an
+  `azure-login` secret, also delete the federated credential that trusts its subject,
+  `system:serviceaccount:cipher-azure:<NAME>`, unless you mean to make a secret of that name again:
+  a secret made later with that name mints the same subject, so it signs in wherever that subject
+  is still trusted. An `anthropic-federation`
   secret is `--tier human` alone, a person approves every release of it (the model judge decides
   none, whatever the profiles file says), and its federation rule's `token_lifetime_seconds` must be
   3600 or less, or the broker refuses its tokens. A `google-service-account` and an

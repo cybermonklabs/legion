@@ -200,14 +200,47 @@ const ProjectKeyPattern = "^[A-Z][A-Z0-9]{1,9}$"
 // `dispatch search` command's account of it cannot drift apart.
 const SearchKindDepth = 100
 
+// SearchTotalCap is how many items a search of the present (GET /api/v1/search) counts at most:
+// the items that match the query under every narrowing of the search and the reader's visibility,
+// those that hold a word the query ranks by and meet the conditions it writes, or, where it ranks by
+// no word (the -ferry), those that meet its conditions; a query with neither counts none. Past it
+// total_capped is true, and total is the cap and the reachable hits that count leaves out, so it
+// may exceed the cap. Generated from SEARCH_TOTAL_CAP in packages/contracts so the server's count
+// and the `dispatch search` command's account of it cannot drift apart.
+const SearchTotalCap = 1000
+
+// SearchOwnWindowDocumentWindows is the document window budget of a meaning search of the
+// present: the most document vectors one search reads to rank its keyword-matched documents with
+// the meaning of their own windows. To decide which documents fit, the search counts at most one
+// window more than this of the windows the reader may see; a window the reader may not see is
+// inspected and not counted. Generated from SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS in
+// packages/contracts so the server's budget and the tools' account of it cannot drift apart.
+const SearchOwnWindowDocumentWindows = 250
+
+// SearchOwnWindowCommentWindows is the comment window budget of a meaning search of the present,
+// apart from the document one. Generated from SEARCH_OWN_WINDOW_COMMENT_WINDOWS in
+// packages/contracts.
+const SearchOwnWindowCommentWindows = 50
+
 // SearchDegradedEmbedderUnavailable is GET /api/v1/search's SearchResponse.degraded value when
-// meaning search could not run for this request and search fell back to keyword-only ranking.
+// the meaning half did not run for this request, because no query embedding came back or because
+// every meaning-search slot stayed held through the search's short wait for one, and search fell
+// back to keyword-only ranking. A busy search shares it because every released client reads it as
+// keyword-only (packages/envoy-client's search-answer.test.ts holds that); its search record tells
+// the two apart by its shape (the api package's searchShapeKeywordDegraded and
+// searchShapeKeywordBusy).
 // Generated from SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE in packages/contracts so the string
 // Dispatch writes and the string search-answer.ts compares against cannot drift apart.
 const SearchDegradedEmbedderUnavailable = "embedder_unavailable"
 
 // SearchDegradedMeaningTimeout marks keyword results after the meaning statement timed out.
 const SearchDegradedMeaningTimeout = "meaning_timeout"
+
+// SearchDegradedIndexesBuilding marks the answer of a search of the present that ran while a
+// search index it reads was missing or still being built: it answered from the indexes that were
+// built (the api package's searchIndexesMissing); runSearch marks the answer. An answer already
+// marked for its meaning half keeps that mark. Generated from SEARCH_DEGRADED_INDEXES_BUILDING.
+const SearchDegradedIndexesBuilding = "indexes_building"
 
 // SearchOperatorPhrase, SearchOperatorOr and SearchOperatorExclude are the operator forms
 // GET /api/v1/search reads in a person's words and names in its answer's query.operators: a
@@ -412,6 +445,7 @@ var DispatchEventTypes = []string{
 	"artifact.human_edited",
 	"artifact.removed",
 	"artifact.renamed",
+	"artifact.restored",
 	"artifact.version",
 	"ask.anchor_refreshed",
 	"ask.answered",
@@ -462,6 +496,7 @@ var DispatchEventTypes = []string{
 	"project.controller_changed",
 	"project.created",
 	"project.updated",
+	"references.published",
 	"result.recorded",
 	"result.retracted",
 	"role.undelivered",
@@ -487,6 +522,7 @@ var DispatchEventTypes = []string{
 var DispatchSignInScopes = []string{
 	"person",
 	"p0",
+	"issue-create",
 }
 
 // BrokerRequestReasonMax is the most characters, counted as Unicode code points, the reason of a
@@ -616,6 +652,18 @@ const ProjectNameMax = 80
 // close and the dashboard's reading of it cannot drift apart.
 const DocumentSchemaCloseCode = 4409
 const DocumentSchemaCloseReason = "DOC_SCHEMA"
+
+// DocumentDeletedCloseCode and DocumentDeletedCloseReason close a document websocket that is not
+// of the document its page read: the page carries a lower count of deletes than the document's
+// own, so it read the document before a delete that has committed since, or the room it joined is
+// stale, loaded before such a delete or holding an update the gate refused. The server sends them
+// in place of any sync when the socket's admission finds the count lower, and on a socket that
+// has joined a room when its token arrives. The page stops the provider, drops its copy of the
+// document and reads it again. Generated from DOCUMENT_DELETED_CLOSE_CODE and
+// DOCUMENT_DELETED_CLOSE_REASON in packages/contracts so the server's close and the dashboard's
+// reading of it cannot drift apart.
+const DocumentDeletedCloseCode = 4410
+const DocumentDeletedCloseReason = "DOC_DELETED_SINCE_OPENED"
 
 // DocumentTooLargeCloseCode, 4413, is permanent: with DocumentTooLargeCloseReason or one of the
 // reasons that follow it (too tangled, needs rebuild, update refused, client id refused), it is to
@@ -859,10 +907,11 @@ const SessionLiveWindow = 300000 * time.Millisecond
 const SessionClaimStale = 300000 * time.Millisecond
 
 // ListenerCallTimeout is how long one attempt of an envoy-client call waits for the listener,
-// ListenerCallRetryDelay the pause before the next attempt, and ListenerCallAttempts how many
-// attempts one call makes. Together they are a whole call's budget, which the heartbeat interval
+// ListenerCallRetryDelay the longest wait before the next attempt, which the client draws
+// uniformly from half of it to all of it, and ListenerCallAttempts how many attempts one call
+// makes. Together they give the most a whole call takes, its budget, which the heartbeat interval
 // is set to leave room for. Generated from LISTENER_CALL_TIMEOUT_MS, LISTENER_CALL_RETRY_DELAY_MS
-// and LISTENER_CALL_ATTEMPTS in packages/contracts so the client's cost and every check of that
+// and LISTENER_CALL_ATTEMPTS in packages/contracts so the client's timing and every check of that
 // budget are computed from one set of numbers.
 const ListenerCallTimeout = 5000 * time.Millisecond
 const ListenerCallRetryDelay = 250 * time.Millisecond

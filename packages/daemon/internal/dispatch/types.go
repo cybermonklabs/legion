@@ -23,6 +23,9 @@ type Client interface {
 	// DeliveryRank reads Dispatch's decision for exactly the given line, slot holders and keys of
 	// the line that wait for a slot.
 	DeliveryRank(ctx context.Context, project string, returned, starting, holding, waiting []string) (DeliveryRankAnswer, error)
+	// ForwardMerges reads one pair through Dispatch's conflict worker. A failed or unsupported
+	// remote read is recorded by the caller, not retried as an outbox delivery failure.
+	ForwardMerges(ctx context.Context, repo, base, from, to string) (ForwardMergeAnswer, error)
 	// ParkedLabelled is the project's issues that carry LegionLabel and stand in one of
 	// ParkedStatuses, as Dispatch's listing answers them: the issues among which a person's approval
 	// can queue that person's handover, read with none of an issue's documents, asks or children.
@@ -89,7 +92,7 @@ type Client interface {
 	// the holder changed twice while the request ran, so nothing was applied.
 	ReleaseClaim(ctx context.Context, key string) error
 	HandOver(ctx context.Context, issue Issue, status string) error
-	PostMessage(ctx context.Context, key, body string) error
+	PostMessage(ctx context.Context, key, body, idempotencyKey string) error
 	MessageBodiesSince(ctx context.Context, key string, since time.Time) ([]string, error)
 	Artifacts(ctx context.Context, key string) ([]Artifact, error)
 	// UploadArtifact writes a markdown document on the issue under name, and answers the slug
@@ -194,9 +197,10 @@ type DesignGateDocument struct {
 }
 
 // RoleHolder is one entry of an issue's role-holder publication, as Dispatch's route takes it: Role
-// is one of the six Legion roles and Session the session that holds it on the issue, Claim the claim
-// it holds the role by and WorksStep whether that claim works the role's step. The role is a
-// string here rather than claim.Role, because this package names Dispatch's wire shapes.
+// is one of the six Legion roles or a role the deployment defines, and Session the session that
+// holds it on the issue, Claim the claim it holds the role by and WorksStep whether that claim
+// works the role's step. The role is a string here rather than claim.Role, because this package
+// names Dispatch's wire shapes.
 type RoleHolder struct {
 	Role      string `json:"role"`
 	Session   string `json:"session"`
@@ -224,11 +228,15 @@ type StepWrite struct {
 	Model      *string       `json:"model,omitempty"`
 	SetModel   *string       `json:"set_model,omitempty"`
 	Answers    *[]ModelCalls `json:"answers,omitempty"`
-	StartedAt  *time.Time    `json:"started_at,omitempty"`
-	EndedAt    *time.Time    `json:"ended_at,omitempty"`
-	Result     *string       `json:"result,omitempty"`
-	ReturnedTo *int          `json:"returned_to,omitempty"`
-	Report     *string       `json:"report,omitempty"`
+	// Profile is the role profile the launch of the step's agent ran (`legacy` or `rebuilt`),
+	// left out where the end read none. A Dispatch before the field refuses no write over it: it
+	// takes no key it does not know and drops it.
+	Profile    *string    `json:"profile,omitempty"`
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	EndedAt    *time.Time `json:"ended_at,omitempty"`
+	Result     *string    `json:"result,omitempty"`
+	ReturnedTo *int       `json:"returned_to,omitempty"`
+	Report     *string    `json:"report,omitempty"`
 }
 
 // identity is w's identity fields alone, every field the write may not know left out: the body a
@@ -481,11 +489,13 @@ type IssueResults struct {
 // where none is, and whether a pass of it stands there. Subject is "" where the block names none,
 // which reads as CheckSubjectCode, and Program is "" where it names none. Its results are read by
 // the ids that decide its answer (PassStands.Results), so the list of every result is not kept.
+// CIRepo is repository applicability for ordinary and CI-derived checks, as Dispatch wrote it.
 type CheckBlock struct {
 	BlockID         string       `json:"block_id"`
 	ArtifactID      string       `json:"artifact_id"`
 	When            string       `json:"when"`
 	CICheck         string       `json:"ci_check,omitempty"`
+	CIRepo          string       `json:"ci_repo,omitempty"`
 	Subject         string       `json:"subject,omitempty"`
 	Program         string       `json:"program,omitempty"`
 	ComparedWith    []CheckBasis `json:"compared_with"`
@@ -1319,7 +1329,8 @@ const noRouteAtV2Code = "NO_ROUTE"
 //
 // Everything else is an outage a caller rides out: every 5xx, every transport failure, "come back
 // later" (408, 429), a codeless 4xx from whatever sits in front of Dispatch, a credential answer
-// (401, 403), and 409 PARENT_CONTENDED. A revoked or expired token says nothing about the write —
+// (401, 403), 409 PARENT_CONTENDED and KEY_IN_FLIGHT. KEY_COMMITTED is an outcome to interpret by
+// the write's own contract, not a refusal. A revoked or expired token says nothing about the write —
 // an operator restores it and the same body is taken — so reading one as permanent would drop the
 // write for good. PARENT_CONTENDED is an issue PATCH that found its parent moved by a concurrent
 // reparent at every attempt to lock it, so nothing was applied and the same body is taken once the
@@ -1337,6 +1348,7 @@ func PermanentRefusal(err error) (*Error, bool) {
 		refusal.Status == http.StatusUnauthorized,
 		refusal.Status == http.StatusForbidden,
 		refusal.Status == http.StatusConflict && refusal.Code == ParentContended,
+		refusal.Status == http.StatusConflict && (refusal.Code == IdempotencyKeyInFlight || refusal.Code == IdempotencyKeyCommitted),
 		refusal.Status == http.StatusBadRequest && refusal.Code == "INVALID_JSON" && unknownNewerField(refusal.Message):
 		return nil, false
 	}

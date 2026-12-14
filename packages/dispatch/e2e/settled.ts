@@ -335,10 +335,13 @@ export async function setExpanded(
 /** What `read` answers once two reads of it a poll apart agree, read until they do or the
  *  project's expect timeout ends: a page still laying itself out answers differently from one
  *  read to the next. The answers are compared as JSON, so `read` answers plain data. `what`
- *  names what is read, for the failure: `the tables' lines: two reads a poll apart never agreed`. */
+ *  names what is read, for the failure: `the tables' lines: two reads a poll apart never agreed`.
+ *  `options` can set a measurement's polling intervals and timeout; omitted, both keep
+ *  Playwright's defaults. */
 export async function settledValue<Value>(
   what: string,
-  read: () => Promise<Value>
+  read: () => Promise<Value>,
+  options?: { intervals?: number[]; timeout?: number }
 ): Promise<Value> {
   const failure = `${what}: two reads a poll apart never agreed`;
   let last: { readonly json: string; readonly value: Value } | undefined;
@@ -352,7 +355,7 @@ export async function settledValue<Value>(
         last = { json, value };
         return agreed;
       },
-      { message: failure }
+      { ...options, message: failure }
     )
     .toBe(true);
   // A poll whose row has already ended passes without reading, and leaves no answer behind.

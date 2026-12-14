@@ -78,7 +78,14 @@ manifest=$src/package.json
 for modules in "$root/node_modules" "$src/node_modules"; do
   [ -d "$modules" ] || refuse "$modules is missing: run \`bun install --frozen-lockfile\` at the checkout's root $root, then pack again"
 done
-work=$(mktemp -d "${TMPDIR:-/tmp}/$me.XXXXXXXX")
+# The prepack's `bun build` runs in the stage, and Bun reads a `\` in a path as a separator and
+# loads no module from a path holding a `?`. So the stage goes under the closest directory at or
+# above TMPDIR's real path that holds neither, never the filesystem root, else /tmp, as
+# bunModuleRoot (packages/test-fixtures/src/bun-module-root.ts) picks a root for Bun's modules.
+base=$(realpath -m -- "${TMPDIR:-/tmp}")
+while [[ $base == *[?\\]* ]]; do base=$(dirname -- "$base"); done
+[ "$base" != / ] || base=/tmp
+work=$(mktemp -d "$base/$me.XXXXXXXX")
 # cleanup is the EXIT trap. It keeps the run's status: a stage it cannot remove (a copied
 # directory without owner write, say) must not turn a pack that succeeded into a failure, which
 # every caller would read as a failed pack.
@@ -112,16 +119,17 @@ list_stage() {
 trap list_stage ERR
 mkdir -p "$staged"
 shopt -s nullglob dotglob
+# Explicit destinations avoid the trailing-slash directory form that sandbox filesystems can reject.
 for path in "$root"/*; do
-  [ "${path##*/}" = packages ] || ln -s "$path" "$stage/"
+  [ "${path##*/}" = packages ] || ln -s "$path" "$stage/${path##*/}"
 done
 for path in "$root"/packages/*; do
-  [ "${path##*/}" = "$package" ] || ln -s "$path" "$stage/packages/"
+  [ "${path##*/}" = "$package" ] || ln -s "$path" "$stage/packages/${path##*/}"
 done
 for path in "$src"/*; do
   case "${path##*/}" in
   dist) ;;
-  node_modules) ln -s "$path" "$staged/" ;;
+  node_modules) ln -s "$path" "$staged/node_modules" ;;
   *) cp -a "$path" "$staged/" ;;
   esac
 done
@@ -146,10 +154,15 @@ fi
 # Written through the copy's own file, so it keeps the mode the copy took from the checkout's.
 jq --arg bundle "dist/$entry.js" --argjson contract "$contract" "$filter" "$manifest" >"$staged/package.json"
 
-(cd "$staged" && bun pm pack --destination "$out") >&2
-tarballs=("$out"/*.tgz)
+# `bun pm pack` reads a `\` in its --destination as a separator too, so it packs into the run's
+# directory, and the tarball moves to <out dir> from there.
+packed=$work/packed
+mkdir "$packed"
+(cd "$staged" && bun pm pack --destination "$packed") >&2
+tarballs=("$packed"/*.tgz)
 if [ "${#tarballs[@]}" != 1 ] || [ ! -f "${tarballs[0]}" ]; then
-  echo "$me: bun pm pack left ${#tarballs[@]} entries matching $out/*.tgz; expected one tarball" >&2
+  echo "$me: bun pm pack left ${#tarballs[@]} entries matching $packed/*.tgz; expected one tarball" >&2
   exit 1
 fi
-printf '%s\n' "${tarballs[0]}"
+mv -- "${tarballs[0]}" "$out/"
+printf '%s\n' "$out/${tarballs[0]##*/}"

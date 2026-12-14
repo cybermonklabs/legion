@@ -111,7 +111,7 @@ type liveOperation struct {
 	// fork for whatever updates holds.
 	panicked bool
 	// upload is whether the operation replaces the whole document (ReplaceText, through
-	// applyLiveOperation's upload), and may rebuild a live state refused at the decode cap
+	// liveWriteOptions.upload), and may rebuild a live state refused at the decode cap
 	// (rebuildUpload).
 	upload bool
 	// decisionsStep gives only issueRestore's own writes the upload's rebuild permission
@@ -282,8 +282,8 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 //   - It weighs what the write leaves, and refuses one that would grow the document past what one
 //     upload may hold (refuseGrowth) or that leaves a live state ygo could not decode
 //     (refuseUndecodable), before anything is appended. An upload past the decode cap is stored
-//     as a rebuilt history where no room of the document may be open (applyLiveOperation's
-//     upload, rebuildUpload), as the decisions step's own writes are (applyDecisionsStep).
+//     as a rebuilt history where no room of the document may be open (liveWriteOptions.upload,
+//     rebuildUpload), as the decisions step's own writes are (applyDecisionsStep).
 //     applyLive takes every measure of the growth weigh; a margin record, which leaves the
 //     rendering and the anchor marks as they were, is weighed by the margin bound alone
 //     (applyMargin).
@@ -322,31 +322,51 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 // attributes, and both trees render through pmdoc.RenderWithBlockOffsets - so either is the very
 // string the render would make. A fork no rendering is known for is rendered here.
 func (s *Service) applyLive(ctx context.Context, artifactID string, actor model.Actor, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error) error {
-	return s.applyLiveOperation(ctx, artifactID, actor, nil, false, mutate)
+	return s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{}, mutate)
 }
 
-// applyLiveOperation is applyLive's body, run by every write applyLive runs and by an upload
-// (ReplaceText), the one write that renders the tree it is about to write before it writes it:
-// upload is that tree with the rendering the write made of it, which this operation takes for the
-// fork it leaves rather than rendering the same text over again, and only where the fork reads
-// back as that very tree, block ids and marks included (writtenRendering). upload is nil for every
-// other write. A warm operation hands the room's commit note the markdown, offsets and
-// layout of the same render (publishedRendering), so it records the layout too
-// (renderTreeWithLayout). A write that put another tree in the fork - an upload that
+// liveWriteOptions is what an operation of applyLiveOperation takes beyond its mutate. Its zero
+// value is applyLive's.
+type liveWriteOptions struct {
+	// rendered is the tree the write is about to leave in the fork with the rendering the write made
+	// of it - an upload's (ReplaceText) or an edit batch's (ApplyOps), whose read-back is cut from
+	// that rendering - which the operation takes for the fork it leaves rather than rendering the
+	// same text over again, and only where the fork reads back as that very tree, block ids and
+	// marks included (writtenRendering). nil for every other write.
+	rendered *renderedTree
+	// upload is whether the write replaces the whole document (ReplaceText), which lets it rebuild
+	// the document's stored history, with no person, when its live state would pass the decode cap
+	// (liveOperation.upload, rebuildUpload).
+	upload bool
+	// decisionsStep gives the decisions step's own writes the upload's rebuild (applyDecisionsStep).
+	//
+	// kept for one release: decisions-step
+	decisionsStep bool
+	// refuse, where set, is the edit batch that judges the text the operation stores as an upload
+	// of that text is judged (batchWrite.judgeStored). An edit batch sets it: a replace's own
+	// checks read back the blocks it changed for their shape alone, and an insert's compare fresh
+	// renderings of the trees on either side of it (pmdoc.NewMisread), so none of them reads the
+	// text the batch stores. An upload judged its rendering as it parsed it, and sets none.
+	refuse *batchWrite
+}
+
+// applyLiveOperation is applyLive's body, run by every write applyLive runs, by an upload
+// (ReplaceText) and an edit batch (ApplyOps), the writes that render the tree they are about to
+// write before they write it (liveWriteOptions.rendered), and by the decisions step's own writes
+// (applyDecisionsStep). A warm operation hands the room's commit note the markdown, offsets
+// and layout of the same render (publishedRendering), so a write that renders its tree records the
+// layout too (renderTreeWithLayout). A write that put another tree in the fork - an upload that
 // marked its replacement with the anchors it carried over - renders the fork here, as every other
-// write does. Passing upload also lets the write rebuild the document's stored history, with no
-// person, when its live state would pass the decode cap (liveOperation.upload, rebuildUpload).
-//
-// kept for one release: decisions-step
-func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, actor model.Actor, upload *renderedTree, decisionsStep bool, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error) error {
+// write does.
+func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, actor model.Actor, opts liveWriteOptions, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error) error {
 	op, err := s.openLiveOperation(ctx, artifactID)
 	if err != nil {
 		return err
 	}
 	defer op.abandon()
-	op.upload = upload != nil
+	op.upload = opts.upload
 	// kept for one release: decisions-step
-	op.decisionsStep = decisionsStep
+	op.decisionsStep = opts.decisionsStep
 	fork, write := op.fork, op.write
 	// The tree the operation starts from. One outside the Proof schema - the reader refuses it, or
 	// only the renderer does - is the document's own refusal (OutsideSchemaError), which every
@@ -416,7 +436,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	var layout *pmdoc.Layout
 	// Only a warm operation's layout is ever taken (publishedRendering below).
 	if err == nil {
-		markdown, offsets, layout, err = writtenRendering(upload, op.read.warm(), tree)
+		markdown, offsets, layout, err = writtenRendering(opts.rendered, op.read.warm(), tree)
 	}
 	if err != nil {
 		return joinedSchemaError(err, start)
@@ -452,6 +472,19 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 		return weighedFrom != nil && tree.Node().EqualOutsideServerState(weighedFrom)
 	}}); err != nil {
 		return err
+	}
+	// The text the write stores, markdown exactly as the version and the room will hold it,
+	// judged as an upload of it would be by the batch that wrote it, against beforeMarkdown, the
+	// text the fork was stored as before the write, where that tree was inside the schema
+	// (batchWrite.judgeStored). A write that leaves the text as it was stores nothing to judge.
+	// The blocks the judgement excused are logged only once it has refused nothing, so a batch it
+	// refuses logs none of them.
+	if opts.refuse != nil && !unchanged {
+		excused, err := opts.refuse.judgeStored(weighedFrom != nil, beforeMarkdown, tree.Node(), markdown)
+		if err != nil {
+			return err
+		}
+		s.logExcusedBlocks(artifactID, excused)
 	}
 	// An agent's or API write is refused when a check block it introduces breaks a rule of a check
 	// CI proves or of `ci_repo`, a block pointer it introduces names a block of a type its
@@ -502,9 +535,35 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	return nil
 }
 
+// excusedBlocksLogged is how many lines one write logs for the blocks its stored-text check
+// excused (logExcusedBlocks).
+const excusedBlocksLogged = 8
+
+// logExcusedBlocks logs excused, the blocks of a write into room that the stored-text check found
+// reading back otherwise as they already did in the text before the write, and so did not refuse
+// the write for (pmdoc.StoredVerdict.Excused). Each line says what the check did, which is true
+// when it is written: the write's later checks or its commit can still fail, so no line says the
+// block was stored. A block is named by its id and the kind of difference alone, never the
+// document's text. At most excusedBlocksLogged lines are written; if there are more blocks,
+// the last line reports the total and how many blocks were individually logged.
+func (s *Service) logExcusedBlocks(room string, excused []pmdoc.StoredMisread) {
+	limit := min(len(excused), excusedBlocksLogged)
+	if len(excused) > excusedBlocksLogged {
+		limit--
+	}
+	for _, block := range excused[:limit] {
+		s.log().Warn("dispatch: the stored-text check excused a block that already read back otherwise before the write",
+			"room", room, "block", block.Block, "difference", block.Kind)
+	}
+	if len(excused) > excusedBlocksLogged {
+		s.log().Warn("dispatch: the stored-text check excused more blocks that already read back otherwise than it logs",
+			"room", room, "excused", len(excused), "logged", limit)
+	}
+}
+
 // writtenRendering is the markdown and block offsets of tree, the fork as an operation left
-// it, with the layout a warm operation hands the room's commit note. It takes the upload's
-// rendering (applyLiveOperation) where the fork reads back as that very
+// it, with the layout a warm operation hands the room's commit note. It takes the write's
+// rendering (liveWriteOptions.rendered) where the fork reads back as that very
 // tree - its content, its structure, its block ids, its attributes and its marks
 // (pmdoc.Node.EqualWithBlockIDs) - and a render of the fork otherwise. Rendering is deterministic
 // over one tree, so the write's rendering of an equal tree is the very string, the very offsets
@@ -856,10 +915,11 @@ func (e *textRefusalError) Unwrap() error { return e.error }
 // state would pass the decode cap, because of the items earlier versions deleted, is stored as a
 // fresh history of the document while no room of it is open (rebuildUpload).
 func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (string, error) {
-	if _, joined := txFromContext(ctx); !joined {
+	tx, joined := txFromContext(ctx)
+	if !joined {
 		return "", errUnjoined
 	}
-	anchors, err := s.openAnchoredMarks(ctx, s.queryFrom(ctx), artifactID)
+	anchors, err := s.openAnchoredMarks(ctx, tx, artifactID)
 	if err != nil {
 		return "", err
 	}
@@ -883,7 +943,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	// roomRead is the tree the write read, the room's browser edits no settlement has versioned
 	// among it, nil for a repair, whose tree has no readable blocks.
 	var roomRead *pmdoc.Node
-	err = s.applyLiveOperation(ctx, artifactID, actor, &written, false, func(doc *crdt.Doc, start pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	err = s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{rendered: &written, upload: true}, func(doc *crdt.Doc, start pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		valid, err := startTree(start, doc)
 		current := valid.Node()
@@ -1080,7 +1140,6 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	// that person: it is held as that person's removal before the version is written, as the
 	// settlement this version stands in for holds it (holdRoomRemovals).
 	if roomRead != nil {
-		tx, _ := txFromContext(ctx)
 		authors, err := pendingRoomAuthors(ctx, tx, artifactID, joinedLiveWrite(ctx, artifactID))
 		if err == nil {
 			err = holdRoomRemovals(ctx, tx, artifactID, roomRead, authors)
@@ -1544,14 +1603,16 @@ func (s *Service) heldTree(ctx context.Context, artifactID string) (*pmdoc.Node,
 // heldDocument reads a document this server holds, once a failed room's recovery is done. A
 // joined transaction's fork comes first (joinRead). Otherwise it reads the resident room according
 // to mode (readTreeOnly, readRendered or readRenderedWithAsks). held is false where neither holds
-// the document.
-// The read is older than neither the stored head (readStoredHead) nor the resident room: a
-// room behind that head - another process stored an update its catch-up has not applied yet - is
-// read as the stored document merged with the updates only that room holds (storedWithUpdates),
-// which does not fail the room, sound and only behind; the read waits for no catch-up. The merge
-// is what keeps such a read from going backwards: the stored document at that head is missing the
-// room's own update whose append is still in flight, and no read takes back text the room has
-// already sent its browsers.
+// the document. A resident room that is stale - loaded before a delete the document has had since,
+// or one that dropped an update the gate refused - is not held: it is absent through the one door to a
+// room (residentRoomAt), and the stored document is what the read answers. The read is older than
+// neither the stored head, read after joinRead and before the room (readStoredHeadAndDeletes), nor
+// the resident room: a room behind that head - another process stored an update its catch-up has
+// not applied yet - is read as the stored document merged with the updates only that room holds
+// (storedWithUpdates), which does not fail the room, sound and only behind; the read waits for no
+// catch-up. The merge is what keeps such a read from going backwards: the stored document at that
+// head is missing the room's own update whose append is still in flight, and no read takes back
+// text the room has already sent its browsers.
 func (s *Service) heldDocument(ctx context.Context, artifactID string, mode documentReadMode) (*documentRead, *pmdoc.Node, bool, error) {
 	if err := s.awaitRoomRecovery(ctx, artifactID); err != nil {
 		return nil, nil, false, err
@@ -1564,13 +1625,18 @@ func (s *Service) heldDocument(ctx context.Context, artifactID string, mode docu
 		tree, err := s.readForkTree(fork)
 		return nil, tree.Node(), true, err
 	}
-	live := s.srv.GetDoc(artifactID)
-	if live == nil {
+	if s.srv.GetDoc(artifactID) == nil {
 		return nil, nil, false, nil
 	}
-	head, err := s.readStoredHead(ctx, artifactID)
+	head, deletes, err := s.readStoredHeadAndDeletes(ctx, artifactID)
 	if err != nil {
 		return nil, nil, false, err
+	}
+	// A stale instance is absent here (residentRoomAt): the stored document is what the read
+	// answers then, as it does for a document no room holds.
+	live := s.residentRoomAt(artifactID, deletes)
+	if live == nil {
+		return nil, nil, false, nil
 	}
 	if !s.roomHoldsHead(live, head) {
 		unstored, err := s.unstoredShare(artifactID, live)
@@ -1712,11 +1778,17 @@ var versionBlockIDNamespace = uuid.MustParse("3bd9c1cc-463e-4926-b80f-547a645608
 // own markdown rather than the live tree: the version parsed as a rendering with a block-id mint of
 // its own (pmdoc.ParseRenderingWithBlockIDs), then rendered once into its markdown and its blocks
 // (documentBlocks). The markdown it answers is that rendering, which the blocks' byte ranges index.
+// The parse reads stored with each CR LF and each lone carriage return written as a line feed
+// (pmdoc.LineFeeds), as pmdoc.VersionSource reads a version: both end a line in CommonMark and in
+// the browser editor, while the parser ends one at a line feed alone, and a version an older write
+// stored can hold them, so its typed block's opening line would keep a carriage return the parser
+// refuses. A version with line feeds alone is parsed as stored, with no copy.
 // A block whose stored text names its id keeps it, and only a typed block's opening line can name
-// one. The mint names the id of every other block from the stored text: its n-th id, n from 0, is
-// the name-based UUID (RFC 9562 section 5.5, under versionBlockIDNamespace) of stored's hex
-// SHA-256, a line feed and n. So one stored text gives each block the same id on each read, and
-// two different stored texts mint different ids. That is what lets an unchanged version's JSON
+// one. The mint names the id of every other block from the stored text, line endings and all: its
+// n-th id, n from 0, is the name-based UUID (RFC 9562 section 5.5, under versionBlockIDNamespace)
+// of stored's hex SHA-256, a line feed and n. So one stored text gives each block the same id on
+// each read, and two different stored texts mint different ids, a version with CR LF line endings
+// other ids than its copy with line feeds alone. That is what lets an unchanged version's JSON
 // with include=blocks keep the same bytes on each read, which api's conditional-read layer answers
 // 304 (conditional_reads.go); a new random id on each read would move those bytes every time. The
 // mint is the call's own, so reads on other goroutines share nothing, and n grows on each call, so
@@ -1738,7 +1810,7 @@ func VersionRenderingBlocks(stored string) (string, []model.ArtifactBlock, error
 		n++
 		return uuid.NewSHA1(versionBlockIDNamespace, name).String()
 	}
-	tree, err := pmdoc.ParseRenderingWithBlockIDs(stored, mint)
+	tree, err := pmdoc.ParseRenderingWithBlockIDs(pmdoc.LineFeeds(stored), mint)
 	if err != nil {
 		return "", nil, documentSchemaError(err)
 	}
@@ -2140,12 +2212,17 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, artifactID stri
 // write's read (forkLive), which would fix the document the batch applies to before that wait: the
 // write reads it once the check is done (applyLive), its precondition is checked there, and the
 // transaction re-derives the table marks on it (verifyTableAnchorSnapshots). A write that has read
-// the document already checks its fork.
+// the document already checks its fork. The room is asked for through the one door
+// (residentRoom): a stale instance is absent, and the stored document is what the check reads.
 func (s *Service) prevalidationTree(ctx context.Context, artifactID string) (*pmdoc.Node, error) {
 	if write := joinedLiveWrite(ctx, artifactID); write == nil || write.fork != nil || len(write.updates) > 0 {
 		return s.docTree(ctx, artifactID)
 	}
-	if live := s.srv.GetDoc(artifactID); live != nil {
+	live, err := s.residentRoom(ctx, artifactID)
+	if err != nil {
+		return nil, err
+	}
+	if live != nil {
 		return s.liveTree(live)
 	}
 	return s.storedTree(ctx, artifactID)
@@ -2317,7 +2394,8 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 	if err := checkTableAnchorRows(ctx, tx, artifactID, snapshots); err != nil {
 		return EditOutcome{}, err
 	}
-	err = s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	write := batchWrite{ops: ops}
+	err = s.applyLiveOperation(ctx, artifactID, actor, write.options(), func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		// Read before the Yjs transaction opens: the state vector takes the document lock.
 		since := authoredClock(ctx, artifactID, doc)
@@ -2347,8 +2425,7 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 			// identified; a browser-authored block the closer has not yet stamped gets its id
 			// here, and the same ids persist through the update below.
 			stamped := stampAskBlockIDs(tree)
-			batch, err := applyBatch(start, ops, nil, before)
-			if err != nil {
+			if write.batch, err = applyBatch(start, ops, nil, before); err != nil {
 				mutationErr = err
 				return
 			}
@@ -2357,13 +2434,12 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 				mutationErr = err
 				return
 			}
-			var written pmdoc.ValidDocument
-			if outcome, written, mutationErr = s.finishBatch(ctx, artifactID, tree, batch, len(ops), dropperOf(ctx, actor)); mutationErr != nil {
+			if outcome, write.valid, write.written, mutationErr = s.finishBatch(ctx, artifactID, tree, write.batch, len(ops), dropperOf(ctx, actor)); mutationErr != nil {
 				return
 			}
 			outcome.UnguardedBlocks = unguarded
-			mutationErr = recordInsertedText(ctx, artifactID, "", fragment, since, batch.writes, func() error {
-				if err := pmdoc.UpdateDocument(transaction, fragment, written); err != nil {
+			mutationErr = recordInsertedText(ctx, artifactID, "", fragment, since, write.batch.writes, func() error {
+				if err := pmdoc.UpdateDocument(transaction, fragment, write.valid); err != nil {
 					return err
 				}
 				s.registerStampedAskBlocks(ctx, artifactID, stamped)
@@ -2390,6 +2466,47 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 	return outcome, nil
 }
 
+// batchWrite is what an edit route's mutate leaves for the operation that records it
+// (applyLiveOperation): the batch of ops, the tree it wrote and that tree's rendering, which the
+// operation stores rather than rendering the fork again, and whose text the batch judges as an
+// upload's would be (judgeStored).
+type batchWrite struct {
+	ops     []model.EditOp
+	batch   editBatch
+	valid   pmdoc.ValidDocument
+	written renderedTree
+}
+
+// options is the operation's options for the write w's mutate fills in.
+func (w *batchWrite) options() liveWriteOptions {
+	return liveWriteOptions{rendered: &w.written, refuse: w}
+}
+
+// judgeStored judges markdown, the text the write stores as after, as an upload of it would be
+// judged (pmdoc.RefuseMisreadStored), and answers the blocks that judgement excused, or its
+// refusal named by the operation that wrote the refused block (editBatch.storedRefusal).
+// previous is the text the document was stored as before the write. It is compared with the tree
+// the batch started from (editBatch.beforeTree), not the one the operation read: a block a
+// browser added has no id until settlement stamps it, and the edit stamps it first
+// (stampAskBlockIDs), so only the batch's tree names it with the id the fork holds it under after
+// the write, which the judgement matches the two texts' blocks by. Where the tree the operation
+// read before the write was outside the schema (beforeValid false), no text of it excuses
+// anything, and the judgement is against nothing.
+func (w *batchWrite) judgeStored(beforeValid bool, previous string, after *pmdoc.Node, markdown string) ([]pmdoc.StoredMisread, error) {
+	var before *pmdoc.Node
+	if beforeValid {
+		before = w.batch.beforeTree
+	}
+	verdict, err := pmdoc.RefuseMisreadStored(before, previous, after, markdown)
+	if err != nil {
+		return nil, err
+	}
+	if verdict.Refusal != nil {
+		return nil, w.batch.storedRefusal(w.ops, w.valid, verdict)
+	}
+	return verdict.Excused, nil
+}
+
 // finishBatch is the tail both edit routes run once their batch has applied (ApplyOps,
 // applyOpsUnconditional): the block ids the result still lacks, the ask rules it is held to, and
 // the outcome the route answers with, read back where the batch changed the document. tree is the
@@ -2397,29 +2514,34 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 // document returned is the one the route stores. by is who writes the batch (dropperOf): one that
 // is not a person's own may not drop or retype an answered ask's block either, and a person's own
 // records each it drops or retypes as their removal (refuseBatchDroppedAskBlocks).
-func (s *Service) finishBatch(ctx context.Context, artifactID string, tree *pmdoc.Node, batch editBatch, ops int, by dropper) (EditOutcome, pmdoc.ValidDocument, error) {
+// Changed lists and table cells first take their derived read-back attributes, from the
+// read-backs the batch's checks made of their blocks where they made one (editBatch.backs). The
+// returned rendering supplies both the response's excerpts and the stored text.
+func (s *Service) finishBatch(ctx context.Context, artifactID string, tree *pmdoc.Node, batch editBatch, ops int, by dropper) (EditOutcome, pmdoc.ValidDocument, renderedTree, error) {
+	batch.tree = pmdoc.SettleDerived(tree, batch.tree, batch.backs.of)
 	next := batch.tree
 	pmdoc.EnsureBlockIDs(next)
 	if err := validateEditedAskBlocks(tree, next); err != nil {
-		return EditOutcome{}, pmdoc.ValidDocument{}, &ErrInvalidAskBlock{Reason: err}
+		return EditOutcome{}, pmdoc.ValidDocument{}, renderedTree{}, &ErrInvalidAskBlock{Reason: err}
 	}
 	if dropped := droppedAskBlocks(batch.beforeTree, next); len(dropped) > 0 {
 		if err := s.refuseBatchDroppedAskBlocks(ctx, artifactID, dropped, next, by); err != nil {
-			return EditOutcome{}, pmdoc.ValidDocument{}, err
+			return EditOutcome{}, pmdoc.ValidDocument{}, renderedTree{}, err
 		}
 	}
 	outcome, written, err := batch.outcome(ops)
 	if err != nil {
-		return EditOutcome{}, pmdoc.ValidDocument{}, err
+		return EditOutcome{}, pmdoc.ValidDocument{}, renderedTree{}, err
 	}
-	// A batch that left the document as it was wrote nothing to read back, so it pays for no
-	// render of the document.
-	if outcome.Changed {
-		if outcome.Written, err = batch.readBack(written); err != nil {
-			return EditOutcome{}, pmdoc.ValidDocument{}, err
-		}
+	if !outcome.Changed {
+		return outcome, written, renderedTree{}, nil
 	}
-	return outcome, written, nil
+	markdown, offsets, layout, err := documentRenderingValidWithLayout(written)
+	if err != nil {
+		return EditOutcome{}, pmdoc.ValidDocument{}, renderedTree{}, err
+	}
+	outcome.Written = batch.readBack(written.Node(), markdown, offsets)
+	return outcome, written, renderedTree{tree: written.Node(), markdown: markdown, offsets: offsets, layout: layout}, nil
 }
 
 // applyOpsUnconditional preserves the precondition-free edit path's existing
@@ -2437,7 +2559,8 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 		return EditOutcome{Token: token}, nil
 	}
 	var outcome EditOutcome
-	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	write := batchWrite{ops: ops}
+	err := s.applyLiveOperation(ctx, artifactID, actor, write.options(), func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		since := authoredClock(ctx, artifactID, doc)
 		start, err := editTree(current, func() (*pmdoc.Node, error) { return treeOf(doc) })
@@ -2446,18 +2569,16 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 		}
 		tree := start.node
 		stamped := stampAskBlockIDs(tree)
-		batch, err := s.applyOperations(ctx, artifactID, start, ops)
-		if err != nil {
+		if write.batch, err = s.applyOperations(ctx, artifactID, start, ops); err != nil {
 			return err
 		}
-		var written pmdoc.ValidDocument
-		if outcome, written, err = s.finishBatch(ctx, artifactID, tree, batch, len(ops), dropperOf(ctx, actor)); err != nil {
+		if outcome, write.valid, write.written, err = s.finishBatch(ctx, artifactID, tree, write.batch, len(ops), dropperOf(ctx, actor)); err != nil {
 			return err
 		}
-		return recordInsertedText(ctx, artifactID, "", fragment, since, batch.writes, func() error {
+		return recordInsertedText(ctx, artifactID, "", fragment, since, write.batch.writes, func() error {
 			var updateErr error
 			transact(func(transaction *crdt.Transaction) {
-				if updateErr = pmdoc.UpdateDocument(transaction, fragment, written); updateErr != nil {
+				if updateErr = pmdoc.UpdateDocument(transaction, fragment, write.valid); updateErr != nil {
 					return
 				}
 				s.registerStampedAskBlocks(ctx, artifactID, stamped)
@@ -2784,7 +2905,7 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	// The head under the document's advisory lock, which this transaction holds from here to its
 	// end: every append, this process's own included, waits for it, so no room's cursor moves and
 	// the head stays where it is read until this transaction's own appends move it.
-	head, err := headUnderDocumentLock(ctx, tx, room)
+	head, deletes, err := headUnderDocumentLock(ctx, tx, room)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
@@ -2798,8 +2919,11 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	}
 	// fromStore is a version taken from the stored document, storing none of the room's updates:
 	// a comment's anchor on a closed issue (closedIssueCommentAnchor), decided before the room is
-	// read at all, since such a version reads none of it, and a room standing behind the durable
-	// head, which only that read can tell.
+	// read at all, since such a version reads none of it, a room standing behind the durable
+	// head, which only that read can tell, and a room whose instance dropped an update the gate
+	// refused (roomCursor.refusalDropped) or was loaded before a delete the document has had
+	// since, which the count read with the head tells (Service.closeStaleRoom, the core of the one
+	// door to a room): the state of either holds what the store never will.
 	fromStore, err := s.closedIssueCommentAnchor(ctx, tx, room)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
@@ -2809,7 +2933,11 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	if !fromStore {
 		var readErr error
 		err = s.srv.Apply(ctx, room, func(live *crdt.Doc, _ func(func(*crdt.Transaction))) {
-			if cursor := s.cursorOf(live); cursor != nil && cursor.heldThrough() != head {
+			if s.closeStaleRoom(room, s.instanceOf(live), deletes) {
+				fromStore = true
+				return
+			}
+			if cursor := s.cursorOf(live); cursor != nil && (cursor.heldThrough() != head || cursor.droppedRefusal()) {
 				fromStore = true
 				return
 			}
@@ -3142,7 +3270,7 @@ type versionWriteResult struct {
 // IndexDocumentReferences checks is the version's markdown.
 //
 // layout is the pmdoc.Layout of that same render, recorded only by a write that hands its
-// rendering to the operation it writes through (applyLiveOperation's upload), since a warm
+// rendering to the operation it writes through (liveWriteOptions.rendered), since a warm
 // operation offers the room's commit note a rendering and its layout together
 // (layoutRendering); every other rendered tree leaves it nil.
 type renderedTree struct {

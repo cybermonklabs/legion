@@ -158,6 +158,7 @@ const (
 	measureAccount           = "envoy-measure@example-project.iam.gserviceaccount.com"
 	edgeAccount              = "system:serviceaccount:example-ns:example-edge-listener"
 	jsreadAccount            = "system:serviceaccount:example-ns:example-jsread"
+	proofFrontierAccount     = "system:serviceaccount:example-ns:example-proof-frontier"
 	stepdownAccount          = "system:serviceaccount:example-ns:example-stepdown"
 	ossvFindAccount          = "system:serviceaccount:ossv-find:ossv-find-builder"
 	ossvFindConsumersAccount = "system:serviceaccount:ossv-find:ossv-find-consumers"
@@ -263,6 +264,85 @@ func TestAServiceTokenGetsItsKindsGrant(t *testing.T) {
 	}
 }
 
+func TestProofFrontierRequiresItsConfiguredServiceAccount(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	expiry := now.Add(30 * time.Minute)
+	services, err := config.ParseNATSServices("proof-frontier/-/EXAMPLE="+proofFrontierAccount, boot.Settings{})
+	require.NoError(t, err)
+	deps := Deps{
+		Now: func() time.Time { return now },
+		ServiceToken: serviceTokens(map[string]platformToken{
+			"listed":         {account: proofFrontierAccount, issued: now, expiry: expiry},
+			"other-pod":      {account: "system:serviceaccount:other-ns:example-proof-frontier", issued: now, expiry: expiry},
+			"google":         {account: measureAccount, google: true, issued: now, expiry: expiry},
+			"expired":        {account: proofFrontierAccount, issued: now.Add(-time.Hour), expiry: now},
+			"lives-too-long": {account: proofFrontierAccount, issued: now, expiry: now.Add(2 * time.Hour)},
+		}),
+	}
+	decision, err := Decide(t.Context(), deps, services, serviceRequest("listed"))
+	require.NoError(t, err)
+	grant, err := natsgrant.ProofFrontier([]string{"EXAMPLE"})
+	require.NoError(t, err)
+	require.Equal(t, Decision{
+		Name: "proof-frontier/" + proofFrontierAccount, Grant: grant, Expires: expiry,
+	}, decision)
+
+	// The parser refuses this entry, and a programmatically assembled list must not admit it either.
+	googleEntry := services[0]
+	googleEntry.Account = identity.Account{Kind: google.Kind, Address: measureAccount}
+	for _, row := range []struct {
+		name     string
+		services []config.NATSService
+		req      Request
+		label    string
+	}{
+		{"not configured", nil, serviceRequest("listed"), labelServiceNotListed},
+		{"same name in another namespace", services, serviceRequest("other-pod"), labelServiceNotListed},
+		{"Google identity", []config.NATSService{googleEntry}, serviceRequest("google"), labelServiceNotListed},
+		{"stepdown user", services, stepDownRequest("listed"), labelServiceNotListed},
+		{"unverified credential", services, serviceRequest("unverified"), labelServiceToken},
+		{"expired token", services, serviceRequest("expired"), labelTokenNotLive},
+		{"overlong token", services, serviceRequest("lives-too-long"), labelTokenTooLong},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			decision, err := Decide(t.Context(), deps, row.services, row.req)
+			var refusal *Refusal
+			require.ErrorAs(t, err, &refusal)
+			require.Equal(t, row.label, refusal.Label)
+			require.Equal(t, Decision{}, decision)
+		})
+	}
+}
+
+func TestProofFrontierGuardRefusesInvalidProgrammaticScopes(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name        string
+		allProjects bool
+		projects    []string
+	}{
+		{"no projects", false, nil},
+		{"wildcard scope", true, nil},
+		{"wildcard scope with projects", true, []string{"EXAMPLE"}},
+		{"exchange scope as a project", false, []string{"-"}},
+		{"wildcard as a project", false, []string{"*"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			entry := config.NATSService{
+				Kind: config.NATSProofFrontier, Account: inCluster(proofFrontierAccount),
+				AllProjects: test.allProjects, Projects: test.projects,
+			}
+			grant, err := scopeGrant(entry, serviceGrant(entry))
+			require.NoError(t, err)
+			require.Equal(t, natsgrant.Permissions{}, grant)
+			refusal := guard(grant)
+			require.NotNil(t, refusal)
+			require.Equal(t, labelOpenDirection, refusal.Label)
+		})
+	}
+}
+
 // The JetStream reader's platform token, from an account a jsread entry lists, is answered with
 // natsgrant.JSRead, named jsread/<account>, expiring with the token. A deployment lists one jsread
 // entry for each account its Legion pods run under, so beside exampleServices' own, two more, a
@@ -355,6 +435,25 @@ func TestAnOSSVFindTokenGetsItsKindsGrant(t *testing.T) {
 			require.Equal(t, want, decision)
 		})
 	}
+}
+
+// The topology service's platform token, from the account its topology entry lists, sent with the
+// CONNECT user service (natscred.ServiceUser), is answered with exactly natsgrant.Topology(),
+// named topology/<account>, expiring with its token. The entry is listed beside exampleServices'
+// own, as config.ParseNATSServices reads topology/-/*=<account>: no machine id, every project.
+func TestATopologyServiceIsAnsweredWithTheTopologyGrant(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	const topologyAccount = "system:serviceaccount:envoy:topology"
+	services := append(slices.Clone(exampleServices),
+		config.NATSService{Kind: config.NATSTopology, Account: inCluster(topologyAccount), AllProjects: true},
+	)
+	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
+		"topology-token": {account: topologyAccount, issued: now, expiry: now.Add(50 * time.Minute)},
+	})}
+	decision, err := Decide(t.Context(), deps, services, serviceRequest("topology-token"))
+	require.NoError(t, err)
+	require.Equal(t, Decision{Name: "topology/" + topologyAccount, Grant: natsgrant.Topology(), Expires: now.Add(50 * time.Minute)}, decision)
 }
 
 // One account named in a jsread entry and in a stepdown entry, as the deployment names each

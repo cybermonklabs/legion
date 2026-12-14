@@ -9,7 +9,7 @@ import { skipWithout } from "@legion/test-fixtures/host-tools";
 import { memoryRoot, temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 import { rowLimit, runBounded } from "./bounded-subprocess";
-import { type LegRun, rowsOf, verdictsOf } from "./outside-agent-fixture";
+import { blankFreeScratch, type LegRun, rowsOf, verdictsOf } from "./outside-agent-fixture";
 import {
   fullLogin,
   holderSelf,
@@ -32,9 +32,11 @@ import {
 // Prefer tmpfs where it has room. Then this file's directories and its legs' own work do not wait
 // on a shared disk. Up to eight concurrent runs may share the host. Each run holds this scratch once.
 // The 32 MiB need is a free-space threshold for selecting tmpfs, not a reservation.
-const scratch = temporaryDirectories("outside-agent-acceptance", {
-  root: memoryRoot({ need: 32 * 2 ** 20 }),
-});
+const scratchRoot = memoryRoot({ need: 32 * 2 ** 20 });
+const scratch = temporaryDirectories("outside-agent-acceptance", { root: scratchRoot });
+// The legs split each OUTSIDE_*_COMMAND on blanks, by design, so every script such a command names
+// sits where the path holds no whitespace, even under a TMPDIR that holds some.
+const blankFree = blankFreeScratch(scratch, scratchRoot, "outside-agent-acceptance-blank-free");
 
 async function runLeg(
   leg: string,
@@ -71,7 +73,7 @@ async function runStandIn(prepared: PreparedStandIn): Promise<StandInRun> {
 async function runStandIns(...standIns: StandIns[]): Promise<StandInRun[]> {
   const prepared: PreparedStandIn[] = [];
   try {
-    for (const each of standIns) prepared.push(await prepareStandIn(scratch, each));
+    for (const each of standIns) prepared.push(await prepareStandIn(scratch, blankFree, each));
     const runs: StandInRun[] = [];
     for (let index = 0; index < prepared.length; index += 2) {
       runs.push(...(await Promise.all(prepared.slice(index, index + 2).map(runStandIn))));
@@ -234,7 +236,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
       async () => {
         const [run] = await runStandIns(browserRun({}));
         if (run === undefined) throw new Error("one run, want one");
-        const prepared = await prepareStandIn(scratch, browserRun({}));
+        const prepared = await prepareStandIn(scratch, blankFree, browserRun({}));
         const control = await runStandIn({
           ...prepared,
           env: { ...prepared.env, OUTSIDE_GATE: "all" },

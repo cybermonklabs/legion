@@ -39,6 +39,12 @@ func storeFormsOwed(t *testing.T, q store.Queryer) []string {
 	return queuedRows(t, q, RefsStoreFormsOwed)
 }
 
+// resultFormsOwed is formsOwed of the result forms queue.
+func resultFormsOwed(t *testing.T, q store.Queryer) []string {
+	t.Helper()
+	return queuedRows(t, q, RefsResultFormsOwed)
+}
+
 // queuedRows is every row of queue as "kind id", in kind then id order.
 func queuedRows(t *testing.T, q store.Queryer, queue OwedQueue) []string {
 	t.Helper()
@@ -53,16 +59,18 @@ func queuedRows(t *testing.T, q store.Queryer, queue OwedQueue) []string {
 	return owed
 }
 
-// requireNoRelayedFormsOwed fails if a queue a settle of the forms queue relays into holds a row,
-// the store forms queue or either half of the decisions forms queue. A settle of the forms queue
-// relays the rows it deletes to the store forms queue and to the decisions queue's live half
-// (migrations 20261206140100 and 20261126040100) at the end of its statement, so a write of this
-// build leaves them empty only by deleting the relayed rows in a statement of its own after that
-// delete, and the bootstrap half goes with them.
+// requireNoRelayedFormsOwed fails if the result or store forms queue, or either half of the
+// decisions forms queue, holds a row. A settle of the forms queue relays the rows it deletes to
+// each live queue at the end of its statement, so a write of this build leaves them empty only by
+// deleting the relayed rows in a statement of its own after that delete. The bootstrap half goes
+// with them.
 func requireNoRelayedFormsOwed(t *testing.T, q store.Queryer, when string) {
 	t.Helper()
 	if owed := storeFormsOwed(t, q); len(owed) != 0 {
 		t.Fatalf("the store forms queue holds %v %s, want it empty: the row the forms queue's settle relays is left by a delete that is not a statement after it", owed, when)
+	}
+	if owed := resultFormsOwed(t, q); len(owed) != 0 {
+		t.Fatalf("the result forms queue holds %v %s, want it empty: the row the forms queue's settle relays is left by a delete that is not a statement after it", owed, when)
 	}
 	if owed := decisionsFormsOwed(t, q); len(owed) != 0 {
 		t.Fatalf("the decisions forms queue holds %v %s, want it empty: the row the forms queue's settle relays is left by a delete that is not a statement after it", owed, when)
@@ -113,11 +121,11 @@ func drainOwedFrom(t *testing.T, tx pgx.Tx, queue OwedQueue, kind, id string) {
 }
 
 // settleFormsQueue empties the forms queues, as this build's index of every text it holds would:
-// the delete of the first relays what it removes to the store forms queue and the decisions forms
-// queue, which are emptied after it.
+// the delete of the first relays what it removes to the result, store and decisions forms queues,
+// which are emptied after it.
 func settleFormsQueue(t *testing.T, q Execer) {
 	t.Helper()
-	for _, statement := range []string{`delete from refs_forms_owed`, `delete from refs_store_forms_owed`, `delete from refs_decisions_forms_owed`} {
+	for _, statement := range []string{`delete from refs_forms_owed`, `delete from refs_store_forms_owed`, `delete from refs_result_forms_owed`, `delete from refs_decisions_forms_owed`} {
 		if _, err := q.Exec(context.Background(), statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
@@ -695,48 +703,6 @@ func TestTheFormsQueueDrainOfAGoneSourceLeavesNothingOwed(t *testing.T) {
 	requireNoRelayedFormsOwed(t, database.Pool, "after the drain deleted a gone source's edges")
 }
 
-// A document's removal deletes its edges and then what it owes every queue, so the delete's own
-// debt to the forms queue goes with it; the same delete, bare, leaves the document owed.
-func TestForgetDocumentLeavesNothingOwedInTheFormsQueue(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	createReferenceProject(t, tx, "CORE")
-	createReferenceIssue(t, tx, "CORE-1", "CORE")
-	document, _ := createReferenceArtifact(t, tx, "CORE-1", "CORE", "notes")
-	if _, err := tx.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown) values ($1, 1, 'See CORE-1.')`, document); err != nil {
-		t.Fatalf("write version 1: %v", err)
-	}
-	insertReference(t, tx, "artifact", document, "issue", "CORE-1")
-
-	if err := ForgetDocument(ctx, tx, document); err != nil {
-		t.Fatalf("forget the document: %v", err)
-	}
-
-	if edges := edgesFrom(t, tx, "artifact", document); len(edges) != 0 {
-		t.Fatalf("the removed document keeps edges %v, want none", edges)
-	}
-	if owed := formsOwed(t, tx); len(owed) != 0 {
-		t.Fatalf("the forms queue holds %v after the removal, want it empty", owed)
-	}
-	requireNoRelayedFormsOwed(t, tx, "after the removal")
-	if owed := owedRows(t, tx); len(owed) != 0 {
-		t.Fatalf("the whole grammar's queue holds %v after the removal, want it empty", owed)
-	}
-	insertReference(t, tx, "artifact", document, "issue", "CORE-1")
-	if _, err := tx.Exec(ctx, `delete from refs where from_kind = 'artifact' and from_id = $1`, document); err != nil {
-		t.Fatalf("delete the document's edges bare: %v", err)
-	}
-	if owed := formsOwed(t, tx); !slices.Equal(owed, []string{"artifact " + document}) {
-		t.Fatalf("after a bare delete the forms queue holds %v, want the document owed", owed)
-	}
-}
-
 // rebuild-refs re-indexes each source's references alone and leaves its blocks to the block index
 // it marks owed, which a process of an older build may take, so it settles nothing of the forms
 // queue: the comment stays owed until this build's block index of it writes its blocks and settles
@@ -764,10 +730,10 @@ func TestRebuildRefsLeavesEachSourceOwedUntilThisBuildsBlockIndex(t *testing.T) 
 	`, comment, gone); err != nil {
 		t.Fatalf("write a stale edge and an orphan: %v", err)
 	}
-	// The rows an older build relayed to the store forms queue and the decisions queue before
+	// The rows an older build relayed to the result, store and decisions forms queues before
 	// its sources went, and the seed's for a source removed since, are settled by the sweep too,
 	// and the comment's, whose source stands, are not.
-	for _, queue := range []string{"refs_store_forms_owed", "refs_decisions_forms_owed", "refs_decisions_forms_seed_owed"} {
+	for _, queue := range []string{"refs_store_forms_owed", "refs_result_forms_owed", "refs_decisions_forms_owed", "refs_decisions_forms_seed_owed"} {
 		if _, err := database.Pool.Exec(ctx, `
 			insert into `+queue+` (kind, id) values ('comment', $1::uuid), ('comment', $2::uuid)
 		`, comment, gone); err != nil {
@@ -791,6 +757,9 @@ func TestRebuildRefsLeavesEachSourceOwedUntilThisBuildsBlockIndex(t *testing.T) 
 	}
 	if owed := storeFormsOwed(t, database.Pool); !slices.Equal(owed, []string{"comment " + comment}) {
 		t.Fatalf("the store forms queue holds %v after rebuild-refs, want the comment alone: the sweep settles what a gone source holds, and the rebuild settles nothing of it for a source it re-indexes", owed)
+	}
+	if owed := resultFormsOwed(t, database.Pool); !slices.Equal(owed, []string{"comment " + comment}) {
+		t.Fatalf("the result forms queue holds %v after rebuild-refs, want the comment alone: the sweep settles what a gone source holds, and the rebuild settles nothing of it for a source it re-indexes", owed)
 	}
 	if owed := decisionsFormsOwed(t, database.Pool); !slices.Equal(owed, []string{"comment " + comment}) {
 		t.Fatalf("the decisions forms queue holds %v after rebuild-refs, want the comment alone: the sweep settles what a gone source holds, and the rebuild settles nothing of it for a source it re-indexes", owed)

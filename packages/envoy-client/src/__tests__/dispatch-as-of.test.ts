@@ -34,6 +34,7 @@ import {
   READ_FORMS,
   type Run,
   routesCalled,
+  searchResults,
   startAsOfStandIn,
 } from "./as-of-stand-in";
 import { AT, ISSUE } from "./dispatch-command-surface-responses";
@@ -316,12 +317,11 @@ describe("each read command with and without --as-of", () => {
     ]);
   });
 
-  test("search at a cut names the broadened query and an ask hit's link and snippet left out", async () => {
+  test("search at a cut names an ask hit's link and snippet left out", async () => {
     const { present, past } = await readBothWays(READ_FORMS.search, {
       noHistory: [],
       parts: [],
       fields: [
-        "the broadened query",
         "the link of each ask hit whose document changed since",
         "the snippet of each ask hit whose wording a restore changed",
       ],
@@ -331,6 +331,19 @@ describe("each read command with and without --as-of", () => {
     expect(hitLine(present)).toStartWith(`${label}Which way should the **release** go? -> `);
     expect(hitLine(present)).toEndWith(`/issues/${ISSUE}/ask/a5c00001-0000-4000-8000-000000000001`);
     expect(hitLine(past)).toBe(`${label}snippet left out at ${CUT} -> link left out at ${CUT}`);
+  });
+
+  test("the stand-in answers a search at a cut with the query reading Dispatch sends, broadened false", () => {
+    // Dispatch's model.SearchQueryReading has no omitempty: every answer, at a cut too, carries
+    // `broadened`, false since search runs no broadened statement.
+    const query = (cut: string | undefined) => {
+      const { body } = searchResults({ ms: Date.parse(CUT), cut });
+      return typeof body === "object" && body !== null && "query" in body ? body.query : undefined;
+    };
+    expect({ present: query(undefined), past: query(CUT) }).toEqual({
+      present: { operators: [], broadened: false },
+      past: { operators: [], broadened: false },
+    });
   });
 
   test("answers counts its 72 hours back from the cut, says so, and prints an ask's question left out", async () => {

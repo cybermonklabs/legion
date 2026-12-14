@@ -5,6 +5,7 @@ import (
 	"os"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 )
@@ -21,21 +22,39 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	}()
 
 	boot, env, envoyConfig := state.boot, state.env, state.envoyConfig
-	// INFRA-555: every NATS client of the server connects in the background (serverBus), so a bus
-	// that is down or refuses the credential at boot leaves the process serving everything that
-	// does not need the bus, and connected once the bus answers; only a configuration error (an
-	// unusable seed or proxy setting, a server that is not this machine's) ends the boot here.
+	// NATS clients connect in the background (serverBus), so a bus that is down or
+	// refuses the credential at boot leaves the process serving everything that needs no bus.
+	// Only a configuration error ends boot in the constructor: for example, an unusable seed
+	// or proxy setting, or a server on another machine without ENVOY_ALLOW_REMOTE_NATS.
+	// The publisher's bounded start check refuses only a definitive answer that the
+	// notification stream does not exist.
 	var natsClient *bus.Client
+	var presence *streamPresence
 	if boot.NATSDisabled {
 		slog.Info("dispatch: NATS publisher disabled")
 	} else {
 		var err error
-		natsClient, err = bus.ConnectOwningStream(envoyConfig.Envoy.NatsURLs, serverClient(dispatchStreamOptions(boot, env)...)...)
+		natsClient, err = bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"))...)
 		if err != nil {
 			slog.Error("dispatch: connect NATS", "error", err)
 			os.Exit(1)
 		}
+		clk, logger := clock.Real(), slog.Default()
+		streamState := checkStreamAtStart(state.ctx, natsClient, clk, logger)
+		if streamState == streamMissing {
+			natsClient.Close()
+			os.Exit(1)
+		}
 		closeNATS = func() { closeNATSOnExit("publisher", natsClient.Close) }
+		presence = newStreamPresence(streamState)
+		go presence.follow(state.ctx, natsClient, clk, logger)
+	}
+
+	// The profiler binds after the publisher's start check, so a missing stream refuses the
+	// start before any port binds. It still binds before migrations and the rest of boot.
+	if _, err := startPprof(state.ctx, boot.PprofAddr); err != nil {
+		slog.Error("dispatch: pprof", "error", err)
+		os.Exit(1)
 	}
 
 	// The live agent conversation relay takes a connection of its own: a viewer's core
@@ -77,28 +96,11 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		slog.Info("dispatch: a targeted message to a session no store holds fails: queueing it needs NATS")
 	}
 	state.natsClient = natsClient
+	state.presence = presence
 	state.agentStream = agentStream
 	state.agentPublisher = agentPublisher
 	returned = true
 	return closeStream, closeNATS
-}
-
-// dispatchStreamOptions are the options the Dispatch server's publisher connects with, the
-// stream's other owner (bus.ConnectOwningStream): its name, the settings table's lookup for NATS's
-// reach and nkey, the deployment's replica count and byte limit from boot, and the webhook
-// redelivery bucket, the one bucket Dispatch opens at that count (webhookSweeper) and its NATS
-// grant covers, which the client's keeper raises back to it when a concurrent start or an
-// operator lowered it (bus.WithKeptBuckets). A server with no App key opens no such bucket, and
-// the keeper skips one that does not exist. main and the tests that start Dispatch's stream both
-// take them from here.
-func dispatchStreamOptions(boot bootConfig, env settingValues) []bus.ConnectOption {
-	return []bus.ConnectOption{
-		bus.WithEnvironment(env.lookup),
-		bus.WithName("dispatch"),
-		bus.WithReplicas(boot.NATSReplicas),
-		bus.WithStreamMaxBytes(boot.StreamMaxBytes),
-		bus.WithKeptBuckets(bus.WebhookRedeliveryBucket),
-	}
 }
 
 // serverBus is the options every NATS connection of the server is made with: it connects in the

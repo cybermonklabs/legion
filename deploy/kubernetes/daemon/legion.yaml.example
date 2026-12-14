@@ -44,6 +44,14 @@ controller: operator                   # who runs the controller: operator (legi
 # controller_p0: true                  # let the controller make work of this project P0 with its own
 #                                      # Dispatch credential, with no person's token; it needs
 #                                      # dispatch_token_broker: true. Off by default
+# controller_only_exchange: true       # give only the daemon-launched controller a broker-traded
+#                                      # Dispatch credential for its actual session; reuse
+#                                      # agent_secrets.url and exchange_audience. Requires
+#                                      # pod.controller_service_account, another account than
+#                                      # pod.service_account; without the global broker, keeps
+#                                      # envoy_token_file required.
+#                                      # Beside dispatch_token_broker: true it changes nothing.
+#                                      # Off by default; issue pods and daemon keep their credentials
 # controller_turn_bound_minutes: 90    # under controller: daemon, how long a controller turn may stay
 #                                      # open, steps or none, before the daemon ends that launch and
 #                                      # counts the end against the session; once the session has
@@ -119,20 +127,23 @@ projects:
   #                                    # misspelled name stamps no commit and no line says so; a
   #                                    # pane of any other repository stamps nothing
   #   watched_workflows:
-  #     - acme/widgets/release.yml     # optional: the workflows whose completed runs on their
-  #     - acme/widgets/nightly.yaml@schedule,workflow_dispatch # repository's default branch
-  #                                    # reach this project's controller. An entry is
-  #                                    # <owner>/<repo>/<file>, the file one of the repository's
-  #                                    # .github/workflows/, then optionally @ and the trigger
-  #                                    # events whose runs count, comma-separated, as a workflow's
-  #                                    # on: names them; an entry with no @ watches schedule runs
-  #                                    # alone. Write one entry a line, as here: in a [...] list a
-  #                                    # comma ends the entry. Write the owner and the repository
-  #                                    # as GitHub spells them (gh api repos/<owner>/<repo> --jq
-  #                                    # .full_name): a topic is case-sensitive, so an entry
-  #                                    # spelled otherwise hears nothing. A run a pull request
-  #                                    # names never reaches the controller. It needs no
-  #                                    # controller setting, runtime or secrets broker
+  #     - acme/widgets/release.yml     # optional: the workflows whose runs on their repository's
+  #     - acme/widgets/nightly.yaml@schedule,workflow_dispatch # default branch are watched:
+  #                                    # with LEGION_ALERT_TOPIC in the daemon's environment, the
+  #                                    # daemon sends each failed run to that topic; without it,
+  #                                    # the alert is logged as undelivered and reaches no
+  #                                    # controller. An entry is <owner>/<repo>/<file>, the file
+  #                                    # one of the
+  #                                    # repository's .github/workflows/, then optionally @ and
+  #                                    # the trigger events whose runs count, comma-separated, as
+  #                                    # a workflow's on: names them; an entry with no @ watches
+  #                                    # schedule runs alone. Write one entry a line, as here: in
+  #                                    # a [...] list a comma ends the entry. Write the owner and
+  #                                    # the repository as GitHub spells them (gh api
+  #                                    # repos/<owner>/<repo> --jq .full_name): a topic is
+  #                                    # case-sensitive, so an entry spelled otherwise hears
+  #                                    # nothing. No run a pull request names is watched. It
+  #                                    # needs no controller setting, runtime or secrets broker
   #   memory:                          # optional: what each tree this project opens runs with. The
   #                                    # block is the experiment named memory (experiments below),
   #                                    # so write the block or experiments.memory, never both; the
@@ -275,10 +286,11 @@ projects:
 #     roles: [implementer, tester, reviewer] # hook's own and is named once in the file. on is
 #                                      # the event: work_back, a move to an earlier phase, is the
 #                                      # one event the daemon has. moves are the moves back the
-#                                      # hook counts, each written <from>-<to> of two different
-#                                      # workflow phases (testing-implementing,
-#                                      # reviewing-implementing, merging-implementing, or any
-#                                      # other of the 28 moves back a task's line can make,
+#                                      # hook counts, each written <from>-<to> of two workflow
+#                                      # phases, which differ but in step-step
+#                                      # (testing-implementing, reviewing-implementing,
+#                                      # merging-implementing, or any other of the 41 moves
+#                                      # back a task's line can make,
 #                                      # such as testing-reviewing on a task whose review step
 #                                      # comes before its test step; a move into retro or
 #                                      # merging, or from implementing to a later step, is
@@ -287,9 +299,10 @@ projects:
 #                                      # as well. every is a positive whole number: the hook
 #                                      # fires when the counts of the moves it counts, added up,
 #                                      # are a whole multiple of it. roles are the roles it
-#                                      # writes to, at least one of implementer, tester,
-#                                      # reviewer, planner and merger; the architect is refused,
-#                                      # since the daemon's own wake to an architect is a notice.
+#                                      # writes to, at least one, each implementer, tester,
+#                                      # reviewer, planner, merger or a role of `roles`. The
+#                                      # architect is refused, since the daemon's own wake to an
+#                                      # architect is a notice.
 #                                      # The words are prompt here or prompt_file below, never
 #                                      # both and never neither. Each refusal at load names the
 #                                      # hook by its place in the list and the key at fault, as
@@ -407,14 +420,19 @@ github_apps:
 # is instead (docs/deployment.md, "The runtime.tmux block"):
 # runtime:
 #   tmux:
-#     pane_env: { ELAN_HOME: /opt/elan } # plain variables added to every pane; refused: PATH, a name the
-#                                      # runtime sets, the git identity, a launch secret's _FILE
-#                                      # pointer, a variable that places Oh My Pi's sessions, a provider
-#                                      # key or its _FILE pointer, a credential-shaped name, and a URL
-#                                      # value with a password (a secret reaches a pane as a file,
-#                                      # never as a value on tmux's command line)
-#     pi_config_files: [./overlay.yml] # Oh My Pi overlays every pane names in PI_CONFIG_FILES, in order;
-#                                      # Legion adds none of its own, so these and role_config_files are all
+#     pane_env: { ELAN_HOME: /opt/elan } # plain variables added to every pane; PATH and the four XDG_*
+#                                      # directories are the operator's to set here, and a PATH set
+#                                      # here must lead with <state_dir>/bin, as the daemon's own does;
+#                                      # refused: a name the runtime sets, the git identity, a launch
+#                                      # secret's _FILE pointer, a variable that places Oh My Pi's
+#                                      # sessions, a provider key or its _FILE pointer, a
+#                                      # credential-shaped name, and a URL value with a password (a
+#                                      # secret reaches a pane as a file, never as a value on tmux's
+#                                      # command line)
+#     pi_config_files: [./overlay.yml] # Oh My Pi overlays every pane names first in PI_CONFIG_FILES,
+#                                      # in order. Legion adds none of its own, so only role_config_files
+#                                      # and the config_files of each experiment arm a pane's unit was
+#                                      # drawn into follow them
 #     take_over: kubernetes            # only while moving a project from runtime kubernetes onto this
 #                                      # host: take over the claims its pods held (docs/deployment.md,
 #                                      # "Moving a project onto tmux")

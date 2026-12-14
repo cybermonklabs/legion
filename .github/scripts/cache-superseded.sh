@@ -1,30 +1,22 @@
 #!/usr/bin/env bash
 # cache-superseded.sh <mode> [<family>]: deletes the Actions cache entries a newer save superseded,
-# keeping the one it names: a fill of .github/workflows/ci-caches.yaml or ci-caches-changes.yaml,
+# keeping the one it names: a fill of .github/workflows/ci-caches.yaml,
 # or codeql.yaml's save of the Go module cache. The fills' *-superseded jobs and codeql.yaml's
 # gomod-superseded run it, each in a job of its own so the token that may delete caches is in no
 # job that builds or analyses code
 # (.github/ci-notes/ci-caches.md#what-the-refill-superseded-job-deletes-and-why-it-is-a-job-of-its-own).
 #
-#   commit <family>        refill-superseded and ci-caches-changes.yaml's superseded job: KEEP is
-#                          the key a fill saved, the readers' key followed by `-$SHA`. Deletes
-#                          every entry of REF created before KEEP's whose key is the readers' key
-#                          or starts with it and a `-`. ci-caches.yaml's fills run one at a time,
-#                          so there no entry is newer and every other one goes.
-#                          ci-caches-changes.yaml's runs can overlap, and there the entry saved
-#                          last stays, whichever commit it is: the one the readers' restore picks,
-#                          as it takes the newest entry by prefix.
-#   commit-batch <prefix>  bazel-superseded: reads one readers' key (`<base>`) per line on stdin
-#                          (shared platform keys `bazel-repository-<os>-<arch>`, where the `-`
-#                          after `<arch>` separates platforms, and per-job keys
-#                          `bazel-disk-<os>-<arch>-[<job>]`, where brackets stop one job's key from
-#                          starting another's), lists every entry of REF under `<prefix>` in one
-#                          paginated call, and applies the commit-mode rule to each `<base>`
-#                          (keeping `<base>-$SHA`).
-#   hash <family>          envoy-infra-superseded and codeql.yaml's gomod-superseded: KEEP is a
-#                          key holding a 64-hex hash of module files. Deletes every other entry of
-#                          REF of the family whose key is KEEP but for that hash, whatever its age:
-#                          the same runner and Go, other module files, the hashless key included.
+#   commit <family>        refill-superseded and bazel-superseded: KEEP is the key a fill saved,
+#                          the readers' key followed by `-$SHA`. Deletes every entry of REF created
+#                          before KEEP's whose key is the readers' key or starts with it and a `-`.
+#                          ci-caches.yaml's fills run one at a time, so no entry is newer and every
+#                          other one goes. <family> names the entries in the messages alone.
+#   hash <family>          envoy-infra-superseded, prepush-strace-superseded and codeql.yaml's
+#                          gomod-superseded: KEEP is a key holding one 64-hex inputs hash (module
+#                          files, or the strace recipe), and no other part of the key may be 64 hex
+#                          digits. Deletes every other entry of REF of the family whose key is KEEP
+#                          but for that hash, whatever its age: the same runner, Go or platform,
+#                          other inputs, the hashless key included.
 #   build                  dispatch-builds-superseded: KEEP is a Dispatch build's key, the build,
 #                          the runner's OS and architecture, the script's 64-hex hash and the
 #                          40-hex commit it built. With main's head read as a commit, deletes
@@ -33,13 +25,14 @@
 #                          created before KEEP's whose build commit is KEEP's, an ancestor of
 #                          KEEP's, or unreadable from the key, and keeps a later or diverged
 #                          commit's and one whose order cannot be read, since two runs at one head
-#                          can build two releases.
+#                          can build two releases. ROLLBACK_KEEP retains the fixed rollback
+#                          entry on REF across normal previous-release cache pruning.
 #
-# Its environment: KEEP (commit, hash, build); REF, the ref whose new entry is kept (github.ref),
-# whose entries alone the commit, commit-batch and hash modes read, where build mode reads every
-# ref's; SHA (commit, commit-batch and build modes, github.sha); and GH_TOKEN and GH_REPO for gh.
-# None is deleted unless the kept key (KEEP, or `<base>-$SHA` for each base in commit-batch mode)
-# is among REF's entries, so a save that did not land leaves the old entries in place. A cache key
+# Its environment: KEEP; REF, the ref whose new entry is kept (github.ref), whose entries alone the
+# commit and hash modes read, where build mode reads every ref's; SHA (commit and build modes,
+# github.sha); and GH_TOKEN and GH_REPO for gh.
+# None is deleted unless KEEP is among REF's entries, so a save that did not land leaves the old
+# entries in place. A cache key
 # is text any build that saves on a ref chose, so no key is split or printed: the list stays JSON,
 # jq selects the ids, one record per line, and in build mode prints nothing of a key beside an
 # id but a validated 40-hex build commit; each id is checked to be a number before
@@ -54,16 +47,14 @@ source "$(dirname "$0")/gh-read.sh"
 mode=${1:-}
 family=${2:-}
 case "$mode:$family" in
-  commit:?* | commit-batch:?* | hash:?* | build:) ;;
+  commit:?* | hash:?* | build:) ;;
   *)
-    echo "::error::usage: cache-superseded.sh commit|hash <family>, cache-superseded.sh commit-batch <prefix>, or cache-superseded.sh build" >&2
+    echo "::error::usage: cache-superseded.sh commit|hash <family>, or cache-superseded.sh build" >&2
     exit 2
     ;;
 esac
 : "${REF:?REF must name the ref whose new entry is kept}"
-if [ "$mode" != commit-batch ]; then
-  : "${KEEP:?KEEP must name the key the fill saved}"
-fi
+: "${KEEP:?KEEP must name the key the fill saved}"
 
 # delete <what> <why>: deletes each id read on stdin, refusing one that is not a number.
 delete() {
@@ -120,18 +111,6 @@ case "$mode" in
     entries=$(gh_wait_reset gh cache list --ref "$REF" --key "$base" --sort created_at --order desc --limit 100 --json id,key,ref)
     supersede "$entries" "$family" "$base" "$KEEP"
     ;;
-  commit-batch)
-    : "${SHA:?SHA must name the commit the fill saved under}"
-    mapfile -t bases
-    [ "${#bases[@]}" -gt 0 ] || exit 0
-    # One paginated list for every entry under the prefix, newest first by GitHub's creation
-    # order, rather than one gh cache list per pair.
-    entries=$(gh_wait_reset gh cache list --ref "$REF" --key "$family" --sort created_at --order desc --limit 1000 --json id,key,ref)
-    for base in "${bases[@]}"; do
-      [ -n "$base" ] || continue
-      supersede "$entries" "$base" "$base" "$base-$SHA"
-    done
-    ;;
   hash)
     entries=$(gh_wait_reset gh cache list --ref "$REF" --key "$family-" --limit 100 --json id,key,ref)
     kept "$entries" "$family" || exit 0
@@ -144,7 +123,7 @@ case "$mode" in
   build)
     : "${SHA:?"SHA must name this run's commit (github.sha)"}"
     # KEEP's shape, which an entry's key needs for its last 40 hex to be the commit it built.
-    shape='^dispatch-(previous|first-rollout)-build-[A-Za-z0-9]+-[A-Za-z0-9]+-'
+    shape='^dispatch-(previous|first-rollout|base)-build-[A-Za-z0-9]+-[A-Za-z0-9]+-'
     shape+='[0-9a-f]{64}-[0-9a-f]{40}$'
     if ! [[ $KEEP =~ $shape ]]; then
       echo "::error::the kept key does not have the shape dispatch-builds gives it, so nothing is deleted"
@@ -174,8 +153,9 @@ case "$mode" in
     # jq's `$` also matches before a final newline, so a key of KEEP's shape ending in one would
     # split its record: the newline guard stands beside the anchored test for that reason.
     jq -r --arg keep "$KEEP" --arg ref "$REF" --arg prefix "$prefix" --arg shape "$shape" \
-      --arg keep_commit "$keep_commit" --argjson own "$own" "$INDEXED"'
+      --arg keep_commit "$keep_commit" --arg rollback_keep "${ROLLBACK_KEEP:-}" --argjson own "$own" "$INDEXED"'
       | select((.key | startswith($prefix)) and (.ref != $ref or ($own and $at > $kept)))
+      | select(.ref != $ref or .key != $rollback_keep)
       | (.id | if type == "number" then tostring else "invalid" end) as $id
       | if .ref == $ref and $id != "invalid" and (.key | (contains("\n") | not) and test($shape))
           and .key[-40:] != $keep_commit

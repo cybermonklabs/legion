@@ -19,7 +19,9 @@ import (
 
 	"github.com/sjawhar/envoy/natsversion"
 
+	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -109,7 +111,27 @@ type ConsumerSpec struct {
 	// ghrepo.Under). The zero value, which answers as a comparison
 	// without case does, while the deployment configures none.
 	Renames ghrepo.Renames
-	AckWait time.Duration
+	// WatchedWorkflows are the watched workflows whose failed runs alert: the project's
+	// `watched_workflows` (config.Project.WatchedWorkflows). The GitHub consumer hears the
+	// default-branch subject of each event of each entry, also for a repository it hears nothing
+	// else of (watchedRuns.filters), and each completed run there that failed goes to Alerts
+	// (watchedRunAlert): never a fact, and never a notice of the controller. None watches none.
+	WatchedWorkflows []config.WatchedWorkflow
+	// watched is WatchedWorkflows as normalizedSpec indexes it (newWatchedRuns).
+	watched watchedRuns
+	// Alerts is the daemon's alert route (alertline.Route), which each failed run of a watched
+	// workflow is delivered to before its message is acknowledged; a delivery that fails naks the
+	// message, so the run is delivered again rather than lost, but for a route with no topic
+	// (alertline.ErrNoTopic), whose alert no retry delivers: that run is acknowledged, its alert
+	// line and the route's line at ERROR all that is left of it. None, as in a test, is a route
+	// with no topic (normalizedSpec).
+	Alerts *alertline.Route
+	// WatchedRunReplaced answers whether a newer run of a cancelled watched run's workflow, on the
+	// same branch and of an event its entry names, started before the cancelled run ended, which
+	// makes the cancelled run quiet (watchedRunAlert). None alerts every cancelled run, naming the
+	// read it did not make.
+	WatchedRunReplaced func(ctx context.Context, run WatchedRun) (bool, error)
+	AckWait            time.Duration
 	// NakDelay is the wait before a failed message's second delivery; each later failure doubles
 	// it, up to NakDelayCap (nakDelay), and a longer RetryLater wait takes its place, uncapped. A
 	// RetryLater that is Waiting is no failure, and waits its own After, or NakDelay when that is
@@ -321,8 +343,6 @@ type Consumers struct {
 	remade     *remadeFailures
 	sweepEvery time.Duration
 
-	stageTiming *stageSample
-
 	mu    sync.Mutex
 	repos []ghrepo.Repository
 	links *linkIndex
@@ -399,7 +419,6 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	consumers := &Consumers{spec: spec, pool: pool, js: js, stream: stream, dispatch: dispatch, github: github, wake: wake,
 		maxAge: stream.CachedInfo().Config.MaxAge, remade: remade, sweepEvery: failureSweepEvery, repos: slices.Clone(spec.Repositories),
 		links: newLinkIndex(spec.Renames)}
-	consumers.stageTiming = newStageSample(spec.Project, spec.Logger)
 	opened := spec.Now()
 	consumers.progress.dispatch = &consumerProgress{name: dispatchConsumerName(spec.Project), opened: opened}
 	consumers.progress.github = &consumerProgress{name: githubConsumerName(spec.Project), opened: opened}
@@ -489,10 +508,19 @@ func (c *Consumers) SetRankProjects(ctx context.Context, projects []string) erro
 	return nil
 }
 
+// githubConsumerConfig is the GitHub consumer's configuration while it hears repositories: the
+// filter of each repository (githubFilters) and the subject of each watched workflow of a
+// repository among none of them (watchedRuns.filters). While it hears no repository and watches
+// some workflow, the watched subjects are its only filters.
 func githubConsumerConfig(spec ConsumerSpec, repositories []ghrepo.Repository) jetstream.ConsumerConfig {
+	watched := spec.watched.filters(repositories)
+	filters := watched
+	if len(repositories) > 0 || len(watched) == 0 {
+		filters = append(githubFilters(repositories), watched...)
+	}
 	return jetstream.ConsumerConfig{
 		Durable:        githubConsumerName(spec.Project),
-		FilterSubjects: githubFilters(repositories),
+		FilterSubjects: filters,
 		AckPolicy:      jetstream.AckExplicitPolicy,
 		AckWait:        spec.AckWait,
 	}
@@ -878,20 +906,18 @@ func (c *Consumers) firstStoredAfter(ctx context.Context, info *jetstream.Consum
 // daemon's boot-owned concern (workflowRuntime.pollHoldRelease), not intake's: this loop knows
 // nothing about either.
 func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
-	c.stageTiming.start()
-	defer c.stageTiming.stop()
 	c.mu.Lock()
 	dispatch, github := c.dispatch, c.github
 	c.mu.Unlock()
 	group, consumeContext := errgroup.WithContext(ctx)
 	group.Go(func() error {
-		return c.consumeConsumer(consumeContext, dispatch, c.progress.dispatch, &c.stageTiming.consumers[0], handlers)
+		return c.consumeConsumer(consumeContext, dispatch, c.progress.dispatch, handlers)
 	})
 	group.Go(func() error {
-		return c.consumeConsumer(consumeContext, github, c.progress.github, &c.stageTiming.consumers[1], handlers)
+		return c.consumeConsumer(consumeContext, github, c.progress.github, handlers)
 	})
 	group.Go(func() error {
-		return c.consumeConsumer(consumeContext, c.wake, c.progress.wake, &c.stageTiming.consumers[2], handlers)
+		return c.consumeConsumer(consumeContext, c.wake, c.progress.wake, handlers)
 	})
 	group.Go(func() error {
 		return c.sweepFailures(consumeContext)
@@ -905,10 +931,11 @@ func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
 // message handled is recorded in progress at spec.Now. A message's metadata is parsed once here,
 // for the lag watch and the handling both: the parse tokenizes the acknowledgement subject and
 // allocates.
-func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Consumer, progress *consumerProgress, timing *consumerSample, handlers []Handler) error {
+func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Consumer, progress *consumerProgress, handlers []Handler) error {
 	lag := &lagWatch{consumer: consumer.CachedInfo().Name, logger: c.spec.Logger, now: time.Now}
 	names := &issueNames{}
 	dropped := newDroppedSettlements()
+	applied := newAppliedEvents()
 	consuming, err := consumer.Consume(func(message jetstream.Msg) {
 		metadata, err := message.Metadata()
 		if err != nil {
@@ -916,7 +943,7 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 		}
 		lag.observe(message, metadata)
 		run := consumerRun{spec: c.spec, repositories: c.repositories(), links: c.links, pool: c.pool, maxAge: c.maxAge, names: names, remade: c.remade,
-			dropped: dropped, timing: timing}
+			dropped: dropped, applied: applied}
 		if consumeMessage(ctx, message, metadata, run, handlers) {
 			progress.handle(c.spec.Now())
 		}
@@ -989,6 +1016,15 @@ const NoRecordedPullRequestLine = "workflow: a checks settlement was dropped: no
 // recorded nowhere and applies nothing. It is one constant because the production check and the
 // troubleshooting page match its text.
 const DispatchEventNotStoredLine = "intake: a Dispatch event that Dispatch does not store was dropped"
+
+// OutdatedIssueFactLine is the line, at info, that names a Dispatch issue fact of an issue the
+// workflow records nothing of at or below that issue's applied sequence (settleObserved,
+// Result.OutdatedBy): an event the handlers took only cues from and changed no state for, or a view
+// that reached no handler. The commonest are the echo of the daemon's own status write, whose view
+// applied at that same sequence first, and a nak's redelivery or a replay of an older event after a
+// newer one applied. It names the fact's event id, its issue, its sequence and the applied one, so
+// the count of these lines is the count of such facts the consumer acknowledged.
+const OutdatedIssueFactLine = "intake: an issue fact at or below its unrecorded issue's applied sequence left the issue as it was"
 
 // unreadFieldLine is the warning that names a field of a decoded event the decoder could not read
 // and took as absent, one line for each such field: the consumer writes it for the delivered
@@ -1128,13 +1164,17 @@ func (l *lagWatch) observe(message jetstream.Msg, metadata *jetstream.MsgMetadat
 //     again.
 //  4. Handle, under work, a context of spec.HandlerLimit, with keepInProgress reporting the
 //     message in progress every third of AckWait for as long as that work runs (the delivery
-//     mechanism: ConsumerSpec.HandlerLimit's comment). The work ends the message in no way: it
+//     mechanism: ConsumerSpec.HandlerLimit's comment). A message carrying a fact this consumer
+//     applied from another message is first read against the store (consumerRun.appliedCopy):
+//     a copy whose fact the store still holds as applied is neither prepared nor applied, and
+//     that read's transaction records its position. The work ends the message in no way: it
 //     returns a messageOutcome, stop() ends the keeper, and only then does the one terminal call
 //     that outcome asks for follow.
 //  5. Acknowledged. An applied fact deleted its open failure in its own transaction
-//     (streamPosition.record), and a duplicate writes its line first (logDuplicate); a Dispatch
-//     fact Dispatch does not store had its open failure deleted before (dropNotStored); one
-//     acknowledged with no transaction has its open failure deleted after.
+//     (streamPosition.record), as a copy appliedCopy found did in its read's, and a duplicate,
+//     such a copy among them, writes its line first (logDuplicate); a Dispatch fact Dispatch does
+//     not store had its open failure deleted before (dropNotStored); one acknowledged with no
+//     transaction has its open failure deleted after.
 //  6. Naked: a failure is recorded, and the message given up where the bound or the stream's
 //     retention says so, a delivery a daemon stop ended written only for the retention
 //     (consumerRun.failed).
@@ -1155,12 +1195,36 @@ func (l *lagWatch) observe(message jetstream.Msg, metadata *jetstream.MsgMetadat
 //
 // run.names counts the issue events this consumer read named in the old form, and the ones named
 // in neither form, which do not decode (issueNames). run.dropped is what it remembers of the
-// checks settlements whose drop it logged (droppedSettlements).
+// checks settlements whose drop it logged (droppedSettlements), and run.applied of the facts it
+// applied or found applied (appliedEvents).
 func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, handlers []Handler) bool {
 	spec := run.spec
 	decoded, err := decodeMessage(message.Subject(), spec.Project, run.repositories, run.links, message.Data(), spec.RankWatch)
 	if err != nil {
 		return run.undecodable(ctx, message, metadata, err)
+	}
+	// A failed run of a watched workflow is the deployment's alert, never a fact and never the
+	// controller's (watchedRunAlert). It is delivered before the acknowledgement that every run
+	// takes below, since a run decodes to no fact, with the message kept in progress while the
+	// delivery and its read run; a delivery that fails is a failed delivery of the message, naked
+	// and delivered again, and given up, with the controller told as for any message, once the
+	// bound is reached (consumerRun.failed). A route with no topic (alertline.ErrNoTopic) is no
+	// such failure: no redelivery reaches a person while the daemon runs with no topic, and a
+	// give-up would tell the controller of the run, so the run is acknowledged below, the route's
+	// alert line and its line at ERROR saying it reached no one.
+	if failed, ok := spec.watched.failedRun(message.Subject(), message.Data()); ok {
+		work, cancel := context.WithTimeout(ctx, spec.HandlerLimit)
+		stop := keepInProgress(work, message, spec.AckWait/3, spec.Logger)
+		var err error
+		if alert, alerts := watchedRunAlert(work, spec, failed); alerts {
+			err = spec.Alerts.Deliver(work, alert)
+		}
+		stop()
+		cancel()
+		if err != nil && !errors.Is(err, alertline.ErrNoTopic) {
+			return run.failed(ctx, message, metadata, decoded, nakOutcome("deliver the alert of a failed watched run",
+				"nak the failed watched run whose alert was not delivered", err))
+		}
 	}
 	// A Dispatch fact is read back before it applies (handleMessage, readDispatchFact), and the
 	// unread fields of the event Dispatch stores take the place of the delivered payload's, so
@@ -1226,19 +1290,31 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	log := func(level slog.Level, line string, attributes ...any) {
 		logMessage(spec.Logger, level, line, message, attributes...)
 	}
-	timing := run.timing.take()
-	work = withFactTiming(work, timing)
+	position := run.position(metadata, mayHaveFailed)
+	// A copy of a fact this consumer applied from another message, which the store still holds as
+	// applied, is dropped here, before its fact's preparation and without the pool's fact turn or
+	// the fact lock (appliedCopy): Dispatch publishes every issue event under both forms of its
+	// name, so the Dispatch durable hears each issue event of the daemon's project twice.
+	// handleMessage would find a Dispatch fact's second copy applied before any preparation too
+	// (readDispatchFact), but would record it through recordDuplicate, which waits for the turn
+	// and takes the lock behind whatever fact applies at that moment; a copy of any other fact
+	// would be prepared first. Its position is recorded and its open failure deleted as a
+	// duplicate's are, and it writes the duplicate line as ApplyFact's duplicate does.
+	if run.appliedCopy(work, metadata, position, decoded) {
+		stop()
+		logDuplicate(log, decoded, consumerOf(metadata), deliveredCount(metadata))
+		return acknowledged(ctx, message, metadata, run, mayHaveFailed, true)
+	}
 	started := time.Now()
-	outcome := handleMessage(work, log, run.position(metadata, mayHaveFailed), spec, run.pool, decoded, handlers, run.dropped)
-	timing.mark(returnedStage)
+	outcome := handleMessage(work, log, position, spec, run.pool, decoded, handlers, run.dropped)
 	took := time.Since(started)
 	stop()
-	run.timing.finish(timing, decoded, metadata, outcome)
 
 	// A fact outliving its acknowledgement window is what the progress signal makes harmless,
 	// while its signals reach the server in time (the delivery mechanism: HandlerLimit's comment
-	// above). The daemon reports every such fact, even after the bounded stage sample ends.
-	// The consumer-lag warning (lagWatch) instead speaks only five minutes late.
+	// above). So the daemon says when one did: this is the only line that reports how long a fact
+	// took, nothing else times one, and the consumer-lag warning (lagWatch) speaks only five
+	// minutes late.
 	outlived := outcome.kind != outcomeNak && took > spec.AckWait
 	// A handler the limit cut is otherwise hard to see while it still holds the message: for as
 	// long as it holds, the cut shows neither as repeated preparation work nor as a rising
@@ -1266,9 +1342,13 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	switch outcome.kind {
 	case outcomeNak:
 		return run.failed(ctx, message, metadata, decoded, outcome)
-	case outcomeApplied, outcomeNotStored:
+	case outcomeApplied:
+		run.remember(metadata, decoded)
+		return acknowledged(ctx, message, metadata, run, mayHaveFailed, true)
+	case outcomeNotStored:
 		return acknowledged(ctx, message, metadata, run, mayHaveFailed, true)
 	case outcomeDuplicate:
+		run.remember(metadata, decoded)
 		logDuplicate(log, decoded, consumerOf(metadata), deliveredCount(metadata))
 		return acknowledged(ctx, message, metadata, run, mayHaveFailed, true)
 	default: // outcomeAcked
@@ -1424,6 +1504,13 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 	if result.Duplicate {
 		return duplicateOutcome()
 	}
+	// An outdated issue fact is acknowledged as an applied fact is, since its transaction committed
+	// its mark and its position.
+	if result.OutdatedBy != 0 {
+		issue, _ := decoded.Fact.(DispatchIssue)
+		log(slog.LevelInfo, OutdatedIssueFactLine,
+			"event_id", decoded.EventID, "issue", issue.Key, "seq", issue.Seq, "applied", result.OutdatedBy)
+	}
 	if result.Refusal != nil {
 		log(slog.LevelWarn, "committed refusal",
 			"event_id", decoded.EventID,
@@ -1570,33 +1657,40 @@ func DispatchEventID(id int64) string {
 }
 
 // logDuplicate writes the duplicate line, at info, for a fact ApplyFact answered
-// Result{Duplicate: true} for, or a Dispatch fact the read-back found recorded (recordDuplicate,
-// on whichever issue's subject it came): the consumer whose delivery or replay dropped it, the
-// fact's source and event id, and JetStream's count of the message's deliveries, then what log
-// names the message by.
+// Result{Duplicate: true} for, for a Dispatch fact the read-back found recorded (recordDuplicate,
+// on whichever issue's subject it came), and for a copy consumeMessage dropped before its
+// preparation because the store holds its fact as applied from another message
+// (consumerRun.appliedCopy): the consumer whose delivery or replay dropped it, the fact's source
+// and event id, and JetStream's count of the message's deliveries, then what log names the
+// message by.
 //
 // Nothing else records how often a consumer is handed a fact it has already applied: a duplicate
-// is dropped with no trace, since ApplyFact answers it before any handler runs (facts.go) and the
-// message is acknowledged like an applied one. This line records every copy dropped, and the
-// lines whose `delivered` is above 1 and that name no `replay` are the rate at which JetStream
-// delivers again a fact the consumer had already applied.
+// is dropped with no trace, since ApplyFact answers it before any handler runs (facts.go), or
+// consumeMessage before any preparation, and the message is acknowledged like an applied one.
+// This line records every copy dropped, and the lines whose `delivered` is above 1 and that name
+// no `replay` are the rate at which JetStream delivers again a fact the consumer had already
+// applied.
 //
-// The line counts every copy a consumer drops, and a JetStream redelivery is one of six readings
+// The line counts every copy a consumer drops, and a JetStream redelivery is one of seven readings
 // of it. A `delivered` above 1 on a line that names no `replay` is that redelivery. A
 // `replay=<record id>` is the operator's or the controller's replay of a give-up
 // (GiveUps.Replay), whose `delivered` is the count the record kept. A `delivered` of 1 is a
-// second reading of one fact, in one of four ways: the listener's mention fan-out, which
-// publishes a review or a comment that mentions the trigger on each of its mention topics beside
-// its own as one fact under one dedupe key (decode.go, factID); a durable consumer created again
-// at the last message it applied, which is delivered that message once more (openConsumer); a
-// GitHub delivery the listener publishes again, which reaches the stream only where its own
-// duplicate window did not refuse it; and, under a configured rename, the copy published under
-// the repository's other name, which carries the same fact on a subject of its own. A
-// `delivered` of 0 is a delivery whose metadata did not parse, which leaves the consumer empty
-// too: the line is written all the same, since the duplicate happened and a line without its
-// metadata is better evidence than no line. So the subject, the delivery count and the replay are
-// what tell them apart, and the total of these lines is the consumer's share of what ApplyFact's
-// lock-before-dedupe costs.
+// second reading of one fact, in one of five ways: Dispatch's two copies of each issue event, one
+// under each form of its name (dispatch://INFRA-3862), the second of them on the Dispatch
+// durable; the listener's mention fan-out, which publishes a review or a comment that mentions
+// the trigger on each of its mention topics beside its own as one fact under one dedupe key
+// (decode.go, factID); a durable consumer created again at the last message it applied, which is
+// delivered that message once more (openConsumer); a GitHub delivery the listener publishes
+// again, which reaches the stream only where its own duplicate window did not refuse it; and,
+// under a configured rename, the copy published under the repository's other name, which carries
+// the same fact on a subject of its own. A `delivered` of 0 is a delivery whose metadata did not
+// parse, which leaves the consumer empty too: the line is written all the same, since the
+// duplicate happened and a line without its metadata is better evidence than no line. So the
+// subject, the delivery count and the replay are what tell them apart. A copy of a fact this
+// consumer applied from another message since it started costs one transaction, which reads the
+// fact's mark and writes the copy's position, with no fact turn and no fact lock
+// (consumerRun.appliedCopy); every other line is the consumer's share of what the fact turn and
+// the fact lock cost before the dedupe (ApplyFact, recordDuplicate).
 func logDuplicate(log messageLog, decoded decodedMessage, consumer string, delivered uint64) {
 	log(slog.LevelInfo, "an intake fact was delivered again and dropped as already applied",
 		"consumer", consumer,
@@ -1805,12 +1899,18 @@ func normalizedSpec(spec ConsumerSpec) (ConsumerSpec, error) {
 	if spec.Now == nil {
 		spec.Now = time.Now
 	}
+	spec.watched = newWatchedRuns(spec.WatchedWorkflows)
+	if spec.Alerts == nil {
+		// A route with no topic is never refused.
+		spec.Alerts, _ = alertline.NewRoute(context.Background(), spec.Logger, spec.Project, "")
+	}
 	return spec, nil
 }
 
 // githubHearsNoRepository is the GitHub consumer's one filter while GitHub intake hears no
-// repository: a subject Envoy publishes no repository's event on, since a GitHub owner's login
-// never begins with a hyphen. A consumer with no filter would hear every subject of the stream.
+// repository and watches no workflow (githubConsumerConfig): a subject Envoy publishes no
+// repository's event on, since a GitHub owner's login never begins with a hyphen. A consumer with
+// no filter would hear every subject of the stream.
 const githubHearsNoRepository = "notifications.github.-.-"
 
 func githubFilters(repositories []ghrepo.Repository) []string {

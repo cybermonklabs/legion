@@ -400,7 +400,8 @@ func TestTheSendRouteTakesDispatchsSourceFromDispatchAlone(t *testing.T) {
 // mark whose rule it shares: with ENVOY_DISPATCH_PRINCIPAL set, that principal alone; unset, no
 // caller, saying the setting is unset. The line keeps its prefix, so a log query on it still finds
 // it. The listener writes it before it connects to NATS, so a NATS that refuses every dial changes
-// nothing of it.
+// nothing of it. The rows therefore start the listener as is (startListenerProcessAsIs): there is
+// no server to provision.
 func TestTheStartLineNamesWhoseSendsMayCarryDispatchsSource(t *testing.T) {
 	t.Parallel()
 	const prefix = "listener role marks: "
@@ -423,7 +424,7 @@ func TestTheStartLineNamesWhoseSendsMayCarryDispatchsSource(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			listener := startListenerProcess(t, binary, "nats://"+testport.Refused(t), tc.machine, tc.env...)
+			listener := startListenerProcessAsIs(t, binary, "nats://"+testport.Refused(t), tc.machine, tc.env...)
 			listener.WaitForOutput(t, `"msg":"`+prefix)
 			var lines []string
 			for line := range strings.SplitSeq(listener.Output.String(), "\n") {

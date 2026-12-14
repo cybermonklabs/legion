@@ -66,9 +66,10 @@ import (
 // already covers (StartFor) gets no second.
 //
 // The sweep runs first so the resume reads the trees it closed as lingering. The stop of each task
-// a step of a role the deployment no longer defines still has to run (stopLostRoles) comes next,
-// so the resume finds each of those issues held, or waiting where no role works, on a person or
-// on its children, and starts no lost role. The owners' read
+// that still has to run a step no role may start, of a role neither the deployment nor the plan in
+// force defines or of a role the plan defines on a model the deployment no longer lists
+// (stopLostRoles), comes next, so the resume finds each of those issues held, or waiting where no
+// role works, on a person or on its children, and starts no such role. The owners' read
 // (suspendedPhaseOwners) comes next, and the status repair runs on the issues and running roots
 // that read holds, before any start. The read writes nothing, and the repair writes none of the
 // pull requests, claims and queued starts the read takes beside the issues, so the read answers
@@ -390,9 +391,9 @@ func (e *Engine) suspendedRuns(ctx context.Context, tx pgx.Tx, issue record.Issu
 // startSuspendedOwner owes owner the start the boot gives a claim the daemon itself suspended,
 // built from the entry row names, and says whether the claim stands behind that entry. A claim
 // behind it (OwedEntry, which reads the owner's root for a tree close) is sent the work of that
-// entry at that entry (sendOwedEntry). A claim level with it is sent the phase's resume task
-// (ResumeTask) at entry 0: that start hands the role the work it is already on rather than a
-// new entry, so it moves no phases row either. The boot's resume by rule (booted) and the
+// entry at that entry (sendOwedEntry). A level claim's resume row names that entry for fencing;
+// its delivered task retains entry zero and does not change the entry handshake.
+// The boot's resume by rule (booted) and the
 // cutover's repair of a merger the `awaiting_merge` cutover left released (oweCutoverMerger) both
 // build their start here, so the two are built alike. Neither hands it a claim under a suspension
 // that holds: such a suspension stays until a resume lifts it.
@@ -416,7 +417,7 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 	if err != nil {
 		return false, err
 	}
-	return false, e.started(ctx, tx, owner.scope, owner.role, resume, 0, startMarks{resumeTask: true, ruleResume: true, reasserts: true})
+	return false, e.started(ctx, tx, owner.scope, owner.role, resume, row.Entry, startMarks{resumeTask: true, resend: true, ruleResume: true, reasserts: true})
 }
 
 // sweepMerged takes every merge of the project's issues that GitHub already reported while the

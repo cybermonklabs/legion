@@ -34,7 +34,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -51,13 +50,13 @@ const (
 	// under (duty.leaseNamespace, the four bytes of "LOOP"); the second key is hashtext(name).
 	excerptLeaseNamespace int32 = 0x4C4F4F50
 	// previousRefsFormsLease is the lease the release before runs its forms duty under. That duty
-	// drains refs_forms_owed and the Decisions page's queues. legacyRefsFormsLease is the lease an
-	// older build can drain refs_forms_owed alone under. This build's forms drain runs under
-	// docs.RefsFormsLease, which neither takes (cmd/dispatch's README, "The duty's lease,
-	// `refs-forms-store`"). So a row that holds the forms drain of a database an earlier build
-	// serves holds all three names (formsLeases).
-	previousRefsFormsLease = "refs-forms-decisions"
-	legacyRefsFormsLease   = "refs-forms"
+	// drains refs_forms_owed, the Decisions page's queues and refs_store_forms_owed. Older builds
+	// run under decisionsRefsFormsLease or legacyRefsFormsLease. This build's forms drain runs
+	// under docs.RefsFormsLease, which none of them takes. A row that holds the forms drain of a
+	// database an earlier build serves holds all four names (formsLeases).
+	previousRefsFormsLease  = "refs-forms-store"
+	decisionsRefsFormsLease = "refs-forms-decisions"
+	legacyRefsFormsLease    = "refs-forms"
 
 	// excerptLeaseRan matches the log line duty.Exclusive writes once a leased pass runs.
 	// multiprocess_test.go declares the same line behind the multiprocess build tag.
@@ -83,14 +82,14 @@ type excerptSide struct {
 	database    *store.Store
 	databaseURL string
 	nats        string
-	binary      string
+	binary      twoBuildExecutable
 	webDist     string
 	process     *dispatchProcess
 }
 
 // newExcerptSide prepares a database migrated by binary alone and a dedicated NATS server,
 // starting nothing yet.
-func newExcerptSide(t *testing.T, name, templateKey, binary, webDist string) *excerptSide {
+func newExcerptSide(t *testing.T, name, templateKey string, binary twoBuildExecutable, webDist string) *excerptSide {
 	t.Helper()
 	database := soloDatabase(t, templateKey, binary)
 	_, natsURL := multiprocessNATS(t)
@@ -106,7 +105,7 @@ func newExcerptSide(t *testing.T, name, templateKey, binary, webDist string) *ex
 
 // soloDatabase returns a clone of a template database migrated by binary alone, with any
 // owner_lock_legacy_mark cleared if the schema binary migrated holds that table.
-func soloDatabase(t *testing.T, key, binary string) *store.Store {
+func soloDatabase(t *testing.T, key string, binary twoBuildExecutable) *store.Store {
 	t.Helper()
 	return storetest.OpenFrom(t, key, func(rawURL string) error {
 		migrateInOrder(t, rawURL, binary)
@@ -138,12 +137,11 @@ func (s *excerptSide) start(t *testing.T) {
 	options := dispatchOptions{
 		NATSURL:    s.nats,
 		SigningKey: multiprocessSigningKey,
-		Binary:     s.binary,
 		WebDist:    s.webDist,
 		Env:        referenceEnv(),
 	}
-	s.process = startDispatchProcessWith(t, s.databaseURL, options)
-	s.process.waitHealthy(t)
+	s.process = s.binary.start(t, s.databaseURL, options)
+	waitTwoBuildHealthy(t, s.process)
 }
 
 func (s *excerptSide) stop(t *testing.T) {
@@ -159,13 +157,13 @@ func (s *excerptSide) stop(t *testing.T) {
 func (s *excerptSide) rebuildRefs(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
-	cmd := exec.CommandContext(testwait.Context(t), s.binary, "rebuild-refs")
+	cmd := exec.CommandContext(testwait.Context(t), s.binary.path, "rebuild-refs")
 	cmd.Dir = home
 	cmd.Env = []string{
 		"HOME=" + home, "XDG_CONFIG_HOME=" + home, "XDG_DATA_HOME=" + home,
 		"DATABASE_URL=" + s.databaseURL, "DISPATCH_SERVER_URL=" + referenceServerURL,
 	}
-	output, err := cmd.CombinedOutput()
+	output, err := runTwoBuildCommand(t, s.binary, cmd)
 	if err != nil {
 		t.Fatalf("%s: rebuild-refs: %v\n%s", s.name, err, output)
 	}
@@ -205,16 +203,15 @@ func (o processOutputs) String() string {
 // of them: duty.FreeSessionLock scans the one boolean pg_advisory_unlock answers.
 const unlockExcerptWorkerLeases = `select bool_and(pg_advisory_unlock($1, hashtext(n))) from unnest($2::text[]) n`
 
-// formsLeases holds each name a build of the pair can take the forms drain's lease by. They are
-// this build's docs.RefsFormsLease, the release before's previousRefsFormsLease and an older
-// build's legacyRefsFormsLease.
-var formsLeases = []string{docs.RefsFormsLease, previousRefsFormsLease, legacyRefsFormsLease}
+// formsLeases holds each name a build of the pair can take the forms drain's lease by: this
+// build's docs.RefsFormsLease and all three earlier names.
+var formsLeases = []string{docs.RefsFormsLease, previousRefsFormsLease, decisionsRefsFormsLease, legacyRefsFormsLease}
 
 // holdExcerptWorkerLeases takes, on one dedicated session of database, the session-level two-key
 // advisory locks of the three background drains (reference-excerpts, block-index and the forms
-// drain, under each of its three names, formsLeases), keyed exactly as duty.takeLease keys them
+// drain, under each name formsLeases holds), keyed exactly as duty.takeLease keys them
 // (holdWorkerLeases). While held, any server serving database skips those passes ("leased pass
-// skipped"). The returned release function frees all five locks once, requiring the session held
+// skipped"). The returned release function frees every lock it took, requiring the session held
 // each of them, and is also registered with t.Cleanup.
 func holdExcerptWorkerLeases(t *testing.T, label string, database *store.Store, processes ...*dispatchProcess) func() {
 	t.Helper()
@@ -964,10 +961,10 @@ func largeListTail(items int) string {
 func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	ctx := context.Background()
 	prevBuild := openPreviousBuild(t)
-	currBinary := cmdtest.Build(t, "envoy-dispatch")
+	currBinary := currentTwoBuildExecutable(t)
 
 	prev := newExcerptSide(t, "previous build ("+shortCommit(prevBuild.commit)+")",
-		"solo previous "+prevBuild.dir, prevBuild.path("envoy-dispatch"), prevBuild.path("web"))
+		"solo previous "+prevBuild.dir, prevBuild.executable(), prevBuild.path("web"))
 	curr := newExcerptSide(t, "current build", "solo current", currBinary, "")
 	prev.start(t)
 	curr.start(t)
@@ -1436,9 +1433,9 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	rewindBehind := func(side *excerptSide, docID string, v1Row storedExcerptRow) {
 		t.Helper()
 		// The owed queues this side's schema holds, in the order the rewind empties them. The
-		// delete from refs_forms_owed relays its row into the Decisions and store forms queues
-		// (migrations 20261126040100 and 20261206140100) at the end of its statement. Either
-		// queue's drain (docs.drainFormsDocument) re-indexes the document at its latest version,
+		// delete from refs_forms_owed relays its row into the Decisions, store and result forms
+		// queues at the end of its statement. Each queue's drain (docs.drainFormsDocument)
+		// re-indexes the document at its latest version,
 		// which writes back the block_refs this rewind deleted: the side whose drain ran first
 		// would answer the mention from its block. So the relayed rows go too, each in a
 		// statement of its own after the one that relayed them.
@@ -1449,6 +1446,8 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 			"refs_decisions_forms_owed",
 			// kept for one release: store-forms-ref-repair
 			"refs_store_forms_owed",
+			// kept for one release: result-forms-ref-repair
+			"refs_result_forms_owed",
 		} {
 			if hasTable(t, side.database, queue) {
 				owedQueues = append(owedQueues, queue)
@@ -1714,7 +1713,7 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	// reference_excerpt_freshness (distinguishing a previous release from the merge group's
 	// same-build pairing in any test order).
 	twin := newExcerptSide(t, "rollback twin ("+shortCommit(builds.build.commit)+")",
-		"solo previous "+builds.build.dir, builds.build.path("envoy-dispatch"), builds.build.path("web"))
+		"solo previous "+builds.build.dir, builds.build.executable(), builds.build.path("web"))
 	prevHasFreshness := hasTable(t, twin.database, "reference_excerpt_freshness")
 	t.Logf("previous build (%s) migrated reference_excerpt_freshness = %t", shortCommit(builds.build.commit), prevHasFreshness)
 
@@ -2006,7 +2005,7 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 		database:    builds.database,
 		databaseURL: builds.databaseURL(t),
 		nats:        builds.nats,
-		binary:      builds.build.path("envoy-dispatch"),
+		binary:      builds.build.executable(),
 		webDist:     builds.build.path("web"),
 		process:     prev,
 	}
@@ -2117,7 +2116,7 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 	// build reads the owed row: a release before migration 20261205112557 holds no
 	// reference_excerpt_owed, and the same-build pairing does.
 	twin := newExcerptSide(t, "rollback twin ("+shortCommit(builds.build.commit)+")",
-		"solo previous "+builds.build.dir, builds.build.path("envoy-dispatch"), builds.build.path("web"))
+		"solo previous "+builds.build.dir, builds.build.executable(), builds.build.path("web"))
 	prevReadsOwed := hasTable(t, twin.database, "reference_excerpt_owed")
 	t.Logf("previous build (%s) migrated reference_excerpt_owed = %t", shortCommit(builds.build.commit), prevReadsOwed)
 
@@ -2128,7 +2127,7 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 		database:    builds.database,
 		databaseURL: builds.databaseURL(t),
 		nats:        builds.nats,
-		binary:      builds.binary,
+		binary:      builds.executable,
 		process:     curr,
 	}
 
@@ -2306,7 +2305,7 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 		database:    builds.database,
 		databaseURL: builds.databaseURL(t),
 		nats:        builds.nats,
-		binary:      builds.build.path("envoy-dispatch"),
+		binary:      builds.build.executable(),
 		webDist:     builds.build.path("web"),
 		process:     prev,
 	}
