@@ -16,11 +16,19 @@ type WorkflowDeliveryNotice struct {
 	Ref    ID
 }
 
+// WorkflowDeliveryPublish retains the source of an in-flight publish even if its notice is
+// shown before its publish result returns.
+type WorkflowDeliveryPublish struct {
+	Effect core.EffectID
+	Notice string
+}
+
 // WorkflowDeliveryState is the project-scoped state of the workflow/table and delivery steps.
 type WorkflowDeliveryState struct {
-	Workflow WorkflowState
-	Delivery delivery.State
-	Notices  []WorkflowDeliveryNotice
+	Workflow  WorkflowState
+	Delivery  delivery.State
+	Notices   []WorkflowDeliveryNotice
+	Publishes []WorkflowDeliveryPublish
 }
 
 const (
@@ -28,11 +36,15 @@ const (
 	PartRoute    Part = "route"
 )
 
-const RefuseExternalNoticeCarried = "refuse_external_notice_carried"
+const (
+	RefuseExternalNoticeCarried = "refuse_external_notice_carried"
+	RefuseDeliveryEvent         = "refuse_delivery_event"
+)
 
 type WorkflowDeliveryRefusal struct {
-	Kind string
-	Ref  ID
+	Kind  string
+	Ref   ID
+	Event delivery.EventKind
 }
 
 type WorkflowDeliveryEvent struct {
@@ -71,6 +83,12 @@ func StepWorkflowDelivery(l Limits, dl delivery.Limits, s WorkflowDeliveryState,
 		}
 		r.workflow(e.Workflow)
 	case PartDelivery:
+		if !r.allowsDelivery(e.Delivery) {
+			r.effects = append(r.effects, WorkflowDeliveryEffect{Part: PartRoute, Route: WorkflowDeliveryRefusal{
+				Kind: RefuseDeliveryEvent, Event: e.Delivery.Kind,
+			}})
+			break
+		}
 		r.delivery(e.Delivery)
 	}
 	return r.state, r.effects
@@ -81,6 +99,24 @@ type workflowDeliveryRouting struct {
 	deliveryLimits delivery.Limits
 	state          WorkflowDeliveryState
 	effects        []WorkflowDeliveryEffect
+}
+
+// allowsDelivery admits lifecycle and retry facts, and results or receipts only for this route's
+// own notices and publishes. Task and general delivery inputs belong to the agents wiring.
+func (r *workflowDeliveryRouting) allowsDelivery(e delivery.Event) bool {
+	switch e.Kind {
+	case delivery.EventFacts, delivery.EventUp, delivery.EventDown, delivery.EventTick, delivery.EventRestart:
+		return true
+	case delivery.EventNoticeShown:
+		return slices.ContainsFunc(r.state.Notices, func(n WorkflowDeliveryNotice) bool { return n.Notice == e.NoticeShown.Notice })
+	case delivery.EventBegin:
+		return slices.ContainsFunc(r.state.Publishes, func(p WorkflowDeliveryPublish) bool { return p.Effect == e.Effect })
+	case delivery.EventPublished:
+		return slices.ContainsFunc(r.state.Publishes, func(p WorkflowDeliveryPublish) bool {
+			return p.Effect == e.Published.Effect
+		})
+	}
+	return false
 }
 
 func (r *workflowDeliveryRouting) workflow(e WorkflowEvent) {
@@ -117,6 +153,11 @@ func (r *workflowDeliveryRouting) delivery(e delivery.Event) {
 	r.state.Delivery = next
 	for _, f := range effects {
 		r.effects = append(r.effects, WorkflowDeliveryEffect{Part: PartDelivery, Delivery: f})
+		if f.Kind == delivery.EffectPublish && slices.ContainsFunc(r.state.Notices, func(n WorkflowDeliveryNotice) bool {
+			return n.Notice == f.Publish.Notice
+		}) {
+			r.state.Publishes = append(slices.Clone(r.state.Publishes), WorkflowDeliveryPublish{Effect: f.ID, Notice: f.Publish.Notice})
+		}
 		if f.Kind != delivery.EffectNoticeCarried {
 			continue
 		}
@@ -135,6 +176,16 @@ func (r *workflowDeliveryRouting) delivery(e delivery.Event) {
 		r.state.Notices = slices.Delete(slices.Clone(r.state.Notices), index, index+1)
 		if len(r.state.Notices) == 0 {
 			r.state.Notices = nil
+		}
+	}
+	if len(r.state.Publishes) != 0 {
+		r.state.Publishes = slices.DeleteFunc(slices.Clone(r.state.Publishes), func(p WorkflowDeliveryPublish) bool {
+			return !slices.ContainsFunc(r.state.Delivery.Pending, func(pending delivery.Pending) bool {
+				return pending.ID == p.Effect && pending.Kind == delivery.EffectPublish
+			})
+		})
+		if len(r.state.Publishes) == 0 {
+			r.state.Publishes = nil
 		}
 	}
 }
