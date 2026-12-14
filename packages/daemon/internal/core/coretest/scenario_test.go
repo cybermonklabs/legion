@@ -3,6 +3,8 @@ package coretest_test
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -314,6 +316,150 @@ func replacementEndsWorking(t *testing.T, plant func(delivery.Event) (delivery.E
 		if x.Agent == impl && x.Activity != delivery.ActivityTurn {
 			return fmt.Errorf("the worker's activity is %q, want %q", x.Activity, delivery.ActivityTurn)
 		}
+	}
+	return nil
+}
+
+// wakeTasks are the worker's delivery tasks that a wake named, in delivery's order, and for each
+// whether it carries an open deliver obligation of its own.
+func wakeTasks(p *pair) (ids []string, owed []bool) {
+	for _, u := range p.d.Tasks {
+		if u.Agent != impl || !strings.HasPrefix(u.ID, "wait:") {
+			continue
+		}
+		ids = append(ids, u.ID)
+		subject := impl + "/" + u.ID
+		owed = append(owed, slices.ContainsFunc(p.d.Owed, func(o delivery.Owed) bool {
+			return o.Kind == delivery.KindDeliver && o.Subject == subject && o.Carrier == subject
+		}))
+	}
+	return ids, owed
+}
+
+// catching makes the pair's failures errors that the case returns, so a control can see them.
+func catching(p *pair, err *error) func() {
+	p.failf = func(format string, args ...any) { panic(caught{fmt.Sprintf(format, args...)}) }
+	return func() {
+		if r := recover(); r != nil {
+			c, ok := r.(caught)
+			if !ok {
+				panic(r)
+			}
+			*err = errors.New(c.msg)
+		}
+	}
+}
+
+// TestTwoWakesOfOneWaitAreTwoOwedTasks: the running worker declares wait w1 and is woken at its work
+// point, and does so again a cycle later, while the first wake's task still waits behind the running
+// task. Each wake stays in delivery as its own task with its own open deliver obligation.
+func TestTwoWakesOfOneWaitAreTwoOwedTasks(t *testing.T) {
+	t.Parallel()
+	if err := wokenTwice(t, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestTheTwoWakesCaseCatchesAWakeTakenAsARepeat is its control: a router that gives the second wake
+// the first wake's task leaves delivery one task and one obligation, and must fail the case.
+func TestTheTwoWakesCaseCatchesAWakeTakenAsARepeat(t *testing.T) {
+	t.Parallel()
+	first := ""
+	plant := func(e delivery.Event) (delivery.Event, bool) {
+		if e.Kind == delivery.EventTaskReady && strings.HasPrefix(e.TaskReady.Task, "wait:") {
+			if first == "" {
+				first = e.TaskReady.Task
+			}
+			e.TaskReady.Task = first
+		}
+		return e, true
+	}
+	err := wokenTwice(t, plant)
+	if err == nil {
+		t.Fatal("the case passed with both wakes routed as one task; it cannot see a wake delivery takes as a repeat")
+	}
+	t.Logf("caught: %v", err)
+}
+
+func wokenTwice(t *testing.T, plant func(delivery.Event) (delivery.Event, bool)) (err error) {
+	p := startedWorker(t)
+	p.plant = plant
+	defer catching(p, &err)()
+	p.ext = nil
+	for n := range 2 {
+		at := core.Time(10_000 + n*120_000)
+		p.sessions(sessions.NewWaitDeclared(at, sessions.WaitDeclared{Agent: impl, Wait: "w1", Run: "run-1", For: 60_000}))
+		open := p.sessionsEffect(sessions.EffectOpen).Open
+		p.sessions(sessions.NewWorkPoint(at+60_000, open.Kind, open.Subject, open.Episode))
+	}
+	ids, owed := wakeTasks(p)
+	if want := []string{"wait:" + impl + "/w1:1", "wait:" + impl + "/w1:2"}; !slices.Equal(ids, want) {
+		return fmt.Errorf("the worker's wake tasks are %q, want %q", ids, want)
+	}
+	for i, ok := range owed {
+		if !ok {
+			return fmt.Errorf("wake task %q carries no open deliver obligation of its own", ids[i])
+		}
+	}
+	for _, u := range p.d.Tasks {
+		if u.Agent == impl && u.ID == task && u.Phase != delivery.TaskRunning {
+			return fmt.Errorf("the task %q is %s, want %s: the wakes must wait behind it", task, u.Phase, delivery.TaskRunning)
+		}
+		if u.Agent == impl && strings.HasPrefix(u.ID, "wait:") && u.Phase != delivery.TaskQueued {
+			return fmt.Errorf("wake task %q is %s, want %s behind the running task", u.ID, u.Phase, delivery.TaskQueued)
+		}
+	}
+	return nil
+}
+
+// TestAStoppedWaitIsWokenOnceItsStopEnds: the worker declares w1, its task is stopped, and its fresh
+// session ends the wait at its Until. The wait stays owed and due, and no wake task comes while the
+// task is stopped; clearing the stop wakes it once, as one task with one deliver obligation.
+func TestAStoppedWaitIsWokenOnceItsStopEnds(t *testing.T) {
+	t.Parallel()
+	if err := stoppedWaitWakesOnce(t, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestTheStoppedWaitCaseCatchesAWakeLeftUnowed is its control: a router that drops the unblocking
+// facts leaves the wake task with no deliver obligation, and must fail the case.
+func TestTheStoppedWaitCaseCatchesAWakeLeftUnowed(t *testing.T) {
+	t.Parallel()
+	plant := func(e delivery.Event) (delivery.Event, bool) {
+		return e, !(e.Kind == delivery.EventFacts && e.At == 71_000)
+	}
+	err := stoppedWaitWakesOnce(t, plant)
+	if err == nil {
+		t.Fatal("the case passed with the unblocking facts dropped; it cannot see a wake task left with no obligation")
+	}
+	t.Logf("caught: %v", err)
+}
+
+func stoppedWaitWakesOnce(t *testing.T, plant func(delivery.Event) (delivery.Event, bool)) (err error) {
+	p := startedWorker(t)
+	p.plant = plant
+	defer catching(p, &err)()
+	p.ext = nil
+	desired := func(at core.Time, stopped bool) sessions.Event {
+		return sessions.NewDesired(at, sessions.Desired{Agent: impl, Issue: issue, Role: "implementer", Backend: "omp",
+			Profile: "implementer", Wants: []sessions.Want{{Reason: sessions.ReasonStep, Ref: "a/2"}}, TaskStopped: stopped})
+	}
+	p.sessions(sessions.NewWaitDeclared(10_000, sessions.WaitDeclared{Agent: impl, Wait: "w1", Run: "run-1", For: 60_000}))
+	p.sessionsEffect(sessions.EffectOpen)
+	p.sessions(desired(20_000, true))
+	p.sessions(sessions.NewWaitEnded(70_000, sessions.WaitEnded{Agent: impl, Cause: sessions.WaitEndedFresh}))
+	if len(p.s.Waits) != 1 || !p.s.Waits[0].Due || p.s.Waits[0].Episode == 0 {
+		return fmt.Errorf("after the fresh session at the wait's Until, the waits are %+v, want w1 due and owed", p.s.Waits)
+	}
+	if ids, _ := wakeTasks(p); len(ids) != 0 {
+		return fmt.Errorf("the stopped worker got wake tasks %q", ids)
+	}
+	p.sessions(desired(71_000, false))
+	ids, owed := wakeTasks(p)
+	if len(p.s.Waits) != 0 || len(ids) != 1 || !owed[0] {
+		return fmt.Errorf("after the stop ended: waits %+v, wake tasks %q, each owed %v; want no wait and one owed wake task",
+			p.s.Waits, ids, owed)
 	}
 	return nil
 }
