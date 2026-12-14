@@ -677,6 +677,79 @@ export async function writeParity(
   await info.attach("Inbox thread parity", { path, contentType: "application/json" });
 }
 
+/** Writes `value` under the test's output directory and attaches that file: the run's artifacts
+ *  keep a file attachment, and the run's reporter writes no JSON body attachment anywhere. */
+export async function attachJson(info: TestInfo, name: string, value: unknown): Promise<void> {
+  const path = info.outputPath(`${name}.json`);
+  await writeFile(path, `${JSON.stringify(value, null, 2)}\n`);
+  await info.attach(name, { path, contentType: "application/json" });
+}
+
+/** Records on `page`, until the returned read, each pane mutation that adds, removes or sets an
+ *  element carrying `elementtiming`, and the `elementtiming` elements inside `scope` (the changed
+ *  turn or thread) at the read: whether the Inbox-open paint renewal ran on an update long after
+ *  the open completed. Neither build's verdict reads it. */
+export async function installElementTimingCensus(
+  page: Page,
+  scope: string
+): Promise<() => Promise<Json>> {
+  await page.evaluate((scope) => {
+    const pane = document.querySelector('[data-testid="inbox-pane"]');
+    if (pane === null) throw new Error("the element-timing census found no Inbox pane");
+    const timed = (node: Node) =>
+      node instanceof Element
+        ? Number(node.hasAttribute("elementtiming")) +
+          node.querySelectorAll("[elementtiming]").length
+        : 0;
+    const records: Json[] = [];
+    const observer = new MutationObserver((mutations) => {
+      const at = performance.timeOrigin + performance.now();
+      for (const mutation of mutations) {
+        const added = [...mutation.addedNodes].reduce((sum, node) => sum + timed(node), 0);
+        const removed = [...mutation.removedNodes].reduce((sum, node) => sum + timed(node), 0);
+        if (mutation.type === "childList" && added === 0 && removed === 0) continue;
+        const target =
+          mutation.target instanceof Element ? mutation.target : mutation.target.parentElement;
+        records.push({
+          at,
+          type: mutation.type,
+          added,
+          removed,
+          value:
+            mutation.type === "attributes" && mutation.target instanceof Element
+              ? mutation.target.getAttribute("elementtiming")
+              : null,
+          inScope: target?.closest(scope) != null,
+        });
+      }
+    });
+    observer.observe(pane, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ["elementtiming"],
+    });
+    Reflect.set(window, "__elementTimingCensus", () => {
+      observer.disconnect();
+      const drawn = [...pane.querySelectorAll(scope)];
+      return {
+        records,
+        scope: {
+          drawn: drawn.length,
+          timed: drawn
+            .flatMap((element) => [element, ...element.querySelectorAll("[elementtiming]")])
+            .filter((element) => element.hasAttribute("elementtiming"))
+            .map((element) => ({
+              tag: element.tagName.toLowerCase(),
+              value: element.getAttribute("elementtiming"),
+            })),
+        },
+      };
+    });
+  }, scope);
+  return () => page.evaluate(() => (Reflect.get(window, "__elementTimingCensus") as () => Json)());
+}
+
 export async function showReplyBox(page: Page): Promise<Locator> {
   const pane = inboxPane(page);
   const box = pane.getByRole("textbox", { name: /^(Reply|Comment)$/ }).first();
@@ -1664,7 +1737,61 @@ export interface ControlledPaintPair {
   frame: () => Promise<[NativePaintResult, NativePaintResult]>;
   index: () => number;
   readActivity: () => readonly [ConversationReadActivity, ConversationReadActivity];
+  /** Runs a setup step that needs the setup frame pump, and fails it as soon as the pump fails:
+   *  a page waits for animation frames that no stalled pump commands. */
+  whilePumping: <T>(operation: () => Promise<T>) => Promise<T>;
+  /** Traces each side's browser until `stopTrace` or `stop`, into `<name>-<side>.json.gz`. */
+  startTrace: (info: TestInfo, name: string) => Promise<void>;
+  stopTrace: () => Promise<void>;
   stop: () => Promise<void>;
+}
+
+const TRACE_CATEGORIES = [
+  "toplevel",
+  "benchmark",
+  "devtools.timeline",
+  "disabled-by-default-devtools.timeline",
+  "disabled-by-default-devtools.timeline.frame",
+  "viz",
+  "cc",
+  "gpu",
+  "input",
+  "blink.user_timing",
+  "renderer.scheduler",
+];
+// Chromium stops recording when its buffer fills, so a stalled renderer cannot grow a trace past
+// what an artifact set and the Job reading it hold; the read limit only guards a larger stream.
+const TRACE_BUFFER_KB = 65_536;
+const TRACE_LIMIT_BYTES = 128 * 1024 * 1024;
+
+/** Ends `root`'s trace and writes its gzip stream to `path`. */
+async function endTrace(
+  root: CDPSession,
+  path: string
+): Promise<{ path: string; bytes: number; truncated: boolean }> {
+  const complete = new Promise<string | undefined>((resolve) =>
+    root.once("Tracing.tracingComplete", (event) => resolve(event.stream))
+  );
+  await root.send("Tracing.end");
+  const handle = await complete;
+  if (handle === undefined) throw new Error("the trace ended with no stream");
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  let truncated = false;
+  for (;;) {
+    const chunk = await root.send("IO.read", { handle, size: 1 << 20 });
+    const data = Buffer.from(chunk.data, chunk.base64Encoded ? "base64" : "utf8");
+    if (bytes + data.length > TRACE_LIMIT_BYTES) {
+      truncated = true;
+      break;
+    }
+    chunks.push(data);
+    bytes += data.length;
+    if (chunk.eof) break;
+  }
+  await root.send("IO.close", { handle });
+  await writeFile(path, Buffer.concat(chunks));
+  return { path, bytes, truncated };
 }
 
 function isSelectedConversationRead(url: URL): boolean {
@@ -1819,6 +1946,34 @@ export async function controlledPaintPair(
   let failure: unknown;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let pending: Promise<void> = Promise.resolve();
+  const pumpFailed = Promise.withResolvers<never>();
+  pumpFailed.promise.catch(() => undefined);
+  let tracing: { info: TestInfo; name: string } | undefined;
+  const stopTrace = async () => {
+    const trace = tracing;
+    if (trace === undefined) return;
+    tracing = undefined;
+    await Promise.all(
+      roots.map(async (root, index) => {
+        const side = index === 0 ? "selected" : "control";
+        try {
+          const written = await stages.run(
+            `trace/${side}/stop`,
+            () => endTrace(root, trace.info.outputPath(`${trace.name}-${side}.json.gz`)),
+            20_000,
+            true
+          );
+          stages.observe(`trace/${side}`, written);
+          await trace.info.attach(`${trace.name}-${side}`, {
+            path: written.path,
+            contentType: "application/gzip",
+          });
+        } catch (error) {
+          stages.observe(`trace/${side}`, { error: String(error) });
+        }
+      })
+    );
+  };
   const command = async (capture: boolean): Promise<NativePaintResult[] | undefined> => {
     if (failure !== undefined) throw failure;
     frameIndex += 1;
@@ -1838,7 +1993,12 @@ export async function controlledPaintPair(
               ...(capture ? { screenshot: { format: "png", optimizeForSpeed: true } } : {}),
             }),
           index === 1
-        );
+        ).catch((error: unknown) => {
+          if (capture) throw error;
+          throw new Error(`comparative proof unavailable: ${side} beginFrame-${index} no answer`, {
+            cause: error,
+          });
+        });
         const completedAt = Date.now();
         if (!capture) return undefined;
         const encoded = text(field(answer, "screenshotData"));
@@ -1883,6 +2043,7 @@ export async function controlledPaintPair(
       .then(() => undefined)
       .catch((error: unknown) => {
         failure = error;
+        pumpFailed.reject(error);
       })
       .finally(() => {
         if (!paused && !stopped && failure === undefined)
@@ -1912,12 +2073,35 @@ export async function controlledPaintPair(
     },
     index: () => frameIndex,
     readActivity: () => [activity[0].read(), activity[1].read()],
+    whilePumping: (operation) => Promise.race([operation(), pumpFailed.promise]),
+    startTrace: async (info, name) => {
+      if (tracing !== undefined) throw new Error("a trace of this pair is already running");
+      await Promise.all(
+        roots.map((root, index) =>
+          stages.run(`trace/${index === 0 ? "selected" : "control"}/start`, () =>
+            root.send("Tracing.start", {
+              transferMode: "ReturnAsStream",
+              streamFormat: "json",
+              streamCompression: "gzip",
+              traceConfig: {
+                recordMode: "recordUntilFull",
+                traceBufferSizeInKb: TRACE_BUFFER_KB,
+                includedCategories: TRACE_CATEGORIES,
+              },
+            })
+          )
+        )
+      );
+      tracing = { info, name };
+    },
+    stopTrace,
     stop: async () => {
       stopped = true;
       paused = true;
       clearTimeout(timer);
       for (const tracker of activity) tracker.stop();
       await stages.run("frames/stop-pending", () => pending, 6_000, true);
+      await stopTrace();
       await Promise.all(
         roots.map((root, side) =>
           stages.run(`browser-${side}/detach`, () => root.detach(), 5_000, true)

@@ -52,6 +52,7 @@ import {
   seedThreadParity,
 } from "./inbox-thread-parity-seed";
 import {
+  attachJson,
   type ComputedConversationRead,
   type ControlledPaintPair,
   controlledPaintPair,
@@ -65,6 +66,7 @@ import {
   holdAgentReadMark,
   holdComputedConversationRead,
   holdConversationEvents,
+  installElementTimingCensus,
   launchPaintBrowsers,
   measureNativePaint,
   normalizedJson,
@@ -716,7 +718,7 @@ async function withSelectedFixture(
     if (paint !== null) {
       const stopping = paint;
       try {
-        await step("cleanup/paint-stop", () => stopping.stop(), 12_000, true);
+        await step("cleanup/paint-stop", () => stopping.stop(), 45_000, true);
       } catch (error) {
         cleanupErrors.push(String(error));
       }
@@ -964,22 +966,28 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
     );
     await Promise.all(
       [page, control.page].map((tab, side) =>
-        paint.stages.run(`retention/${side}/expand`, async () => {
-          const own = side === 0 ? thread : control.thread;
-          paint.stages.observe(`retention/${side}/fold`, await expandThread(tab, own));
-          paint.stages.observe(`retention/${side}/drawn`, await drawnThreadIds(tab, seed.aliases));
-          await inboxPane(tab).locator("[data-inbox-thread-turn]").last().scrollIntoViewIfNeeded();
-        })
+        paint.stages.run(`retention/${side}/expand`, () =>
+          paint.whilePumping(async () => {
+            const own = side === 0 ? thread : control.thread;
+            paint.stages.observe(`retention/${side}/fold`, await expandThread(tab, own));
+            paint.stages.observe(
+              `retention/${side}/drawn`,
+              await drawnThreadIds(tab, seed.aliases)
+            );
+            await inboxPane(tab)
+              .locator("[data-inbox-thread-turn]")
+              .last()
+              .scrollIntoViewIfNeeded();
+          })
+        )
       )
     );
     const stages: ConversationStage[] = [await currentStage("selected", fixture)];
-    const selectedPayload = (await paint.stages.run(
-      "retention/selected-read-mark-arrival",
-      () => selectedMark.arrived
+    const selectedPayload = (await paint.stages.run("retention/selected-read-mark-arrival", () =>
+      paint.whilePumping(() => selectedMark.arrived)
     )) as { read_replies: string[] };
-    const controlPayload = (await paint.stages.run(
-      "retention/control-read-mark-arrival",
-      () => controlMark.arrived
+    const controlPayload = (await paint.stages.run("retention/control-read-mark-arrival", () =>
+      paint.whilePumping(() => controlMark.arrived)
     )) as { read_replies: string[] };
     expect(selectedPayload.read_replies.map((id) => seed.aliases[id] ?? id).sort()).toEqual(
       stages[0].authoritative.turns
@@ -1016,10 +1024,18 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
     expect(await refused.json()).toMatchObject({ code: "NOT_AN_ISSUE_MESSAGE" });
     stages.push(await currentStage("edit-refused", fixture));
     const draft = "Draft kept through selected conversation updates.";
-    await paint.stages.run("retention/selected-draft", () => keepDraft(page, draft));
-    await paint.stages.run("retention/control-draft", () => keepDraft(control.page, draft));
+    if (process.env.DISPATCH_E2E_THREAD_PAINT_TRACE === "1")
+      await paint.stages.run("retention/trace-start", () =>
+        paint.startTrace(info, "retention-trace")
+      );
+    await paint.stages.run("retention/selected-draft", () =>
+      paint.whilePumping(() => keepDraft(page, draft))
+    );
+    await paint.stages.run("retention/control-draft", () =>
+      paint.whilePumping(() => keepDraft(control.page, draft))
+    );
     const before = await paint.stages.run("retention/initial-interaction", () =>
-      conversationInteraction(page)
+      paint.whilePumping(() => conversationInteraction(page))
     );
     let reloads = 0;
     for (const tab of [page, control.page])
@@ -1158,6 +1174,8 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
         update.registryDelivery = rename.sides();
       }
       updates.push(update);
+      if (kind === "refresh")
+        await paint.stages.run("retention/trace-stop", () => paint.stopTrace(), 45_000, true);
       stages.push(
         await currentStage(
           kind === "withdrawal"
@@ -1443,14 +1461,6 @@ for (const kind of ["stale-selected", "stale-list"] as const) {
   });
 }
 
-/** Writes `value` under the test's output directory and attaches that file: the run's artifacts
- *  keep a file attachment, and the run's reporter writes no JSON body attachment anywhere. */
-async function attachJson(info: TestInfo, name: string, value: unknown): Promise<void> {
-  const path = info.outputPath(`${name}.json`);
-  await writeFile(path, `${JSON.stringify(value, null, 2)}\n`);
-  await info.attach(name, { path, contentType: "application/json" });
-}
-
 /** The thread containers and turns `page`'s pane draws, by alias, in document order. */
 function drawnThreadIds(
   page: Page,
@@ -1464,71 +1474,6 @@ function drawnThreadIds(
       });
     return { threads: ids("data-inbox-thread"), turns: ids("data-inbox-thread-turn") };
   }, aliases);
-}
-
-/** Records on `page`, until the returned read, each pane mutation that adds, removes or sets an
- *  element carrying `elementtiming`, and the `elementtiming` elements the changed turn holds at
- *  the read: whether the Inbox-open paint renewal ran on an update long after the open
- *  completed. Neither build's verdict reads it. */
-async function installElementTimingCensus(page: Page, turn: string): Promise<() => Promise<Json>> {
-  await page.evaluate((turn) => {
-    const pane = document.querySelector('[data-testid="inbox-pane"]');
-    if (pane === null) throw new Error("the element-timing census found no Inbox pane");
-    const turnSelector = `[data-inbox-thread-turn="${CSS.escape(turn)}"]`;
-    const timed = (node: Node) =>
-      node instanceof Element
-        ? Number(node.hasAttribute("elementtiming")) +
-          node.querySelectorAll("[elementtiming]").length
-        : 0;
-    const records: Json[] = [];
-    const observer = new MutationObserver((mutations) => {
-      const at = performance.timeOrigin + performance.now();
-      for (const mutation of mutations) {
-        const added = [...mutation.addedNodes].reduce((sum, node) => sum + timed(node), 0);
-        const removed = [...mutation.removedNodes].reduce((sum, node) => sum + timed(node), 0);
-        if (mutation.type === "childList" && added === 0 && removed === 0) continue;
-        const target =
-          mutation.target instanceof Element ? mutation.target : mutation.target.parentElement;
-        records.push({
-          at,
-          type: mutation.type,
-          added,
-          removed,
-          value:
-            mutation.type === "attributes" && mutation.target instanceof Element
-              ? mutation.target.getAttribute("elementtiming")
-              : null,
-          inTurn: target?.closest(turnSelector) != null,
-        });
-      }
-    });
-    observer.observe(pane, {
-      subtree: true,
-      childList: true,
-      attributes: true,
-      attributeFilter: ["elementtiming"],
-    });
-    Reflect.set(window, "__elementTimingCensus", () => {
-      observer.disconnect();
-      const drawn = pane.querySelector(turnSelector);
-      return {
-        records,
-        turn: {
-          drawn: drawn !== null,
-          timed:
-            drawn === null
-              ? []
-              : [drawn, ...drawn.querySelectorAll("[elementtiming]")]
-                  .filter((element) => element.hasAttribute("elementtiming"))
-                  .map((element) => ({
-                    tag: element.tagName.toLowerCase(),
-                    value: element.getAttribute("elementtiming"),
-                  })),
-        },
-      };
-    });
-  }, turn);
-  return () => page.evaluate(() => (Reflect.get(window, "__elementTimingCensus") as () => Json)());
 }
 
 async function measureConversationUpdate(
@@ -1560,20 +1505,26 @@ async function measureConversationUpdate(
       turn: aliases[turn] ?? turn,
       ...(await drawnThreadIds(paint.pages[side], aliases)),
     });
-    await paint.stages.run(`${key}/${side}/focus-scroll`, () => target.scrollIntoViewIfNeeded());
+    await paint.stages.run(`${key}/${side}/focus-scroll`, () =>
+      paint.whilePumping(() => target.scrollIntoViewIfNeeded())
+    );
     await paint.stages.run(`${key}/${side}/witness-install`, () =>
-      preparePaintWitness(
-        paint.pages[side],
-        expected[side],
-        aliases,
-        { turn, title: title !== undefined },
-        title
+      paint.whilePumping(() =>
+        preparePaintWitness(
+          paint.pages[side],
+          expected[side],
+          aliases,
+          { turn, title: title !== undefined },
+          title
+        )
       )
     );
     if (process.env.DISPATCH_E2E_THREAD_PAINT_CENSUS === "1")
       censuses.push(
         await paint.stages.run(`${key}/${side}/census-install`, () =>
-          installElementTimingCensus(paint.pages[side], turn)
+          paint.whilePumping(() =>
+            installElementTimingCensus(paint.pages[side], `[data-inbox-thread-turn="${turn}"]`)
+          )
         )
       );
   }

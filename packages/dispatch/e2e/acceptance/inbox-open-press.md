@@ -203,6 +203,7 @@ bun e2e/acceptance/inbox-thread-native-paint-check.ts \
 The report records every input path, SHA-256, dimensions, witness result and error, including non-green and unsupported inputs.
 `native-paint-stages.json` records each setup stage, the first frame, any failed frame and cleanup.
 A failure names the stages still waiting and the last protocol answer.
+A setup frame that gets no answer within its bound ends the setup frame pump, and every later setup step of that row fails at once with `comparative proof unavailable: <side> beginFrame-<N> no answer`: a page waiting for animation frames cannot pass while no frame is commanded, and the row is a failure, never a pass.
 CDP calls have a 5-second diagnostic bound; page setup, witness reads, event delivery and cleanup also have named bounds.
 These limits stop an unavailable instrument; they are not product update deadlines.
 A crashed comparison is unavailable evidence, not a product latency result.
@@ -383,9 +384,13 @@ DISPATCH_E2E_THREAD_PAINT_CALIBRATION=1 \
     --grep 'identical-build native-paint calibration' --output /work/out/calibration
 ```
 
-With `DISPATCH_E2E_THREAD_PAINT_CENSUS=1`, each selected-conversation update also attaches `<update>-element-timing-census.json`.
-For each page, from witness installation to the measured paint, it lists every pane mutation that adds, removes or sets an `elementtiming` element, and the `elementtiming` elements of the changed turn at the end.
+With `DISPATCH_E2E_THREAD_PAINT_CENSUS=1`, each selected-conversation update and each reply-pair update also attaches `<update>-element-timing-census.json`.
+For each page, from witness installation to the measured paint, it lists every pane mutation that adds, removes or sets an `elementtiming` element, and the `elementtiming` elements of the changed turn (a selected-conversation update) or of the changed thread (a reply pair) at the end.
 No verdict reads it: it shows whether the Inbox-open paint renewal ran on an update long after the open completed.
+
+With `DISPATCH_E2E_THREAD_PAINT_TRACE=1`, the selected-conversation retention row traces each side's browser from its draft step until its first measured update completes, or until the row fails, and attaches `retention-trace-selected.json.gz` and `retention-trace-control.json.gz`.
+Chromium stops recording when its 64 MiB trace buffer fills.
+No verdict reads the traces: they show why a native frame command got no answer.
 
 For the old-client rows, `dispatch-e2e-page=b` takes each page and asset from the frozen base, and `dispatch-e2e-api=a` takes its API, sockets and `/auth` from the candidate.
 The spec checks those assignments in the proxy's request and socket records.

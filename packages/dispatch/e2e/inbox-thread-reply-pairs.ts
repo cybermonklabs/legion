@@ -37,10 +37,12 @@ import {
   seedThreadParity,
 } from "./inbox-thread-parity-seed";
 import {
+  attachJson,
   type ControlledPaintPair,
   controlledPaintPair,
   expandThread,
   holdConversationEvents,
+  installElementTimingCensus,
   launchPaintBrowsers,
   measureNativePaint,
   normalizedJson,
@@ -468,7 +470,17 @@ async function measureReplyUpdate(
         )
       )
     );
-    const measured = await pair.stages.run(
+    const censuses =
+      process.env.DISPATCH_E2E_THREAD_PAINT_CENSUS === "1"
+        ? await Promise.all(
+            pair.pages.map((page, side) =>
+              pair.stages.run(`${stage}/${side}/census-install`, () =>
+                installElementTimingCensus(page, selectors[side])
+              )
+            )
+          )
+        : [];
+    const measuring = pair.stages.run(
       `${stage}/measure`,
       () =>
         measureNativePaint(
@@ -489,6 +501,17 @@ async function measureReplyUpdate(
         ),
       30_000
     );
+    if (censuses.length > 0)
+      await attachJson(info, `${key}-element-timing-census`, {
+        releasedAt: await measuring.then(
+          (result) => result.releasedAt,
+          () => null
+        ),
+        sides: await Promise.all(
+          censuses.map((read) => read().catch((error: unknown) => ({ error: String(error) })))
+        ),
+      });
+    const measured = await measuring;
     await writeFile(
       info.outputPath(`${key}-native.json`),
       JSON.stringify(normalizedJson(measured, aliases), null, 2)
