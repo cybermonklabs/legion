@@ -15,7 +15,7 @@ func (b *Bot) personOrderAdmission(ctx context.Context, repo string, seen evalua
 		return admission, err
 	}
 	lifted := false
-	if placement, ok := placements[admission.Number]; ok && admission.Kind == mergewindow.Held && placement.Head == admission.Head {
+	if placement, ok := placements[admission.Number]; ok && liftsHold(seen.evaluation, admission, placement) {
 		admission.Kind = mergewindow.Free
 		lifted = true
 	}

@@ -43,11 +43,10 @@ func (b *Bot) stagingReadyAtConclusion(ctx context.Context, s Staging) (ready, j
 		if b.Modes.Of(s.Repo) == ModeStage && pr.Queued && pr.QueueHead == member.Head {
 			continue
 		}
-		index = slices.IndexFunc(seen.evaluation.Admissions, func(a mergewindow.Admission) bool { return a.Number == member.Number && a.Head == member.Head })
-		if index < 0 {
+		admission, found := memberAdmission(seen.evaluation, member.Number, member.Head)
+		if !found {
 			return false, true
 		}
-		admission := seen.evaluation.Admissions[index]
 		admission, err = b.personOrderAdmission(ctx, s.Repo, seen, admission)
 		if err != nil {
 			return false, true

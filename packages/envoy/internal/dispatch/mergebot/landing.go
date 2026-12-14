@@ -236,11 +236,10 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 	if pr.Head != member.Head || pr.ChecksHead != member.Head {
 		return fmt.Errorf("member #%d head or checks changed", member.Number)
 	}
-	idx = slices.IndexFunc(seen.evaluation.Admissions, func(a mergewindow.Admission) bool { return a.Number == member.Number && a.Head == member.Head })
-	if idx < 0 {
+	admission, found := memberAdmission(seen.evaluation, member.Number, member.Head)
+	if !found {
 		return fmt.Errorf("member #%d has no current window admission", member.Number)
 	}
-	admission := seen.evaluation.Admissions[idx]
 	if alreadyQueued && admission.Kind == mergewindow.Queued {
 		// Queue membership was read and matched above; still recheck every other fact.
 		admission.Kind = mergewindow.Free

@@ -162,7 +162,8 @@ func TestMergeBotPersonOrderRuntime(t *testing.T) {
 						passed = s
 					}
 				}
-				return readWith(fmt.Sprintf("stagings=%+v", rows), h.process.Output), !conflict.EndedAt.IsZero() && !passed.EndedAt.IsZero()
+				// A passed land staging stays in flight until its members land, so it has no end here.
+				return readWith(fmt.Sprintf("stagings=%+v", rows), h.process.Output), !conflict.EndedAt.IsZero() && passed.Verdict == mergebot.StagingPassed
 			})
 			h.checkStaging(passed)
 			var leftCount int

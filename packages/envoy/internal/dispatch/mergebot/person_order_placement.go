@@ -1,17 +1,66 @@
 package mergebot
 
 import (
+	"maps"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
+
+// windowHold is the admission of pull request number held at head as the window holds it: the
+// window records a hold as the pull request's verdict at its head (Held, in Evaluation.Heads)
+// and lists no admission for it. A person's order lifts only such a hold.
+func windowHold(e mergewindow.Evaluation, number int, head string) (mergewindow.Admission, bool) {
+	for _, h := range e.Heads {
+		if h.Head != head {
+			continue
+		}
+		for _, v := range h.PullRequests {
+			if v.Number == number && v.Kind == mergewindow.Held {
+				return mergewindow.Admission{Number: number, Head: head, Kind: mergewindow.Held, Reason: v.Line}, true
+			}
+		}
+	}
+	return mergewindow.Admission{}, false
+}
+
+// liftsHold is whether order lifts admission's hold: the window holds the pull request at the
+// head the order covers.
+func liftsHold(e mergewindow.Evaluation, admission mergewindow.Admission, order PersonOrderPlacement) bool {
+	_, held := windowHold(e, admission.Number, admission.Head)
+	return admission.Kind == mergewindow.Held && order.Head == admission.Head && held
+}
+
+// heldAdmissions is e's admissions with the window's hold of each pull request an order covers
+// that the list leaves out, so the order can lift it.
+func heldAdmissions(e mergewindow.Evaluation, orders map[int]PersonOrderPlacement) []mergewindow.Admission {
+	admissions := e.Admissions
+	for _, number := range slices.Sorted(maps.Keys(orders)) {
+		if slices.ContainsFunc(admissions, func(a mergewindow.Admission) bool { return a.Number == number }) {
+			continue
+		}
+		if hold, held := windowHold(e, number, orders[number].Head); held {
+			admissions = append(slices.Clip(admissions), hold)
+		}
+	}
+	return admissions
+}
+
+// memberAdmission is the window's admission of pull request number at head, or the window's hold
+// of it there, which a person's order may lift (personOrderAdmission).
+func memberAdmission(e mergewindow.Evaluation, number int, head string) (mergewindow.Admission, bool) {
+	if i := slices.IndexFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == number && a.Head == head }); i >= 0 {
+		return e.Admissions[i], true
+	}
+	return windowHold(e, number, head)
+}
 
 func placePersonOrders(in Input, ordered []mergewindow.Admission, prs map[int]mergewindow.PullRequest) []mergewindow.Admission {
 	eligible := make(map[int]PersonOrderPlacement, len(in.PersonOrders))
 	for _, a := range ordered {
 		order, ok := in.PersonOrders[a.Number]
 		pr, found := prs[a.Number]
-		if !ok || !found || order.Head != pr.Head || a.Head != pr.Head || (a.Kind != mergewindow.Held && a.Kind != mergewindow.Free) || slices.Contains(in.Excluded[pr.Number], pr.Head) {
+		if !ok || !found || order.Head != pr.Head || a.Head != pr.Head || (a.Kind != mergewindow.Free && !liftsHold(in.Evaluation, a, order)) || slices.Contains(in.Excluded[pr.Number], pr.Head) {
 			continue
 		}
 		a.Kind = mergewindow.Free

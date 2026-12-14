@@ -71,7 +71,11 @@ func Build(in Input) Group {
 		prs[p.Number] = p
 	}
 	byHeadRef := headRefs(in.Snapshot.PullRequests)
-	ordered := Order(in.Evaluation.Admissions, in.Snapshot.PullRequests)
+	admissions := in.Evaluation.Admissions
+	if in.Mode == ModeLand {
+		admissions = heldAdmissions(in.Evaluation, in.PersonOrders)
+	}
+	ordered := Order(admissions, in.Snapshot.PullRequests)
 	if in.Mode == ModeLand {
 		ordered = placePersonOrders(in, ordered, prs)
 	}
@@ -101,8 +105,8 @@ func Build(in Input) Group {
 			left(LeftOut{Reason: LeftOutStackedWaitsForRetarget})
 			return
 		}
-		if in.Mode == ModeLand && admission.Kind == mergewindow.Held {
-			if order, ok := in.PersonOrders[admission.Number]; ok && order.Head == pr.Head {
+		if in.Mode == ModeLand {
+			if order, ok := in.PersonOrders[admission.Number]; ok && order.Head == pr.Head && liftsHold(in.Evaluation, admission, order) {
 				admission.Kind = mergewindow.Free
 			}
 		}

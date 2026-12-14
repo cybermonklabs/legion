@@ -490,9 +490,9 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 	}
 	results := map[int]IssueResults{}
 	bases := mergewindow.BaseHeads(seen.snapshot)
-	for _, admission := range seen.evaluation.Admissions {
+	for _, admission := range heldAdmissions(seen.evaluation, orders) {
 		pr, held := prs[admission.Number]
-		if order, ok := orders[admission.Number]; ok && admission.Kind == mergewindow.Held && order.Head == admission.Head {
+		if order, ok := orders[admission.Number]; ok && liftsHold(seen.evaluation, admission, order) {
 			admission.Kind = mergewindow.Free
 		}
 		if !held || !Ready(repo, pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
