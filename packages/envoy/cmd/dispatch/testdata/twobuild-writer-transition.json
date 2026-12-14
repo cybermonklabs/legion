@@ -1,8 +1,8 @@
 {
   "change_marker": "task-words-then-a-paragraph.md",
-  "p_marker": "",
-  "fallback_marker": "",
-  "own_copy_marker": "",
+  "p_marker": "version-equality-v1.json",
+  "fallback_marker": "version-equality-v1.json",
+  "own_copy_marker": "version-own-copy-v1.json",
   "admitted": [],
   "inputs": [
     {
@@ -310,7 +310,6 @@
       "deleted": {"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"a"}]}]},
       "deletion_version": {"carrying":"none","b5d250267c3126086841c5cf2901874bfeb7a212":"none","6cece6d2631cdcae657df24b08c873a9acc6e08d":"deleted","497e31d84cba23496552152d7d30d45b53b01400":"deleted","8d26bf9c73068d797d594ec9899c0e6901d83fb9/genuine-deletion-by-room-update":"none"},
       "fallback_earlier": {"carrying":"keeps","b5d250267c3126086841c5cf2901874bfeb7a212":"keeps","6cece6d2631cdcae657df24b08c873a9acc6e08d":"takes"},
-      "p_open": "whether P drops final hard breaks after text",
       "previous_writings": {"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"a\n","headless":"a\n"},"6cece6d2631cdcae657df24b08c873a9acc6e08d":{"live":"a\n","headless":"a\n"}},
       "own_copy_line_feed": "keeps",
       "own_loss": {"6cece6d2631cdcae657df24b08c873a9acc6e08d":["earlier-live-text","earlier-version-download"]},
@@ -326,7 +325,6 @@
       "room_deleted": {"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"a"},{"type":"hardbreak","attrs":{"isInline":false}}]}]},
       "deletion_version": {"carrying":"none","b5d250267c3126086841c5cf2901874bfeb7a212":"none","6cece6d2631cdcae657df24b08c873a9acc6e08d":"deleted","497e31d84cba23496552152d7d30d45b53b01400":"deleted","8d26bf9c73068d797d594ec9899c0e6901d83fb9/genuine-deletion-by-room-update":"none"},
       "fallback_earlier": {"carrying":"keeps","b5d250267c3126086841c5cf2901874bfeb7a212":"keeps","6cece6d2631cdcae657df24b08c873a9acc6e08d":"takes"},
-      "p_open": "whether P drops final hard breaks after text",
       "previous_writings": {"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"a\n","headless":"a\n"},"6cece6d2631cdcae657df24b08c873a9acc6e08d":{"live":"a\\\n","headless":"a\\\n"}},
       "own_copy_line_feed": "keeps",
       "own_loss": {"6cece6d2631cdcae657df24b08c873a9acc6e08d":["earlier-live-text","earlier-version-download","previous-live","previous-headless"]},
@@ -341,7 +339,6 @@
       "deleted": {"type":"doc","content":[{"type":"heading","attrs":{"id":"","level":1},"content":[{"type":"text","text":"h"}]}]},
       "deletion_version": {"carrying":"none","b5d250267c3126086841c5cf2901874bfeb7a212":"none","6cece6d2631cdcae657df24b08c873a9acc6e08d":"deleted","497e31d84cba23496552152d7d30d45b53b01400":"deleted","8d26bf9c73068d797d594ec9899c0e6901d83fb9/genuine-deletion-by-room-update":"none"},
       "fallback_earlier": {"carrying":"keeps","b5d250267c3126086841c5cf2901874bfeb7a212":"keeps","6cece6d2631cdcae657df24b08c873a9acc6e08d":"keeps"},
-      "p_open": "whether P drops final hard breaks after text",
       "previous_writings": {"b5d250267c3126086841c5cf2901874bfeb7a212":{"live":"# h\n","headless":"# h\n"},"6cece6d2631cdcae657df24b08c873a9acc6e08d":{"live":"# h\n","headless":"# h\n"}},
       "own_copy_line_feed": "keeps",
       "own_loss": {"6cece6d2631cdcae657df24b08c873a9acc6e08d":["earlier-live-text","earlier-version-download"]},

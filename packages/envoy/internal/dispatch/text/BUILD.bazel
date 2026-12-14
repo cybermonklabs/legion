@@ -88,3 +88,20 @@ filegroup(
     srcs = glob(["testdata/**"]),
     visibility = ["//.github/ci/jobs:__pkg__"],
 )
+
+# The marker files by which a build shows it carries a version capability, read from the current
+# build by the tests of cmd/dispatch, the two-build writer witness among them. A tree may merge
+# before a capability ships its file, so an absent marker leaves the glob empty rather than breaking
+# dispatch_test.
+# keep
+filegroup(
+    name = "version_capability_markers",
+    srcs = glob(
+        [
+            "testdata/version-equality-v1.json",
+            "testdata/version-own-copy-v1.json",
+        ],
+        allow_empty = True,
+    ),
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)

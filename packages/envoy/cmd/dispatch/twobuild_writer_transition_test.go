@@ -244,7 +244,7 @@ func writerTransitionLoad(t *testing.T) writerTransitionFile {
 		t.Fatalf("decode %s: %v", path, err)
 	}
 	if file.ChangeMarker == "" || filepath.Base(file.ChangeMarker) != file.ChangeMarker {
-		t.Fatalf("%s: change_marker %q must be the base name of a file of pmdoc/testdata/corpus", path, file.ChangeMarker)
+		t.Fatalf("%s: change_marker %q must be the base name of a file of pmdoc/testdata/corpus or pmdoc/testdata/corpus-display", path, file.ChangeMarker)
 	}
 	for member, marker := range map[string]string{"p_marker": file.PMarker, "fallback_marker": file.FallbackMarker, "own_copy_marker": file.OwnCopyMarker} {
 		if filepath.Base(marker) != marker && marker != "" {
@@ -770,19 +770,14 @@ func writerTransitionNewRun(t *testing.T, file writerTransitionFile) *writerTran
 		seeded: map[string]*writerTransitionDocument{}, uploaded: map[string][]*writerTransitionDocument{}}
 	sides := builds.documentSides(t)
 	run.pages = map[string]pageParameters{"earlier": sides[0].page, "current": sides[1].page}
-	switch _, err := os.Stat(builds.build.path("pmdoc", "testdata", "corpus", file.ChangeMarker)); {
-	case err == nil:
-		run.earlierCarries = true
-	case !errors.Is(err, os.ErrNotExist):
-		t.Fatalf("read %s in the earlier build's corpus: %v", file.ChangeMarker, err)
-	}
+	run.earlierCarries = writerTransitionHolds(t, builds.build.path, writerTransitionChangeRoots, file.ChangeMarker)
 	t.Logf("the earlier build %s %s the change (%s in its corpus)", builds.build.commit, map[bool]string{true: "carries", false: "lacks"}[run.earlierCarries], file.ChangeMarker)
 	current := func(parts ...string) string {
 		return filepath.Join(append([]string{"..", "..", "internal", "dispatch"}, parts...)...)
 	}
-	run.carriesP = map[string]bool{"earlier": writerTransitionHolds(t, builds.build.path, file.PMarker), "current": writerTransitionHolds(t, current, file.PMarker)}
-	run.carriesFallback = map[string]bool{"earlier": writerTransitionHolds(t, builds.build.path, file.FallbackMarker), "current": writerTransitionHolds(t, current, file.FallbackMarker)}
-	run.carriesOwnCopy = map[string]bool{"earlier": writerTransitionHolds(t, builds.build.path, file.OwnCopyMarker), "current": writerTransitionHolds(t, current, file.OwnCopyMarker)}
+	run.carriesP = map[string]bool{"earlier": writerTransitionHolds(t, builds.build.path, writerTransitionMarkerRoots, file.PMarker), "current": writerTransitionHolds(t, current, writerTransitionMarkerRoots, file.PMarker)}
+	run.carriesFallback = map[string]bool{"earlier": writerTransitionHolds(t, builds.build.path, writerTransitionMarkerRoots, file.FallbackMarker), "current": writerTransitionHolds(t, current, writerTransitionMarkerRoots, file.FallbackMarker)}
+	run.carriesOwnCopy = map[string]bool{"earlier": writerTransitionHolds(t, builds.build.path, writerTransitionMarkerRoots, file.OwnCopyMarker), "current": writerTransitionHolds(t, current, writerTransitionMarkerRoots, file.OwnCopyMarker)}
 	t.Logf("P (p_marker %q): the earlier build %t, the current build %t; the equal-byte fallback (fallback_marker %q): the earlier build %t, the current build %t; the own-rendering rule (own_copy_marker %q): the earlier build %t, the current build %t; deletion_version and fallback_earlier read the entry %s",
 		file.PMarker, run.carriesP["earlier"], run.carriesP["current"], file.FallbackMarker, run.carriesFallback["earlier"], run.carriesFallback["current"],
 		file.OwnCopyMarker, run.carriesOwnCopy["earlier"], run.carriesOwnCopy["current"], run.pairing())
@@ -796,14 +791,22 @@ func writerTransitionNewRun(t *testing.T, file writerTransitionFile) *writerTran
 	return run
 }
 
-// writerTransitionHolds answers whether the build whose files path names holds marker under
-// pmdoc/testdata/corpus or text/testdata, the test data an earlier build's directory keeps. No
-// build holds an empty marker.
-func writerTransitionHolds(t *testing.T, path func(parts ...string) string, marker string) bool {
+// writerTransitionChangeRoots and writerTransitionMarkerRoots are where change_marker and the
+// capability markers may stand under a build's internal/dispatch. An earlier build's directory
+// holds only the test data build-dispatch-build.sh copies, so a root it lacks reads as absent.
+var (
+	writerTransitionChangeRoots = [][]string{{"pmdoc", "testdata", "corpus"}, {"pmdoc", "testdata", "corpus-display"}}
+	writerTransitionMarkerRoots = [][]string{{"pmdoc", "testdata", "corpus"}, {"text", "testdata"}}
+)
+
+// writerTransitionHolds answers whether the build whose files path names holds marker under one of
+// roots. No build holds an empty marker.
+func writerTransitionHolds(t *testing.T, path func(parts ...string) string, roots [][]string, marker string) bool {
 	if marker == "" {
 		return false
 	}
-	for _, at := range [][]string{{"pmdoc", "testdata", "corpus", marker}, {"text", "testdata", marker}} {
+	for _, root := range roots {
+		at := append(slices.Clone(root), marker)
 		switch _, err := os.Stat(path(at...)); {
 		case err == nil:
 			return true
@@ -1174,7 +1177,8 @@ func (run *writerTransitionRun) deletionVersion(doc *writerTransitionDocument) {
 		outcome = fmt.Sprintf("the deletion wrote %d versions, want none", number-deletion.number)
 	default:
 		run.cell(writerTransitionCell{phase: doc.phase, route: doc.route, input: doc.input.Name, group: doc.group, copy: doc.copy, mode: "once", build: deletion.build, read: "version-number",
-			outcome:  fmt.Sprintf("an observed extra version, the crossing's known failure named by its prerequisite P (LINUX-3832): the deletion wrote %d versions where deletion_version is none", number-deletion.number),
+			outcome: fmt.Sprintf("an observed extra version, the crossing's known failure named by its prerequisite P (LINUX-3832), recorded as evidence: the %s holds no p_marker: the deletion wrote %d versions where deletion_version is none",
+				run.buildName(deletion.build), number-deletion.number),
 			detail:   detail,
 			evidence: true, prerequisite: true})
 		return
@@ -2107,7 +2111,9 @@ const writerTransitionOwnCopyFailure = "the crossing's known failure named by th
 // ungraded records doc's failing cells as evidence, as what, on a build that does not hold marker:
 // the fallback set's controls are graded only on a build that carries the equal-byte fallback
 // (fallback_marker), and the own copies only on one that carries the root's own-rendering rule
-// (own_copy_marker).
+// (own_copy_marker). Without the fallback only the approval rests on it, since today's comparator
+// carries an approval to any upload holding the approved version's bytes; the same cells' room,
+// live text, blocks and versions stay graded.
 func (run *writerTransitionRun) ungraded(doc *writerTransitionDocument, build, what, marker string) {
 	carries := run.carriesFallback
 	if marker == "own_copy_marker" {
@@ -2116,8 +2122,9 @@ func (run *writerTransitionRun) ungraded(doc *writerTransitionDocument, build, w
 	if !carries[build] {
 		doc.evidence = what + ", graded only on a build that holds " + marker + ", recorded as evidence: the " + run.buildName(build) + " holds none"
 		doc.evidenceTrees = append([]*pmdoc.Node{doc.input.expected, doc.input.roomExpected}, doc.input.allowed...)
-		if marker == "own_copy_marker" {
-			doc.prerequisite = true
+		doc.prerequisite = true
+		if marker == "fallback_marker" {
+			doc.evidenceReads = []string{"approval"}
 		}
 	}
 }
@@ -2127,7 +2134,9 @@ func (run *writerTransitionRun) ungraded(doc *writerTransitionDocument, build, w
 // path another, and the approval carries. With lineFeed the copy is one line feed longer, so it
 // goes on to P and the stored-version fallback and is held to the outcome own_copy_line_feed names
 // from LINUX-3832's table: the room kept, or the copy's reading taken and the approval left behind;
-// for an input whose p_open question LINUX-3832 has not answered that cell is evidence.
+// for an input whose p_open question LINUX-3832 has not answered that cell is evidence. Otherwise a
+// room whose final hard breaks follow another inline node keeps only through P's omission of them,
+// so on a build without P that cell is the absent-P exception.
 func (run *writerTransitionRun) ownCopy(doc *writerTransitionDocument, build, text string, lineFeed bool) bool {
 	// A failure of the current build's own writing is not a predecessor loss.
 	doc.writer = build
@@ -2150,8 +2159,13 @@ func (run *writerTransitionRun) ownCopy(doc *writerTransitionDocument, build, te
 	keeps := true
 	if lineFeed {
 		text += "\n"
-		if doc.input.POpen != "" {
+		switch {
+		case doc.input.POpen != "":
 			doc.evidence = "the own copy one line feed longer, recorded as evidence until LINUX-3832's checked contract states " + doc.input.POpen
+			doc.prerequisite = true
+			doc.evidenceTrees = append([]*pmdoc.Node{doc.input.expected, doc.input.roomExpected}, doc.input.allowed...)
+		case !run.carriesP[build] && writerTransitionEndsInBreaksAfterInline(doc.input.seed):
+			doc.evidence = "the own copy one line feed longer, which keeps the room only through P's omission of final hard breaks after an inline node (LINUX-3832), recorded as evidence: the " + run.buildName(build) + " holds no p_marker"
 			doc.prerequisite = true
 			doc.evidenceTrees = append([]*pmdoc.Node{doc.input.expected, doc.input.roomExpected}, doc.input.allowed...)
 		}
@@ -2172,6 +2186,49 @@ func (run *writerTransitionRun) ownCopy(doc *writerTransitionDocument, build, te
 	doc.versions = run.versionCount(doc, build, number)
 	doc.approval = &keeps
 	return true
+}
+
+// writerTransitionEndsInBreaksAfterInline answers whether tree holds a paragraph or heading whose
+// final run of hard breaks follows another inline node, the only final hard breaks P omits; a
+// paragraph of hard breaks alone stays significant.
+func writerTransitionEndsInBreaksAfterInline(tree *pmdoc.Node) bool {
+	if tree.Type == "paragraph" || tree.Type == "heading" {
+		end := len(tree.Children)
+		for end > 0 && tree.Children[end-1].Type == "hardbreak" {
+			end--
+		}
+		return end > 0 && end < len(tree.Children)
+	}
+	for _, child := range tree.Children {
+		if writerTransitionEndsInBreaksAfterInline(child) {
+			return true
+		}
+	}
+	return false
+}
+
+func writerTransitionFinalBreakFamily(t *testing.T) {
+	for _, test := range []struct {
+		name, tree string
+		want       bool
+	}{
+		{"paragraph-ending-in-a-hard-break", `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"a"},{"type":"hardbreak","attrs":{"isInline":false}}]}]}`, true},
+		{"paragraph-ending-in-two-hard-breaks", `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"a"},{"type":"hardbreak","attrs":{"isInline":false}},{"type":"hardbreak","attrs":{"isInline":false}}]}]}`, true},
+		{"heading-ending-in-a-hard-break", `{"type":"doc","content":[{"type":"heading","attrs":{"id":"","level":1},"content":[{"type":"text","text":"h"},{"type":"hardbreak","attrs":{"isInline":false}}]}]}`, true},
+		{"paragraph-of-a-hard-break-alone", `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"hardbreak","attrs":{"isInline":false}}]}]}`, false},
+		{"hard-break-first-item", `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"*","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"hardbreak","attrs":{"isInline":false}}]},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]}`, false},
+		{"hard-break-before-text", `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"hardbreak","attrs":{"isInline":false}},{"type":"text","text":"a"}]}]}`, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tree, err := writerTransitionDecode(json.RawMessage(test.tree))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := writerTransitionEndsInBreaksAfterInline(tree); got != test.want {
+				t.Fatalf("ends in hard breaks after an inline node: %t, want %t", got, test.want)
+			}
+		})
+	}
 }
 
 // writerTransitionApplies answers whether control runs on input: a deletion needs the input's
@@ -3024,6 +3081,7 @@ func TestAWriterChangeCrossesWhileBothBuildsServe(t *testing.T) {
 	t.Run("deletion-version-uses-running-build-and-route", writerTransitionDeletionVersionUsesTheRunningBuildAndRoute)
 	t.Run("prerequisite-evidence-does-not-hide-unrelated-failures", writerTransitionPrerequisiteEvidenceDoesNotHideAnUnrelatedFailure)
 	t.Run("version-baselines-select-and-retain-the-pre-deletion-version", writerTransitionVersionBaselineControls)
+	t.Run("final-hard-break-family-rests-on-p", writerTransitionFinalBreakFamily)
 	run := writerTransitionNewRun(t, file)
 	defer run.report()
 	both := []string{"earlier", "current"}
@@ -3307,6 +3365,37 @@ func writerTransitionPrerequisiteEvidenceDoesNotHideAnUnrelatedFailure(t *testin
 			}
 		})
 	}
+	t.Run("fallback_marker-exempts-only-the-approval-read", func(t *testing.T) {
+		fallback := &writerTransitionRun{self: true, carriesFallback: map[string]bool{"current": false}}
+		control := &writerTransitionDocument{input: input, route: "fallback-after-edit"}
+		fallback.ungraded(control, "current", "the fallback set's control", "fallback_marker")
+		approval := control.mark(writerTransitionCell{read: "approval", outcome: "the approval carried to the latest version 4"})
+		if !approval.evidence || !fallback.evidenceAllowed(approval) || !strings.Contains(approval.outcome, "fallback_marker") {
+			t.Fatalf("the capability-dependent approval read is not absent-capability evidence: %+v", approval)
+		}
+		for _, read := range []string{"room", "live", "blocks", "version"} {
+			fallback.tree(control, "once", "current", read, []*pmdoc.Node{unrelated}, written, "")
+			if cell := fallback.cells[len(fallback.cells)-1]; cell.evidence || cell.outcome == "" {
+				t.Fatalf("a %s read failure of a fallback cell was excused: %+v", read, cell)
+			}
+		}
+	})
+	t.Run("a-corpus-display-change-marker-is-found", func(t *testing.T) {
+		dir := t.TempDir()
+		at := func(parts ...string) string { return filepath.Join(append([]string{dir}, parts...)...) }
+		if writerTransitionHolds(t, at, writerTransitionChangeRoots, "lists-after-indented-code.md") {
+			t.Fatal("an absent change marker was found")
+		}
+		if err := os.MkdirAll(at("pmdoc", "testdata", "corpus-display"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(at("pmdoc", "testdata", "corpus-display", "lists-after-indented-code.md"), []byte("x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if !writerTransitionHolds(t, at, writerTransitionChangeRoots, "lists-after-indented-code.md") {
+			t.Fatal("a change marker under pmdoc/testdata/corpus-display was not found")
+		}
+	})
 	for _, test := range []struct {
 		name string
 		cell writerTransitionCell
