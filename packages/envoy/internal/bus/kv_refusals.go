@@ -135,13 +135,16 @@ func writtenWithin[T any](kv KeyValue, caller context.Context, key string, send 
 }
 
 // countSend counts one send of a write or delete of key on kv's series (CountingSends), nil for
-// none, immediately before writtenOn or writtenWithin makes it. nats.go refuses a key outside its
-// alphabet before sending anything, so such a key counts nothing (natsKeyValid); the handle's own
-// check refuses every other key it will not send before writtenOn or writtenWithin is reached.
-// writtenWithin calls it only for a send whose context has not ended: nats.go returns that end
-// before it publishes (nats.go v1.55.0 context.go:47-51), so a send whose context has already
-// ended counts nothing, and a context that ends between that check and nats.go's own is the one
-// send of an ended context that is counted and does not go out. writtenOn's sends take no context.
+// none, immediately before it is made: each send writtenOn or writtenWithin makes, and the write
+// over a delete or purge marker that a counting handle's create sends after the stream refused its
+// create (legacyCreateOverMarker, createOverMarker). nats.go refuses a key outside its alphabet
+// before sending anything, so such a key counts nothing (natsKeyValid); the handle's own check
+// refuses every other key it will not send before writtenOn or writtenWithin is reached.
+// writtenWithin and createOverMarker call it only for a send whose context has not ended: nats.go
+// returns that end before it publishes (nats.go v1.55.0 context.go:47-51), so a send whose
+// context has already ended counts nothing, and a context that ends between that check and
+// nats.go's own is the one send of an ended context that is counted and does not go out.
+// writtenOn's sends, and legacyCreateOverMarker's, take no context.
 func (kv KeyValue) countSend(key string) {
 	if kv.sends != nil && natsKeyValid(key) {
 		kv.sends.Inc()

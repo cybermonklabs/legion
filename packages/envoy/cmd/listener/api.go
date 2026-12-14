@@ -4636,12 +4636,12 @@ func knownRecordWriteBound() time.Duration {
 	return max(knownRecordWriteTimeout, sendRequestBound(knownRecordWriteTimeout))
 }
 
-// answerRegistration is the one place subscribeHandler answers a registration it accepted: it
+// answerRegistration is the one place subscribeHandler answers a full registration it accepted: it
 // writes record, the session's known-session record with the topics the registration stored and
 // the principal it presented, logs the registration's "listener subscribe" line from body, the
 // request as the route read it, and answers answer.
 //
-// The rule: a registration is answered 200 only once that write has landed, with two exceptions
+// The rule: a full registration is answered 200 only once that write lands, with two exceptions
 // below. The record is what a send to the session is stored on once its entry is gone, which a
 // released Legion pod's session is (the send route's `200 stopped` with `recipient_state: gone`,
 // sendHandler). A registration answered 200 that left no record would make the next such send
@@ -4703,14 +4703,15 @@ func knownRecordWriteBound() time.Duration {
 // costs more than the 404 a send meets for a session whose process is already gone.
 //
 // The line is written just before the 200 and at no other exit, so each line in the log is a
-// registration the listener answered 200, and a reader who counts a session's lines counts the
-// registrations it took. A registration the route refused or failed writes none: a serving port,
+// registration the listener answered 200. It is at Info here and at Debug on the unchanged path
+// (registrationLogLevel), so at Info a reader who counts a session's lines counts its full
+// registrations. A registration the route refused or failed writes none: a serving port,
 // the edge's refusal of a topic or its repository outage, the principal admission's 503, the
 // edge's role release, registerSession's refusals and store errors, and this function's own 503s
 // and store errors. It is written before the answer, so a caller that has read the 200 finds the
 // line in the log.
 //
-// Every 200 this route answers is answered here, and nothing else is: a branch that accepts a
+// Every 200 of the full path is answered here, and nothing else is: a branch that accepts a
 // registration, the registration that asked for no consumer and is given one
 // (sessionDelivery.consumerFor) among them, answers through this function, so it writes the record
 // and the line before its 200 as every other does; and a refusal - the delivery refusals, the 503s
