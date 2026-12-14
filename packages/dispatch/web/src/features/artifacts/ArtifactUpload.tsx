@@ -839,8 +839,8 @@ export function ArtifactUploadStatus({ upload }: { upload: ArtifactUpload }): Re
     const staged = upload.pendingFile !== null && upload.pendingFile === upload.refusedFile;
     const stopped = endedStopped(upload)
       ? stoppedWriteNote(
-          "the upload",
-          "stored",
+          STOPPED_UPLOAD_WORDS.what,
+          STOPPED_UPLOAD_WORDS.made,
           staged
             ? { again: UPLOAD_LABEL, method: upload.method, stopped: upload.error }
             : {

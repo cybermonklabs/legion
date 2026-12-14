@@ -79,6 +79,12 @@ export function stoppedAnewText(what: string, made: string, anew: string): strin
   return `${notConfirmedText(what, made)} ${anew}`;
 }
 
+/** What a stopped write says of a control with words of its own that makes that very press again
+ *  (`StoppedControl.again`): pressing `label` again retries it. */
+export function pressAgainText(label: string): string {
+  return `Pressing ${label} again retries it.`;
+}
+
 export type SendKind = keyof typeof SEND_KIND_WORDS;
 
 /** What a composer's send says once it ended without Dispatch's verdict after a request of it

@@ -316,7 +316,9 @@ export function HandOnOutcome({
           />
         </div>
       ) : null}
-      {write.kept === undefined ? null : <KeptNoteNotice className={className} kept={write.kept} />}
+      {write.kept === undefined ? null : (
+        <KeptNoteNotice className={className} kept={write.kept} sr="sr-ask-hand-on-kept" />
+      )}
     </>
   );
 }

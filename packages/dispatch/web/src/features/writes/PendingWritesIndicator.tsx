@@ -369,16 +369,19 @@ export function PendingWritesIndicator(): ReactNode {
                 row.status === "refused" &&
                 row.refusal instanceof KeptEditNotHeldError;
               const draft = checking?.draft.draft.body ?? writeDraft(row);
-              const refusalText =
+              // A kept edit's check is never the row's alert, so the alert reads `refusedText`.
+              const refusedText =
                 row.status !== "refused"
                   ? undefined
-                  : checking !== undefined
-                    ? notHeld
-                      ? KEPT_EDIT_WORDS.notHeldInPending
-                      : checkFailure(row.refusal)
-                    : conflict === undefined
-                      ? refusedLine(row, row.refusal)
-                      : pendingConflictText(conflict, row.label);
+                  : conflict === undefined
+                    ? refusedLine(row, row.refusal)
+                    : pendingConflictText(conflict, row.label);
+              const refusalText =
+                checking !== undefined && row.status === "refused"
+                  ? notHeld
+                    ? KEPT_EDIT_WORDS.notHeldInPending
+                    : checkFailure(row.refusal)
+                  : refusedText;
               return (
                 <li
                   className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1"
@@ -395,7 +398,7 @@ export function PendingWritesIndicator(): ReactNode {
                           data-sr="sr-shell-pending-refused"
                           role="alert"
                         >
-                          {refusalText}
+                          {refusedText}
                         </span>
                       )}
                       {draft === undefined ? null : <DraftToCopy text={draft} />}

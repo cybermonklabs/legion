@@ -6,12 +6,7 @@
  */
 import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
-import {
-  COPIED_TEXT,
-  copyFailedText,
-  RETRY_TEXT,
-  suppliedMessage,
-} from "../web/src/components/component-words";
+import { COPIED_TEXT, COPY_FAILED_PREFIX, RETRY_TEXT } from "../web/src/components/component-words";
 import { FILE_UPLOADING_TEXT } from "../web/src/features/artifacts/upload-words";
 import {
   CHANGED_EDIT_LEAD,
@@ -22,7 +17,7 @@ import {
   GONE_REPLY_WORDS,
   KEPT_EDIT_WORDS,
   KEPT_MESSAGE_WORDS,
-  KEPT_REPLY_STOPPED,
+  KEPT_REPLY_NOTE,
   KEPT_REPLY_WORDS,
   keptDraftLead,
   OFFER_LABELS,
@@ -110,7 +105,7 @@ import { asUser } from "./users";
 const PROJECT = "SRMARGIN";
 const SPEC = "The quick brown fox.";
 const TITLE = "Store notices in a table";
-const REASON = suppliedMessage(WRITE_REFUSED.error);
+const REASON = WRITE_REFUSED.error;
 // MountedLiveViews is outside spec v6 R1's source boundary, though its DndContext's generated
 // accessibility node is a direct child of main.
 const REGION_SELECTOR =
@@ -332,7 +327,7 @@ test("A margin thread copies its reference and keeps an edit [sr-spec-margin-cop
   await button(card, "Copy my edit").click();
   await checkEdit(DELETED_EDIT_WORDS.copyFailed);
   await copy.click();
-  await says(page, "margin-copy-reference", "status", copyFailedText(reference));
+  await says(page, "margin-copy-reference", "status", `${COPY_FAILED_PREFIX}${reference}`);
 });
 
 // SLOW(>=2s): Refuses a margin edit's read of its comment, then fails the check of an edit an
@@ -416,12 +411,7 @@ test("The thread keeps its reply and reports Resolve [sr-spec-margin-kept-reply]
   await queryError(page, "composer-send-refused", composerRefusedText(REASON));
   await button(card, "Cancel reply").click();
   const { before, after, end } = KEPT_REPLY_WORDS;
-  await says(
-    page,
-    "margin-kept-reply",
-    "status",
-    `${before.comment}${suppliedMessage("alice")}${after}${suppliedMessage("Reply")}${end}`
-  );
+  await says(page, "margin-kept-reply", "status", `${before.comment}alice${after}Reply${end}`);
   await button(card, "Reply").click();
   const path = `**/api/v1/comments/${root.id}/resolve`;
   const resolve = button(card, "Resolve");
@@ -453,7 +443,7 @@ test("The thread keeps its reply and reports Resolve [sr-spec-margin-kept-reply]
 });
 
 // SLOW(>=2s): Opens a thread, stops a held reply and deletes its parent on Dispatch.
-test("A stopped reply stays visible after its parent is deleted [sr-spec-draft-offer]", async ({
+test("A stopped reply stays visible after its parent is deleted [off-comment] [sr-spec-composer-send-late] [sr-spec-composer-send-refused] [sr-spec-draft-offer]", async ({
   page,
 }) => {
   const { issue, root } = await seedThread("Keep a stopped margin reply");
@@ -478,8 +468,8 @@ test("A stopped reply stays visible after its parent is deleted [sr-spec-draft-o
   const offer = await live(card, "draft-offer", "status");
   const { before, answered, became, kept, end } = GONE_REPLY_WORDS;
   await expect(offer.locator("p")).toHaveText([
-    `${before.comment}${suppliedMessage("alice")}${answered}${became.deleted}${kept}${end}`,
-    KEPT_REPLY_STOPPED,
+    `${before.comment}alice${answered}${became.deleted}${kept}${end}`,
+    KEPT_REPLY_NOTE.unconfirmed,
   ]);
   await expect(offer.locator("blockquote")).toHaveText(reply);
   await sweepLiveRegions(page);
@@ -844,7 +834,7 @@ test("The outline keeps drafts and tells the reader when a reply cannot send [sr
   await composerField(page).fill("Words for the comment.");
   await button(box, CONTROL_LABELS.write_on_issue).click();
   const { before, after } = OUTLINE.kept_reply.comment;
-  await says(box, "composer-kept-draft", "status", `${before}${suppliedMessage("alice")}${after}`);
+  await says(box, "composer-kept-draft", "status", `${before}alice${after}`);
   await focusRow(page, root.id);
   await page.keyboard.press("r");
   await deleteComment(root.id, { login: "alice" });
@@ -1014,6 +1004,6 @@ test("A shared composer keeps drafts and uploads at their address [sr-spec-compo
     row,
     "composer-kept-draft",
     "status",
-    `${before.message}${suppliedMessage("alice")}${after}${control.message}${end}`
+    `${before.message}alice${after}${control.message}${end}`
   );
 });

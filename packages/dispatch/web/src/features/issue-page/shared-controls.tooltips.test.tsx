@@ -14,7 +14,7 @@ import { ApiError, api } from "../../api/client";
 import type { Actor, Artifact, ArtifactReview, Ask, Priorities, Subscriber } from "../../api/types";
 import { Chip } from "../../components/Chip";
 import { CopyButton } from "../../components/CopyButton";
-import { COPIED_TEXT, copyFailedText } from "../../components/component-words";
+import { COPIED_TEXT, COPY_FAILED_PREFIX } from "../../components/component-words";
 import { MultiSelect } from "../../components/MultiSelect";
 import { LabelPill, Pill, StatusPill } from "../../components/Pill";
 import { PinButton } from "../../components/PinButton";
@@ -2822,7 +2822,7 @@ test("inside NoTooltips every shared control keeps an accessible name", async ()
       if (mount === copyFeedback) {
         expect(Array.from(announcements, (status) => status.textContent)).toEqual([
           COPIED_TEXT,
-          copyFailedText("CORE-1"),
+          `${COPY_FAILED_PREFIX}CORE-1`,
         ]);
       }
       for (const role of roles) {

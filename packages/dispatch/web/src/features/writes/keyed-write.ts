@@ -27,6 +27,7 @@ import {
   notSentRowText,
   notSentSendNote,
   notSentText,
+  pressAgainText,
   SEND_KIND_WORDS,
   STOPPED_SEND_WORDS,
   sameKeyRetryNote,
@@ -285,7 +286,7 @@ export function stoppedWriteNote(what: string, made: string, control: StoppedCon
   if ("anew" in control) {
     return `${lead} ${control.anew}`;
   }
-  const pressed = "again" in control ? ` Pressing ${control.again} again retries it.` : "";
+  const pressed = "again" in control ? ` ${pressAgainText(control.again)}` : "";
   const note = retryNote(goesUnderKey(control.method), control.stopped, made);
   return `${lead}${pressed} ${note}`;
 }

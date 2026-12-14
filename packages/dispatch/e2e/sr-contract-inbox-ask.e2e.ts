@@ -15,10 +15,9 @@ import type { InboxRow } from "../web/src/api/types";
 import {
   AGENT_LIST_REFILLING,
   COPIED_TEXT,
+  COPY_FAILED_PREFIX,
   COPY_FAILED_SELECT_TEXT,
-  copyFailedText,
   RETRY_TEXT,
-  suppliedMessage,
 } from "../web/src/components/component-words";
 import { CONTROL } from "../web/src/components/control-names";
 import { FILE_UPLOADING_TEXT } from "../web/src/features/artifacts/upload-words";
@@ -143,7 +142,7 @@ type Role = "status" | "alert";
 
 const button = (scope: Page | Locator, name: string | RegExp) =>
   scope.getByRole("button", { exact: true, name });
-const reason = suppliedMessage(WRITE_REFUSED.error);
+const reason = WRITE_REFUSED.error;
 
 async function sweepLiveRegions(page: Page, state: string, id: string): Promise<void> {
   const regions = await page
@@ -434,7 +433,7 @@ async function copies(
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(value);
   }
   await denyClipboard(page);
-  for (const { copy, id, open, value, failed = copyFailedText(value) } of controls) {
+  for (const { copy, id, open, value, failed = `${COPY_FAILED_PREFIX}${value}` } of controls) {
     await open?.();
     await copy.click();
     await says(page, id, failed, "status");

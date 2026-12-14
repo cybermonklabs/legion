@@ -7,8 +7,9 @@ import { useSending } from "../../hooks/useSending";
 import { highlightRing, textPrimaryOnSurface } from "../../theme/classes";
 import { borderDefault, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import type { ComposerAnchor, ComposerKind, ComposerOwner } from "../conversation/composer-model";
+import { DRAFT_KIND_WORDS } from "../conversation/composer-words";
 import { useHeldSend, useHeldSends } from "../conversation/held-sends";
-import { DraftOffer, KIND_WORDS } from "../conversation/KeptDraftOffers";
+import { DraftOffer } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import type { AwayDraft } from "../conversation/unsent-drafts";
@@ -211,7 +212,9 @@ export function MarginKeptDrafts({
           // Those words again, named in the line over the draft: `anchor-quote`.
           lead={marginKeptDraftLead(
             away.anchor.quote,
-            away.kind === undefined || away.kind === "comment" ? undefined : KIND_WORDS[away.kind]
+            away.kind === undefined || away.kind === "comment"
+              ? undefined
+              : DRAFT_KIND_WORDS[away.kind]
           )}
           replacement={away.draft.replacement}
         />

@@ -1,6 +1,8 @@
 import type { Locator, Page, Request, Response, Route } from "@playwright/test";
 
+import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import type { KeptWrite } from "../web/src/features/writes/write-storage";
+import { STOP_TRYING_LABEL } from "../web/src/features/writes/write-words";
 
 declare global {
   interface Window {
@@ -341,6 +343,32 @@ export async function outage(
       down = false;
     },
   };
+}
+
+/** Presses `press` and waits until a `method` request to `path` that it sent has failed at the
+ *  connection, under a route that fails every one (`outage`): the write is out, and the page
+ *  tries it again under its key until Dispatch answers or the reader stops it. */
+export async function pressLost(
+  page: Page,
+  method: string,
+  path: string,
+  press: () => Promise<unknown>
+): Promise<void> {
+  await Promise.all([
+    page.waitForEvent(
+      "requestfailed",
+      (request) => request.method() === method && new URL(request.url()).pathname === path
+    ),
+    press(),
+  ]);
+}
+
+/** Runs the page's own clock past the send deadline of the one write that is out with every
+ *  attempt lost (`pressLost`), so Pending changes says it is late and offers Stop trying, and
+ *  presses that, which ends the write without Dispatch's verdict. */
+export async function stopLateWrite(page: Page): Promise<void> {
+  await page.clock.fastForward(SEND_DEADLINE_MS + 1_000);
+  await pendingWrites(page).getByRole("button", { exact: true, name: STOP_TRYING_LABEL }).click();
 }
 
 /** One answer the page got to a write, as a row reads it: the key its request went under, its

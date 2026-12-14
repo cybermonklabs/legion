@@ -3,7 +3,7 @@
  * Chromium supplies the live-region DOM, keyboard events, tab storage, and live socket.
  * @stack real the server's sign-in, keyed writes and live socket decide what the Shell announces
  */
-import { RETRY_TEXT, suppliedMessage } from "../web/src/components/component-words";
+import { RETRY_TEXT } from "../web/src/components/component-words";
 import { DRAFT_KEPT_UNITS, STORE_KEPT_UNITS } from "../web/src/features/inbox/draft-store";
 import {
   CHORD_PENDING_SUFFIX,
@@ -220,7 +220,7 @@ async function chordState(page: Page) {
   await expect(output).toHaveCount(0);
   await page.keyboard.press("g");
   await expect(output).toBeVisible();
-  await expect(output.locator("kbd")).toHaveText(suppliedMessage("g"));
+  await expect(output.locator("kbd")).toHaveText("g");
   await expect(output.locator("span:not([aria-hidden])")).toHaveText(CHORD_PENDING_SUFFIX);
   await sweepLiveRegions(page, "first chord key pressed", [CHORD]);
   await page.keyboard.press("a");
@@ -264,7 +264,7 @@ async function renderErrorState(page: Page, key: string) {
   await navigateInApp(page, `/issues/${key}`);
   const alert = await expectRegion(page, RENDER_ERROR, "alert");
   await expect(alert.getByRole("heading", { level: 2 })).toHaveText(errorBoundaryText("this page"));
-  await expect(alert.locator("p")).toHaveText([ERROR_BOUNDARY_HELP, suppliedMessage(reason)]);
+  await expect(alert.locator("p")).toHaveText([ERROR_BOUNDARY_HELP, reason]);
   await expect(
     alert.getByRole("button", { exact: true, name: ERROR_BOUNDARY_RELOAD })
   ).toBeVisible();

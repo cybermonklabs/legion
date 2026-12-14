@@ -529,24 +529,38 @@ const restoreRetiredBuildsBlock = `
           DROP TABLE ${retiredBuildsTable};
         END IF;`;
 
+/** PL/pgSQL that moves every build the live server processes do not serve two hours into its
+ *  past: its last start and its last time live, the two times Dispatch reads as that build last
+ *  served (`retiredBuild`, `api/dashboard_builds.go`). */
+const ageTheOtherBuilds = `
+      UPDATE dashboard_builds
+        SET last_started_at = last_started_at - interval '2 hours',
+          last_live_at = last_live_at - interval '2 hours'
+        WHERE build NOT IN (${liveBuilds});`;
+
 /**
  * Retires the build this stack serves for every page that opens a live socket after it: the
  * dashboard_builds row of each build a live process serves names another entry chunk and a first
- * start two hours ago, which, with no other build served in the hour, is a retired build to
- * Dispatch (`retiredBuild`, `api/dashboard_builds.go`). The values it changes are kept first, in a
- * table no reset empties, and the next reset puts them back whatever became of the row that
- * retired the build (`retiredBuildsTable`). Answers how many builds it retired.
+ * start two hours ago, and every other build was last started and last live two hours before it
+ * was, so the fleet reads as though it had served this stack's build alone for two hours, which
+ * is a retired build to Dispatch (`retiredBuild`, `api/dashboard_builds.go`). Each run of the
+ * harness serves a bundle of its own, and its processes stamp their build's last time live as
+ * they leave, so without the second step a database another run used within the hour keeps that
+ * run's build served. The values it changes are kept first, in a table no reset empties, and the
+ * next reset puts them back whatever became of the row that retired the build
+ * (`retiredBuildsTable`). Answers how many builds it retired.
  */
 export async function retireTheServedBuild(): Promise<number> {
   await sql(`DO $$
     BEGIN
-      ${keepBuilds(`build IN (${liveBuilds})`)}
-      UPDATE dashboard_builds b
+      ${keepBuilds("true")}
+      UPDATE dashboard_builds
         SET entry = '/assets/index-retired-by-e2e.js', first_started_at = now() - interval '2 hours'
-        FROM ${retiredBuildsTable} kept WHERE b.build = kept.build;
+        WHERE build IN (${liveBuilds});
+      ${ageTheOtherBuilds}
     END
   $$`);
-  return Number(await sql(`SELECT count(*) FROM ${retiredBuildsTable}`));
+  return Number(await sql(`SELECT count(*) FROM dashboard_builds WHERE build IN (${liveBuilds})`));
 }
 
 /**
@@ -571,10 +585,7 @@ export async function retireTheStoppedBuild(): Promise<string> {
       ${keepBuilds("true")}
       UPDATE dashboard_builds SET first_started_at = first_started_at - interval '2 hours'
         WHERE build IN (${liveBuilds});
-      UPDATE dashboard_builds
-        SET last_started_at = last_started_at - interval '2 hours',
-          last_live_at = last_live_at - interval '2 hours'
-        WHERE build NOT IN (${liveBuilds});
+      ${ageTheOtherBuilds}
     END
   $$`);
   const live = (

@@ -405,6 +405,7 @@ export function ApprovalRequestReview({
         <KeptWriteNotice
           alert={approve.kept.alert}
           className="basis-full min-w-0"
+          sr="sr-inbox-approval-kept"
           message={keptNote(approve.kept, APPROVAL_REQUEST_WORDS.what, APPROVAL_REQUEST_WORDS.made)}
           onDiscard={approve.kept.discard}
           onRetry={() => {

@@ -162,6 +162,13 @@ export const ASK_HAND_ON_WORDS = Object.freeze({
 
 export const HAND_ON_SUBJECT = "the hand-on of this question";
 export const HAND_ON_OFFLINE = offlineSurfaceText(HAND_ON_SUBJECT);
+/** What a hand-on that ended without Dispatch's verdict says of itself (`stoppedWriteNote`):
+ *  what it is, and what it does once it lands. Said of the hand-on, since the error's own words
+ *  are a composer's, of a message. */
+export const HAND_ON_STOPPED_WORDS = {
+  made: "made",
+  what: HAND_ON_SUBJECT,
+} as const;
 
 /** The card's split button: its menu, which holds every action of the card but the one the
  *  button itself presses, each item's key, and why an item cannot run now. */

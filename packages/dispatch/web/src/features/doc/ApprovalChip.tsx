@@ -58,10 +58,16 @@ import { textSourceOf } from "../refs/text-references";
 import { focusIsLoose } from "../shell/roving";
 import { useDialog } from "../shell/useDialog";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { SendInterruptedError, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
 import { keptNote, type LateWrite, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
-import { REQUEST_CHANGES_FAILED, REVIEW_LATE, REVIEW_OFFLINE, REVIEW_WORDS } from "./doc-words";
+import {
+  REQUEST_CHANGES_FAILED,
+  REQUEST_CHANGES_STOPPED,
+  REVIEW_LATE,
+  REVIEW_OFFLINE,
+  REVIEW_WORDS,
+} from "./doc-words";
 import {
   approvalRefusalRead,
   type FormRefusalPress,
@@ -310,12 +316,14 @@ function RequestChangesDialog({
       ? null
       : isCapExceeded(error)
         ? error.message
-        : error instanceof SendStoppedError
+        : error instanceof SendInterruptedError
           ? stoppedWriteNote(REVIEW_WORDS.what, REVIEW_WORDS.made, {
               anew: REVIEW_WORDS.request_changes_anew,
               stopped: error,
             })
-          : REQUEST_CHANGES_FAILED;
+          : error instanceof SendStoppedError
+            ? REQUEST_CHANGES_STOPPED
+            : REQUEST_CHANGES_FAILED;
 
   return (
     <>
@@ -758,6 +766,7 @@ export function ApprovalChip({
         <KeptWriteNotice
           alert={kept.alert}
           className="basis-full min-w-0"
+          sr="sr-spec-approval-kept"
           message={keptNote(kept, REVIEW_WORDS.what, REVIEW_WORDS.made)}
           onDiscard={kept.discard}
           onRetry={() => {

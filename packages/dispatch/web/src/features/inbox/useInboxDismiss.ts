@@ -50,17 +50,20 @@ import { inboxThreadsWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { InboxShow } from "../refs/routes";
 import type { KeptNote } from "../writes/KeptWriteNotice";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { SendStoppedError } from "../writes/keyed-write";
 import { type KeptSurfaceWrite, keptNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import type { InboxFilters } from "./grouping";
 import {
-  dismissAgainText,
+  DISMISS_MADE,
   dismissalSubject,
   dismissOffline,
   dismissRefused,
+  dismissStopped,
   RESTORE_ALL_OFFLINE,
+  RESTORE_ALL_STOPPED,
   restoreOffline,
   restoreRefused,
+  restoreStopped,
 } from "./inbox-words";
 import { type InboxListRow, rowId } from "./list-row";
 import { type InboxWriteScope, inboxWriteScope, inWriteScope } from "./write-scope";
@@ -162,23 +165,14 @@ export function dismissRefusalText(count: number, restore: boolean, reason: stri
   return restore ? restoreRefused(count, reason) : dismissRefused(count, reason);
 }
 
-/** What a press does once it lands, in the reader's words (`WriteSpec.made`). */
-const DISMISS_MADE = "made";
-
 /** What the page says about a press the reader stopped (`SendStoppedError`): the rows are back,
  *  as after a refusal, but Dispatch may have made it, and the next press is one of its own, under
  *  a key of its own. The error's own words are a composer's, of a message and its Retry. `count`
- *  is how many threads the press names, undefined for one under the narrowing
- *  (`dismissalSubject`). */
-export function dismissStoppedText(
-  count: number | undefined,
-  restore: boolean,
-  stopped: SendStoppedError
-): string {
-  return stoppedWriteNote(dismissalSubject(count, restore), DISMISS_MADE, {
-    anew: dismissAgainText(count, restore),
-    stopped,
-  });
+ *  is how many threads the press names, undefined for one under the narrowing, which only a move
+ *  back makes (`dismissalSubject`). */
+export function dismissStoppedText(count: number | undefined, restore: boolean): string {
+  if (count === undefined) return RESTORE_ALL_STOPPED;
+  return restore ? restoreStopped(count) : dismissStopped(count);
 }
 
 /** What the page says about a press a reload ended without Dispatch's verdict, read back from
@@ -353,7 +347,7 @@ export function useInboxDismiss({
       const named = "rows" in input ? input.rows.length : undefined;
       setRefusal(
         error instanceof SendStoppedError
-          ? dismissStoppedText(named, input.restore === true, error)
+          ? dismissStoppedText(named, input.restore === true)
           : dismissRefusalText(
               named ?? droppedRows(rollback).length,
               input.restore === true,

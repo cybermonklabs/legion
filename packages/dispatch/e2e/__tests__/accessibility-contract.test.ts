@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
@@ -32,6 +32,7 @@ const areas = {
     "components/MultiSelect.tsx",
     "components/PeoplePicker.tsx",
     "features/writes/LateStatus.tsx",
+    "features/writes/KeptWriteNotice.tsx",
   ],
   "Spec tab": [
     "features/issue/SpecToolbar.tsx",
@@ -61,10 +62,16 @@ const primitives: Readonly<Record<string, string>> = {
   RefPickerList: "features/refs/RefPickerList.tsx",
   DraftUploadStatus: "features/artifacts/ArtifactUpload.tsx",
   ArtifactUploadRow: "features/artifacts/ArtifactUpload.tsx",
+  KeptWriteNotice: "features/writes/KeptWriteNotice.tsx",
+  KeptNoteNotice: "features/writes/KeptWriteNotice.tsx",
 };
 
-// These hosts are in the areas, but the calls they forward to are outside the inventory.
-const primitiveHosts = { CopyRefButton: true, MentionField: true } as const;
+// These components stand outside the areas and forward `sr` to a primitive, so each call of one
+// in the areas binds an id.
+const primitiveHosts: Readonly<Record<string, string>> = {
+  CopyRefButton: "features/refs/CopyRefButton.tsx",
+  MentionField: "features/conversation/MentionField.tsx",
+};
 
 const required = [
   "focus-inbox",
@@ -100,10 +107,19 @@ const sampleValues = {
   into: "your message",
 } as const;
 
-const contractLines = document.split(/\r?\n/).flatMap((text, index) => {
+const documentLines = document.split(/\r?\n/);
+const contractLines = documentLines.flatMap((text, index) => {
   if (!text.startsWith("- [")) return [];
+  const notes: string[] = [];
+  for (let next = index + 1; documentLines[next]?.startsWith("  ") === true; next += 1)
+    notes.push(documentLines[next]);
   return [
-    { text, line: index + 1, parsed: /^- \[((?:sr|focus|off)-[a-z0-9-]+)\] (\S.*)$/.exec(text) },
+    {
+      text,
+      line: index + 1,
+      notes,
+      parsed: /^- \[((?:sr|focus|off)-[a-z0-9-]+)\] (\S.*)$/.exec(text),
+    },
   ];
 });
 const ids = new Set(contractLines.flatMap(({ parsed }) => (parsed === null ? [] : [parsed[1]])));
@@ -175,14 +191,49 @@ function isPrimitiveRegion(file: string, tag: OpeningTag): boolean {
   return false;
 }
 
-function regionsIn(file: string) {
-  const source = ts.createSourceFile(
-    file,
-    readFileSync(join(webSource, file), "utf8"),
-    ts.ScriptTarget.Latest,
-    true
+const sources = new Map<string, ts.SourceFile>();
+
+function sourceOf(file: string): ts.SourceFile {
+  let source = sources.get(file);
+  if (source === undefined) {
+    source = ts.createSourceFile(
+      file,
+      readFileSync(join(webSource, file), "utf8"),
+      ts.ScriptTarget.Latest,
+      true
+    );
+    sources.set(file, source);
+  }
+  return source;
+}
+
+function forwardsSr(tag: OpeningTag, prop: "sr" | "data-sr"): boolean {
+  const value = attribute(tag, prop)?.initializer;
+  return (
+    value !== undefined &&
+    ts.isJsxExpression(value) &&
+    value.expression !== undefined &&
+    ts.isIdentifier(value.expression) &&
+    value.expression.text === "sr"
   );
-  const sites: { where: string; prop: "sr" | "data-sr"; id?: string; forwards: boolean }[] = [];
+}
+
+/** Each component a call of which binds the `sr` it passes, with its file. */
+const forwarders: Readonly<Record<string, string>> = { ...primitives, ...primitiveHosts };
+
+interface Site {
+  readonly where: string;
+  readonly file: string;
+  readonly prop: "sr" | "data-sr";
+  readonly id: string | undefined;
+  readonly forwards: boolean;
+  /** The region's own tag, or the primitive call's. */
+  readonly tag: OpeningTag;
+}
+
+function regionsIn(file: string): Site[] {
+  const source = sourceOf(file);
+  const sites: Site[] = [];
   const visit = (node: ts.Node): void => {
     if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
       const tag = node;
@@ -193,19 +244,14 @@ function regionsIn(file: string) {
       const region = name === "output" || live !== undefined || liveRole;
       function add(prop: "sr" | "data-sr", description: string): void {
         const value = attribute(tag, prop)?.initializer;
-        const forwards =
-          value !== undefined &&
-          ts.isJsxExpression(value) &&
-          value.expression !== undefined &&
-          ts.isIdentifier(value.expression) &&
-          value.expression.text === "sr" &&
-          isPrimitiveRegion(file, tag);
         const { line } = source.getLineAndCharacterOfPosition(tag.getStart(source));
         sites.push({
           where: `${file}:${line + 1} ${description}`,
+          file,
           prop,
           id: value !== undefined && ts.isStringLiteral(value) ? value.text : undefined,
-          forwards,
+          forwards: forwardsSr(tag, prop) && isPrimitiveRegion(file, tag),
+          tag,
         });
       }
       if (region)
@@ -222,13 +268,385 @@ function regionsIn(file: string) {
         attribute(tag, "error") === undefined &&
         attribute(tag, "sr") === undefined &&
         !tag.attributes.properties.some(ts.isJsxSpreadAttribute);
-      if (Object.hasOwn(primitives, name) && !pickerWithoutError) add("sr", `<${name}>`);
-      if (Object.hasOwn(primitiveHosts, name)) add("sr", `<${name}>`);
+      if (Object.hasOwn(forwarders, name) && !pickerWithoutError) add("sr", `<${name}>`);
     }
     ts.forEachChild(node, visit);
   };
   visit(source);
   return sites;
+}
+
+/** The roles a region's tag can give it: each literal `role`, `output` for `<output>`, and, with
+ *  no `role`, `status` for a polite `aria-live` and `alert` for an assertive one. */
+function regionRoles(tag: OpeningTag): Set<string> {
+  const roles = new Set<string>();
+  const literals = (value: ts.Node, read: (text: string) => string | undefined): void => {
+    if (ts.isStringLiteralLike(value)) {
+      const role = read(value.text);
+      if (role !== undefined) roles.add(role);
+    }
+    ts.forEachChild(value, (child) => literals(child, read));
+  };
+  const role = attribute(tag, "role")?.initializer;
+  const live = attribute(tag, "aria-live")?.initializer;
+  if (role !== undefined)
+    literals(role, (text) => (text === "status" || text === "alert" ? text : undefined));
+  else if (live !== undefined)
+    literals(live, (text) => ({ polite: "status", assertive: "alert" })[text]);
+  if (tag.tagName.getText() === "output") roles.add("output");
+  return roles;
+}
+
+const forwardedRoleCache = new Map<string, Set<string>>();
+
+/** The roles the region a forwarder passes `sr` to can take, through the forwarders it calls. */
+function forwardedRoles(name: string): Set<string> {
+  const cached = forwardedRoleCache.get(name);
+  if (cached !== undefined) return cached;
+  const roles = new Set<string>();
+  forwardedRoleCache.set(name, roles);
+  for (const tag of forwardingTags(name)) {
+    const taken = forwardsSr(tag, "data-sr")
+      ? regionRoles(tag)
+      : forwardedRoles(tag.tagName.getText());
+    for (const role of taken) roles.add(role);
+  }
+  return roles;
+}
+
+const wordsModulePath = String.raw`(?:[\w-]+\/)*(?:[\w-]+-)?words(?:-[\w-]+)?\.ts`;
+const wordsModule = new RegExp(`^${wordsModulePath}$`);
+
+/** The file a relative import of `file` names, or `undefined` for a package. */
+function importedFile(file: string, specifier: string): string | undefined {
+  if (!specifier.startsWith(".")) return undefined;
+  const path = posix.join(posix.dirname(file), specifier);
+  return [`${path}.ts`, `${path}.tsx`, `${path}/index.ts`, `${path}/index.tsx`].find((candidate) =>
+    existsSync(join(webSource, candidate))
+  );
+}
+
+type Declared =
+  | { readonly kind: "import"; readonly specifier: string; readonly name: string }
+  | {
+      readonly kind: "variable";
+      readonly declaration: ts.VariableDeclaration;
+      readonly local: boolean;
+    }
+  | { readonly kind: "function" }
+  | {
+      readonly kind: "parameter";
+      readonly owner: ts.SignatureDeclaration;
+      readonly parameter: ts.ParameterDeclaration;
+      /** The parameter's own name, or the element of its top-level pattern that binds the name. */
+      readonly binding: ts.Identifier | ts.BindingElement;
+    };
+
+function binding(
+  name: ts.BindingName,
+  text: string
+): ts.Identifier | ts.BindingElement | undefined {
+  if (ts.isIdentifier(name)) return name.text === text ? name : undefined;
+  for (const element of name.elements) {
+    if (!ts.isOmittedExpression(element) && binding(element.name, text) !== undefined)
+      return element;
+  }
+  return undefined;
+}
+
+/** What the name `identifier` reads is declared as, in the scopes around it. */
+function declarationOf(identifier: ts.Identifier): Declared | undefined {
+  const text = identifier.text;
+  for (
+    let scope: ts.Node | undefined = identifier.parent;
+    scope !== undefined;
+    scope = scope.parent
+  ) {
+    if (ts.isFunctionLike(scope)) {
+      for (const parameter of scope.parameters) {
+        const bound = binding(parameter.name, text);
+        if (bound !== undefined)
+          return { kind: "parameter", owner: scope, parameter, binding: bound };
+      }
+    }
+    if (
+      !ts.isBlock(scope) &&
+      !ts.isSourceFile(scope) &&
+      !ts.isCaseClause(scope) &&
+      !ts.isDefaultClause(scope)
+    )
+      continue;
+    for (const statement of scope.statements) {
+      if (ts.isVariableStatement(statement)) {
+        for (const declaration of statement.declarationList.declarations)
+          if (binding(declaration.name, text) !== undefined)
+            return { kind: "variable", declaration, local: !ts.isSourceFile(scope) };
+      } else if (ts.isFunctionDeclaration(statement) && statement.name?.text === text) {
+        return { kind: "function" };
+      } else if (
+        ts.isImportDeclaration(statement) &&
+        ts.isStringLiteral(statement.moduleSpecifier)
+      ) {
+        const clause = statement.importClause;
+        if (clause === undefined || clause.isTypeOnly) continue;
+        const specifier = statement.moduleSpecifier.text;
+        if (clause.name?.text === text) return { kind: "import", specifier, name: "default" };
+        const named = clause.namedBindings;
+        if (named !== undefined && ts.isNamespaceImport(named) && named.name.text === text)
+          return { kind: "import", specifier, name: "*" };
+        if (named !== undefined && ts.isNamedImports(named)) {
+          for (const element of named.elements)
+            if (!element.isTypeOnly && element.name.text === text)
+              return {
+                kind: "import",
+                specifier,
+                name: (element.propertyName ?? element.name).text,
+              };
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+/** A component as its calls name it: `path#Export`. */
+function componentKey(file: string, tagName: ts.Identifier): string | undefined {
+  const declared = declarationOf(tagName);
+  if (declared?.kind === "import") {
+    const target = importedFile(file, declared.specifier);
+    return target === undefined ? undefined : `${target}#${declared.name}`;
+  }
+  if (declared?.kind === "function" || (declared?.kind === "variable" && !declared.local))
+    return `${file}#${tagName.text}`;
+  return undefined;
+}
+
+let componentCalls: Map<string, { readonly file: string; readonly tag: OpeningTag }[]> | undefined;
+
+/** Every JSX call in the areas of the component `key` (`componentKey`). */
+function callsOf(key: string): readonly { readonly file: string; readonly tag: OpeningTag }[] {
+  if (componentCalls === undefined) {
+    const calls = new Map<string, { readonly file: string; readonly tag: OpeningTag }[]>();
+    for (const file of areaSources()) {
+      const visit = (node: ts.Node): void => {
+        if (
+          (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
+          ts.isIdentifier(node.tagName)
+        ) {
+          const called = componentKey(file, node.tagName);
+          if (called !== undefined)
+            calls.set(called, [...(calls.get(called) ?? []), { file, tag: node }]);
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(sourceOf(file));
+    }
+    componentCalls = calls;
+  }
+  return componentCalls.get(key) ?? [];
+}
+
+function isRead(identifier: ts.Identifier): boolean {
+  const { parent } = identifier;
+  if (ts.isShorthandPropertyAssignment(parent)) return true;
+  if (ts.isPropertyAccessExpression(parent)) return parent.expression === identifier;
+  if (ts.isBindingElement(parent) && parent.propertyName === identifier) return false;
+  return !("name" in parent && parent.name === identifier);
+}
+
+/** `identifier`'s export and the members read off it, up to the first one read at run time. */
+function memberChain(identifier: ts.Identifier, exported: string): string[] {
+  const chain = exported === "*" ? [] : [exported];
+  let node: ts.Node = identifier;
+  while (ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node) {
+    chain.push(node.parent.name.text);
+    node = node.parent;
+  }
+  return chain;
+}
+
+interface Reach {
+  readonly words: Set<string>;
+  readonly seen: Set<ts.Node>;
+  /** A forwarder whose own props the walk collects (`drawnProps`), rather than follow to its
+   *  calls. */
+  readonly propsOf?: { readonly key: string; readonly props: Set<string> };
+}
+
+const comparisons = new Set([
+  ts.SyntaxKind.EqualsEqualsEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsEqualsToken,
+  ts.SyntaxKind.EqualsEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsToken,
+  ts.SyntaxKind.LessThanToken,
+  ts.SyntaxKind.LessThanEqualsToken,
+  ts.SyntaxKind.GreaterThanToken,
+  ts.SyntaxKind.GreaterThanEqualsToken,
+  ts.SyntaxKind.InstanceOfKeyword,
+  ts.SyntaxKind.InKeyword,
+]);
+
+/** Adds to `reach.words` each words-module reference (`path#Export.member`) that `node` of `file`
+ *  draws: one it reads, where its value can be drawn; through a const of a function around it,
+ *  each one the const's value draws; and through a prop of the component around it, each one
+ *  drawn by what every call of that component in the areas passes for the prop, or by the prop's
+ *  default. A condition, a comparison and a hook's arguments draw nothing, nor does an attribute
+ *  of an element of the page other than its spoken ones, nor an event handler, key, ref, class or
+ *  style of a component; a call of a forwarder draws only the props its region draws
+ *  (`drawnProps`). */
+function reachedWords(file: string, node: ts.Node, reach: Reach): void {
+  const visit = (child: ts.Node): void => {
+    if (ts.isTypeNode(child) || ts.isTypeOfExpression(child)) return;
+    if (ts.isPrefixUnaryExpression(child) && child.operator === ts.SyntaxKind.ExclamationToken)
+      return;
+    if (ts.isConditionalExpression(child)) {
+      visit(child.whenTrue);
+      visit(child.whenFalse);
+      return;
+    }
+    if (ts.isBinaryExpression(child)) {
+      if (comparisons.has(child.operatorToken.kind)) return;
+      if (child.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
+        visit(child.right);
+        return;
+      }
+    }
+    if (ts.isCallExpression(child)) {
+      const callee = child.expression;
+      const name = ts.isPropertyAccessExpression(callee) ? callee.name : callee;
+      if (ts.isIdentifier(name) && /^use[A-Z]/.test(name.text)) return;
+    }
+    if (ts.isJsxElement(child) || ts.isJsxSelfClosingElement(child)) {
+      const tag = ts.isJsxElement(child) ? child.openingElement : child;
+      const name = tag.tagName.getText();
+      const drawn = Object.hasOwn(forwarders, name) ? drawnProps(name) : undefined;
+      for (const property of tag.attributes.properties) {
+        if (!ts.isJsxAttribute(property) || property.initializer === undefined) continue;
+        const prop = property.name.getText();
+        const spoken =
+          drawn !== undefined
+            ? drawn.has(prop)
+            : /^[a-z]/.test(name)
+              ? /^(?:aria-label|title|alt)$/.test(prop)
+              : !/^(?:on[A-Z]\w*|key|ref|className|style)$/.test(prop);
+        if (spoken) visit(property.initializer);
+      }
+      if (ts.isJsxElement(child) && (drawn === undefined || drawn.has("children")))
+        for (const inner of child.children) visit(inner);
+      return;
+    }
+    if (ts.isIdentifier(child) && isRead(child)) reachFrom(file, child, reach);
+    ts.forEachChild(child, visit);
+  };
+  visit(node);
+}
+
+function reachFrom(file: string, identifier: ts.Identifier, reach: Reach): void {
+  const declared = declarationOf(identifier);
+  if (declared?.kind === "import") {
+    const module = importedFile(file, declared.specifier);
+    const chain = memberChain(identifier, declared.name);
+    if (module !== undefined && wordsModule.test(module) && chain.length > 0)
+      reach.words.add(`${module}#${chain.join(".")}`);
+  } else if (declared?.kind === "variable") {
+    const { declaration, local } = declared;
+    if (!local || declaration.initializer === undefined || reach.seen.has(declaration)) return;
+    reach.seen.add(declaration);
+    reachedWords(file, declaration.initializer, reach);
+  } else if (declared?.kind === "parameter") {
+    const { binding: element, owner, parameter } = declared;
+    const component = ts.isFunctionDeclaration(owner)
+      ? owner.name?.text
+      : ts.isVariableDeclaration(owner.parent) && ts.isIdentifier(owner.parent.name)
+        ? owner.parent.name.text
+        : undefined;
+    if (component === undefined || !/^[A-Z]/.test(component) || owner.parameters[0] !== parameter)
+      return;
+    const prop = ts.isBindingElement(element)
+      ? (element.propertyName ?? element.name).getText()
+      : ts.isPropertyAccessExpression(identifier.parent) &&
+          identifier.parent.expression === identifier
+        ? identifier.parent.name.text
+        : undefined;
+    if (prop === undefined) return;
+    const key = `${file}#${component}`;
+    if (reach.propsOf?.key === key) {
+      reach.propsOf.props.add(prop);
+      return;
+    }
+    let defaulted = false;
+    for (const call of callsOf(key)) {
+      const passed = attribute(call.tag, prop);
+      if (passed === undefined) defaulted = true;
+      else if (passed.initializer !== undefined && !reach.seen.has(passed)) {
+        reach.seen.add(passed);
+        reachedWords(call.file, passed.initializer, reach);
+      }
+    }
+    if (defaulted && ts.isBindingElement(element) && element.initializer !== undefined)
+      reachedWords(file, element.initializer, reach);
+  }
+}
+
+/** The tags in the forwarder `name`'s function that take its `sr`: a region (`data-sr={sr}`), or
+ *  a call of another forwarder (`sr={sr}`). */
+function forwardingTags(name: string): OpeningTag[] {
+  const file = forwarders[name];
+  const declaration = sourceOf(file).statements.find(
+    (statement) => ts.isFunctionDeclaration(statement) && statement.name?.text === name
+  );
+  if (declaration === undefined) throw new Error(`${file}: no function ${name}`);
+  const tags: OpeningTag[] = [];
+  const visit = (node: ts.Node): void => {
+    if (
+      (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
+      (forwardsSr(node, "data-sr") ||
+        (Object.hasOwn(forwarders, node.tagName.getText()) && forwardsSr(node, "sr")))
+    )
+      tags.push(node);
+    ts.forEachChild(node, visit);
+  };
+  visit(declaration);
+  return tags;
+}
+
+const drawnPropCache = new Map<string, Set<string>>();
+
+/** The props of the forwarder `name` whose values the region it forwards `sr` to draws. */
+function drawnProps(name: string): Set<string> {
+  const cached = drawnPropCache.get(name);
+  if (cached !== undefined) return cached;
+  const props = new Set<string>();
+  drawnPropCache.set(name, props);
+  const file = forwarders[name];
+  const reach = {
+    words: new Set<string>(),
+    seen: new Set<ts.Node>(),
+    propsOf: { key: `${file}#${name}`, props },
+  };
+  for (const tag of forwardingTags(name))
+    reachedWords(file, ts.isJsxOpeningElement(tag) ? tag.parent : tag, reach);
+  return props;
+}
+
+/** `reached` (`path#Export.member…`) as far as its module holds it: the export, then each member
+ *  of an object under it, up to the first that is none (a string's method); `undefined` where
+ *  that is no words (a number, or a type). */
+async function wordsNamed(reached: string): Promise<string | undefined> {
+  const [path, chain] = reached.split("#");
+  // The region's source names the module at run time.
+  let value: unknown = await import(join(webSource, path));
+  const kept: string[] = [];
+  for (const part of chain.split(".")) {
+    if (typeof value !== "object" || value === null || !Object.hasOwn(value, part)) break;
+    value = (value as Record<string, unknown>)[part];
+    kept.push(part);
+  }
+  const words =
+    typeof value === "string" ||
+    typeof value === "function" ||
+    (typeof value === "object" && value !== null);
+  return kept.length === 0 || !words ? undefined : `${path}#${kept.join(".")}`;
 }
 
 function sampleValue(name: string, where: string): string | number {
@@ -238,14 +656,19 @@ function sampleValue(name: string, where: string): string | number {
 }
 
 const codeAndQuote = /`([^`]+)`(?:: ("(?:[^"\\]|\\.)*"))?/g;
-const reference =
-  /^((?:[\w-]+\/)*(?:[\w-]+-)?words(?:-[\w-]+)?\.ts)#([\w$]+(?:\.[\w$]+)*)(?:\(([\w, ]*)\))?$/;
+const reference = new RegExp(
+  String.raw`^(${wordsModulePath})#([\w$]+(?:\.[\w$]+)*)(?:\(([\w, ]*)\))?$`
+);
 const srHeader =
-  /^`(?:[\w-]+\/)*[\w-]+\.tsx`(?: \(`[^`]+`\))? — role `(?:status|alert|output)` \(politeness `(?:polite|assertive)`\) — words from /;
+  /^`((?:[\w-]+\/)*[\w-]+\.tsx)`(?: \(`[^`]+`\))? — role `(status|alert|output)` \(politeness `(?:polite|assertive)`\) — words from /;
+// Words Dispatch or a host supplies at run time, such as a refusal's reason: no module holds them.
+const supplied = /^supplied\(([\w, ]*)\)$/;
 
 async function checkWords(body: string, id: string, line: number): Promise<void> {
   const where = `docs/accessibility.md:${line} [${id}]`;
-  const references = [...body.matchAll(codeAndQuote)].filter((match) => match[1].includes("#"));
+  const references = [...body.matchAll(codeAndQuote)].filter(
+    (match) => match[1].includes("#") || supplied.test(match[1])
+  );
   if (id.startsWith("sr-")) {
     const header = srHeader.exec(body);
     if (
@@ -261,12 +684,21 @@ async function checkWords(body: string, id: string, line: number): Promise<void>
   for (const [, name, quote] of references) {
     const context = `${where} ${name}`;
     const parsed = reference.exec(name);
-    if (parsed === null || quote === undefined)
+    const runtime = supplied.exec(name);
+    if ((parsed === null && runtime === null) || quote === undefined)
       throw new Error(
-        `${context}: expected a words-module reference followed by a double-quoted string`
+        `${context}: expected a words-module reference or supplied words followed by a double-quoted string`
       );
-    const [, path, exportPath, args] = parsed;
     const quoted = JSON.parse(quote) as string;
+    const args = runtime === null ? parsed?.[3] : runtime[1];
+    const argumentsInOrder =
+      args === undefined || args === "" ? [] : args.split(",").map((argument) => argument.trim());
+    const placeholders = [...quoted.matchAll(/\{([\w]+)\}/g)].map((match) => match[1]);
+    if (runtime !== null || parsed === null) {
+      expect(new Set(placeholders), context).toEqual(new Set(argumentsInOrder));
+      continue;
+    }
+    const [, path, exportPath] = parsed;
     // The document selects the module at runtime.
     let actual: unknown = await import(join(webSource, path));
     for (const part of exportPath.split(".")) {
@@ -281,8 +713,6 @@ async function checkWords(body: string, id: string, line: number): Promise<void>
       continue;
     }
     if (typeof actual !== "function") throw new Error(`${context}: expected a template function`);
-    const argumentsInOrder = args === "" ? [] : args.split(",").map((argument) => argument.trim());
-    const placeholders = [...quoted.matchAll(/\{([\w]+)\}/g)].map((match) => match[1]);
     expect(new Set(placeholders), context).toEqual(new Set(argumentsInOrder));
     const expected = quoted.replace(/\{([\w]+)\}/g, (_, argument: string) =>
       String(sampleValue(argument, context))
@@ -346,6 +776,48 @@ test("every live region in the area paths has a data-sr id in docs/accessibility
       ].join("\n")
     );
   }
+});
+
+test("each bound region's sr line names its file and role, and states every words-module export it reaches", async () => {
+  const lines = new Map(
+    contractLines.flatMap(({ line, notes, parsed }) =>
+      parsed === null ? [] : [[parsed[1], { body: parsed[2], line, notes }] as const]
+    )
+  );
+  const problems: string[] = [];
+  let checked = 0;
+  for (const site of areaSources().flatMap(regionsIn)) {
+    const contract = site.id === undefined ? undefined : lines.get(site.id);
+    const header = contract === undefined ? null : srHeader.exec(contract.body);
+    if (site.forwards || contract === undefined || header === null) continue;
+    checked += 1;
+    const [, named, role] = header;
+    const where = `${site.where} [${site.id}] (docs/accessibility.md:${contract.line})`;
+    // A second site of an id stands in a note under its line.
+    if (named !== site.file && !contract.notes.some((note) => note.includes(`\`${site.file}\``)))
+      problems.push(`${where}: the line and its notes do not name ${site.file}`);
+    const roles =
+      site.prop === "data-sr" ? regionRoles(site.tag) : forwardedRoles(site.tag.tagName.getText());
+    if (!roles.has(role))
+      problems.push(
+        `${where}: role \`${role}\`, where the site takes ${[...roles].join(" or ") || "no live role"}`
+      );
+    const stated = [...contract.body.matchAll(codeAndQuote)].flatMap(([, name]) =>
+      name.includes("#") ? [name.replace(/\(.*$/, "")] : []
+    );
+    const reach = { words: new Set<string>(), seen: new Set<ts.Node>() };
+    reachedWords(site.file, ts.isJsxOpeningElement(site.tag) ? site.tag.parent : site.tag, reach);
+    const missing = new Set<string>();
+    for (const word of reach.words) {
+      const name = await wordsNamed(word);
+      // A dynamic member (`WORDS[kind]`) is stated by any member of its object.
+      if (name !== undefined && !stated.some((ref) => ref === name || ref.startsWith(`${name}.`)))
+        missing.add(name);
+    }
+    for (const name of missing) problems.push(`${where}: the line does not state ${name}`);
+  }
+  if (checked === 0) throw new Error("UNKNOWN: no region is bound to an sr line");
+  if (problems.length > 0) throw new Error(problems.join("\n"));
 });
 
 test("every quoted word or template in docs/accessibility.md matches its named words-module export", async () => {

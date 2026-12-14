@@ -16,6 +16,7 @@ import { refusedByDispatch, SendStoppedError } from "../writes/keyed-write";
 import { keptNote, stoppedNote } from "../writes/useKeyedWrite";
 import { plainWrite, useWrites } from "../writes/write-store";
 import { type AskRetryRefusals, useAskWrites, useInboxSubject, useInboxWrites } from "./ask-writes";
+import { SNOOZE_STOPPED_WORDS } from "./inbox-words";
 
 export interface AskSnoozeWrite {
   /** The server's reason after a refused save, or what one the reader stopped may have done and
@@ -44,15 +45,6 @@ export interface AskSnoozeWrite {
   /** Snoozes the row until `until` (RFC3339), or brings it back with null. */
   submit: (until: string | null) => void;
 }
-
-/** What a snooze that ended without Dispatch's verdict says of itself (`stoppedWriteNote`):
- *  which way it went - a snooze, or bringing the row back - and what it does once it lands. Said
- *  of the snooze, not in a composer's words of a message. */
-const SNOOZE_STOPPED_WORDS = {
-  made: "saved",
-  snooze: "the snooze",
-  unsnooze: "the un-snooze",
-} as const;
 
 /** The subject a snooze of the ask `askId` is of (`WriteSpec.subject`), which the control drawn
  *  for that ask takes a kept one up by. */

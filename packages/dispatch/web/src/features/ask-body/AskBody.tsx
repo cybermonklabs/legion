@@ -653,6 +653,7 @@ export function AskBody({
     clarification.kept === undefined ? null : (
       <KeptWriteNotice
         alert={clarification.kept.alert}
+        sr="sr-ask-clarification-kept"
         message={keptNote(
           clarification.kept,
           ASK_FORM_WORDS.stopped.clarification,
@@ -712,6 +713,7 @@ export function AskBody({
           <KeptWriteNotice
             alert={mutation.kept.alert}
             className="mt-3"
+            sr="sr-ask-answer-kept"
             message={stoppedWriteNote(
               ASK_FORM_WORDS.stopped.answer,
               ASK_FORM_WORDS.stopped.answer_done,
@@ -871,6 +873,7 @@ export function AskBody({
       ) : mutation.kept === undefined ? null : (
         <KeptWriteNotice
           alert={mutation.kept.alert}
+          sr="sr-ask-answer-kept"
           message={keptNote(
             mutation.kept,
             ASK_FORM_WORDS.stopped.answer,

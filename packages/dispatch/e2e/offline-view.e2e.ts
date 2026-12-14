@@ -6,6 +6,7 @@ import type { DispatchEvent } from "@legion/contracts";
 
 import { RETRY_TEXT } from "../web/src/components/component-words";
 import {
+  ASK_ANSWER_FAILURE_WORDS,
   ASK_ANSWER_LATE,
   ASK_ANSWER_OFFLINE,
   ASK_CLARIFICATION_OFFLINE,
@@ -17,10 +18,15 @@ import {
 import { COMPOSER_OFFLINE } from "../web/src/features/conversation/composer-words";
 import { DECISION_CHANGE_OFFLINE } from "../web/src/features/decision-card/decision-card-words";
 import {
+  connectionNoticeText,
   DOC_CONNECTION_LABELS,
   DOC_OFFLINE_EMPTY,
+  DOC_REBUILD,
+  EDITS_NOT_KEPT,
   REVIEW_LATE,
   REVIEW_OFFLINE,
+  readOnlyEditsText,
+  rebuiltEditsText,
   unconfirmedEditsText,
 } from "../web/src/features/doc/doc-words";
 import {
@@ -28,8 +34,11 @@ import {
   APPROVE_OFFLINE,
   ASK_REPLY_OFFLINE,
   bulkSnoozeOffline,
+  dismissalSubject,
   dismissOffline,
+  dismissStopped,
   RESTORE_ALL_OFFLINE,
+  RESTORE_ALL_STOPPED,
   SNOOZE_OFFLINE,
 } from "../web/src/features/inbox/inbox-words";
 import {
@@ -68,7 +77,10 @@ import {
   listAgentMessages,
   listComments,
   listMyReplies,
+  patchIssue,
+  quiesceDocuments,
   requestApproval,
+  resolveAsk,
   userHeaders,
   withOpenedAsk,
 } from "./api";
@@ -87,6 +99,7 @@ import {
 } from "./inbox-threads";
 import { chooseView } from "./inbox-view";
 import {
+  answerTo,
   distinctKeys,
   keptAges,
   pendingWrites,
@@ -94,7 +107,9 @@ import {
   runClockUntil,
   watchWrites,
 } from "./keyed-writes";
+import { sql } from "./psql";
 import { READING_PANE_WIDTH } from "./reading-pane";
+import { sqlLiteral } from "./seed";
 import { holdPosts, navigateInApp, refusePosts, WRITE_REFUSED } from "./sends";
 import { expandedState } from "./settled";
 import { expectRegion, region } from "./sr-contract";
@@ -103,7 +118,9 @@ import { expect, type Locator, type Page, type Route, test } from "./test";
 const PROJECT = "OFFVIEW";
 const SPEC = "Store each notice.\n";
 const NEEDS_YOU_ASK = { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship it?" };
+const SETTLED_ASK = { options: [{ label: "Ship" }, { label: "Hold" }], question: "Hold it?" };
 const ASK_ANSWER = { expected_edited_at: null, selected: ["Ship"] };
+const DISMISS_PATH = "/api/v1/me/inbox/dismiss";
 
 async function issue(title: string) {
   return createIssue({ project: PROJECT, spec: SPEC, title });
@@ -137,14 +154,66 @@ async function eventCount(key: string, type: DispatchEvent["type"]) {
   return (await getIssueEvents(key)).filter((event) => event.type === type).length;
 }
 
+function dismissControl(page: Page, rowId: string): Locator {
+  return page.locator(`[data-inbox-dismiss="${rowId}"]`).first();
+}
+
+/** The ids of the reader's comment threads Dispatch lists in `state`. */
+async function listedThreads(state: "inbox" | "dismissed"): Promise<string[]> {
+  return (await listMyReplies({ kind: ["reply"], state })).rows?.map((row) => row.thread_id) ?? [];
+}
+
+/** Opens the Inbox, ungrouped, on two read comment threads of a new issue, and dismisses the
+ *  second there, so the paged Dismissed view lists it. Answers both threads. */
+async function inboxWithDismissed(page: Page, title: string) {
+  const target = await issue(title);
+  const dismiss = await seedCommentThread(
+    target.key,
+    "Dismiss this thread",
+    "Read before dismiss."
+  );
+  const restore = await seedCommentThread(
+    target.key,
+    "Restore this thread",
+    "Read before restore."
+  );
+  await page.goto("/?group=none");
+  await dismissControl(page, replyRowId(restore)).click();
+  await expect.poll(() => listedThreads("dismissed")).toEqual([restore]);
+  return { dismiss, restore };
+}
+
+function selectionBar(page: Page): Locator {
+  return page.getByRole("toolbar", { name: "Selected rows" });
+}
+
+/** In the Dismissed view, marks the row of `thread`, then presses Select all and Move to Inbox,
+ *  which sends the view's narrowing and the time of its read, not the rows. */
+async function restoreEverySelected(page: Page, thread: string): Promise<void> {
+  await chooseShow(page, "dismissed");
+  await inboxRow(page, replyRowId(thread)).getByRole("checkbox").check();
+  await button(selectionBar(page), "Select all").click();
+  await button(selectionBar(page), "Move to Inbox selected threads").click();
+}
+
+/** Makes the stored history of the document `artifact` one that cannot load, as a corrupt store
+ *  would, once no room holds it: its next read offers the rebuild from its latest saved version. */
+async function makeHistoryUnloadable(artifact: string): Promise<void> {
+  await quiesceDocuments();
+  const id = sqlLiteral(artifact);
+  await sql(`DELETE FROM doc_settlements_pending WHERE artifact_id = ${id}`);
+  await sql(String.raw`UPDATE doc_updates SET update = '\xff'::bytea WHERE artifact_id = ${id}`);
+}
+
 test.use({ viewport: { height: 900, width: READING_PANE_WIDTH } });
 
 test.beforeEach(async () => {
   await createProject({ key: PROJECT, name: "Offline view" });
 });
 
-// SLOW(>=2s): Load the issue and Inbox in one tab, then wait for two writes, a stopped pin and a live socket close.
-test("[off-answer] [sr-shell-connection] [sr-shell-pending-writes] [sr-shell-pending-refused] [sr-ask-offline] Pending changes alerts on a refused review but not on a stopped pin", async ({
+// SLOW(>=2s): Load the issue and Inbox in one tab, then wait for three writes, a stopped pin and a
+// live socket close.
+test("[off-answer] [sr-shell-connection] [sr-shell-pending-writes] [sr-shell-pending-refused] [sr-ask-offline] [sr-ask-answer-refused] Dispatch refuses an answer to an ask settled offline, its card says so, and Pending changes alerts on a refused review but not on a stopped pin", async ({
   page,
   context,
 }) => {
@@ -153,18 +222,27 @@ test("[off-answer] [sr-shell-connection] [sr-shell-pending-writes] [sr-shell-pen
   const reviewed = await issue("Refused review");
   const artifact = await getArtifact(reviewed.primary_artifact_id);
   await requestApproval(artifact.id, {}, asSession());
+  const settled = await createAsk(reviewed.key, SETTLED_ASK, asSession());
   const reviewRoute = `/api/v1/artifacts/${artifact.id}/reviews`;
   const reviews = watchWrites(page, "POST", reviewRoute);
-  // Answer the first attempt after reconnect. A transport error on an earlier attempt would
-  // make the later 4xx inconclusive, since the earlier attempt might have reached Dispatch.
+  const settledPath = `/api/v1/asks/${settled.id}/answer`;
+  const answered = answerTo(page, "POST", settledPath);
+  // Each refused write's first attempt waits for the reconnect: a transport error on an earlier
+  // attempt would make the later 4xx inconclusive, since that attempt might have reached Dispatch.
+  // The review's is refused here; the settled ask's goes on to Dispatch, which refuses it.
   const refuse = await refusePosts(page, `**${reviewRoute}`);
+  const held = await holdPosts(page, `**${settledPath}`);
   await page.clock.install({ time: new Date("2026-12-04T09:45:00Z") });
   // The issue's approval chip is also on Conversation. Keep the document's automatic read mark
-  // out of this row, so the tab has only the reader's two writes to count.
+  // out of this row, so the tab has only the reader's writes to count.
   const reviewPage = `/issues/${reviewed.key}/conversation`;
   await page.goto(reviewPage);
   const approve = button(page, "Approve");
   await expect(approve).toBeEnabled();
+  const settledCard = page
+    .getByRole("region", { name: "Conversation" })
+    .getByTestId(`ask-${settled.id}`);
+  await expect(settledCard.getByRole("radio", { name: "Hold" })).toBeEnabled();
   await navigateInApp(page, "/");
   const card = await askCard(page, ask.id);
   await card.getByRole("radio", { name: "Ship" }).check();
@@ -184,9 +262,32 @@ test("[off-answer] [sr-shell-connection] [sr-shell-pending-writes] [sr-shell-pen
   await approve.click();
   await notice(pendingWrites(page), "sr-shell-pending-writes", pendingOfflineText(2));
   await expect.poll(() => reviews.length).toBe(1);
+  await settledCard.getByRole("radio", { name: "Hold" }).check();
+  await button(settledCard, "Answer").click();
+  await notice(pendingWrites(page), "sr-shell-pending-writes", pendingOfflineText(3));
+  await expect.poll(held.posts).toBe(1);
+  // The asker settles the question while the tab cannot reach Dispatch, so the answer the tab
+  // keeps meets Dispatch's own refusal on reconnect.
+  await resolveAsk(settled.id, { kind: "resolved", reason: "Settled elsewhere." }, asSession());
   await context.setOffline(false);
   refuse();
-  await notice(page, "sr-shell-connection", backOnlineNoticeText(1, 1, 0));
+  held.release();
+  await notice(page, "sr-shell-connection", backOnlineNoticeText(1, 2, 0));
+  const verdict = await answered;
+  expect({ code: (await verdict.json()).code, status: verdict.status() }).toEqual({
+    code: "ASK_RESOLVED",
+    status: 409,
+  });
+  // An answer's refusal is its card's to say: Pending changes carries an answer only while it is
+  // out. The resolved card draws its record, and the refusal under it, in the ask's turn.
+  const settledTurn = page
+    .getByRole("list", { name: "Conversation turns" })
+    .locator(":scope > li")
+    .filter({ has: page.getByTestId(`ask-${settled.id}`) });
+  await notice(settledTurn, "sr-ask-answer-refused", ASK_ANSWER_FAILURE_WORDS.resolved, "alert");
+  await expect(
+    page.getByRole("alert").filter({ hasText: ASK_ANSWER_FAILURE_WORDS.resolved })
+  ).toHaveCount(1);
   await notice(
     pendingWrites(page),
     "sr-shell-pending-refused",
@@ -195,17 +296,18 @@ test("[off-answer] [sr-shell-connection] [sr-shell-pending-writes] [sr-shell-pen
   );
   await expect(page.getByRole("alert").filter({ hasText: WRITE_REFUSED.error })).toHaveCount(1);
   expect(reviews).toHaveLength(1);
+  expect((await getAsk(settled.id)).ask.state).toBe("resolved");
   expect((await getAsk(ask.id)).ask).toMatchObject({
     state: "answered",
     answer: { selected: ["Ship"] },
   });
   expect(await eventCount(asked.key, "ask.answered")).toBe(1);
+  expect(await eventCount(reviewed.key, "ask.answered")).toBe(0);
 
   // A key press clears the reconnect summary.
   await page.keyboard.press("Shift");
   await expect(region(page, "sr-shell-connection")).toHaveText("");
 
-  await navigateInApp(page, reviewPage);
   const pin = button(page, "Pin issue");
   await expect(pin).toBeEnabled();
   const pinPath = `/api/v1/me/issues/${reviewed.key}/state`;
@@ -705,6 +807,106 @@ test("[off-document-edit] [sr-spec-connection-dot] connected, the dot names an u
   await expect(dot).toHaveText(DOC_CONNECTION_LABELS.connected);
 });
 
+// SLOW(>=2s): Open the document room in a browser that refuses to store edits, type offline and
+// wait for the saved edit.
+test("[off-document-edit] [sr-spec-connection-dot] where the browser refuses to store edits, the dot says typing will not survive a reload, connected and offline", async ({
+  page,
+  context,
+}) => {
+  const target = await issue("Unstored document edit");
+  const artifact = target.primary_artifact_id;
+  const edit = "Unstored text.";
+  // A private window or a storage policy refuses the page its IndexedDB.
+  await page.addInitScript(() => {
+    IDBFactory.prototype.open = () => {
+      throw new DOMException("This browser stores nothing for the page.", "SecurityError");
+    };
+  });
+  await page.goto(`/issues/${target.key}/spec`);
+  const editor = documentEditor(page);
+  const dot = region(page, "sr-spec-connection-dot");
+  await expect(editor).toContainText(SPEC.trim());
+  await expect(dot).toHaveAttribute("role", "status");
+  await expect(dot).toHaveAccessibleName(
+    connectionNoticeText(DOC_CONNECTION_LABELS.connected, EDITS_NOT_KEPT)
+  );
+  await context.setOffline(true);
+  await editor.press("ControlOrMeta+End");
+  await page.keyboard.insertText(` ${edit}`);
+  await expect(editor).toContainText(edit);
+  // Nothing is kept to count, so the warning stays in place of a count of saved edits.
+  await expect(dot).toContainText(EDITS_NOT_KEPT);
+  await expect(dot).not.toContainText(unconfirmedEditsText(1));
+  await context.setOffline(false);
+  await expect.poll(async () => (await getArtifactText(artifact)).markdown).toContain(edit);
+  await expect(dot).toHaveAccessibleName(
+    connectionNoticeText(DOC_CONNECTION_LABELS.connected, EDITS_NOT_KEPT)
+  );
+});
+
+// SLOW(>=2s): Open the document room, type offline, close the issue on Dispatch, then reconnect.
+test("[off-document-edit] [sr-spec-connection-dot] an edit kept offline while its issue closed says the read-only document cannot take it", async ({
+  page,
+  context,
+}) => {
+  const target = await issue("Read-only document edit");
+  const artifact = target.primary_artifact_id;
+  const edit = "Kept for a closed issue.";
+  await page.goto(`/issues/${target.key}/spec`);
+  const editor = documentEditor(page);
+  const dot = region(page, "sr-spec-connection-dot");
+  await expect(connectedDot(page)).toBeVisible();
+  await expect(editor).toContainText(SPEC.trim());
+  await context.setOffline(true);
+  await editor.press("ControlOrMeta+End");
+  await page.keyboard.insertText(` ${edit}`);
+  await expect(dot).toContainText(unconfirmedEditsText(1));
+  // A closed issue's document admits its socket read-only.
+  await patchIssue(target.key, { status: "done" });
+  await context.setOffline(false);
+  await expect(dot).toHaveAccessibleName(
+    connectionNoticeText(DOC_CONNECTION_LABELS.connected, readOnlyEditsText(1))
+  );
+  expect((await getArtifactText(artifact)).markdown).not.toContain(edit);
+});
+
+// SLOW(>=2s): Type offline in the document room, leave the page, make the document's history
+// unloadable on Dispatch, then rebuild it from the next page and read what the kept edit became.
+test("[off-document-edit] [sr-spec-connection-dot] an edit kept from before its document was rebuilt says it could not be applied", async ({
+  page,
+  context,
+}) => {
+  const target = await issue("Rebuilt document edit");
+  const artifact = target.primary_artifact_id;
+  const edit = "Typed before the rebuild.";
+  // The page's clock stands still, so the notice's time of the edit is known.
+  const typedAt = new Date("2026-12-04T09:45:00Z");
+  await page.clock.setFixedTime(typedAt);
+  await page.goto(`/issues/${target.key}/spec`);
+  const editor = documentEditor(page);
+  const dot = region(page, "sr-spec-connection-dot");
+  await expect(connectedDot(page)).toBeVisible();
+  await expect(editor).toContainText(SPEC.trim());
+  await context.setOffline(true);
+  await editor.press("ControlOrMeta+End");
+  await page.keyboard.insertText(` ${edit}`);
+  await expect(dot).toContainText(unconfirmedEditsText(1));
+  // The page goes before the edit is sent, and the browser keeps it.
+  await page.goto("about:blank");
+  await context.setOffline(false);
+  await makeHistoryUnloadable(artifact);
+  await page.goto(`/issues/${target.key}/spec`);
+  const offer = await expectRegion(page, "sr-spec-rebuild-error", "alert");
+  page.once("dialog", (confirm) => void confirm.accept());
+  await button(offer, DOC_REBUILD).click();
+  await expect(editor).toContainText(SPEC.trim());
+  const time = await page.evaluate((at) => new Date(at).toLocaleString(), typedAt.getTime());
+  await expect(dot).toHaveAccessibleName(
+    connectionNoticeText(DOC_CONNECTION_LABELS.connected, rebuiltEditsText(time))
+  );
+  expect((await getArtifactText(artifact)).markdown).not.toContain(edit);
+});
+
 // SLOW(>=2s): Read the existing agent thread, then check the pending and the stored reply.
 test("[off-message] [sr-composer-offline] [sr-inbox-pending-send] a message is a pending turn until Dispatch records it once", async ({
   page,
@@ -902,17 +1104,14 @@ test("[off-snooze] [off-dismiss] [sr-inbox-snooze-offline] [sr-inbox-bulk-snooze
   );
   const dismissId = replyRowId(dismiss);
   const restoreId = replyRowId(restore);
-  const move = (id: string) => page.locator(`[data-inbox-dismiss="${id}"]`).first();
-  const listed = async (state: "inbox" | "dismissed") =>
-    (await listMyReplies({ kind: ["reply"], state })).rows?.map((row) => row.thread_id) ?? [];
   await page.goto("/?group=none");
   // Warm the paged Dismissed view with a server-stored dismissal for a different thread.
-  await move(restoreId).click();
-  await expect.poll(() => listed("dismissed")).toEqual([restore]);
+  await dismissControl(page, restoreId).click();
+  await expect.poll(() => listedThreads("dismissed")).toEqual([restore]);
   await chooseShow(page, "dismissed");
   await expect(inboxRow(page, restoreId)).toBeVisible();
   await chooseShow(page, "inbox");
-  const threadMoves = watchWrites(page, "POST", "/api/v1/me/inbox/dismiss");
+  const threadMoves = watchWrites(page, "POST", DISMISS_PATH);
   const [single, ...bulk] = asks;
   if (single === undefined) throw new Error("No ask seeded for the single snooze");
   const head = await askControls(page, single.id);
@@ -926,22 +1125,19 @@ test("[off-snooze] [off-dismiss] [sr-inbox-snooze-offline] [sr-inbox-bulk-snooze
   await expect(inboxRow(page, single.id)).toHaveAttribute("data-inbox-group", "all");
 
   for (const ask of bulk) await inboxRow(page, ask.id).getByRole("checkbox").check();
-  const bar = page.getByRole("toolbar", { name: "Selected rows" });
+  const bar = selectionBar(page);
   await pickFromList(listTrigger(bar, "Snooze selected asks"), "Tomorrow");
   await page.mouse.move(0, 0);
   await notice(bar, "sr-inbox-bulk-snooze-offline", bulkSnoozeOffline(2));
   for (const ask of bulk) await expect(inboxRow(page, ask.id)).toBeVisible();
 
-  await move(dismissId).click();
+  await dismissControl(page, dismissId).click();
   await notice(page, "sr-inbox-dismiss-offline", dismissOffline(1));
   await expect(inboxRow(page, dismissId)).toHaveCount(0);
-  await chooseShow(page, "dismissed");
-  await inboxRow(page, restoreId).getByRole("checkbox").check();
-  await button(bar, "Select all").click();
-  await button(bar, "Move to Inbox selected threads").click();
+  await restoreEverySelected(page, restore);
   await notice(page, "sr-inbox-dismiss-offline", RESTORE_ALL_OFFLINE);
   await expect(inboxRow(page, restoreId)).toHaveCount(0);
-  expect(await listed("dismissed")).toEqual([restore]);
+  expect(await listedThreads("dismissed")).toEqual([restore]);
   expect(
     (await getInbox()).filter((row) => asks.some((ask) => ask.id === row.id) && row.snoozed_until)
   ).toEqual([]);
@@ -960,9 +1156,79 @@ test("[off-snooze] [off-dismiss] [sr-inbox-snooze-offline] [sr-inbox-bulk-snooze
   await chooseShow(page, "inbox");
   await expect(button(inboxList(page), "Later (3)")).toBeVisible();
   for (const ask of asks) await expect(inboxRow(page, ask.id)).toHaveCount(0);
-  await expect.poll(() => listed("dismissed")).toEqual([dismiss]);
-  expect(await listed("inbox")).toEqual([restore]);
+  await expect.poll(() => listedThreads("dismissed")).toEqual([dismiss]);
+  expect(await listedThreads("inbox")).toEqual([restore]);
   const selectAll = threadMoves.at(-1)?.input;
   expect(selectAll).toMatchObject({ dismiss_through: expect.any(String), restore: true });
   expect(selectAll).not.toHaveProperty("threads");
+});
+
+// SLOW(>=2s): Holds a Dismiss, then a Move to Inbox, past the send deadline on the page's clock
+// and stops each.
+test("[off-dismiss] [sr-inbox-dismiss-refused] a stopped Dismiss of one thread and a stopped Move to Inbox of every selected thread each say it may have been made", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const { dismiss, restore } = await inboxWithDismissed(page, "Stopped thread moves");
+  // A held press let go after Stop trying gets no verdict, so Dispatch makes neither.
+  await page.route(`**${DISMISS_PATH}`, (route) =>
+    route.request().method() === "POST" ? route.abort("failed") : route.fallback()
+  );
+  const stopHeld = async (press: () => Promise<void>) => {
+    const held = await holdPosts(page, `**${DISMISS_PATH}`);
+    await press();
+    await expect.poll(held.posts).toBe(1);
+    await page.clock.fastForward(SEND_DEADLINE_MS + 1_000);
+    await button(pendingWrites(page), STOP_TRYING_LABEL).click();
+    held.release();
+    await held.settled();
+  };
+
+  await stopHeld(() => dismissControl(page, replyRowId(dismiss)).click());
+  await notice(page, "sr-inbox-dismiss-refused", dismissStopped(1), "alert");
+  await expect(inboxRow(page, replyRowId(dismiss))).toBeVisible();
+
+  await stopHeld(() => restoreEverySelected(page, restore));
+  await notice(page, "sr-inbox-dismiss-refused", RESTORE_ALL_STOPPED, "alert");
+  await expect(inboxRow(page, replyRowId(restore))).toBeVisible();
+  expect(await listedThreads("dismissed")).toEqual([restore]);
+});
+
+// SLOW(>=2s): Holds a Dismiss while a Move to Inbox of every selected thread waits behind it, runs
+// the page's clock past the resume window, then reloads.
+test("[off-dismiss] a Move to Inbox of every selected thread that a reload ended before it went out says it was not sent, and the Dismiss ahead of it that it may have been made", async ({
+  page,
+}) => {
+  page.on("dialog", (dialog) => void dialog.accept());
+  await page.clock.install();
+  const { dismiss, restore } = await inboxWithDismissed(page, "Thread moves through a reload");
+  // Each attempt that reaches the route stays held, unanswered, so nothing reaches Dispatch.
+  const held: Route[] = [];
+  await page.route(`**${DISMISS_PATH}`, (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    held.push(route);
+  });
+  await dismissControl(page, replyRowId(dismiss)).click();
+  await expect.poll(() => held.length).toBe(1);
+  // Every thread move goes out in one line, so this one waits behind the one held.
+  await restoreEverySelected(page, restore);
+  await page.clock.fastForward(KEPT_SEND_RESUME_MS + 1_000);
+  await expect
+    .poll(async () => (await keptAges(page)).map(({ status }) => status).sort())
+    .toEqual(["late", "queued"]);
+  // Every attempt so far is the Dismiss's: the Move to Inbox never went out.
+  expect(held.map((route) => route.request().postDataJSON().threads)).toEqual(
+    held.map(() => [replyRowId(dismiss)])
+  );
+  const sentBeforeReload = held.length;
+
+  await page.reload();
+  await Promise.all(held.map((route) => route.abort("failed").catch(() => {})));
+  const kept = page.locator("[data-inbox-dismiss-kept]");
+  await expect(kept).toContainText(notSentText(dismissalSubject(undefined, true)));
+  await chooseShow(page, "inbox");
+  await expect(kept).toContainText(notConfirmedText(dismissalSubject(1, false), "made"));
+  // Past the resume window, the reloaded page sends neither on its own.
+  expect(held).toHaveLength(sentBeforeReload);
+  expect(await listedThreads("dismissed")).toEqual([restore]);
 });

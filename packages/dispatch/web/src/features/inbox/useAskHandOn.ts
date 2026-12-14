@@ -6,7 +6,7 @@ import { askHandOnRequest, type WriteMethod } from "../../api/client";
 import { inboxQuery, myAsksKey, whoAmIQuery } from "../../api/queries";
 import type { Ask, InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
-import { HAND_ON_SUBJECT } from "../ask-body/ask-body-words";
+import { HAND_ON_STOPPED_WORDS } from "../ask-body/ask-body-words";
 import type { KeptNote } from "../writes/KeptWriteNotice";
 import {
   type KeptSurfaceWrite,
@@ -47,14 +47,6 @@ export interface AskHandOnWrite {
   /** Hands the ask to `askedOf`, the email of somebody who has signed in. */
   submit: (askedOf: string) => void;
 }
-
-/** What a hand-on that ended without Dispatch's verdict says of itself (`stoppedWriteNote`):
- *  what it is, and what it does once it lands. Said of the hand-on, since the error's own words
- *  are a composer's, of a message. */
-export const HAND_ON_STOPPED_WORDS = {
-  made: "made",
-  what: HAND_ON_SUBJECT,
-} as const;
 
 /** The subject a hand-on of the ask `askId` is of (`WriteSpec.subject`), which the control drawn
  *  for that ask takes a kept one up by. */

@@ -185,7 +185,7 @@ export function SnoozeControl({
       />
     </div>
   ) : write.kept === undefined ? null : (
-    <KeptNoteNotice className="basis-full" kept={write.kept} />
+    <KeptNoteNotice className="basis-full" kept={write.kept} sr="sr-inbox-snooze-kept" />
   );
   // Outside the Blocked on you narrowing the row stays in the band the reader saw it in while
   // the write is out, and a snooze in flight already shows the return time it is saving. What

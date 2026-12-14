@@ -4093,7 +4093,11 @@ function InboxBody({
         </p>
       )}
       {dismissWrite.kept === undefined ? null : (
-        <KeptNoteNotice data-inbox-dismiss-kept="" kept={dismissWrite.kept} />
+        <KeptNoteNotice
+          data-inbox-dismiss-kept=""
+          kept={dismissWrite.kept}
+          sr="sr-inbox-dismiss-kept"
+        />
       )}
       {/* Keep both regions mounted so a screen reader hears new text. Show the held notice
           only in list mode and only when it has text, so it never shifts the other views.

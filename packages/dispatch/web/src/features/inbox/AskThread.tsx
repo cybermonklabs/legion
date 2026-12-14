@@ -51,12 +51,7 @@ import { askCommentRequest } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
 import { emptyDraftRefusal } from "./draft-store";
 import { readInboxAfterSend } from "./inbox-read-back";
-import {
-  ASK_REPLY_OFFLINE,
-  ASK_REPLY_SUBJECT,
-  inboxNotRefreshedText,
-  REPLY_FAILED,
-} from "./inbox-words";
+import { ASK_REPLY_OFFLINE, inboxNotRefreshedText, REPLY_WORDS } from "./inbox-words";
 import {
   AskReplyWritesContext,
   type OutstandingAnswerWrite,
@@ -202,14 +197,6 @@ export function useUnsentReply(ask: Pick<Ask, "id" | "state">): string {
 /** What the unsent reply's box says, on today's pages and inside `NoTooltips` alike. */
 const UNSENT_REPLY_WHY =
   "This question opened again before you sent your reply, so it was not sent. Your text is here to copy.";
-
-/** What the reply composer says of its write: Dispatch's refusal, and what a reply that ended
- *  without Dispatch's verdict is and what it does once it lands (`stoppedWriteNote`). */
-const REPLY_WORDS = {
-  failed: REPLY_FAILED,
-  made: "posted",
-  what: ASK_REPLY_SUBJECT,
-} as const;
 
 /** The subject a reply to the ask `askId` is of (`WriteSpec.subject`), which the composer drawn
  *  for that ask takes a kept one up by. */
@@ -554,6 +541,7 @@ export function AskReplyComposer({
         submit.kept === undefined ? null : (
           <KeptWriteNotice
             alert={submit.kept.alert}
+            sr="sr-inbox-ask-reply-kept"
             message={keptNote(submit.kept, REPLY_WORDS.what, REPLY_WORDS.made)}
             onDiscard={submit.kept.discard}
             onRetry={submit.kept.retry}

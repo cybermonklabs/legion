@@ -15,6 +15,7 @@ import type { ComposerKind, ReplyTarget } from "./composer-model";
 import { composerNameOf } from "./composer-names";
 import {
   CHANGED_EDIT_LEAD,
+  DRAFT_KIND_WORDS,
   KEPT_EDIT_WORDS,
   KEPT_REPLY_NOTE,
   keptDraftLead,
@@ -26,14 +27,6 @@ import { GoneReply, type GoneReplyWords } from "./KeptReply";
 import type { SentDraft } from "./send-request";
 import { useUnsentDrafts } from "./unsent-drafts";
 import type { GoneReplyDraft, KeptDrafts, OfferedDraft } from "./useKeptDrafts";
-
-/** Each kind as a kept draft names the one it was written as, beside a compose of another
- *  (`KeptDraftOffers`) or in the margin's list of what its compose kept (`MarginKeptDrafts`). */
-export const KIND_WORDS: Record<ComposerKind, string> = {
-  ask: "an ask",
-  comment: "a comment",
-  suggestion: "a suggestion",
-};
 
 /** One of the reader's presses for a draft offered beside a field. */
 interface OfferPress {
@@ -283,7 +276,7 @@ export function KeptDraftOffers({
             offered.anchor.quote,
             offered.kind === undefined || offered.kind === kind
               ? undefined
-              : KIND_WORDS[offered.kind]
+              : DRAFT_KIND_WORDS[offered.kind]
           )}
           note={offered.note}
           replacement={offered.draft.replacement}

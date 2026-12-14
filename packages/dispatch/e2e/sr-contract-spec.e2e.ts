@@ -10,10 +10,9 @@ import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants
 import {
   AGENT_LIST_REFILLING,
   COPIED_TEXT,
+  COPY_FAILED_PREFIX,
   COPY_FAILED_SELECT_TEXT,
-  copyFailedText,
   RETRY_TEXT,
-  suppliedMessage,
 } from "../web/src/components/component-words";
 import {
   ARTIFACT_UPLOADING_TEXT,
@@ -104,7 +103,7 @@ import { expect, type Locator, type Page, type Route, test } from "./test";
 const PROJECT = "SRSPEC";
 const SPEC = "The mirror replays one window.";
 const actor = { actor: { kind: "session", id: "e2e-spec-contract" }, as: "agent" } as const;
-const reason = suppliedMessage(WRITE_REFUSED.error);
+const reason = WRITE_REFUSED.error;
 const fileInput = "Upload artifact";
 const markdown = { buffer: Buffer.from("New text.\n"), mimeType: "text/markdown", name: "note.md" };
 const picture = {
@@ -230,7 +229,7 @@ test("Spec toolbar copies [sr-spec-toolbar-copy-reference] [sr-spec-toolbar-copy
       id: "sr-spec-toolbar-copy-reference",
       control: button(page, `Copy reference ${reference}`),
       value: reference,
-      failure: copyFailedText(reference),
+      failure: `${COPY_FAILED_PREFIX}${reference}`,
     },
     {
       id: "sr-spec-toolbar-copy-link",
@@ -279,7 +278,7 @@ test("Spec review search and refused writes [sr-spec-review-reference-search] [s
   await expect(region(page, "sr-shell-pending-refused")).toHaveCount(0);
   const cap = { ...WRITE_REFUSED, code: "CAP_EXCEEDED", error: "The review reason is too long." };
   await refusedPost(page, pattern, submit, cap);
-  await says(page, "sr-spec-review-refused", "alert", suppliedMessage(cap.error));
+  await says(page, "sr-spec-review-refused", "alert", cap.error);
   await expect(region(page, "sr-shell-pending-refused")).toHaveCount(0);
   const restore = await abortPosts(page, pattern, submit);
   await stopWrite(page, dialog);
@@ -294,7 +293,7 @@ test("Spec review search and refused writes [sr-spec-review-reference-search] [s
     status: 409,
   };
   await refusedPost(page, pattern, () => button(page, "Approve").click(), form);
-  await says(page, "sr-spec-review-form-refused", "alert", suppliedMessage(form.error));
+  await says(page, "sr-spec-review-form-refused", "alert", form.error);
 });
 
 // SLOW(>=2s): Stops an Approve, reloads the page that kept it, and refuses its Retry.
@@ -418,10 +417,7 @@ test("Spec repair offer and upload [sr-spec-repair-error] [sr-spec-repair-upload
   await page.route(pattern, (route) => route.fulfill({ json: corruptBody, status: 409 }));
   await page.goto(`/issues/${issue.key}/spec`);
   const offer = await expectRegion(page, "sr-spec-repair-error", "alert");
-  await expect(offer.locator("p")).toHaveText([
-    suppliedMessage(corruptBody.error),
-    DOC_REPAIR_HINT,
-  ]);
+  await expect(offer.locator("p")).toHaveText([corruptBody.error, DOC_REPAIR_HINT]);
   await expect(button(offer, UPLOAD_LABEL)).toBeVisible();
   await sweepLiveRegions(page);
 
@@ -450,7 +446,7 @@ test("Spec rebuild offer, busy state and errors [sr-spec-rebuild-error]", async 
   );
   await page.goto(`/issues/${issue.key}/spec`);
   const offer = await expectRegion(page, "sr-spec-rebuild-error", "alert");
-  const intro = [suppliedMessage(brokenBody.error), DOC_REBUILD_HINT];
+  const intro = [brokenBody.error, DOC_REBUILD_HINT];
   await expect(offer.locator("p")).toHaveText(intro);
   await sweepLiveRegions(page);
   const press = () => button(offer, DOC_REBUILD).click();

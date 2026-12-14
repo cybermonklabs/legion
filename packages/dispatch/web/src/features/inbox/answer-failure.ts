@@ -46,7 +46,11 @@ export function answerFailure(answer: {
   readonly error: Error;
   readonly method: WriteMethod | undefined;
 }): AskAnswerFailure {
-  const stopped = stoppedNote(answer, "your answer", "saved");
+  const stopped = stoppedNote(
+    answer,
+    ASK_FORM_WORDS.stopped.answer,
+    ASK_FORM_WORDS.stopped.answer_done
+  );
   if (stopped !== undefined) {
     return { message: stopped, retryable: true };
   }

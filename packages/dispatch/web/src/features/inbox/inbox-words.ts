@@ -1,10 +1,5 @@
 import type { AskUrgency } from "../../api/types";
-import {
-  notSentText,
-  offlineSurfaceText,
-  stillSendingText,
-  stoppedAnewText,
-} from "../writes/write-words";
+import { offlineSurfaceText, stillSendingText, stoppedAnewText } from "../writes/write-words";
 
 export const INBOX_HELD_LEFT = "This item left your Inbox.";
 export const INBOX_HELD_ANSWERED_ELSEWHERE = "This ask was answered elsewhere.";
@@ -27,6 +22,13 @@ export const UNSUBSCRIBE_FAILED = "Could not unsubscribe.";
 export const REPLY_FAILED = "Could not post your reply.";
 export const ASK_REPLY_SUBJECT = "your reply";
 export const ASK_REPLY_OFFLINE = offlineSurfaceText(ASK_REPLY_SUBJECT);
+/** What the reply composer says of its write: Dispatch's refusal, and what a reply that ended
+ *  without Dispatch's verdict is and what it does once it lands (`stoppedWriteNote`). */
+export const REPLY_WORDS = {
+  failed: REPLY_FAILED,
+  made: "posted",
+  what: ASK_REPLY_SUBJECT,
+} as const;
 export const MARK_ALL_REFUSED_TEXT = "Nothing was marked read.";
 export const MARK_ALL_STOPPED_TEXT = stoppedAnewText(
   "the read mark",
@@ -89,6 +91,14 @@ export function composeOutcomesUnreadText(reason: string): string {
 
 export const SNOOZE_OFFLINE = offlineSurfaceText("the snooze");
 export const UNSNOOZE_OFFLINE = offlineSurfaceText("the un-snooze");
+/** What a snooze that ended without Dispatch's verdict says of itself (`stoppedWriteNote`):
+ *  which way it went - a snooze, or bringing the row back - and what it does once it lands. Said
+ *  of the snooze, not in a composer's words of a message. */
+export const SNOOZE_STOPPED_WORDS = {
+  made: "saved",
+  snooze: "the snooze",
+  unsnooze: "the un-snooze",
+} as const;
 export function bulkSnoozeOffline(n: number): string {
   return offlineSurfaceText(`the snooze of ${n} asks`);
 }
@@ -106,6 +116,9 @@ function restoreOf(n: number): string {
 }
 
 const RESTORE_ALL = "the move of every selected thread back to the Inbox";
+
+/** What a Dismiss or a Move to Inbox does once it lands, in the reader's words (`WriteSpec.made`). */
+export const DISMISS_MADE = "made";
 
 /** What a Dismiss or a Move to Inbox is called: the `count` threads it names, or, for the paged
  *  Dismissed view's Select all, which names none (`count` undefined), every selected thread. */
@@ -141,28 +154,20 @@ export function restoreRefused(n: number, reason: string): string {
 }
 
 export function dismissStopped(n: number): string {
-  return stoppedAnewText(dismissalSubject(n, false), "made", dismissAgainText(n, false));
+  return stoppedAnewText(dismissalSubject(n, false), DISMISS_MADE, dismissAgainText(n, false));
 }
 
 export function restoreStopped(n: number): string {
-  return stoppedAnewText(dismissalSubject(n, true), "made", dismissAgainText(n, true));
+  return stoppedAnewText(dismissalSubject(n, true), DISMISS_MADE, dismissAgainText(n, true));
 }
 
 /** The Dismissed view's Select all and Move to Inbox, stopped: it names every selected thread,
  *  not a count (`dismissalSubject`). */
 export const RESTORE_ALL_STOPPED = stoppedAnewText(
   dismissalSubject(undefined, true),
-  "made",
+  DISMISS_MADE,
   dismissAgainText(undefined, true)
 );
-
-export function dismissNotSent(n: number): string {
-  return `${notSentText(dismissalSubject(n, false))} ${dismissAgainText(n, false)}`;
-}
-
-export function restoreNotSent(n: number): string {
-  return `${notSentText(dismissalSubject(n, true))} ${dismissAgainText(n, true)}`;
-}
 
 export function bulkSnoozeRefused(n: number, count: number, reason: string): string {
   return `Could not snooze ${n} of ${count}: ${reason}.`;

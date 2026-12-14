@@ -6,6 +6,7 @@ import {
   SEND_KIND_WORDS,
   stillSendingText,
 } from "../writes/write-words";
+import type { ComposerKind } from "./composer-model";
 
 /**
  * The sentences the mention composer and the parts it draws say in answer to the reader's act, in
@@ -228,8 +229,6 @@ export const DELETED_REPLY_WAY = "Press Cancel reply to send it as a message tha
 export const CLOSED_SEND_TEXT = "This issue is closed. Reopen it to send.";
 export const OFFERED_DRAFT_SEND_TEXT = "Use your draft or discard it before you send.";
 export const REPLACEMENT_LEAD = "Replace with:";
-export const KEPT_REPLY_STOPPED =
-  "Dispatch has not confirmed this reply: it may have been posted, and if it was, it is listed in this thread.";
 
 export function composerRefusedText(reason: string): string {
   return `${COMPOSER_WORDS.refused.before}${reason}`;
@@ -252,3 +251,12 @@ export function uploadLandedElsewhereText(n: number, what: string): string {
 export function keptDraftLead(label: string, what?: string): string {
   return `You wrote this draft${what === undefined ? "" : ` as ${what},`} for other words: “${label}”. It is kept here:`;
 }
+
+/** Each kind as a kept draft names the one it was written as (`keptDraftLead`), beside a compose
+ *  of another (`KeptDraftOffers`) or in the margin's list of what its compose kept
+ *  (`MarginKeptDrafts`). */
+export const DRAFT_KIND_WORDS: Readonly<Record<ComposerKind, string>> = {
+  ask: "an ask",
+  comment: "a comment",
+  suggestion: "a suggestion",
+};
