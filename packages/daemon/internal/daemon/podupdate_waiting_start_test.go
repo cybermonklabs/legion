@@ -257,7 +257,7 @@ func TestARoundOpenAtBootThatAStartWaitsOnGoesOnByIssueAndAtALaunch(t *testing.T
 		// The operator's suspension holds the pod (roundPodEnds), so the sweep does not replace the
 		// pod by issue and end the round in the same tick after podlessBootReading writes its
 		// reasons again.
-		{name: "by the issue", member: suspendedRole(claim.RoleImplementer, supervise.SuspendedByOperator),
+		{name: "by the issue", member: suspendedRole(claim.RoleImplementer, supervise.SuspendedByDaemon),
 			read: func(r *podUpdateRig) { r.tick() }},
 		{name: "at a launch", member: releasedUnasked(claim.RoleImplementer), read: func(r *podUpdateRig) {
 			if _, err := r.s.roundPodEndsAtLaunch(r.ctx, r.tokens[claim.RoleImplementer], podUpdatePod); err != nil {
@@ -526,7 +526,7 @@ func TestEveryWaitThatDatesAPodsRoundIsNamedWithWhatThePodLacks(t *testing.T) {
 // control is bootIssuePodDrift dropping its planSlotsDrift call, which loses the plan's slot reason.
 func TestABootReadingByIssueReadsThePlansSlotDriftAndAPersistedSlotWait(t *testing.T) {
 	t.Parallel()
-	member := suspendedRole(claim.RoleImplementer, supervise.SuspendedByOperator)
+	member := suspendedRole(claim.RoleImplementer, supervise.SuspendedByDaemon)
 	member.round, member.reasons = podUpdateRound, "slots architect, now architect"
 	second := agentClaimToken(t, podUpdateIssue, "implementer-2")
 	slot := runtime.DriftReason{Kind: runtime.DriftRoles, Text: "slots architect, now architect, implementer-2"}

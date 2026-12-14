@@ -229,7 +229,7 @@ func TestPodUpdateALaterSweepThatReadsOtherDriftKeepsTheRoundsTerms(t *testing.T
 		}
 	}
 
-	rig.suspendByOperator(claim.RoleTester)
+	rig.suspendBy(claim.RoleTester, supervise.SuspendedByDaemon)
 	rig.clockAt(podUpdateBound)
 	rig.tick()
 	notices := rig.notices()

@@ -1334,7 +1334,7 @@ func TestARetireLookRowRetiresOnlyThatLooksTask(t *testing.T) {
 		state supervise.ClaimState
 		by    supervise.SuspendSource
 	}{
-		{state: supervise.StateSuspended, by: supervise.SuspendedByOperator},
+		{state: supervise.StateSuspended, by: supervise.SuspendedByDaemon},
 		{state: supervise.StateFailed},
 		{state: supervise.StateIdle},
 	} {

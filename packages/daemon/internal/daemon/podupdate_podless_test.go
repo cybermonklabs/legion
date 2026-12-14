@@ -978,7 +978,7 @@ func TestALaunchUnderARoundWithNoProcessKeepsThePodForAMemberThatHoldsItsAsk(t *
 
 		// The fresh session, as its route runs it: the suspension it may not hold, the forget, and
 		// the resume, which spawns a new agent since the claim records no session now.
-		rig.handle(holder, supervise.RequestSuspend{Claim: token, Reason: "fresh session", By: supervise.SuspendedByOperator, NeverHold: true})
+		rig.handle(holder, supervise.RequestSuspend{Claim: token, Reason: "fresh session", By: supervise.SuspendedByDaemon, NeverHold: true})
 		rig.awaitClaim(holder, "the fresh session's suspension to let its process go",
 			func(c supervise.Claim) bool { return c.State == supervise.StateSuspended && c.Locator == nil })
 		rig.handle(holder, supervise.RequestForgetSession{Claim: token, Session: recorded, By: supervise.AskedByOperator})

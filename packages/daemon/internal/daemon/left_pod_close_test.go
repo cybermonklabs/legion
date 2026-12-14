@@ -909,11 +909,11 @@ func TestALeftPodCloseStopHoldsOnATurnThatStartedAfterItsCheck(t *testing.T) {
 		// may run any more. Nothing of the held close may delete the pod and its disk now: no read
 		// has been made since the turn, and the next pass decides the close again.
 		if err := rig.machine.Handle(ctx, supervise.RequestSuspend{Claim: rig.token, Reason: "the operator suspended it",
-			By: supervise.SuspendedByOperator}); err != nil {
+			By: supervise.SuspendedByDaemon}); err != nil {
 			t.Fatalf("the operator's suspension of %s: %v", rig.token, err)
 		}
 		rig.machine.Wait()
-		if got := rig.machine.Claim(); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByOperator {
+		if got := rig.machine.Claim(); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByDaemon {
 			t.Fatalf("the planner after the operator's suspension = %s by %s, want it suspended by the operator", got.State, got.SuspendedBy)
 		}
 		rig.drain(t)

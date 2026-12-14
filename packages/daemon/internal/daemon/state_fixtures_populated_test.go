@@ -679,7 +679,7 @@ func populatedClaims(s *seeding, rows populatedRows) {
 		// The operator suspended LEGION-218's tree architect, whose tree runs on: only its tree's
 		// admission starts it, and each start waits for the operator's resume (workflow.Stranded).
 		{Token: token("LEGION-218", claim.RoleArchitect), Project: "legion", Tree: "LEGION-218", Issue: "LEGION-218", Role: claim.RoleArchitect,
-			Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator, Session: "ses_architect_218"},
+			Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, Session: "ses_architect_218"},
 		// The live roles of the two reviewing roots, each idle in its own issue pod.
 		{Token: token("LEGION-218", claim.RoleImplementer), Project: "legion", Tree: "LEGION-218", Issue: "LEGION-218", Role: claim.RoleImplementer,
 			Generation: 1, State: supervise.StateIdle, Session: "ses_implementer_218",

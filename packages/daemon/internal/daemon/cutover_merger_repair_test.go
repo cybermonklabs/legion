@@ -224,7 +224,7 @@ const cutoverEntrySweep = time.Second
 //     daemon's life.
 //   - D's merger gets no task, and no role but the merger starts on G or E: their implementer,
 //     tester and reviewer claims stay released. T's tester is not started either.
-//   - The repair passes over the mergers of O, B, N, C and T. Each keeps its phase row as the
+//   - The repair passes over the mergers of B, N, C and T. Each keeps its phase row as the
 //     upgrade left it and its claim as the old record left it, none has a start queued or a
 //     cutover message, and none is started over both boots.
 //   - The repair passes over S's merger too: its phase row keeps its READY head, and S gets no
@@ -278,7 +278,7 @@ func cutoverBootsTwice(t *testing.T) {
 	rig.boot(t)
 	first := rig.logs
 
-	// O, B, N, C and T: the repair passes over a merger the operator suspended, a released merger
+	// B, N, C and T: the repair passes over a released merger
 	// whose backstop is open, a merger whose phase row holds no READY head, a merger whose pull
 	// request is closed unmerged, and a released merger whose READY head stands on the phase row
 	// of an issue in testing. The repair is a boot step before the API serves, so what it wrote is
@@ -288,7 +288,6 @@ func cutoverBootsTwice(t *testing.T) {
 		by    supervise.SuspendSource
 		why   string
 	}{
-		{rig.op, supervise.SuspendedByOperator, "O's merger: the operator suspended it, and that suspension holds until the operator resumes the agent"},
 		{rig.b, supervise.SuspendedByReleased, "B's merger: its release armed a backstop, which wakes it"},
 		{rig.n, supervise.SuspendedByReleased, "N's merger: its phase row holds no READY head, so the old build never moved N to awaiting_merge"},
 		{rig.c, supervise.SuspendedByReleased, "C's merger: its pull request is closed without a merge, and the merger merges only an open one"},
@@ -419,7 +418,7 @@ func cutoverBootsTwice(t *testing.T) {
 		!strings.Contains(fmt.Sprint(repairs[0]["msg"]), "0 mergers") {
 		t.Fatalf("the second boot wrote the records %v starting %q, want one naming 0 mergers", repairs, cutoverRepairLine)
 	}
-	// O, B, N, C and T over both boots: neither repair started any of their mergers, queued a
+	// B, N, C and T over both boots: neither repair started any of their mergers, queued a
 	// start of one, posted a cutover message on its issue, changed its phase row or moved its
 	// claim. Neither boot started T's tester.
 	for _, merger := range passed {
@@ -851,7 +850,7 @@ func (r *cutoverRig) seed(t *testing.T) {
 		}
 	}
 	suspended(r.d.key, claim.RoleMerger, supervise.SuspendedByReleased)
-	suspended(r.op.key, claim.RoleMerger, supervise.SuspendedByOperator)
+	suspended(r.op.key, claim.RoleMerger, supervise.SuspendedByDaemon)
 	suspended(r.b.key, claim.RoleMerger, supervise.SuspendedByReleased)
 	suspended(r.n.key, claim.RoleMerger, supervise.SuspendedByReleased)
 	suspended(r.c.key, claim.RoleMerger, supervise.SuspendedByReleased)

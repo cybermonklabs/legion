@@ -263,7 +263,7 @@ func TestABootPlacesNoRelaunchForARecordedDeathWithAHeldSuspension(t *testing.T)
 	r := newBootRig(t, n, &outboxClaimStore{}, recordedDeathOwed(t, time.Now().UTC().Add(-150*time.Second)))
 	dead := r.claims[n].Token
 	m, _ := r.sup.Machine(dead)
-	if err := m.Handle(context.Background(), supervise.RequestSuspend{Claim: dead, By: supervise.SuspendedByOperator}); err != nil && !errors.Is(err, supervise.ErrSuspendHeld) {
+	if err := m.Handle(context.Background(), supervise.RequestSuspend{Claim: dead, By: supervise.SuspendedByDaemon}); err != nil && !errors.Is(err, supervise.ErrSuspendHeld) {
 		t.Fatal(err)
 	}
 	if !m.View().Claim.SuspensionHeld {

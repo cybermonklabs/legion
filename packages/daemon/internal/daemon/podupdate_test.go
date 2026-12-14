@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1653,7 +1652,7 @@ func TestPodUpdateKeepsARoundWhoseLiveClaimStopsRecordingItsLivePod(t *testing.T
 	// The group this tick carries, read while the worker still records the round's pod. Minutes
 	// later in that same tick its operator suspends it, so the live read finds no pod at all.
 	group := rig.snapshot()
-	rig.suspendByOperator(claim.RoleImplementer)
+	rig.suspendBy(claim.RoleImplementer, supervise.SuspendedByDaemon)
 
 	rig.s.reconcilePodUpdates(rig.ctx, group)
 
@@ -1768,7 +1767,7 @@ func TestPodUpdateEndsTheRoundWhenTheRuntimeSaysItsUnrecordedPodIsGone(t *testin
 	rig.clockAt(podUpdateBound.Add(time.Hour))
 
 	group := rig.snapshot()
-	rig.suspendByOperator(claim.RoleImplementer)
+	rig.suspendBy(claim.RoleImplementer, supervise.SuspendedByDaemon)
 	rig.s.runtime = &podGoneAfterTheDriftRead{Runtime: rig.rt}
 
 	rig.s.reconcilePodUpdates(rig.ctx, group)
@@ -2705,7 +2704,7 @@ func TestPodUpdatePodlessNoticeMarksWhichWorkersAnswered(t *testing.T) {
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
 	rig.signal(claim.RoleImplementer, "a1b2c3d")
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
-		rig.suspendByOperator(role)
+		rig.suspendBy(role, supervise.SuspendedByDaemon)
 	}
 
 	rig.clockAt(podUpdateBound)
@@ -2972,7 +2971,7 @@ func TestPodUpdateRefusesALateAnswerFromAClaimSuspendedAfterItLeftTheRound(t *te
 	held, _ := rig.sup.Machine(token)
 	// A suspension asked for during a turn answers ErrSuspendHeld: it is a wait, and the end of
 	// the turn is what runs it (holdSuspension).
-	if err := held.Handle(rig.ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByOperator}); !errors.Is(err, supervise.ErrSuspendHeld) {
+	if err := held.Handle(rig.ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByDaemon}); !errors.Is(err, supervise.ErrSuspendHeld) {
 		t.Fatalf("the suspension during the turn returned %v, want it held for that turn", err)
 	}
 	rig.handle(claim.RoleImplementer, supervise.StreamTurnEnd{Claim: token})
@@ -3152,7 +3151,7 @@ func TestPodUpdateEndsAStaleRoundAfterAFreshSession(t *testing.T) {
 	// The fresh session, as its route runs it: the suspension it may not hold, the forget, and
 	// the resume, which spawns a new agent since the claim records no session now.
 	rig.handle(claim.RoleImplementer, supervise.RequestSuspend{Claim: token, Reason: "fresh session",
-		By: supervise.SuspendedByOperator, NeverHold: true})
+		By: supervise.SuspendedByDaemon, NeverHold: true})
 	rig.awaitClaim(claim.RoleImplementer, "the fresh session's suspension to let its process go",
 		func(c supervise.Claim) bool { return c.State == supervise.StateSuspended && c.Locator == nil })
 	rig.handle(claim.RoleImplementer, supervise.RequestForgetSession{Claim: token, Session: recorded, By: supervise.AskedByOperator})

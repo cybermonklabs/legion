@@ -919,7 +919,7 @@ func TestPodUpdateAsksAClaimOnceItsAgentIsReady(t *testing.T) {
 	rig := newPodUpdateRig(t,
 		readyWorker(claim.RoleImplementer),
 		podUpdateRole{role: claim.RoleTester, state: supervise.StateSuspended, session: true,
-			contract: readyWorker(claim.RoleTester).contract, suspendedBy: supervise.SuspendedByOperator},
+			contract: readyWorker(claim.RoleTester).contract, suspendedBy: supervise.SuspendedByDaemon},
 	)
 	rig.drifts(podUpdateDrift)
 	asksOf := func() map[claim.Role]int {

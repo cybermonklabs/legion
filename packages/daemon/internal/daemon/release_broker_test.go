@@ -272,7 +272,7 @@ func newReleaseRig(t *testing.T, exchange bool) *releaseRig {
 		}
 	}
 	handle(
-		supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByOperator},
+		supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByDaemon},
 		supervise.RequestForgetSession{Claim: token, Session: releaseSession, By: supervise.AskedByOperator},
 	)
 	if !slices.Contains(r.holds(), sessionHold) {

@@ -355,7 +355,7 @@ func TestAStopDoesNotWaitOutTheRPCTimeoutWhileTheShimIsAskedForItsToken(t *testi
 	stopped := make(chan time.Duration, 1)
 	stopStart := time.Now()
 	go func() {
-		_ = machine.Handle(ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByOperator})
+		_ = machine.Handle(ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByDaemon})
 		stopped <- time.Since(stopStart)
 	}()
 	time.Sleep(hold)

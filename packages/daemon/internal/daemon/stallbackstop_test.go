@@ -937,7 +937,7 @@ func TestTheStallBackstopTellsASuspendedEndAsSuspended(t *testing.T) {
 		t.Fatal("the stalled claim is not supervised")
 	}
 	if err := m.Handle(context.Background(), supervise.RequestSuspend{Claim: stalled.Token,
-		By: supervise.SuspendedByOperator}); !errors.Is(err, supervise.ErrSuspendHeld) {
+		By: supervise.SuspendedByDaemon}); !errors.Is(err, supervise.ErrSuspendHeld) {
 		t.Fatalf("a suspension mid-turn = %v, want it held for the turn", err)
 	}
 
@@ -1025,7 +1025,7 @@ func TestTheStallBackstopTellsAStopTheRuntimeWouldNotMake(t *testing.T) {
 		t.Fatal("the stalled claim is not supervised")
 	}
 	if err := m.Handle(context.Background(), supervise.RequestSuspend{Claim: stalled.Token,
-		By: supervise.SuspendedByOperator}); !errors.Is(err, supervise.ErrSuspendHeld) {
+		By: supervise.SuspendedByDaemon}); !errors.Is(err, supervise.ErrSuspendHeld) {
 		t.Fatalf("a suspension mid-turn = %v, want it held for the turn", err)
 	}
 	rig.rt.FailSuspend(errors.New("the pod would not stop"))
