@@ -35,8 +35,9 @@ var (
 )
 
 // RefusedError is the far side answering a request with a refusal — OMP's `{success:false}`, or
-// a shim's failed adoption, start at the branch, enrollment, token read or workspace read. The
-// connection is fine; the agent said no.
+// a shim's failed adoption, start at the branch, enrollment, token read or workspace read — or
+// with an adoption answer the daemon could not act on (shimwire.AdoptWorkingCopyResult.Validate),
+// whose Reason is then the daemon's check. The connection is fine; the far side answered.
 //
 // A refused prompt is runtime.ErrPromptRefused, a refused adoption runtime.ErrAdoptRefused, a
 // refused start at the branch runtime.ErrStartAtRefused, and a refused token request
@@ -62,9 +63,10 @@ type RefusedError struct {
 	Outcome runtime.Outcome
 }
 
-// refusal is the far side refusing command in reason's words, with code the machine-readable
-// reason it gave beside them ("" for none, as no shim's own answer gives one), and the outcome
-// that refusal is. Every refusal the far side words is built here. Under a pane user the far side
+// refusal is the far side refusing command in reason's words (for an adoption answer the daemon
+// could not act on, the daemon's check), with code the machine-readable reason it gave beside them
+// ("" for none, as no shim's own answer gives one), and the outcome that refusal is. Every refusal
+// the far side words is built here. Under a pane user the far side
 // is the pane's own shim, which a pane runs and writes as long a reason as it likes, so the words
 // are cut as every error a pane-user process writes is (paneuser.CutText) before a log line, the
 // refusal's error or the claim's record reads them.

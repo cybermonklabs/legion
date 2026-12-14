@@ -19,20 +19,22 @@ import (
 // running — is no refusal of the work.
 var ErrPromptRefused = errors.New("runtime: the agent refused the prompt")
 
-// ErrAdoptRefused is the agent's shim answering AdoptWorkingCopy with `ok: false`: the working
-// copy could not be given the role's App identity. Its causes include a jj wedged on a stale lock,
-// a metaedit that failed, the shim's own command timeout, a wait for the workspace lock or for
-// jj's working-copy lock that outlasted the adoption's budget, a wait for either lock that the
-// shim's end cut off, a lock the shim could not take, a freshness check that could not read the
-// working copy, an update of a stale working copy that failed, and a change that jj commands kept
-// overwriting through each of its runs. AdoptWorkingCopy wraps it for a refusal and for an answer
-// the daemon could not act on (shimwire.AdoptWorkingCopyResult.Validate), whose reason is the
-// daemon's check rather than the shim's words, and for nothing else, and the supervisor reads it
-// as OutcomeAdoptionRefused. It is the far side's own answer
-// about this workspace, so it says the worker is live and costs the claim no prompt budget: a
-// relaunch would run the same jj on the same working copy. The task waits for the next send, and
-// each refusal is counted on the pending task, so a claim waiting on a wedged working copy shows
-// why on its record.
+// ErrAdoptRefused is the agent's shim refusing AdoptWorkingCopy, or answering it with an answer
+// the daemon could not act on (shimwire.AdoptWorkingCopyResult.Validate). A refusal (the shim's
+// `ok: false`, or Oh My Pi's refusal of the command where an older shim forwards it) means the
+// working copy could not be given the role's App identity. An answer the daemon could not act on,
+// such as one naming more edits commits than the daemon takes, carries the daemon's check as its
+// reason rather than the shim's words, whatever its `ok`. The causes of an `ok: false` include a
+// jj wedged on a stale lock, a metaedit that failed, the shim's own command timeout, a wait for
+// the workspace lock or for jj's working-copy lock that outlasted the adoption's budget, a wait for
+// either lock that the shim's end cut off, a lock the shim could not take, a freshness check that
+// could not read the working copy, an update of a stale working copy that failed, and a change
+// that jj commands kept overwriting through each of its runs. AdoptWorkingCopy wraps it for these
+// two kinds of answer and for nothing else, and the supervisor reads it as OutcomeAdoptionRefused.
+// It is the far side's own answer about this workspace, so it says the worker is live and costs
+// the claim no prompt budget: a relaunch would run the same jj on the same working copy. The task
+// waits for the next send, and each refusal is counted on the pending task, so a claim waiting on
+// a wedged working copy shows why on its record.
 //
 // What is not this, because it is no answer about the workspace: no answer within the request's
 // reply deadline (ErrNoAnswer), a closed connection, a frame lost on the way — the prompt never
@@ -116,7 +118,8 @@ var ErrNoAnswer = errors.New("no answer on the worker stream within the request'
 var ErrPromptUnanswered = errors.New("the prompt was written and no answer came within its wait")
 
 // RefusalReason is the words the agent refused with — Oh My Pi's `error` beside its
-// `success: false` — read from the error in err's chain that carries them, or "" when none does.
+// `success: false`, or for an adoption answer the daemon could not act on the daemon's check —
+// read from the error in err's chain that carries them, or "" when none does.
 // The stream's refusal carries them (stream.RefusedError), and so does the fake connection's.
 func RefusalReason(err error) string {
 	var refusal interface{ RefusalReason() string }

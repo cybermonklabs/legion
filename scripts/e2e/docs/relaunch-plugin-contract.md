@@ -64,11 +64,12 @@ The nats-server [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md) starts 
 | the loaded plugins | the `package.json` each `--extension` root holds, and on a row that installs nothing, the image directory that root resolves to |
 | the registration | every `POST /legion/v1/claims/register`, kept with the daemon's answer by a recorder in front of the daemon's API that every role's `LEGION_DAEMON_URL` names, and `GET /legion/v1/operator/claims?token=` for the claim's `pluginContract`, `generation` and `session`; the first registration of the relaunched generation must be on D, and a later generation on D after a refusal is no pass |
 | the stale registration's refusal | on `stale-claim/explicit-pair` and `replaced-pod`, the daemon's own `api: refused a claim request` line for the row's claim, request `register` and contract D-1; the relaunch can stop the registering process before the daemon's answer reaches the recorder |
+| the retirement | on every row but `Spawn` and `operator-resume`, the daemon's own `supervise: retired after prompt failures` line for the row's claim, and the Hindsight stand-in's recall of the task carrying the row's marker, which the retirement must cut off before its hold has run |
 | the pod | its uid on the stand-in and its launcher starts |
 
 ## The rows
 
-Each row prints `== <row>`, what it read and `ok <row> (<s>s)` only after its spec, pod, session, install, load and registration observations hold, on `no-record/other-image` its refusal too, on `stale-claim/explicit-pair` and `replaced-pod` the stale registration's refusal, and on every row a prompt failure retires its retirement and the recall it cut off, or `FAIL <row> at <assertion> (<s>s)`.
+Each row prints `== <row>`, what it read and `ok <row> (<s>s)` only after every read the table above names for that row holds, or `FAIL <row> at <assertion> (<s>s)`.
 Each runs as a subtest of its own, so a row that fails does not keep the next from running.
 
 | Row | The claim and its pod | Held to |

@@ -2230,8 +2230,8 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 // prompt-failure limit (answeredFailure, Deps.PromptAnswersReached), not a retirement. The
 // refusal's text is never read to classify it, only carried into the log and the record below,
 // where the shim's words name the command, or the stale lock's path and its age, or, for an answer
-// the daemon could not act on (shimwire.AdoptWorkingCopyResult.Validate), its check says what was
-// wrong with the answer.
+// the daemon could not act on (shimwire.AdoptWorkingCopyResult.Validate), the daemon's check says
+// what was wrong with the answer.
 //
 // A send lost to the transport is not charged and waits for the shim's next hello — which may
 // already have come while the send was out, and then that hello sends it again. So does an
@@ -2270,8 +2270,9 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 // Two things keep that record from deciding anything about what the split does, because the
 // record is only a diagnosis.
 //
-// The text is the far side's own — a refused adoption carries the wedged command's whole stderr
-// and a refused prompt Oh My Pi's decoded `error` — so the delivery holds it, in memory as in the
+// The text is the far side's own, or the daemon's check of an adoption answer it could not act on
+// — a refused adoption carries the wedged command's whole stderr or that check, and a refused
+// prompt Oh My Pi's decoded `error` — so the delivery holds it, in memory as in the
 // store, as the daemon keeps any far side's error text, a text the store takes whatever the far
 // side wrote: the text the split's line carries, which logFarSideError writes and returns, so the
 // line and the record carry one text. That is why the split names the outcome and chooses its

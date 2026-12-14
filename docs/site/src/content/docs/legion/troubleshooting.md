@@ -1825,7 +1825,7 @@ A search that finds no line for a time before the first line does not show that 
   The task stays queued and is sent again at the next sweep.
   The refusal costs the claim no prompt budget, because the shim answered, and the pending task counts it in `sendFailures`.
   The shim's words name the workspace lock or jj's working-copy lock where its wait for that lock lasted the whole budget, they say that the adoption ran its change three times where jj commands kept writing while it ran, and they name the freshness check and its jj command where that check could not be read.
-  Where its `error` holds `shimwire: malformed frame: adopt-working-copy-result`, the reason comes from the daemon's validation of the shim's answer, not from a jj command.
+  Where the line's `error` holds `shimwire: malformed frame: adopt-working-copy-result`, the reason comes from the daemon's validation of the shim's answer, not from a jj command.
 
 - `supervise: the shim refused to start the working copy at the branch; the prompt was never sent and the delivery waits` is a start of the working copy at the issue's branch that failed, with the shim's own words.
   The send adopted nothing and sent no prompt.

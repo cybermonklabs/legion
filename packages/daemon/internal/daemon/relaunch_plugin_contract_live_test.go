@@ -76,8 +76,12 @@
 //     later generation on D after a refusal is no pass;
 //   - the stale registration's refusal: on stale-claim/explicit-pair and replaced-pod, the
 //     daemon's own "api: refused a claim request" line for the claim on D-1 (registerRefusals),
-//     since the relaunch the refusal raises can stop the registering process before the daemon's
-//     answer reaches the recorder;
+//     since the relaunch a stale registration raises can stop the registering process before the
+//     daemon's answer reaches the recorder;
+//   - the retirement: on every row but Spawn and operator-resume, the daemon's own "supervise:
+//     retired after prompt failures" line for the claim, and the Hindsight stand-in's recall of the
+//     task carrying the row's marker, which the retirement must cut off before its hold has run
+//     (retired);
 //   - the pod: its uid on the stand-in (controllerSandboxPodOf) and its launcher starts
 //     (idleRigPods.starts).
 //
