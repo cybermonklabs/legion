@@ -318,7 +318,7 @@ conflict_line() {
   echo "::error::pull request #20 conflicts with priority pull request #$1 (priority work $1 at 100%25) in $2. $(printf "$remedy_pr" "$1")"
 }
 group_line() {
-  echo "::error::the merge group of #20 conflicts with priority pull request #$1 (priority work $1 at 100%25) in $2. A priority pull request merges first: wait for #$1 to merge, then merge main into #20's branch, resolve the conflict and queue #20 again."
+  echo "::error::the merge group of #20 conflicts with priority pull request #$1 (priority work $1 at 100%25) in $2. A priority pull request merges first: wait for #$1 to merge, then merge main into #20's branch and resolve the conflict."
 }
 
 echo "case: a dispatched run lands nothing, so it reads nothing"
@@ -567,7 +567,7 @@ echo "case: a merge group behind an entry that conflicts with an approved priori
 run_group 32 "$g20" "$g32"
 check "it fails" "$(is "$status" 1)"
 check "it names #32's group, #11, the file, #20's commit and #20's remedy" \
-  "$(has_line "$err" "::error::the merge group of #32 conflicts with priority pull request #11 (priority work 11 at 100%25) in s.txt, through the commit of #20. A priority pull request merges first: wait for #11 to merge, then merge main into #20's branch, resolve the conflict and queue #20 again.")"
+  "$(has_line "$err" "::error::the merge group of #32 conflicts with priority pull request #11 (priority work 11 at 100%25) in s.txt, through the commit of #20. A priority pull request merges first: wait for #11 to merge, then merge main into #20's branch and resolve the conflict.")"
 check "it names no other conflict" "$(is "$(grep -c '^::error::' <<<"$err")" 1)"
 check "it reads the range from main's tip, not from #20's squash" \
   "$(contains "$out" "^edited-migrations base: $main, the merge base of HEAD $g32 with main $main: ")"
@@ -607,14 +607,14 @@ answer "${standard[@]}" "$(pull 70 "$p70" '"APPROVED"' false)"
 run_group 37 "$q11" "$g37"
 check "it fails" "$(is "$status" 1)"
 check "it names #37's group, #70, the file and #37's remedy, and not #11" \
-  "$(has_line "$err" "::error::the merge group of #37 conflicts with priority pull request #70 (priority work 70 at 100%25) in s.txt. A priority pull request merges first: wait for #70 to merge, then merge main into #37's branch, resolve the conflict and queue #37 again.")"
+  "$(has_line "$err" "::error::the merge group of #37 conflicts with priority pull request #70 (priority work 70 at 100%25) in s.txt. A priority pull request merges first: wait for #70 to merge, then merge main into #37's branch and resolve the conflict.")"
 check "it names no other conflict" "$(is "$(grep -c '^::error::' <<<"$err")" 1)"
 
 echo "case: a group whose two entries each add a conflict with a priority pull request names both"
 run_group 34 "$g33" "$g34"
 check "it fails" "$(is "$status" 1)"
 check "it names both commits, oldest first, and asks each to merge main" \
-  "$(has_line "$err" "::error::the merge group of #34 conflicts with priority pull request #11 (priority work 11 at 100%25) in s.txt, through the commits of #33 and #34. A priority pull request merges first: wait for #11 to merge, then merge main into the branch of each of #33 and #34, resolve the conflict and queue each again.")"
+  "$(has_line "$err" "::error::the merge group of #34 conflicts with priority pull request #11 (priority work 11 at 100%25) in s.txt, through the commits of #33 and #34. A priority pull request merges first: wait for #11 to merge, then merge main into the branch of each of #33 and #34 and resolve the conflict.")"
 check "it names no other conflict" "$(is "$(grep -c '^::error::' <<<"$err")" 1)"
 
 # #61 is stale: it edits f2 and f3, and main edits f2. #35 adds a line after f2, and #36 makes that
@@ -626,7 +626,7 @@ answer "${standard[@]}" "$(pull 61 "$p61" '"APPROVED"' false)"
 run_group 36 "$g35" "$g36"
 check "it fails" "$(is "$status" 1)"
 check "it says no one commit adds it, and asks each pull request of the group to merge main" \
-  "$(has_line "$err" "::error::the merge group of #36 conflicts with priority pull request #61 (priority work 61 at 100%25) in f.txt, which no one commit of its pull requests adds alone. A priority pull request merges first: wait for #61 to merge, then merge main into the branch of each of #35 and #36, resolve the conflict and queue each again.")"
+  "$(has_line "$err" "::error::the merge group of #36 conflicts with priority pull request #61 (priority work 61 at 100%25) in f.txt, which no one commit of its pull requests adds alone. A priority pull request merges first: wait for #61 to merge, then merge main into the branch of each of #35 and #36 and resolve the conflict.")"
 check "it names no other conflict" "$(is "$(grep -c '^::error::' <<<"$err")" 1)"
 
 echo "case: a group of two pull requests, one of them labelled priority, is checked"
@@ -634,7 +634,7 @@ answer "${standard[@]}" "$(pull 30 "$g30" null false)"
 run_group 31 "$main" "$g31"
 check "it fails" "$(is "$status" 1)"
 check "it names the group by the pull request its branch names, and #31, whose commit adds the conflict, in the remedy" \
-  "$(has_line "$err" "::error::the merge group of #31 conflicts with priority pull request #11 (priority work 11 at 100%25) in s.txt. A priority pull request merges first: wait for #11 to merge, then merge main into #31's branch, resolve the conflict and queue #31 again.")"
+  "$(has_line "$err" "::error::the merge group of #31 conflicts with priority pull request #11 (priority work 11 at 100%25) in s.txt. A priority pull request merges first: wait for #11 to merge, then merge main into #31's branch and resolve the conflict.")"
 
 echo "case: a group of two pull requests, both labelled priority, passes"
 answer "${standard[@]}" "$(pull 30 "$g30" null false)" "$(pull 31 "$g31" null false)"
