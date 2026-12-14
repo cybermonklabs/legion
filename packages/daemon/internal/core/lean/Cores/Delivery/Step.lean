@@ -1018,51 +1018,65 @@ def St.voidPublishing (st : St) (i : Nat) (n : Notice) : St × Bool :=
     let (st, settled) := st.cancel n.attempt.effect
     (if settled then st.onNoticeIdx i (fun m => { m with phase := NoticeWaiting, attempt := default }) else st, true)
 
+/-- The first part of `dispatchNotice`: a waiting notice takes its route again, and the need its
+old route was told of is taken back. -/
+def St.noticeRoute (st : St) (i : Nat) (n0 : Notice) : St × Bool :=
+  if n0.phase == NoticeWaiting then
+    let r := st.route n0.to
+    if r != n0.route then ((st.unneed n0).onNoticeIdx i fun m => { m with route := r }, true)
+    else (st, false)
+  else (st, false)
+
+/-- The second part of `dispatchNotice`: the attempt of the notice at `i` whose recipient no longer
+takes it is void. -/
+def St.noticeVoid (st : St) (i : Nat) : St × Bool :=
+  match st.s.notices[i]? with
+  | none => (st, false)
+  | some n1 =>
+    if n1.phase == NoticePublishing then st.voidPublishing i n1
+    else if n1.phase == NoticeAccepted then
+      let r := n1.attempt.recipient
+      if st.blockedAgent r || !st.recipientAgent r || st.launchOf r != n1.attempt.launch then
+        (st.onNoticeIdx i (fun m => { m with phase := NoticeWaiting, attempt := default }), true)
+      else (st, false)
+    else (st, false)
+
+/-- The third part of `dispatchNotice`: a waiting notice first of its route, past its retry time,
+is published to a session that takes notices, or the sessions core is told its route's session is
+needed. -/
+def St.noticeSend (st : St) (i : Nat) : St × Bool :=
+  match st.s.notices[i]? with
+  | none => (st, false)
+  | some n =>
+    if n.phase != NoticeWaiting then (st, false) else
+    let earlier := (st.s.notices.take i).any fun m =>
+      m.route == n.route && (m.phase == NoticeWaiting || m.phase == NoticePublishing)
+    if earlier then (st, false) else
+    if n.retryAt != 0 && n.retryAt > st.s.now then (st, false) else
+    if st.reachable n.route then
+      let attempts := n.attempts + 1
+      let launch := st.launchOf n.route
+      let (st, eff) := st.emitAwaited (publishEffect ⟨n.id, attempts, n.route, launch, n.telling, n.cause⟩)
+      let set := fun (m : Notice) => { m with
+        attempts := attempts, phase := NoticePublishing,
+        attempt := ⟨attempts, n.route, launch, eff, 0⟩ }
+      (st.onNoticeIdx i set, true)
+    else if st.recipientAgent n.route && !st.needs n.route n.id then
+      let st := st.onSession n.route fun x => { x with needs := insertStr n.id x.needs }
+      (st.emit (needEffect ⟨n.route, n.id⟩), true)
+    else (st, false)
+
 /-- `dispatchNotice`: the next step of the notice at `i`: its route, the attempt its recipient no
-longer takes, its publish, or the need of its route's session. -/
+longer takes, its publish, or the need of its route's session. The Go writes the three parts in one
+function, each reading the notice at `i` again; it changed something when any part did. -/
 def St.dispatchNotice (st : St) (i : Nat) : St × Bool :=
   match st.s.notices[i]? with
   | none => (st, false)
   | some n0 =>
-    let (st, changed) :=
-      if n0.phase == NoticeWaiting then
-        let r := st.route n0.to
-        if r != n0.route then ((st.unneed n0).onNoticeIdx i fun m => { m with route := r }, true)
-        else (st, false)
-      else (st, false)
-    match st.s.notices[i]? with
-    | none => (st, changed)
-    | some n1 =>
-      let (st, changed) :=
-        if n1.phase == NoticePublishing then
-          let (st, c) := st.voidPublishing i n1
-          (st, changed || c)
-        else if n1.phase == NoticeAccepted then
-          let r := n1.attempt.recipient
-          if st.blockedAgent r || !st.recipientAgent r || st.launchOf r != n1.attempt.launch then
-            (st.onNoticeIdx i (fun m => { m with phase := NoticeWaiting, attempt := default }), true)
-          else (st, changed)
-        else (st, changed)
-      match st.s.notices[i]? with
-      | none => (st, changed)
-      | some n =>
-        if n.phase != NoticeWaiting then (st, changed) else
-        let earlier := (st.s.notices.take i).any fun m =>
-          m.route == n.route && (m.phase == NoticeWaiting || m.phase == NoticePublishing)
-        if earlier then (st, changed) else
-        if n.retryAt != 0 && n.retryAt > st.s.now then (st, changed) else
-        if st.reachable n.route then
-          let attempts := n.attempts + 1
-          let launch := st.launchOf n.route
-          let (st, eff) := st.emitAwaited (publishEffect ⟨n.id, attempts, n.route, launch, n.telling, n.cause⟩)
-          let set := fun (m : Notice) => { m with
-            attempts := attempts, phase := NoticePublishing,
-            attempt := ⟨attempts, n.route, launch, eff, 0⟩ }
-          (st.onNoticeIdx i set, true)
-        else if st.recipientAgent n.route && !st.needs n.route n.id then
-          let st := st.onSession n.route fun x => { x with needs := insertStr n.id x.needs }
-          (st.emit (needEffect ⟨n.route, n.id⟩), true)
-        else (st, changed)
+    let r1 := st.noticeRoute i n0
+    let r2 := r1.1.noticeVoid i
+    let r3 := r2.1.noticeSend i
+    (r3.1, r1.2 || r2.2 || r3.2)
 
 def St.roundSessions (st : St) (changed : Bool) : St × Bool :=
   let one := fun (acc : St × Bool) (agent : String) =>

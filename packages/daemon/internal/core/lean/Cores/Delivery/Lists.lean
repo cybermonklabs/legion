@@ -1,0 +1,111 @@
+import Cores.Delivery.Spec
+
+/-!
+# `Delivery.Lists`: lemmas about the list functions of the copy
+
+`insertBy`, `modifyFirst`, `removeFirst`, `modifyIdx` and `firstIdx` keep the order the Go keeps;
+these lemmas say what each keeps of the other elements, for the proofs of `Cores.Delivery`.
+-/
+
+namespace Delivery
+
+theorem find?_modifyFirst {α κ : Type} (p q : α → Bool) (f : α → α) (key : α → κ)
+    (hq : ∀ x, q (f x) = q x) (hk : ∀ x, key (f x) = key x) :
+    ∀ xs : List α, ((modifyFirst p f xs).find? q).map key = (xs.find? q).map key
+  | [] => rfl
+  | y :: ys => by
+    unfold modifyFirst
+    split
+    · simp only [List.find?_cons, hq]
+      split <;> simp [hk]
+    · simp only [List.find?_cons]
+      split
+      · rfl
+      · exact find?_modifyFirst p q f key hq hk ys
+
+theorem filter_insertBy {α : Type} (lt : α → α → Bool) (x : α) (p : α → Bool) (hx : p x = false) :
+    ∀ xs : List α, (insertBy lt x xs).filter p = xs.filter p
+  | [] => by simp [insertBy, hx]
+  | y :: ys => by
+    unfold insertBy
+    split
+    · simp only [List.filter_cons]
+      rw [filter_insertBy lt x p hx ys]
+    · simp [List.filter_cons, hx]
+
+theorem mem_insertBy {α : Type} (lt : α → α → Bool) (x : α) :
+    ∀ xs : List α, x ∈ insertBy lt x xs
+  | [] => by simp [insertBy]
+  | y :: ys => by
+    unfold insertBy
+    split
+    · exact List.mem_cons_of_mem _ (mem_insertBy lt x ys)
+    · simp
+
+theorem mem_insertBy_of_mem {α : Type} (lt : α → α → Bool) (x : α) {z : α} :
+    ∀ xs : List α, z ∈ xs → z ∈ insertBy lt x xs
+  | [], h => by simp at h
+  | y :: ys, h => by
+    unfold insertBy
+    split
+    · simp only [List.mem_cons] at h ⊢
+      rcases h with h | h
+      · exact Or.inl h
+      · exact Or.inr (mem_insertBy_of_mem lt x ys h)
+    · simp only [List.mem_cons] at h ⊢
+      exact Or.inr h
+
+theorem filter_modifyIdx {α : Type} (p : α → Bool) (f : α → α) :
+    ∀ (i : Nat) (xs : List α), (∀ y, xs[i]? = some y → p y = false ∧ p (f y) = false) →
+      (modifyIdx i f xs).filter p = xs.filter p
+  | _, [], _ => by simp [modifyIdx]
+  | 0, y :: ys, h => by
+    obtain ⟨h1, h2⟩ := h y rfl
+    simp [modifyIdx, h1, h2]
+  | n + 1, y :: ys, h => by
+    simp only [modifyIdx, List.filter_cons]
+    rw [filter_modifyIdx p f n ys (fun z hz => h z (by simpa using hz))]
+
+theorem mem_modifyIdx {α : Type} (f : α → α) :
+    ∀ (i : Nat) (xs : List α) (y : α), xs[i]? = some y → f y ∈ modifyIdx i f xs
+  | _, [], _, h => by simp at h
+  | 0, z :: zs, y, h => by
+    simp only [List.getElem?_cons_zero, Option.some.injEq] at h
+    subst h
+    simp [modifyIdx]
+  | n + 1, z :: zs, y, h => by
+    simp only [modifyIdx]
+    exact List.mem_cons_of_mem _ (mem_modifyIdx f n zs y (by simpa using h))
+
+theorem firstIdx_some {α : Type} (p : α → Bool) :
+    ∀ (xs : List α) (k i : Nat) (y : α), firstIdx p xs k = some (i, y) →
+      k ≤ i ∧ xs[i - k]? = some y ∧ p y = true
+  | [], _, _, _, h => by simp [firstIdx] at h
+  | z :: zs, k, i, y, h => by
+    unfold firstIdx at h
+    split at h
+    · rename_i hz
+      simp only [Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      simp [hz]
+    · obtain ⟨hki, hget, hp⟩ := firstIdx_some p zs (k + 1) i y h
+      refine ⟨by omega, ?_, hp⟩
+      have : i - k = (i - (k + 1)) + 1 := by omega
+      rw [this]
+      simpa using hget
+
+theorem firstIdx_none {α : Type} (p : α → Bool) :
+    ∀ (xs : List α) (k : Nat), firstIdx p xs k = none → ∀ y ∈ xs, p y = false
+  | [], _, _ => by simp
+  | z :: zs, k, h => by
+    unfold firstIdx at h
+    split at h
+    · simp at h
+    · rename_i hz
+      intro y hy
+      simp only [List.mem_cons] at hy
+      rcases hy with rfl | hy
+      · simpa using hz
+      · exact firstIdx_none p zs (k + 1) h y hy
+
+end Delivery
