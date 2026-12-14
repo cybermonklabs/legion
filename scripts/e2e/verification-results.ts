@@ -2804,7 +2804,7 @@ await runCase("k-attribution-move-explains-text", async () => {
         await seedRepositories({ [number]: prose });
         await deliverProof(number, prose, `${path}-prose`);
         const deadline = Date.now() + headWaitMs;
-        const manager = await nats.jetstreamManager();
+        const manager = await jetstreamManager(nats);
         for (;;) {
           const info = await manager.consumers.info("ENVOY_NOTIFICATIONS", "delivery-events");
           if (info.num_ack_pending === 0 && info.num_pending === 0) break;

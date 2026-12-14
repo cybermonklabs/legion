@@ -526,7 +526,7 @@ printf 'checking stored project and shared wakes\n'
     import assert from "node:assert/strict";
     import { appendFileSync, writeFileSync } from "node:fs";
     import { isDeepStrictEqual } from "node:util";
-    import { connect, StringCodec } from "nats";
+    import { connect } from "@nats-io/transport-node";
 
     const baseURL = process.env.E2E_LISTENER_URL;
     const streamFile = process.env.E2E_WAKE_STREAM_FILE;
@@ -536,7 +536,6 @@ printf 'checking stored project and shared wakes\n'
     const role = "legion-acme-acme-1-reviewer";
     const knownProjectSession = "ses_e2e_wake_acme";
     const unknownProjectSession = "ses_e2e_wake_unknown";
-    const codec = StringCodec();
     const connection = await connect({
       servers: process.env.E2E_NATS_URL,
       name: "envoy-e2e-stored-wakes",
@@ -558,10 +557,10 @@ printf 'checking stored project and shared wakes\n'
     const api = async (subject, body, deadline) => {
       const remaining = deadline - Date.now();
       assert(remaining > 0, `stored wakes step ${step}: stream read exceeded its 15 s bound`);
-      const reply = await connection.request(subject, codec.encode(JSON.stringify(body)), {
+      const reply = await connection.request(subject, JSON.stringify(body), {
         timeout: Math.min(2000, remaining),
       });
-      const answer = JSON.parse(codec.decode(reply.data));
+      const answer = JSON.parse(reply.string());
       assert(!answer.error, `stored wakes step ${step}: ${subject} refused: ${JSON.stringify(answer.error)}`);
       return answer;
     };
