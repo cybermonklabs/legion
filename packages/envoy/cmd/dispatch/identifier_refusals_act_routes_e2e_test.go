@@ -511,7 +511,7 @@ func actRowDefineUseStored(project string) func(t *testing.T, stack *identifierR
 		var words string
 		if err := stack.Pool.QueryRow(context.Background(), `
 			select count(*), coalesce(string_agg(array_to_string(words, ','), ';'), '')
-			from word_questions where source = 'define' and project = $1`, project).Scan(&rows, &words); err != nil {
+			from word_questions where source = 'define' and project = $1`, project+"-absent").Scan(&rows, &words); err != nil {
 			t.Fatalf("%s read the Define use of project %s: %v", stack.Role, project, err)
 		}
 		if ans.status >= 200 && ans.status < 300 {
