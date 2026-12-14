@@ -183,3 +183,26 @@ test("a server label keeps the bracket that could reach a reference definition",
   expect(written).toBe(browserWrite(doc));
   expect(serverRead(written)).toEqual(serverRead(browserWrite(doc)));
 });
+
+test("a server label keeps the brackets that could reach a footnote definition elsewhere", () => {
+  for (const alt of ["[^x]", "a [^x] b"]) {
+    const doc: DocumentJSON = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [text("Ref"), { type: "footnote_reference", attrs: { label: "x" } }, text(".")],
+        },
+        {
+          type: "footnote_definition",
+          attrs: { label: "x" },
+          content: [{ type: "paragraph", content: [text("note")] }],
+        },
+        { type: "paragraph", content: [image(alt, "u"), text(" after")] },
+      ],
+    };
+    const written = serverWrite(doc);
+    expect(written).toBe(browserWrite(doc));
+    expect(serverRead(written)).toEqual(serverRead(browserWrite(doc)));
+  }
+});
