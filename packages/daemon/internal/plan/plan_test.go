@@ -247,12 +247,13 @@ func TestATaskWithNoStepsRunsTheDefaultSteps(t *testing.T) {
 }
 
 // FromBlocks reads each `plan_task` block as a task, in the document's order, with what each
-// attribute says: each `needs` word as the id of the task it names, and a word that names no task
-// of the plan kept whole in Unresolved. A block whose parent is a task with a sub-owner is a part
-// of that task, by its id, and each block's `parent` is kept whole as who its parent is
-// (ParentRef), a requirement of another document among them. Each `plan_role` block is a role the
-// plan defines, read whole: its name (the block's id), its type, its model and its prompt (the
-// block's text). Every other block is the document's prose and no part of the plan.
+// attribute says: each `needs` word as the id of the task it names, a word that names no task of
+// the plan kept whole in Unresolved, and each `serves` word kept whole. A block whose parent is a
+// task with a sub-owner is a part of that task, by its id, and each block's `parent` is kept whole
+// as who its parent is (ParentRef), a requirement of another document among them. Each
+// `plan_role` block is a role the plan defines, read whole: its name (the block's id), its type,
+// its model and its prompt (the block's text). Every other block is the document's prose and no
+// part of the plan.
 func TestFromBlocksReadsTaskAndRoleBlocks(t *testing.T) {
 	t.Parallel()
 	p, err := FromBlocks("plan-md", planDocument, 3, []Block{
@@ -276,7 +277,8 @@ func TestFromBlocksReadsTaskAndRoleBlocks(t *testing.T) {
 		{Name: "prober", Type: "testing", Model: "listed-model", Prompt: "# Prober\n\nYou probe."},
 	}, Tasks: []Task{
 		{ID: "d", Needs: []string{"f1"}, Unresolved: []string{"dispatch://ACME-1/artifact/plan-md#b-c@v2"}, ParentRef: "dispatch://ACME-1/spec#b-r1",
-			Steps: []Step{{Role: "implementer", Key: "cd"}, {Role: "reviewer", Key: "r"}}, Text: "What task D does."},
+			Serves: []string{"dispatch://ACME-1/spec#b-r1"},
+			Steps:  []Step{{Role: "implementer", Key: "cd"}, {Role: "reviewer", Key: "r"}}, Text: "What task D does."},
 		{ID: "f", Owner: "architect", Text: "What this part must reach."},
 		{ID: "f1", PartOf: "f", ParentRef: "dispatch://ACME-1/artifact/plan-md#b-f", Merges: true,
 			Steps: []Step{{Role: "implementer"}, {Role: "reviewer"}}, Text: "What task F1 does."},

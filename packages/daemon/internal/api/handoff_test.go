@@ -223,7 +223,7 @@ func newWorkflowHandoffHarness(t *testing.T, github *handoffGitHub, logs io.Writ
 	engine := handoffEngine()
 	h.handoffs = &statusRecorder{}
 	h.handler = NewServer("127.0.0.1", 8437, Options{
-		Steps:      config.DesignGateRootIssues.Steps(),
+		Steps:      config.DesignGateOff.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
 		Handlers: append(before, engine), Dispatch: h.handoffs, Log: slog.New(slog.NewTextHandler(logs, nil)),
@@ -233,9 +233,11 @@ func newWorkflowHandoffHarness(t *testing.T, github *handoffGitHub, logs io.Writ
 }
 
 // handoffEngine is the workflow newWorkflowHandoffHarness decides facts with, for a test that
-// applies a fact no route of the harness carries, such as a pull request's webhook.
+// applies a fact no route of the harness carries, such as a pull request's webhook. Its project
+// requires no approval, so a completion that moves an issue into implementing starts the
+// implementer at once rather than after an approval read.
 func handoffEngine() *workflow.Engine {
-	return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3},
+	return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateOff.Steps(), ReviewRoundCap: 3},
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
 }
 
@@ -1707,10 +1709,10 @@ func TestAMoveBacksCompletionIsTheNewPassesAndNotTheLastOnes(t *testing.T) {
 	github.set(func(g *handoffGitHub) { g.pullHead = "head" })
 	h := newHarness(t)
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateOff.Steps(), ReviewRoundCap: 3}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	h.handoffs = &statusRecorder{}
 	h.handler = NewServer("127.0.0.1", 8437, Options{
-		Steps:      config.DesignGateRootIssues.Steps(),
+		Steps:      config.DesignGateOff.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
 		Handlers: []intake.Handler{engine}, Dispatch: h.handoffs,
@@ -2532,7 +2534,7 @@ func TestTheCompletionLineNamesTookAndTheStartedRole(t *testing.T) {
 			h := newHarness(t)
 			h.handoffs = &statusRecorder{}
 			h.handler = NewServer("127.0.0.1", 8437, Options{
-				Steps: config.DesignGateRootIssues.Steps(), Supervisor: h.supervisor, BootTokens: h.tokens,
+				Steps: config.DesignGateOff.Steps(), Supervisor: h.supervisor, BootTokens: h.tokens,
 				Project: testProject, OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil),
 				Pool: h.store.Pool(), Record: record.NewStore(), Handlers: []intake.Handler{handoffEngine()}, Dispatch: h.handoffs,
 				Log: slog.New(slog.NewJSONHandler(&logs, nil)),

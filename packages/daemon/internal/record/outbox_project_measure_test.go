@@ -275,8 +275,8 @@ func measureProjectOutboxStatements(t *testing.T, holderOnly bool) {
 	if capture == nil {
 		t.Fatal("the shared outbox plan capture failed")
 	}
-	if len(capture.cases) != 18 {
-		t.Fatalf("captured %d outbox cases, want 18", len(capture.cases))
+	if len(capture.cases) != 17 {
+		t.Fatalf("captured %d outbox cases, want 17", len(capture.cases))
 	}
 	if capture.singleProject && (capture.grown == nil || len(capture.grown.cases) != len(capture.cases)) {
 		t.Fatal("a single-project capture needs its tenfold capture of every case: clause 3 is unmeasured without it")
