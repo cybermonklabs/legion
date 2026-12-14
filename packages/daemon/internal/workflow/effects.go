@@ -1987,7 +1987,7 @@ func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, s TaskScope, rows []
 		switch {
 		case own.Head != "" || len(row.Reviews) != 0:
 			row.ReviewedHead = own.Head
-		case lastRunClaim(entries, issue, row) != token:
+		case otherAgentLeft(entries, issue, row, token):
 			// A retained head no history credits stays with the agent whose run left it, as legacy
 			// data the entry text never names; an entry of another agent does not inherit it.
 			row.ReviewedHead = ""
@@ -1996,9 +1996,10 @@ func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, s TaskScope, rows []
 	return row, nil
 }
 
-// lastRunClaim is the claim of the newest run among entries of row's role at row's step of its
-// task in issue's generation, "" where none ran there.
-func lastRunClaim(entries []record.Run, issue record.Issue, row record.PhaseRow) claim.Token {
+// otherAgentLeft says whether the agent that left row's reviewed head is known and is not token:
+// the claim of the newest run among entries of row's role at row's step of its task in issue's
+// generation, else the claim the row names. A head no run and no claim names stays as it is.
+func otherAgentLeft(entries []record.Run, issue record.Issue, row record.PhaseRow, token claim.Token) bool {
 	var last record.Run
 	for _, run := range entries {
 		if run.Ref.Issue() == issue.Key && run.Ref.Generation() == issue.Generation && run.Role == row.Role &&
@@ -2007,7 +2008,11 @@ func lastRunClaim(entries []record.Run, issue record.Issue, row record.PhaseRow)
 			last = run
 		}
 	}
-	return last.Claim
+	owner := last.Claim
+	if owner == "" {
+		owner = row.Claim
+	}
+	return owner != "" && owner != token
 }
 
 // EnterArchitect raises the phase entry a root's architect is handed on root, writes task as the
