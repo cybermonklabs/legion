@@ -2268,3 +2268,91 @@ func TestAStepRecordPayloadHoldsItsAnswersToTheirRules(t *testing.T) {
 		})
 	}
 }
+
+func TestNoticeObligationIdentitySurvivesOutboxAndRepublish(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		kind OutboxKind
+		body string
+	}{
+		{"owner", OutboxKindNotice, `{"kind":"phase-finished","obligation":{"kind":"notice","subject":"LEG-1/task","episode":7}}`},
+		{"controller", OutboxKindControllerNotice, `{"kind":"held","reason":"escalated","obligation":{"kind":"notice","subject":"LEG-1/task","episode":7}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := OutboxRow{ID: 1, Issue: "LEG-1", Kind: tc.kind, Payload: json.RawMessage(tc.body)}
+			payload, err := DecodeOutboxPayload(row)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var notice Notice
+			switch p := payload.(type) {
+			case Notice:
+				notice = p
+			case ControllerNotice:
+				notice = Notice(p)
+			default:
+				t.Fatalf("decoded %T", payload)
+			}
+			published, _ := notice.Published(row.ID)
+			encoded, err := json.Marshal(published)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got struct {
+				Obligation struct {
+					Kind    string `json:"kind"`
+					Subject string `json:"subject"`
+					Episode int64  `json:"episode"`
+				} `json:"obligation"`
+			}
+			if err := json.Unmarshal(encoded, &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Obligation.Kind != "notice" || got.Obligation.Subject != "LEG-1/task" || got.Obligation.Episode != 7 {
+				t.Fatalf("published obligation = %+v", got.Obligation)
+			}
+		})
+	}
+}
+
+func TestNoticeRefusesIncompleteObligationIdentity(t *testing.T) {
+	t.Parallel()
+	for _, identity := range []string{
+		`{}`, `{"kind":"notice","subject":"LEG-1/task"}`, `{"kind":"notice","episode":7}`,
+		`{"subject":"LEG-1/task","episode":7}`, `{"kind":"notice","subject":"LEG-1/task","episode":0}`,
+		`{"kind":"notice","subject":"LEG-1/task","episode":-1}`,
+		`{"kind":"notice","subject":"LEG-1/task","episode":7,"unexpected":true}`,
+	} {
+		for _, kind := range []OutboxKind{OutboxKindNotice, OutboxKindControllerNotice} {
+			body := fmt.Sprintf(`{"kind":"held","reason":"escalated","obligation":%s}`, identity)
+			if _, err := DecodeOutboxPayload(OutboxRow{Issue: "LEG-1", Kind: kind, Payload: json.RawMessage(body)}); err == nil {
+				t.Errorf("%s accepted %s", kind, identity)
+			}
+		}
+	}
+}
+
+func TestCoreObligationNoticesKeepTheirExplicitDestination(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		kind OutboxKind
+		body string
+		want bool
+	}{
+		{"owner", OutboxKindNotice, `{"kind":"core-obligation-owner","claim":"legion-legion-legion-208-architect","obligation":{"kind":"notice","subject":"LEGION-209/a","episode":7}}`, true},
+		{"controller", OutboxKindControllerNotice, `{"kind":"core-obligation-controller","obligation":{"kind":"notice","subject":"LEGION-209/a","episode":7}}`, true},
+		{"missing owner", OutboxKindNotice, `{"kind":"core-obligation-owner","obligation":{"kind":"notice","subject":"LEGION-209/a","episode":7}}`, false},
+		{"foreign owner", OutboxKindNotice, `{"kind":"core-obligation-owner","claim":"legion-other-other-208-architect","obligation":{"kind":"notice","subject":"LEGION-209/a","episode":7}}`, false},
+		{"missing identity", OutboxKindNotice, `{"kind":"core-obligation-owner","claim":"legion-legion-legion-208-architect"}`, false},
+		{"controller with owner", OutboxKindControllerNotice, `{"kind":"core-obligation-controller","claim":"legion-legion-legion-208-architect","obligation":{"kind":"notice","subject":"LEGION-209/a","episode":7}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := DecodeOutboxPayload(OutboxRow{Issue: "LEGION-209", Kind: tc.kind, Payload: json.RawMessage(tc.body)})
+			if (err == nil) != tc.want {
+				t.Fatalf("decode = %v, want accepted=%t", err, tc.want)
+			}
+		})
+	}
+}

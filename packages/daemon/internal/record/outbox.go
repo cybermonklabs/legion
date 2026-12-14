@@ -520,6 +520,25 @@ type NoticeKind string
 // WorkerBackgroundStalledNotice tells the architect about a long activity hold on its issue.
 const WorkerBackgroundStalledNotice NoticeKind = "worker-background-stalled"
 
+const (
+	CoreObligationOwnerNotice      NoticeKind = "core-obligation-owner"
+	CoreObligationControllerNotice NoticeKind = "core-obligation-controller"
+)
+
+// ObligationRef identifies the exact work obligation a carried notice acknowledges.
+type ObligationRef struct {
+	Kind    string `json:"kind"`
+	Subject string `json:"subject"`
+	Episode int64  `json:"episode"`
+}
+
+func (ref *ObligationRef) validate() error {
+	if ref != nil && (strings.TrimSpace(ref.Kind) == "" || strings.TrimSpace(ref.Subject) == "" || ref.Episode <= 0) {
+		return fmt.Errorf("an obligation requires its kind, subject and positive episode")
+	}
+	return nil
+}
+
 // Notice is a role-facing workflow observation. A phase-finished notice carries the finishing
 // worker's own summary and, beside it, the verdict it gave (the pass or fail of the tester or of a role of the deployment). A
 // review-stuck notice's summary names the fact that wrote it, and its topic is the reviewer's role
@@ -528,13 +547,14 @@ type Notice struct {
 	Kind NoticeKind `json:"kind"`
 	Role claim.Role `json:"role,omitempty"`
 	// Claim identifies the worker's stored run where it uses a claim other than the role's own.
-	Claim   claim.Token `json:"claim,omitempty"`
-	Phase   phase.Phase `json:"phase,omitempty"`
-	Summary string      `json:"summary,omitempty"`
-	Verdict string      `json:"verdict,omitempty"`
-	Version int         `json:"version,omitempty"`
-	Reason  string      `json:"reason,omitempty"`
-	Topic   string      `json:"topic,omitempty"`
+	Claim      claim.Token    `json:"claim,omitempty"`
+	Phase      phase.Phase    `json:"phase,omitempty"`
+	Summary    string         `json:"summary,omitempty"`
+	Verdict    string         `json:"verdict,omitempty"`
+	Version    int            `json:"version,omitempty"`
+	Reason     string         `json:"reason,omitempty"`
+	Topic      string         `json:"topic,omitempty"`
+	Obligation *ObligationRef `json:"obligation,omitempty"`
 	// Failure is why the claim failed, carried by the notices of a claim's failure and by no
 	// other kind (validateOutboxPayload): the hold a phase worker's failed claim puts its issue
 	// in and the worker-died that names the death (workflow's claimFailed). It is absent where
@@ -4211,11 +4231,20 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("workspace removal requires the root generation of its linger")
 		}
 	case Notice:
+		if err := value.Obligation.validate(); err != nil {
+			return err
+		}
 		if !validNoticeKind(value.Kind) {
 			return fmt.Errorf("unknown notice kind %q", value.Kind)
 		}
-		if value.Claim != "" {
-			return fmt.Errorf("a %s notice names a claim; only the controller's provider-errors notice does, which speaks for one claim of its role", value.Kind)
+		if value.Kind == CoreObligationOwnerNotice {
+			project, ok := value.Claim.Project()
+			_, _, valid := value.Claim.Cut()
+			if !ok || !valid || !claim.KeyOfProject(project, issue) || value.Obligation == nil {
+				return fmt.Errorf("a core obligation owner notice requires its obligation and a recipient claim of the same project")
+			}
+		} else if value.Claim != "" {
+			return fmt.Errorf("a %s notice names a claim; only a core obligation owner notice does", value.Kind)
 		}
 		if (value.Kind == "catch-up") != (value.CatchUp != nil) {
 			return fmt.Errorf("a %s notice carries a catch-up only when it is one", value.Kind)
@@ -4270,8 +4299,14 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return err
 		}
 	case ControllerNotice:
+		if err := value.Obligation.validate(); err != nil {
+			return err
+		}
 		if _, classed := ControllerNoticeClass(value.Kind); !classed {
 			return fmt.Errorf("unknown controller notice kind %q: it has no class (wake, escalation or alert) in the controller notice table", value.Kind)
+		}
+		if value.Kind == CoreObligationControllerNotice && value.Obligation == nil {
+			return fmt.Errorf("a core obligation controller notice requires its obligation")
 		}
 		if value.Claim != "" && value.Kind != ProviderErrorsNotice {
 			return fmt.Errorf("a %s controller notice names a claim; only a provider-errors notice speaks for one claim of its role", value.Kind)
@@ -5073,6 +5108,7 @@ var validNoticeKinds = []NoticeKind{
 	WorkspaceKeptNotice, WorkspaceTakenNotice,
 	WorkspaceNoReaderNotice,
 	HookPromptUndeliveredNotice, BranchRefusedNotice,
+	CoreObligationOwnerNotice,
 	OwnerStepNotice, BaseMergedNotice, TaskJoinFailedNotice,
 }
 
@@ -5300,32 +5336,33 @@ const (
 // (`worker-stalled`, the daemon's enqueueStallNotice), and a root architect's stall watch that
 // stopped short of the step that would free its stuck call (StallStoppedNotice).
 var controllerNoticeClasses = map[NoticeKind]NoticeClass{
-	TriageNotice:              ClassWake,
-	SlotFreeNotice:            ClassWake,
-	TodoNotice:                ClassWake,
-	TickNotice:                ClassWake,
-	ParkedDecisionNotice:      ClassWake,
-	ProjectPausedNotice:       ClassWake,
-	ProjectResumedNotice:      ClassWake,
-	TreeStalledNotice:         ClassWake,
-	PodWaitHeldNotice:         ClassWake,
-	ArchitectStalledNotice:    ClassWake,
-	IntakeGaveUpNotice:        ClassWake,
-	"worker-died":             ClassWake,
-	WorkspaceKeptNotice:       ClassWake,
-	WorkspaceTakenNotice:      ClassWake,
-	WorkspaceNoReaderNotice:   ClassWake,
-	UpdateStalledNotice:       ClassWake,
-	MemoryGuardKillNotice:     ClassWake,
-	ProviderErrorsNotice:      ClassWake,
-	ClosedCheckFailedNotice:   ClassWake,
-	"next-change-count":       ClassWake,
-	"held":                    ClassEscalation,
-	ArchitectEscalationNotice: ClassEscalation,
-	ClaimWriteRefusedNotice:   ClassAlert,
-	"session-store-fault":     ClassAlert,
-	"worker-stalled":          ClassAlert,
-	StallStoppedNotice:        ClassAlert,
+	TriageNotice:                   ClassWake,
+	SlotFreeNotice:                 ClassWake,
+	TodoNotice:                     ClassWake,
+	TickNotice:                     ClassWake,
+	ParkedDecisionNotice:           ClassWake,
+	ProjectPausedNotice:            ClassWake,
+	ProjectResumedNotice:           ClassWake,
+	TreeStalledNotice:              ClassWake,
+	PodWaitHeldNotice:              ClassWake,
+	ArchitectStalledNotice:         ClassWake,
+	IntakeGaveUpNotice:             ClassWake,
+	CoreObligationControllerNotice: ClassWake,
+	"worker-died":                  ClassWake,
+	WorkspaceKeptNotice:            ClassWake,
+	WorkspaceTakenNotice:           ClassWake,
+	WorkspaceNoReaderNotice:        ClassWake,
+	UpdateStalledNotice:            ClassWake,
+	MemoryGuardKillNotice:          ClassWake,
+	ProviderErrorsNotice:           ClassWake,
+	ClosedCheckFailedNotice:        ClassWake,
+	"next-change-count":            ClassWake,
+	"held":                         ClassEscalation,
+	ArchitectEscalationNotice:      ClassEscalation,
+	ClaimWriteRefusedNotice:        ClassAlert,
+	"session-store-fault":          ClassAlert,
+	"worker-stalled":               ClassAlert,
+	StallStoppedNotice:             ClassAlert,
 }
 
 // ControllerNoticeClass is kind's class, and false for a kind no row of controllerNoticeClasses
