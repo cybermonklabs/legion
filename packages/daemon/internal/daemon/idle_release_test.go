@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -759,25 +761,67 @@ func TestAnIdleIssuesPodIsReleasedWithItsClaimsKeepingTheirPhaseAndTask(t *testi
 func TestAnIdleReleasePublishesTheReleasedPodAndSession(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
-	rig.w.stateRun = stateTestRun
-	rig.rt.ScriptIssuePod(rig.issue.Key, releasedPodUID)
-	rig.st.PublishWorkerEvents(rig.w.queueWorkerEvent)
+	rig.publishWorkerEvents()
 	rig.w.releaseIdlePod(context.Background(), rig.issue.Key)
 	rig.drain(t)
-	publisher := rig.runner.notices.(*outboxPublisher)
+	rig.wantOneReleaseEvent(t)
+}
+
+// publishWorkerEvents turns the worker lane on for the rig, its issue's pod named releasedPodUID.
+func (r *idleRig) publishWorkerEvents() {
+	r.w.stateRun = stateTestRun
+	r.rt.ScriptIssuePod(r.issue.Key, releasedPodUID)
+	r.st.PublishWorkerEvents(r.w.queueWorkerEvent)
+}
+
+// releaseEvents is every release event of the worker lane that the rig's outbox published or
+// still holds queued.
+func (r *idleRig) releaseEvents(t *testing.T) []record.WorkerEventItem {
+	t.Helper()
 	var releases []record.WorkerEventItem
-	for _, published := range publisher.publishes() {
-		if event, ok := published.payload.(record.WorkerEvent); ok {
+	keep := func(payload any) {
+		if event, ok := payload.(record.WorkerEvent); ok {
 			for _, item := range event.Events {
-				if item.Kind == "release" {
+				if item.Kind == supervise.WorkerEventRelease {
 					releases = append(releases, item)
 				}
 			}
 		}
 	}
-	if len(releases) != 1 || releases[0].Issue != rig.issue.Key || releases[0].Role != "implementer" ||
+	for _, published := range r.runner.notices.(*outboxPublisher).publishes() {
+		keep(published.payload)
+	}
+	rows, err := r.pool.Query(context.Background(), `select id, kind, issue, payload from outbox where kind = $1 order by id`,
+		string(record.OutboxKindWorkerEvent))
+	if err != nil {
+		t.Fatalf("read the queued worker events: %v", err)
+	}
+	queued, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (record.OutboxRow, error) {
+		var queued record.OutboxRow
+		err := row.Scan(&queued.ID, &queued.Kind, &queued.Issue, &queued.Payload)
+		return queued, err
+	})
+	if err != nil {
+		t.Fatalf("read the queued worker events: %v", err)
+	}
+	for _, row := range queued {
+		payload, err := record.DecodeOutboxPayload(row)
+		if err != nil {
+			t.Fatalf("decode the queued worker event %d: %v", row.ID, err)
+		}
+		keep(payload)
+	}
+	return releases
+}
+
+// wantOneReleaseEvent fails t unless the lane holds one release event: the rig's implementer
+// session, released from the pod named releasedPodUID.
+func (r *idleRig) wantOneReleaseEvent(t *testing.T) {
+	t.Helper()
+	releases := r.releaseEvents(t)
+	if len(releases) != 1 || releases[0].Issue != r.issue.Key || releases[0].Role != "implementer" ||
 		releases[0].Session != "ses-implementer" || releases[0].Pod != releasedPodUID {
-		t.Fatalf("release events = %+v, want the released pod and its implementer session", releases)
+		t.Fatalf("release events = %+v, want the released pod and its implementer session once", releases)
 	}
 }
 

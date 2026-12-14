@@ -392,23 +392,67 @@ func TestOldReleaseWithoutSessionSnapshotDoesNotInventAnEvent(t *testing.T) {
 	assertReleaseEvents(t, s, 0)
 }
 
-func TestUnrecordedReleaseDoesNotQueueAnEvent(t *testing.T) {
+// A teardown that gives up on a release's record settles the release in its place
+// (SettleUnrecordedRelease), and the worker lane still gets the release events the record would
+// have queued. The events go under a savepoint, so a queue that fails leaves the give-up whole and
+// is answered as unqueued; and where a record named the mark after all, the settle queues no second
+// event.
+func TestAnUnrecordedReleaseQueuesItsReleaseEvents(t *testing.T) {
 	t.Parallel()
-	s, c, boundary, rel := releaseEventFixture(t)
-	s.PublishWorkerEvents(enqueueReleaseEvent)
-	suspendReleaseEventClaim(t, s, c, boundary)
-	recorded, err := s.SettleUnrecordedRelease(context.Background(), "legion", rootIssue, rel.Release, time.Now().UTC(), nil)
-	if err != nil || recorded {
-		t.Fatalf("settle unrecorded release: recorded %t, err %v", recorded, err)
+	for _, tc := range []struct {
+		name string
+		// recorded is whether a record of the release committed before the settle.
+		recorded bool
+		// queueFails is whether the settle's queue of the release events fails.
+		queueFails bool
+	}{
+		{name: "the settle queues the events the record would have"},
+		{name: "a queue that fails leaves the give-up whole", queueFails: true},
+		{name: "a record that committed gets no second event", recorded: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			s, c, boundary, rel := releaseEventFixture(t)
+			s.PublishWorkerEvents(enqueueReleaseEvent)
+			suspendReleaseEventClaim(t, s, c, boundary)
+			if tc.recorded {
+				if _, wrote, err := s.RecordPodRelease(ctx, rel); err != nil || !wrote {
+					t.Fatalf("record the release: wrote %t, err %v", wrote, err)
+				}
+			}
+			if tc.queueFails {
+				s.PublishWorkerEvents(func(ctx context.Context, tx pgx.Tx, item supervise.WorkerEvent) error {
+					if err := enqueueReleaseEvent(ctx, tx, item); err != nil {
+						return err
+					}
+					return errors.New("failure after enqueue")
+				})
+			}
+			recorded, unqueued, err := s.SettleUnrecordedRelease(ctx, rel)
+			if err != nil || recorded != tc.recorded || (unqueued != nil) != tc.queueFails {
+				t.Fatalf("settle = recorded %t, unqueued %v, err %v; want recorded %t and a failed queue %t",
+					recorded, unqueued, err, tc.recorded, tc.queueFails)
+			}
+			var marks, records, givenUp int
+			err = s.Pool().QueryRow(ctx, `select
+				(select count(*) from issue_releases where id = $1),
+				(select count(*) from pod_releases where issue_release_id = $1),
+				(select count(*) from pod_release_give_ups where issue_release_id = $1)`, rel.Release).Scan(&marks, &records, &givenUp)
+			want := []int{0, 0, 1}
+			if tc.recorded {
+				want = []int{1, 1, 0}
+			}
+			if got := []int{marks, records, givenUp}; err != nil || !slices.Equal(got, want) {
+				t.Fatalf("marks, records and give-ups = %v (%v), want %v", got, err, want)
+			}
+			events := 1
+			if tc.queueFails {
+				events = 0
+			}
+			assertReleaseEvents(t, s, events)
+		})
 	}
-	var marks, records int
-	err = s.Pool().QueryRow(context.Background(), `select
-		(select count(*) from issue_releases where id = $1),
-		(select count(*) from pod_releases where issue_release_id = $1)`, rel.Release).Scan(&marks, &records)
-	if err != nil || marks != 0 || records != 0 {
-		t.Fatalf("settled release: marks %d, records %d, err %v; want neither", marks, records, err)
-	}
-	assertReleaseEvents(t, s, 0)
 }
 
 func TestConcurrentForgetKeepsTheSuspendedReleaseSession(t *testing.T) {

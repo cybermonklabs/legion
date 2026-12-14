@@ -70,7 +70,7 @@ Resumed launches name the session resumed.
 Each prompt records the decision to send and the reason the daemon sends it, which every prompt names.
 One delivery can be sent more than once, after a restart or a lost transport, so a prompt's events name both its delivery and its send, the stream request id of that send, and a reader pairs them by the send, never by the delivery alone or by their order.
 A prompt result records `sent`, `refused`, `timeout` (no answer before the wait ended), `closed` (the connection closed after the frame was written), or another send error.
-A send that an answer of its task made moot while the daemon recorded its prompt writes no frame, and its result is that error.
+A send that an answer of its task made moot while the daemon recorded its prompt writes no frame, and its `prompt_result` is a send error other than `timeout` or `closed`, so the send reads not delivered.
 `sent` means the worker side accepted the send; its own frame need not have reached the worker. The shim can answer a held send with an earlier send's acknowledgement, or answer a retry from its record.
 A `prompt_confirmed` names the exact send whose request id the worker's result says ran a turn. For a send this daemon remembers, it records confirmation when the frame was written but unanswered (`timeout` or `closed`), unless already confirmed or refused; for a send it no longer remembers, it records confirmation regardless of its earlier result.
 A worker's refusal after acceptance, or of a written but unanswered send, records `prompt_refused` under that send, including a refusal replayed from the shim's backlog.

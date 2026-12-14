@@ -5784,16 +5784,18 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 	// roles. The release line follows the record's first write, and a retry whose record was
 	// already written logs it no second time (recordPodRelease).
 	//
-	// unrecorded is the record's error where this teardown gave up on the record, and nil
-	// otherwise: the last write settles the release where it is set and clears the mark where it
-	// is nil (clearOrSettleRelease).
+	// unrecorded is the error of the write of rel, the release's record, where this teardown gave
+	// up on that record, and nil otherwise: the last write settles the release in rel's place where
+	// it is set and clears the mark where it is nil (clearOrSettleRelease).
 	var unrecorded error
+	var rel store.PodRelease
 	if records {
 		suspended := decision.Suspended
 		if decision.SuspendsNoRole {
 			suspended = nil
 		}
-		wrote, err := r.recordPodRelease(ctx, row.Issue, payload.PodUID, decision.Release, payload.Generation, suspended)
+		rel = r.podRelease(row.Issue, payload.PodUID, decision.Release, payload.Generation, suspended)
+		wrote, err := r.recordPodRelease(ctx, rel)
 		if err != nil {
 			if !r.recordGivenUp(decision) {
 				return err
@@ -5839,7 +5841,7 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 			r.log.Info("outbox: the release found no Sandbox of the issue to release and released nothing",
 				"issue", row.Issue, "tree", payload.Tree, "generation", payload.Generation, "claims", claims)
 		}
-		return r.clearOrSettleRelease(ctx, row.Issue, decision.Release, unrecorded)
+		return r.clearOrSettleRelease(ctx, row.Issue, rel, unrecorded)
 	}
 	// The pod is gone, so the backstop is armed now and not before: a release that stopped short
 	// left the pod standing and needs none. Arming cancels the previous release's backstops too,
@@ -5851,7 +5853,7 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 	if err := r.armBackstops(ctx, issue); err != nil {
 		return err
 	}
-	return r.clearOrSettleRelease(ctx, row.Issue, decision.Release, unrecorded)
+	return r.clearOrSettleRelease(ctx, row.Issue, rel, unrecorded)
 }
 
 // issueSandboxName is the name the runtime holds issue's Sandbox under, and "" where there is

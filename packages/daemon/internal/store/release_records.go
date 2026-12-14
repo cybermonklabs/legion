@@ -260,14 +260,15 @@ func (s *Store) RecordPodRelease(ctx context.Context, rel PodRelease) (id int64,
 }
 
 // SettleUnrecordedRelease is the last write of a teardown that gives up on the release's record
-// (internal/daemon's releaseIssue): a write of the record that still fails at or past
-// workflow.WakeHeldForRelease after the release's mark. It writes nothing to pod_releases, so the
-// release records hold no row of this release, and it clears the mark, in place of
-// ClearIssueRelease. release is the mark the record names, or 0 for the issue's mark, as for
-// RecordPodRelease. Where a record names that mark after all (a write that committed and then
-// answered an error), the record stands: this writes nothing, leaves the mark, and answers
-// recorded true, and the teardown runs again and reads that record (ReleaseDecision.PodTaken). So
-// no resume that a record pointed at its release is changed here.
+// (internal/daemon's releaseIssue): a write of the record rel that still fails at or past
+// workflow.WakeHeldForRelease after the release's mark. rel is that record, with At the time of
+// the give-up. It writes nothing to pod_releases, so the release records hold no row of this
+// release, and it clears the mark, in place of ClearIssueRelease. rel.Release is the mark the
+// record names, or 0 for the issue's mark, as for RecordPodRelease. Where a record names that mark
+// after all (a write that committed and then answered an error), the record stands: this writes
+// nothing, leaves the mark, and answers recorded true, and the teardown runs again and reads that
+// record (ReleaseDecision.PodTaken). So no resume that a record pointed at its release is changed
+// here, and no release event is queued a second time.
 //
 // Otherwise it settles each wake taken while the release stood, the resumes the record would
 // point at itself: a resume of the issue above the mark's wake_row, with no first turn and not
@@ -281,19 +282,25 @@ func (s *Store) RecordPodRelease(ctx context.Context, rel PodRelease) (id int64,
 // still reads it. Its seen_release stays the issue's newest release when the wake was taken
 // (RecordPodWakeTx). While the mark stands, a record of the issue's release names that mark
 // (RecordPodRelease), none does, and this writes none, so that is still the issue's newest
-// release. Its time and its stuck clock (clock_at) move to at where they were earlier, as the
-// record moves them, because the pod starts to come back at the release's end, and at is the
+// release. Its time and its stuck clock (clock_at) move to rel.At where they were earlier, as the
+// record moves them, because the pod starts to come back at the release's end, and rel.At is the
 // time of this release's give-up, which the close compares strictly with a resume's own time. So
 // the role's next wake does not close the resume as one whose pod went away (ClosePodGoneResume),
 // the open resume refuses that wake's take (pod_resumes_one_open_per_claim), and the role gets no
 // second start. A release recorded later, or a later release that gives up on its record, takes
 // the pod again and lets the next wake close it, as it does for every such resume. A held wake
 // keeps its pause. The same transaction retells the start of each such wake in the release's
-// words (retellWakesUnderRelease, wakeTask), since the pod is gone, ends every running hold streak
-// of the pod, as the record does, records that the teardown gave up on the record of the mark at
-// at (recordReleaseGiveUp, pod_release_give_ups), and then deletes the mark (deleteIssueRelease).
-// With no mark, or no such resume, it changes no resume, and with no mark it records no give-up.
-// The rule of the resumes it settles is the record's own (wakeTakenUnderMark).
+// words (retellWakesUnderRelease, rel.WakeTask), since the pod is gone, ends every running hold
+// streak of the pod, as the record does, queues the worker lane's release events that the record
+// would have queued (queueSettledRelease), records that the teardown gave up on the record of the
+// mark at rel.At (recordReleaseGiveUp, pod_release_give_ups), and then deletes the mark
+// (deleteIssueRelease), and with it the sessions the release events are read from. With no mark,
+// or no such resume, it changes no resume, and with no mark it records no give-up. The rule of the
+// resumes it settles is the record's own (wakeTakenUnderMark).
+//
+// The release events go under a savepoint: the record may have failed for want of them, and the
+// give-up exists so that the teardown ends. A queue that fails is answered as unqueued, with the
+// rest of the settle committed, and the caller logs it.
 //
 // The settle, the retell, the give-up's row and the delete of the mark are one transaction, under
 // the mark's lock, so each wake of the issue is taken either before it or after it. A take locks
@@ -312,14 +319,13 @@ func (s *Store) RecordPodRelease(ctx context.Context, rel PodRelease) (id int64,
 // row `for share` (LockOpenPauseByTokenTx). So it orders against a take, a cancel and a project's
 // resume as the record does (PodRecords.TakePodWake gives the whole lock order), and it reads the
 // record that names the mark under the mark's lock.
-func (s *Store) SettleUnrecordedRelease(ctx context.Context, project, issue string, release int64, at time.Time,
-	wakeTask func(kind, detail, task string) string) (recorded bool, err error) {
-	if project == "" || issue == "" {
-		return false, errors.New("settling the wakes of an unrecorded release needs its project and issue")
+func (s *Store) SettleUnrecordedRelease(ctx context.Context, rel PodRelease) (recorded bool, unqueued, err error) {
+	if rel.Project == "" || rel.Issue == "" {
+		return false, nil, errors.New("settling the wakes of an unrecorded release needs its project and issue")
 	}
 	err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		recorded = false
-		_, last, record, err := lockMarkForRecord(ctx, tx, project, issue, release)
+		recorded, unqueued = false, nil
+		named, last, record, err := lockMarkForRecord(ctx, tx, rel.Project, rel.Issue, rel.Release)
 		if err != nil {
 			return err
 		}
@@ -332,7 +338,7 @@ func (s *Store) SettleUnrecordedRelease(ctx context.Context, project, issue stri
 			from issue_releases m where m.project = $1 and m.issue = $2 and `+wakeTakenUnderMark+`
 			returning r.claim)
 			select distinct claim from settled`,
-			project, issue, at)
+			rel.Project, rel.Issue, rel.At)
 		if err != nil {
 			return fmt.Errorf("settle the wakes taken during the release: %w", err)
 		}
@@ -340,21 +346,44 @@ func (s *Store) SettleUnrecordedRelease(ctx context.Context, project, issue stri
 		if err != nil {
 			return fmt.Errorf("settle the wakes taken during the release: %w", err)
 		}
-		if err := retellWakesUnderRelease(ctx, tx, issue, woken, last, wakeTask); err != nil {
+		if err := retellWakesUnderRelease(ctx, tx, rel.Issue, woken, last, rel.WakeTask); err != nil {
 			return err
 		}
-		if err := endPodHoldStreaks(ctx, tx, project, issue, ""); err != nil {
+		if err := endPodHoldStreaks(ctx, tx, rel.Project, rel.Issue, ""); err != nil {
 			return err
 		}
-		if err := recordReleaseGiveUp(ctx, tx, project, issue, at); err != nil {
+		if unqueued, err = s.queueSettledRelease(ctx, tx, rel, named); err != nil {
 			return err
 		}
-		return deleteIssueRelease(ctx, tx, project, issue)
+		if err := recordReleaseGiveUp(ctx, tx, rel.Project, rel.Issue, rel.At); err != nil {
+			return err
+		}
+		return deleteIssueRelease(ctx, tx, rel.Project, rel.Issue)
 	})
 	if err != nil {
-		return false, fmt.Errorf("settle the wakes of the unrecorded release of %s: %w", issue, err)
+		return false, nil, fmt.Errorf("settle the wakes of the unrecorded release of %s: %w", rel.Issue, err)
 	}
-	return recorded, nil
+	return recorded, unqueued, nil
+}
+
+// queueSettledRelease queues, in a savepoint of tx, the release events of mark that rel's record
+// would have queued (queuePodReleased). It answers the queue's failure as unqueued, with the
+// savepoint rolled back so tx goes on, and fails only where the savepoint itself does.
+func (s *Store) queueSettledRelease(ctx context.Context, tx pgx.Tx, rel PodRelease, mark int64) (unqueued, err error) {
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("open the savepoint of the release events: %w", err)
+	}
+	if unqueued = s.queuePodReleased(ctx, savepoint, rel, mark); unqueued != nil {
+		if err := savepoint.Rollback(ctx); err != nil {
+			return nil, fmt.Errorf("roll back the release events: %w", err)
+		}
+		return unqueued, nil
+	}
+	if err := savepoint.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("release the savepoint of the release events: %w", err)
+	}
+	return nil, nil
 }
 
 // wakeTakenUnderMark is the rule of which resumes are the wakes taken while a release stood, over

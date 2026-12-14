@@ -29,12 +29,12 @@ func TestTheWorkerPromptReasonMigrationsWayBackRunsTwice(t *testing.T) {
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, workerPromptReasonVersion)
-	queueOnIssues(t, store, 300, []string{string(record.OutboxKindWorkerEvent), "notice"})
-	kept := rowsAsText(t, store, `select row(id, kind, issue, payload, attempts, next_at, last_error)::text from outbox
-		where kind <> $1 order by id`, string(record.OutboxKindWorkerEvent))
+	queueOnIssues(t, store, 300, []string{"notice"})
+	kept := rowsAsText(t, store, pendingRows)
 	if len(kept) != 1 {
-		t.Fatalf("the outbox holds %v besides its worker_event row, want the one notice row", kept)
+		t.Fatalf("the outbox holds %v, want the one notice row", kept)
 	}
+	queueOnIssues(t, store, 301, []string{string(record.OutboxKindWorkerEvent)})
 
 	const shape = `select coalesce(to_regclass('issue_release_worker_sessions')::text, '<none>') || ' ' ||
 		(select count(*)::text from information_schema.columns
