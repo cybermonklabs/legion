@@ -153,6 +153,8 @@ go_test(
         "route_bound_stall_test.go",
         "route_bounds_test.go",
         "routes_table_test.go",
+        "self_listing_export_test.go",
+        "self_listing_test.go",
         "session_binding_test.go",
         "session_held_test.go",
         "session_hidden_ids_test.go",

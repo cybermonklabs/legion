@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -205,11 +207,11 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 	}
 	t.Run("the_heads_at_commit_lookup_answers_no_head_of_a_hidden_project", func(t *testing.T) {
 		requireLookupHidesHush(t, w, "HeadStoredAt of HUSH's pull request's head", hushHeads(), func(ctx context.Context, tx pgx.Tx) int {
-			stored, err := delivery.HeadStoredAt(ctx, tx, "hush/repo", "hushed-head", delivery.HeadAnswers{})
+			stored, unattributed, err := delivery.HeadStoredAt(ctx, tx, "hush/repo", "hushed-head", w.content[rlsOpen].issue, delivery.HeadAnswers{})
 			if err != nil {
 				t.Fatalf("read HeadStoredAt of HUSH's pull request's head: %v", err)
 			}
-			if stored {
+			if stored || unattributed {
 				return 1
 			}
 			return 0
@@ -3000,6 +3002,215 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		}
 		if again := github.requests("acme/veiled", sha); again != asked {
 			t.Errorf("bob's read of #c1 asked GitHub for the check runs at acme/veiled@%s %d times, want none", sha, again-asked)
+		}
+	})
+
+	t.Run("a_results_read_exposes_no_hidden_repository_or_head_through_request_answers", func(t *testing.T) {
+		const (
+			sha       = "c98c98c98c98c98c98c98c98c98c98c98c98c98c"
+			recordSHA = "c99c99c99c99c99c99c99c99c99c99c99c99c99c"
+		)
+		veil := w.content[rlsVeil]
+		var pullReads, stateReads, commitReads atomic.Int32
+		options := resultsGitHubOptions(t, map[string]bool{
+			"acme/gadgets": true, "acme/veiled": true, "acme/unreadable": true,
+		}, map[string]bool{}, "veiled-secret",
+			func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil,
+			gitHubRoute{
+				pattern: "GET /repos/{owner}/{repo}/commits/{sha}/pulls",
+				handler: func(rw http.ResponseWriter, r *http.Request) {
+					if r.PathValue("owner")+"/"+r.PathValue("repo") != "acme/veiled" {
+						fmt.Fprint(rw, `[]`)
+						return
+					}
+					pullReads.Add(1)
+					rw.Header().Set("Content-Type", "application/json")
+					fmt.Fprintf(rw, `[{"number":98,"state":"open","head":{"sha":%q,"ref":"feature/98","repo":{"full_name":"acme/veiled"}},"base":{"ref":"veiled-secret"},"title":"%s: secret","html_url":"https://github.com/acme/veiled/pull/98","updated_at":"2026-12-09T00:00:00Z"}]`,
+						r.PathValue("sha"), veil.issue)
+				},
+			},
+			gitHubRoute{
+				pattern: "GET /repos/acme/veiled/commits/{sha}",
+				handler: func(rw http.ResponseWriter, r *http.Request) {
+					commitReads.Add(1)
+					fmt.Fprintf(rw, `{"sha":%q}`, r.PathValue("sha"))
+				},
+			},
+			gitHubRoute{
+				pattern: "GET /repos/{owner}/{repo}/pulls/{number}",
+				handler: func(rw http.ResponseWriter, r *http.Request) {
+					if r.PathValue("owner")+"/"+r.PathValue("repo") != "acme/veiled" {
+						rw.WriteHeader(http.StatusForbidden)
+						fmt.Fprint(rw, `{"message":"Resource not accessible by integration"}`)
+						return
+					}
+					stateReads.Add(1)
+					fmt.Fprint(rw, `{"number":98,"state":"open","merged":false,"merged_at":null}`)
+				},
+			})
+		srv := newRLSServer(t, w.database, rlsServerConfig{app: options.app, githubAPIBase: options.githubAPIBase})
+		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsVeil+"/default-repository", map[string]any{"repo": "acme/veiled"}, http.StatusOK)
+		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsOpen+"/default-repository", map[string]any{"repo": "acme/gadgets"}, http.StatusOK)
+		uploadDocument(t, srv.handler, "/api/v1/issues/"+open.issue, "verification.md", twoChecks)
+		seed(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key)
+			values ('acme/veiled', 98, $1, 'feature/98', 'veiled-secret', 'open', $2)`, sha, veil.issue)
+		testcleanup.Add(t, func() {
+			unlink(t, open.issue)
+			seed(t, `delete from pull_request_link_reads where repo = 'acme/veiled' and number = 98`)
+			seed(t, `delete from pull_request_heads where repo = 'acme/veiled' and number in (98, 99) or repo = 'acme/gadgets' and number = 96`)
+			w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsVeil+"/default-repository", map[string]any{"repo": nil}, http.StatusOK)
+			w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsOpen+"/default-repository", map[string]any{"repo": nil}, http.StatusOK)
+		})
+		w.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/issues/"+open.issue, map[string]any{"external_links": pullLink("acme/veiled", 98)}, http.StatusOK)
+
+		// The shared cache must not make alice's repository answer visible to bob.
+		aliceCtx := store.WithViewer(ctx, aliceSees)
+		aliceReader := newComparisonReader(aliceCtx, srv.served, noCommitNamed)
+		if branch, read := aliceReader.defaultBranchIn(aliceCtx, "acme/veiled"); branch != "veiled-secret" || read != delivery.RepositoryReadable {
+			t.Fatalf("alice's defaultBranchIn(acme/veiled) = (%q, %v), want (\"veiled-secret\", readable)", branch, read)
+		}
+		beforePulls := pullReads.Load()
+
+		bobCtx := store.WithViewer(ctx, bobSees)
+		bobReader := newComparisonReader(bobCtx, srv.served, noCommitNamed)
+		if branch, read := bobReader.defaultBranchIn(bobCtx, "acme/veiled"); branch != "" || read != delivery.RepositoryUnseen {
+			t.Errorf("bob's defaultBranchIn(acme/veiled) = (%q, %v), want (\"\", unseen)", branch, read)
+		}
+		linkedRepo := "acme/veiled"
+		checks := []displaymodel.CheckBlock{{
+			BlockID:  "c1",
+			IssueKey: open.issue,
+			When:     docs.CheckWhenBeforeMerge,
+			Results: []displaymodel.CheckResult{{
+				ID:            "res-hidden-repo",
+				CheckIssueKey: open.issue,
+				CommitSHA:     sha,
+				CommitRepo:    &linkedRepo,
+				Verdict:       "pass",
+			}},
+		}}
+		bobReader.learn(bobCtx, checks)
+		if got := pullReads.Load(); got != beforePulls {
+			t.Errorf("bob's learn fetched acme/veiled commits/pulls %d times, want 0", got-beforePulls)
+		}
+		var answers delivery.HeadAnswers
+		answers.Add(delivery.CommitPulls{Heads: []delivery.PullRequestHead{{
+			Repo: "acme/veiled", Number: 98, HeadSHA: sha, HeadRef: "feature/98", BaseRef: "veiled-secret",
+			State: "open", AttributionComplete: true,
+		}}, AtHead: true})
+		if heads, err := srv.deps.Attributor.HeadsAttributedTo(aliceCtx, srv.deps.Store.Pool, open.issue, answers); err != nil || len(heads) != 1 || heads[0].Number != 98 {
+			t.Fatalf("alice's HeadsAttributedTo with laid PR #98 = %+v, %v; want #98", heads, err)
+		}
+		if heads, err := srv.deps.Attributor.HeadsAttributedTo(bobCtx, srv.deps.Store.Pool, open.issue, answers); err != nil || len(heads) != 0 {
+			t.Errorf("bob's HeadsAttributedTo with laid hidden PR #98 = %+v, %v; want empty", heads, err)
+		}
+		if stored, unattributed, err := delivery.HeadStoredAt(bobCtx, srv.deps.Store.Pool, "acme/veiled", sha, open.issue, answers); err != nil || stored || unattributed {
+			t.Errorf("bob's HeadStoredAt with laid hidden PR #98 = (%t, %t, %v), want (false, false, nil)", stored, unattributed, err)
+		}
+
+		rowsBefore, eventsBefore := resultRowsOn(t, w.database, open.issue), resultEventsOn(t, w.database, open.issue)
+		for _, version := range []string{"v1", "v2"} {
+			t.Run(version+"_record", func(t *testing.T) {
+				var hiddenText string
+				for _, repo := range []string{"acme/veiled", "acme/nowhere", "acme/unreadable"} {
+					w.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/issues/"+open.issue,
+						map[string]any{"external_links": pullLink(repo, 98)}, http.StatusOK)
+					recorded := srv.as(t, rlsMember, http.MethodPost, "/api/"+version+"/issues/"+open.issue+"/results",
+						resultBody("k1", "pass", recordSHA, nil))
+					if recorded.Code != http.StatusBadRequest {
+						t.Errorf("bob's %s result with %s linked: status=%d body=%s, want 400 RESULT_COMMIT_UNKNOWN",
+							version, repo, recorded.Code, recorded.Body.String())
+						continue
+					}
+					code, text := refusalOf(t, recorded)
+					if code != "RESULT_COMMIT_UNKNOWN" {
+						t.Errorf("bob's %s result with %s linked: code=%s, want RESULT_COMMIT_UNKNOWN", version, repo, code)
+					}
+					if repo == "acme/veiled" {
+						hiddenText = text
+					} else if want := strings.ReplaceAll(text, repo, "acme/veiled"); hiddenText != want {
+						t.Errorf("bob's %s result with hidden acme/veiled linked: %q; with %s linked: %q; want the same refusal apart from the caller's link",
+							version, hiddenText, repo, text)
+					}
+				}
+			})
+		}
+		if rows, recorded := resultRowsOn(t, w.database, open.issue), resultEventsOn(t, w.database, open.issue); rows != rowsBefore || recorded != eventsBefore {
+			t.Errorf("bob's refused results left %d rows and %d result.recorded events, want none", rows-rowsBefore, recorded-eventsBefore)
+		}
+		if states, commits, pulls := stateReads.Load(), commitReads.Load(), pullReads.Load()-beforePulls; states != 0 || commits != 0 || pulls != 0 {
+			t.Errorf("bob's records read hidden acme/veiled PR states %d times, commits %d times and commit pulls %d times, want none", states, commits, pulls)
+		}
+		srv.served.readThroughPullRequests(bobCtx, open.issue, recordSHA, &linkedRepo)
+		if pulls := pullReads.Load() - beforePulls; pulls != 0 {
+			t.Errorf("bob's post-record read-through read hidden acme/veiled commit pulls %d times, want none", pulls)
+		}
+
+		w.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/issues/"+open.issue,
+			map[string]any{"external_links": []map[string]string{}}, http.StatusOK)
+		seed(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key)
+			values ('acme/veiled', 99, $1, 'feature/99', 'veiled-secret', 'open', $2)`, sha, open.issue)
+		if seen := countAs(t, bobSees, `select count(*) from pull_request_heads where repo = 'acme/veiled' and number = 99`); seen != 1 {
+			t.Fatalf("bob reads the head attributed to his visible issue %d times, want one, so attributed-repository discovery proves nothing", seen)
+		}
+		ownRepo := "acme/gadgets"
+		if repo, err := srv.served.refuseUnknownCommit(bobCtx, srv.deps.Store.Pool, open.issue, &ownRepo, recordSHA); err != nil || repo != nil {
+			t.Errorf("bob's discovery in an attributed head's hidden repository = (%v, %v), want (nil, nil), not a linked commit repository", repo, err)
+		}
+		// An answer that credits no issue would leave the row to acme/veiled's rule, which hides it
+		// from bob, so the laid row must vanish for him while the stored one shows.
+		var uncredited delivery.HeadAnswers
+		uncredited.Add(delivery.CommitPulls{Heads: []delivery.PullRequestHead{{
+			Repo: "acme/veiled", Number: 99, HeadSHA: sha, HeadRef: "feature/99", BaseRef: "veiled-secret",
+			State: "open", AttributionComplete: true,
+		}}, AtHead: true})
+		// VEIL-1's pull request in OPEN's own repository is hidden from bob by its issue. An answer
+		// whose attribution is incomplete keeps that issue when stored, so laying it must not show bob
+		// the row that row security hides from him.
+		seed(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key)
+			values ('acme/gadgets', 96, $1, 'feature/96', 'main', 'open', $2)`, sha, veil.issue)
+		var incomplete delivery.HeadAnswers
+		incomplete.Add(delivery.CommitPulls{Heads: []delivery.PullRequestHead{{
+			Repo: "acme/gadgets", Number: 96, HeadSHA: sha, HeadRef: "feature/96", BaseRef: "main", State: "open",
+		}}, AtHead: true})
+		for _, read := range []struct {
+			who, repo string
+			ctx       context.Context
+			answers   delivery.HeadAnswers
+			want      bool
+		}{
+			{"bob over the stored row", "acme/veiled", bobCtx, delivery.HeadAnswers{}, true},
+			{"bob with an uncredited answer laid", "acme/veiled", bobCtx, uncredited, false},
+			{"alice with an uncredited answer laid", "acme/veiled", aliceCtx, uncredited, true},
+			{"bob with a hidden row's incomplete answer laid", "acme/gadgets", bobCtx, incomplete, false},
+			{"alice with a hidden row's incomplete answer laid", "acme/gadgets", aliceCtx, incomplete, true},
+		} {
+			if stored, _, err := delivery.HeadStoredAt(read.ctx, srv.deps.Store.Pool, read.repo, sha, open.issue, read.answers); err != nil || stored != read.want {
+				t.Errorf("HeadStoredAt of %s@%s for %s = (%t, %v), want %t", read.repo, sha, read.who, stored, err, read.want)
+			}
+		}
+		seed(t, `delete from pull_request_heads where repo = 'acme/gadgets' and number = 96`)
+		seed(t, `delete from pull_request_heads where repo = 'acme/veiled' and number = 99`)
+		if states, commits, pulls := stateReads.Load(), commitReads.Load(), pullReads.Load()-beforePulls; states != 0 || commits != 0 || pulls != 0 {
+			t.Errorf("bob's attributed repository discovery read hidden PR states %d times, commits %d times and commit pulls %d times, want none", states, commits, pulls)
+		}
+
+		w.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/issues/"+open.issue,
+			map[string]any{"external_links": pullLink("acme/veiled", 98)}, http.StatusOK)
+		recorded := srv.as(t, rlsOwner, http.MethodPost, "/api/v2/issues/"+open.issue+"/results",
+			resultBody("k1", "pass", recordSHA, nil))
+		if recorded.Code != http.StatusCreated {
+			t.Fatalf("alice's result at a commit only linked acme/veiled holds: status=%d body=%s, want 201", recorded.Code, recorded.Body.String())
+		}
+		result := decodeBody[recordedResult](t, recorded).Result
+		if repo := storedCommitRepo(t, w.database, result); result.CommitRepo == nil || *result.CommitRepo != "acme/veiled" || repo == nil || *repo != "acme/veiled" {
+			t.Errorf("alice's result answered commit_repo %v and stored %v, want acme/veiled in both", result.CommitRepo, repo)
+		}
+		if rows, recorded := resultRowsOn(t, w.database, open.issue), resultEventsOn(t, w.database, open.issue); rows != rowsBefore+1 || recorded != eventsBefore+1 {
+			t.Errorf("alice's result left %d rows and %d result.recorded events, want one of each", rows-rowsBefore, recorded-eventsBefore)
+		}
+		if states, commits, pulls := stateReads.Load(), commitReads.Load(), pullReads.Load()-beforePulls; states != 1 || commits != 1 || pulls != 1 {
+			t.Errorf("alice's record read acme/veiled PR states %d times, commits %d times and commit pulls %d times, want one of each", states, commits, pulls)
 		}
 	})
 
