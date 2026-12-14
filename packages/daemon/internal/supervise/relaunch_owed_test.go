@@ -221,3 +221,28 @@ func TestAnOwedRelaunchPastItsBoundLeavesThePacingAtOnce(t *testing.T) {
 		t.Fatalf("lines of the start past its bound = %q, want one at Warn naming the claim, its issue and the wait", lines)
 	}
 }
+
+// A start already owed past its bound when its launch reaches the wake gate — a launch the boot
+// restores, first owed before the restart — is let out there by that bound, with places still
+// waiting ahead of it, and the gate's line says the bound let it out: no turn came for it. A line
+// that named its turn would send a reader looking for a turn of the pacing that never came.
+func TestAStartPastItsBoundAtTheGateSaysItsBoundLetItOut(t *testing.T) {
+	h := pacedHarness(t, wakeRate)
+	for range 100 {
+		h.deps.WakePace.Pacer.Join(wakepace.Second, wakepace.Rank{})
+	}
+	const token claim.Token = "legion-legion-legion-306-implementer"
+	c := wakeClaim(token, StateQueued)
+	c.StartOwedSince, c.StartOwedGeneration = h.clock.Now().Add(-startOwedBound-time.Minute), c.Generation
+	m := h.machineFor(c)
+
+	h.mustPostTo(m, RequestSpawn{Claim: token})
+
+	h.wantStarts(token, 1)
+	if turn := h.logs.lines("its turn came before the gate bound it", "claim="+string(token)); len(turn) != 0 {
+		t.Fatalf("the gate wrote %v, want no line naming a turn of the start its bound let out", turn)
+	}
+	if bound := h.logs.lines("the bound of its owed start let it out before the gate bound it", "claim="+string(token)); len(bound) != 1 {
+		t.Fatalf("the gate wrote %v, want one line saying the start's bound let it out", bound)
+	}
+}
