@@ -13,12 +13,23 @@
     "packages/daemon/internal/core/leanlink/**"
   ],
   "lean": {
-    "modules": ["Cores.Delivery.Codec", "Cores.Delivery.Step", "Cores.Delivery.Link", "Cores.Delivery.SendProofs",
-      "Cores.Delivery.Witnesses", "Cores.Delivery.Faults.L14", "Cores.Delivery.C5Proofs",
-      "Cores.Delivery.Faults.OpenUnderNoticeBound", "Cores.Delivery.Faults.CloseAtWithdrawal",
-      "Cores.Delivery.Faults.MootAtDown", "Cores.Delivery.Faults.CarriedAtAcceptance",
-      "Cores.Delivery.Faults.CloseAtWorkPoint", "Cores.Delivery.C5Triggers",
-      "Cores.Delivery.Faults.OpenNoTaskReady", "Cores.Delivery.Faults.ShowNeedsAcceptance"],
+    "modules": [
+      "Cores.Delivery.Codec",
+      "Cores.Delivery.Step",
+      "Cores.Delivery.Link",
+      "Cores.Delivery.SendProofs",
+      "Cores.Delivery.Witnesses",
+      "Cores.Delivery.Faults.L14",
+      "Cores.Delivery.C5Proofs",
+      "Cores.Delivery.Faults.OpenUnderNoticeBound",
+      "Cores.Delivery.Faults.CloseAtWithdrawal",
+      "Cores.Delivery.Faults.MootAtDown",
+      "Cores.Delivery.Faults.CarriedAtAcceptance",
+      "Cores.Delivery.Faults.CloseAtWorkPoint",
+      "Cores.Delivery.C5Triggers",
+      "Cores.Delivery.Faults.OpenNoTaskReady",
+      "Cores.Delivery.Faults.ShowNeedsAcceptance"
+    ],
     "archive": "Cores.Delivery.Link"
   },
   "go": {
@@ -73,20 +84,48 @@
       "test": "TestLean_otherBusy_ready",
       "says": "the theorem's hypotheses (free, a ready task) hold in a reachable state"
     },
-    {"name": "Delivery.delivery_opens_shaped", "module": "Cores.Delivery.C5Proofs", "test": "TestLean_delivery_opens_shaped",
-      "says": "every Open has the delivery core's shape and names the next episode, one after another (C5)"},
-    {"name": "Delivery.delivery_close_at_outcome", "module": "Cores.Delivery.C5Proofs", "test": "TestLean_delivery_close_at_outcome",
-      "says": "a Close only at a work outcome, of an obligation the core held (C5)"},
-    {"name": "Delivery.delivery_moot_at_withdrawing", "module": "Cores.Delivery.C5Proofs", "test": "TestLean_delivery_moot_at_withdrawing",
-      "says": "a Moot only at a withdrawing event, by its core.Withdrawal word, of an obligation the core held (C5)"},
-    {"name": "Delivery.delivery_carried_only_at_show", "module": "Cores.Delivery.C5Proofs", "test": "TestLean_delivery_carried_only_at_show",
-      "says": "notice_carried only for a recipient's report that a turn showed the notice (C5)"},
-    {"name": "Delivery.delivery_work_point_keeps", "module": "Cores.Delivery.C5Proofs", "test": "TestLean_delivery_work_point_keeps",
-      "says": "at a work point no Close and no Moot, and every obligation stays held (C5)"},
-    {"name": "Delivery.delivery_opens_at_trigger", "module": "Cores.Delivery.C5Triggers", "test": "TestLean_delivery_opens_at_trigger",
-      "says": "a task_ready and a new notice_ready open their obligation first, and a telling or repeated notice_ready opens no notice obligation (C5)"},
-    {"name": "Delivery.delivery_show_carries", "module": "Cores.Delivery.C5Triggers", "test": "TestLean_delivery_show_carries",
-      "says": "a show of the sent attempt by its recipient's launch emits notice_carried (C5)"}
+    {
+      "name": "Delivery.delivery_opens_shaped",
+      "module": "Cores.Delivery.C5Proofs",
+      "test": "TestLean_delivery_opens_shaped",
+      "says": "every Open has the delivery core's shape and names the next episode, one after another (C5)"
+    },
+    {
+      "name": "Delivery.delivery_close_at_outcome",
+      "module": "Cores.Delivery.C5Proofs",
+      "test": "TestLean_delivery_close_at_outcome",
+      "says": "a Close only at a work outcome, of an obligation the core held (C5)"
+    },
+    {
+      "name": "Delivery.delivery_moot_at_withdrawing",
+      "module": "Cores.Delivery.C5Proofs",
+      "test": "TestLean_delivery_moot_at_withdrawing",
+      "says": "a Moot only at a withdrawing event, by its core.Withdrawal word, of an obligation the core held (C5)"
+    },
+    {
+      "name": "Delivery.delivery_carried_only_at_show",
+      "module": "Cores.Delivery.C5Proofs",
+      "test": "TestLean_delivery_carried_only_at_show",
+      "says": "notice_carried only for a recipient's report that a turn showed the notice (C5)"
+    },
+    {
+      "name": "Delivery.delivery_work_point_keeps",
+      "module": "Cores.Delivery.C5Proofs",
+      "test": "TestLean_delivery_work_point_keeps",
+      "says": "at a work point no Close and no Moot, and every obligation stays held (C5)"
+    },
+    {
+      "name": "Delivery.delivery_opens_at_trigger",
+      "module": "Cores.Delivery.C5Triggers",
+      "test": "TestLean_delivery_opens_at_trigger",
+      "says": "a task_ready and a new notice_ready open their obligation first, and a telling or repeated notice_ready opens no notice obligation (C5)"
+    },
+    {
+      "name": "Delivery.delivery_show_carries",
+      "module": "Cores.Delivery.C5Triggers",
+      "test": "TestLean_delivery_show_carries",
+      "says": "a show of the sent attempt by its recipient's launch emits notice_carried (C5)"
+    }
   ],
   "faults": [
     {
@@ -105,27 +144,62 @@
       "valid": "Delivery.Faults.L14.valid",
       "valid_test": "TestLean_unchanged_copy_sends_where_the_fault_holds"
     },
-    {"id": "open-under-notice-bound", "kind": "lean", "module": "Cores.Delivery.Faults.OpenUnderNoticeBound",
-      "refutes": "Delivery.delivery_opens_shaped", "witness": "Delivery.Faults.OpenUnderNoticeBound.refutes",
-      "test": "TestLean_open_under_notice_bound_breaks_delivery_opens_shaped"},
-    {"id": "close-at-withdrawal", "kind": "lean", "module": "Cores.Delivery.Faults.CloseAtWithdrawal",
-      "refutes": "Delivery.delivery_close_at_outcome", "witness": "Delivery.Faults.CloseAtWithdrawal.refutes",
-      "test": "TestLean_close_at_withdrawal_breaks_delivery_close_at_outcome"},
-    {"id": "moot-at-down", "kind": "lean", "module": "Cores.Delivery.Faults.MootAtDown",
-      "refutes": "Delivery.delivery_moot_at_withdrawing", "witness": "Delivery.Faults.MootAtDown.refutes",
-      "test": "TestLean_moot_at_down_breaks_delivery_moot_at_withdrawing"},
-    {"id": "carried-at-acceptance", "kind": "lean", "module": "Cores.Delivery.Faults.CarriedAtAcceptance",
-      "refutes": "Delivery.delivery_carried_only_at_show", "witness": "Delivery.Faults.CarriedAtAcceptance.refutes",
-      "test": "TestLean_carried_at_acceptance_breaks_delivery_carried_only_at_show"},
-    {"id": "close-at-work-point", "kind": "lean", "module": "Cores.Delivery.Faults.CloseAtWorkPoint",
-      "refutes": "Delivery.delivery_work_point_keeps", "witness": "Delivery.Faults.CloseAtWorkPoint.refutes",
-      "test": "TestLean_close_at_work_point_breaks_delivery_work_point_keeps"},
-    {"id": "no-open-at-task-ready", "kind": "lean", "module": "Cores.Delivery.Faults.OpenNoTaskReady",
-      "refutes": "Delivery.delivery_opens_at_trigger", "witness": "Delivery.Faults.OpenNoTaskReady.refutes",
-      "test": "TestLean_no_open_at_task_ready_breaks_delivery_opens_at_trigger"},
-    {"id": "show-needs-acceptance", "kind": "lean", "module": "Cores.Delivery.Faults.ShowNeedsAcceptance",
-      "refutes": "Delivery.delivery_show_carries", "witness": "Delivery.Faults.ShowNeedsAcceptance.refutes",
-      "test": "TestLean_show_needs_acceptance_breaks_delivery_show_carries"},
+    {
+      "id": "open-under-notice-bound",
+      "kind": "lean",
+      "module": "Cores.Delivery.Faults.OpenUnderNoticeBound",
+      "refutes": "Delivery.delivery_opens_shaped",
+      "witness": "Delivery.Faults.OpenUnderNoticeBound.refutes",
+      "test": "TestLean_open_under_notice_bound_breaks_delivery_opens_shaped"
+    },
+    {
+      "id": "close-at-withdrawal",
+      "kind": "lean",
+      "module": "Cores.Delivery.Faults.CloseAtWithdrawal",
+      "refutes": "Delivery.delivery_close_at_outcome",
+      "witness": "Delivery.Faults.CloseAtWithdrawal.refutes",
+      "test": "TestLean_close_at_withdrawal_breaks_delivery_close_at_outcome"
+    },
+    {
+      "id": "moot-at-down",
+      "kind": "lean",
+      "module": "Cores.Delivery.Faults.MootAtDown",
+      "refutes": "Delivery.delivery_moot_at_withdrawing",
+      "witness": "Delivery.Faults.MootAtDown.refutes",
+      "test": "TestLean_moot_at_down_breaks_delivery_moot_at_withdrawing"
+    },
+    {
+      "id": "carried-at-acceptance",
+      "kind": "lean",
+      "module": "Cores.Delivery.Faults.CarriedAtAcceptance",
+      "refutes": "Delivery.delivery_carried_only_at_show",
+      "witness": "Delivery.Faults.CarriedAtAcceptance.refutes",
+      "test": "TestLean_carried_at_acceptance_breaks_delivery_carried_only_at_show"
+    },
+    {
+      "id": "close-at-work-point",
+      "kind": "lean",
+      "module": "Cores.Delivery.Faults.CloseAtWorkPoint",
+      "refutes": "Delivery.delivery_work_point_keeps",
+      "witness": "Delivery.Faults.CloseAtWorkPoint.refutes",
+      "test": "TestLean_close_at_work_point_breaks_delivery_work_point_keeps"
+    },
+    {
+      "id": "no-open-at-task-ready",
+      "kind": "lean",
+      "module": "Cores.Delivery.Faults.OpenNoTaskReady",
+      "refutes": "Delivery.delivery_opens_at_trigger",
+      "witness": "Delivery.Faults.OpenNoTaskReady.refutes",
+      "test": "TestLean_no_open_at_task_ready_breaks_delivery_opens_at_trigger"
+    },
+    {
+      "id": "show-needs-acceptance",
+      "kind": "lean",
+      "module": "Cores.Delivery.Faults.ShowNeedsAcceptance",
+      "refutes": "Delivery.delivery_show_carries",
+      "witness": "Delivery.Faults.ShowNeedsAcceptance.refutes",
+      "test": "TestLean_show_needs_acceptance_breaks_delivery_show_carries"
+    },
     {
       "kind": "go",
       "name": "a writer and a reader of Task that swap ID and Agent",
