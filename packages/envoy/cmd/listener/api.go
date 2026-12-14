@@ -759,9 +759,12 @@ type forwardVerdict struct {
 
 // beforeForward applies, to a message about to be forwarded to holder, whose session entry is
 // entry, the rules a role delivery applies before it forwards, in this order: the source session
-// holds the role (an echo, never forwarded back), seen reports the holder already took this dedupe
-// key (a repeat), and the holder cannot take the payload's delivery mode (deliveryModeVerdict). The
-// role lane (roleTopicDelivery) and the publish route (roleSend.settledBeforeForward) both judge by
+// holds the role (an echo, never forwarded back), seen reports the holder already took this
+// message's key (a repeat), and the holder cannot take the payload's delivery mode
+// (deliveryModeVerdict). The key is the one the stream names a stored copy by (bus.MsgIDKey),
+// which every record seen reads is written under, so a distinct message under a Legion daemon
+// outbox key another message took is no repeat. The role lane (roleTopicDelivery) and the publish
+// route (roleSend.settledBeforeForward) both judge by
 // it, each with the record it trusts as seen, so both refuse and skip the same messages. Guarding
 // after the dedupe check keeps a delivered repeat from being judged by the holder's current
 // capabilities, which can have changed since the original forward and would misreport a delivered
@@ -771,7 +774,7 @@ func beforeForward(item contracts.Envelope, holder string, entry session.Session
 	if item.SourceSession != "" && item.SourceSession == holder {
 		return forwardVerdict{kind: forwardEcho}
 	}
-	if seen(item.DedupeKey, holder) {
+	if seen(bus.MsgIDKey(item), holder) {
 		return forwardVerdict{kind: forwardRepeat}
 	}
 	return deliveryModeVerdict(holder, entry, item.Payload)
@@ -1680,9 +1683,10 @@ func publisherSourceRefusal(source string) string {
 // A publish to a topic the stream captures that the stream answers as a duplicate - a repeat whose
 // dedupe key names its event (contracts.DedupeKeyNamesTheUpstreamEvent), such as one under the
 // same idempotency_key the shared transport mints, which the route makes the minted dedupe key
-// publish.<key>, and so the same message id - stored nothing new, and is answered 200 with
-// duplicate and the copy the stream holds, read back at the sequence the verdict named
-// (publishHeld), as the send route answers its own repeat: never the envelope built for the
+// publish.<key>, and so the same message id, or a repeat of a Legion daemon outbox row, whose
+// message id carries the row's key and content (bus.MsgIDKey) - stored nothing new, and is
+// answered 200 with duplicate and the copy the stream holds, read back at the sequence the verdict
+// named (publishHeld), as the send route answers its own repeat: never the envelope built for the
 // repeat, whose event_id no stored message carries. A copy that cannot be read is the 503 with
 // Retry-After: 1 under storedCopyUnreadablePrefix.
 //
@@ -4144,7 +4148,6 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			writeJSONError(w, http.StatusForbidden, refusal, "session_id")
 			return
 		}
-		logger.Info("listener subscribe", slog.String("session_id", body.SessionID), slog.Any("topics", body.Topics), slog.Int("port", body.Port), slog.Bool("self_subscribed", body.SelfSubscribed), slog.String("dir", body.Dir), slog.String("plugin", body.Plugin), slog.String("plugin_version", body.PluginVersion))
 		// A registration naming a serving port is refused before anything is stored: this
 		// listener opens no connection to a session, so a stored registration carrying one
 		// would leave its session waiting for deliveries that never come. The refusal names the
@@ -4477,15 +4480,16 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			}
 		}
 		// The answer goes through answerRegistration, which writes the session's known-session
-		// record first, fenced on the admission above; its comment states the rule every answer
-		// of this route keeps, and why every 200 is answered there and no refusal is.
+		// record first, fenced on the admission above, and the registration's "listener subscribe"
+		// line just before its 200; its comment states the rule every answer of this route keeps,
+		// and why every 200 is answered there and no refusal is.
 		answerRegistration(w, r, d, admission, session.KnownSession{
 			SessionID:    body.SessionID,
 			Title:        body.Title,
 			Capabilities: body.Capabilities,
 			Topics:       item.Topics,
 			Principal:    principal,
-		}, listenerwire.SubscribeResponse{Interest: item.Wire(), Warnings: warnings, Delivery: delivery.answer}, logger)
+		}, listenerwire.SubscribeResponse{Interest: item.Wire(), Warnings: warnings, Delivery: delivery.answer}, &body, logger)
 	}
 }
 
@@ -4512,7 +4516,8 @@ func knownRecordWriteBound() time.Duration {
 
 // answerRegistration is the one place subscribeHandler answers a registration it accepted: it
 // writes record, the session's known-session record with the topics the registration stored and
-// the principal it presented, and answers answer.
+// the principal it presented, logs the registration's "listener subscribe" line from body, the
+// request as the route read it, and answers answer.
 //
 // The rule: a registration is answered 200 only once that write has landed, with two exceptions
 // below. The record is what a send to the session is stored on once its entry is gone, which a
@@ -4575,13 +4580,21 @@ func knownRecordWriteBound() time.Duration {
 // registration for as long as the bucket stays shut, live sessions' heartbeats among them, which
 // costs more than the 404 a send meets for a session whose process is already gone.
 //
+// The line is written just before the 200 and at no other exit, so each line in the log is a
+// registration the listener answered 200, and a reader who counts a session's lines counts the
+// registrations it took. A registration the route refused or failed writes none: a serving port,
+// the edge's refusal of a topic or its repository outage, the principal admission's 503, the
+// edge's role release, registerSession's refusals and store errors, and this function's own 503s
+// and store errors. It is written before the answer, so a caller that has read the 200 finds the
+// line in the log.
+//
 // Every 200 this route answers is answered here, and nothing else is: a branch that accepts a
 // registration, the registration that asked for no consumer and is given one
 // (sessionDelivery.consumerFor) among them, answers through this function, so it writes the record
-// before its 200 as every other does; and a refusal - the delivery refusals, the 503s above, and
-// any refusal added later - must not, so a refused registration writes no record of a session it
-// did not register.
-func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps, admission session.Admission, record session.KnownSession, answer listenerwire.SubscribeResponse, logger *logging.Logger) {
+// and the line before its 200 as every other does; and a refusal - the delivery refusals, the 503s
+// above, and any refusal added later - must not, so a refused registration writes no record of a
+// session it did not register and no line of a registration the listener did not take.
+func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps, admission session.Admission, record session.KnownSession, answer listenerwire.SubscribeResponse, body *listenerwire.SubscribeRequest, logger *logging.Logger) {
 	ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), knownRecordWriteBound())
 	defer cancel()
 	err := d.known.RecordRegistrationWithin(ctx, admission, record)
@@ -4605,6 +4618,7 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 		writeStoreError(ctx, w, err, http.StatusServiceUnavailable)
 		return
 	}
+	logger.Info("listener subscribe", slog.String("session_id", body.SessionID), slog.Any("topics", body.Topics), slog.Int("port", body.Port), slog.Bool("self_subscribed", body.SelfSubscribed), slog.String("dir", body.Dir), slog.String("plugin", body.Plugin), slog.String("plugin_version", body.PluginVersion), slog.String("host", body.Host), slog.String("client_instance_id", body.ClientInstanceID))
 	writeJSON(w, http.StatusOK, answer)
 }
 

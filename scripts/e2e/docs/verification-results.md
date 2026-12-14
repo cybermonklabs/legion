@@ -323,18 +323,24 @@ DATABASE_URL="$SCRATCH_DATABASE_URL" DISPATCH_BIN="$TMPDIR/envoy-dispatch-head" 
 
 - `k-explicit-trailer-ownership` keeps one fixed PR head on A while B precedes `Dispatch: A` in its title and body.
   Two prose edits have distinct source delivery IDs and timestamps.
-  Every edit checks the stored owner, unchanged move payloads, the API's result standing and actual `dispatch results`.
+  Every edit checks the stored owner, unchanged move payloads and where the result stands (`standingProof`, below).
   A complete GitHub refresh and the four delivery-row paths below must agree with that owner and standing result.
 
 - `k-attribution-move-explains-text` starts each trigger with A owning a fixed real PR head and a standing result.
   Only its body trailer changes to `Dispatch: B`.
-  The API and actual `dispatch results` must show A's result at another commit and B's result standing at the same fixed head.
+  The API must show A's result at another commit and B's result standing at the same fixed head, and `standingProof` checks both through the CLI too.
   The shared `assertMove` checks both issues through the events API and actual `dispatch read --all-events`.
   Each side must hold exactly one A-to-B event with identical repo, number, URL, from, to, `title_body` source and the complete reason `the body's trailer "Dispatch: B"` with the real B key substituted.
   The same assertion runs for every trigger in the inventory below.
   Replaying an identical delivery ID twice and then delivering a new prose-only edit under B must append no move.
   A separately inserted retained event without `reason` must decode through the API and render through the real CLI.
   That retained fixture is not counted as proof of a new event writer.
+
+- `standingProof` takes where the case put the result: at the head of a pull request the fixture opened or merged, with its number, or at none of the compared commits.
+  It requires the same result, at that commit, from the API and from `dispatch results --json`, standing where the case put it.
+  At a head, it also requires that pull request in the result's basis and in the check's `compared_with`, and a standing pass.
+  In the text of `dispatch results` it reads only the check's own block: the result's line, found by its result ID, names the whole commit and the fixture's pull request number, or says the commit is none of the compared commits, and at a head the check's own first line says `A pass stands: yes`.
+  It pins no wording of the head or final head, so a merged pull request's head reads as such.
 
 - `k-quoted-evidence-moves-nothing` reads `scripts/e2e/testdata/quoted-metadata-neutral.json`.
   It preserves the two observed shapes' key order, repetitions, blank lines, bare citations and commit trailers.
