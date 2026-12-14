@@ -1,0 +1,1321 @@
+import Cores.Codec
+import Cores.Delivery.Types
+
+/-!
+# `Delivery.Codec`: the C1 encoding of every type of the delivery core
+
+Each instance writes the fields in the order the Go struct declares them, as
+`internal/core/delivery/leancopy` writes them, and `get_put` proves that reading undoes writing.
+-/
+
+namespace Delivery
+
+open Codec
+
+instance : Wire Obs where
+  put x rest :=
+    Wire.put x.conn <|
+    Wire.put x.frame <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    pure (⟨f1, f2⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark Obs where
+  mark _ x := ⟨Mark.mark 1 x.conn,
+    Mark.mark 2 x.frame⟩
+
+instance : Wire RoleEntry where
+  put x rest :=
+    Wire.put x.role <|
+    Wire.put x.given <|
+    Wire.put x.served <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark RoleEntry where
+  mark _ x := ⟨Mark.mark 1 x.role,
+    Mark.mark 2 x.given,
+    Mark.mark 3 x.served⟩
+
+instance : Wire Facts where
+  put x rest :=
+    Wire.put x.launch <|
+    Wire.put x.ready <|
+    Wire.put x.sendable <|
+    Wire.put x.recipient <|
+    Wire.put x.blocked <|
+    Wire.put x.frozen <|
+    Wire.put x.controller <|
+    Wire.put x.owner <|
+    Wire.put x.owners <|
+    Wire.put x.waiting <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    let (f4, bs) ← Wire.get bs
+    let (f5, bs) ← Wire.get bs
+    let (f6, bs) ← Wire.get bs
+    let (f7, bs) ← Wire.get bs
+    let (f8, bs) ← Wire.get bs
+    let (f9, bs) ← Wire.get bs
+    let (f10, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3, f4, f5, f6, f7, f8, f9, f10⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark Facts where
+  mark _ x := ⟨Mark.mark 1 x.launch,
+    Mark.mark 2 x.ready,
+    Mark.mark 3 x.sendable,
+    Mark.mark 4 x.recipient,
+    Mark.mark 5 x.blocked,
+    Mark.mark 6 x.frozen,
+    Mark.mark 7 x.controller,
+    Mark.mark 8 x.owner,
+    Mark.mark 9 x.owners,
+    Mark.mark 10 x.waiting⟩
+
+instance : Wire Work where
+  put x rest :=
+    Wire.put x.busy <|
+    Wire.put x.owes <|
+    Wire.put x.queued <|
+    Wire.put x.quiet <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    let (f4, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3, f4⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark Work where
+  mark _ x := ⟨Mark.mark 1 x.busy,
+    Mark.mark 2 x.owes,
+    Mark.mark 3 x.queued,
+    Mark.mark 4 x.quiet⟩
+
+instance : Wire Session where
+  put x rest :=
+    Wire.put x.agent <|
+    Wire.put x.known <|
+    Wire.put x.facts <|
+    Wire.put x.launch <|
+    Wire.put x.up <|
+    Wire.put x.activity <|
+    Wire.put x.turnBy <|
+    Wire.put x.turn <|
+    Wire.put x.turnAt <|
+    Wire.put x.lastStep <|
+    Wire.put x.seen <|
+    Wire.put x.background <|
+    Wire.put x.asked <|
+    Wire.put x.compact <|
+    Wire.put x.promptFailures <|
+    Wire.put x.promptRetires <|
+    Wire.put x.endToTell <|
+    Wire.put x.endOOM <|
+    Wire.put x.abandoned <|
+    Wire.put x.entries <|
+    Wire.put x.needs <|
+    Wire.put x.told <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    let (f4, bs) ← Wire.get bs
+    let (f5, bs) ← Wire.get bs
+    let (f6, bs) ← Wire.get bs
+    let (f7, bs) ← Wire.get bs
+    let (f8, bs) ← Wire.get bs
+    let (f9, bs) ← Wire.get bs
+    let (f10, bs) ← Wire.get bs
+    let (f11, bs) ← Wire.get bs
+    let (f12, bs) ← Wire.get bs
+    let (f13, bs) ← Wire.get bs
+    let (f14, bs) ← Wire.get bs
+    let (f15, bs) ← Wire.get bs
+    let (f16, bs) ← Wire.get bs
+    let (f17, bs) ← Wire.get bs
+    let (f18, bs) ← Wire.get bs
+    let (f19, bs) ← Wire.get bs
+    let (f20, bs) ← Wire.get bs
+    let (f21, bs) ← Wire.get bs
+    let (f22, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17, f18, f19, f20, f21, f22⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark Session where
+  mark _ x := ⟨Mark.mark 1 x.agent,
+    Mark.mark 2 x.known,
+    Mark.mark 3 x.facts,
+    Mark.mark 4 x.launch,
+    Mark.mark 5 x.up,
+    Mark.mark 6 x.activity,
+    Mark.mark 7 x.turnBy,
+    Mark.mark 8 x.turn,
+    Mark.mark 9 x.turnAt,
+    Mark.mark 10 x.lastStep,
+    Mark.mark 11 x.seen,
+    Mark.mark 12 x.background,
+    Mark.mark 13 x.asked,
+    Mark.mark 14 x.compact,
+    Mark.mark 15 x.promptFailures,
+    Mark.mark 16 x.promptRetires,
+    Mark.mark 17 x.endToTell,
+    Mark.mark 18 x.endOOM,
+    Mark.mark 19 x.abandoned,
+    Mark.mark 20 x.entries,
+    Mark.mark 21 x.needs,
+    Mark.mark 22 x.told⟩
+
+instance : Wire Assignment where
+  put x rest :=
+    Wire.put x.phase <|
+    Wire.put x.generation <|
+    Wire.put x.entry <|
+    Wire.put x.planTask <|
+    Wire.put x.phaseAssignment <|
+    Wire.put x.revision <|
+    Wire.put x.startAt <|
+    Wire.put x.adopts <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    let (f4, bs) ← Wire.get bs
+    let (f5, bs) ← Wire.get bs
+    let (f6, bs) ← Wire.get bs
+    let (f7, bs) ← Wire.get bs
+    let (f8, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3, f4, f5, f6, f7, f8⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark Assignment where
+  mark _ x := ⟨Mark.mark 1 x.phase,
+    Mark.mark 2 x.generation,
+    Mark.mark 3 x.entry,
+    Mark.mark 4 x.planTask,
+    Mark.mark 5 x.phaseAssignment,
+    Mark.mark 6 x.revision,
+    Mark.mark 7 x.startAt,
+    Mark.mark 8 x.adopts⟩
+
+instance : Wire Invocation where
+  put x rest :=
+    Wire.put x.id <|
+    Wire.put x.lastSend <|
+    Wire.put x.launch <|
+    Wire.put x.rendered <|
+    Wire.put x.digest <|
+    Wire.put x.prepared <|
+    Wire.put x.accepted <|
+    Wire.put x.sawStart <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    let (f4, bs) ← Wire.get bs
+    let (f5, bs) ← Wire.get bs
+    let (f6, bs) ← Wire.get bs
+    let (f7, bs) ← Wire.get bs
+    let (f8, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3, f4, f5, f6, f7, f8⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark Invocation where
+  mark _ x := ⟨Mark.mark 1 x.id,
+    Mark.mark 2 x.lastSend,
+    Mark.mark 3 x.launch,
+    Mark.mark 4 x.rendered,
+    Mark.mark 5 x.digest,
+    Mark.mark 6 x.prepared,
+    Mark.mark 7 x.accepted,
+    Mark.mark 8 x.sawStart⟩
+
+instance : Wire Task where
+  put x rest :=
+    Wire.put x.id <|
+    Wire.put x.agent <|
+    Wire.put x.seq <|
+    Wire.put x.run <|
+    Wire.put x.role <|
+    Wire.put x.entry <|
+    Wire.put x.newsOnly <|
+    Wire.put x.wait <|
+    Wire.put x.assignment <|
+    Wire.put x.phase <|
+    Wire.put x.sends <|
+    Wire.put x.inv <|
+    Wire.put x.closed <|
+    Wire.put x.effect <|
+    Wire.put x.started <|
+    Wire.put x.doubt <|
+    Wire.put x.sendAt <|
+    Wire.put x.deadline <|
+    Wire.put x.providerErrors <|
+    Wire.put x.interrupted <|
+    Wire.put x.note <|
+    Wire.put x.withdrawn <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    let (f4, bs) ← Wire.get bs
+    let (f5, bs) ← Wire.get bs
+    let (f6, bs) ← Wire.get bs
+    let (f7, bs) ← Wire.get bs
+    let (f8, bs) ← Wire.get bs
+    let (f9, bs) ← Wire.get bs
+    let (f10, bs) ← Wire.get bs
+    let (f11, bs) ← Wire.get bs
+    let (f12, bs) ← Wire.get bs
+    let (f13, bs) ← Wire.get bs
+    let (f14, bs) ← Wire.get bs
+    let (f15, bs) ← Wire.get bs
+    let (f16, bs) ← Wire.get bs
+    let (f17, bs) ← Wire.get bs
+    let (f18, bs) ← Wire.get bs
+    let (f19, bs) ← Wire.get bs
+    let (f20, bs) ← Wire.get bs
+    let (f21, bs) ← Wire.get bs
+    let (f22, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17, f18, f19, f20, f21, f22⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark Task where
+  mark _ x := ⟨Mark.mark 1 x.id,
+    Mark.mark 2 x.agent,
+    Mark.mark 3 x.seq,
+    Mark.mark 4 x.run,
+    Mark.mark 5 x.role,
+    Mark.mark 6 x.entry,
+    Mark.mark 7 x.newsOnly,
+    Mark.mark 8 x.wait,
+    Mark.mark 9 x.assignment,
+    Mark.mark 10 x.phase,
+    Mark.mark 11 x.sends,
+    Mark.mark 12 x.inv,
+    Mark.mark 13 x.closed,
+    Mark.mark 14 x.effect,
+    Mark.mark 15 x.started,
+    Mark.mark 16 x.doubt,
+    Mark.mark 17 x.sendAt,
+    Mark.mark 18 x.deadline,
+    Mark.mark 19 x.providerErrors,
+    Mark.mark 20 x.interrupted,
+    Mark.mark 21 x.note,
+    Mark.mark 22 x.withdrawn⟩
+
+instance : Wire Attempt where
+  put x rest :=
+    Wire.put x.n <|
+    Wire.put x.recipient <|
+    Wire.put x.launch <|
+    Wire.put x.effect <|
+    Wire.put x.acceptedAt <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    let (f4, bs) ← Wire.get bs
+    let (f5, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3, f4, f5⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark Attempt where
+  mark _ x := ⟨Mark.mark 1 x.n,
+    Mark.mark 2 x.recipient,
+    Mark.mark 3 x.launch,
+    Mark.mark 4 x.effect,
+    Mark.mark 5 x.acceptedAt⟩
+
+instance : Wire Notice where
+  put x rest :=
+    Wire.put x.id <|
+    Wire.put x.to <|
+    Wire.put x.issue <|
+    Wire.put x.seq <|
+    Wire.put x.route <|
+    Wire.put x.phase <|
+    Wire.put x.attempt <|
+    Wire.put x.attempts <|
+    Wire.put x.retryAt <|
+    Wire.put x.telling <|
+    Wire.put x.cause <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    let (f4, bs) ← Wire.get bs
+    let (f5, bs) ← Wire.get bs
+    let (f6, bs) ← Wire.get bs
+    let (f7, bs) ← Wire.get bs
+    let (f8, bs) ← Wire.get bs
+    let (f9, bs) ← Wire.get bs
+    let (f10, bs) ← Wire.get bs
+    let (f11, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark Notice where
+  mark _ x := ⟨Mark.mark 1 x.id,
+    Mark.mark 2 x.to,
+    Mark.mark 3 x.issue,
+    Mark.mark 4 x.seq,
+    Mark.mark 5 x.route,
+    Mark.mark 6 x.phase,
+    Mark.mark 7 x.attempt,
+    Mark.mark 8 x.attempts,
+    Mark.mark 9 x.retryAt,
+    Mark.mark 10 x.telling,
+    Mark.mark 11 x.cause⟩
+
+instance : Wire Owed where
+  put x rest :=
+    Wire.put x.kind <|
+    Wire.put x.subject <|
+    Wire.put x.episode <|
+    Wire.put x.carrier <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    let (f4, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3, f4⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark Owed where
+  mark _ x := ⟨Mark.mark 1 x.kind,
+    Mark.mark 2 x.subject,
+    Mark.mark 3 x.episode,
+    Mark.mark 4 x.carrier⟩
+
+instance : Wire Pending where
+  put x rest :=
+    Wire.put x.id <|
+    Wire.put x.kind <|
+    Wire.put x.begun <|
+    Wire.put x.cancel <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    let (f4, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3, f4⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark Pending where
+  mark _ x := ⟨Mark.mark 1 x.id,
+    Mark.mark 2 x.kind,
+    Mark.mark 3 x.begun,
+    Mark.mark 4 x.cancel⟩
+
+instance : Wire State where
+  put x rest :=
+    Wire.put x.now <|
+    Wire.put x.alarm <|
+    Wire.put x.lastEffect <|
+    Wire.put x.lastSeq <|
+    Wire.put x.lastEpisode <|
+    Wire.put x.sessions <|
+    Wire.put x.tasks <|
+    Wire.put x.notices <|
+    Wire.put x.owed <|
+    Wire.put x.pending <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    let (f4, bs) ← Wire.get bs
+    let (f5, bs) ← Wire.get bs
+    let (f6, bs) ← Wire.get bs
+    let (f7, bs) ← Wire.get bs
+    let (f8, bs) ← Wire.get bs
+    let (f9, bs) ← Wire.get bs
+    let (f10, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3, f4, f5, f6, f7, f8, f9, f10⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark State where
+  mark _ x := ⟨Mark.mark 1 x.now,
+    Mark.mark 2 x.alarm,
+    Mark.mark 3 x.lastEffect,
+    Mark.mark 4 x.lastSeq,
+    Mark.mark 5 x.lastEpisode,
+    Mark.mark 6 x.sessions,
+    Mark.mark 7 x.tasks,
+    Mark.mark 8 x.notices,
+    Mark.mark 9 x.owed,
+    Mark.mark 10 x.pending⟩
+
+instance : Wire RoleBound where
+  put x rest :=
+    Wire.put x.role <|
+    Wire.put x.bound <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    pure (⟨f1, f2⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark RoleBound where
+  mark _ x := ⟨Mark.mark 1 x.role,
+    Mark.mark 2 x.bound⟩
+
+instance : Wire Limits where
+  put x rest :=
+    Wire.put x.startBound <|
+    Wire.put x.deliverBound <|
+    Wire.put x.noticeBound <|
+    Wire.put x.turnBound <|
+    Wire.put x.resultBound <|
+    Wire.put x.probeInterval <|
+    Wire.put x.publishRetry <|
+    Wire.put x.promptFailureLimit <|
+    Wire.put x.promptRetireLimit <|
+    Wire.put x.providerRetryFirst <|
+    Wire.put x.providerRetryMax <|
+    Wire.put x.stallBounds <|
+    Wire.put x.controllerTurnBound <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    let (f4, bs) ← Wire.get bs
+    let (f5, bs) ← Wire.get bs
+    let (f6, bs) ← Wire.get bs
+    let (f7, bs) ← Wire.get bs
+    let (f8, bs) ← Wire.get bs
+    let (f9, bs) ← Wire.get bs
+    let (f10, bs) ← Wire.get bs
+    let (f11, bs) ← Wire.get bs
+    let (f12, bs) ← Wire.get bs
+    let (f13, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark Limits where
+  mark _ x := ⟨Mark.mark 1 x.startBound,
+    Mark.mark 2 x.deliverBound,
+    Mark.mark 3 x.noticeBound,
+    Mark.mark 4 x.turnBound,
+    Mark.mark 5 x.resultBound,
+    Mark.mark 6 x.probeInterval,
+    Mark.mark 7 x.publishRetry,
+    Mark.mark 8 x.promptFailureLimit,
+    Mark.mark 9 x.promptRetireLimit,
+    Mark.mark 10 x.providerRetryFirst,
+    Mark.mark 11 x.providerRetryMax,
+    Mark.mark 12 x.stallBounds,
+    Mark.mark 13 x.controllerTurnBound⟩
+
+instance : Wire TaskReady where
+  put x rest :=
+    Wire.put x.task <|
+    Wire.put x.agent <|
+    Wire.put x.run <|
+    Wire.put x.role <|
+    Wire.put x.entry <|
+    Wire.put x.resend <|
+    Wire.put x.newsOnly <|
+    Wire.put x.wait <|
+    Wire.put x.assignment <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    let (f4, bs) ← Wire.get bs
+    let (f5, bs) ← Wire.get bs
+    let (f6, bs) ← Wire.get bs
+    let (f7, bs) ← Wire.get bs
+    let (f8, bs) ← Wire.get bs
+    let (f9, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3, f4, f5, f6, f7, f8, f9⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark TaskReady where
+  mark _ x := ⟨Mark.mark 1 x.task,
+    Mark.mark 2 x.agent,
+    Mark.mark 3 x.run,
+    Mark.mark 4 x.role,
+    Mark.mark 5 x.entry,
+    Mark.mark 6 x.resend,
+    Mark.mark 7 x.newsOnly,
+    Mark.mark 8 x.wait,
+    Mark.mark 9 x.assignment⟩
+
+instance : Wire Withdrawn where
+  put x rest :=
+    Wire.put x.id <|
+    Wire.put x.why <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    pure (⟨f1, f2⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark Withdrawn where
+  mark _ x := ⟨Mark.mark 1 x.id,
+    Mark.mark 2 x.why⟩
+
+instance : Wire NoticeReady where
+  put x rest :=
+    Wire.put x.notice <|
+    Wire.put x.to <|
+    Wire.put x.issue <|
+    Wire.put x.cause <|
+    Wire.put x.telling <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    let (f4, bs) ← Wire.get bs
+    let (f5, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3, f4, f5⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark NoticeReady where
+  mark _ x := ⟨Mark.mark 1 x.notice,
+    Mark.mark 2 x.to,
+    Mark.mark 3 x.issue,
+    Mark.mark 4 x.cause,
+    Mark.mark 5 x.telling⟩
+
+instance : Wire CompactAsked where
+  put x rest :=
+    Wire.put x.agent <|
+    Wire.put x.request <|
+    Wire.put x.«by» <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark CompactAsked where
+  mark _ x := ⟨Mark.mark 1 x.agent,
+    Mark.mark 2 x.request,
+    Mark.mark 3 x.«by»⟩
+
+instance : Wire Connected where
+  put x rest :=
+    Wire.put x.agent <|
+    Wire.put x.launch <|
+    Wire.put x.conn <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark Connected where
+  mark _ x := ⟨Mark.mark 1 x.agent,
+    Mark.mark 2 x.launch,
+    Mark.mark 3 x.conn⟩
+
+instance : Wire Turn where
+  put x rest :=
+    Wire.put x.agent <|
+    Wire.put x.launch <|
+    Wire.put x.obs <|
+    Wire.put x.replay <|
+    Wire.put x.task <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    let (f4, bs) ← Wire.get bs
+    let (f5, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3, f4, f5⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark Turn where
+  mark _ x := ⟨Mark.mark 1 x.agent,
+    Mark.mark 2 x.launch,
+    Mark.mark 3 x.obs,
+    Mark.mark 4 x.replay,
+    Mark.mark 5 x.task⟩
+
+instance : Wire Background where
+  put x rest :=
+    Wire.put x.agent <|
+    Wire.put x.launch <|
+    Wire.put x.running <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark Background where
+  mark _ x := ⟨Mark.mark 1 x.agent,
+    Mark.mark 2 x.launch,
+    Mark.mark 3 x.running⟩
+
+instance : Wire PromptResult where
+  put x rest :=
+    Wire.put x.agent <|
+    Wire.put x.launch <|
+    Wire.put x.obs <|
+    Wire.put x.task <|
+    Wire.put x.send <|
+    Wire.put x.agentInvoked <|
+    Wire.put x.failed <|
+    Wire.put x.completed <|
+    Wire.put x.httpStatus <|
+    Wire.put x.code <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    let (f4, bs) ← Wire.get bs
+    let (f5, bs) ← Wire.get bs
+    let (f6, bs) ← Wire.get bs
+    let (f7, bs) ← Wire.get bs
+    let (f8, bs) ← Wire.get bs
+    let (f9, bs) ← Wire.get bs
+    let (f10, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3, f4, f5, f6, f7, f8, f9, f10⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark PromptResult where
+  mark _ x := ⟨Mark.mark 1 x.agent,
+    Mark.mark 2 x.launch,
+    Mark.mark 3 x.obs,
+    Mark.mark 4 x.task,
+    Mark.mark 5 x.send,
+    Mark.mark 6 x.agentInvoked,
+    Mark.mark 7 x.failed,
+    Mark.mark 8 x.completed,
+    Mark.mark 9 x.httpStatus,
+    Mark.mark 10 x.code⟩
+
+instance : Wire LateRefusal where
+  put x rest :=
+    Wire.put x.agent <|
+    Wire.put x.launch <|
+    Wire.put x.obs <|
+    Wire.put x.task <|
+    Wire.put x.send <|
+    Wire.put x.code <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    let (f4, bs) ← Wire.get bs
+    let (f5, bs) ← Wire.get bs
+    let (f6, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3, f4, f5, f6⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark LateRefusal where
+  mark _ x := ⟨Mark.mark 1 x.agent,
+    Mark.mark 2 x.launch,
+    Mark.mark 3 x.obs,
+    Mark.mark 4 x.task,
+    Mark.mark 5 x.send,
+    Mark.mark 6 x.code⟩
+
+instance : Wire TurnOutcome where
+  put x rest :=
+    Wire.put x.agent <|
+    Wire.put x.launch <|
+    Wire.put x.obs <|
+    Wire.put x.refused <|
+    Wire.put x.httpStatus <|
+    Wire.put x.code <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    let (f4, bs) ← Wire.get bs
+    let (f5, bs) ← Wire.get bs
+    let (f6, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3, f4, f5, f6⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark TurnOutcome where
+  mark _ x := ⟨Mark.mark 1 x.agent,
+    Mark.mark 2 x.launch,
+    Mark.mark 3 x.obs,
+    Mark.mark 4 x.refused,
+    Mark.mark 5 x.httpStatus,
+    Mark.mark 6 x.code⟩
+
+instance : Wire NoticeShown where
+  put x rest :=
+    Wire.put x.agent <|
+    Wire.put x.launch <|
+    Wire.put x.notice <|
+    Wire.put x.attempt <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    let (f4, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3, f4⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark NoticeShown where
+  mark _ x := ⟨Mark.mark 1 x.agent,
+    Mark.mark 2 x.launch,
+    Mark.mark 3 x.notice,
+    Mark.mark 4 x.attempt⟩
+
+instance : Wire Rendered where
+  put x rest :=
+    Wire.put x.effect <|
+    Wire.put x.nothing <|
+    Wire.put x.digest <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark Rendered where
+  mark _ x := ⟨Mark.mark 1 x.effect,
+    Mark.mark 2 x.nothing,
+    Mark.mark 3 x.digest⟩
+
+instance : Wire Prepared where
+  put x rest :=
+    Wire.put x.effect <|
+    Wire.put x.obs <|
+    Wire.put x.outcome <|
+    Wire.put x.moved <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    let (f4, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3, f4⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark Prepared where
+  mark _ x := ⟨Mark.mark 1 x.effect,
+    Mark.mark 2 x.obs,
+    Mark.mark 3 x.outcome,
+    Mark.mark 4 x.moved⟩
+
+instance : Wire PromptAnswer where
+  put x rest :=
+    Wire.put x.effect <|
+    Wire.put x.obs <|
+    Wire.put x.outcome <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark PromptAnswer where
+  mark _ x := ⟨Mark.mark 1 x.effect,
+    Mark.mark 2 x.obs,
+    Mark.mark 3 x.outcome⟩
+
+instance : Wire AgentState where
+  put x rest :=
+    Wire.put x.effect <|
+    Wire.put x.obs <|
+    Wire.put x.streaming <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark AgentState where
+  mark _ x := ⟨Mark.mark 1 x.effect,
+    Mark.mark 2 x.obs,
+    Mark.mark 3 x.streaming⟩
+
+instance : Wire Published where
+  put x rest :=
+    Wire.put x.effect <|
+    Wire.put x.outcome <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    pure (⟨f1, f2⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark Published where
+  mark _ x := ⟨Mark.mark 1 x.effect,
+    Mark.mark 2 x.outcome⟩
+
+instance : Wire Up where
+  put x rest :=
+    Wire.put x.agent <|
+    Wire.put x.launch <|
+    Wire.put x.abandoned <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark Up where
+  mark _ x := ⟨Mark.mark 1 x.agent,
+    Mark.mark 2 x.launch,
+    Mark.mark 3 x.abandoned⟩
+
+instance : Wire Down where
+  put x rest :=
+    Wire.put x.agent <|
+    Wire.put x.launch <|
+    Wire.put x.cause <|
+    Wire.put x.oom <|
+    Wire.put x.cut <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    let (f4, bs) ← Wire.get bs
+    let (f5, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3, f4, f5⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark Down where
+  mark _ x := ⟨Mark.mark 1 x.agent,
+    Mark.mark 2 x.launch,
+    Mark.mark 3 x.cause,
+    Mark.mark 4 x.oom,
+    Mark.mark 5 x.cut⟩
+
+instance : Wire AgentFacts where
+  put x rest :=
+    Wire.put x.agent <|
+    Wire.put x.facts <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    pure (⟨f1, f2⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark AgentFacts where
+  mark _ x := ⟨Mark.mark 1 x.agent,
+    Mark.mark 2 x.facts⟩
+
+instance : Wire Event where
+  put x rest :=
+    Wire.put x.kind <|
+    Wire.put x.«at» <|
+    Wire.put x.effect <|
+    Wire.put x.taskReady <|
+    Wire.put x.withdrawn <|
+    Wire.put x.noticeReady <|
+    Wire.put x.compactAsked <|
+    Wire.put x.connected <|
+    Wire.put x.turn <|
+    Wire.put x.background <|
+    Wire.put x.promptResult <|
+    Wire.put x.lateRefusal <|
+    Wire.put x.turnOutcome <|
+    Wire.put x.noticeShown <|
+    Wire.put x.rendered <|
+    Wire.put x.prepared <|
+    Wire.put x.promptAnswer <|
+    Wire.put x.agentState <|
+    Wire.put x.published <|
+    Wire.put x.compactOK <|
+    Wire.put x.up <|
+    Wire.put x.down <|
+    Wire.put x.facts <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    let (f4, bs) ← Wire.get bs
+    let (f5, bs) ← Wire.get bs
+    let (f6, bs) ← Wire.get bs
+    let (f7, bs) ← Wire.get bs
+    let (f8, bs) ← Wire.get bs
+    let (f9, bs) ← Wire.get bs
+    let (f10, bs) ← Wire.get bs
+    let (f11, bs) ← Wire.get bs
+    let (f12, bs) ← Wire.get bs
+    let (f13, bs) ← Wire.get bs
+    let (f14, bs) ← Wire.get bs
+    let (f15, bs) ← Wire.get bs
+    let (f16, bs) ← Wire.get bs
+    let (f17, bs) ← Wire.get bs
+    let (f18, bs) ← Wire.get bs
+    let (f19, bs) ← Wire.get bs
+    let (f20, bs) ← Wire.get bs
+    let (f21, bs) ← Wire.get bs
+    let (f22, bs) ← Wire.get bs
+    let (f23, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17, f18, f19, f20, f21, f22, f23⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark Event where
+  mark _ x := ⟨Mark.mark 1 x.kind,
+    Mark.mark 2 x.«at»,
+    Mark.mark 3 x.effect,
+    Mark.mark 4 x.taskReady,
+    Mark.mark 5 x.withdrawn,
+    Mark.mark 6 x.noticeReady,
+    Mark.mark 7 x.compactAsked,
+    Mark.mark 8 x.connected,
+    Mark.mark 9 x.turn,
+    Mark.mark 10 x.background,
+    Mark.mark 11 x.promptResult,
+    Mark.mark 12 x.lateRefusal,
+    Mark.mark 13 x.turnOutcome,
+    Mark.mark 14 x.noticeShown,
+    Mark.mark 15 x.rendered,
+    Mark.mark 16 x.prepared,
+    Mark.mark 17 x.promptAnswer,
+    Mark.mark 18 x.agentState,
+    Mark.mark 19 x.published,
+    Mark.mark 20 x.compactOK,
+    Mark.mark 21 x.up,
+    Mark.mark 22 x.down,
+    Mark.mark 23 x.facts⟩
+
+instance : Wire TaskInvocation where
+  put x rest :=
+    Wire.put x.agent <|
+    Wire.put x.task <|
+    Wire.put x.invocation <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark TaskInvocation where
+  mark _ x := ⟨Mark.mark 1 x.agent,
+    Mark.mark 2 x.task,
+    Mark.mark 3 x.invocation⟩
+
+instance : Wire Prepare where
+  put x rest :=
+    Wire.put x.agent <|
+    Wire.put x.launch <|
+    Wire.put x.task <|
+    Wire.put x.invocation <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    let (f4, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3, f4⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark Prepare where
+  mark _ x := ⟨Mark.mark 1 x.agent,
+    Mark.mark 2 x.launch,
+    Mark.mark 3 x.task,
+    Mark.mark 4 x.invocation⟩
+
+instance : Wire Prompt where
+  put x rest :=
+    Wire.put x.agent <|
+    Wire.put x.launch <|
+    Wire.put x.task <|
+    Wire.put x.invocation <|
+    Wire.put x.send <|
+    Wire.put x.digest <|
+    Wire.put x.interrupted <|
+    Wire.put x.note <|
+    Wire.put x.endToTell <|
+    Wire.put x.endOOM <|
+    Wire.put x.abandoned <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    let (f4, bs) ← Wire.get bs
+    let (f5, bs) ← Wire.get bs
+    let (f6, bs) ← Wire.get bs
+    let (f7, bs) ← Wire.get bs
+    let (f8, bs) ← Wire.get bs
+    let (f9, bs) ← Wire.get bs
+    let (f10, bs) ← Wire.get bs
+    let (f11, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark Prompt where
+  mark _ x := ⟨Mark.mark 1 x.agent,
+    Mark.mark 2 x.launch,
+    Mark.mark 3 x.task,
+    Mark.mark 4 x.invocation,
+    Mark.mark 5 x.send,
+    Mark.mark 6 x.digest,
+    Mark.mark 7 x.interrupted,
+    Mark.mark 8 x.note,
+    Mark.mark 9 x.endToTell,
+    Mark.mark 10 x.endOOM,
+    Mark.mark 11 x.abandoned⟩
+
+instance : Wire AgentLaunch where
+  put x rest :=
+    Wire.put x.agent <|
+    Wire.put x.launch <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    pure (⟨f1, f2⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark AgentLaunch where
+  mark _ x := ⟨Mark.mark 1 x.agent,
+    Mark.mark 2 x.launch⟩
+
+instance : Wire Compact where
+  put x rest :=
+    Wire.put x.agent <|
+    Wire.put x.launch <|
+    Wire.put x.request <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark Compact where
+  mark _ x := ⟨Mark.mark 1 x.agent,
+    Mark.mark 2 x.launch,
+    Mark.mark 3 x.request⟩
+
+instance : Wire Publish where
+  put x rest :=
+    Wire.put x.notice <|
+    Wire.put x.attempt <|
+    Wire.put x.recipient <|
+    Wire.put x.launch <|
+    Wire.put x.telling <|
+    Wire.put x.cause <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    let (f4, bs) ← Wire.get bs
+    let (f5, bs) ← Wire.get bs
+    let (f6, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3, f4, f5, f6⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark Publish where
+  mark _ x := ⟨Mark.mark 1 x.notice,
+    Mark.mark 2 x.attempt,
+    Mark.mark 3 x.recipient,
+    Mark.mark 4 x.launch,
+    Mark.mark 5 x.telling,
+    Mark.mark 6 x.cause⟩
+
+instance : Wire TaskEnded where
+  put x rest :=
+    Wire.put x.agent <|
+    Wire.put x.task <|
+    Wire.put x.invocation <|
+    Wire.put x.completed <|
+    Wire.put x.assignment <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    let (f4, bs) ← Wire.get bs
+    let (f5, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3, f4, f5⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark TaskEnded where
+  mark _ x := ⟨Mark.mark 1 x.agent,
+    Mark.mark 2 x.task,
+    Mark.mark 3 x.invocation,
+    Mark.mark 4 x.completed,
+    Mark.mark 5 x.assignment⟩
+
+instance : Wire NoticeCarried where
+  put x rest :=
+    Wire.put x.notice <|
+    Wire.put x.agent <|
+    Wire.put x.launch <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark NoticeCarried where
+  mark _ x := ⟨Mark.mark 1 x.notice,
+    Mark.mark 2 x.agent,
+    Mark.mark 3 x.launch⟩
+
+instance : Wire Need where
+  put x rest :=
+    Wire.put x.agent <|
+    Wire.put x.ref <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    pure (⟨f1, f2⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark Need where
+  mark _ x := ⟨Mark.mark 1 x.agent,
+    Mark.mark 2 x.ref⟩
+
+instance : Wire ReplaceAsked where
+  put x rest :=
+    Wire.put x.agent <|
+    Wire.put x.launch <|
+    Wire.put x.when <|
+    Wire.put x.reason <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    let (f4, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3, f4⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark ReplaceAsked where
+  mark _ x := ⟨Mark.mark 1 x.agent,
+    Mark.mark 2 x.launch,
+    Mark.mark 3 x.when,
+    Mark.mark 4 x.reason⟩
+
+instance : Wire Fail where
+  put x rest :=
+    Wire.put x.agent <|
+    Wire.put x.launch <|
+    Wire.put x.cause <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark Fail where
+  mark _ x := ⟨Mark.mark 1 x.agent,
+    Mark.mark 2 x.launch,
+    Mark.mark 3 x.cause⟩
+
+instance : Wire WaitEnded where
+  put x rest :=
+    Wire.put x.agent <|
+    Wire.put x.cause <|
+    Wire.put x.task <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark WaitEnded where
+  mark _ x := ⟨Mark.mark 1 x.agent,
+    Mark.mark 2 x.cause,
+    Mark.mark 3 x.task⟩
+
+instance : Wire Effect where
+  put x rest :=
+    Wire.put x.id <|
+    Wire.put x.kind <|
+    Wire.put x.agent <|
+    Wire.put x.render <|
+    Wire.put x.prepare <|
+    Wire.put x.prompt <|
+    Wire.put x.askState <|
+    Wire.put x.compact <|
+    Wire.put x.publish <|
+    Wire.put x.task <|
+    Wire.put x.taskEnded <|
+    Wire.put x.«at» <|
+    Wire.put x.«open» <|
+    Wire.put x.close <|
+    Wire.put x.moot <|
+    Wire.put x.noticeCarried <|
+    Wire.put x.need <|
+    Wire.put x.replace <|
+    Wire.put x.fail <|
+    Wire.put x.work <|
+    Wire.put x.waitEnded <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    let (f4, bs) ← Wire.get bs
+    let (f5, bs) ← Wire.get bs
+    let (f6, bs) ← Wire.get bs
+    let (f7, bs) ← Wire.get bs
+    let (f8, bs) ← Wire.get bs
+    let (f9, bs) ← Wire.get bs
+    let (f10, bs) ← Wire.get bs
+    let (f11, bs) ← Wire.get bs
+    let (f12, bs) ← Wire.get bs
+    let (f13, bs) ← Wire.get bs
+    let (f14, bs) ← Wire.get bs
+    let (f15, bs) ← Wire.get bs
+    let (f16, bs) ← Wire.get bs
+    let (f17, bs) ← Wire.get bs
+    let (f18, bs) ← Wire.get bs
+    let (f19, bs) ← Wire.get bs
+    let (f20, bs) ← Wire.get bs
+    let (f21, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17, f18, f19, f20, f21⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark Effect where
+  mark _ x := ⟨Mark.mark 1 x.id,
+    Mark.mark 2 x.kind,
+    Mark.mark 3 x.agent,
+    Mark.mark 4 x.render,
+    Mark.mark 5 x.prepare,
+    Mark.mark 6 x.prompt,
+    Mark.mark 7 x.askState,
+    Mark.mark 8 x.compact,
+    Mark.mark 9 x.publish,
+    Mark.mark 10 x.task,
+    Mark.mark 11 x.taskEnded,
+    Mark.mark 12 x.«at»,
+    Mark.mark 13 x.«open»,
+    Mark.mark 14 x.close,
+    Mark.mark 15 x.moot,
+    Mark.mark 16 x.noticeCarried,
+    Mark.mark 17 x.need,
+    Mark.mark 18 x.replace,
+    Mark.mark 19 x.fail,
+    Mark.mark 20 x.work,
+    Mark.mark 21 x.waitEnded⟩
+
+/-! ## Decode after encode is the identity, for each value that crosses the link -/
+
+theorem state_decode_encode (s : State) : decode (encode s) = some s := decode_encode s
+theorem event_decode_encode (e : Event) : decode (encode e) = some e := decode_encode e
+theorem effects_decode_encode (es : List Effect) : decode (encode es) = some es := decode_encode es
+theorem limits_decode_encode (l : Limits) : decode (encode l) = some l := decode_encode l
+
+/-- info: 'Delivery.state_decode_encode' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms state_decode_encode
+/-- info: 'Delivery.event_decode_encode' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms event_decode_encode
+/-- info: 'Delivery.effects_decode_encode' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms effects_decode_encode
+/-- info: 'Delivery.limits_decode_encode' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms limits_decode_encode
+
+end Delivery
