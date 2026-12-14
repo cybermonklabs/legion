@@ -1,9 +1,14 @@
 kind: Changed
 body: |-
-    Worker images use Oh My Pi `v18.18.6-sami.20261213-000545` (`10f91a97`) in place of
+    Worker images use Oh My Pi `v18.18.6-sami.20261214-063349` (`0725ac15`) in place of
     `v18.18.6-sami.20261212-072304`, with indexed session lookup, scoped store reads and
     bounded reducer state for partial resumes. The worker and CI installers verify the
-    release's linux-x64 archive against the same SHA-256.
+    release's linux-x64 archive against the same SHA-256. On a keyed session store, `omp
+    --continue` reads the session directory once, and `omp gc` loads all session metadata
+    before it decides which blobs are unused. A keyed store's failed refresh now fails a
+    continue or a resume of the most recent session, where it used to start an empty session.
+    The release also keeps the skill folders an extension's `resources_discover` hook adds when
+    a session rediscovers its skills.
 
     `ompsessions.FindByID`, the role launcher's lookup of a session named by its id alone, reads
     its candidates from the id table `omp_session_files_ids` through its `session_id` index, newest
