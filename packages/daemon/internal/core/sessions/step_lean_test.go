@@ -1,0 +1,110 @@
+package sessions_test
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/core/sessions"
+	"github.com/sjawhar/legion/daemon/internal/core/sessions/leancopy"
+)
+
+// The fixed seeds of the ci depth; each seed gives its own limits and a sequence of compareEvents.
+const (
+	compareSeeds  = 40
+	compareEvents = 400
+)
+
+func compare(t *testing.T, step leancopy.Stepper, seed uint64, n int) *leancopy.Difference {
+	t.Helper()
+	l := leancopy.SomeLimits(seed)
+	events := leancopy.Run(leancopy.NewGen(seed), sessions.Step, l, sessions.State{}, n)
+	d, err := leancopy.Compare(leancopy.Copy, step, l, sessions.State{}, events)
+	if err != nil {
+		t.Fatalf("seed %d: %v", seed, err)
+	}
+	return d
+}
+
+func TestStepAgreesWithLean(t *testing.T) {
+	linked(t)
+	for seed := range uint64(compareSeeds) {
+		if d := compare(t, sessions.Step, seed, compareEvents); d != nil {
+			t.Errorf("seed %d: %v", seed, d)
+		}
+	}
+}
+
+func FuzzStepAgreesWithLean(f *testing.F) {
+	if !linkedAvailable() {
+		f.Skip("built without the tags leancopy and cgo: no Lean copy is linked")
+	}
+	for seed := range uint64(8) {
+		f.Add(seed, uint16(200))
+	}
+	f.Fuzz(func(t *testing.T, seed uint64, n uint16) {
+		if d := compare(t, sessions.Step, seed, int(n%1000)); d != nil {
+			t.Errorf("seed %d, %d events: %v", seed, n%1000, d)
+		}
+	})
+}
+
+// The generator's coverage: over the fixed seeds, every event kind is generated and the Go step
+// answers with every effect kind and reaches every process state and operation phase, so the
+// comparison meets each row of the step.
+func TestGeneratorReachesEveryInput(t *testing.T) {
+	events, effects, procs, phases := map[sessions.EventKind]int{}, map[sessions.EffectKind]int{}, map[sessions.Proc]int{},
+		map[sessions.OpPhase]int{}
+	for seed := range uint64(compareSeeds) {
+		l := leancopy.SomeLimits(seed)
+		s := sessions.State{}
+		for _, e := range leancopy.Run(leancopy.NewGen(seed), sessions.Step, l, s, compareEvents) {
+			events[e.Kind]++
+			var fx []sessions.Effect
+			s, fx = sessions.Step(l, s, e)
+			for _, f := range fx {
+				effects[f.Kind]++
+			}
+			for _, a := range s.Agents {
+				procs[a.Proc]++
+			}
+			for _, i := range s.Issues {
+				phases[i.Op.Phase]++
+			}
+		}
+	}
+	for _, k := range []sessions.EventKind{sessions.EventDesired, sessions.EventIssueFacts, sessions.EventAdmitted,
+		sessions.EventPauseSet, sessions.EventReplacePod, sessions.EventDrift, sessions.EventPodSeen, sessions.EventNeed,
+		sessions.EventNoNeed, sessions.EventRetry, sessions.EventWaitDeclared, sessions.EventWaitEnded, sessions.EventForget,
+		sessions.EventStopAsked, sessions.EventEnded, sessions.EventPodEnded, sessions.EventInventory, sessions.EventStale,
+		sessions.EventRegistered, sessions.EventRegisterRefused, sessions.EventReady, sessions.EventBegin, sessions.EventSpawned,
+		sessions.EventStartRefused, sessions.EventStopped, sessions.EventFrozen, sessions.EventThawed, sessions.EventSaved,
+		sessions.EventReleased, sessions.EventRestored, sessions.EventDropped, sessions.EventReplace, sessions.EventFail,
+		sessions.EventProgress, sessions.EventWork, sessions.EventTick, sessions.EventWorkPoint, sessions.EventRestart} {
+		if events[k] == 0 {
+			t.Errorf("no sequence has the event %s", k)
+		}
+	}
+	for _, k := range []sessions.EffectKind{sessions.EffectStartSession, sessions.EffectStopSession, sessions.EffectFreezePod,
+		sessions.EffectThawPod, sessions.EffectSaveWork, sessions.EffectReleasePod, sessions.EffectRestoreWork,
+		sessions.EffectDropSaved, sessions.EffectReturnSlot, sessions.EffectTellReady, sessions.EffectAlarm, sessions.EffectOpen,
+		sessions.EffectClose, sessions.EffectMoot, sessions.EffectUp, sessions.EffectDown, sessions.EffectFacts,
+		sessions.EffectTell, sessions.EffectWake} {
+		if effects[k] == 0 {
+			t.Errorf("no sequence makes the Go step emit %s", k)
+		}
+	}
+	for _, p := range []sessions.Proc{sessions.ProcDown, sessions.ProcWaiting, sessions.ProcLaunching, sessions.ProcBooting,
+		sessions.ProcRegistered, sessions.ProcReady, sessions.ProcStopping, sessions.ProcFailed} {
+		if procs[p] == 0 {
+			t.Errorf("no sequence reaches an agent in %s", p)
+		}
+	}
+	for _, p := range []sessions.OpPhase{sessions.PhaseDraining, sessions.PhaseFreezing, sessions.PhaseSaving,
+		sessions.PhaseThawing, sessions.PhaseStopping, sessions.PhaseReleasing, sessions.PhaseReleased,
+		sessions.PhaseRestoring, sessions.PhaseDropping} {
+		if phases[p] == 0 {
+			t.Errorf("no sequence reaches an operation in %s", p)
+		}
+	}
+	_ = slices.Contains[[]int]
+}

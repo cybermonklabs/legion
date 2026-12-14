@@ -1,0 +1,328 @@
+package leancopy
+
+import (
+	"math/rand/v2"
+
+	"github.com/sjawhar/legion/daemon/internal/core"
+	"github.com/sjawhar/legion/daemon/internal/core/sessions"
+)
+
+// Gen makes event sequences for the comparison: each event is built with the sessions package's
+// constructor of its kind, over a small set of agents, issues and pods so events meet the rows they
+// name, and a result or begin names an effect the state holds in Pending most of the time.
+type Gen struct {
+	r *rand.Rand
+}
+
+func NewGen(seed uint64) *Gen {
+	return &Gen{r: rand.New(rand.NewPCG(seed, 6532))}
+}
+
+// The universe: the controller (no issue) and four workers on three issues.
+var (
+	genAgents = []struct{ key, issue string }{
+		{"ctl", ""}, {"a1", "I1"}, {"a2", "I1"}, {"a3", "I2"}, {"a4", "I3"},
+	}
+	genIssues  = []string{"I1", "I2", "I3"}
+	genPods    = []string{"", "p1", "p2"}
+	genUIDs    = []string{"", "u1", "u2"}
+	genWaits   = []string{"w1", "w2"}
+	genRefs    = []string{"n1", "n2", "ext:x"}
+	genWords   = []string{"", "a", "b", "claude", "codex"}
+	genReasons = []string{sessions.ReasonStep, sessions.ReasonMerger, sessions.ReasonArchitect, sessions.ReasonRetro,
+		sessions.ReasonCheck, sessions.ReasonController, sessions.ReasonNotice}
+	genStatuses = []sessions.Status{sessions.Workflow, sessions.Backlog, sessions.Closed}
+	genDrift    = []string{"floor", "roles", "minor"}
+	// Time steps: none, a little, past each default bound.
+	genDeltas = []core.Time{0, 0, 1, 1000, 10_000, 30_000, 120_000, 600_000, 1_800_000, 3_600_000, 4 * 3_600_000}
+)
+
+func (g *Gen) pick(n int) int { return g.r.IntN(n) }
+
+func (g *Gen) word() string { return genWords[g.pick(len(genWords))] }
+
+func (g *Gen) bool() bool { return g.r.IntN(2) == 0 }
+
+func (g *Gen) agent(s sessions.State) (string, string) {
+	a := genAgents[g.pick(len(genAgents))]
+	return a.key, a.issue
+}
+
+func (g *Gen) issue() string { return genIssues[g.pick(len(genIssues))] }
+
+// launch is the agent's current launch most of the time, else another.
+func (g *Gen) launch(s sessions.State, key string) int64 {
+	for _, a := range s.Agents {
+		if a.Key == key {
+			if g.pick(5) > 0 {
+				return a.Launch
+			}
+			return a.Launch + int64(g.pick(3)) - 1
+		}
+	}
+	return int64(g.pick(3))
+}
+
+// effect is the id of a pending effect of one of kinds most of the time, else any id.
+func (g *Gen) effect(s sessions.State, kinds ...sessions.EffectKind) core.EffectID {
+	var ids []core.EffectID
+	for _, p := range s.Pending {
+		for _, k := range kinds {
+			if p.Kind == k {
+				ids = append(ids, p.ID)
+			}
+		}
+	}
+	if len(ids) > 0 && g.pick(6) > 0 {
+		return ids[g.pick(len(ids))]
+	}
+	return core.EffectID(g.pick(int(s.LastEffect) + 2))
+}
+
+func (g *Gen) wants(ctl bool) []sessions.Want {
+	var ws []sessions.Want
+	for range g.pick(3) {
+		r := genReasons[g.pick(len(genReasons))]
+		if r == sessions.ReasonController && !ctl {
+			continue
+		}
+		ws = append(ws, sessions.Want{Reason: r, Ref: genRefs[g.pick(len(genRefs))], PlanAgent: g.word(), Head: g.word()})
+	}
+	return ws
+}
+
+func (g *Gen) conversation() sessions.Conversation {
+	if g.bool() {
+		return sessions.Conversation{}
+	}
+	return sessions.Conversation{Session: g.word(), File: g.word(), PlanAgent: g.word(), Profile: g.word(),
+		Born: core.Time(g.pick(3) * 1000)}
+}
+
+func (g *Gen) process(s sessions.State) sessions.Process {
+	key, _ := g.agent(s)
+	return sessions.Process{Agent: key, Launch: g.launch(s, key), Pod: genPods[g.pick(len(genPods))],
+		PodUID: genUIDs[g.pick(len(genUIDs))]}
+}
+
+func (g *Gen) ended(s sessions.State) sessions.Ended {
+	key, _ := g.agent(s)
+	return sessions.Ended{Agent: key, Launch: g.launch(s, key), Cause: g.word(), OOM: g.pick(4) == 0, Outside: g.pick(4) == 0}
+}
+
+func (g *Gen) manifest() []sessions.SavedCopy {
+	var m []sessions.SavedCopy
+	for i := range g.pick(3) {
+		m = append(m, sessions.SavedCopy{Copy: []string{"c1", "c2"}[i%2], Ref: g.word(), Commit: g.word()})
+	}
+	return m
+}
+
+// followUp is the answer an executor, the runtime or the agent gives next to something the state
+// waits on, soon after: a launch's spawn, registration and readiness, a stop's result, an
+// operation's result. ok is false when the state waits on nothing.
+func (g *Gen) followUp(s sessions.State) (sessions.Event, bool) {
+	at := s.Now + []core.Time{0, 1, 1000}[g.pick(3)]
+	var options []sessions.Event
+	for _, a := range s.Agents {
+		switch a.Proc {
+		case sessions.ProcLaunching:
+			options = append(options, sessions.NewSpawned(at, sessions.Spawned{Effect: a.Effect, Pod: a.Pod, PodUID: "u1"}),
+				sessions.NewRegistered(at, sessions.Registered{Agent: a.Key, Launch: a.Launch, Session: g.word(), File: g.word(),
+					Plugin: int64(g.pick(4)), Born: at}))
+		case sessions.ProcBooting:
+			options = append(options, sessions.NewRegistered(at, sessions.Registered{Agent: a.Key, Launch: a.Launch,
+				Session: g.word(), File: g.word(), Plugin: int64(g.pick(4)), Born: at}))
+		case sessions.ProcRegistered:
+			options = append(options, sessions.NewReady(at, a.Key, a.Launch))
+		case sessions.ProcReady:
+			options = append(options, sessions.NewWork(at, a.Key, sessions.Work{Busy: g.bool(), Owes: g.bool(), Queued: g.bool(),
+				Quiet: g.bool()}))
+		case sessions.ProcStopping:
+			if a.Effect != 0 {
+				options = append(options, sessions.NewStopped(at, a.Effect, sessions.StopStopped))
+			}
+		}
+	}
+	for _, i := range s.Issues {
+		op := i.Op
+		if op.Effect == 0 {
+			continue
+		}
+		ok := g.pick(4) > 0
+		switch op.Phase {
+		case sessions.PhaseFreezing:
+			options = append(options, sessions.NewFrozen(at, sessions.Frozen{Effect: op.Effect, OK: ok, Cause: g.word()}))
+		case sessions.PhaseThawing:
+			options = append(options, sessions.NewThawed(at, sessions.Thawed{Effect: op.Effect}))
+		case sessions.PhaseSaving:
+			options = append(options, sessions.NewSaved(at, sessions.Saved{Effect: op.Effect, OK: ok, Cause: g.word(),
+				Manifest: g.manifest()}))
+		case sessions.PhaseReleasing:
+			outcome := sessions.ReleaseReleased
+			if !ok {
+				outcome = []string{sessions.ReleaseUnsaved, sessions.ReleaseFailed}[g.pick(2)]
+			}
+			options = append(options, sessions.NewReleased(at, sessions.Released{Effect: op.Effect, Outcome: outcome}))
+		case sessions.PhaseRestoring:
+			options = append(options, sessions.NewRestored(at, sessions.Restored{Effect: op.Effect, OK: ok, Pod: "p2", PodUID: "u2"}))
+		case sessions.PhaseDropping:
+			options = append(options, sessions.NewDropped(at, op.Effect))
+		}
+	}
+	if len(options) == 0 {
+		return sessions.Event{}, false
+	}
+	return options[g.pick(len(options))], true
+}
+
+// Next is an event for state s.
+func (g *Gen) Next(s sessions.State) sessions.Event {
+	if g.pick(3) == 0 {
+		if e, ok := g.followUp(s); ok {
+			return e
+		}
+	}
+	at := s.Now + genDeltas[g.pick(len(genDeltas))]
+	if g.pick(20) == 0 && at > 0 {
+		at = s.Now - 1
+	}
+	key, iss := g.agent(s)
+	switch g.pick(42) {
+	case 0, 1, 2:
+		if g.pick(6) == 0 {
+			iss = g.issue()
+		}
+		return sessions.NewDesired(at, sessions.Desired{Agent: key, Issue: iss, Role: g.word(),
+			Backend: []string{"claude", "codex"}[g.pick(2)], Profile: g.word(), NoPlugin: g.pick(4) == 0,
+			Wants: g.wants(iss == ""), TaskStopped: g.pick(6) == 0, Kept: g.conversation()})
+	case 3, 4:
+		var owners []string
+		for range g.pick(3) {
+			k, _ := g.agent(s)
+			owners = append(owners, k)
+		}
+		return sessions.NewIssueFacts(at, sessions.IssueFacts{Issue: g.issue(), Status: genStatuses[g.pick(len(genStatuses))],
+			Rank: int64(g.pick(4)), Owners: owners, Pod: genPods[g.pick(len(genPods))]})
+	case 5, 6:
+		return sessions.NewAdmitted(at, g.issue(), int64(g.pick(4)))
+	case 7:
+		return sessions.NewPauseSet(at, g.pick(3) == 0)
+	case 8:
+		return sessions.NewReplacePod(at, g.issue(), g.word())
+	case 9:
+		var kinds []string
+		for _, k := range genDrift {
+			if g.bool() {
+				kinds = append(kinds, k)
+			}
+		}
+		return sessions.NewDrift(at, sessions.Drift{Issue: g.issue(), PodUID: genUIDs[g.pick(len(genUIDs))], Kinds: kinds})
+	case 10:
+		return sessions.NewPodSeen(at, sessions.PodSeen{Issue: g.issue(), Pod: genPods[g.pick(len(genPods))],
+			PodUID: genUIDs[g.pick(len(genUIDs))], Volume: g.word()})
+	case 11:
+		return sessions.NewNeed(at, key, genRefs[g.pick(len(genRefs))])
+	case 12:
+		return sessions.NewNoNeed(at, key, genRefs[g.pick(len(genRefs))])
+	case 13:
+		return sessions.NewRetry(at, sessions.Retry{Agent: key, By: g.word(), Fresh: g.bool(), Force: g.bool()})
+	case 14:
+		return sessions.NewWaitDeclared(at, sessions.WaitDeclared{Wait: genWaits[g.pick(len(genWaits))], Agent: key,
+			Run: g.word(), For: []core.Time{-1, 0, 1000, 60_000, 3_600_000}[g.pick(5)]})
+	case 15:
+		return sessions.NewWaitEnded(at, sessions.WaitEnded{Agent: key, Wait: []string{"", "w1", "w2"}[g.pick(3)],
+			Cause: []string{sessions.WaitEndedTask, sessions.WaitEndedNews, sessions.WaitEndedFresh, sessions.WaitEndedRunEnd}[g.pick(4)],
+			Task: g.word()})
+	case 16:
+		return sessions.NewForget(at, key, g.word())
+	case 17:
+		return sessions.NewStopAsked(at, key, g.word())
+	case 18:
+		return sessions.NewEnded(at, g.ended(s))
+	case 19:
+		var ended []sessions.Ended
+		for range g.pick(3) {
+			ended = append(ended, g.ended(s))
+		}
+		return sessions.NewPodEnded(at, sessions.PodEnded{Pod: genPods[g.pick(len(genPods))], Ended: ended})
+	case 20:
+		var live, gone []sessions.Process
+		for range g.pick(3) {
+			live = append(live, g.process(s))
+		}
+		for range g.pick(2) {
+			gone = append(gone, g.process(s))
+		}
+		return sessions.NewInventory(at, sessions.Inventory{Complete: g.bool(), Live: live, Gone: gone})
+	case 21:
+		return sessions.NewStale(at, sessions.Stale{Agent: key, Launch: g.launch(s, key),
+			What: []string{sessions.StaleAddress, sessions.StaleProfile}[g.pick(2)]})
+	case 22, 23:
+		return sessions.NewRegistered(at, sessions.Registered{Agent: key, Launch: g.launch(s, key), Session: g.word(),
+			File: g.word(), Profile: g.word(), Plugin: int64(g.pick(4)), Born: core.Time(g.pick(3) * 1000)})
+	case 24:
+		return sessions.NewRegisterRefused(at, sessions.RegisterRefused{Agent: key, Launch: g.launch(s, key),
+			Cause: []string{sessions.RefusedAnotherSession, sessions.RefusedNamesHeld, sessions.RefusedRefused}[g.pick(3)]})
+	case 25, 26:
+		return sessions.NewReady(at, key, g.launch(s, key))
+	case 27:
+		return sessions.NewBegin(at, g.effect(s, sessions.EffectFreezePod, sessions.EffectThawPod, sessions.EffectSaveWork,
+			sessions.EffectReleasePod, sessions.EffectRestoreWork, sessions.EffectDropSaved))
+	case 28:
+		return sessions.NewSpawned(at, sessions.Spawned{Effect: g.effect(s, sessions.EffectStartSession),
+			Pod: genPods[g.pick(len(genPods))], PodUID: genUIDs[g.pick(len(genUIDs))]})
+	case 29:
+		facts := []string{sessions.FactSessionMissing, sessions.FactResumeDirectoryUnknown, sessions.FactLookupUnavailable,
+			sessions.FactNamesHeld, sessions.FactPromptTooLarge, sessions.FactStoreUnavailable, sessions.FactLifecycleClosed,
+			sessions.FactPodAwaitsReplacement, sessions.FactRefused}
+		return sessions.NewStartRefused(at, sessions.StartRefused{Effect: g.effect(s, sessions.EffectStartSession),
+			Fact: facts[g.pick(len(facts))], Text: g.word()})
+	case 30:
+		return sessions.NewStopped(at, g.effect(s, sessions.EffectStopSession),
+			[]string{sessions.StopStopped, sessions.StopAbsent, sessions.StopRefused}[g.pick(3)])
+	case 31:
+		return sessions.NewFrozen(at, sessions.Frozen{Effect: g.effect(s, sessions.EffectFreezePod), OK: g.pick(3) > 0, Cause: g.word(),
+			Moved: g.pick(6) == 0, Live: sessions.Target{Pod: genPods[g.pick(len(genPods))]}})
+	case 32:
+		return sessions.NewThawed(at, sessions.Thawed{Effect: g.effect(s, sessions.EffectThawPod), Moved: g.pick(6) == 0,
+			Live: sessions.Target{Pod: genPods[g.pick(len(genPods))], PodUID: genUIDs[g.pick(len(genUIDs))]}})
+	case 33:
+		return sessions.NewSaved(at, sessions.Saved{Effect: g.effect(s, sessions.EffectSaveWork), OK: g.pick(3) > 0,
+			Cause: g.word(), Manifest: g.manifest(), Moved: g.pick(6) == 0, Live: sessions.Target{Pod: genPods[g.pick(len(genPods))]}})
+	case 34:
+		return sessions.NewReleased(at, sessions.Released{Effect: g.effect(s, sessions.EffectReleasePod),
+			Outcome: []string{sessions.ReleaseReleased, sessions.ReleaseReleased, sessions.ReleaseUnsaved, sessions.ReleaseFailed,
+				sessions.ReleaseMoved}[g.pick(5)],
+			Cause: g.word(), Live: sessions.Target{Pod: genPods[g.pick(len(genPods))]}})
+	case 35:
+		return sessions.NewRestored(at, sessions.Restored{Effect: g.effect(s, sessions.EffectRestoreWork), OK: g.pick(3) > 0,
+			Cause: g.word(), Pod: genPods[g.pick(len(genPods))], PodUID: genUIDs[g.pick(len(genUIDs))], Volume: g.word()})
+	case 36:
+		return sessions.NewDropped(at, g.effect(s, sessions.EffectDropSaved))
+	case 37:
+		switch g.pick(3) {
+		case 0:
+			return sessions.NewReplace(at, sessions.ReplaceAsked{Agent: key, Launch: g.launch(s, key),
+				When: []string{sessions.ReplaceNow, sessions.ReplaceTurnEnd}[g.pick(2)], Reason: g.word()})
+		case 1:
+			return sessions.NewFail(at, sessions.Fail{Agent: key, Launch: g.launch(s, key), Cause: g.word()})
+		default:
+			return sessions.NewProgress(at, key)
+		}
+	case 38:
+		return sessions.NewWork(at, key, sessions.Work{Busy: g.bool(), Owes: g.bool(), Queued: g.bool(), Quiet: g.bool()})
+	case 39:
+		if len(s.Waits) > 0 && g.pick(5) > 0 {
+			w := s.Waits[g.pick(len(s.Waits))]
+			return sessions.NewWorkPoint(at, sessions.KindWait, w.ID, w.Episode)
+		}
+		return sessions.NewWorkPoint(at, []string{sessions.KindWait, "deliver"}[g.pick(2)], genWaits[g.pick(len(genWaits))],
+			int64(g.pick(4)))
+	default:
+		if g.pick(8) == 0 {
+			return sessions.NewRestart(at)
+		}
+		return sessions.NewTick(at)
+	}
+}

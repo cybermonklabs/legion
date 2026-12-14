@@ -1,0 +1,17 @@
+{
+  "id": "step-sessions",
+  "protocol": "the sessions core's step: agents' starts, stops and relaunches, their pods and the park and replacement of a pod, declared waits (internal/core/sessions)",
+  "owner": "INFRA-6532",
+  "limit": "5m",
+  "code": ["packages/daemon/internal/core/sessions/", "packages/daemon/internal/core/core.go"],
+  "lean": {
+    "modules": ["Cores.Sessions.Codec", "Cores.Sessions.Step", "Cores.Sessions.Link"],
+    "archive": "Cores.Sessions.Link"
+  },
+  "go": {
+    "packages": ["./internal/core/sessions/..."],
+    "fuzz": {"package": "./internal/core/sessions", "target": "FuzzStepAgreesWithLean"}
+  },
+  "theorems": [],
+  "faults": []
+}
