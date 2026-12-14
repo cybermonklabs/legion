@@ -2,6 +2,8 @@ import Cores.Sessions.Proofs.NoIdlePodStop
 import Cores.Sessions.Proofs.C5
 import Cores.Sessions.Proofs.Relaunch
 import Cores.Sessions.Proofs.Refutations
+import Cores.Sessions.Proofs.LineOrder
+import Cores.Sessions.Proofs.WaitKeys
 
 /-!
 # The sessions core's theorems over the copy's `step`
