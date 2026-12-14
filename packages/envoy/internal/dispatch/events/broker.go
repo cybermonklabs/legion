@@ -406,6 +406,8 @@ func agentEventSessionID(e model.Event) (string, error) {
 		target = payload.Target
 	case model.UserAgentStateEventPayload:
 		target = "session:" + payload.SessionID
+	case model.SessionHeldEventPayload:
+		target = "session:" + payload.SessionID
 	}
 	route, err := model.ParseRoute(target)
 	if err != nil || route.Kind != "session" {
@@ -524,10 +526,11 @@ func Quiet(e model.Event) bool {
 	case "project.created", "settings.repo_project.updated", "settings.architecture_source.updated",
 		"settings.project_default_assignee.updated", "settings.spec_source.updated",
 		"architecture.synced", "architecture.sync_failed", "user_state.updated", "user_agent_state.updated",
-		"user_thread_state.updated", "decision.kept", "priority.updated",
+		"user_thread_state.updated", "decision.kept", "priority.updated", "session_held.updated",
 		"project.access_changed", "access_group.changed", "issue.role_holders_changed", "project.controller_changed":
 		// Settings, importer and per-viewer bookkeeping: retained on their log and carried by
-		// the event feed, but nobody is woken by them. A Keep records that a person read a
+		// the event feed, but nobody is woken by them. A session's held count is the bridge's own
+		// display report, which open live views redraw on. A Keep records that a person read a
 		// decision and agreed with it, which asks its agent for nothing. A priority's write is
 		// the deployment's own configuration of what work advances, which open pages refetch on
 		// and nobody is asked anything by. A change of a project's access list, owner or

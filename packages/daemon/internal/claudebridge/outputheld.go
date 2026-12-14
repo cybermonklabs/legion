@@ -128,11 +128,16 @@ func heldReasonRank(reason HeldReason) int {
 // identities under their strongest reason (heldReasonRank), and visibly blocked unsealed output
 // alone counts its hand-overs under HeldOutputUnsaved. Both at once are HeldOutputAndMessages with
 // the count of held deliveries only, so the count a person reads beside it is of messages. A
-// message contributes once; agent frames without a message use their UUID.
+// message contributes once; agent frames without a message use their UUID. A frame that waits only
+// behind a running turn (HeldAwaitingTake) waits behind no unconfirmed input or unsaved record,
+// so it counts for nothing.
 func (b *bridge) sessionHolds() (int, HeldReason) {
 	deliveries := make(map[sessionHeldIdentity]struct{}, len(b.heldSends))
 	reason := HeldNone
 	for a, held := range b.heldSends {
+		if held.reason == HeldAwaitingTake {
+			continue
+		}
 		message := held.message
 		if held.byAttempt {
 			message = held.attempt.MessageID

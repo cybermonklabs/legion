@@ -51,6 +51,7 @@
         "record_unsaved",
         "behind_undecided",
         "undecided_input",
+        "awaiting_take",
         null
       ],
       "type": [

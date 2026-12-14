@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { ActorSchema, InboundBySchema } from "./dispatch-api-core";
-import { DeliveryHeldReasonSchema } from "./dispatch-api-messages";
 
 /**
  * The sessions Dispatch knows: the registry rows the Agents page lists, who is subscribed to an
@@ -9,11 +8,25 @@ import { DeliveryHeldReasonSchema } from "./dispatch-api-messages";
  */
 
 export const SessionHeldReasonSchema = z.enum([
-  ...DeliveryHeldReasonSchema.options,
+  "record_unsaved",
+  "behind_undecided",
+  "undecided_input",
   "output_unsaved",
   "output_and_messages",
 ]);
 export type SessionHeldReason = z.output<typeof SessionHeldReasonSchema>;
+
+/** `session_held.updated`: the count of a session's held identities or its reason changed, as the
+ *  agents reads answer them. Owned by the session; it never notifies. An open live view redraws
+ *  the session's held line on it rather than at its next poll. */
+export const SessionHeldUpdatedEventPayloadSchema = z
+  .strictObject({
+    session_id: z.string(),
+    held_count: z.number().int().nonnegative(),
+    held_reason: SessionHeldReasonSchema.nullable(),
+  })
+  .readonly();
+export type SessionHeldUpdatedEventPayload = z.output<typeof SessionHeldUpdatedEventPayloadSchema>;
 
 // SubscriptionRemovedEventPayload is the wire payload of subscription.removed:
 // a human unsubscribed session_id from topics on this issue or document, and

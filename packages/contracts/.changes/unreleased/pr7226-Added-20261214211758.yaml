@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  DeliveryHeldReasonSchema takes awaiting_take, an attempt that waits behind a running turn after
+  the input it waited behind was taken. SessionHeldReasonSchema lists its reasons itself and does
+  not take it.
+time: 2026-12-14T21:17:58Z
+custom:
+  Issue: pr7226

@@ -56,18 +56,41 @@ func (b *bridge) hold(d delivery, reason HeldReason) {
 	b.reportSession()
 }
 
-// unhold ends d's hold, d's take being durable.
+// unhold ends d's hold, d's take being durable, and re-reports the frames that waited behind it
+// (reportAwaitingTake).
 func (b *bridge) unhold(d delivery) {
 	if b.cfg.Held == nil {
 		return
 	}
 	key := JournalAttempt{ID: d.id, UUID: d.uuid}
-	s, ok := b.heldSends[key]
-	if !ok {
+	if s, ok := b.heldSends[key]; ok {
+		b.reportHeld(s, HeldNone)
+		b.retireHeld(d)
+	}
+	b.reportAwaitingTake()
+}
+
+// reportAwaitingTake re-reports each frame held behind an undecided input once no frame holds the
+// queue any more: it now waits behind a running turn in the bridge's own queue, which
+// HeldAwaitingTake says in place of the stale HeldBehindUndecided, and it leaves the session's
+// count (sessionHolds). Its own take still clears it (unhold).
+func (b *bridge) reportAwaitingTake() {
+	if b.framesHold() {
 		return
 	}
-	b.reportHeld(s, HeldNone)
-	b.retireHeld(d)
+	moved := false
+	for key, s := range b.heldSends {
+		if s.reason != HeldBehindUndecided {
+			continue
+		}
+		s.reason = HeldAwaitingTake
+		b.heldSends[key] = s
+		b.reportHeld(s, HeldAwaitingTake)
+		moved = true
+	}
+	if moved {
+		b.reportSession()
+	}
 }
 
 // retireHeld removes d from this process's active count without clearing its Dispatch attempt.

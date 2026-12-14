@@ -102,6 +102,9 @@ An image rollback needs no schema change: the earlier build writes neither new r
 Migration `20261214202512_delivery_reply_reason` adds nullable `reply_reason` to `message_deliveries`, with a not-valid check that admits `transcript_unread` alone.
 It rewrites no row and scans none, and it takes `ACCESS EXCLUSIVE` on `message_deliveries` only for the catalog change.
 The earlier build neither reads nor writes the column, and settles every error reply failed as it always has; a rollback needs no schema change.
+Migration `20261214211525_held_awaiting_take` widens the attempt check to accept `awaiting_take`, an attempt that waited behind an input whose take is now durable and waits behind its running turn.
+The check is replaced not valid, so it rewrites no row and scans none, and it takes `ACCESS EXCLUSIVE` on `message_deliveries` only for the catalog change.
+The session check is unchanged: no session is held for `awaiting_take`; an image rollback needs no schema change.
 
 **A read at a past time binds each statement to the cut.**
 Package `internal/dispatch/asof` reads Dispatch as it stood at a past time, the cut.

@@ -1361,6 +1361,7 @@ export const QUESTION_MAP_RULES: Record<
   "result.recorded": "none",
   "result.retracted": "none",
   "role.undelivered": "none",
+  "session_held.updated": "none",
   "settings.architecture_source.updated": "none",
   "settings.project_default_assignee.updated": "none",
   "settings.repo_project.updated": "none",
@@ -1737,6 +1738,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return isViewer(payloadString(event, "login"), viewer)
       ? [{ queryKey: userAgentStateQuery().queryKey }, { queryKey: myRepliesKey }]
       : [];
+  }
+  if (event.type === "session_held.updated") {
+    // The bridge reported its session's held count or reason: the live view's session line and
+    // the agents list read it from the agents reads, redrawn here rather than at their next poll.
+    return [{ queryKey: ["agent-states"] }, { exact: true, queryKey: ["agents"] }];
   }
   if (event.type === "user_thread_state.updated") {
     // Another tab or device of this viewer read a thread: drop its row and its count here too.

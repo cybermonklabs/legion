@@ -20,7 +20,8 @@
       "enum": [
         "record_unsaved",
         "behind_undecided",
-        "undecided_input"
+        "undecided_input",
+        "awaiting_take"
       ],
       "type": "string"
     }

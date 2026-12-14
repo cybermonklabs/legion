@@ -500,6 +500,7 @@ var DispatchEventTypes = []string{
 	"result.recorded",
 	"result.retracted",
 	"role.undelivered",
+	"session_held.updated",
 	"settings.architecture_source.updated",
 	"settings.project_default_assignee.updated",
 	"settings.repo_project.updated",

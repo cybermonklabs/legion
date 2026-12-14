@@ -66,6 +66,7 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
   "result.recorded": true,
   "result.retracted": true,
   "role.undelivered": true,
+  "session_held.updated": true,
   "settings.architecture_source.updated": true,
   "settings.project_default_assignee.updated": true,
   "settings.repo_project.updated": true,

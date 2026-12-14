@@ -15,7 +15,7 @@ import (
 type deliveryHeldInput struct {
 	Actor  *model.Actor `json:"actor"`
 	Held   *bool        `json:"held"`
-	Reason *string      `json:"reason,omitempty" enum:"record_unsaved,behind_undecided,undecided_input"`
+	Reason *string      `json:"reason,omitempty" enum:"record_unsaved,behind_undecided,undecided_input,awaiting_take"`
 }
 
 type sessionHeldInput struct {
@@ -30,13 +30,18 @@ type sessionHeldResponse struct {
 	HeldReason *string `json:"held_reason" enum:"record_unsaved,behind_undecided,undecided_input,output_unsaved,output_and_messages"`
 }
 
+// validHeldReason is message_delivery_held_reason_valid: an attempt's reasons. awaiting_take is an
+// attempt that waited behind an input whose take is now durable, and waits behind its running turn.
 func validHeldReason(reason *string) bool {
-	return reason != nil && (*reason == "record_unsaved" || *reason == "behind_undecided" || *reason == "undecided_input")
+	return reason != nil && (*reason == "record_unsaved" || *reason == "behind_undecided" ||
+		*reason == "undecided_input" || *reason == "awaiting_take")
 }
 
-// validSessionHeldReason adds the reasons of the session's own output, which no attempt takes.
+// validSessionHeldReason is session_holds_held_reason_check: the reasons of the session's held
+// identities, which awaiting_take is not, and of the session's own output, which no attempt takes.
 func validSessionHeldReason(reason *string) bool {
-	return validHeldReason(reason) || (reason != nil && (*reason == "output_unsaved" || *reason == "output_and_messages"))
+	return reason != nil && (*reason == "record_unsaved" || *reason == "behind_undecided" ||
+		*reason == "undecided_input" || *reason == "output_unsaved" || *reason == "output_and_messages")
 }
 
 func refuseUnprovenHeldReport(ctx context.Context, q queryer, actor model.Actor, issue *string) error {
@@ -78,7 +83,7 @@ func (s *server) recordDeliveryHeld(w http.ResponseWriter, r *http.Request) {
 	}
 	if input.Held == nil || (*input.Held && !validHeldReason(input.Reason)) ||
 		(input.Reason != nil && *input.Reason != "" && !validHeldReason(input.Reason)) {
-		writeError(w, r, apicode.HeldInput, "held is required; a held attempt needs record_unsaved, behind_undecided or undecided_input as its reason")
+		writeError(w, r, apicode.HeldInput, "held is required; a held attempt needs record_unsaved, behind_undecided, undecided_input or awaiting_take as its reason")
 		return
 	}
 	number, err := strconv.Atoi(r.PathValue("attempt"))
@@ -178,12 +183,33 @@ func (s *server) recordSessionHeld(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response := sessionHeldResponse{SessionID: id, HeldCount: *input.Count}
-	var err error
-	if *input.Count == 0 {
-		_, err = s.deps.Store.Pool.Exec(r.Context(), `delete from session_holds where session_id = $1`, id)
-	} else {
+	if *input.Count > 0 {
 		response.HeldReason = input.Reason
-		_, err = s.deps.Store.Pool.Exec(r.Context(), `insert into session_holds (session_id, held_count, held_reason)
+	}
+	ctx := r.Context()
+	tx, err := s.begin(ctx)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	// The row as it stands, locked where it exists, so a report that changes nothing appends no
+	// event; a session with no row holds nothing.
+	before := sessionHeldResponse{SessionID: id}
+	err = tx.QueryRow(ctx, `select held_count, held_reason from session_holds where session_id = $1 for update`, id).
+		Scan(&before.HeldCount, &before.HeldReason)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if before.HeldCount == response.HeldCount && deref(before.HeldReason) == deref(response.HeldReason) {
+		WriteJSON(w, http.StatusOK, response)
+		return
+	}
+	if *input.Count == 0 {
+		_, err = tx.Exec(ctx, `delete from session_holds where session_id = $1`, id)
+	} else {
+		_, err = tx.Exec(ctx, `insert into session_holds (session_id, held_count, held_reason)
 			values ($1, $2, $3) on conflict (session_id) do update
 			set held_count = excluded.held_count, held_reason = excluded.held_reason`, id, *input.Count, input.Reason)
 	}
@@ -191,6 +217,18 @@ func (s *server) recordSessionHeld(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	event, err := s.appendEvent(ctx, tx, model.Event{Type: "session_held.updated", Actor: actor, Payload: model.SessionHeldEventPayload{
+		SessionID: id, HeldCount: response.HeldCount, HeldReason: response.HeldReason,
+	}})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	s.publish(ctx, event)
 	WriteJSON(w, http.StatusOK, response)
 }
 

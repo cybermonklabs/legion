@@ -467,6 +467,30 @@ func TestANonTakeAnswerRetiresOnlyTheLocalHeldCount(t *testing.T) {
 	}
 }
 
+// Once the frame a Send waited behind is taken, durably, nothing holds the queue: the Send waits
+// only behind that frame's running turn in the bridge's own queue. It is re-reported
+// awaiting_take, which replaces its stale behind_undecided and leaves the session's count, and
+// its attempt is not cleared. Until that take it keeps behind_undecided.
+func TestASendBehindAnUndecidedFrameIsReReportedAwaitingTakeAtThatFramesTake(t *testing.T) {
+	held := &fakeHeld{}
+	r, _, attempt := heldBehindFirst(t, held, sendScript)
+	awaiting := heldCall{method: "Attempt", attempt: attempt, reason: HeldAwaitingTake}
+	if calls := held.taken(); slices.Contains(calls, awaiting) {
+		t.Fatalf("the Send was re-reported before the frame ahead of it was taken:\n%s", heldCallsString(calls))
+	}
+	r.release("start")
+	r.reported(held, awaiting)
+	r.waitFor("the session's count to leave the Send awaiting its take", func() bool {
+		calls := held.taken()
+		at := slices.Index(calls, awaiting)
+		return at >= 0 && slices.Contains(calls[at+1:], heldCall{method: "Session", count: 0, reason: HeldNone})
+	})
+	if calls := held.taken(); slices.Contains(calls, heldCall{method: "Attempt", attempt: attempt, reason: HeldNone}) &&
+		slices.Index(calls, heldCall{method: "Attempt", attempt: attempt, reason: HeldNone}) < slices.Index(calls, awaiting) {
+		t.Fatalf("the Send's attempt was cleared before its own take:\n%s", heldCallsString(calls))
+	}
+}
+
 // Stop retires local holds without clearing attempts before Dispatch stores the withdrawal. The
 // line carries no take_receipts mark, so its withdrawal waits for its durable record.
 func TestAStopRetiresTheLocalHoldWithoutClearingTheAttempt(t *testing.T) {

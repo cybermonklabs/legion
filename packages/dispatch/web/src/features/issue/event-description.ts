@@ -167,6 +167,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return "User state updated";
     case "user_agent_state.updated":
       return "Agent conversation state updated";
+    case "session_held.updated":
+      return `Session held count: ${event.payload.held_count}`;
     case "user_thread_state.updated":
       return "Thread read";
     case "decision.kept":

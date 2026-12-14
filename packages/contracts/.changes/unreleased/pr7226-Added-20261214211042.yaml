@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The session_held.updated event (SessionHeldUpdatedEventPayloadSchema: session_id, held_count,
+  held_reason) joins the Dispatch event union.
+time: 2026-12-14T21:10:42Z
+custom:
+  Issue: pr7226

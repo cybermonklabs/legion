@@ -97,6 +97,8 @@ function describe(
       return "updated user state";
     case "user_agent_state.updated":
       return "updated agent conversation state";
+    case "session_held.updated":
+      return `reported ${event.payload.held_count} held`;
     case "user_thread_state.updated":
       return "read a thread";
     case "decision.kept":

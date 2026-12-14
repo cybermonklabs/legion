@@ -10,6 +10,7 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRegistry, seedChunk } from "../../__tests__/registry-states";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
+import { useEventFeed } from "../../api/event-feed";
 import { liveSocketFor } from "../../api/live-socket";
 import type { Agent, Message, MessageDelivery } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
@@ -123,8 +124,18 @@ function LiveView(): ReactNode {
   return <AgentConversationPage front key={sessionId} sessionId={sessionId} />;
 }
 
-/** SESSION's live view, signed in as sami, reading `read` as its stored conversation. */
-function openLiveView(read: AgentConversationRead, agents: Agent[] = [agent]): QueryClient {
+function EventFeed(): null {
+  useEventFeed();
+  return null;
+}
+
+/** SESSION's live view, signed in as sami, reading `read` as its stored conversation and `agents`
+ *  as the listener's sessions, with the page's event feed where `events`. */
+function openLiveView(
+  read: AgentConversationRead,
+  agents: Agent[] | (() => Agent[]) = [agent],
+  events = false
+): QueryClient {
   const registry = answerRegistry(agents);
   spies.push(
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "sami" }),
@@ -152,6 +163,7 @@ function openLiveView(read: AgentConversationRead, agents: Agent[] = [agent]): Q
         <Routes>
           <Route element={<LiveView />} path="/agents/:sessionId/live" />
         </Routes>
+        {events ? <EventFeed /> : null}
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -373,6 +385,58 @@ for (const [count, reason, line] of [
       openLiveView(read, [{ ...agent, held_count: count, held_reason: reason }]);
       expect(await screen.findByTestId("session-held")).toHaveTextContent(line);
       expect(screen.getByTestId("session-held").textContent).toBe(line);
+    } finally {
+      cleanup();
+    }
+  });
+}
+
+// A change of the session's held count reaches the session line by its event, which refreshes the
+// states the line reads; the agents list's poll runs every 15 s. Control: with no event, the page
+// reads nothing again and the line stays as it was read.
+for (const sent of [true, false]) {
+  test(`a session's held count change ${sent ? "reaches the session line by its event" : "with no event leaves the line for the poll"}`, async () => {
+    let listed: Agent = agent;
+    const read = withdrawnSend(false, { withdrawn_at: undefined });
+    try {
+      openLiveView(read, () => [listed], true);
+      await screen.findByText("Queued for the session");
+      expect(screen.queryByTestId("session-held")).not.toBeInTheDocument();
+      const states = api.listAgentStates as unknown as { mock: { calls: unknown[] } };
+      const before = states.mock.calls.length;
+      listed = { ...agent, held_count: 2, held_reason: "undecided_input" };
+      const socket = sockets.latest();
+      act(() => socket.open());
+      const { sub } = socket.subscribed("events");
+      act(() => {
+        socket.receive({ type: "events_start", sub, since: "0", replay_complete: true });
+        if (!sent) return;
+        socket.receive({
+          type: "event",
+          sub,
+          id: "1",
+          event: {
+            actor: { id: SESSION, kind: "session" },
+            created_at: "2026-09-27T21:16:20Z",
+            id: 1,
+            issue_key: null,
+            notify: false,
+            payload: { held_count: 2, held_reason: "undecided_input", session_id: SESSION },
+            seq: 1,
+            type: "session_held.updated",
+          },
+        });
+      });
+      if (sent) {
+        expect(await screen.findByTestId("session-held")).toHaveTextContent(
+          "2 messages held: the session has not confirmed whether it arrived"
+        );
+        expect(states.mock.calls.length).toBeGreaterThan(before);
+      } else {
+        await act(async () => {});
+        expect(states.mock.calls.length).toBe(before);
+        expect(screen.queryByTestId("session-held")).not.toBeInTheDocument();
+      }
     } finally {
       cleanup();
     }

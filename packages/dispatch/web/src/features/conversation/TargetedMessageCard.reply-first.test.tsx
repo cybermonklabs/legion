@@ -211,6 +211,39 @@ for (const receipt of ["pending", "legacy"] as const) {
   });
 }
 
+// A Send re-reported awaiting_take waits behind a running turn: it shows the existing waiting line
+// alone, no held line and no Retry. Control: the same Send still held behind_undecided shows its
+// held line under the waiting line.
+test("an attempt awaiting its take reads the waiting line alone; behind the undecided input it adds its held line", () => {
+  const awaiting = row({
+    withdrawn_at: undefined,
+    write_receipt: "pending",
+    held_reason: "awaiting_take",
+  });
+  const view = render(card(deliveryAttempts([awaiting], "planner", "session:planner")));
+  try {
+    expect(screen.getByText(WAITING)).toBeInTheDocument();
+    expect(screen.queryByText(/^Held:/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Delivered to/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    view.rerender(
+      card(
+        deliveryAttempts(
+          [{ ...awaiting, held_reason: "behind_undecided" }],
+          "planner",
+          "session:planner"
+        )
+      )
+    );
+    expect(screen.getByText(WAITING)).toBeInTheDocument();
+    expect(
+      screen.getByText("Held: waiting behind an earlier message the session has not confirmed")
+    ).toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a gone session's undecided input keeps today's late-resume words beside its held line", () => {
   const held = row({
     withdrawn_at: undefined,

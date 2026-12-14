@@ -159,6 +159,7 @@ var unchangingTypes = map[string]string{
 	"user_state.updated":                        "a person's state is not an issue, comment, message or ask",
 	"user_agent_state.updated":                  "a person's state is not an issue, comment, message or ask",
 	"user_thread_state.updated":                 "a person's state is not an issue, comment, message or ask",
+	"session_held.updated":                      "a session's held count is not an issue, comment, message or ask",
 	"subscription.remove_requested":             "a subscription is not an issue, comment, message or ask",
 	"subscription.removed":                      "a subscription is not an issue, comment, message or ask",
 	"handoff.recorded":                          "a handoff is not an issue, comment, message or ask",

@@ -4151,7 +4151,7 @@ type MessageDelivery struct {
 	WriteReceiptExpiredAt *time.Time `json:"write_receipt_expired_at,omitempty"`
 	// WithdrawnAt records that a stop removed this message from the attempt's session queue.
 	WithdrawnAt *time.Time `json:"withdrawn_at,omitempty"`
-	HeldReason  *string    `json:"held_reason" enum:"record_unsaved,behind_undecided,undecided_input"`
+	HeldReason  *string    `json:"held_reason" enum:"record_unsaved,behind_undecided,undecided_input,awaiting_take"`
 	HeldAt      *time.Time `json:"held_at"`
 	// ReplyReason is the code the session's error reply gave: transcript_unread is a reply that
 	// says whether the session has the message cannot be told, which ends no wait for its
@@ -4222,6 +4222,17 @@ type UserAgentStateEventPayload struct {
 	SessionID string `json:"session_id"`
 }
 
+// SessionHeldEventPayload is `session_held.updated`: the count of a session's held identities or
+// its reason changed (api/delivery_held.go, recordSessionHeld). It carries what the write left,
+// as the agents reads answer it, so an open live view redraws the session's held line on it
+// rather than at its next poll; like the other issue-less conversation events it is owned by the
+// session, and it never notifies (events.Quiet).
+type SessionHeldEventPayload struct {
+	SessionID  string  `json:"session_id"`
+	HeldCount  int     `json:"held_count"`
+	HeldReason *string `json:"held_reason" enum:"record_unsaved,behind_undecided,undecided_input,output_unsaved,output_and_messages"`
+}
+
 // PriorityEventPayload is `priority.updated`: one write of one priority committed, through POST
 // /api/v1/priorities or PATCH or DELETE /api/v1/priorities/{id}, or the same writes under
 // /api/v2 (api/priorities.go). It names the priority and which of the three writes it was, and
@@ -4278,7 +4289,7 @@ type MessageDeliveryEventPayload struct {
 	// WriteReceiptExpiredAt is the attempt's MessageDelivery.WriteReceiptExpiredAt as the write
 	// that appended this receipt left it.
 	WriteReceiptExpiredAt *time.Time `json:"write_receipt_expired_at,omitempty"`
-	HeldReason            *string    `json:"held_reason,omitempty" enum:"record_unsaved,behind_undecided,undecided_input"`
+	HeldReason            *string    `json:"held_reason,omitempty" enum:"record_unsaved,behind_undecided,undecided_input,awaiting_take"`
 	HeldAt                *time.Time `json:"held_at,omitempty"`
 	ReplyReason           *string    `json:"reply_reason,omitempty" enum:"transcript_unread"`
 }

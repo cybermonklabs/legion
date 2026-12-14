@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  An attempt's held report can name awaiting_take: a Send that waited behind an input whose take
+  is now durable, and waits behind that input's running turn. A migration widens the attempt's
+  reason check, not valid, rewriting no row; no session is held for awaiting_take, and a session
+  report naming it is 400 HELD_INPUT. The agent card and the live view show such an attempt's
+  waiting line alone, with no held line and no Retry.
+time: 2026-12-14T21:17:58Z
+custom:
+  Issue: pr7226

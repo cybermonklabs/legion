@@ -78,9 +78,9 @@ The same routes are served under `/api/v2`.
 Only the attempt's recipient session or the session named in the path may write its report; another session gets `403 HELD_FORBIDDEN` without a change.
 Where the message's issue or the session's projects require proven sessions, a credential that does not prove that session gets `403 HELD_NOT_PROVEN`, even when the body claims `proven: true`.
 Elsewhere, the pane's existing credential may name its own session without proving it, as it does on an accept.
-An attempt hold needs `record_unsaved`, `behind_undecided` or `undecided_input`, the last for the input its session has not confirmed itself, apart from the Sends that wait behind it.
-Any supplied nonempty reason outside those three words is refused even with `held: false`.
-A session also accepts `output_unsaved` when unsealed output cannot yet be durably recorded, and `output_and_messages` when such output and held deliveries are held at once.
+An attempt hold needs `record_unsaved`, `behind_undecided`, `undecided_input` or `awaiting_take`: `undecided_input` for the input its session has not confirmed itself, apart from the Sends that wait behind it, and `awaiting_take` for a Send that waited behind an input whose take is now durable and waits behind its running turn, which shows only the waiting line.
+Any supplied nonempty reason outside those four words is refused even with `held: false`.
+A session's own reasons are `record_unsaved`, `behind_undecided` and `undecided_input`, never `awaiting_take`, and also `output_unsaved` when unsealed output cannot yet be durably recorded, and `output_and_messages` when such output and held deliveries are held at once.
 These two reasons take precedence over the session's delivery-hold reasons, but never replace an attempt's own status.
 Among delivery holds the session's reason is `record_unsaved` where any record cannot be saved, else `behind_undecided` where any Send waits behind undecided input, else `undecided_input`.
 The session count is the number of distinct held delivery identities, the undecided input included, under every reason but `output_unsaved`, whose count is the handovers with blocked unsealed output; an identity both held and output-held counts once.
@@ -93,6 +93,7 @@ A completed transport send or a queued copy is neither a positive take nor a ter
 Dispatch never derives the session's held count from these outcomes; only the bridge reports that count.
 Current attempt reads carry `held_reason` and `held_at`, both null when not held; receipt events may omit them, and older servers omit them.
 Both agent-list reads carry `held_count` and nullable `held_reason`; a session with no hold reads `held_count: 0` and `held_reason: null`.
+A session report that changes its count or reason appends `session_held.updated` (`session_id`, `held_count`, `held_reason`), owned by the session and never notifying; the live view refreshes the agents reads on it rather than waiting for their poll, and a report that changes neither appends nothing.
 The live view replays these fields on reload and shows `Output held: the session record cannot be saved yet` separately from each attempt's delivery explanation, followed by `N messages held.` under `output_and_messages`.
 A live attempt held `undecided_input` reads its held line alone, in place of the waiting line.
 Clearing the session count or changing its reason never hides an unresolved attempt hold.

@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  A session's held-count report that changes its count or reason appends session_held.updated,
+  owned by the session and never notifying, with the count and reason it left; a report that
+  changes neither appends nothing. The live view refreshes the agents reads on it, so the
+  session's held line moves at once rather than at the next poll. The report's write now commits
+  in one transaction with its event, under the keyed-write commit mark.
+time: 2026-12-14T21:10:42Z
+custom:
+  Issue: pr7226
