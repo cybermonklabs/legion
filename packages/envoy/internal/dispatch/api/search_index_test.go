@@ -1478,6 +1478,7 @@ func growWithTheData(t *testing.T, fixture documentSearchFixture) {
 			t.Fatalf("seed %s: %v", bulk.what, err)
 		}
 	}
+	drainSearchItems(t, ctx, fixture.database)
 	if _, err := fixture.database.Pool.Exec(ctx, "analyze"); err != nil {
 		t.Fatalf("analyze the grown fixture: %v", err)
 	}
