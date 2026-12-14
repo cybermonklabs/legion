@@ -248,8 +248,10 @@ type spanRead struct {
 // until its claim's locator is cleared, and its final totals cannot change. A launch that ended
 // with no final totals kept yet, which the fact read while it was live, ends at that read: the
 // fact read it at the step's end, and its final totals' write can still be under way. A launch
-// still starting has no end. used is each read the end used.
-func stepSpans(agent claim.Token, began record.StartTotals, now record.AgentLaunches, starting bool, reads FactReads) (spans []launchSpan, used []spanRead) {
+// still starting has no end. used is each read the end used, and awaits each launch that ended
+// with no end: no final totals kept yet and no read, whose final totals a late count can still
+// end (Engine.CountLateFinal).
+func stepSpans(agent claim.Token, began record.StartTotals, now record.AgentLaunches, starting bool, reads FactReads) (spans []launchSpan, used []spanRead, awaits []record.AwaitedEnd) {
 	var generations []uint64
 	if began.Live {
 		generations = append(generations, began.Generation)
@@ -288,6 +290,8 @@ func stepSpans(agent claim.Token, began record.StartTotals, now record.AgentLaun
 		if end != nil {
 			span.end = &end.Totals
 			used = append(used, spanRead{key: key, read: *end, final: final})
+		} else if !liveNow && !(starting && generation == now.Generation) {
+			awaits = append(awaits, record.AwaitedEnd{Span: len(spans), Generation: generation})
 		}
 		known := []*shimwire.Totals{span.end, span.start}
 		if launch != nil && launch.Newest != nil {
@@ -304,7 +308,7 @@ func stepSpans(agent claim.Token, began record.StartTotals, now record.AgentLaun
 		}
 		spans = append(spans, span)
 	}
-	return spans, used
+	return spans, used, awaits
 }
 
 // runProfile is the role profile of a step's run (stepSpans' arguments): the profile of its first
@@ -463,7 +467,9 @@ func countStep(spans []launchSpan) (string, *[]record.ModelCalls) {
 // the generation of the relaunch on another role profile that ended the run, 0 for none
 // (runLaunches). It keeps and logs each read the end used. A run with no agent names nothing; a
 // run whose start kept no totals names its agent's latest launch's profile (latestProfile) and no
-// counts, and so does an engine that reads no totals.
+// counts, and so does an engine that reads no totals. A run whose answers are not known only
+// because launches that ended have no final totals kept yet keeps a late count, which counts the
+// run once they are (lateCountOf, CountLateFinal).
 func (e *Engine) writeCounts(ctx context.Context, tx pgx.Tx, issue string, place record.StepPlace, start record.StepStart, before uint64, write *record.StepRecord) error {
 	agent := claim.Token(start.Agent)
 	if agent == "" {
@@ -486,12 +492,17 @@ func (e *Engine) writeCounts(ctx context.Context, tx pgx.Tx, issue string, place
 	if e.cfg.ReadTotals == nil {
 		return nil
 	}
-	spans, used := stepSpans(agent, *start.StartTotals, now, starting, factReads(ctx))
+	spans, used, awaits := stepSpans(agent, *start.StartTotals, now, starting, factReads(ctx))
 	setModel, answers := countStep(spans)
 	if setModel != "" {
 		write.SetModel = &setModel
 	}
 	write.Answers = answers
+	if count, ok := lateCountOf(issue, *write, spans, awaits); ok {
+		if err := e.store.KeepLateCount(ctx, tx, count); err != nil {
+			return err
+		}
+	}
 	ended := endedBy(ctx, agent)
 	for _, read := range used {
 		if !read.final {

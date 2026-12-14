@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -539,7 +540,8 @@ func (s *supervision) pump() {
 	}
 }
 
-// keepFinalBound bounds the write of one launch's final totals (keepFinal).
+// keepFinalBound bounds the write of one launch's final totals (keepFinal), and on its own the
+// count of the steps whose end awaited them (countLateFinal).
 const keepFinalBound = 30 * time.Second
 
 // keepFinal keeps final, what a launch's shim counted as its harness exited, as the final totals
@@ -554,9 +556,10 @@ const keepFinalBound = 30 * time.Second
 // when the read starts; the write of a launch whose read the shim refused because its harness
 // exited, whose frame the shim sends right after the refusal; and a write the stream read from a
 // connection that was gone or closed under the read, once the pump has taken every event that
-// connection sent (stream.Listener.Pass). A launch's own start fact waits for its claim's writes
-// already under way (applyLaunch). The write takes no machine, so a machine that waits for it in
-// its own decision waits on the store alone.
+// connection sent (stream.Listener.Pass). The write takes no machine, so a machine that waits for
+// it in its own decision waits on the store alone. A step whose end came before the write landed
+// (its fact's bound passed, or the end was a launch's own start fact, which waits for no write)
+// kept a late count, which countLateFinal counts once the write commits.
 //
 // The frame can come before the claim write that records the launch's process, which adds the
 // launch's row with its profile: the shim says hello once its try's boot token is written, before
@@ -575,19 +578,52 @@ func (s *supervision) keepFinal(final stream.FinalTotals) {
 	}
 	done := s.supervisor.finals.begin(key)
 	go func() {
-		defer done()
-		if s.plan.beforeKeepFinal != nil {
-			s.plan.beforeKeepFinal(final)
-		}
-		ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(s.supervisor.ctx), keepFinalBound)
-		defer cancel()
-		if err := store.Transact(ctx, s.supervisor.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return record.NewStore().KeepFinal(ctx, tx, key, read, profile)
-		}); err != nil {
-			s.log.Warn("worker stream: a launch's final totals were not kept, so a step it ended in does not know its counts",
-				"claim", string(final.Claim), "generation", final.Generation, "error", err)
+		if s.writeFinal(final, key, read, profile, done) {
+			s.countLateFinal(key, read)
 		}
 	}()
+}
+
+// writeFinal keeps read, final's totals, as the final totals of the launch key, with profile, in
+// a transaction of its own bounded by keepFinalBound, and then ends the write in supervisor.finals
+// with done. It answers whether the write committed, and logs a write that did not.
+func (s *supervision) writeFinal(final stream.FinalTotals, key record.LaunchKey, read record.LaunchRead, profile string, done func()) bool {
+	defer done()
+	if s.plan.beforeKeepFinal != nil {
+		s.plan.beforeKeepFinal(final)
+	}
+	ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(s.supervisor.ctx), keepFinalBound)
+	defer cancel()
+	if err := store.Transact(ctx, s.supervisor.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().KeepFinal(ctx, tx, key, read, profile)
+	}); err != nil {
+		s.log.Warn("worker stream: a launch's final totals were not kept, so a step it ended in does not know its counts",
+			"claim", string(final.Claim), "generation", final.Generation, "error", err)
+		return false
+	}
+	return true
+}
+
+// countLateFinal counts, once read is kept as the final totals of the launch key, each step whose
+// end awaited them (supervision.finalKept), in a transaction of its own under the lock every fact
+// takes (intake.SerializeFacts) and bounded by keepFinalBound. A step's end runs under that lock
+// too, so it either read the final totals or kept its late count before this transaction reads
+// the counts. A failure is logged, and the step keeps not knowing its calls.
+func (s *supervision) countLateFinal(key record.LaunchKey, read record.LaunchRead) {
+	if s.finalKept == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(s.supervisor.ctx), keepFinalBound)
+	defer cancel()
+	if err := store.Transact(ctx, s.supervisor.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := intake.SerializeFacts(ctx, tx); err != nil {
+			return err
+		}
+		return s.finalKept(ctx, tx, key, read)
+	}); err != nil {
+		s.log.Warn("worker stream: the steps that awaited a launch's final totals were not counted, so they do not know their calls",
+			"claim", string(key.Claim), "generation", key.Generation, "error", err)
+	}
 }
 
 // pendingFinals is each write of a launch's final totals (supervision.keepFinal) under way, ended
@@ -677,7 +713,7 @@ func (p *pendingFinals) entryLocked(key record.LaunchKey) *finalWrite {
 
 // streamDrainBound bounds how long an agent's request waits for its claim's machine
 // (supervision.awaitStream), and each fact's reads of its agents' totals and its waits for their
-// final totals (readTotals, awaitFinals).
+// final totals (readTotals).
 const streamDrainBound = 5 * time.Second
 
 // awaitStream is awaitStreamWithin at streamDrainBound: what an agent's own request — a

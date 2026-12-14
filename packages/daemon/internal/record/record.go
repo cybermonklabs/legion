@@ -4629,6 +4629,14 @@ type Store interface {
 	// launch with no row gets its row, with profile, the role profile the daemon started it on
 	// ("" for none known), which a later claim write of the launch leaves as it stands.
 	KeepFinal(ctx context.Context, tx pgx.Tx, key LaunchKey, final LaunchRead, profile string) error
+	// KeepLateCount keeps what the end of a run counted where it lacked a launch's final totals,
+	// replacing the count kept under the same record id, and drops each count past LateCountKept.
+	KeepLateCount(ctx context.Context, tx pgx.Tx, count LateCount) error
+	// LateCountsAwaiting is each late count that awaits the final totals of the launch key, locked
+	// for the rest of tx.
+	LateCountsAwaiting(ctx context.Context, tx pgx.Tx, key LaunchKey) ([]LateCount, error)
+	// DropLateCount drops the late count kept under the record id.
+	DropLateCount(ctx context.Context, tx pgx.Tx, id string) error
 	// StepAgentClaims is each claim not retired whose agent a fact of issue can start or end a
 	// step of: the issue's own claims and the architect of its tree.
 	StepAgentClaims(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error)

@@ -183,8 +183,9 @@ func shownAnswers(answers *[]record.ModelCalls) string {
 // live launch's end is the fact's read, or the newer read a committed fact kept. A live launch the
 // fact did not read ends at its final totals where its shim sent them before it closed. An ended
 // launch's end is its final totals, and one the fact read while it was live, whose final totals
-// are not kept yet, ends at that read. A launch still starting at the end has no end. finals says,
-// for each read the end used, whether it is final totals.
+// are not kept yet, ends at that read. One with neither has no end, and the end awaits its final
+// totals. A launch still starting at the end has no end. finals says, for each read the end used,
+// whether it is final totals.
 func TestTheLaunchesOfAStepAreItsStartsAndEachLaunchFromZero(t *testing.T) {
 	t.Parallel()
 	agent := claim.Token("legion-legion-legion-208-implementer")
@@ -204,6 +205,8 @@ func TestTheLaunchesOfAStepAreItsStartsAndEachLaunchFromZero(t *testing.T) {
 		reads    FactReads
 		want     []launchSpan
 		finals   []bool
+		// awaits is each launch the end awaits final totals of: ended, with none kept and no read.
+		awaits []record.AwaitedEnd
 	}{
 		{name: "a launch absent at the start counts from zero",
 			began:  record.StartTotals{Generation: 0, FromZero: 0},
@@ -249,6 +252,16 @@ func TestTheLaunchesOfAStepAreItsStartsAndEachLaunchFromZero(t *testing.T) {
 			reads:  FactReads{key(2): *read(4, calls(modelA, 3))},
 			want:   []launchSpan{{setModel: modelA, start: &read(1, calls(modelA, 1)).Totals, end: &read(5, calls(modelA, 4)).Totals}},
 			finals: []bool{true}},
+		{name: "a launch that ended with no final totals kept and no read awaits them",
+			began: record.StartTotals{Generation: 2, Live: true, Read: read(1, calls(modelA, 1)), FromZero: 3},
+			now: record.AgentLaunches{Generation: 3, Live: true, Launches: []record.Launch{
+				{Generation: 2}, {Generation: 3}}},
+			reads: FactReads{key(3): *read(1, calls(modelA, 1))},
+			want: []launchSpan{
+				{setModel: modelA, start: &read(1, calls(modelA, 1)).Totals},
+				{setModel: modelA, start: fromZero, end: &read(1, calls(modelA, 1)).Totals}},
+			finals: []bool{false},
+			awaits: []record.AwaitedEnd{{Span: 0, Generation: 2}}},
 		{name: "a launch that ended before the step is not the step's",
 			began:  record.StartTotals{Generation: 2, FromZero: 3},
 			now:    record.AgentLaunches{Generation: 3, Live: true, Launches: []record.Launch{{Generation: 2, Final: read(3)}, {Generation: 3}}},
@@ -274,7 +287,7 @@ func TestTheLaunchesOfAStepAreItsStartsAndEachLaunchFromZero(t *testing.T) {
 			finals: []bool{true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, used := stepSpans(agent, tc.began, tc.now, tc.starting, tc.reads)
+			got, used, awaits := stepSpans(agent, tc.began, tc.now, tc.starting, tc.reads)
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("stepSpans = %+v, want %+v", got, tc.want)
 			}
@@ -284,6 +297,56 @@ func TestTheLaunchesOfAStepAreItsStartsAndEachLaunchFromZero(t *testing.T) {
 			}
 			if !slices.Equal(finals, tc.finals) {
 				t.Fatalf("the reads the end used are final totals as %v, want %v", finals, tc.finals)
+			}
+			if !slices.Equal(awaits, tc.awaits) {
+				t.Fatalf("the launches the end awaits final totals of are %+v, want %+v", awaits, tc.awaits)
+			}
+		})
+	}
+}
+
+// An end keeps a late count only where its answers are not known because launches that ended have
+// no final totals kept yet: not where it knows the answers, nor where a launch with no start or one
+// still starting leaves them unknown whatever final totals come. The count names the record's
+// identity alone, and whether the end wrote the set model.
+func TestAnEndKeepsALateCountOnlyForMissingFinalTotals(t *testing.T) {
+	t.Parallel()
+	totals := func(calls uint64) *shimwire.Totals {
+		return totalsOf(modelA, shimwire.ModelCount{Model: modelA, Calls: calls})
+	}
+	write := record.StepRecord{ID: "0ff864dd-db8d-5414-a33b-b9edaf2d05bd", Task: "default", Step: 1, Kind: "step", Role: "planner",
+		Agent: "legion-legion-legion-208-planner", Generation: 1, SetModel: new(modelA), Result: new("passed")}
+	awaited := []launchSpan{{setModel: modelA, start: totals(1)}, {setModel: modelA, start: fromZero, end: totals(1)}}
+	awaits := []record.AwaitedEnd{{Span: 0, Generation: 2}}
+	known := write
+	known.Answers = &[]record.ModelCalls{}
+	for _, tc := range []struct {
+		name   string
+		write  record.StepRecord
+		spans  []launchSpan
+		awaits []record.AwaitedEnd
+		kept   bool
+	}{
+		{name: "a launch that ended with no final totals", write: write, spans: awaited, awaits: awaits, kept: true},
+		{name: "an end that knows its answers", write: known, spans: awaited, awaits: awaits},
+		{name: "no launch awaits final totals", write: write, spans: awaited},
+		{name: "a launch with no start", write: write, spans: []launchSpan{{setModel: modelA}, awaited[1]}, awaits: awaits},
+		{name: "a launch still starting beside the awaited one", write: write,
+			spans: []launchSpan{awaited[0], {start: fromZero}}, awaits: awaits},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			count, kept := lateCountOf("LEGION-208", tc.write, tc.spans, tc.awaits)
+			if kept != tc.kept {
+				t.Fatalf("lateCountOf kept = %t, want %t", kept, tc.kept)
+			}
+			if !kept {
+				return
+			}
+			identity := record.StepRecord{ID: write.ID, Task: write.Task, Step: write.Step, Kind: write.Kind, Role: write.Role,
+				Agent: write.Agent, Generation: write.Generation}
+			if count.Issue != "LEGION-208" || !reflect.DeepEqual(count.Record, identity) || !count.SetModelWritten ||
+				!slices.Equal(count.Awaits, awaits) || len(count.Spans) != 2 || count.Spans[0].End != nil || count.Spans[1].End == nil {
+				t.Fatalf("lateCountOf = %+v, want the record's identity alone, the set model written, the awaited span with no end", count)
 			}
 		})
 	}
