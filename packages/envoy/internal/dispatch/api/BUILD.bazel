@@ -2121,11 +2121,12 @@ go_test_part(
     tools = ["postgresql"],
 )
 
-# The tests that open no database, start no process and read nothing outside their data
-# (NO_DATABASE, test_groups.bzl), sandboxed with no service: their result is cached until an input
-# changes. Both database variables name a port nothing listens on, which keeps the job's Postgres
-# out of the tests' reach and the action's key: a test that comes to need a database fails here
-# on the refused connection, where with no variable set it would skip and pass.
+# The tests that open no database, run no command and read no checkout (NO_DATABASE,
+# test_groups.bzl, whose header names the one that reads /proc/net/tcp), sandboxed with no service:
+# their result is cached until an input changes. Both database variables name a port nothing
+# listens on, which keeps the job's Postgres out of the tests' reach and the action's key: a test
+# that comes to need a database fails here on the refused connection, where with no variable set it
+# would skip and pass.
 # keep
 go_test_part(
     name = "api_no_database_test",

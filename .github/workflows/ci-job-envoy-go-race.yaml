@@ -267,8 +267,6 @@ jobs:
   # The Dispatch store's race test groups (2 legs), and the Dispatch API's tests that need no
   # database (api_no_database_test; .github/ci-notes/ci-job-envoy-go-race-api.md says why here). A
   # leg needs the same 37 minutes as a packages leg, for the same reason, under the limit of 45.
-  # Its two legs, cold, before that part came: every other step 43 and 44 s, the race step 519 and
-  # 803 s.
   envoy-go-race-store:
     name: envoy-go-race (store share ${{ matrix.leg }})
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race']['store'] != null

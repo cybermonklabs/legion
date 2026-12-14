@@ -83,15 +83,14 @@ jobs:
           POSTGRES_PASSWORD: ci
           # The tests open about eight connections each, and a SCRAM login costs the client a
           # PBKDF2 of 4,096 rounds under the race detector; nothing on the service outlives the
-          # job, so a password guards nothing. On the legs' 4-CPU stand-in this cut the three legs'
-          # test-process CPU by 12% and their Postgres CPU by 4%.
+          # job, so a password guards nothing.
           POSTGRES_HOST_AUTH_METHOD: trust
         ports: ["5432:5432"]
         # Its settings, its /dev/shm, its data directory's tmpfs and its health check:
         # .github/scripts/postgres-service-settings.sh's header. Every test clones its own
         # database from a template, about 1,560 files, and drops it after; on a tmpfs those copies
-        # and unlinks cost a clone about 60 ms of the server's CPU against about 100 on the image's
-        # volume. fsync is off already, so nothing the job keeps depends on the disk.
+        # and unlinks stay in memory. fsync is off already, so nothing the job keeps depends on the
+        # disk.
         command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
         options: >-
           --shm-size=1g

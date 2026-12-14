@@ -446,7 +446,7 @@ func (s *server) runRelatedCheck(
 	viewer, err := input.viewer(bounded)
 	switch {
 	case err != nil && bounded.Err() != nil:
-		slog.Warn("dispatch: related-item check not made", "error", err)
+		s.log().Warn("dispatch: related-item check not made", "error", err)
 		return ended(relatedAccessTimedOut + allowance.String())
 	case err != nil && ctx.Err() != nil:
 		// An edit's ask blocks share one read of the caller's access, made under the edit's
@@ -454,10 +454,10 @@ func (s *server) runRelatedCheck(
 		// answer that allowance's end before bounded has taken it, since a context ends its
 		// children only after its own Done has closed; ctx has ended by then, and its cause tells
 		// the allowance from the request going away.
-		slog.Warn("dispatch: related-item check not made", "error", err)
+		s.log().Warn("dispatch: related-item check not made", "error", err)
 		return endedBy(ctx, relatedAccessTimedOut+allowance.String())
 	case err != nil:
-		slog.Warn("dispatch: related-item check not made", "error", err)
+		s.log().Warn("dispatch: related-item check not made", "error", err)
 		return notMade(relatedReasonSearchFailed, relatedSearchFailedMissing)
 	}
 	if err := requireSearchViewer(viewer); err != nil {

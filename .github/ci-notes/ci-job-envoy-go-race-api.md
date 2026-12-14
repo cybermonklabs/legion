@@ -43,10 +43,9 @@ in one target, held by `.github/scripts/go_name_lists.py` (rules 1 and 4); an an
 on each part; `bazel-shards plan` spreading the sorted targets across the unit's three legs;
 and ci-ok reads the legs through ci.yaml's caller.
 
-Each test added later lands in `api_test`, so the groups drift apart: in main run
-[49124773451](https://github.com/cybermonklabs/legion/actions/runs/49124773451) the three targets
-took 259, 359 and 2,535 s, and the share that ran `api_test` took 44 min 52 s. They were dealt
-again from race times on this lane's runner, as the header of `test_groups.bzl` says. `api_test`
+Each test added later lands in `api_test`, so the groups drift apart; `deal_test_groups.py`, beside
+`test_groups.bzl`, deals them again from race times on this lane's runner, as that file's header
+says. `api_test`
 takes its group by skipping every other group's names in one `-test.skip` argument, and Linux
 refuses to start a process with one argument over 128 KiB: three groups of about 1,400 names
 each made that argument 162,290 bytes, and the third leg's binary never started (run
