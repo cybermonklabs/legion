@@ -1342,6 +1342,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/pmdoc/heavybodies$
             - github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest$
             - github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted$
+            - github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/reviewshapes$
             - github.com/sjawhar/envoy/internal/dispatch/text$
             - github.com/sjawhar/envoy/internal/dispatch/text/mentions$
             - github.com/sjawhar/envoy/internal/dispatch/text/nuljson$
@@ -1495,6 +1496,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/heavybodies$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/reviewshapes$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/text$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/text/mentions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/text/nuljson$
@@ -2491,6 +2493,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/legion/legiontest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/reviewshapes$
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$

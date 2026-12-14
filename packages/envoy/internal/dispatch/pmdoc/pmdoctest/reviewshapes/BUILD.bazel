@@ -6,3 +6,12 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/reviewshapes",
     visibility = ["//packages/envoy:__subpackages__"],
 )
+
+# The generator's source, which tests/typed-email-links-generated.test.ts of //packages/proof-editor
+# reads by relative path for the sha256 of its draws (SHA256).
+# keep
+filegroup(
+    name = "reads_proof_editor",
+    srcs = ["reviewshapes.go"],
+    visibility = ["//packages/proof-editor:__pkg__"],
+)

@@ -1074,6 +1074,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies:all_files",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest:all_files",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted:all_files",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/reviewshapes:all_files",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes:all_files",
         "//packages/envoy/internal/dispatch/prclose:all_files",
         "//packages/envoy/internal/dispatch/prioritystore:all_files",

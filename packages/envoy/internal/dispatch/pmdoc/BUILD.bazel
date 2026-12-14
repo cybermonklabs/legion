@@ -430,9 +430,9 @@ filegroup(
 # grid for tests/hard-break-before-html.test.ts, the directive-like text table for
 # tests/directive-like-text.test.ts, the paragraph line verdicts table for
 # tests/paragraph-line-verdicts.test.ts, the span escape table for tests/span-escape.test.ts, the
-# typed-block parity table for tests/typed-block-parity.test.ts, and the engine answers, whose
-# named-markdown rows carry Go's writing of each autolink row to
-# src/tests/autolink-backslash.test.ts.
+# typed-block parity table for tests/typed-block-parity.test.ts, the refused email shapes for
+# tests/whole-email-links.test.ts, and the engine answers, whose named-markdown rows carry Go's
+# writing of each autolink row to src/tests/autolink-backslash.test.ts.
 # keep
 filegroup(
     name = "reads_proof_editor",
@@ -442,6 +442,7 @@ filegroup(
         "testdata/fixtures.json",
         "testdata/hard-break-before-html-grid.json",
         "testdata/paragraph-line-verdicts.json",
+        "testdata/refused-email-shapes.jsonl",
         "testdata/span-escape.json",
         "testdata/typed-block-parity.json",
     ],
