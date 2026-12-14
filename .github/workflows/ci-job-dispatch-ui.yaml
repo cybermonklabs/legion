@@ -14,8 +14,9 @@ name: CI job dispatch-ui
 # The file holds two jobs, and both run under ci.yaml's dispatch-ui at once, each on a runner of
 # its own: dispatch-ui runs the proof editor's checks, the dashboard's web lane, its build, its
 # asset checks and the clone gate; dispatch-ui-harness runs the contracts build, the dashboard's
-# typecheck, the census of the two packages' programs and the dashboard's e2e/__tests__ lane. The
-# caller's result is the result of both.
+# typecheck, the census of the two packages' programs, the lint of the dashboard and the proof
+# editor, the dashboard's e2e/__tests__ lane, "Check module rules" and "Check the baselines only
+# shrink". The caller's result is the result of both.
 # why: .github/ci-notes/ci-job-dispatch-ui.md#why-the-checks-run-as-two-jobs
 #
 # Each job's last step reports ci-ok for the caller: on a merge-group run this job's own result
@@ -140,6 +141,11 @@ jobs:
       - name: Install zsh
         timeout-minutes: 1
         uses: ./.github/actions/install-zsh
+      # "Check module rules" and "Check the baselines only shrink" below run in the checkout with
+      # the workspace's own install (dependency-cruiser, Biome and ESLint among it), so the job
+      # installs it before Bazel, as dispatch-ui does, and a failed Bazel step cannot skip it.
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile --ignore-scripts
       - *setup_bazel
       # The database cases of e2e/__tests__/psql-session.test.ts and harness-stacks.test.ts skip
       # themselves where LEGION_TEST_PG_DSN names no server, so in this job they do not run: it
@@ -173,7 +179,11 @@ jobs:
       # their extension, and the programs the typecheck targets compile to be exactly those
       # programs. The typecheck compiles only the files some program holds, so a file that none
       # holds would pass it unread. The census reads TypeScript's parse of each project file and
-      # compiles nothing, so it takes seconds. All three run on Bazel's own Bun and install.
+      # compiles nothing, so it takes seconds. The lint (`bun run lint`, the target
+      # //packages/dispatch:lint) runs Biome with --error-on-warnings over the dashboard and the
+      # proof editor, then ESLint over their four roots with the type information of the
+      # typecheck's programs, against the baselines packages/dispatch/biome-lengths.json and
+      # packages/dispatch/eslint-suppressions.json. All four run on Bazel's own Bun and install.
       - name: Run the reached dispatch-ui-harness targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
@@ -181,6 +191,55 @@ jobs:
           job: dispatch-ui
           changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-ui-harness
+      # The two steps below read a base commit out of git's history and the move registry,
+      # tools/moves/registry/, at the head and at the base, which no Bazel copy holds, so they run
+      # in the checkout. Their base is the commit this run's tree lands onto, which
+      # .github/scripts/edited-migrations-base.sh fetches into the one-commit-deep checkout and
+      # prints (its header says which commit on each event, migration-base's on a dispatch): a pull
+      # request's own base.sha is older whenever main has moved, and against it main's own commits
+      # since would count as the pull request's. The assignment of the base is a line of its own,
+      # so under bash -e the script's exit, 2 included, is the step's. `!cancelled()` runs each
+      # after the Bazel step failed, so it reports beside that failure; it names no event. Each
+      # one's 5 minutes are its seconds of work plus the 3 minutes the fetch of
+      # edited-migrations-base.sh is allowed. //.github/ci/jobs:dispatch-ui_steps holds what the two
+      # read.
+      #
+      # "Check module rules" holds the module rules of packages/dispatch and packages/proof-editor:
+      # `bun run check:modules` runs dependency-cruiser once over their tracked script files with
+      # the root .dependency-cruiser.json, and fails on a breach that
+      # .dependency-cruiser-known-violations.json or .dependency-cruiser-known-feature-cycles.json
+      # does not hold, on an entry with no owner, and on a stale entry or public file unless the
+      # head adds a directory under tools/moves/registry/ against the base. dependency-cruiser
+      # resolves @legion/contracts' generated API modules, which an install with --ignore-scripts
+      # does not write, so the step writes them first, as the typecheck does. Then the census group
+      # shims refuses a file that only re-exports another; dispatch-ui runs the groups guidance and
+      # scripts, and the lint job the group names.
+      - name: Check module rules
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        env:
+          MIGRATION_BASE: ${{ inputs.migration-base }}
+        run: |
+          base=$(../../.github/scripts/edited-migrations-base.sh)
+          bun ../contracts/scripts/gen-api.ts
+          bun run check:modules --base "$base"
+          bun run census:structure --group shims
+        working-directory: packages/dispatch
+      # "Check the baselines only shrink" holds each lint baseline of packages/dispatch to the
+      # base: `bun run ratchets` runs each reader of web/scripts/ratchets/readers/ over the head and
+      # over a worktree of the base, prints each baseline's count of entries for each rule and
+      # owner at both, and fails where a count or an entry's size is larger at the head, where an
+      # entry has no equal at the base outside a move, or where a reader that read a list at the
+      # base reads nothing at the head.
+      - name: Check the baselines only shrink
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        env:
+          MIGRATION_BASE: ${{ inputs.migration-base }}
+        run: |
+          base=$(../../.github/scripts/edited-migrations-base.sh)
+          bun run ratchets -- --base "$base"
+        working-directory: packages/dispatch
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

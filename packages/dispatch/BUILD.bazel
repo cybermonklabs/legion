@@ -186,6 +186,31 @@ bun_script_test(
     script = "check:programs",
 )
 
+# Job dispatch-ui (unit dispatch-ui/dispatch-ui-harness): the lint of the dashboard and the proof
+# editor (`bun run lint`): Biome with --error-on-warnings over web/src, e2e, scripts and the proof
+# editor, under the root's configuration (//:biome_config, which extends biome-lengths.json), then
+# ESLint over web/src, e2e and the proof editor's src and tests (web/scripts/lint-eslint.ts), then
+# web/scripts/check-editor-imports.ts. ESLint's type-aware rules read the programs :typecheck
+# compiles, so the data holds every input of :typecheck, and they read @legion/contracts'
+# generated API modules, which the install's postinstall writes and Bazel's install runs none of,
+# so the copy writes them first (GEN_API). ESLint took 297.8 s over the four roots in a build Job
+# (dispatch://INFRA-7727/artifact/lint-measure-log-md), past Bazel's default 300 s for a short
+# test, so its timeout is long.
+bun_script_test(
+    name = "lint",
+    timeout = "long",
+    before = GEN_API + "\n",
+    data = _LANE_DATA + glob([
+        "**/*.test.ts",
+        "**/*.test.tsx",
+    ]) + [
+        "//:biome_config",
+        "//packages/contracts:api_documents",
+        "//packages/contracts:reads_dispatch_web",
+        "//packages/proof-editor:all_files",
+    ],
+)
+
 # What the web app's build reads: what every target reads, and every test file of web/. Tailwind
 # scans the build's root (web/, web/vite.config.ts), test files among its files, for the classes
 # and the `--color-*` tokens it writes: a `@theme` token of web/src/styles.css that a test file
@@ -540,10 +565,12 @@ filegroup(
 )
 
 # //:bun_install_inputs holds the manifest of every workspace package: this one's and that of
-# @legion/dispatch-e2e, the workspace e2e/ is.
+# @legion/dispatch-e2e, the workspace e2e/ is. //:biome_config holds the length file the root
+# biome.json extends.
 exports_files(
     [
         "ARCHITECTURE.md",
+        "biome-lengths.json",
         "e2e/package.json",
         "package.json",
     ],

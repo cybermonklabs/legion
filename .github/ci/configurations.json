@@ -903,7 +903,8 @@
           "patterns": [
             "//packages/dispatch:bun_test_harness",
             "//packages/dispatch:typecheck",
-            "//packages/dispatch:check_programs"
+            "//packages/dispatch:check_programs",
+            "//packages/dispatch:lint"
           ]
         }
       ]

@@ -110,12 +110,14 @@ filegroup(
     visibility = ["//.github/ci/jobs:__pkg__"],
 )
 
-# Biome's configuration: the root biome.json, and .gitignore, which its vcs.useIgnoreFile reads.
+# Biome's configuration: the root biome.json, .gitignore, which its vcs.useIgnoreFile reads, and
+# the length file it extends, without which Biome stops.
 filegroup(
     name = "biome_config",
     srcs = [
         ".gitignore",
         "biome.json",
+        "//packages/dispatch:biome-lengths.json",
     ],
     visibility = ["//visibility:public"],
 )
@@ -369,12 +371,27 @@ exports_files(
 # keep
 exports_files(
     [
-        ".dependency-cruiser.json",
         ".markdownlint.jsonc",
         ".ryl.toml",
         ".sqruff",
     ],
     visibility = [
+        "//tools/quality/internal/tools:__pkg__",
+    ],
+)
+
+# The module rules and the two known-breach files of packages/dispatch's `check:modules`, which
+# dispatch-ui-harness's steps "Check module rules" and "Check the baselines only shrink" read in
+# the checkout (//.github/ci/jobs:dispatch-ui_steps); tools/quality's test reads the rules too.
+# keep
+exports_files(
+    [
+        ".dependency-cruiser-known-feature-cycles.json",
+        ".dependency-cruiser-known-violations.json",
+        ".dependency-cruiser.json",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
         "//tools/quality/internal/tools:__pkg__",
     ],
 )

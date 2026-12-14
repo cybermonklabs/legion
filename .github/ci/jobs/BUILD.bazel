@@ -693,13 +693,17 @@ job_steps_test(
     ],
 )
 
-# dispatch-ui: .github/workflows/ci-job-dispatch-ui.yaml. Beside its actions, what the two steps
-# that run in the checkout read outside the files its targets hold: the census of the web
-# package's guides and scripts, the workflows, guides and citing files of //:reads_dispatch_census
-# and the citing files of other packages; the clone gate reads the two packages' sources and its
+# dispatch-ui: .github/workflows/ci-job-dispatch-ui.yaml. Beside its actions, what the steps that
+# run in the checkout read outside the files its targets hold: the census of the web package's
+# guides and scripts, the workflows, guides and citing files of //:reads_dispatch_census and the
+# citing files of other packages; the clone gate reads the two packages' sources and its
 # baseline, which the targets hold, and on a merge group runs edited-migrations-base.sh, which
 # fetches through fetch-depth-if-shallow.sh, for main's commit under the group, whose baseline its
-# ratchet reads (packages/dispatch/web/scripts/clone-gate.ts).
+# ratchet reads (packages/dispatch/web/scripts/clone-gate.ts). dispatch-ui-harness's "Check module
+# rules" and "Check the baselines only shrink" run the same script for their base; the first
+# writes contracts' generated API modules with gen-api.ts (//packages/contracts:api_documents) and
+# cruises the two packages under the root's module rules and known-breach files, and both read
+# the move registry, tools/moves/registry/, at the head and at the base.
 job_steps_test(
     name = "dispatch-ui_steps",
     data = [
@@ -708,14 +712,19 @@ job_steps_test(
         ":action_install_zsh",
         ":action_setup_bazel",
         ":action_setup_bun",
+        "//:.dependency-cruiser-known-feature-cycles.json",
+        "//:.dependency-cruiser-known-violations.json",
+        "//:.dependency-cruiser.json",
         "//:.github/workflows/ci-job-dispatch-ui.yaml",
         "//.github/scripts:dispatch-browser-reading-rows.sh",
         "//.github/scripts:edited-migrations-base.sh",
         "//.github/scripts:fetch-depth-if-shallow.sh",
         "//:reads_dispatch_census",
         "//docs/site:src/content/docs/dispatch/running-dispatch.md",
+        "//packages/contracts:api_documents",
         "//packages/envoy:deploy/compose/dispatch.acceptance.compose.yml",
         "//packages/envoy/cmd/dispatch:README.md",
+        "//tools/moves/registry:all_files",
     ],
 )
 
