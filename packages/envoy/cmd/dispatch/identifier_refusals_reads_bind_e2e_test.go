@@ -17,7 +17,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -580,17 +579,19 @@ func actRowBindAskThreadFollowers(
 	}
 }
 
-// actRowAskIdentityEventID is the events.id the server answers as the ask's opened_event_id, read
-// by the server's own statement (events.OpenedEventIDs): the lowest id among the ask's
-// ask.opened, ask.answered, ask.resolved and ask.edited events, whose payload holds the ask's id
-// under "id".
+// actRowAskIdentityEventID is the events.id W and B answer as the ask's opened_event_id: the
+// lowest id among the ask's ask.opened, ask.answered, ask.resolved and ask.edited events, whose
+// payload holds the ask's id under "id". The rule is written here, not taken from the head's code,
+// so a head that changed it answers a value this binding refuses.
 func actRowAskIdentityEventID(ctx context.Context, pool *pgxpool.Pool, askID string) (int64, bool) {
-	ids, err := events.OpenedEventIDs(ctx, pool, []string{askID})
-	if err != nil {
+	var id *int64
+	if err := pool.QueryRow(ctx, `
+		SELECT min(id) FROM events
+		WHERE type IN ('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited') AND payload->>'id' = $1`,
+		askID).Scan(&id); err != nil || id == nil {
 		return 0, false
 	}
-	id, ok := ids[askID]
-	return id, ok
+	return *id, true
 }
 
 func actRowBindAskRowAt(
@@ -1069,18 +1070,21 @@ func TestActRowReadListBindingsRejectBadElements(t *testing.T) {
 	})
 }
 
-// TestActRowAskIdentityEventBindingRejectsWrongTypeOrKey holds both ask binders to the ask's
-// identity event. Before it, each side stores an event whose payload id is the ask but whose type
-// is not an identity type, and an ask.opened of another ask that names this one under "ask_id";
-// an answer whose opened_event_id is either one's id must fail. The right side stores one more
-// event first, so no id is the same number on both sides by chance.
-func TestActRowAskIdentityEventBindingRejectsWrongTypeOrKey(t *testing.T) {
+// TestActRowAskIdentityEventBindingRejectsOtherRules holds both ask binders to the ask's identity
+// event, the lowest of its ask.opened, ask.answered, ask.resolved and ask.edited events. Each side
+// stores, in order, an event whose payload id is the ask but whose type is none of those, an
+// ask.opened of another ask that names this one under "ask_id", the ask's ask.answered (its
+// identity), its ask.opened and its ask.edited. So reading ask.opened alone, or the highest id,
+// gives another event than the identity, and an answer whose opened_event_id is any of those
+// other events must fail, on both sides or on the right side alone. The right side stores one
+// more event first, so no id is the same number on both sides by chance.
+func TestActRowAskIdentityEventBindingRejectsOtherRules(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	type seededAsk struct {
-		pool                          *pgxpool.Pool
-		rec                           actRowCaseRecord
-		identity, wrongType, wrongKey int64
+		pool                                               *pgxpool.Pool
+		rec                                                actRowCaseRecord
+		identity, wrongType, wrongKey, openedOnly, highest int64
 	}
 	seed := func(askID, otherAskID string, fillers int) seededAsk {
 		t.Helper()
@@ -1129,15 +1133,16 @@ func TestActRowAskIdentityEventBindingRejectsWrongTypeOrKey(t *testing.T) {
 		s := seededAsk{pool: pool, rec: actRowCaseRecord{IssueKey: "ARID-1", AskID: askID}}
 		s.wrongType = event("ask.asked_of", `{"id":"`+askID+`"}`)
 		s.wrongKey = event("ask.opened", `{"id":"`+otherAskID+`","ask_id":"`+askID+`"}`)
-		s.identity = event("ask.opened", `{"id":"`+askID+`"}`)
-		event("ask.edited", `{"id":"`+askID+`"}`)
+		s.identity = event("ask.answered", `{"id":"`+askID+`"}`)
+		s.openedOnly = event("ask.opened", `{"id":"`+askID+`"}`)
+		s.highest = event("ask.edited", `{"id":"`+askID+`"}`)
 		return s
 	}
 	left := seed("0195d1a0-3242-7000-8000-00000000a501", "0195d1a0-3242-7000-8000-00000000a5f1", 0)
 	right := seed("0195d1a0-3242-7000-8000-00000000a502", "0195d1a0-3242-7000-8000-00000000a5f2", 1)
 	for _, side := range []seededAsk{left, right} {
 		if got, ok := actRowAskIdentityEventID(ctx, side.pool, side.rec.AskID); !ok || got != side.identity {
-			t.Fatalf("identity event of %s: got %d (found=%v), want the ask.opened event %d", side.rec.AskID, got, ok, side.identity)
+			t.Fatalf("identity event of %s: got %d (found=%v), want its ask.answered event %d", side.rec.AskID, got, ok, side.identity)
 		}
 	}
 
@@ -1160,6 +1165,10 @@ func TestActRowAskIdentityEventBindingRejectsWrongTypeOrKey(t *testing.T) {
 		{"identity-event-binds", left.identity, right.identity, true},
 		{"wrong-type-event-fails", left.wrongType, right.wrongType, false},
 		{"wrong-key-event-fails", left.wrongKey, right.wrongKey, false},
+		{"opened-alone-rule-fails", left.openedOnly, right.openedOnly, false},
+		{"highest-id-rule-fails", left.highest, right.highest, false},
+		{"right-opened-alone-rule-fails", left.identity, right.openedOnly, false},
+		{"right-highest-id-rule-fails", left.identity, right.highest, false},
 		{"identity-against-wrong-key-fails", left.identity, right.wrongKey, false},
 	}
 	for _, b := range binders {
