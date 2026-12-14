@@ -13,6 +13,11 @@ body: |-
     unrelated work. Both paths retry idle and acknowledge unlocks before resetting
     the connection; an uncertain acquisition or unlock discards the backend.
     All ten deployed advisory classes retain their keys and scopes.
+    Each parsing migration load logs `pgmigrate: parsed each non-transactional
+    migration of the set` with the files it parsed, and a serving boot that parses for
+    a pending 0061/0062 logs `broker: the serving boot parsed the migration set, since
+    a file of the closed numbered set is pending`, naming that file; `envoy-broker
+    versions` and `envoy-dispatch versions` write the first line to standard error.
     Grant-log reads use one Store-owned four-connection work pool, without borrowing
     request capacity. Both pools retain connection hooks and a 30-second
     idle-in-transaction timeout unless the database URL overrides it. The existing

@@ -3583,6 +3583,7 @@ A migration edited in place after this runner's first release needs its replaces
 `envoy-dispatch versions` (`store.CheckVersions`) does not apply the migration runner's public-schema guard ("Database migrations" above).
 It rejects a null `current_schema()`, but an existing non-public schema is not itself a refusal, since it judges recorded identities rather than requiring `public`.
 A passing check does not establish the runner's public-schema requirement: check the effective schema separately with the query in "Database migrations".
+Each parsing `pgmigrate.Load` that returns a set logs `pgmigrate: parsed each non-transactional migration of the set` at INFO, with the `dir` and the `non_transactional` files it parsed, so `envoy-dispatch versions` and `census`, and the graph census's read of unapplied migrations, write that line to the log; their answers do not change.
 `envoy-broker versions` is the broker's, signing in as a broker pod does (`docs/site/src/content/docs/broker/operate.md`).
 
 A file whose first line is exactly `-- pgmigrate:non-transactional` runs outside a transaction (`pgmigrate.ExecNonTransactional`).

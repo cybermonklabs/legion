@@ -82,7 +82,7 @@ func (l bootLoader) keptCauses(boot string) (failed, absent []string) {
 	case !l.Read:
 		absent = append(absent, boot+"'s log holds no listening line, so which loader it ran is unread")
 	case len(l.Parses) > 0 || len(l.Switches) > 0:
-		failed = append(failed, boot+" switched from LoadBuilt to the parsing Load")
+		failed = append(failed, boot+" ran the parsing Load")
 	}
 	return failed, absent
 }
@@ -159,7 +159,7 @@ func TestEachServingBootsLogDecidesWhichLoaderItRan(t *testing.T) {
 			case "closed-set-boot-release":
 				failed, absent = recordedLoaderCauses(readBootLoader(c.pending), readBootLoader(c.log), indexes)
 			default:
-				failed, absent = readBootLoader(c.log).keptCauses("the serving boot")
+				failed, absent = servingBoot{Listened: true, SourceRecords: 1, Loader: readBootLoader(c.log)}.causes()
 			}
 			if got := raceVerdict(failed, withAbsent(failed, nil, absent)); got != c.want {
 				t.Errorf("%s = %s, want %s; failed %q absent %q", c.property, got, c.want, failed, absent)

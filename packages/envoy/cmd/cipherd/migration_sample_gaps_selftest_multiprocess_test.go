@@ -30,8 +30,11 @@ const (
 	stallHeld     = 250 * time.Millisecond
 	// stallSettle is how long the monitors sample before and after a stall.
 	stallSettle = 300 * time.Millisecond
-	// cpuBurn is how long the busy processes run.
-	cpuBurn = 1500 * time.Millisecond
+	// cpuBurnAround is how long the busy processes run before the injected wait and after it.
+	cpuBurnAround = 600 * time.Millisecond
+	// requireCPUQuotaEnv, set to 1, makes the CPU case fail where it cannot run, not skip: the
+	// proof's route sets it, since that proof needs the case.
+	requireCPUQuotaEnv = "AUDIT_SAMPLE_GAP_REQUIRE_CPU_QUOTA"
 	// raceGapCause and mixedCoverageCause are the unjudged parts a gap leaves in the race's and the
 	// mixed-key monitor's verdicts.
 	raceGapCause       = "two samples were more than 100 ms apart"
@@ -40,9 +43,11 @@ const (
 
 // The race and mixed-key monitors sample a database of the test's own while a stand-in holds the
 // concurrent statement, and each case stalls them once: a wait before a send, a sleep in the
-// server's statement, a lock the race query waits behind, and busy processes that use up the
-// cgroup's CPU quota. The gap's record holds each stall in its own part, and the monitor's verdict
-// leaves the run UNKNOWN for that gap; a run with no stall has no record and no gap.
+// server's statement, a lock the race query waits behind, and a wait before a send while busy
+// processes use up the cgroup's CPU quota. The record of the gap over each stall holds the stall in
+// its own part, and the monitor's verdict leaves the run UNKNOWN for that gap; a run with no stall
+// has no record and no gap. The wait's record shows the test container's cpu.stat unthrottled
+// where it can be read, and the same wait's record among the busy processes shows it throttled.
 func TestEachInjectedStallLandsInItsPartOfTheGapRecord(t *testing.T) {
 	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (its run with no stall keeps samples at most raceSampleBound apart), and its busy processes use up the CPU quota of the cgroup those tests share.
 	dsn := storetest.URL(t)
@@ -51,6 +56,7 @@ func TestEachInjectedStallLandsInItsPartOfTheGapRecord(t *testing.T) {
 		t.Fatalf("create the stand-in's table: %v", err)
 	}
 	serverPart := func(s *gapSplit) float64 { return orZero(s.ServerMS) }
+	tickToSend := func(s *gapSplit) float64 { return s.TickToSendMS }
 	t.Run("no stall", func(t *testing.T) {
 		race, mixed := watchStalls(t, dsn, db, func(*testing.T, *raceMonitor, *unrelatedMonitor) {})
 		for name, gaps := range map[string]sampleGaps{"race": race.GapsOverBound.sampleGaps, "mixed-key": mixed.GapsOverBound.sampleGaps} {
@@ -73,21 +79,31 @@ func TestEachInjectedStallLandsInItsPartOfTheGapRecord(t *testing.T) {
 		}
 	})
 	t.Run("a wait before the send", func(t *testing.T) {
+		var stall stallWindow
 		race, mixed := watchStalls(t, dsn, db, func(t *testing.T, race *raceMonitor, mixed *unrelatedMonitor) {
-			injectBoth(t, race, mixed, sampleInjection{delay: injectedStall})
+			stall = injectBoth(t, race, mixed, sampleInjection{delay: injectedStall})
 		})
-		requireStallIn(t, "tick to send", race, mixed, func(s *gapSplit) float64 { return s.TickToSendMS })
+		records := requireStallIn(t, "tick to send", stall, race, mixed, tickToSend)
+		// The control for the busy processes' case: with none running, the quota throttles nothing.
+		if _, err := os.ReadFile(cgroupDir + "/cpu.stat"); err == nil {
+			for monitor, r := range records {
+				if !unthrottledIn(r) {
+					t.Errorf("the %s record of a wait with no busy processes shows the test container's counters %s; want cpu.stat nr_throttled and throttled_usec read and unchanged", monitor, fieldsOf(map[string]any{"driver_counters": r.Driver}))
+				}
+			}
+		}
 	})
 	t.Run("a sleep in the server's statement", func(t *testing.T) {
+		var stall stallWindow
 		race, mixed := watchStalls(t, dsn, db, func(t *testing.T, race *raceMonitor, mixed *unrelatedMonitor) {
-			injectBoth(t, race, mixed, sampleInjection{serverSleep: injectedStall})
+			stall = injectBoth(t, race, mixed, sampleInjection{serverSleep: injectedStall})
 		})
-		requireStallIn(t, "the server's time", race, mixed, serverPart)
+		requireStallIn(t, "the server's time", stall, race, mixed, serverPart)
 	})
 	t.Run("a lock the race query waits behind", func(t *testing.T) {
 		closed := startClosedMonitor(t, dsn, stallGapApp)
 		locker := connectToBroker(t, dsn)
-		var locked, released time.Time
+		var stall stallWindow
 		race, mixed := watchStalls(t, dsn, db, func(t *testing.T, _ *raceMonitor, _ *unrelatedMonitor) {
 			ctx := testwait.Context(t)
 			tx, err := locker.Begin(ctx)
@@ -97,19 +113,18 @@ func TestEachInjectedStallLandsInItsPartOfTheGapRecord(t *testing.T) {
 			if _, err := tx.Exec(ctx, `lock table broker_schema_migrations in access exclusive mode`); err != nil {
 				t.Fatalf("lock broker_schema_migrations: %v", err)
 			}
-			locked = time.Now()
+			stall.from = time.Now()
 			testwait.Span(t, injectedStall, "the race query waits behind the lock for as long as the test holds it, and no state the test reads ends that wait sooner")
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatalf("release broker_schema_migrations: %v", err)
 			}
-			released = time.Now()
+			stall.to = time.Now()
 		})
 		samples := closed.finish(t)
-		overlaps := func(r sampleGap) bool { return r.Start.Before(released) && r.End.After(locked) }
-		r, ok := recordWith(race.GapsOverBound.sampleGaps, serverPart)
+		r, ok := recordWith(race.GapsOverBound.sampleGaps, serverPart, stall)
 		switch {
-		case !ok || !overlaps(r):
-			t.Errorf("no race record over the lock, %s..%s, holds %s in the server's time: %s", locked.Format(time.RFC3339Nano), released.Format(time.RFC3339Nano), stallHeld, fieldsOf(map[string]any{"gaps": race.GapsOverBound}))
+		case !ok:
+			t.Errorf("no race record over the lock, %s, holds %s in the server's time: %s", stall, stallHeld, fieldsOf(map[string]any{"gaps": race.GapsOverBound}))
 		case orZero(r.Split.BindToStatementMS) < milliseconds(stallHeld) || orZero(r.Split.SendToServerMS) >= 50:
 			// The Bind waits for the plan's lock before the Execute sets statement_timestamp(), and the
 			// way to the server stays short: the wait is the server's, not the network's or the driver's.
@@ -118,37 +133,38 @@ func TestEachInjectedStallLandsInItsPartOfTheGapRecord(t *testing.T) {
 		if !slices.Contains((raceResult{locks: race}).samplingGaps(), raceGapCause) {
 			t.Errorf("the race monitor's verdict leaves no gap unjudged behind the lock")
 		}
-		if slices.ContainsFunc(mixed.GapsOverBound.Records, overlaps) {
+		if slices.ContainsFunc(mixed.GapsOverBound.Records, stall.overlaps) {
 			t.Errorf("the mixed-key monitor, whose query reads no table, recorded a gap over the lock: %s", fieldsOf(map[string]any{"gaps": mixed.GapsOverBound}))
 		}
-		if gaps, unjudged := closedGapRecords(samples, locked, released), closedSampleGaps(samples, locked, released); len(gaps.Records) != 0 || gaps.Open != nil || len(unjudged) != 0 {
+		if gaps, unjudged := closedGapRecords(samples, stall.from, stall.to), closedSampleGaps(samples, stall.from, stall.to); len(gaps.Records) != 0 || gaps.Open != nil || len(unjudged) != 0 {
 			t.Errorf("the closed-set monitor, whose query reads no table, recorded %s and judged %q over the lock", fieldsOf(map[string]any{"gaps": gaps}), unjudged)
 		}
 	})
 	t.Run("busy processes that use up the CPU quota", func(t *testing.T) {
 		busy, why := busyProcessesOverQuota()
-		if why != "" {
+		switch skip, fail := withoutQuota(why, os.Getenv(requireCPUQuotaEnv)); {
+		case fail:
+			t.Fatal(why)
+		case skip:
 			t.Skip(why)
 		}
-		var from, to time.Time
-		race, mixed := watchStalls(t, dsn, db, func(t *testing.T, _ *raceMonitor, _ *unrelatedMonitor) {
-			from = time.Now()
-			burnCPU(t, busy)
-			to = time.Now()
+		// Busy processes alone make no gap over the bound where the quota refills each 100 ms CFS
+		// period, since a throttled cgroup runs again within the period: 12 of them on a 4-CPU quota
+		// with 8 CPUs visible left the largest gap at 64-65 ms. So the injected wait makes the gap,
+		// and its record shows whether the throttling fell inside it.
+		var stall stallWindow
+		var burned counterDeltas
+		race, mixed := watchStalls(t, dsn, db, func(t *testing.T, race *raceMonitor, mixed *unrelatedMonitor) {
+			burned = burnCPU(t, busy, func() { stall = injectBoth(t, race, mixed, sampleInjection{delay: injectedStall}) })
 		})
-		throttled := func(r sampleGap) bool {
-			return r.Start.Before(to) && r.End.After(from) && r.Driver != nil &&
-				r.Driver.Deltas["cpu.stat nr_throttled"] > 0 && r.Driver.Deltas["cpu.stat throttled_usec"] > 0
+		t.Logf("through %d busy processes and the injected wait, the race monitor's largest gap was %v ms with %d intervals over 50 ms, and the mixed-key monitor's %v ms with %d", busy, race.MaxGapMS, race.GapsOverBound.NearMisses, mixed.MaxGapMS, mixed.GapsOverBound.NearMisses)
+		if burned.Deltas["cpu.stat throttled_usec"] == 0 {
+			t.Errorf("the test container's cpu.stat throttled_usec did not rise over %d busy processes, so they did not use up the quota: %s", busy, fieldsOf(map[string]any{"counters": burned}))
 		}
-		raceThrottled, mixedThrottled := slices.ContainsFunc(race.GapsOverBound.Records, throttled), slices.ContainsFunc(mixed.GapsOverBound.Records, throttled)
-		if !raceThrottled && !mixedThrottled {
-			t.Errorf("no gap over the bound during %d busy processes shows nr_throttled and throttled_usec rising: race %s, mixed-key %s", busy, fieldsOf(map[string]any{"gaps": race.GapsOverBound}), fieldsOf(map[string]any{"gaps": mixed.GapsOverBound}))
-		}
-		if raceThrottled && !slices.Contains((raceResult{locks: race}).samplingGaps(), raceGapCause) {
-			t.Errorf("the race monitor's throttled gap leaves no gap unjudged in its verdict")
-		}
-		if _, unknown := mixed.causes(raceResult{}, unrelatedBoot{}); mixedThrottled && !slices.Contains(unknown, mixedCoverageCause) {
-			t.Errorf("the mixed-key monitor's throttled gap leaves its coverage judged")
+		for monitor, r := range requireStallIn(t, "tick to send", stall, race, mixed, tickToSend) {
+			if !throttledIn(r) {
+				t.Errorf("the %s record of the wait among %d busy processes shows the test container's counters %s; want cpu.stat nr_throttled and throttled_usec risen", monitor, busy, fieldsOf(map[string]any{"driver_counters": r.Driver}))
+			}
 		}
 	})
 }
@@ -188,10 +204,22 @@ func watchStalls(t *testing.T, dsn string, db *pgx.Conn, stall func(*testing.T, 
 	return raced, mixedSeen
 }
 
+// stallWindow is when a case stalled the monitors, from just before the stall began to just after
+// it ended.
+type stallWindow struct{ from, to time.Time }
+
+// overlaps reports whether r's gap, from its Start to its End, overlaps w.
+func (w stallWindow) overlaps(r sampleGap) bool { return r.Start.Before(w.to) && r.End.After(w.from) }
+
+func (w stallWindow) String() string {
+	return w.from.Format(time.RFC3339Nano) + ".." + w.to.Format(time.RFC3339Nano)
+}
+
 // injectBoth hands stall to each monitor's next sample, which its loop takes within a sample
-// period, and returns once the stall has played out.
-func injectBoth(t *testing.T, race *raceMonitor, mixed *unrelatedMonitor, stall sampleInjection) {
+// period, and returns once the stall has played out, with when it ran.
+func injectBoth(t *testing.T, race *raceMonitor, mixed *unrelatedMonitor, stall sampleInjection) stallWindow {
 	t.Helper()
+	w := stallWindow{from: time.Now()}
 	for _, to := range []chan<- sampleInjection{race.inject, mixed.inject} {
 		select {
 		case to <- stall:
@@ -200,6 +228,8 @@ func injectBoth(t *testing.T, race *raceMonitor, mixed *unrelatedMonitor, stall 
 		}
 	}
 	testwait.Span(t, injectedStall, "the stall plays out in the monitors' own goroutines, and no state the test reads says when it is over")
+	w.to = time.Now()
+	return w
 }
 
 // orZero is a part a split may lack, 0 where it does.
@@ -210,25 +240,30 @@ func orZero(part *float64) float64 {
 	return *part
 }
 
-// recordWith is the first of gaps' records with a known split whose part holds at least stallHeld.
-func recordWith(gaps sampleGaps, part func(*gapSplit) float64) (sampleGap, bool) {
+// recordWith is the first of gaps' records that overlaps stall and has a known split whose part
+// holds at least stallHeld: a record outside stall is another gap's, however long.
+func recordWith(gaps sampleGaps, part func(*gapSplit) float64, stall stallWindow) (sampleGap, bool) {
 	for _, r := range gaps.Records {
-		if r.Split != nil && r.Split.Known && part(r.Split) >= milliseconds(stallHeld) {
+		if stall.overlaps(r) && r.Split != nil && r.Split.Known && part(r.Split) >= milliseconds(stallHeld) {
 			return r, true
 		}
 	}
 	return sampleGap{}, false
 }
 
-// requireStallIn requires a record of each monitor whose part, named name, holds the stall, and
-// each monitor's verdict to leave that gap unjudged.
-func requireStallIn(t *testing.T, name string, race raceLocks, mixed unrelatedLocks, part func(*gapSplit) float64) {
+// requireStallIn requires a record of each monitor over stall whose part, named name, holds the
+// stall, and each monitor's verdict to leave that gap unjudged. It answers the records it found,
+// by monitor.
+func requireStallIn(t *testing.T, name string, stall stallWindow, race raceLocks, mixed unrelatedLocks, part func(*gapSplit) float64) map[string]sampleGap {
 	t.Helper()
-	if _, ok := recordWith(race.GapsOverBound.sampleGaps, part); !ok {
-		t.Errorf("no race record holds %s in %s: %s", stallHeld, name, fieldsOf(map[string]any{"gaps": race.GapsOverBound}))
-	}
-	if _, ok := recordWith(mixed.GapsOverBound.sampleGaps, part); !ok {
-		t.Errorf("no mixed-key record holds %s in %s: %s", stallHeld, name, fieldsOf(map[string]any{"gaps": mixed.GapsOverBound}))
+	found := map[string]sampleGap{}
+	for monitor, gaps := range map[string]answeredGaps{"race": race.GapsOverBound, "mixed-key": mixed.GapsOverBound} {
+		r, ok := recordWith(gaps.sampleGaps, part, stall)
+		if !ok {
+			t.Errorf("no %s record over the stall, %s, holds %s in %s: %s", monitor, stall, stallHeld, name, fieldsOf(map[string]any{"gaps": gaps}))
+			continue
+		}
+		found[monitor] = r
 	}
 	if !slices.Contains((raceResult{locks: race}).samplingGaps(), raceGapCause) {
 		t.Errorf("the race monitor's verdict leaves the stall's gap judged")
@@ -236,6 +271,24 @@ func requireStallIn(t *testing.T, name string, race raceLocks, mixed unrelatedLo
 	if _, unknown := mixed.causes(raceResult{}, unrelatedBoot{}); !slices.Contains(unknown, mixedCoverageCause) {
 		t.Errorf("the mixed-key monitor's verdict leaves the stall's gap judged")
 	}
+	return found
+}
+
+// throttledIn reports whether the test container's cpu.stat nr_throttled and throttled_usec both
+// rose over r.
+func throttledIn(r sampleGap) bool {
+	return r.Driver != nil && r.Driver.Deltas["cpu.stat nr_throttled"] > 0 && r.Driver.Deltas["cpu.stat throttled_usec"] > 0
+}
+
+// unthrottledIn reports whether the test container's cpu.stat nr_throttled and throttled_usec were
+// both read at r's two ends and neither rose.
+func unthrottledIn(r sampleGap) bool {
+	if r.Driver == nil {
+		return false
+	}
+	periods, periodsRead := r.Driver.Deltas["cpu.stat nr_throttled"]
+	usec, usecRead := r.Driver.Deltas["cpu.stat throttled_usec"]
+	return periodsRead && usecRead && periods == 0 && usec == 0
 }
 
 // busyProcessesOverQuota is how many busy processes use up the test cgroup's CPU quota, or why
@@ -262,9 +315,23 @@ func busyProcessesOverQuota() (int, string) {
 	return runtime.NumCPU() + int(math.Ceil(cpus)), ""
 }
 
-// burnCPU runs n busy processes for cpuBurn and ends them.
-func burnCPU(t *testing.T, n int) {
+// withoutQuota is how the CPU case meets busyProcessesOverQuota's reason why, under setting,
+// requireCPUQuotaEnv's value: it runs where there is no reason, fails where setting is 1, and skips
+// elsewhere.
+func withoutQuota(why, setting string) (skip, fail bool) {
+	if why == "" {
+		return false, false
+	}
+	return setting != "1", setting == "1"
+}
+
+// burnCPU runs n busy processes from cpuBurnAround before during to cpuBurnAround after it, and
+// answers how the test container's cgroup counters rose from just before the first started to just
+// after the last ended.
+func burnCPU(t *testing.T, n int, during func()) counterDeltas {
 	t.Helper()
+	stalls := newDriverStalls(cgroupDir)
+	var before, after driverReading
 	busy := make([]*exec.Cmd, 0, n)
 	stop := func() {
 		for _, cmd := range busy {
@@ -274,6 +341,7 @@ func burnCPU(t *testing.T, n int) {
 		busy = nil
 	}
 	t.Cleanup(stop)
+	stalls.read(&before)
 	for range n {
 		cmd := exec.Command("sh", "-c", "while :; do :; done")
 		if err := cmd.Start(); err != nil {
@@ -281,6 +349,97 @@ func burnCPU(t *testing.T, n int) {
 		}
 		busy = append(busy, cmd)
 	}
-	testwait.Span(t, cpuBurn, "the busy processes use up the quota for as long as they run, and the test reads no state that says the monitors were throttled before the records do")
+	testwait.Span(t, cpuBurnAround, "the injected wait starts once the busy processes have used up the quota for some CFS periods, and the samples the monitors take meanwhile, which no state the test reads ends sooner, show the busy processes alone")
+	during()
+	testwait.Span(t, cpuBurnAround, "the busy processes run on past the injected wait so that the readings that close its gap come while they still run, and no state the test reads says those readings are done")
 	stop()
+	stalls.read(&after)
+	return before.cgroup.deltas(after.cgroup)
+}
+
+// A stall's record overlaps the stall and holds stallHeld in its part: a record that holds as much
+// but ends by the stall's start or starts at its end is another gap's, so the stall's own record is
+// found after it.
+func TestAStallsRecordOverlapsTheStall(t *testing.T) {
+	t.Parallel()
+	at := time.Unix(5000, 0)
+	ms := func(n int) time.Time { return at.Add(time.Duration(n) * time.Millisecond) }
+	record := func(start, end int, tick time.Duration) sampleGap {
+		return sampleGap{Start: ms(start), End: ms(end), Milliseconds: float64(end - start), Split: &gapSplit{TickToSendMS: milliseconds(tick), Known: true}}
+	}
+	tickToSend := func(s *gapSplit) float64 { return s.TickToSendMS }
+	stall := stallWindow{from: ms(1000), to: ms(1300)}
+	for _, c := range []struct {
+		name    string
+		records []sampleGap
+		want    int
+	}{
+		{"one before the stall", []sampleGap{record(0, 320, injectedStall)}, -1},
+		{"one that ends at the stall's start", []sampleGap{record(680, 1000, injectedStall)}, -1},
+		{"one that starts at the stall's end", []sampleGap{record(1300, 1620, injectedStall)}, -1},
+		{"one after the stall", []sampleGap{record(2000, 2320, injectedStall)}, -1},
+		{"one over the stall's start", []sampleGap{record(990, 1310, injectedStall)}, 0},
+		{"one inside the stall", []sampleGap{record(1010, 1290, stallHeld)}, 0},
+		{"one over the stall short of stallHeld", []sampleGap{record(990, 1310, stallHeld-time.Millisecond)}, -1},
+		{"one before the stall, then the stall's", []sampleGap{record(0, 320, injectedStall), record(990, 1310, injectedStall)}, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got, ok := recordWith(sampleGaps{Records: c.records}, tickToSend, stall)
+			switch {
+			case c.want < 0 && ok:
+				t.Errorf("found %+v for the stall %s; want none", got, stall)
+			case c.want >= 0 && (!ok || !got.Start.Equal(c.records[c.want].Start)):
+				t.Errorf("found %+v (found %v) for the stall %s; want %+v", got, ok, stall, c.records[c.want])
+			}
+		})
+	}
+}
+
+// The CPU case runs on a quota busy processes can use up. Without one it fails where
+// requireCPUQuotaEnv is 1, as on the proof's route, and skips elsewhere.
+func TestTheCPUCaseFailsWithoutAQuotaOnlyWhereOneIsRequired(t *testing.T) {
+	t.Parallel()
+	const why = "the test's cgroup has no CPU quota for busy processes to use up: cpu.max is \"max 100000\""
+	for _, c := range []struct {
+		why, setting string
+		skip, fail   bool
+	}{
+		{"", "", false, false},
+		{"", "1", false, false},
+		{why, "", true, false},
+		{why, "0", true, false},
+		{why, "1", false, true},
+	} {
+		if skip, fail := withoutQuota(c.why, c.setting); skip != c.skip || fail != c.fail {
+			t.Errorf("withoutQuota(%q, %q) = skip %v, fail %v; want skip %v, fail %v", c.why, c.setting, skip, fail, c.skip, c.fail)
+		}
+	}
+}
+
+// A stall's record shows the quota's throttling only where cpu.stat nr_throttled and
+// throttled_usec both rose over it, and shows none only where both were read at its two ends and
+// neither rose. A counter read at one end only is missing, never a 0.
+func TestAStallRecordShowsThrottlingFromBothCPUStatCounters(t *testing.T) {
+	t.Parallel()
+	with := func(deltas map[string]uint64, missing map[string]string) sampleGap {
+		return sampleGap{Driver: &driverDeltas{counterDeltas: counterDeltas{Deltas: deltas, Missing: missing}}}
+	}
+	unread := map[string]string{"cpu.stat nr_throttled": "open /sys/fs/cgroup/cpu.stat: no such file or directory", "cpu.stat throttled_usec": "open /sys/fs/cgroup/cpu.stat: no such file or directory"}
+	for _, c := range []struct {
+		name                   string
+		r                      sampleGap
+		throttled, unthrottled bool
+	}{
+		{"both risen", with(map[string]uint64{"cpu.stat nr_throttled": 3, "cpu.stat throttled_usec": 41000}, nil), true, false},
+		{"both read and unchanged", with(map[string]uint64{"cpu.stat nr_throttled": 0, "cpu.stat throttled_usec": 0}, nil), false, true},
+		{"only nr_throttled risen", with(map[string]uint64{"cpu.stat nr_throttled": 1, "cpu.stat throttled_usec": 0}, nil), false, false},
+		{"only throttled_usec risen", with(map[string]uint64{"cpu.stat nr_throttled": 0, "cpu.stat throttled_usec": 900}, nil), false, false},
+		{"throttled_usec unread", with(map[string]uint64{"cpu.stat nr_throttled": 0}, map[string]string{"cpu.stat throttled_usec": errNoReading.Error()}), false, false},
+		{"cpu.stat unread", with(nil, unread), false, false},
+		{"no driver counters", sampleGap{}, false, false},
+	} {
+		if throttled, unthrottled := throttledIn(c.r), unthrottledIn(c.r); throttled != c.throttled || unthrottled != c.unthrottled {
+			t.Errorf("%s: throttled %v, unthrottled %v; want %v and %v", c.name, throttled, unthrottled, c.throttled, c.unthrottled)
+		}
+	}
 }

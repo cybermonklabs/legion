@@ -126,10 +126,10 @@ missing with its error, never 0.
 The race's evidence holds `driver_events` (the sampled scan phase, the old broker's start, listen,
 health 200 and authenticated route, and the explicit runner's exit), and the mixed-key observation
 holds `predecessor_events`.
-`TestEachInjectedStallLandsInItsPartOfTheGapRecord` stalls the monitors before a send, in the
-server's statement, behind a lock on `broker_schema_migrations` and, where `cpu.max` has a quota,
-with busy processes, and requires each stall in its own part, an UNKNOWN verdict, and no record for
-a run with no stall.
+`TestEachInjectedStallLandsInItsPartOfTheGapRecord` stalls the monitors before a send, in the server's statement, behind a lock on `broker_schema_migrations`, and before a send while busy processes use up the `cpu.max` quota, and requires a record over each stall that holds it in its own part, an UNKNOWN verdict, and no record for a run with no stall.
+The record of the wait alone shows the test container's `cpu.stat` `nr_throttled` and `throttled_usec` unchanged where that file is readable, and the record of the wait among the busy processes shows both risen, beside a rise of `throttled_usec` over the whole burn.
+Busy processes alone make no gap over 100 ms where the quota refills each 100 ms CFS period, since a throttled cgroup runs again within the period (12 of them on a 4-CPU quota gave largest gaps of 64-65 ms), so the injected wait makes the gap and its record shows whether the throttling fell inside it.
+Without a usable quota the busy-process case skips, and fails where `AUDIT_SAMPLE_GAP_REQUIRE_CPU_QUOTA=1`, as on the proof's route.
 The disposal target is a compiled test executable of the actual command source.
 It holds the command's existing result writer before deferred `Store.Close`, so outer cleanup
 cannot hide a backend incorrectly returned to a pool.
