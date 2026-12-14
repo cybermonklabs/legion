@@ -1375,6 +1375,40 @@ func TestPodUpdateACurrentRegistrationEndsThePluginRound(t *testing.T) {
 	h.wantCalls("Resume", 0)
 }
 
+// A restart can leave an answered plugin round holding a previously acknowledged task.
+// Re-registration releases the round; the restart's question may find its agent in a turn.
+func TestReregistrationEndingAPluginRoundCanRecordAStreamingAgentWorking(t *testing.T) {
+	restored := queuedClaim()
+	restored.State, restored.Generation = StateReady, 3
+	restored.Session, restored.SessionFile = session, sessionFile
+	restored.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: testToken, Incarnation: "4242:77",
+		Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
+	signalled := epoch
+	restored.UpdateRound = PluginRoundPrefix + "24"
+	restored.UpdateSignalledAt = &signalled
+	restored.Pending = &Delivery{ID: "outbox:47", Task: "continue the work",
+		QueuedAt: epoch, DeliveredAt: epoch, Prompted: true}
+	h := newBareHarness(t)
+	if err := h.store.PutClaim(h.ctx, restored); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.PutDelivery(h.ctx, testToken, *restored.Pending); err != nil {
+		t.Fatal(err)
+	}
+	h.conns.Register(testToken, h.conn)
+	h.conn.SetStreaming(true)
+	h.start(restored)
+
+	h.must(RequestRegister{Claim: testToken, Generation: 3, Session: session,
+		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})
+
+	h.wantState(StateWorking)
+	if p := h.pending(); p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending delivery %+v, want confirmation by the streaming agent", p)
+	}
+	h.wantPrompts(0)
+}
+
 // A claim an earlier daemon left in a plugin update round leaves that round at the end this
 // release's boot posts for it, whatever state it is in, and the task the round was holding back
 // is released (dispatch://INFRA-2712 R5, internal/daemon's endPluginRounds). Nothing of this
