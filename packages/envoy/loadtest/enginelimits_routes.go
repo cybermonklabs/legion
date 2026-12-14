@@ -151,7 +151,7 @@ func (r *elRun) routeUpload(ctx context.Context, owner, name, content string) (s
 }
 
 func (r *elRun) routeDocument(ctx context.Context, size, n, writeN, repeats int) error {
-	text, err := elGenerate(size)
+	text, err := elGenerate(size, 0)
 	if err != nil {
 		return err
 	}
@@ -232,7 +232,7 @@ func (r *elRun) routeDocument(ctx context.Context, size, n, writeN, repeats int)
 	}
 	// A handoff body is one JSON object of at most contracts.DispatchHandoffBodyMax bytes, so the
 	// generated text rides in it as a string, cut to leave room for its escapes.
-	handoffNote, err := elGenerate(min(size, contracts.DispatchHandoffBodyMax*9/10))
+	handoffNote, err := elGenerate(min(size, contracts.DispatchHandoffBodyMax*9/10), 0)
 	if err != nil {
 		return err
 	}

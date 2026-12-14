@@ -10,6 +10,7 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/mdengine"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
 
@@ -56,7 +57,8 @@ type roomServer struct {
 // closeGate is a room's gate between the repairs committing into the room, which hold it shared,
 // and a close of the room, which holds it exclusively. holders counts the closes and repairs that
 // hold it or wait for it; each finds the gate already in gates when there is one, so any two of
-// them that overlap share it.
+// them that overlap share it. Each holding is an mdengine.GateHold too, so an execution trace
+// tells the engine calls made under it.
 type closeGate struct {
 	sync.RWMutex
 	holders int
@@ -119,11 +121,14 @@ func (r *roomServer) closeWhenFree(ctx context.Context, room string, try func() 
 			}
 			gate.Lock()
 		}
+		held := mdengine.TakeGate(mdengine.CloseGate, room)
 		if err := ctx.Err(); err != nil {
+			held.Release()
 			gate.Unlock()
 			return err
 		}
 		err := try()
+		held.Release()
 		gate.Unlock()
 		if !errors.Is(err, websocket.ErrRoomInUse) {
 			return err
@@ -165,6 +170,7 @@ func (r *roomServer) closeInstance(room string, doc *crdt.Doc) (bool, error) {
 	defer r.releaseGate(room, gate)
 	gate.Lock()
 	defer gate.Unlock()
+	defer mdengine.TakeGate(mdengine.CloseGate, room).Release()
 	if r.GetDoc(room) != doc {
 		return false, nil
 	}
@@ -198,6 +204,7 @@ func (r *roomServer) retireInstance(room string, doc *crdt.Doc, unadopted func()
 	defer r.releaseGate(room, gate)
 	gate.Lock()
 	defer gate.Unlock()
+	defer mdengine.TakeGate(mdengine.CloseGate, room).Release()
 	if r.GetDoc(room) != doc || !unadopted() {
 		return false, nil
 	}
@@ -247,7 +254,9 @@ func (r *roomServer) holdOpen(room string, doc *crdt.Doc) (release func(), open 
 		r.releaseGate(room, gate)
 		return nil, false
 	}
+	held := mdengine.TakeGate(mdengine.CloseGate, room)
 	release = func() {
+		held.Release()
 		gate.RUnlock()
 		r.releaseGate(room, gate)
 	}
