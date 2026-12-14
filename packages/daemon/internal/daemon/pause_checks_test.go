@@ -932,8 +932,8 @@ func (r *pauseDaemonRig) pullRequest(issue string, number int, head string) {
 
 // answerIdle is sh's agent answering the daemon's next get_state as Oh My Pi answers it out of a
 // turn, not streaming, and each negotiation before it as prompt answers one. The daemon asks it
-// before it sends a phase task that adopts the issue's working copy (supervise's adoptionHeld),
-// so the pane given such a task reads the question before the prompt.
+// before it sends a phase task that adopts the issue's working copy (supervise's sendPending), so
+// the pane given such a task reads the question before the prompt.
 func (r *pauseDaemonRig) answerIdle(sh *shim) {
 	r.t.Helper()
 	frame := sh.next()

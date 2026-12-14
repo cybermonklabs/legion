@@ -1308,27 +1308,6 @@ type ClaimView struct {
 	// process retired and relaunched in one decision (chargePrompt, the registration deadline) is
 	// not stopping: its claim keeps its role.
 	Stopping bool
-	// SendInFlight is whether a prompt of the claim's pending task is on its way to the agent:
-	// the send's own goroutine is running, between startSend and the outcome that ends it
-	// (fenceOutcome), so its adoption of the working copy or its prompt frame may be running
-	// right now. The claim still reads ready or idle meanwhile, because the turn that prompt asks
-	// for has not started — but the agent is about to be in one, and the adoption the prompt goes
-	// behind is already rewriting a working copy the issue's roles may share. So a reader
-	// deciding who may adopt that working copy counts a send in flight as a turn (the daemon's
-	// claimInTurn, supervise's Deps.IssueInTurn, TurnIn): two roles of one issue that each read
-	// the other as idle would otherwise adopt it at the same moment (dispatch://INFRA-314).
-	SendInFlight bool
-	// SendCopy is the working copy the send in flight adopts and asks for a turn in, by its branch
-	// (Delivery.BranchOf): the copy of the phase task it sends (sending.copy). It is "" while no
-	// send is in flight, and for a send of a prompt that names no copy, which the agent takes
-	// where it works (AgentCopy).
-	SendCopy string
-	// AgentCopy is the working copy the claim's agent works in, by its branch, as far as its
-	// machine knows (Machine.agentCopy): the copy of the last phase task whose prompt the agent
-	// took. A turn of the agent's, and a job such a turn started, go on in that copy after the
-	// task retires, so it stays. "" is a copy the machine does not know, which a reader takes as
-	// any working copy of the claim's issue (MayWorkIn). It is memory only.
-	AgentCopy string
 	// WakeWaiting is the wake the pacing holds over this claim until its turn (reserveWake), or
 	// the launch held out of the pacing for the claim's failed launches (WakeLaunchHeld), nil while
 	// neither waits. It travels on the published view rather than behind the machine's lock
@@ -1347,7 +1326,7 @@ type ClaimView struct {
 func (c Claim) treeRoot() bool { return claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) }
 
 // Event is everything that reaches a machine: RuntimeObservation, StreamHello, StreamTurnStart,
-// StreamTurnEnd, IssueTurnEnded, StreamPromptResult, StreamClosed, StreamLateRefusal,
+// StreamTurnEnd, StreamPromptResult, StreamClosed, StreamLateRefusal,
 // PromptAcked, PromptRefused, Timer, StalePlugin, StaleTask, PodUpdateOpen, PodUpdateEnded,
 // PodUpdateSignalled, ResumePause, and the requests. The transition table has a row or a named
 // ignore for every one in every state.
@@ -1526,6 +1505,19 @@ type Deps struct {
 	// and read as no phase worker, so the start waits in the order of claim.Roles. nil is a daemon
 	// with no workflow, where no role is the phase worker.
 	PhaseRole func(ctx context.Context, issue string) (claim.Role, error)
+	// OwesWork says whether c owes work: its step is open and wants this agent, or it holds a task
+	// its agent has not confirmed (internal/daemon's workflowRuntime.owesWork, from the issue's
+	// record, which this package cannot read). It is asked once a process ended through no fault
+	// of its own with its pod (displaced, endedFromOutside), after the take-back of the task its
+	// turn was in, bounded by Timeouts.RPC: a claim that owes work is relaunched, and one that owes
+	// nothing is let go with its session kept (relaunchIfOwed). An error is no answer, and the claim
+	// is relaunched. nil is a daemon with no workflow, whose every claim owes work.
+	OwesWork func(ctx context.Context, c Claim) (bool, error)
+	// IssueRank is the rank admission reads of issue (wakepace.Rank, internal/daemon's
+	// workflowRuntime.issueRank), which orders a paced launch's place in its queue: read at each
+	// join (placeFor), bounded by Timeouts.RPC. An error is logged and the place is unranked, after
+	// every ranked place. nil ranks no place, so the pacing keeps the order of its joins.
+	IssueRank func(ctx context.Context, issue string) (wakepace.Rank, error)
 	// Secrets is the secrets broker's enrollment routes for the runtime's pods. nil
 	// deploys with no broker: no identity is kept, and nothing is enrolled or revoked.
 	Secrets Enroller
@@ -1540,17 +1532,6 @@ type Deps struct {
 	// before the task (adopts). nil, for a daemon with no workflow or no GitHub Apps, adopts
 	// nothing.
 	Identity func(ctx context.Context, role claim.Role, issue string) (runtime.GitIdentity, error)
-	// IssueInTurn names a claim of the adoption's issue other than the adopting one whose turn or
-	// send holds adoption of the working copy the adoption is of, and reports whether there is one.
-	// A working copy can be shared by the roles of an issue, so a task that would adopt it waits
-	// instead (sendPending). The daemon answers it from the state its machines publish (a claim is
-	// StateWorking from its turn's start to its turn's end, carries a send in flight from the moment
-	// its own prompt and that prompt's adoption go out, ClaimView.SendInFlight, and names the working
-	// copies that turn or send is in), read without waiting on any decision in flight
-	// (Machine.AdoptionTurn, ClaimView.TurnIn). An architect's live turn holds nothing, a claim whose
-	// turn is in another task's working copy holds nothing, and one whose working copy its machine
-	// does not know holds every copy of its issue. nil holds no delivery back.
-	IssueInTurn func(adoption AdoptionCopy) (claim.Token, bool)
 	// ReviewHead is the head of the reviewer's pull request as the daemon's record holds it now, ""
 	// where it records none (internal/daemon's workflowRuntime.reviewHead): the head a reviewer's
 	// task is for. A reviewer's launch is given the head its spec names
@@ -1561,18 +1542,6 @@ type Deps struct {
 	// turn while this answered another head (reviewTurnEnded). It is asked only of a reviewer.
 	// nil asks nothing and holds nothing back.
 	ReviewHead func(ctx context.Context, issue string, token claim.Token) (string, error)
-	// IssueBackgroundWork names a live claim holding the adoption: a claim of the adoption's issue
-	// whose agent may work in the working copy the adoption is of (ClaimView.MayWorkIn), or the
-	// adopting claim itself, whatever copy it works in. nil holds no delivery. A hold that awaits
-	// a turn's report names when it lapses (AdoptionBackgroundHold.RetryAt), read on the
-	// machine's own Clock, and is not answered at or after that moment.
-	IssueBackgroundWork func(ctx context.Context, adoption AdoptionCopy) (AdoptionBackgroundHold, error)
-	// AdoptionBackgroundLimit is when a turn or background hold notifies the architect, not when
-	// to allow adoption.
-	AdoptionBackgroundLimit time.Duration
-	// AdoptionBackgroundStalled reports whether it queued the notice. A failed write is
-	// retried at the next adoption decision.
-	AdoptionBackgroundStalled func(context.Context, Claim, AdoptionBackgroundStall) (bool, error)
 	// StepStands says whether d, a delivery queued for c, is still the work of c's issue: the step
 	// the workflow queued it for still stands, c's claim running an open run of the issue at d's
 	// phase and run whose task is not held (internal/daemon's workflowRuntime.stepStands, over
@@ -2711,21 +2680,6 @@ type Machine struct {
 	// session it does not hold, so its Error line is written once per delivery rather than at every
 	// sweep that asks again. Memory only.
 	unheldDelivery string
-	// adoptionBackgroundHold prevents duplicate logs, notices and grace timers
-	// (armAdoptionRetry). It does not decide whether a task may adopt the working copy.
-	adoptionBackgroundHold adoptionBackgroundHold
-	adoptionTurnHold       adoptionTurnHold
-	// agentCopy is the working copy the claim's agent works in, by its branch, as far as this
-	// machine knows, and "" where it does not know (ClaimView.AgentCopy publishes it). The
-	// acknowledgement of a prompt of a phase task sets it to that task's copy (takeAck): the agent
-	// took the prompt and works there. The start of a send of a phase task in another copy clears
-	// it (startSend): until that acknowledgement the agent may work in either, and an
-	// acknowledgement whose prompt's result came first is fenced out unread (fenceOutcome). An
-	// acknowledged prompt the agent then refused clears it too (clearReadMark), and a let-go
-	// clears it with the process (letGo). The build reads it off an acknowledged pending task
-	// (build); a confirmation alone may be an unrelated turn taken for the task's while its
-	// send was still in flight. It is memory only.
-	agentCopy string
 	// refusalLogged is the Warn line holdRecorded last wrote for a refused hold, so a refusal asked
 	// again at every sweep (sendPending, for a claim that does not hold its session) is written
 	// once rather than every probe interval; a hold admitted clears it (warnRefusal). Memory only.
@@ -2767,8 +2721,7 @@ type Machine struct {
 	// reader never waits on a decision in flight. It carries the place of the wake the pacing holds
 	// over the claim beside the claim (publishedView.place), so a reader takes that wake's moment
 	// from the pacer when it reads rather than as the publish found it. stopping is whether that
-	// decision is stopping the claim's process for good (ClaimView.Stopping); the send in flight
-	// is read from send itself, which only a locked section changes (ClaimView.SendInFlight).
+	// decision is stopping the claim's process for good (ClaimView.Stopping).
 	view     atomic.Pointer[publishedView]
 	stopping bool
 	// deciding is the event the decision in flight handles, nil between decisions (Deciding). It
@@ -2780,10 +2733,6 @@ type Machine struct {
 	// clears it. A drop line written in such a section names it as its cause, since it decides no
 	// event (decisionCause).
 	section string
-	// turnsEnded counts the turns whose end this machine has recorded (turnEnded), whichever event
-	// ended them, for the daemon to read across a decision (TurnsEnded). It is atomic so that read
-	// never waits on mu.
-	turnsEnded atomic.Uint64
 	// launchWritten is the channel of the decision HandleStart runs, which the first try of a
 	// launch that decision writes closes once the store took the claim launching (writeTry), and
 	// nil for every other decision. It is set and read under mu, by that one decision alone, so no
@@ -2791,11 +2740,10 @@ type Machine struct {
 	launchWritten chan struct{}
 }
 
-// sending is the send in flight (startSend): its delivery id and generation, whether an answer
-// has made its outcome moot (resulted), and the working copy it adopts and asks for a turn in,
-// "" for a prompt that names none (copy, Delivery.phaseCopy, ClaimView.SendCopy). What its prompt
-// carries of news of the approved design is the pending delivery's own while the id is the
-// pending one's (startSend says why), so the send keeps no copy of it.
+// sending is the send in flight (startSend): its delivery id and generation, and whether an answer
+// has made its outcome moot (resulted). What its prompt carries of news of the approved design is
+// the pending delivery's own while the id is the pending one's (startSend says why), so the send
+// keeps no copy of it.
 //
 // The send's outcome reaches the machine from the send's own goroutine, and the turn its prompt
 // starts, that turn's end and the prompt's result reach it from the stream's queue. Oh My Pi
@@ -2809,7 +2757,6 @@ type sending struct {
 	id         string
 	generation uint64
 	resulted   bool
-	copy       string
 }
 
 // awaitedPrompt is one prompt of the pending task whose frame the daemon wrote and whose result Oh
@@ -2967,11 +2914,6 @@ func (m *Machine) build(c Claim, event string) {
 		case StateReady, StateIdle, StateWorking:
 			m.doubtConfirmation(p.ID, event)
 		}
-	}
-	// Only delivery acknowledges adoption of this task's working copy.
-	m.agentCopy = ""
-	if p := c.Pending; p != nil && !p.DeliveredAt.IsZero() {
-		m.agentCopy, _ = p.phaseCopy(c.Issue)
 	}
 	switch c.State {
 	case StateLaunching, StateShimConnected:
@@ -4018,16 +3960,6 @@ func (m *Machine) Deciding() Event {
 	return m.deciding
 }
 
-// TurnsEnded is how many turns this machine has recorded the end of (turnEnded), whichever event
-// ended them: the agent's own agent_end, or its answer to the sweep's question that it is no
-// longer streaming (askTurnOver). The daemon reads it on both sides of a decision to tell whether
-// that decision ended a turn, and posts the end to the issue's other claims (its wakeIssue,
-// IssueTurnEnded): a phase task one of them holds for this turn may go now. It never waits on the
-// decision in flight, and a count read after Handle returns is one the claim that decision
-// published already carries, since the count moves inside the decision and the publish is that
-// decision's last act (unlock).
-func (m *Machine) TurnsEnded() uint64 { return m.turnsEnded.Load() }
-
 // decide publishes ev as the event the decision now beginning handles (Deciding), and unlock
 // clears it. The caller holds mu.
 func (m *Machine) decide(ev Event) {
@@ -4089,11 +4021,8 @@ func StoredClaim(c Claim) Claim {
 // the moment TimerRelaunch raises the launch again, and no estimate of the pacing's. The caller
 // holds mu.
 func (m *Machine) publish() {
-	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping, SendInFlight: m.send != nil, AgentCopy: m.agentCopy},
+	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping},
 		bootRelaunchOwed: m.bootRelaunchOwed}
-	if m.send != nil {
-		view.SendCopy = m.send.copy
-	}
 	if w := m.pacedWake(); w != nil {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}
 	} else if m.waitsOutLaunchFailures() {
@@ -4460,13 +4389,12 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 
 // timesADelivery is whether a timer of kind waits on one delivery rather than on the claim or
 // its process: the wait for an outstanding prompt's turn, the ladder's wait a provider error arms
-// (providererror.go), the grace deadline of a hold on a phase task's adoption
-// (armAdoptionRetry), and the bound of a confirmation in doubt (armRestoredResult). Each is fenced
+// (providererror.go), and the bound of a confirmation in doubt (armRestoredResult). Each is fenced
 // on the claim's pending delivery as well as on the id the arming recorded, so one that fires
 // after the task it was armed for was replaced decides nothing about the task that replaced it.
 func timesADelivery(kind TimerKind) bool {
 	switch kind {
-	case TimerTurn, TimerPromptRetry, TimerAdoptionRetry, TimerRestoredResult:
+	case TimerTurn, TimerPromptRetry, TimerRestoredResult:
 		return true
 	default:
 		return false
@@ -6776,8 +6704,7 @@ const (
 // with the process too (cutTurnOf), and so does the mark of a task sent again to it after a read
 // found it running (EndedWork.SentAgain): the next process is sent the task anew, and its prompt
 // says nothing of a process read wrongly as ended. So do the marks of the sentences a prompt to
-// it carried (carried): the next process has been sent nothing yet. So does the working copy the
-// agent works in (agentCopy): the next process has taken no phase task. So does the copy of the news
+// it carried (carried): the next process has been sent nothing yet. So does the copy of the news
 // of the approved design that a prompt to it carried, on a task no turn confirmed
 // (Delivery.Carried, copyTurnNews, which writes none once no prompt is outstanding): no turn of
 // that prompt can start any more, so a turn of the next process's own, after a restart, is never
@@ -6845,7 +6772,6 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	m.turnsDelivery, m.cutTurnOf, m.carried, m.claim.EndedWork.SentAgain = "", "", sentences{}, ""
 	m.compacting, m.lostCompaction = nil, nil
 	m.processGone, m.goneDeath, m.claim.DeathCharged = false, runtime.Observation{}, false
-	m.agentCopy = ""
 	// The record of the process's end goes with the process it is of (Claim.ProcessEnded); the
 	// start the claim is owed stays, through the launch this let-go may be part of, until that
 	// start's ready (Claim.StartOwedSince).
@@ -8092,8 +8018,6 @@ func claimOf(ev Event) claim.Token {
 	case StreamTurnStart:
 		return ev.Claim
 	case StreamTurnEnd:
-		return ev.Claim
-	case IssueTurnEnded:
 		return ev.Claim
 	case StreamToolStep:
 		return ev.Claim

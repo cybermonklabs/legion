@@ -264,7 +264,7 @@ func (m *Machine) letOutHeldLaunch(ctx context.Context) error {
 		m.wake = nil
 		return m.runWake(ctx, waiting, false)
 	}
-	waiting.place, waiting.paid = m.placeFor(nil, now), true
+	waiting.place, waiting.paid = m.placeFor(ctx, nil, now), true
 	if let, out := m.bindWake(waiting.place); out {
 		waiting.joined = let.JoinedAt
 		m.wake = nil
