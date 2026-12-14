@@ -189,7 +189,9 @@ func TestAnExpiredUnconfirmedRegistrationUsesTheProvedFirstSequence(t *testing.T
 	c := r.contextOf(1, rigSession, 0)
 	request, _, cut := committedBeforeReplicaLoss(t, r, c)
 	config := r.streamInfo(bus.Stream).Config
-	config.MaxAge = 150 * time.Millisecond
+	// The server refuses an age below the stream's duplicates window, so the window shrinks with it.
+	duplicates := config.Duplicates
+	config.MaxAge, config.Duplicates = 150*time.Millisecond, 100*time.Millisecond
 	if _, err := r.js.UpdateStream(testnats.Context(t), config); err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +199,7 @@ func TestAnExpiredUnconfirmedRegistrationUsesTheProvedFirstSequence(t *testing.T
 		_, err := (&bus.Client{Conn: r.operator}).MessageAt(testnats.Context(t), bus.Stream, cut)
 		return err, errors.Is(err, bus.ErrNoMessage)
 	})
-	config.MaxAge = 0
+	config.MaxAge, config.Duplicates = 0, duplicates
 	if _, err := r.js.UpdateStream(testnats.Context(t), config); err != nil {
 		t.Fatal(err)
 	}
