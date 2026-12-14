@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/mergestate"
 )
 
 type mergeQueryRequest struct {
@@ -109,5 +110,95 @@ func TestMergeStateQueryReadsValidatedNumbersOfOneRepository(t *testing.T) {
 	answers, err = github.MergeStates(t.Context(), "acme", "site.io", []string{"1"})
 	if err == nil || answers != nil || !strings.Contains(err.Error(), "status 502") {
 		t.Fatalf("a 502 answered %+v, %v; want an error naming status 502 and no answer", answers, err)
+	}
+}
+
+// The resolver's catalog reads the App's installations and their repositories fresh: a list the
+// client cached before an installation was added or a repository was installed does not answer
+// it, and its reads leave those cached lists as the client's other callers read them.
+func TestMergeStateCatalogReadsTheAppFreshAndKeepsItsCache(t *testing.T) {
+	t.Parallel()
+	const installation = `{"id":%d,"account":{"login":%q},"permissions":{"metadata":"read","pull_requests":"read"}}`
+	var mu sync.Mutex
+	installed := []string{fmt.Sprintf(installation, 7, "acme")}
+	repositories := []string{"acme/site_io"}
+	reads := 0
+	base := githubtest.Server(t, githubtest.Spec{
+		Handle: func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method + " " + r.URL.Path {
+			case "GET /app/installations":
+				if r.URL.Query().Get("page") != "1" {
+					fmt.Fprint(w, `[]`)
+					return
+				}
+				mu.Lock()
+				fmt.Fprint(w, "["+strings.Join(installed, ",")+"]")
+				mu.Unlock()
+			case "POST /app/installations/7/access_tokens":
+				w.WriteHeader(http.StatusCreated)
+				fmt.Fprintf(w, `{"token":"ghs_catalog","expires_at":%q,"permissions":{"metadata":"read","pull_requests":"read"}}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+			case "GET /installation/repositories":
+				mu.Lock()
+				reads++
+				names := slices.Clone(repositories)
+				mu.Unlock()
+				rows := make([]map[string]string, len(names))
+				for i, name := range names {
+					rows[i] = map[string]string{"full_name": name}
+				}
+				if err := json.NewEncoder(w).Encode(map[string]any{"repositories": rows}); err != nil {
+					t.Error(err)
+				}
+			default:
+				githubtest.Unexpected(t, w, r)
+			}
+		},
+	})
+	_, pem := githubapptest.Key(t)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.merge-state", PEM: pem}, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog := appRepositoryCatalog{client}
+	ctx := t.Context()
+	ids := func(list []githubapp.Installation) []int64 {
+		out := make([]int64, len(list))
+		for i, entry := range list {
+			out[i] = entry.ID
+		}
+		return out
+	}
+
+	listed, err := client.ListInstallations(ctx)
+	if err != nil || !slices.Equal(ids(listed), []int64{7}) {
+		t.Fatalf("warm the client's installation cache: %+v, %v", listed, err)
+	}
+	mu.Lock()
+	installed = append(installed, fmt.Sprintf(installation, 9, "acme-two"))
+	mu.Unlock()
+	installations, err := catalog.ReadInstallations(ctx)
+	want := []mergestate.Installation{{ID: 7, AccountLogin: "acme"}, {ID: 9, AccountLogin: "acme-two"}}
+	if err != nil || !slices.Equal(installations, want) {
+		t.Fatalf("the catalog answered installations %+v, %v; want %+v read fresh, not the cached list", installations, err, want)
+	}
+	if listed, err = client.ListInstallations(ctx); err != nil || !slices.Equal(ids(listed), []int64{7}) {
+		t.Fatalf("after the catalog's read the client's installation cache holds %+v (%v); want the cached list kept", listed, err)
+	}
+	cached, err := client.ListInstallationRepositoriesByID(ctx, 7)
+	if err != nil || !slices.Equal(cached, []string{"acme/site_io"}) {
+		t.Fatalf("warm the client's repository cache: %v, %v", cached, err)
+	}
+	mu.Lock()
+	repositories = []string{"acme/site_io", "acme/site.io"}
+	mu.Unlock()
+	fresh, err := catalog.ReadInstallationRepositoriesByID(ctx, 7)
+	if err != nil || !slices.Equal(fresh, []string{"acme/site_io", "acme/site.io"}) {
+		t.Fatalf("the catalog answered %v, %v; want the installation's repositories read fresh, not the cached subset", fresh, err)
+	}
+	cached, err = client.ListInstallationRepositoriesByID(ctx, 7)
+	mu.Lock()
+	defer mu.Unlock()
+	if err != nil || !slices.Equal(cached, []string{"acme/site_io"}) || reads != 2 {
+		t.Fatalf("after the catalog's read the client's cache holds %v (%v) after %d reads of GitHub; want the cached subset kept and 2 reads", cached, err, reads)
 	}
 }
