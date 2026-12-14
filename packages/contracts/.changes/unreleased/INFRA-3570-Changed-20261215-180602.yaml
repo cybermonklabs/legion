@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The descriptions of `POST /api/v1/issues/{key}/handoffs/{phase}` in
+  `schemas/dispatch-openapi.json` and of `POST /api/v2/issues/{key}/handoffs` in
+  `schemas/dispatch-openapi-v2.json` say that the issue's Legion daemon, on its own broker token
+  holding legion-status, names in `actor` the session of the step it writes the handoff for, which
+  is the record's author, and that any other caller whose credential proves a session and names
+  another is still 403 `ACTOR_SESSION_MISMATCH`.
+time: 2026-12-15T18:06:02Z
+custom:
+  Issue: INFRA-3570
