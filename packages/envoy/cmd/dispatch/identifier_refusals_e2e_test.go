@@ -807,6 +807,24 @@ type identifierBrokerFront struct {
 	calls          []brokerRelayCall
 
 	introspectionCalls []brokerRelayCall
+	// lastIntrospection is when the front last answered an introspection: every Dispatch process
+	// remembers a broker's answer for ciphertoken.AffirmativeCacheTTL from its answer.
+	lastIntrospection time.Time
+}
+
+// awaitIntrospectionCacheExpiry waits until each answer the front gave has left every Dispatch
+// process's cache of broker answers, which keeps one for ciphertoken.AffirmativeCacheTTL from the
+// answer (internal/ciphertoken/brokertoken.go), so the next request on a broker token is
+// introspected on whichever stack serves it.
+func (bf *identifierBrokerFront) awaitIntrospectionCacheExpiry() {
+	bf.mu.Lock()
+	last := bf.lastIntrospection
+	bf.mu.Unlock()
+	// The cache counts from Dispatch's own clock reading once the answer arrives, a moment after
+	// the front wrote it.
+	if wait := time.Until(last.Add(ciphertoken.AffirmativeCacheTTL + 250*time.Millisecond)); wait > 0 {
+		time.Sleep(wait)
+	}
 }
 
 func startIdentifierBrokerFront(t *testing.T, stub *ciphertokentest.StubBroker) *identifierBrokerFront {
@@ -827,6 +845,7 @@ func startIdentifierBrokerFront(t *testing.T, stub *ciphertokentest.StubBroker) 
 			rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 			rp.ServeHTTP(rec, r)
 			bf.mu.Lock()
+			bf.lastIntrospection = time.Now()
 			bf.introspectionCalls = append(bf.introspectionCalls, brokerRelayCall{
 				Method: r.Method, Path: r.URL.Path, BodySHA256: request.BodySHA256, Status: rec.status, Request: identifierInventoryRequest(request),
 			})
@@ -1084,19 +1103,6 @@ func captureEffectSnapshotResult(ctx context.Context, pool *pgxpool.Pool, probes
 		snap.Calls = captureIdentifierProbeCalls(probes)
 	}
 	return snap, nil
-}
-
-func isSafeSQLIdent(name string) bool {
-	if name == "" {
-		return false
-	}
-	for i := range len(name) {
-		c := name[i]
-		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
-			return false
-		}
-	}
-	return true
 }
 
 func assertEffectSnapshotEqual(t *testing.T, label string, before, after identifierEffectSnapshot) {
@@ -2447,8 +2453,8 @@ func (h *identifierRefusalsHarness) recordRefusalBuildWToB(t *testing.T, id, for
 	h.warningMu.Unlock()
 	wPool, wErr := h.readPool(t, wStack)
 	stored := func(side, source string, value any) bool {
-		table, column, ok := strings.Cut(source, ".")
-		if !ok || !isSafeSQLIdent(table) || !isSafeSQLIdent(column) {
+		table, expr, ok := identifierWToBSourceQuery(source)
+		if !ok {
 			return false
 		}
 		pool := base.Pool
@@ -2461,16 +2467,59 @@ func (h *identifierRefusalsHarness) recordRefusalBuildWToB(t *testing.T, id, for
 		if pool == nil {
 			return false
 		}
-		query, arg := fmt.Sprintf(`SELECT EXISTS (SELECT 1 FROM %s WHERE %s::text = $1)`, table, column), any(fmt.Sprint(value))
+		query, arg := fmt.Sprintf(`SELECT EXISTS (SELECT 1 FROM %s WHERE (%s)::text = $1)`, table, expr), any(fmt.Sprint(value))
 		if tv, isTime := value.(time.Time); isTime {
-			query, arg = fmt.Sprintf(`SELECT EXISTS (SELECT 1 FROM %s WHERE %s = $1)`, table, column), tv
+			query, arg = fmt.Sprintf(`SELECT EXISTS (SELECT 1 FROM %s WHERE (%s)::timestamptz = $1)`, table, expr), tv
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		var found bool
 		return pool.QueryRow(ctx, query, arg).Scan(&found) == nil && found
 	}
-	_ = compareIdentifierAnswers(wObs, bObs, identifierRefusalBuildWToBConfig(wObs, bObs, req.IDPaths, req.TimestampPaths, req.WToHCompatRules, req.DeriveETag, stored))
+	// req's declarations are its B-to-H comparison's, B on the left: B's expected source values
+	// move to the right, and W's come from the source check.
+	timestamps := make(map[string]identifierTimestampBinding, len(req.TimestampPaths))
+	for path, b := range req.TimestampPaths {
+		timestamps[path] = identifierTimestampBinding{SourceColumn: b.SourceColumn, RightExpected: b.LeftExpected, ImmutableReplay: b.ImmutableReplay, Preexisting: b.Preexisting}
+	}
+	rules := identifierRefusalBuildWToBRules(identifierWToBCase{
+		Method: req.Method, Path: req.Path, Keyed: req.IdempotencyKey != "", Prefer: req.Headers.Get("Prefer") == wbRecipientPreference,
+		W: wObs, B: bObs, BEffects: effects,
+	})
+	_ = compareIdentifierAnswers(wObs, bObs, identifierRefusalBuildWToBConfig(wObs, bObs, identifierRefusalBuildWToB{
+		IDPaths: req.IDPaths, TimestampPaths: timestamps, Rules: rules, DeriveETag: req.DeriveETag, Stored: stored,
+	}))
+}
+
+// bindWriteRecipientRows binds the generated values of each side's write_recipients to the rows its
+// own request wrote on its own database (identifierBindWriteRecipients).
+func bindWriteRecipientRows(req *identifierBuiltRequest, left, right *identifierRoleStack, leftAns, rightAns httpAnswer, leftWin, rightWin identifierTimeWindow, binder *identifierIDBinder) {
+	rows := func(pool *pgxpool.Pool) identifierWriteRecipientRows {
+		ctx := context.Background()
+		return identifierWriteRecipientRows{
+			Event: func(id int64) (string, time.Time, bool) {
+				var kind string
+				var at time.Time
+				err := pool.QueryRow(ctx, `SELECT type, created_at FROM events WHERE id = $1`, id).Scan(&kind, &at)
+				return kind, at, err == nil
+			},
+			Attempt: func(itemID string, attempt int64) (time.Time, bool) {
+				var at time.Time
+				if pool.QueryRow(ctx, `SELECT created_at FROM message_deliveries WHERE message_id::text = $1 AND attempt = $2`, itemID, attempt).Scan(&at) == nil {
+					return at, true
+				}
+				err := pool.QueryRow(ctx, `SELECT created_at FROM comment_deliveries WHERE comment_id::text = $1 AND attempt = $2`, itemID, attempt).Scan(&at)
+				return at, err == nil
+			},
+		}
+	}
+	if left == nil || right == nil || left.Pool == nil || right.Pool == nil {
+		return
+	}
+	if req.IDPaths == nil {
+		req.IDPaths = map[string]string{}
+	}
+	identifierBindWriteRecipients(leftAns.body, rightAns.body, leftWin, rightWin, rows(left.Pool), rows(right.Pool), binder, req.IDPaths)
 }
 
 func (h *identifierRefusalsHarness) seedWarningOnce(t *testing.T, w *identifierRoleStack) {
@@ -3118,6 +3167,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 										}
 										req.AfterComparison(t, &req, targetBase, targetHead, cbLeft, cbRight, binder)
 									}
+									bindWriteRecipientRows(&req, targetBase, targetHead, ansBase, ansHead, winBase, winHead, binder)
 									baseObs := identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps, Clocks: baseClocks}
 									cmpRes := compareIdentifierAnswers(
 										baseObs,
@@ -3175,6 +3225,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 										}
 										req.AfterComparison(t, &req, targetBase, targetHead, cbLeft, cbRight, binder)
 									}
+									bindWriteRecipientRows(&req, targetBase, targetHead, ansBase, ansHead, winBase, winHead, binder)
 									baseObs := identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps, Clocks: baseClocks}
 									cmpRes := compareIdentifierAnswers(
 										baseObs,

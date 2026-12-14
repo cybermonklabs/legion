@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -203,7 +202,29 @@ func actRowBindRouteComparison(entry identifierInventoryEntry, seq int64) func(
 			}
 		}
 		actRowBindExplicit(t, entry, lRec, rRec, leftStack.Pool, rightStack.Pool, leftAns.body, rightAns.body, built, binder)
+		actRowBindActTokenIDs(context.Background(), leftStack.Pool, rightStack.Pool, leftAns.body, rightAns.body, built, binder)
 	}
+}
+
+// actRowBindActTokenIDs binds each act.token_id of the two answers to the agent_tokens row that
+// minted it on its own side (identifierBindActTokenIDs).
+func actRowBindActTokenIDs(ctx context.Context, lPool, rPool *pgxpool.Pool, leftBody, rightBody []byte, built *identifierBuiltRequest, binder *identifierIDBinder) {
+	lRoot, lErr := decodeStrictJSON(leftBody)
+	rRoot, rErr := decodeStrictJSON(rightBody)
+	if lErr != nil || rErr != nil {
+		return
+	}
+	lookup := func(pool *pgxpool.Pool) func(id string) (identifierTokenRow, bool) {
+		return func(id string) (identifierTokenRow, bool) {
+			var row identifierTokenRow
+			err := pool.QueryRow(ctx, `SELECT owner, name FROM agent_tokens WHERE id::text = $1`, id).Scan(&row.Owner, &row.Name)
+			return row, err == nil
+		}
+	}
+	if built.IDPaths == nil {
+		built.IDPaths = map[string]string{}
+	}
+	identifierBindActTokenIDs(lRoot, rRoot, lookup(lPool), lookup(rPool), binder, built.IDPaths)
 }
 
 func actRowBindCasePathIDs(lRec, rRec actRowCaseRecord, binder *identifierIDBinder) {
@@ -923,11 +944,7 @@ func actRowBindMintedTokenRow(
 		}
 		tokVal, ok := actRowJSONPathValue(root, "$.token")
 		tokStr, ok2 := tokVal.(string)
-		if !ok || !ok2 || !strings.HasPrefix(tokStr, row.prefix) {
-			return row, "", false
-		}
-		sum := sha256.Sum256([]byte(tokStr))
-		if !bytes.Equal(sum[:], row.tokenHash) {
+		if !ok || !ok2 || !identifierMintedTokenMatches(tokStr, row.prefix, row.tokenHash) {
 			return row, "", false
 		}
 		return row, tokStr, true
@@ -1036,6 +1053,12 @@ func actRowBindMarkRow(
 		actRowBindAgentPinRow(ctx, lPool, rPool, idRefBrokerSession, lRoot, rRoot, built)
 	case "thread":
 		actRowBindExactID(built, binder, lRoot, rRoot, "$.id", "comments.id", lRec.MarkTargetID, rRec.MarkTargetID)
+		var lt, rt time.Time
+		lErr := lPool.QueryRow(ctx, `SELECT read_through FROM user_threads WHERE login = $1 AND thread_id::text = $2`, idRefPersonEmail, lRec.MarkTargetID).Scan(&lt)
+		rErr := rPool.QueryRow(ctx, `SELECT read_through FROM user_threads WHERE login = $1 AND thread_id::text = $2`, idRefPersonEmail, rRec.MarkTargetID).Scan(&rt)
+		if lErr == nil && rErr == nil {
+			actRowBindExactTS(built, lRoot, rRoot, "$.read_through", "user_threads.read_through", &lt, &rt, false)
+		}
 	case "message":
 		actRowBindExactID(built, binder, lRoot, rRoot, "$.id", "messages.id", lRec.MarkTargetID, rRec.MarkTargetID)
 	case "ask":

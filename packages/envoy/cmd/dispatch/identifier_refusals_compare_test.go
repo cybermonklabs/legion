@@ -2,8 +2,13 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
+	"crypto"
+	"crypto/hmac"
+	"crypto/rsa"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -163,6 +168,9 @@ type identifierEffectSnapshot struct {
 	GitHubCalls     []identifierSnapshotGitHubCall       `json:"-"`
 	Calls           map[string][]map[string]any          `json:"-"`
 	StreamMessageAt func(uint64) (map[string]any, error) `json:"-"`
+	// At is when the snapshot began to be read: a before snapshot's At precedes each write the
+	// request makes, and an after snapshot's follows each.
+	At time.Time `json:"-"`
 }
 
 type identifierSnapshotTable struct {
@@ -321,7 +329,6 @@ type identifierCompatibilityRule struct {
 	ID                     string
 	Version                string
 	ExpectWriteRecipients  *expectedWriteRecipients
-	AllowVaryPrefer        bool
 	AllowPreferenceApplied string
 	AllowCanonicalEnvelope bool
 	AllowProfileNull       bool
@@ -373,7 +380,36 @@ type identifierComparisonConfig struct {
 	R4Permissions     []identifierR4Permission
 	DeriveETag        func(left, right identifierObservedAnswer) (wantLeft, wantRight, source string)
 	IgnoreStorageKeys map[string]bool
+	Effects           identifierEffectConfig
 	scopedCompat      []scopedCompatRule
+	effect            *identifierEffectContext
+}
+
+// identifierEffectConfig is how a comparison binds the request effects its answers carry
+// (compareIdentifierRequestEffects): compatibility list v1's clauses for stored rows and listener
+// reads, the calls whose order the producer does not fix, and the keys each signed credential is
+// verified by.
+type identifierEffectConfig struct {
+	TableCompat []r4TableCompatibilityRule
+	// InterestReads names the list v1 entry whose write answer B builds by reading the listener's
+	// interests in each subject B stored the write's events on.
+	InterestReads   string
+	ConcurrentCalls []identifierConcurrentCalls
+	// TokenKeys verifies a JSON Web Token a call carries, by its issuer and key id
+	// (identifierTokenKeyName).
+	TokenKeys map[string]*rsa.PublicKey
+	// S3Secret is the secret access key each stack signs its blob calls with.
+	S3Secret string
+}
+
+// identifierConcurrentCalls names calls of one log that a producer makes at once, so their order
+// is not part of what it does: each side's run of them is compared as a set. Source cites the code
+// that makes them.
+type identifierConcurrentCalls struct {
+	Log        string
+	Method     string
+	PathPrefix string
+	Source     string
 }
 
 type identifierComparisonResult struct {
@@ -406,7 +442,7 @@ func compareIdentifierAnswersUnrecorded(left, right identifierObservedAnswer, cf
 	}
 
 	// B-to-H must never accept W-to-B compatibility-list exclusions.
-	if cfg.Mode == compareBToH && len(cfg.CompatRules) > 0 {
+	if cfg.Mode == compareBToH && (len(cfg.CompatRules) > 0 || len(cfg.Effects.TableCompat) > 0 || cfg.Effects.InterestReads != "") {
 		res.Differences = append(res.Differences, "b-to-h comparison forbids w-to-b compatibility rules")
 		return res
 	}
@@ -540,13 +576,9 @@ func compareHeaders(left, right identifierObservedAnswer, cfg identifierComparis
 		id string
 		fn identifierCompatHeaderCheck
 	}{}
-	allowVaryPrefer := false
 	allowPrefApplied := ""
 	allowEnvelope := false
 	for _, rule := range cfg.CompatRules {
-		if rule.AllowVaryPrefer {
-			allowVaryPrefer = true
-		}
 		if rule.AllowPreferenceApplied != "" {
 			allowPrefApplied = rule.AllowPreferenceApplied
 		}
@@ -695,12 +727,6 @@ func compareHeaders(left, right identifierObservedAnswer, cfg identifierComparis
 			continue
 		case "Vary":
 			if slices.Equal(lVals, rVals) && lPresent == rPresent {
-				continue
-			}
-			if allowVaryPrefer && varyDiffersOnlyByPrefer(lVals, rVals) {
-				res.Bindings = append(res.Bindings, identifierBindingRecord{
-					Path: path, Kind: "compat", Source: "WB-2/WB-3/WB-4:Vary-Prefer",
-				})
 				continue
 			}
 			res.differ(fmt.Sprintf("%s mismatch: left=%v right=%v", path, lVals, rVals), identifierHeaderFact(path, "Vary mismatch", lVals, lPresent, rVals, rPresent))
@@ -1469,30 +1495,6 @@ func verifyHTTPDate(side string, obs identifierObservedAnswer, res *identifierCo
 	}
 }
 
-// varyDiffersOnlyByPrefer accepts B Vary tokens that add Prefer to W's, tolerating the
-// Accept-Encoding/Dispatch-Trees drop WB-4's keyed delivery makes; WB-2/WB-3 constructors
-// require the stricter wbVaryExactlyAddsOnePrefer.
-func varyDiffersOnlyByPrefer(left, right []string) bool {
-	lTokens := splitHeaderTokens(left)
-	rTokens := splitHeaderTokens(right)
-	for _, tok := range lTokens {
-		if !slices.Contains(rTokens, tok) && !strings.EqualFold(tok, "Accept-Encoding") && !strings.EqualFold(tok, "Dispatch-Trees") {
-			return false
-		}
-	}
-	sawPrefer := false
-	for _, tok := range rTokens {
-		if strings.EqualFold(tok, "Prefer") {
-			sawPrefer = true
-			continue
-		}
-		if !slices.Contains(lTokens, tok) {
-			return false
-		}
-	}
-	return sawPrefer
-}
-
 func splitHeaderTokens(vals []string) []string {
 	var out []string
 	for _, v := range vals {
@@ -2009,7 +2011,66 @@ func compareBoundIDValue(path string, left, right any, declaredSource string, bi
 		})
 		return
 	}
+	if sources, ok := identifierEmbeddedBoundIDs(ls, rs, binder); ok {
+		res.Bindings = append(res.Bindings, identifierBindingRecord{
+			Path: path, Kind: "embedded-id-bijection", Source: "carries " + strings.Join(sources, "+"),
+		})
+		return
+	}
 	res.differ(fmt.Sprintf("%s unbound or non-bijective generated id (%s): left=%q right=%q", path, declaredSource, ls, rs), identifierGeneratedFact("generated-id", path, "unbound or non-bijective generated id", left, right))
+}
+
+var identifierUUIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
+
+// identifierEmbeddedBoundIDs reports whether right is left with each generated id or key it
+// embeds put for its counterpart, as a ref (dispatch://KEY/ask/<id>), an href or a stream message
+// id (dispatch-<event id>) carries them: every token that differs is a pair the binder holds from
+// a source, and at least one does. It answers the sources of the pairs it used.
+func identifierEmbeddedBoundIDs(left, right string, binder *identifierIDBinder) ([]string, bool) {
+	if binder == nil || left == right {
+		return nil, false
+	}
+	var rebuilt strings.Builder
+	var sources []string
+	for _, token := range identifierEmbeddedTokens(left) {
+		mapped, bound := binder.leftToRight[token]
+		if bound && binder.leftSource[token] != "" && mapped != token {
+			rebuilt.WriteString(mapped)
+			sources = append(sources, binder.leftSource[token])
+			continue
+		}
+		rebuilt.WriteString(token)
+	}
+	if len(sources) == 0 || rebuilt.String() != right {
+		return nil, false
+	}
+	slices.Sort(sources)
+	return slices.Compact(sources), true
+}
+
+// identifierEmbeddedTokens splits s into whole UUIDs, runs of letters, digits and underscores, and
+// single other bytes, so an id is found whole inside a key such as dispatch-657 or A12-1.
+func identifierEmbeddedTokens(s string) []string {
+	var tokens []string
+	isWord := func(c byte) bool {
+		return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_'
+	}
+	for i := 0; i < len(s); {
+		if m := identifierUUIDPattern.FindString(s[i:]); m != "" && (i == 0 || !isWord(s[i-1])) && (i+len(m) == len(s) || !isWord(s[i+len(m)])) {
+			tokens = append(tokens, m)
+			i += len(m)
+			continue
+		}
+		end := i + 1
+		if isWord(s[i]) {
+			for end < len(s) && isWord(s[end]) {
+				end++
+			}
+		}
+		tokens = append(tokens, s[i:end])
+		i = end
+	}
+	return tokens
 }
 
 func identifierGeneratedFact(kind, path, detail string, left, right any) identifierDifferenceFact {
@@ -5693,8 +5754,9 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 			wObs := answer(leftTime, mustBody(map[string]any{"id": wID, "created_at": wCreated, "state": "open"}), nil)
 			bObs := answer(rightTime, mustBody(map[string]any{"id": bID, "created_at": bCreated, "state": "open", "needs": []any{}}), nil)
 			idPaths := map[string]string{"$.id": "issues.id"}
-			// The case's B-to-H binding holds B's source value on the left.
-			tsPaths := map[string]identifierTimestampBinding{"$.created_at": {SourceColumn: "issues.created_at", LeftExpected: rightTime, RightExpected: rightTime.Add(time.Millisecond)}}
+			// The case's binder, run on W and B, holds B's source value on the right; W's comes from
+			// the source check.
+			tsPaths := map[string]identifierTimestampBinding{"$.created_at": {SourceColumn: "issues.created_at", RightExpected: rightTime, Preexisting: true}}
 			record := func(t *testing.T, rows map[string]bool) []map[string]any {
 				t.Helper()
 				dir := t.TempDir()
@@ -5710,7 +5772,7 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 				}
 				fake := &fakeInventoryT{name: caseName}
 				inv.bind(fake, "request")
-				if res := compareIdentifierAnswers(wObs, bObs, identifierRefusalBuildWToBConfig(wObs, bObs, idPaths, tsPaths, nil, nil, stored)); res.Equal {
+				if res := compareIdentifierAnswers(wObs, bObs, identifierRefusalBuildWToBConfig(wObs, bObs, identifierRefusalBuildWToB{IDPaths: idPaths, TimestampPaths: tsPaths, Stored: stored})); res.Equal {
 					t.Fatal("the added member must leave W and B unequal")
 				}
 				fake.end()
@@ -5736,6 +5798,16 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 			unbound := recordAt(t, record(t, stored), "$.id")
 			if unbound["kind"] != "generated-id" || side(unbound, "left")["class"] != idRefInventoryClassGenerated || side(unbound, "right")["class"] != idRefInventoryClassGenerated {
 				t.Fatalf("an ID W does not store must stay unbound and be recorded as a generated ID: %v", unbound)
+			}
+			stored["B issues.id "+wID] = true
+			if !hasLocation(record(t, stored), "$.id") {
+				t.Fatal("W's ID held in B's database, not W's, must stay unbound")
+			}
+			stored["W issues.id "+wID] = true
+			delete(stored, "W issues.created_at "+wCreated)
+			stored["B issues.created_at "+wCreated] = true
+			if !hasLocation(record(t, stored), "$.created_at") {
+				t.Fatal("W's timestamp held in B's database, not W's, must stay unbound")
 			}
 		})
 
@@ -5766,7 +5838,7 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 			refusalCase := &fakeInventoryT{name: "TestIdentifierRefusalsLive/refusal-build/issue-labels-create-v1/ordinary"}
 			inv.bind(refusalCase, "request")
 			for range 2 {
-				if res := compareIdentifierAnswers(obs, obs, identifierRefusalBuildWToBConfig(obs, obs, nil, nil, nil, nil, nil)); !res.Equal {
+				if res := compareIdentifierAnswers(obs, obs, identifierRefusalBuildWToBConfig(obs, obs, identifierRefusalBuildWToB{})); !res.Equal {
 					t.Fatalf("area metadata must not change the answer verdict: %v", res.Differences)
 				}
 			}
@@ -5986,14 +6058,15 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 			}
 			wObs.RequestEffects, bObs.RequestEffects = delta(wID, wCreated), delta(bID, bCreated)
 			config := func(verified bool) identifierComparisonConfig {
-				return identifierRefusalBuildWToBConfig(wObs, bObs,
-					map[string]string{"$.id": "issues.id"},
-					map[string]identifierTimestampBinding{"$.created_at": {SourceColumn: "issues.created_at", LeftExpected: rightTime}},
-					nil, nil, func(side, source string, value any) bool {
+				return identifierRefusalBuildWToBConfig(wObs, bObs, identifierRefusalBuildWToB{
+					IDPaths:        map[string]string{"$.id": "issues.id"},
+					TimestampPaths: map[string]identifierTimestampBinding{"$.created_at": {SourceColumn: "issues.created_at", RightExpected: rightTime}},
+					Stored: func(side, source string, value any) bool {
 						return verified && ((side == "W" && source == "issues.id" && value == wID) ||
 							(side == "B" && source == "issues.id" && value == bID) ||
 							(side == "W" && source == "issues.created_at" && value == leftTime))
-					})
+					},
+				})
 			}
 			if res := compareIdentifierAnswersUnrecorded(wObs, bObs, config(true)); !res.Equal {
 				t.Fatal("verified resource/event-source bindings and request windows must also bind effect values")
@@ -6328,6 +6401,7 @@ type r4ComparisonConfig struct {
 	// LogLeftLineFeeds names log attributes by path (log:<stream>[<index>].<attr>) whose left value
 	// every later check of the attribute reads with each lone CR written as LF.
 	LogLeftLineFeeds map[string]bool
+	effect           *identifierEffectContext
 }
 
 type r4TripleComparisonResult struct {
@@ -6670,6 +6744,7 @@ func compareR4Tables(left, right r4Observation, cfg r4ComparisonConfig, tablePer
 				IDPaths:        expandR4TablePaths(table, rowRoot, cfg.TableIDPaths),
 				TimestampPaths: expandR4TablePaths(table, rowRoot, cfg.TableTimestamps),
 				scopedCompat:   tableCompat[table],
+				effect:         cfg.effect,
 			}
 			lObs := identifierObservedAnswer{Window: left.Window}
 			rObs := identifierObservedAnswer{Window: right.Window}
@@ -7149,42 +7224,13 @@ func wbRequireHeaderAdded(ruleID, header string, want []string) identifierCompat
 	}
 }
 
-func wbVaryExactlyAddsOnePrefer(lToks, rToks []string) bool {
-	if len(rToks) != len(lToks)+1 {
-		return false
-	}
-	counts := make(map[string]int, len(lToks))
-	for _, tok := range lToks {
-		lower := strings.ToLower(tok)
-		if lower == "prefer" {
-			return false
-		}
-		counts[lower]++
-	}
-	sawPrefer := false
-	for _, tok := range rToks {
-		lower := strings.ToLower(tok)
-		if lower == "prefer" {
-			if sawPrefer {
-				return false
-			}
-			sawPrefer = true
-			continue
-		}
-		if counts[lower] == 0 {
-			return false
-		}
-		counts[lower]--
-	}
-	return sawPrefer
-}
-
+// wbRequireVaryAddsPrefer is WB-2's and WB-3's Vary clause as list v1 states it: B sends W's Vary
+// field lines and one more, Prefer. A B that joins the lines into one field line takes no entry.
 func wbRequireVaryAddsPrefer(ruleID string) identifierCompatHeaderCheck {
 	return func(lVals []string, lPresent bool, rVals []string, rPresent bool, res *identifierComparisonResult) bool {
-		lToks := splitHeaderTokens(lVals)
-		rToks := splitHeaderTokens(rVals)
-		if !rPresent || !wbVaryExactlyAddsOnePrefer(lToks, rToks) {
-			res.Differences = append(res.Differences, fmt.Sprintf("header:Vary (%s) must preserve W's Vary tokens and add one Prefer: left=%v right=%v", ruleID, lVals, rVals))
+		if !rPresent || slices.ContainsFunc(splitHeaderTokens(lVals), func(tok string) bool { return strings.EqualFold(tok, "Prefer") }) ||
+			!slices.Equal(rVals, append(slices.Clone(lVals), "Prefer")) {
+			res.Differences = append(res.Differences, fmt.Sprintf("header:Vary (%s) must be W's Vary field lines and one more, Prefer: left=%v right=%v", ruleID, lVals, rVals))
 			return true
 		}
 		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: "header:Vary", Kind: "compat", Source: ruleID})
@@ -7192,13 +7238,13 @@ func wbRequireVaryAddsPrefer(ruleID string) identifierCompatHeaderCheck {
 	}
 }
 
+// wbRequireVaryDoublePrefer is WB-4's wire Vary clause as list v1 states it: B sends the two field
+// lines Prefer and Prefer in place of W's.
 func wbRequireVaryDoublePrefer(ruleID string) identifierCompatHeaderCheck {
 	return func(lVals []string, lPresent bool, rVals []string, rPresent bool, res *identifierComparisonResult) bool {
-		lToks := splitHeaderTokens(lVals)
-		rToks := splitHeaderTokens(rVals)
-		wantB := []string{"Prefer", "Prefer"}
-		if !lPresent || slices.Contains(lToks, "Prefer") || !rPresent || !slices.Equal(rToks, wantB) {
-			res.Differences = append(res.Differences, fmt.Sprintf("header:Vary (%s) must change W's Vary to Prefer, Prefer on B: left=%v right=%v", ruleID, lVals, rVals))
+		if !lPresent || slices.ContainsFunc(splitHeaderTokens(lVals), func(tok string) bool { return strings.EqualFold(tok, "Prefer") }) ||
+			!rPresent || !slices.Equal(rVals, []string{"Prefer", "Prefer"}) {
+			res.Differences = append(res.Differences, fmt.Sprintf("header:Vary (%s) must change W's Vary to the field lines Prefer, Prefer on B: left=%v right=%v", ruleID, lVals, rVals))
 			return true
 		}
 		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: "header:Vary", Kind: "compat", Source: ruleID})
@@ -8992,60 +9038,146 @@ func (inv *identifierDifferenceInventory) sideLocked(role string, s identifierFa
 	return out
 }
 
-// identifierWToBSourceCheck reports whether value (a generated ID string, or a time.Time) is
-// stored in source ("table.column") on side "W" or "B".
+// identifierWToBSourceCheck reports whether value (a generated ID string, or a time.Time) is held
+// by source on side "W" or "B", in the form the declaration names source
+// (identifierWToBSourceQuery), each side read from its own database.
 type identifierWToBSourceCheck func(side, source string, value any) bool
 
+// identifierRefusalBuildWToB is what the W-to-B comparison of a refusal-build case binds by: the
+// case's own binder run on W's and B's stacks, W on the left (Binder, IDPaths, TimestampPaths),
+// compatibility list v1's rules for the case (identifierRefusalBuildWToBRules), and the source
+// check, which binds a declared value the binder left unbound only where each side holds its own
+// value in the declared source.
+type identifierRefusalBuildWToB struct {
+	Binder         *identifierIDBinder
+	IDPaths        map[string]string
+	TimestampPaths map[string]identifierTimestampBinding
+	Rules          identifierWToBRules
+	DeriveETag     func(left, right identifierObservedAnswer) (string, string, string)
+	Stored         identifierWToBSourceCheck
+	Effects        identifierEffectConfig
+}
+
 // identifierRefusalBuildWToBConfig is the W-to-B comparison of a refusal-build case, recorded by
-// the difference inventory and never asserted. It reuses the case's declarations as its B-to-H
-// comparison left them (B on the left): a declared ID path binds W's value to B's only where each
-// side stores its value in the path's source column, and a declared timestamp keeps B's source
-// value and takes W's value as expected only where W stores it, so an unverified value stays a
+// the difference inventory and never asserted. An ID path declared without a binding binds W's
+// value to B's only where each side holds its value in the path's source, and a declared timestamp
+// takes a side's value as expected only where that side holds it, so an unverified value stays a
 // recorded difference.
-func identifierRefusalBuildWToBConfig(wObs, bObs identifierObservedAnswer, idPaths map[string]string, tsPaths map[string]identifierTimestampBinding,
-	compat []identifierCompatibilityRule, deriveETag func(left, right identifierObservedAnswer) (string, string, string), stored identifierWToBSourceCheck) identifierComparisonConfig {
+func identifierRefusalBuildWToBConfig(wObs, bObs identifierObservedAnswer, in identifierRefusalBuildWToB) identifierComparisonConfig {
+	binder := in.Binder
+	if binder == nil {
+		binder = newIdentifierIDBinder()
+	}
+	effects := in.Effects
+	effects.TableCompat = append(slices.Clone(effects.TableCompat), in.Rules.TableCompat...)
+	if in.Rules.InterestReads != "" {
+		effects.InterestReads = in.Rules.InterestReads
+	}
 	cfg := identifierComparisonConfig{
 		Mode:           compareWToB,
-		IDBinder:       newIdentifierIDBinder(),
-		IDPaths:        maps.Clone(idPaths),
-		TimestampPaths: make(map[string]identifierTimestampBinding, len(tsPaths)),
-		CompatRules:    compat,
-		DeriveETag:     deriveETag,
+		IDBinder:       binder,
+		IDPaths:        maps.Clone(in.IDPaths),
+		TimestampPaths: make(map[string]identifierTimestampBinding, len(in.TimestampPaths)),
+		CompatRules:    in.Rules.Answer,
+		DeriveETag:     in.DeriveETag,
+		Effects:        effects,
+	}
+	if cfg.IDPaths == nil {
+		cfg.IDPaths = map[string]string{}
+	}
+	stored := in.Stored
+	if stored == nil {
+		stored = func(string, string, any) bool { return false }
 	}
 	pairs := [][2]any{{identifierDecodedBody(wObs), identifierDecodedBody(bObs)}}
 	if wObs.PairedGET != nil && bObs.PairedGET != nil {
 		pairs = append(pairs, [2]any{identifierDecodedBody(*wObs.PairedGET), identifierDecodedBody(*bObs.PairedGET)})
 	}
-	for _, path := range slices.Sorted(maps.Keys(idPaths)) {
-		source := idPaths[path]
+	for _, path := range slices.Sorted(maps.Keys(in.IDPaths)) {
+		source := in.IDPaths[path]
 		for _, p := range pairs {
 			wv, wok := identifierJSONAt(p[0], path)
 			bv, bok := identifierJSONAt(p[1], path)
 			ws, wsOK := jsonScalarString(wv)
 			bs, bsOK := jsonScalarString(bv)
-			if !wok || !bok || !wsOK || !bsOK || !stored("W", source, ws) || !stored("B", source, bs) {
+			if !wok || !bok || !wsOK || !bsOK {
+				continue
+			}
+			if _, bound := binder.match(ws, bs); bound || !stored("W", source, ws) || !stored("B", source, bs) {
 				continue
 			}
 			// A pair the binder refuses as non-bijective stays unbound, so it is recorded.
-			_ = cfg.IDBinder.BindPair(ws, bs, "w-to-b "+source)
+			_ = binder.BindPair(ws, bs, "w-to-b "+source)
 		}
 	}
-	for path, b := range tsPaths {
-		bound := identifierTimestampBinding{SourceColumn: b.SourceColumn, RightExpected: b.LeftExpected, ImmutableReplay: b.ImmutableReplay, Preexisting: b.Preexisting}
+	for path, b := range in.TimestampPaths {
 		for _, p := range pairs {
-			wv, ok := identifierJSONAt(p[0], path)
-			ws, isString := wv.(string)
-			if !ok || !isString {
-				continue
-			}
-			if wt, err := time.Parse(time.RFC3339Nano, ws); err == nil && stored("W", b.SourceColumn, wt) {
-				bound.LeftExpected = wt
+			if b.SourceColumn == "" {
 				break
 			}
+			for _, side := range []struct {
+				name     string
+				root     any
+				expected *time.Time
+			}{{"W", p[0], &b.LeftExpected}, {"B", p[1], &b.RightExpected}} {
+				if !side.expected.IsZero() {
+					continue
+				}
+				v, ok := identifierJSONAt(side.root, path)
+				text, isString := v.(string)
+				if !ok || !isString {
+					continue
+				}
+				if at, err := time.Parse(time.RFC3339Nano, text); err == nil && stored(side.name, b.SourceColumn, at) {
+					*side.expected = at
+				}
+			}
 		}
-		cfg.TimestampPaths[path] = bound
+		cfg.TimestampPaths[path] = b
 	}
 	return cfg
+}
+
+// identifierWToBSourceQuery is the expression that reads value from source, a declaration's
+// source in each form the case binders write, and the table it reads: table.column, a member of a
+// JSON column as table.column.member, and the reference or link an ask or a comment is read by as
+// asks.id:ref, asks.id:href and comments.id:href. It answers false for a source no expression
+// reads, such as a "carries" label, whose ids bind one by one (identifierEmbeddedBoundIDs).
+func identifierWToBSourceQuery(source string) (table, expr string, ok bool) {
+	switch source {
+	case "asks.id:ref":
+		return "asks", `'dispatch://' || issue_key || '/ask/' || id::text`, true
+	case "asks.id:href":
+		return "asks", `'/issues/' || issue_key || '/asks/' || id::text`, true
+	case "comments.id:href":
+		return "comments", `'/issues/' || issue_key || '/comments/' || id::text`, true
+	}
+	parts := strings.Split(source, ".")
+	for _, part := range parts {
+		if !isSafeSQLIdent(part) {
+			return "", "", false
+		}
+	}
+	switch len(parts) {
+	case 2:
+		return parts[0], parts[1], true
+	case 3:
+		return parts[0], parts[1] + "->>'" + parts[2] + "'", true
+	}
+	return "", "", false
+}
+
+func isSafeSQLIdent(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i := range len(name) {
+		c := name[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+			return false
+		}
+	}
+	return true
 }
 
 func identifierDecodedBody(obs identifierObservedAnswer) any {
@@ -9054,6 +9186,403 @@ func identifierDecodedBody(obs identifierObservedAnswer) any {
 		return nil
 	}
 	return v
+}
+
+// identifierWToBRules is compatibility list v1 as it applies to one case: the rules of its answer,
+// those of the request_keys row it stored, and the entry whose recipients explain the listener
+// interests reads B makes for the write.
+type identifierWToBRules struct {
+	Answer        []identifierCompatibilityRule
+	TableCompat   []r4TableCompatibilityRule
+	InterestReads string
+}
+
+// identifierWToBCase is what list v1's entries are chosen by for one refusal-build case: the
+// request, each side's answer, and the rows B stored for it, which give WB-1's recipients.
+type identifierWToBCase struct {
+	Method   string
+	Path     string
+	Keyed    bool
+	Prefer   bool
+	W, B     identifierObservedAnswer
+	BEffects *identifierRequestEffectDelta
+}
+
+var (
+	identifierWB7WriteRoute = regexp.MustCompile(`^/api/v[12]/issues/[^/]+/steps/[^/]+(/(commit-set|rating|experiment))?$`)
+	identifierWB7ReadRoute  = regexp.MustCompile(`^/api/v[12]/issues/[^/]+/steps$|^/api/v2/issues/[^/]+/step-tasks$`)
+	identifierWB8ReadRoute  = regexp.MustCompile(`^/api/v[12]/messages/[^/]+$`)
+)
+
+// identifierRefusalBuildWToBRules applies each list v1 entry within its own text: an entry's rule
+// is chosen only for the route, caller state and answer shape the entry names, and checks every
+// clause of it, so a difference the entry does not name stays recorded.
+func identifierRefusalBuildWToBRules(c identifierWToBCase) identifierWToBRules {
+	var out identifierWToBRules
+	route, rawQuery, _ := strings.Cut(c.Path, "?")
+	query, _ := url.ParseQuery(rawQuery)
+	if c.Method == http.MethodGet || c.Method == http.MethodHead {
+		w, b := c.W, c.B
+		if c.Method == http.MethodHead && c.W.PairedGET != nil && c.B.PairedGET != nil {
+			w, b = *c.W.PairedGET, *c.B.PairedGET
+		}
+		if identifierWB7ReadRoute.MatchString(route) {
+			if paths := identifierWB7ProfilePaths(identifierDecodedBody(w), identifierDecodedBody(b)); len(paths) > 0 {
+				out.Answer = append(out.Answer, wb7StepProfileOmitted(paths...))
+			}
+		}
+		if identifierWB8ReadRoute.MatchString(route) && query.Get("session") != "" && w.Status == http.StatusForbidden && b.Status == http.StatusForbidden {
+			out.Answer = append(out.Answer, wb8DirectMessageNoReplacement(query.Get("session")))
+		}
+		return out
+	}
+	wVal, bVal := identifierDecodedBody(c.W), identifierDecodedBody(c.B)
+	wObj, wIsObj := wVal.(map[string]any)
+	bObj, bIsObj := bVal.(map[string]any)
+	_, wHasRecipients := wObj["write_recipients"]
+	_, bHasRecipients := bObj["write_recipients"]
+	_, wIsArray := wVal.([]any)
+	isNoContent := c.W.Status == http.StatusNoContent && len(c.W.Body) == 0
+	succeeded := c.W.Status >= 200 && c.W.Status < 300
+	switch {
+	case succeeded && c.W.Status == c.B.Status && wIsObj && bIsObj && !wHasRecipients && bHasRecipients:
+		if want, pattern, ok := identifierWB1Want(c.BEffects); ok {
+			out.Answer = append(out.Answer, identifierWB1WithPattern(want, pattern))
+			out.InterestReads = "WB-1"
+			if key, found := identifierStoredRequestKey(c.BEffects); found && c.Keyed {
+				out.TableCompat = append(out.TableCompat, identifierWB1StoredResponseRule(key, want))
+			}
+		}
+		if c.Method == http.MethodPut && identifierWB7WriteRoute.MatchString(route) {
+			if paths := identifierWB7ProfilePaths(wObj, wbCloneMapWithout(bObj, "write_recipients")); slices.Equal(paths, []string{"$"}) {
+				out.Answer = append(out.Answer, wb7StepProfileOmitted("$"))
+			}
+		}
+	case !succeeded || !(isNoContent || wIsArray):
+	case !c.Keyed && !c.Prefer:
+		out.Answer = append(out.Answer, wb2UnkeyedNoPreferVary())
+	case !c.Keyed && c.Prefer:
+		if want, _, ok := identifierWB1Want(c.BEffects); ok {
+			out.Answer = append(out.Answer, wb3UnkeyedPreferEnvelope(want))
+			out.InterestReads = "WB-3"
+		}
+	default:
+		if c.Prefer {
+			want, _, ok := identifierWB1Want(c.BEffects)
+			if !ok {
+				return out
+			}
+			out.Answer = append(out.Answer, wb4KeyedWirePreferEnvelope(isNoContent, want))
+		} else {
+			out.Answer = append(out.Answer, wb4KeyedWireNoPrefer(isNoContent))
+		}
+		out.InterestReads = "WB-4"
+		if key, found := identifierStoredRequestKey(c.BEffects); found {
+			out.TableCompat = append(out.TableCompat,
+				wb4StoredStatusTableRule(r4TableLocation("request_keys", key, "after.status")),
+				wb4StoredHeadersTableRule(r4TableLocation("request_keys", key, "after.headers"), isNoContent, c.Prefer))
+		}
+	}
+	return out
+}
+
+// identifierWB7ProfilePaths is each step record in b that carries "profile": null where the record
+// at the same path in w carries no profile: a record is an object holding answers and generation.
+func identifierWB7ProfilePaths(w, b any) []string {
+	var paths []string
+	var walk func(path string, w, b any)
+	walk = func(path string, w, b any) {
+		switch bv := b.(type) {
+		case map[string]any:
+			wv, ok := w.(map[string]any)
+			if !ok {
+				return
+			}
+			profile, hasProfile := bv["profile"]
+			_, hasAnswers := bv["answers"]
+			_, hasGeneration := bv["generation"]
+			if _, wHasProfile := wv["profile"]; hasProfile && profile == nil && hasAnswers && hasGeneration && !wHasProfile {
+				paths = append(paths, path)
+			}
+			for _, k := range slices.Sorted(maps.Keys(bv)) {
+				walk(path+"."+k, wv[k], bv[k])
+			}
+		case []any:
+			wv, ok := w.([]any)
+			if !ok || len(wv) != len(bv) {
+				return
+			}
+			for i := range bv {
+				walk(fmt.Sprintf("%s[%d]", path, i), wv[i], bv[i])
+			}
+		}
+	}
+	walk("$", w, b)
+	return paths
+}
+
+// identifierStoredRequestKey is the row key of the one request_keys row a request stored.
+func identifierStoredRequestKey(d *identifierRequestEffectDelta) (string, bool) {
+	if d == nil {
+		return "", false
+	}
+	var keys []string
+	for _, row := range d.Tables["request_keys"] {
+		if row.Columns["operation"] == "added" {
+			keys = append(keys, row.Key)
+		}
+	}
+	if len(keys) != 1 {
+		return "", false
+	}
+	return keys[0], true
+}
+
+// identifierWB1Want is the write_recipients value WB-1 holds B's fresh write answer to, read from
+// the rows B stored for the write rather than from B's answer: event_ids are the events it
+// appended, in id order, and an item is one an appended message or comment delivery event names,
+// with each attempt read from its delivery row, as api/write_recipients.go addRecordedWriteRecipients
+// reads them. A recipient no stored row of the write names (a listener subscriber, a person whose
+// inbox lists an ask) has no source here, so a B answer naming one fails WB-1 and is recorded.
+// The value is false where an appended delivery event names a delivery no stored row holds.
+func identifierWB1Want(d *identifierRequestEffectDelta) (expectedWriteRecipients, string, bool) {
+	want := expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: []int64{}}
+	if !identifierRequestEffectsObserved(d) {
+		return want, "", false
+	}
+	type event struct {
+		id      int64
+		kind    string
+		payload map[string]any
+	}
+	var events []event
+	for _, row := range d.Tables["events"] {
+		after, _ := row.Columns["after"].(map[string]any)
+		if row.Columns["operation"] != "added" || after == nil {
+			continue
+		}
+		number, ok := after["id"].(json.Number)
+		if !ok {
+			return want, "", false
+		}
+		id, err := number.Int64()
+		if err != nil {
+			return want, "", false
+		}
+		kind, _ := after["type"].(string)
+		payload, _ := after["payload"].(map[string]any)
+		events = append(events, event{id: id, kind: kind, payload: payload})
+	}
+	slices.SortFunc(events, func(a, b event) int { return cmp.Compare(a.id, b.id) })
+	added := func(table string) []map[string]any {
+		var rows []map[string]any
+		for _, row := range d.Tables[table] {
+			if after, ok := row.Columns["after"].(map[string]any); ok {
+				rows = append(rows, after)
+			}
+		}
+		return rows
+	}
+	messageTargets := map[string]string{}
+	for _, m := range added("messages") {
+		id, _ := m["id"].(string)
+		target, _ := m["target"].(string)
+		messageTargets[id] = target
+	}
+	addAttempt := func(attempt expectedRecipientAttempt) {
+		item := expectedRecipientItem{Kind: "session", ID: strings.TrimPrefix(attempt.Target, "session:"), State: "attempted"}
+		if role, ok := strings.CutPrefix(attempt.Target, "role:"); ok {
+			item.Kind, item.ID, item.SessionID = "role", role, attempt.SessionID
+			if attempt.SessionID == nil && !attempt.Kept {
+				want.Known = false
+			}
+		}
+		for i := range want.Items {
+			if want.Items[i].Kind == item.Kind && want.Items[i].ID == item.ID {
+				if !slices.ContainsFunc(want.Items[i].Attempts, func(a expectedRecipientAttempt) bool {
+					return a.ItemID == attempt.ItemID && a.Attempt == attempt.Attempt
+				}) {
+					want.Items[i].Attempts = append(want.Items[i].Attempts, attempt)
+				}
+				return
+			}
+		}
+		item.Attempts = []expectedRecipientAttempt{attempt}
+		want.Items = append(want.Items, item)
+	}
+	attemptOf := func(row map[string]any, itemID, target string) (expectedRecipientAttempt, bool) {
+		state, _ := row["state"].(string)
+		delivery, _ := row["delivery"].(string)
+		number, ok := row["attempt"].(json.Number)
+		if !ok {
+			return expectedRecipientAttempt{}, false
+		}
+		n, err := number.Int64()
+		if err != nil {
+			return expectedRecipientAttempt{}, false
+		}
+		attempt := expectedRecipientAttempt{ItemID: itemID, Target: target, State: state, Delivery: delivery, Kept: state == "queued", Attempt: n}
+		if session, _ := row["session_id"].(string); session != "" {
+			attempt.SessionID = &session
+		}
+		return attempt, true
+	}
+	for _, ev := range events {
+		want.EventIDs = append(want.EventIDs, ev.id)
+		id, _ := ev.payload["id"].(string)
+		switch {
+		case ev.kind == "message.created" && id != "" || ev.kind == "message.delivery":
+			messageID := id
+			attemptFilter := int64(0)
+			if ev.kind == "message.delivery" {
+				messageID, _ = ev.payload["message_id"].(string)
+				if n, ok := ev.payload["attempt"].(json.Number); ok {
+					attemptFilter, _ = n.Int64()
+				}
+			}
+			target, known := messageTargets[messageID]
+			found := false
+			for _, row := range added("message_deliveries") {
+				if row["message_id"] != messageID {
+					continue
+				}
+				attempt, ok := attemptOf(row, messageID, target)
+				if !ok || attemptFilter != 0 && attempt.Attempt != attemptFilter {
+					continue
+				}
+				found = true
+				addAttempt(attempt)
+			}
+			if !known || !found && ev.kind == "message.delivery" {
+				return want, "", false
+			}
+		case ev.kind == "comment.created" && id != "" || ev.kind == "comment.delivery":
+			commentID := id
+			if ev.kind == "comment.delivery" {
+				commentID, _ = ev.payload["comment_id"].(string)
+			}
+			found := false
+			for _, row := range added("comment_deliveries") {
+				if row["comment_id"] != commentID {
+					continue
+				}
+				target, _ := row["target"].(string)
+				attempt, ok := attemptOf(row, commentID, target)
+				if !ok {
+					continue
+				}
+				found = true
+				addAttempt(attempt)
+			}
+			if !found && ev.kind == "comment.delivery" {
+				return want, "", false
+			}
+		}
+	}
+	pattern, err := identifierWB1Pattern(want)
+	if err != nil {
+		return want, "", false
+	}
+	return want, pattern, true
+}
+
+// identifierWB1Pattern is the captured recipient pattern of list v1's positive value contract that
+// want is, or an error where want is none of them. WB-1 clears a write_recipients value only where
+// it is one: an unknown audience is WB-6b's and WB-6d's alone, and a subscriber has no source in
+// the rows identifierWB1Want reads.
+func identifierWB1Pattern(want expectedWriteRecipients) (string, error) {
+	switch {
+	case !want.Known:
+		return "", fmt.Errorf("an unknown audience is no WB-1 pattern")
+	case len(want.Items) == 0 && len(want.EventIDs) == 0:
+		return "empty known audience", nil
+	case len(want.Items) == 0:
+		return "known event, no recipient", nil
+	case len(want.Items) == 1 && len(want.EventIDs) == 2:
+		item := want.Items[0]
+		if item.Kind == "session" && item.State == "attempted" && item.SessionID == nil && len(item.Attempts) == 1 {
+			a := item.Attempts[0]
+			if a.ItemID != "" && a.Target == "session:"+item.ID && a.SessionID != nil && *a.SessionID == item.ID &&
+				a.State == "sent" && !a.Kept && a.Attempt == 1 && a.Delivery == "steer" {
+				return "direct message", nil
+			}
+		}
+	}
+	return "", fmt.Errorf("recipients match no captured pattern")
+}
+
+// identifierWB1WithPattern is WB-1 for want, recording beside its binding the captured pattern want
+// is, for the value and for each item it clears.
+func identifierWB1WithPattern(want expectedWriteRecipients, pattern string) identifierCompatibilityRule {
+	rule := wb1FreshObjectWriteRecipients(want)
+	unwrap := rule.UnwrapBody
+	rule.UnwrapBody = func(left, right any, cfg identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
+		newLeft, newRight, done, err := unwrap(left, right, cfg, res)
+		if err != nil {
+			return newLeft, newRight, done, err
+		}
+		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: "$.write_recipients", Kind: "compat-pattern", Source: "WB-1 " + pattern})
+		for i := range want.Items {
+			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: fmt.Sprintf("$.write_recipients.items[%d]", i), Kind: "compat-pattern", Source: "WB-1 " + pattern})
+		}
+		return newLeft, newRight, done, nil
+	}
+	return rule
+}
+
+// identifierWB1StoredResponseRule is WB-1's storage clause for a keyed write's request_keys row:
+// B's stored answer is W's with write_recipients appended as its final member, both as decoded
+// JSON and as stored bytes.
+func identifierWB1StoredResponseRule(key string, want expectedWriteRecipients) r4TableCompatibilityRule {
+	unwrapJSON := wbUnwrapObjectWriteRecipients("WB-1", want, false)
+	return r4TableCompatibilityRule{
+		Location: r4TableLocation("request_keys", key, "after.response"),
+		JSONPath: "$",
+		Rule: identifierCompatibilityRule{
+			ID:      "WB-1",
+			Version: wToBCompatibilityListV1Version,
+			UnwrapBody: func(left, right any, cfg identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
+				lStored, lOK := left.(map[string]any)
+				rStored, rOK := right.(map[string]any)
+				if !lOK || !rOK {
+					return nil, nil, false, fmt.Errorf("WB-1 stored answers must be decoded on both sides, got left=%T right=%T", left, right)
+				}
+				lJSON, rJSON, _, err := unwrapJSON(lStored["json"], rStored["json"], cfg, res)
+				if err != nil {
+					return nil, nil, false, err
+				}
+				raw, isRaw := rStored["raw"].(identifierRawJSONBytes)
+				if !isRaw {
+					return nil, nil, false, fmt.Errorf("WB-1 requires B's stored answer as JSON bytes")
+				}
+				cut, err := identifierCutFinalMember(raw, "write_recipients")
+				if err != nil {
+					return nil, nil, false, fmt.Errorf("WB-1 stored answer: %w", err)
+				}
+				return map[string]any{"raw": lStored["raw"], "json": lJSON}, map[string]any{"raw": identifierRawJSONBytes(cut), "json": rJSON}, false, nil
+			},
+		},
+	}
+}
+
+// identifierCutFinalMember is raw, a JSON object, without its final member, which must be name:
+// the bytes before the member's comma and those after its value, exactly as they are.
+func identifierCutFinalMember(raw []byte, name string) ([]byte, error) {
+	marker := []byte(`,"` + name + `":`)
+	at := bytes.LastIndex(raw, marker)
+	if at < 0 {
+		return nil, fmt.Errorf("no %s member", name)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw[at+len(marker):]))
+	var member json.RawMessage
+	if err := dec.Decode(&member); err != nil {
+		return nil, fmt.Errorf("%s member: %w", name, err)
+	}
+	end := at + len(marker) + int(dec.InputOffset())
+	if rest := string(raw[end:]); rest != "}" && rest != "}\n" {
+		return nil, fmt.Errorf("%s is not the final member", name)
+	}
+	return append(slices.Clone(raw[:at]), raw[end:]...), nil
 }
 
 // identifierJSONAt reads the value at a comparator path ("$", ".member", "[index]").
@@ -9110,6 +9639,13 @@ type identifierRequestEffectDelta struct {
 	Probes  map[string]int64
 	Calls   map[string][]map[string]any
 	Failure *identifierEffectCaptureFailure
+	// Window runs from the before snapshot to the after snapshot: every value the request had its
+	// stack write or send falls inside it, on that stack's clock.
+	Window identifierTimeWindow
+	// StreamHead is the notification stream's last sequence at the before snapshot.
+	StreamHead int64
+	// Endpoints is, by call log, the host this stack's own stand-in answers that log's calls on.
+	Endpoints map[string]string
 }
 
 func identifierFailedEffects(stage string, err error) *identifierRequestEffectDelta {
@@ -9127,6 +9663,7 @@ func identifierRequestEffectsObserved(d *identifierRequestEffectDelta) bool {
 func identifierRequestEffectsDelta(before, after identifierEffectSnapshot) (*identifierRequestEffectDelta, error) {
 	d := &identifierRequestEffectDelta{
 		Tables: map[string][]r4TableRow{}, Probes: map[string]int64{}, Calls: map[string][]map[string]any{},
+		Window: identifierTimeWindow{Start: before.At, End: after.At}, StreamHead: before.Probes["nats_stream_head"],
 	}
 	for _, table := range sortedMapKeys(before.Rows, after.Rows) {
 		l, r := before.Rows[table], after.Rows[table]
@@ -9233,46 +9770,596 @@ func identifierRequestEffectsDelta(before, after identifierEffectSnapshot) (*ide
 	return d, nil
 }
 
-// This walk reuses verified answer bindings only. It never invents an ID pair, timestamp
-// expectation, row match, compatibility rule, or R4 permission for a stored effect.
-func identifierEffectBindings(path string, left, right any, cfg identifierComparisonConfig, ids map[string]string, times map[string]identifierTimestampBinding) {
-	if ls, lok := jsonScalarString(left); lok {
-		if rs, rok := jsonScalarString(right); rok {
-			if cfg.IDBinder != nil {
-				if source, ok := cfg.IDBinder.match(ls, rs); ok {
-					ids[path] = source
+// identifierEffectPlace is where an effect value was read: a call the request made its stack send,
+// or a column of a row as the request found it (before) or left it (after).
+type identifierEffectPlace int
+
+const (
+	identifierEffectSent identifierEffectPlace = iota
+	identifierEffectBefore
+	identifierEffectAfter
+)
+
+// identifierEffectEpochMillis names the members of a notification envelope and of a wake report
+// that hold a time as milliseconds since the epoch, sampled by their producer as it sends:
+// contracts.Envelope's issued_at (contracts.NowMillis) and wakeReport's at
+// (cmd/listener/wake.go).
+var identifierEffectEpochMillis = map[string]bool{"issued_at": true, "at": true}
+
+// identifierEffectContext binds each value of one comparison's request effects to its own side's
+// source, never to the other side's: a pair the case's bindings hold, the row the request stored
+// it in (identifierPairEffectRows), the side's capture window, notification stream head and
+// stand-in endpoints, and the issuer key or secret that signed a credential.
+type identifierEffectContext struct {
+	cfg         identifierComparisonConfig
+	binder      *identifierIDBinder
+	left, right *identifierRequestEffectDelta
+}
+
+func (c *identifierEffectContext) windows() (identifierTimeWindow, identifierTimeWindow, bool) {
+	l, r := c.left.Window, c.right.Window
+	return l, r, !l.Start.IsZero() && !l.End.IsZero() && !r.Start.IsZero() && !r.End.IsZero()
+}
+
+// bind declares how the differing value at path binds: in ids where a pair the binder holds or a
+// string carrying only such pairs explains it, and in times where a time, epoch milliseconds, a
+// signed credential or a nested JSON text does. member is the JSON member the value sits under,
+// label the table column it is stored in, and lPrev and rPrev the column as the request found it
+// on each side, for a value read after the request. A value nothing binds is left for the
+// comparison to compare exactly.
+func (c *identifierEffectContext) bind(path, member, label string, l, r, lPrev, rPrev any, place identifierEffectPlace, ids map[string]string, times map[string]identifierTimestampBinding) {
+	ls, lScalar := jsonScalarString(l)
+	rs, rScalar := jsonScalarString(r)
+	if lScalar && rScalar {
+		if jsonEqualExact(l, r) {
+			return
+		}
+		if source, ok := c.binder.match(ls, rs); ok {
+			ids[path] = source
+			return
+		}
+		if binding, ok := c.timeBinding(label, l, r, lPrev, rPrev, place); ok {
+			times[path] = binding
+			return
+		}
+		_, lNumber := l.(json.Number)
+		_, rNumber := r.(json.Number)
+		if lNumber && rNumber {
+			if place == identifierEffectSent && identifierEffectEpochMillis[member] {
+				times[path] = identifierTimestampBinding{Derived: c.epochMillis}
+			}
+			return
+		}
+		if lNumber || rNumber {
+			return
+		}
+		if identifierJWTPair(ls, rs) {
+			times[path] = identifierTimestampBinding{Derived: c.signedToken}
+			return
+		}
+		if sources, ok := identifierEmbeddedBoundIDs(ls, rs, c.binder); ok {
+			ids[path] = "carries " + strings.Join(sources, "+")
+			return
+		}
+		if identifierNestedJSON(ls) && identifierNestedJSON(rs) {
+			times[path] = identifierTimestampBinding{Derived: c.nestedJSON}
+		}
+		return
+	}
+	switch lv := l.(type) {
+	case map[string]any:
+		rv, ok := r.(map[string]any)
+		if !ok {
+			return
+		}
+		lp, _ := lPrev.(map[string]any)
+		rp, _ := rPrev.(map[string]any)
+		for key, child := range lv {
+			if rc, has := rv[key]; has {
+				c.bind(path+"."+key, key, label, child, rc, lp[key], rp[key], place, ids, times)
+			}
+		}
+	case []any:
+		rv, ok := r.([]any)
+		if !ok {
+			return
+		}
+		lp, _ := lPrev.([]any)
+		rp, _ := rPrev.([]any)
+		for i := 0; i < len(lv) && i < len(rv); i++ {
+			var lpi, rpi any
+			if i < len(lp) {
+				lpi = lp[i]
+			}
+			if i < len(rp) {
+				rpi = rp[i]
+			}
+			c.bind(fmt.Sprintf("%s[%d]", path, i), member, label, lv[i], rv[i], lpi, rpi, place, ids, times)
+		}
+	}
+}
+
+// timeBinding binds two RFC 3339 times: to the answer's own binding of that time where the answer
+// comparison bound exactly these two; as each side's stored value where the request found the
+// row holding it, before the request or unchanged by it; and otherwise to each side's capture
+// window, as a value its own request wrote or sent. A side with no capture window binds no time.
+func (c *identifierEffectContext) timeBinding(label string, l, r, lPrev, rPrev any, place identifierEffectPlace) (identifierTimestampBinding, bool) {
+	ls, lok := l.(string)
+	rs, rok := r.(string)
+	if !lok || !rok {
+		return identifierTimestampBinding{}, false
+	}
+	lt, le := time.Parse(time.RFC3339Nano, ls)
+	rt, re := time.Parse(time.RFC3339Nano, rs)
+	if le != nil || re != nil {
+		return identifierTimestampBinding{}, false
+	}
+	for _, binding := range c.cfg.TimestampPaths {
+		if !binding.LeftExpected.IsZero() && !binding.RightExpected.IsZero() && lt.Equal(binding.LeftExpected) && rt.Equal(binding.RightExpected) {
+			return binding, true
+		}
+	}
+	stored := place == identifierEffectBefore ||
+		place == identifierEffectAfter && lPrev != nil && rPrev != nil && jsonEqualExact(l, lPrev) && jsonEqualExact(r, rPrev)
+	if stored {
+		return identifierTimestampBinding{SourceColumn: label + " (as the request found it)", LeftExpected: lt, RightExpected: rt, Preexisting: true}, true
+	}
+	if _, _, ok := c.windows(); !ok {
+		return identifierTimestampBinding{}, false
+	}
+	source := label
+	if source == "" {
+		source = "capture window"
+	}
+	return identifierTimestampBinding{SourceColumn: source}, true
+}
+
+// epochMillis binds two epoch-millisecond times each inside its own side's capture window.
+func (c *identifierEffectContext) epochMillis(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+	lWin, rWin, ok := c.windows()
+	inside := func(v any, win identifierTimeWindow) bool {
+		n, isNumber := v.(json.Number)
+		if !isNumber {
+			return false
+		}
+		ms, err := n.Int64()
+		at := time.UnixMilli(ms)
+		return err == nil && !at.Before(win.Start.Truncate(time.Millisecond)) && !at.After(win.End)
+	}
+	if ok && inside(left, lWin) && inside(right, rWin) {
+		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "timestamp", Source: "epoch milliseconds in the capture window"})
+		return
+	}
+	res.differ(fmt.Sprintf("%s epoch milliseconds outside the capture window", path), identifierGeneratedFact("timestamp", path, "epoch milliseconds outside the capture window", left, right))
+}
+
+// signedToken binds two JSON Web Tokens by identifierSignedTokens.
+func (c *identifierEffectContext) signedToken(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+	ls, _ := left.(string)
+	rs, _ := right.(string)
+	lWin, rWin, _ := c.windows()
+	if err := identifierSignedTokens(ls, rs, lWin, rWin, c.cfg.Effects.TokenKeys); err != nil {
+		res.differ(fmt.Sprintf("%s signed credential: %v", path, err), identifierGeneratedFact("signed-credential", path, "signed credential differs outside its issue time", left, right))
+		return
+	}
+	res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "signed-credential", Source: "issuer key and capture window"})
+}
+
+// nestedJSON compares two JSON texts a string carries token by token, binding each differing token
+// as an effect value.
+func (c *identifierEffectContext) nestedJSON(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+	ls, _ := left.(string)
+	rs, _ := right.(string)
+	lWin, rWin, _ := c.windows()
+	cfg := identifierComparisonConfig{Mode: c.cfg.Mode, IDBinder: c.binder, effect: c}
+	if compareIdentifierRawJSON(path+".text", []byte(ls), []byte(rs), identifierObservedAnswer{Window: lWin}, identifierObservedAnswer{Window: rWin}, cfg, res) {
+		return
+	}
+	res.differ(path+" nested JSON text differs outside verified value substitutions", identifierDifferenceFact{
+		Kind: "raw-bytes", Location: path, Detail: "nested JSON text differs outside verified value substitutions",
+		Left: identifierFactOf(ls), Right: identifierFactOf(rs),
+	})
+}
+
+func identifierNestedJSON(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	return (strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")) && json.Valid([]byte(s))
+}
+
+// bindRow declares the bindings of one paired row: each column as the request found it, and each as
+// it left it, against the same side's column before the request.
+func (c *identifierEffectContext) bindRow(root, table string, l, r map[string]any, ids map[string]string, times map[string]identifierTimestampBinding) {
+	lBefore, _ := l["before"].(map[string]any)
+	rBefore, _ := r["before"].(map[string]any)
+	if lBefore != nil && rBefore != nil {
+		for col, lv := range lBefore {
+			if rv, has := rBefore[col]; has {
+				c.bind(root+".before."+col, col, table+"."+col, lv, rv, nil, nil, identifierEffectBefore, ids, times)
+			}
+		}
+	}
+	lAfter, _ := l["after"].(map[string]any)
+	rAfter, _ := r["after"].(map[string]any)
+	for col, lv := range lAfter {
+		rv, has := rAfter[col]
+		if !has {
+			continue
+		}
+		var lPrev, rPrev any
+		if lBefore != nil && rBefore != nil {
+			lPrev, rPrev = lBefore[col], rBefore[col]
+		}
+		c.bind(root+".after."+col, col, table+"."+col, lv, rv, lPrev, rPrev, identifierEffectAfter, ids, times)
+	}
+}
+
+// bindCall declares the bindings of the calls at index at of one call log: each value as sent, and
+// the call's own host, stream position and blob-store signature against the side's stand-in
+// endpoint, stream head and signing secret.
+func (c *identifierEffectContext) bindCall(at, log string, l, r map[string]any, ids map[string]string, times map[string]identifierTimestampBinding) {
+	c.bind(at, "", "", l, r, nil, nil, identifierEffectSent, ids, times)
+	if lh, rh := l["host"], r["host"]; !jsonEqualExact(lh, rh) {
+		times[at+".host"] = identifierTimestampBinding{Derived: func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+			if left != nil && left == any(c.left.Endpoints[log]) && right == any(c.right.Endpoints[log]) {
+				res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "stack-endpoint", Source: log + " stand-in of each stack"})
+				return
+			}
+			res.differ(path+" host is not its own stack's stand-in", identifierGeneratedFact("stack-endpoint", path, "host is not its own stack's stand-in", left, right))
+		}}
+	}
+	if log == "nats" {
+		if ls, rs := l["sequence"], r["sequence"]; !jsonEqualExact(ls, rs) {
+			times[at+".sequence"] = identifierTimestampBinding{Derived: func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+				ln, lok := left.(json.Number)
+				rn, rok := right.(json.Number)
+				lv, le := ln.Int64()
+				rv, re := rn.Int64()
+				if lok && rok && le == nil && re == nil && lv > c.left.StreamHead && lv-c.left.StreamHead == rv-c.right.StreamHead {
+					res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "stream-offset", Source: "position after each stack's stream head"})
 					return
 				}
+				res.differ(path+" stream position differs from the head of each side's window", identifierGeneratedFact("stream-offset", path, "stream position differs from the head of each side's window", left, right))
+			}}
+		}
+	}
+	if log == "blob" {
+		lHeaders, _ := l["headers"].(map[string]any)
+		rHeaders, _ := r["headers"].(map[string]any)
+		if !jsonEqualExact(lHeaders["X-Amz-Date"], rHeaders["X-Amz-Date"]) {
+			times[at+".headers.X-Amz-Date[0]"] = identifierTimestampBinding{Derived: c.amzDate}
+		}
+		if !jsonEqualExact(lHeaders["Authorization"], rHeaders["Authorization"]) {
+			times[at+".headers.Authorization[0]"] = identifierTimestampBinding{Derived: func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+				lErr := identifierSigV4Valid(l, c.cfg.Effects.S3Secret)
+				rErr := identifierSigV4Valid(r, c.cfg.Effects.S3Secret)
+				lScope, lScopeOK := identifierSigV4Scope(left)
+				rScope, rScopeOK := identifierSigV4Scope(right)
+				if lErr == nil && rErr == nil && lScopeOK && rScopeOK && lScope == rScope {
+					res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "signed-credential", Source: "SigV4 of each side's own request"})
+					return
+				}
+				res.differ(fmt.Sprintf("%s blob-store signature: left=%v right=%v", path, lErr, rErr), identifierGeneratedFact("signed-credential", path, "blob-store signature is not its own request's", left, right))
+			}}
+		}
+	}
+}
+
+// amzDate binds two SigV4 request times each inside its own side's capture window, to the second.
+func (c *identifierEffectContext) amzDate(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+	lWin, rWin, ok := c.windows()
+	inside := func(v any, win identifierTimeWindow) bool {
+		s, _ := v.(string)
+		at, err := time.Parse("20060102T150405Z", s)
+		return err == nil && win.containsHTTPDate(at)
+	}
+	if ok && inside(left, lWin) && inside(right, rWin) {
+		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "timestamp", Source: "SigV4 request time in the capture window"})
+		return
+	}
+	res.differ(path+" SigV4 request time outside the capture window", identifierGeneratedFact("timestamp", path, "SigV4 request time outside the capture window", left, right))
+}
+
+// identifierEffectBindings binds a differing value of a raw JSON token: through the effect
+// context where the comparison carries one, and otherwise only to a pair the binder holds.
+func identifierEffectBindings(path, member string, left, right any, cfg identifierComparisonConfig, ids map[string]string, times map[string]identifierTimestampBinding) {
+	if cfg.effect != nil {
+		cfg.effect.bind(path, member, "", left, right, nil, nil, identifierEffectSent, ids, times)
+		return
+	}
+	ls, lok := jsonScalarString(left)
+	rs, rok := jsonScalarString(right)
+	if lok && rok && cfg.IDBinder != nil {
+		if source, ok := cfg.IDBinder.match(ls, rs); ok {
+			ids[path] = source
+		}
+	}
+}
+
+// identifierPairEffectRows pairs each row one side's request stored with the row the other side's
+// request stored in its place, where no key or binding pairs them yet, and binds the identity
+// (primary key) of each pair: a row is its own identity's source. Rows pair where their contents
+// agree once each generated value is set aside (identifierEffectRowSignature), and only one-to-one;
+// a group of rows alike pairs in the order of their serial keys, each side's own insertion order,
+// and is left unpaired where no serial key orders it. Pairing only proposes rows: every column of
+// a pair is then compared exactly, under the bindings it may use. Binding one table's identities
+// can pair another table's rows, so it repeats until no row pairs.
+func identifierPairEffectRows(left, right map[string][]r4TableRow, binder *identifierIDBinder) []identifierBindingRecord {
+	var records []identifierBindingRecord
+	for progress := true; progress; {
+		progress = false
+		for _, table := range sortedMapKeys(left, right) {
+			rByKey, dup := indexR4TableRows(right[table])
+			if dup != "" {
+				continue
 			}
-			lt, le := time.Parse(time.RFC3339Nano, ls)
-			rt, re := time.Parse(time.RFC3339Nano, rs)
-			if le == nil && re == nil {
-				for _, binding := range cfg.TimestampPaths {
-					if !binding.LeftExpected.IsZero() && !binding.RightExpected.IsZero() &&
-						lt.Equal(binding.LeftExpected) && rt.Equal(binding.RightExpected) {
-						times[path] = binding
-						return
+			matched := map[string]bool{}
+			var lFree []r4TableRow
+			for _, row := range left[table] {
+				if key, ok := resolveR4RightRowKey(row.Key, rByKey, binder); ok {
+					matched[key] = true
+					continue
+				}
+				lFree = append(lFree, row)
+			}
+			lGroups := map[string][]r4TableRow{}
+			for _, row := range lFree {
+				sig := identifierEffectRowSignature(row, binder, true)
+				lGroups[sig] = append(lGroups[sig], row)
+			}
+			rGroups := map[string][]r4TableRow{}
+			for _, row := range right[table] {
+				if !matched[row.Key] {
+					sig := identifierEffectRowSignature(row, binder, false)
+					rGroups[sig] = append(rGroups[sig], row)
+				}
+			}
+			for _, sig := range slices.Sorted(maps.Keys(lGroups)) {
+				ls, rs := lGroups[sig], rGroups[sig]
+				if len(ls) != len(rs) {
+					continue
+				}
+				if len(ls) > 1 && (!identifierSortBySerialKey(ls) || !identifierSortBySerialKey(rs)) {
+					continue
+				}
+				for i := range ls {
+					if record, ok := identifierBindRowIdentity(table, ls[i], rs[i], binder); ok {
+						records = append(records, record...)
+						progress = true
 					}
 				}
 			}
 		}
 	}
-	switch l := left.(type) {
-	case map[string]any:
-		if r, ok := right.(map[string]any); ok {
-			for key, lv := range l {
-				if rv, has := r[key]; has {
-					identifierEffectBindings(path+"."+key, lv, rv, cfg, ids, times)
-				}
-			}
+	return records
+}
+
+// identifierRowKeyColumns is the primary-key columns of a row as identifierRequestEffectsDelta
+// writes its key: "column=value" joined by commas.
+func identifierRowKeyColumns(key string) []string {
+	var cols []string
+	for part := range strings.SplitSeq(key, ",") {
+		col, _, ok := strings.Cut(part, "=")
+		if !ok || !isSafeSQLIdent(col) {
+			return nil
 		}
-	case []any:
-		if r, ok := right.([]any); ok {
-			for i := 0; i < len(l) && i < len(r); i++ {
-				identifierEffectBindings(fmt.Sprintf("%s[%d]", path, i), l[i], r[i], cfg, ids, times)
-			}
+		cols = append(cols, col)
+	}
+	return cols
+}
+
+func identifierRowImage(row r4TableRow) map[string]any {
+	if after, ok := row.Columns["after"].(map[string]any); ok {
+		return after
+	}
+	before, _ := row.Columns["before"].(map[string]any)
+	return before
+}
+
+// identifierSortBySerialKey orders rows by their one integer key column, and reports false where a
+// row's key is not one integer.
+func identifierSortBySerialKey(rows []r4TableRow) bool {
+	keys := make([]int64, len(rows))
+	for i, row := range rows {
+		cols := identifierRowKeyColumns(row.Key)
+		if len(cols) != 1 {
+			return false
+		}
+		n, ok := identifierRowImage(row)[cols[0]].(json.Number)
+		if !ok {
+			return false
+		}
+		v, err := n.Int64()
+		if err != nil {
+			return false
+		}
+		keys[i] = v
+	}
+	order := make([]int, len(rows))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortFunc(order, func(a, b int) int { return cmp.Compare(keys[a], keys[b]) })
+	sorted := make([]r4TableRow, len(rows))
+	for i, at := range order {
+		sorted[i] = rows[at]
+	}
+	copy(rows, sorted)
+	return true
+}
+
+func identifierBindRowIdentity(table string, l, r r4TableRow, binder *identifierIDBinder) ([]identifierBindingRecord, bool) {
+	cols := identifierRowKeyColumns(l.Key)
+	if len(cols) == 0 || !slices.Equal(cols, identifierRowKeyColumns(r.Key)) {
+		return nil, false
+	}
+	lImage, rImage := identifierRowImage(l), identifierRowImage(r)
+	type pair struct{ l, r, source string }
+	var pairs []pair
+	for _, col := range cols {
+		lv, lok := jsonScalarString(lImage[col])
+		rv, rok := jsonScalarString(rImage[col])
+		if !lok || !rok {
+			return nil, false
+		}
+		if lv != rv {
+			pairs = append(pairs, pair{lv, rv, table + "." + col})
 		}
 	}
+	probe := newIdentifierIDBinder()
+	maps.Copy(probe.leftToRight, binder.leftToRight)
+	maps.Copy(probe.rightToLeft, binder.rightToLeft)
+	for _, p := range pairs {
+		if err := probe.BindPair(p.l, p.r, p.source); err != nil {
+			return nil, false
+		}
+	}
+	var records []identifierBindingRecord
+	for _, p := range pairs {
+		_ = binder.BindPair(p.l, p.r, p.source)
+		records = append(records, identifierBindingRecord{Path: fmt.Sprintf("table:%s[%s]", table, l.Key), Kind: "row-identity", Source: p.source})
+	}
+	return records, len(pairs) > 0
+}
+
+// identifierEffectRowSignature is a row's columns with each value the binder pairs written as the
+// right side's, and each generated value set aside: a UUID, an RFC 3339 time, a run of hex, the
+// stored bytes of a value, and an integer an id, key or sequence column holds.
+func identifierEffectRowSignature(row r4TableRow, binder *identifierIDBinder, left bool) string {
+	keyCols := identifierRowKeyColumns(row.Key)
+	generatedNumber := func(member string) bool {
+		return slices.Contains(keyCols, member) || member == "id" || member == "seq" || member == "source_event" ||
+			strings.HasSuffix(member, "_id") || strings.HasSuffix(member, "_seq")
+	}
+	var mask func(member string, v any) any
+	mask = func(member string, v any) any {
+		switch tv := v.(type) {
+		case map[string]any:
+			out := make(map[string]any, len(tv))
+			for k, child := range tv {
+				out[k] = mask(k, child)
+			}
+			return out
+		case []any:
+			out := make([]any, len(tv))
+			for i, child := range tv {
+				out[i] = mask(member, child)
+			}
+			return out
+		case []byte, identifierRawJSONBytes:
+			return "\x00bytes"
+		case json.Number:
+			if left {
+				if mapped, ok := binder.leftToRight[tv.String()]; ok {
+					return mapped
+				}
+			}
+			if generatedNumber(member) {
+				return "\x00number"
+			}
+			return tv.String()
+		case string:
+			if left {
+				if mapped, ok := binder.leftToRight[tv]; ok {
+					tv = mapped
+				}
+			}
+			if _, err := time.Parse(time.RFC3339Nano, tv); err == nil {
+				return "\x00time"
+			}
+			var b strings.Builder
+			for _, token := range identifierEmbeddedTokens(tv) {
+				if left {
+					if mapped, ok := binder.leftToRight[token]; ok {
+						token = mapped
+					}
+				}
+				switch {
+				case identifierUUIDPattern.MatchString(token):
+					token = "\x00uuid"
+				case len(token) >= 16 && strings.Trim(strings.ToLower(token), "0123456789abcdef") == "":
+					token = "\x00hex"
+				}
+				b.WriteString(token)
+			}
+			return b.String()
+		}
+		return v
+	}
+	sig, _ := json.Marshal(mask("", row.Columns))
+	return string(sig)
+}
+
+// identifierEffectCompatTables scopes compatibility list v1's stored-row rules by table, each with
+// a flag the comparison sets once the rule's location was compared.
+func identifierEffectCompatTables(rules []r4TableCompatibilityRule, res *identifierComparisonResult) (map[string][]scopedCompatRule, []bool) {
+	used := make([]bool, len(rules))
+	byTable := map[string][]scopedCompatRule{}
+	for i, tc := range rules {
+		if tc.Rule.Version != wToBCompatibilityListV1Version {
+			res.Differences = append(res.Differences, fmt.Sprintf("table compat rule %s has unapproved version %q, want %q", tc.Rule.ID, tc.Rule.Version, wToBCompatibilityListV1Version))
+			continue
+		}
+		fullPath, err := r4TableCompatPath(tc.Location, tc.JSONPath)
+		if err != nil || tc.Location.Kind != r4LocTableColumn {
+			res.Differences = append(res.Differences, fmt.Sprintf("table compat rule %s has no table-column location: %v", tc.Rule.ID, err))
+			continue
+		}
+		byTable[tc.Location.Table] = append(byTable[tc.Location.Table], scopedCompatRule{Path: fullPath, Rule: tc.Rule, Used: &used[i]})
+	}
+	return byTable, used
+}
+
+// identifierInterestReads takes from right's listener calls each interests read list v1's rule
+// names: GET /v1/interests/ of a subject right stored a notification on within the same window.
+// It answers the calls left and how many it took.
+func identifierInterestReads(right *identifierRequestEffectDelta, rule string, res *identifierComparisonResult) ([]map[string]any, int64) {
+	subjects := map[string]bool{}
+	for _, msg := range right.Calls["nats"] {
+		if subject, ok := msg["subject"].(string); ok {
+			subjects[subject] = true
+		}
+	}
+	var kept []map[string]any
+	var taken int64
+	for i, call := range right.Calls["listener"] {
+		query, _ := call["query"].(map[string]any)
+		values, _ := query["subject"].([]any)
+		if call["method"] == http.MethodGet && call["escaped_path"] == "/v1/interests/" && len(values) == 1 && subjects[fmt.Sprint(values[0])] {
+			taken++
+			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: fmt.Sprintf("effect:listener-calls(right)[%d]", i), Kind: "compat", Source: rule + ":interests-read"})
+			continue
+		}
+		kept = append(kept, call)
+	}
+	return kept, taken
+}
+
+// identifierOrderConcurrent puts each run of calls spec names, which their producer makes at once,
+// in the order of their escaped path and then their whole value, so the two sides' runs are
+// compared as sets.
+func identifierOrderConcurrent(calls []map[string]any, spec identifierConcurrentCalls) []map[string]any {
+	out := slices.Clone(calls)
+	matches := func(call map[string]any) bool {
+		path, _ := call["escaped_path"].(string)
+		return call["method"] == spec.Method && strings.HasPrefix(path, spec.PathPrefix)
+	}
+	key := func(call map[string]any) string {
+		raw, _ := json.Marshal(call)
+		return fmt.Sprint(call["escaped_path"]) + "\x00" + string(raw)
+	}
+	for start := 0; start < len(out); {
+		if !matches(out[start]) {
+			start++
+			continue
+		}
+		end := start
+		for end < len(out) && matches(out[end]) {
+			end++
+		}
+		slices.SortStableFunc(out[start:end], func(a, b map[string]any) int { return strings.Compare(key(a), key(b)) })
+		start = end
+	}
+	return out
 }
 
 func compareIdentifierRequestEffects(left, right *identifierRequestEffectDelta, lWin, rWin identifierTimeWindow, cfg identifierComparisonConfig, res *identifierComparisonResult) {
@@ -9315,21 +10402,49 @@ func compareIdentifierRequestEffects(left, right *identifierRequestEffectDelta, 
 	if binder == nil {
 		binder = newIdentifierIDBinder()
 	}
-	tableCfg := r4ComparisonConfig{Mode: cfg.Mode, IDBinder: binder, TableIDPaths: map[string]string{}, TableTimestamps: map[string]identifierTimestampBinding{}}
+	ctx := &identifierEffectContext{cfg: cfg, binder: binder, left: left, right: right}
+	if lCapture, rCapture, ok := ctx.windows(); ok {
+		lWin, rWin = lCapture, rCapture
+	}
+	res.Bindings = append(res.Bindings, identifierPairEffectRows(left.Tables, right.Tables, binder)...)
+	tableCfg := r4ComparisonConfig{Mode: cfg.Mode, IDBinder: binder, TableIDPaths: map[string]string{}, TableTimestamps: map[string]identifierTimestampBinding{}, effect: ctx}
 	for table, lrows := range left.Tables {
 		rrows, _ := indexR4TableRows(right.Tables[table])
 		for _, row := range lrows {
 			if key, ok := resolveR4RightRowKey(row.Key, rrows, binder); ok {
-				root := fmt.Sprintf("table:%s[%s]", table, row.Key)
-				identifierEffectBindings(root, row.Columns, rrows[key].Columns, cfg, tableCfg.TableIDPaths, tableCfg.TableTimestamps)
+				ctx.bindRow(fmt.Sprintf("table:%s[%s]", table, row.Key), table, row.Columns, rrows[key].Columns, tableCfg.TableIDPaths, tableCfg.TableTimestamps)
 			}
 		}
 	}
-	compareR4Tables(r4Observation{Tables: left.Tables, Window: lWin}, r4Observation{Tables: right.Tables, Window: rWin}, tableCfg, nil, nil, res)
-	compareEffectCounters(left.Probes, right.Probes, res)
-	for _, name := range sortedMapKeys(left.Calls, right.Calls) {
-		l, lok := left.Calls[name]
-		r, rok := right.Calls[name]
+	tableCompat, used := identifierEffectCompatTables(cfg.Effects.TableCompat, res)
+	compareR4Tables(r4Observation{Tables: left.Tables, Window: lWin}, r4Observation{Tables: right.Tables, Window: rWin}, tableCfg, nil, tableCompat, res)
+	for i, tc := range cfg.Effects.TableCompat {
+		if !used[i] {
+			res.Differences = append(res.Differences, fmt.Sprintf("table compat rule %s at %s (%s) was not exercised", tc.Rule.ID, tc.Location.canonicalPath(), tc.JSONPath))
+		}
+	}
+	leftCalls, rightCalls := maps.Clone(left.Calls), maps.Clone(right.Calls)
+	rightProbes := maps.Clone(right.Probes)
+	if cfg.Effects.InterestReads != "" {
+		kept, taken := identifierInterestReads(right, cfg.Effects.InterestReads, res)
+		rightCalls["listener"] = kept
+		if _, ok := rightProbes["listener_requests"]; ok {
+			rightProbes["listener_requests"] -= taken
+		}
+	}
+	for _, spec := range cfg.Effects.ConcurrentCalls {
+		if calls, ok := leftCalls[spec.Log]; ok {
+			leftCalls[spec.Log] = identifierOrderConcurrent(calls, spec)
+		}
+		if calls, ok := rightCalls[spec.Log]; ok {
+			rightCalls[spec.Log] = identifierOrderConcurrent(calls, spec)
+		}
+		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: "effect:" + spec.Log + "-calls", Kind: "concurrent-set", Source: spec.Source})
+	}
+	compareEffectCounters(left.Probes, rightProbes, res)
+	for _, name := range sortedMapKeys(leftCalls, rightCalls) {
+		l, lok := leftCalls[name]
+		r, rok := rightCalls[name]
 		path := "effect:" + name + "-calls"
 		if !lok || !rok {
 			res.differ(path+" call-log presence mismatch", identifierDifferenceFact{
@@ -9343,8 +10458,8 @@ func compareIdentifierRequestEffects(left, right *identifierRequestEffectDelta, 
 		}
 		for i := 0; i < len(l) && i < len(r); i++ {
 			at := fmt.Sprintf("%s[%d]", path, i)
-			callCfg := identifierComparisonConfig{Mode: cfg.Mode, IDBinder: binder, IDPaths: map[string]string{}, TimestampPaths: map[string]identifierTimestampBinding{}}
-			identifierEffectBindings(at, l[i], r[i], cfg, callCfg.IDPaths, callCfg.TimestampPaths)
+			callCfg := identifierComparisonConfig{Mode: cfg.Mode, IDBinder: binder, IDPaths: map[string]string{}, TimestampPaths: map[string]identifierTimestampBinding{}, effect: ctx}
+			ctx.bindCall(at, name, l[i], r[i], callCfg.IDPaths, callCfg.TimestampPaths)
 			compareJSONValues(at, l[i], r[i], identifierObservedAnswer{Window: lWin}, identifierObservedAnswer{Window: rWin}, callCfg, nil, res)
 		}
 	}
@@ -9410,6 +10525,7 @@ func compareIdentifierRawJSON(path string, left, right []byte, lObs, rObs identi
 		return end < len(raw) && raw[end] == ':'
 	}
 	var bindings []identifierBindingRecord
+	member := ""
 	for i, j, n := 0, 0, 0; ; n++ {
 		if i == len(left) || j == len(right) {
 			if i != len(left) || j != len(right) {
@@ -9422,6 +10538,11 @@ func compareIdentifierRawJSON(path string, left, right []byte, lObs, rObs identi
 		lraw, rraw := left[i:li], right[j:rj]
 		i, j = li, rj
 		if bytes.Equal(lraw, rraw) {
+			if isKey(left, li) {
+				if key, err := decodeStrictJSON(lraw); err == nil {
+					member, _ = key.(string)
+				}
+			}
 			continue
 		}
 		if isKey(left, li) || isKey(right, rj) {
@@ -9443,14 +10564,18 @@ func compareIdentifierRawJSON(path string, left, right []byte, lObs, rObs identi
 		}
 		at := fmt.Sprintf("%s.token[%d]", path, n)
 		ids, times := map[string]string{}, map[string]identifierTimestampBinding{}
-		identifierEffectBindings(at, lv, rv, cfg, ids, times)
+		identifierEffectBindings(at, member, lv, rv, cfg, ids, times)
 		if source, ok := ids[at]; ok {
 			bindings = append(bindings, identifierBindingRecord{Path: at, Kind: "raw-bound-id", Source: source})
 			continue
 		}
 		if binding, ok := times[at]; ok {
 			check := identifierComparisonResult{}
-			compareTimestampValue(at, lv, rv, lObs.Window, rObs.Window, binding, &check)
+			if binding.Derived != nil {
+				binding.Derived(at, lv, rv, nil, &check)
+			} else {
+				compareTimestampValue(at, lv, rv, lObs.Window, rObs.Window, binding, &check)
+			}
 			if len(check.Differences) == 0 {
 				bindings = append(bindings, check.Bindings...)
 				continue
@@ -9558,4 +10683,725 @@ func identifierProbeCall(method, path string, status int, request *identifierCap
 		}
 	}
 	return out
+}
+
+// identifierSplitCredential is an Authorization value's scheme word and credential.
+func identifierSplitCredential(v string) (scheme, credential string) {
+	if scheme, credential, ok := strings.Cut(v, " "); ok {
+		return scheme, credential
+	}
+	return "", v
+}
+
+// identifierJWTPair reports whether l and r are each a JSON Web Token, alone or after one scheme
+// word the two share.
+func identifierJWTPair(l, r string) bool {
+	ls, lt := identifierSplitCredential(l)
+	rs, rt := identifierSplitCredential(r)
+	isJWT := func(token string) bool {
+		parts := strings.Split(token, ".")
+		if len(parts) != 3 {
+			return false
+		}
+		header, err := base64.RawURLEncoding.DecodeString(parts[0])
+		return err == nil && json.Valid(header) && bytes.HasPrefix(bytes.TrimSpace(header), []byte("{"))
+	}
+	return ls == rs && isJWT(lt) && isJWT(rt)
+}
+
+// identifierSignedTokens binds two JSON Web Tokens of one credential that each side's stack sent:
+// their headers and claims are equal but for when each was issued (iat, nbf) and expires (exp),
+// each signature verifies under its issuer's key (keys, by iss), each was issued before its own
+// side's capture window ended and expires after it began, and both have one lifetime.
+func identifierSignedTokens(l, r string, lWin, rWin identifierTimeWindow, keys map[string]*rsa.PublicKey) error {
+	ls, lt := identifierSplitCredential(l)
+	rs, rt := identifierSplitCredential(r)
+	if ls != rs {
+		return fmt.Errorf("schemes %q and %q differ", ls, rs)
+	}
+	lHeader, lClaims, err := identifierVerifiedJWT(lt, keys)
+	if err != nil {
+		return fmt.Errorf("left: %w", err)
+	}
+	rHeader, rClaims, err := identifierVerifiedJWT(rt, keys)
+	if err != nil {
+		return fmt.Errorf("right: %w", err)
+	}
+	if !jsonEqualExact(lHeader, rHeader) {
+		return fmt.Errorf("token headers differ")
+	}
+	lifetime := func(claims map[string]any, win identifierTimeWindow) (int64, error) {
+		iat, iatErr := identifierClaimSeconds(claims, "iat")
+		exp, expErr := identifierClaimSeconds(claims, "exp")
+		if iatErr != nil || expErr != nil {
+			return 0, fmt.Errorf("iat or exp is not seconds: %v %v", iatErr, expErr)
+		}
+		if win.Start.IsZero() || win.End.IsZero() || iat > win.End.Unix() || exp < win.Start.Unix() {
+			return 0, fmt.Errorf("token issued at %d expiring at %d is not live across the window", iat, exp)
+		}
+		return exp - iat, nil
+	}
+	lLife, err := lifetime(lClaims, lWin)
+	if err != nil {
+		return fmt.Errorf("left: %w", err)
+	}
+	rLife, err := lifetime(rClaims, rWin)
+	if err != nil {
+		return fmt.Errorf("right: %w", err)
+	}
+	if lLife != rLife {
+		return fmt.Errorf("token lifetimes %ds and %ds differ", lLife, rLife)
+	}
+	if lNbf, lErr := identifierClaimSeconds(lClaims, "nbf"); lErr == nil {
+		rNbf, rErr := identifierClaimSeconds(rClaims, "nbf")
+		lIat, _ := identifierClaimSeconds(lClaims, "iat")
+		rIat, _ := identifierClaimSeconds(rClaims, "iat")
+		if rErr != nil || lNbf-lIat != rNbf-rIat {
+			return fmt.Errorf("nbf does not keep its distance from iat")
+		}
+	}
+	for _, name := range sortedMapKeys(lClaims, rClaims) {
+		if name == "iat" || name == "exp" || name == "nbf" {
+			continue
+		}
+		if !jsonEqualExact(lClaims[name], rClaims[name]) {
+			return fmt.Errorf("claim %s differs", name)
+		}
+	}
+	return nil
+}
+
+func identifierClaimSeconds(claims map[string]any, name string) (int64, error) {
+	n, ok := claims[name].(json.Number)
+	if !ok {
+		return 0, fmt.Errorf("no %s", name)
+	}
+	return n.Int64()
+}
+
+// identifierTokenKeyName names the key an issuer signs with under key id kid, "" where its tokens
+// name none.
+func identifierTokenKeyName(issuer, kid string) string {
+	return issuer + "|" + kid
+}
+
+// identifierVerifiedJWT decodes an RS256 JSON Web Token whose signature verifies under the key its
+// iss claim and kid header name (identifierTokenKeyName).
+func identifierVerifiedJWT(token string, keys map[string]*rsa.PublicKey) (header, claims map[string]any, err error) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return nil, nil, fmt.Errorf("not a compact JSON Web Token")
+	}
+	decode := func(part string) (map[string]any, error) {
+		raw, err := base64.RawURLEncoding.DecodeString(part)
+		if err != nil {
+			return nil, err
+		}
+		value, err := decodeStrictJSON(raw)
+		if err != nil {
+			return nil, err
+		}
+		object, ok := value.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("not a JSON object")
+		}
+		return object, nil
+	}
+	if header, err = decode(parts[0]); err != nil {
+		return nil, nil, fmt.Errorf("header: %w", err)
+	}
+	if claims, err = decode(parts[1]); err != nil {
+		return nil, nil, fmt.Errorf("claims: %w", err)
+	}
+	if header["alg"] != "RS256" {
+		return nil, nil, fmt.Errorf("algorithm %v is not RS256", header["alg"])
+	}
+	issuer, _ := claims["iss"].(string)
+	kid, _ := header["kid"].(string)
+	key := keys[identifierTokenKeyName(issuer, kid)]
+	if key == nil {
+		return nil, nil, fmt.Errorf("no key %q of issuer %q", kid, issuer)
+	}
+	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil {
+		return nil, nil, fmt.Errorf("signature: %w", err)
+	}
+	sum := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+	if err := rsa.VerifyPKCS1v15(key, crypto.SHA256, sum[:], signature); err != nil {
+		return nil, nil, fmt.Errorf("signature does not verify under the issuer's key: %w", err)
+	}
+	return header, claims, nil
+}
+
+// identifierSigV4Fields is a SigV4 Authorization value's credential scope parts, signed headers and
+// signature.
+func identifierSigV4Fields(auth string) (credential []string, signedHeaders, signature string, ok bool) {
+	rest, found := strings.CutPrefix(auth, "AWS4-HMAC-SHA256 ")
+	if !found {
+		return nil, "", "", false
+	}
+	for field := range strings.SplitSeq(rest, ",") {
+		name, value, _ := strings.Cut(strings.TrimSpace(field), "=")
+		switch name {
+		case "Credential":
+			credential = strings.Split(value, "/")
+		case "SignedHeaders":
+			signedHeaders = value
+		case "Signature":
+			signature = value
+		}
+	}
+	return credential, signedHeaders, signature, len(credential) == 5 && signedHeaders != "" && signature != ""
+}
+
+// identifierSigV4Scope is a SigV4 Authorization value without its date and signature: the access
+// key, region, service and signed headers.
+func identifierSigV4Scope(v any) (string, bool) {
+	auth, _ := v.(string)
+	credential, signedHeaders, _, ok := identifierSigV4Fields(auth)
+	if !ok {
+		return "", false
+	}
+	return strings.Join([]string{credential[0], credential[2], credential[3], credential[4], signedHeaders}, "/"), true
+}
+
+// identifierSigV4Valid reports whether the SigV4 signature a captured blob-store call carries is
+// the one its own request gives under secret: the canonical request of its method, escaped path,
+// query, signed headers (host from the call's own host) and payload hash, signed for its own
+// X-Amz-Date (AWS Signature Version 4).
+func identifierSigV4Valid(call map[string]any, secret string) error {
+	headers, _ := call["headers"].(map[string]any)
+	header := func(name string) (string, bool) {
+		for key, values := range headers {
+			if !strings.EqualFold(key, name) {
+				continue
+			}
+			list, _ := values.([]any)
+			parts := make([]string, 0, len(list))
+			for _, v := range list {
+				parts = append(parts, strings.Join(strings.Fields(fmt.Sprint(v)), " "))
+			}
+			return strings.Join(parts, ","), true
+		}
+		return "", false
+	}
+	auth, _ := header("Authorization")
+	credential, signedHeaders, signature, ok := identifierSigV4Fields(auth)
+	if !ok {
+		return fmt.Errorf("no SigV4 Authorization")
+	}
+	amzDate, hasDate := header("X-Amz-Date")
+	payloadHash, hasHash := header("X-Amz-Content-Sha256")
+	if !hasDate || !hasHash || len(amzDate) < 8 || credential[1] != amzDate[:8] {
+		return fmt.Errorf("no X-Amz-Date or payload hash matching the credential scope")
+	}
+	var canonicalHeaders strings.Builder
+	for name := range strings.SplitSeq(signedHeaders, ";") {
+		value, present := header(name)
+		if name == "host" {
+			value, present = fmt.Sprint(call["host"]), call["host"] != nil
+		}
+		if !present {
+			return fmt.Errorf("signed header %s was not captured", name)
+		}
+		canonicalHeaders.WriteString(name + ":" + value + "\n")
+	}
+	var rawQuery string
+	switch q := call["raw_query"].(type) {
+	case []byte:
+		rawQuery = string(q)
+	case identifierRawJSONBytes:
+		rawQuery = string(q)
+	}
+	query, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return fmt.Errorf("query: %w", err)
+	}
+	var canonicalQuery []string
+	for _, key := range slices.Sorted(maps.Keys(query)) {
+		values := slices.Sorted(slices.Values(query[key]))
+		for _, value := range values {
+			canonicalQuery = append(canonicalQuery, identifierAWSURIEncode(key)+"="+identifierAWSURIEncode(value))
+		}
+	}
+	method, _ := call["method"].(string)
+	escapedPath, _ := call["escaped_path"].(string)
+	canonicalRequest := strings.Join([]string{method, escapedPath, strings.Join(canonicalQuery, "&"), canonicalHeaders.String(), signedHeaders, payloadHash}, "\n")
+	requestSum := sha256.Sum256([]byte(canonicalRequest))
+	scope := strings.Join(credential[1:], "/")
+	stringToSign := "AWS4-HMAC-SHA256\n" + amzDate + "\n" + scope + "\n" + hex.EncodeToString(requestSum[:])
+	sign := func(key []byte, data string) []byte {
+		mac := hmac.New(sha256.New, key)
+		_, _ = mac.Write([]byte(data))
+		return mac.Sum(nil)
+	}
+	key := []byte("AWS4" + secret)
+	for _, part := range credential[1:] {
+		key = sign(key, part)
+	}
+	if want := hex.EncodeToString(sign(key, stringToSign)); want != signature {
+		return fmt.Errorf("signature is not the one its own request gives")
+	}
+	return nil
+}
+
+// identifierAWSURIEncode is SigV4's URI encoding: every byte but an unreserved one as %XX.
+func identifierAWSURIEncode(s string) string {
+	var b strings.Builder
+	for i := range len(s) {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.' || c == '~' {
+			b.WriteByte(c)
+			continue
+		}
+		fmt.Fprintf(&b, "%%%02X", c)
+	}
+	return b.String()
+}
+
+// identifierWriteRecipientRows is what one side's database holds of the rows a write answer's
+// write_recipients names: an events row's type and creation time by id, and a delivery attempt's
+// creation time by the message or comment it delivers and its attempt number.
+type identifierWriteRecipientRows struct {
+	Event   func(id int64) (eventType string, createdAt time.Time, ok bool)
+	Attempt func(itemID string, attempt int64) (createdAt time.Time, ok bool)
+}
+
+// identifierBindWriteRecipients binds the generated values of each side's write_recipients to the
+// rows its own request wrote: the event id at each position of event_ids to the events row of that
+// id on its side, of one type on both sides and created inside its side's request window, and each
+// attempt's item_id to the delivery row of that item and attempt on its side, made inside its
+// side's window. A value of another side's database, or of a row the request did not write, binds
+// nothing and stays a difference.
+func identifierBindWriteRecipients(lBody, rBody []byte, lWin, rWin identifierTimeWindow, l, r identifierWriteRecipientRows, binder *identifierIDBinder, idPaths map[string]string) {
+	lRoot, lErr := decodeStrictJSON(lBody)
+	rRoot, rErr := decodeStrictJSON(rBody)
+	if lErr != nil || rErr != nil {
+		return
+	}
+	lw, _ := identifierJSONAt(lRoot, "$.write_recipients")
+	rw, _ := identifierJSONAt(rRoot, "$.write_recipients")
+	lObj, lOK := lw.(map[string]any)
+	rObj, rOK := rw.(map[string]any)
+	if !lOK || !rOK {
+		return
+	}
+	inside := func(win identifierTimeWindow, at time.Time) bool {
+		return !win.Start.IsZero() && !win.End.IsZero() && win.contains(at)
+	}
+	lEvents, _ := lObj["event_ids"].([]any)
+	rEvents, _ := rObj["event_ids"].([]any)
+	for i := 0; i < len(lEvents) && i < len(rEvents); i++ {
+		ln, lIsNumber := lEvents[i].(json.Number)
+		rn, rIsNumber := rEvents[i].(json.Number)
+		lid, le := ln.Int64()
+		rid, re := rn.Int64()
+		if !lIsNumber || !rIsNumber || le != nil || re != nil || lid == rid {
+			continue
+		}
+		lType, lAt, lFound := l.Event(lid)
+		rType, rAt, rFound := r.Event(rid)
+		if !lFound || !rFound || lType != rType || !inside(lWin, lAt) || !inside(rWin, rAt) {
+			continue
+		}
+		if binder.BindPair(ln.String(), rn.String(), "events.id") == nil {
+			idPaths[fmt.Sprintf("$.write_recipients.event_ids[%d]", i)] = "events.id"
+		}
+	}
+	lItems, _ := lObj["items"].([]any)
+	rItems, _ := rObj["items"].([]any)
+	for i := 0; i < len(lItems) && i < len(rItems); i++ {
+		lAttempts, _ := identifierJSONAt(lItems[i], "$.attempts")
+		rAttempts, _ := identifierJSONAt(rItems[i], "$.attempts")
+		la, _ := lAttempts.([]any)
+		ra, _ := rAttempts.([]any)
+		for j := 0; j < len(la) && j < len(ra); j++ {
+			lItem, _ := identifierJSONAt(la[j], "$.item_id")
+			rItem, _ := identifierJSONAt(ra[j], "$.item_id")
+			lNumber, _ := identifierJSONAt(la[j], "$.attempt")
+			rNumber, _ := identifierJSONAt(ra[j], "$.attempt")
+			ls, lIsString := lItem.(string)
+			rs, rIsString := rItem.(string)
+			ln, lIsNumber := lNumber.(json.Number)
+			rn, rIsNumber := rNumber.(json.Number)
+			if !lIsString || !rIsString || !lIsNumber || !rIsNumber || ls == rs || ln.String() != rn.String() {
+				continue
+			}
+			attempt, err := ln.Int64()
+			if err != nil {
+				continue
+			}
+			path := fmt.Sprintf("$.write_recipients.items[%d].attempts[%d].item_id", i, j)
+			if source, bound := binder.match(ls, rs); bound {
+				idPaths[path] = source
+				continue
+			}
+			lAt, lFound := l.Attempt(ls, attempt)
+			rAt, rFound := r.Attempt(rs, attempt)
+			if !lFound || !rFound || !inside(lWin, lAt) || !inside(rWin, rAt) {
+				continue
+			}
+			if binder.BindPair(ls, rs, "delivery attempt item_id") == nil {
+				idPaths[path] = "delivery attempt item_id"
+			}
+		}
+	}
+}
+
+// identifierSoftT is the testing.TB a W-to-B binder runs under: the difference inventory records
+// the W-to-B comparison and never asserts it, so a binder check that fails there fails no test.
+// It keeps each failure, and a fatal one stops the binder alone (identifierRunSoftly).
+type identifierSoftT struct {
+	testing.TB
+	failures int
+}
+
+type identifierSoftStop struct{}
+
+func (s *identifierSoftT) Error(...any)          { s.failures++ }
+func (s *identifierSoftT) Errorf(string, ...any) { s.failures++ }
+func (s *identifierSoftT) Fail()                 { s.failures++ }
+func (s *identifierSoftT) Failed() bool          { return s.failures > 0 }
+func (s *identifierSoftT) FailNow()              { s.failures++; panic(identifierSoftStop{}) }
+func (s *identifierSoftT) Fatal(...any)          { s.FailNow() }
+func (s *identifierSoftT) Fatalf(string, ...any) { s.FailNow() }
+func (s *identifierSoftT) Skip(...any)           { panic(identifierSoftStop{}) }
+func (s *identifierSoftT) Skipf(string, ...any)  { panic(identifierSoftStop{}) }
+func (s *identifierSoftT) SkipNow()              { panic(identifierSoftStop{}) }
+
+// identifierRunSoftly runs fn under an identifierSoftT of t and answers how many of its checks
+// failed; a fatal check ends fn there.
+func identifierRunSoftly(t testing.TB, fn func(testing.TB)) int {
+	soft := &identifierSoftT{TB: t}
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				if _, stopped := r.(identifierSoftStop); !stopped {
+					panic(r)
+				}
+			}
+		}()
+		fn(soft)
+	}()
+	return soft.failures
+}
+
+// identifierMintedTokenMatches reports whether token is the plaintext of the agent_tokens row that
+// stores prefix and hash: a personal token is "dsp_" and then the stored prefix
+// (api/agent_tokens.go PersonalAgentTokenPrefix and the prefix it slices after it), and its SHA-256
+// is the stored hash.
+func identifierMintedTokenMatches(token, prefix string, hash []byte) bool {
+	sum := sha256.Sum256([]byte(token))
+	return prefix != "" && strings.HasPrefix(token, "dsp_"+prefix) && bytes.Equal(sum[:], hash)
+}
+
+// identifierTokenRow is what the agent_tokens row a token id names holds on one side: whose token
+// it is and its name.
+type identifierTokenRow struct{ Owner, Name string }
+
+// identifierBindActTokenIDs binds each act.token_id two answers hold at one path to the
+// agent_tokens row that minted it on its own side (lookup): both rows are one owner's token of one
+// name, which the case's fixture mints once on each stack. An id no row of its own side holds, or
+// whose row is another owner's or another name's token, binds nothing.
+func identifierBindActTokenIDs(lRoot, rRoot any, lLookup, rLookup func(id string) (identifierTokenRow, bool), binder *identifierIDBinder, idPaths map[string]string) {
+	var walk func(path, parent string, l, r any)
+	walk = func(path, parent string, l, r any) {
+		switch lv := l.(type) {
+		case map[string]any:
+			rv, ok := r.(map[string]any)
+			if !ok {
+				return
+			}
+			for key, child := range lv {
+				if rc, has := rv[key]; has {
+					walk(path+"."+key, key, child, rc)
+				}
+			}
+		case []any:
+			rv, ok := r.([]any)
+			if !ok || len(rv) != len(lv) {
+				return
+			}
+			for i := range lv {
+				walk(fmt.Sprintf("%s[%d]", path, i), parent, lv[i], rv[i])
+			}
+		case string:
+			rs, ok := r.(string)
+			if !ok || lv == rs || !strings.HasSuffix(path, ".act.token_id") {
+				return
+			}
+			if source, bound := binder.match(lv, rs); bound {
+				idPaths[path] = source
+				return
+			}
+			lRow, lFound := lLookup(lv)
+			rRow, rFound := rLookup(rs)
+			if !lFound || !rFound || lRow != rRow || binder.BindPair(lv, rs, "agent_tokens.id") != nil {
+				return
+			}
+			idPaths[path] = "agent_tokens.id"
+		}
+	}
+	walk("$", "", lRoot, rRoot)
+}
+
+// identifierR4TransformPermission is an answer path's R4 permission, held to one approved transform
+// (verifyR4Transform) as the r4 families declare it through r4PermittedTransform.
+func identifierR4TransformPermission(path string, transform r4PermittedTransform) identifierR4Permission {
+	return identifierR4Permission{RuleID: transform.RuleID, Path: path, Check: func(left, right any) error {
+		return verifyR4Transform(transform, left, right)
+	}}
+}
+
+// TestIdentifierRefusalBuildBindingsRejectOtherSources holds each binding the refusal-build
+// comparisons gained to its own side's source: every positive case binds, and a value bound to the
+// other side's row, to a row the request did not write, or left unbound still fails.
+func TestIdentifierRefusalBuildBindingsRejectOtherSources(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	lWin := identifierTimeWindow{Start: start, End: start.Add(time.Second)}
+	rWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + time.Second)}
+	answer := func(body string, win identifierTimeWindow, header http.Header) identifierObservedAnswer {
+		if header == nil {
+			header = http.Header{}
+		}
+		return identifierObservedAnswer{Method: http.MethodPost, Status: http.StatusOK, Header: header, Body: []byte(body), Window: win}
+	}
+	equal := func(l, r identifierObservedAnswer, cfg identifierComparisonConfig) bool {
+		return compareIdentifierAnswersUnrecorded(l, r, cfg).Equal
+	}
+
+	t.Run("write-recipients-bind-to-each-side's-own-written-rows", func(t *testing.T) {
+		body := func(events [2]int, item string) string {
+			return fmt.Sprintf(`{"write_recipients":{"known":true,"items":[{"kind":"session","id":"s","state":"attempted","attempts":[{"item_id":%q,"target":"session:s","state":"sent","delivery":"steer","session_id":"s","kept":false,"attempt":1}]}],"event_ids":[%d,%d]}}`, item, events[0], events[1])
+		}
+		type event struct {
+			kind string
+			at   time.Time
+		}
+		rows := func(events map[int64]event, attempts map[string]time.Time) identifierWriteRecipientRows {
+			return identifierWriteRecipientRows{
+				Event: func(id int64) (string, time.Time, bool) {
+					e, ok := events[id]
+					return e.kind, e.at, ok
+				},
+				Attempt: func(item string, attempt int64) (time.Time, bool) {
+					at, ok := attempts[item]
+					return at, ok && attempt == 1
+				},
+			}
+		}
+		lRows := rows(map[int64]event{8: {"message.created", lWin.Start}, 9: {"message.delivery", lWin.End}}, map[string]time.Time{"m-l": lWin.Start})
+		goodRight := func() (map[int64]event, map[string]time.Time) {
+			return map[int64]event{2: {"message.created", rWin.Start}, 3: {"message.delivery", rWin.End}}, map[string]time.Time{"m-r": rWin.Start}
+		}
+		check := func(rEvents map[int64]event, rAttempts map[string]time.Time) bool {
+			binder, ids := newIdentifierIDBinder(), map[string]string{}
+			l, r := answer(body([2]int{8, 9}, "m-l"), lWin, nil), answer(body([2]int{2, 3}, "m-r"), rWin, nil)
+			identifierBindWriteRecipients(l.Body, r.Body, lWin, rWin, lRows, rows(rEvents, rAttempts), binder, ids)
+			return equal(l, r, identifierComparisonConfig{Mode: compareBToH, IDBinder: binder, IDPaths: ids})
+		}
+		if !check(goodRight()) {
+			t.Fatal("event ids and attempt items each side's own request wrote must bind")
+		}
+		for name, mutate := range map[string]func(map[int64]event, map[string]time.Time){
+			"event-only-in-the-other-side's-database": func(e map[int64]event, _ map[string]time.Time) { delete(e, 3) },
+			"event-written-before-the-request": func(e map[int64]event, _ map[string]time.Time) {
+				e[3] = event{"message.delivery", rWin.Start.Add(-time.Hour)}
+			},
+			"event-of-another-type":                     func(e map[int64]event, _ map[string]time.Time) { e[3] = event{"message.edited", rWin.End} },
+			"attempt-only-in-the-other-side's-database": func(_ map[int64]event, a map[string]time.Time) { delete(a, "m-r") },
+			"attempt-made-before-the-request":           func(_ map[int64]event, a map[string]time.Time) { a["m-r"] = rWin.Start.Add(-time.Hour) },
+		} {
+			events, attempts := goodRight()
+			mutate(events, attempts)
+			if check(events, attempts) {
+				t.Errorf("%s: the value must stay unbound", name)
+			}
+		}
+	})
+
+	t.Run("act-token-ids-bind-to-each-side's-minting-row", func(t *testing.T) {
+		l := answer(`{"author":{"act":{"token_id":"tok-l"}}}`, lWin, nil)
+		r := answer(`{"author":{"act":{"token_id":"tok-r"}}}`, rWin, nil)
+		lRoot, rRoot := identifierDecodedBody(l), identifierDecodedBody(r)
+		person := identifierTokenRow{Owner: "ada@example.test", Name: "idref-person"}
+		lookup := func(rows map[string]identifierTokenRow) func(string) (identifierTokenRow, bool) {
+			return func(id string) (identifierTokenRow, bool) { row, ok := rows[id]; return row, ok }
+		}
+		check := func(rRows map[string]identifierTokenRow) bool {
+			binder, ids := newIdentifierIDBinder(), map[string]string{}
+			identifierBindActTokenIDs(lRoot, rRoot, lookup(map[string]identifierTokenRow{"tok-l": person}), lookup(rRows), binder, ids)
+			return equal(l, r, identifierComparisonConfig{Mode: compareBToH, IDBinder: binder, IDPaths: ids})
+		}
+		if !check(map[string]identifierTokenRow{"tok-r": person}) {
+			t.Fatal("token ids each side's own row minted for one owner and name must bind")
+		}
+		if check(map[string]identifierTokenRow{"tok-l": person}) {
+			t.Fatal("a token id only the other side's database holds must stay unbound")
+		}
+		if check(map[string]identifierTokenRow{"tok-r": {Owner: person.Owner, Name: "actrow-approve"}}) {
+			t.Fatal("a token id of another token must stay unbound")
+		}
+	})
+
+	t.Run("minted-token-matches-its-own-row-only", func(t *testing.T) {
+		token := "dsp_ABCDEFGHsecret"
+		sum := sha256.Sum256([]byte(token))
+		other := sha256.Sum256([]byte("dsp_ABCDEFGHother"))
+		if !identifierMintedTokenMatches(token, "ABCDEFGH", sum[:]) {
+			t.Fatal("a token is dsp_, its stored prefix and the rest, and hashes to its stored hash")
+		}
+		if identifierMintedTokenMatches(token, "ABCDEFGH", other[:]) || identifierMintedTokenMatches(token, "XXXXXXXX", sum[:]) {
+			t.Fatal("a token another row's hash or prefix holds must not match")
+		}
+	})
+
+	t.Run("stored-values-bind-only-their-own-side's-source", func(t *testing.T) {
+		binder := newIdentifierIDBinder()
+		if err := binder.BindPair("a", "X", "priority_nodes.rank"); err != nil {
+			t.Fatal(err)
+		}
+		cfg := identifierComparisonConfig{Mode: compareBToH, IDBinder: binder, IDPaths: map[string]string{"$.rank": "priority_nodes.rank"}}
+		if !equal(answer(`{"rank":"a"}`, lWin, nil), answer(`{"rank":"X"}`, rWin, nil), cfg) {
+			t.Fatal("a rank bound to each side's stored rank must bind")
+		}
+		if equal(answer(`{"rank":"a"}`, lWin, nil), answer(`{"rank":"Y"}`, rWin, nil), cfg) {
+			t.Fatal("a rank its own side does not store must stay unbound")
+		}
+		stored := start.Add(-time.Hour)
+		at := func(t time.Time) string { return t.Format(time.RFC3339Nano) }
+		for _, tc := range []struct {
+			name        string
+			binding     identifierTimestampBinding
+			left, right time.Time
+			wantEqual   bool
+		}{
+			{"read-through-written-by-each-request", identifierTimestampBinding{SourceColumn: "user_threads.read_through", LeftExpected: lWin.Start, RightExpected: rWin.Start}, lWin.Start, rWin.Start, true},
+			{"read-through-another-row-holds", identifierTimestampBinding{SourceColumn: "user_threads.read_through", LeftExpected: lWin.Start, RightExpected: rWin.Start}, lWin.Start, rWin.End, false},
+			{"updated-at-as-the-request-found-it", identifierTimestampBinding{SourceColumn: "issues.updated_at", LeftExpected: stored, RightExpected: stored.Add(time.Minute), Preexisting: true}, stored, stored.Add(time.Minute), true},
+			{"updated-at-the-request-moved", identifierTimestampBinding{SourceColumn: "issues.updated_at", LeftExpected: lWin.Start, RightExpected: stored.Add(time.Minute), Preexisting: true}, stored, stored.Add(time.Minute), false},
+		} {
+			got := equal(answer(`{"at":"`+at(tc.left)+`"}`, lWin, nil), answer(`{"at":"`+at(tc.right)+`"}`, rWin, nil),
+				identifierComparisonConfig{Mode: compareBToH, TimestampPaths: map[string]identifierTimestampBinding{"$.at": tc.binding}})
+			if got != tc.wantEqual {
+				t.Errorf("%s: equal=%v, want %v", tc.name, got, tc.wantEqual)
+			}
+		}
+	})
+
+	t.Run("refs-bind-through-the-ids-they-embed", func(t *testing.T) {
+		const lID, rID = "0195d1a0-3242-7000-8000-0000000000e1", "0195d1a0-3242-7000-8000-0000000000e2"
+		ref := func(id string) string { return `{"ref":"dispatch://K-1/ask/` + id + `"}` }
+		for _, tc := range []struct {
+			name      string
+			bind      [2]string
+			wantEqual bool
+		}{
+			{"embedded-id-bound-from-its-source", [2]string{lID, rID}, true},
+			{"embedded-id-bound-to-another-row", [2]string{lID, "0195d1a0-3242-7000-8000-0000000000e9"}, false},
+			{"embedded-id-unbound", [2]string{"0195d1a0-3242-7000-8000-0000000000e8", rID}, false},
+		} {
+			binder := newIdentifierIDBinder()
+			if err := binder.BindPair(tc.bind[0], tc.bind[1], "asks.id"); err != nil {
+				t.Fatal(err)
+			}
+			got := equal(answer(ref(lID), lWin, nil), answer(ref(rID), rWin, nil), identifierComparisonConfig{Mode: compareBToH, IDBinder: binder, IDPaths: map[string]string{"$.ref": "asks.id:ref"}})
+			if got != tc.wantEqual {
+				t.Errorf("%s: equal=%v, want %v", tc.name, got, tc.wantEqual)
+			}
+		}
+	})
+
+	t.Run("compat-refusals-hold-to-their-approved-transform", func(t *testing.T) {
+		const route = "PUT /api/v2/asks/{id}/followers/{session_id}"
+		link := identifierR4TransformPermission("header:Link", r4PermittedTransform{
+			RuleID: "R4/unfilled-successor-link", Kind: r4TransformUnfilledSuccessorLink,
+			Expected: `</api/v2>; rel="successor-version"; title="` + route + `"`,
+		})
+		bLink := `</api/v2/asks/abc/followers/%0D>; rel="successor-version"`
+		for _, tc := range []struct {
+			name, hLink string
+			wantEqual   bool
+		}{
+			{"unfilled-link-of-the-route", `</api/v2>; rel="successor-version"; title="` + route + `"`, true},
+			{"filled-link-as-B-sends-it", bLink, false},
+			{"unfilled-link-of-another-route", `</api/v2>; rel="successor-version"; title="DELETE /api/v2/asks/{id}/followers/{session_id}"`, false},
+		} {
+			got := equal(answer(`{}`, lWin, http.Header{"Link": {bLink}}), answer(`{}`, rWin, http.Header{"Link": {tc.hLink}}),
+				identifierComparisonConfig{Mode: compareBToH, R4Permissions: []identifierR4Permission{link}})
+			if got != tc.wantEqual {
+				t.Errorf("%s: equal=%v, want %v", tc.name, got, tc.wantEqual)
+			}
+		}
+		sent := "\rdispatch://K-1/artifact/shot-png"
+		words := identifierR4TransformPermission("$.error", r4PermittedTransform{RuleID: "R4/whole-identifier", Kind: r4TransformWholeIdentifier, Slot: sent, Quoted: true})
+		bErr := fmt.Sprintf(`{"error":%q}`, fmt.Sprintf("screenshot %q names no image document of K-1", sent))
+		hErr := fmt.Sprintf(`{"error":%q}`, fmt.Sprintf("screenshot %q names no image document of K-1", r4LoneCRWords))
+		if !equal(answer(bErr, lWin, nil), answer(hErr, rWin, nil), identifierComparisonConfig{Mode: compareBToH, R4Permissions: []identifierR4Permission{words}}) {
+			t.Fatal("a refusal naming the screenshot as LoneCRWords must take the whole-identifier transform")
+		}
+		if equal(answer(bErr, lWin, nil), answer(bErr, rWin, nil), identifierComparisonConfig{Mode: compareBToH, R4Permissions: []identifierR4Permission{words}}) {
+			t.Fatal("an H refusal that still names the raw screenshot must fail")
+		}
+	})
+
+	t.Run("w-to-b-source-forms", func(t *testing.T) {
+		for source, want := range map[string]string{
+			"asks.id":                  "asks|id",
+			"comments.anchor.block_id": "comments|anchor->>'block_id'",
+			"asks.id:ref":              `asks|'dispatch://' || issue_key || '/ask/' || id::text`,
+			"comments.id:href":         `comments|'/issues/' || issue_key || '/comments/' || id::text`,
+		} {
+			table, expr, ok := identifierWToBSourceQuery(source)
+			if !ok || table+"|"+expr != want {
+				t.Errorf("%s reads %s|%s (ok=%v), want %s", source, table, expr, ok, want)
+			}
+		}
+		for _, source := range []string{"carries asks.id", "graph_nodes.address; drop", "asks"} {
+			if _, _, ok := identifierWToBSourceQuery(source); ok {
+				t.Errorf("%s must name no source query", source)
+			}
+		}
+	})
+
+	t.Run("list-v1-takes-only-its-own-text", func(t *testing.T) {
+		w := answer("[]\n", lWin, http.Header{"Content-Type": {"application/json"}, "Vary": {"Accept-Encoding", "Dispatch-Trees"}})
+		for name, tc := range map[string]struct {
+			vary      []string
+			wantEqual bool
+		}{
+			"separate-field-lines": {[]string{"Accept-Encoding", "Dispatch-Trees", "Prefer"}, true},
+			"one-joined-line":      {[]string{"Accept-Encoding, Dispatch-Trees, Prefer"}, false},
+		} {
+			b := answer("[]\n", rWin, http.Header{"Content-Type": {"application/json"}, "Vary": tc.vary})
+			if got := equal(w, b, identifierComparisonConfig{Mode: compareWToB, CompatRules: []identifierCompatibilityRule{wb2UnkeyedNoPreferVary()}}); got != tc.wantEqual {
+				t.Errorf("WB-2 %s: equal=%v, want %v", name, got, tc.wantEqual)
+			}
+		}
+		for name, want := range map[string]expectedWriteRecipients{
+			"unknown-audience":         {Known: false, Items: []expectedRecipientItem{}, EventIDs: []int64{}},
+			"queued-direct-message":    {Known: true, EventIDs: []int64{1, 2}, Items: []expectedRecipientItem{{Kind: "session", ID: "s", State: "attempted", Attempts: []expectedRecipientAttempt{{ItemID: "m", Target: "session:s", State: "queued", Delivery: "steer", Kept: true, Attempt: 1}}}}},
+			"item-of-no-captured-kind": {Known: true, EventIDs: []int64{1}, Items: []expectedRecipientItem{{Kind: "person", ID: "ada", State: "inbox"}}},
+		} {
+			if pattern, err := identifierWB1Pattern(want); err == nil {
+				t.Errorf("%s matched captured pattern %q", name, pattern)
+			}
+		}
+		if pattern, err := identifierWB1Pattern(expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: []int64{7}}); err != nil || pattern != "known event, no recipient" {
+			t.Errorf("an appended event with no recipient is the known-event pattern, got %q %v", pattern, err)
+		}
+	})
+
+	t.Run("soft-binder-checks-fail-no-test", func(t *testing.T) {
+		reached := false
+		failures := identifierRunSoftly(t, func(tb testing.TB) {
+			tb.Errorf("first")
+			tb.Fatalf("second")
+			reached = true
+		})
+		if failures != 2 || reached || t.Failed() {
+			t.Fatalf("failures=%d reached=%v failed=%v: a soft check counts, a fatal one stops the binder alone", failures, reached, t.Failed())
+		}
+	})
 }
