@@ -32,6 +32,9 @@ type Engine interface {
 	SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep, run record.Run) error
 	// WriteIssue is the engine's one writer of an issue, which derives where it stands from its tasks.
 	WriteIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error
+	// PutTaskStanding writes the issue where its tasks put it once a task moved, with the status of
+	// the phase it entered.
+	PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
 	// JudgeClose judges again the close of an issue in verifying.
 	JudgeClose(ctx context.Context, tx pgx.Tx, issue record.Issue) error
 	// NameStepEnd names how the run of the step at place ended, which the fact's settle writes.
