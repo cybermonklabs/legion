@@ -222,10 +222,10 @@ func TestALostRefreshNeverRevivesALapsedClaim(t *testing.T) {
 var errDatabaseUnreachable = errors.New("the database cannot be reached")
 
 // lossyConns dials the database through connections that, once armed, let the next refresh
-// statement of the mention sender (refreshMentionClaims, named by its text) commit, and then drop
-// its connection before any of its answer reaches the client: what a network failure after the
-// commit leaves the statement's caller with. Every other statement, of the server's background
-// loops among them, passes through untouched.
+// statement of the mention sender (refreshMentionClaims, named by its text) commit with the
+// transaction it runs in, and then drop its connection before any of the commit's answer reaches
+// the client: what a network failure after the commit leaves the refresh's caller with. Every
+// other statement, of the server's background loops among them, passes through untouched.
 type lossyConns struct {
 	armed   atomic.Bool
 	dropped atomic.Int32
@@ -246,10 +246,11 @@ func (l *lossyConns) dial(ctx context.Context, network, address string) (net.Con
 // lossyConn hands the server's bytes on as they come until the client writes the refresh's
 // statement while its lossyConns is armed. From then on it reads the server's side message by
 // message (a type byte and a four-byte length, which every message after the start-up has) and
-// holds each back until the server's ReadyForQuery: one that follows an UPDATE's CommandComplete
-// is sent once the statement has committed, and it then closes the connection with none of the
-// held answer read; one that does not - the round trip that prepares the statement - is handed
-// on, and it waits for the execution's.
+// holds each back until the server's ReadyForQuery: one that ends a transaction after an UPDATE's
+// CommandComplete - its status byte idle, so the refresh's transaction has committed - is never
+// sent, and the connection is closed with none of the held answer read; every other - the round
+// trip that prepares the statement, the one that runs it inside its transaction - is handed on,
+// and it waits for the commit's.
 //
 // Write and Read run on different goroutines: pgx writes on the caller's, and its background
 // reader (pgconn's bgreader, which a write still in flight after a moment starts) reads while that
@@ -309,8 +310,8 @@ func (c *lossyConn) split() bool {
 		switch message[0] {
 		case 'C': // CommandComplete, its tag naming the command
 			c.answersAnUpdate = c.answersAnUpdate || bytes.HasPrefix(message[5:], []byte("UPDATE"))
-		case 'Z': // ReadyForQuery: the statement has committed
-			if c.answersAnUpdate {
+		case 'Z': // ReadyForQuery, its last byte the transaction's status: 'I' once it has ended
+			if c.answersAnUpdate && message[size-1] == 'I' {
 				return true
 			}
 			c.out, c.held = append(c.out, c.held...), nil

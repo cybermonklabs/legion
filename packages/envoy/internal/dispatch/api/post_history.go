@@ -212,9 +212,11 @@ func (s *server) clearDeletedPostBody(
 // for the settle to hold each row it settles to (queueDeletedPostSettlement). Each attempt is
 // named by its key and carries every column the delete's receipts and answer state that a writer
 // holding no owner lock moves on a pending row. That writer is the attempt's own sender, under
-// the claim it holds: a comment's records, before its send, the resolution it sends with
-// (recordCommentDeliveryResolution: delivery, session_id, resolve_error), and a message's renews
-// its pin before another try (renewMessageDeliveryClaim: session_id).
+// the claim it holds: a message's renews its pin before another try (renewMessageDeliveryClaim:
+// session_id), and a comment's records before its send the resolution it sends with (delivery,
+// session_id, resolve_error) where it records it holding no owner lock, as the sender of the
+// release a rolling deploy replaces does; this server's records it holding the comment's owner
+// (recordCommentDeliveryResolution).
 //
 // table is the post's attempts table and owner the column naming the post in it. matches is the
 // SQL that is true of an attempt row d the read found as it stands now, over the arrays args
@@ -292,7 +294,7 @@ func messageAttemptsRead(pending []model.MessageDelivery) pendingAttemptsRead {
 // statement, since no statement's result is read in Go before the next is sent; read is what
 // that read found of them. Every settle of an attempt takes that owner's lock first
 // (settleDeliveryAttempt, settleUndeliverableMention), so the statement finds as many pending as
-// the read did, but an attempt's own sender moves a pending row holding no owner lock
+// the read did, but an attempt's own sender can move a pending row holding no owner lock
 // (pendingAttemptsRead). So the statement settles every attempt still pending and answers of each
 // whether the read found it as it stands: were it to settle another count, or a row the read
 // found otherwise, its callback refuses with errDeleteContended, Commit returns that refusal, which

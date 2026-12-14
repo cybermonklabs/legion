@@ -62,6 +62,7 @@ go_library(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgtype",
+        "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
@@ -115,6 +116,7 @@ go_test(
         "role_expiry_copy_test.go",
         "role_expiry_delivery_test.go",
         "role_expiry_hold_test.go",
+        "role_expiry_owner_wait_test.go",
         "role_expiry_terminal_test.go",
         "role_expiry_test.go",
         "role_forward_late_test.go",
