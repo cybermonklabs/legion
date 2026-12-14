@@ -18,6 +18,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -27,12 +28,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // The repository every test below reconciles. The row is what a project's default repository or
@@ -107,6 +110,11 @@ type harness struct {
 	// verify says startListener opens the listener's store with ENVOY_CI_VERIFY on
 	// (cistore.WithVerify), so its summary loop publishes only after a verify pass answers.
 	verify bool
+	// mergeWindowApp is the App whose merge-window run the listener may first mark.
+	// startListener gives it only to the listener's store (cistore.WithMergeWindowApp).
+	// Writers preserve the same run's stored mark and never first mark one.
+	// Empty, as newHarness leaves it, names no App. A test sets it before startListener.
+	mergeWindowApp string
 	// loopLogs is what the listener's summary loop logged.
 	loopLogs *syncBuffer
 	// defaults counts the projects seedProjectDefault has made, so each one it makes has a key of
@@ -190,20 +198,23 @@ func (h *harness) clockAt(start time.Time) (advance func(time.Duration)) {
 
 // newHarnessBeforeTheListener is the stack with no CI bucket: NATS is up, so a pass runs, but
 // nothing has made envoy_ci_state yet, which is where a Dispatch process booted ahead of the
-// listener stands. startListener then makes the bucket, as the listener itself does.
+// listener stands. startListener then makes the bucket, as `envoy-infra buckets` does in a
+// deployment.
 func newHarnessBeforeTheListener(t *testing.T, verdict string) *harness {
 	t.Helper()
 	return newHarnessOn(t, verdict, testnats.URL(t))
 }
 
-// newHarnessOn is newHarnessBeforeTheListener on the NATS server at uri. Any options are added to
-// the harness's client after its own, so a test that restarts its server can shorten nats.go's wait
-// between reconnect attempts (bus.WithReconnectWait).
+// newHarnessOn is newHarnessBeforeTheListener on the NATS server at uri. The options are the only
+// ones the harness's client connects with, so a test that restarts its server can shorten
+// nats.go's wait between reconnect attempts (bus.WithReconnectWait).
 func newHarnessOn(t *testing.T, verdict, uri string, options ...bus.ConnectOption) *harness {
 	t.Helper()
 	ctx := t.Context()
 	database := storetest.Open(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)
+	urls := []string{uri}
+	bustest.ProvisionStream(t, urls, testnatsstream.Settings{})
+	client, err := bus.Connect(urls, options...)
 	if err != nil {
 		t.Fatalf("bus connect: %v", err)
 	}
@@ -318,18 +329,16 @@ func (h *harness) endBound() {
 	}
 }
 
-// startListener opens the listener's own store, which makes the bucket and watches it, and its
-// real summary loop, both on ciClock at cmd/listener's debounce and tick, and mounts the
-// listener's real webhook handler over them: the pass's job is to make this listener settle, and
-// a record alone does not prove that.
-func (h *harness) startListener() {
+// startListener opens the listener's own store on a fixture's connection (bustest.Fixture), which
+// makes the bucket and watches it, and its real summary loop, both on ciClock at cmd/listener's
+// debounce and tick, and mounts the listener's real webhook handler over them: the pass's job is
+// to make this listener settle, and a record alone does not prove that.
+func (h *harness) startListener(options ...cistore.Option) {
 	h.t.Helper()
 	h.summary = &summaryWitness{records: map[string]scheduledRecord{}, ended: make(chan struct{})}
-	listener, err := cistore.Open(h.ctx, h.bus.Conn, logging.New("listener"), cistore.WithReplicas(1), cistore.WithTTL(time.Hour),
-		cistore.WithClock(clocktest.TimeoutsAtGiveUp(h.t, h.ciClock)), cistore.WithVerify(h.verify), cistore.WithSummaryObserver(h.summary))
-	if err != nil {
-		h.t.Fatalf("open the listener's CI store: %v", err)
-	}
+	options = append([]cistore.Option{cistore.WithReplicas(1), cistore.WithTTL(time.Hour),
+		cistore.WithClock(clocktest.TimeoutsAtGiveUp(h.t, h.ciClock)), cistore.WithVerify(h.verify), cistore.WithSummaryObserver(h.summary), cistore.WithMergeWindowApp(h.mergeWindowApp)}, options...)
+	listener := listenertest.OpenCIStore(h.t, bustest.Fixture(h.bus.Conn), options...)
 	// The bucket the listener has just made, which the test's own reads and writes go through (ci).
 	ci, err := bus.OpenKeyValue(h.giveUp, h.bus.Conn, h.bus.JS(), bus.CIStateBucket)
 	if err != nil {

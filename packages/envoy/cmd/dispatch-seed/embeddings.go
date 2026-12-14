@@ -13,7 +13,8 @@ import (
 )
 
 // embeddingModel is the one `model` value every seeded vector carries, which the command prints
-// so a meaning measurement binds the same value the rows hold ($11 of searchQueryMeaning).
+// so a meaning measurement binds the same value the rows hold ($11 of the meaning statement of the
+// present, searchBM25MeaningPage).
 const embeddingModel = "seed-embed-v1"
 
 // embeddingDimensions is the width of `embeddings.embedding`, vector(1536) since migration 0072.

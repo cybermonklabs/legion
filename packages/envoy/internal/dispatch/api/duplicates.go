@@ -155,7 +155,7 @@ const duplicateKeyLexemesQuery = `select array(select l.lexeme from unnest(to_ts
 // Every such lexeme is dropped from the picked terms before the gate scores anything, so neither
 // the score nor its denominator counts one, and neither does duplicateMinTerms. `issues.search`
 // holds the issue's own key, so `infra-431` is a lexeme with the rarest weight in the project,
-// and `skill://dispatch-first` tells a filer to cite the nearest issue it ruled out, so a new
+// and `skill://using-dispatch` tells a filer to cite the nearest issue it ruled out, so a new
 // spec routinely holds the key of the issue most like it: left in, that one citation would hand
 // the cited issue the heaviest term of the query and the gate would refuse the create for citing
 // its neighbour. Postgres parses `infra-431` into the compound and its two parts, so the

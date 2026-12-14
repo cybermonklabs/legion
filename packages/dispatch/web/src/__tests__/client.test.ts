@@ -9,6 +9,7 @@ import {
   commentBodyRequest,
   createApiClient,
   type FetchImplementation,
+  isArtifactDeleted,
   isCredentialFeatureOff,
   isDeliveryNotConfigured,
   isDocumentNewerContent,
@@ -53,6 +54,51 @@ function stubFetch(
   };
 }
 
+test("write recipients survive browser writes and stay absent from older answers", async () => {
+  for (const recipients of [undefined, { known: true, items: [], event_ids: [] }]) {
+    const payload = {
+      id: "comment-recipient",
+      issue_key: "CORE-1",
+      body: "Review.",
+      ...(recipients === undefined ? {} : { write_recipients: recipients }),
+    };
+    const stub = stubFetch(({ init }) =>
+      Response.json(payload, {
+        status: 201,
+        headers: { "Idempotency-Key": new Headers(init?.headers).get("Idempotency-Key") ?? "" },
+      })
+    );
+    const answer = await createApiClient(stub.fetch).createComment(
+      "CORE-1",
+      { body: "Review." },
+      keyed("recipient-write")
+    );
+    expect(answer).toEqual(expect.objectContaining(payload));
+    expect("write_recipients" in answer).toBe(recipients !== undefined);
+  }
+});
+
+/** Enforces Fetch's null-body-status constructor rule, which Bun does not. */
+async function withFetchResponse(
+  run: (BunResponse: typeof Response) => Promise<void>
+): Promise<void> {
+  const BunResponse = globalThis.Response;
+  class FetchResponse extends BunResponse {
+    constructor(body?: BodyInit | null, init?: ResponseInit) {
+      if (body != null && [101, 204, 205, 304].includes(init?.status ?? 200)) {
+        throw new TypeError("Response with null body status cannot have body");
+      }
+      super(body, init);
+    }
+  }
+  globalThis.Response = FetchResponse as typeof Response;
+  try {
+    await run(BunResponse);
+  } finally {
+    globalThis.Response = BunResponse;
+  }
+}
+
 /** A fetch Dispatch answers only when the test says so (`answer`, in request order), and that
  *  rejects as a browser's does once the request's signal aborts: with the signal's reason. */
 function heldFetch(): {
@@ -73,6 +119,58 @@ function heldFetch(): {
       return promise;
     },
     requests,
+  };
+}
+
+/** A response whose bytes the row supplies. Like fetch, its body fails with the request's abort
+ *  reason even after the headers have returned. The source buffers no bytes of its own. */
+function streamedFetch(responseInit: ResponseInit = {}) {
+  let stream: ReadableStreamDefaultController<Uint8Array>;
+  let signal: AbortSignal | undefined;
+  let pulls = 0;
+  let cancelled: unknown;
+  const encoder = new TextEncoder();
+  const stub = stubFetch((request) => {
+    signal = request.init?.signal ?? undefined;
+    return new Response(
+      new ReadableStream<Uint8Array>(
+        {
+          start(body) {
+            stream = body;
+            signal?.addEventListener("abort", () => body.error(signal?.reason), { once: true });
+          },
+          pull() {
+            pulls += 1;
+          },
+          cancel(reason) {
+            cancelled = reason;
+          },
+        },
+        { highWaterMark: 0 }
+      ),
+      responseInit
+    );
+  });
+  return {
+    ...stub,
+    get signal() {
+      return signal;
+    },
+    get pulls() {
+      return pulls;
+    },
+    get cancelled() {
+      return cancelled;
+    },
+    give(piece: string) {
+      stream.enqueue(encoder.encode(piece));
+    },
+    close() {
+      stream.close();
+    },
+    fail(reason: unknown) {
+      stream.error(reason);
+    },
   };
 }
 
@@ -495,29 +593,17 @@ test("a write carries the login of the person who pressed it", async () => {
 // with no content - an agent token revoked - is still a landing with nothing, never an error of
 // the page's own.
 test("a keyed DELETE answered 204 with an empty body stream lands", async () => {
-  const BunResponse = globalThis.Response;
-  class FetchResponse extends BunResponse {
-    constructor(body?: BodyInit | null, init?: ResponseInit) {
-      if (body != null && [101, 204, 205, 304].includes(init?.status ?? 200)) {
-        throw new TypeError("Response with null body status cannot have body");
-      }
-      super(body, init);
-    }
-  }
-  const answered = createApiClient(async () => {
-    const response = new BunResponse(null, { status: 204 });
-    const empty = new ReadableStream({ start: (controller) => controller.close() });
-    Object.defineProperty(response, "body", { value: empty });
-    return response;
-  });
-  globalThis.Response = FetchResponse as typeof Response;
-  try {
+  await withFetchResponse(async (BunResponse) => {
+    const answered = createApiClient(async () => {
+      const response = new BunResponse(null, { status: 204 });
+      const empty = new ReadableStream({ start: (controller) => controller.close() });
+      Object.defineProperty(response, "body", { value: empty });
+      return response;
+    });
     expect(
       await answered.revokeAgentToken("token-1", { deadlineMs: 15_000, key: "k", login: "alice" })
     ).toBeUndefined();
-  } finally {
-    globalThis.Response = BunResponse;
-  }
+  });
 });
 
 // The caller's own abort is the caller's: it ends the request as itself, not as a timeout, and
@@ -540,6 +626,258 @@ test("a caller's signal still aborts", async () => {
     expect(await kept).toBeInstanceOf(RequestTimeoutError);
   });
 });
+
+test("a raw response's pending first-byte read aborts at exactly thirty seconds", async () => {
+  await onFakeClock(async () => {
+    const stub = streamedFetch();
+    const response = await createApiClient(stub.fetch).githubRest("user");
+    if (response.body === null) throw new Error("GitHub returned no body");
+    const reader = response.body.getReader();
+    const reading = outcome(reader.read());
+    await settle();
+
+    jest.advanceTimersByTime(REQUEST_DEADLINE_MS - 1);
+    expect(stub.signal?.aborted).toBe(false);
+    jest.advanceTimersByTime(1);
+    expect(stub.signal?.aborted).toBe(true);
+    expect(await reading).toBe(stub.signal?.reason);
+    expect(stub.signal?.reason).toMatchObject({ name: "AbortError" });
+    expect(stub.signal?.reason).not.toBeInstanceOf(RequestTimeoutError);
+  });
+});
+
+test("a raw response left unread for sixty seconds starts its body clock only when read", async () => {
+  await onFakeClock(async () => {
+    const stub = streamedFetch();
+    const response = await createApiClient(stub.fetch).githubRest("user");
+    await settle();
+    expect(stub.pulls).toBe(0);
+    jest.advanceTimersByTime(60_000);
+    expect(stub.signal?.aborted).toBe(false);
+
+    const reading = outcome(response.json());
+    await settle();
+    expect(stub.pulls).toBe(1);
+    jest.advanceTimersByTime(REQUEST_DEADLINE_MS - 1);
+    expect(stub.signal?.aborted).toBe(false);
+    jest.advanceTimersByTime(1);
+    expect(stub.signal?.aborted).toBe(true);
+    expect(await reading).toBe(stub.signal?.reason);
+  });
+});
+
+test("a raw response streaming for a minute completes without a later abort", async () => {
+  await onFakeClock(async () => {
+    const stub = streamedFetch({ headers: { "Content-Type": "application/json" } });
+    const response = await createApiClient(stub.fetch).githubRest("user");
+    const reading = outcome(response.json());
+    await settle();
+    for (const piece of ['{"login":', '"slow",', '"id":', "7,", '"type":', '"User"}']) {
+      jest.advanceTimersByTime(10_000);
+      expect(stub.signal?.aborted).toBe(false);
+      stub.give(piece);
+      await settle();
+    }
+    stub.close();
+    expect(await reading).toEqual({ id: 7, login: "slow", type: "User" });
+    jest.advanceTimersByTime(10 * 60_000);
+    expect(stub.signal?.aborted).toBe(false);
+  });
+});
+
+test("a raw response resumes after a sixty-second consumer pause between reads", async () => {
+  await onFakeClock(async () => {
+    const stub = streamedFetch();
+    const response = await createApiClient(stub.fetch).githubRest("user");
+    if (response.body === null) throw new Error("GitHub returned no body");
+    const reader = response.body.getReader();
+    const first = reader.read();
+    await settle();
+    stub.give("first");
+    expect(await first).toEqual({ done: false, value: new TextEncoder().encode("first") });
+    await settle();
+    expect(stub.pulls).toBe(1);
+
+    jest.advanceTimersByTime(60_000);
+    expect(stub.signal?.aborted).toBe(false);
+    const rest = reader.read();
+    stub.give("rest");
+    stub.close();
+    expect(await rest).toEqual({ done: false, value: new TextEncoder().encode("rest") });
+    expect(await reader.read()).toEqual({ done: true, value: undefined });
+    jest.advanceTimersByTime(10 * 60_000);
+    expect(stub.signal?.aborted).toBe(false);
+  });
+});
+
+for (const inFlight of [false, true]) {
+  test(`a raw response cancelled ${inFlight ? "during a pending read" : "between reads"} releases its body clock`, async () => {
+    await onFakeClock(async () => {
+      const stub = streamedFetch();
+      const response = await createApiClient(stub.fetch).githubRest("user");
+      if (response.body === null) throw new Error("GitHub returned no body");
+      const reader = response.body.getReader();
+      const first = reader.read();
+      await settle();
+      stub.give("first");
+      expect(await first).toEqual({ done: false, value: new TextEncoder().encode("first") });
+      const pending = inFlight ? outcome(reader.read()) : undefined;
+      await settle();
+
+      const reason = new Error("the reader stopped");
+      await reader.cancel(reason);
+      expect(stub.cancelled).toBe(reason);
+      if (pending !== undefined) expect(await pending).toEqual({ done: true, value: undefined });
+      expect(await reader.read()).toEqual({ done: true, value: undefined });
+      jest.advanceTimersByTime(10 * 60_000);
+      expect(stub.signal?.aborted).toBe(false);
+    });
+  });
+}
+
+test("a raw response whose pending read fails keeps the stream error and releases its clock", async () => {
+  await onFakeClock(async () => {
+    const stub = streamedFetch();
+    const response = await createApiClient(stub.fetch).githubRest("user");
+    if (response.body === null) throw new Error("GitHub returned no body");
+    const reader = response.body.getReader();
+    const first = reader.read();
+    await settle();
+    stub.give("first");
+    expect(await first).toEqual({ done: false, value: new TextEncoder().encode("first") });
+    const pending = outcome(reader.read());
+    await settle();
+    const reason = new TypeError("the connection dropped");
+    stub.fail(reason);
+    expect(await pending).toBe(reason);
+    expect(await outcome(reader.read())).toBe(reason);
+    jest.advanceTimersByTime(10 * 60_000);
+    expect(stub.signal?.aborted).toBe(false);
+  });
+});
+
+for (const inFlight of [false, true]) {
+  test(`a raw response preserves the caller's abort reason after return ${inFlight ? "during a read" : "before a read"}`, async () => {
+    await onFakeClock(async () => {
+      const stub = streamedFetch();
+      const caller = new AbortController();
+      const response = await createApiClient(stub.fetch).githubRest("user", {
+        signal: caller.signal,
+      });
+      if (response.body === null) throw new Error("GitHub returned no body");
+      const reader = response.body.getReader();
+      const reading = inFlight ? outcome(reader.read()) : undefined;
+      await settle();
+      const reason = new Error("a newer read replaced this one");
+      caller.abort(reason);
+      expect(stub.signal?.reason).toBe(reason);
+      expect(await (reading ?? outcome(reader.read()))).toBe(reason);
+      jest.advanceTimersByTime(10 * 60_000);
+      expect(stub.signal?.reason).toBe(reason);
+    });
+  });
+}
+
+for (const status of [200, 204]) {
+  test(`a raw response with status ${status} and no body completes without a body clock`, async () => {
+    await onFakeClock(async () => {
+      const stub = stubFetch(() => new Response(null, { status }));
+      const response = await createApiClient(stub.fetch).githubRest("user");
+      expect(response.status).toBe(status);
+      expect(response.body).toBeNull();
+      expect(await response.text()).toBe("");
+      jest.advanceTimersByTime(10 * 60_000);
+      expect(stub.requests[0]?.init?.signal?.aborted).toBe(false);
+    });
+  });
+}
+
+test("a raw 204 response whose body is an empty stream reads as empty and arms no body clock", async () => {
+  await onFakeClock(async () => {
+    await withFetchResponse(async (BunResponse) => {
+      const answer = new BunResponse(null, { status: 204 });
+      const empty = new ReadableStream<Uint8Array>({ start: (body) => body.close() });
+      Object.defineProperty(answer, "body", { value: empty });
+      const stub = stubFetch(() => answer);
+      const response = await createApiClient(stub.fetch).githubRest("user");
+      expect(response.status).toBe(204);
+      expect(await response.body?.getReader().read()).toEqual({ done: true, value: undefined });
+      jest.advanceTimersByTime(10 * 60_000);
+      expect(stub.requests[0]?.init?.signal?.aborted).toBe(false);
+    });
+  });
+});
+
+test("a raw response refusal streams past thirty seconds and keeps its status and reason", async () => {
+  await onFakeClock(async () => {
+    const stub = streamedFetch({ headers: { "Retry-After": "7" }, status: 503 });
+    const reading = outcome(createApiClient(stub.fetch).githubRest("user"));
+    await settle();
+    for (const piece of ['{"code":', '"GITHUB_UPSTREAM",', '"error":', '"GitHub unavailable"}']) {
+      jest.advanceTimersByTime(10_000);
+      expect(stub.signal?.aborted).toBe(false);
+      stub.give(piece);
+      await settle();
+    }
+    stub.close();
+    const error = await reading;
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({
+      code: "GITHUB_UPSTREAM",
+      message: "GitHub unavailable",
+      retryAfterMs: 7_000,
+      status: 503,
+    });
+    jest.advanceTimersByTime(10 * 60_000);
+    expect(stub.signal?.aborted).toBe(false);
+  });
+});
+
+test("a raw response refusal stalled before its first byte still settles at thirty seconds", async () => {
+  await onFakeClock(async () => {
+    const stub = streamedFetch({ status: 503 });
+    const reading = outcome(createApiClient(stub.fetch).githubRest("user"));
+    await settle();
+    jest.advanceTimersByTime(REQUEST_DEADLINE_MS - 1);
+    expect(stub.signal?.aborted).toBe(false);
+    jest.advanceTimersByTime(1);
+    expect(stub.signal?.aborted).toBe(true);
+    const error = await reading;
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({ status: 503 });
+  });
+});
+
+for (const attachment of [false, true]) {
+  test(`an artifact ${attachment ? "attachment" : "document"} stream keeps its null deadline while waiting for bytes`, async () => {
+    await onFakeClock(async () => {
+      const stub = streamedFetch({
+        headers: {
+          "Content-Type": "application/json",
+          ...(attachment ? { "Content-Disposition": 'attachment; filename="version.json"' } : {}),
+        },
+      });
+      const reading = createApiClient(stub.fetch).getArtifactVersion("artifact-1", 2);
+      await settle();
+      jest.advanceTimersByTime(10 * 60_000);
+      expect(stub.signal).toBeUndefined();
+      const text = '{"markdown":"","number":2}';
+      stub.give(text.slice(0, 12));
+      await settle();
+      jest.advanceTimersByTime(10 * 60_000);
+      stub.give(text.slice(12));
+      stub.close();
+      const version = await reading;
+      expect(isText(version)).toBe(!attachment);
+      if (isText(version)) {
+        expect(version).toMatchObject({ markdown: "", number: 2 });
+      } else {
+        expect(version).toMatchObject({ mime: "application/json", version: 2 });
+        expect(await version.blob.text()).toBe(text);
+      }
+    });
+  });
+}
 
 // A version's bytes can be a large file on a slow line: its download is the one GET with no
 // deadline. A stored file's version is its bytes whatever their type: Dispatch names them an
@@ -949,7 +1287,8 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
   const api = createApiClient(stub.fetch);
 
   await api.listProjectArtifacts("CORE");
-  await api.listProjectArtifacts("CORE", true);
+  await api.listProjectArtifacts("CORE", { unlinked: true });
+  await api.listProjectArtifacts("CORE", { include_deleted: true });
   await api.uploadArtifact(
     { project: "CORE" },
     { content: "# Design notes\n", name: "Design notes" },
@@ -968,6 +1307,7 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
     ["GET", "/api/v1/projects/CORE/artifacts"],
     ["GET", "/api/v1/projects/CORE/artifacts?unlinked=true"],
+    ["GET", "/api/v1/projects/CORE/artifacts?include_deleted=true"],
     ["POST", "/api/v1/projects/CORE/artifacts"],
     ["GET", "/api/v1/projects/CORE/artifacts/design-notes"],
     ["GET", "/api/v1/projects/CORE/artifacts/design%20notes.md/summary"],
@@ -979,10 +1319,33 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
     ["GET", "/api/v1/artifacts/artifact-1/blocks"],
     ["GET", "/api/v1/issues/CORE-1/references?versions=latest"],
   ]);
-  expect(JSON.parse(stub.requests[2]?.body as string)).toEqual({
+  expect(JSON.parse(stub.requests[3]?.body as string)).toEqual({
     content: "# Design notes\n",
     name: "Design notes",
   });
+});
+
+// A deleted document's page reads its mark from its owner's list asked with `include_deleted`,
+// since a read of the document by its own address answers `410 ARTIFACT_DELETED`; the delete is
+// a `DELETE` with no key and the restore a `POST` under the press's key.
+test("API client reads an owner's deleted documents and deletes and restores a document", async () => {
+  const stub = stubFetch(() => Response.json({}));
+  const api = createApiClient(stub.fetch);
+
+  await api.listArtifacts("CORE-1");
+  await api.listArtifacts("CORE-1", { include_deleted: true });
+  await api.deleteArtifact("artifact-1", keyed("delete-1"));
+  await api.restoreArtifact("artifact-1", keyed("restore-1"));
+
+  expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
+    ["GET", "/api/v1/issues/CORE-1/artifacts"],
+    ["GET", "/api/v1/issues/CORE-1/artifacts?include_deleted=true"],
+    ["DELETE", "/api/v1/artifacts/artifact-1"],
+    ["POST", "/api/v1/artifacts/artifact-1/restores"],
+  ]);
+  expect(new Headers(stub.requests[2]?.init?.headers).has("Idempotency-Key")).toBe(false);
+  expect(new Headers(stub.requests[3]?.init?.headers).get("Idempotency-Key")).toBe("restore-1");
+  expect(stub.requests[3]?.body).toBeUndefined();
 });
 test("API client reaches an agent conversation's artifacts under the agent's session", async () => {
   const stub = stubFetch(() => Response.json({}));
@@ -1108,7 +1471,7 @@ test(
         Response.json(
           {
             error:
-              "the search statement ran past its 15s bound, so nothing was found; try again later or narrow the query",
+              "the search did not finish within its 15s bound, so its result is unknown: this is not an empty result; a narrower query may finish inside the bound",
             code: "SEARCH_TIMEOUT",
           },
           { status: 503 }
@@ -1151,6 +1514,36 @@ test(
     expect(isSearchTimeout(serverErrorResult)).toBe(false);
   }
 );
+
+// A deleted document answers `410 ARTIFACT_DELETED` until someone restores it, so a reload of its
+// address shows the deleted page at once rather than asking again; a `410` of any other code is
+// no answer about a document, and is retried as any other failure is.
+test("isRetryableQueryError does not retry a deleted document's 410", async () => {
+  const answered = (code: string) =>
+    createApiClient(
+      stubFetch(() =>
+        Response.json(
+          {
+            code,
+            deleted_at: "2026-11-30T10:00:00Z",
+            deleted_by: { id: "alice", kind: "user" },
+            error:
+              "artifact launch-notes (Launch notes) was deleted by user alice at 2026-11-30T10:00:00Z; dispatch artifact-restore brings it back",
+          },
+          { status: 410 }
+        )
+      ).fetch
+    )
+      .getProjectArtifact("CORE", "launch-notes")
+      .catch((error: unknown) => error);
+
+  const deleted = await answered("ARTIFACT_DELETED");
+  expect(isArtifactDeleted(deleted)).toBe(true);
+  expect(isRetryableQueryError(deleted)).toBe(false);
+  const other = await answered("GONE");
+  expect(isArtifactDeleted(other)).toBe(false);
+  expect(isRetryableQueryError(other)).toBe(true);
+});
 
 test("a refusal keeps the server's Retry-After in delta-seconds, and no delay for a date or junk", async () => {
   const refusal = (headers: Record<string, string>) =>
@@ -1273,7 +1666,10 @@ test("API client reaches every remaining documented endpoint", async () => {
   await api.search("astrolabe");
   await api.createIssue({ project: "CORE", title: "Ship it" }, keyed("write-1"));
   await api.getIssue("CORE-1");
-  await api.getInbox("CORE");
+  await api.getInbox();
+  await api.getAsksWaitingCount();
+  await api.getProjectAsksWaitingCount("CORE");
+  await api.getSessionAskCounts();
   await api.createAsk("CORE-1", { question: "Ship?" }, keyed("write-2"));
   await api.listIssueAsks("CORE-1");
   await api.listIssueAskThreads("CORE-1");
@@ -1311,6 +1707,7 @@ test("API client reaches every remaining documented endpoint", async () => {
   await api.listAgentMessages("planner-session");
   await api.listArtifacts("CORE-1");
   await api.listAgents();
+  await api.listAgentStates(["planner-session", "reviewer-session"], ["implementer"]);
   await api.uploadArtifact(
     { issue: "CORE-1" },
     {
@@ -1355,7 +1752,10 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v1/search?q=astrolabe"],
     ["POST", "/api/v1/issues"],
     ["GET", "/api/v1/issues/CORE-1"],
-    ["GET", "/api/v1/inbox?project=CORE"],
+    ["GET", "/api/v1/inbox"],
+    ["GET", "/api/v1/me/asks/waiting-count"],
+    ["GET", "/api/v1/projects/CORE/asks/waiting-count"],
+    ["GET", "/api/v1/me/asks/by-session"],
     ["POST", "/api/v1/issues/CORE-1/asks"],
     ["GET", "/api/v1/issues/CORE-1/asks?state=all"],
     ["GET", "/api/v1/issues/CORE-1/asks?state=all&thread=1"],
@@ -1379,6 +1779,7 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v1/agents/planner-session/messages"],
     ["GET", "/api/v1/issues/CORE-1/artifacts"],
     ["GET", "/api/v1/agents"],
+    ["GET", "/api/v1/agents/states?id=planner-session&id=reviewer-session&role=implementer"],
     ["POST", "/api/v1/issues/CORE-1/artifacts"],
     ["GET", "/api/v1/artifacts/artifact-1"],
     ["GET", "/api/v1/artifacts/artifact-1/text"],
@@ -1395,6 +1796,35 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/github/rest/repos/acme/dispatch"],
     ["GET", "/api/v1/settings/delivery"],
     ["PUT", "/api/v1/settings/delivery"],
+  ]);
+});
+
+test("listAgentStates names each session and role in a parameter of its own and answers the page's rows", async () => {
+  const row = {
+    capabilities: ["steer"],
+    dir: "/work/legion",
+    host: "devbox",
+    last_seen: null,
+    machine_id: "devbox",
+    roles: ["implementer"],
+    session_id: "planner-session",
+    state: "live" as const,
+    title: "Planner",
+  };
+  const stub = stubFetch((request) =>
+    request.path.includes("role=")
+      ? Response.json({ items: [row], limit: 100, offset: 0, total: 1 })
+      : Response.json({ items: null, limit: 100, offset: 0, total: 0 })
+  );
+  const api = createApiClient(stub.fetch);
+
+  expect(await api.listAgentStates(["planner-session", "gone-session"], ["implementer"])).toEqual([
+    row,
+  ]);
+  expect(await api.listAgentStates(["gone-session"], [])).toEqual([]);
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v1/agents/states?id=planner-session&id=gone-session&role=implementer",
+    "/api/v1/agents/states?id=gone-session",
   ]);
 });
 

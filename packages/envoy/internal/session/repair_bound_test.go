@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -27,7 +28,9 @@ func TestTheRetrysAttemptLetsItsLockGoAtItsBound(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			proxy := testnats.StartProxy(t, testnats.URL(t))
-			conn := testnats.Connect(t, proxy.URL())
+			// A fixture's connection (bustest.Fixture), so the open sends the create a listener
+			// never sends for this bucket.
+			conn := bustest.Fixture(testnats.Connect(t, proxy.URL()))
 			t.Cleanup(conn.Close)
 			held := proxy.Withhold(tc.subject, "")
 			t.Cleanup(held.Release)
@@ -58,7 +61,7 @@ func TestTheRetrysAttemptLetsItsLockGoAtItsBound(t *testing.T) {
 			probe, cancelProbe := context.WithCancel(context.Background())
 			cancelProbe()
 			// A canceled probe takes a free ctxlock.Mutex immediately and never waits for
-			// a held one. repairRunning takes the lock unconditionally, so cannot probe it.
+			// a held one.
 			repairState := func() (running, unlocked bool) {
 				if err := known.repairMu.LockContext(probe); err != nil {
 					return false, false
@@ -77,7 +80,7 @@ func TestTheRetrysAttemptLetsItsLockGoAtItsBound(t *testing.T) {
 				})
 			})
 
-			known.armRepair()
+			known.armRepair(retryWait)
 			retries.AwaitArmed(t, "the first background repair", 1)
 			retries.Advance(retryWait)
 			testwait.Receive(t, "the proxy to withhold the bucket "+tc.name, held.Held())

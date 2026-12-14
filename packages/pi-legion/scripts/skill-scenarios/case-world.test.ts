@@ -210,6 +210,24 @@ function capturedRepo() {
   return { source, commit, value, fetched };
 }
 
+test("a forward bundle accepts the stage's withheld read record without seeding it", () => {
+  const { output, result } = build({
+    ...bundle,
+    withheld: ["/api/v1/artifacts/withheld-document/text"],
+  });
+  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+  const dispatch = CaseDispatch.parse(
+    JSON.parse(readFileSync(path.join(output, "dispatch.json"), "utf8"))
+  );
+  expect(dispatch.issues).toContainEqual(
+    expect.objectContaining({ key: "DEMO-7", spec: "# Calculate a sum\n" })
+  );
+  expect(JSON.stringify(dispatch)).not.toContain("withheld-document");
+});
+
 test("an unpatched case keeps the captured commit on the pull request head branch", () => {
   const fixture = capturedRepo();
   const repo = fixture.fetched("plain.git");

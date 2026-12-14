@@ -21,6 +21,8 @@ import type {
   InboxDismissResponse,
   InboxReadRequest,
   InboxReadResponse,
+  InboxTypedDismissRequest,
+  InboxTypedReadRequest,
   Issue,
   Message,
   PatchPriorityInput,
@@ -214,6 +216,22 @@ export const answerInboxDismisses = () =>
     "POST",
     "/api/v1/me/inbox/dismiss"
   );
+
+/** `POST /api/v1/me/inbox/read-by-type` (`markInboxReadByTypeRequest`): Mark all read under a
+ *  Type filter that narrows the threads, called with the body and the bounds. */
+export const answerInboxReadsByType = () =>
+  answerRoute<(body: InboxTypedReadRequest, bounds: WriteBounds) => Promise<InboxReadResponse>>(
+    "POST",
+    "/api/v1/me/inbox/read-by-type"
+  );
+
+/** `POST /api/v1/me/inbox/dismiss-by-type` (`inboxDismissByTypeRequest`): the dismissal and the
+ *  Move to Inbox under the list's narrowing, where its Type filter narrows the threads, called with
+ *  the body and the bounds. */
+export const answerInboxDismissesByType = () =>
+  answerRoute<
+    (body: InboxTypedDismissRequest, bounds: WriteBounds) => Promise<InboxDismissResponse>
+  >("POST", "/api/v1/me/inbox/dismiss-by-type");
 
 /** `POST /api/v1/asks/{id}/answer` (`answerAskRequest`). */
 export const answerAskAnswers = () =>
