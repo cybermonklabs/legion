@@ -2969,66 +2969,72 @@ test("a run whose world names the commit Dispatch served builds its parser at th
 });
 
 // Catches: the case's source deciding whether the served Dispatch reads referenced_by_count,
-// instead of the served commit's source. The two injected API packages disagree in both
-// directions, with answered writes and without them; a world that names no served commit is
-// the control and follows the case's own source.
-test("a run reads issue backlink-count behavior from the served checkout for answered and unanswered writes", async () => {
+// instead of the served commit's source; or a served api package that declares the route's parser
+// of the member, parseBacklinkCountForm or the older issueReadCountsBacklinks, answered as one
+// that ignores it, with the captured count. The two injected API packages disagree in both
+// directions, with answered writes and without them, under each parser; a world that names no
+// served commit is the control and follows the case's own source.
+test("a run reads issue backlink-count behavior from the served checkout for answered and unanswered writes, under parseBacklinkCountForm or issueReadCountsBacklinks", async () => {
   const countedIssue = dispatchIssue(kase.issue.key, "DEMO-20", {
     created_at: "2025-12-01T00:00:00Z",
     referenced_by_count: 7,
   });
   const route = `${issuePath}?referenced_by_count=none`;
-  for (const servedCounts of [false, true]) {
-    for (const writes of ["answered", undefined] as const) {
-      for (const named of [true, false]) {
-        const input = RebuildCase.parse({
-          ...planningKase,
-          world: {
-            ...planningKase.world,
-            ...(writes === undefined ? {} : { writes }),
-            ...(named ? { served: parser.commit } : {}),
-          },
-        });
-        const counts = named ? servedCounts : !servedCounts;
-        let response: { status: number; body: unknown } | undefined;
-        const { run } = await stagePlanningRun(
-          async (_cwd, agent) => {
-            const read = await fetch(`${agent.DISPATCH_URL}${route}`);
-            response = { status: read.status, body: await read.json() };
-          },
-          {
-            input,
-            world: { [issuePath]: countedIssue },
-            caseCheckout: async (commit, directory) => {
-              await checkout(commit, directory);
-              const api = path.join(directory, "packages/envoy/internal/dispatch/api");
-              await mkdir(api, { recursive: true });
-              const declaresCounts = commit === planningKase.commit ? !servedCounts : servedCounts;
-              await writeFile(
-                path.join(api, "issue_queries.go"),
-                `package api\n\nfunc ${declaresCounts ? "issueReadCountsBacklinks" : "otherIssueQuery"}() {}\n`
-              );
+  for (const memberParser of ["parseBacklinkCountForm", "issueReadCountsBacklinks"] as const) {
+    for (const servedCounts of [false, true]) {
+      for (const writes of ["answered", undefined] as const) {
+        for (const named of [true, false]) {
+          const input = RebuildCase.parse({
+            ...planningKase,
+            world: {
+              ...planningKase.world,
+              ...(writes === undefined ? {} : { writes }),
+              ...(named ? { served: parser.commit } : {}),
             },
-          }
-        );
-        expect({ named, writes, servedCounts, response }).toEqual({
-          named,
-          writes,
-          servedCounts,
-          response: {
-            status: 200,
-            body: { ...countedIssue, referenced_by_count: counts ? null : 7 },
-          },
-        });
-        expect(await readRows(run)).toEqual([
-          {
-            at: expect.any(String),
-            method: "GET",
-            path: route,
-            status: 200,
-            captured: true,
-          },
-        ]);
+          });
+          const counts = named ? servedCounts : !servedCounts;
+          let response: { status: number; body: unknown } | undefined;
+          const { run } = await stagePlanningRun(
+            async (_cwd, agent) => {
+              const read = await fetch(`${agent.DISPATCH_URL}${route}`);
+              response = { status: read.status, body: await read.json() };
+            },
+            {
+              input,
+              world: { [issuePath]: countedIssue },
+              caseCheckout: async (commit, directory) => {
+                await checkout(commit, directory);
+                const api = path.join(directory, "packages/envoy/internal/dispatch/api");
+                await mkdir(api, { recursive: true });
+                const declaresCounts =
+                  commit === planningKase.commit ? !servedCounts : servedCounts;
+                await writeFile(
+                  path.join(api, "issue_queries.go"),
+                  `package api\n\nfunc ${declaresCounts ? memberParser : "otherIssueQuery"}() {}\n`
+                );
+              },
+            }
+          );
+          expect({ memberParser, named, writes, servedCounts, response }).toEqual({
+            memberParser,
+            named,
+            writes,
+            servedCounts,
+            response: {
+              status: 200,
+              body: { ...countedIssue, referenced_by_count: counts ? null : 7 },
+            },
+          });
+          expect(await readRows(run)).toEqual([
+            {
+              at: expect.any(String),
+              method: "GET",
+              path: route,
+              status: 200,
+              captured: true,
+            },
+          ]);
+        }
       }
     }
   }

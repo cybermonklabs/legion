@@ -749,27 +749,37 @@ test("approval carry versions follow the model ArtifactApproval field", () => {
 
 // Catches a stand-in told that its served Dispatch reads an issue read's referenced_by_count where
 // that Dispatch ignores it, or the other way, which answers the dispatch CLI's issue read as no
-// served commit does: the function belongs to the api package's own code, not a comment, a
-// literal or a test's. The repository's own api package declares it; each absent fixture is the
-// present one's control.
-test("an issue read's referenced_by_count follows the api package's issueReadCountsBacklinks", () => {
-  const declaration =
-    "func issueReadCountsBacklinks(values []string) (bool, error) {\nreturn len(values) == 0, nil\n}";
+// served commit does: the route's parser of the member, parseBacklinkCountForm or the older
+// issueReadCountsBacklinks, belongs to the api package's own code, not a comment, a literal or a
+// test's. The repository's own api package declares parseBacklinkCountForm, so a reader that knows
+// only the older name fails here; each absent fixture is the present one's control.
+test("an issue read's referenced_by_count follows the api package's parseBacklinkCountForm or issueReadCountsBacklinks", () => {
   expect(issueReadCounts(ENVOY_MODULE)).toBeTrue();
-  for (const [source, counts] of [
-    [declaration, true],
-    ["func getIssue(w http.ResponseWriter, r *http.Request) {}", false],
-    [`func issueReadCountsBacklinksOf(values []string) bool {\nreturn true\n}`, false],
-    [`// ${declaration.replaceAll("\n", " ")}`, false],
-    [`/*\n${declaration}\n*/`, false],
-    [`const example = \`\n${declaration}\n\``, false],
+  for (const [name, declaration] of [
+    [
+      "parseBacklinkCountForm",
+      "func parseBacklinkCountForm(values []string) (backlinkCountForm, error) {\nreturn backlinkCountNone, nil\n}",
+    ],
+    [
+      "issueReadCountsBacklinks",
+      "func issueReadCountsBacklinks(values []string) (bool, error) {\nreturn len(values) == 0, nil\n}",
+    ],
   ] as const) {
-    const module = apiModule(source);
-    writeFileSync(
-      path.join(module, "internal", "dispatch", "api", "issue_test.go"),
-      `package api\n${declaration}\n`
-    );
-    expect(issueReadCounts(module)).toBe(counts);
+    for (const [source, counts] of [
+      [declaration, true],
+      ["func getIssue(w http.ResponseWriter, r *http.Request) {}", false],
+      [`func ${name}Of(values []string) bool {\nreturn true\n}`, false],
+      [`// ${declaration.replaceAll("\n", " ")}`, false],
+      [`/*\n${declaration}\n*/`, false],
+      [`const example = \`\n${declaration}\n\``, false],
+    ] as const) {
+      const module = apiModule(source);
+      writeFileSync(
+        path.join(module, "internal", "dispatch", "api", "issue_test.go"),
+        `package api\n${declaration}\n`
+      );
+      expect({ source, counts: issueReadCounts(module) }).toEqual({ source, counts });
+    }
   }
 });
 
