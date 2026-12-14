@@ -371,7 +371,7 @@ const retryRollbackCommit = "6cece6d2631cdcae657df24b08c873a9acc6e08d"
 const retryRecipientPreference = `return=representation; include="dispatch-recipients"`
 
 func TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback(t *testing.T) {
-	build := openBuild(t, "DISPATCH_RETRY_ROLLBACK_BUILD", "--commit "+retryRollbackCommit)
+	build := openBuild(t, "DISPATCH_RETRY_ROLLBACK_BUILD", "--commit "+retryRollbackCommit, false)
 	if build.commit != retryRollbackCommit {
 		t.Fatalf("rollback build is %s, want %s", build.commit, retryRollbackCommit)
 	}
