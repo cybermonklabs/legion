@@ -629,6 +629,9 @@ func fieldRowBuildDesignGates(t *testing.T, env *identifierCaseEnv, entry identi
 		ExpectedWarningField: "artifact_id",
 		AfterComparison:      fieldRowBindIssueAfterComparison,
 	}
+	if entry.Version == 2 {
+		req.AfterComparison = fieldRowBindDesignGatesIssueAfterComparison
+	}
 	if fieldRowIsLoneCRForm(form) {
 		req.AfterWarningWrite = func(t *testing.T, stack *identifierRoleStack, ans httpAnswer) {
 			t.Helper()
@@ -730,6 +733,13 @@ func fieldRowBuildResultScreenshots(t *testing.T, env *identifierCaseEnv, entry 
 		ExpectedWarningRoute: "POST " + entry.Pattern,
 		ExpectedWarningField: "screenshots",
 		AfterComparison:      fieldRowBindDynamicResponse,
+	}
+	if entry.Branch == "recording" && slices.ContainsFunc(entry.Compat, func(c identifierInventoryCompat) bool { return c.Form == form }) {
+		// The refusal names the screenshot through lonecr.Diagnostic (api/results.go), which writes
+		// LoneCRWords for a value that holds a lone carriage return.
+		req.R4Permissions = append(req.R4Permissions, identifierR4TransformPermission("$.error", r4PermittedTransform{
+			RuleID: "R4/whole-identifier", Kind: r4TransformWholeIdentifier, Slot: sent, Quoted: true,
+		}))
 	}
 	if entry.Branch == "recording" && (form == "after-ref" || form == "after-ref-tail") {
 		req.AfterWarningWrite = func(t *testing.T, stack *identifierRoleStack, ans httpAnswer) {

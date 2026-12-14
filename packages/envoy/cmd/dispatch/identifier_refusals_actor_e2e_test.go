@@ -863,7 +863,7 @@ var (
 		actorRowTimes("delivery_session_groups", "created_at", "updated_at"),
 	)
 	actorRowPrioritySources = actorRowJoin(
-		[]actorRowSource{actorRowID("priority_nodes", "id")},
+		[]actorRowSource{actorRowID("priority_nodes", "id"), {table: "priority_nodes", column: "rank", expr: "attributes->>'rank'"}},
 		actorRowTimes("priority_nodes", "made_at"),
 		actorRowTimes("priority_tuples", "at"),
 	)

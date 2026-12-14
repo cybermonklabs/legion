@@ -204,6 +204,14 @@ func fieldRowBuildFollowerPath(t *testing.T, env *identifierCaseEnv, entry ident
 		ExpectedWarningField: "session_id",
 		AfterComparison:      fieldRowBindDynamicResponse,
 	}
+	if entry.Version == 1 && slices.ContainsFunc(entry.Compat, func(c identifierInventoryCompat) bool { return c.Form == form }) {
+		// A v1 refusal whose path value holds a lone CR answers the route's unfilled successor Link
+		// (api/v1_successor.go successorWriter, unfilledFor) where B fills it with the value.
+		req.R4Permissions = append(req.R4Permissions, identifierR4TransformPermission("header:Link", r4PermittedTransform{
+			RuleID: "R4/unfilled-successor-link", Kind: r4TransformUnfilledSuccessorLink,
+			Expected: `</api/v2>; rel="successor-version"; title="` + entry.Method + " " + strings.Replace(entry.Pattern, "/api/v1/", "/api/v2/", 1) + `"`,
+		}))
+	}
 
 	if entry.Method == http.MethodPut && form != "only" && fieldRowIsLoneCRForm(form) {
 		req.AfterWarningWrite = func(t *testing.T, stack *identifierRoleStack, ans httpAnswer) {

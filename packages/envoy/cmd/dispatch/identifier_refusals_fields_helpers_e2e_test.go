@@ -926,6 +926,19 @@ func fieldRowBindExternalLinksIssueAfterComparison(t *testing.T, built *identifi
 	}
 }
 
+// fieldRowBindDesignGatesIssueAfterComparison is fieldRowBindIssueAfterComparison for a
+// design_gates-only PATCH, which answers the issue's updated_at as the request found it: the value
+// binds to each side's stored issues.updated_at as preexisting, so a request that moved it answers
+// a value its own row no longer holds and fails.
+func fieldRowBindDesignGatesIssueAfterComparison(t *testing.T, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
+	t.Helper()
+	fieldRowBindIssueAfterComparison(t, built, leftStack, rightStack, leftAns, rightAns, binder)
+	if updated, ok := built.TimestampPaths["$.updated_at"]; ok {
+		updated.Preexisting = true
+		built.TimestampPaths["$.updated_at"] = updated
+	}
+}
+
 func fieldRowAssertWarningRowExists(t *testing.T, stack *identifierRoleStack, query string, args ...any) {
 	t.Helper()
 	var n int
