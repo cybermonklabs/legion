@@ -312,43 +312,56 @@ func (f TypedFacts) typedValues(versionAt time.Time) ([]graphstore.Node, []graph
 	return nodes, tuples
 }
 
-// A block's recorded session author can be hidden from a later writer, so these trusted
-// author facts need the same owner write as graphstore.PlanAuthored. The session's node is held
-// as well, since a retained decision's decided_by is its block_refs row's and the write may state
-// no fact naming that node.
+// A block's recorded author can be hidden from a later writer, so these trusted author facts
+// need the same owner write as graphstore.PlanAuthored. A retained decision may state no fact
+// naming its author, since its block_refs row already holds decided_by. A person's mark excludes
+// the current writer and newly typed blocks, whose authors come from this write rather than a
+// retained block's stored record.
 func (f TypedFacts) markActorAuthors(write *graphstore.Uncaused) {
-	var sessions map[string]struct{}
-	for _, actor := range f.authored {
+	var authors map[Target]struct{}
+	writerKind, writerID, _ := graphstore.AuthorOf(f.document.Writer)
+	for block, actor := range f.authored {
 		kind, id, _ := graphstore.AuthorOf(actor)
-		if kind != graphstore.KindSession {
+		switch kind {
+		case graphstore.KindSession:
+		case graphstore.KindPerson:
+			held, retained := f.heldNodes[blockNodeAddress(f.document.RefKey, block)]
+			if kind == writerKind && id == writerID || !retained ||
+				held.supertag != f.supertags[block] || held.state == graphstore.StateGone {
+				continue
+			}
+		default:
 			continue
 		}
-		if _, marked := sessions[id]; marked {
+		author := Target{Kind: kind, ID: id}
+		if _, marked := authors[author]; marked {
 			continue
 		}
-		if sessions == nil {
-			sessions = make(map[string]struct{})
+		if authors == nil {
+			authors = make(map[Target]struct{})
 		}
-		sessions[id] = struct{}{}
+		authors[author] = struct{}{}
 		write.MarkActorNode(kind, id)
 	}
-	if len(sessions) == 0 {
+	if len(authors) == 0 {
 		return
 	}
 	for index := range write.Tuples {
 		tuple := &write.Tuples[index]
-		var session string
+		var author Target
 		switch tuple.Kind {
 		case graphstore.TupleAuthoredBy, graphstore.TupleDecidedBy:
-			if tuple.ToKind == graphstore.KindSession {
-				session = tuple.ToID
-			}
+			author = Target{Kind: tuple.ToKind, ID: tuple.ToID}
 		case graphstore.TupleAliasOf:
-			if tuple.FromKind == graphstore.KindSession {
-				session = tuple.FromID
+			if _, authored := authors[Target{Kind: tuple.FromKind, ID: tuple.FromID}]; authored {
+				tuple.ToActor = true
+				continue
 			}
+			author = Target{Kind: tuple.ToKind, ID: tuple.ToID}
+		case graphstore.TupleRecordedAs:
+			author = Target{Kind: tuple.FromKind, ID: tuple.FromID}
 		}
-		if _, authored := sessions[session]; authored {
+		if _, authored := authors[author]; authored {
 			tuple.ToActor = true
 		}
 	}
