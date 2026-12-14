@@ -563,6 +563,29 @@ func sequences() []sequence {
 			},
 		},
 		{
+			name: "an owed task's work point changes nothing: its wait stays open until its delivery closes it",
+			control: "a work point closes the owed task's wait; and, separately, a work point sends the owed task again " +
+				"under a new effect",
+			start: atTesting(),
+			steps: []step{
+				{NewReport(200, testerPass()), afterTesterPass(), reviewerOwed(1)},
+				{NewWorkPoint(300, ObligationStep, reviewerSubject, 1), afterTesterPass(), nil},
+				{NewDelivered(350, 1), with(afterTesterPass(), func(s *State) { s.Owed = nil; s.LastEffect = 3 }),
+					[]Effect{closeStep(3, reviewerSubject, 1, OutcomeDelivered)}},
+			},
+		},
+		{
+			name:    "a work point of a wait no longer open, or of a stop's notice, changes nothing",
+			control: "the core tells the owner at a work point (a notice to Owner)",
+			start:   afterTesterPass(),
+			steps: []step{
+				{NewDelivered(250, 1), with(afterTesterPass(), func(s *State) { s.Owed = nil; s.LastEffect = 3 }),
+					[]Effect{closeStep(3, reviewerSubject, 1, OutcomeDelivered)}},
+				{NewWorkPoint(300, ObligationStep, reviewerSubject, 1), with(afterTesterPass(), func(s *State) { s.Owed = nil; s.LastEffect = 3 }), nil},
+				{NewWorkPoint(400, ObligationNotice, "LEG-7/b", 9), with(afterTesterPass(), func(s *State) { s.Owed = nil; s.LastEffect = 3 }), nil},
+			},
+		},
+		{
 			name:    "a tester's fail returns the work to the implementer, moved back, carrying the report",
 			control: "a return enters its place with MovedBack false",
 			start:   atTesting(),

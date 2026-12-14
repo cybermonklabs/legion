@@ -70,6 +70,8 @@
 //     request of an implementer's completion; Rating and Reason, the plan's rating (0 none);
 //     MustRate, whether the caller's plugin must rate.
 //   - Delivered (NewDelivered): the task an owe effect owed was delivered; Effect names it.
+//   - WorkPoint (NewWorkPoint): the composed step reached the work point of an obligation this core
+//     opened; Point names its Kind, Subject and Episode.
 //   - Restart (NewRestart): the runner started again.
 //
 // # Effects
@@ -109,6 +111,13 @@
 // Delivered closes, as delivered, the wait of the owed task its Effect owed, and drops it; an
 // Effect no owed task holds changes nothing. Restart changes nothing and emits nothing: no field
 // lives only in memory, and the runner carries the effects it committed.
+//
+// WorkPoint changes nothing and emits nothing, whatever obligation it names. A step's wait ends only
+// at its outcome (closed as delivered or advanced) or by a moot, never at its work point. Sending
+// the owed task again is the delivery core's, under the one delivery id of the task's entry, so a
+// second owe here would hand delivery the same task twice. A wait no longer open, and a stop's
+// notice, leave nothing for this core to do. The composed step applies this step first and then
+// tells the owner of a wait still open.
 //
 // A Report r at time t is judged by the first of these rules that answers. A refusal marked spent
 // adds (r.Key, r.Body) to Applied, so the same report again is already recorded; an unspent one does

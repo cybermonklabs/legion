@@ -151,6 +151,7 @@ type EventKind string
 const (
 	EventReport    EventKind = "report"
 	EventDelivered EventKind = "delivered"
+	EventWorkPoint EventKind = "work_point"
 	EventRestart   EventKind = "restart"
 )
 
@@ -159,6 +160,14 @@ type Event struct {
 	At     core.Time
 	Report Report
 	Effect core.EffectID
+	Point  WorkPoint
+}
+
+// WorkPoint names the obligation, opened by this core, whose work point the composed step reached.
+type WorkPoint struct {
+	Kind    string
+	Subject string
+	Episode int64
 }
 
 // Write is the outcome of the runner's write of a report's handoff record.
@@ -201,6 +210,10 @@ func NewReport(at core.Time, r Report) Event {
 
 func NewDelivered(at core.Time, effect core.EffectID) Event {
 	return Event{Kind: EventDelivered, At: at, Effect: effect}
+}
+
+func NewWorkPoint(at core.Time, kind, subject string, episode int64) Event {
+	return Event{Kind: EventWorkPoint, At: at, Point: WorkPoint{Kind: kind, Subject: subject, Episode: episode}}
 }
 
 func NewRestart(at core.Time) Event {
