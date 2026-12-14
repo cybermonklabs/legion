@@ -336,6 +336,7 @@ go_test(
         "changes_request_delivery_test.go",
         "check_states_catchup_test.go",
         "check_states_live_ci_results_test.go",
+        "check_states_live_first_pass_test.go",
         "check_states_live_github_test.go",
         "check_states_live_listener_test.go",
         "check_states_live_reads_test.go",

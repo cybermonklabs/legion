@@ -57,7 +57,7 @@ var statesCIResultsRows = []string{"before-start", "record-only", "late-terminal
 
 // statesCIResultsIssues is each issue of the group, by its row.
 var statesCIResultsIssues = []statesIssueSpec{
-	{row: "before-start", title: "A terminal success held before the settler starts is published at its first pass"},
+	{row: "before-start", title: "A terminal success held before startup is published without a connected wake"},
 	{row: "record-only", title: "A terminal success in the CI record is published yes"},
 	{row: "late-terminal", title: "A run in progress stays not yes until its terminal success arrives"},
 	{row: "former-head", title: "The new head's success never makes the former head pass"},
@@ -240,11 +240,29 @@ func (r *statesProof) beforeStart() {
 		r.fail("listener-quiet", "UNKNOWN: the listener published %d settlements of #%d before it was killed, so a CI event would reach Dispatch's start", len(settled), pull.number)
 	}
 	r.note("read back: the CI record's bucket holds #%d at %.12s, and the bus carried no settlement of #%d", pull.number, head, pull.number)
+	// Leave a due mark while Dispatch is down, as a writer whose wake was missed would. The
+	// restarted settler must take it up without depending on the listener hub's connection.
+	if _, err := r.dispatchDB.Exec(r.t.Context(), `insert into check_states_owed (issue_key) values ($1)`, issue.key); err != nil {
+		r.t.Fatalf("leave a due check-states mark for %s: %v", issue.key, err)
+	}
+	barrier, through := newStatesListenBarrier(r.t, r.dispatch.database)
+	database := r.dispatch.database
+	r.dispatch.database = through
+	defer func() {
+		barrier.unblock()
+		r.dispatch.database = database
+	}()
 
 	restarted := time.Now()
 	r.dispatchStarted = restarted
 	r.dispatch.start()
 	r.note("started Dispatch again on its database and its broker, with the listener still down")
+	select {
+	case <-barrier.reached:
+		r.note("held the shared PostgreSQL listener hub's LISTEN before its connected wake")
+	case <-time.After(statesWait):
+		r.fail("listen-barrier", "the shared listener hub did not reach %s within %s", barrier, statesWait)
+	}
 	yes := r.awaitState(issue, head, restarted, "Dispatch's start", "initial-event", func(statesEvent) bool { return true })
 	if !isYes(yes) {
 		r.fail("initial-event", "the first state of k3 at %.12s of %s after Dispatch's start is %s, want yes from the record it holds", head, issue.key, yes)
@@ -256,6 +274,7 @@ func (r *statesProof) beforeStart() {
 		r.fail("no-ci-event", "the bus carried %d settlements of #%d between the record's write and the yes, so the yes did not come from the start alone", len(settled), pull.number)
 	}
 	r.note("read back: %s after Dispatch's start, %s; no CI event of #%d reached the bus", yes, yes.at.Sub(restarted).Round(time.Millisecond), pull.number)
+	barrier.unblock()
 	r.listener.start()
 	listenerDown = false
 	r.note("started the listener again")
