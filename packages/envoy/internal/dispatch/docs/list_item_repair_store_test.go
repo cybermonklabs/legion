@@ -343,28 +343,55 @@ func TestARebuildADeletionAndAPruneClearTheRecordsOfTheRowsTheyRemove(t *testing
 	}
 }
 
-// landingFrames are the frames of a page, made on a copy of base as client 925, whose second frame
-// lets a guarded part of its first land: the page put a paragraph at the first item's start,
-// deleted the item's two paragraphs after it, and then deleted its own paragraph. own, that last
-// deletion, is sent first and waits, guarded, for the paragraph; held, the paragraph and the other
-// deletions, is sent next, and once the room holds it own lands on its own, leaving the item its
-// sublist alone.
-func landingFrames(t *testing.T, base []byte) (own, held []byte) {
+// landingFrames are two frames of a page, made on a copy of base as client 925: early puts a
+// paragraph at the first item's start, and late, made after it, puts a bullet list of one item,
+// LIMA, before that paragraph. late, sent first, waits, guarded, for the paragraph it was placed
+// against; once the room holds early, late lands in a commit of its own and leaves the item
+// starting with a list.
+func landingFrames(t *testing.T, base []byte) (late, early []byte) {
 	t.Helper()
 	writer := copyPageDocument(t, base, 925)
 	item := listItemOf(t, writer.GetXmlFragment(fragmentName), 0)
-	insert := docspeer.Transact(writer, func(tx *crdt.Transaction) {
+	early = docspeer.Transact(writer, func(tx *crdt.Transaction) {
 		paragraph := crdt.NewYXmlElement("paragraph")
 		paragraph.SetAttributeValue(tx, pmdoc.BlockIDAttr, pmdoc.MintBlockID())
 		item.InsertElement(tx, 0, paragraph)
 	})
-	others := docspeer.Transact(writer, func(tx *crdt.Transaction) { item.Delete(tx, 1, 2) })
-	own = docspeer.Transact(writer, func(tx *crdt.Transaction) { item.Delete(tx, 0, 1) })
-	held, err := mergeUpdates([][]byte{insert, others})
-	if err != nil {
-		t.Fatal(err)
+	late = docspeer.Transact(writer, func(tx *crdt.Transaction) {
+		list := crdt.NewYXmlElement("bullet_list")
+		item.InsertElement(tx, 0, list)
+		inner := crdt.NewYXmlElement("list_item")
+		list.InsertElement(tx, 0, inner)
+		paragraph := crdt.NewYXmlElement("paragraph")
+		paragraph.SetAttributeValue(tx, pmdoc.BlockIDAttr, pmdoc.MintBlockID())
+		inner.InsertElement(tx, 0, paragraph)
+		text := crdt.NewYXmlText()
+		paragraph.InsertText(tx, 0, text)
+		text.Insert(tx, 0, "LIMA", nil)
+	})
+	return late, early
+}
+
+// landedItemRepaired is whether doc's first item starts with an empty paragraph that carries a
+// block ID and then the bullet list the landing put at its start.
+func landedItemRepaired(doc *crdt.Doc) bool {
+	list, ok := doc.GetXmlFragment(fragmentName).Children()[1].(*crdt.YXmlElement)
+	if !ok || len(list.Children()) == 0 {
+		return false
 	}
-	return own, held
+	item, ok := list.Children()[0].(*crdt.YXmlElement)
+	if !ok || len(item.Children()) < 2 {
+		return false
+	}
+	first, ok := item.Children()[0].(*crdt.YXmlElement)
+	if !ok || first.NodeName != "paragraph" || first.Len() != 0 {
+		return false
+	}
+	if id, _ := first.GetAttributeValue(pmdoc.BlockIDAttr); id == nil || id == "" {
+		return false
+	}
+	second, ok := item.Children()[1].(*crdt.YXmlElement)
+	return ok && second.NodeName == "bullet_list"
 }
 
 // watchRepairedLandings counts the guarded landings of live that its apply repair wrote to.
@@ -386,18 +413,21 @@ func TestAGuardedLandingThatLeavesAnItemWithNoLeadingParagraphIsRepaired(t *test
 	t.Parallel()
 	r := openRepairRoom(t, repairSeed("[x] "))
 	landings := watchRepairedLandings(t, r.s.srv.GetDoc(r.room))
-	own, held := landingFrames(t, r.base)
+	late, early := landingFrames(t, r.base)
 	answered := len(r.a.statuses)
-	r.a.sendSync(ygsync.EncodeUpdate(own))
-	r.a.sendSync(ygsync.EncodeUpdate(held))
+	r.a.sendSync(ygsync.EncodeUpdate(late))
+	r.a.sendSync(ygsync.EncodeUpdate(early))
 	r.a.readUntil("the room's answers to both frames", func() bool { return len(r.a.statuses) >= answered+2 })
 	waitForLandedAppends(t, r.s, r.room)
 	if got := landings.Load(); got != 1 {
 		t.Fatalf("the room's guarded commits held %d landings its repair wrote to, want 1: the repair was not the landing's", got)
 	}
-	requireRepairedItem(t, "the room", roomCopy(t, r.s, r.room), true, 1)
-	requireRepairedItem(t, "the stored document", storedCopy(t, r.s, r.room), true, 1)
-	readUntilRepaired(t, r.b, "a page", true, 1)
+	for where, doc := range map[string]*crdt.Doc{"room": roomCopy(t, r.s, r.room), "stored document": storedCopy(t, r.s, r.room)} {
+		if !landedItemRepaired(doc) {
+			t.Fatalf("the %s's first item does not start with the repair's paragraph and the landed list", where)
+		}
+	}
+	r.b.readUntil("a page to receive the repaired landing", func() bool { return landedItemRepaired(r.b.doc) })
 	if records := storedRepairRecords(t, r.s.store, r.room); len(records) != 1 {
 		t.Fatalf("the store records %d repairs, want the landing's", len(records))
 	}
@@ -405,19 +435,19 @@ func TestAGuardedLandingThatLeavesAnItemWithNoLeadingParagraphIsRepaired(t *test
 
 // A guarded landing whose repair the room cannot store reaches no page: its commit, which the
 // repair wrote to, is relayed only once stored, and the failed append fails the room. The page's
-// guarded deletion is stored; another process stores the frame it waits for, and the room's
-// catch-up of that row, which it stores no row for, lands the deletion. The page holds the
-// catch-up's batch and nothing of the landing's repair, and the store records no repair.
+// guarded frame is stored; another process stores the frame it waits for, and the room's catch-up
+// of that row, which it stores no row for, lands it. The page holds the catch-up's batch and
+// nothing of the landing, and the store records no repair.
 func TestAGuardedLandingWhoseRepairCannotBeStoredReachesNoPage(t *testing.T) {
 	t.Parallel()
 	r := openFailingRepairRoom(t)
 	landings := watchRepairedLandings(t, r.s.srv.GetDoc(r.room))
-	own, held := landingFrames(t, r.base)
+	late, early := landingFrames(t, r.base)
 	answered := len(r.page.statuses)
-	r.page.sendSync(ygsync.EncodeUpdate(own))
-	r.page.readUntil("the answer to the parked deletion", func() bool { return len(r.page.statuses) > answered })
+	r.page.sendSync(ygsync.EncodeUpdate(late))
+	r.page.readUntil("the answer to the guarded frame", func() bool { return len(r.page.statuses) > answered })
 	waitForLandedAppends(t, r.s, r.room)
-	appendUpdates(t, NewPgVersioned(storetest.SecondProcess(t, r.database)), r.room, held)
+	appendUpdates(t, NewPgVersioned(storetest.SecondProcess(t, r.database)), r.room, early)
 	r.appends.fail.Store(true)
 	catchUp(t, r.s, r.room)
 	r.page.readToTheEnd("the close of the room whose landing could not be stored")
