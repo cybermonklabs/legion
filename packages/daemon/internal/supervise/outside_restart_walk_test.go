@@ -736,8 +736,9 @@ func (w *outsideWalk) turnStart() {
 // the launch its connection's hello named and no incarnation (stream's Conn.read, conn.go), and
 // the connection's Closed only behind it (Listener.serve, listener.go); the runtime's reading of
 // the end reaches the same inbox from another goroutine; and the fence reads nothing of a result
-// but its delivery id and that launch, which is the claim's until a relaunch (Machine.fence).
-// Where the end's take-back left the task its id, such a result takes the task back and loses
+// but its delivery id and that launch (Machine.fence). The walk's results name no launch, which
+// the fence reads as the claim's own, so they stand for a result read before the relaunch. Where
+// the end's take-back left the task its id, such a result takes the task back and loses
 // nothing: the relaunch sends it. Drawn after the pod is read as ended, the step
 // meets the walk's store faults and restarts as well: takeBackPending clears the task's
 // confirmation in memory before its write lands (delivery.go), and where the store does not take

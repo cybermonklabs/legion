@@ -109,9 +109,9 @@ type StreamAnswered struct {
 // in the provider's error is read from AgentInvoked and Error (providerErrored).
 //
 // Generation is the launch the connection that read the result was registered for, as its hello
-// names it, 0 where the stream gives none. A task keeps its id across a death of its process, so a
-// result of the dead process's prompt names the id the relaunched process is sent, and only the
-// launch tells the two apart (fence).
+// names it; a result that names none (0) is read as the claim's own launch's. A task keeps its id
+// across a death of its process, so a result of the dead process's prompt names the id the
+// relaunched process is sent, and only the launch tells the two apart (fence).
 type StreamPromptResult struct {
 	Claim        claim.Token
 	DeliveryID   string
