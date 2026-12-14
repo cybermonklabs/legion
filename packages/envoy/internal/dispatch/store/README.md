@@ -97,7 +97,7 @@ Under a context that carries a cut the decorator binds each statement before it 
 PostgreSQL resolves the table's name to that member before the table, so the statement reads the table as it stood at the cut.
 So a read at a cut runs the filters, the joins, the order and the pages of the read at the present.
 A shadow answers the columns of its table at the cut (`asof.ShadowedTables`, `TestEveryShadowAnswersEveryColumnOfItsTable`).
-It reads `events`, the append-only tables, `schema_migrations`, the typed histories (below), and the present rows of `issues`, `issue_links`, `issue_components`, `priority_tuples`, `projects`, `project_rank_orders`, `asks`, `comments`, `messages`, `comment_deliveries`, `message_deliveries` and `artifacts`.
+It reads `events`, the append-only tables, `schema_migrations`, the typed histories `issues_history`, `issue_links_history`, `issue_external_links_history`, `issue_components_history`, `projects_history`, `asks_history`, `ask_followers_history`, `comments_history`, `messages_history`, `comment_deliveries_history`, `message_deliveries_history` and `artifacts_history` (below), and the present rows of `issues`, `issue_links`, `issue_components`, `priority_tuples`, `projects`, `project_rank_orders`, `asks`, `comments`, `messages`, `comment_deliveries`, `message_deliveries` and `artifacts`; no shadow reads `post_body_history`.
 It keeps a present row only where the row existed at the cut, and takes the row's values at the cut from its entity's typed history, or, for a shadow with no history, from the events where they record them.
 The cut is a `timestamptz` literal in each shadow, written from the parsed time and never from the text of a request.
 Each base table in a shadow is named with the schema `public`, so no shadow reads another shadow.
@@ -136,6 +136,7 @@ Each function writes its own history table alone and sets no lock timeout.
 Each trigger fires only for the types of its `when` clause, its type list, and its function's first statement returns with no row for an event that the owner predicate does not select.
 The fill selects by the same type list and owner predicate, and keeps each row the trigger already wrote (`on conflict (event_id) do nothing`), so each selected event has one row whichever of the two wrote it.
 A payload value that is no value of its column's type is stored as null, so no payload refuses a write or the fill.
+A key that the shadow compared as text with a row's (a post's id, a document's id, a delivery's comment or message id and its attempt) is a uuid or an integer only where it is that type's own text, lower-case hex in hyphenated groups or a decimal with no leading zero, so it matches exactly the rows the text comparison matched; the asks' ids stay text.
 The readers keep every rule of the shadows that read the payloads, so a read at a past time answers what it answered before the histories.
 The frozen-oracle tests in `asof/history*_test.go` keep each of those shadows as it was (`oldShadow<Entity>`), and compare every column of every row with the reader's at each event's time and at each other time the shadow compares the cut with, for writes before, after and around the trigger and after the fill.
 

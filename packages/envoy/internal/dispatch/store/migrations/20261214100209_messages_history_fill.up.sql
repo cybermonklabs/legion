@@ -17,7 +17,8 @@
 -- The statement only reads events, messages and post_body_history, so it locks no table but the
 -- history (pgmigrate.TouchedTables), and it runs under the runner's five-minute statement bound
 -- (pgmigrate.MigrationStatementTimeout). It casts the payload as the trigger does, so no payload
--- value raises.
+-- value raises, and the message's id is a uuid only where it is a uuid's own lower-case text, as
+-- the shadow's text comparison matched it.
 insert into public.messages_history (event_id, event_seq, created_at, kind, issue_key, message_id, edited_at, body_truncated,
     payload_body, body, replaced_body, replaced_edited_at, replaced_id)
 select e.id, e.seq, e.created_at, e.type, e.issue_key, post.id,
@@ -32,7 +33,8 @@ select e.id, e.seq, e.created_at, e.type, e.issue_key, post.id,
        replaced.body, replaced.edited_at, replaced.id
 from public.events e
 cross join lateral (
-  select (case when pg_input_is_valid(e.payload->>'id', 'uuid') then e.payload->>'id' end)::uuid as id,
+  select (case when e.payload->>'id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+               then e.payload->>'id' end)::uuid as id,
          coalesce((case when pg_input_is_valid(e.payload->>'body_truncated', 'boolean')
                         then e.payload->>'body_truncated' end)::boolean, false) as truncated
 ) post

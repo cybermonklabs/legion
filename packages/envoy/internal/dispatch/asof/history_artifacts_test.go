@@ -3,6 +3,7 @@ package asof_test
 import (
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -81,6 +82,23 @@ func init() {
 				write:    historyWrite{issueOwned(docsIssue), model.DocumentRetiredEventType, retiredPayload("not-a-document", "plan.md", "plan")},
 				recorded: true,
 				columns:  map[string]any{"issue_key": docsIssue, "artifact_id": nil, "document_id": nil, "previous_name": nil, "role": "plan"},
+			},
+			{
+				// The shadow compared the payload's document id with the document's as text, so an id
+				// in upper case matched no document.
+				name: "a rename whose document id is no uuid's own lower-case text names no document",
+				write: historyWrite{issueOwned(docsIssue), "artifact.renamed",
+					map[string]any{"artifact": map[string]any{"id": strings.ToUpper(notesID)}, "previous_name": "plan.md"}},
+				recorded: true,
+				columns:  map[string]any{"issue_key": docsIssue, "document_id": nil, "previous_name": "plan.md"},
+				filled:   true,
+			},
+			{
+				name:     "a retirement whose document id is no uuid's own lower-case text names no document",
+				write:    historyWrite{issueOwned(docsIssue), model.DocumentRetiredEventType, retiredPayload(strings.ToUpper(notesID), "plan.md", "plan")},
+				recorded: true,
+				columns:  map[string]any{"issue_key": docsIssue, "document_id": nil, "role": "plan"},
+				filled:   true,
 			},
 		},
 		reads: []historyReadRow{

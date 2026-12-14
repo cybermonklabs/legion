@@ -128,7 +128,8 @@ func init() {
 // a generic one, so a guard that holds in one plan can fail in another: the same connection
 // commits a project.updated whose proven_sessions is no boolean again and again, and each records
 // none, as the commit row of TestAHistoryRowCommitsWithItsWrite records it once. The fill, run
-// again over those events, records none either.
+// again over those events, records none either, and a read at a cut after them reads false, where
+// the payload shadow failed on the cast, whatever the row holds.
 func TestAProjectSettingThatIsNoBooleanCommitsOnOneConnectionAgain(t *testing.T) {
 	w := newWorld(t)
 	seedHistoryProjects(w)
@@ -163,6 +164,15 @@ func TestAProjectSettingThatIsNoBooleanCommitsOnOneConnectionAgain(t *testing.T)
 	}
 	if filled != 8 || none != 8 {
 		t.Errorf("the fill wrote %d rows of the 8 project.updated, %d of them with no proven_sessions; want 8 and 8", filled, none)
+	}
+	w.exec(`update projects set proven_sessions = true where key = $1`, historyProject)
+	var proven string
+	if err := w.database.Pool.QueryRow(atCut(t, "2026-11-20T10:30:00Z"), `select proven_sessions::text from projects where key = $1`,
+		historyProject).Scan(&proven); err != nil {
+		t.Fatalf("read proven_sessions at the cut: %v", err)
+	}
+	if proven != "false" {
+		t.Errorf("proven_sessions at a cut after the project.updated that holds no boolean is %s, want false", proven)
 	}
 }
 
@@ -528,6 +538,13 @@ func projectsRules() []historyRuleRow {
 			values ('PROJ', 'Project', 1, 'carol', 'acme/row', 'alice@example.com', 'public', '{C12345678}',
 				'2026-11-01T01:00:00Z', '2026-11-01T00:00:00Z')`)
 	}
+	// laterOnly is quiet and one project.updated at 12:00, after each rule's cut: the settings that
+	// event decides are unknown at the cut, and the row's are no answer for it.
+	laterOnly := func(w world) {
+		w.t.Helper()
+		quiet(w)
+		w.event(projectOwned(historyProject), "project.updated", alice, projectSettingsPayload(historyProject), projectsClock("12:00:00"))
+	}
 	row := func(name, cut, read string, variants ...historyRuleVariant) historyRuleRow {
 		return historyRuleRow{name: name, seed: quiet, cut: cut, read: read + ` from projects where key = $1`, args: []any{historyProject}, variants: variants}
 	}
@@ -578,5 +595,49 @@ func projectsRules() []historyRuleRow {
 		row("proven_sessions is the row's with no project event after the cut", "2026-11-20T11:00:00Z", `select proven_sessions::text`,
 			historyRuleVariant{name: "off", vary: nothing, want: "false"},
 			vary("on", `update projects set proven_sessions = true where key = 'PROJ'`, "true")),
+		{
+			name: "the gated steps are none with a project event after the cut and none at or before it", seed: laterOnly,
+			cut: "2026-11-20T11:00:00Z", read: `select gated_steps::text from projects where key = $1`, args: []any{historyProject},
+			variants: []historyRuleVariant{
+				{name: "none", vary: nothing, want: "{}"},
+				vary("criteria", `update projects set gated_steps = '{criteria}' where key = 'PROJ'`, "{}"),
+			},
+		},
+		{
+			name: "proven_sessions is false with a project event after the cut and none at or before it", seed: laterOnly,
+			cut: "2026-11-20T11:00:00Z", read: `select proven_sessions::text from projects where key = $1`, args: []any{historyProject},
+			variants: []historyRuleVariant{
+				{name: "off", vary: nothing, want: "false"},
+				vary("on", `update projects set proven_sessions = true where key = 'PROJ'`, "false"),
+			},
+		},
+		{
+			name: "proven_sessions is false where the newest project event at the cut carries none, whatever the row holds",
+			seed: func(w world) {
+				quiet(w)
+				w.event(projectOwned(historyProject), "project.updated", alice, map[string]any{"key": historyProject, "name": "Project"},
+					projectsClock("10:00:00"))
+			},
+			cut: "2026-11-20T11:00:00Z", read: `select proven_sessions::text from projects where key = $1`, args: []any{historyProject},
+			variants: []historyRuleVariant{
+				{name: "off", vary: nothing, want: "false"},
+				vary("on", `update projects set proven_sessions = true where key = 'PROJ'`, "false"),
+			},
+		},
+		{
+			// An event between when Dispatch began to record default assignees and the migration's
+			// applied_at gives its default_repo only where the applied_at, read live, is before it.
+			name: "an event's default repository counts from its migration's applied_at",
+			seed: func(w world) {
+				quiet(w)
+				w.event(projectOwned(historyProject), "project.updated", alice,
+					map[string]any{"key": historyProject, "name": "Project", "default_repo": "acme/payload"}, time.Date(2026, 11, 17, 0, 0, 0, 0, time.UTC))
+			},
+			cut: "2026-11-20T11:00:00Z", read: `select default_repo from projects where key = $1`, args: []any{historyProject},
+			variants: []historyRuleVariant{
+				vary("applied before the event", `update schema_migrations set applied_at = '2026-11-16T00:00:00Z' where version = 20261119000230`, "acme/payload"),
+				vary("applied after the event", `update schema_migrations set applied_at = '2026-11-19T00:00:00Z' where version = 20261119000230`, "acme/row"),
+			},
+		},
 	}
 }

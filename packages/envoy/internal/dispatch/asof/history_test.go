@@ -132,7 +132,8 @@ func TestAHistoryRowCommitsWithItsWrite(t *testing.T) {
 				t.Run(row.name, func(t *testing.T) {
 					// Twice on one connection, so the second insert runs the trigger's cached plan.
 					at := historyCommitAt.Add(-3*time.Hour + time.Duration(index)*time.Minute)
-					for _, id := range commitHistoryWrites(t, w.on(t), row.write, at, at.Add(time.Second)) {
+					ids := commitHistoryWrites(t, w.on(t), row.write, at, at.Add(time.Second))
+					for _, id := range ids {
 						got := historyRow(t, w.database.Pool, entity, id)
 						switch {
 						case !row.recorded && got != nil:
@@ -141,17 +142,57 @@ func TestAHistoryRowCommitsWithItsWrite(t *testing.T) {
 							t.Errorf("%s: event %d (%s) wrote no history row", entity.table, id, row.write.kind)
 						case row.recorded:
 							requireRecorded(t, w.on(t), entity, id, row.write.kind)
-							for _, column := range slices.Sorted(maps.Keys(row.columns)) {
-								if value := asText(got[column]); value != row.columns[column] {
-									t.Errorf("%s: the history row of event %d (%s) holds %s %s, want %s",
-										entity.table, id, row.write.kind, column, shown(value), shown(row.columns[column]))
-								}
-							}
+							requireColumns(t, entity, id, row, "the history row", got)
 						}
+					}
+					if row.filled {
+						requireFilledColumns(t, w.on(t), entity, ids, row)
 					}
 				})
 			}
 		})
+	}
+}
+
+// requireColumns holds what, the history row of event id that got holds, to row's columns.
+func requireColumns(t *testing.T, entity *historyEntity, id int64, row historyCommitRow, what string, got map[string]any) {
+	t.Helper()
+	for _, column := range slices.Sorted(maps.Keys(row.columns)) {
+		if value := asText(got[column]); value != row.columns[column] {
+			t.Errorf("%s: %s of event %d (%s) holds %s %s, want %s",
+				entity.table, what, id, row.write.kind, column, shown(value), shown(row.columns[column]))
+		}
+	}
+}
+
+// requireFilledColumns holds the entity's fill to row's columns: in a transaction it rolls back, it
+// deletes the history rows of ids, runs the fill over the events again and reads each row it
+// writes.
+func requireFilledColumns(t *testing.T, w world, entity *historyEntity, ids []int64, row historyCommitRow) {
+	t.Helper()
+	fill, err := store.MigrationText(entity.version(historyFillsBlock))
+	if err != nil {
+		t.Fatalf("%s: read the fill: %v", entity.table, err)
+	}
+	ctx := context.Background()
+	tx, err := w.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `delete from public.`+entity.history()+` where event_id = any($1)`, ids); err != nil {
+		t.Fatalf("%s: delete the history rows of the events %v: %v", entity.table, ids, err)
+	}
+	if _, err := tx.Exec(ctx, fill); err != nil {
+		t.Fatalf("%s: run the fill again: %v", entity.table, err)
+	}
+	for _, id := range ids {
+		got := historyRow(t, tx, entity, id)
+		if got == nil {
+			t.Errorf("%s: the fill wrote no history row of event %d (%s)", entity.table, id, row.write.kind)
+			continue
+		}
+		requireColumns(t, entity, id, row, "the fill's history row", got)
 	}
 }
 

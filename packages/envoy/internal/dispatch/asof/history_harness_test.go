@@ -84,12 +84,14 @@ type historyWrite struct {
 
 // historyCommitRow is one of the entity's own rows of TestAHistoryRowCommitsWithItsWrite: an
 // event the shadow reads that writes no row of the entity's table, or one of a type of its when
-// list that its owners leave out. columns are the history row's values, as text, where recorded.
+// list that its owners leave out. columns are the history row's values, as text, where recorded;
+// filled holds the fill to the same columns, run again over the row's events.
 type historyCommitRow struct {
 	name     string
 	write    historyWrite
 	recorded bool
 	columns  map[string]any
+	filled   bool
 }
 
 // historyReadRow is one row of TestAPickedEntityReadsItsHistoryAtACut.

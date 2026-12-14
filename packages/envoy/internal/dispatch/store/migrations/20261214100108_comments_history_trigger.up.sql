@@ -21,7 +21,10 @@
 -- payload refuses the writer's event: each cast is of a case that answers the text only where
 -- pg_input_is_valid takes it, which the planner cannot fold before the case runs. A time that names
 -- the moment a cast runs ('now', 'today' and the like) is null too, since the shadow resolved it at
--- each read.
+-- each read. The comment's id, which the shadow compared as text with the row's
+-- (`payload->>'id' = c.id::text`), is a uuid only where it is a uuid's own text, lower-case hex in
+-- hyphenated groups: an id that comparison matched with no comment, in upper case or in braces,
+-- names none here either.
 --
 -- A plain trigger after each insert, not a constraint trigger deferred to the commit as
 -- 20261117100015's events_session_title is: that one defers for its row lock on session_titles,
@@ -50,7 +53,8 @@ begin
          coalesce((select c.body from public.comments c where c.id = post.id),
                   case when post.truncated then '' else coalesce(new.payload->>'body', '') end),
          replaced.body, replaced.edited_at, replaced.id
-  from (select (case when pg_input_is_valid(new.payload->>'id', 'uuid') then new.payload->>'id' end)::uuid as id,
+  from (select (case when new.payload->>'id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                     then new.payload->>'id' end)::uuid as id,
                coalesce((case when pg_input_is_valid(new.payload->>'body_truncated', 'boolean')
                               then new.payload->>'body_truncated' end)::boolean, false) as truncated) post
   left join lateral (

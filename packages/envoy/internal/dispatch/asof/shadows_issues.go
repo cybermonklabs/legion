@@ -230,20 +230,21 @@ func IssueUnchangedAfter(issue, cut string) string {
 // alias present_issue of the statement around it.
 //
 // The first half is the shadow's own rule. issuesShadow holds an issue of public.issues where
-// issueStateAt, the read of the issue's newest event of issueStateTypes at or before the cut,
-// gives a row, and that read gives one exactly where such an event exists. This test names the
-// same types, so that the planner can read it from the same partial index, events_issue_state, by
-// the issue's key, testing created_at, which the index includes, on the index's entries. It names
-// events bare, so in a statement bound to a cut it reads the events shadow, the events at or
-// before the cut, which tests created_at as issueStateAt does: it is for a statement at a cut
-// alone. The shadow reads the present row beside the event, and this half needs no such read:
-// events.issue_key references issues(key) (0001_init), so the present row exists wherever such
-// an event does. The second half is the present row's read: it holds at each cut at or after the
-// row's updated_at, of a row with a whole-issue event or without one (IssueUnchangedAfter names
-// the writers that leave a row with none). So the test holds exactly where searchAsOfIssueThen
-// gives the issue a row. The first half comes first because it holds for every issue that a
-// route created before the cut, so such an issue costs one probe of events_issue_state and no
-// read of its row.
+// issueStateAt, the read of the issue's newest event of issueStateTypes at or before the cut in
+// issues_history, gives a row, and that read gives one exactly where such an event exists, since
+// the history holds a row of each of them. This test reads the events themselves, and names the
+// same types, so that the planner can read it from the partial index events_issue_state, whose
+// predicate names them, by the issue's key, testing created_at, which the index includes, on the
+// index's entries. It names events bare, so in a statement bound to a cut it reads the events
+// shadow, the events at or before the cut, which tests created_at as issueStateAt does: it is for a
+// statement at a cut alone. The shadow reads the present row beside its history row, and this half
+// needs no such read: events.issue_key references issues(key) (0001_init), so the present row
+// exists wherever such an event does. The second half is the present row's read: it holds at each
+// cut at or after the row's updated_at, of a row with a whole-issue event or without one
+// (IssueUnchangedAfter names the writers that leave a row with none). So the test holds exactly
+// where searchAsOfIssueThen gives the issue a row. The first half comes first because it holds for
+// every issue that a route created before the cut, so such an issue costs one probe of
+// events_issue_state and no read of its row.
 func IssueAtCut(key, cut string) string {
 	return `(exists (select 1 from events state_event
                             where state_event.issue_key = ` + key + ` and state_event.type in ` + issueStateList + `)
@@ -268,11 +269,11 @@ func IssueAtCut(key, cut string) string {
 // issueProgressLateralAtCut read it.
 //
 // The issues it names are a superset of the issues whose state at the cut has that parent. That
-// state is the payload of the issue's newest whole-issue event at or before the cut
-// (issueStateAt), and the shadow's parent_key is the same expression of it, s.payload->>'parent',
-// so that event names the parent here. An issue moved away from the parent before the cut is
-// named too, by its earlier events, so a reader keeps its own filter on parent_key beside this
-// one, and that filter decides the answer.
+// state is the issues_history row of the issue's newest whole-issue event at or before the cut
+// (issueStateAt), whose parent_key the history's trigger and fill copy from that event's
+// payload->>'parent', the expression this select tests, so that event names the parent here. An
+// issue moved away from the parent before the cut is named too, by its earlier events, so a reader
+// keeps its own filter on parent_key beside this one, and that filter decides the answer.
 func IssuesNamingParent(parent string) string {
 	return `select e.issue_key from events e where e.type in ` + issueStateList + ` and e.payload->>'parent' = ` + parent
 }

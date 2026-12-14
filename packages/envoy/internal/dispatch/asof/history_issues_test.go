@@ -493,6 +493,19 @@ func issuesWorkload() []historyWorkloadRow {
 			},
 		},
 		{
+			// updated_at is the greatest of the events' times and the payload's own updated_at,
+			// which a write can stamp later than its transaction's start, as production's
+			// issue.updated-566769 does.
+			name: "a write whose payload's updated_at is later than its event's time",
+			steps: []historyStep{
+				seedTracked,
+				writingTracked("issue.updated", "10:00:00", tracked(func(issue *model.Issue) {
+					issue.Title, issue.UpdatedAt = "Stamped later", trackedAt("10:45:00")
+				})),
+			},
+			pins: []historyPin{trackedUpdatedAt("10:30:00", "10:45:00"), trackedUpdatedAt("09:59:59", "09:00:00")},
+		},
+		{
 			// A whole-issue event and a claim whose payload values their columns cannot hold, each
 			// followed in the same transaction start by a readable one, so neither is the newest at
 			// any cut, where the payload shadow failed to read it.
@@ -533,12 +546,24 @@ func issuesWorkload() []historyWorkloadRow {
 }
 
 // issuesRules are the rules of the issues shadow that read a source other than the events, each
-// source set after the fill, where the history reader still reads it live. The row's key and its
-// existence have none: events.issue_key references issues.
+// source set after the fill, where the history reader still reads it live, and the rule that hides
+// an issue with no whole-issue event at the cut whatever its present row holds. The row's key has
+// none: events.issue_key references issues.
 func issuesRules() []historyRuleRow {
 	nothing := func(world) {}
 	matches := `select (search @@ to_tsquery('english', 'zebra'))::text from issues where key = $1`
 	return []historyRuleRow{
+		{
+			name: "an issue with no whole-issue event at the cut is in no shadow",
+			seed: seedTracked, cut: "2026-11-10T10:00:00Z",
+			read: `select count(*)::text from issues where key = $1`, args: []any{trackedUnlogged},
+			variants: []historyRuleVariant{
+				{name: "as written", vary: nothing, want: "0"},
+				{name: "its row written again before the cut with no event", vary: func(w world) {
+					w.exec(`update issues set title = 'Logged nowhere', updated_at = '2026-11-10T09:30:00Z' where key = $1`, trackedUnlogged)
+				}, want: "0"},
+			},
+		},
 		{
 			name: "the columns no write changes are the row's",
 			seed: seedTracked, cut: "2026-11-10T10:00:00Z",

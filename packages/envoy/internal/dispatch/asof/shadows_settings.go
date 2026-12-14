@@ -22,10 +22,13 @@ const (
 
 // projectTypes are the events of a project's create and update, which carry the project, and
 // defaultAssigneeTypes the event of its default assignee's change: the events of a project's own
-// settings that projectsShadow and projectRankOrdersShadow read. The predicate of the partial
-// index events_project_setting names exactly projectSettingTypes, in this order, so that the
-// planner can prove that the index serves each read of them, which names one of the two lists: a
-// change here needs a new index.
+// settings that projectsShadow and projectRankOrdersShadow read. The predicates of the partial
+// indexes events_project_setting (projectRankOrdersShadow's reads of events) and
+// projects_history_setting (projectsShadow's reads of projects_history) name exactly
+// projectSettingTypes, in this order, so that the planner can prove that each serves its reads, and
+// the projects history's trigger and fill (migrations 20261214100105 and 20261214100205) take the
+// settings from these types alone: a change here needs new indexes and a migration that replaces
+// the trigger and fills the new type.
 var (
 	projectTypes         = []string{"project.created", "project.updated"}
 	defaultAssigneeTypes = []string{"settings.project_default_assignee.updated"}
@@ -151,8 +154,7 @@ func projectsShadow(cut string) string {
 // names no project (the table has no foreign key) has no row here; no read joins it, since
 // deliveryrank.SettingJoin reads the table from a project. A lateral join reads each project's
 // newest such event once, for the select list and the where clause alike, and a subquery checks
-// for a later one; events_project_setting serves both, as it serves the projects shadow's
-// subqueries.
+// for a later one; events_project_setting serves both.
 func projectRankOrdersShadow(cut string) string {
 	return `select p.key as project_key,
 		coalesce(newest.rank_order,

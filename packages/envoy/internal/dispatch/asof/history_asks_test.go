@@ -2,6 +2,7 @@ package asof_test
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,19 +12,21 @@ import (
 
 // The asks of the asks and ask_followers histories' rows: ASKS-1's question and approval request,
 // each opened by the session s-1, an approval request on the project ASKS's own handbook, and the
-// replies in their threads. ASKS-2 is an issue an ask can be moved to with no event.
+// replies in their threads. ASKS-2 is an issue an ask can be moved to with no event. An ask's
+// payload can name movedBlockDocument as its block's document where the row names another.
 const (
-	asksProject     = "ASKS"
-	asksIssue       = "ASKS-1"
-	asksOtherIssue  = "ASKS-2"
-	asksHandbook    = "00000000-0000-4000-8000-0000000a5d01"
-	questionAskID   = "00000000-0000-4000-8000-0000000a5c01"
-	approvalAskID   = "00000000-0000-4000-8000-0000000a5c02"
-	handbookAskID   = "00000000-0000-4000-8000-0000000a5c03"
-	firstReplyID    = "00000000-0000-4000-8000-0000000a5c11"
-	secondReplyID   = "00000000-0000-4000-8000-0000000a5c12"
-	thirdReplyID    = "00000000-0000-4000-8000-0000000a5c13"
-	handbookReplyID = "00000000-0000-4000-8000-0000000a5c14"
+	asksProject        = "ASKS"
+	asksIssue          = "ASKS-1"
+	asksOtherIssue     = "ASKS-2"
+	asksHandbook       = "00000000-0000-4000-8000-0000000a5d01"
+	movedBlockDocument = "00000000-0000-4000-8000-0000000a5d02"
+	questionAskID      = "00000000-0000-4000-8000-0000000a5c01"
+	approvalAskID      = "00000000-0000-4000-8000-0000000a5c02"
+	handbookAskID      = "00000000-0000-4000-8000-0000000a5c03"
+	firstReplyID       = "00000000-0000-4000-8000-0000000a5c11"
+	secondReplyID      = "00000000-0000-4000-8000-0000000a5c12"
+	thirdReplyID       = "00000000-0000-4000-8000-0000000a5c13"
+	handbookReplyID    = "00000000-0000-4000-8000-0000000a5c14"
 )
 
 func init() {
@@ -80,6 +83,15 @@ func init() {
 				}},
 				recorded: true,
 				columns:  map[string]any{"item_id": questionAskID, "question": "Ship it?", "multiple": nil, "edited_at": nil, "block_artifact_id": nil, "asked_of_at": nil},
+			},
+			{
+				// The shadow compared the payload's id with the ask's as text, and so does the reader
+				// with the text the history keeps: an id in upper case names no ask in either.
+				name:     "an ask event whose payload id is in upper case records that text, which names no ask",
+				write:    historyWrite{issueOwned(asksIssue), "ask.edited", map[string]any{"id": strings.ToUpper(questionAskID), "question": "Ship it?"}},
+				recorded: true,
+				columns:  map[string]any{"item_id": strings.ToUpper(questionAskID), "question": "Ship it?"},
+				filled:   true,
 			},
 		},
 		reads: []historyReadRow{
@@ -173,6 +185,15 @@ func init() {
 			{
 				name:  "a follow whose payload names no ask records nothing",
 				write: historyWrite{issueOwned(asksIssue), "ask.follower_added", map[string]any{"session_id": "s-4"}},
+			},
+			{
+				// The shadow compared the payload's ask_id with the ask's as text, and so does the
+				// reader with the text the history keeps: an id in upper case names no ask in either.
+				name:     "a follow whose ask id is in upper case records that text, which names no ask",
+				write:    historyWrite{issueOwned(asksIssue), "ask.follower_added", followPayload(strings.ToUpper(questionAskID), "s-4")},
+				recorded: true,
+				columns:  map[string]any{"ask_id": strings.ToUpper(questionAskID), "session_id": "s-4"},
+				filled:   true,
 			},
 		},
 		reads: []historyReadRow{
@@ -664,6 +685,36 @@ func asksWorkload() []historyWorkloadRow {
 			},
 		},
 		{
+			// At a cut after two hand-backs, the newest by event id names the reply before it.
+			name: "two hand-backs of one approval request",
+			steps: []historyStep{
+				seedAsks,
+				replying(approval, firstReplyID, "comment.created", sessionActor("s-2"), "09:10:00"),
+				handingBack(approval, firstReplyID, "09:30:00"),
+				replying(approval, secondReplyID, "comment.created", sessionActor("s-3"), "09:40:00"),
+				handingBack(approval, secondReplyID, "09:50:00"),
+			},
+			pins: []historyPin{
+				askAt("09:45:00", "handed_back_reply_id::text", approvalAskID, firstReplyID),
+				askAt("10:00:00", "handed_back_reply_id::text", approvalAskID, secondReplyID),
+			},
+		},
+		{
+			// The reply read holds no cut: a reply whose transaction began after the hand-back's and
+			// appended its event first is the one the hand-back names, at a cut between the two
+			// starts too.
+			name: "a reply that began after the hand-back and appended its event first",
+			steps: []historyStep{
+				seedAsks,
+				replying(approval, firstReplyID, "comment.created", sessionActor("s-2"), "10:05:00"),
+				handingBack(approval, firstReplyID, "10:00:00"),
+			},
+			pins: []historyPin{
+				askAt("09:59:00", "handed_back_reply_id::text", approvalAskID, nil),
+				askAt("10:02:00", "handed_back_reply_id::text", approvalAskID, firstReplyID),
+			},
+		},
+		{
 			// Row 11: comment.created is the issue's on an issue's ask and the document's own on a
 			// project document's ask; the asks read both, by the reply's id.
 			name: "replies on an issue's approval request and on a project document's",
@@ -773,6 +824,23 @@ func asksRules() []historyRuleRow {
 				{name: "the row names the handbook", vary: func(w world) {
 					w.exec(`update asks set block_artifact_id = $2 where id = $1`, questionAskID, asksHandbook)
 				}, want: asksHandbook},
+			},
+		},
+		{
+			name: "block_artifact_id is the payload's where it carries a block_artifact, whatever the row names",
+			seed: func(w world) {
+				seedAsks(w)
+				ask := seededAsk(questionAskID)
+				w.event(askOwner(ask), "ask.edited", ask.Author, map[string]any{"id": questionAskID, "question": "Ship it?",
+					"block_artifact": map[string]any{"id": movedBlockDocument}}, asksClock("09:30:00"))
+			},
+			cut:  "2026-11-12T10:00:00Z",
+			read: `select block_artifact_id::text from asks where id = $1`, args: []any{questionAskID},
+			variants: []historyRuleVariant{
+				{name: "the row names none", vary: nothing, want: movedBlockDocument},
+				{name: "the row names the handbook", vary: func(w world) {
+					w.exec(`update asks set block_artifact_id = $2 where id = $1`, questionAskID, asksHandbook)
+				}, want: movedBlockDocument},
 			},
 		},
 		{

@@ -5,13 +5,16 @@
 -- artifacts shadow's (dispatch://INFRA-7377, R4). `on conflict (event_id) do nothing` keeps each row
 -- the trigger has written since its migration committed. The statement only reads events, so it
 -- locks no table but the history (pgmigrate.TouchedTables), and it runs under the runner's
--- five-minute statement bound (pgmigrate.MigrationStatementTimeout). A document id that does not
--- parse as a uuid is null, as the trigger writes it, so no stored payload fails the fill.
+-- five-minute statement bound (pgmigrate.MigrationStatementTimeout). A document id that is not a
+-- uuid's own lower-case text is null, as the trigger writes it, so no stored payload fails the fill
+-- and an id the shadow's text comparison matched with no document names none.
 insert into public.artifacts_history (event_id, event_seq, created_at, kind, issue_key, artifact_id, document_id, previous_name, role)
 select e.id, e.seq, e.created_at, e.type, e.issue_key, e.artifact_id,
        case e.type
-         when 'artifact.renamed' then (case when pg_input_is_valid(e.payload->'artifact'->>'id', 'uuid') then e.payload->'artifact'->>'id' end)::uuid
-         when 'document.retired' then (case when pg_input_is_valid(e.payload->>'artifact_id', 'uuid') then e.payload->>'artifact_id' end)::uuid
+         when 'artifact.renamed' then (case when e.payload->'artifact'->>'id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                                            then e.payload->'artifact'->>'id' end)::uuid
+         when 'document.retired' then (case when e.payload->>'artifact_id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                                            then e.payload->>'artifact_id' end)::uuid
        end,
        case when e.type = 'artifact.renamed' then e.payload->>'previous_name' end,
        case when e.type = 'document.retired' then e.payload->>'role' end

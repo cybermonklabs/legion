@@ -13,7 +13,12 @@
 --
 -- A payload value that is no value of its column's type is stored as null and never raises, so no
 -- payload refuses the writer's event: each cast is of a case that answers the text only where
--- pg_input_is_valid takes it, which the planner cannot fold before the case runs.
+-- pg_input_is_valid takes it, which the planner cannot fold before the case runs. The message's id
+-- and the attempt, which the shadow compared as text with the row's (`payload->>'message_id' =
+-- d.message_id::text`, `payload->>'attempt' = d.attempt::text`), are a uuid and an integer only
+-- where each is that type's own text: lower-case hex in hyphenated groups, and a decimal with no
+-- sign but a minus, no leading zero and no space. A key that comparison matched with no row names
+-- none here either.
 --
 -- A plain trigger after each insert, not a constraint trigger deferred to the commit as
 -- 20261117100015's events_session_title is: that one defers for its row lock on session_titles,
@@ -29,8 +34,10 @@ begin
   insert into public.message_deliveries_history (event_id, event_seq, created_at, kind, issue_key, artifact_id, project_key, message_id,
       attempt, delivery, session_id, state, error, duplicate)
   values (new.id, new.seq, new.created_at, new.type, new.issue_key, new.artifact_id, new.project_key,
-          (case when pg_input_is_valid(new.payload->>'message_id', 'uuid') then new.payload->>'message_id' end)::uuid,
-          (case when pg_input_is_valid(new.payload->>'attempt', 'integer') then new.payload->>'attempt' end)::integer,
+          (case when new.payload->>'message_id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                then new.payload->>'message_id' end)::uuid,
+          (case when new.payload->>'attempt' ~ '^-?(0|[1-9][0-9]*)$' and pg_input_is_valid(new.payload->>'attempt', 'integer')
+                then new.payload->>'attempt' end)::integer,
           new.payload->>'delivery', new.payload->>'session_id', new.payload->>'state', new.payload->>'error',
           (case when pg_input_is_valid(new.payload->>'duplicate', 'boolean') then new.payload->>'duplicate' end)::boolean);
   return null;

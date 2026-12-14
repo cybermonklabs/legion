@@ -594,6 +594,15 @@ func (p historyPost) postEntity(oldShadow func(cut string) string) historyEntity
 				columns: map[string]any{p.column: postC, "body": postsLong, "payload_body": func() string { part, _ := model.EventBody(postsLong); return part }(),
 					"body_truncated": "true", "replaced_body": "Before"},
 			},
+			{
+				// The shadow compared the payload's id with the post's as text, so an id in upper case
+				// matched no post.
+				name:     "an event whose post id is no uuid's own lower-case text names no post",
+				write:    historyWrite{issue, p.kind + ".edited", p.payload(strings.ToUpper(postA), issue, "A", editedAt, time.Time{})},
+				recorded: true,
+				columns:  map[string]any{p.column: nil, "payload_body": "A", "replaced_body": nil},
+				filled:   true,
+			},
 			p.invalidCommit("an event whose payload values fit no column records them as null"),
 			p.invalidCommit("an event whose payload values fit no column records them as null again, on the plan the first one cached"),
 		},

@@ -15,7 +15,12 @@
 --
 -- A payload value that is no value of its column's type is stored as null and never raises, so no
 -- payload refuses the writer's event: each cast is of a case that answers the text only where
--- pg_input_is_valid takes it, which the planner cannot fold before the case runs.
+-- pg_input_is_valid takes it, which the planner cannot fold before the case runs. The comment's id
+-- and the attempt, which the shadow compared as text with the row's (`payload->>'comment_id' =
+-- d.comment_id::text`, `payload->>'attempt' = d.attempt::text`, and a reply's `payload->>'id'`),
+-- are a uuid and an integer only where each is that type's own text: lower-case hex in hyphenated
+-- groups, and a decimal with no sign but a minus, no leading zero and no space. A key that
+-- comparison matched with no row names none here either.
 --
 -- A plain trigger after each insert, not a constraint trigger deferred to the commit as
 -- 20261117100015's events_session_title is: that one defers for its row lock on session_titles,
@@ -31,9 +36,10 @@ begin
   insert into public.comment_deliveries_history (event_id, event_seq, created_at, kind, issue_key, artifact_id, comment_id, target,
       attempt, delivery, session_id, state, error, reply_id, duplicate)
   select new.id, new.seq, new.created_at, new.type, new.issue_key, new.artifact_id,
-         (case when pg_input_is_valid(named.comment, 'uuid') then named.comment end)::uuid,
+         (case when named.comment ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then named.comment end)::uuid,
          named.receipt->>'target',
-         (case when pg_input_is_valid(named.receipt->>'attempt', 'integer') then named.receipt->>'attempt' end)::integer,
+         (case when named.receipt->>'attempt' ~ '^-?(0|[1-9][0-9]*)$' and pg_input_is_valid(named.receipt->>'attempt', 'integer')
+               then named.receipt->>'attempt' end)::integer,
          named.receipt->>'delivery', named.receipt->>'session_id', named.receipt->>'state', named.receipt->>'error',
          (case when pg_input_is_valid(named.receipt->>'reply_id', 'uuid') then named.receipt->>'reply_id' end)::uuid,
          (case when pg_input_is_valid(named.receipt->>'duplicate', 'boolean') then named.receipt->>'duplicate' end)::boolean

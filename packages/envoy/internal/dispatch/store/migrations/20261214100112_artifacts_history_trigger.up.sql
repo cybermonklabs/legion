@@ -16,12 +16,14 @@
 -- (last_seq, and such a document's retirement), a rename of any owner (the name), and a retirement
 -- on an issue (the role of an issue's document). It reads `is not true`, because a predicate over
 -- the nullable owner columns can be null, which `if not (…)` would let through and the fill's
--- `where` leaves out. The payload's document id is a uuid only where it parses as one, so no
--- payload makes the event's write fail, and an id that does not parse names no document, as the
--- payload shadow's text comparison matched none. The cast is of the CASE, not of the text:
--- PL/pgSQL plans the insert with new's fields as constants, and the planner folds a cast of a
--- constant before a guard around it, raising on the very value the guard leaves out, while a CASE
--- that holds a stable call is not folded.
+-- `where` leaves out. The payload's document id, which the shadow compared as text with the row's
+-- (`payload->'artifact'->>'id' = a.id::text`, `payload->>'artifact_id' = a.id::text`), is a uuid
+-- only where it is a uuid's own text, lower-case hex in hyphenated groups, so no payload makes the
+-- event's write fail, and an id that comparison matched with no document (one that does not
+-- parse, or one in upper case or in braces) names none here either. The cast is of the CASE, not
+-- of the text: PL/pgSQL plans the insert with new's fields as constants, and the planner folds a
+-- cast of a constant before a guard around it, raising on the very value the guard leaves out; a
+-- cast of the CASE casts only what the guard lets through.
 --
 -- A plain trigger after each insert, not a constraint trigger deferred to the commit as
 -- 20261117100015's events_session_title is: that one defers for its row lock on session_titles,
@@ -38,8 +40,10 @@ begin
   insert into public.artifacts_history (event_id, event_seq, created_at, kind, issue_key, artifact_id, document_id, previous_name, role)
   values (new.id, new.seq, new.created_at, new.type, new.issue_key, new.artifact_id,
           case new.type
-            when 'artifact.renamed' then (case when pg_input_is_valid(new.payload->'artifact'->>'id', 'uuid') then new.payload->'artifact'->>'id' end)::uuid
-            when 'document.retired' then (case when pg_input_is_valid(new.payload->>'artifact_id', 'uuid') then new.payload->>'artifact_id' end)::uuid
+            when 'artifact.renamed' then (case when new.payload->'artifact'->>'id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                                               then new.payload->'artifact'->>'id' end)::uuid
+            when 'document.retired' then (case when new.payload->>'artifact_id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                                               then new.payload->>'artifact_id' end)::uuid
           end,
           case when new.type = 'artifact.renamed' then new.payload->>'previous_name' end,
           case when new.type = 'document.retired' then new.payload->>'role' end);

@@ -1,6 +1,7 @@
 package asof_test
 
 import (
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -127,6 +128,17 @@ func init() {
 			{
 				name:  "a receipt a project owns records nothing",
 				write: historyWrite{projectOwned(postsProject), "message.delivery", messageReceipt(postA, 1, "sent")},
+			},
+			{
+				// The shadow compared the receipt's message id and attempt with the row's as text, so an
+				// id in upper case or an attempt written 01 matched no attempt.
+				name: "a receipt whose message id and attempt are no uuid's and no integer's own text names no attempt",
+				write: historyWrite{issue, "message.delivery", map[string]any{
+					"message_id": strings.ToUpper(postA), "attempt": "01", "state": "sent",
+				}},
+				recorded: true,
+				columns:  map[string]any{"message_id": nil, "attempt": nil, "state": "sent"},
+				filled:   true,
 			},
 			invalidMessageReceipt("a receipt whose values fit no column records them as null"),
 			invalidMessageReceipt("a receipt whose values fit no column records them as null again, on the plan the first one cached"),

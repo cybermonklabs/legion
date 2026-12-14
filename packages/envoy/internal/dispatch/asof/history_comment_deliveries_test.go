@@ -1,6 +1,7 @@
 package asof_test
 
 import (
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -126,8 +127,33 @@ func init() {
 				columns:  map[string]any{"comment_id": postD, "artifact_id": postsDocument, "issue_key": nil, "target": nil, "attempt": nil, "state": nil},
 			},
 			{
+				name:     "a receipt of the project document's comment records it under the document",
+				write:    historyWrite{document, "comment.delivery", commentReceipt(postD, 1, "sent")},
+				recorded: true,
+				columns: map[string]any{"comment_id": postD, "artifact_id": postsDocument, "issue_key": nil, "target": deliveryTarget,
+					"attempt": "1", "state": "sent"},
+			},
+			{
 				name:  "a receipt no owner holds records nothing",
 				write: historyWrite{owner{}, "comment.delivery", commentReceipt(postA, 1, "sent")},
+			},
+			{
+				// The shadow compared the receipt's comment id and attempt with the row's as text, so an
+				// id in upper case or an attempt written 01 matched no attempt.
+				name: "a receipt whose comment id and attempt are no uuid's and no integer's own text names no attempt",
+				write: historyWrite{issue, "comment.delivery", map[string]any{
+					"comment_id": strings.ToUpper(postA), "target": deliveryTarget, "attempt": "01", "state": "sent",
+				}},
+				recorded: true,
+				columns:  map[string]any{"comment_id": nil, "attempt": nil, "target": deliveryTarget, "state": "sent"},
+				filled:   true,
+			},
+			{
+				name:     "a reply's creating event whose id is no uuid's own lower-case text names no reply",
+				write:    historyWrite{issue, "comment.created", commentPost.payload(strings.ToUpper(postB), issue, "Done.", time.Time{}, time.Time{})},
+				recorded: true,
+				columns:  map[string]any{"comment_id": nil, "target": nil, "attempt": nil},
+				filled:   true,
 			},
 			invalidReceipt("a receipt whose values fit no column records them as null"),
 			invalidReceipt("a receipt whose values fit no column records them as null again, on the plan the first one cached"),
