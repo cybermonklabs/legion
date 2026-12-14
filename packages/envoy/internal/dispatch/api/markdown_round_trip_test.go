@@ -301,9 +301,9 @@ func TestMarkdownRoundTripTakesTheLargestTextAnInlineUploadStores(t *testing.T) 
 const askAfterOptions = ":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich database?\n\n" +
 	"- Postgres\n- SQLite\n\nPick one by Friday.\n:::\n"
 
-// misreadRendering is markdown whose rendering reads back as another document, which every upload
-// refuses, a replacement included (pmdoc.ErrMisreadRendering).
-const misreadRendering = "> [^n]: -\n> -\n"
+// An empty link keeps the tag inline on read, but its textless mark is not written, so the
+// rendering opens a block of HTML and is refused on read-back (pmdoc.ErrRenderingRefused).
+const misreadRendering = "[](https://x.test)<div>x</div> bar\n"
 
 // repeatedCheckID is two check blocks naming one block id, c1, written as the store renders them
 // (renderedCheck), which only a new document's seed refuses: a replacement over a document that
@@ -877,8 +877,8 @@ func TestMarkdownRoundTripWithoutNewDocumentAnswersAReplacementTheUploadStores(t
 // `dispatch artifact --force` uploads over a document that names one block id, c1, on two check
 // blocks, as a browser editor can leave it until settlement repairs it. A replacement naming c1 on
 // two blocks too is not refused the repeat, which the document holds already, and the round trip
-// without new_document answers as that replacement does. Markdown whose rendering reads back
-// otherwise beside the repeat is refused that read-back by both, in the same status and code, the
+// without new_document answers as that replacement does. Markdown whose rendering no reader reads
+// back beside the repeat is refused that read-back by both, in the same status and code, the
 // replacement in the round trip's own words, where the round trip with new_document
 // refuses the repeat (roundTripRefusals). The repeat alone is stored, the second block under an
 // id the store mints (pmdoc.EnsureBlockIDs), which is the rendering the round trip answers: the
@@ -911,9 +911,9 @@ func TestMarkdownRoundTripWithoutNewDocumentAnswersAReplacementOverARepeatedBloc
 	misread := repeatedCheckID + "\n" + misreadRendering
 	unasked := roundTripOf(t, handler, "inline", misread, false)
 	code, message := refusalOf(t, unasked)
-	if unasked.Code != http.StatusBadRequest || code != "INVALID_MARKDOWN" || !strings.Contains(message, "reads back otherwise") ||
+	if unasked.Code != http.StatusBadRequest || code != "INVALID_MARKDOWN" || !strings.Contains(message, "cannot be read back") ||
 		unasked.Header().Get(contracts.TextRefusalHeader) != textRefusalMark {
-		t.Fatalf("the round trip of the repeat beside a rendering that reads back otherwise, without new_document: status=%d %s=%q body=%.300s, want 400 INVALID_MARKDOWN naming the read-back, marked %q",
+		t.Fatalf("the round trip of the repeat beside a rendering no reader reads back, without new_document: status=%d %s=%q body=%.300s, want 400 INVALID_MARKDOWN naming the read-back, marked %q",
 			unasked.Code, contracts.TextRefusalHeader, unasked.Header().Get(contracts.TextRefusalHeader), unasked.Body.String(), textRefusalMark)
 	}
 	// A replacement's refusal of its parse is the round trip's, in the round trip's own words

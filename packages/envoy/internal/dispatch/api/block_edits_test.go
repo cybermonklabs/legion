@@ -294,7 +294,15 @@ func TestDocumentEditsKeepTableCellHTMLBesideAnOldRefusedParagraph(t *testing.T)
 					if err != nil {
 						t.Fatal(err)
 					}
-					want = strings.Replace(want, "foo ", "", 1)
+					beforeTable, _, found := strings.Cut(before, "|")
+					if !found {
+						t.Fatal("the stored-before fixture holds no table")
+					}
+					_, table, found := strings.Cut(want, "|")
+					if !found {
+						t.Fatal("the expected rendering holds no table")
+					}
+					want = beforeTable + "|" + table
 					body := map[string]any{"ops": []map[string]any{{"op": "replace", "find": target, "with": with}}}
 					if conditional {
 						body["precondition"] = map[string]any{"document": token}

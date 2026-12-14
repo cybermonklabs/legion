@@ -14,13 +14,14 @@ import (
 
 // A document a caller writes is stored as its rendering, so one whose rendering does not read back
 // as the document is refused rather than stored: the next read of what was stored would give
-// another document, or refuse it. Each document here is read as the browser editor's engine reads
-// it, and each one's rendering reads back as another document (ErrMisreadRendering).
+// another document, or refuse it. An empty link keeps HTML inline when read but writes no text,
+// leaving a block of HTML the strict reader refuses.
 func TestParseForWriteRefusesADocumentItsRenderingReadsBackOtherwise(t *testing.T) {
 	t.Parallel()
 	for markdown, want := range map[string]error{
-		"> [^n]: -\n> -\n":              ErrMisreadRendering,
-		"> [^n]: *\n> 10. text x[^n]\n": ErrMisreadRendering,
+		"> [^n]: -\n> -\n":                     ErrMisreadRendering,
+		"> [^n]: *\n> 10. text x[^n]\n":        ErrMisreadRendering,
+		"[](https://x.test)<div>x</div> bar\n": ErrRenderingRefused,
 	} {
 		if _, err := Parse(markdown); err != nil {
 			t.Fatalf("Parse(%q) = %v, want it read", markdown, err)
