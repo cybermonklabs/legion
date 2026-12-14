@@ -450,6 +450,34 @@ func famClientRunCLI(t *testing.T, cliPath, serverURL, token string, args ...str
 	return run
 }
 
+// famClientRunCLIHeld runs the dispatch command and takes the snapshot of tables on stack while
+// held, the BeforeForward hook of the upload's proxy step, holds the upload. The command first
+// sends its own keyed POST /api/v1/markdown/round-trip, whose request_keys row the keyed layer
+// settles before it delivers the answer, and only then the upload, so the snapshot brackets the
+// upload alone. A caller settles stack first: the command cuts an attempt silent for 20s
+// (DISPATCH_WRITE_RETRY.silenceMs) and sends it again.
+func famClientRunCLIHeld(t *testing.T, label string, held *famClientHandoff, stack *identifierRoleStack, tables []string, cliPath, serverURL, token string, args ...string) (identifierEffectSnapshot, famClientCLIRun) {
+	t.Helper()
+	cliDone := famClientStartCLI(t, 90*time.Second, cliPath, serverURL, token, args...)
+	testwait.Until(t, label+": the CLI's upload to reach the proxy", func() (bool, bool) {
+		select {
+		case <-held.reached:
+			return true, true
+		case early := <-cliDone:
+			t.Fatalf("%s: the CLI ended (exit=%d err=%v) before its upload reached the proxy", label, early.ExitCode, early.Err)
+		default:
+		}
+		return false, false
+	})
+	before := captureEffectSnapshot(t, context.Background(), stack.Pool, stack.Probes, tables)
+	close(held.resume)
+	run := testwait.Receive(t, label+": the CLI to end", cliDone)
+	if run.Err != nil {
+		t.Fatalf("%s: run dispatch CLI: %v", label, run.Err)
+	}
+	return before, run
+}
+
 // famClientServiceUnsettledRe matches DispatchWriteUnsettledError when its last error is a
 // DispatchServiceError (such as an enforcing pre-claim 400 refusal with no Idempotency-Key echo).
 var famClientServiceUnsettledRe = regexp.MustCompile(`^([A-Z][A-Z0-9_]+): (.+) \(the last of (\d+) attempts\), and an earlier attempt of the write may have reached Dispatch, so it may or may not have taken effect\.`)
@@ -743,17 +771,19 @@ func famUploadRun(t *testing.T, h *identifierRefusalsHarness) {
 	}
 
 	t.Run("cli-json-name", func(t *testing.T) {
+		const label = "upload-clients/cli-json-name"
 		issueKey, _ := fieldRowCreateIssue(t, head, proj, "Upload CLI JSON lone-CR")
 		uploadPath := "/api/v1/issues/" + issueKey + "/artifacts"
-		proxy := famClientStartProxy(t, head, uploadPath, []famClientStep{{Target: head}})
-		head.quiesce(t, "upload-clients/cli-json-name")
-		before := captureEffectSnapshot(t, context.Background(), head.Pool, head.Probes, []string{"artifacts", "artifact_versions"})
+		tables := []string{"artifacts", "artifact_versions"}
+		upload := newFamClientHandoff()
+		proxy := famClientStartProxy(t, head, uploadPath, []famClientStep{{Target: head, BeforeForward: upload.hook}})
+		newFamKeyedSettler(t).settle(t, label, head, "Bearer "+head.Creds.PersonalPersonToken, tables)
 
 		const leftTok, rightTok = "UPCLIJSONL", "UPCLIJSONR"
 		loneName := leftTok + "\r" + rightTok + ".md"
-		res := famClientRunCLI(t, cliPath, proxy.server.URL, head.Creds.PersonalPersonToken,
+		before, res := famClientRunCLIHeld(t, label, upload, head, tables, cliPath, proxy.server.URL, head.Creds.PersonalPersonToken,
 			"artifact", "--issue", issueKey, "--name", loneName, "--content", "Synthetic CLI JSON document.\n", "--force")
-		after := captureEffectSnapshot(t, context.Background(), head.Pool, head.Probes, []string{"artifacts", "artifact_versions"})
+		after := captureEffectSnapshot(t, context.Background(), head.Pool, head.Probes, tables)
 
 		attempts := proxy.recordedAttempts()
 		if len(attempts) != 1 {
@@ -774,7 +804,7 @@ func famUploadRun(t *testing.T, h *identifierRefusalsHarness) {
 		} else if out, err := famClientParseOutcome(res.Stdout, res.Stderr, res.ExitCode); err != nil || out.Kind != "refusal" || out.Code != "INVALID_ARTIFACT" {
 			t.Errorf("cli-json-name: CLI outcome=%+v err=%v, want refusal INVALID_ARTIFACT", out, err)
 		}
-		assertEffectSnapshotEqual(t, "upload-clients/cli-json-name", before, after)
+		assertEffectSnapshotEqual(t, label, before, after)
 	})
 
 	t.Run("cli-multipart-name", func(t *testing.T) {
@@ -1184,20 +1214,22 @@ func famClientRun(t *testing.T, h *identifierRefusalsHarness) {
 
 	const proj = "FCL0"
 	fieldRowEnsureProject(t, head, proj)
+	settler := newFamKeyedSettler(t)
 
 	t.Run("first-attempt-refused", func(t *testing.T) {
 		const label = "client/first-attempt-refused"
 		const leftTok, rightTok = "CLIFIRSTL", "CLIFIRSTR"
 		issueKey, _ := fieldRowCreateIssue(t, head, proj, "Client first attempt refused")
 		uploadPath := "/api/v1/issues/" + issueKey + "/artifacts"
-		proxy := famClientStartProxy(t, head, uploadPath, []famClientStep{{Target: head}})
-		head.quiesce(t, label)
+		tables := []string{"artifacts", "artifact_versions"}
+		upload := newFamClientHandoff()
+		proxy := famClientStartProxy(t, head, uploadPath, []famClientStep{{Target: head, BeforeForward: upload.hook}})
+		settler.settle(t, label, head, "Bearer "+head.Creds.PersonalPersonToken, tables, sharedBase)
 		beforeLog := len(head.Process.Output.String())
-		before := captureEffectSnapshot(t, context.Background(), head.Pool, head.Probes, []string{"artifacts", "artifact_versions"})
 
-		res := famClientRunCLI(t, cliPath, proxy.server.URL, head.Creds.PersonalPersonToken,
+		before, res := famClientRunCLIHeld(t, label, upload, head, tables, cliPath, proxy.server.URL, head.Creds.PersonalPersonToken,
 			"artifact", "--issue", issueKey, "--name", leftTok+"\r"+rightTok+".md", "--content", "First attempt refused.\n", "--force")
-		after := captureEffectSnapshot(t, context.Background(), head.Pool, head.Probes, []string{"artifacts", "artifact_versions"})
+		after := captureEffectSnapshot(t, context.Background(), head.Pool, head.Probes, tables)
 		out, err := famClientOutcome(t, label, res)
 
 		attempts := proxy.recordedAttempts()
@@ -1226,17 +1258,18 @@ func famClientRun(t *testing.T, h *identifierRefusalsHarness) {
 		const leftTok, rightTok = "CLILOSTRL", "CLILOSTRR"
 		issueKey, _ := fieldRowCreateIssue(t, head, proj, "Client lost refusal")
 		uploadPath := "/api/v1/issues/" + issueKey + "/artifacts"
+		tables := []string{"artifacts", "artifact_versions"}
+		upload := newFamClientHandoff()
 		proxy := famClientStartProxy(t, head, uploadPath, []famClientStep{
-			{Target: head, Drop: true},
+			{Target: head, Drop: true, BeforeForward: upload.hook},
 			{Target: head},
 		})
-		head.quiesce(t, label)
+		settler.settle(t, label, head, "Bearer "+head.Creds.PersonalPersonToken, tables, sharedBase)
 		beforeLog := len(head.Process.Output.String())
-		before := captureEffectSnapshot(t, context.Background(), head.Pool, head.Probes, []string{"artifacts", "artifact_versions"})
 
-		res := famClientRunCLI(t, cliPath, proxy.server.URL, head.Creds.PersonalPersonToken,
+		before, res := famClientRunCLIHeld(t, label, upload, head, tables, cliPath, proxy.server.URL, head.Creds.PersonalPersonToken,
 			"artifact", "--issue", issueKey, "--name", leftTok+"\r"+rightTok+".md", "--content", "Lost refusal retry.\n", "--force")
-		after := captureEffectSnapshot(t, context.Background(), head.Pool, head.Probes, []string{"artifacts", "artifact_versions"})
+		after := captureEffectSnapshot(t, context.Background(), head.Pool, head.Probes, tables)
 		out, err := famClientOutcome(t, label, res)
 
 		attempts := proxy.recordedAttempts()
