@@ -926,17 +926,18 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 	}
 
 	// A sublist that ends in an empty item, then another block of the spread item that holds it:
-	// the sublist's only words deleted, and then the item's own where the name says so, which
-	// leaves the item spread. Both writers write the item's blank line before that block, and the
-	// item reads back spread.
+	// the sublist's only words deleted, and then the item's own where the name says so. In a quote
+	// the blank line after the sublist does not spread the outer item; only the last row keeps a
+	// blank line before the sublist too.
 	for _, emptied := range []struct {
-		name, seed string
-		words      []string
+		name, seed   string
+		words        []string
+		quotedSpread spreadWant
 	}{
-		{"then y, in a spread item whose first paragraph is empty (k, then P, deleted)", "- P\n\n  - k\n\n  y\n", []string{"k", "P"}},
-		{"then a code block, in a spread item whose first paragraph is empty (k, then P, deleted)", "- P\n\n  - k\n\n  ```\n  c\n  ```\n", []string{"k", "P"}},
-		{"then y, in a spread sub-item whose first paragraph is empty, under P (k, then Q, deleted)", "- P\n\n  - Q\n\n    - k\n\n    y\n", []string{"k", "Q"}},
-		{"then y, in a spread item that holds w (k deleted)", "- w\n\n  - k\n\n  y\n", []string{"k"}},
+		{"then y, in a spread item whose first paragraph is empty (k, then P, deleted)", "- P\n\n  - k\n\n  y\n", []string{"k", "P"}, readsTight},
+		{"then a code block, in a spread item whose first paragraph is empty (k, then P, deleted)", "- P\n\n  - k\n\n  ```\n  c\n  ```\n", []string{"k", "P"}, readsTight},
+		{"then y, in a spread sub-item whose first paragraph is empty, under P (k, then Q, deleted)", "- P\n\n  - Q\n\n    - k\n\n    y\n", []string{"k", "Q"}, readsTight},
+		{"then y, in a spread item that holds w (k deleted)", "- w\n\n  - k\n\n  y\n", []string{"k"}, readsSpread},
 	} {
 		edits := make([]treeEdit, 0, len(emptied.words))
 		for _, word := range emptied.words {
@@ -944,7 +945,7 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		}
 		name := "a sublist ending in an empty item, " + emptied.name
 		add(writerTreeRow{name: name, proofSpread: readsSpread}, emptied.seed, edits...)
-		add(writerTreeRow{name: name + ", in a quote", proofSpread: readsSpread}, quoted(emptied.seed), edits...)
+		add(writerTreeRow{name: name + ", in a quote", proofSpread: emptied.quotedSpread}, quoted(emptied.seed), edits...)
 	}
 
 	// The heading handler drops its final run of hard breaks. Empty or left on one ATX line,

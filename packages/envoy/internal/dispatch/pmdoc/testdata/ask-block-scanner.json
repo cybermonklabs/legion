@@ -270,11 +270,11 @@
     "ids": ["j"]
   },
   {
-    "name": "with no code before it, an item that holds an empty item ends at the blank line",
-    "why": "Without indented code before the list, the scanners end the outer item at the blank line after the empty item, as goldmark does, and the parser refuses the document (emptyItemEndsOuterItem), so the ask block four columns in is indented code.",
-    "pmdoc": false,
+    "name": "with no code before it, an item that holds an empty item keeps the ask block",
+    "why": "The empty-ending sublist does not close the outer item at the blank line, so the ask block four columns in remains in that item, with or without code before the list.",
+    "pmdoc": true,
     "lines": ["- -", "", "    :::ask{#k}", "    Which?", "    :::"],
-    "ids": []
+    "ids": ["k"]
   },
   {
     "name": "a block opened on the line of a footnote label that holds an escaped bracket",

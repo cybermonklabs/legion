@@ -175,6 +175,7 @@ go_test(
         "layout_test.go",
         "linear_test.go",
         "linkify_test.go",
+        "list_after_indented_code_test.go",
         "list_spacing_test.go",
         "lone_cr_compat_test.go",
         "lone_cr_test.go",
