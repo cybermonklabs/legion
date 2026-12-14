@@ -452,12 +452,16 @@ for the stress issue, whose row the plain load's window does not draw, Dashboard
 the Inbox's first item opened and left, and the stress layer's approval of a spec and its
 Verification document opened by its own row, whatever item the Inbox lists first). A state is
 read once what it opened is drawn.
-At each width `e2e/layout-check.ts` loads the page fresh, waits for `waitForRouteSettled`, and runs
-`measureLayout` (`e2e/layout-measure.ts`) in the page: a page that scrolls sideways, a box that
-does for anything but a code block, one picture wider than the box, a data table, a board's
-lanes or an issue map's own box, something cut off at a side with no ellipsis (a code block's
-text, a picture and a fixed layer's own text among them), a closed `data-layout-group` showing
-more entries than its cap, a
+At 360, 900 and 1280 px `e2e/layout-check.ts` loads the page fresh, and so at 1440 and 1920 px
+unless the route is marked `reuseWide`: it resizes such a page from 1280 px instead, where the
+reading there was 1280 px wide. After a resize it waits for the page to draw the new width and what
+its size observers and resize listeners draw for it in the next frame (`resizeDrawn`). Either way
+it then waits for `waitForRouteSettled` and for the pinned faces. Then it runs `measureLayout`
+(`e2e/layout-measure.ts`) in the page: a page that
+scrolls sideways, a box that does for anything but a code block, one picture wider than the box, a
+data table, a board's lanes or an issue map's own box, something cut off at a side with no
+ellipsis (a code block's text, a picture and a fixed
+layer's own text among them), a closed `data-layout-group` showing more entries than its cap, a
 group that declares a cap other than a whole number from 1 to 10 or marks more than one "+N"
 control, and a group the route must mark (`requiredGroups`) of which no shown entry is marked.
 Each direct child of a `data-layout-group` element is one entry, except the one "+N" control,
@@ -479,6 +483,8 @@ in DejaVu Sans; it loads no face its page does not draw. The rows run
 in `en-US` and UTC, so a run on any machine measures the text CI measures.
 `e2e/layout-measure.stub.e2e.ts` draws each defect and each allowed
 case, and holds the instrument to reporting the one and not the other.
+`e2e/__tests__/resize-drawn.test.ts` holds `resizeDrawn` to returning only after a stand-in page's
+size observer has seen the new width and the frame it queued has drawn.
 `e2e/issue-header-layout.stub.e2e.ts` holds today's issue header below its title to a height at
 360 and 1280 px, and each issue tab whole inside its list and the viewport.
 `e2e/inbox-approval-layout.stub.e2e.ts` reads every frame of an approval the Inbox opens, at 360

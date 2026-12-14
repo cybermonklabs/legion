@@ -1413,6 +1413,7 @@
         {
           "from": "envoy-go-race/store",
           "patterns": [
+            "//packages/envoy/internal/dispatch/api:api_no_database_test",
             "//packages/envoy/internal/dispatch/store:store_group1_test",
             "//packages/envoy/internal/dispatch/store:store_test"
           ]
@@ -2038,7 +2039,7 @@
         "workflow": ".github/workflows/ci-job-text-checks.yaml",
         "job": "text-checks",
         "matrix": [{}],
-        "deadline_minutes": 15,
+        "deadline_minutes": 20,
         "runner": "ubuntu-24.04-arm"
       },
       "pattern_sets": [
@@ -2049,7 +2050,6 @@
             "//packages/envoy/internal/textcheck:textcheck_go_list_test",
             "//packages/envoy/internal/textcheck:textcheck_packages_walk_test",
             "//packages/envoy/infra/internal/textcheck:textcheck_test",
-            "//packages/daemon/internal/textcheck:textcheck_test",
             "//packages/daemon/internal/textcheck:textcheck_go_list_test",
             "//packages/daemon/internal/textcheck:textcheck_claims_walk_test",
             "//packages/daemon/internal/textcheck:textcheck_repository_walk_test",
@@ -2060,6 +2060,26 @@
             "//packages/daemon/internal/api:api_census_test",
             "//.github/ci/jobs:text-checks_steps"
           ]
+        }
+      ]
+    },
+    {
+      "name": "text-checks-daemon-textcheck",
+      "architecture": "arm64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": [],
+      "executor": {
+        "workflow": ".github/workflows/ci-job-text-checks.yaml",
+        "job": "text-checks-daemon-textcheck",
+        "matrix": [{}],
+        "deadline_minutes": 15,
+        "runner": "ubuntu-24.04-arm"
+      },
+      "pattern_sets": [
+        {
+          "from": "text-checks/daemon-textcheck",
+          "patterns": ["//packages/daemon/internal/textcheck:textcheck_test"]
         }
       ]
     },

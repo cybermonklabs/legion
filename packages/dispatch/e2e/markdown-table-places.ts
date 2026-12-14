@@ -115,7 +115,7 @@ export type StoredSource = () => Promise<string>;
 /** An editor mount opened: its containing scope and the read of its stored source. */
 type OpenEditor = () => Promise<{ readonly scope: Locator; readonly stored: StoredSource }>;
 
-type PostPlaceGroup = "agents" | "conversation" | "documents" | "inbox";
+type PostPlaceGroup = "agents" | "asks" | "conversation" | "documents" | "inbox" | "issue-page";
 export type BlockPlaceGroup = "editors" | PostPlaceGroup;
 
 /** What holds a place's body: a painted post, or a Proof editor mount. */
@@ -142,8 +142,10 @@ function postPlaces(group: PostPlaceGroup) {
 
 const agents = postPlaces("agents");
 const turns = postPlaces("conversation");
+const issuePage = postPlaces("issue-page");
 const documents = postPlaces("documents");
 const inbox = postPlaces("inbox");
+const asks = postPlaces("asks");
 
 /** What `READING_MOUNTS` says of one mount: a block body and the places whose routes reach it; a
  *  block body that never draws a snippet, and why; or how a mount that paints no block body draws
@@ -719,7 +721,7 @@ export async function visitBlockPlaces(
         AGENT
       );
     }
-    if (group === "conversation") {
+    if (group === "conversation" || group === "issue-page") {
       // The legacy Conversation and new History read the same stored handoff field.
       await createHandoff(key, "implement", { phase: "implement", summary: markdown }, AGENT.actor);
     }
@@ -841,18 +843,18 @@ export async function visitBlockPlaces(
         await record.getByText("Show 1 earlier answer").click();
         return record.locator("details");
       }),
-      "ask-card-question": inbox(async () => {
+      "ask-card-question": asks(async () => {
         const asked = await ask(markdown);
         return openAsk(asked.id);
       }),
-      "ask-edit-history": inbox(async () => {
+      "ask-edit-history": asks(async () => {
         const asked = await ask(markdown);
         await editAsk(asked.id, { question: QUESTION }, AGENT);
         const card = await openAsk(asked.id);
         await card.getByText("Show 1 previous version").click();
         return card.locator("details");
       }),
-      "ask-thread-reply": inbox(
+      "ask-thread-reply": asks(
         async () => {
           const asked = await ask();
           await createComment(key, { ask_id: asked.id, body: markdown }, AGENT);
@@ -973,12 +975,12 @@ export async function visitBlockPlaces(
         await expect(card.getByRole("heading", { name: DECISION })).toBeVisible();
         return card;
       }),
-      "issue-page-history-handoff-body": turns(async () => {
+      "issue-page-history-handoff-body": issuePage(async () => {
         const outlinePage = await getOutlinePage();
         await outlinePage.goto(`/issues/${key}/activity`);
         return historyPanel(outlinePage).locator(HANDOFF_SUMMARY);
       }),
-      "issue-page-history-turn": turns(async () => {
+      "issue-page-history-turn": issuePage(async () => {
         const turn = await createMessage(key, { body: markdown }, daemonOf(PROJECT));
         const outlinePage = await getOutlinePage();
         await outlinePage.goto(`/issues/${key}/activity`);
@@ -1014,7 +1016,7 @@ export async function visitBlockPlaces(
         const pinned = await openPinned(conversationMessage(message.id));
         return pinned.filter({ hasText: lead });
       }),
-      "node-row-words": turns(async () => {
+      "node-row-words": issuePage(async () => {
         const comment = await createComment(key, { body: markdown });
         const outlinePage = await getOutlinePage();
         await openIssue(outlinePage, key);

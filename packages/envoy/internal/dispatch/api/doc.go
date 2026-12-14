@@ -441,7 +441,7 @@
 // POST /api/v1/writes/_test/slow controls a keyed write delay on the current process.
 //
 // The body {method, path, delay_ms} sets or replaces a delay for the exact method and path. A zero
-// delay removes it.
+// delay removes it, and each run still waiting on it goes on to its handler at once.
 //
 // A keyed run for the exact method and path waits after claiming its key. If its context ends
 // first, the hook returns 503 SLOW_WRITE_CUT_OFF and the handler does not run.

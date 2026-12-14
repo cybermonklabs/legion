@@ -721,19 +721,39 @@ class RetainedStepGates(unittest.TestCase):
                                  "        uses: ./.github/actions/ci-unit-result\n        with:\n          proof: workflow-regression")
         self.assertTrue(plan_runs(broken, "failure"))
 
-    def test_fail_open_text_checks_sub_job(self):
+    def text_checks(self, document, event, changes):
+        ctx = called_context(event, {"ci-ok-changes": changes})
+        return {job: runs(document["jobs"][job], Evaluator(ctx), job)
+                for job in ("text-checks", "text-checks-daemon-textcheck")}
+
+    def test_fail_open_text_checks_sub_jobs(self):
         document = yaml.safe_load(workflow_text("ci-job-text-checks.yaml"))
-        job = document["jobs"]["text-checks"]
-        for changes, expected in ((changes_input("failure"), True), (changes_input("success", {}), False),
-                                  (changes_input("success", {"text-checks": {"text-checks": [1]}}), True)):
-            ctx = called_context("merge_group", {"ci-ok-changes": changes})
-            self.assertEqual(runs(job, Evaluator(ctx), "text-checks"), expected, changes)
-        broken = broken_workflow("ci-job-text-checks.yaml",
-                                 "    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || ",
-                                 "    if: ")
-        self.assertFalse(runs(broken["jobs"]["text-checks"],
-                              Evaluator(called_context("merge_group", {"ci-ok-changes": changes_input("failure")})),
-                              "broken text-checks"))
+        both = {"text-checks": True, "text-checks-daemon-textcheck": True}
+        neither = {"text-checks": False, "text-checks-daemon-textcheck": False}
+        held = {"text-checks": True, "text-checks-daemon-textcheck": False}
+        daemon = {"text-checks": False, "text-checks-daemon-textcheck": True}
+        for changes, expected in ((changes_input("failure"), both), (changes_input("success", {}), neither),
+                                  (changes_input("success", {"text-checks": {"text-checks": [1]}}), held),
+                                  (changes_input("success", {"text-checks": {"daemon-textcheck": [1]}}), daemon)):
+            self.assertEqual(self.text_checks(document, "merge_group", changes), expected, changes)
+        # A pull request runs the daemon's text checks alone: the held job skips whether changes
+        # failed or reached its unit.
+        for changes in (changes_input("failure"),
+                        changes_input("success", {"text-checks": {"text-checks": [1], "daemon-textcheck": [1]}})):
+            self.assertEqual(self.text_checks(document, "pull_request", changes), daemon, changes)
+        # Broken copies: each job's fail-open term, and the held job's pull-request guard.
+        held_if = ("    if: github.event_name != 'pull_request' && (fromJSON(inputs.ci-ok-changes || '{}').result != 'success'"
+                   " || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['text-checks'] != null)")
+        no_held_term = broken_workflow("ci-job-text-checks.yaml", held_if,
+                                       "    if: github.event_name != 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['text-checks'] != null")
+        self.assertFalse(self.text_checks(no_held_term, "merge_group", changes_input("failure"))["text-checks"])
+        no_daemon_term = broken_workflow("ci-job-text-checks.yaml",
+                                         "    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || ",
+                                         "    if: ")
+        self.assertFalse(self.text_checks(no_daemon_term, "merge_group", changes_input("failure"))["text-checks-daemon-textcheck"])
+        no_guard = broken_workflow("ci-job-text-checks.yaml", held_if,
+                                   held_if.replace("github.event_name != 'pull_request' && ", ""))
+        self.assertTrue(self.text_checks(no_guard, "pull_request", changes_input("failure"))["text-checks"])
 
 
 class BrowserProducerAdmission(unittest.TestCase):

@@ -8,4 +8,4 @@ body: |-
   A search at a past time (`as_of`) still reads comment and document windows by meaning.
 time: 2026-12-09T15:49:37Z
 custom:
-    Issue: INFRA-8556
+    Issue: pr8502

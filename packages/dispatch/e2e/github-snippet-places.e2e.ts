@@ -139,9 +139,11 @@ async function checkPlace(
 
 const postGroups: Record<Exclude<BlockPlaceGroup, "editors">, string> = {
   agents: "Agents rows, live turns, and broadcasts",
-  conversation: "Activity, Conversation, and the new issue page's turns and handoffs",
+  asks: "Inbox ask cards and a document footer's ask thread",
+  conversation: "Activity, Conversation, and Pinned turns and handoffs",
   documents: "decision, review, margin, backlink, and component prose",
-  inbox: "Inbox and Answers posts",
+  inbox: "the Inbox reading pane and Answers posts",
+  "issue-page": "the new issue page's rows, turns and handoffs",
 };
 
 test.beforeEach(async ({ context }) => {
