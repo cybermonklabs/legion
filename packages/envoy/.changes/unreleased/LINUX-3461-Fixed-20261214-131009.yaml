@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The Markdown engine no longer ends the Dispatch process inside V8 when it holds many isolates.
+  Every isolate of a process takes its heap from one 4 GiB pointer-compression cage, so the engine
+  now makes an isolate only while the cage has room for its heap limit, and an engine makes at most
+  four isolates at the default 934 MiB limit, where it made one per CPU. Before, 32 isolates
+  reading 150 KB documents at once, or five calls near the heap limit at once, filled the cage:
+  small reads then answered a heap-limit refusal, and the process stopped with
+  `Fatal JavaScript out of memory`.
+time: 2026-12-14T13:10:09Z
+custom:
+  Issue: LINUX-3461
