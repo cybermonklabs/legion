@@ -318,7 +318,7 @@ test("an Escape that ends an IME composition in Safari, at keyCode 229, keeps th
   }
 });
 
-// The route and the parent are controls in the selected label's pill (INFRA-7677's census rows
+// The route and the parent are controls in the selected label's pill (the pill census's rows
 // 45 and 46): each stays a button with its name, Tab reaches it from Details' stop before it,
 // the route draws the pill that wraps, since a route can be long, and the parent the one-line
 // pill, each with no padding, font size or line height of its own over it, and each keeps its

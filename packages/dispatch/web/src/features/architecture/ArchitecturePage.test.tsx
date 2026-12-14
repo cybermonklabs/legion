@@ -1306,7 +1306,7 @@ test("the retired toggle turns the list of issues pointing at retired components
   }
 });
 
-// #3729 draws the scope line's retired toggle with `Chip` (INFRA-7677's census row 8): it stays a
+// #3729 draws the scope line's retired toggle with `Chip` (the pill census's row 8): it stays a
 // toggle button with its name, Tab reaches it from the scope link before it, it rests in the
 // neutral colours and turns amber while pressed, and its compact size keeps the 44 px touch
 // target below `md`.

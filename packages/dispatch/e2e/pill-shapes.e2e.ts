@@ -5,7 +5,7 @@
  *  unread reply; and a live session's replay through the relay */
 
 /*
- * INFRA-7677's `c-pill-page`, the browser check of spec R2 (dispatch://INFRA-7677/spec#b-pill-migration):
+ * The pill page check (`c-f7677-pill-page`), the browser check of the pill migration requirement:
  * every pill of `web/src/` draws one shape that `components/Pill.tsx` or `components/Chip.tsx`
  * defines, so a pill's padding, its type size and its line height are the same wherever a reader
  * meets it.
@@ -157,7 +157,7 @@ const PILL_SHAPES: readonly Shape[] = [
   CONTROL_SHAPES.floating,
 ];
 
-/** One control of the census ("The control rows" of INFRA-7677's plan): its census row, what it
+/** One control of the census (the plan's "The control rows"): its census row, what it
  *  is, its role and its name as a pattern of the name the seed gives it, where on a page it is
  *  drawn (`scope`, the whole page where unset) and, where another control carries its role and
  *  name, the part of the page it is never inside (`outside`), and the shape the census assigns

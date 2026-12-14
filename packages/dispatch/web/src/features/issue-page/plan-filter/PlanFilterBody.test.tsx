@@ -1148,7 +1148,7 @@ test("the body drawn again over the same tasks keeps Steps pressed and the focus
   }
 });
 
-// #3729 draws the Plan view's two choices with `Chip` in the page's pill (INFRA-7677's census row
+// #3729 draws the Plan view's two choices with `Chip` in the page's pill (the pill census's row
 // 33): each stays a toggle button named by its word, Tab reaches Chart from the control before
 // the view and Steps after it, a press of Steps moves the pressed state to it, and each draws the
 // page's pill's padding, font size and line height and nothing of its own over them.

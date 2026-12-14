@@ -1128,7 +1128,7 @@ test("a chip draws the statements in one state alone, and pressing it again draw
 });
 
 // #3729 draws the chips of the picture with `Chip` in the page's pill, with the host's hook
-// (INFRA-7677's census row 36): each stays a toggle button named by its word and its count, Tab
+// (the pill census's row 36): each stays a toggle button named by its word and its count, Tab
 // reaches All from the issue's row that holds the chips and Met after it, a press moves the
 // pressed state, each keeps its `data-verification-chip`, and each draws the page's pill's
 // padding, font size and line height and nothing of its own over them.

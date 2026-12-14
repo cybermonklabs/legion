@@ -77,7 +77,7 @@ test("a text written elsewhere replaces what a field the reader is not holding s
 });
 
 // A field drawn as a chip (`closed="chip"`, as the priority's page draws its owner) is a control
-// in the selected label's pill (INFRA-7677's census row 53): it stays a button named by the
+// in the selected label's pill (the pill census's row 53): it stays a button named by the
 // field's name and its text, Tab reaches it from the stop before it, it draws the selected
 // label's pill that wraps, since a text can be long, with no padding, font size or line height of
 // its own over it, and it keeps its 44 px touch target below `sm`. The button before it stands

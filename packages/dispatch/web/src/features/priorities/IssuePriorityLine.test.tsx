@@ -580,7 +580,7 @@ test.each([
   }
 );
 
-// Inside `NoTooltips` the picker's trigger is a control in the page label's pill (INFRA-7677's
+// Inside `NoTooltips` the picker's trigger is a control in the page label's pill (the pill
 // census row 54): it stays a button with its name, Tab reaches it from the stop before it, a press
 // opens its list, it draws the page label's pill (`pillClassName("label", true, false)`) with no
 // padding, font size or line height of its own over it, and it keeps its 44 px touch target below

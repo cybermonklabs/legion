@@ -490,7 +490,7 @@ test("a person named in the draft gets no pill, and a reference with a page gets
   }
 });
 
-// A reference pill is a link in the pill's shape (INFRA-7677's census row 21): it stays a link
+// A reference pill is a link in the pill's shape (the pill census's row 21): it stays a link
 // named as its reference reads, Tab reaches it from the draft, and it draws the shared pill that
 // wraps (`pillWrapShapeClassName`), since a reference's words can be long, with no padding, font
 // size or line height of its own over it.

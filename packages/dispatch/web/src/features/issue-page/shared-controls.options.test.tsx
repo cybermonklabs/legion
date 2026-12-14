@@ -1505,7 +1505,7 @@ test("the priorities' trigger has the height of its siblings in Details", async 
       const trigger = triggerOf(view, surface);
       if (surface === "inside") {
         expect(classOf(trigger).filter((token) => token.startsWith("md:min-h-"))).toEqual(siblings);
-        // It is the page label's pill (`pillClassName`, INFRA-7677), on its 44 px hit area.
+        // It is the page label's pill (`pillClassName`), on its 44 px hit area.
         expect(classOf(trigger)).toEqual(
           expect.arrayContaining([...tokens(pillClassName("label", true, false)), "min-h-11"])
         );
@@ -1529,8 +1529,8 @@ test("the priorities' trigger has the height of its siblings in Details", async 
 // whole.
 test("chipClassName replaces the chip's class and lets labels wrap", async () => {
   const given = "rounded-[5px] border px-1.5 leading-5";
-  // Today's chip is the selected label's pill that wraps (`pillClassName`, INFRA-7677), so it
-  // wraps a long label inside its box (INFRA-5200), as the new page's does.
+  // Today's chip is the selected label's pill that wraps (`pillClassName`), so it
+  // wraps a long label inside its box, as the new page's does.
   const mainChip = `${pillClassName("selected-label", false, true)} min-h-11 sm:min-h-7`;
   // The rail's line wraps on both pages (INFRA-5200): the new page draws it in its Details.
   const mainRail = "relative flex min-w-0 flex-wrap items-center gap-1";

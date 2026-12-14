@@ -390,7 +390,7 @@ test("the header updates whose turn when a human clarification is latest", async
   }
 });
 
-// Waiting on you is a control in the pill's shape (INFRA-7677's census row 32): it stays a button
+// Waiting on you is a control in the pill's shape (the pill census's row 32): it stays a button
 // named by its words and its count, Tab reaches it from the properties row's control before it,
 // and it draws the shared one-line pill (`pillShapeClassName`) with no padding, font size or line
 // height of its own over it.
@@ -746,7 +746,7 @@ test("the header keeps state actions available while approval awaits", async () 
   }
 });
 
-// The status is a `<select>` inside a `<label>` in the page's status pill (INFRA-7677's census row
+// The status is a `<select>` inside a `<label>` in the page's status pill (the pill census's row
 // 31): the select keeps its name, its value and its place in the header's Tab order, and the
 // label around it draws the page's status pill (`pageStatusPillClassName`) with no padding, font
 // size or line height of its own over it.

@@ -3995,7 +3995,7 @@ test("the broadcast composer shows a selected agent missing from a refilling lis
   }
 });
 
-// #3729 draws each recipient with `Chip` (INFRA-7677's census row 7): the recipient stays a
+// #3729 draws each recipient with `Chip` (the pill census's row 7): the recipient stays a
 // button named by its words and the ✕, Tab reaches it, and its size keeps the 44 px touch target
 // on a narrow or short screen, which a 390 px window is.
 test("a recipient keeps its name, Tab and Chip shape", async () => {

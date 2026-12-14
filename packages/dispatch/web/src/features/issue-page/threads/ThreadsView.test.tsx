@@ -123,7 +123,7 @@ describe("the widths (R2)", () => {
   });
 });
 
-// #3729 draws the four choices over the list with `Chip` in the page's pill (INFRA-7677's census
+// #3729 draws the four choices over the list with `Chip` in the page's pill (the pill census's
 // row 34): each stays a toggle button named by its word alone, Tab reaches the first from the
 // control before the view and each next one from the one before it, one is pressed at a time and
 // a press moves it, and each draws the page's pill's padding, font size and line height and

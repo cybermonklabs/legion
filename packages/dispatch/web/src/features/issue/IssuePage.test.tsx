@@ -954,7 +954,7 @@ test("IssuePage hides the Subscribed agents header when there are no subscribers
   }
 });
 
-// Subscribers is a disclosure in the pill's shape (INFRA-7677's census row 41): it stays a button
+// Subscribers is a disclosure in the pill's shape (the pill census's row 41): it stays a button
 // named by its word and its count, Tab reaches it from Details' control before it, a press opens
 // what it discloses, it draws the shared one-line pill (`pillShapeClassName`) with no padding,
 // font size or line height of its own over it, and it keeps its 44 px touch target below `md`.
@@ -981,7 +981,7 @@ test("Subscribers keeps its name, focus and expanded state and takes the pill sh
   }
 });
 
-// Referenced by is a disclosure in the pill's shape (INFRA-7677's census row 42): it stays a
+// Referenced by is a disclosure in the pill's shape (the pill census's row 42): it stays a
 // button, named as Subscribers is by its words and the count it shows (`Referenced by: N`, so
 // the words it shows are part of its name, WCAG 2.5.3), Tab reaches it from Subscribers, a press
 // opens the panel it names, it draws the shared one-line pill (`pillShapeClassName`) with no
@@ -3723,7 +3723,7 @@ test("IssuePage lets a human move a Todo issue to In progress", async () => {
   }
 });
 
-// The header's Status: with #3729 its trigger is a button inside a bordered span (INFRA-7677's
+// The header's Status: with #3729 its trigger is a button inside a bordered span (the pill
 // census row 43). The trigger keeps its name, its place in the header's Tab order and its
 // expanded state, and the span around it keeps the 44 px touch target below `md`.
 test("the status trigger keeps its span, name, Tab and expanded state", async () => {
@@ -3753,7 +3753,7 @@ test("the status trigger keeps its span, name, Tab and expanded state", async ()
 
 // The trigger holds the Status's padding, so it is the element that draws the pill: the shared
 // one-line pill (`pillShapeClassName`), with no padding, font size or line height of its own over
-// it (INFRA-7677's census row 43).
+// it (the pill census's row 43).
 test("the status trigger takes the pill shape", async () => {
   const restore = stubIssuePage(issue);
   const view = renderIssuePage();

@@ -11,7 +11,7 @@ import { buildIssuePath } from "../refs/page-routes";
 import { phaseTrack, TRACK_STEPS, type TrackStep } from "./phase-track";
 import { type RoundHandoff, roundCounts, type StepRounds } from "./round-counts";
 
-/** A step's pill: the one-line pill's shape (`pillShapeClassName`, INFRA-7677) with a border, and
+/** A step's pill: the one-line pill's shape (`pillShapeClassName`) with a border, and
  *  its palette, the ink where the state marks it. A step that is a link wears it on the link and
  *  every other step on its `<li>`, so the two draw one pill. */
 function pillClasses(marked: boolean): string {

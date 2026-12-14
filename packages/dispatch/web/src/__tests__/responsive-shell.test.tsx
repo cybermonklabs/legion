@@ -291,7 +291,7 @@ test("the compact header's Inbox link is plain while nothing waits and nothing i
   expect(screen.queryByRole("link", { name: /^Replies/ })).not.toBeInTheDocument();
 });
 
-// The phone bar's three pills are controls in the pill's shape (INFRA-7677): each stays the
+// The phone bar's three pills are controls in the pill's shape: each stays the
 // element it is, keeps its name and its place in the Tab order, and draws the shared one-line
 // pill (`pillShapeClassName`) with no padding, font size or line height of its own over it.
 test("the phone bar's Inbox link keeps its name and focus and takes the pill shape", async () => {

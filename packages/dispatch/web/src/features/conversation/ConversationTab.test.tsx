@@ -2373,7 +2373,7 @@ test(
   })
 );
 
-// Jump to latest is a floating button in the pill's shape (INFRA-7677's census row 19): it stays
+// Jump to latest is a floating button in the pill's shape (the pill census's row 19): it stays
 // a button named by its words, Tab reaches it from the filter before it, it draws the shared
 // floating pill (`floatingPillClassName`) with no padding, font size or line height of its own
 // over it, and it keeps its 44 px touch target.
@@ -2414,7 +2414,7 @@ test(
   })
 );
 
-// The New mark an unread conversation carries is a display pill (INFRA-7677's census row 18),
+// The New mark an unread conversation carries is a display pill (the pill census's row 18),
 // drawn by the cards (`ConversationCards.tsx`'s `UnreadMark`): only the unread conversation
 // carries it, and it draws the shared compact pill (`pillCompactShapeClassName`) with no padding,
 // font size or line height of its own over it, centred in its byline (`self-center`), in the

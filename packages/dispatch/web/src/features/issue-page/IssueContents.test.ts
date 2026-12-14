@@ -377,7 +377,7 @@ function FocusBranchList(): ReactNode {
   });
 }
 
-// Focus branch is a switch in the one-line pill (INFRA-7677's census row 29): it stays a toggle
+// Focus branch is a switch in the one-line pill (the pill census's row 29): it stays a toggle
 // button named by its words, Tab reaches it first in the list, a press turns it on, and it draws
 // the shared one-line pill (`pillShapeClassName`) with no padding, font size or line height of its
 // own over it.

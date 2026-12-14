@@ -1,5 +1,5 @@
 /**
- * What a control row reads to hold a pill on its shared shape (INFRA-7677, R2). A pill takes its
+ * What a control row reads to hold a pill on its shared shape. A pill takes its
  * shape from `components/` (`Pill.tsx`, `Chip.tsx`), and a host utility that set a padding, a font
  * size or a line height over that shape would draw a second pill under the shared name. So a row
  * expects every token of the shape on the element, and the element's sizing tokens to be exactly

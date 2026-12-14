@@ -306,7 +306,7 @@ test("renders header, tabs, and the Issues panel; /documents selects Documents",
   }
 });
 
-// The project key is a link in the pill's shape (INFRA-7677's census row 56): it stays a link
+// The project key is a link in the pill's shape (the pill census's row 56): it stays a link
 // named by the key, Tab reaches it first on the page, it draws the selected label's pill
 // (`pillClassName("selected-label")`) with no padding, font size or line height of its own over
 // it, and it keeps its 44 px touch target below `md`.
@@ -359,7 +359,7 @@ test("shows a compact blocker link only when asks await the viewer", async () =>
   }
 });
 
-// Blocked on you is a link in the pill's shape (INFRA-7677's census row 24): it stays a link
+// Blocked on you is a link in the pill's shape (the pill census's row 24): it stays a link
 // named by its words and its count, Tab reaches it from the project key, it draws the selected
 // label's pill (`pillClassName("selected-label")`) with no padding, font size or line height of
 // its own over it, and it keeps its 44 px touch target below `md`.

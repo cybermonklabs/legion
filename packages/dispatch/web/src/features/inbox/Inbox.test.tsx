@@ -1192,7 +1192,7 @@ test("the agent narrowing is the row's shared chip, and its press leaves for the
   }
 });
 
-// #3729 draws each filter token with `Chip` through `filterChips` (INFRA-7677's census row 25):
+// #3729 draws each filter token with `Chip` through `filterChips` (the pill census's row 25):
 // the token stays a button named for what its press does, pressed while its narrowing is on,
 // Tab reaches it from the control row's stop before it, and its comfortable size keeps the 44 px
 // touch target.

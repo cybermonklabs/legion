@@ -3150,8 +3150,8 @@ function classTokens(text: string): string[] {
 }
 
 /** The classes of the project page's `Blocked on you · N` pill, as a sorted set of tokens, so
- *  neither their order nor a repeat is read. The pill draws the selected label's shared pill
- *  (INFRA-7677), so the tokens are read from the one definition that draws it,
+ *  neither their order nor a repeat is read. The pill draws the selected label's shared pill,
+ *  so the tokens are read from the one definition that draws it,
  *  `web/src/components/Pill.tsx`'s `pillClassName("selected-label")`, with what
  *  `web/src/features/inbox/BlockedOnYouLink.tsx` adds over it, the 44 px touch height under
  *  `md` and 36 px from it and the hover colour, and the project page's own place classes
@@ -3354,7 +3354,7 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
   await expect(blocked).toHaveText("Blocked on you");
 
   // On the project page the same component draws its pill: its words with the project's count,
-  // its link to the Inbox, and its classes, the selected label's shared pill (INFRA-7677) with
+  // its link to the Inbox, and its classes, the selected label's shared pill with
   // the project page's own place classes (`PILL_CLASSES`). Nothing waits on her now, so a fresh
   // ask on her issue counts.
   await createAsk(mine[0]?.issue ?? "", { question: "One more?" }, SURFACE_SESSION);
