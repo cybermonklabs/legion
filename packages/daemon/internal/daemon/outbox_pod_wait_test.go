@@ -122,6 +122,12 @@ func belowReviewCommits(pod string) sandbox.PodContract {
 	return sandbox.PodContract{Pod: pod, Recorded: strconv.Itoa(api.DaemonAPIWorkspaceMergedHeads()), Present: true}
 }
 
+// atReviewCommits is the record of pod's maker at the joined-step-reports entry, whose role-init
+// prepares the recorded review commits of every review role.
+func atReviewCommits(pod string) sandbox.PodContract {
+	return sandbox.PodContract{Pod: pod, Recorded: strconv.Itoa(api.DaemonAPIReviewRoles()), Present: true}
+}
+
 // podWaitRunner is the outbox over a real PostgreSQL with the issue LEGION-208 stored, the
 // supervisor reading the claims of that store and its runtime answering that its pod lacks the
 // roles of lacks.

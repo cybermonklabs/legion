@@ -3460,8 +3460,17 @@ func newSupervision(cfg config.Config, log *slog.Logger, p plan, rt runtime.Runt
 	return &supervision{
 		cfg: cfg, log: log, plan: p, runtime: rt, supervisor: sup, claims: claims,
 		reports: reportsOfClaims(reports, claims), cacheStatuses: repositoryCachesOf(rt),
-		reviewRolePods: newReviewRolePods(rt, sandboxContracts(), log),
+		reviewRolePods: newReviewRolePods(rt, planNow(p), log),
 	}
+}
+
+// planNow is the clock of p's machines and walks (plan.clock), and the wall clock where p names
+// none.
+func planNow(p plan) func() time.Time {
+	if p.clock == nil {
+		return time.Now
+	}
+	return p.clock.Now
 }
 
 // cleanSessionStop is what a machine calls once a claim's agent process has ended — a probe

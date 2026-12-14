@@ -89,15 +89,16 @@ func TestAReviewerReceivesItsTaskAndMessageWhilePodReplacementIsPaced(t *testing
 	}
 }
 
-// scriptedPodContracts answers every issue's live pod contract with pod, live.
-func scriptedPodContracts(pod sandbox.PodContract, live bool) func(string) (sandbox.PodContract, bool) {
-	return func(string) (sandbox.PodContract, bool) { return pod, live }
+// madePods is the runtime whose issue pods' role-init records its maker as made says, read by the
+// rule the Sandbox runtime reads (podRolesRuntime.PodLacksReviewCommits).
+func madePods(made sandbox.PodContract) podRolesRuntime {
+	return podRolesRuntime{podFacts: podFacts{made: made}}
 }
 
 // A review role the deployment defines waits for a pod whose role-init prepares its recorded
-// review commits (sandbox.Contracts.ReviewRoles), above an unchanged general floor; the built-in
-// reviewer and every other role wait on nothing, and no role waits once the pod records the
-// capability.
+// review commits (the joined-step-reports contract entry), above an unchanged general floor; the
+// built-in reviewer and every other role wait on nothing, and no role waits once the pod records
+// the capability.
 func TestCustomReviewPodWaitsAreTargetedToTheReviewCommitsCapability(t *testing.T) {
 	t.Parallel()
 	deployment := planwords.Deployment{Roles: planwords.BuiltinRoles()}
@@ -105,15 +106,14 @@ func TestCustomReviewPodWaitsAreTargetedToTheReviewCommitsCapability(t *testing.
 		deployment.Roles[role] = planwords.RoleDef{Name: role, Type: planwords.TypeReview}
 	}
 	for _, role := range []claim.Role{"security-reviewer", "critic", claim.RoleReviewer, claim.RoleTester} {
-		pods := newReviewRolePods(nil, sandbox.Contracts{Daemon: 310, Floor: 296, FirstFloor: 293, ReviewRoles: 305}, quietLogger())
-		pods.pods = scriptedPodContracts(sandbox.PodContract{Pod: "pod-a", Recorded: "300", Present: true}, true)
+		pods := newReviewRolePods(madePods(belowReviewCommits("pod-a")), time.Now, quietLogger())
 		c := supervise.Claim{Role: role, Issue: podUpdateIssue, State: supervise.StateReady}
 		reviews := deployment.ReviewsRecordedHead(role, nil)
 		want := role == "security-reviewer" || role == "critic"
 		if err := pods.waits(c, reviews); (err != nil) != want {
 			t.Fatalf("%s waits = %v, want wait=%t above the unchanged general floor", role, err, want)
 		}
-		pods.pods = scriptedPodContracts(sandbox.PodContract{Pod: "pod-b", Recorded: "305", Present: true}, true)
+		pods.pods = madePods(atReviewCommits("pod-b"))
 		if err := pods.waits(c, reviews); err != nil {
 			t.Fatalf("%s still waits at the review-commits capability: %v", role, err)
 		}
@@ -132,8 +132,7 @@ func TestAPlanReviewRoleWaitsForAPodThatPreparesItsReviewCommits(t *testing.T) {
 	const other = "LEGION-999"
 	commits := roleCommits(planRolesFixture(podUpdateIssue, map[claim.Role]planwords.Type{"prober": planwords.TypeReview},
 		map[claim.Role]planwords.Type{"critic": planwords.TypeReview, "prober": planwords.TypeTesting}, nil))
-	pods := newReviewRolePods(nil, sandbox.Contracts{Daemon: 310, Floor: 296, FirstFloor: 293, ReviewRoles: 305}, quietLogger())
-	pods.pods = scriptedPodContracts(sandbox.PodContract{Pod: "pod-a", Recorded: "300", Present: true}, true)
+	pods := newReviewRolePods(madePods(belowReviewCommits("pod-a")), time.Now, quietLogger())
 	for _, tc := range []struct {
 		role  claim.Role
 		issue string
@@ -153,7 +152,7 @@ func TestAPlanReviewRoleWaitsForAPodThatPreparesItsReviewCommits(t *testing.T) {
 			t.Errorf("the %s of %s in a pod below the capability waits = %v, want a wait %t", tc.role, tc.issue, err, tc.waits)
 		}
 	}
-	pods.pods = scriptedPodContracts(sandbox.PodContract{Pod: "pod-b", Recorded: "305", Present: true}, true)
+	pods.pods = madePods(atReviewCommits("pod-b"))
 	if err := pods.waits(supervise.Claim{Role: "critic", Issue: podUpdateIssue}, true); err != nil {
 		t.Errorf("the plan's critic in a pod at the capability = %v, want no wait", err)
 	}
@@ -165,9 +164,7 @@ func TestACustomReviewPodWaitIsLoggedOnceAcrossOtherRolesDecisions(t *testing.T)
 	deployment := planwords.Deployment{Roles: planwords.BuiltinRoles()}
 	deployment.Roles["critic"] = planwords.RoleDef{Name: "critic", Type: planwords.TypeReview}
 	logs := &testlog.Buffer{}
-	pods := newReviewRolePods(nil, sandbox.Contracts{Daemon: 310, Floor: 296, FirstFloor: 293, ReviewRoles: 305},
-		slog.New(slog.NewJSONHandler(logs, nil)))
-	pods.pods = scriptedPodContracts(sandbox.PodContract{Pod: "pod-a", Recorded: "300", Present: true}, true)
+	pods := newReviewRolePods(madePods(belowReviewCommits("pod-a")), time.Now, slog.New(slog.NewJSONHandler(logs, nil)))
 	review := supervise.Claim{Role: "critic", Issue: podUpdateIssue, State: supervise.StateReady}
 	if err := pods.waits(review, true); !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("the custom review role's first decision = %v, want a capability wait", err)
@@ -184,14 +181,14 @@ func TestACustomReviewPodWaitIsLoggedOnceAcrossOtherRolesDecisions(t *testing.T)
 	if lines := loggedLines(t, logs.String(), event); len(lines) != 1 || lines[0]["pod"] != "pod-a" || lines[0]["issue"] != review.Issue {
 		t.Fatalf("wait events = %+v, want one for pod-a of %s", lines, review.Issue)
 	}
-	pods.pods = scriptedPodContracts(sandbox.PodContract{Pod: "pod-b", Recorded: "305", Present: true}, true)
+	pods.pods = madePods(atReviewCommits("pod-b"))
 	if err := pods.waits(review, true); err != nil {
 		t.Fatalf("the review role after a capable replacement = %v, want no wait", err)
 	}
 	if _, waiting := pods.waiting[review.Issue]; waiting {
 		t.Fatal("the capable replacement left the issue's wait recorded")
 	}
-	pods.pods = scriptedPodContracts(sandbox.PodContract{Pod: "pod-c", Recorded: "300", Present: true}, true)
+	pods.pods = madePods(belowReviewCommits("pod-c"))
 	for range 2 {
 		if err := pods.waits(review, true); !errors.Is(err, wait.ErrWaiting) {
 			t.Fatalf("the review role in the later lacking pod = %v, want a capability wait", err)
@@ -216,8 +213,7 @@ func TestHeldLandedMessagesWaitForCustomReviewCommitsCapability(t *testing.T) {
 			deployment := planwords.Deployment{Roles: planwords.BuiltinRoles()}
 			deployment.Roles[string(role)] = planwords.RoleDef{Name: string(role), Type: planwords.TypeReview}
 			sup.deps.RoleCommits = deployment.CommitsOf(nil)
-			pods := newReviewRolePods(nil, sandbox.Contracts{Daemon: 310, Floor: 296, FirstFloor: 293, ReviewRoles: 305}, quietLogger())
-			pods.pods = scriptedPodContracts(sandbox.PodContract{Pod: "old-pod", Recorded: "300", Present: true}, true)
+			pods := newReviewRolePods(madePods(belowReviewCommits("old-pod")), time.Now, quietLogger())
 			sup.deps.DeliveryWaits = pods.waits
 			sup.deps.ReviewHead = (&pullRequestHead{head: "sha-2"}).read
 			token := mustClaimToken(t, "LEGION-208", role)
@@ -240,7 +236,7 @@ func TestHeldLandedMessagesWaitForCustomReviewCommitsCapability(t *testing.T) {
 			if attempts, delivered := publisher.snapshot(); attempts != 0 || len(delivered) != 0 {
 				t.Fatalf("published %d times (%+v) into an incompatible pod, want none", attempts, delivered)
 			}
-			pods.pods = scriptedPodContracts(sandbox.PodContract{Pod: "new-pod", Recorded: "305", Present: true}, true)
+			pods.pods = madePods(atReviewCommits("new-pod"))
 			if err := runner.deliverHeld(t.Context(), row, held); err != nil {
 				t.Fatalf("%s's message after replacement = %v", role, err)
 			}
@@ -248,5 +244,39 @@ func TestHeldLandedMessagesWaitForCustomReviewCommitsCapability(t *testing.T) {
 				t.Fatalf("delivered %+v, want the landed message once", delivered)
 			}
 		})
+	}
+}
+
+// A conflict notice addressed to a numbered agent of a review role, critic-2, is judged by its
+// claim's role, critic, as the claim's machine and the pod-update sweep judge it: the role reviews
+// a recorded head, so the delivery waits for a pod whose role-init prepares its recorded review
+// commits. A row to a slot named for its role, of which this daemon supervises no claim, is judged
+// by that name.
+//
+// The fault it guards: the notice judged its recipient by the slot's name, critic-2, which names
+// no role, so it reviewed nothing and was published into the old pod at any head.
+func TestAConflictNoticeJudgesANumberedAgentByItsClaimsRole(t *testing.T) {
+	t.Parallel()
+	runner, sup, _ := runnerIn(t, phase.Step, "in_progress", &holderPublisher{}, quietLogger())
+	deployment := planwords.Deployment{Roles: planwords.BuiltinRoles()}
+	deployment.Roles["critic"] = planwords.RoleDef{Name: "critic", Type: planwords.TypeReview}
+	sup.deps.RoleCommits = deployment.CommitsOf(nil)
+	numbered := mustClaimToken(t, "LEGION-208", "critic-2")
+	live := liveClaim(1, numbered, sup.deps.PluginContract)
+	live.Token, live.Project, live.Tree, live.Issue, live.Role = numbered, "legion", "LEGION-208", "LEGION-208", "critic"
+	live.State = supervise.StateIdle
+	if _, _, err := sup.Create(t.Context(), live, ""); err != nil {
+		t.Fatal(err)
+	}
+	pods := newReviewRolePods(madePods(belowReviewCommits("old-pod")), time.Now, quietLogger())
+	for _, token := range []claim.Token{numbered, mustClaimToken(t, "LEGION-208", "critic")} {
+		role := runner.recipientRole(token)
+		reviews := reviewsOf(t, sup, "LEGION-208", role)
+		if role != "critic" || !reviews {
+			t.Fatalf("the notice to %s judged its role %q, reviews=%t; want critic, a review role", token, role, reviews)
+		}
+		if err := pods.waits(supervise.Claim{Token: token, Issue: "LEGION-208", Role: role}, reviews); !errors.Is(err, wait.ErrWaiting) {
+			t.Fatalf("the notice to %s in a pod below the capability = %v, want it held", token, err)
+		}
 	}
 }

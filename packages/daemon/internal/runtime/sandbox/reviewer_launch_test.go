@@ -442,10 +442,15 @@ func TestAPlanReviewRoleWaitsForTheReviewCommitsCapability(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the plan's prober of type testing over the deployment's review role started = %v, want it started in the kept pod", err)
 	}
+	// The reasons the rule gives the critic and the prober in this pod, which the drift must not give.
+	_, proberGap, proberLacks := r.PodLacksReviewCommits(testTree, "prober")
+	if !proberLacks || proberGap.Text == "" {
+		t.Fatalf("the targeted read for the prober = %+v, %t, want the rule's reason, so the drift's check can fail", proberGap, proberLacks)
+	}
 	noReviewReason := func(what string, drift runtime.DriftReasons, err error) {
 		t.Helper()
-		if err != nil || slices.ContainsFunc(drift, func(d runtime.DriftReason) bool { return strings.HasPrefix(d.Text, "review role ") }) {
-			t.Errorf("%s = %+v, %v, want no error and no review commits reason", what, drift, err)
+		if err != nil || slices.ContainsFunc(drift, func(d runtime.DriftReason) bool { return d.Text == gap.Text || d.Text == proberGap.Text }) {
+			t.Errorf("%s = %+v, %v, want no error and neither of the reasons %q and %q", what, drift, err, gap.Text, proberGap.Text)
 		}
 	}
 	drift, err := r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, []claim.Role{"critic", "prober"})

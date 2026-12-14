@@ -293,14 +293,12 @@ func TestHeldLandedMessagesWaitForCustomReviewRoleHeads(t *testing.T) {
 }
 
 // planRolesFixture is a deployment and the daemon's reader of a role of a plan (planRoleReader) for
-// a test of a role an issue's plan defines: the deployment defines Legion's roles and each role of
-// deployed, of its type, and the plan of issue defines each role of planned, of its type, which no
-// other issue's plan defines. Where unread is not nil and holds an error, every read fails with it.
+// a test of a role an issue's plan defines: the deployment is the one a configuration of deployed
+// defines (deployedRoles), Legion's roles and each role of deployed, of its type, and the plan of
+// issue defines each role of planned, of its type, which no other issue's plan defines. Where
+// unread is not nil and holds an error, every read fails with it.
 func planRolesFixture(issue string, deployed, planned map[claim.Role]stepplan.Type, unread *error) (stepplan.Deployment, planRoleReader) {
-	deployment := stepplan.Deployment{Roles: stepplan.BuiltinRoles()}
-	for role, typ := range deployed {
-		deployment.Roles[string(role)] = stepplan.RoleDef{Name: string(role), Type: typ}
-	}
+	deployment := deployedRoles(deployed).Deployment()
 	return deployment, func(_ context.Context, asked string, role claim.Role) (record.PlanRole, bool, error) {
 		if unread != nil && *unread != nil {
 			return record.PlanRole{}, false, *unread

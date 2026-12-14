@@ -1,7 +1,8 @@
 kind: Fixed
 body: |-
     A deployment review role with no recorded pull request starts with no review head at its own step before its task's implementer step, when its agent runs no step, and for an issue with no plan rows or no record; its own step after that implementer step, and a built-in reviewer in every state, are still refused a launch with no pull request.
-    A review role's launch that waits only for its pod to prepare recorded review commits dates its wait, so an older declined release of that pod no longer holds back the update round that replaces it.
+    A review role's launch that waits only for its pod to prepare recorded review commits dates its wait, and so does the first held task or message of such a role whose process already runs in that pod, so an older declined release of that pod no longer holds back the update round that replaces it. A limit or pause that holds that round back names the wait in its notice to the controller.
+    A conflict notice judges whether its recipient is a review role by the role of the recipient's claim, so a numbered agent of a review role, such as `critic-2`, receives it only in a pod that prepares its recorded review commits and at its recorded head.
 time: 2026-12-13T05:52:08Z
 custom:
     Issue: pr7675

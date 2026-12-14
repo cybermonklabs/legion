@@ -22,8 +22,7 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 		return errors.New("conflict notice executor has no claim supervisor")
 	}
 	token := claim.Token(payload.Role)
-	slot, _ := token.Slot() // DecodeOutboxPayload validates the token.
-	role := claim.Role(slot)
+	role := r.recipientRole(token)
 	notice := *payload.Conflict
 	var issue *record.Issue
 	var pr *record.PullRequest
@@ -40,7 +39,8 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 		return nil
 	}
 	// Whether the role is a review role on the issue is read once for the attempt, by the daemon's
-	// reader (supervise.Deps.RoleCommits), and the delivery takes that answer (heldMessage.reviews).
+	// reader (supervise.Deps.RoleCommits) of the claim's role, and the delivery takes that answer
+	// (heldMessage.reviews).
 	reviews, err := r.supervisor.deps.RoleCommits.ReviewsRecordedHead(ctx, row.Issue, role)
 	if err != nil {
 		return fmt.Errorf("the conflict notice for %s: read whether its %s reviews a recorded head: %w", row.Issue, role, err)
@@ -65,4 +65,17 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 			})
 		},
 	})
+}
+
+// recipientRole is the role of token's claim: the role of the step its agent runs, as the claim's
+// machine holds it, which its pod-update sweep and its delivery gate judge it by (podClaimRoles,
+// supervise.Deps.DeliveryWaits), and, where this daemon supervises no claim of token, its slot's
+// name, which is the role of a claim named for its role. A numbered agent's slot (`critic-2`) names
+// no role, and a row to it is delivered only to a claim this daemon supervises (deliverHeld).
+func (r *outbox) recipientRole(token claim.Token) claim.Role {
+	if role := r.supervisedClaim(token).Claim.Role; role != "" {
+		return role
+	}
+	slot, _ := token.Slot() // DecodeOutboxPayload validates the token.
+	return claim.Role(slot)
 }

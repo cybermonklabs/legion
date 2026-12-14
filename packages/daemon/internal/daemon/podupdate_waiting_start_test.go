@@ -12,6 +12,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -31,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 // checkerRole is a role the deployment defined after the rig's issue pod was built.
@@ -488,7 +490,7 @@ func TestAStartWaitingOnReviewCommitsOpensItsPodsUpdateRound(t *testing.T) {
 				wantSince = since
 			}
 			plans := rig.s.readPodPlanRoles(rig.ctx, podUpdateIssue, starts, nil)
-			if got := waitBegan(rt, podUpdateIssue, podUpdatePod, nil, starts, plans); !got.Equal(wantSince) {
+			if got := waitBegan(rt, podUpdateIssue, podUpdatePod, nil, starts, plans, time.Time{}); !got.Equal(wantSince) {
 				t.Fatalf("waitBegan = %s, want %s from the persisted start's Since", got, wantSince)
 			}
 			if !tc.wantRound {
@@ -562,7 +564,7 @@ func TestSlotRoleAndTaskBranchWaitsAreDatedAndNamed(t *testing.T) {
 			start := tc.start
 			start.Since = since
 			waiting := []record.WaitingStart{start}
-			dated := waitBegan(rt, podUpdateIssue, podUpdatePod, nil, waiting, podPlanRoles{})
+			dated := waitBegan(rt, podUpdateIssue, podUpdatePod, nil, waiting, podPlanRoles{}, time.Time{})
 			named := s.waitingRoles(podUpdateIssue, podUpdatePod, nil, waiting, podPlanRoles{})
 			if !tc.want.Any() {
 				if !dated.IsZero() || len(named) != 0 {
@@ -615,6 +617,29 @@ func TestABootReadingByIssueReadsThePlansSlotDriftAndAPersistedSlotWait(t *testi
 	}
 }
 
+// The boot reading by the issue (bootIssuePodDrift) gives a claim of a review role, judged by its
+// role and the plan in force, the reason of the recorded review commits the issue's live pod lacks
+// (reviewCommitsDrift), so a round found open over that reason alone resumes across a restart
+// rather than ending. The control is bootIssuePodDrift dropping its reviewCommitsDrift call, which
+// leaves the round no reason, and the sweep ends it.
+func TestABootReadingByIssueGivesAReviewRoleItsReviewCommitsReason(t *testing.T) {
+	t.Parallel()
+	const critic = claim.Role("critic")
+	made := belowReviewCommits(podUpdatePod)
+	reason, _ := sandboxContracts().ReviewRolesGap(made, critic)
+	member := suspendedRole(critic, supervise.SuspendedByOperator)
+	member.round, member.reasons = podUpdateRound, reason.Text
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: made}}, member)
+	_, rig.s.planRole = planRolesFixture(podUpdateIssue, nil, map[claim.Role]stepplan.Type{critic: stepplan.TypeReview}, nil)
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+	rig.rt.ScriptIssuePodDrift(podUpdateIssue)
+	rig.tick()
+	rig.awaitPosted(critic)
+	if c := rig.claimOf(critic); c.UpdateRound != podUpdateRound || c.UpdateReasons != reason.Text {
+		t.Errorf("the round after the boot reading = %q reasons %q, want it kept open %q over %q", c.UpdateRound, c.UpdateReasons, podUpdateRound, reason.Text)
+	}
+}
+
 // A decline read before a review-only claim wait began must not hold back the round that ends
 // that wait. A testing role in the same pod, and an older unrelated launch refusal, date nothing.
 func TestAReviewOnlyClaimWaitOutdatesADeclineWithoutDatingAnOlderUnrelatedWait(t *testing.T) {
@@ -655,7 +680,7 @@ func TestAReviewOnlyClaimWaitOutdatesADeclineWithoutDatingAnOlderUnrelatedWait(t
 			if !unrelated.AwaitsPodSince.Equal(unrelatedSince) {
 				t.Fatalf("unrelated wait began at %s, want %s", unrelated.AwaitsPodSince, unrelatedSince)
 			}
-			if got := waitBegan(rt, podUpdateIssue, podUpdatePod, []supervise.Claim{unrelated}, nil, podPlanRoles{}); !got.IsZero() {
+			if got := waitBegan(rt, podUpdateIssue, podUpdatePod, []supervise.Claim{unrelated}, nil, podPlanRoles{}, time.Time{}); !got.IsZero() {
 				t.Errorf("unrelated launch wait dates the round at %s, want no date", got)
 			}
 
@@ -707,7 +732,7 @@ func TestAReviewOnlyClaimWaitOutdatesADeclineWithoutDatingAnOlderUnrelatedWait(t
 			if tc.reviews {
 				wantSince = reviewSince
 			}
-			if got := waitBegan(rt, podUpdateIssue, podUpdatePod, group, nil, plans); !got.Equal(wantSince) {
+			if got := waitBegan(rt, podUpdateIssue, podUpdatePod, group, nil, plans, time.Time{}); !got.Equal(wantSince) {
 				t.Errorf("%s's wait began at %s, want %s", tc.name, got, wantSince)
 			}
 			rig.sweepsSettled(1)
@@ -721,5 +746,57 @@ func TestAReviewOnlyClaimWaitOutdatesADeclineWithoutDatingAnOlderUnrelatedWait(t
 			}
 			rig.wantPodWaitToldNothing("the review-only wait opened its round")
 		})
+	}
+}
+
+// A delivery held for a review role whose process runs in an issue pod that lacks its recorded
+// review commits dates that wait from its first hold (reviewRolePods.heldSince), so a decline read
+// before the hold no longer holds back the round that ends it, and the notice of a wait something
+// holds back names it (waitingRoles, podMadeList). Before the hold, the claim's reason alone opens
+// no round over the standing decline.
+//
+// The fault it guards: a claim with a process records no wait of its own, so the walk dated
+// nothing for it, a decline of any age held its round back, and no notice named the held task or
+// message.
+func TestAHeldDeliveryToALiveReviewRoleOutdatesAnOlderDecline(t *testing.T) {
+	t.Parallel()
+	const critic = claim.Role("critic")
+	made := belowReviewCommits(podUpdatePod)
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: made}}, readyWorker(claim.RoleImplementer), readyWorker(critic))
+	reason, _ := sandboxContracts().ReviewRolesGap(made, critic)
+	_, rig.s.planRole = planRolesFixture(podUpdateIssue, nil, nil, nil)
+	rig.s.cfg.Roles = deployedRoles(map[claim.Role]stepplan.Type{critic: stepplan.TypeReview}).Roles
+	rig.s.reviewRolePods = newReviewRolePods(rig.s.runtime, rig.clock.Now, quietLogger())
+
+	declineWriters[0].write(rig, rig.clock.Now())
+	rig.sweepsSettled(1)
+	rig.wantNoRound("the decline stands and no delivery waits on the pod")
+
+	rig.clock.advance(time.Minute)
+	heldAt := rig.clock.Now()
+	live := rig.claimOf(critic)
+	if live.Locator == nil || podOf(live.Locator) != podUpdatePod {
+		t.Fatalf("the critic runs at %+v, want a process in %s", live.Locator, podUpdatePod)
+	}
+	if err := rig.s.reviewRolePods.waits(live, true); !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("a delivery to the critic in a pod made at %s = %v, want it held", made.Recorded, err)
+	}
+	claims, err := rig.sup.EveryClaimOfProject(rig.ctx)
+	if err != nil {
+		t.Fatalf("read persisted claims: %v", err)
+	}
+	_, groups := rig.sup.podUpdateGroups(claims)
+	group := groups[podUpdateIssue]
+	plans := rig.s.readPodPlanRoles(rig.ctx, podUpdateIssue, nil, podClaimRoles(group))
+	if got := waitBegan(rig.s.runtime, podUpdateIssue, podUpdatePod, group, nil, plans, rig.s.reviewRolePods.heldSince(podUpdateIssue, podUpdatePod)); !got.Equal(heldAt) {
+		t.Errorf("the held delivery's wait began at %s, want %s", got, heldAt)
+	}
+	const words = "before it could prepare the recorded review commits of critic"
+	if waiters := rig.s.waitingRoles(podUpdateIssue, podUpdatePod, group, nil, plans); len(waiters) != 1 || podMadeList(waiters) != words {
+		t.Errorf("the waits named = %+v (%q), want the critic alone, %q", waiters, podMadeList(waiters), words)
+	}
+	rig.sweepsSettled(1)
+	if opened := rig.claimOf(critic); opened.UpdateRound != podUpdateRound || opened.UpdateReasons != reason.Text {
+		t.Fatalf("the critic records round %q for %q, want %q for %q", opened.UpdateRound, opened.UpdateReasons, podUpdateRound, reason.Text)
 	}
 }

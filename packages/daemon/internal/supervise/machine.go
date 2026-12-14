@@ -5703,18 +5703,21 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	// It reaches the store with the write that records the process the launch started (launchNow);
 	// a try that never starts leaves the head of a generation no process runs at, which no send
 	// reads, since a send reads it only of the process the claim records (reviewHeadHolds). Whether
-	// the claim's role reviews a recorded head is the launch's own answer where the builder gave one
-	// (runtime.SpawnSpec.PhaseCommits), kept for this launch's generation and its pending task's
-	// entry as a read of it is, so the process it starts is judged by the definition of its role the
-	// launch was built by (roleCommits); a builder that gave none has it read here.
+	// the claim's role commits in its phase, and so whether it reviews a recorded head, is the
+	// launch's own answer where the builder gave one (runtime.SpawnSpec.PhaseCommits), kept for this
+	// launch's generation and its pending task's entry as a read of it is, so the process it starts
+	// is judged by the definition of its role the launch was built by (roleCommits); a builder that
+	// gave none has it read here. The spec carries that one answer to the runtime either way, which
+	// so reads it no second time (sandbox's Runtime.prepare).
 	if spec.PhaseCommits.Known {
 		m.committing = rolePhase{generation: m.claim.Generation, entry: m.roleEntry(), commits: spec.PhaseCommits.Commits, read: true}
 	}
-	reviews, err := m.reviewsRecordedHead(ctx)
+	commits, err := m.roleCommits(ctx)
 	if err != nil {
 		return runtime.SpawnSpec{}, fmt.Errorf("build the launch of %s: %w", m.claim.Token, err)
 	}
-	if reviews {
+	spec.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: commits}
+	if plan.ReviewWorker(m.claim.Role, commits) {
 		m.claim.ReviewLaunchHead, m.claim.ReviewLaunchGeneration = spec.ReviewHead, m.claim.Generation
 		// A launch that gave the reviewer a head other than the one a relaunch was raised for read
 		// a record that had moved on from that head, and says nothing of it: the refusal of a second

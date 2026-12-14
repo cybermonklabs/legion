@@ -587,9 +587,10 @@ func (l launch) slot() claim.Agent {
 // A secret named for the provisioning token is refused here: it is the one key the runtime writes
 // whose pointer the worker container is never told, so the shared refusal does not cover it.
 // Whether the role is a review role is the spec's one answer of whether it commits in its phase
-// (runtime.SpawnSpec.PhaseCommits), and, for a spec that carries none, the controller's or a test
-// builder's, one read of it here (Options.RoleCommits), before the frame check, so that check
-// counts the review variables. A read that fails fails the launch.
+// (runtime.SpawnSpec.PhaseCommits), which every spec a claim's machine builds carries
+// (supervise.Machine.spawnSpec), and, for a spec that carries none, one read of it here
+// (Options.RoleCommits), before the frame check, so that check counts the review variables. A read
+// that fails fails the launch.
 func (r *Runtime) prepare(ctx context.Context, spec runtime.SpawnSpec) (launch, error) {
 	if err := runtime.ValidateSpawnSpec(spec, r.specOwned()); err != nil {
 		return launch{}, err
