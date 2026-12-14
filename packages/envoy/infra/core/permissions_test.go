@@ -20,8 +20,9 @@ import (
 // listenerBasePublish is the publish grant every user that runs a listener holds for
 // example-host-a, written out by hand from Envoy's names as they stand: every notification topic
 // (the stream's subjects, the role lanes, every exception lane and any ad-hoc topic) but the two
-// lanes listenerDeny names, the stream (its stored-message get, `bus.Client.NextStoredMessage`)
-// and its own durable, then each bucket in turn, then the listener state bucket's stream info,
+// lanes listenerDeny names, the stream (its stored-message get, `bus.Client.NextStoredMessage`),
+// its own durable, JetStream's account info and stream names (`$JS.API.STREAM.NAMES`), then each
+// bucket in turn, then the listener state bucket's stream info,
 // create and update and its reads and writes of the machine's own lease, hand-back marks and
 // ledger alone, then the last-seen bucket's stream info, create and update and its reads and
 // writes of every session's last-seen record, then the interest bucket's purge and the
@@ -39,6 +40,7 @@ var listenerBasePublish = []string{
 	"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-host-a",
 	"$JS.ACK.ENVOY_NOTIFICATIONS.listener-example-host-a.>",
 	"$JS.API.INFO",
+	"$JS.API.STREAM.NAMES",
 	"$JS.API.STREAM.INFO.KV_envoy_interests",
 	"$JS.API.STREAM.CREATE.KV_envoy_interests",
 	"$JS.API.STREAM.UPDATE.KV_envoy_interests",

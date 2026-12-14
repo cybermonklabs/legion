@@ -99,6 +99,14 @@ Its earlier `teardown` check also fails when its walk returns 2 (`live_rig_lefto
   reads PID's command line whole into ARRAY, in the calling shell, with no pipe between the read and the check.
   It fails when the command line cannot be read or holds no argument
 
+- `process_environ PID ARRAY`, `env_of PID NAME`, `env_has PID NAME`, `environ_laid_out PID`
+
+  `process_environ` reads PID's environment whole into ARRAY, as `process_args` reads its command line, and fails when it cannot be read or is empty.
+  `env_of` prints every value the environment gives NAME, one a line, and `env_has` is whether it names NAME, an empty value (`NAME=`) included; each fails with 1 when the environment holds no NAME and with 2 when it cannot be read or is empty, so a check that a variable is absent holds only on 1.
+  `environ_laid_out` is whether PID's environment holds a variable yet, which a caller that found PID by its program waits on: `/proc/PID/exe` names the program an exec starts before the kernel lays out its environment.
+  Each turns xtrace off for itself, so a run under `bash -x` writes no value of the environment into its transcript.
+  [`pane-environment-tmux.sh`](../pane-environment-tmux.md#pane-environment-tmuxsh) reads a pane's environment with them
+
 - `names_dir DIR NAME… PID`, `procs_naming DIR NAME…`
 
   are whether PID's environment gives one of the NAMEs the value DIR or a path under it, and `PID START` for every process whose environment does, read from every process of the machine (one `grep` per `xargs` batch over the environments this user may read, then each match read whole).
@@ -109,7 +117,7 @@ Its earlier `teardown` check also fails when its walk returns 2 (`live_rig_lefto
 
 - `marked_processes DIR`, `stop_marked_processes DIR`
 
-  are a stage proof's run's own processes and its sweep: each process that carries `LEGION_E2E_RUN=DIR`, which the run exports after its transcript starts, or the `XDG_CONFIG_HOME` under DIR that a daemon pane carries, its environment built from the daemon's allow-list (`paneEnvAllowList`, `packages/daemon/internal/runtime/tmux/environment.go`).
+  are a stage proof's run's own processes and its sweep: each process that carries `LEGION_E2E_RUN=DIR`, which the run exports after its transcript starts and which each proof that starts a tmux daemon names in its `runtime.tmux.pane_env`, since a pane inherits the daemon's environment less every `LEGION_*` name (`PaneEnvironment`, `packages/daemon/internal/runtime/tmux/environment.go`).
   `marked_processes` refuses an empty DIR and a run that has not marked itself.
   `stop_marked_processes` stops each through `freeze_if`, so a pid that passed to another process since gets no signal, and then ends it with everything under it (`kill_frozen`), so a child that cleared its environment goes with it.
   A walk that could not read every process still prints every process of the run it named, and `stop_marked_processes`, one call of `stop_walked`, ends each of them before it says so and fails with 2, so a process the walk could not read leaves no other running; the skill-scenario rig's `stop_env_processes`, the same call over its own walk, does the same.
@@ -128,7 +136,7 @@ Its earlier `teardown` check also fails when its walk returns 2 (`live_rig_lefto
 
 - `launched PID EXE…`
 
-  prints the one process below PID that runs one of the EXEs, going below no process that does: below a pane, the agent past its `sh -c`, its `legion worker-shim` and the `mise x` that execs, whatever helper the shim runs beside it (agent-secrets' keygen and renew).
+  prints the one process below PID that runs one of the EXEs, going below no process that does: below a pane whose shell exec'd `legion worker-shim`, the agent past that shim and any `mise x` that execs, whatever helper the shim runs beside it (agent-secrets' keygen and renew).
   It refuses none and more than one, naming them, and on none it names each process it passed and the program it runs.
   The Claude Code backend and the clean-session-stop proofs find their agents with it
 
@@ -139,7 +147,7 @@ Its earlier `teardown` check also fails when its walk returns 2 (`live_rig_lefto
 - `child_running PID EXE`
 
   prints the one child of PID itself that runs EXE, refusing none and more than one:
-  a pane's `legion worker-shim` is its process's child that runs the run's legion, and a Claude Code pane's `legion claude-bridge` is that shim's.
+  a Claude Code pane's `legion claude-bridge` is the child of the worker-shim the pane's shell exec'd, not a grandchild below a surviving shell.
   The Claude Code backend proof reads a pane's backend this way before it looks for the agent, so an Oh My Pi that Claude Code runs as a tool is never taken for the agent.
   It takes Claude Code as the bridge's one child once that child runs the program the run's `claude` ends in (its own path when it is the program itself, else the first `claude` on PATH that is, which a devbox's dotfiles wrapper hands the call to), never while it is the bridge's own fork or the interpreter of any wrapper on the way
 

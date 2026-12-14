@@ -5,6 +5,7 @@ import { homedir } from "node:os"
 import { delimiter, isAbsolute, join, resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { DELIVERY_CAPABILITIES } from "@legion/contracts"
+import { commandAt, MULTI_WORD_COMMANDS } from "@legion/envoy-client/dispatch-command"
 import {
   type ActiveDispatchConfig,
   activeDispatchSettings,
@@ -205,7 +206,7 @@ export function callingThread(meta: unknown): string | undefined {
 export function dispatchToolDefinition() {
   return {
     description:
-      'Runs an allowed `dispatch` command as this session, outside Codex\'s sandbox. Pass the words after `dispatch` as `args` (for example ["read", "--issue", "LEGION-3"]) and what the command would read on standard input as `stdin` (the text of a here-document given as `--body-file -`). `["--help"]` lists the commands. Answers with what the command printed and its exit code. It runs only the Dispatch commands that start no process the caller names, change no shared sign-in, write no caller-named host file, and act as this session (`dispatch proxy` and `dispatch login` are refused here and belong in a terminal; `dispatch api` sends GET only, with no `--method`; `dispatch result` runs without `--project`). A command that a Dispatch spec defines exits 0 when it wrote or read. It exits 1 when Dispatch or AskGate refused it, Dispatch failed, the command could not reach Dispatch, its trade for a token at the secrets broker failed, or Dispatch kept no answer for a call that writes nothing (`ANSWER_NOT_KEPT`, which you run again). It exits 2 on a usage error or a session or configuration it cannot use.',
+      'Runs an allowed `dispatch` command as this session, outside Codex\'s sandbox. Pass the words after `dispatch` as `args` (for example ["read", "--issue", "LEGION-3"]) and what the command would read on standard input as `stdin` (the text of a here-document given as `--body-file -`). `["--help"]` lists the commands. Answers with what the command printed and its exit code. It runs only the Dispatch commands that start no process the caller names, change no shared sign-in, write no caller-named host file, and act as this session (`dispatch proxy` and `dispatch login` are refused here and belong in a terminal; `dispatch api` sends GET only, with no `--method`; `dispatch result` runs without `--project`). A command that a Dispatch spec defines exits 0 when it wrote or read. It exits 1 when Dispatch or AskGate refused it, Dispatch failed, the command could not reach Dispatch, its trade for a token at the secrets broker failed, or Dispatch kept no answer for a call that writes nothing (`ANSWER_NOT_KEPT`, which you run again). `dispatch issue blocker add` and `dispatch issue blocker remove` also exit 1 when Dispatch answers without `needs_change` (a Dispatch older than the command), or when their write\'s answer is lost. It exits 2 on a usage error or a session or configuration it cannot use.',
     inputSchema: {
       properties: {
         args: {
@@ -288,6 +289,7 @@ const JOB_RESULT_REASON =
  * table to every subcommand `dispatch.js --help` lists.
  */
 export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand>> = {
+  "accept-suggestion": SESSION_COMMAND,
   answer: SESSION_COMMAND,
   answers: SESSION_COMMAND,
   api: {
@@ -300,6 +302,9 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "architecture-source": SESSION_COMMAND,
   "architecture-sync": SESSION_COMMAND,
   artifact: SESSION_COMMAND,
+  "artifact-delete": SESSION_COMMAND,
+  "artifact-rename": SESSION_COMMAND,
+  "artifact-restore": SESSION_COMMAND,
   ask: SESSION_COMMAND,
   claim: SESSION_COMMAND,
   comment: SESSION_COMMAND,
@@ -317,10 +322,13 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "edit-message": SESSION_COMMAND,
   finding: SESSION_COMMAND,
   follow: SESSION_COMMAND,
+  followers: SESSION_COMMAND,
   "handoff-read": SESSION_COMMAND,
   "handoff-write": SESSION_COMMAND,
   inbox: SESSION_COMMAND,
   issue: SESSION_COMMAND,
+  "issue blocker add": SESSION_COMMAND,
+  "issue blocker remove": SESSION_COMMAND,
   "issue-update": SESSION_COMMAND,
   issues: SESSION_COMMAND,
   lens: SESSION_COMMAND,
@@ -333,6 +341,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
     signIn:
       "replaces the machine's shared device sign-in at the secrets broker for every session on this host",
   },
+  "merge-bot-shadow": SESSION_COMMAND,
   message: SESSION_COMMAND,
   "open-asks": SESSION_COMMAND,
   "plan-approve": SESSION_COMMAND,
@@ -350,7 +359,9 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
     signIn: null,
   },
   read: SESSION_COMMAND,
+  "reject-suggestion": SESSION_COMMAND,
   related: SESSION_COMMAND,
+  "reopen-comment": SESSION_COMMAND,
   "request-approval": SESSION_COMMAND,
   "resolve-ask": SESSION_COMMAND,
   "resolve-comment": SESSION_COMMAND,
@@ -382,14 +393,38 @@ export function dispatchCommandAllowed(entry: DispatchToolCommand): boolean {
 }
 
 /**
+ * The subcommand `args` names, and the words after it: a name of more than one word whose words
+ * begin `args` (`commandAt`), and otherwise the first word. Words that begin such a name
+ * (`MULTI_WORD_COMMANDS`) but for its last word (`issue blocker`, `issue blocker move`) name that
+ * unfinished subcommand, the words given up to the one that differs, which no entry holds, so the
+ * tool refuses it as unknown rather than run it as the one-word command its first word is.
+ */
+function toolSubcommand(args: readonly string[]): {
+  readonly subcommand: string
+  readonly rest: readonly string[]
+} {
+  const named = commandAt(args)
+  if (named !== undefined && named.words > 1) {
+    return { subcommand: named.command, rest: args.slice(named.words) }
+  }
+  const names = Object.values(MULTI_WORD_COMMANDS).map((name) => name.split(" "))
+  const group = names.find(
+    (words) => words.length > 2 && words.slice(0, -1).every((word, index) => args[index] === word),
+  )
+  const length = group === undefined ? 1 : Math.min(group.length, args.length)
+  return { subcommand: args.slice(0, length).join(" "), rest: args.slice(length) }
+}
+
+/**
  * Checks `args` against {@link DISPATCH_TOOL_COMMANDS} before running `dist/dispatch.js`. Returns
  * the refusal line to answer with when the subcommand is not allowed, is unknown, or carries a
  * refused option, and `undefined` when the call may run. Empty `args` and a leading `--help` only
  * print the command list and are allowed.
  */
 export function dispatchToolRefusal(args: readonly string[]): string | undefined {
-  const [subcommand, ...rest] = args
-  if (subcommand === undefined || subcommand === "--help") return undefined
+  const [first] = args
+  if (first === undefined || first === "--help") return undefined
+  const { subcommand, rest } = toolSubcommand(args)
   const entry = Object.hasOwn(DISPATCH_TOOL_COMMANDS, subcommand)
     ? DISPATCH_TOOL_COMMANDS[subcommand]
     : undefined
@@ -1278,6 +1313,7 @@ function startCodexThreadRuntime(
      *  state and waiting lines, the live view, and the transcript followed. The Envoy session code
      *  follows the hand-off file the hook wrote beside the record on its own. */
     let moveTo: (next: CodexSessionRecord) => void = () => undefined
+    let moving: Promise<void> = Promise.resolve()
     // Watched from now, so a `/new` while the session starts is seen, and read once at once, so an
     // end marked between the bind's own read and this watch is seen too.
     if (legacy !== undefined)
@@ -1350,22 +1386,66 @@ function startCodexThreadRuntime(
     const runningSession = (): string => record.session_id
     const takes = codexTakes(stateDirectory, warn)
     await takes.restore(bound.session_id)
+    let following: string | undefined
     const codexDelivery = createCodexDelivery({
       inboxDirectory: (sessionId) => codexInboxDirectory(stateDirectory, sessionId),
+      synchronize: async () => {
+        const timer = new AbortController()
+        const signal = AbortSignal.any([stopping.signal, timer.signal])
+        const read = async (): Promise<() => boolean> => {
+          for (;;) {
+            const move = moving
+            await move
+            signal.throwIfAborted()
+            if (following !== record.session_id) {
+              moveTo(record)
+              continue
+            }
+            const current = follower
+            const target = record
+            const bindingCurrent = (): boolean =>
+              move === moving &&
+              current === follower &&
+              target === record &&
+              following === target.session_id
+            await current?.read(signal)
+            if (legacy === undefined) await requireActive()
+            signal.throwIfAborted()
+            // A /new may stop the old read while restoring the next session's takes. Classify
+            // only after that move and a fresh read of its follower, under the same bound.
+            if (bindingCurrent()) return bindingCurrent
+          }
+        }
+        try {
+          const bindingCurrent = await Promise.race([
+            read(),
+            delay(TRANSCRIPT_CATCH_UP_MS, undefined, { signal }),
+          ])
+          if (bindingCurrent === undefined) {
+            throw new Error("the Codex transcript is still being read")
+          }
+          return bindingCurrent
+        } finally {
+          timer.abort()
+        }
+      },
       queue: async (item) => {
-        if (legacy === undefined) await requireActive()
         const target = record
+        if (legacy === undefined) await requireActive()
         const transcript =
           target.transcript_path ?? (await findTranscript(target.codex_home, target.session_id))
-        if (
-          follower === undefined &&
-          transcript !== null &&
-          record.session_id === target.session_id
-        ) {
+        if (target !== record) {
+          throw new Error(
+            "the Codex session changed while preparing its queue; the message is sent again",
+          )
+        }
+        if (follower === undefined && transcript !== null) {
           follow(transcript, target.session_id)
         }
         await takes.queue(command(), target.session_id, item, transcript, (text, messageId) =>
-          stream?.expect(text, messageId),
+          record === target && following === target.session_id
+            ? stream?.expect(text, messageId)
+            : undefined,
         )
       },
       sessionId: runningSession,
@@ -1373,31 +1453,7 @@ function startCodexThreadRuntime(
       warn,
     })
     delivery = codexDelivery
-    const deliver = async (item: Parameters<typeof codexDelivery.deliver>[0]): Promise<void> => {
-      if (legacy === undefined) {
-        // A new owner may register a thread that is already in a turn. Classify its first
-        // delivery after replaying that turn, without delaying its registration.
-        if (follower !== undefined && !follower.caughtUp) {
-          const readiness = Promise.withResolvers<boolean>()
-          const cancel = follower.onCaughtUp(() => readiness.resolve(true))
-          const timer = new AbortController()
-          try {
-            const caughtUp = await Promise.race([
-              readiness.promise,
-              delay(TRANSCRIPT_CATCH_UP_MS, false, {
-                signal: AbortSignal.any([stopping.signal, timer.signal]),
-              }),
-            ])
-            if (!caughtUp) throw new Error("the Codex transcript is still being read")
-          } finally {
-            cancel()
-            timer.abort()
-          }
-        }
-        await requireActive()
-      }
-      await codexDelivery.deliver(item)
-    }
+    const deliver = codexDelivery.deliver
     // An end the watcher saw before the delivery existed.
     if (recordEnded) codexDelivery.sessionEnded()
 
@@ -1406,6 +1462,7 @@ function startCodexThreadRuntime(
     const follow = (path: string | null, thread: string): void => {
       follower?.stop()
       follower = undefined
+      following = thread
       if (path === null) return
       follower = followTranscript(
         path,
@@ -1424,15 +1481,15 @@ function startCodexThreadRuntime(
     }
 
     moveTo = (next) => {
-      void takes
-        .restore(next.session_id)
-        .then(() => {
-          if (stopping.signal.aborted || record.session_id !== next.session_id) return
-          stream?.rebind(next.session_id)
-          follow(next.transcript_path, next.session_id)
-          void codexDelivery.rebind(recordEnded).catch((error: unknown) => warn(messageFor(error)))
-        })
-        .catch((error: unknown) => warn(`could not restore queued takes — ${messageFor(error)}`))
+      moving = takes.restore(next.session_id).then(() => {
+        if (stopping.signal.aborted || record.session_id !== next.session_id) return
+        stream?.rebind(next.session_id)
+        follow(next.transcript_path, next.session_id)
+        void codexDelivery.rebind(recordEnded).catch((error: unknown) => warn(messageFor(error)))
+      })
+      void moving.catch((error: unknown) =>
+        warn(`could not restore queued takes — ${messageFor(error)}`),
+      )
     }
 
     await requireActive()
@@ -1577,11 +1634,11 @@ function startCodexThreadRuntime(
       await requireActive()
     }
     runtime = { client, clientInstanceID, identity: id, session }
-    if (follower === undefined) follow(bound.transcript_path, bound.session_id)
+    if (following === undefined) follow(bound.transcript_path, bound.session_id)
 
     ready = true
     // A `/new` the record watcher saw while the session was starting.
-    if (record.session_id !== bound.session_id) moveTo(record)
+    if (record.session_id !== following) moveTo(record)
     await stopped.promise
   }
   const done = run()

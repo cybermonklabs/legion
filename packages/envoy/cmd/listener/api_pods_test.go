@@ -316,7 +316,8 @@ func raceInterestWrites(t *testing.T, registry *store.Registry, spared int64) {
 	stopped.Stop()
 	left := new(atomic.Int64)
 	left.Store(spared)
-	raced := bus.NewKeyValue(racedInterestKV{KeyValue: current.Legacy(), spared: left}, current.WatchHandle(), current.Streams())
+	racing := racedInterestKV{KeyValue: current.Legacy(), spared: left}
+	raced := bus.NewKeyValue(racing, watchHandleFor(racing, current.WatchHandle()), current.Streams())
 	replacement := kvwatch.New("interest registry", raced, feedsNothing{})
 	watcher.Set(reflect.ValueOf(replacement))
 	t.Cleanup(replacement.Stop)
@@ -336,9 +337,15 @@ type racedRoleKV struct {
 }
 
 func (kv racedRoleKV) Update(key string, value []byte, last uint64) (uint64, error) {
+	kv.race(key)
+	return kv.KeyValue.Update(key, value, last)
+}
+
+// race stores another session's claim of key, ahead of a claim's update through this handle or
+// its jetstream twin.
+func (kv racedRoleKV) race(key string) {
 	claim := fmt.Sprintf(`{"holder_session_id":"ses_racer","claimed_at":%d}`, time.Now().UnixMilli())
 	_, _ = kv.KeyValue.Put(key, []byte(claim))
-	return kv.KeyValue.Update(key, value, last)
 }
 
 // A registration write that loses its compare-and-set on every attempt is a transient failure: the

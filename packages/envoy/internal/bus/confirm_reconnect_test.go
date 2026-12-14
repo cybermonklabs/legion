@@ -102,8 +102,8 @@ func TestConfirmPublishedRefusesADenialAReconnectCleared(t *testing.T) {
 		t.Fatalf("publish: %v", err)
 	}
 	// No span of its own: the flush's answer can come late on a loaded machine with nothing wrong.
-	// forgedWait, since FlushWithContext refuses a context with no deadline (-timeout 0).
-	if err := conn.FlushWithContext(forgedWait(t)); err != nil {
+	// rowWait, since FlushWithContext refuses a context with no deadline (-timeout 0).
+	if err := conn.FlushWithContext(rowWait(t)); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
 	// nats.go queues the disconnect callback after the reconnect has cleared the last error
@@ -138,8 +138,8 @@ func TestConfirmPublishedRefusesADenialACompletedReconnectCleared(t *testing.T) 
 		t.Fatalf("publish: %v", err)
 	}
 	// No span of its own: the flush's answer can come late on a loaded machine with nothing wrong.
-	// forgedWait, since FlushWithContext refuses a context with no deadline (-timeout 0).
-	if err := conn.FlushWithContext(forgedWait(t)); err != nil {
+	// rowWait, since FlushWithContext refuses a context with no deadline (-timeout 0).
+	if err := conn.FlushWithContext(rowWait(t)); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
 	// nats.go queues the reconnect callback once the new connection is marked connected.
@@ -259,9 +259,9 @@ func TestPublishConfirmedReadsTheStateBeforeThePublish(t *testing.T) {
 		return conn.Flush()
 	}
 
-	// No span of its own: an answer can come late on a loaded machine with nothing wrong. forgedWait,
+	// No span of its own: an answer can come late on a loaded machine with nothing wrong. rowWait,
 	// since publishConfirmed reads a context with no deadline (-timeout 0) as a spent window.
-	ctx := forgedWait(t)
+	ctx := rowWait(t)
 	err := client.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, answered)
 	if !errors.Is(err, ErrPublishDenied) {
 		t.Fatalf("a publish the server denied while it ran returned %v, want ErrPublishDenied", err)

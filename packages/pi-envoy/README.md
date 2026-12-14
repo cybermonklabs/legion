@@ -775,8 +775,10 @@ session may omit `--issue`: `LEGION_ISSUE` names its issue, and a bare issue num
 against the GitHub repository of the working directory. `dispatch doc-read` and `dispatch read`
 also accept `--ref` with a `dispatch://` reference, including `dispatch://PROJECT/artifact/<slug>`.
 `dispatch search` needs only `--query`. `dispatch edit-ask`, `dispatch resolve-ask` and
-`dispatch answer` instead identify an existing ask with `--ask`, and `dispatch resolve-comment` a
-comment with `--comment`;
+`dispatch answer` instead identify an existing ask with `--ask`, and `dispatch resolve-comment`,
+`dispatch reopen-comment`, `dispatch accept-suggestion` and `dispatch reject-suggestion` a comment
+with `--comment`; `dispatch artifact-rename` names its document as a document write does, with
+`--issue` or `--project` plus `--artifact`, and the new name with `--name`;
 `dispatch follow` and `dispatch unfollow` each take one of the two, `--ask` for an ask or
 `--comment` for the comment thread that comment is in. No result carries a subscription topic:
 opening an ask, or replying to one with `dispatch comment --reply-to-ask`, makes the session a
@@ -791,7 +793,16 @@ the thread's document or of the issue's spec. After it, a reply that mentions th
 reaches it, and the session's next comment in the thread rejoins it, as does
 `dispatch follow --comment <id>`. The session that holds the issue's claim keeps getting every
 reply until it releases the claim (`dispatch claim --release`), and a session the issue is routed
-to keeps getting them while the route names it.
+to keeps getting them while the route names it. `dispatch followers --comment <id>` lists each
+session that followed the thread with `dispatch follow --comment` (`explicit`), wrote a comment in
+it (`writer`), or is credited by the thread's document (`document`) or, while the issue has no
+route and no session claimant, by the issue's spec (`spec`), each once, under the first of these
+that names it. It does not list a session whose leave stands (`dispatch unfollow --comment`, and
+nothing written in the thread since). The claim holder, the route holder and a session a reply
+mentions are reached by their own rules and are not listed, and on an issue a session claims, a
+session the thread's document alone credits is still listed as `document`, though a person's
+comment does not reach it.
+`dispatch followers --issue <KEY>` lists the sessions subscribed to an issue.
 Whole-issue or whole-document subscription is the model's own `envoy_subscribe` of the topic a
 write result names (`notifications.dispatch.issue.<PROJECT>.<KEY>.>` or
 `notifications.dispatch.document.<PROJECT>.<SLUG>.>`), which it names only when none of the

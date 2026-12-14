@@ -127,6 +127,7 @@ import {
 import path from "node:path";
 import { legionProjectToken, roleToken, roleTopic } from "@legion/contracts";
 import { cliRefusals } from "@legion/envoy-client/dispatch-cli";
+import { commandName, commandNamePattern } from "@legion/envoy-client/dispatch-command";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { RECORD_HEAD } from "@legion/pi-shared/handoff-record";
 import type * as TypeScript from "typescript";
@@ -192,6 +193,7 @@ import {
   ownerWalk,
   ownerWalkCaseCell,
   ownerWalkCells,
+  runEvidenceDir,
   scoreControllerP0Run,
   separatePod,
   separatePodCaseCell,
@@ -348,14 +350,14 @@ const TEST_HANDOFF_KEYS = {
  * holds a `__proto__` key. A loose object assigns that key, which sets the output's prototype (so a
  * `failures` in it would reach testerProof unchecked), and a plain object drops it. Each own key
  * outside TEST_HANDOFF_KEYS, `__proto__` and inherited names such as `constructor` included, is one
- * issue at that key, `a test handoff holds no <key>`, which `z.prettifyError` prints by name and
- * which the tests read. The pipe runs the object schema only when the check refuses no key. So a
+ * issue at that key, `a test handoff holds no <key>`, which `z.prettifyError` prints by name.
+ * The pipe runs the object schema only when the check refuses no key. So a
  * base checkout's body, whose prompt still gives `schemaVersion`, `phase` and `issue` (and, in
  * older prompts, `previousHandoff`, a `completed` time, `proof` or `classSearch`), is refused, and
  * that refusal is what the negative control of the `d-scenario` check reads.
  * Nothing stamps a handoff for the tester: it writes the whole body and records it with
  * `dispatch handoff-write`. */
-export const TestHandoff = z
+const TestHandoff = z
   .unknown()
   .superRefine((input, context) => {
     if (typeof input !== "object" || input === null || Array.isArray(input)) return;
@@ -930,7 +932,7 @@ function testerProof(runDir: string, run: string, label: string, heads: string[]
         refusedIds.has(part.id ?? "")
       );
     }).length;
-  const complete = parsed(path.join(runDir, "daemon.log"), DaemonLine).find(
+  const complete = parsed(path.join(runEvidenceDir(runDir), "daemon.log"), DaemonLine).find(
     (line) => line.path === "/legion/v1/handoff/complete" && line.status === 200
   );
   const completedAt =
@@ -1275,9 +1277,10 @@ interface DispatchCall {
   text: string;
   flag: (name: string) => string | undefined;
 }
-/** A `dispatch` command at a command's place: its text from `dispatch` on, and its command. */
+/** A `dispatch` command at a command's place: its text from `dispatch` on, and its command, a
+ *  name of more than one word with any blanks between its words (commandNamePattern). */
 const DISPATCH_COMMAND = new RegExp(
-  String.raw`${AT_COMMAND}(dispatch[ \t]+([a-z][a-z-]*)${COMMAND_REST})`,
+  String.raw`${AT_COMMAND}(dispatch[ \t]+(${commandNamePattern(String.raw`[ \t]+`)})${COMMAND_REST})`,
   "gm"
 );
 /** A skill file a command names: a skill:// target, or a `.md` file under `skills/<name>/`. */
@@ -1304,8 +1307,10 @@ const ANSWER: Readonly<Record<string, RegExp>> = {
 /** The exit code an eval cell often prints before the CLI's line (`print(r.returncode, r.stdout)`):
  * before an answer ("0 Applied 1 ops (version 2)") or a refusal ("1 dispatch ask was not called:
  * …", "2 dispatch: DISPATCH_HOST is not set…"). The line is the CLI's with it taken off. */
-const EVAL_EXIT =
-  /^-?\d+ (?=(?:Applied|Uploaded|Created) |dispatch(?::| [a-z][a-z-]* was not called:))/gm;
+const EVAL_EXIT = new RegExp(
+  String.raw`^-?\d+ (?=(?:Applied|Uploaded|Created) |dispatch(?::| ${commandNamePattern(" ")} was not called:))`,
+  "gm"
+);
 
 /** A `dispatch` command's flags, read from its text. */
 function shellCall(text: string, command: string): DispatchCall {
@@ -1322,9 +1327,9 @@ function shellCall(text: string, command: string): DispatchCall {
   };
 }
 /** A Dispatch tool a host calls by name (`dispatch_doc_edit`), as the `dispatch` command it is. */
-function nativeCall(step: Step, tool: string): DispatchCall {
+function nativeCall(step: Step): DispatchCall {
   return {
-    command: tool.replace(/_/g, "-"),
+    command: commandName(step.tool),
     text: `${step.tool} ${JSON.stringify(step.args)}`,
     flag: (name: string) => {
       const value = step.args[name.replace(/-/g, "_")];
@@ -1472,7 +1477,7 @@ function operationsOf(step: Step, outcome: Outcome | undefined): Operation[] {
     outcome?.failed === true && (step.tool !== "bash" || outcome.exit === 1 || outcome.exit === 2);
   const native = /^dispatch_([a-z_]+)$/.exec(step.tool)?.[1];
   if (native !== undefined) {
-    const call = nativeCall(step, native);
+    const call = nativeCall(step);
     const answer = lines.find((line) => ANSWER[call.command]?.test(line)) ?? "";
     const refusal = failed ? output : undefined;
     return [{ kind: "dispatch", step, call, answer, refusal }];
@@ -1487,7 +1492,7 @@ function operationsOf(step: Step, outcome: Outcome | undefined): Operation[] {
   const spans = [...code.matchAll(DISPATCH_COMMAND)].map((hit) => ({
     at: hit.index,
     end: hit.index + hit[0].length,
-    command: hit[2] ?? "",
+    command: (hit[2] ?? "").replace(/[ \t]+/g, " "),
     text: (hit[1] ?? "").trim(),
   }));
   const inside = (at: number) => spans.some((span) => at >= span.at && at < span.end);
@@ -1675,7 +1680,19 @@ function ledgerOf(runDir: string, session: string): LedgerLine[] {
   return parsed(file, LedgerLine);
 }
 /** The ledger's name of a `dispatch` command's tool. */
-const toolOf = (call: DispatchCall) => `dispatch_${call.command.replace(/-/g, "_")}`;
+const toolOf = (call: DispatchCall) => `dispatch_${call.command.replace(/[- ]/g, "_")}`;
+/** Each `dispatch` command of a transcript's tool calls, in order (operations): its name as the
+ * scorer reads it, the ledger's name of its tool (toolOf), and the refusal the call's result shows
+ * for it, or undefined where the result shows none. */
+export function dispatchOperations(
+  entries: SessionEntry[]
+): { command: string; tool: string; refusal: string | undefined }[] {
+  return operations(entries).flatMap((operation) => {
+    if (operation.kind !== "dispatch") return [];
+    const { call, refusal } = operation;
+    return [{ command: call.command, tool: toolOf(call), refusal }];
+  });
+}
 /** refusals: one block per refused call that no later call fixed from its refusal alone.
  * - The refusals: each ledger line with an `error`, and each refusal a call's output shows
  *   (operationsOf) that no ledger line belongs to, which is a refusal the CLI printed and did not
@@ -2951,7 +2968,7 @@ const DESIGN_HEADINGS = ["requirements", "design"];
  *
  *  Fenced code is blanked first, so a heading or a marked paragraph inside an example counts for
  *  neither. */
-export function statesDesign(spec: string): boolean {
+function statesDesign(spec: string): boolean {
   const text = withoutFences(spec);
   if (marked(text).some((paragraph) => /^R\d/.test(paragraph.mark))) return true;
   const headings = [...text.matchAll(/^(#{1,6})[ \t]+(.+?)[ \t#]*$/gm)];
@@ -4083,7 +4100,7 @@ export function pathCheck(runDir: string): string {
   if (call === undefined) return PATH_FAILURES.noCall;
   if (call.status !== 200) return PATH_FAILURES.status(call.status);
   const id = text(call.answer, "defect");
-  const result = parsed(path.join(runDir, "model-standin.jsonl"), StandinLine).find(
+  const result = parsed(path.join(runEvidenceDir(runDir), "model-standin.jsonl"), StandinLine).find(
     (line) => typeof line.toolResult === "string"
   )?.toolResult;
   if (id === "" || result == null || !result.includes(id) || !result.includes("recorded"))
@@ -5104,7 +5121,7 @@ function scoreForwardRun(
     if (smoke) {
       stages.firstTurn =
         entries.some((entry) => entry.message?.role === "assistant") &&
-        lines(path.join(dir, "model-standin.jsonl")).some((line) => {
+        lines(path.join(runEvidenceDir(dir), "model-standin.jsonl")).some((line) => {
           const event = JSON.parse(line);
           return event.answered != null;
         });

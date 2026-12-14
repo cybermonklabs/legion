@@ -14,7 +14,8 @@ import (
 )
 
 // rigNotice is one notice the daemon published through the listener, as the stream stored it:
-// when, at which sequence, its kind, the claim it names and its reason, and the stored message
+// when, at which sequence, its kind, the claim it names, its reason, the outbox key a controller
+// notice's mark names (markedNotice's `key`, "" for an unmarked notice), and the stored message
 // itself, so a step that keeps it or reads another field of it reads the stream no second time.
 type rigNotice struct {
 	at     time.Time
@@ -22,6 +23,7 @@ type rigNotice struct {
 	kind   string
 	claim  string
 	reason string
+	key    string
 	data   []byte
 }
 
@@ -72,7 +74,7 @@ func noticeIn(data []byte) (rigNotice, bool) {
 		s, _ := found[key].(string)
 		return s
 	}
-	return rigNotice{kind: text("kind"), claim: text("claim"), reason: text("reason")}, true
+	return rigNotice{kind: text("kind"), claim: text("claim"), reason: text("reason"), key: text("key")}, true
 }
 
 // noticeIn decides what a later proof reads as an absence, so it is held to the listener's own
