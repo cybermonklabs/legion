@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  Dispatch records the exact native input of each document version, each decision
+  Keep and each carried review in the transaction that writes it, and database
+  triggers keep those records and copy the history and upload origin an older
+  version still needs before any build rewrites or deletes them. A lease-free
+  walker records the input of Keeps written before capture, and
+  `envoy-dispatch census --versions`, with a daily log runner, reports every
+  capture class by document identity and with no text. No read decides anything
+  from these records yet.
+
+  An upload whose bytes are exactly the server's own rendering of the document
+  keeps the document as it is, even where parsing that rendering would lose an
+  empty or hard-break-only paragraph opening a list item, and writes the version
+  it asks for, carrying a qualifying approval to it. A document whose live copy
+  names one block id on two blocks is still repaired by such an upload.

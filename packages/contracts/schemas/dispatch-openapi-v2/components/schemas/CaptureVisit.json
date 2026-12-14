@@ -1,0 +1,52 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "artifact_id": {
+      "type": "string"
+    },
+    "changed": {
+      "items": {
+        "$ref": "#/components/schemas/CaptureUnit"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "over_bound": {
+      "items": {
+        "$ref": "#/components/schemas/CaptureUnit"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "owed": {
+      "items": {
+        "$ref": "#/components/schemas/CaptureUnit"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "recorded": {
+      "items": {
+        "$ref": "#/components/schemas/CaptureUnit"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "artifact_id",
+    "recorded",
+    "changed",
+    "owed",
+    "over_bound"
+  ],
+  "type": "object"
+}

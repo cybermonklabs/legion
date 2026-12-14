@@ -88,7 +88,7 @@
     },
     {
       "id": "G7",
-      "reads": "the carry: the reads of a document's newest review that decide one, a closed issue's version follow among them, the carry's writer and the original approval version recorded in carries_version. carryStandingApproval and carryNewestApproval hand the newest review whole to the writer, restoredReason reads its version and carries_version, and approverAnswers its actor and created_at, and neither of those two hands a review on: none of the four drops a member, and carries_version reaches the carried review through approvalOrigin",
+      "reads": "the carry: the reads of a document's newest review that decide one, a closed issue's version follow among them, the carry's writer and the original approval version recorded in carries_version. carryStandingApproval and carryNewestApproval hand the newest review whole to the writer, restoredReason reads its version and carries_version, and approverAnswers its actor and created_at, and neither of those two hands a review on: none of the four drops a member, and carries_version reaches the carried review through approvalOrigin. The carry's capture reads the same newest review: answeredByApprover reads its actor and created_at, structuralCapture records them in the witness, and the witness's scope rebuilds a review of only those two members to apply answeredByApprover again",
       "anchors": [
         ["envoy/internal/dispatch/docs/approval_carry.go", "func writeCarriedReview("],
         [
@@ -104,7 +104,10 @@
         ],
         ["envoy/internal/dispatch/docs/approval_carry.go", "func carryNewestApproval("],
         ["envoy/internal/dispatch/docs/approval_carry.go", "func restoredReason("],
-        ["envoy/internal/dispatch/docs/approval_carry.go", "func approverAnswers("]
+        ["envoy/internal/dispatch/docs/approval_carry.go", "func approverAnswers("],
+        ["envoy/internal/dispatch/docs/approval_carry.go", "func answeredByApprover("],
+        ["envoy/internal/dispatch/docs/carry_capture.go", "func structuralCapture("],
+        ["envoy/internal/dispatch/docs/carry_capture.go", "func (w carryWitness) scope() CarryScope {"]
       ],
       "mode": "go typed",
       "held": [],
@@ -384,6 +387,21 @@
       ],
       "mode": "go typed",
       "held": [],
+      "later": []
+    },
+    {
+      "id": "G23",
+      "reads": "the capture walker's retirement page, which reads only whether a carried review's row still stands, by id, to retire the carry capture of a review a build without capture removed, and nothing of the review",
+      "anchors": [
+        ["envoy/internal/dispatch/store/capture_bootstrap.go", "retirementReviewsStatement = nextKeysStatement("]
+      ],
+      "mode": "go typed",
+      "held": [
+        [
+          "envoy/internal/dispatch/api/version_sources_walker_test.go",
+          "TestVersionSourceBootstrapWalkerGroup"
+        ]
+      ],
       "later": []
     },
     {

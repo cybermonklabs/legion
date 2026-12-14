@@ -70,6 +70,14 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
+- Each Markdown version, each current decision Keep and each carried review records its capture in its own transaction (`internal/dispatch/store`, `version_sources.go`, `keep_inputs.go` and `review_capture.go`).
+  A version records the native tree its producer held (`pmdoc.EncodeSource`) with its first-revision content digest (`pmdoc.ContentDigest`); a Keep records the input it consumed with its `pmdoc.DecisionContentDigest`; a carry records its mechanism, the version it compared and, for a structural carry, a witness of its permission scope.
+  `docs` writes the version and carry records and both writers of a Keep write its input; database triggers keep a capture row while its owner row stands, owe a Keep its input when another build writes it, and copy the history and upload origin an uncaptured version needs before any build rewrites or deletes them.
+  No decision reads these records in this release.
+
+- `internal/dispatch/census`, under the component note `.dispatch/architecture/dispatch-graph.md`, reports those records by document identity and with no text: `envoy-dispatch census --versions` and a lease-free runner that logs the same counts.
+  It imports `store`, never `docs` or `model`, and no deciding code imports it.
+
 - `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
 - An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until somebody hands it to another person (`internal/dispatch/api/ask_asked_of.go`).
