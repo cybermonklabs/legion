@@ -107,7 +107,10 @@
         ["envoy/internal/dispatch/docs/approval_carry.go", "func approverAnswers("],
         ["envoy/internal/dispatch/docs/approval_carry.go", "func answeredByApprover("],
         ["envoy/internal/dispatch/docs/carry_capture.go", "func structuralCapture("],
-        ["envoy/internal/dispatch/docs/carry_capture.go", "func (w carryWitness) scope() CarryScope {"]
+        [
+          "envoy/internal/dispatch/docs/carry_capture.go",
+          "func (w carryWitness) scope() CarryScope {"
+        ]
       ],
       "mode": "go typed",
       "held": [],
@@ -393,7 +396,10 @@
       "id": "G23",
       "reads": "the capture walker's retirement page, which reads only whether a carried review's row still stands, by id, to retire the carry capture of a review a build without capture removed, and nothing of the review",
       "anchors": [
-        ["envoy/internal/dispatch/store/capture_bootstrap.go", "retirementReviewsStatement = nextKeysStatement("]
+        [
+          "envoy/internal/dispatch/store/capture_bootstrap.go",
+          "retirementReviewsStatement = nextKeysStatement("
+        ]
       ],
       "mode": "go typed",
       "held": [
