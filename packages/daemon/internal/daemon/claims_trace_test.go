@@ -138,8 +138,8 @@ func (r claimsRead) String() string {
 }
 
 // claimsRelation recognizes the claims table in the statement forms these paths send.
-// A comma alone is not a relation marker: pod_releases has a column named claims.
-var claimsRelation = regexp.MustCompile(`(?is)\b(?:from|join|using|update|into)\s+claims\b`)
+// A comma needs a preceding FROM: pod_releases has a column named claims.
+var claimsRelation = regexp.MustCompile(`(?is)(?:\b(?:from|join|using|update|into)\s+claims\b|\bfrom\b[^;]*,\s*claims\s+\w+)`)
 
 // claimsCallers captures the complete stack, including inlined function frames. A full buffer
 // may have omitted callers, so grow it until runtime.Callers says they all fit.
@@ -282,6 +282,9 @@ func TestClaimsReadCallers(t *testing.T) {
 	}
 	if !claimsRelation.MatchString("select token from claims where token = $1") {
 		t.Error("a read of the claims table was not recognized")
+	}
+	if !claimsRelation.MatchString("update parked_decisions set held_by_claim = $1 from jsonb_to_recordset($2) as named (ref text, at timestamptz),\n claims holder, issues owner where holder.token = $1") {
+		t.Error("a comma-joined claims table was not recognized")
 	}
 	methods := []claimsMethod{
 		{key: "internal/store Store.EveryClaimOfProjectTx 1", kind: "project"},
