@@ -541,9 +541,9 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 			// was connected, whether this report runs before the read loop moves the connection to
 			// RECONNECTING is a race: after it, the branch above logs the write as a failed reconnect
 			// attempt at WARN; before it, the same drop logged an ERROR. It is a WARN either way: what
-			// the buffer held is lost, as with any drop, and a drain the peer cut off is already
-			// reported by its caller. A write that failed otherwise, its deadline among them, stays an
-			// ERROR.
+			// the buffer held is lost, as with any drop. A drain the peer cut off closes the connection
+			// and ends Client.Drain with no error, so this WARN and the INFO disconnect and close lines
+			// are its only record. A write that failed otherwise, its deadline among them, stays an ERROR.
 			level = slog.LevelWarn
 		}
 		// The error by its class (natsconn.ConnectionClass), as every bus line names one: nats.go's
