@@ -56,30 +56,26 @@ const HeldRowReleasedMessage = "pause: a held row released"
 // (config's readIdleRelease).
 type Setting string
 
-// The three settings under which a daemon cannot hold a pause (decision 20).
+// The two settings under which a daemon cannot hold a pause (decision 20).
 const (
 	// SettingTmux is the tmux runtime, which has no idle release.
 	SettingTmux Setting = "runtime: tmux"
 	// SettingIdleReleaseOff is the idle release turned off (config.IdleReleaseConfig.Releases).
 	SettingIdleReleaseOff Setting = "runtime.kubernetes.idle_release.idle_minutes: 0"
-	// SettingWakePacingOff is the wake pacing turned off (config.Config.WorkerWakesPerMinute).
-	SettingWakePacingOff Setting = "worker_wakes_per_minute: 0"
 )
 
 // Unavailable is the setting under which cfg's daemon cannot hold a pause, and false when it can.
 // A pause stops a role as the idle release does and brings it back through the released role's
 // wake path and the release's backstop, which run only under runtime: kubernetes with
-// idle_minutes above 0, and the resume lets the held work out through the wake pacing, which
-// worker_wakes_per_minute: 0 turns off (dispatch://INFRA-3759/artifact/decisions-md). `legion
-// config check` names the same setting (decision 21).
+// idle_minutes above 0. The wake pacing is no such setting: the pause's gate is the supervisor's
+// own, so a daemon with no rate holds a pause too, and its resume lets the held work out at once.
+// `legion config check` names the same setting.
 func Unavailable(cfg config.Config) (Setting, bool) {
 	switch {
 	case cfg.Runtime.Kubernetes == nil:
 		return SettingTmux, true
 	case !cfg.Runtime.Kubernetes.IdleRelease.Releases():
 		return SettingIdleReleaseOff, true
-	case cfg.WorkerWakesPerMinute == 0:
-		return SettingWakePacingOff, true
 	}
 	return "", false
 }
@@ -89,12 +85,11 @@ type UnavailableError struct {
 	Setting Setting
 }
 
+// Error names the setting and why a pause cannot run under it: the tmux runtime has no idle
+// release, and idle_minutes: 0 turns it off.
 func (e *UnavailableError) Error() string {
-	why := "the resume lets the held work out through the wake pacing, which this setting turns off"
-	switch e.Setting {
-	case SettingTmux:
-		why = "a pause stops and wakes roles through the idle release, which runs only under runtime: kubernetes"
-	case SettingIdleReleaseOff:
+	why := "a pause stops and wakes roles through the idle release, which runs only under runtime: kubernetes"
+	if e.Setting == SettingIdleReleaseOff {
 		why = "a pause stops and wakes roles through the idle release, which this setting turns off"
 	}
 	return fmt.Sprintf("this daemon cannot pause its project under %s: %s", e.Setting, why)

@@ -834,69 +834,18 @@ func (s *server) readRegisterBody(w http.ResponseWriter, r *http.Request, into *
 	return true
 }
 
-// staleClaim reports c's recorded contract and whether the claim is a stale process the daemon is
-// relaunching. A claim holds a capability hash only in a live state (registered, ready, working,
-// idle — supervise.HoldsCapability): the relaunch that follows a stale registration or a
-// boot-time refreshPlugin moves the claim out of those states in the same decision that discovers
-// it, and Machine.persist clears the hash the moment it does, so a caller that can still
-// authenticate here is necessarily in that window — after the daemon has found it stale (at
-// boot, or at the registration that recorded the mismatch) and before its relaunch has taken
-// effect. A relaunch the launch path refuses (a tree cleanup reserved, a store error) leaves the
-// claim live and stale in that window longer, and the orphan sweep re-posts its relaunch every
-// interval until one starts (refreshStalePlugins in internal/daemon), so the sentence this
-// refusal carries stays true for as long as the caller can authenticate. A daemon that can
-// relaunch nothing (PluginRelaunchable false, LEGION-164's degraded Kubernetes mode) never
-// starts that relaunch, so a stale claim there is left running and answered as any other:
-// refusing it would stall agents that work today.
+// A ready or idle worker waits for its next task to relaunch, so refusing its calls would hold
+// its phase reminder and idle release on a relaunch that has not begun. A working claim needs
+// its grants to push before the relaunch held for its turn's end. The controller has its own
+// rule because its relaunch does not wait for a task (staleController).
 //
-// Three of its four terms are the rule internal/supervise holds for both readers of it
-// (supervise.StaleRefusesCalls): the recorded contract is not this daemon's, the claim is in no
-// update round, and a relaunch onto this daemon's plugin can reach the claim at all — which is
-// false on a daemon that can relaunch nothing and false for a claim whose launch installs no
-// plugin (Options.PluginRelaunchable, Options.NoPluginInstall — a Claude Code role's plugin in
-// a pod is its image's own claude-envoy, which no install reaches). Nothing relaunches either
-// of those claims for its contract: the stale-plugin lane posts them nothing and their stale
-// registrations are accepted and charged nothing (internal/daemon's refreshStalePlugins,
-// supervise's staleRegistration), so this refusal's own sentence would be false of them and no
-// sweep would ever make it true. Only a new image moves such a worker's plugin, and the pod the
-// issue gets after its idle release is what brings one: a pod on an older image opens no update
-// round and keeps working (dispatch://INFRA-4754), so a refusal here would hold the worker's
-// grants, its handoff_complete and its ready for as long as its pod runs. The round term is
-// there for the same reason read the other way: the round's whole point is that the worker
-// pushes its work before its process is replaced, and it cannot push without the daemon it
-// already speaks to, so while the round is open the daemon serves the claim on its previous
-// contract — grants, handoff_complete and every other grant-bearing route, as well as the claim
-// routes — and the end of the round is what relaunches the process onto the current plugin.
-//
-// Its fourth term is this route family's own, which the shared rule leaves to it: a claim whose
-// worker is in a turn is not stale here. The stale-plugin lane holds the relaunch of a working
-// claim until that turn ends (holdStaleRelaunch), precisely so the turn can push what it has
-// rather than lose it to a process ended where it stood. Grants are what mint the GitHub App
-// token, so refusing them for the length of that turn would take away the one thing the hold
-// exists to protect: the turn would run on, unable to push and unable to hand off, and the work
-// would go with the relaunch the hold was waiting to start. Working, stale, relaunchable and in
-// no round is the held relaunch, the controller in the moment before its relaunch starts, or a
-// claim the boot pass has not decided yet; serving the last two for that moment is what degraded
-// mode does for every stale claim. The window this refusal describes opens when the relaunch
-// starts, not when the daemon decides on it.
-//
-// supervise's own reader of the shared rule adds no such term, because the one place it is
-// asked has answered it already: a pending delivery is handed to no claim that is not ready or
-// idle (supervise's staleRefusesClaim, sendPending).
-//
-// The turn term is asked first, and the shared rule asks the daemon whether the claim's launch
-// installs a plugin only of a claim its cheap terms find stale, under ctx, the request's own
-// context: that answer reads the plan of the claim's issue from the daemon's store under
-// Kubernetes, and every `legion` call of a claim reaches this. A read of it that fails refuses
-// nothing: the refusal's sentence says a relaunch is under way, which nothing established, so the
-// call is served, and one Warn line names the claim and the read's error. A read that fails
-// because the caller hung up says nothing of the store, and no line is written for it. The next
-// call is judged again.
+// A failed plan read establishes no relaunch to wait for, so it refuses nothing. A caller that
+// hung up says nothing of the store; only a failed read under a live context is logged.
 func (s *server) staleClaim(ctx context.Context, c supervise.Claim) (int, bool) {
-	if c.State == supervise.StateWorking {
+	if c.State == supervise.StateReady || c.State == supervise.StateIdle || c.State == supervise.StateWorking {
 		return c.PluginContract, false
 	}
-	stale, err := supervise.StaleRefusesCalls(ctx, c, DaemonAPIVersion(), s.pluginRelaunchable, s.noPluginInstall)
+	stale, err := supervise.RelaunchReplacesStalePlugin(ctx, c, DaemonAPIVersion(), s.pluginRelaunchable, s.noPluginInstall)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log.Warn("api: the read of whether this claim's launch installs a plugin failed, so the call is not refused as one from a stale plugin",

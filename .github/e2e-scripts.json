@@ -768,6 +768,10 @@
       "needs": "the pinned Oh My Pi every pane runs (LEGION_OMP_PATH, an absolute executable, which .github/actions/install-omp installs on a GitHub-hosted runner), a loopback PostgreSQL (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, awk, tar, python3 and bun with this repository's node_modules, and, for its negative control, a commit of this repository's own history to take the base tree from with `git archive` (`--base-commit`), which a shallow CI checkout carries none of"
     },
     {
+      "script": "wake-pacing-plugin.sh",
+      "needs": "a clean prior-contract plugin checkout at f7705423a455c87742034d80b5b62f0f02a56b96 (LEGION_E2E_OLD_PLUGIN_ROOT, or RT_SECOND_ROOT), dependencies installed separately in both trees, the pinned real Oh My Pi (LEGION_OMP_PATH), loopback test PostgreSQL (LEGION_TEST_PG_DSN), Go, git, jj, jq, Bun, tar, awk, python3 and an existing TMPDIR; its pre-change control overlays the new driver and entry script onto the main commit that the tested head last merged while retaining the same old plugin source; it runs real workers on scripted model endpoints without credentials, outside an issue pod"
+    },
+    {
       "script": "mode-switch.sh",
       "needs": "the pinned Oh My Pi every pane runs (LEGION_OMP_PATH, an absolute executable), a loopback PostgreSQL (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, awk, tar, python3 and bun with this repository's node_modules; every pane runs on the driver's stand-in, no model reader runs, and its two controls build the driver from a scratch copy of the checkout with one mutation; each run captures texts for the person or agent who runs the check to inspect"
     },

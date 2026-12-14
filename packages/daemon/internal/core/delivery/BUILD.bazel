@@ -1,0 +1,37 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "delivery",
+    srcs = [
+        "defaults.go",
+        "doc.go",
+        "effects.go",
+        "events.go",
+        "notices.go",
+        "step.go",
+        "stream.go",
+        "tasks.go",
+        "types.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/core/delivery",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = ["//packages/daemon/internal/core"],
+)
+
+go_test(
+    name = "delivery_test",
+    srcs = [
+        "activity_test.go",
+        "episodes_test.go",
+        "notices_test.go",
+        "obligations_test.go",
+        "relaunch_id_test.go",
+        "requeues_test.go",
+        "step_test.go",
+        "turns_test.go",
+        "withdrawals_test.go",
+        "workpoints_test.go",
+    ],
+    embed = [":delivery"],
+    deps = ["//packages/daemon/internal/core"],
+)

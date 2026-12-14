@@ -70,20 +70,22 @@ func (m *Machine) holdRepoint(observation runtime.Observation) {
 // (`runtime.tmux.take_over`) and cannot see. The observation's detail names which. An end that
 // something outside the pod made (runtime.PodEndNotOurs) is no fault of the process either:
 // endedFromOutside also records the end, takes the task back, persists its judgement and replaces
-// the process. This recovery marks the displacement before the take-back; endedFromOutside marks
-// its decision after it. The process is recovered as repoint recovers a stale one: nothing is
-// charged, neither a launch failure nor a
-// death with work outstanding, and the claim's session is relaunched at once (replaceProcess). A
-// turn the process was in is lost, and its task goes back to waiting, sent again once the session
-// resumes; a held suspension ends in a suspension. The process is gone, so a compaction running
-// over it is dropped before this runs and its end gives the claim back nothing (judge,
+// the process where the claim owes work. This recovery marks the displacement before the
+// take-back; endedFromOutside marks its decision after it. The process is recovered as repoint
+// recovers a stale one: nothing is charged, neither a launch failure nor a death with work
+// outstanding, and the claim's session is relaunched at once where the claim owes work
+// (relaunchIfOwed). A turn the process was in is lost, and its task goes back to waiting, sent
+// again once the session resumes; a held suspension ends in a suspension, and so does a claim that
+// owes nothing. The process is gone, so a compaction running over it is dropped before this runs
+// and its end gives the claim back nothing (judge,
 // compactionLostProcess). It and endedFromOutside are the recoveries that carry an out-of-memory
 // end's note (runtime.Observation.OutOfMemory), since a pod the daemon replaced can also have run
 // out of memory before the replacement landed, and the role whose turn that end cut off is told
 // so wherever the end is recovered.
 //
 // Every claim the runtime observes is recovered this way, the project controller's included: what
-// decides the recovery is the cause of the end and never the kind of pod or the role in it.
+// decides the recovery is the cause of the end and whether the claim owes work, never the kind of
+// pod or the role in it.
 //
 // What the displacement ended is recorded first, as a death's is (died): the process is gone
 // whatever the replacement goes on to do, and the take-back it begins with changes the task the
@@ -122,13 +124,13 @@ func (m *Machine) displaced(ctx context.Context, observation runtime.Observation
 	// lifecycle check refuses it. As for an outside end, write after the take-back and before the
 	// replacement; a failed write follows the existing owed/refused rule.
 	written := m.persist(ctx)
-	_, err := m.replaceProcess(ctx, displacedMidTurn, observation.OutOfMemory, endDisplaced)
+	err := m.relaunchIfOwed(ctx, observation.OutOfMemory, endDisplaced)
 	return errors.Join(written, err)
 }
 
 // recordDisplaced records the line and what the end cut off (recordGoneEnd), before either
 // displaced or endedFromOutside takes the task back and persists its judgement. Each then
-// replaces the process (replaceProcess), with the stored claim carrying this record.
+// relaunches a claim that owes work (relaunchIfOwed), with the stored claim carrying this record.
 // cause is who ended the process, in the daemon's words, and fromOutside whether that was
 // something outside the pod, which the record carries from its making (EndedWork.FromOutside),
 // and otherwise that displaced judged it (EndedWork.Displaced): endDisplaced and false for
@@ -231,7 +233,7 @@ func roundHoldReleased(m *Machine, ctx context.Context, ev Event) error {
 // endedFromOutside is the claim's process gone with a pod the runtime read as ended by something
 // outside it (runtime.PodEndNotOurs): an eviction the cluster marked a disruption target, a
 // preemption, a node going down, or a delete no act of the daemon's accounts for. Such an end is
-// continued in the claim's own session as a displacement is (recordDisplaced, replaceProcess),
+// continued in the claim's own session as a displacement is (recordDisplaced, relaunchIfOwed),
 // recorded as an end from outside the pod (endFromOutside, EndedWork.FromOutside) and never as
 // the daemon's replacement of it, and charged nothing — neither a death nor a launch failure —
 // however often it comes, whatever the claim's agent was doing and whether it was ready or still
@@ -275,10 +277,10 @@ func roundHoldReleased(m *Machine, ctx context.Context, ev Event) error {
 // It decides the end once. A report over an end already decided (decidedFromOutside, read on
 // entry) — a restarted daemon's first report over a stored decision, or a sweep report over a
 // relaunch the lifecycle refused — writes this end's line, leaves the record of this launch as
-// it stands (recordDisplaced), finds nothing confirmed to take back and replaces the process,
-// but records none of the three things below again and writes nothing for them. The claim
-// reads working while its relaunch waits, so the end of the turn, which operators are shown
-// (Claim.LastTurnEnd), would otherwise move to the moment of each such report.
+// it stands (recordDisplaced), finds nothing confirmed to take back and relaunches a claim that
+// owes work (relaunchIfOwed), but records none of the three things below again and writes nothing
+// for them. The claim reads working while its relaunch waits, so the end of the turn, which
+// operators are shown (Claim.LastTurnEnd), would otherwise move to the moment of each such report.
 //
 // The first judgement of the process stands. A report over a death of this launch that died
 // judged first — decided (chargedDeath), or recorded over a take-back whose write the rule owes —
@@ -336,7 +338,7 @@ func (m *Machine) endedFromOutside(ctx context.Context, observation runtime.Obse
 		m.markFromOutside()
 		written = m.persist(ctx)
 	}
-	_, err := m.replaceProcess(ctx, displacedMidTurn, observation.OutOfMemory, endFromOutside)
+	err := m.relaunchIfOwed(ctx, observation.OutOfMemory, endFromOutside)
 	return errors.Join(written, err)
 }
 
@@ -645,13 +647,49 @@ func ProcessEnds() []ProcessEnd {
 // rather than a worker that stopped with nobody told.
 func (e ProcessEnd) TellsOwner() bool { return e != EndNotMade }
 
+// relaunchIfOwed ends a displacement and an end from outside the pod (displaced, endedFromOutside)
+// once their take-back has put a task the gone turn was in back to waiting: the claim is relaunched
+// where it owes work (replaceProcess), and where it owes nothing its process, which is gone, is let
+// go with its session kept, suspended for the daemon, the end startLeft makes, so the next start
+// or delivery of its step starts it. A held suspension is ended as replaceProcess ends it, so
+// nothing is asked. A read that failed relaunches the claim: it is no word that the claim owes
+// nothing, and a claim left stopped on an open step is the loss the relaunch is for.
+func (m *Machine) relaunchIfOwed(ctx context.Context, outOfMemory bool, ending string) error {
+	if m.held == nil {
+		owes, err := m.owesWork(ctx)
+		if err != nil {
+			m.log.Warn("supervise: could not read whether the claim owes work; relaunching it", "error", err)
+		} else if !owes {
+			m.log.Info(owesNothingLine)
+			return m.suspended(ctx, SuspendedByDaemon, nil, stopOwed)
+		}
+	}
+	_, err := m.replaceProcess(ctx, displacedMidTurn, outOfMemory, ending)
+	return err
+}
+
+// owesNothingLine is the line of a claim whose pod went while it owed no work (relaunchIfOwed).
+const owesNothingLine = "supervise: the claim's process went with its pod while it owed no work; not relaunched, its session kept for the next start of its step"
+
+// owesWork is the daemon's answer to whether the claim owes work (Deps.OwesWork), read under the
+// RPC timeout.
+func (m *Machine) owesWork(ctx context.Context) (bool, error) {
+	if m.deps.OwesWork == nil {
+		return true, nil
+	}
+	reading, cancel := context.WithTimeout(ctx, m.deps.Timeouts.RPC)
+	defer cancel()
+	return m.deps.OwesWork(reading, m.claim)
+}
+
 // replaceProcess is the recovery a process ended or found stale through no fault of its own
-// (repoint's stale address, refreshPlugin's stale plugin contract, displaced's pod replaced, and
-// endedFromOutside's pod ended from outside it, whose take-back comes before this) shares once
-// logged: a task whose turn the process was running goes back to waiting first (interrupted),
-// the same recovery a death in a turn gets; a held suspension ends here as it does for a death
-// (endHeld), suspended rather than relaunched; otherwise the claim is relaunched at once through
-// the launch path a death uses (launch), a Resume of its recorded session or a Spawn over its
+// (repoint's stale address, refreshPlugin's stale plugin contract, and, for a claim that owes work,
+// displaced's pod replaced and endedFromOutside's pod ended from outside it, whose take-back comes
+// before this: relaunchIfOwed) shares once logged: a task whose turn the process was running goes
+// back to waiting first (interrupted), the same recovery a death in a turn gets; a held suspension
+// ends here as it does for a death (endHeld), suspended rather than relaunched; otherwise the claim
+// is relaunched at once through the launch path a death uses (launch), a Resume of its recorded
+// session or a Spawn over its
 // existing Sandbox when it has not registered yet. interruption is the sentence the turn's
 // recovery is logged with, and outOfMemory says whether the end that cut that turn off was the
 // pod running out of memory: only an end of a pod can carry one, since the other callers replace
@@ -682,8 +720,10 @@ func (m *Machine) replaceProcess(ctx context.Context, interruption string, outOf
 //
 // Its first step can end the replacement where it stands: a take-back the store refuses returns
 // here with the claim's process kept, nothing relaunched and no wake raised (interrupted). A
-// stale-plugin relaunch that ends there is raised again by the next pass, which reads the claim
-// as stale as it left it (refreshStalePlugins in internal/daemon). A take-back that lands marks
+// stale-plugin relaunch that ends there is raised again by what raised it, which reads the claim as
+// stale as it left it: for an idle claim's task, the next send of that task (sendPending,
+// StaleTask); for the controller and a claim in a turn that began before this daemon started, the
+// next pass (refreshStalePlugins in internal/daemon). A take-back that lands marks
 // the task as taken from that process's turn, which the let-go that follows records
 // (Machine.cutTurnOf), here or at the parked launch's turn.
 func (m *Machine) replaceNow(ctx context.Context, interruption string, outOfMemory bool, ending string) error {

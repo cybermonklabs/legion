@@ -183,10 +183,11 @@ var contractComparisonRows = []contractComparisonRow{
 	{row: "The kept pod's plugin install", declares: []declarationSite{
 		{"internal/runtime/sandbox/plugins.go", "pluginCheckScript"},
 	}},
-	// The 409 STALE_PLUGIN_CONTRACT is written where StaleRefusesCalls says the claim is stale
-	// (internal/api's staleClaim), and compares nothing of its own.
+	// The 409 STALE_PLUGIN_CONTRACT is written where RelaunchReplacesStalePlugin says a relaunch
+	// replaces the claim's process (internal/api's staleClaim and staleController), and compares
+	// nothing of its own.
 	{row: "Stale claims", compares: []comparisonSite{
-		comparedIn("internal/supervise/plugin.go", "StaleRefusesCalls", "c.PluginContract == daemonContract"),
+		comparedIn("internal/supervise/plugin.go", "RelaunchReplacesStalePlugin", "c.PluginContract == daemonContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.refreshPlugin", "m.claim.PluginContract == m.deps.PluginContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.refreshOverturned", "m.claim.PluginContract == m.deps.PluginContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.staleRegistration", "got == m.deps.PluginContract"),
@@ -198,6 +199,12 @@ var contractComparisonRows = []contractComparisonRow{
 		// A reviewer on a plugin other than this daemon's gets the launcher's supplementary read of
 		// the ordinary issue workspace when its own shim answers clean.
 		comparedIn("internal/runtime/sandbox/sandbox.go", "Runtime.WorkspaceWork", "held.PluginContract == r.contracts.Daemon"),
+	}, declares: []declarationSite{
+		// Which stale claims the lane relaunches without a task, and the pass that posts only
+		// those; refreshPlugin, its other reader, re-checks a working claim by it after its own
+		// comparison above.
+		{"internal/supervise/machine.go", "RelaunchesWithoutATask"},
+		{"internal/daemon/daemon.go", "supervision.refreshStalePlugins"},
 	}},
 	{row: "A current registration", compares: []comparisonSite{
 		comparedIn("internal/supervise/table.go", "register", "r.PluginContract == m.deps.PluginContract"),

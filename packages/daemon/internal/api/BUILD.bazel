@@ -85,6 +85,8 @@ go_library(
         "contract_20261209115026_watched-workflows-alert-route.go",
         "contract_20261209150614_retired-merger-retries.go",
         "contract_20261211120656_retired-activity.go",
+        "contract_20261212154642_pause-without-pacing.go",
+        "contract_20261212205340_lazy-plugin-relaunch.go",
         "contract_20261214065839_completion-run-phase.go",
         "contract_20261214073354_phase-entry-role.go",
         "contract_20261214075937_one-call-completion.go",
@@ -531,6 +533,7 @@ go_test_part(
 exports_files(
     [
         "state_golden_test.go",
+        "testdata/stale-registration.txt",
     ],
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",

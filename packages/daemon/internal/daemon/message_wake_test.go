@@ -25,10 +25,10 @@ import (
 )
 
 // priorityWakeRig runs real outbox start rows, the listener's reports and the runtime's
-// observations against machines backed by Postgres, under the shipped pace with no jitter, so each
-// turn is one interval after the turn before it. Its clock moves one turn at a time (run), and
-// restart reads the claims the store holds into new machines in front of a fresh pacer, as a
-// daemon's boot does. The tests on it are the ones dispatch://INFRA-5682 R1 and R2 name.
+// observations against machines backed by Postgres, under the pace these tests chose with no
+// jitter, so each turn is one interval after the turn before it. Its clock moves one turn at a
+// time (run), and restart reads the claims the store holds into new machines in front of a fresh
+// pacer, as a daemon's boot does.
 type priorityWakeRig struct {
 	t       *testing.T
 	pool    *store.Pool
@@ -64,7 +64,6 @@ func (r *priorityWakeRig) open() {
 		Runtime: r.rt, Conns: fake.NewConns(), Store: r.st, Specs: outboxSpecs{}, Clock: r.clock, Log: log,
 		Limits:         supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 3},
 		PluginContract: 24,
-		RefreshGate:    supervise.NewRefreshGate(0),
 		Timeouts:       supervise.Timeouts{Boot: time.Hour, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Hour, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		WakePace:       wakePaceOf(wakepace.New(testWakeRate, testWakeBurst, nil), r.clock),
 	}
@@ -72,7 +71,7 @@ func (r *priorityWakeRig) open() {
 	r.t.Cleanup(sup.stop)
 	r.runner = &outbox{log: log, pool: r.pool, records: r.records, supervisor: sup, trees: r.st,
 		project: "legion", dispatchProject: "LEGION", now: r.clock.Now}
-	if _, out := sup.deps.WakePace.Pacer.Join(wakepace.Second).Let(); !out {
+	if _, out := sup.deps.WakePace.Pacer.Join(wakepace.Second, wakepace.Rank{}).Let(); !out {
 		r.t.Fatal("the fresh bucket did not let its burst out")
 	}
 }

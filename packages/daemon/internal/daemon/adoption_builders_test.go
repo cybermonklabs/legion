@@ -2,8 +2,7 @@ package daemon
 
 // Every role of an issue works one jj workspace, and a task that adopts it snapshots that workspace
 // and then runs `jj metaedit --update-author` or `jj new` on its `@` under whichever role is
-// working there. So the daemon adopts the working copy only for a task that names a phase, and
-// holds such a task while another claim of the issue is in a turn
+// working there. So the daemon adopts the working copy only for a task that names a phase
 // (cybermonklabs/legion#2539). That rule is one predicate, supervise's adopts, and it reads one
 // field: the delivery's Phase. No builder of a task decides whether its task adopts. Each writes an
 // outbox row, and the outbox copies the row's Phase onto the delivery it hands the claim (the
@@ -15,11 +14,10 @@ package daemon
 //
 // So each builder is pinned where it writes its row. In every case the daemon's own builder writes
 // the row, through the fact the daemon applies or the pass it runs, and the real outbox executes
-// that row against machines given the daemon's App identity per role and its answer to which claim
-// of an issue is in a turn, but not its background read, since these agents send no activity
-// report (adoptingWithNoBackgroundRead). An adoption is the fake runtime's record of it,
-// attributed to the claim its locator names. The pod update round's asks are pinned beside the
-// fleet round (TestPodUpdateTheRoundsAsksAdoptNothingWhileTheImplementerIsInATurn).
+// that row against machines given the daemon's App identity per role (adoptingAsTheDaemonDoes). An
+// adoption is the fake runtime's record of it, attributed to the claim its locator names. The pod
+// update round's asks are pinned beside the fleet round
+// (TestPodUpdateTheRoundsAsksAdoptNothingWhileTheImplementerIsInATurn).
 
 import (
 	"context"
@@ -41,7 +39,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -65,10 +62,9 @@ const (
 // store, the workflow engine and admission as the handlers every fact is applied through, the
 // outbox runner, and a supervisor whose claim store is the daemon's own, so the workflow reads each
 // claim and its pending task from Postgres where a live daemon leaves them. The supervisor is wired
-// as daemon.go wires it but for the background read: the App identity and the turn answer
-// (adoptingWithNoBackgroundRead), the step check (Deps.StepStands), the root architect's two
-// answers (Deps.RootHears, Deps.RootTask), and the ready and failure facts each claim's machine
-// reports (workflowRuntime.terminal).
+// as daemon.go wires it: the App identity (adoptingAsTheDaemonDoes), the step check
+// (Deps.StepStands), the root architect's two answers (Deps.RootHears, Deps.RootTask), and the
+// ready and failure facts each claim's machine reports (workflowRuntime.terminal).
 type adoptionRig struct {
 	t         *testing.T
 	ctx       context.Context
@@ -106,7 +102,7 @@ func newAdoptionRig(t *testing.T) *adoptionRig {
 	sup.deps.StepStands = answers.stepStands
 	sup.deps.RootHears = answers.rootHears
 	sup.deps.RootTask = answers.rootTask
-	adoptingWithNoBackgroundRead(sup)
+	adoptingAsTheDaemonDoes(sup)
 	sup.OnDurableState(answers.terminal)
 	return &adoptionRig{
 		t: t, ctx: ctx, pool: pool, records: records, st: st, engine: engine, admission: admission, sup: sup, rt: rt,
@@ -368,9 +364,8 @@ func (r *adoptionRig) heldTask(issue string, role claim.Role) supervise.Delivery
 }
 
 // TestOnlyThePhaseOwnersTaskAdoptsTheWorkingCopy pins adopts where each of five builders writes
-// its row (see the file's comment): a look and the root architect's start adopt nothing, the three
-// phase tasks are adopted once each by the phase owner alone, and a phase task waits, unadopted,
-// while another role of the issue is in a turn.
+// its row (see the file's comment): a look and the root architect's start adopt nothing, and the
+// three phase tasks are adopted once each by the phase owner alone.
 func TestOnlyThePhaseOwnersTaskAdoptsTheWorkingCopy(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -381,7 +376,7 @@ func TestOnlyThePhaseOwnersTaskAdoptsTheWorkingCopy(t *testing.T) {
 		{"the root architect's start from admission reaches the architect with no adoption", theArchitectsStartAdoptsNothing},
 		{"a mid-phase re-admission adopts for the phase owner alone", aReadmissionAdoptsForThePhaseOwnerAlone},
 		{"the resume task of a phase owner that comes back ready is adopted once", aReadyOwnersResumeTaskIsAdoptedOnce},
-		{"a transition's phase start waits out another role's turn and is then adopted once", aPhaseStartWaitsOutATurn},
+		{"a transition's phase start is adopted once for the phase owner", aPhaseStartIsAdoptedOnce},
 	} {
 		t.Run(tc.name, func(t *testing.T) { tc.run(newAdoptionRig(t)) })
 	}
@@ -525,14 +520,12 @@ func aReadyOwnersResumeTaskIsAdoptedOnce(r *adoptionRig) {
 	r.wantNothingSent(issue.Key, claim.RoleImplementer)
 }
 
-// aPhaseStartWaitsOutATurn: a transition starts its phase's worker on one row that carries the
-// task and names the phase (Engine.started, through workflow.StartOrOwe), so that task adopts, and
-// because it adopts it waits while another claim of the issue is in a turn (supervise's
-// sendPending). The planner completes planning from inside its turn, as the handoff route applies
-// that completion, and the implementer the transition creates comes up while that turn still runs:
-// its task is held, unsent and unadopted, until the planner's turn ends, and then adopted once, as
-// the implementer's App.
-func aPhaseStartWaitsOutATurn(r *adoptionRig) {
+// aPhaseStartIsAdoptedOnce: a transition starts its phase's worker on one row that carries the
+// task and names the phase (Engine.started, through workflow.StartOrOwe), so that task adopts. The
+// planner completes planning from inside its turn, as the handoff route applies that completion,
+// and the implementer the transition creates comes up and is adopted for once, as the
+// implementer's App; the planner is adopted for nothing.
+func aPhaseStartIsAdoptedOnce(r *adoptionRig) {
 	issue := record.Issue{Key: adoptionPlanningRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: adoptionProject, Tree: adoptionPlanningRoot, Title: "Workflow", Phase: phase.Planning, Generation: 1,
 		Status: "in_progress", Rank: "U", HandedOver: true}
@@ -560,17 +553,6 @@ func aPhaseStartWaitsOutATurn(r *adoptionRig) {
 	if want := fmt.Sprintf("%s%d", outboxDeliveryPrefix, start.row.ID); task.ID != want {
 		r.t.Fatalf("the implementer holds %+v, want the task of the transition's start row, %s", task, want)
 	}
-	if got, made := r.delivered(issue.Key, claim.RoleImplementer), adoptionsOf(r.rt, r.token(issue.Key, claim.RoleImplementer)); len(got) != 0 || len(made) != 0 {
-		r.t.Errorf("while the planner was in a turn the implementer was prompted with %v and had the working copy adopted as %v; want its phase task held, unsent and unadopted, until that turn ends",
-			got, made)
-	}
-
-	// The turn ends as Oh My Pi reports it, through the inbox the worker's stream feeds, which the
-	// daemon tells the issue's other claims of (wakeIssue).
-	r.sup.post(planner, supervise.StreamTurnEnd{Claim: planner})
-	testwait.Eventually(r.t, "the implementer's phase task to be sent once the planner's turn ended", func() bool {
-		return len(r.delivered(issue.Key, claim.RoleImplementer)) > 0
-	})
 	r.settle()
 	r.wantSent(issue.Key, claim.RoleImplementer, task.ID, "legion-implementer[bot]")
 	if made := adoptionsOf(r.rt, planner); len(made) != 0 {

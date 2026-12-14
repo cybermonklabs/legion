@@ -249,7 +249,7 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	})
 
 	// The plugin of the release before. This daemon refuses a registration at any contract but its
-	// own (claim.StalePluginContract), and relaunches onto the current plugin a pane that speaks
+	// own (claim.StalePluginRegistration), and relaunches onto the current plugin a pane that speaks
 	// another contract once its turn ends after a boot (supervise's plugin-refresh wake). So a pane
 	// of the release before meets this daemon only as a pane registered under that release that
 	// outlives the upgrade, within the turn it was in: the tester registers and takes its task, its

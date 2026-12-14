@@ -113,10 +113,10 @@ type pacingLive struct {
 }
 
 // newPacingLive readies a daemon over the package's broker whose clock starts at start and stands
-// still, at the shipped pace with no jitter, whose Dispatch board lists every issue it holds — the
-// boot lingers closed a recorded issue the listing does not name — and whose outbox sweeps its lanes
-// every second, so a catch-up row the proof makes due runs within a second (makeDue). Nothing is
-// seeded and nothing booted yet.
+// still, at the pace these tests chose with no jitter, whose Dispatch board lists every issue it
+// holds — the boot lingers closed a recorded issue the listing does not name — and whose outbox
+// sweeps its lanes every second, so a catch-up row the proof makes due runs within a second
+// (makeDue). Nothing is seeded and nothing booted yet.
 func newPacingLive(t *testing.T, start time.Time) *pacingLive {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
@@ -202,7 +202,7 @@ func (r *pacingLive) unfinished(n int, issue string) supervise.Claim {
 }
 
 // idle is the implementer of issue idle on a tmux pane of its own (idleRole), on contract: the
-// daemon's own, or an older one, which the boot's stale-plugin pass refreshes through the pacing.
+// daemon's own, or an older one.
 func (r *pacingLive) idle(n int, issue string, contract int) supervise.Claim {
 	r.t.Helper()
 	return r.idleRole(n, issue, issue, claim.RoleImplementer, contract)
@@ -219,8 +219,8 @@ func (r *pacingLive) idleRole(n int, issue, tree string, role claim.Role, contra
 	return c
 }
 
-// stale is the implementer of issue idle on a plugin contract older than the daemon's, whose
-// plugin refresh the boot's stale-plugin pass raises through the pacing.
+// stale is the implementer of issue idle on a plugin contract older than the daemon's, which the
+// boot's stale-plugin pass posts nothing for while it is idle (staleInATurn seeds one in a turn).
 func (r *pacingLive) stale(n int, issue string) supervise.Claim {
 	r.t.Helper()
 	return r.idle(n, issue, supervise.PodUpdateContract-1)
@@ -832,17 +832,47 @@ func (r *pacingLive) laterCatchUp(issue, parent string) *pacingWake {
 	return w
 }
 
+// staleTurn is a stale claim in a turn that began before the boot, so the boot's pass holds its
+// relaunch for that turn's end (supervise's holdStaleRelaunch), and the agent that runs the turn
+// once dial connects it (waveTurn). name is the name of the refresh the turn's end raises.
+type staleTurn struct {
+	name      string
+	claim     supervise.Claim
+	bootToken string
+	turn      *waveTurn
+}
+
+// staleInATurn seeds n's implementer as a root of its own at priority, on a plugin contract older
+// than the daemon's (stale), working in a turn that began a minute before the boot.
+func (r *pacingLive) staleInATurn(n int, priority liveDispatchPriority, name string) *staleTurn {
+	r.t.Helper()
+	c := r.stale(n, r.key(n))
+	c.State, c.LastTurnStart = supervise.StateWorking, r.origin.Add(-time.Minute)
+	held := &staleTurn{name: name, claim: c, bootToken: "the-turn-of-" + string(c.Token)}
+	held.claim.BootTokenHash = supervise.HashBootToken(held.bootToken)
+	r.root(n, priority, held.claim)
+	return held
+}
+
+// dial connects the turn's agent to the booted daemon at address, and waits for the claim to stay
+// working on the agent's answer that the turn still runs.
+func (h *staleTurn) dial(t *testing.T, r *pacingLive, address string) {
+	t.Helper()
+	h.turn = dialWaveTurn(t, address, h.bootToken, h.claim.Token)
+	r.awaitClaimState(h.claim.Token, supervise.StateWorking)
+}
+
 // laterPluginRefresh ends a connected stale claim's held turn after the boot.
 // Its refresh must join before any old launch place is replaced.
-func (r *pacingLive) laterPluginRefresh(c supervise.Claim, turn *waveTurn) *pacingWake {
+func (r *pacingLive) laterPluginRefresh(held *staleTurn) *pacingWake {
 	r.t.Helper()
-	turn.endTurn()
-	key := pacingKey{claim: c.Token, kind: supervise.WakePluginRefresh}
-	testwait.Eventually(r.t, "the held turn's plugin refresh to join after the boot", func() bool {
+	held.turn.endTurn()
+	key := pacingKey{claim: held.claim.Token, kind: supervise.WakePluginRefresh}
+	testwait.Eventually(r.t, "the turn's end to raise "+held.name, func() bool {
 		_, waits := r.waitingNow()[key]
 		return waits
 	})
-	w := r.expect("plugin refresh raised by the held turn's end", key, c.Issue, pacingSecond, 0)
-	r.checkpoint("the held turn's refresh joined behind the old launch places")
+	w := r.expect(held.name, key, held.claim.Issue, pacingSecond, 0)
+	r.checkpoint(held.name + " joined behind the old launch places")
 	return w
 }
