@@ -53,7 +53,9 @@ type OwedResponse struct {
 // to the one the claim records; activity reads the session no further than its field. A session
 // the claim does not record gets claim.InvalidSecret too: the answer names the claim's work, and
 // the route tells it to no process but the one whose turn it is for, nor to a caller that cannot
-// prove it holds the claim.
+// prove it holds the claim. A claim the daemon holds no machine for is read from the store first,
+// so an unknown claim is still refused claim.InvalidSecret, but a store read that fails answers 500
+// where it answered 403; the plugins treat the two alike.
 //
 // A retired claim answers its recorded session that it owes nothing without checking the secret,
 // even when the daemon has dropped its machine. An unregistered retired claim answers no such
@@ -92,24 +94,15 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	}
 	_, c, ok := s.authenticated(req.ClaimToken, req.Secret)
 	if !ok {
-		if machine, held := s.supervisor.Machine(req.ClaimToken); held {
-			c := machine.Claim()
-			if (c.State == supervise.StateFailed && (c.Session == "" || c.HoldsSession(req.SessionID))) ||
-				(c.State == supervise.StateRetired && c.Session != "" && c.HoldsSession(req.SessionID)) {
-				s.writeAnswer(w, r, AnswerOwed, http.StatusOK, OwedResponse{})
-				return
-			}
-		} else {
-			c, found, err := s.supervisor.ClaimOfProject(r.Context(), req.ClaimToken)
-			if err != nil {
-				s.logRequestFailure(r, err, "api: could not read the claim of an owed request", "claim", req.ClaimToken)
-				s.refuse(w, r, http.StatusInternalServerError, "could not read the claim of the owed request")
-				return
-			}
-			if found && c.State == supervise.StateRetired && c.Session != "" && c.HoldsSession(req.SessionID) {
-				s.writeAnswer(w, r, AnswerOwed, http.StatusOK, OwedResponse{})
-				return
-			}
+		c, held, found, read := s.claimWithoutSecret(w, r, req.ClaimToken, "an owed request", "the owed request")
+		if !read {
+			return
+		}
+		failed := held && c.State == supervise.StateFailed && (c.Session == "" || c.HoldsSession(req.SessionID))
+		retired := found && c.State == supervise.StateRetired && c.Session != "" && c.HoldsSession(req.SessionID)
+		if failed || retired {
+			s.writeAnswer(w, r, AnswerOwed, http.StatusOK, OwedResponse{})
+			return
 		}
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 		return

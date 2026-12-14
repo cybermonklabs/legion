@@ -8,6 +8,26 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
+// retire closes the claim's issue through its machine, which retires the claim.
+func (h *harness) retire(token claim.Token) {
+	h.t.Helper()
+	machine, ok := h.supervisor.Machine(token)
+	if !ok {
+		h.t.Fatal("claim has no machine")
+	}
+	if err := machine.Handle(h.ctx, supervise.RequestIssueClose{Claim: token}); err != nil {
+		h.t.Fatalf("retire claim: %v", err)
+	}
+}
+
+// evict removes the claim's machine from the supervisor's memory and leaves the stored claim, as
+// a daemon that evicts claims from memory will.
+func (h *harness) evict(token claim.Token) {
+	h.supervisor.mu.Lock()
+	defer h.supervisor.mu.Unlock()
+	delete(h.supervisor.machines, token)
+}
+
 func TestRetiredClaimOwesNothingToItsSession(t *testing.T) {
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
@@ -16,13 +36,7 @@ func TestRetiredClaimOwesNothingToItsSession(t *testing.T) {
 	wrong := request
 	wrong.Secret = "wrong secret"
 	wantRefusal(t, h.request(http.MethodPost, "/legion/v1/claims/owed", wrong, nil), claim.InvalidSecret.Status, claim.InvalidSecret.Message)
-	machine, ok := h.supervisor.Machine(token)
-	if !ok {
-		t.Fatal("claim has no machine")
-	}
-	if err := machine.Handle(h.ctx, supervise.RequestIssueClose{Claim: token}); err != nil {
-		t.Fatalf("retire claim: %v", err)
-	}
+	h.retire(token)
 	if got := h.stored(token); got.State != supervise.StateRetired || got.Session != request.SessionID {
 		t.Fatalf("claim after close = %+v, want retired with its session", got)
 	}
@@ -43,9 +57,7 @@ func TestRetiredClaimOwesNothingToItsSession(t *testing.T) {
 	otherSession := request
 	otherSession.SessionID = "ses_other"
 	wantRefusal(t, h.request(http.MethodPost, "/legion/v1/claims/owed", otherSession, nil), claim.InvalidSecret.Status, claim.InvalidSecret.Message)
-	h.supervisor.mu.Lock()
-	delete(h.supervisor.machines, token)
-	h.supervisor.mu.Unlock()
+	h.evict(token)
 	check(request)
 	wantRefusal(t, h.request(http.MethodPost, "/legion/v1/claims/owed", otherSession, nil), claim.InvalidSecret.Status, claim.InvalidSecret.Message)
 	unknown := request
@@ -71,16 +83,8 @@ func TestRetiredBootOutcomeNamesRetirementAfterItsMachineLeavesMemory(t *testing
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	h.registered(boot, "ses_implementer")
-	machine, ok := h.supervisor.Machine(token)
-	if !ok {
-		t.Fatal("claim has no machine")
-	}
-	if err := machine.Handle(h.ctx, supervise.RequestIssueClose{Claim: token}); err != nil {
-		t.Fatalf("retire claim: %v", err)
-	}
-	h.supervisor.mu.Lock()
-	delete(h.supervisor.machines, token)
-	h.supervisor.mu.Unlock()
+	h.retire(token)
+	h.evict(token)
 	request := claim.TurnOutcomeRequest{BootToken: boot, Generation: 1, Sequence: 1, Outcome: claim.TurnClean}
 	recorder, _ := h.turnOutcome(request)
 	refused(t, recorder, http.StatusConflict, "CLAIM_RETIRED")
@@ -119,9 +123,7 @@ func TestALiveClaimWithNoMachineKeepsItsRefusals(t *testing.T) {
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	registered := h.registered(boot, "ses_implementer")
-	h.supervisor.mu.Lock()
-	delete(h.supervisor.machines, token)
-	h.supervisor.mu.Unlock()
+	h.evict(token)
 	if got := h.stored(token); got.State == supervise.StateRetired || got.Session != "ses_implementer" || got.Generation != registered.Generation {
 		t.Fatalf("stored claim = %+v, want a live claim with its session at generation %d", got, registered.Generation)
 	}
@@ -138,17 +140,9 @@ func TestRetiredBootOutcomeDoesNotAcceptAReplacedLaunch(t *testing.T) {
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	h.registered(boot, "ses_implementer")
-	machine, ok := h.supervisor.Machine(token)
-	if !ok {
-		t.Fatal("claim has no machine")
-	}
-	if err := machine.Handle(h.ctx, supervise.RequestIssueClose{Claim: token}); err != nil {
-		t.Fatalf("retire claim: %v", err)
-	}
+	h.retire(token)
 	h.supervisor.beforeMachine = func() {
-		h.supervisor.mu.Lock()
-		delete(h.supervisor.machines, token)
-		h.supervisor.mu.Unlock()
+		h.evict(token)
 		if _, err := h.store.Pool().Exec(h.ctx, `update claims set generation = 2, boot_token_hash = $2 where token = $1`,
 			string(token), supervise.HashBootToken("new boot token")); err != nil {
 			t.Fatalf("replace the launch: %v", err)

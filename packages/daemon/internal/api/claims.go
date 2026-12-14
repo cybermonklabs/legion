@@ -462,10 +462,8 @@ func (s *server) turnOutcomeByBootToken(w http.ResponseWriter, r *http.Request, 
 	}
 	if !supervised {
 		if generation == launch.Generation {
-			c, found, err := s.supervisor.ClaimOfProject(r.Context(), launch.Claim)
-			if err != nil {
-				s.logRequestFailure(r, err, "api: could not read the claim of a turn outcome", "claim", launch.Claim)
-				s.refuse(w, r, http.StatusInternalServerError, "could not read the claim of the turn outcome")
+			c, _, found, read := s.claimWithoutSecret(w, r, launch.Claim, "a turn outcome", "the turn outcome")
+			if !read {
 				return "", nil, false
 			}
 			if found && c.State == supervise.StateRetired && c.Generation == launch.Generation {
@@ -562,35 +560,6 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// refuseReportClaim names a retired claim after a report's authentication fails. A live
-// machine's state takes precedence over the row; a machine absent from memory is read from the
-// store. Neither report records anything on this path.
-func (s *server) refuseReportClaim(w http.ResponseWriter, r *http.Request, token claim.Token) {
-	var retired bool
-	if machine, found := s.supervisor.Machine(token); found {
-		retired = machine.Claim().State == supervise.StateRetired
-	} else {
-		c, found, err := s.supervisor.ClaimOfProject(r.Context(), token)
-		if err != nil {
-			s.logRequestFailure(r, err, "api: could not read the claim of a report", "claim", token)
-			s.refuse(w, r, http.StatusInternalServerError, "could not read the claim of the report")
-			return
-		}
-		retired = found && c.State == supervise.StateRetired
-	}
-	if retired {
-		s.refuseRetiredReport(w, r)
-		return
-	}
-	s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
-}
-
-// refuseRetiredReport answers an activity or turn-outcome report of a retired claim 409
-// claim.RetiredClaimCode.
-func (s *server) refuseRetiredReport(w http.ResponseWriter, r *http.Request) {
-	s.writeFailure(w, r, http.StatusConflict, claim.RetiredClaimCode, "the claim is retired; the report was not recorded")
 }
 
 // ReleaseRecord is one release of an issue pod as a reader of the records sees it: the run it
