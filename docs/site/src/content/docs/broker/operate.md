@@ -1255,8 +1255,10 @@ The broker asks Dispatch nothing for such a token: the entry chose its projects.
 each write of the token under its session, for its service and under no person. Dispatch's
 project check judges a `named` token as it judges a person's `named` token for the same project:
 it writes another project's objects as a token that names no project does, and an object of a
-private project that the entry does not name gets the answer of an object that does not exist. A
-write that belongs to the deployment, such as a project create, is `403 PROJECT_SCOPE_DEPLOYMENT`
+private project that the entry does not name gets the answer of an object that does not exist. It
+deletes a file or an image only of the project its entry names: the delete of another project's
+file or image, public or not, is `403 PROJECT_SCOPE` for both. A write that belongs to the
+deployment, such as a project create, is `403 PROJECT_SCOPE_DEPLOYMENT`
 for both. At this release Dispatch does not read a `public` token's list, so such a token writes
 wherever a token that names no project may. An entry that fixes no session takes the session the
 trade names, and the broker refuses a trade that names none; a daemon may register a pod of a job
