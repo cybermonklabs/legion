@@ -131,6 +131,11 @@ jobs:
         with:
           persist-credentials: false
 
+      - id: boundary-key
+        env:
+          INPUT_HASH: ${{ hashFiles('packages/envoy/.golangci-boundaries.yml', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'go.work', 'go.work.sum') }}
+        run: echo "hash=$INPUT_HASH" >> "$GITHUB_OUTPUT"
+
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -171,7 +176,8 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/dispatch-boundaries
-          key: dispatch-boundaries-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-lint${{ steps.boundary-golangci.outputs.version }}-${{ steps.boundary-golangci.outputs.digest }}-${{ hashFiles('packages/envoy/.golangci-boundaries.yml', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'go.work', 'go.work.sum') }}-
+          key: dispatch-boundaries-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-lint${{ steps.boundary-golangci.outputs.version }}-${{ steps.boundary-golangci.outputs.digest }}-${{ steps.boundary-key.outputs.hash }}
+          restore-keys: dispatch-boundaries-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-lint${{ steps.boundary-golangci.outputs.version }}-${{ steps.boundary-golangci.outputs.digest }}-${{ steps.boundary-key.outputs.hash }}-
       - name: Fill Dispatch boundary analysis cache
         if: github.ref == 'refs/heads/main'
         working-directory: packages/envoy
@@ -187,12 +193,12 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/dispatch-boundaries
-          key: ${{ steps.boundary-cache.outputs.cache-primary-key }}${{ github.sha }}
+          key: dispatch-boundaries-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-lint${{ steps.boundary-golangci.outputs.version }}-${{ steps.boundary-golangci.outputs.digest }}-${{ steps.boundary-key.outputs.hash }}-${{ github.sha }}
       - name: Name the boundary cache saved by this run
         id: boundary-saved
         if: github.ref == 'refs/heads/main' && steps.boundary-save.outcome == 'success'
         env:
-          KEY: ${{ steps.boundary-cache.outputs.cache-primary-key }}${{ github.sha }}
+          KEY: ${{ steps.boundary-cache.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "dispatch-boundaries-${RUNNER_ARCH,,}=$KEY" >> "$GITHUB_OUTPUT"
 
       - name: Delete the build cache's entries the builds did not use, and the module zips
