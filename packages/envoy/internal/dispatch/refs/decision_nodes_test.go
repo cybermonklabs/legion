@@ -716,7 +716,7 @@ func TestAnOwedDecisionRestoredAcrossAHistoryGapPredictsItsSettledChange(t *test
 	}
 	predicted := owed.Node
 	predicted.Text = body
-	if err := KeepUnchangedVersion(ctx, database.Pool, &predicted); err != nil {
+	if err := KeepUnchangedVersion(ctx, database.Pool, &predicted, &texts); err != nil {
 		t.Fatal(err)
 	}
 	wantAuthors := []model.Actor{bob}

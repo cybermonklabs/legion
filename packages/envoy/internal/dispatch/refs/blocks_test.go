@@ -1022,9 +1022,10 @@ func TestABlockRespelledByAnotherWriterKeepsItsVersion(t *testing.T) {
 	}
 }
 
-// A pass over a version that no pass indexed reads no block's earlier reading: version 2 changed
-// item b and version 3 restores it in the earlier writer's spelling, so the list keeps no version
-// a reading of versions 1 and 3 alone would give it, and takes version 3, where its text stands.
+// A pass over a version that no pass indexed reads the block through it: version 2 changed item b
+// and version 3 restores it in the earlier writer's spelling, so the list, which reads otherwise at
+// version 2, keeps no version a reading of versions 1 and 3 alone would give it, and takes version
+// 3, where its text stands.
 func TestAPassOverAnUnindexedVersionKeepsNoVersionByReading(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

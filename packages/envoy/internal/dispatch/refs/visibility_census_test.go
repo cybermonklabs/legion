@@ -219,7 +219,8 @@ var readsWithoutAViewer = map[string]string{
 	"ItemIndexRead.Index": serverWork + " - a write's read phase reads the item's block index it plans against, as ReadItemIndex does",
 	"ItemsOwedWindows":    serverWork,
 	"KeepUnchangedVersion": nodeDetail + " - the last change of a block of a document whose block index is owed, which its caller " +
-		"read through OwedBlockNode, read off the index's row of that block",
+		"read through OwedBlockNode, read off the index's row of that block and, where the index skipped versions, the block's " +
+		"reading in each of them by its saved id",
 	"ListOwed":         serverWork,
 	"ListOwedAfter":    serverWork + " - the forms drain walks its queue by a keyset cursor, a batch a pass",
 	"NextExcerptRetry": serverWork,
