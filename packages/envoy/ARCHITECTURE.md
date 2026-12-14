@@ -42,6 +42,7 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
   Head and base webhooks, new subscription discovery and listener readiness owe reads; live interest bounds retries.
   Dispatch claims and batches the reads through the configured GitHub App client, and the listener publishes confirmed conflicts through each session's durable consumer.
   The `envoy_merge_state` bucket has no expiry and stays separate from CI observations.
+  `natsgrant` and `infra/` grant its key-value calls with the other listener buckets, and the purge of `KV_envoy_merge_state`, which retires a key's old generation, to listener grants alone.
 
 - `cmd/natstail` prints the envelopes on a NATS subject;
   `cmd/mcp` is the MCP bridge; `cmd/spec-check` and `cmd/architecture-check` judge a checkout's `.dispatch/` as Dispatch's importer does;
