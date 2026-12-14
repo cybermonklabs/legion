@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Markdown round trips share identical engine reads and renders within each request.
+  Document edits reuse the strict read of their stored Markdown when indexing its
+  references, rather than parsing the same text again. The readings, refusals and
+  stored Markdown are unchanged; no answer is cached across requests.
+time: 2026-12-14T00:28:24Z
+custom:
+  Issue: LINUX-3461
