@@ -55,10 +55,28 @@ type actorRowCase struct {
 	sideTokens []identifierSideTokenPair
 	tag        string
 	seeds      []actorRowSeed
+	seedTimes  []actorRowSeedTime
 }
 
 func (c *actorRowCase) recordSeed(source, value string) {
 	c.seeds = append(c.seeds, actorRowSeed{source: source, value: value})
+}
+
+// recordSeedTime records at, a time a row one of the case's seeds wrote holds, under source in seed
+// order. A copy of it the request sends or stores binds, as preexisting, to the time the other
+// program's seeds recorded at the same place (actorRowBindDifferences).
+func (c *actorRowCase) recordSeedTime(source string, at time.Time) {
+	c.seedTimes = append(c.seedTimes, actorRowSeedTime{source: source, at: at})
+}
+
+// seedRowTime is the time query reads on the case's own stack from a row one of its seeds wrote.
+func (c *actorRowCase) seedRowTime(query string, args ...any) time.Time {
+	c.t.Helper()
+	var at time.Time
+	if err := c.stack.Pool.QueryRow(context.Background(), query, args...).Scan(&at); err != nil {
+		c.t.Fatalf("read a seeded time of %s/%s on %s: %v", c.entry.ID, c.form, c.stack.Role, err)
+	}
+	return at
 }
 
 var (
@@ -361,10 +379,11 @@ func (c *actorRowCase) built(r actorRowReq) identifierBuiltRequest {
 		c.t.Fatalf("read %s clock after seeding %s/%s: %v", c.stack.Role, c.entry.ID, c.form, err)
 	}
 	actorRowRecords.Store(actorRowRecordKey{stack: c.stack, id: c.entry.ID, form: c.form, seq: c.env.Seq}, &actorRowRecord{
-		project:  c.project,
-		tag:      c.tag,
-		seeds:    slices.Clone(c.seeds),
-		seededAt: seededAt,
+		project:   c.project,
+		tag:       c.tag,
+		seeds:     slices.Clone(c.seeds),
+		seedTimes: slices.Clone(c.seedTimes),
+		seededAt:  seededAt,
 	})
 	id, form, seq := c.entry.ID, c.form, c.env.Seq
 	req.AfterComparison = func(t testing.TB, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
@@ -424,14 +443,21 @@ type actorRowSeed struct {
 	value  string
 }
 
+type actorRowSeedTime struct {
+	source string
+	at     time.Time
+}
+
 // actorRowRecord is what one build of a case wrote before its request: the project and tag every
-// row it owns is found by, each value its seeds created in order, and the database's clock once
-// they had, which divides the times its seeds wrote from the times its request wrote.
+// row it owns is found by, each value its seeds created and each time their rows hold, in order,
+// and the database's clock once they had, which divides the times its seeds wrote from the times
+// its request wrote.
 type actorRowRecord struct {
-	project  string
-	tag      string
-	seeds    []actorRowSeed
-	seededAt time.Time
+	project   string
+	tag       string
+	seeds     []actorRowSeed
+	seedTimes []actorRowSeedTime
+	seededAt  time.Time
 }
 
 var actorRowRecords sync.Map
@@ -449,11 +475,12 @@ func actorRowRecordOf(t testing.TB, stack *identifierRoleStack, id, form string,
 
 // actorRowBindDifferences binds each scalar that differs between two programs' answers. A value one
 // of the case's own seeds created binds to its counterpart from the other program's seeds, in seed
-// order. Any other value binds only where a row this case owns in each program's own database
-// holds it, from the sources the builder declared: an id as a generated id, a time as written by
-// the request when both sides wrote it after their seeds (the comparator holds it to the
-// operation window) and as preexisting when both sides wrote it before. A value no source holds
-// for this case stays unbound, and the comparator reports it.
+// order, and so does a time one of their rows holds, as preexisting, wherever a request effect
+// holds exactly the two. Any other value binds only where a row this case owns in each program's
+// own database holds it, from the sources the builder declared: an id as a generated id, a time as
+// written by the request when both sides wrote it after their seeds (the comparator holds it to
+// the operation window) and as preexisting when both sides wrote it before. A value no source
+// holds for this case stays unbound, and the comparator reports it.
 func actorRowBindDifferences(
 	t testing.TB,
 	built *identifierBuiltRequest,
@@ -480,6 +507,23 @@ func actorRowBindDifferences(
 			t.Fatalf("bind seed %d (%s): %v", i, l.source, err)
 		}
 		seedPairs[l.value] = r
+	}
+	if len(left.seedTimes) != len(right.seedTimes) {
+		t.Fatalf("%s recorded %d seeded times and %s %d", leftStack.Role, len(left.seedTimes), rightStack.Role, len(right.seedTimes))
+	}
+	for i := range left.seedTimes {
+		l, r := left.seedTimes[i], right.seedTimes[i]
+		if l.source != r.source {
+			t.Fatalf("seeded time %d is %s on %s and %s on %s", i, l.source, leftStack.Role, r.source, rightStack.Role)
+		}
+		// The key is no JSON path, so no answer path takes the binding: only a request effect that
+		// holds exactly these two times reaches it (identifierEffectContext.timeBinding).
+		built.TimestampPaths[fmt.Sprintf("seed:%d:%s", i, l.source)] = identifierTimestampBinding{
+			SourceColumn:  l.source,
+			LeftExpected:  l.at,
+			RightExpected: r.at,
+			Preexisting:   true,
+		}
 	}
 	if len(leftAns.body) == 0 || len(rightAns.body) == 0 {
 		return
@@ -1077,6 +1121,14 @@ func (c *actorRowCase) seedDoc(ownerPath, name, content string) actorRowArtifact
 		c.t.Fatalf("seeded artifact missing id: %s", string(ans.body))
 	}
 	c.recordSeed("artifacts.id", seeded.ID)
+	// The document's node names this event as the cause of its write, so a request that writes the
+	// node again binds the node's before image through this seed.
+	var eventID string
+	if err := c.stack.Pool.QueryRow(context.Background(),
+		`SELECT id::text FROM events WHERE type = 'artifact.created' AND payload->'artifact'->>'id' = $1`, seeded.ID).Scan(&eventID); err != nil {
+		c.t.Fatalf("read the artifact.created event of seeded artifact %s (%s/%s on %s): %v", seeded.ID, c.entry.ID, c.form, c.stack.Role, err)
+	}
+	c.recordSeed("events.id", eventID)
 	return seeded
 }
 
@@ -1177,7 +1229,8 @@ func (c *actorRowCase) seedMessage(issueKey string, owned bool) string {
 }
 
 // seedMentionedComment writes a comment mentioning actorRowOtherSession, which the stack's
-// listener knows, so attempt 1 is a real delivery that session owns.
+// listener knows, so attempt 1 is a real delivery that session owns, and records what the write
+// made (recordMention).
 func (c *actorRowCase) seedMentionedComment(issueKey string) (commentID, target string) {
 	c.t.Helper()
 	c.registerListenerSession(actorRowOtherSession, []string{})
@@ -1188,13 +1241,61 @@ func (c *actorRowCase) seedMentionedComment(issueKey string) (commentID, target 
 		"delivery": "steer",
 		"actor":    actorRowSession(actorRowSeedSession),
 	}, credSharedAgent, http.StatusCreated)
-	commentID = actorRowExtractID(c.t, ans.body)
-	c.recordSeed("comments.id", commentID)
-	return commentID, target
+	m := actorRowMention{commentID: actorRowExtractID(c.t, ans.body)}
+	if err := c.stack.Pool.QueryRow(context.Background(), `
+		SELECT c.created_at, e.id::text, e.created_at
+		FROM comments c JOIN events e ON e.type = 'comment.created' AND e.payload->>'id' = c.id::text
+		WHERE c.id = $1::uuid`, m.commentID).Scan(&m.commentAt, &m.eventID, &m.eventAt); err != nil {
+		c.t.Fatalf("read seeded comment %s and its comment.created event (%s/%s on %s): %v", m.commentID, c.entry.ID, c.form, c.stack.Role, err)
+	}
+	m.envelopeID = c.mentionEnvelope(m.commentID, target)
+	c.recordMention(m)
+	return m.commentID, target
+}
+
+// actorRowMention is what a seeded mention made: the comment, its comment.created event, which a
+// delivery of the comment sends again, the times of the two, and the envelope attempt 1 went in.
+type actorRowMention struct {
+	commentID, eventID, envelopeID string
+	commentAt, eventAt             time.Time
+}
+
+// recordMention records what a seeded mention made, in one order on every build.
+func (c *actorRowCase) recordMention(m actorRowMention) {
+	c.recordSeed("comments.id", m.commentID)
+	c.recordSeed("events.id", m.eventID)
+	c.recordSeedTime("comments.created_at", m.commentAt)
+	c.recordSeedTime("events.created_at", m.eventAt)
+	c.recordSeed("comment_deliveries.envelope_id", m.envelopeID)
+}
+
+// mentionEnvelope is the envelope attempt 1 of the comment's mention of target was sent in. The
+// comment's answer carries the attempt pending, because the mention sender sends it after the
+// answer, so the envelope is read from the attempt's own row once that send has stored it, before
+// the case's request opens its window.
+func (c *actorRowCase) mentionEnvelope(commentID, target string) string {
+	c.t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		var envelope *string
+		var state string
+		err := c.stack.Pool.QueryRow(context.Background(),
+			`SELECT envelope_id, state FROM comment_deliveries WHERE comment_id = $1::uuid AND target = $2 AND attempt = 1`,
+			commentID, target).Scan(&envelope, &state)
+		if err == nil && envelope != nil && *envelope != "" {
+			return *envelope
+		}
+		if time.Now().After(deadline) {
+			c.t.Fatalf("%s comment_deliveries row (comment_id %s, target %s, attempt 1) seeded for %s/%s held no envelope_id within 15s (state %q, read error %v)",
+				c.stack.Role, commentID, target, c.entry.ID, c.form, state, err)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
 }
 
 // seedTargetedMessage writes an issue message targeting actorRowOtherSession, which the stack's
-// listener knows, so attempt 1 is a real delivery that session owns.
+// listener knows, so attempt 1 is a real delivery that session owns. It records the message and
+// the time it was written, which a delivery of the message sends again.
 func (c *actorRowCase) seedTargetedMessage(issueKey string) string {
 	c.t.Helper()
 	c.registerListenerSession(actorRowOtherSession, []string{})
@@ -1206,6 +1307,7 @@ func (c *actorRowCase) seedTargetedMessage(issueKey string) string {
 	}, credSharedAgent, http.StatusCreated)
 	id := actorRowExtractID(c.t, ans.body)
 	c.recordSeed("messages.id", id)
+	c.recordSeedTime("messages.created_at", c.seedRowTime(`SELECT created_at FROM messages WHERE id = $1::uuid`, id))
 	return id
 }
 
@@ -1390,4 +1492,192 @@ func actorRowExtractID(t *testing.T, body []byte) string {
 	}
 	t.Fatalf("response holds no id: %s", string(body))
 	return ""
+}
+
+// actorRowSeedComparison is the W-to-B comparison of a seeded case's request effects: the case's
+// binder (actorRowBindDifferences) run over the two programs' seed records, with answers that
+// carry no body, as a 204 does, and the comparison of the two effects under what it bound. It
+// answers whether they compared equal and how many of the binder's checks failed.
+func actorRowSeedComparison(t *testing.T, binder *identifierIDBinder, left, right *actorRowRecord, lEffects, rEffects *identifierRequestEffectDelta) (equal bool, failed int) {
+	t.Helper()
+	built := &identifierBuiltRequest{IDPaths: map[string]string{}, TimestampPaths: map[string]identifierTimestampBinding{}}
+	failed = identifierRunSoftly(t, func(tb testing.TB) {
+		actorRowBindDifferences(tb, built, &identifierRoleStack{Role: "W"}, &identifierRoleStack{Role: "B"}, left, right, httpAnswer{}, httpAnswer{}, binder, nil)
+	})
+	answer := func(d *identifierRequestEffectDelta) identifierObservedAnswer {
+		return identifierObservedAnswer{Method: http.MethodPost, Status: http.StatusOK, Header: http.Header{}, Body: []byte("{}"), Window: d.Window, RequestEffects: d}
+	}
+	w, b := answer(lEffects), answer(rEffects)
+	res := compareIdentifierAnswersUnrecorded(w, b, identifierRefusalBuildWToBConfig(w, b, identifierRefusalBuildWToB{
+		Binder: binder, IDPaths: built.IDPaths, TimestampPaths: built.TimestampPaths,
+	}))
+	return res.Equal, failed
+}
+
+// actorRowMentionRecord is the seed record of a build whose seeds wrote the mentions ms, in order.
+func actorRowMentionRecord(ms ...actorRowMention) *actorRowRecord {
+	c := &actorRowCase{}
+	for _, m := range ms {
+		c.recordMention(m)
+	}
+	return &actorRowRecord{seeds: c.seeds, seedTimes: c.seedTimes}
+}
+
+// TestActorRowSeedTimesBindInSeedOrder holds a time a seeded row holds, which the request sends
+// again, to the time each program's own seeds recorded, paired in seed order and bound as
+// preexisting: a delivery of a seeded mention publishes the comment.created event the seed wrote,
+// with the event's id and time and the comment's time, all from before the request's window. No
+// recorded time, a time paired with the other side's, another row's time, times recorded in
+// another order and an event the seeds did not write each stay unbound.
+func TestActorRowSeedTimesBindInSeedOrder(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	rWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)}
+	lSeeded := actorRowMention{
+		commentID: "0195d1a0-3242-7000-8000-0000000000c1", eventID: "370", envelopeID: "0195d1a0-3242-7000-8000-0000000000e1",
+		commentAt: lWin.Start.Add(-time.Hour), eventAt: lWin.Start.Add(-time.Hour + 3*time.Millisecond),
+	}
+	rSeeded := actorRowMention{
+		commentID: "0195d1a0-3242-7000-8000-0000000000c2", eventID: "498", envelopeID: "0195d1a0-3242-7000-8000-0000000000e2",
+		commentAt: rWin.Start.Add(-time.Hour), eventAt: rWin.Start.Add(-time.Hour + 5*time.Millisecond),
+	}
+	delivery := func(win identifierTimeWindow, m actorRowMention) *identifierRequestEffectDelta {
+		event, _ := json.Marshal(map[string]any{"event": map[string]any{
+			"id": json.Number(m.eventID), "type": "comment.created", "created_at": m.eventAt.Format(time.RFC3339Nano),
+			"payload": map[string]any{"id": m.commentID, "created_at": m.commentAt.Format(time.RFC3339Nano)},
+		}})
+		data, _ := json.Marshal(map[string]string{"payload": string(event)})
+		message := map[string]any{
+			"stream": "S", "sequence": json.Number("1"), "subject": "notifications.agent." + actorRowOtherSession,
+			"headers": map[string]any{}, "data": identifierEffectPayload(data),
+		}
+		return &identifierRequestEffectDelta{
+			Tables: map[string][]r4TableRow{}, Probes: map[string]int64{}, Calls: map[string][]map[string]any{"nats": {message}}, Window: win,
+		}
+	}
+	left, right := actorRowMentionRecord(lSeeded), actorRowMentionRecord(rSeeded)
+	if equal, failed := actorRowSeedComparison(t, newIdentifierIDBinder(), left, right, delivery(lWin, lSeeded), delivery(rWin, rSeeded)); !equal || failed > 0 {
+		t.Fatalf("the event and the times each program's own seeds recorded must bind (equal=%t, failed binder checks=%d)", equal, failed)
+	}
+
+	unrecorded := func(rec *actorRowRecord) *actorRowRecord {
+		out := *rec
+		out.seedTimes = nil
+		return &out
+	}
+	reordered := func(rec *actorRowRecord) *actorRowRecord {
+		out := *rec
+		out.seedTimes = slices.Clone(rec.seedTimes)
+		slices.Reverse(out.seedTimes)
+		return &out
+	}
+	otherSide, otherRow, otherEvent := rSeeded, rSeeded, rSeeded
+	otherSide.commentAt = lSeeded.commentAt
+	otherRow.commentAt = rSeeded.commentAt.Add(time.Millisecond)
+	otherEvent.eventID = "499"
+	for _, c := range []struct {
+		name        string
+		left, right *actorRowRecord
+		sent        actorRowMention
+		binderFails bool
+	}{
+		{"no-time-recorded", unrecorded(left), unrecorded(right), rSeeded, false},
+		{"the-other-side's-time-recorded", left, actorRowMentionRecord(otherSide), rSeeded, false},
+		{"another-row's-time-recorded", left, actorRowMentionRecord(otherRow), rSeeded, false},
+		{"times-recorded-in-another-order", left, reordered(right), rSeeded, true},
+		{"an-event-the-seeds-did-not-write-sent", left, right, otherEvent, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			equal, failed := actorRowSeedComparison(t, newIdentifierIDBinder(), c.left, c.right, delivery(lWin, lSeeded), delivery(rWin, c.sent))
+			if equal {
+				t.Fatal("the delivery's effects must not compare equal")
+			}
+			if (failed > 0) != c.binderFails {
+				t.Fatalf("failed binder checks=%d, want failures: %t", failed, c.binderFails)
+			}
+		})
+	}
+}
+
+// TestActorRowSeedBindingsRejectOtherRows holds a value a case's seed created to its counterpart
+// from the other program's seeds, in seed order: the envelope a seeded mention's attempt 1 went in
+// binds where a reply changes that attempt's row. No recorded envelope, another attempt's
+// envelope, another seeded mention's envelope, mentions recorded in another order and seeds
+// recorded in another order each leave it unbound.
+func TestActorRowSeedBindingsRejectOtherRows(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	rWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)}
+	seeded := func(commentID, eventID, envelopeID string, at time.Time) actorRowMention {
+		return actorRowMention{commentID: commentID, eventID: eventID, envelopeID: envelopeID, commentAt: at, eventAt: at}
+	}
+	lA := seeded("0195d1a0-3242-7000-8000-0000000000c1", "370", "0195d1a0-3242-7000-8000-0000000000e1", lWin.Start.Add(-time.Hour))
+	lB := seeded("0195d1a0-3242-7000-8000-0000000000c3", "372", "0195d1a0-3242-7000-8000-0000000000e3", lWin.Start.Add(-time.Hour+time.Second))
+	rA := seeded("0195d1a0-3242-7000-8000-0000000000c2", "498", "0195d1a0-3242-7000-8000-0000000000e2", rWin.Start.Add(-time.Hour))
+	rB := seeded("0195d1a0-3242-7000-8000-0000000000c4", "500", "0195d1a0-3242-7000-8000-0000000000e4", rWin.Start.Add(-time.Hour+time.Second))
+	const lReply, rReply = "0195d1a0-3242-7000-8000-0000000000d1", "0195d1a0-3242-7000-8000-0000000000d2"
+	reply := func(win identifierTimeWindow, m actorRowMention, envelopeID, replyID string) *identifierRequestEffectDelta {
+		target := "session:" + actorRowOtherSession
+		image := func(replied any) map[string]any {
+			return map[string]any{
+				"comment_id": m.commentID, "target": target, "attempt": json.Number("1"), "delivery": "steer",
+				"envelope_id": envelopeID, "state": "sent", "reply_id": replied,
+			}
+		}
+		return &identifierRequestEffectDelta{
+			Tables: map[string][]r4TableRow{"comment_deliveries": {{
+				Key:     "comment_id=" + m.commentID + ",target=" + target + ",attempt=1",
+				Columns: map[string]any{"operation": "changed", "before": image(nil), "after": image(replyID)},
+			}}},
+			Probes: map[string]int64{}, Calls: map[string][]map[string]any{}, Window: win,
+		}
+	}
+	// The reply's own id binds through the reply's answer, which these records leave out.
+	binder := func(t *testing.T) *identifierIDBinder {
+		b := newIdentifierIDBinder()
+		if err := b.BindPair(lReply, rReply, "comments.id"); err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	left, right := actorRowMentionRecord(lA, lB), actorRowMentionRecord(rA, rB)
+	if equal, failed := actorRowSeedComparison(t, binder(t), left, right, reply(lWin, lA, lA.envelopeID, lReply), reply(rWin, rA, rA.envelopeID, rReply)); !equal || failed > 0 {
+		t.Fatalf("the envelope each program's own seeded mention went in must bind (equal=%t, failed binder checks=%d)", equal, failed)
+	}
+
+	withoutEnvelope := func(rec *actorRowRecord) *actorRowRecord {
+		out := *rec
+		out.seeds = slices.DeleteFunc(slices.Clone(rec.seeds), func(s actorRowSeed) bool { return s.source == "comment_deliveries.envelope_id" })
+		return &out
+	}
+	swappedSeeds := func(rec *actorRowRecord) *actorRowRecord {
+		out := *rec
+		out.seeds = slices.Clone(rec.seeds)
+		out.seeds[0], out.seeds[1] = out.seeds[1], out.seeds[0]
+		return &out
+	}
+	for _, c := range []struct {
+		name        string
+		left, right *actorRowRecord
+		envelopeID  string
+		binderFails bool
+	}{
+		{"no-envelope-recorded", withoutEnvelope(left), withoutEnvelope(right), rA.envelopeID, false},
+		{"another-attempt's-envelope", left, right, "0195d1a0-3242-7000-8000-0000000000e9", false},
+		{"another-seeded-mention's-envelope", left, right, rB.envelopeID, false},
+		{"mentions-recorded-in-another-order", left, actorRowMentionRecord(rB, rA), rA.envelopeID, false},
+		{"seeds-recorded-in-another-order", left, swappedSeeds(right), rA.envelopeID, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			equal, failed := actorRowSeedComparison(t, binder(t), c.left, c.right, reply(lWin, lA, lA.envelopeID, lReply), reply(rWin, rA, c.envelopeID, rReply))
+			if equal {
+				t.Fatal("the reply's effects must not compare equal")
+			}
+			if (failed > 0) != c.binderFails {
+				t.Fatalf("failed binder checks=%d, want failures: %t", failed, c.binderFails)
+			}
+		})
+	}
 }
