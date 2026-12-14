@@ -1370,6 +1370,7 @@ go_test(
         "lock_level_test.go",
         "login_check_test.go",
         "lone_cr_actor_writes_test.go",
+        "lone_cr_delivery_diagnostics_test.go",
         "lone_cr_field_rows_test.go",
         "lone_cr_identifier_inventory_test.go",
         "lone_cr_identifier_writes_test.go",
