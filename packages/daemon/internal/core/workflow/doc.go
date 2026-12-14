@@ -78,10 +78,12 @@
 //     as, its Role, the Claim its start runs under, Implements, whether its plan step's recorded
 //     type is implementation, the type a return reads (Walk.returnTarget reads the plan's steps,
 //     not a run's), and Attests, whether its step attests its task's inputs (record.AttestingStep:
-//     a testing or review step that is neither the acceptance nor an owner's). Steps stand first on
-//     a line; the retro and the merge, where a line holds them, stand after its last step. A place
-//     whose phase is neither retro nor merging is a step place. An issue with no plan rows is one
-//     task, ID "", whose line is the default steps.
+//     a testing or review step that is neither the acceptance nor an owner's), and Lost, why no
+//     role may start it, in the engine's words (Walk.lostWork: a role the deployment and the plan
+//     no longer define, or a plan role on a model the deployment does not list), "" where a role
+//     may. Steps stand first on a line; the retro and the merge, where a line holds them, stand
+//     after its last step. A place whose phase is neither retro nor merging is a step place. An
+//     issue with no plan rows is one task, ID "", whose line is the default steps.
 //   - Runs, by (Task, Place, Role, Entry): each start of a step: its Claim, the Entry it raised, one
 //     above the highest entry its role held on the issue, whether the move that raised it moved the
 //     task back (MovedBack), whether the entry's task was written on it (Given), Phase, the phase
@@ -210,7 +212,7 @@
 //     and the Head it failed at, and the review's head and body.
 //   - owe_entry: the task of the entry the reporting claim is behind, the run's own given task, is
 //     owed to that claim again: Owe names the run (Role, Task, Place, Phase, Entry, MovedBack) and
-//     carries no Report.
+//     carries no Report; Resent marks one Owed still holds, which opens no wait.
 //   - stop: a task stopped: Notice tells To (the Owner) of Kind "task-stopped" why, naming the Task
 //     and Place.
 //   - notice: Notice tells To of Kind "pull-request-missing", "review-stuck" or "pr-blocked" why. A
@@ -432,7 +434,9 @@
 //     writes that run's step record (report_step: entry's Task and Place, Role, row's Claim, entry's
 //     Entry, row's Record) where row names a Record; nothing moves. A late review (14b) sends the
 //     review's report to the worker of the last implementing step of each input its evidence of r's
-//     entry failed (late_review); nothing moves. Otherwise, current, by phase(T):
+//     entry failed (late_review), then writes the reviewer's run's step record (report_step, as a
+//     report of an ended run's) where row names a Record; nothing moves. Otherwise, current, by
+//     phase(T):
 //     planning and retro move on, the retro's Rating written (rate_retro) where r rates the plan;
 //     implementing moves on where PullRequest lets an implementation move (open, or merged other
 //     than into another issue's branch), but where GitHubUnread and it is open at another head than
@@ -482,6 +486,11 @@
 // StoppedReason says why; every task still owed for T is mooted as task stopped; stop
 // (task-stopped, T's place) tells Owner; the stop's notice is opened; and no phase-finished notice
 // is sent.
+// A move on or a return whose place is a step its line marks Lost (no role may start it) stops T
+// where it stands instead (the engine's stopLostRole): StoppedReason is Lost; every task still owed
+// for T is mooted as task stopped; stop (task-stopped, T's place, the lost step's Role, the Phase T
+// stood in, "task <T> of <issue> was stopped: " and Lost) tells Owner; the stop's notice is opened;
+// no phase-finished notice is sent; and the step T left ends as the move would have ended it.
 // To return the inputs: T waits for attestation, and for each input its evidence of the step's
 // entry failed, the tasks that need that input are told its failed head (tell, marked in Told under
 // "attestation-input-told" so it is told once), and an input that stands passed is moved to its last
@@ -489,9 +498,9 @@
 // counts one (To count a review round, ended at the place it left, read on its own pull request),
 // and that place entered moved back, with no phase-finished notice and its owe_task carrying why it
 // failed. A failure that failed no input returns nothing.
-// A move on, a return and a stop each end the run of the step T left, and a pass the merge's gate
-// holds and a return of the inputs end none: end_step names the run (Task, Place, Role, row's
-// Claim, entry's Entry, row's Record) with Result passed for a move on and failed otherwise,
+// A move on, a return, a stop and a lost stop each end the run of the step T left, and a pass the
+// merge's gate holds and a return of the inputs end none: end_step names the run (Task, Place, Role,
+// row's Claim, entry's Entry, row's Record) with Result passed for a move on and failed otherwise,
 // ReturnedTo the place a return goes to (0 for a stop), and Commit row's Commit, or the Head of
 // row's review Decision where T left reviewing on a decision.
 // To enter a place, where the move holds no start there: its role's row there loses its completion

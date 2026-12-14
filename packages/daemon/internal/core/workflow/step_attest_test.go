@@ -522,13 +522,14 @@ func attestSequences() []sequence {
 				Effect{ID: 5, Kind: EffectTell, Tell: Tell{Claim: cImplA, Role: Implementer, Task: "a", Why: aCapPrompt}})}},
 		},
 		{
-			name:    "a reviewer's first report after its request for changes returned the inputs reaches the inputs' workers and moves nothing",
-			control: "the late review is not late, so the waiting step refuses it; or the late review moves as any review; or its report reaches no worker",
+			name:    "a reviewer's first report after its request for changes returned the inputs reaches the inputs' workers, writes its record on the reviewer's run and moves nothing",
+			control: "the late review is not late, so the waiting step refuses it; or the late review moves as any review; or its report reaches no worker; or it writes no record on the reviewer's run",
 			start:   late,
-			steps: []step{{NewReport(200, lateReport), with(lateTaken, func(s *State) { s.LastEffect = 1 }), []Effect{{ID: 1, Kind: EffectLateReview, Late: LateReview{
+			steps: []step{{NewReport(200, lateReport), with(lateTaken, func(s *State) { s.LastEffect = 2 }), []Effect{{ID: 1, Kind: EffectLateReview, Late: LateReview{
 				Claim: cImplA, Role: Implementer, Task: "a", Reviewed: "c",
 				Report:     Handoff{Word: "review", Version: 1, Role: Reviewer, Session: "s-reviewer", Head: "c1", Summary: "reviewed", Body: reviewBody},
-				ReviewHead: "c1", ReviewBody: "fix a"}}}}},
+				ReviewHead: "c1", ReviewBody: "fix a"}},
+				{ID: 2, Kind: EffectReportStep, Step: StepRecord{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1, Record: "rec-c-review"}}}}},
 		},
 		{
 			name: "an input's repaired pass records its head, and the attester its failure waits on reads the inputs again after a new join",

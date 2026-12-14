@@ -46,6 +46,24 @@ func (e *Engine) CloseHeld(ctx context.Context, tx pgx.Tx, issue record.Issue) (
 	return e.awaitsBoot(ctx, tx)
 }
 
+// LostSteps is the reason each step of task id's line is lost to the deployment (Walk.lostWork:
+// its role nobody defines for the issue, or a plan role on a model the deployment no longer lists),
+// by place, in the words the task's stop gives; a step a role may start has none.
+func (e *Engine) LostSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, id string) (map[record.TaskPlace]string, error) {
+	s, err := e.scopeOf(ctx, tx, issue, id)
+	if err != nil {
+		return nil, err
+	}
+	lost := map[record.TaskPlace]string{}
+	for _, step := range s.walk.Steps {
+		place := record.TaskPlace{Kind: record.PlaceStep, Position: step.Position}
+		if why, _, ok := s.walk.lostWork(place, e.cfg.Deployment); ok {
+			lost[place] = why
+		}
+	}
+	return lost, nil
+}
+
 // EnterStep moves task id of issue into place, the place the workflow core chose, whose phase is
 // to, through the engine's own move (arrive, then startMove), which every mover shares: the task's
 // move, the Dispatch status, the issue's write and its marks; the waits the move ends, the clear of
