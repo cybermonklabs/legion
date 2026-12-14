@@ -650,18 +650,16 @@ var typedDocumentBlocks = []struct{ nodeType, text string }{
 // Each such block that no list item or quote encloses keeps changed version 1 and its time, and
 // takes the new text's sum with no text recorded at version 2, since its text recorded at version
 // 1 started a line there and reads alone as its text now: the top-level list, the two top-level
-// callouts and the lists that stand directly in them, the second list in the first callout too,
-// which this build writes with the other marker, the list whose item holds a callout, and the
+// callouts and the lists that stand directly in them, the list whose item holds a callout, and the
 // quote. Each such block that a list item or a quote encloses takes version 2, as does the
 // reworded paragraph, and each has its text recorded at version 2: the list in the item of the
 // second callout's list, the callout in the list item and the list in that callout, and the list
 // in the quote, the callout in the quote and the list in that callout.
 func TestABlockInsideATypedBlockKeepsItsChangedVersion(t *testing.T) {
 	t.Parallel()
-	// Block 7 is the second list in the first callout, with the marker this build writes it with;
-	// blocks 13, 18, 19, 23, 26 and 27 are the lists and callouts a list item or a quote encloses,
+	// Blocks 13, 18, 19, 23, 26 and 27 are the lists and callouts a list item or a quote encloses,
 	// and block 30 is the reworded paragraph.
-	checkKeptAcrossRenderers(t, "typed-md", typedDocument, typedDocumentBlocks, map[int]string{7: "* "}, 13, 18, 19, 23, 26, 27, 30)
+	checkKeptAcrossRenderers(t, "typed-md", typedDocument, typedDocumentBlocks, nil, 13, 18, 19, 23, 26, 27, 30)
 }
 
 // footnotedDocument is version 1 of a document that defines the footnote 1, as another renderer

@@ -320,6 +320,20 @@ test("an inline stop still refuses deeply nested marks, images and single-star r
   expect(refusal(read(images, 65_536)).kind).toBe("inlineNesting");
   const singleStars = `${"*a ".repeat(101)}x${" a*".repeat(101)}\n\n${")_".repeat(70_000)}`;
   expect(refusal(read(singleStars, 65_536)).kind).toBe("inlineNesting");
+  // A closer counts toward nesting only while a run of its own kind is open, so each kind's nesting
+  // before a stop in its own paragraph is still refused. The filler's runs only close, so they open
+  // no run of any kind and only the nesting's own runs can make the nesting read.
+  const closers = "a* ".repeat(70_000);
+  expect(JSON.parse(refusal(read(closers, 65_536)).message).stopped).toBe(true);
+  for (const nesting of [
+    inlineNesting,
+    `${"__".repeat(101)}x${"__".repeat(101)}`,
+    `${"~~a ".repeat(101)}x${" a~~".repeat(101)}`,
+    `${"~a ".repeat(101)}x${" a~".repeat(101)}`,
+  ]) {
+    expect(refusal(read(nesting)).kind).toBe("inlineNesting");
+    expect(refusal(read(`${nesting} ${closers}`, 65_536)).kind).toBe("inlineNesting");
+  }
 });
 
 test("an inline stop stops tokenizing an over-limit paragraph before reading its tail", () => {

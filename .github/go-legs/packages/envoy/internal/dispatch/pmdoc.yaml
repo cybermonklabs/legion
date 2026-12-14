@@ -1,0 +1,721 @@
+# The groups of packages/envoy/internal/dispatch/pmdoc's top-level tests.
+# Each leg of .github/go-legs.yaml runs one share (`- <package>: <group>`).
+# The native group rules, errors and warnings are in
+# .github/ci-notes/ci-job-envoy-go-race-docs.md#how-the-native-test-groups-are-validated.
+# .github/scripts/go_legs.py prints each group's anchored -run=^(<name>|...)$ pattern.
+# Every leg assigns a test no group names to the same single group.
+# Rebalance with .github/scripts/go_legs_groups.py from a run on the legs' runner.
+# Times: CI run 49187701803 at e6ab4380, envoy-go leg 4 (job 151316671092, cut at its 20-minute -timeout).
+# Modelled leg time, serial tests' sum plus parallel tests' sum over 4: group 1 400 s, group 2 390 s, group 3 399 s.
+1:
+  - TestHeavyBodiesAtTheBodyCapParseAndEncodeInWorkProportionalToTheirLength  # 377.6 s
+  - TestTheDisplayCacheTurnedOver60TimesHoldsNoMoreLiveHeapThanItsBound  # 22.2 s
+2:
+  - FuzzContext16MatchesFrozen
+  - FuzzFindAllRunesMatchesFrozen
+  - FuzzFindAllUnitsMatchesFrozen
+  - FuzzFindMarks
+  - FuzzLen16
+  - FuzzReadUnshared
+  - FuzzTokenJSON
+  - FuzzUpdateYTextMatchesFrozen
+  - FuzzYattrToMarkName
+  - TestABalancedFragmentIsLeftExactlyAsItIs
+  - TestABarePersonAddressIsStoredAsWritten
+  - TestABlockAttributeWhoseTargetsANewerStoreAllAddsIsNotInstalled
+  - TestABlockCallingEachLabelTwiceNamesEachOnceInTheOrderOfItsFirstCall
+  - TestABlockCallsTheLabelsItsOwnDefinitionsDoNotDefine
+  - TestABlockPointerAttributeDecidesTheSharedCorpus
+  - TestABlockPointerAttributeRoundTripsThroughMarkdownAndYjs
+  - TestABlockPointerSchemaDeclaresANameAndTargets
+  - TestABlockSchemaRefusesAnAttributeNamingTheBlockID
+  - TestABlockWithAnEmptyIdIsFoundAndOneWithNoneIsNot
+  - TestABlocksCallsCostNothingForEachLabelItsDocumentDefines  # 0.1 s
+  - TestAByteOrderMarkOutsideADelimiterRunReadsBackInBothParsers
+  - TestACheckOfASnippetFailsACodeTextItJoinsAcrossCodeItsSourceDraws
+  - TestACutLinkMendLeavesACodeSpanByteForByte
+  - TestACutLinkMendTakesNoBracketABackslashEscapes
+  - TestACutLinkMendThatWouldJoinTwoRunsOfBackticksIsNoMend
+  - TestACutLinkWhoseDestinationIsATagKeepsItsWords
+  - TestACutReadsABackslashBeforeABacktickAsCommonMarkDoes
+  - TestACutReadsABackslashBeforeADelimiterAsCommonMarkDoes
+  - TestACutReadsACodeSpanThatStartsBeforeATagAsCode
+  - TestADecisionHoldsAnyBlocksItsUncertaintyHasNoDefaultAndReplacedReadsFalse  # 0.0 s
+  - TestADelimiterCommonMarkReadsAsLiteralStays
+  - TestADelimiterRowInHTMLOnAHardBreaksLineIsJudgedAfterTheMarkedTextAsWritten
+  - TestADisplayReadRefusesInlineMarksNestedPastTheBoundInAStrictReadsTime
+  - TestADisplayTreeAnswerStaysInsideThreeTimesItsBase
+  - TestAFencedBlockEndingAtTheDocumentsOwnWhitespaceLineHoldsNoneOfIt
+  - TestAFragmentCutInsideACodeSpanDropsTheOpenBacktick
+  - TestAHeadingLevelTheEditorCannotHoldNeverReachesTheRenderer
+  - TestAJoinedRunBesideASymbolOutsideTheBMPKeepsBothMarks
+  - TestALaterSlashInAnUnquotedValueStaysInTheValueForEveryServerReader
+  - TestALeftoverGoesWithTheRunOfBackticksTheCutOpened
+  - TestALeftoverStaysWhereTakingItOutWouldJoinTwoRunsOfBackticks
+  - TestALetterOutsideTheBMPBesideAWhitespaceEdgedRunReadsBackFromEveryWriter
+  - TestALineAfterATableThatCannotInterruptAParagraphReadsAsTheEditorReadsIt
+  - TestALineFeedAReferenceNamesReadsAsTheEngineReadsIt
+  - TestALinkReadFromABareAddressAfterPunctuationIsWrittenBack
+  - TestAListInADefinitionInATypedBlockIsReadSpreadAsTheBrowserReadsItOrRefused
+  - TestALiveDecisionKeepsItsReadingWhateverOrderItsBlocksStandIn  # 0.0 s
+  - TestALiveNullReadsAbsentWhereTheAttributeHasNoWrittenDefault
+  - TestALongBlocksOpenCallsAgainstALongLabelWriteTheSameLabels
+  - TestAMarkKeptBesideU000BOrU0085ReadsBackInBothReaders
+  - TestAMarkNotAllowedWhereItsTextStandsIsTheOnlyErrMarkNotAllowed
+  - TestAMarkWhoseRunCannotOpenOrCloseBesideU000BOrU0085IsWrittenAsNoMark
+  - TestAMarksMarkerIsLeftOutOfTheReadBack
+  - TestAMisreadOfInlineHTMLNamesTheValueThatReadsBack
+  - TestANonfiniteCoreNumberKeepsTheTokenAndWritesNothingAgain
+  - TestAPanicWhileReadingIsAnInternalErrorNotARefusal
+  - TestAParentHoldsAtMostOneReference
+  - TestAPieceKeepsItsLeadingByteOrderMark
+  - TestAPieceReadAloneReadsAsInItsText
+  - TestAReadAllowedFewerElementsThanTheSharedReadGetsItsOwnRefusal  # 0.0 s
+  - TestAReadBackCountsNoElements
+  - TestAReadBackReadsATableInItsShapeWhenItsRowsHoldAsManyCells
+  - TestAReadUnderAnotherSchemaIsReadAgain  # 0.0 s
+  - TestAReadWithLessGuardHeadroomThanTheSharedReadGetsItsOwnStop  # 0.0 s
+  - TestAReadingStandsOnlyAfterTheContentOfItsParent  # 0.0 s
+  - TestARefusalAtTheGuardSaysWhereReadingStopped
+  - TestARefusedReadIsNotKept  # 0.0 s
+  - TestARefusedWriteIsLoggedWithNoTextOfTheDocument
+  - TestARefusedWriteIsNotKept  # 0.0 s
+  - TestASearchSnippetAnswersTheEngineErrorOfItsSourcesCode
+  - TestASearchSnippetDrawsAsCodeOnlyTheBytesItsSourceDrawsAsCode
+  - TestASearchSnippetDrawsCodeOnlyWhereItsSourceDrawsCode
+  - TestASearchSnippetDrawsNoCodeBlockAFenceInsideHTMLDoesNotOpen
+  - TestASearchSnippetInACodeBlockEndsItsLinesAsTheDisplayReadDoes
+  - TestASearchSnippetIsNoPlaceInsideATag
+  - TestASearchSnippetKeepsALaterParagraphsLeadingUFEFF
+  - TestASearchSnippetKeepsAMatchACutLinksDestinationHolds
+  - TestASearchSnippetKeepsATagTheDeploymentsCtypeReads
+  - TestASearchSnippetKeepsTheTextItsHeadlineReadAsATag
+  - TestASearchSnippetNotInItsSourceIsReadAlone
+  - TestASearchSnippetOfABodyCommentIsItsParagraphAndALinksTailIsItsWords
+  - TestASearchSnippetPutsInFrontOnlyAFenceLineTheDisplayReadOpens
+  - TestASearchSnippetReadAloneKeepsAMatchACutLinksDestinationHolds
+  - TestASearchSnippetReadAloneMarksEachMatchItsHeadlinesTreeMarks
+  - TestASearchSnippetReadsAHitInTheModeItsTextIsShownIn
+  - TestASearchSnippetReadsAHitThreeTimesAtMost
+  - TestASearchSnippetReadsAsTheSourceItQuotes
+  - TestASearchSnippetSetsBackATagOfTheParsersBoundFromEitherServersHeadline
+  - TestASearchSnippetThatWouldDrawCodeWhereItsSourceDrawsNoneIsTheRunOfBlocksThatHoldsTheCut
+  - TestASearchSnippetTheTagsCannotPlaceIsReadAlone
+  - TestASearchSnippetWhoseBalancingWouldDrawCodeIsTheRunOfBlocksThatHoldsTheCut
+  - TestASearchSnippetsMatchInAnImagesAltTextAsksNothingOfTheAnswer
+  - TestASearchSnippetsRunOfBlocksEndsItsLinesAsTheDisplayReadDoes
+  - TestASearchSnippetsTreeMarksEachMatchItsHitsTreeMarks
+  - TestASecondByteOrderMarkIsText
+  - TestASharedReadSpendsEachReadersOwnBudget  # 0.0 s
+  - TestASnippetCutAfterABoldSpanOpenedLosesOnlyTheDelimiterTheCutLeftOpen
+  - TestASnippetCutInsideALinkKeepsTheLinksWords
+  - TestASnippetMarksALinksWordsAndNeverItsAddress
+  - TestASnippetMarksAMatchInsideHTML
+  - TestASnippetReadsAsATagWhatTheTextSearchParserReadsAsOne
+  - TestASpliceAfterAListItemsTextWritesNoEmptyParagraph
+  - TestAStoredEnumValueThisBuildDoesNotListIsNamedByItsAttribute
+  - TestAStoredTextReadsAsAnotherSpellingOfTheSameTree
+  - TestAStrictReadWithSyntaxAnswersTheSameTreeRefusalAndBudgetAsWithout  # 3.2 s
+  - TestATabFillInsideAQuotedItemFollowsTheBrowser
+  - TestATabUnderABoldThatAlsoHoldsAMergedWordIsWrittenWithAsterisks
+  - TestATableCellWithANonfiniteColspanRendersOneColumn
+  - TestATableCellsColspanHasOneTypeInEveryTree
+  - TestATableRowInsertIsChargedItsRowsAlone
+  - TestATableThePaddingRefusesMeasuresPastTheLimit
+  - TestATagInACutFragmentIsLeftByteForByte
+  - TestATestProcessCreatesAStagedElementOnlyWhenTold
+  - TestATextWritesTheDefinedLabelsItsCallsHoldUpToCase
+  - TestATildeRunPairsOnlyWithACloserItsOwnLength
+  - TestATypedBlockIDReadsBackAsWritten
+  - TestATypedBlockMissingADefaultedAttributeReadsAsItsDefault
+  - TestATypedBlocksCallsReadAsReferencesInTheirDocumentsSpelling
+  - TestAWWWLinkTheBareTextWouldLoseIsWrittenAsALink
+  - TestAWaitingTypeAcceptsAChoiceANewerReleaseAdds
+  - TestAWaitingTypeMustBeShapedAsAnAsk
+  - TestAWaitingTypeRequiresChoicesAsOfTheStoreVersion
+  - TestAWholeTextDropsOneLeadingByteOrderMark
+  - TestAWriteAtTheElementLimitIsReadAndOneElementMoreIsRefused
+  - TestAWriteUnderAnotherSchemaIsWrittenAgain  # 0.0 s
+  - TestAWritesElementsAreWeighedBeforeTheSchemaHoldsIt
+  - TestAWritesFragmentsShareOneElementBudget
+  - TestAYgoDocumentNeverHoldsInvalidUTF8Text
+  - TestAZeroValidDocumentRefusesAsItsExportedCounterpartsRefuseANilTree
+  - TestAdjacentNaNTextRunsReadAlikeAndWriteNothing
+  - TestAnAskAttributeNamesOneAskOfAnIssue  # 0.0 s
+  - TestAnAttributeGoDoesNotReadSurvivesAServerWrite
+  - TestAnAttributeMarkdownNeverCarriesIsNeitherWrittenNorRead  # 0.0 s
+  - TestAnEarlierDirectiveNestingRefusalWinsOverALaterContainer
+  - TestAnEditBesideARunWrittenBySegmentsKeepsEveryOtherBlocksBytes
+  - TestAnEditFinderCountsNoMatchThatSpansTextblocks
+  - TestAnEditFinderResolvesAQuoteOfSpansAloneToTheFirst
+  - TestAnEditsTableCellsTakeTheAlignmentTheirMarkdownReadsBackWith
+  - TestAnElementThisBuildReadsButCannotCreateIsReadAndNeverCreated
+  - TestAnEmailAutolinkIsAMailLinkInGoAndTheEngine
+  - TestAnEmojiAfterARunOfMarksThatHoldWordsIsWrittenAsItself
+  - TestAnEnumAttributeWhoseChoicesANewerStoreAllAddsIsNotInstalled
+  - TestAnEnumDefaultANewerStoreMovedInstallsAsThisBuildsOwn
+  - TestAnEscapeWeighsAnElement
+  - TestAnImageAddressEndingInABackslashRendersAndReadsBack
+  - TestAnIssueAttributeNamesExactlyOneIssue
+  - TestAnOrderedListAtTheLargestStartKeepsItsItems
+  - TestAnOrderedListStartTheMarkdownCannotCarryRendersAList
+  - TestAnUnclosedTypedBlocksTabBlankLinesFollowTheBrowserAtEveryQuoteDepth
+  - TestAnUploadGivesAChangedLeafAFreshID
+  - TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange
+  - TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged
+  - TestAnUploadOfAnItalicSpaceThenABoldXStoresBothMarks
+  - TestAnUploadOfItsOwnRenderingReadsItOnceForItsParseReadBackAndMeasure  # 0.0 s
+  - TestAnUploadsReadBackAndLayoutRenderShareOneSerializerWrite  # 0.0 s
+  - TestAsWrittenIsTheOldPipelineOnEveryBranch
+  - TestAsWrittenIsTheOldPipelineOnRealSizeDocuments
+  - TestAsWrittenSharesWhatItWritesAsItIs
+  - TestAskContentErrorNamesTheAskByItsQuestion
+  - TestAskContentErrorNamesTheBlockThatBreaksTheRule
+  - TestAskDirectiveRoundTripsOpenAndAnsweredState
+  - TestAttributeEqualityCallerContracts
+  - TestAttributeJSONCallerContracts
+  - TestAttributeMarkdownReadbackKeepsWrittenAttributes
+  - TestAttributesCompareAsTheBaseCompares
+  - TestAttributesNestedPastTheBoundAreOutsideTheSchema
+  - TestBalanceCutMarkdownAndHeadlineTagsAreLinearInUnclosedComments
+  - TestBareURLMarkdownComesBackFromAWriteAsWritten
+  - TestBareURLShapesParseAndRenderLinearly  # 0.0 s
+  - TestBlockChecksSpendNoSpanBudgetForEachBlock
+  - TestBlockIDForRangeUsesTheLowestContainingBlock
+  - TestBlockIndexesAnswerTwoBlockIndexLookups
+  - TestBlockInsertAtParagraphAnchorFollowsEnclosingParagraph
+  - TestBlockInsertAtTableCellAnchorFollowsEnclosingTable
+  - TestBlockPathIndexMatchesBlockPathsAndTableRows
+  - TestBlockPathOfHeadersOfTheFixturesAreThoseOfTheRowsAboveThem
+  - TestBlockPathOfNamesAnEmptyHeaderWhereTheHeaderRowIsShort
+  - TestBlockPathOfNamesTheHeaderAboveTheColumnASpannedCellIsDrawnIn
+  - TestBlockPathOfNamesTheHeaderTheRendererDrawsOverAWideTable
+  - TestBlockPathOfPlacesBlocksInTablesAndContainers  # 0.0 s
+  - TestBlockPathsPlacesEveryBlockAsBlockPathOfDoes
+  - TestBlockRangeCoversTheBlock  # 0.0 s
+  - TestBothWritersKeepAHardBreakBeforeInlineHTML
+  - TestBothWritersKeepAHardBreakBeforeInlineHTMLInASetextHeadingAsInAParagraph
+  - TestBothWritersKeepTheEditorsTreeForBothReaders
+  - TestBrowserListSpacingReadsAsTheBrowserReadsIt
+  - TestBuiltInBlockTargetsAreTheBlocksTheBlockListHolds
+  - TestCRLFOffsetsCountTheStoredBytes
+  - TestCarriedAttributeListsAndMapsCountTowardTheHeap
+  - TestCheckBlockPointersRefusesATargetItMayNotName
+  - TestCodesHeldLinesInATypedBlockSpaceNoItem
+  - TestConcurrentEngineCallsAmongRefusedRendersEachAnswerTheirOwnDocument
+  - TestContext16KeepsEveryCharacterItTouchesWhole
+  - TestCorpusErrorsOfDefinitionsAndBrowserBlockHTMLAreRefused
+  - TestCorpusErrorsOfItemSpreadReadOtherwiseAreRefused
+  - TestCorpusOf33NestedTypedBlocksIsRefused
+  - TestCountTasks
+  - TestCountTasksMarkdownAgreesWithCountTasks
+  - TestCountTasksMarkdownCountsPastATableTheSchemaRefuses
+  - TestCountTasksMarkdownCountsPastOtherSchemaRefusals
+  - TestCountTasksMarkdownDropsOneLeadingByteOrderMark
+  - TestCountTasksSkipsAnEmptiedTaskHoldingBlocks
+  - TestCountTasksSkipsAnEmptyTaskItem
+  - TestDeleteBlockKeepingKeepsTheBlocksHeldDoesNotName
+  - TestDeleteBlockLeavesAnEmptyParagraphWhenTheDocumentEmpties  # 0.0 s
+  - TestDeleteBlockRemovesAnyBlockByID  # 0.0 s
+  - TestDeleteBlockReportsUnknownAndUnremovableBlocks  # 0.0 s
+  - TestDeleteTextblockHoistsANestedListIntoTheParentBulletsPlace  # 0.0 s
+  - TestDeleteTextblockRefusesABulletWithOtherContentAndNamesTheItem  # 0.0 s
+  - TestDeleteTextblockRemovesTheBlockWhoseWholeTextIsDeleted  # 0.0 s
+  - TestDelimitersInsideACodeSpanAreNeverCounted
+  - TestDirectiveLikeReadingsAgree
+  - TestDirectiveLikeTextReadsBackFromEitherWriter
+  - TestDisplayBodyDrawsAnHTMLCommentAsNothingAndOtherRawHTMLAsText
+  - TestDisplayBodyDrawsCommentsWrittenAgainstEachOtherAsNothing
+  - TestDisplayBodyDropsCommentsAsTheBrowsersScanDoes
+  - TestDisplayBodyIsLinearInItsComments  # 0.3 s
+  - TestDisplayBodyKeepsATypedBlockOnlyACommentBlockBroke
+  - TestDisplayBodyKeepsTheMarksAndTheDocumentReadingKeepsTheComment
+  - TestDisplayBodyReadsEachAskReplyWithoutItsFooter
+  - TestDisplayBodyTrimsAsJavaScriptTrims
+  - TestDisplayHTMLControlsAndStrictBoundary
+  - TestDisplayJSONIsTheDisplayReadsTreeAndIsKept
+  - TestDisplayJSONKeepsUnknownRecordMarkSpansAsHTML
+  - TestDisplayJSONWithSoftBreaksReadsASoftBreakAsTheModeSays
+  - TestDisplayKeepsBHTMLTrees
+  - TestDisplayPlacesCountTheByteOrderMark
+  - TestDisplayReadingPlacement
+  - TestDisplaySnippetJSONBodyModeDropsHTMLComments
+  - TestDisplaySnippetJSONMarksWhatTheQueryMatched
+  - TestDisplaySnippetJSONReadsAnEmptySentinelAsNone
+  - TestDisplaySnippetJSONReadsTheBalancedSnippet
+  - TestDisplayTreeBuildsCountsTheReadsAndNotTheSnippets  # 0.0 s
+  - TestDisplayTreeVersionGoldenHoldsTheCorpus
+  - TestDocumentLevelUnclosedTypedBlockIsRejected
+  - TestDocumentSinceIsTheHighestSinceTheDocumentHolds
+  - TestEachWayIntoTheDisplayCacheChargesATreeItsArrayItsKeyAndItsEntry  # 0.0 s
+  - TestEachWorkCounterCountsWhatItsOperationReaches
+  - TestEachWriterKeepsASublistWhoseFirstItemOpensWithABlock
+  - TestEditorNodeAndMarkNamesMatchTheGoLists
+  - TestEmailReadingsAgreeWithTheEngine
+  - TestEncodeTokenJSONEncodesEveryValueAsEncodingJSON
+  - TestEncodeTokenJSONIsWhatEncodingJSONMakesOfEveryDocument
+  - TestEncodeTokenJSONLeavesOutServerOwnedAttributes
+  - TestEncodeTokenJSONReportsTheAttributesErrorBeforeTheMarks
+  - TestEncodeTokenJSONWritesMarksInTheOrderOfTheirEncodings
+  - TestEngineWriteJSONIsNodeJSON
+  - TestEngineWriteJSONLeavesOutAttributesTheWriterDoesNotRead
+  - TestEnsureBlockIDsRemintsDuplicateAfterFirstOccurrence  # 0.0 s
+  - TestEnsureBlockIDsStampsMissingBlocksInPreorder  # 0.0 s
+  - TestEnsureBlockIDsStampsNestedStructuralBlocks  # 0.0 s
+  - TestEqualYTextPTextAnswersTheDeltaComparison
+  - TestEveryAttributeEncodingIsTheBases  # 3.4 s
+  - TestEveryCoreNodeAndMarkAttributeTheEditorDeclaresIsTyped
+  - TestEveryEscapeAndReferenceReadsAsTheEngineReadsIt
+  - TestEveryIssueAttributeReaderPreservesItsReference
+  - TestEveryNameTheEngineKnowsReadsAsTheEngineReadsIt
+  - TestEveryNodeOfTheSchemaWeighsWhatItMakes
+  - TestEveryReaderReadsNulAsReplacement
+  - TestEveryTableReadsAsWideAsItsHeader
+  - TestEveryWriterKeepsAttributeValuesWithinYgosDepth
+  - TestFencedCodeDropsAWhitespaceLineShortOfTheFenceIndent
+  - TestFencedCodeMayQuoteUnsupportedDirectiveSyntax
+  - TestFindDecisionCardAnswersWhatTheParsedTreeHolds
+  - TestFindDecisionCardEndsALineAtALoneCarriageReturn
+  - TestFindDecisionCardFindsNoCardWhereNoAskOpens
+  - TestFindDecisionCardReadsABodyTheParseRefuses
+  - TestFindDecisionCardReadsAnOpenerBehindOneByteOrderMark
+  - TestFindDecisionCardReadsEveryOpenerTheReaderOpensAnAskOn
+  - TestFindDecisionCardReadsOnPastTheElementGuard
+  - TestFindHeadingMatchesTitleAcrossLevels
+  - TestFindMarkReadsEachOfTwoMarksOfOneTypeOnOneRun
+  - TestFindMarkSpansTextblocks
+  - TestFindMarksMatchesFindMarkOnAnchorCorpus
+  - TestFindMarksMatchesFindMarkOnCorpus
+  - TestFindMarksMatchesFindMarkOnHandBuiltTrees
+  - TestFindMarksMatchesFindMarkOnRealSizeDocuments
+  - TestFindPlainMatchesTheTextAloneOverlapsIncluded
+  - TestFindQuoteDisambiguatesByOccurrenceAndNearest
+  - TestFindQuoteDoesNotStripLiteralMarkdownCharacters
+  - TestFindQuoteHeadingMarkerMatchesWholeTitlesOnly  # 0.0 s
+  - TestFindQuoteHeadingMarkerToleratesInlineMarkdownAndWhitespace
+  - TestFindQuoteMatchesHeadingWrittenWithATXMarker
+  - TestFindQuoteMissNamesThreeNearestBlocksInOrder
+  - TestFindQuoteMissWithOneBlockNamesOne
+  - TestFindQuoteReadsNoTablePaddingInAQuote  # 0.0 s
+  - TestFindQuoteStripsInlineMarkdownFromQuote
+  - TestFixturesAreWithinSchema
+  - TestFlattenedTextAnswersQuoteRanges
+  - TestFootnoteReferencesResolveAsTheBrowserReadsThem
+  - TestFootnoteReferencesResolveToAnEqualLabelFirstAndThenToOneEqualUpToCase
+  - TestFragmentKeepsAttentionTheEngineReadsInsideALinkDestination
+  - TestFragmentKeepsOnlyAttentionTheEngineLeftUnmatched
+  - TestFragmentReadsHTMLInItsInlineContext
+  - TestFragmentTailProbeLeavesNonLinksUntouched
+  - TestFromJSONRefusesATreePastTheDepthBound
+  - TestGeneratedEscapesAndReferencesReadAsTheEngineReadsThem
+  - TestHardBreaksWeighAsTheirTextAndABlock
+  - TestHeadingQuotesUseTheEnginesMarker
+  - TestHeavyBodiesAtTheBlockCapAreStoredOrRefusedWithinTheirStepsAndBytesPerCharacter  # 305.4 s
+  - TestHeavyBodiesCountedHelper
+  - TestIncrementalRenderCorpus
+  - TestIncrementalRenderGuards
+  - TestIncrementalRenderLayoutRecordsBlocksAndSize
+  - TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument
+  - TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures
+  - TestIncrementalRenderReadsBlocksAsTheWholeRead
+  - TestIndentedCodeKeepsTheWhitespaceLinesTheEngineKeeps
+  - TestInlineHTMLAfterAHardBreakInAnATXHeadingOrATableCellIsWrittenAsItIs
+  - TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsItIs
+  - TestInlineHTMLWeighsTwoElements
+  - TestInlineMarksNestNoDeeperThanTheBoundUnderASmallStack
+  - TestInlineSpaceAnswersKeepDirectionAndQueryOrder
+  - TestInlineWhitespaceSpansKeepRunEndsDirectional
+  - TestInlineWritingsKeepTouchingRunAnswersLocal
+  - TestJSONRoundTrip
+  - TestLen16DoesNotAllocate
+  - TestLinkifyReadsWhatTheEngineReads
+  - TestListBoundaryOfATargetInNoListIsBlockBoundary
+  - TestListBoundaryOnTheListsOwnBlockTakesTheContentAsAnItem  # 0.0 s
+  - TestListBoundaryPlacesContentBesideTheAnchoredItem
+  - TestListContentIsAFragmentOfListsAlone
+  - TestListItemQuotesUseTheEnginesTaskBox
+  - TestListMarksAndFindMarkAttrs
+  - TestLiveTreeWalksStopAtTheDepthBoundUnderASmallStack
+  - TestLoneCRFallbackKeepsAcceptedTexts
+  - TestLoneCRReadersMatchLineFeeds
+  - TestMarkRangeKeepsAnotherMarkOfTheTypeOnTheSameText
+  - TestMarkRangeSupportsCodeBlocksAndMultipleBlocks
+  - TestMarkRangeThenFindMark
+  - TestMarkSortingUsesCanonicalAttributesWhenIDsTie
+  - TestMarkWriterRefusesInMarkRangesOrder
+  - TestMeasureDocumentCountsWhatAnUploadCounts
+  - TestMeasureDocumentDropsOneLeadingByteOrderMark
+  - TestMinutesAttributeRefusesInvalidForms
+  - TestMinutesAttributeValueRoundTrips
+  - TestMoveBlockFindsItsAnchorAgainOnceTheBlockIsOut
+  - TestMoveBlockLandsWhereAnInsertAnchoredThereLands
+  - TestMoveBlockOntoAListsOwnBlockTakesTheItemIntoIt  # 0.0 s
+  - TestMoveBlockRefusesABlockItsParentCannotHold
+  - TestMoveBlockRejectsABlockThatCannotStandAtDocumentLevel  # 0.0 s
+  - TestMoveBlockRejectsAListAnchorTheMoveEmpties  # 0.0 s
+  - TestMoveBlockRejectsAQuoteAnchorTheMoveEmpties
+  - TestMoveBlockRejectsAnAnchorInsideTheMovedBlock  # 0.0 s
+  - TestMoveBlockRelocatesAListItemInsideTheAnchorsList  # 0.0 s
+  - TestMoveBlockRelocatesTheBlockWithItsIdentity  # 0.0 s
+  - TestMoveBlockTakesTheItemAParagraphIsTheWholeOf  # 0.0 s
+  - TestMultiblockRangeIsTheTextblocksTheEditorReads
+  - TestNaNAnchorMarkKeysDistinguishFiniteAttributes
+  - TestNearestFirstListsEveryMatchInFindsOrderOfChoice
+  - TestNestedEmphasisAndStrongAreReadAtTheBoundAndRefusedOnePastIt
+  - TestNestedTypedSourceRangesDoNotNormalize
+  - TestNestedUnclosedTypedBlockRunsToItsParentEnd
+  - TestNoAutolinkStartsInsideAnAddress
+  - TestNoRemovalTakesAByteOfATagThatStartsInACodeSpan
+  - TestNoSentinelReachesASnippetsAttributes
+  - TestNoUnrenderedSchemaMarkChangesTheMarkdown
+  - TestNonfiniteAttributesEncodeAsNullWithoutChangingTheTree
+  - TestNullAttributesSurviveABrowserEdit
+  - TestOffsetsBackCountTheByteOrderMark
+  - TestOlderManifestsReadTypedBlockYjsFixtures
+  - TestOrdinaryNestedInlineMarksReadAndRenderUnchanged
+  - TestPadTablesBoundsShortRowsBeforeAllocation  # 0.0 s
+  - TestPadTablesDoesNotTreatAFollowingTableAsCutAfterAnAttributeFallback
+  - TestPadTablesPadsEveryTableInsideAChangedBlock
+  - TestPadTablesPlacesOnlyTheCellsOfTheRowsTheSpliceCut
+  - TestPadTablesSharesThePaddingBudgetAcrossTables
+  - TestPadTablesStopsAtTheFirstNestedTablePastTheBudget
+  - TestParagraphLineNamesAreGos
+  - TestParagraphLineVerdictsAreGos
+  - TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText  # 76.8 s
+  - TestParseEndsACellAtAPipeAfterAnEvenRunOfBackslashes
+  - TestParseForWriteParsesADocumentWithoutRepeatsAsParseDoes  # 0.0 s
+  - TestParseForWriteReads32NestedTypedBlocks
+  - TestParseForWriteRefusesA33rdNestedTypedBlock
+  - TestParseForWriteRefusesADocumentItsRenderingReadsBackOtherwise
+  - TestParseForWriteRefusesDeeplyNestedBareDirectivesQuickly
+  - TestParseGuardStopsAheadOfATablesPadding
+  - TestParseInlineReadsHTMLADocumentIsRefusedFor
+  - TestParseInlineReadsNulAsReplacement
+  - TestParseIsLinearInATableOfEscapedPipes  # 0.0 s
+  - TestParseIsLinearInFootnoteReferences  # 0.0 s
+  - TestParseJoinsAParagraphsLinesOnce
+  - TestParseJoinsSoftLineBreaksWithSpaces
+  - TestParseKeepsAnEscapedClosingPipeInTheLastCell
+  - TestParseKeepsBlocksAfterTablesListsAndQuotes
+  - TestParseKeepsClosedFrontmatter
+  - TestParseKeepsRawHTMLInAnImageAltText
+  - TestParseMatchesMilkdownForFixtures
+  - TestParseMintsAnOmittedTypedBlockID
+  - TestParseNamesTheFirstRefusedBlock
+  - TestParseOpensAnItemAfterIndentedCodeWhereTheContainerOpenedEarlier
+  - TestParsePadsAShortRowAndStoresWhatReadsBackAlike
+  - TestParsePairsARunByTheLengthsItHasLeft
+  - TestParsePreservesInlineHTMLAtom
+  - TestParsePreservesLiteralEscapesInsideCodeSpan
+  - TestParsePreservesTaskListCheckboxState
+  - TestParseReadsACodeLanguageAsTheBrowserDecodesIt
+  - TestParseReadsAFootnoteDefinitionEndingInABlock
+  - TestParseReadsAFootnoteDefinitionInsideATypedBlockAsTheBrowserDoes
+  - TestParseReadsALineBothParsersReadAsText
+  - TestParseReadsALinkedImageAsTheEditorStoresIt
+  - TestParseReadsASplitRowEndingInAnEscapedPipe
+  - TestParseReadsAWhitespaceLineUnderAWiderFenceAsEmptyCode
+  - TestParseReadsWhatOpensNoBlockPastTheBound
+  - TestParseRefusesAFootnoteDefinitionInsideAnother
+  - TestParseRefusesALineTheBrowserReadsAsBlockHTML
+  - TestParseRefusesAListWithNoRoomForItsItem
+  - TestParseRefusesAMebibyteOfQuotesInBoundedTime
+  - TestParseRefusesAReferenceMatchingItsDefinitionOnlyAsWritten
+  - TestParseRefusesARowHoldingMoreCellsThanItsTable
+  - TestParseRefusesAnUnsupportedDirectiveInTheDeepestQuoteForWhatItIs
+  - TestParseRefusesExcessivePaddingAcrossTableShapes
+  - TestParseRefusesInlineMarksNestedPastTheBound
+  - TestParseRefusesMarkdownNestedPastTheBound
+  - TestParseRefusesTablePaddingAsTheWriteBudgetAddsIt
+  - TestParseRejectsBlockHTML
+  - TestParseRejectsExcessiveTablePaddingBeforeAllocation
+  - TestParseRejectsTablePaddingBudgetAcrossTables
+  - TestParseRenderingClassifiesAnUnknownTypedBlockElement
+  - TestParseStampsBlocksWithInjectedGenerator  # 0.0 s
+  - TestParseUnclosedFrontmatterOpenerIsAThematicBreak
+  - TestParseWithBlockIDsStampsFromItsCallersGeneratorAlone
+  - TestParseWithSourceStartsCountsTheCallersBytes
+  - TestParseWithSourceStartsPlacesEveryTopLevelBlock
+  - TestParseWrittenAsReplacementMakesNoRefusalALiveDocumentRelaxes  # 0.0 s
+  - TestPlanTaskSizeIsWholeMinutes
+  - TestPlanTaskSkillsAndDocsAreLists
+  - TestQuestionBlocksAnswerTheEnginesError
+  - TestQuestionBlocksReadTheAskBlocksPmdocReads
+  - TestQuoteFinderAnswersLikeFindQuote
+  - TestQuotedItemsAreTightWhereTheirTypedBlocksEndInBlankLines
+  - TestQuotedListsAreSpreadWhereTheBrowserEditorsExitLands
+  - TestReadBackRefusalNamesTheTypedBlockNesting
+  - TestReadClassifiesAnUnknownYjsElement
+  - TestReadForDisplayDrawsACodeBlockAsTheEditorReadsItsLanguage
+  - TestReadForDisplayEndsAnUnknownBlocksLinesAtEveryLineEnding
+  - TestReadForDisplayMatchesItsFixtures
+  - TestReadForDisplayRefusesNothingTheWriterRefuses
+  - TestReadForDisplayReplacesANulAsEveryOtherReaderDoes
+  - TestReadForDisplaySettlesShortAndLongTableRowsInEveryMode
+  - TestReadForDisplayShowsADocumentPastTheElementLimitAsItsText
+  - TestReadForDisplayShowsATextTheEngineRefusesAsItsLiteralText
+  - TestReadInViewReadsWhatTheRemoteApplyLeavesInsideTheApplyCheck
+  - TestReadMatchesProseMirrorJSON
+  - TestReadOwnsCarriedNodeAndMarkValues
+  - TestReadRefusesAMillionLevelCRDTTreeWithoutOverflow
+  - TestReadUnsharedReadsWhatReadReads
+  - TestReadUnsharedTextOwnsItsString
+  - TestReadsInAViewEqualTheLockingReads
+  - TestReanchorReuseMatchesPerCall
+  - TestReanchorReuseMatchesPerCallOnAnchorCorpus
+  - TestReferenceSpellingsThatReadBackRenderUnchanged
+  - TestReferencesInEveryValueRenderAndReadBackInBothParsers
+  - TestRefuseMisreadWriteReadsStoredSpansBackOnABudgetOfTheirOwn
+  - TestRenderAndReadBackLeaveTheirInputUntouched
+  - TestRenderAstralSymbolRunEdges
+  - TestRenderAutolinkBackslash
+  - TestRenderBareURLLinkAsAutolinkLiteral
+  - TestRenderBoundsAbsurdTableSpans
+  - TestRenderBuiltTreeKeepsASecondWritingMoreThanNineQuartersTheFirst
+  - TestRenderBuiltTreeKeepsTheFirstWritingWhereTheSecondPassesTheCap
+  - TestRenderBuiltTreeKeepsTheWritingThatLosesAMarkBesideU0085
+  - TestRenderBuiltTreeRefusesATreeNestedPastTheReadersBound
+  - TestRenderBuiltTreeStopsAtTheDocumentBound
+  - TestRenderBuiltTreeStoresALinkedTableBesideU0085AndRefusesItPastTheCap
+  - TestRenderBuiltTreeWritesATreeWhoseWritingPassesItsMarkdown
+  - TestRenderBuiltTreeWritesCodeSpansEndingInManyBackticks
+  - TestRenderDoesNotEscapeExplicitURLLinkLabel
+  - TestRenderEmphasisAndEmoji
+  - TestRenderEmptyDocumentPreservesProofParagraph
+  - TestRenderEscapesASetextUnderlineAfterAHardBreak
+  - TestRenderEscapesBlockFormsInAListNestedInABlockquote
+  - TestRenderEscapesBlockFormsWhereTheyOpenABlock
+  - TestRenderEscapesBlockMarkerLinesInsideParagraphs
+  - TestRenderEscapesBracketsInLinkText
+  - TestRenderEscapesImageDelimiters
+  - TestRenderEscapesLinkDelimiters
+  - TestRenderEscapesLiteralMarkdownText
+  - TestRenderEscapesOrderedListLookingParagraphs
+  - TestRenderEscapesSetextUnderlinesInsideParagraphs
+  - TestRenderFencesCodeBlockContainingFence
+  - TestRenderFencesInlineCodeContainingBackticks
+  - TestRenderHardBreakUsesBackslash
+  - TestRenderInlineUnicodeBoundaryFixtures
+  - TestRenderIsLinearOnRunsFootnoteLabelsAndLineFeeds  # 0.0 s
+  - TestRenderIsLinearOnRunsOfMarkedWhitespace
+  - TestRenderIsLinearOnTouchingMarkedEmoji
+  - TestRenderIsTheSameWhereverAnAnchorMarkSplitsText
+  - TestRenderKeepsABackslashBeforeACarriageReturn
+  - TestRenderKeepsABackslashInsideABareURL
+  - TestRenderKeepsAFusedRunThatReadsBack
+  - TestRenderKeepsAHardBreakAfterATrailingBackslash
+  - TestRenderKeepsAMarkOpenWhereAFusedRunDoesNotReadBack
+  - TestRenderKeepsAsterisksAndUnderscoresThatWouldPair
+  - TestRenderKeepsBlankCodeLinesInFootnoteDefinitions
+  - TestRenderKeepsBracketsInABareURL
+  - TestRenderKeepsCRLFImageAltTextWithoutLoneCR
+  - TestRenderKeepsHeadingAndTaskTextThatReadsAsSyntax
+  - TestRenderKeepsImageAltText
+  - TestRenderKeepsLeadingWhitespaceOnAParagraph
+  - TestRenderKeepsMarksAroundTextEndingInABackslash
+  - TestRenderKeepsNonAutolinkURLAsExplicitLink
+  - TestRenderKeepsStoredMarkdownThatReadsBack
+  - TestRenderKeepsStruckTextBeginningWithATilde
+  - TestRenderKeepsTextAroundFootnoteReferences
+  - TestRenderKeepsTheBlocksAfterALineThatWouldOpenAFenceOrCloseATypedBlock
+  - TestRenderKeepsTheBlocksOfATightListItem
+  - TestRenderKeepsTildesAsTheyWereWritten
+  - TestRenderKeepsWhitespaceAtAMarksEdges
+  - TestRenderKeepsWhitespaceAtATextblocksEdges
+  - TestRenderLeavesABlockFinalBackslashAlone
+  - TestRenderLeavesOrdinaryProseUnescaped
+  - TestRenderLeavesPairedBracketsInLinkTextAlone
+  - TestRenderMatchesMilkdownForFixtures
+  - TestRenderMovesACodeLanguagesLaterLinesIntoTheCode
+  - TestRenderPadsInlineCodeSurroundedBySpaces
+  - TestRenderParseRoundTrip
+  - TestRenderParseRoundTripPreservesNonTableEntities
+  - TestRenderParseRoundTripPreservesTableCellPipes
+  - TestRenderPrefixesACodeSpanLineHoldingOneHTMLTag
+  - TestRenderPrefixesNestedCodeBlockLines
+  - TestRenderReadsBackInBothParsersAsTheEditorShowsIt
+  - TestRenderReadsBackUnderEveryReaderASkipCouldMiss
+  - TestRenderRespellsAFusedRunPlainlyBeforeKeepingMarksOpen
+  - TestRenderTableAutolinkPreservesHref
+  - TestRenderTableCellEscapesPipes
+  - TestRenderTableCellParagraph
+  - TestRenderTableEscapedPipeMapsToFlattenedText
+  - TestRenderTableHTMLPipeCanonicalizesToEntity
+  - TestRenderTableLinkDestinationPreservesLiteralBackslashBeforePipe
+  - TestRenderTouchingEdges
+  - TestRenderWritesAByteOrderMarkPastTheRenderingsStartAsItIs
+  - TestRenderWritesACodePipeAfterAnOddRunOfBackslashesAsTextAfterTheCode
+  - TestRenderWritesAColspanAsWideAsTheEditorDraws
+  - TestRenderWritesALeadingByteOrderMarkOfTheTextAsAReference
+  - TestRenderWritesALeadingRuleAsAsterisksOnlyWhereDashesAreMisread
+  - TestRenderWritesASpanAsAPeersUpdateCarriesIt
+  - TestRenderWritesATitlesLoneCRAsItsReference
+  - TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem
+  - TestRenderWritesAnEmptyTaskItemAsAnEmptyItem
+  - TestRenderWritesNoNul
+  - TestRenderWritesNoReplacementReference
+  - TestRenderWritesOneBlankLineBetweenTheItemsOfALooseList
+  - TestRenderWritesTableCellPipesAsTheBrowserEditorReadsThem
+  - TestRendererVersionGoldenHoldsTheCorpus
+  - TestRenderingOutlineAnswersTheParsersRefusal
+  - TestRenderingOutlineCountsTheByteOrderMark
+  - TestRenderingOutlineCountsTheCallersBytes
+  - TestRenderingOutlinePlacesHeadingsAndTypedBlocksAsTheParserDoes
+  - TestRepeatedBlockIDJudgesOnlyWhatTheWriteAdds
+  - TestReplacingEveryOtherBlockKeepsTheKeptBlocksItems
+  - TestRetypeBlockKeepsTheBlockIdentityAndParagraphBody
+  - TestRetypeBlockRejectsBlocksThatAreNeitherParagraphsNorTyped  # 0.0 s
+  - TestRetypeBlockRetypesATypedBlock  # 0.0 s
+  - TestSchemaSupportsTypedBlockContentRules
+  - TestSearchSnippetIsLinearInItsSource  # 0.0 s
+  - TestSetBlockAttributesChangesOnlyTheRequestedTypedBlock
+  - TestSetDisplayTreeVersionForTestMovesTheVersionAndPutsItBack  # 0.0 s
+  - TestSetIDRepairsATypedBlocksMalformedID
+  - TestSetextLookAheadReadsEachLineOnce
+  - TestSettingListSpreadReplacesAMalformedValue
+  - TestSharedReadSizeCountsNestedSpansAndSyntaxStorage  # 0.0 s
+  - TestSharedReadSizeCountsParagraphContinuation  # 0.0 s
+  - TestSharedReadsKeepNothingOnceNoWriteHoldsThem  # 0.0 s
+  - TestSharedReadsKeepSyntaxImmutableAcrossOffsetShifts  # 0.0 s
+  - TestSharedWriteSizeBoundsTheCache
+  - TestSimpleDiffKeepsWhatTheTextsShare
+  - TestSimpleDiffNeverCutsAPair
+  - TestSlice16RefusesARangeInsideAPair
+  - TestSortMarksOrdersTwoMarksOfOneType
+  - TestSourceRangesKeepCRLFAndMultibyteBytes
+  - TestSpanEscapeReadsAProofMarkInsideAnAsk
+  - TestSpanEscapeReadsBackNestedShapesUnderEachMark
+  - TestSpanEscapeReadsBackUnderEachMark
+  - TestSpanSpaceStartKeepsBothSpacesFromEachWriterInBothReaders
+  - TestSpliceAcrossBlocksReplacesBlocks
+  - TestSpliceAcrossTextblocksKeepsPartialBoundaries
+  - TestSpliceAtBlockBoundariesAndDeletes
+  - TestSpliceBlockReplacementDoesNotFlattenIntoParagraph
+  - TestSpliceCrossListItemsReplacesOnlySelectedItems
+  - TestSpliceDeclinesADeletionThatChangesAKeptBlockOrTheSpanTotal
+  - TestSpliceDoesNotJoinTextblocksWithDifferentAttrs
+  - TestSpliceFixturesHaveRequiredCoverage
+  - TestSpliceInlineKeepsNeighbourMarks
+  - TestSpliceKeepsATypedBlockAReplacementOfItsTypeUnderAnotherIDLandsIn
+  - TestSpliceKeepsAnAskItsReplacementDoesNotFit
+  - TestSpliceKeepsTheEmptyRowOfATableItKeepsWhole
+  - TestSpliceMatchesEngineReplaceRange  # 0.1 s
+  - TestSpliceNestedTextblocks
+  - TestSpliceOfInsertedAndDeletedBlocksEqualsTheWholeRender
+  - TestSpliceRewritesATypedBlockAReplacementOfItsTypeCovers
+  - TestStandInDefinitionsReadBackAsTheLabelsTheyStandFor
+  - TestStoredCarriageReturnEntitiesKeepBlockRanges
+  - TestStripAnchorMarksIsItsDocumentStripped
+  - TestStripAnchorMarksSharesNothingWithItsDocument
+  - TestTableCodePipesFindsEverySpanInDocumentOrder
+  - TestTableCodePipesNamesTheCellAndWhatToWriteInstead
+  - TestTableDescendantIDsListsEachTablesBlockIDsOnce
+  - TestTableRowFragmentRefusalNamesTheCallersLine
+  - TestTableRowInsertAfterCellAnchorExtendsContainingTable
+  - TestTableRowInsertAnswersAsTheDocumentWrite
+  - TestTableRowInsertBeforeCellAnchorExtendsContainingTable
+  - TestTableRowInsertPadsRowsToContainingTableWidth
+  - TestTableRowInsertRejectsRowsWiderThanContainingTable
+  - TestTableRowsColumnIsTheIndexDeleteTableColumnTakes
+  - TestTableRowsPlacesEveryRowAndCellAsBlockPathOfDoes
+  - TestTablesShareOneSpanBudgetInDocumentOrder
+  - TestTheAdapterWritesSlashValueTreesBackThreeTimes
+  - TestTheAttributeCIRepoIsUnknownToABuildOneVersionBack
+  - TestTheAttributeMergesIsUnknownToABuildOneVersionBack
+  - TestTheAttributeVersionFiveAddsIsUnknownToABuildAtVersionFour
+  - TestTheAttributeVersionFourAddsIsUnknownToABuildAtVersionThree
+  - TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne
+  - TestTheCountedBuildReadsEveryTextAsThePlainBuild
+  - TestTheDisplayCacheHoldsItsBound
+  - TestTheDisplayEncodingLeavesOutOnlyWhatTheSchemaFillsBack
+  - TestTheDisplayEncodingWritesATypedBlockWhole
+  - TestTheDisplayEncodingWritesNoDefaultAttribute
+  - TestTheEndOfAMergedCodeTextOutlivesItsSplitInATableCell
+  - TestTheEndOfAMergedTextOutlivesEachCopyOfIt
+  - TestTheIssueAttributeIsUnknownToABuildOneVersionBack  # 0.0 s
+  - TestTheLiveWritingOfALeadingSpaceSpanReadsBackWithItsRange
+  - TestTheManifestNamesEveryNodeAndMarkThisPackageKnows
+  - TestTheParsedAndTheDecodedTableTreesAreEqual
+  - TestThePlanRoleIsReadAtNAndCreatedFromALaterVersion
+  - TestTheProofWriterKeepsEveryListItemWhereTheTreeHasIt
+  - TestTheServerReadsAndWritesEveryRowOfTheHardBreakGrid
+  - TestTheShapedPointerOfAnAskIsReadAsABlockListAndAMalformedOneIsRefused  # 0.0 s
+  - TestTheStrictReadBackSyntaxGivesTheMentionsReaderItsOwnFacts
+  - TestTheTaskIssueIsReadAtNAndWrittenFromNPlusOne  # 0.0 s
+  - TestTheTaskOwnerIsReadAtNAndWrittenFromNPlusOne
+  - TestTheTaskParentIsReadAtNAndWrittenFromNPlusOne
+  - TestTheTypedBlockIDSpellingsTheReaderTakesAndRefuses
+  - TestTheTypedBlocksThisVersionAddsAreUnknownToABuildAtTheVersionBefore
+  - TestTheWaitingTypeContractInstallsTheStoresOfTheReleasesBesideIt
+  - TestTheWebFixtureFindsItsFilesFromAnyDirectory
+  - TestTheWriterSpellsEveryTreeItReadsAsTheEngine
+  - TestTheWriterSpellsTreesNoEarlierSpellingReadsBack
+  - TestTheZeroValidDocumentLeavesNothingUncovered
+  - TestTheZeroValidDocumentRefusesTheBlockAndTableOperations
+  - TestTheZeroValidDocumentWantsADocument
+  - TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo
+  - TestThisBuildCreatesTheTaskMerges
+  - TestTildeRunsReadAsTheEngineReadsThem
+  - TestTokenJSONIsWhatEncodingJSONMakesOfTheRepresentation
+  - TestTokenJSONTracksMarksButNotIdentityOrServerState
+  - TestTouchingMarksKeepANoncharacterWithoutExtendingItsMark
+  - TestTreesDeeperThanTheBoundAreOutsideTheSchema
+  - TestTypedAttributesRenderInDeclarationOrder
+  - TestTypedBlockAttributeValuesCarryTheKindTheSchemaDeclares
+  - TestTypedBlockBodyFollowsTheSchemaContentRule
+  - TestTypedBlockContentRulesValidateTheirChildSequences
+  - TestTypedBlockContentsAreCutFromTheParsersFenceLines
+  - TestTypedBlockDirectiveErrorsNameTheProblem
+  - TestTypedBlockDirectiveRoundTrips
+  - TestTypedBlockFenceOutgrowsTheColonLinesItHolds
+  - TestTypedBlockNamesItsUndeclaredAttributesSorted
+  - TestTypedBlockOpeningWrittenAsTextOnPurposeIsKept
+  - TestTypedBlockParity
+  - TestTypedFencesReadTheSameInTheEngineAndHere
+  - TestTypedSourceRangesCountTheByteOrderMark
+  - TestTypedSourceRangesCutOriginalBytes
+  - TestTypedStringArrayAttributesRoundTripThroughYjs
+  - TestTypedStringArrayAttributesUpdateAfterYjsReload
+  - TestTypedStringArrayAttributesUpdateAnExistingYjsBlock
+  - TestURLReadingsAgreeWithTheEngine
+  - TestUnbalancedInlineMarksUseCharacterEscapeFacts
+  - TestUnclosedRawHTMLShapesParseAndRenderLinearly  # 0.0 s
+  - TestUncoveredBlocksIsWhatOfARemovalTheGuardDoesNotCover
+  - TestUpdateAppliesMarksToInsertedTextAtRunBoundary
+  - TestUpdateEditsOnlyTheChangedRun
+  - TestUpdateFromEmptyEqualsAuthoredByBrowser
+  - TestUpdateIsLinearInTheBlockCount
+  - TestUpdateIsNoOpForEqualTree
+  - TestUpdatePreservesMarksAcrossAstralEdit
+  - TestUpdateRewritesEmojiThatShareHalfOfAPair
+  - TestUpdateWritesEachOfTwoMarksOfOneTypeOnOneRun
+  - TestValidDocumentDeleteTableColumnAnswersDeleteTableColumn
+  - TestValidDocumentDeleteTableRowAnswersDeleteTableRow
+  - TestValidDocumentFindHeadingAnswersFindHeading
+  - TestValidDocumentMoveBlockAnswersMoveBlock
+  - TestValidDocumentQuoteFinderAnswersFindQuote
+  - TestValidDocumentRenderWithLayoutIsTheValidatingRender
+  - TestValidDocumentTableColumnMarksAnswersTableColumnMarks
+  - TestValidDocumentTableRowMarksAnswersTableRowMarks
+  - TestValidateRejectsInlineAtomAsDocumentChild
+  - TestValidateRejectsUnknownNodeType
+  - TestValidateRequiresParagraphInTableCell
+  - TestValidateTellsAnUnknownElementFromABrokenShape
+  - TestWaitingTypeRefusalListsRequiredAndReadableChoices
+  - TestWalkMatchesTheReferenceWalk
+  - TestWalkMatchesTheReferenceWalkOnACorpus
+  - TestWalkMatchesTheReferenceWalkOnHandBuiltShapes
+  - TestWebDisplayFixture
+  - TestWithoutSharedReadsSendsEveryReadToTheEngine  # 0.0 s
+  - TestWrittenMarksDoesNotAliasABareURLsMarks
+  - TestYTextRangesMatchesFrozenOnAnchorCorpus
+  - TestYTextRangesMatchesFrozenOnDocuments
+  - TestYTextRangesMatchesFrozenOnRefusals
+  - TestYattrToMarkNameDropsARecordMarksDigest
+  - TestYjsAttributeMatchingCallerContracts
+  - TestYjsAttributeRewriteCallerContracts
+3:
+  - TestHeavyBodiesAtTheBlockCapParseInWorkProportionalToTheirLength  # 121.8 s
+  - TestLoneCRCompatibility  # 18.4 s
+  - TestMarkdownPastTheElementLimitIsRefusedBeforeItIsBuilt  # 61.1 s
+  - TestTheDisplayCacheHoldsNoMoreLiveHeapThanItsBound  # 197.6 s
