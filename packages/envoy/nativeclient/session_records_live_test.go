@@ -793,7 +793,14 @@ func TestLibsVMergedViewARegistrationAgainKeepsMailboxSeqAndTheSourcePair(t *tes
 // again.
 func TestLibsVMergedViewARetriedRegistrationKeepsReadSeq(t *testing.T) {
 	t.Parallel()
-	r := newLiveRig(t, true)
+	// The retry after the held commit answer is answered from the registration the first attempt
+	// committed, whose pair the retry did not capture; catch-up places such a saved pair under the
+	// mailbox identity now only where ENVOY_MAILBOXES was created more than S, catch-up's clock skew,
+	// before the pair. The rig creates the stream about a second before the pair, so under the
+	// default S of five minutes it answers unavailable for ever. The service, the servers and the
+	// test share one clock, so S is 0 here: this test proves the client's retry and read_seq, and the
+	// strict registration-pair test proves catch-up's answer under the default S.
+	r := newLiveRig(t, true, catchup.ClockSkewSetting+"=0s")
 	seqs := []uint64{r.store(1), r.store(2)}
 	register := serviceSubject(t, listenerwire.CatchupVerbRegister, r.ctx)
 	proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())
