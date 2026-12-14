@@ -115,7 +115,7 @@ for (const kind of PARITY_KINDS) {
       const opened = await openThreadStages(page, seed, thread);
       records.push(...setupRecords(`${kind}/open`, opened, `${kind}/first`));
       expectNoCandidateFailures(records);
-      await expandThread(page);
+      await expandThread(page, thread);
       const expanded = await placedThreadSurface(page);
       records.push(placedRecord(`${kind}/open`, expanded));
       if (thread.storage === "ask") {
@@ -140,7 +140,7 @@ for (const kind of PARITY_KINDS) {
         const source = await openThreadStages(page, seed, thread);
         records.push(...setupRecords(`${kind}/legacy-source`, source));
         expectNoCandidateFailures(records);
-        await expandThread(page);
+        await expandThread(page, thread);
         records.push(placedRecord(`${kind}/legacy-source`, await placedThreadSurface(page)));
         const legacy = await openThreadStages(page, seed, thread, {
           row: thread.legacyRow,
@@ -160,7 +160,7 @@ for (const kind of PARITY_KINDS) {
           )
         );
         expectNoCandidateFailures(records);
-        await expandThread(page);
+        await expandThread(page, thread, thread.selected);
         records.push({
           ...placedRecord(`${kind}/legacy`, await placedThreadSurface(page)),
           legacy: {
@@ -526,7 +526,7 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
           const key = `reader/${readerKind}/${reader}/isolated`;
           records.push(...setupRecords(key, await openThreadStages(tab, seed, thread)));
           expectNoCandidateFailures(records);
-          await expandThread(tab);
+          await expandThread(tab, thread);
           await Promise.all(used.pending);
           expect(
             used.seen,
@@ -708,7 +708,7 @@ test("a stopped turn withdraws exactly its reported messages live; no-answer and
     await page.goto("/?assignee=everyone");
     records.push(...setupRecords("agent/withdrawal", await openThreadStages(page, seed, thread)));
     expectNoCandidateFailures(records);
-    await expandThread(page);
+    await expandThread(page, thread);
     let reloads = 0;
     page.on("framenavigated", (frame) => {
       if (frame === page.mainFrame()) reloads += 1;
