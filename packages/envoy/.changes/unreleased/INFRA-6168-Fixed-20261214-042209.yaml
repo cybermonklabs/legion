@@ -13,7 +13,11 @@ body: |-
   branch answers whether a commit is on one of its branches or holds a merge, refreshes none of
   its merged pull requests from GitHub, and reads none of its check runs for a check CI proves.
   Pull request heads a read learns from GitHub without storing them follow the pull request
-  table's visibility rule.
+  table's visibility rule. A deploy record of a repository its caller cannot see answers
+  `404 NOT_FOUND`, whether or not the repository holds the commit. Saving an architecture or spec
+  source or the delivery settings, and reading the App's installation, answer such a repository
+  as one the App is not installed on. None of these asks GitHub about it, and each answer holds
+  while an App-scope GitHub rate limit is held.
 time: 2026-12-14T04:22:09Z
 custom:
   Issue: INFRA-6168
