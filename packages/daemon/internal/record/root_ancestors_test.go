@@ -16,10 +16,10 @@ import (
 // it under a member of another tree, that member is done and that tree's own root waits for its
 // merge.
 //
-// Walked past the root into that tree, the chain reached an ancestor the daemon has already
-// accepted (AcceptedAncestor) and read a link into that tree as a cycle (cycleAncestor), though
-// the root is no part of that tree. The records above the pass are what made the walk reach that
-// far (LineFacts.Parents, Store.AncestorsOf), so the whole path is read here as the line reads it.
+// Walked past the root into that tree, the chain reached that tree's root, which waits for its
+// merge, and read a link into that tree as a cycle (cycleAncestor), though the root is no part of
+// that tree. The records above the pass are what made the walk reach that far (LineFacts.Parents,
+// Store.AncestorsOf), so the whole path is read here as the line reads it.
 func TestARootReadsNoAncestorInTheTreeItsDispatchParentBelongsTo(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -61,9 +61,6 @@ func TestARootReadsNoAncestorInTheTreeItsDispatchParentBelongsTo(t *testing.T) {
 		chain := chainOf(byKey(issues), facts.Parents)
 		if above := Ancestors(recordOf(issues, root), chain); len(above) != 0 {
 			t.Fatalf("the chain above %s = %v, want nothing: its Dispatch parent %s belongs to the tree of %s", root, keysOf(above), doneMember, otherRoot)
-		}
-		if ancestor := AcceptedAncestor(recordOf(issues, root), chain); ancestor != "" {
-			t.Fatalf("the accepted ancestor of %s = %q, want none: %s merges a head %s is no part of", root, ancestor, otherRoot, root)
 		}
 		line, _ := Waiting(issues, nil, facts)
 		if !inLine(line, root) {

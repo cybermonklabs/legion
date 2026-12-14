@@ -404,7 +404,7 @@ func childWaits(pass *passChain, children map[string][]DispatchIssueRow, records
 // and is not finished, and "" when no link does. Such a link is a cycle: the child waits for an
 // issue that is waiting for the child, and neither can ever start. The chain is the one every
 // rule that reads "above" walks (Ancestors), over the records the pass already holds, so a gap
-// in it is crossed here exactly as AcceptedAncestor crosses one.
+// in it is crossed here exactly as Above crosses one.
 //
 // A link to an ancestor already done holds nothing — a blocker is a wait until that issue is
 // done (blockers.Unfinished), and this one is — so it is no cycle and is not named: the child

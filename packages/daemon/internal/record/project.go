@@ -463,9 +463,9 @@ func HeldForChildren(issue Issue) bool {
 
 // Ancestors is every issue above issue inside its own tree, nearest first and the tree's own
 // root last: the one parent-chain walk every rule that reads "above" is written over, so that
-// no two of them answer differently about the same chain. AcceptedAncestor, Above, descends and
-// cycleAncestor all read it. byKey is the records the caller holds the chain in — a tree's
-// members for a reader of one tree, the project's own for a reader of a whole pass.
+// no two of them answer differently about the same chain. Above, descends and cycleAncestor all
+// read it. byKey is the records the caller holds the chain in — a tree's members for a reader of
+// one tree, the project's own for a reader of a whole pass.
 //
 // The walk ends at the tree's own root, which stands above every member of the tree whatever
 // each member's record says it hangs under — the same reading Beneath gives a root, whose
@@ -599,19 +599,6 @@ func passOver(issues []Issue, facts LineFacts) *passChain {
 		return facts.pass
 	}
 	return &passChain{issues: issues, above: facts.Parents}
-}
-
-// AcceptedAncestor is the nearest issue above issue (Ancestors) that the daemon has already
-// accepted (Accepted, which counts an ancestor held from one of those phases), and "" when no
-// ancestor has been. A parent already done does not end the walk: the issue above it that is
-// still merging is what the walk goes on to find.
-func AcceptedAncestor(issue Issue, byKey map[string]Issue) string {
-	for _, above := range Ancestors(issue, byKey) {
-		if Accepted(above) {
-			return above.Key
-		}
-	}
-	return ""
 }
 
 // LineKind is why an issue stands in the waiting line, which is also what its promotion does with

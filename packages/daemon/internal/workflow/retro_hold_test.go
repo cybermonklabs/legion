@@ -247,10 +247,9 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 		}
 	})
 
-	// A child released and not started yet stands at admitted. The held parent is no accepted
-	// ancestor of it (record.Accepted), so nothing holds it there and the hold waits for it: read
-	// as accepted, the parent would keep it at admitted until the parent closed, leave it out of the
-	// wait, and start its retro without it.
+	// A child released and not started yet stands at admitted, and the held parent's hold waits for
+	// it as for a child at work (record.OpenBeneath): the hold names it, and its leave starts the
+	// parent's retro. Left out of the wait, the parent would start its retro without it.
 	t.Run("a child at admitted beneath the held parent is not held under it, and the hold waits for it", func(t *testing.T) {
 		pool, engine, _ := parent(t, false)
 		stepChild(t, pool, heldParentChild, phase.Admitted, nil)
@@ -259,9 +258,6 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 
 		if held := issueOf(t, pool, engine, "LEGION-208"); !record.HeldForChildren(held) {
 			t.Fatalf("LEGION-208 after the approval stands in %s with hold %+v, want held from retro for its children", held.Phase, held.Hold)
-		}
-		if ancestor := record.AcceptedAncestor(*issueRecord(t, pool, heldParentChild), treeByKey(t, pool, "LEGION-208")); ancestor != "" {
-			t.Fatalf("the accepted ancestor of %s = %q, want none: nothing of the held parent is accepted", heldParentChild, ancestor)
 		}
 		if got := noticesOf(t, pool, "LEGION-208", "retro-held"); len(got) != 1 || got[0].Reason != heldParentReason {
 			t.Fatalf("the retro-held notices = %+v, want the one naming %s", got, heldParentChild)

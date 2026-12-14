@@ -1771,8 +1771,8 @@ type reassertRule struct{}
 // firstAttempt asks the question of this kind's own before the row's first write: whether the
 // status changed after the write this row undoes (setBackOwed). It is asked before the stop at a
 // third status that every kind shares (statusMoved), because Dispatch can show the observed status
-// again after a later move: the owning architect's icebox and then backlog end where a worker's
-// backlog stood, and only the events between them say that the move came. When the issue read it
+// again after a later move: a person's icebox and then backlog end where a worker's backlog
+// stood, and only the events between them say that the move came. When the issue read it
 // is given ends at that write (issue.LastSeq <= payload.ObservedSeq), no event follows the write,
 // so the write is owed and the events are not read. A change that lands after that read is refused
 // ISSUE_CHANGED by the write, which is fenced on the read's sequence (writeStatus), and stillWanted
@@ -1807,12 +1807,12 @@ func (r *outbox) setBackStands(ctx context.Context, row record.OutboxRow, payloa
 // setBackOwed says whether the set-back payload still has a write to make: no event after the
 // write it undoes (payload.ObservedSeq) changed the issue's status, other than the daemon's own
 // (intake.StatusChange.DaemonActor). A later status change is a move this row must not write
-// over: the owning architect's move of a child, which the workflow takes as a person's, a
-// person's, or the session's own next status, which a set-back of its own answers. The workflow
-// drops the row itself as it applies such a change's event (workflow's retireSupersededSetBacks),
-// and only Dispatch's log can say that such a change came before that event reaches the daemon,
-// since the row runs within milliseconds of the write it undoes. A comment, a message or a write of
-// the status the issue already shows changes no status, so the set-back still writes
+// over: a person's, or a session's next status, an owning architect's on a child among them, which
+// a set-back of its own answers. The workflow drops the row itself as it applies such a change's
+// event (workflow's retireSupersededSetBacks), and only Dispatch's log can say that such a change
+// came before that event reaches the daemon, since the row runs within milliseconds of the write it
+// undoes. A comment, a message or a write of the status the issue already shows changes no status,
+// so the set-back still writes
 // (intake.StatusChangeOf). The write itself stays fenced on the sequence of the issue read made
 // before this check (writeStatus), so a change that lands after that read is refused
 // ISSUE_CHANGED, and the retry asks this again. For that reason the first attempt asks this only

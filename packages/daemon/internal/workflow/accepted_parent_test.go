@@ -259,23 +259,6 @@ func leave(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, status 
 	}
 }
 
-// treeByKey is every recorded member of tree, by key.
-func treeByKey(t *testing.T, pool *pgxpool.Pool, tree string) map[string]record.Issue {
-	t.Helper()
-	byKey := map[string]record.Issue{}
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		members, err := record.NewStore().TreeIssues(context.Background(), tx, tree)
-		if err != nil {
-			return err
-		}
-		for _, member := range members {
-			byKey[member.Key] = member
-		}
-		return nil
-	})
-	return byKey
-}
-
 // A6. close_root is refused the same way and with the same code: the close suspends the whole
 // tree and queues its close, which would stop every issue beneath mid-turn.
 func TestCloseRootIsRefusedWhileAnIssueBeneathIsInTheWorkflow(t *testing.T) {

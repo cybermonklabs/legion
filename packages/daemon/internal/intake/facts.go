@@ -3152,8 +3152,8 @@ func MergeMovedFromRunningTask(task string, needers []string) plan.Refusal {
 	if len(needers) > 1 {
 		named = "tasks " + strings.Join(needers, ", ")
 	}
-	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s is running and is the task that merges, and this version makes %s need it, "+
-		"which moves the merge away from it. Stop it with stop_task before you give it a task that needs it.", task, named)}
+	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s is running and merges by itself, since no task needs it, and this version makes %s need it, "+
+		"so it would merge no more. Stop it with stop_task before you give it a task that needs it.", task, named)}
 }
 
 // MergeMovedToPassedTask is the reason a later version of the plan is refused when it makes task,
@@ -3161,7 +3161,7 @@ func MergeMovedFromRunningTask(task string, needers []string) plan.Refusal {
 // the version needs it. Its line ended at its last step, which it passed, so nothing would take
 // its work to a merge; a task of the version that needs it keeps the merge where it is.
 func MergeMovedToPassedTask(task string) plan.Refusal {
-	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s passed its own steps as a task that does not merge, and this version makes it the task that merges, "+
+	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s passed its own steps as a task that does not merge, and this version makes it merge by itself, "+
 		"since no task needs it, so its work would never merge. Keep a task that needs it.", task)}
 }
 
