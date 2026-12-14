@@ -1855,10 +1855,10 @@ type plan struct {
 	// workflow, where neither is reported to anyone.
 	sessionLost       func(c supervise.Claim, cause supervise.SessionLoss, detail string)
 	sessionStoreFault func(c supervise.Claim, detail string)
-	// branchStarted and markBranchStarted read and raise the issue's mark that a task of its
-	// generation was sent carrying the start of the working copy at its branch, the line of the
-	// next change's task that names `legion working-copy`; nil without a workflow, where every task
-	// that owes the start carries that line.
+	// branchStarted and markBranchStarted read and raise the issue's mark that a turn began of a
+	// task of its generation whose acknowledged prompt carried the start of the working copy at its
+	// branch, the line of the next change's task that names `legion working-copy`; nil without a
+	// workflow, where every task that owes the start carries that line.
 	branchStarted     func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
 	markBranchStarted func(ctx context.Context, c supervise.Claim, d supervise.Delivery) error
 	// providerErrorRunReached tells of a claim whose turns keep ending in a provider error, to the
