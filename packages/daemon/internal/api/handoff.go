@@ -623,11 +623,15 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		// again is answered already received and the first rating stands, and a completion the
 		// workflow refused for its rating leaves the key unspent, so the same completion,
 		// corrected, applies.
+		var through []intake.Handler
+		if s.completions != nil {
+			through = append(through, runnerCompletion{runner: s.completions, key: eventID})
+		}
 		result, err = s.apply(r.Context(), "api", eventID, intake.HandoffComplete{Generation: serving, Issue: grant.Issue, Role: role, Claim: grant.Claim, Task: position.task,
 			Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit, GitHubUnread: githubUnread,
 			HandoffRecord: wrote.ID, HandoffVersion: wrote.Version, Report: req.Report, Session: recordedSession(wrote, c.Session),
 			PlanRating: rating, MustRate: c.PluginContract >= PlanRatingContract,
-			ReturnTo: returnTo, Entry: entry, FailedTasks: failedTasks, AttestationRead: proof})
+			ReturnTo: returnTo, Entry: entry, FailedTasks: failedTasks, AttestationRead: proof}, through...)
 		if err != nil {
 			s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply handoff fact")
 			return

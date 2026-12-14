@@ -79,6 +79,8 @@ type Result[F any] struct {
 	Effects []F
 	// Repeat: the key was spent by an earlier apply, which At and Effects are of; nothing applied.
 	Repeat bool
+	// Spent: the apply spent its key (Core.Spent), so the same event is answered Repeat from now on.
+	Spent bool
 }
 
 // Clock is the narrowing of clock.Clock the runner reads.

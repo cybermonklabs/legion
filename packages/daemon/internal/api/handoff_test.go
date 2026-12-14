@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -216,9 +217,10 @@ func (h *harness) writtenRecord(body string) dispatch.Handoff {
 }
 
 // newWorkflowHandoffHarness is newHandoffHarness with the workflow deciding every fact the routes
-// apply, so a completion moves the issue and writes its records as the daemon does, and queues the
-// task of a stale completion's entry (Options.StaleEntry), and with the server's log written to
-// logs. Each handler of before runs ahead of the workflow, in the fact's own transaction.
+// apply, a completion through the workflow core's runner over the same engine (Options.Completions),
+// so a completion moves the issue and writes its records as the daemon does, and queues the task of
+// a stale completion's entry (Options.StaleEntry), and with the server's log written to logs. Each
+// handler of before runs ahead of the workflow, in the fact's own transaction.
 func newWorkflowHandoffHarness(t *testing.T, github *handoffGitHub, logs io.Writer, before ...intake.Handler) *harness {
 	t.Helper()
 	h := newHarness(t)
@@ -231,6 +233,7 @@ func newWorkflowHandoffHarness(t *testing.T, github *handoffGitHub, logs io.Writ
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
 		Handlers: append(before, engine), StaleEntry: engine, Dispatch: h.handoffs, Log: slog.New(slog.NewTextHandler(logs, nil)),
 		Tokens: handoffTokens{}, GitHubAPI: github.url,
+		Completions: workflowcore.Runner(h.store.Pool(), workflowcore.New(records, engine)),
 	}).Handler
 	return h
 }
