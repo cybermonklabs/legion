@@ -10,8 +10,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -525,6 +528,262 @@ func TestTheRetentionNeverDeletesTheVersionThisBuildRunsAt(t *testing.T) {
 	}
 	if counts := versionCounts(t, database); counts[now] != 1 {
 		t.Errorf("the table holds %v, want the row at this build's version %d", counts, now)
+	}
+}
+
+// withRetainBatch stands the retention at a batch of its own for one test, so a handful of seeded
+// rows takes the several batches a filled table takes.
+func withRetainBatch(t *testing.T, rows, bytes int) {
+	t.Helper()
+	wasRows, wasBytes := retainBatchRows, retainBatchBytes
+	retainBatchRows, retainBatchBytes = rows, bytes
+	t.Cleanup(func() { retainBatchRows, retainBatchBytes = wasRows, wasBytes })
+}
+
+// seedTrees writes count rows of text_trees at version, each holding the tree, by direct SQL.
+func seedTrees(t *testing.T, database *store.Store, version, count int, tree []byte) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into text_trees (sum, mode, version, tree)
+		select sha256(int4send(seeded)), 0, $1, $3 from generate_series(1, $2) as seeded
+	`, version, count, tree); err != nil {
+		t.Fatalf("seed %d trees at version %d: %v", count, version, err)
+	}
+}
+
+// randomTrees are count trees of size random bytes each, which Postgres cannot compress, so each
+// is stored out of line at its own size.
+func randomTrees(random *rand.Rand, count, size int) [][]byte {
+	trees := make([][]byte, count)
+	for index := range trees {
+		trees[index] = make([]byte, size)
+		for at := range trees[index] {
+			trees[index][at] = byte(random.Uint32())
+		}
+	}
+	return trees
+}
+
+// retainStatement is one statement of the retention on the pool a retainTrace traces: its SQL and
+// arguments, whether its connection was inside a transaction as it began or as it ended, and the
+// rows below the trace's bound it deleted and their stored bytes (pg_column_size), read on another
+// pool once it ended.
+type retainStatement struct {
+	sql           string
+	args          []any
+	inTransaction bool
+	rows, bytes   int64
+}
+
+// retainTrace records every statement on the pool it traces (storetest.Traced) that names the
+// retention's tables, in the order they began.
+type retainTrace struct {
+	t          *testing.T
+	database   *store.Store
+	below      int
+	mu         sync.Mutex
+	statements []*retainStatement
+	rows       int64
+	bytes      int64
+}
+
+type retainStatementKey struct{}
+
+// newRetainTrace is a retainTrace of the rows of text_trees below the version below, which reads
+// them as they stand before the first statement.
+func newRetainTrace(t *testing.T, database *store.Store, below int) *retainTrace {
+	trace := &retainTrace{t: t, database: database, below: below}
+	trace.rows, trace.bytes = trace.left()
+	return trace
+}
+
+// left is the rows of text_trees below the trace's bound and their stored bytes.
+func (r *retainTrace) left() (rows, bytes int64) {
+	if err := r.database.Pool.QueryRow(context.Background(), `
+		select count(*), coalesce(sum(pg_column_size(tree)), 0) from text_trees where version < $1
+	`, r.below).Scan(&rows, &bytes); err != nil {
+		r.t.Errorf("count the trees below version %d: %v", r.below, err)
+	}
+	return rows, bytes
+}
+
+func (r *retainTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !strings.Contains(data.SQL, "text_tree") {
+		return ctx
+	}
+	statement := &retainStatement{sql: data.SQL, args: data.Args, inTransaction: conn.PgConn().TxStatus() != 'I'}
+	r.mu.Lock()
+	r.statements = append(r.statements, statement)
+	r.mu.Unlock()
+	return context.WithValue(ctx, retainStatementKey{}, statement)
+}
+
+func (r *retainTrace) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, _ pgx.TraceQueryEndData) {
+	statement, ok := ctx.Value(retainStatementKey{}).(*retainStatement)
+	if !ok {
+		return
+	}
+	rows, bytes := r.left()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	statement.inTransaction = statement.inTransaction || conn.PgConn().TxStatus() != 'I'
+	statement.rows, statement.bytes = r.rows-rows, r.bytes-bytes
+	r.rows, r.bytes = rows, bytes
+}
+
+// retainTraced runs the retention once at version on a pool a retainTrace of the rows below below
+// traces, and answers what it deleted and that trace.
+func retainTraced(t *testing.T, database *store.Store, version, below int) (trees, cursors int64, trace *retainTrace) {
+	t.Helper()
+	trace = newRetainTrace(t, database, below)
+	trees, cursors, err := retain(context.Background(), storetest.Traced(t, database.Pool, trace, nil), version)
+	if err != nil {
+		t.Fatalf("run the retention: %v", err)
+	}
+	return trees, cursors, trace
+}
+
+// explainedBlocks runs EXPLAIN (ANALYZE, BUFFERS) of statement as it ran and answers the shared
+// blocks its execution touched, read or found in shared buffers: on a cold cache, every one of
+// them is a read.
+func explainedBlocks(t *testing.T, database *store.Store, statement *retainStatement) int64 {
+	t.Helper()
+	var explained string
+	if err := database.Pool.QueryRow(context.Background(),
+		"explain (analyze, buffers, format json) "+statement.sql, statement.args...).Scan(&explained); err != nil {
+		t.Fatalf("explain %q: %v", statement.sql, err)
+	}
+	var plans []struct {
+		Plan struct {
+			Hit  int64 `json:"Shared Hit Blocks"`
+			Read int64 `json:"Shared Read Blocks"`
+		}
+	}
+	if err := json.Unmarshal([]byte(explained), &plans); err != nil || len(plans) != 1 {
+		t.Fatalf("read the plan of %q: %v\n%s", statement.sql, err, explained)
+	}
+	return plans[0].Plan.Hit + plans[0].Plan.Read
+}
+
+// retainProbeBlocks is the most blocks the retention's statements touch, all of them together,
+// when there is nothing to delete: two descents of text_trees_version from its high end and a heap
+// page for each, which find the two newest versions, one descent from its low end, which finds no
+// row below the older of them, and text_tree_rebuild's page: 17 blocks over this test's table, and
+// a level more of the index is a few more.
+const retainProbeBlocks = 30
+
+// The retention reads a few pages to find the two newest versions, however many rows the newest
+// holds: of 100,000 rows at this build's version and one at the version before it, with nothing
+// below that to delete, the retention's statements touch at most retainProbeBlocks blocks all
+// told. A scan of the distinct versions reads past every index entry of the newest version,
+// visiting its heap pages, before it meets the second.
+func TestTheRetentionsReadsDoNotGrowWithTheNewestVersionsRows(t *testing.T) {
+	database, _ := openFill(t)
+	now := pmdoc.DisplayTreeVersionNow()
+	seedTrees(t, database, now, 100000, []byte("{}"))
+	seedTrees(t, database, now-1, 1, []byte("{}"))
+
+	trees, cursors, trace := retainTraced(t, database, now, now-1)
+	if trees != 0 || cursors != 0 {
+		t.Errorf("the retention deleted %d trees and %d cursors, want none", trees, cursors)
+	}
+	if counts := versionCounts(t, database); counts[now] != 100000 || counts[now-1] != 1 || len(counts) != 2 {
+		t.Errorf("the table holds %v, want 100000 rows at version %d and one at %d", counts, now, now-1)
+	}
+	var blocks int64
+	for _, statement := range trace.statements {
+		touched := explainedBlocks(t, database, statement)
+		t.Logf("%d blocks: %s", touched, strings.Join(strings.Fields(statement.sql), " "))
+		blocks += touched
+	}
+	if len(trace.statements) == 0 {
+		t.Fatal("the retention sent no statement naming its tables")
+	}
+	if blocks > retainProbeBlocks {
+		t.Errorf("the retention's statements touched %d blocks over 100000 rows of the newest version, want at most %d",
+			blocks, retainProbeBlocks)
+	}
+}
+
+// An old version of more rows than a batch is deleted whole, a batch a statement and a statement a
+// transaction: of 23 rows below the two newest versions at a batch of 5 rows, every statement of
+// the retention begins and ends outside a transaction, none deletes more than 5 of them, and they
+// are all gone, by at least five statements, with the version's cursor. One delete of the whole
+// version is one transaction as long as the version is large.
+func TestTheRetentionDeletesAnOldVersionABatchATransaction(t *testing.T) {
+	database, _ := openFill(t)
+	now := pmdoc.DisplayTreeVersionNow()
+	const old, batch = 23, 5
+	withRetainBatch(t, batch, retainBatchBytes)
+	for version, count := range map[int]int{now - 2: old, now - 1: 2, now: 3} {
+		seedTrees(t, database, version, count, []byte("{}"))
+		seed(t, database, fmt.Sprintf(`insert into text_tree_rebuild (version, through, done) values (%d, now(), true)`, version))
+	}
+
+	trees, cursors, trace := retainTraced(t, database, now, now-1)
+	if trees != old || cursors != 1 {
+		t.Errorf("the retention deleted %d trees and %d cursors, want %d and 1", trees, cursors, old)
+	}
+	if counts := versionCounts(t, database); len(counts) != 2 || counts[now-1] != 2 || counts[now] != 3 {
+		t.Errorf("the table holds %v, want 2 rows at version %d and 3 at %d", counts, now-1, now)
+	}
+	deleting := 0
+	for _, statement := range trace.statements {
+		query := strings.Join(strings.Fields(statement.sql), " ")
+		if statement.inTransaction {
+			t.Errorf("the statement %q ran inside a transaction, want one of its own", query)
+		}
+		if statement.rows > batch {
+			t.Errorf("the statement %q deleted %d rows of version %d, want at most a batch of %d", query, statement.rows, now-2, batch)
+		}
+		if statement.rows > 0 {
+			deleting++
+		}
+	}
+	if want := (old + batch - 1) / batch; deleting < want {
+		t.Errorf("%d statements deleted the %d rows of version %d, want at least %d of at most %d rows each",
+			deleting, old, now-2, want, batch)
+	}
+}
+
+// A batch holds at most retainBatchBytes of stored tree, or one row whose tree alone is larger:
+// of six trees of 6,000 bytes and one of 20,000 below the two newest versions, at a batch of two
+// and a half 6,000-byte trees, every statement deletes at most that many stored bytes or a single
+// row, and every row is deleted.
+func TestARetentionBatchHoldsAtMostItsBytesOfStoredTree(t *testing.T) {
+	database, _ := openFill(t)
+	now := pmdoc.DisplayTreeVersionNow()
+	random := rand.New(rand.NewPCG(3, 4))
+	trees := randomTrees(random, 6, 6000)
+	trees = slices.Insert(trees, 3, randomTrees(random, 1, 20000)...)
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into text_trees (sum, mode, version, tree)
+		select sha256(tree), 0, $1, tree from unnest($2::bytea[]) with ordinality as seeded (tree, at) order by at
+	`, now-2, trees); err != nil {
+		t.Fatalf("seed the trees of version %d: %v", now-2, err)
+	}
+	seedTrees(t, database, now-1, 1, []byte("{}"))
+	seedTrees(t, database, now, 1, []byte("{}"))
+	var stored int
+	if err := database.Pool.QueryRow(context.Background(),
+		`select min(pg_column_size(tree)) from text_trees where version = $1`, now-2).Scan(&stored); err != nil {
+		t.Fatalf("read the stored size of a tree: %v", err)
+	}
+	budget := 2*stored + stored/2
+	withRetainBatch(t, retainBatchRows, budget)
+
+	deleted, _, trace := retainTraced(t, database, now, now-1)
+	if deleted != int64(len(trees)) {
+		t.Errorf("the retention deleted %d trees, want %d", deleted, len(trees))
+	}
+	if counts := versionCounts(t, database); len(counts) != 2 {
+		t.Errorf("the table holds %v, want only versions %d and %d", counts, now-1, now)
+	}
+	for _, statement := range trace.statements {
+		if statement.rows > 1 && statement.bytes > int64(budget) {
+			t.Errorf("the statement %q deleted %d rows holding %d stored bytes, want at most %d bytes or one row",
+				strings.Join(strings.Fields(statement.sql), " "), statement.rows, statement.bytes, budget)
+		}
 	}
 }
 

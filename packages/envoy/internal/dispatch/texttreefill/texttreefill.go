@@ -319,9 +319,9 @@ func pass(ctx context.Context, pool *store.Pool) {
 		return
 	}
 	version := pmdoc.DisplayTreeVersionNow()
-	// A retention that fails is logged and the fill runs anyway: the delete is one statement an
-	// hour over rows no running build reads, and holding back the fill for it would leave the
-	// readers it is for paying a markdown read apiece until the next tick.
+	// A retention that fails is logged and the fill runs anyway: the retention deletes rows no
+	// running build reads, and holding back the fill for it would leave the readers it is for
+	// paying a markdown read apiece until the next tick.
 	trees, cursors, err := retain(ctx, fill, version)
 	switch {
 	case err != nil && ctx.Err() == nil:
@@ -712,8 +712,9 @@ func storeTexts(ctx context.Context, table texttrees.Table, texts []texttrees.Mo
 	return group.Wait()
 }
 
-// retainQuery deletes every row older than the two newest display parser versions the table
-// holds, and the cursor of each version it dropped.
+// retainBoundQuery is the oldest display parser version the retention keeps: the older of the two
+// newest versions the table holds, or the newest where it holds one alone, and never a version
+// above the one this build runs at ($1).
 //
 // Two versions, not one, because a rolling deploy runs two builds at once and a rollback runs the
 // build before this one again. Rows of the version the other build reads are rows it would
@@ -728,23 +729,101 @@ func storeTexts(ctx context.Context, table texttrees.Table, texts []texttrees.Mo
 // rows in the table would otherwise delete the rows its own pass is writing, which is the endless
 // pass again. least ignores a null, so an empty table bounds it at this build's version and
 // deletes nothing of it.
-const retainQuery = `
+//
+// The planner runs each max as a backward scan of text_trees_version that stops at the first row
+// it can see, so the bound costs two descents of the index and a heap page for each, however many
+// rows the newest version holds: 6 blocks read on emptied shared buffers. A scan for the two
+// highest distinct versions reads past every index entry of the newest version before it meets the
+// second, which on a filled table is every one of that version's rows.
+const retainBoundQuery = `
 	with newest as (
-		select distinct version from text_trees order by version desc limit 2
-	), oldest as (
-		select least(min(version), $1::integer) as version from newest
-	), trees as (
-		delete from text_trees where version < (select version from oldest) returning 1
-	), cursors as (
-		delete from text_tree_rebuild where version < (select version from oldest) returning 1
+		select max(version) as version from text_trees
 	)
-	select (select count(*) from trees), (select count(*) from cursors)
+	select least(coalesce(
+		(select max(version) from text_trees where version < (select version from newest)),
+		(select version from newest)
+	), $1::integer)
 `
 
-// retain runs the retention and answers the trees and the cursors it deleted.
+// retainBatchQuery deletes one batch of the trees of the versions below the bound ($1): the first
+// rows of those versions in text_trees_version's order, at most retainBatchRows ($2) of them, and
+// of those the ones that fit in retainBatchBytes ($3) of stored tree with every row before them,
+// or the first row alone where its own tree is larger. A batch therefore deletes a row whenever
+// one is left below the bound, and the retention runs batches until one deletes none.
+//
+// The rows are taken by ctid, so the delete reads back the heap pages the index scan has just
+// read. Taken by primary key, each would cost a descent of an index that leads on the text's sum,
+// on a leaf page of its own. pg_column_size is a tree's stored size, read from its TOAST pointer
+// without fetching the tree.
+const retainBatchQuery = `
+	delete from text_trees where ctid = any(array(
+		select ctid from (
+			select ctid, stored, sum(stored) over (order by version, ctid) - stored as before
+			from (
+				select ctid, version, pg_column_size(tree) as stored
+				from text_trees
+				where version < $1
+				order by version
+				limit $2
+			) head
+		) sized
+		where before = 0 or before + stored <= $3
+	))
+`
+
+// retainBatchRows and retainBatchBytes bound one batch of the retention (retainBatchQuery). Each
+// batch is a statement of its own, run outside any transaction, so each commits on its own and no
+// statement or transaction of the retention holds more than one batch, however many rows the
+// versions it drops hold: the whole of them in one statement is a version's every row, read and
+// deleted in one transaction after the deploy that leaves it behind.
+//
+// What a batch costs on a cold cache is the blocks it reads, and it dirties nearly every block it
+// reads, since a delete marks each tuple it takes: at most a heap page for each of its rows, and
+// for each tree stored out of line a leaf of the TOAST index and the TOAST pages of its chunks,
+// about 8 KB of stored tree a page. 500 rows and 4 MiB are at most 500 + 500 + 530 blocks, about
+// 1,530, which at 0.687 ms a block read, production's, is 1.05 s: under half of the 2.5 s a
+// statement may take while the database's cache is cold. A row whose tree alone is larger than
+// 4 MiB is a batch of its own, its tree's pages and two more. On emptied shared buffers, over the
+// corpus the fill's tests seed (corpusMix), a batch read 255 to 645 blocks and dirtied 235 to 632,
+// at most 0.44 s at that rate. The dirtied pages are written later, by the checkpointer; what the
+// batch's commit waits for is its WAL, at most a full-page image of each page it dirtied.
+//
+// A batch also passes the index entries of the rows the batches before it deleted, until vacuum
+// removes them. The first scan to pass one after no snapshot can see its row marks it dead, and
+// later scans skip it at the cost of its leaf, about 1,270 entries a block: the batch after the
+// last of 900,000 deleted rows read 871 blocks, 0.6 s.
+//
+// They are variables only so a test can make a handful of rows take several batches.
+var (
+	retainBatchRows  = 500
+	retainBatchBytes = 4 << 20
+)
+
+// retainCursorsQuery deletes the cursor of each version below the bound. It is one statement:
+// text_tree_rebuild holds one row a version.
+const retainCursorsQuery = `delete from text_tree_rebuild where version < $1`
+
+// retain runs the retention and answers the trees and the cursors it deleted: it reads the bound
+// (retainBoundQuery), deletes the trees below it a batch at a time (retainBatchQuery), and then
+// their versions' cursors.
 func retain(ctx context.Context, fill *store.Pool, version int) (trees, cursors int64, err error) {
-	if err := fill.QueryRow(ctx, retainQuery, version).Scan(&trees, &cursors); err != nil {
-		return 0, 0, fmt.Errorf("drop the display trees of the versions before the two newest: %w", err)
+	var bound int
+	if err := fill.QueryRow(ctx, retainBoundQuery, version).Scan(&bound); err != nil {
+		return 0, 0, fmt.Errorf("read the oldest display parser version to keep: %w", err)
 	}
-	return trees, cursors, nil
+	for {
+		batch, err := fill.Exec(ctx, retainBatchQuery, bound, retainBatchRows, retainBatchBytes)
+		if err != nil {
+			return 0, 0, fmt.Errorf("drop the display trees of the versions before %d, after %d of them: %w", bound, trees, err)
+		}
+		if batch.RowsAffected() == 0 {
+			break
+		}
+		trees += batch.RowsAffected()
+	}
+	dropped, err := fill.Exec(ctx, retainCursorsQuery, bound)
+	if err != nil {
+		return 0, 0, fmt.Errorf("drop the cursors of the display parser versions before %d: %w", bound, err)
+	}
+	return trees, dropped.RowsAffected(), nil
 }

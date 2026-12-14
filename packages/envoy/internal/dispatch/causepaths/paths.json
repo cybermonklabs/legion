@@ -575,6 +575,18 @@
       "frames": ["api.searchCoverage"]
     },
     {
+      "id": "text-tree-retention",
+      "title": "display tree retention (texttreefill.retain: the bound of the two newest versions, each batch delete of text_trees and the cursors' delete, a statement a transaction)",
+      "role": "census",
+      "kinds": [],
+      "statements": [
+        "\\bmax\\s*\\(\\s*version\\s*\\)\\s+(?:as\\s+version\\s+)?from\\s+text_trees\\b",
+        "\\bselect\\s+distinct\\s+version\\s+from\\s+text_trees\\b",
+        "\\bdelete\\s+from\\s+text_tree(?:s|_rebuild)\\b"
+      ],
+      "frames": ["texttreefill.retain"]
+    },
+    {
       "id": "other",
       "title": "every other transaction of the server",
       "role": "census",
