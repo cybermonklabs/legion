@@ -330,9 +330,11 @@ func identifierRateLimitRows(ctx context.Context, pool *pgxpool.Pool) (map[strin
 	return out, rows.Err()
 }
 
-// launched names the process s now runs as the record's.
+// launched names the process s now runs as the record's, and leaves the record to s's stop to
+// settle while s's pool is open.
 func (r *identifierPassRecord) launched(s *identifierRoleStack) {
 	r.process, r.alignment = s.Process, s.ClockAlignment
+	s.passes = append(s.passes, r)
 }
 
 // identifierProcessOutputs holds, by process, the lines of each Dispatch process whose output the

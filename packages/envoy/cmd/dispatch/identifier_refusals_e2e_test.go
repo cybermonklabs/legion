@@ -1266,6 +1266,9 @@ type identifierRoleStack struct {
 	listenerReadyMu    sync.Mutex
 	listenerReadyCount int
 	listenerReadyAt    time.Time
+	// passes are the witnessed reconcile passes launched on the stack, settled at stop while its
+	// pool is open (identifierPassRecord.settle).
+	passes []*identifierPassRecord
 }
 
 func startIdentifierRoleStack(t *testing.T, role string, input identifierRoleInput, rig *identifierSharedRig, databaseURL string) *identifierRoleStack {
@@ -1464,6 +1467,9 @@ func (s *identifierRoleStack) stop(t *testing.T) {
 			s.Process.Terminate(t)
 			s.Process.WaitExit(t, "stop role "+s.Role)
 		}
+	}
+	for _, record := range s.passes {
+		record.settle()
 	}
 	if s.Listener != nil {
 		select {

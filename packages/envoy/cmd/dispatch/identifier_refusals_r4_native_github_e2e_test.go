@@ -363,7 +363,6 @@ func r4NativeReconcilePass(t *testing.T, eph *r4NativeEphemeralStack, gh *r4Nati
 		record = identifierReconcilePassStart(t, s, identifierPassScopes{SearchRepo: gh.repo, Shown: r4NativeShownWorkflowPath(role), Backfills: true}, gh)
 	})
 	record.launched(s)
-	eph.passes = append(eph.passes, record)
 	return record
 }
 

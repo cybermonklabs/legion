@@ -1596,18 +1596,27 @@ func r4PreparedStoredEntryError(stored string, failures []r4PreparedStepFailure,
 }
 
 // r4PreparedContributionError is an error the delivery package's reconciliation logs that is, or
-// wraps with fixed text, a named contribution's prepared view. The source lines below are H's; W
-// and B write the same texts at the lines the report lists.
-//   - A workflow's listing, "list <kind> workflow runs: " from reconcileWorkflow
-//     (delivery/reconcile.go:949) and backfillWindow (delivery/reconcile_backfill.go:106): its page
-//     failures show through reconciledView (delivery/github_runs.go:289-294), and its repository
-//     token's through githubapp.PreparedError (github_runs.go:346-350).
-//   - A run's jobs listing, the per-run read, "list jobs: " (reconcile.go:986): as reconcileRun
-//     returns it (the reconcile run line, reconcile.go:920), as backfillWindow wraps it
-//     (reconcile_backfill.go:114), and as reconcileWorkflow joins it as the pass's one run failure
-//     (reconcile.go:921, :931, :952).
-var r4PreparedContributionError = regexp.MustCompile(`^(list (deploy|pr_checks) workflow runs: |(run \d+: )?list jobs: |` +
-	`1 of \d+ (deploy|pr_checks) runs (failed|attempted before a rate limit stopped the rest): run \d+: list jobs: )`)
+// wraps with fixed text, a named contribution's prepared view of a page GitHub answered. The source
+// lines below are H's; W and B write the same texts at the lines the report lists.
+//   - A workflow's page, "list <kind> workflow runs: <scope> in [<a>, <b>]: page <n> (after <k>
+//     attempts): " from fetchWorkflowRunsPage (delivery/github_runs.go:360, :363) through
+//     reconciledView (:289-294), as reconcileWorkflow (delivery/reconcile.go:949) and
+//     backfillWindow (delivery/reconcile_backfill.go:106) wrap it.
+//   - A run's jobs page, "list jobs: list jobs of <repo> run <id> (page <n>[, after <k> attempts]): "
+//     from readRunPages (github_runs.go:495, :498) through githubapp.PreparedError
+//     (reconcile.go:986): as reconcileRun returns it (the reconcile run line, reconcile.go:920), as
+//     backfillWindow wraps it (reconcile_backfill.go:114), and as reconcileWorkflow joins it as the
+//     pass's one run failure (reconcile.go:921, :931, :952).
+//
+// The repository token's view (github_runs.go:346-350) is githubapp.PreparedError too, but the
+// failures RepositoryToken returns, an installation lookup's (githubapp/client.go:709) and a
+// mint's (:1227), are text that holds no answer, which PreparedError leaves as it is
+// (githubapp/diagnostic_view.go:29-37), so a line that carries one keeps B's bytes.
+var r4PreparedContributionError = regexp.MustCompile(`^(` +
+	`list (deploy|pr_checks) workflow runs: .* in \[[^\]]*\]: page \d+ \(after \d+ attempts\): |` +
+	`(run \d+: )?list jobs: list jobs of \S+ run \d+ \(page \d+(, after \d+ attempts)?\): |` +
+	`1 of \d+ (deploy|pr_checks) runs (failed|attempted before a rate limit stopped the rest): run \d+: ` +
+	`list jobs: list jobs of \S+ run \d+ \(page \d+(, after \d+ attempts)?\): )`)
 
 // r4PreparedContributionLine names entry where the delivery package's reconciliation logs it with a
 // contribution's prepared view as its error (r4PreparedContributionError).
@@ -2262,7 +2271,13 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 	stepLine := func(failure string) map[string]any {
 		return map[string]any{"level": "ERROR", "msg": "dispatch delivery: reconcile deploy workflow runs", "error": failure}
 	}
-	const jobs = "list jobs: GET http://github-stand-in/repos/acme/r4widgets/actions/runs/7001/jobs: status 422: "
+	const jobs = "list jobs: list jobs of acme/r4widgets run 7001 (page 1): status 422: "
+	// tokenFailure is a listing's failure to mint its repository token, whose text holds no answer
+	// for the view to prepare: an installation lookup's or a mint's (githubapp/client.go:709, :1227).
+	tokenFailure := func(failure string) string {
+		return "list deploy workflow runs: " + runsScope + " in [" + bound(leftSample.Add(-28*24*time.Hour)) + ", " + bound(leftSample) +
+			"]: page 1: mint installation token: POST http://github-stand-in/app/installations/1/access_tokens: status 500: " + failure
+	}
 	t.Run("contribution-views-of-every-reconciliation-line-convert", func(t *testing.T) {
 		for _, form := range []struct {
 			name        string
@@ -2270,10 +2285,11 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 		}{
 			{"per-run-read-on-its-run-line", runLine(jobs + "R4A\rB"), runLine(jobs + "R4A\nB")},
 			{"per-run-read-joined-on-its-step-line", stepLine("1 of 1 deploy runs failed: run 7001: " + jobs + "R4A\rB"), stepLine("1 of 1 deploy runs failed: run 7001: " + jobs + "R4A\nB")},
+			{"repository-token-failure-keeps-its-bytes", stepLine(tokenFailure("R4A\rB")), stepLine(tokenFailure("R4A\rB"))},
 		} {
 			t.Run(form.name, func(t *testing.T) {
 				if result := compareLines(form.left, form.right); !result.Equal {
-					t.Fatalf("a contribution's view did not take the conversion: %v", result.Differences)
+					t.Fatalf("a reconciliation line did not compare under its view: %v", result.Differences)
 				}
 			})
 		}
@@ -2289,6 +2305,9 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 		{"conversion-on-a-step-line-s-store-failure", stepLine("list unfetchable deploy run jobs: R4A\rB"), stepLine("list unfetchable deploy run jobs: R4A\nB")},
 		{"conversion-on-two-joined-run-failures", stepLine("2 of 2 deploy runs failed: run 7001: " + jobs + "R4A\rB; run 7002: upsert run: R4C\rD"),
 			stepLine("2 of 2 deploy runs failed: run 7001: " + jobs + "R4A\nB; run 7002: upsert run: R4C\nD")},
+		{"conversion-on-a-repository-token-failure", stepLine(tokenFailure("R4A\rB")), stepLine(tokenFailure("R4A\nB"))},
+		{"conversion-on-a-run-line-s-token-failure", runLine("list jobs: mint installation token for jobs of acme/r4widgets run 7001 (page 1): POST x: status 500: R4A\rB"),
+			runLine("list jobs: mint installation token for jobs of acme/r4widgets run 7001 (page 1): POST x: status 500: R4A\nB")},
 	} {
 		t.Run(control.name, func(t *testing.T) {
 			if result := compareLines(control.left, control.right); result.Equal {
