@@ -358,8 +358,9 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	}
 	issue, w := &s.issue, s.walk
 	at, hold := s.standing()
-	// A stopped task's reviewer row is no round (TaskScope.stopped), so a conflict defers for it as
-	// for any round in reviewing, and no merge forward is asked of it.
+	// A stopped task's reviewer row is no round and its conflict is decided by no one
+	// (TaskScope.stopped): the conflict stays recorded, and a later version that starts the task
+	// again asks and tells it at the task's place (restartTask, mergeForwardOnEntry).
 	var reviewer record.PhaseRow
 	if at == phase.Reviewing && !s.stopped() {
 		reviewer, err = e.phaseRowOn(ctx, tx, *issue, w, claim.RoleReviewer)
@@ -367,7 +368,7 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 			return intake.Result{}, err
 		}
 	}
-	if decide {
+	if decide && !s.stopped() {
 		green := classify.GreenContexts(*pr)
 		why := classify.ConflictNeedsMerge(at, hold, w.Line, pr, &reviewer, fact.Rules, green)
 		if why != "" {

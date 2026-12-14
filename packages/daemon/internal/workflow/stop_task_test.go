@@ -533,24 +533,31 @@ func TestAStoppedTasksRoundTellsNobody(t *testing.T) {
 	}
 }
 
-// A stopped task's review round and held completion tell nobody. Each case stops the default task
-// of LEGION-208 after its step's work is recorded, then sends what would tell or ask on a running
-// task:
+// A stopped task's review round, merge-state conflict and held completion tell nobody. Each case
+// stops the default task of LEGION-208 after its step's work is recorded, then sends what would
+// tell or ask on a running task:
 //   - its reviewer's technical handoff at a conflicting head, and GitHub's reads of that conflict
-//     with the required check unpassed: no merge forward is asked and no checks-red or
-//     review-stuck notice is written (mergeability reads no reviewer's row of a stopped task);
+//     with the required check unpassed: no merge forward is asked, no conflict is told to the
+//     reviewer's claim, and no checks-red or review-stuck notice is written (mergeability reads
+//     no reviewer's row of a stopped task, and decides no conflict of it);
+//   - a task stopped at implementing, and the reads that confirm a conflict of its head: no merge
+//     forward is asked of the implementer and no conflict is told (mergeability);
 //   - the same handoff, and the entry sweeps past the deadline of its wait for GitHub's answer: no
 //     review-stuck notice (finishDeferredReview);
 //   - its implementer's completion held for its pull request, that pull request opened at another
 //     head while the task ran (told once), and then a push to a third head: no second
 //     pull-request-missing notice (heldImplementationReady).
 //
+// A later version that starts the task again applies the merge rule of its place and tells the
+// conflict to the restarted worker (restartTask), so nothing of the conflict is lost.
+//
 // The twins are TestDeferredTechnicalReviewWithNoMergeTellsTheArchitect,
 // TestDeferredTechnicalReviewWaitExpiresWithoutGitHub and
 // TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead, the same facts on a running task.
-// The fault it catches is a stopped task's round or held completion read at its place's phase (its
-// controls: mergeability reading a stopped task's reviewer row, finishDeferredReview without its
-// test of the task's state, and heldImplementationReady without it each fail their own case).
+// The fault it catches is a stopped task's round, conflict or held completion read at its place's
+// phase (its controls: mergeability reading a stopped task's reviewer row or deciding its
+// conflict, finishDeferredReview without its test of the task's state, and heldImplementationReady
+// without it each fail their own case).
 func TestAStoppedTasksRoundAndHeldCompletionTellNobody(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -581,6 +588,24 @@ func TestAStoppedTasksRoundAndHeldCompletionTellNobody(t *testing.T) {
 		}
 		if red, stuck := capNotices(t, pool, "checks-red"), capNotices(t, pool, "review-stuck"); red != 0 || stuck != 0 {
 			t.Fatalf("checks-red notices %d and review-stuck notices %d, want none", red, stuck)
+		}
+		if notice := recordedPR(t, pool, key).ConflictNotice; notice != nil {
+			t.Fatalf("the conflict was told to %+v, want no one: the reviewer's task is stopped", notice)
+		}
+	})
+	t.Run("a confirmed conflict of a task stopped at implementing", func(t *testing.T) {
+		t.Parallel()
+		pool := seedConflictIssue(t, phase.Implementing, "in_progress", settledGreen())
+		stop(t, pool, readsAfter(-time.Minute))
+		confirmsConflict(t, pool, nil)
+		if ask, owed := record.OwedMergeForward(recordedPR(t, pool, key), storedIssue(t, pool, key), nil, phase.Implementing); owed {
+			t.Fatalf("the merge forward owed after the confirming reads = %+v, want none for a stopped task", ask)
+		}
+		if messages := mergeForwardMessages(t, pool); len(messages) != 0 {
+			t.Fatalf("merge-forward messages %+v, want none: the implementer's task is stopped", messages)
+		}
+		if notice := recordedPR(t, pool, key).ConflictNotice; notice != nil {
+			t.Fatalf("the conflict was told to %+v, want no one: the implementer's task is stopped", notice)
 		}
 	})
 	t.Run("the deadline of a deferred review", func(t *testing.T) {

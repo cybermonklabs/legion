@@ -792,8 +792,8 @@ function giveUpSelection(
 
 /** The task of the issue's plan an owner's call names (entry 20261130093045, owner-acts-task),
  * `{}` where it names none: the daemon reads the one task at the act the call answers, and
- * answers TASK_REQUIRED where two or more stand there. One named is passed on as given; a blank
- * one is refused before any grant. */
+ * answers TASK_REQUIRED where two or more tasks that are not stopped stand there. One named is
+ * passed on as given; a blank one is refused before any grant. */
 function namedTask(
   parameters: Record<string, unknown>,
   operation: string
