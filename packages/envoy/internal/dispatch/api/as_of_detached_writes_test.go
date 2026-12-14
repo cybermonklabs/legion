@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -34,7 +35,7 @@ func TestACountedAsOfReadReturnsAfterTheWorkItDetaches(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the lock's transaction: %v", err)
 	}
-	t.Cleanup(func() { _ = lock.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = lock.Rollback(context.Background()) })
 	if _, err := lock.Exec(t.Context(), `lock table search_records in share mode`); err != nil {
 		t.Fatalf("lock search_records in share mode: %v", err)
 	}
