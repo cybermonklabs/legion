@@ -91,6 +91,9 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 	if moved {
 		for _, task := range next.Tasks {
 			if before, _ := taskIn(was.Tasks, task.ID); task.At != before.At || task.State != before.State {
+				if task.State == workflow.TaskAwaitingChildren {
+					break
+				}
 				return c.flow.PutTaskStanding(ctx, tx, *issue, task.ID)
 			}
 		}
@@ -153,6 +156,12 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		l, ok := lineOf(lines, task.ID)
 		if !ok || !l.planned {
 			continue
+		}
+		if task.Pass > before.Pass && before.At >= 1 && task.At >= 1 && task.At != before.At {
+			if err := c.flow.RecordPass(ctx, tx, issue, task.ID, l.phases[before.At-1], l.phases[task.At-1],
+				task.State == workflow.TaskAwaitingChildren); err != nil {
+				return false, err
+			}
 		}
 		if task.At != before.At || task.State != before.State {
 			var err error
