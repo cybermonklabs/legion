@@ -310,8 +310,9 @@ func TestBazelFormatHandwritten(t *testing.T) {
 
 // A basename-changing move must match fresh native Gazelle names even when rule-level keeps
 // protect already-correct rules. Explicit renames preserve kept attributes and references,
-// including the handwritten go_test_part. Missing-library, wrong-binary and missing/wrong-test
-// controls refuse the map; successful moves leave the whole tree as native Gazelle writes it.
+// including the handwritten go_test_part. A rule-level keep protects edits, not a Go target's
+// name: a kept library left on its old name is refused like the missing-library, wrong-binary
+// and missing/wrong-test controls; successful moves leave the whole tree as native Gazelle writes it.
 func TestBazelFormatRename(t *testing.T) {
 	c := newNative(t)
 	const old, moved = "packages/envoy/cmd/listener", "packages/envoy/cmd/stream"
@@ -386,6 +387,46 @@ func TestBazelFormatRename(t *testing.T) {
 		}
 		c.requireGazelleClean(t)
 	})
+	t.Run("rule-level-kept library keeps its old name", func(t *testing.T) {
+		t.Cleanup(func() {
+			testrepo.Git(t, c.dir, "reset", "-q", "--hard", base)
+		})
+		kept := m
+		kept.BazelRenames = nil
+		c.replace(t, old+"/BUILD.bazel", `visibility = ["//packages/envoy/scripts:__pkg__"],  # keep`, `visibility = ["//packages/envoy/scripts:__pkg__"],`)
+		for _, target := range []struct {
+			kind, name, renamed string
+		}{
+			{"go_binary", "listener", "stream"},
+			{"go_test", "listener_test", "stream_test"},
+		} {
+			c.tool(t, "buildozer", "set name "+target.renamed, "//"+old+":"+target.name)
+			c.tool(t, "buildozer", "set visibility //packages/envoy:__subpackages__", "//"+old+":"+target.renamed)
+			c.replace(t, old+"/BUILD.bazel", target.kind+"(\n", "# keep\n"+target.kind+"(\n")
+		}
+		c.tool(t, "buildozer", "set visibility //packages/envoy:__subpackages__", "//"+old+":listener_lib")
+		c.replace(t, old+"/BUILD.bazel", "go_library(\n", "# keep\ngo_library(\n")
+		c.replace(t, old+"/BUILD.bazel", `of = "listener_test",`, `of = "stream_test",`)
+		references := strings.NewReplacer(
+			`"//`+old+`:listener_test"`, `"//`+old+`:stream_test"`,
+			`"//`+old+`:listener"`, `"//`+old+`:stream"`,
+			`"//`+old+`"`, `"//`+old+`:stream"`,
+		)
+		for _, file := range strings.Fields(testrepo.Git(t, c.dir, "ls-files", "--", ":(glob)**/BUILD.bazel", ":(glob)**/*.bzl")) {
+			before := testrepo.Read(t, c.dir, file)
+			if after := references.Replace(before); after != before {
+				testrepo.Write(t, c.dir, map[string]string{file: after})
+			}
+		}
+		testrepo.Commit(t, c.dir, nil, nil, "a rule-level-kept library that keeps its old name")
+		c.commitMap(t, kept, nil, "kept library with the old name")
+		out := patchCLI(t, c.dir, c.bin, 1, "apply", "-C", c.dir, kept.ID)
+		for _, want := range []string{"REFUSED [bad-move-map]: \"" + moved + "\"", "go_library listener_lib", "go_library stream_lib"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("the refusal does not name %q:\n%s", want, out)
+			}
+		}
+	})
 	for _, bad := range []struct {
 		name, label, renamed, carried string
 	}{
@@ -395,6 +436,9 @@ func TestBazelFormatRename(t *testing.T) {
 		{"wrong test name", "//" + moved + ":listener_test", "streamer_test", "go_test streamer_test"},
 	} {
 		t.Run(bad.name, func(t *testing.T) {
+			t.Cleanup(func() {
+				testrepo.Git(t, c.dir, "reset", "-q", "--hard", base)
+			})
 			m.BazelRenames = map[string]string{}
 			for label, renamed := range renames {
 				if label != bad.label {
@@ -410,7 +454,6 @@ func TestBazelFormatRename(t *testing.T) {
 					t.Errorf("%s: the refusal does not name %q:\n%s", bad.name, want, out)
 				}
 			}
-			testrepo.Git(t, c.dir, "reset", "-q", "--hard", base)
 		})
 	}
 	t.Run("renamed attributes and references", func(t *testing.T) {
