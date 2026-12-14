@@ -688,15 +688,16 @@ func (r *stepRecordsRig) finish(c *stepClaimant, word string, req api.HandoffCom
 
 // finishOf is the end of c's turn on issue: it writes issue's handoff record of word to Dispatch
 // under c's own session (none for word ""), completes, ends its turn, and waits for issue to reach
-// next. A tester's round passes on the check state of the head it tests, which the store holds
-// before its completion, as Dispatch's event of the tester's result puts it there.
+// next. A tester's round that moves the issue on (to reviewing, or past the task's last step when
+// the tester runs it) passes on the check state of the head it tests, which the store holds before
+// its completion, as Dispatch's event of the tester's result puts it there.
 func (r *stepRecordsRig) finishOf(issue string, c *stepClaimant, word string, req api.HandoffCompleteRequest, next phase.Phase) {
 	t := r.t
 	t.Helper()
 	if word != "" {
 		req.HandoffID, req.HandoffVersion = r.writeHandoffOf(issue, c.session, word)
 	}
-	if c.role == claim.RoleTester && next == phase.Reviewing {
+	if c.role == claim.RoleTester && next != phase.Testing {
 		testedAs(t, r.st.Pool(), issue, req.Commit, true)
 	}
 	if status, body := r.complete(c, req); status != http.StatusOK {
