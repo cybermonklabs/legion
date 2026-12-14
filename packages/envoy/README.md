@@ -179,9 +179,15 @@ stored message into `events.dispatch_history_by_issue`, each row's `row_to_json`
 table, id, write time, project and issue: the event log, the daemon's field changes
 (`legion_observations`), the handoffs, the steps (`workflow_nodes` and `workflow_tuples`) and the
 document versions less their text and bytes.
-It reads `DISPATCH_DATABASE_URL`, a read-only login it holds one connection of; `HISTORY_URL`, the
-front door's history route; and `HISTORY_TOKEN_FILE`, the projected token it reads again before
-every request.
+The store's schema change that orders history by issue creates that table and grants the history
+login its reads and inserts there; this command runs only once that change is applied.
+Rows Dispatch keeps for their parties alone are not copied: an event with no issue and no project,
+a message that names no issue among them, and the versions and events of a document a session
+owns.
+The bus never carries them, and every caller of the store reads the history table.
+It reads `DISPATCH_DATABASE_URL`, a read-only login it holds one connection of, opened again when
+the server ends an idle session; `HISTORY_URL`, the front door's history route; and
+`HISTORY_TOKEN_FILE`, the projected token it reads again before every request.
 A table's cut is the publish time of the oldest message `events.bus` holds in the family that
 carries its facts from then on: Dispatch's lanes for the events, handoffs and versions, the
 daemon's state lane for its field changes and steps.

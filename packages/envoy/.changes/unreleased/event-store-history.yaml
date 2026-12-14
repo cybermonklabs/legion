@@ -3,6 +3,9 @@ body: |-
   `event-store history` copies, once, the rows Dispatch's Postgres wrote before the event store's
   oldest stored message of each family into ClickHouse through the store's front door: the event
   log, the daemon's field changes, the handoffs, the steps and the document versions' metadata, each
-  row as its JSON with its table, id, project and issue. It refuses to start while a family has no
-  stored message, rereads its projected token before every request, halves an insert the history
-  profile's limits stop, and resumes after the last row it stored.
+  row as its JSON with its table, id, project and issue, into the history table ordered by issue
+  that the store's schema change creates, which must be applied first. Rows Dispatch keeps for
+  their parties alone, an event with no issue and no project and a document a session owns, are not
+  copied. It refuses to start while a family has no stored message, rereads its projected token
+  before every request, halves an insert the history profile's limits stop, connects again when
+  Postgres ends an idle session, and resumes after the last row it stored.

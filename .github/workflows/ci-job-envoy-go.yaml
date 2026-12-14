@@ -769,7 +769,8 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The event store writer's tests and its replicated ClickHouse acceptance, beside the legs.
+  # The event store's tests, its replicated ClickHouse acceptance and its history copy's acceptance,
+  # beside the legs.
   envoy-go-eventstore:
     name: envoy-go (replicated event store)
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['eventstore'] != null
@@ -777,6 +778,9 @@ jobs:
     timeout-minutes: 15
     env:
       JOB_TIMEOUT_MINUTES: 15
+      # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
+      # clean up, and its image would be one more registry pull a test could fail on.
+      TESTCONTAINERS_RYUK_DISABLED: "true"
       CONFIGURED_GROUP: envoy-go/eventstore
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -795,6 +799,13 @@ jobs:
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: eventstore
+      # The history acceptance starts CI's Postgres image through testcontainers; it is pulled
+      # here, so the test does not fetch it in the middle of the lane.
+      - name: Pull the images the history acceptance starts
+        uses: ./.github/actions/pull-test-images
+        with:
+          consts: |
+            packages/envoy/internal/testpg/testpg.go Image
       - name: Test the replicated event store
         working-directory: packages/envoy
         run: bash cmd/event-store/testdata/run-live.sh

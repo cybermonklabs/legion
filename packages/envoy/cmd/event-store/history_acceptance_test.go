@@ -24,19 +24,26 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg"
 )
 
-// historyTablesCopied are the source tables, each with the SQL of its key and write time and the
-// family whose cut bounds it, read independently of the copy's own statements.
-var historyTablesCopied = []struct{ name, keyAndTime, family string }{
-	{"events", "SELECT id::text, created_at FROM events", dispatchFamily},
-	{"legion_observations", "SELECT id::text, observed_at FROM legion_observations", legionFamily},
-	{"handoffs", "SELECT id::text, created_at FROM handoffs", dispatchFamily},
-	{"workflow_nodes", "SELECT kind || '/' || id, made_at FROM workflow_nodes", legionFamily},
-	{"workflow_tuples", "SELECT seq::text, at FROM workflow_tuples", legionFamily},
-	{"artifact_versions", "SELECT id::text, created_at FROM artifact_versions", dispatchFamily},
+// historyTablesCopied are the source tables, each with the SQL of its key, its write time and
+// whether a reader beyond its parties may read it, and the family whose cut bounds it, read
+// independently of the copy's own statements. An event with no owner (a message that names no
+// issue) and a document a session owns, with its versions and events, are Dispatch's for their
+// parties alone, and the bus never carries them.
+var historyTablesCopied = []struct{ name, keyTimeShared, family string }{
+	{"events", `SELECT e.id::text, e.created_at,
+		NOT ((e.issue_key IS NULL AND e.project_key IS NULL AND e.artifact_id IS NULL) OR a.session_id IS NOT NULL)
+		FROM events e LEFT JOIN artifacts a ON a.id = e.artifact_id`, dispatchFamily},
+	{"legion_observations", "SELECT id::text, observed_at, true FROM legion_observations", legionFamily},
+	{"handoffs", "SELECT id::text, created_at, true FROM handoffs", dispatchFamily},
+	{"workflow_nodes", "SELECT kind || '/' || id, made_at, true FROM workflow_nodes", legionFamily},
+	{"workflow_tuples", "SELECT seq::text, at, true FROM workflow_tuples", legionFamily},
+	{"artifact_versions", `SELECT v.id::text, v.created_at, a.session_id IS NULL
+		FROM artifact_versions v JOIN artifacts a ON a.id = v.artifact_id`, dispatchFamily},
 }
 
 // The history copy against Dispatch's migrated schema in PostgreSQL, read through a login that
@@ -44,9 +51,10 @@ var historyTablesCopied = []struct{ name, keyAndTime, family string }{
 // in as the history login with the history profile's fixed limits and its grants. It refuses to
 // start while a family has no stored message; it is killed after ClickHouse stored an insert and
 // before the copy heard back, and again before an insert reached ClickHouse; its token expires
-// once with no refresh; and every row written before its cut is stored once, with its JSON, its
-// project and its issue. Then a login whose profile holds a smaller memory limit makes ClickHouse
-// stop the copy's inserts, and the copy stores every row anyway.
+// once with no refresh; and every row written before its cut that a reader beyond its parties may
+// read is stored once, with its JSON, its project and its issue, and no other. Then a login whose
+// profile holds a smaller memory limit makes ClickHouse stop the copy's inserts, and the copy
+// stores every row anyway.
 func TestHistoryAcceptance(t *testing.T) {
 	first, second := os.Getenv("EVENTSTORE_FIRST_URL"), os.Getenv("EVENTSTORE_SECOND_URL")
 	if first == "" || second == "" {
@@ -201,27 +209,33 @@ func TestHistoryAcceptance(t *testing.T) {
 	readerLogin.User = url.UserPassword(reader, "reader")
 	readerURL := readerLogin.String()
 
-	// What the copy must store: each row written before its table's cut, read here by key and
-	// time and compared at the nanosecond.
+	// What the copy must store: each row written before its table's cut that a reader beyond its
+	// parties may read, read here by key and time and compared at the nanosecond; and what it must
+	// not, the party-scoped rows before the cut.
 	cuts := map[string]time.Time{legionFamily: legionCut, dispatchFamily: dispatchCut, githubFamily: githubCut}
-	want := map[string][]string{}
-	total, after := 0, 0
+	want, scoped := map[string][]string{}, map[string][]string{}
+	total, after, scopedTotal := 0, 0, 0
 	for _, table := range historyTablesCopied {
-		rows, err := dispatch.Query(ctx, table.keyAndTime)
+		rows, err := dispatch.Query(ctx, table.keyTimeShared)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for rows.Next() {
 			var key string
 			var at time.Time
-			if err := rows.Scan(&key, &at); err != nil {
+			var shared bool
+			if err := rows.Scan(&key, &at, &shared); err != nil {
 				t.Fatal(err)
 			}
-			if at.Before(cuts[table.family]) {
+			switch {
+			case !at.Before(cuts[table.family]):
+				after++
+			case shared:
 				want[table.name] = append(want[table.name], key)
 				total++
-			} else {
-				after++
+			default:
+				scoped[table.name] = append(scoped[table.name], key)
+				scopedTotal++
 			}
 		}
 		if err := rows.Err(); err != nil {
@@ -229,9 +243,10 @@ func TestHistoryAcceptance(t *testing.T) {
 		}
 		slices.Sort(want[table.name])
 	}
-	t.Logf("the seed holds %d rows before their cuts and %d at or after them", total, after)
-	if total < 10000 || after == 0 {
-		t.Fatalf("the seed holds %d rows before their cuts and %d after: want at least 10,000 and some after", total, after)
+	t.Logf("the seed holds %d rows before their cuts, %d party-scoped rows before them and %d rows at or after them", total, scopedTotal, after)
+	if total < 10000 || after == 0 || len(scoped["events"]) == 0 || len(scoped["artifact_versions"]) == 0 {
+		t.Fatalf("the seed holds %d rows before their cuts, %d after, and %d party-scoped events and %d party-scoped versions before them: want at least 10,000, some after and some of each party-scoped kind",
+			total, after, len(scoped["events"]), len(scoped["artifact_versions"]))
 	}
 
 	// The door, and the command behind it: `event-store history`, built from this package, so the
@@ -248,10 +263,7 @@ func TestHistoryAcceptance(t *testing.T) {
 	tokens := newKubelet(t, door)
 	doorServer := httptest.NewServer(door)
 	defer doorServer.Close()
-	binary := filepath.Join(t.TempDir(), "event-store")
-	if out, err := exec.Command("go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
-		t.Fatalf("build event-store: %v\n%s", err, out)
-	}
+	binary := cmdtest.Build(t, "event-store")
 
 	var mu sync.Mutex
 	var child *exec.Cmd
@@ -392,7 +404,12 @@ func TestHistoryAcceptance(t *testing.T) {
 		got := stored(first, "FINAL")
 		for _, table := range historyTablesCopied {
 			if !slices.Equal(got[table.name], want[table.name]) {
-				t.Errorf("%s: %s holds %d rows, want the %d written before its cut", label, table.name, len(got[table.name]), len(want[table.name]))
+				t.Errorf("%s: %s holds %d rows, want the %d written before its cut that its parties do not alone read", label, table.name, len(got[table.name]), len(want[table.name]))
+			}
+			for _, key := range scoped[table.name] {
+				if _, found := slices.BinarySearch(got[table.name], key); found {
+					t.Errorf("%s: %s %s is its parties' alone and is stored", label, table.name, key)
+				}
 			}
 		}
 		if n := storedCount(); n != total {
@@ -421,25 +438,37 @@ func TestHistoryAcceptance(t *testing.T) {
 	}
 
 	// A login whose profile holds a smaller memory limit: ClickHouse stops the inserts over it, and
-	// the copy sends each again as halves until every row is stored.
+	// the copy sends each again as halves until every row is stored. The Postgres login's idle
+	// timeout is a second here and each insert takes longer, so the server ends the copy's session
+	// while a page's inserts run, and the copy connects again and loses nothing.
 	tightMemory := os.Getenv("EVENTSTORE_HISTORY_TIGHT_MEMORY")
 	if tightMemory == "" {
 		tightMemory = "12000000"
 	}
 	historyLogin("events_history_tight", tightMemory)
 	admin(first, "TRUNCATE TABLE "+historyTarget+" SYNC")
+	if _, err := dispatch.Exec(ctx, "ALTER ROLE "+reader+" SET idle_session_timeout = '1s'"); err != nil {
+		t.Fatal(err)
+	}
 	tight := newStandInDoor(t, proxy(first), "events_history_tight", "history")
 	tightTokens := newKubelet(t, tight)
-	tight.afterRequest = tightTokens.refresh
+	tight.setHooks(func(http.ResponseWriter, *http.Request) bool {
+		time.Sleep(1500 * time.Millisecond)
+		return false
+	}, tightTokens.refresh)
 	tightServer := httptest.NewServer(tight)
 	defer tightServer.Close()
-	if out, err := runCopy("bounded", tightServer, tightTokens.path); err != nil {
-		t.Fatalf("copy under the smaller limit: %v\n%s", err, out)
+	out, err = runCopy("bounded-idle", tightServer, tightTokens.path)
+	if err != nil {
+		t.Fatalf("copy under the smaller limit and the idle timeout: %v\n%s", err, out)
 	}
 	if codes := tight.exceptionCodes(); !slices.Contains(codes, "241") {
 		t.Fatalf("ClickHouse answered codes %q under the smaller limit, want 241 (MEMORY_LIMIT_EXCEEDED) for an insert over it", codes)
 	}
-	checkStored("under the smaller limit")
+	if !strings.Contains(out, "Dispatch's database ended the session; connecting again") {
+		t.Fatalf("the server never ended the copy's idle session, so the case tested nothing:\n%s", out)
+	}
+	checkStored("under the smaller limit and the idle timeout")
 	t.Logf("history acceptance took %s", time.Since(start).Round(time.Second))
 }
 
@@ -492,7 +521,7 @@ func checkRows(t *testing.T, dispatch *pgx.Conn, query func(string) string) {
 				t.Fatal(err)
 			}
 			if table == "artifact_versions" {
-				for _, column := range historyBodyColumns {
+				for _, column := range []string{"markdown", "content", "search"} {
 					delete(row, column)
 				}
 			}

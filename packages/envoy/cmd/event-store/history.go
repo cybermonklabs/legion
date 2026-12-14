@@ -32,9 +32,11 @@ const historyTarget = "events.dispatch_history_by_issue"
 const historyInsert = "INSERT INTO " + historyTarget + " (source_table, source_id, at, project, issue_key, row) FORMAT JSONEachRow"
 
 const (
-	// historyPageRows is the most rows one Postgres read answers. Each read walks its table's
-	// primary key from the last row read, so it stays well inside the read-only login's statement
-	// timeout however many rows lie after the cut.
+	// historyPageRows is the most rows one Postgres read answers. A read of five of the tables walks
+	// the table's primary key from the last row read, so it stays well inside the read-only login's
+	// statement timeout however many rows lie after the cut. workflow_nodes is read in the byte order
+	// of kind/id, the order ClickHouse compares its stored source_id in, which its primary key does
+	// not hold, so each of its reads scans and sorts the whole table.
 	historyPageRows = 5000
 	// historyRequestBytes is the most body bytes one insert carries: far below the front door's body
 	// limit, and an insert of that size uses a small part of the history profile's fixed memory and
@@ -54,7 +56,8 @@ type historyTable struct {
 	// start is the key before the first row.
 	start string
 	// page reads the rows after the key $1, at most $3 of them, in key order: each row's key and,
-	// for a row written before the cut $2, its line for historyInsert.
+	// for a row written before the cut $2 that a reader beyond its parties may read, its line for
+	// historyInsert.
 	page string
 }
 
@@ -65,10 +68,11 @@ func historyLine(table, id, at, project, issue, row string) string {
 		`'row', %s::text)::text`, table, id, at, project, issue, row)
 }
 
-// historyPage is the SQL of a page read: key and the line of a row written before the cut, from
-// the rows after the key $1 in key order.
-func historyPage(key, at, line, from, after, order string) string {
-	return "SELECT " + key + ", CASE WHEN " + at + " < $2 THEN " + line + " END FROM " + from +
+// historyPage is the SQL of a page read: each row's key, and the line of a row written before the
+// cut that keep holds for, from the rows after the key $1 in key order. A row skipped for either
+// reason still advances the key.
+func historyPage(key, at, keep, line, from, after, order string) string {
+	return "SELECT " + key + ", CASE WHEN " + at + " < $2 AND " + keep + " THEN " + line + " END FROM " + from +
 		" WHERE " + after + " ORDER BY " + order + " LIMIT $3"
 }
 
@@ -83,46 +87,51 @@ const nilUUID = "00000000-0000-0000-0000-000000000000"
 // lanes; the daemon's field changes and its steps reach the bus as its state lane's changes. The
 // columns of artifact_versions are read from the catalogue, so a column a later migration adds is
 // copied unless it is one of historyBodyColumns.
-func historyTables(ctx context.Context, conn *pgx.Conn) ([]historyTable, error) {
-	metadata, err := metadataColumns(ctx, conn)
+//
+// An event with no issue and no project, a message that names no issue among them, and a document
+// of no issue and no project, which a session owns, are Dispatch's for their parties alone, and
+// the bus never carries them (the publisher refuses an event with no owner and a document event
+// with no project); every caller of the store reads the history table, so neither is copied.
+func historyTables(ctx context.Context, db *dispatchDB) ([]historyTable, error) {
+	metadata, err := metadataColumns(ctx, db)
 	if err != nil {
 		return nil, err
 	}
 	return []historyTable{{
 		name: "events", family: dispatchFamily, numeric: true, start: "0",
-		page: historyPage("e.id::text", "e.created_at",
+		page: historyPage("e.id::text", "e.created_at", "coalesce(e.issue_key, e.project_key, ar.issue_key, ar.project_key) IS NOT NULL",
 			historyLine("events", "e.id::text", "e.created_at",
 				"coalesce(e.project_key, i.project_key, ar.project_key, '')", "coalesce(e.issue_key, ar.issue_key, '')", "row_to_json(e)"),
 			"events e LEFT JOIN issues i ON i.key = e.issue_key LEFT JOIN artifacts ar ON ar.id = e.artifact_id",
 			"e.id > $1::text::bigint", "e.id"),
 	}, {
 		name: "legion_observations", family: legionFamily, numeric: true, start: "0",
-		page: historyPage("o.id::text", "o.observed_at",
+		page: historyPage("o.id::text", "o.observed_at", "true",
 			historyLine("legion_observations", "o.id::text", "o.observed_at", "o.project", "o.issue_key", "row_to_json(o)"),
 			"legion_observations o", "o.id > $1::text::bigint", "o.id"),
 	}, {
 		name: "handoffs", family: dispatchFamily, start: nilUUID,
-		page: historyPage("h.id::text", "h.created_at",
+		page: historyPage("h.id::text", "h.created_at", "true",
 			historyLine("handoffs", "h.id::text", "h.created_at", "coalesce(i.project_key, '')", "h.issue_key", "row_to_json(h)"),
 			"handoffs h LEFT JOIN issues i ON i.key = h.issue_key", "h.id > $1::text::uuid", "h.id"),
 	}, {
 		// The node's key is two columns, read as one text key in byte order, which is the order
 		// ClickHouse compares the stored source_id in.
 		name: "workflow_nodes", family: legionFamily, start: "",
-		page: historyPage("n.kind || '/' || n.id", "n.made_at",
+		page: historyPage("n.kind || '/' || n.id", "n.made_at", "true",
 			historyLine("workflow_nodes", "n.kind || '/' || n.id", "n.made_at",
 				"coalesce(n.attributes ->> 'project', '')", "coalesce(n.attributes ->> 'issue', '')", "row_to_json(n)"),
 			"workflow_nodes n", `(n.kind || '/' || n.id) COLLATE "C" > $1::text`, `(n.kind || '/' || n.id) COLLATE "C"`),
 	}, {
 		name: "workflow_tuples", family: legionFamily, numeric: true, start: "0",
-		page: historyPage("t.seq::text", "t.at",
+		page: historyPage("t.seq::text", "t.at", "true",
 			historyLine("workflow_tuples", "t.seq::text", "t.at", "coalesce(n.attributes ->> 'project', '')",
 				"coalesce(n.attributes ->> 'issue', CASE WHEN t.to_kind = 'issue' THEN t.to_id END, '')", "row_to_json(t)"),
 			"workflow_tuples t LEFT JOIN workflow_nodes n ON n.kind = t.from_kind AND n.id = t.from_id",
 			"t.seq > $1::text::bigint", "t.seq"),
 	}, {
 		name: "artifact_versions", family: dispatchFamily, start: nilUUID,
-		page: historyPage("v.id::text", "v.created_at",
+		page: historyPage("v.id::text", "v.created_at", "coalesce(ar.issue_key, ar.project_key) IS NOT NULL",
 			historyLine("artifact_versions", "v.id::text", "v.created_at", "coalesce(ar.project_key, '')",
 				"coalesce(ar.issue_key, '')", "row_to_json(m)"),
 			"artifact_versions v LEFT JOIN artifacts ar ON ar.id = v.artifact_id CROSS JOIN LATERAL (SELECT "+metadata+") m",
@@ -132,8 +141,8 @@ func historyTables(ctx context.Context, conn *pgx.Conn) ([]historyTable, error) 
 
 // metadataColumns is the select list of artifact_versions' metadata, every column but
 // historyBodyColumns, each qualified by the alias v.
-func metadataColumns(ctx context.Context, conn *pgx.Conn) (string, error) {
-	rows, err := conn.Query(ctx, `SELECT attname FROM pg_attribute
+func metadataColumns(ctx context.Context, db *dispatchDB) (string, error) {
+	rows, err := db.query(ctx, `SELECT attname FROM pg_attribute
 		WHERE attrelid = 'artifact_versions'::regclass AND attnum > 0 AND NOT attisdropped ORDER BY attnum`)
 	if err != nil {
 		return "", fmt.Errorf("read the columns of artifact_versions: %w", err)
@@ -221,7 +230,6 @@ type history struct {
 	door     historyDoor
 	pageRows int
 	maxBytes int
-	body     []byte
 }
 
 func newHistory(doorURL, tokenFile string) *history {
@@ -255,21 +263,49 @@ func (h *history) run(ctx context.Context, databaseURL string) error {
 	config.RuntimeParams["application_name"] = "event-store-history"
 	// row_to_json writes each timestamp in the session's zone.
 	config.RuntimeParams["timezone"] = "UTC"
-	conn, err := pgx.ConnectConfig(ctx, config)
-	if err != nil {
-		return fmt.Errorf("connect to Dispatch's database: %w", err)
-	}
-	defer func() { _ = conn.Close(context.Background()) }()
-	tables, err := historyTables(ctx, conn)
+	db := &dispatchDB{config: config}
+	defer db.close()
+	tables, err := historyTables(ctx, db)
 	if err != nil {
 		return err
 	}
 	for _, table := range tables {
-		if err := h.copyTable(ctx, conn, table, cuts[table.family]); err != nil {
+		if err := h.copyTable(ctx, db, table, cuts[table.family]); err != nil {
 			return fmt.Errorf("copy %s: %w", table.name, err)
 		}
 	}
 	return nil
+}
+
+// dispatchDB is the copy's one connection to Dispatch's database, opened when a read finds none.
+// The read-only login's server ends a session idle past its timeout, and a page's inserts leave the
+// session idle, so a read that finds its session ended opens one again (closed).
+type dispatchDB struct {
+	config *pgx.ConnConfig
+	conn   *pgx.Conn
+}
+
+func (d *dispatchDB) query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if d.conn == nil || d.conn.IsClosed() {
+		if d.conn != nil {
+			slog.Warn("Dispatch's database ended the session; connecting again")
+		}
+		conn, err := pgx.ConnectConfig(ctx, d.config)
+		if err != nil {
+			return nil, fmt.Errorf("connect to Dispatch's database: %w", err)
+		}
+		d.conn = conn
+	}
+	return d.conn.Query(ctx, sql, args...)
+}
+
+// closed reports a session the server ended, which a read opens again.
+func (d *dispatchDB) closed() bool { return d.conn != nil && d.conn.IsClosed() }
+
+func (d *dispatchDB) close() {
+	if d.conn != nil {
+		_ = d.conn.Close(context.Background())
+	}
 }
 
 // cuts reads, for each capture family, the publish time of the oldest message events.bus holds. A
@@ -336,8 +372,8 @@ func (h *history) lastStored(ctx context.Context, table historyTable) (string, e
 
 // copyTable stores the rows of table written before cut, from the row after the last one stored,
 // a page at a time, each page's rows in key order. The highest stored key is therefore the end of
-// what is stored.
-func (h *history) copyTable(ctx context.Context, conn *pgx.Conn, table historyTable, cut time.Time) error {
+// what is stored, and a page read again after the session ended starts after the last key read.
+func (h *history) copyTable(ctx context.Context, db *dispatchDB, table historyTable, cut time.Time) error {
 	after, err := h.lastStored(ctx, table)
 	if err != nil {
 		return err
@@ -350,41 +386,57 @@ func (h *history) copyTable(ctx context.Context, conn *pgx.Conn, table historyTa
 	}
 	copied, skipped := 0, 0
 	for {
-		rows, err := conn.Query(ctx, table.page, after, before, h.pageRows)
+		page, err := h.readPage(ctx, db, table, after, before)
+		if err != nil && db.closed() {
+			page, err = h.readPage(ctx, db, table, after, before)
+		}
 		if err != nil {
 			return fmt.Errorf("read a page: %w", err)
 		}
-		var lines []string
-		read := 0
-		for rows.Next() {
-			var key string
-			var line *string
-			if err := rows.Scan(&key, &line); err != nil {
-				rows.Close()
-				return fmt.Errorf("read a page: %w", err)
-			}
-			read++
-			after = key
-			if line == nil {
-				skipped++
-				continue
-			}
-			lines = append(lines, *line)
-		}
-		if err := rows.Err(); err != nil {
-			return fmt.Errorf("read a page: %w", err)
-		}
-		if err := h.store(ctx, lines); err != nil {
+		if err := h.store(ctx, page.lines); err != nil {
 			return err
 		}
-		copied += len(lines)
-		if read < h.pageRows {
+		copied += len(page.lines)
+		skipped += page.read - len(page.lines)
+		if page.read == 0 {
+			break
+		}
+		after = page.last
+		if page.read < h.pageRows {
 			break
 		}
 	}
 	slog.Info("history copied a table", "table", table.name, "cut", cut.Format(time.RFC3339Nano), "resumed_after", resumed,
-		"rows_copied", copied, "rows_at_or_after_the_cut", skipped)
+		"rows_copied", copied, "rows_skipped", skipped)
 	return nil
+}
+
+// historyRead is one page: the rows it read, the last key among them, and the lines of the rows it
+// keeps.
+type historyRead struct {
+	read  int
+	last  string
+	lines []string
+}
+
+func (h *history) readPage(ctx context.Context, db *dispatchDB, table historyTable, after string, before time.Time) (historyRead, error) {
+	var page historyRead
+	rows, err := db.query(ctx, table.page, after, before, h.pageRows)
+	if err != nil {
+		return page, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var line *string
+		if err := rows.Scan(&page.last, &line); err != nil {
+			return page, err
+		}
+		page.read++
+		if line != nil {
+			page.lines = append(page.lines, *line)
+		}
+	}
+	return page, rows.Err()
 }
 
 // store inserts lines in order, in requests of at most maxBytes each (a single longer line goes
@@ -409,14 +461,18 @@ func (h *history) store(ctx context.Context, lines []string) error {
 // insert sends lines as one insert. Every insert goes with deduplicate_insert=disable, as the
 // writer's do: the table's key collapses a row sent again, and a block Keeper keeps through a
 // restore would drop a page the copy must send again. A request ClickHouse stops at the history
-// profile's limits, or the door refuses for its size, is sent again as two halves, in order.
+// profile's limits, or the door refuses for its size, is sent again as two halves, in order. Each
+// request has a body of its own, since the transport may still read a refused request's body.
 func (h *history) insert(ctx context.Context, lines []string) error {
-	body := h.body[:0]
+	size := 0
+	for _, line := range lines {
+		size += len(line) + 1
+	}
+	body := make([]byte, 0, size)
 	for _, line := range lines {
 		body = append(body, line...)
 		body = append(body, '\n')
 	}
-	h.body = body
 	_, err := h.door.post(ctx, url.Values{"query": {historyInsert}, "wait_end_of_query": {"1"}, "deduplicate_insert": {"disable"}}, body)
 	var refused *doorError
 	if errors.As(err, &refused) && refused.overBound() && len(lines) > 1 {
