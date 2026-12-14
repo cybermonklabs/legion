@@ -94,16 +94,32 @@ export function records(text: string): Record<string, unknown>[] {
     .filter(Boolean)
     .map((line) => JSON.parse(line));
 }
+/**
+ * The transcript with no resume record on any compaction, for an arm whose host must fold the
+ * whole history from init: a record left on an older compaction would let it compose from that
+ * record. Records name stored entries by their physical byte ranges, so each stripped compaction
+ * line keeps its UTF-8 width, padded with JSON whitespace before its own line ending, and every
+ * other line, the fixed-width title slot among them, keeps its bytes.
+ */
 export function withoutResume(text: string) {
-  // Preserve the host's fixed-width title slot and every non-compaction line byte for byte.
   return text
     .split("\n")
-    .map((line) => {
-      if (!line) return line;
-      const entry = JSON.parse(line);
-      if (entry.type !== "compaction") return line;
+    .map((line, index) => {
+      const ending = line.endsWith("\r") ? "\r" : "";
+      const body = line.slice(0, line.length - ending.length);
+      if (!body) return line;
+      const entry = JSON.parse(body);
+      if (entry.type !== "compaction" || !("resume" in entry)) return line;
       delete entry.resume;
-      return JSON.stringify(entry);
+      const stripped = JSON.stringify(entry);
+      const width = Buffer.byteLength(body, "utf8");
+      const needed = Buffer.byteLength(stripped, "utf8");
+      if (needed > width) {
+        throw new Error(
+          `compaction ${entry.id} on line ${index + 1} needs ${needed} UTF-8 bytes without its resume record, more than its ${width}-byte line`
+        );
+      }
+      return `${stripped}${" ".repeat(width - needed)}${ending}`;
     })
     .join("\n");
 }

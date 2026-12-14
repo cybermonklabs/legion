@@ -6,7 +6,7 @@ import {
   withHostHistoryCounts,
 } from "./resume-host-contract";
 import { assertPrefixBeforeFirstHook } from "./resume-host-coverage";
-import { assertObservation, type ObserverRow } from "./resume-host-fixture";
+import { assertObservation, type ObserverRow, records, withoutResume } from "./resume-host-fixture";
 import { storedCoverage } from "./resume-host-stored-coverage";
 
 function read(
@@ -134,4 +134,109 @@ test("a nonzero recovery count reaches and fails the normal partial, full and pr
   // The same rows with no recovery read are the normal proofs, and they hold.
   for (const proof of [partial, full, hook]) proof(0);
   for (const proof of [partial, full, hook]) expect(() => proof(1)).toThrow();
+});
+
+const AT = "2026-12-01T00:00:00.000Z";
+// Characters of two, three and four UTF-8 bytes, which a width counted in UTF-16 units undercounts.
+const WIDE = "Prüfung · 検証 · 🔁";
+
+function message(id: string, parentId: string | null, role: string, text: string) {
+  return { type: "message", id, parentId, timestamp: AT, message: { role, content: text } };
+}
+
+function compaction(id: string, parentId: string, resume?: object) {
+  return {
+    type: "compaction",
+    id,
+    parentId,
+    timestamp: AT,
+    summary: `Summary before ${id}. ${WIDE}`,
+    firstKeptEntryId: parentId,
+    tokensBefore: 1_200,
+    ...(resume === undefined ? {} : { resume }),
+  };
+}
+
+/** A transcript in the host's layout: the fixed-width title slot, then an older and a newer
+ *  compaction that carry resume records, and one between them that the host wrote without one. */
+const TRANSCRIPT: Record<string, unknown>[] = [
+  {
+    type: "title",
+    v: 1,
+    title: "Legion implementer · PROOF-2",
+    source: "user",
+    updatedAt: AT,
+    pad: " ".repeat(96),
+  },
+  { type: "session", version: 3, id: "proof-session", timestamp: AT, cwd: "/work" },
+  message("00100001", null, "user", `Reviewed write at hour 2. ${WIDE}`),
+  compaction("00100002", "00100001", { version: 1, states: { memory: WIDE.repeat(8) } }),
+  message("00100003", "00100002", "assistant", WIDE),
+  compaction("00100004", "00100003"),
+  message("00100005", "00100004", "user", `Hourly turn 4:15. ${WIDE}`),
+  compaction("00100006", "00100005", { version: 1, states: { memory: WIDE.repeat(16) } }),
+  message("00100007", "00100006", "assistant", WIDE),
+];
+
+/** Each line's stored byte range, its line ending included, as the host's loader records it. */
+function lineRanges(bytes: Buffer) {
+  const ranges: { start: number; bytes: number }[] = [];
+  let start = 0;
+  while (start < bytes.length) {
+    const end = bytes.indexOf(0x0a, start);
+    if (end === -1) throw new Error("the transcript ends inside a line");
+    ranges.push({ start, bytes: end + 1 - start });
+    start = end + 1;
+  }
+  return ranges;
+}
+
+for (const [name, ending] of [
+  ["LF", "\n"],
+  ["CRLF", "\r\n"],
+] as const)
+  test(`the complete-history input keeps no resume record and every ${name} line's stored byte range`, () => {
+    const text = TRANSCRIPT.map((entry) => `${JSON.stringify(entry)}${ending}`).join("");
+    const stripped = withoutResume(text);
+    const expected = TRANSCRIPT.map((entry) => {
+      const kept = { ...entry };
+      delete kept.resume;
+      return kept;
+    });
+    // Bun's JSONL parser, which the host's session loader reads with, and the fixture's own reader
+    // both read each padded line as one whole entry.
+    const read = Bun.JSONL.parseChunk(stripped);
+    expect(read.error).toBeNull();
+    expect(read.values).toEqual(expected);
+    expect(records(stripped)).toEqual(expected);
+    const before = Buffer.from(text);
+    const after = Buffer.from(stripped);
+    const ranges = lineRanges(before);
+    expect(lineRanges(after)).toEqual(ranges);
+    for (const [index, { start, bytes }] of ranges.entries()) {
+      const line = after.subarray(start, start + bytes);
+      const entry = TRANSCRIPT[index];
+      expect(entry).toBeDefined();
+      const resume = entry?.resume;
+      if (resume === undefined) {
+        expect(line).toEqual(before.subarray(start, start + bytes));
+        continue;
+      }
+      const removed = JSON.stringify(resume);
+      expect(Buffer.byteLength(removed)).toBeGreaterThan(removed.length);
+      const written = line.toString();
+      expect(written.endsWith(ending)).toBe(true);
+      const body = written.slice(0, -ending.length);
+      const kept = JSON.stringify(expected[index]);
+      expect(body.startsWith(kept)).toBe(true);
+      expect(body.slice(kept.length)).toMatch(/^ +$/);
+    }
+  });
+
+test("a compaction whose other fields need more bytes than its line held is refused, not cut", () => {
+  // JSON.stringify writes `1e20` back as 21 digits, so the line cannot keep its 65 bytes.
+  const wide = '{"type":"compaction","id":"wide","tokensBefore":1e20,"resume":{}}';
+  expect(() => withoutResume(`${JSON.stringify(TRANSCRIPT[0])}\n${wide}\n`)).toThrow(
+    "compaction wide on line 2 needs 70 UTF-8 bytes without its resume record, more than its 65-byte line"
+  );
 });
