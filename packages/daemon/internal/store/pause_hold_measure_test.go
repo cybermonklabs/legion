@@ -325,7 +325,14 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 	if beforeHeld.Paused || !beforeHeld.PauseHeld || beforeHeld.PauseUnused || len(beforeHeld.PauseRolesOnly) != 0 {
 		t.Fatalf("held outbox work must be the only reason the pod is used: paused=%t held=%t unused=%t roles=%v", beforeHeld.Paused, beforeHeld.PauseHeld, beforeHeld.PauseUnused, beforeHeld.PauseRolesOnly)
 	}
-	seed(1000+base, 999+10*base)
+	// Control: add only retired claims to the measured issue, not irrelevant history.
+	if _, err := st.Pool().Exec(ctx, `insert into claims
+		(token, project, tree, issue, role, generation, session, session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		select 'legion-legion-legion-' || n || '-implementer', 'legion', $1, $1,
+			'implementer', 0, 'control' || n, '', 'retired', 0, 0, 0, 0
+		from generate_series($2::int, $3::int) n`, rootIssue, 1000+base, 999+10*base); err != nil {
+		t.Fatal(err)
+	}
 	checkFixtureProjects()
 	afterSweep, afterFiltered, afterView, afterHeld, after := measure()
 	afterLevels := levels(after)
