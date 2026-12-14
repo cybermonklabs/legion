@@ -3799,6 +3799,32 @@ function drawLiveAskBlock(markdown: string): (inner: CreateEditor) => CreateEdit
   };
 }
 
+test("a decision's shared thread still refreshes after its document pane rerenders", async () => {
+  const ask = decisionAsk();
+  const rows = [ask];
+  const asks = mockAskReads(rows);
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const row = askThread(ask);
+  const { client, rerender, view } = renderThread(row);
+  try {
+    const early = await earlyDecision(view.container);
+    expect(await within(early).findByRole("article", { name: "Urgency: Medium" })).toBeVisible();
+    rerender({ ...row });
+    rows[0] = { ...ask, urgency: "high" };
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["ask-thread", ask.id] });
+    });
+    expect(await within(early).findByRole("article", { name: "Urgency: High" })).toBeVisible();
+  } finally {
+    view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
 test("placement moves the early footer under its block: one card, the same answer box, its draft and caret", async () => {
   const ask = decisionAsk();
   const readiness = spyOn(api, "blockReadiness").mockResolvedValue(

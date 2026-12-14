@@ -12,7 +12,7 @@
 import type { BlockReadiness } from "@legion/contracts/dispatch-api-v2";
 import { type DocumentJSON, drawDisplayTree, findBlockHost } from "@legion/proof-editor/display";
 import { foldAnchor } from "@legion/proof-editor/fold-anchor";
-import { queryOptions, skipToken, useQuery } from "@tanstack/react-query";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import {
   createContext,
   type ReactNode,
@@ -871,9 +871,11 @@ function DocumentPaneBody({
   const { artifact, blockFound, failed, user } = document;
   // The ask as the Inbox's own read of its thread holds it, which the card's answer and reply
   // writes update, over the row it was opened from: older data never replaces an early answer.
+  // The key is shared, so this observer keeps the read's own function and only declines to send
+  // it: a `skipToken` here would replace the function every other reader's refresh runs.
   const askThread = useQuery({
     ...askThreadQuery(decision?.ask.id ?? item),
-    queryFn: skipToken,
+    enabled: false,
     initialData: decision?.initialThread,
   });
   const decisionAsk = decision === undefined ? undefined : (askThread.data?.ask ?? decision.ask);
