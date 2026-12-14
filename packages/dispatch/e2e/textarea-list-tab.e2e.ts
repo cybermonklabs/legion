@@ -1143,8 +1143,11 @@ async function heldEditOverReload(page: Page, world: BoxWorld, text: string, str
   await pasteOver(field, text);
   const path = commentBodyPath(world.anchored);
   let held = 0;
+  let holding = true;
+  // Every PUT before the reload is held, never answered and never let through, so the old page's
+  // attempt dies with the page; the reloaded page's resumed PUT goes through.
   const hold: Parameters<Page["route"]>[1] = async (route) => {
-    if (route.request().method() !== "PUT") return route.continue();
+    if (route.request().method() !== "PUT" || !holding) return route.continue();
     held += 1;
   };
   await page.route(`**${path}`, hold);
@@ -1170,11 +1173,16 @@ async function heldEditOverReload(page: Page, world: BoxWorld, text: string, str
     }
     return found;
   }, stripMark);
-  await page.unroute(`**${path}`, hold);
+  holding = false;
   const landed = answerTo(page, "PUT", path);
   await page.reload();
-  expect((await landed).ok(), "the resumed save").toBe(true);
-  return { body: (await getComment(world.anchored, TREES)).comment.body, marks };
+  const resumed = await landed;
+  expect(resumed.status(), "the resumed save's status").toBe(200);
+  expect(held, "PUTs held before the reload").toBeGreaterThan(0);
+  const posted: unknown = JSON.parse(resumed.request().postData() ?? "null");
+  const sent =
+    posted !== null && typeof posted === "object" && "body" in posted ? posted.body : undefined;
+  return { body: (await getComment(world.anchored, TREES)).comment.body, marks, sent };
 }
 
 // SLOW(>=2s): Tester probe. Holds a comment edit's save over a reload and reads the stored body.
@@ -1184,8 +1192,9 @@ test("P1: a comment edit opening with indented code, held over a reload, is save
   const world = await seedWritingBoxes();
   const words = (await readCommentBody(world.anchored)).body;
   const text = `${CODE}\n${words}`;
-  const { body, marks } = await heldEditOverReload(page, world, text, false);
+  const { body, marks, sent } = await heldEditOverReload(page, world, text, false);
   expect(marks, "the kept record's mark").toEqual(["true"]);
+  expect(sent, "the body the resumed save sent").toBe(text);
   expect(body, "the stored body").toBe(text);
 });
 
@@ -1196,7 +1205,8 @@ test("P2: a held comment edit kept without the mark is saved trimmed, as the bui
   const world = await seedWritingBoxes();
   const words = (await readCommentBody(world.anchored)).body;
   const text = `${words}\n\n    tail  \n`;
-  const { body, marks } = await heldEditOverReload(page, world, text, true);
+  const { body, marks, sent } = await heldEditOverReload(page, world, text, true);
   expect(marks, "the kept record's mark before it was taken off").toEqual(["true"]);
+  expect(sent, "the body the resumed save sent").toBe(text.trim());
   expect(body, "the stored body").toBe(text.trim());
 });
