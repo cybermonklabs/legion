@@ -10,8 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nats-io/nkeys"
-
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/senderbudget"
@@ -380,12 +378,10 @@ func checkSeedFile(name, path string) error {
 	}
 	defer clear(contents)
 	seed := bytes.TrimSpace(contents)
-	key, err := nkeys.FromSeed(seed)
-	if err != nil {
+	switch err := bus.CheckUserSeed(seed); {
+	case errors.Is(err, bus.ErrNoSeed):
 		return fmt.Errorf("%s names a file that holds no nkey seed", name)
-	}
-	defer key.Wipe()
-	if public, err := key.PublicKey(); err != nil || !nkeys.IsValidPublicUserKey(public) {
+	case err != nil:
 		return fmt.Errorf("%s names a file whose nkey seed is not a user's", name)
 	}
 	return nil
