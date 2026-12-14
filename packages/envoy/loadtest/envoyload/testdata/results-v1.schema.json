@@ -370,7 +370,7 @@
       ]
     },
     "consumer_sample": {
-      "$comment": "A complete consumer read is STREAM.INFO and every CONSUMER.LIST page within ten seconds, with no missing/offline entry. Earlier accepted pages remain recoverable when a later request fails. Timing and page evidence are additive; older samples remain readable.",
+      "$comment": "A complete consumer read is STREAM.INFO, every CONSUMER.LIST page and a CONSUMER.INFO of each name a page answers in missing, within ten seconds: each missing name has its info or the server's consumer not found (gone), and no page names an offline consumer. Each page and direct read is sent once. Earlier accepted replies remain recoverable when a later request fails. Timing, page and direct-read evidence are additive; older samples remain readable.",
       "type": "object",
       "required": ["at", "values"],
       "properties": {
@@ -392,7 +392,28 @@
             }
           }
         },
-        "pages": { "type": "array", "items": { "$ref": "#/$defs/consumer_page" } }
+        "pages": { "type": "array", "items": { "$ref": "#/$defs/consumer_page" } },
+        "direct_reads": {
+          "type": "array",
+          "items": {
+            "$comment": "One accepted CONSUMER.INFO reply of a name a page answered in missing, stored byte-for-byte after the timed read; its start and end times are its request's. gone is true where the server answered consumer not found (10014). raw is null only when storage failed, with error naming that failure.",
+            "type": "object",
+            "required": ["request", "name", "gone", "raw"],
+            "properties": {
+              "request": { "type": "string", "minLength": 1 },
+              "name": { "type": "string", "minLength": 1 },
+              "gone": { "type": "boolean" },
+              "raw": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/object_ref" }] },
+              "error": { "type": "string", "minLength": 1 }
+            },
+            "allOf": [
+              {
+                "if": { "properties": { "raw": { "type": "null" } }, "required": ["raw"] },
+                "then": { "required": ["error"] }
+              }
+            ]
+          }
+        }
       }
     },
     "event_part_line": {
