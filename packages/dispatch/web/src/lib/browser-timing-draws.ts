@@ -160,8 +160,9 @@ export class BrowserDraws {
   /** Each watcher's per-entry callback, and what it runs once a batch of entries has passed. */
   readonly #drawings = new Map<(entry: ElementPaint) => void, (() => void) | undefined>();
   readonly #inboxHolds = new Set<InboxPaintHold>();
-  /** Layout changes any Inbox result watch saw: a watch armed again for the same body never
-   *  reuses a count an earlier watch gave its renewal owner. */
+  /** Page changes any Inbox result watch saw: mutations, armings and changes of a candidate
+   *  holder's visibility. A watch armed again for the same body never reuses a count an earlier
+   *  watch gave its renewal owner. */
   #layoutChanges = 0;
 
   holdInboxPaints(): InboxPaintHold {
@@ -280,6 +281,8 @@ export class BrowserDraws {
         readonly identifierPrefix: string;
         readonly estimated: () => void;
         readonly held?: InboxPaintHold;
+        /** The selector of a body's candidate holders, whose visibility the watch observes. */
+        readonly candidates: string;
         readonly recover: (requests: readonly InboxOpenRecovery[], layout: number) => void;
       };
     }
@@ -293,10 +296,35 @@ export class BrowserDraws {
         ? undefined
         : (inboxOpen.held?.clipped ?? new WeakMap<Element, number>());
     const owner = root.ownerDocument ?? document;
-    // Mutations, scrolls and resizes can change which holder is visible; selection and focus
-    // changes only queue a sample, whose renewal owner judges them against the body itself.
+    // Mutations and a candidate holder's change of visibility can change which holder is usable;
+    // selection and focus changes only queue a sample, whose renewal owner judges them against the
+    // body itself.
     const relayout = () => {
       this.#layoutChanges++;
+    };
+    // A scroll, a resize, an image, a font or a style can each move a holder into or out of view,
+    // so the watch observes the visibility itself rather than each of its causes.
+    let sight: IntersectionObserver | undefined;
+    const observeCandidates = (body: Element) => {
+      if (inboxOpen === undefined) return;
+      if (sight === undefined) {
+        const reported = new WeakSet<Element>();
+        const observer = new IntersectionObserver((entries) => {
+          let changed = false;
+          for (const { target } of entries) {
+            // A holder's removal is a mutation the watch already counts.
+            if (!target.isConnected) observer.unobserve(target);
+            // The first report only says where the holder stood when the watch began observing it.
+            else if (reported.has(target)) changed = true;
+            else reported.add(target);
+          }
+          if (!changed) return;
+          relayout();
+          watch.queue();
+        });
+        sight = observer;
+      }
+      for (const holder of body.querySelectorAll(inboxOpen.candidates)) sight.observe(holder);
     };
     if (inboxOpen?.held !== undefined) inboxOpen.held.watchers++;
     const finish = (): boolean => {
@@ -306,8 +334,7 @@ export class BrowserDraws {
         owner.removeEventListener("selectionchange", watch.queue);
         owner.removeEventListener("focusin", watch.queue, true);
         owner.removeEventListener("focusout", watch.queue, true);
-        window.removeEventListener("scroll", relayout, true);
-        window.removeEventListener("resize", relayout);
+        sight?.disconnect();
       }
       if (inboxOpen?.held !== undefined) inboxOpen.held.watchers--;
       stopped();
@@ -368,6 +395,7 @@ export class BrowserDraws {
         if (!witnessed) unwitnessed.push(body);
       }
       if (unwitnessed.length > 0) {
+        for (const body of unwitnessed) observeCandidates(body);
         inboxOpen.recover(
           unwitnessed.map((body) => ({ body })),
           this.#layoutChanges
@@ -385,6 +413,7 @@ export class BrowserDraws {
           const renderTime = clipped?.get(element);
           const body = element.closest(INBOX_OPEN_BODIES);
           if (renderTime !== undefined && body !== null) {
+            observeCandidates(body);
             rejected.push({ body, clipped: { renderTime, target: element } });
           }
         }
@@ -474,8 +503,6 @@ export class BrowserDraws {
       owner.addEventListener("selectionchange", watch.queue);
       owner.addEventListener("focusin", watch.queue, true);
       owner.addEventListener("focusout", watch.queue, true);
-      window.addEventListener("scroll", relayout, { capture: true, passive: true });
-      window.addEventListener("resize", relayout);
     }
     // No completion runs synchronously from replay: the first sample judges completeness, once
     // the caller has the watch's cancel handle. The commit's lower bound and all live checks apply.

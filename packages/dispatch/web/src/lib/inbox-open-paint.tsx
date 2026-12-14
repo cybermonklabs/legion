@@ -142,9 +142,13 @@ const latest = new WeakMap<Element, InboxOpenRenewal>();
 const recoveries = new WeakMap<InboxOpenRenewal, Recovery>();
 /** A fresh element continues the holder it replaced, so the holder's own renewal is not progress. */
 const holders = new WeakMap<Element, Element>();
-/** When each target was last renewed, and the latest clipped paint already answered for it. */
+/** When each target was last renewed, and the latest clipped paint already answered for it, with
+ *  the page and the body's reader as that answer saw them. */
 const renewedAt = new WeakMap<Element, number>();
-const clipAnswered = new WeakMap<Element, number>();
+const clipAnswered = new WeakMap<
+  Element,
+  { readonly renderTime: number; readonly layout: number; readonly reader: readonly unknown[] }
+>();
 
 function recoveryOf(renewal: InboxOpenRenewal): Recovery {
   let recovery = recoveries.get(renewal);
@@ -218,7 +222,9 @@ function sameReader(left: readonly unknown[] | undefined, right: readonly unknow
 }
 
 /** Asks for a fresh target only where the page changed since the generation's last decision:
- *  `layout` counts the watch's layout changes, and a clipped paint is answered once. */
+ *  `layout` counts the watch's page changes. A clipped paint is answered once, and again only
+ *  while that body's last decision found nothing usable and the page or the body's reader has
+ *  changed since the answer: a released selection or focus can free the only holder. */
 export function recoverInboxOpenBodies(
   requests: readonly InboxOpenRecovery[],
   layout: number
@@ -230,14 +236,23 @@ export function recoverInboxOpenBodies(
       if (
         renewal === undefined ||
         !request.body.contains(target) ||
-        renderTime <= (renewedAt.get(target) ?? Number.NEGATIVE_INFINITY) ||
-        renderTime <= (clipAnswered.get(target) ?? Number.NEGATIVE_INFINITY) ||
+        renderTime <= (renewedAt.get(target) ?? Number.NEGATIVE_INFINITY)
+      ) {
+        continue;
+      }
+      const answered = clipAnswered.get(target);
+      const reader = readerIn(request.body);
+      if (
+        (answered !== undefined &&
+          renderTime <= answered.renderTime &&
+          (recoveryOf(renewal).candidate?.kind !== "none" ||
+            (answered.layout === layout && sameReader(answered.reader, reader)))) ||
         !request.body.isConnected ||
         !renewal.current()
       ) {
         continue;
       }
-      clipAnswered.set(target, renderTime);
+      clipAnswered.set(target, { layout, reader, renderTime });
       queueRenewal(renewal, "clipped");
       continue;
     }
@@ -308,6 +323,8 @@ function renewBatch(): void {
 }
 
 const TEXT_BLOCKS = "p, li, pre, h1, h2, h3, h4, h5, h6, td, th";
+/** A body's candidate holders: the blocks of words and the images a renewal can time. */
+export const INBOX_OPEN_CANDIDATES = `${TEXT_BLOCKS}, img`;
 /** The text blocks' displays whose box a style-only recalc rebuilds in place. */
 const RETAINED_DISPLAYS: Readonly<Record<string, true>> = {
   block: true,
@@ -399,9 +416,12 @@ function renew(
     // write would leave an empty style attribute behind on a holder that had none.
     const transient = display === "block" ? "flow-root" : "block";
     element.setAttribute("style", `${style ?? ""};display:${transient} !important`);
-    void getComputedStyle(element).display;
-    if (style === null) element.removeAttribute("style");
-    else element.setAttribute("style", style);
+    try {
+      void getComputedStyle(element).display;
+    } finally {
+      if (style === null) element.removeAttribute("style");
+      else element.setAttribute("style", style);
+    }
     renewedAt.set(element, performance.now());
     renewed(element, element);
     return element;

@@ -9,6 +9,7 @@ import {
 
 import { elementPaint, mockFirstScreen } from "../__tests__/first-screen-timing";
 import { nextFrame } from "../__tests__/frames";
+import { installIntersectionObserver } from "../__tests__/intersection-observer";
 import { createApiClient } from "../api/client";
 import { buildIssuePath } from "../features/refs/page-routes";
 import { BrowserDraws, type Draw, latestInboxPaint } from "./browser-timing-draws";
@@ -22,7 +23,7 @@ import {
   timeNamedWrite,
   trackLiveDisplay,
 } from "./browser-timings";
-import { renewInboxOpenContent } from "./inbox-open-paint";
+import { renewInboxOpenBodies, renewInboxOpenContent } from "./inbox-open-paint";
 import * as rum from "./rum";
 import { readRumConfig, scrubRumEvent } from "./rum";
 import { displayTiming, INBOX_OPEN_BODY_ATTRIBUTE } from "./timing-contract";
@@ -1764,6 +1765,7 @@ test("a delayed registration replays a current element's post-commit paint by th
       (draw) => completed.push(draw),
       {
         inboxOpen: {
+          candidates: "p",
           estimated: () => {},
           held,
           identifierPrefix: "inbox-open:row-1:",
@@ -1820,6 +1822,7 @@ function markdownBody(
   if (attached) result.append(body);
   let target: HTMLElement | undefined;
   let eligibilityChecks = 0;
+  let renewals = 0;
   renewInboxOpenContent({
     current: () => {
       eligibilityChecks++;
@@ -1831,10 +1834,17 @@ function markdownBody(
     },
     identifier: "inbox-open:row-1:body:paint:1:text:0",
     portalHosts,
-    renewed: () => {},
+    renewed: () => {
+      renewals++;
+    },
     root: body,
   });
-  return { body, checks: () => eligibilityChecks, target: () => target };
+  return {
+    body,
+    checks: () => eligibilityChecks,
+    renewals: () => renewals,
+    target: () => target,
+  };
 }
 
 /** The end of the task: the renewal batch queued in it has run. */
@@ -2098,7 +2108,7 @@ test("a focused selected Inbox paragraph keeps its target and reader state throu
   const restore = layOutByTop();
   try {
     await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
-      const { body, checks, target } = markdownBody(result, content, [
+      const { body, checks, renewals, target } = markdownBody(result, content, [
         ["Selected paragraph words", 0],
       ]);
       body.className = "dispatch-markdown";
@@ -2113,6 +2123,7 @@ test("a focused selected Inbox paragraph keeps its target and reader state throu
         timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
         await batchesRun();
         expect(target()).toBe(paragraph);
+        expect(renewals()).toBe(1);
         frame(216);
         frame(232);
         paragraph.setAttribute("data-top", "-100");
@@ -2122,12 +2133,15 @@ test("a focused selected Inbox paragraph keeps its target and reader state throu
         window.dispatchEvent(new Event("scroll"));
         frame(266);
         await batchesRun();
+        // The recovery itself renews the paragraph in place, before Chromium reports any new paint.
+        expect(renewals()).toBe(2);
         const unchanged = checks();
         document.dispatchEvent(new Event("selectionchange"));
         document.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
         frame(282);
         await batchesRun();
         expect(checks()).toBe(unchanged);
+        expect(renewals()).toBe(2);
         expect(target()).toBe(paragraph);
         expect(paragraph).toHaveAttribute("elementtiming");
         expect(document.activeElement).toBe(paragraph);
@@ -2161,6 +2175,7 @@ test("a focused selected Inbox paragraph keeps its target and reader state throu
 
 test("a different untagged holder can enter view while its Inbox body stays continuously shown", async () => {
   const restore = layOutByTop();
+  const intersection = installIntersectionObserver();
   try {
     await withNativeInboxOpen(async ({ timings, press, result, content, pane, screen, frame }) => {
       pane.setAttribute("data-inbox-pane-scroller", "");
@@ -2179,9 +2194,12 @@ test("a different untagged holder can enter view while its Inbox body stays cont
         await batchesRun();
         expect(target()).toBe(first);
       }
+      // Chromium's first report of an observed holder says where it stood.
+      intersection.hide(later);
       pane.scrollTop = 1_000;
       later.setAttribute("data-top", "0");
       pane.dispatchEvent(new Event("scroll"));
+      intersection.show(later);
       frame(266);
       await batchesRun();
       expect(body.getBoundingClientRect().height).toBeGreaterThan(0);
@@ -2191,6 +2209,7 @@ test("a different untagged holder can enter view while its Inbox body stays cont
       expect(screen.mark).not.toHaveBeenCalled();
     });
   } finally {
+    intersection.restore();
     restore();
   }
 });
@@ -2239,6 +2258,7 @@ test("focus outside a still-protected Inbox body does not create a new renewal a
 
 test("an Inbox body with no tagged target renews a holder that later enters view", async () => {
   const restore = layOutByTop();
+  const intersection = installIntersectionObserver();
   try {
     await withNativeInboxOpen(async ({ timings, press, result, content, pane, screen, frame }) => {
       pane.setAttribute("data-inbox-pane-scroller", "");
@@ -2256,8 +2276,11 @@ test("an Inbox body with no tagged target renews a holder that later enters view
         await batchesRun();
         expect(body.querySelector("[elementtiming]")).toBeNull();
       }
+      // Chromium's first report of an observed holder says where it stood.
+      intersection.hide(later);
       later.setAttribute("data-top", "0");
       pane.dispatchEvent(new Event("scroll"));
+      intersection.show(later);
       frame(266);
       await batchesRun();
       expect(target()?.textContent).toBe("Later paragraph");
@@ -2265,6 +2288,294 @@ test("an Inbox body with no tagged target renews a holder that later enters view
       expect(screen.mark).not.toHaveBeenCalled();
     });
   } finally {
+    intersection.restore();
+    restore();
+  }
+});
+
+test("an untagged holder that enters view with no scroll and no counted change permits a rescan", async () => {
+  const restore = layOutByTop();
+  const intersection = installIntersectionObserver();
+  try {
+    await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame }) => {
+      const { body, target } = markdownBody(result, content, [
+        ["Opening paragraph", -100],
+        ["Later paragraph", 1_000],
+      ]);
+      const later = body.lastElementChild as HTMLElement;
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
+      await batchesRun();
+      const first = target();
+      for (const at of [216, 232, 248]) {
+        frame(at);
+        await batchesRun();
+        expect(target()).toBe(first);
+      }
+      expect(intersection.observed()).toContain(later);
+      // Chromium's first report of an observed holder says where it stood, and takes no sample.
+      intersection.hide(later);
+      // A style, an image or a font moves it: no scroll, and no attribute the watch counts.
+      later.setAttribute("data-top", "0");
+      expect(screen.pendingFrame).toBeUndefined();
+      intersection.show(later);
+      expect(screen.pendingFrame).toBeDefined();
+      frame(266);
+      await batchesRun();
+      expect(target()?.textContent).toBe("Later paragraph");
+      expect(target()).not.toBe(first);
+      expect(screen.mark).not.toHaveBeenCalled();
+    });
+  } finally {
+    intersection.restore();
+    restore();
+  }
+});
+
+/** The body's only paragraph, renewed at completion, takes its paint while the pane clips it; the
+ *  reader then selects in it, in a layout the in-place renewal does not cover, and it comes back
+ *  into view: the clipped paint's answer finds nothing usable. */
+async function clippedWithoutTarget({
+  timings,
+  press,
+  result,
+  content,
+  screen,
+  frame,
+  to,
+}: Parameters<Parameters<typeof withNativeInboxOpen>[0]>[0]) {
+  const { body, checks, renewals, target } = markdownBody(result, content, [
+    ["Only paragraph words", 0],
+  ]);
+  body.className = "dispatch-markdown";
+  timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
+  await batchesRun();
+  const first = target() as HTMLElement;
+  expect(renewals()).toBe(1);
+  frame(216);
+  frame(232);
+  first.setAttribute("data-top", "-100");
+  to(250);
+  screen.emit([elementPaint(first, 240)]);
+  await batchesRun();
+  first.style.display = "inline-block";
+  const text = first.firstChild as Text;
+  const selection = document.getSelection();
+  selection?.setBaseAndExtent(text, 2, text, 10);
+  first.setAttribute("data-top", "0");
+  window.dispatchEvent(new Event("scroll"));
+  frame(266);
+  await batchesRun();
+  expect(target()).toBe(first);
+  expect(renewals()).toBe(1);
+  return { checks, first, renewals, selection, target };
+}
+
+test("a clipped paint answered with nothing usable takes no new decision on an unchanged page", async () => {
+  const restore = layOutByTop();
+  try {
+    await withNativeInboxOpen(async (page) => {
+      const { checks, first, renewals, selection, target } = await clippedWithoutTarget(page);
+      try {
+        const unchanged = checks();
+        for (const at of [282, 298, 314]) {
+          document.dispatchEvent(new Event("selectionchange"));
+          document.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+          page.frame(at);
+          await batchesRun();
+        }
+        expect(checks()).toBe(unchanged);
+        expect(target()).toBe(first);
+        expect(renewals()).toBe(1);
+      } finally {
+        selection?.removeAllRanges();
+      }
+    });
+  } finally {
+    restore();
+  }
+});
+
+test("a clipped paint answered with nothing usable is answered again once the reader releases the holder", async () => {
+  const restore = layOutByTop();
+  try {
+    await withNativeInboxOpen(async (page) => {
+      const { first, renewals, selection, target } = await clippedWithoutTarget(page);
+      const { frame, screen, to } = page;
+      try {
+        to(290);
+        selection?.removeAllRanges();
+        expect(screen.pendingFrame).toBeDefined();
+        frame(298);
+        await batchesRun();
+        const fresh = target();
+        expect(fresh?.textContent).toBe("Only paragraph words");
+        expect(fresh).not.toBe(first);
+        expect(renewals()).toBe(2);
+        expect(screen.mark).not.toHaveBeenCalled();
+        to(340);
+        screen.emit([elementPaint(fresh as HTMLElement, 330)]);
+        expect(screen.mark.mock.calls).toEqual([
+          [
+            "dispatch.inbox.open",
+            {
+              duration_ms: 230,
+              element_timing: "supported",
+              estimate_ms: 132,
+              press_to_mark_ms: 240,
+              render_source: "element",
+            },
+          ],
+        ]);
+      } finally {
+        selection?.removeAllRanges();
+      }
+    });
+  } finally {
+    restore();
+  }
+});
+
+test("a target renewed after its clipped paint waits for that renewal's own paint", async () => {
+  const restore = layOutByTop();
+  const selection = document.getSelection();
+  try {
+    await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
+      const { body, renewals, target } = markdownBody(result, content, [
+        ["Selected paragraph words", 0],
+      ]);
+      body.className = "dispatch-markdown";
+      const paragraph = body.firstElementChild as HTMLElement;
+      paragraph.style.cssText = "display:block;float:none;position:static";
+      const text = paragraph.firstChild as Text;
+      selection?.setBaseAndExtent(text, 2, text, 10);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
+      await batchesRun();
+      expect(target()).toBe(paragraph);
+      expect(renewals()).toBe(1);
+      frame(216);
+      frame(232);
+      paragraph.setAttribute("data-top", "-100");
+      to(250);
+      screen.emit([elementPaint(paragraph, 240)]);
+      await batchesRun();
+      paragraph.setAttribute("data-top", "0");
+      to(260);
+      // A readiness change renews the shown paragraph before any sample answers the clipped paint.
+      renewInboxOpenBodies([body]);
+      await batchesRun();
+      expect(renewals()).toBe(2);
+      for (const at of [266, 282, 298]) {
+        window.dispatchEvent(new Event("scroll"));
+        frame(at);
+        await batchesRun();
+      }
+      expect(renewals()).toBe(2);
+      expect(target()).toBe(paragraph);
+      expect(screen.mark).not.toHaveBeenCalled();
+      to(320);
+      screen.emit([elementPaint(paragraph, 310)]);
+      expect(screen.mark.mock.calls).toEqual([
+        [
+          "dispatch.inbox.open",
+          {
+            duration_ms: 210,
+            element_timing: "supported",
+            estimate_ms: 132,
+            press_to_mark_ms: 220,
+            render_source: "element",
+          },
+        ],
+      ]);
+    });
+  } finally {
+    selection?.removeAllRanges();
+    restore();
+  }
+});
+
+/** An outer body whose only visible block the reader protects, in a layout the in-place renewal
+ *  does not cover, around a nested body below the screen behind one of the outer body's portal
+ *  hosts: the outer body stays without a visible target, so each page change rescans both. */
+function nestedBelowScreen(result: HTMLElement, content: HTMLElement) {
+  content.remove();
+  const outer = document.createElement("div");
+  outer.setAttribute(INBOX_OPEN_BODY_ATTRIBUTE, "");
+  outer.setAttribute("data-top", "0");
+  outer.innerHTML = '<p data-top="0" style="display:inline-block">Selected outer words</p>';
+  const nested = document.createElement("div");
+  nested.setAttribute(INBOX_OPEN_BODY_ATTRIBUTE, "");
+  nested.setAttribute("data-top", "1000");
+  nested.innerHTML = '<p data-top="1000">Nested paragraph words</p>';
+  outer.append(nested);
+  result.append(outer);
+  const text = outer.querySelector("p")?.firstChild as Text;
+  document.getSelection()?.setBaseAndExtent(text, 2, text, 10);
+  const renewed: HTMLElement[] = [];
+  renewInboxOpenContent({
+    current: () => true,
+    done: () => {},
+    identifier: "inbox-open:row-1:outer:paint:1:text:0",
+    portalHosts: [nested],
+    renewed: () => {},
+    root: outer,
+  });
+  renewInboxOpenContent({
+    current: () => true,
+    done: () => {},
+    identifier: "inbox-open:row-1:nested:paint:1:text:0",
+    portalHosts: [],
+    renewed: (_previous, current) => renewed.push(current),
+    root: nested,
+  });
+  return { nested, renewed };
+}
+
+test("a rescan never renews the fresh element of a nested body's own last renewal", async () => {
+  const restore = layOutByTop();
+  try {
+    await withNativeInboxOpen(async ({ timings, press, result, content, frame }) => {
+      const { renewed } = nestedBelowScreen(result, content);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
+      await batchesRun();
+      expect(renewed.map((element) => element.textContent)).toEqual(["Nested paragraph words"]);
+      for (const at of [216, 232, 248, 264, 280]) {
+        frame(at);
+        await batchesRun();
+      }
+      expect(renewed).toHaveLength(1);
+      expect(renewed[0].isConnected).toBe(true);
+    });
+  } finally {
+    document.getSelection()?.removeAllRanges();
+    restore();
+  }
+});
+
+test("a rescan renews a nested body's holder whose words changed since its last decision", async () => {
+  const restore = layOutByTop();
+  try {
+    await withNativeInboxOpen(async ({ timings, press, result, content, frame }) => {
+      const { renewed } = nestedBelowScreen(result, content);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
+      await batchesRun();
+      for (const at of [216, 232, 248]) {
+        frame(at);
+        await batchesRun();
+      }
+      expect(renewed).toHaveLength(1);
+      renewed[0].append(" and more");
+      await batchesRun();
+      for (const at of [264, 280, 296]) {
+        frame(at);
+        await batchesRun();
+      }
+      expect(renewed).toHaveLength(2);
+      expect(renewed[0].isConnected).toBe(false);
+      expect(renewed[1].textContent).toBe("Nested paragraph words and more");
+      expect(renewed[1].isConnected).toBe(true);
+    });
+  } finally {
+    document.getSelection()?.removeAllRanges();
     restore();
   }
 });

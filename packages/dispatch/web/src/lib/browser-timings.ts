@@ -25,7 +25,7 @@ import {
   type SendTiming,
 } from "./browser-timing-live";
 import { DISPATCH_TURN_PREFIX, dispatchId } from "./dispatch-turn-id";
-import { recoverInboxOpenBodies } from "./inbox-open-paint";
+import { INBOX_OPEN_CANDIDATES, recoverInboxOpenBodies } from "./inbox-open-paint";
 import { rumMark, rumTracking, setRumUser, startRumView } from "./rum";
 import {
   type AnsweredRequest,
@@ -679,6 +679,7 @@ export function drawInboxOpenResult(
     },
     {
       inboxOpen: {
+        candidates: INBOX_OPEN_CANDIDATES,
         identifierPrefix: inboxOpenElementTiming(selectionId, ""),
         held: inboxPaintHolds.get(press)?.held,
         recover: recoverInboxOpenBodies,
