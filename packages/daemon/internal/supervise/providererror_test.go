@@ -164,6 +164,58 @@ func TestAPromptResultIsOrderedByItsTurnReport(t *testing.T) {
 	}
 }
 
+// An error result numbered before another turn's clean report counts in no run, whichever of the
+// two reaches the daemon first, yet its task keeps its own effect: one that can clear is recorded,
+// kept with one send counted and sent again on the ladder, and one that cannot fails the claim.
+func TestAnErrorResultBeforeACleanReportKeepsItsTasksOwnEffect(t *testing.T) {
+	const keptLine = "supervise: the turn this task's prompt ran ended in a provider error; the task is kept and sent again"
+	for _, resultFirst := range []bool{false, true} {
+		name := map[bool]string{false: "clean report first", true: "error result first"}[resultFirst]
+		t.Run(name, func(t *testing.T) {
+			h := workingClaim(t)
+			numbered := StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529, Status: "error", TurnSequence: 1}
+			if resultFirst {
+				h.errorTurn(numbered)
+				h.pluginTurn(2, false, 0)
+			} else {
+				h.pluginTurn(2, false, 0)
+				h.errorTurn(numbered)
+			}
+			if live, stored := h.claim().ProviderErrorRun, h.store.load(h.token).ProviderErrorRun; live != 0 || stored != 0 {
+				t.Fatalf("provider-error run live=%d stored=%d, want 0", live, stored)
+			}
+			if p := h.pending(); p.ProviderErrorRetries != 1 {
+				t.Fatalf("the task is %+v, want it kept with one send counted", p)
+			}
+			lines := h.records.of(keptLine)
+			if len(lines) != 1 {
+				t.Fatalf("%d records of %q, want 1", len(lines), keptLine)
+			}
+			if status, ok := lines[0].attr("httpStatus"); !ok || status.Int64() != 529 {
+				t.Fatalf("the recorded error's status is %v (%v), want 529", status, ok)
+			}
+			if message := h.climbs(1, promptRetryFirst); !strings.HasSuffix(message, providerErrorTaskText) {
+				t.Fatalf("after %s the claim sent %q, want the task again", promptRetryFirst, message)
+			}
+			if state := h.state(); state != StateWorking {
+				t.Fatalf("the claim is %s, want working", state)
+			}
+		})
+	}
+	t.Run("cannot clear", func(t *testing.T) {
+		h := workingClaim(t)
+		h.pluginTurn(2, false, 0)
+		h.errorTurn(StreamPromptResult{Error: "invalid_request_error", HTTPStatus: 400, Status: "error", TurnSequence: 1})
+		h.wantState(StateFailed)
+		if live := h.claim().ProviderErrorRun; live != 0 {
+			t.Fatalf("provider-error run %d, want 0: the error is numbered before the clean report", live)
+		}
+		if failure := h.claim().Failure; !strings.Contains(failure, "HTTP 400") {
+			t.Fatalf("the claim's failure is %q, want it to name HTTP 400", failure)
+		}
+	})
+}
+
 // promptRetryDelay is read by nothing else, and the step it is asked for comes from a persisted
 // count: an attempt a restart reads back past the ladder's top is still the top step. Attempts 29
 // to 31 are the ladder past the point where a shift of promptRetryFirst leaves int64: a wait the
