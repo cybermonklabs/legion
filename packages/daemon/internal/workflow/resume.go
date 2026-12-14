@@ -191,10 +191,15 @@ func (e *Engine) takeBootLinks(ctx context.Context, tx pgx.Tx, fact intake.Daemo
 		}
 		updated = append(updated, key)
 	}
-	for _, r := range boot.Reads {
-		if _, err := e.pullRequestLinkRead(ctx, tx, r); err != nil {
-			return err
+	if err := e.settleRoundsAfter(ctx, tx, func(ctx context.Context) error {
+		for _, r := range boot.Reads {
+			if _, err := e.pullRequestLinkRead(ctx, tx, r); err != nil {
+				return err
+			}
 		}
+		return nil
+	}); err != nil {
+		return err
 	}
 	// Any link whose read the boot could not complete (for example a transient GitHub error) is
 	// queued for the outbox executor so it is read on backoff rather than left unread until the
