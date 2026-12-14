@@ -601,7 +601,7 @@ func cancelRetellsSecondClaimsWake(t *testing.T) {
 				for _, token := range []claim.Token{own, second} {
 					if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
 						Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended,
-						SuspendedBy: supervise.SuspendedByOperator}); err != nil {
+						SuspendedBy: supervise.SuspendedByDaemon}); err != nil {
 						t.Fatalf("take the claim %s over as the operator: %v", token, err)
 					}
 				}

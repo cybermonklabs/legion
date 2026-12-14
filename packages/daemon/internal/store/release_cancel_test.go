@@ -455,7 +455,7 @@ func TestACancelDeletesTheWakeOfARoleItsMarkDoesNotRecordThatAnotherPathTookOver
 			}
 			queueWakeStart(t, st, claim.RoleImplementer, pods.WakeChecks)
 			if tc.takenOver {
-				rootClaim(t, st, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByOperator)
+				rootClaim(t, st, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByDaemon)
 			}
 			var pause Pause
 			var architectsPause func() int64

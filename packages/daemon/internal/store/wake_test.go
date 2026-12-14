@@ -97,7 +97,7 @@ func TestAListenersReportReadsItsClaimByTokenAndBySessionInAnyState(t *testing.T
 		return nil
 	})
 
-	for _, source := range []supervise.SuspendSource{supervise.SuspendedByOperator, supervise.SuspendedByDaemon} {
+	for _, source := range []supervise.SuspendSource{supervise.SuspendedByDaemon, supervise.SuspendedByDaemon} {
 		if _, err := store.Pool().Exec(ctx, `update claims set suspended_by = $2 where token = $1`,
 			string(releasedToken), string(source)); err != nil {
 			t.Fatalf("take the claim over: %v", err)

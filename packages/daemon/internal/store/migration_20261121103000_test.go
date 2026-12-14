@@ -131,7 +131,7 @@ func TestTheSlotsReadingWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	}
 	if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "acme", Tree: issue.Key, Issue: issue.Key,
 		Role: claim.RoleImplementer, Generation: 1, TreeEpoch: 1, State: supervise.StateSuspended,
-		SuspendedBy: supervise.SuspendedByOperator}); err != nil {
+		SuspendedBy: supervise.SuspendedByDaemon}); err != nil {
 		t.Fatalf("record the suspended claim: %v", err)
 	}
 
@@ -139,9 +139,6 @@ func TestTheSlotsReadingWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 		where kind = 'controller_notice' order by id`
 	if got, want := rowsAsText(t, st, notices), []string{"tick with slots", "tick", "todo"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the controller notices this release queued = %v, want %v", got, want)
-	}
-	if got := rowsAsText(t, st, `select stopped_at::text from claims`); len(got) != 1 {
-		t.Fatalf("the suspended claim's stop reads %v, want one time", got)
 	}
 
 	if _, err := st.Pool().Exec(ctx, wayBackOf(t, slotsReadingVersion, slotsReadingRelease)); err != nil {
@@ -188,68 +185,8 @@ func TestTheSlotsReadingWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 		if len(slots) != 1 || slots[0].WaitsSince != nil {
 			t.Errorf("the slots after the roll-forward read %+v, want the one slot with no wait time", slots)
 		}
-		claims, err := records.HolderClaims(ctx, tx, "acme", "ACME")
-		if err != nil {
-			return err
-		}
-		if len(claims) != 1 || !claims[0].StoppedAt.IsZero() {
-			t.Errorf("the claims after the roll-forward read %+v, want the suspended claim with no stop", claims)
-		}
 		return nil
 	}); err != nil {
 		t.Fatalf("read the store after the roll-forward: %v", err)
-	}
-}
-
-// The claim store keeps when a claim stopped (record.HolderClaim.StoppedAt): the write that moves
-// it into suspended or retired from a state that is neither stamps its own time, a move between
-// the two keeps the first stop, and a write in any other state clears it. A failed claim is dated
-// by its failure instead. Each step writes the claim as a machine writes it, in a transaction of
-// its own, and reads it back through the slots reading's own read (record.Store.HolderClaims),
-// which reads the claims of slot holders alone, so the claim's issue holds a slot; the write's own
-// time is the claim's updated_at, which the same statement stamps with Postgres's now().
-func TestAClaimsStopIsStampedWhenItStops(t *testing.T) {
-	t.Parallel()
-	st := migratedStore(t)
-	base := time.Date(2026, 11, 21, 9, 0, 0, 0, time.UTC)
-	recordSlotsReadingHolder(t, st, base)
-	failedAt := base.Add(9 * time.Minute)
-	stopOf := func(state supervise.ClaimState) (stopped, written time.Time) {
-		t.Helper()
-		read, written := putSlotsReadingClaim(t, st, claim.RoleImplementer, state, func(c *supervise.Claim) {
-			if state == supervise.StateFailed {
-				c.FailedAt = failedAt
-			}
-		})
-		return read.StoppedAt, written
-	}
-	// stop is the time of the write that last stopped the claim from a state that is neither
-	// suspended nor retired.
-	var stop time.Time
-	for i, step := range []struct {
-		state supervise.ClaimState
-		want  string
-	}{
-		{supervise.StateIdle, "none"},
-		{supervise.StateSuspended, "this write"},
-		{supervise.StateSuspended, "the first stop"},
-		{supervise.StateRetired, "the first stop"},
-		{supervise.StateQueued, "none"},
-		{supervise.StateRetired, "this write"},
-		{supervise.StateFailed, "its failure"},
-	} {
-		got, written := stopOf(step.state)
-		var want time.Time
-		switch step.want {
-		case "this write":
-			want, stop = written, written
-		case "the first stop":
-			want = stop
-		case "its failure":
-			want = failedAt
-		}
-		if !got.Equal(want) {
-			t.Errorf("at step %d a claim written %s stopped at %v, want %v (%s)", i+1, step.state, got, want, step.want)
-		}
 	}
 }

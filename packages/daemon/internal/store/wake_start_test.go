@@ -304,7 +304,7 @@ func TestACancelDeletesTheResumeOfAWakeWhoseClaimAnOperatorTookOver(t *testing.T
 		t.Fatalf("take the implementer's wake = %t, %v; want it taken", taken, err)
 	}
 	queueWakeStart(t, st, claim.RoleImplementer, pods.WakeChecks)
-	rootClaim(t, st, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByOperator)
+	rootClaim(t, st, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByDaemon)
 
 	cancelled, err := st.CancelIssueRelease(ctx, "legion", rootIssue, resumeRow, record.OutOfWorkflow, ReleaseCancelPause{At: time.Now()})
 	if err != nil || !slices.Equal(cancelled.Resumed, []claim.Role{claim.RoleArchitect}) {
@@ -345,7 +345,7 @@ func TestACancelRetellsTheKeptStartOfAWakeWhoseClaimAnOperatorTookOver(t *testin
 				t.Fatalf("take the implementer's wake = %t, %v; want it taken", taken, err)
 			}
 			queueWakeStart(t, st, claim.RoleImplementer, pods.WakeRoleMessage)
-			rootClaim(t, st, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByOperator)
+			rootClaim(t, st, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByDaemon)
 			if paused {
 				pauseLegion(t, st, time.Now().UTC())
 			}
@@ -401,7 +401,7 @@ func TestARecordedReleaseIsNeverCancelled(t *testing.T) {
 	if n := pauseCount(t, st, `select count(*)::int from pod_releases where issue = $1`, rootIssue); n != 1 {
 		t.Fatalf("pod_releases holds %d rows of the release, want one", n)
 	}
-	rootClaim(t, st, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByOperator)
+	rootClaim(t, st, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByDaemon)
 
 	decision, err := st.IssueRelease(ctx, "legion", IssueReleased{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1,
 		TreeGeneration: 1, Row: last}, record.OutOfWorkflow)
@@ -438,7 +438,7 @@ func TestACommittedReleaseIsNeverCancelled(t *testing.T) {
 	if err != nil || committed.Act != ReleaseActs || !committed.Committed || committed.PodTaken {
 		t.Fatalf("the runtime's read = %s (committed %t, pod taken %t), %v; want it to act and commit", committed.Act, committed.Committed, committed.PodTaken, err)
 	}
-	rootClaim(t, st, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByOperator)
+	rootClaim(t, st, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByDaemon)
 
 	again, err := st.IssueRelease(ctx, "legion", release, record.OutOfWorkflow)
 	if err != nil || again.Act != ReleaseActs || !again.Committed || again.PodTaken {
@@ -465,7 +465,7 @@ func TestARuntimeReadThatDoesNotActCommitsNothing(t *testing.T) {
 	boundary, stop, last := releaseTwoRolesThroughTheStore(t, st)
 	stoppedByTheRelease(t, st, claim.RoleImplementer, boundary)
 	stoppedByTheRelease(t, st, claim.RoleArchitect, stop)
-	rootClaim(t, st, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByOperator)
+	rootClaim(t, st, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByDaemon)
 	release := IssueReleased{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: last}
 	read, err := st.CommitIssueRelease(ctx, "legion", release, record.OutOfWorkflow)
 	if err != nil || read.Act != ReleaseCancel || read.Committed {
@@ -501,7 +501,7 @@ func TestACancelKeepsThePausesOwedLaunchOfARoleAnOperatorTookOver(t *testing.T) 
 		}
 		return nil
 	})
-	rootClaim(t, st, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByOperator)
+	rootClaim(t, st, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByDaemon)
 
 	if _, err := st.CancelIssueRelease(ctx, "legion", rootIssue, resumeRow, record.OutOfWorkflow, ReleaseCancelPause{At: time.Now().UTC()}); err != nil {
 		t.Fatalf("CancelIssueRelease: %v", err)
@@ -659,8 +659,8 @@ func TestAStartAnEarlierDaemonQueuedWithNoDetailKeepsItsTask(t *testing.T) {
 			}
 		}, want: []string{architectRetold, implementerKept}, logs: kept},
 		{name: "a cancel of roles an operator took over", act: func(t *testing.T, st *Store) {
-			rootClaim(t, st, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByOperator)
-			rootClaim(t, st, claim.RoleArchitect, supervise.StateSuspended, supervise.SuspendedByOperator)
+			rootClaim(t, st, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByDaemon)
+			rootClaim(t, st, claim.RoleArchitect, supervise.StateSuspended, supervise.SuspendedByDaemon)
 			if _, err := st.CancelIssueRelease(context.Background(), "legion", rootIssue, resumeRow, record.OutOfWorkflow,
 				ReleaseCancelPause{At: time.Now().UTC(), TakenOverWakeTask: retell}); err != nil {
 				t.Fatalf("cancel the release: %v", err)
@@ -806,7 +806,7 @@ func TestARetellRendersAWakesStartFromTheKindItsTaskWasRenderedWith(t *testing.T
 			}
 		}, want: []string{retold}},
 		{name: "a cancel of a role an operator took over", act: func(t *testing.T, st *Store) {
-			rootClaim(t, st, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByOperator)
+			rootClaim(t, st, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByDaemon)
 			if _, err := st.CancelIssueRelease(context.Background(), "legion", rootIssue, resumeRow, record.OutOfWorkflow,
 				ReleaseCancelPause{At: time.Now().UTC(), TakenOverWakeTask: retell}); err != nil {
 				t.Fatalf("cancel the release: %v", err)

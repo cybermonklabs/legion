@@ -716,7 +716,7 @@ func TestTheResumeNamesTheOperatorsSpawnsItsPauseStoppedOwingALaunch(t *testing.
 	stopped(pause, stopOf("LEGION-78", suspended, released), pausedAt.Add(time.Minute), false)
 	stopped(pause, stopOf("LEGION-208", suspended, released), pausedAt.Add(time.Minute), true)
 	stopped(pause, stopOf("LEGION-79", supervise.StateIdle, ""), pausedAt.Add(time.Minute), true)
-	stopped(pause, stopOf("LEGION-80", suspended, supervise.SuspendedByOperator), pausedAt.Add(time.Minute), true)
+	stopped(pause, stopOf("LEGION-80", suspended, supervise.SuspendedByDaemon), pausedAt.Add(time.Minute), true)
 	// A spawn of another project's issue, stopped under this project's pause, and one whose issue
 	// the OTHER project's daemon records.
 	foreign := stopOf("OTHER-5", suspended, released)
