@@ -250,6 +250,10 @@ type Effect struct {
 	Open   core.Open
 	Close  core.Close
 	Moot   core.Moot
+	Tell   Tell
+	Late   LateReview
+	Read   ReadInputs
+	Join   Join
 }
 
 type Owe struct {
@@ -261,6 +265,7 @@ type Owe struct {
 	Entry     int64
 	MovedBack bool
 	Report    Handoff
+	Failed    FailedInput
 }
 
 // Handoff is the report a next task carries: the record's word and version, its author's role and

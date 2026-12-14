@@ -30,9 +30,22 @@
 //   - Owner: the claim every notice of the issue's tasks is told to (the owning architect).
 //   - Lingers: the tree's root left the workflow and the tree lingers.
 //   - MergerOwed: the issue waits in verifying for its merger's completion of the merge.
-//   - Attests: the issue's plan attests its tasks' inputs.
+//   - Attests: the issue's plan attests its tasks' inputs (plan_tasks' stored plan,
+//     TaskAttestations).
+//   - Evidence, by (Task, Attester, Position): each attestation of one input by one step, from
+//     task_attestations (record.Store.Attestations): the input Task, the Attester task and the
+//     Position of its step, the Entry and join Attempt it was read on, the input's SourceHead, the
+//     ReadHead the step read, its Verdict ("pass", "fail" or "read", a reviewer's completed read
+//     that only its round's approval makes a pass) and its Report, the handoff record.
+//   - Told, by (Kind, Key): each message of an input's head already sent, from processed_events
+//     (record.Store.MarkProcessed) under the source the Kind names.
 //   - PullRequest: the pull request the record holds for the issue: State "" (none), "open",
-//     "merged" or "closed", and its Head.
+//     "merged" or "closed", its Head, and, for the merge-forward fence, its Repo, Number, the
+//     Task whose pull request it is, and MergeForward, the record's ask that a role merge Base
+//     forward onto Head (record.PullRequest.MergeForward): the Role asked ("" the implementer's),
+//     the Phase it was asked in, Own (asked at the task's implementation step), Landed (the head
+//     the merge left, "" until it lands), Earlier (each merge forward of the same stretch of work
+//     that landed before it, oldest first) and Withdrawn. Head "" is no ask.
 //   - MovedAt: the time of the last report that moved the issue.
 //   - Tasks, by ID: each task's Line, its steps in order, place 1 the first; At, the place the task
 //     stands at, 0 before its first; State, "running", "passed" (its steps passed and it waits for
@@ -41,7 +54,15 @@
 //     Implements, whether its type is implementation. Steps stand first on a line; the retro and
 //     the merge, where a line holds them, stand after its last step. A place whose phase is neither
 //     retro nor merging is a step place. An issue with no plan rows is one task, ID "", whose line is
-//     the default steps.
+//     the default steps. A task also carries, from plan_tasks, what attestation reads: Needs, the
+//     tasks it needs; PassedHead, the head of its last own pass; JoinedHead and
+//     JoinedInputs (joined_head and joined_inputs, each key of that map with its head), the join
+//     its work stands on and the heads a read proved it holds; JoinAttempt, the join it waits for;
+//     Wait, what its step waits for ("" nothing, "join", "agent" or "attestation"); JoinBlocked,
+//     its join conflicts or is unmerged; and PullState and PullHead, the pull request of its own
+//     branch. A LineStep also carries Attests, whether its step attests its task's inputs
+//     (record.AttestingStep: a testing or review step that is neither the acceptance nor an
+//     owner's).
 //   - Runs, by (Task, Place, Role, Entry): each start of a step: its Claim, the Entry it raised, one
 //     above the highest entry its role held on the issue, whether the move that raised it moved the
 //     task back (MovedBack), and whether the entry's task was written on it (Given).
@@ -49,7 +70,8 @@
 //     the Commit, Verdict and Summary it reported, the handoff Record and Version the daemon wrote,
 //     the Report body and the Session the record was written under, Completed (the time it was
 //     applied), FailedTasks, the reviewer's Decision ("approved" or "changes_requested") with the
-//     DecisionHead it was given at, and the retro's Rating with its Reason.
+//     DecisionHead it was given at, its DecisionBody and whether a person decided it (ByPerson),
+//     and the retro's Rating with its Reason.
 //   - Applied, by Key: each report key applied, with the report body it was applied with. The
 //     runner may load only the entry of the event's key: Step reads no other.
 //   - Owed, by Effect: each task owed to a claim whose wait is open: the effect that owed it (also
