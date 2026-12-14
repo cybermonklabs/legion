@@ -128,9 +128,11 @@ func makeTaskWorkingCopy(cmd *cobra.Command, stdout io.Writer, ws workspaceProce
 		return fmt.Errorf("make the working copy of %s: %w", branch, err)
 	}
 	if ws.getenv(shimwire.RestoreSavedWorkEnv) == "1" {
+		restoring, cancel := context.WithTimeout(cmd.Context(), budget)
+		defer cancel()
 		started := time.Now()
 		runIn := func(at string, args ...string) (string, error) {
-			return workspace.RunCommand(bounded, procgroup.NoReaper, budget, started, ws.environ, at, nil, args)
+			return workspace.RunCommand(restoring, procgroup.NoReaper, budget, started, ws.environ, at, nil, args)
 		}
 		if _, err := workspace.RestoreSaved(runIn, jj, git, task.Dir, ws.getenv("LEGION_ISSUE")); err != nil {
 			return fmt.Errorf("put the saved work of %s back: %w", task.Dir, err)

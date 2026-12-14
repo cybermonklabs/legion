@@ -66,9 +66,9 @@ func calls(rig *childArchitectRig, method string) int {
 // store under its pod lock and records each issue whose pod the store let it end.
 type podEndingRuntime struct {
 	*fake.Runtime
-	mu    sync.Mutex
-	ended []string
-	gone  bool
+	mu         sync.Mutex
+	ended      []string
+	gone, kept bool
 }
 
 func (r *podEndingRuntime) SuspendIssue(ctx context.Context, issue, _ string, authorize func(context.Context) (bool, error)) error {
@@ -93,6 +93,14 @@ func (r *podEndingRuntime) IssuePod(string) (string, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return "", r.gone
+}
+
+// IssueKeepsVolume answers kept, as a runtime whose issue's Sandbox keeps its volume across its
+// pods does.
+func (r *podEndingRuntime) IssueKeepsVolume(string, time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.kept
 }
 
 // (a) A child in its run moved to backlog by a person is paused, not taken out: its generation,
@@ -233,6 +241,28 @@ func TestAPausedIssueWhosePodIsGoneClosesWithNoLastRead(t *testing.T) {
 	}
 	if got := readIssue(t, rig.pool, doorChild); got.Backlog == nil || got.Backlog.SaveFailure != "" {
 		t.Fatalf("the pause after its close = %+v, want no failure", got.Backlog)
+	}
+}
+
+// A pod that is gone while the issue's Sandbox keeps its volume leaves the work on that volume,
+// which no launcher can read with no pod: the close waits rather than delete the volume, and the
+// pause says why.
+func TestAPausedIssueWhosePodIsGoneButWhoseVolumeIsKeptWaits(t *testing.T) {
+	t.Parallel()
+	rig := newChildArchitectRig(t)
+	pods := &podEndingRuntime{Runtime: rig.rt}
+	rig.sup.deps.Runtime = pods
+	pausedWithPlannerTurn(t, rig, func() {
+		pods.mu.Lock()
+		pods.gone, pods.kept = true, true
+		pods.mu.Unlock()
+	})
+
+	if ended := pods.endedPods(); len(ended) != 0 {
+		t.Fatalf("the closes = %v, want none while a kept volume holds unread work", ended)
+	}
+	if got := readIssue(t, rig.pool, doorChild); got.Backlog == nil || !strings.Contains(got.Backlog.SaveFailure, "kept volume") {
+		t.Fatalf("the pause = %+v, want it to say its kept volume was not read", got.Backlog)
 	}
 }
 

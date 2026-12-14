@@ -1,8 +1,8 @@
 -- 20261214120200_backlog_pause.up.sql — a move to backlog pauses an issue at its generation.
 --
 -- backlog_paused_at is the move; backlog_saved_at is when every working copy's unsaved work was on
--- origin under the branches legion-saved/<KEY>/<copy>, its claims stopped and its pod released, null while
--- the save has still to succeed, when the issue keeps its admission slot; backlog_save_failure is
+-- origin under the branches legion-saved/<KEY>/<copy> and its claims stopped, null while the save
+-- has still to succeed, when the issue keeps its admission slot; backlog_save_failure is
 -- why the pause's work is not yet safe. backlog_saved_heads are the working-copy commits the save
 -- pushed, which origin then holds, so the last read of the pod leaves them out.
 -- saved_work_generation is the generation whose working copies the last save pushed, which a

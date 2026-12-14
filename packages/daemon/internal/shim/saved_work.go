@@ -55,7 +55,6 @@ func (s *shim) runSave(request shimwire.WorkspaceWork) (string, []shimwire.Saved
 	return head, saved, nil
 }
 
-// restoreCopy puts the working copy dir back on its saved work (workspace.RestoreSaved).
 func (s *shim) restoreCopy(opened openedWorkspace, git, issue, dir string) error {
 	runIn := func(at string, args ...string) (string, error) { return opened.runIn(at, nil, args...) }
 	restored, err := workspace.RestoreSaved(runIn, opened.jj, git, dir, issue)
@@ -82,7 +81,7 @@ const DefaultRestoreBudget = 3 * time.Minute
 // restoreAtLaunch puts each working copy back on its saved work before the shim says hello and
 // starts the agent: a role that resumes mid-task must not work on a copy without its work. It runs
 // once for the launch, whatever the stream's reconnects, and while the daemon still counts the
-// launch as provisioning. The issue's own copy comes back within restoreAtLaunchBudget, or the
+// launch as provisioning. The issue's own copy comes back within the launch's restore bounds, or the
 // launch ends with the restore's failure, which the daemon reads as a failed launch; its saved
 // branch stays on origin, and no save pushes over it (workspace.SaveWork). Each task's copy that a
 // save names is then made again on its task's branch (workspace.ProvisionTask, as `legion

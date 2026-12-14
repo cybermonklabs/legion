@@ -5551,39 +5551,57 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
 // holds and the owner is told (intake.BacklogSaveFailed), and the close waits for a read that
 // finds nothing, which a person's push of the work brings. A read that cannot be made keeps the
 // pod the same way and says why. A runtime that holds no pod for the issue has no disk left to
-// read. A stop that has not landed is the close's wait, and a reserved cleanup is the close's to
-// decline.
+// read, unless the issue's Sandbox keeps its volume across pods (runtime.IssueVolumeReader): that
+// volume holds the work no launcher can read without a pod, and the close, which would delete it,
+// waits and says so; a todo brings the issue back onto it. A stop that has not landed is the
+// close's wait, and a reserved cleanup is the close's to decline.
 func (r *outbox) pausedPodHoldsWork(ctx context.Context, issue record.Issue, closing store.IssueClose) error {
+	var failure string
 	if pods, ok := r.supervisor.deps.Runtime.(runtime.IssuePodReader); ok {
 		if pod, read := pods.IssuePod(issue.Key); read && pod == "" {
-			return nil
+			volumes, keeps := r.supervisor.deps.Runtime.(runtime.IssueVolumeReader)
+			if !keeps || !volumes.IssueKeepsVolume(issue.Key, r.now()) {
+				return nil
+			}
+			failure = "its pod is gone and its kept volume, which no launcher can read without a pod, may hold work made after the save; a todo brings the issue back onto it"
 		}
 	}
-	reader, ok := r.supervisor.deps.Runtime.(runtime.PodWorkspaceReader)
-	if !ok {
-		return nil
-	}
-	landed, err := r.trees.IssueStopsLanded(ctx, r.project, closing)
-	if err != nil || !landed {
-		return err
-	}
-	var failure string
-	work, err := readWithMergedHeads(ctx, r.trees, r.project, issue.Key, func(heads []string) (runtime.WorkspaceWork, error) {
-		return reader.PodWorkspaceWork(ctx, issue.Key, false, append(heads, issue.Backlog.SavedHeads...))
-	})
-	switch {
-	case err != nil:
-		failure = "its pod's workspace could not be read before the pod goes: " + readError(err)
-	case work.Changed || work.Count > 0:
-		failure = "its pod holds work made after the save (" + declineReason(work) + ")"
-	default:
-		return nil
+	if failure == "" {
+		var err error
+		if failure, err = r.lastReadFailure(ctx, issue, closing); err != nil || failure == "" {
+			return err
+		}
 	}
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("backlog-pod-holds-work:%s:%d", issue.Key, r.now().UnixNano()),
 		intake.BacklogSaveFailed{Issue: issue.Key, Generation: issue.Generation, Failure: failure}, r.handlers...); err != nil {
 		return err
 	}
 	return routineWaiting{err: wait.Errorf("the close of %s waits: %s", issue.Key, failure)}
+}
+
+// lastReadFailure is pausedPodHoldsWork's read of a pod that is there, once every stop has
+// landed: why the pod must stay, "" for a pod that holds nothing unsaved or a runtime with no
+// launcher to read it.
+func (r *outbox) lastReadFailure(ctx context.Context, issue record.Issue, closing store.IssueClose) (string, error) {
+	reader, ok := r.supervisor.deps.Runtime.(runtime.PodWorkspaceReader)
+	if !ok {
+		return "", nil
+	}
+	landed, err := r.trees.IssueStopsLanded(ctx, r.project, closing)
+	if err != nil || !landed {
+		return "", err
+	}
+	work, err := readWithMergedHeads(ctx, r.trees, r.project, issue.Key, func(heads []string) (runtime.WorkspaceWork, error) {
+		return reader.PodWorkspaceWork(ctx, issue.Key, false, append(heads, issue.Backlog.SavedHeads...))
+	})
+	switch {
+	case err != nil:
+		return "its pod's workspace could not be read before the pod goes: " + readError(err), nil
+	case work.Changed || work.Count > 0:
+		return "its pod holds work made after the save (" + declineReason(work) + ")", nil
+	default:
+		return "", nil
+	}
 }
 
 // podDeleted ends the hold a project's pause has on issue's pod once a row has deleted that pod
