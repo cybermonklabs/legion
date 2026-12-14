@@ -77,6 +77,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -260,7 +261,7 @@ func (r *retroLive) seedRoot(key, rank string) {
 	r.board.show(key, "in_progress")
 	approved := 1
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.PutIssue(ctx, tx, record.Issue{
+		if err := recordtest.WriteIssue(ctx, tx, r.records, record.Issue{
 			Key: key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: key, Project: r.cfg.Project,
 			Title: key, Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: rank,
 			LastDispatchSeq: 1, HandedOver: true,
@@ -1779,13 +1780,13 @@ func (r *retroLive) registerTask(key, tree string, role claim.Role) *retroAgent 
 	return agent
 }
 
-// complete plays role's turn on key: it takes the task, writes its handoff record of word to
-// Dispatch under its own session (none for word ""), completes, and ends its turn.
+// complete plays role's turn on key: it takes the task, completes with its handoff report of word
+// (none for word ""), which the daemon writes to Dispatch under its session, and ends its turn.
 func (r *retroLive) complete(key, tree string, role claim.Role, word string, req api.HandoffCompleteRequest) {
 	r.t.Helper()
 	agent := r.registerTask(key, tree, role)
 	if word != "" {
-		req.HandoffID, req.HandoffVersion = r.board.handoff(key, word, agent.session), 1
+		req.Report = handoffReport(key, agent.session, word)
 	}
 	if status, body := agent.complete(req); status != http.StatusOK {
 		r.fail("the %s's completion of %s's %s = %d %s, want 200", role, key, word, status, strings.TrimSpace(body))

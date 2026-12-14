@@ -136,10 +136,10 @@ func seedTasksOfBases(t *testing.T, h *harness, key, completing string) {
 func completeImplementing(t *testing.T, h *harness, key string) func() *httptest.ResponseRecorder {
 	t.Helper()
 	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
-	written := implementer.writeHandoff("implement", 1)
+	written := implementer.report("implement", 1)
 	return func() *httptest.ResponseRecorder {
 		t.Helper()
-		return h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, HandoffID: written, HandoffVersion: 1})
+		return h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, Report: written})
 	}
 }
 

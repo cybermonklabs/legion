@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -756,8 +757,9 @@ func TestALinkUnderAnOldRepositoryNameTakesItsPullRequestsEventsUnderTheNewName(
 	}
 
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutIssue(ctx, tx, record.Issue{Key: "CAPTURE-2", Repo: linkedDeploy, DefaultBranch: "main", GitHubRepo: linkedDeploy,
+		return recordtest.WriteIssue(ctx, tx, record.NewStore(), record.Issue{Key: "CAPTURE-2", Repo: linkedDeploy, DefaultBranch: "main", GitHubRepo: linkedDeploy,
 			Tree: "CAPTURE-2", Project: "CAPTURE", Title: "own", Phase: phase.Merging, Generation: 1, Status: "needs_review", Rank: "V"})
+
 	}); err != nil {
 		t.Fatalf("record CAPTURE-2 on %s: %v", linkedDeploy, err)
 	}

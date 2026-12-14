@@ -528,7 +528,7 @@ func stopTheTask(r *stepRecordsRig) {
 func completeAtTheBound(r *stepRecordsRig, clock *heldClock, c *stepClaimant, word string, req api.HandoffCompleteRequest, held string) {
 	t := r.t
 	t.Helper()
-	req.HandoffID, req.HandoffVersion = r.writeHandoff(c.session, word)
+	req.Report = r.report(c.session, word)
 	req.GrantID = c.grant()
 	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool { return readBoundsArmed(clock) == 0 }) {
 		t.Fatalf("a bound of an earlier read stays armed before the %s's completion", c.role)

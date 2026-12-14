@@ -70,7 +70,7 @@ func staleTesterCompletionAfterTheReturn(t *testing.T) {
 	// The implementer's round ends at the head, and the tester takes the testing task.
 	implementer := newLiveClaim(t, h, parent, claim.RoleImplementer)
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA,
-		HandoffID: implementer.writeHandoff("implement", 1), HandoffVersion: 1}))
+		Report: implementer.report("implement", 1)}))
 	assertIssuePhase(t, h, phase.Testing)
 	tester := newLiveClaim(t, h, parent, claim.RoleTester)
 	stopped := takeStart(t, h, tester.token, parent, claim.RoleTester)
@@ -103,7 +103,7 @@ func staleTesterCompletionAfterTheReturn(t *testing.T) {
 	// at the head the record holds. Refused, with nothing moved and nothing recorded.
 	before := recordedCompletions(t, h, claim.RoleTester)
 	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
-		Commit: headSHA, HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}), http.StatusConflict, intake.StaleEntryCode)
+		Commit: headSHA, Report: tester.report("test", 1)}), http.StatusConflict, intake.StaleEntryCode)
 	for _, want := range []string{
 		"the move that handed the phase out again moved the issue back",
 		"nothing was recorded",
@@ -130,6 +130,6 @@ func staleTesterCompletionAfterTheReturn(t *testing.T) {
 		t.Fatalf("the tester took entry %d, want the return's %d", returned, stopped+1)
 	}
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass on the head merged with its base",
-		Verdict: "pass", Commit: headSHA, HandoffID: tester.writeHandoff("test", 2), HandoffVersion: 2}))
+		Verdict: "pass", Commit: headSHA, Report: tester.report("test", 2)}))
 	assertIssuePhase(t, h, phase.Reviewing)
 }

@@ -22,7 +22,7 @@ func queueAndDecodeTaskAndWaitKinds(t *testing.T, st *Store) {
 	ctx, records := t.Context(), record.NewStore()
 	for _, payload := range []record.OutboxPayload{
 		record.TaskPullRequestsClose{Generation: 1, Numbers: []int{42}, Comment: "Merged in #43."},
-		record.TaskCopyRemove{Generation: 1, Task: "removed", Branch: "legion/LEGION-208.removed"},
+		record.TaskCopyRemove{Task: "removed", Branch: "legion/LEGION-208.removed"},
 		record.WaitDue{ID: "a5984ee7-c342-4250-a534-cd58d340ef16"},
 	} {
 		row, err := record.NewOutboxRow("LEGION-208", payload, time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC))

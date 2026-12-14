@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -356,7 +357,7 @@ func pnReturnsWhereItTakes(t *testing.T, held pnHeldStart, merged bool) {
 	if back.Phase != to || back.ChildrenWait != nil {
 		t.Fatalf("the parent after its child is done = phase %s, held start %+v; want %s with nothing held", back.Phase, back.ChildrenWait, to)
 	}
-	role := record.TodaysRole(to)
+	role := recordtest.LineRole(to)
 	starts := pwWorkerStarts(t, pool, spParent)
 	if role == claim.RoleArchitect {
 		if len(starts) != 0 {
@@ -654,12 +655,12 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		// The plan record the planner completed with, and the implementer at work on its third
 		// entry after one review round and one move back, its tester's claim beside it.
 		plan := record.PhaseRow{Issue: spParent, Role: claim.RolePlanner, Claim: pwRoleToken(t, spParent, claim.RolePlanner), Summary: "planned", HandoffCommit: "head-41",
-			HandoffRecord: "plan-1", HandoffVersion: 1, LastHandoff: "plan-1", CompletedAt: fixedNow.Add(-4 * time.Hour)}
+			HandoffRecord: "plan-1", HandoffVersion: 1, CompletedAt: fixedNow.Add(-4 * time.Hour)}
 		seedStandingEntry(t, pool, plan, 1, "Continue LEGION-300. Issue: LEGION-300. Phase: planning.", fixedNow.Add(-5*time.Hour))
 		implementer := putWorkerClaim(t, pool, spParent, spParent, claim.RoleImplementer, 1, supervise.StateIdle, "")
 		markGivenEntry(t, pool, implementer, 3)
 		tester := putWorkerClaim(t, pool, spParent, spParent, claim.RoleTester, 1, supervise.StateIdle, "")
-		spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: implementer, LastHandoff: "implement-1"})
+		spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: implementer})
 		pwSeedCounts(t, pool, spParent, record.ReturnCounts{Pass: 1, Rounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 1}})
 		seedEntryRun(t, pool, spParent, claim.RoleImplementer, record.RunEntry{Entry: 3, Task: pwTask(spParent, phase.Implementing), MovedBack: true},
 			fixedNow.Add(-time.Hour))
@@ -1096,7 +1097,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			if got := issue(t, pool, spParent); got.Phase != round.at {
 				t.Fatalf("the parent before %s = phase %s, want %s", round.what, got.Phase, round.at)
 			}
-			pnAsksNoForwardMerge(t, round.what, pnWorkerStart(t, pool, spParent, record.TodaysRole(round.at)).Task)
+			pnAsksNoForwardMerge(t, round.what, pnWorkerStart(t, pool, spParent, recordtest.LineRole(round.at)).Task)
 		}
 	})
 

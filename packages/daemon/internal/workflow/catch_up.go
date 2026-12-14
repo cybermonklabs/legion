@@ -476,8 +476,8 @@ func readyStepOf(issue record.Issue, stored *record.StoredPlan, role claim.Role,
 	if open {
 		return TaskScope{}, false, false, nil
 	}
-	token, err := RoleWorker(project, issue.Key, role, runs)
-	return TaskScope{}, false, err == nil && token == ready, err
+	workers, err := roleWorkers(project, issue.Key, role, runs)
+	return TaskScope{}, false, err == nil && slices.Contains(workers, ready), err
 }
 
 // openStepIn is the first step of open whose role is role, and false where none is.

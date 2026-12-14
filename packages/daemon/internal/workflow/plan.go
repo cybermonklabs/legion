@@ -513,9 +513,8 @@ func (e *Engine) pastReportOf(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 // issue with no plan rows (leftPhaseReported); one of no run; one of a run whose plan rows are
 // gone; one of the retro or the merge; one of a task whose issue left the workflow
 // (HANDOFF_NOT_CURRENT_PHASE); and one of a step other than the one the stop ended. The refusal
-// writes nothing itself: the caller answers it after the lingering tree's and keeps the report's
-// handoff record (spendLateHandoff). row is the role's row where s's task stands, as the caller
-// read it, and entry the run of the role's entry there (entryRunIn).
+// writes nothing: the caller answers it after the lingering tree's. row is the role's row where
+// s's task stands, as the caller read it, and entry the run of the role's entry there (entryRunIn).
 func (e *Engine) lateReport(s TaskScope, row record.PhaseRow, entry record.Run, fact intake.HandoffComplete, reported phase.Phase, past pastReport) *intake.Refusal {
 	issue, w := s.issue, s.walk
 	if past != stoppedStepReported || !w.Stored {
@@ -527,21 +526,7 @@ func (e *Engine) lateReport(s TaskScope, row record.PhaseRow, entry record.Run, 
 	if !ok || at != w.Place || at.Kind != record.PlaceStep || !e.ranUnreported(issue, row, entry, fact.Claim) {
 		return nil
 	}
-	return intake.LateReportOfStoppedTask(issue.Key, w.Task, w.StoppedReason, at.Position, w.Steps[at.Position-1].Role, fact.HandoffRecord != "")
-}
-
-// spendLateHandoff keeps the handoff record fact names, a late report lateReport refused, as its
-// role's last one (record.PhaseRow.LastHandoff), and writes nothing else: the issue, its task and
-// the rest of the row stand as they were, and no movement is marked. The record counts as used, so
-// the step's next run is refused it (HANDOFF_NOT_NEW) and writes a handoff of its own, as the
-// refusal tells the agent. A report that names no record writes nothing. row is the role's phases
-// row as handoff read it in this transaction, which nothing has written since.
-func (e *Engine) spendLateHandoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComplete, row record.PhaseRow) error {
-	if fact.HandoffRecord == "" || row.LastHandoff == fact.HandoffRecord {
-		return nil
-	}
-	row.LastHandoff = fact.HandoffRecord
-	return e.store.PutPhase(ctx, tx, row)
+	return intake.LateReportOfStoppedTask(issue.Key, w.Task, w.StoppedReason, at.Position, w.Steps[at.Position-1].Role)
 }
 
 // beforeItsWork says whether issue stands before its first step: admitted, or a root waiting

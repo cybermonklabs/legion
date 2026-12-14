@@ -119,7 +119,7 @@ func assertFirstReportTaken(t *testing.T, pool *pgxpool.Pool, engine *Engine, ke
 	if after := startCounts(t, pool, key); !reflect.DeepEqual(after, starts) {
 		t.Fatalf("the starts after the completion = %v, before %v; want no start: the completion moves nothing", after, starts)
 	}
-	if row := roleRowOf(t, pool, engine, key, claim.RoleReviewer); row.HandoffRecord != "review-1" || row.LastHandoff != "review-1" {
+	if row := roleRowOf(t, pool, engine, key, claim.RoleReviewer); row.HandoffRecord != "review-1" {
 		t.Fatalf("the reviewer's row = %+v, want its completion's handoff review-1 recorded on it", row)
 	}
 	if got := reportsAt(t, pool, key, reviewed); len(got) != 1 || got[0] != task+":review-1" {
@@ -174,23 +174,6 @@ func TestAFirstReportAfterItsRunsEventIsTakenOnTheEndedStep(t *testing.T) {
 		if after := reportedOf(t, pool, engine, root.Key, claim.RoleReviewer, true); !reflect.DeepEqual(after.issue, before.issue) || !reflect.DeepEqual(after.task, before.task) {
 			t.Fatalf("the refused completion moved %s: before %+v, after %+v", root.Key, before, after)
 		}
-	})
-
-	t.Run("control: the report of a superseded entry does not complete the next entry", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := returnEngine()
-		root, reviewer := defaultAtReviewing(t, pool, engine)
-		reviewRequestsChanges(t, pool, engine, root.Key)
-		// Round 1's first report, which case b holds to its answer.
-		applyFacts(t, pool, engine)("round-1", reportOf(claim.RoleReviewer, reviewer, "review-1"))
-		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-		move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
-		assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 4})
-		again := applyFacts(t, pool, engine)("round-1-again", reportOf(claim.RoleReviewer, reviewer, "review-1"))
-		if again.Refusal == nil || again.Refusal.Code != "HANDOFF_NOT_NEW" {
-			t.Fatalf("round 1's report sent in round 2 = %+v, want HANDOFF_NOT_NEW: a superseded entry's report does not complete the next entry", again.Refusal)
-		}
-		assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 4})
 	})
 
 	t.Run("control: a duplicate of a taken completion is refused and attaches no second report", func(t *testing.T) {

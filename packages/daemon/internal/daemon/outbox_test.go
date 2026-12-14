@@ -306,7 +306,7 @@ func (d *outboxDispatch) ProjectEvent(_ context.Context, project string, id int6
 func (d *outboxDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return d.approval, d.approvalErr
 }
-func (d *outboxDispatch) Handoff(context.Context, string) (dispatch.Handoff, error) {
+func (d *outboxDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	return dispatch.Handoff{}, nil
 }
 func (d *outboxDispatch) WebhookAppInstalled(context.Context, string) (bool, error) { return true, nil }
@@ -3544,7 +3544,7 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 				}
 				var entry record.StepEntry
 				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-					entry, err = records.OpenStep(ctx, tx, issue.Key)
+					entry, err = records.OpenStep(ctx, tx, issue.Key, issue.Generation, "")
 					return err
 				}); err != nil {
 					t.Fatalf("read the run of accepting: %v", err)
@@ -4016,7 +4016,7 @@ func putOutboxIssue(t *testing.T, pool *store.Pool, records record.Store, issue 
 
 // readmitOutboxRoot records root at the generation a re-admission gave it and raises its tree's run
 // with it, as the re-admission's clear of the whole tree does (record.Postgres.ClearTreeGeneration):
-// PutIssue alone writes a root's next change, which leaves the tree's run.
+// PutStanding alone writes a root's next change, which leaves the tree's run.
 func readmitOutboxRoot(t *testing.T, pool *store.Pool, records record.Store, root record.Issue) {
 	t.Helper()
 	if err := putReadmittedRoot(context.Background(), pool, records, root); err != nil {

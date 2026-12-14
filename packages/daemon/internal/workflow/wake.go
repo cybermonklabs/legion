@@ -27,16 +27,17 @@ import (
 // owns a kept volume, kept that Sandbox Suspended with its volume. A wake resumes one of those
 // claims, which relaunches its session in a fresh pod that provisions the workspace from the
 // issue's pushed branch (WorkspaceAfterRelease), or mounts the kept volume as the roles left it.
-// Six things wake a pod, and this file holds five of them: the CI settlement, the role message,
+// Seven things wake a pod, and this file holds five of them: the CI settlement, the role message,
 // agent message and followed-topic message the Envoy listener reports, and the stored backstop.
-// The sixth — a delivery the daemon already had for a role of the pod — needs nothing here,
-// because a delivery to a suspended claim already resumes it (supervise's deliverResuming) and
-// the delivery is its own account of why the pod came back.
+// The sixth, the time of a worker's declared wait coming due, is waitDue's (wait.go), which wakes
+// through wakeReleased as these do. The seventh — a delivery the daemon already had for a role of
+// the pod — needs nothing here, because a delivery to a suspended claim already resumes it
+// (supervise's deliverResuming) and the delivery is its own account of why the pod came back.
 //
-// Every wake acts only on a claim that is still `released`, of an issue still in the workflow
-// whose tree is live, and a claim comes back once while its pod is on its way: the claim's one open
-// resume is what says so, so one head that settles again as each of its checks finishes wakes the
-// claim once.
+// Every wake acts only on a claim that is still `released`. After an issue's close, a claim
+// must serve a still-open production check or an eligible retro. Other claims stay stopped.
+// A claim comes back once while its pod is on its way: the claim's one open resume is what says
+// so, so one head that settles again as each of its checks finishes wakes the claim once.
 //
 // The listener's report of a message is also a mark on the claim it names, whatever that claim's
 // state (listenerWake, dispatch://INFRA-5682 R1): a wake of that claim that waits in the daemon's
@@ -120,9 +121,6 @@ type Pods interface {
 	// The cutover repair uses this read to pass over a merger its backstop can still wake
 	// (cutoverMergerRepair).
 	OpenPodBackstop(ctx context.Context, tx pgx.Tx, issue string, token claim.Token) (bool, error)
-	// WaitsForItsSlot uses the shared run/task start fence, so an obsolete start cannot silence a
-	// released worker's backstop.
-	WaitsForItsSlot(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
 	// CancelPodBackstops drops every open backstop of issue: a parent that moves into
 	// awaiting_children has no phase for one to wake a role of it into (awaitChildren).
 	CancelPodBackstops(ctx context.Context, tx pgx.Tx, issue string) error
@@ -318,9 +316,10 @@ func wakeWords(stop WakeStop) (preamble, away, backstop string) {
 // of the start it dropped. A wake taken after the release recorded the role does not cancel the
 // release, but a cancel for another cause can still follow it, and then the pod never went away.
 //
-// Two wakes reach the role only through that task: a CI settlement, whose woken role is told no
-// message of its own (tellChecks), and the backstop. For those the answer depends on what stopped
-// the session the task was written for. A task that begins with WakeTask of the wake for a
+// Three wakes reach the role only through that task: a CI settlement, whose woken role is told no
+// message of its own (tellChecks), the backstop, and the time of a declared wait, whose task is the
+// wait's own text (waitDue). For those the answer depends on what stopped the session the task was
+// written for. A task that begins with WakeTask of the wake for a
 // session an idle release stopped (StoppedByRelease) says that the pod was released, which the
 // cancel makes false. Its answer is WakeTask of the same wake for a release that did not finish
 // (stoppedByCancelledRelease), and then the rest of the task, so the review round's sentences the
@@ -328,8 +327,8 @@ func wakeWords(stop WakeStop) (preamble, away, backstop string) {
 // with WakeTask of the wake for a session a project's pause stopped (StoppedByPause) was taken
 // while the release stood (store.PodRecords.PauseOfWake). It says that the pod was kept. The
 // cancel kept the pod, so those words stay true, and the answer is that task as it is: the role
-// must still read the settlement or the backstop. A task that begins with neither is no task this
-// daemon wrote for that wake, and answers "".
+// must still read the settlement, the backstop or the wait's text. A task that begins with neither
+// is no task this daemon wrote for that wake, and answers "".
 //
 // Every other wake answers "": a message wake's message reaches the session anyway, so the
 // resume needs none of its text. The text of a message wake for a session a release stopped also
@@ -900,15 +899,15 @@ func describeSettlement(fact intake.PullRequestChecks, name func(string) string)
 //
 // A backstop of an issue that waits for its admission slot fires and wakes no one. The issue gave
 // its slot back to wait on another, or had its work come back, and owes its worker a start that the
-// outbox holds until the slot comes (Pods.WaitsForItsSlot); the idle rule releases its pod
+// outbox holds until the slot comes (record.Store.WaitsForItsSlot); the idle rule releases its pod
 // meanwhile. A wake would tell that worker to take up its phase while the admission cap says the
 // issue may not run, and its pod would go idle, be released and be woken again, each idle period
 // and backstop, for the whole wait. The slot's start brings the worker back, with its task. An
 // issue the daemon records as waiting on another issue owes no such start while that mark stands,
 // so its backstop is read by the bound above first.
 //
-// Only a start of the issue's current run and task counts. WaitsForItsSlot uses the same
-// pods.QueuedStartStandsSQL fence as admission, so a start left behind by a move between custom
+// Only a start of the issue's current run and task counts. WaitsForItsSlot uses the same task/run
+// fence as admission (record.Store.OwedStarts), so a start left behind by a move between custom
 // steps cannot silence the worker's only backstop.
 //
 // The backstop of an architect is an owner's: the release of its pod armed it while its
@@ -934,7 +933,7 @@ func (e *Engine) podBackstopDue(ctx context.Context, tx pgx.Tx, fact intake.PodB
 	if err != nil || !found {
 		return intake.Result{}, err
 	}
-	waits, err = e.cfg.Pods.WaitsForItsSlot(ctx, tx, fact.Issue)
+	waits, err = e.store.WaitsForItsSlot(ctx, tx, fact.Issue)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -951,10 +950,11 @@ func (e *Engine) podBackstopDue(ctx context.Context, tx pgx.Tx, fact intake.PodB
 	return intake.Result{}, err
 }
 
-// backstopWaits is whether the backstop fact names a row of an issue the daemon records as
-// waiting on another issue that was armed less than WaitSilenceBound ago. The mark is read first,
-// so the backstop of every other issue reads one record and no arm time. A row that is no longer
-// open waits for nothing: FirePodBackstop then fires nothing.
+// backstopWaits is whether the backstop fact's claim stands in a declared wait of its run
+// (StandingWait), or the fact names a row of an issue the daemon records as waiting on another
+// issue that was armed less than WaitSilenceBound ago. The standing wait and then the mark are
+// read first, so the backstop of every other issue reads its record and no arm time. A row that is
+// no longer open waits for nothing: FirePodBackstop then fires nothing.
 func (e *Engine) backstopWaits(ctx context.Context, tx pgx.Tx, fact intake.PodBackstopDue) (bool, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -973,24 +973,25 @@ func (e *Engine) backstopWaits(ctx context.Context, tx pgx.Tx, fact intake.PodBa
 	return !PastBound(armed, WaitSilenceBound, e.now()), nil
 }
 
-// wakeReleased is the one act every wake of this file performs. issue is the issue of released,
-// which the caller read and hands in. It reads every gate of a wake, on that one issue: the claim
+// wakeReleased is the one act every wake of this file, and the time of a declared wait (waitDue),
+// performs. issue is the issue of released, which the caller read and hands in. It reads every
+// gate of a wake, on that one issue: the claim
 // the caller read is released, its issue is one this daemon records (the caller reads no record of
 // another project's issue, and then does not call this), its tree is live — neither the issue nor
 // its root has left the workflow and neither lingers (pods.InWorkflowNotLingering) — and the role
 // is not already coming back on a start the outbox holds (Pods.StartQueued). A pod in any other
-// state is a close's to stop or an operator's to resume, never a wake's — but one: a retro after a
-// close holds the pod of its own agent, released once its turn ended, and of the tree root's
-// architect while its tree takes the wake of a retro's finding (RetroWakeOf: a retro after a close
-// of the tree open, or the last one ended within the hour). Such a wake's start is marked as the
-// retro's (record.SuperviseRequest.RetroRun for its agent, RetroWake for the architect), which the
-// outbox fences on the retro's record rather than on the issue's standing. Every wake's start
-// names the released claim where it is not its role's own token (record.SuperviseClaimNamed), so
-// the start brings back the claim the release took, the retro's agent among them, whatever the
-// step it worked holds by the time the row runs.
+// state is a close's to stop or an operator's to resume, except a waiting production check's
+// worker (CheckWakeOf) or a claim an eligible retro uses (RetroWakeOf). A checker's start carries
+// CheckOpenedAt with no CheckLook, so it resumes the saved session without opening a look.
+// A retro's start keeps its RetroRun or RetroWake mark. The outbox rechecks each exception
+// against its own record, rather than reopening the issue or bypassing its lifecycle fences.
+// Every wake's start names the released claim where it is not its role's own token
+// (record.SuperviseClaimNamed), so the start brings back the claim the release took, the retro's
+// agent among them, whatever the step it worked holds by the time the row runs.
 //
-// The start the outbox holds is read for every kind of wake: a listener's report, a CI settlement
-// and a backstop. A cancelled release queues a start for each claim it suspended, and the claim
+// The start the outbox holds is read for every kind of wake: a listener's report, a CI settlement,
+// a backstop and a wait's time. A cancelled release queues a start for each claim it suspended,
+// and the claim
 // reads `released` until that start runs (store.CancelIssueRelease). The pod never went away, so a
 // wake taken then would record a resume of a pod no release took and queue a second start for a
 // role that needs neither. A start a wake already queued is such a start too, and so is an
@@ -1000,7 +1001,8 @@ func (e *Engine) backstopWaits(ctx context.Context, tx pgx.Tx, fact intake.PodBa
 // role, which reaches the session the start brings back. A CI settlement that woke no role is told
 // to the phase's worker by a role message, as it is told to any live role (tellChecks, which tells
 // every role a settlement did not wake). A backstop owes the role only its return, which the start
-// brings. The start is read after the release mark's lock (PauseOfWake), as the delivery wake
+// brings, and a wait's time that wakes no role queues the start of the wait's task itself (waitDue).
+// The start is read after the release mark's lock (PauseOfWake), as the delivery wake
 // reads it (store.Store.TakeDeliveryWake): a cancel that held the mark has committed its start
 // before this read begins.
 //
@@ -1068,9 +1070,17 @@ func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issu
 	}
 	var retroRun uint64
 	var retroWake bool
+	var check *record.ProductionCheck
 	if !pods.InWorkflowNotLingering(issue.Standing(), root.Standing(), record.OutOfWorkflow) {
-		if retroRun, retroWake, err = RetroWakeOf(ctx, e.store, tx, *issue, released.Token, e.now()); err != nil || retroRun == 0 && !retroWake {
+		retroRun, retroWake, err = RetroWakeOf(ctx, e.store, tx, *issue, released.Token, e.now())
+		if err != nil {
 			return false, err
+		}
+		if retroRun == 0 && !retroWake {
+			check, err = CheckWakeOf(ctx, e.store, tx, *issue, released.Token, time.Time{})
+			if err != nil || check == nil {
+				return false, err
+			}
 		}
 	}
 	pause, stopping, err := e.cfg.Pods.PauseOfWake(ctx, tx, issue.Key, released.Token, 0)
@@ -1125,6 +1135,9 @@ func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issu
 		return false, fmt.Errorf("the woken claim %s of %s: %w", released.Token, issue.Key, err)
 	}
 	row.RetroRun, row.RetroWake = retroRun, retroWake
+	if check != nil {
+		row.CheckOpenedAt = check.OpenedAt
+	}
 	return true, e.enqueue(ctx, tx, issue.Key, row)
 }
 

@@ -23,8 +23,8 @@ import (
 // notice names impl-a's nowhere.
 //
 // The faults it catches are the notices naming another task's worker. In pullRequestMissing,
-// replace e.taskWorkerOf(ctx, tx, s, claim.RoleImplementer) with
-// issueRoleWorker(ctx, e.store, tx, s.issue, claim.RoleImplementer), keeping its error handling.
+// replace e.taskWorkerOf(ctx, tx, s, claim.RoleImplementer) with the claim of the issue's first
+// open run the implementer works (e.store.OpenRuns), keeping its error handling.
 // The first subtest then names impl-a. The same mutation in tellPullRequestAtAnotherHead makes
 // the second subtest name impl-a.
 func TestAMissingPullRequestNamesTheTopicOfItsOwnTasksImplementer(t *testing.T) {

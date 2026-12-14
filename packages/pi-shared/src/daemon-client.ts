@@ -56,6 +56,9 @@ import {
   type LegionRegistration,
   LegionReleaseRecordsRequest,
   LegionReleaseRecordsResponse,
+  LegionReviewAssignRequest,
+  LegionReviewSubmitRequest,
+  LegionReviewSubmitResponse,
   LegionRootCloseRequest,
   LegionSignOffRequest,
   LegionStallStoppedRequest,
@@ -208,6 +211,13 @@ export interface LegionDaemonClient {
   readonly handoffComplete: (
     input: z.input<typeof LegionHandoffCompleteRequest>
   ) => Promise<z.output<typeof LegionHandoffCompleteResponse>>;
+  /** `submit_review` (the review-submission entry): the daemon posts the review as the review App
+   * on the pull request of the grant's task, or the one `pullRequest` names, at the head its record
+   * holds for it, and records whose review it is and that head. The answer is GitHub's id of the
+   * review and the head it was posted at; a retry after a lost reply posts no second review. */
+  readonly reviewSubmit: (
+    input: z.input<typeof LegionReviewSubmitRequest>
+  ) => Promise<z.output<typeof LegionReviewSubmitResponse>>;
   readonly issueStatus: (
     input: z.input<typeof LegionIssueStatusRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
@@ -414,6 +424,15 @@ export interface LegionDaemonClient {
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
   readonly childRerun: (
     input: z.input<typeof LegionChildRequest>
+  ) => Promise<z.output<typeof LegionEmptyResponse>>;
+  /** The architect's `assign_review` (`POST /legion/v1/reviews/assign`, entry 20261213110235,
+   * review-assignment): the reviewer of an issue of its tree, the agent of the one review step the
+   * issue runs or else the issue's reviewer, reviews one pull request of the issue's repository at
+   * one head, while that reviewer's own pull request, its task's, is not open. The daemon records
+   * it in place of the issue's last assignment and retries that reviewer where its claim failed on
+   * a moved head of an earlier assignment; a push to that pull request needs another assignment. */
+  readonly reviewAssign: (
+    input: z.input<typeof LegionReviewAssignRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
   /** The owner's `register_plan` (contract 219): the plan in one version of a document of the
    * issue, which the daemon reads from Dispatch at that version. The answer is the plan it took,
@@ -675,7 +694,8 @@ export function daemonUnreachable(error: unknown): "refused" | "dropped" | undef
  * nothing), `register_gate` (its fact is keyed by the gate's issue, generation, document,
  * version and Dispatch sequence, and by its basis's document and version where it names one; a
  * repeat after the sequence moved is a new fact, which the gate takes as a re-registration of the
- * same document and tells no one again), `register_plan` (the daemon judges every give against its
+ * same document and tells no one again), `submit_review` (the daemon posts no second review for a
+ * submission it already took), `register_plan` (the daemon judges every give against its
  * store: a repeat of a give it applied is answered as taken while that version is in force, and
  * writes nothing; its answer names the same plan, and the act each running task stands at
  * (`running`) as the record holds it at the repeat, which can be a later act), `stop_task` (a
@@ -1080,6 +1100,13 @@ export function createLegionDaemonClient(
         LegionHandoffCompleteResponse,
         input
       ),
+    reviewSubmit: (input) =>
+      post(
+        "/legion/v1/reviews/submit",
+        LegionReviewSubmitRequest,
+        LegionReviewSubmitResponse,
+        input
+      ),
     issueStatus: (input) =>
       post("/legion/v1/issues/status", LegionIssueStatusRequest, LegionEmptyResponse, input),
     freshSession: (input) =>
@@ -1189,6 +1216,8 @@ export function createLegionDaemonClient(
       post("/legion/v1/roots/close", LegionRootCloseRequest, LegionEmptyResponse, input),
     childRerun: (input) =>
       post("/legion/v1/children/rerun", LegionChildRequest, LegionEmptyResponse, input),
+    reviewAssign: (input) =>
+      post("/legion/v1/reviews/assign", LegionReviewAssignRequest, LegionEmptyResponse, input),
     planRegister: (input) =>
       post(
         "/legion/v1/plans/register",

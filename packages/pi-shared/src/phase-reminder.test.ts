@@ -39,6 +39,11 @@ const OWES_NOTHING: LegionOwed = { owes: false, work: "" };
 /** A turn the worker ended by saying `text`, as `turnEndOf` classifies it on Oh My Pi. */
 const said = (text: string) => ({ kind: "settle", lastAssistantText: text }) as const;
 
+/** A turn that ended with the session's own background work still running, as Claude Code's
+ * `Stop` reports it: the one settle that buys a quiet wait. */
+const inBackground = (text: string) =>
+  ({ kind: "settle", lastAssistantText: text, backgroundWork: true }) as const;
+
 /** The line a failed read writes at warn level, once per claim per hour. */
 const UNREAD_LINE = "legion: the daemon did not say what this claim owes; no reminder is sent";
 
@@ -309,8 +314,8 @@ test("a claim the daemon says owes nothing is reminded of nothing, at the contin
   expect(await reminder.settle(said("Still here."))).toBeUndefined();
   // A quiet wait is still armed — the rhythm is the reminder's own — and the daemon is asked
   // again when it is due, and answers the same.
-  expect(await reminder.settle(said("WAITING on CI."))).toBeUndefined();
-  expect(timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.waitingMs]);
+  expect(await reminder.settle(inBackground("Started the build."))).toBeUndefined();
+  expect(timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.reminderMs]);
   await fireLast(timers);
 
   expect(sent).toEqual([]);
@@ -331,8 +336,8 @@ test("an architect's claim is reminded of nothing, and the daemon is never asked
 
   expect(await reminder.settle(said("Pushed."))).toBeUndefined();
   expect(await reminder.settle(said("Still here."))).toBeUndefined();
-  expect(await reminder.settle(said("WAITING on the children."))).toBeUndefined();
-  expect(timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.waitingMs]);
+  expect(await reminder.settle(inBackground("Waiting on the children."))).toBeUndefined();
+  expect(timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.reminderMs]);
   await fireLast(timers);
 
   expect(sent).toEqual([]);
@@ -425,7 +430,7 @@ test("a daemon that answers 200 that the claim owes nothing is reminded of nothi
 
   expect(await reminder.settle(said("Pushed."))).toBeUndefined();
   // A quiet wait is armed, and its timer asks the daemon again.
-  expect(await reminder.settle(said("WAITING on CI."))).toBeUndefined();
+  expect(await reminder.settle(inBackground("Started the build."))).toBeUndefined();
   await fireLast(timers);
   expect(sent).toEqual([]);
   expect(asked()).toBe(2);
@@ -485,9 +490,9 @@ test("a record of another role phase sends no reminder", async () => {
   const { reminder, timers, sent, asked } = rig({ claim: () => tester, owed: daemon.owed });
 
   expect(await reminder.settle(said("Tested the change."))).toBeUndefined();
-  // A WAITING reply buys a quiet wait, whose timer asks again and sends nothing; so does the
-  // resume timer.
-  expect(await reminder.settle(said("WAITING on CI."))).toBeUndefined();
+  // A turn that ends with its background work running buys a quiet wait, whose timer asks again
+  // and sends nothing; so does the resume timer.
+  expect(await reminder.settle(inBackground("Started the suite."))).toBeUndefined();
   await fireLast(timers);
   await reminder.armResumeReminder();
   await fireLast(timers);
@@ -619,7 +624,7 @@ test("a check answered after a newer timer was armed leaves that timer's wake li
   const firing = fireLast(timers);
 
   reminder.turnStarted();
-  expect(await reminder.settle(said("WAITING on CI."))).toBeUndefined();
+  expect(await reminder.settle(inBackground("Started the build."))).toBeUndefined();
   const wake = reminder.phaseWake();
   expect(wake.nextReminderAt).not.toBeNull();
 
@@ -646,7 +651,7 @@ test("a role woken by a role-topic message after its accepted completion is remi
   reminder.turnStarted();
   reminder.apply({ kind: "inbound" });
   expect(await reminder.settle(said("Answered the architect's question."))).toBeUndefined();
-  expect(await reminder.settle(said("WAITING on the architect's reply."))).toBeUndefined();
+  expect(await reminder.settle(inBackground("Waiting on the architect's reply."))).toBeUndefined();
   await fireLast(timers);
 
   expect(sent).toEqual([]);
@@ -850,10 +855,17 @@ test("Oh My Pi's sender returns nothing, so the notice at the threshold does not
 /** The settles of a run that, were every one of them reminded, reaches `architectAfter` (2 in the
  * rig) and passes it: the continuation, a timer, a quiet wait's timer and one more timer. Each
  * timer a settle arms is fired as it comes due. */
+const PAST_THE_THRESHOLD = [
+  said("Pushed."),
+  said("Still here."),
+  inBackground("Started the build."),
+  said("Still here."),
+] as const;
+
 async function settlePastTheThreshold({ reminder, timers }: Rig): Promise<void> {
-  for (const text of ["Pushed.", "Still here.", "WAITING on CI.", "Still here."]) {
+  for (const turn of PAST_THE_THRESHOLD) {
     const armed = timers.length;
-    await reminder.settle(said(text));
+    await reminder.settle(turn);
     if (timers.length > armed) await fireLast(timers);
   }
 }
@@ -919,8 +931,8 @@ test("a tester the daemon moved out of its phase while in a turn ends that turn 
   // wait, which fired and sent nothing.
   expect(run.asked()).toBe(5);
   expect(run.timers.map((timer) => timer.delayMs)).toEqual([
-    DEFAULT_STALL_LIMITS.waitingMs,
-    DEFAULT_STALL_LIMITS.waitingMs,
+    DEFAULT_STALL_LIMITS.reminderMs,
+    DEFAULT_STALL_LIMITS.reminderMs,
   ]);
   expect(daemon.stateReads()).toBe(0);
 });
@@ -979,9 +991,7 @@ test("a tester not moved out of its phase is still reminded when its turn ends w
   await settlePastTheThreshold(run);
 
   expect(run.sent).toEqual(
-    ["Pushed.", "Still here.", "WAITING on CI.", "Still here."].map((text) =>
-      reminderText(text, TESTING)
-    )
+    PAST_THE_THRESHOLD.map((turn) => reminderText(turn.lastAssistantText, TESTING))
   );
   expect(run.published).toHaveLength(1);
   expect(JSON.parse(String(run.published[0]?.payload))).toMatchObject({
@@ -1557,9 +1567,10 @@ test("a refused turn whose claim the daemon failed reminds nothing", async () =>
 // the daemon is what wakes the worker, with the task it held behind the round, once the round
 // has replaced the pod. A timer fired in that wait would steer a real turn into the worker
 // instead: its work would go with the pod, and before the round's bound a running turn holds the
-// replacement back, so a reminder every `waitingMs` would keep the round from ending early. The
-// WAITING reply's own wait is untouched: it is the reminder's to time out.
-test("the wait an update answer creates arms no reminder, where a WAITING reply still arms one", async () => {
+// replacement back, so a reminder every `reminderMs` would keep the round from ending early. The
+// wait of a turn that ended with its background work running is untouched: it is the reminder's
+// to time out.
+test("the wait an update answer creates arms no reminder, where background work still arms one", async () => {
   const { reminder, timers, sent, entries, asked } = rig({});
 
   reminder.apply({ kind: "update-answered" });
@@ -1579,12 +1590,12 @@ test("the wait an update answer creates arms no reminder, where a WAITING reply 
   expect(timers).toEqual([]);
 
   // The daemon wakes the worker with the task it held behind the round: the rhythm is active
-  // again, and a WAITING reply buys the quiet wait the reminder itself ends.
+  // again, and a turn that ends with background work buys the quiet wait the reminder ends.
   reminder.apply({ kind: "inbound" });
-  expect(await reminder.settle(said("WAITING on the reviewer."))).toBeUndefined();
+  expect(await reminder.settle(inBackground("Started the reviewer's checks."))).toBeUndefined();
 
   expect(timers).toHaveLength(1);
-  expect(timers[0]?.delayMs).toBe(DEFAULT_STALL_LIMITS.waitingMs);
+  expect(timers[0]?.delayMs).toBe(DEFAULT_STALL_LIMITS.reminderMs);
 });
 
 const DECLARED_WAIT: NonNullable<LegionOwed["wait"]> = {
@@ -1608,7 +1619,7 @@ test("an authoritative declared wait has no ordinary reminder, timer, or archite
   });
   reminder.waitDeclared(DECLARED_WAIT.id);
   await reminder.armResumeReminder();
-  for (const text of ["The check is still running.", "WAITING on the check.", "Noted."]) {
+  for (const text of ["The check is still running.", "The check is still pending.", "Noted."]) {
     reminder.turnStarted();
     expect(await reminder.settle(said(text))).toBeUndefined();
   }
@@ -1718,6 +1729,57 @@ test("a restored wait the daemon has ended arms the resume reminder, and one it 
   await standing.reminder.armResumeReminder();
   expect(standing.timers).toEqual([]);
   expect(standing.reminder.phaseWake()).toEqual({ nextReminderAt: null });
+});
+
+// No host reads a WAITING line any more: the reply's words buy no quiet wait, so a worker that
+// owes its phase is reminded at the turn's end as for any other reply, and told there to declare
+// its wait with `declare_wait`.
+test("a reply with a WAITING line is reminded as any reply is, and arms no quiet wait", async () => {
+  const { reminder, timers } = rig({});
+  expect(await reminder.settle(said("Pushed.\nWAITING on CI."))).toBe(
+    reminderText("Pushed.\nWAITING on CI.", WORK)
+  );
+  expect(timers).toEqual([]);
+});
+
+// A turn that ends with the session's own background job running is not stalled, and its quiet
+// wait has no setting of its own: the next reminder comes at the reminder's own interval, unless
+// the job's result starts a turn first.
+test("a turn that ends with background work running waits the reminder's own interval", async () => {
+  const now = Date.UTC(2026, 11, 14, 4);
+  const { reminder, timers, sent } = rig({ now: () => now });
+  expect(await reminder.settle(inBackground("Started the suite."))).toBeUndefined();
+  expect(timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.reminderMs]);
+  expect(reminder.phaseWake()).toEqual({
+    nextReminderAt: new Date(now + DEFAULT_STALL_LIMITS.reminderMs).toISOString(),
+  });
+  await fireLast(timers);
+  expect(sent).toEqual([reminderText("Started the suite.", WORK)]);
+});
+
+// A resumed worker whose run holds a standing declared wait gets its next check from the daemon
+// at the wait's time. Where its process holds no copy of that wait (a declaration whose answer was
+// lost, or whose record the process did not keep), the boot asks the daemon nothing and arms the
+// resume timer, and that timer's own read names the wait: it sends nothing into it, since a quiet
+// check of no reply has no text (`quietReminderText`), and it clears the wake it armed. The control
+// is the same timer with no standing wait, which reminds.
+test("a resumed worker whose standing wait only the daemon names gets nothing from its resume timer, and one with none is reminded", async () => {
+  const waiting = rig({ owed: async () => ({ ...OWES, wait: DECLARED_WAIT }) });
+  await waiting.reminder.armResumeReminder();
+  expect(waiting.asked()).toBe(0);
+  expect(waiting.timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
+  await fireLast(waiting.timers);
+  expect(waiting.asked()).toBe(1);
+  expect(waiting.sent).toEqual([]);
+  expect(waiting.reminder.phaseWake()).toEqual({ nextReminderAt: null });
+  expect(waiting.wakesChanged()).toBe(1);
+
+  const none = rig({});
+  await none.reminder.armResumeReminder();
+  expect(none.timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
+  await fireLast(none.timers);
+  expect(none.sent).toEqual([reminderText("", WORK)]);
+  expect(none.wakesChanged()).toBe(0);
 });
 
 // The prompt that tells the worker its wait's time came ends that wait, so a refusal of that

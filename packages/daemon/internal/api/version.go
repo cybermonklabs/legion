@@ -8,7 +8,7 @@ package api
 // `pod_update_rounds_per_minute`. A project's pause can still hold the opening.
 // A pod recorded above this daemon's own contract, after a pin
 // moved back, gets no floor kind. The rule for raising the floor is below.
-func DaemonAPIFloor() int { return entryNumber(reviewerOwnCloneContract) }
+func DaemonAPIFloor() int { return entryNumber(oneCallCompletionContract) }
 
 // DaemonAPIFirstFloor is the first floor, the contract of the change that began the record
 // (dispatch://INFRA-4754): a pod that records no contract was made by a daemon before that change
@@ -519,7 +519,9 @@ const DaemonAPIFirstFloor = 293
 // worker's completion of its current file-backed phase names one; store migration 20261101144900_handoff_records keeps it
 // on the phase row. A 44 plugin posts a commit and no record, which this daemon refuses, and its
 // strict reader refuses a state carrying `handoffRecord`, so the boot gate and `legion
-// probe-image` refuse the mixed pair. (This branch took 40 and store migration 0055; main then
+// probe-image` refuse the mixed pair. Entry 20261214075937 (one-call-completion) moves the write
+// into the completion: the completion carries `report`, the daemon writes the record under the
+// claim's session, and the read-back, its refusals, `HANDOFF_NOT_NEW` and `handoffId` go. (This branch took 40 and store migration 0055; main then
 // landed `awaiting_person` at 40 with store migrations 0055 to 0058, and `issue_ancestry` as store
 // migration 0059, so this change took 41 and store migration 0060; main then landed
 // `pull_request_head_move_starts` as store migration 0060 at 40, so this change took store

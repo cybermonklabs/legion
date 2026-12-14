@@ -41,8 +41,8 @@ func TestEachFailureOfATransactionIsClosedRetriedOrReturned(t *testing.T) {
 	server := func(severity, code, message string) *pgconn.PgError {
 		return &pgconn.PgError{Severity: severity, SeverityUnlocalized: severity, Code: code, Message: message}
 	}
-	refusedRole := server("ERROR", insufficientPrivilege, "permission denied for table omp_session_files")
-	readOnly := server("ERROR", readOnlySQLTransaction, "cannot execute INSERT in a read-only transaction")
+	refusedRole := server("ERROR", "42501", "permission denied for table omp_session_files")
+	readOnly := server("ERROR", "25006", "cannot execute INSERT in a read-only transaction")
 	ended := server("FATAL", "57P01", "terminating connection due to administrator command")
 	panicked := server("PANIC", "XX000", "could not write to file")
 	lost := fmt.Errorf("write failed: %w", io.ErrUnexpectedEOF)
@@ -101,7 +101,7 @@ func TestEachFailureOfATransactionIsClosedRetriedOrReturned(t *testing.T) {
 		}, tryAgain},
 		// ompsessions_test.go's TestImportRefusesContentNoTextValueHolds and TestWrittenFindsOnly….
 		{10, "work: another SQLSTATE", []step{
-			{at: atWork, try: 1, err: server("ERROR", undefinedTable, `relation "public.omp_session_files" does not exist`)},
+			{at: atWork, try: 1, err: server("ERROR", "42P01", `relation "public.omp_session_files" does not exist`)},
 			{at: atWork, try: 4, err: server("ERROR", "22021", `invalid byte sequence for encoding "UTF8": 0x00`)},
 			{at: atWork, try: 2, err: server("ERROR", "23505", "duplicate key value violates unique constraint")},
 			{at: atWork, try: 1, err: server("ERROR", "55000", `access to non-system view "omp_session_files" is restricted`)},
@@ -133,7 +133,7 @@ func TestEachFailureOfATransactionIsClosedRetriedOrReturned(t *testing.T) {
 		}, closeAndReturn},
 		{14, "commit: ErrTxCommitRollback", []step{{at: atCommit, try: 1, err: pgx.ErrTxCommitRollback}}, closeAndReturn},
 		// TestTheClientClosesEachConnectionItCannotRepairAndTriesATransactionAtMostFourTimes, its login without rights.
-		{15, "try 4: any repairless outcome", []step{
+		{15, "try 4: an unusable connection", []step{
 			{at: atOpening, try: tries, err: readOnly},
 			{at: atOpening, try: tries, err: lost, closed: true},
 			{at: atCheck, try: tries, err: readOnly},
@@ -157,32 +157,24 @@ func TestEachFailureOfATransactionIsClosedRetriedOrReturned(t *testing.T) {
 		}
 	}
 
-	// Written, FindByID and Read read 42P01 as "no table" only from an error their own fn returned:
-	// an error of the helper's own steps names the SQLSTATE and does not unwrap to the server's
-	// error, so isUndefinedTable cannot match it. The control is the server's error itself, which it
-	// matches.
-	t.Run("an error of the helper's own steps carrying 42P01 is no table missing", func(t *testing.T) {
-		missing := server("ERROR", undefinedTable, `relation "public.omp_session_files" does not exist`)
-		if !isUndefinedTable(missing) || !isUndefinedTable(fmt.Errorf("look up session: %w", missing)) {
-			t.Fatal("control: isUndefinedTable does not match the server's 42P01 itself, so the rows below show nothing")
-		}
+	// Errors in the transaction helper's own steps preserve diagnostics without exposing
+	// a PgError that the missing-table policy could mistake for one from the caller's SQL.
+	t.Run("a step's error keeps the SQLSTATE in text only", func(t *testing.T) {
+		missing := server("ERROR", "42P01", `relation "public.omp_session_files" does not exist`)
 		for name, own := range map[string]error{
 			"a step's error": failed("commit the transaction", missing, nil),
 			"the bound":      bounded(missing),
 		} {
 			var pgErr *pgconn.PgError
 			switch {
-			case isUndefinedTable(own), isUndefinedTable(fmt.Errorf("look up session: %w", own)):
-				t.Errorf("%s, %q, reads as a missing table", name, own)
 			case errors.As(own, &pgErr):
 				t.Errorf("%s, %q, unwraps to the server's error", name, own)
-			case !strings.Contains(own.Error(), "SQLSTATE "+undefinedTable):
+			case !strings.Contains(own.Error(), "SQLSTATE 42P01"):
 				t.Errorf("%s, %q, does not name the SQLSTATE", name, own)
 			}
 		}
-		if own := failed("the call's context ended", missing, context.Canceled); !errors.Is(own, context.Canceled) || isUndefinedTable(own) {
-			t.Errorf("an error of the helper's own steps under a context that ended, %q: errors.Is(context.Canceled) = %t, "+
-				"isUndefinedTable = %t; want true and false", own, errors.Is(own, context.Canceled), isUndefinedTable(own))
+		if own := failed("the call's context ended", missing, context.Canceled); !errors.Is(own, context.Canceled) {
+			t.Errorf("the step's error %q does not unwrap to the context's cancellation", own)
 		}
 	})
 
@@ -206,7 +198,7 @@ func TestEachFailureOfATransactionIsClosedRetriedOrReturned(t *testing.T) {
 			{"a deferred trigger raised, the connection kept", server("ERROR", "P0001", "the trigger refuses this commit"), false, notCommitted, "P0001"},
 			{"a deferred unique constraint, the connection kept", server("ERROR", "23505", "duplicate key value violates unique constraint"), false, notCommitted, "23505"},
 			{"a serialization failure, wrapped, the connection kept", fmt.Errorf("commit: %w", server("ERROR", "40001", "could not serialize access")), false, notCommitted, "40001"},
-			{"an error on a connection pgx closed", refusedRole, true, notKnown, insufficientPrivilege},
+			{"an error on a connection pgx closed", refusedRole, true, notKnown, "42501"},
 			{"the server ended the connection", ended, true, notKnown, "57P01"},
 			{"FATAL, on a connection pgx has not closed", ended, false, notKnown, "57P01"},
 			{"PANIC", panicked, false, notKnown, "XX000"},

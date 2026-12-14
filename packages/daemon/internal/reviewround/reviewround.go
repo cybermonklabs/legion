@@ -13,7 +13,9 @@
 // queue named, a task the release before this one queued or an operator wrote (supervise's
 // Delivery.message), which names `none`. One reads the sentence back off a task's end, through
 // Split: the daemon's render of a task that carries news of the approved design, which puts that
-// news before it so that it stays the task's last.
+// news before it so that it stays the task's last. The package also holds the one clause that ends
+// the failure of a reviewer whose assigned pull request moved (MovedHeadFix), which the daemon
+// writes and the assignment route reads back (FailedOnMovedHead).
 package reviewround
 
 import "strings"
@@ -101,4 +103,20 @@ func IsHead(commit string) bool {
 		}
 	}
 	return true
+}
+
+// MovedHeadFix is the clause that ends the failure of a reviewer's launch refused, past the bound
+// of its wait, because GitHub answers the pull request its architect assigned at another head than
+// the one assigned (the daemon's readReviewBase): the head GitHub answers is the architect's to
+// assign (assign_review), and the route that records that assignment (api's reviewAssign) retries
+// the failed reviewer. The daemon writes it and the route reads it back (FailedOnMovedHead) through
+// this one constant, so the failure that promises the retry is the one failure the route retries.
+const MovedHeadFix = "its architect assigns the head GitHub answers (assign_review), which retries the reviewer's claim"
+
+// FailedOnMovedHead is whether failure, a failed claim's sentence (supervise.Claim.Failure), is the
+// refusal of a reviewer whose assigned pull request moved: it carries MovedHeadFix. The assignment
+// route retries a failed reviewer only then; one that failed for any other cause is left as it
+// stands, for the retries every failed worker has.
+func FailedOnMovedHead(failure string) bool {
+	return strings.Contains(failure, MovedHeadFix)
 }

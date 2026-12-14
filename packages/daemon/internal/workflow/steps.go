@@ -211,14 +211,15 @@ func placeOnWalk(w Walk, site stepSite) (standing, bool) {
 	return standing{place: stands.StepPlace(w.Task), role: role, typ: typ, agent: agent}, true
 }
 
-// stepAgent is the identity of the agent of the step issue stands in on w, which a start of that
-// step's work names (record.SuperviseRequest.Agent): the agent the step the issue stands in carries
-// (stepAt where the task stands in record.StandsAt, standingIn, so a held issue's is the step of
-// the phase its hold is from, stepOfWalk). It is "" for an issue whose key records no steps
+// stepAgent is the identity of the agent of the step s's task stands in, which a start of that
+// step's work names (record.SuperviseRequest.Agent): the agent the step carries (stepAt where the
+// task stands, TaskScope.standsAt, standingIn, so a held task's is the step of the phase its hold
+// is from, stepOfWalk), read on the task's own standing, never the issue's phase, which names
+// the least finished task of a plan of several. It is "" for an issue whose key records no steps
 // (recordsSteps), for a walk with no plan rows, for the merge and for a step of the key owner, so
 // such a start names no agent and takes the session its claim holds.
-func stepAgent(w Walk, issue record.Issue) plan.AgentID {
-	step, ok := stepAt(w, issue, standingIn(record.StandsAt(issue)))
+func stepAgent(s TaskScope) plan.AgentID {
+	step, ok := stepAt(s.walk, s.issue, standingIn(s.standsAt()))
 	if !ok {
 		return ""
 	}
@@ -513,7 +514,7 @@ func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, s TaskScope, step
 	if at == phase.Merging {
 		// The retro's completion is recorded on the row of the role that works the retro, its row
 		// at the retro.
-		retro := phaseRowIn(rows, issue, w, record.TodaysRole(phase.Retro))
+		retro := phaseRowIn(rows, issue, w, record.PlaceRole(record.PlaceRetro, record.PlanStep{}))
 		if raised.IsZero() || raised.Before(retro.CompletedAt) {
 			agent, err := e.startAgent(ctx, tx, s, at)
 			return agent, time.Time{}, err

@@ -1670,12 +1670,10 @@ func TestEveryClientRenewsAndStopsOnARefusal(t *testing.T) {
 }
 
 // roleRefs are the objects of P the role script's run with a token of P made, which the
-// control's run addresses again: each client's ask and document, and the plugin's handoff
-// record, which the daemon's script reads.
+// control's run addresses again: each client's ask and document.
 type roleRefs struct {
 	asks      map[string]string
 	documents map[string]string
-	handoff   string
 }
 
 // commandWrite runs the dispatch command with args in env, from the role's home, as the write of
@@ -1742,12 +1740,9 @@ func (r *dispatchBrokerRig) pluginScript(clients *rigClients, role *rigRole, run
 		return answer
 	}
 	issue := r.pIssue
-	handoff := call("handoff-write", "writeHandoff", issue, "implement", map[string]any{
+	call("handoff-write", "writeHandoff", issue, "implement", map[string]any{
 		"actor": actor, "body": fmt.Sprintf(`{"schemaVersion": 1, "phase": "implement", "issue": %q, "summary": "the %s run's handoff through the plugin's client"}`, issue, run),
 	})
-	if refs.handoff == "" {
-		refs.handoff = handoff.field("id")
-	}
 	call("result", "recordResult", issue, map[string]any{
 		"actor": actor, "check": rigCheck, "role": "tester", "verdict": "pass", "commit": rigCommit, "surface": "api",
 		"run": "bash scripts/e2e/dispatch-broker.sh", "observed": "the " + run + " run's result through the plugin's client",
@@ -1786,13 +1781,16 @@ func (r *dispatchBrokerRig) pluginScript(clients *rigClients, role *rigRole, run
 }
 
 // daemonRefs are the objects the daemon's script reads that its run with a token of P made, or
-// that the role's did: the document it uploads, read back as an approval, the role's handoff
-// record, the role's document that its plugin's doc-edit gave a second version, whose two
-// versions the script reads the changes between, and the ask the role's plugin opened, which the
-// script reads by its id. projectEvent and foreignEvent are the project.updated of P and the
-// issue.created of Q that the privileged setup wrote, which the daemon's own credential reads.
+// that the role's did: the document it uploads, read back as an approval, the role's document
+// that its plugin's doc-edit gave a second version, whose two versions the script reads the
+// changes between, and the ask the role's plugin opened, which the script reads by its id.
+// projectEvent and foreignEvent are the project.updated of P and the issue.created of Q that the
+// privileged setup wrote, which the daemon's own credential reads. session is the session the
+// script's handoff record is written for: the role's for the daemon's run, as the daemon writes a
+// completion's record for the completing claim's session, and the control's own for the control's,
+// whose credential is no daemon's and so writes for none other.
 type daemonRefs struct {
-	document, handoff, edited, ask string
+	document, edited, ask, session string
 	projectEvent, foreignEvent     int64
 }
 
@@ -1988,7 +1986,12 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("ApprovedVersionBefore", true, func() error { _, _, err := client.ApprovedVersionBefore(ctx, refs.document, 2); return err })
 	call("ArtifactChanges", true, func() error { _, err := client.ArtifactChanges(ctx, refs.edited, 1, 2); return err })
 	call("PlanDocument", true, func() error { _, err := client.PlanDocument(ctx, refs.document, 1); return err })
-	call("Handoff", true, func() error { _, err := client.Handoff(ctx, refs.handoff); return err })
+	call("WriteHandoff", false, func() error {
+		_, err := client.WriteHandoff(ctx, dispatch.HandoffWrite{Issue: issueKey, Phase: "implement", Session: refs.session,
+			Body: fmt.Sprintf(`{"schemaVersion": 1, "phase": "implement", "issue": %q, "summary": "the %s run's handoff through the daemon's client"}`, issueKey, run),
+			Key:  fmt.Sprintf("legion-handoff-rig-%s-%d", run, since.UnixNano())})
+		return err
+	})
 	call("IssueResults", true, func() error { _, err := client.IssueResults(ctx, issueKey); return err })
 	call("IssueResultsAt", true, func() error { _, err := client.IssueResultsAt(ctx, issueKey, rigCommit); return err })
 	return writes
@@ -2056,7 +2059,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	var withP []rigWrite
 	withP = append(withP, r.commandScript(role, env, "P", refs, r.directMessage(role.session))...)
 	withP = append(withP, r.pluginScript(clients, role, "P", refs, role.session)...)
-	daemon := &daemonRefs{handoff: refs.handoff, edited: refs.documents["plugin"], ask: refs.asks["plugin"],
+	daemon := &daemonRefs{edited: refs.documents["plugin"], ask: refs.asks["plugin"], session: role.session,
 		projectEvent: projectEvent, foreignEvent: foreignEvents[0].ID}
 	withP = append(withP, r.daemonScript(daemonClient, "P", daemon, since)...)
 	// INFRA-4799's R8: the role's token of P writes objects of Q, as a credential that names no
@@ -2100,6 +2103,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	var withQ []rigWrite
 	withQ = append(withQ, r.commandScript(other, otherEnv, "Q", refs, r.directMessage(other.session))...)
 	withQ = append(withQ, r.pluginScript(otherClients, other, "Q", refs, other.session)...)
+	daemon.session = other.session
 	withQ = append(withQ, r.daemonScript(r.otherProjectDaemonClient(), "Q", daemon, since)...)
 	var intoP clientAnswer
 	scoped := rigWrite{write: "the conversation file, uploaded to the session " + role.session + " of P's role", client: "the plugin's client"}

@@ -504,9 +504,10 @@ func (r *fleetRig) prompts(issue string, role claim.Role) []fake.Prompt {
 	return r.workers[r.token(issue, role)].Prompts()
 }
 
-// fleetHandoffs is the Dispatch the completion route reads a handoff record back from: the
-// records the rig's workers wrote with `dispatch handoff-write`, by id. Nothing else of Dispatch
-// is reached in a round, so every other read answers nothing.
+// fleetHandoffs is the Dispatch the completion route writes a handoff record to: the records the
+// daemon wrote for the rig's workers' completions, by key, a write under a key it holds answering
+// that key's record. Nothing else of Dispatch is reached in a round, so every other read answers
+// nothing.
 type fleetHandoffs struct {
 	noArtifacts
 	mu       sync.Mutex
@@ -516,25 +517,21 @@ type fleetHandoffs struct {
 	t testing.TB
 }
 
-// write is one worker writing version 1 of its phase's handoff under its own session, and
-// answers the record's id. A second write of the same phase by the same session is the same
-// record, as a worker that completes twice names the one record it wrote.
-func (d *fleetHandoffs) write(issue, word, session string) string {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	id := fmt.Sprintf("handoff-%s-%s-v1", issue, word)
-	d.handoffs[id] = dispatch.Handoff{ID: id, IssueKey: issue, Phase: word, Version: 1,
-		Author: dispatch.HandoffAuthor{Kind: "session", ID: session}}
-	return id
+// report is the handoff report of word one worker's completion carries, the same for each
+// completion of that phase by that session, as a worker that completes twice sends one report.
+func (d *fleetHandoffs) report(word, session string) string {
+	return fmt.Sprintf(`{"phase":%q,"session":%q}`, word, session)
 }
 
-func (d *fleetHandoffs) Handoff(_ context.Context, id string) (dispatch.Handoff, error) {
+func (d *fleetHandoffs) WriteHandoff(_ context.Context, write dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	handoff, ok := d.handoffs[id]
-	if !ok {
-		return dispatch.Handoff{}, &dispatch.Error{Status: http.StatusNotFound, Code: "HANDOFF_NOT_FOUND"}
+	if handoff, ok := d.handoffs[write.Key]; ok {
+		return handoff, nil
 	}
+	handoff := dispatch.Handoff{ID: fmt.Sprintf("handoff-%s-%s-v%d", write.Issue, write.Phase, len(d.handoffs)+1), IssueKey: write.Issue, Phase: write.Phase,
+		Version: 1, Author: dispatch.HandoffAuthor{Kind: "session", ID: write.Session}}
+	d.handoffs[write.Key] = handoff
 	return handoff, nil
 }
 
@@ -599,10 +596,9 @@ func (d *fleetHandoffs) Approval(context.Context, string) (dispatch.Approval, er
 }
 
 // complete is one worker's phase completion through the daemon's own route, with a grant minted
-// for its claim as the grants route mints one. A phase that ends with a handoff record has one
-// written on the Dispatch issue first, under the claim's own session, as the worker's
-// `dispatch handoff-write` writes it, and the completion names that record. It returns the status
-// and the body.
+// for its claim as the grants route mints one. A phase that ends with a handoff record carries the
+// worker's report, which the daemon writes on the Dispatch issue under the claim's own session. It
+// returns the status and the body.
 func (r *fleetRig) complete(issue string, role claim.Role, summary string) (int, string) {
 	r.t.Helper()
 	c := r.claimOf(issue, role)
@@ -619,7 +615,7 @@ func (r *fleetRig) complete(issue string, role claim.Role, summary string) (int,
 		r.t.Fatalf("%s stands at %s, whose handoff is not the %s's: this rig completes a phase its worker writes the handoff of", issue, stood.Phase, role)
 	}
 	body, err := json.Marshal(api.HandoffCompleteRequest{GrantID: grant.ID, Summary: summary,
-		HandoffID: r.handoffs.write(issue, word, c.Session), HandoffVersion: 1})
+		Report: r.handoffs.report(word, c.Session)})
 	if err != nil {
 		r.t.Fatal(err)
 	}

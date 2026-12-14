@@ -15,7 +15,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: fmt.Sprintf("Record a session's handoff for one phase of an issue, under a "+
 			"bearer credential (a cookie caller is 403 HANDOFF_FORBIDDEN): the session names itself in actor where its "+
 			"credential proves none (400 ACTOR_KIND otherwise), and a credential that proves a session may leave actor "+
-			"out, an actor naming another writer then being 403 ACTOR_SESSION_MISMATCH; phase is a lowercase slug (%s), "+
+			"out, an actor naming another writer then being 403 ACTOR_SESSION_MISMATCH, save that the issue's Legion "+
+			"daemon, on its own broker token holding legion-status, names in actor the session of the step it writes "+
+			"the handoff for, which is the record's author; phase is a lowercase slug (%s), "+
 			"and body is one JSON object as a string of at most "+
 			"%d bytes (413 REQUEST_TOO_LARGE), stored as sent with each CR LF and lone CR of its whitespace written as "+
 			"a line feed; a phase string that is not such a slug, a body "+

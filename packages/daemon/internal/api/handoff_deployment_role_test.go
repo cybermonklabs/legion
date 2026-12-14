@@ -66,9 +66,9 @@ func assertFailureText(t *testing.T, recorder *httptest.ResponseRecorder, status
 }
 
 // A role the deployment defines reports its step with the verdict pass or fail and a commit, and
-// names no handoff record: the checker at step with pass and a commit is taken, as one
+// carries no handoff report: the checker at step with pass and a commit is taken, as one
 // HandoffComplete; with no verdict it is refused STEP_VERDICT_REQUIRED, with no commit
-// MISSING_FIELD, and with a handoff record HANDOFF_RECORD_MISMATCH; with fail and returnTo 1 it is
+// MISSING_FIELD, and with a report HANDOFF_REPORT_UNEXPECTED; with fail and returnTo 1 it is
 // taken. A verdict of one of Legion's roles but the tester is refused VERDICT_ROLE_FORBIDDEN.
 func TestADeploymentRoleReportsWithAVerdictAndACommit(t *testing.T) {
 	const key = "LEGION-208"
@@ -86,9 +86,9 @@ func TestADeploymentRoleReportsWithAVerdictAndACommit(t *testing.T) {
 			code: "STEP_VERDICT_REQUIRED", text: "a step of the role checker reports the verdict pass or fail; nothing was recorded"},
 		{name: "no commit", role: "checker", req: HandoffCompleteRequest{Summary: "checked", Verdict: "pass"}, status: http.StatusBadRequest,
 			code: "MISSING_FIELD", text: "commit is required"},
-		{name: "a handoff record", role: "checker", req: HandoffCompleteRequest{Summary: "checked", Verdict: "pass", Commit: headSHA, HandoffID: "record-1", HandoffVersion: 1},
-			status: http.StatusConflict, code: "HANDOFF_RECORD_MISMATCH",
-			text: "phase step of LEGION-208 ends with no handoff record, and this completion names one: complete without handoffId and handoffVersion; this completion changed nothing"},
+		{name: "a report", role: "checker", req: HandoffCompleteRequest{Summary: "checked", Verdict: "pass", Commit: headSHA, Report: `{"note":"checked"}`},
+			status: http.StatusBadRequest, code: "HANDOFF_REPORT_UNEXPECTED",
+			text: "phase step of LEGION-208 ends with no handoff this role writes, and this completion carries a report: complete again without report; nothing was recorded"},
 		{name: "fail naming returnTo 1", role: "checker", req: HandoffCompleteRequest{Summary: "a gap", Verdict: "fail", Commit: headSHA, ReturnTo: &one}, status: http.StatusOK},
 		{name: "a reviewer's verdict", role: claim.RoleReviewer, req: HandoffCompleteRequest{Summary: "looked", Verdict: "pass", Commit: headSHA},
 			status: http.StatusBadRequest, code: "VERDICT_ROLE_FORBIDDEN", text: "only a tester, a role of the deployment or a role of the issue's plan reports a verdict"},
@@ -222,7 +222,7 @@ func TestAKeyedClaimReportsTheStoredCustomRoleRegardlessOfItsType(t *testing.T) 
 			}{
 				{HandoffCompleteRequest{Summary: "checked", Commit: headSHA}, http.StatusBadRequest, "STEP_VERDICT_REQUIRED"},
 				{HandoffCompleteRequest{Summary: "checked", Verdict: "pass"}, http.StatusBadRequest, "MISSING_FIELD"},
-				{HandoffCompleteRequest{Summary: "checked", Commit: headSHA, Verdict: "pass", HandoffID: "record-1", HandoffVersion: 1}, http.StatusConflict, "HANDOFF_RECORD_MISMATCH"},
+				{HandoffCompleteRequest{Summary: "checked", Commit: headSHA, Verdict: "pass", Report: `{"note":"checked"}`}, http.StatusBadRequest, "HANDOFF_REPORT_UNEXPECTED"},
 			} {
 				req := tc.req
 				req.GrantID = worker.grant(t)

@@ -33,7 +33,7 @@ func TestThePhasesOfAProjectLeaveEveryOtherProjectsOut(t *testing.T) {
 			issue.Repo, issue.GitHubRepo, issue.DefaultBranch = "sjawhar/legion", "sjawhar/legion", "main"
 			issue.Tree, issue.Title, issue.Phase = issue.Key, issue.Key, phase.Reviewing
 			issue.Generation, issue.Status, issue.Rank = 1, "in_progress", "U"
-			must(t, records.PutIssue(ctx, tx, issue))
+			must(t, writeIssue(ctx, tx, records, issue))
 		}
 		// written is a row of issue and role with a value in every column. The entry columns of a
 		// phase worker's row hold what a release before this one raised there, which no write of this
@@ -44,7 +44,7 @@ func TestThePhasesOfAProjectLeaveEveryOtherProjectsOut(t *testing.T) {
 				Issue: issue, Role: role, Claim: claim.Token("legion-" + strings.ToLower(issue) + "-" + string(role)),
 				HandoffCommit: "commit-" + issue, Pass: 2, HandoffRecord: "record-" + issue, HandoffVersion: 3, Rounds: 4,
 				ConflictRounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 2}, CapTold: 5, Verdict: "pass",
-				Summary: "the summary of " + issue, LastHandoff: "last-" + issue,
+				Summary: "the summary of " + issue, HandoffReport: `{"of":"` + issue + `"}`, HandoffSession: "ses-" + issue,
 				Decision:    &ReviewDecision{State: "approved", Body: "ship it", Head: "head-" + issue},
 				CompletedAt: at, Entry: 6, EntryTask: "the task of " + issue, EntryRaisedAt: at,
 				EntryAwaiting: &Awaiting{Ask: "ask-" + issue, AnsweredBy: AnsweredByAsk, Since: EventMark{Seq: 4}},
@@ -63,7 +63,7 @@ func TestThePhasesOfAProjectLeaveEveryOtherProjectsOut(t *testing.T) {
 		}
 		// listed is row as AllPhases reads it: the columns the state route reads, the step's task and
 		// place among them, which with the role's runs and the row's own entry pick a role's row now
-		// (RoleRowNow), and the zero value in every other field.
+		// (RoleRowNowRun, TaskRowNow), and the zero value in every other field.
 		listed := func(row PhaseRow) PhaseRow {
 			return PhaseRow{
 				Issue: row.Issue, Role: row.Role, Claim: row.Claim, HandoffCommit: row.HandoffCommit, Pass: row.Pass,

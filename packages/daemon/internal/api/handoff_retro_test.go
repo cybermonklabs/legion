@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -110,7 +111,7 @@ func newClosedInRetroClaim(t *testing.T, h *harness, served, kept int64) (liveCl
 	if got := seedRetroAfterClose(t, h, "LEGION-208", implementer.token, kept); got != run {
 		t.Fatalf("the retro after the close is of run %d, want run %d, the run of the retro phase's task", got, run)
 	}
-	role := record.TodaysRole(phase.Retro)
+	role := recordtest.LineRole(phase.Retro)
 	if c := machine.Claim(); c.ServingRetro() != 0 || c.ServingRun() != run || c.ServingEntry(role) != served {
 		t.Fatalf("the claim serves the retro after a close of run %d, run %d and entry %d of the %s; want none, run %d and entry %d",
 			c.ServingRetro(), c.ServingRun(), c.ServingEntry(role), role, run, served)
@@ -372,7 +373,7 @@ func TestAnUnratedCompletionAfterItsRetrosReportIsAPhaseCompletion(t *testing.T)
 		}
 
 		rated := retroReportBy(implementer.grant(t))
-		rated.Commit, rated.HandoffID, rated.HandoffVersion = headSHA, handoffID, 1
+		rated.Commit = headSHA
 		completion(t, h.complete(rated))
 		want := intake.RetroReport{Issue: key, Claim: implementer.token, Generation: run,
 			PlanRating: record.PlanRating{Rating: retroRating, Reason: retroReason}}
@@ -471,8 +472,8 @@ func TestAnUnratedCompletionAfterARetroReportWaitsForTheSameRunsReturnedPhaseTas
 	}
 	done := lastCompletion(t, facts)
 	if done.Issue != key || done.Role != claim.RoleImplementer || done.Claim != implementer.token ||
-		done.Generation != run || done.Entry != start.Entry || done.HandoffRecord != unrated.HandoffID ||
-		done.HandoffVersion != unrated.HandoffVersion || done.Commit != unrated.Commit {
+		done.Generation != run || done.Entry != start.Entry || done.HandoffRecord != h.writtenRecord(unrated.Report).ID ||
+		done.Report != unrated.Report || done.Commit != unrated.Commit {
 		t.Fatalf("the phase completion = %+v, want the same report at entry %d of run %d", done, start.Entry, run)
 	}
 	if keys := completionKeys(t, h, key); len(keys) != 1 {
