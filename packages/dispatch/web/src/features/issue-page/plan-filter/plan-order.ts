@@ -241,7 +241,7 @@ export interface GanttArrow {
 
 export interface GanttTick {
   readonly at: number;
-  /** Local midnight: the label names the date instead of the hour. */
+  /** The first instant of a local day: the label names the date instead of the hour. */
   readonly day: boolean;
 }
 
@@ -423,7 +423,9 @@ interface WallTime {
 type WallDate = Pick<WallTime, "day" | "month" | "year">;
 
 interface WallClock {
-  readonly instant: (year: number, month: number, day: number, hour: number) => number;
+  /** The first instant of a local date: its midnight, or, where the clock jumps over midnight,
+   *  the instant the jump ends. */
+  readonly dayStart: (year: number, month: number, day: number) => number;
   readonly read: (at: number) => WallTime;
 }
 
@@ -474,19 +476,23 @@ function wallClock(timeZone: string): WallClock {
     const whole = Math.floor(at / 1000) * 1000;
     return utcOf(wall.year, wall.month, wall.day, wall.hour, wall.minute, wall.second) - whole;
   };
-  // Read the offset twice because it can change between UTC and the local instant.
-  const instant = (year: number, month: number, day: number, hour: number): number => {
-    const wall = utcOf(year, month, day, hour);
-    return wall - offsetAt(wall - offsetAt(wall));
+  // Read the offset twice because it can change between UTC and the local instant. Where the
+  // clock jumps over midnight, that instant falls on the date before; the date then starts where
+  // the jump ends, midnight at the offset in force before it.
+  const dayStart = (year: number, month: number, day: number): number => {
+    const wall = utcOf(year, month, day, 0);
+    const at = wall - offsetAt(wall - offsetAt(wall));
+    const local = read(at);
+    return utcOf(local.year, local.month, local.day, 0) < wall ? wall - offsetAt(at) : at;
   };
-  return { instant, read };
+  return { dayStart, read };
 }
 
-/** A due day ends at the following local midnight. */
+/** A due day ends where the following local day starts. */
 function dayEnd(date: string, clock: WallClock): number | undefined {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(date);
   if (match === null) return undefined;
-  return clock.instant(Number(match[1]), Number(match[2]), Number(match[3]) + 1, 0);
+  return clock.dayStart(Number(match[1]), Number(match[2]), Number(match[3]) + 1);
 }
 
 const HOUR_STEPS = [1, 3, 6, 12];
@@ -494,10 +500,11 @@ const DAY_STEPS = [1, 7];
 /** The coarsest step of days R4 names, and the unit of each coarser step. */
 const FOUR_WEEKS = 28;
 
-/** Whole steps from local midnight, including a clock change. Each candidate is the first local
- *  whole hour at or after one hour past the last: a change of part of an hour, such as Lord
- *  Howe's 30 minutes, leaves every later step of one hour off the whole hour, so each step
- *  realigns to the local clock rather than keeping the offset it started with. */
+/** Whole steps from local midnight, including a clock change, and the start of each day, which is
+ *  a tick of its own where the clock skips midnight. Each candidate is the first local whole hour
+ *  at or after one hour past the last: a change of part of an hour, such as Lord Howe's 30
+ *  minutes, leaves every later step of one hour off the whole hour, so each step realigns to the
+ *  local clock rather than keeping the offset it started with. */
 function hourTicks(from: number, to: number, hours: number, clock: WallClock): GanttTick[] {
   const ticks: GanttTick[] = [];
   const wholeHourFrom = (at: number): number => {
@@ -505,35 +512,39 @@ function hourTicks(from: number, to: number, hours: number, clock: WallClock): G
     const past = (wall.minute * 60 + wall.second) * 1000 + (at % 1000);
     return past === 0 ? at : at - past + HOUR;
   };
+  let date: number | undefined;
   for (let at = wholeHourFrom(from); at <= to; at = wholeHourFrom(at + HOUR)) {
     const read = clock.read(at);
-    if (read.minute === 0 && read.second === 0 && read.hour % hours === 0) {
-      ticks.push({ at, day: read.hour === 0 });
+    const day = utcOf(read.year, read.month, read.day, 0);
+    const starts = day !== date && at === clock.dayStart(read.year, read.month, read.day);
+    date = day;
+    if (read.minute === 0 && read.second === 0 && (starts || read.hour % hours === 0)) {
+      ticks.push({ at, day: starts });
     }
   }
   return ticks;
 }
 
-/** The local date of the first midnight on the axis: the date `from` reads, or the next where
- *  `from` is past that date's midnight. */
-function firstMidnight(from: number, clock: WallClock): WallDate {
+/** The local date of the first day start on the axis: the date `from` reads, or the next where
+ *  `from` is past that date's start. */
+function firstDayStart(from: number, clock: WallClock): WallDate {
   const { day, month, year } = clock.read(from);
-  return { day: clock.instant(year, month, day, 0) < from ? day + 1 : day, month, year };
+  return { day: clock.dayStart(year, month, day) < from ? day + 1 : day, month, year };
 }
 
-/** The local date of the last midnight on the axis: the date `to` reads, or the date before
- *  where that date's midnight comes after `to`. */
-function lastMidnight(to: number, clock: WallClock): WallDate {
+/** The local date of the last day start on the axis: the date `to` reads, or the date before
+ *  where that date's start comes after `to`. */
+function lastDayStart(to: number, clock: WallClock): WallDate {
   const { day, month, year } = clock.read(to);
-  return { day: clock.instant(year, month, day, 0) <= to ? day : day - 1, month, year };
+  return { day: clock.dayStart(year, month, day) <= to ? day : day - 1, month, year };
 }
 
-/** Local midnights `days` apart up to `to`, starting with `first`, the first midnight on the
+/** Local day starts `days` apart up to `to`, starting with `first`, the first day start on the
  *  axis. */
 function dayTicks(first: WallDate, to: number, days: number, clock: WallClock): GanttTick[] {
   const ticks: GanttTick[] = [];
   for (let count = 0; ; count += 1) {
-    const at = clock.instant(first.year, first.month, first.day + count * days, 0);
+    const at = clock.dayStart(first.year, first.month, first.day + count * days);
     if (!(at <= to)) return ticks;
     ticks.push({ at, day: true });
   }
@@ -542,7 +553,7 @@ function dayTicks(first: WallDate, to: number, days: number, clock: WallClock): 
 /** The smallest allowed step that fits: 1, 3, 6 or 12 hours, 1 or 7 days, else 28 days or the
  *  smallest whole multiple of 28 days that fits (`fourWeekAxis`). */
 function axisOf(from: number, to: number, most: number, clock: WallClock): GanttAxis {
-  const first = firstMidnight(from, clock);
+  const first = firstDayStart(from, clock);
   const steps = [
     ...HOUR_STEPS.map((hours) => ({
       step: hours * HOUR,
@@ -564,12 +575,12 @@ function axisOf(from: number, to: number, most: number, clock: WallClock): Gantt
 /**
  * The axis whose ticks stand the smallest whole multiple of 28 days apart that puts at most
  * `most` ticks on it, and no tick where none is allowed (R4). It works the step out from the
- * first and the last midnight on the axis and lays only the ticks it keeps, so its work grows
+ * first and the last day start on the axis and lays only the ticks it keeps, so its work grows
  * with `most`, not with the span.
  *
- * No local midnight comes before the one of the date before it, so the ticks `step` days apart
- * are the midnights of the dates `first + j * step` up to the last midnight on the axis, `days`
- * days after `first`: `floor(days / step) + 1` of them. That is at most `most` exactly where
+ * Each local day starts after the day before it, so the ticks `step` days apart are the starts of
+ * the dates `first + j * step` up to the last day start on the axis, `days` days after `first`:
+ * `floor(days / step) + 1` of them. That is at most `most` exactly where
  * `days < step * most`, so the smallest multiple of 28 days that fits is
  * `28 * (floor(days / (28 * most)) + 1)`, and the multiple before it lays at least `most + 1`.
  * Both count calendar days, so no clock change on the axis moves them.
@@ -583,7 +594,7 @@ function fourWeekAxis(
 ): GanttAxis {
   const allowed = Math.floor(most);
   if (allowed < 1) return { from, step: FOUR_WEEKS * DAY, ticks: [], to };
-  const last = lastMidnight(to, clock);
+  const last = lastDayStart(to, clock);
   const days =
     (utcOf(last.year, last.month, last.day, 0) - utcOf(first.year, first.month, first.day, 0)) /
     DAY;

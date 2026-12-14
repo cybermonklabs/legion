@@ -1150,6 +1150,88 @@ test("a span over a clock change of 30 minutes stands its ticks at whole local h
   ]);
 });
 
+// R4 where the clock skips midnight: a day starts at its first instant. On 6 September 2026 the
+// clock in Santiago goes from 00:00 -04 to 01:00 -03 at 04:00Z, so the due day 5 September ends
+// there, and the day's ticks stand there and name 6 September. Havana skips the midnight of
+// 8 March at 05:00Z; Cairo, east of UTC, starts 24 April at 01:00 +03, 22:00Z the day before.
+test("a due day before a midnight gap ends where the next day starts, and that start is a dated tick", () => {
+  const santiago = "America/Santiago";
+  const start = Date.parse("2026-09-06T04:00:00Z");
+  const dueOf = (timeZone: string, due: string, now: string) =>
+    chartOf([], { due, now: Date.parse(now), timeZone }).due;
+  expect(dueOf(santiago, "2026-09-05", "2026-09-04T04:00:00Z")).toBe(start);
+  expect(dueOf("America/Havana", "2026-03-07", "2026-03-06T05:00:00Z")).toBe(
+    Date.parse("2026-03-08T05:00:00Z")
+  );
+  expect(dueOf("Africa/Cairo", "2026-04-23", "2026-04-23T20:00:00Z")).toBe(
+    Date.parse("2026-04-23T22:00:00Z")
+  );
+  const daily = chartOf([], {
+    due: "2026-09-10",
+    now: Date.parse("2026-09-01T12:00:00Z"),
+    timeZone: santiago,
+  });
+  expect(daily.axis.step).toBe(DAY);
+  expect(ticksOf(daily)).toEqual([
+    "2026-09-02T04:00:00.000Z day",
+    "2026-09-03T04:00:00.000Z day",
+    "2026-09-04T04:00:00.000Z day",
+    "2026-09-05T04:00:00.000Z day",
+    "2026-09-06T04:00:00.000Z day",
+    "2026-09-07T03:00:00.000Z day",
+    "2026-09-08T03:00:00.000Z day",
+    "2026-09-09T03:00:00.000Z day",
+    "2026-09-10T03:00:00.000Z day",
+    "2026-09-11T03:00:00.000Z day",
+  ]);
+});
+
+// The hour ticks of that day: the tick at its first instant names its date, though its hour reads
+// 01:00, and so does Cairo's; a step of 3 hours, which no tick at 01:00 meets, still draws one
+// there, as every other day draws its 00:00.
+test("an hour tick at the first instant of a day whose midnight the clock skips names its date", () => {
+  const across = (timeZone: string, from: string, to: string) =>
+    chartOf(
+      [{ dependsOn: [], end: Date.parse(to), key: "A", label: "A", start: Date.parse(from) }],
+      { now: Date.parse(to), timeZone }
+    );
+  const hourly = across("America/Santiago", "2026-09-06T02:00:00Z", "2026-09-06T06:00:00Z");
+  expect(hourly.axis.step).toBe(HOUR);
+  expect(ticksOf(hourly)).toEqual([
+    "2026-09-06T02:00:00.000Z",
+    "2026-09-06T03:00:00.000Z",
+    "2026-09-06T04:00:00.000Z day",
+    "2026-09-06T05:00:00.000Z",
+    "2026-09-06T06:00:00.000Z",
+  ]);
+  const cairo = across("Africa/Cairo", "2026-04-23T20:00:00Z", "2026-04-23T23:00:00Z");
+  expect(ticksOf(cairo)).toEqual([
+    "2026-04-23T20:00:00.000Z",
+    "2026-04-23T21:00:00.000Z",
+    "2026-04-23T22:00:00.000Z day",
+    "2026-04-23T23:00:00.000Z",
+  ]);
+  const threeHours = chartOf([], {
+    due: "2026-09-06",
+    now: Date.parse("2026-09-05T22:00:00Z"),
+    timeZone: "America/Santiago",
+  });
+  expect(threeHours.axis.step).toBe(3 * HOUR);
+  expect(ticksOf(threeHours)).toEqual([
+    "2026-09-05T22:00:00.000Z",
+    "2026-09-06T01:00:00.000Z",
+    "2026-09-06T04:00:00.000Z day",
+    "2026-09-06T06:00:00.000Z",
+    "2026-09-06T09:00:00.000Z",
+    "2026-09-06T12:00:00.000Z",
+    "2026-09-06T15:00:00.000Z",
+    "2026-09-06T18:00:00.000Z",
+    "2026-09-06T21:00:00.000Z",
+    "2026-09-07T00:00:00.000Z",
+    "2026-09-07T03:00:00.000Z day",
+  ]);
+});
+
 test("a span shorter than one hour is drawn one hour long", () => {
   const layout = chartOf(asIssues([{ estimate: 20, label: "A" }]));
   expect([iso(layout.axis.from), iso(layout.axis.to)]).toEqual([t("19:00"), t("20:00")]);

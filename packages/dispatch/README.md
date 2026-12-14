@@ -51,6 +51,7 @@ Ticks stand 1, 3, 6 or 12 hours, 1 or 7 days, or a whole multiple of 28 days apa
 The axis draws at most one tick for each 48 px, and never more than 12.
 Long spans use the smallest 28-day multiple that fits this bound.
 The bound holds for every accepted due date, from year 1 through year 9999.
+A day starts at its first instant: where the clock skips midnight, the due mark and that day's dated tick stand where the jump ends.
 
 Anchored comment and decision cards keep their wanted positions beside the document, moving down only to leave an 8 px gap below the preceding card.
 Each region stacks its cards in the order its caller passes them; the stack does not sort them into document order.
