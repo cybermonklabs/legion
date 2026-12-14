@@ -8,8 +8,14 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func init() {
@@ -426,19 +432,7 @@ func fieldRowBuildBroadcast(t *testing.T, env *identifierCaseEnv, entry identifi
 		ExpectWarning:        fieldRowIsLoneCRForm(form),
 		ExpectedWarningRoute: "POST " + entry.Pattern,
 		ExpectedWarningField: "session_ids",
-		AfterComparison: func(t testing.TB, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
-			t.Helper()
-			var l, r struct {
-				ID string `json:"id"`
-			}
-			if json.Unmarshal(leftAns.body, &l) == nil && l.ID != "" {
-				fieldRowAwaitBroadcastDeliveries(t, leftStack, l.ID)
-			}
-			if json.Unmarshal(rightAns.body, &r) == nil && r.ID != "" {
-				fieldRowAwaitBroadcastDeliveries(t, rightStack, r.ID)
-			}
-			fieldRowBindDynamicResponse(t, built, leftStack, rightStack, leftAns, rightAns, binder)
-		},
+		AfterComparison:      fieldRowBindBroadcastAfterComparison,
 	}
 	if fieldRowIsLoneCRForm(form) {
 		req.AfterWarningWrite = func(t *testing.T, stack *identifierRoleStack, ans httpAnswer) {
@@ -454,6 +448,94 @@ func fieldRowBuildBroadcast(t *testing.T, env *identifierCaseEnv, entry identifi
 		}
 	}
 	return req
+}
+
+// fieldRowBindBroadcastAfterComparison binds a broadcast's two answers once each side's deliveries
+// have left pending, then the envelope of each delivery (fieldRowBindBroadcastEnvelopes).
+func fieldRowBindBroadcastAfterComparison(t testing.TB, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
+	t.Helper()
+	var l, r struct {
+		ID string `json:"id"`
+	}
+	lSent := json.Unmarshal(leftAns.body, &l) == nil && l.ID != ""
+	rSent := json.Unmarshal(rightAns.body, &r) == nil && r.ID != ""
+	if lSent {
+		fieldRowAwaitBroadcastDeliveries(t, leftStack, l.ID)
+	}
+	if rSent {
+		fieldRowAwaitBroadcastDeliveries(t, rightStack, r.ID)
+	}
+	fieldRowBindDynamicResponse(t, built, leftStack, rightStack, leftAns, rightAns, binder)
+	if lSent && rSent {
+		fieldRowBindBroadcastEnvelopes(t, leftStack, rightStack, l.ID, r.ID, binder)
+	}
+}
+
+type fieldRowBroadcastMessage struct {
+	id, target string
+	envelopes  map[int]string
+}
+
+// fieldRowBroadcastMessages reads the messages broadcastID sent, in their broadcast position, each
+// with the envelope id of every delivery attempt the listener answered one for.
+func fieldRowBroadcastMessages(t testing.TB, stack *identifierRoleStack, broadcastID string) []fieldRowBroadcastMessage {
+	t.Helper()
+	rows, err := stack.Pool.Query(context.Background(), `
+		SELECT m.id::text, coalesce(m.target, ''), md.attempt, md.envelope_id
+		FROM messages m LEFT JOIN message_deliveries md ON md.message_id = m.id
+		WHERE m.broadcast_id = $1::uuid
+		ORDER BY m.broadcast_position, m.id, md.attempt`, broadcastID)
+	if err != nil {
+		t.Fatalf("%s read the deliveries of broadcast %s: %v", stack.Role, broadcastID, err)
+	}
+	defer rows.Close()
+	var out []fieldRowBroadcastMessage
+	for rows.Next() {
+		var id, target string
+		var attempt *int
+		var envelope *string
+		if err := rows.Scan(&id, &target, &attempt, &envelope); err != nil {
+			t.Fatalf("%s read a delivery of broadcast %s: %v", stack.Role, broadcastID, err)
+		}
+		if len(out) == 0 || out[len(out)-1].id != id {
+			out = append(out, fieldRowBroadcastMessage{id: id, target: target, envelopes: map[int]string{}})
+		}
+		if attempt != nil && envelope != nil {
+			out[len(out)-1].envelopes[*attempt] = *envelope
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("%s read the deliveries of broadcast %s: %v", stack.Role, broadcastID, err)
+	}
+	return out
+}
+
+// fieldRowBindBroadcastEnvelopes binds the envelope id of each delivery the two broadcasts made,
+// which the listener also publishes the message under as its event_id, to its counterpart: the
+// messages pair by broadcast position where they name one target, and their deliveries by attempt.
+func fieldRowBindBroadcastEnvelopes(t testing.TB, leftStack, rightStack *identifierRoleStack, leftID, rightID string, binder *identifierIDBinder) {
+	t.Helper()
+	lMsgs := fieldRowBroadcastMessages(t, leftStack, leftID)
+	rMsgs := fieldRowBroadcastMessages(t, rightStack, rightID)
+	if len(lMsgs) != len(rMsgs) {
+		return
+	}
+	for i, l := range lMsgs {
+		r := rMsgs[i]
+		if l.target != r.target {
+			continue
+		}
+		if err := binder.BindPair(l.id, r.id, "messages.id"); err != nil {
+			t.Fatalf("bind broadcast message %d: %v", i, err)
+		}
+		for attempt, lEnv := range l.envelopes {
+			if rEnv, ok := r.envelopes[attempt]; ok {
+				if err := binder.BindPair(lEnv, rEnv, "message_deliveries.envelope_id"); err != nil {
+					t.Fatalf("bind the envelope of attempt %d of broadcast message %d: %v", attempt, i, err)
+				}
+			}
+		}
+	}
 }
 
 func fieldRowBuildDismissed(t *testing.T, env *identifierCaseEnv, entry identifierInventoryEntry, form string) identifierBuiltRequest {
@@ -763,4 +845,148 @@ func fieldRowBuildResultScreenshots(t *testing.T, env *identifierCaseEnv, entry 
 		}
 	}
 	return req
+}
+
+// TestFieldRowBroadcastEnvelopesBindTheirOwnDeliveries holds the envelope pairs a broadcast's
+// AfterComparison binds to each side's own deliveries: the envelope of each attempt binds in its
+// message_deliveries row and as the event_id of the notification published under it, and another
+// message's envelope, another attempt's, or a value no delivery holds fails.
+func TestFieldRowBroadcastEnvelopesBindTheirOwnDeliveries(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	type delivery struct {
+		message, session, envelope string
+		attempt                    int
+	}
+	type seeded struct {
+		stack      *identifierRoleStack
+		broadcast  string
+		deliveries []delivery
+	}
+	seed := func(role string) seeded {
+		t.Helper()
+		database := storetest.Open(t)
+		pool, err := pgxpool.New(ctx, database.Pool.Config().ConnString())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(pool.Close)
+		s := seeded{stack: &identifierRoleStack{Role: role, Pool: pool}}
+		if err := pool.QueryRow(ctx, `
+			insert into broadcasts (author, body, delivery) values ('{"kind":"user","id":"ada@example.test"}', 'Envelope broadcast', 'btw')
+			returning id::text
+		`).Scan(&s.broadcast); err != nil {
+			t.Fatalf("seed broadcast: %v", err)
+		}
+		for position, session := range []string{"idref-field-bcast-live", "idref-field-bcast-other"} {
+			var message string
+			if err := pool.QueryRow(ctx, `
+				insert into messages (author, body, target, broadcast_id, broadcast_position)
+				values ('{"kind":"user","id":"ada@example.test"}', 'Envelope broadcast', $1, $2::uuid, $3) returning id::text
+			`, "session:"+session, s.broadcast, position).Scan(&message); err != nil {
+				t.Fatalf("seed the message to %s: %v", session, err)
+			}
+			attempts := 1
+			if position == 0 {
+				attempts = 2
+			}
+			for attempt := 1; attempt <= attempts; attempt++ {
+				envelope := fieldRowHashString(fmt.Sprintf("%s|%s|%d", role, session, attempt))[:32]
+				if _, err := pool.Exec(ctx, `
+					insert into message_deliveries (message_id, attempt, delivery, session_id, state, envelope_id)
+					values ($1::uuid, $2, 'btw', $3, 'sent', $4)
+				`, message, attempt, session, envelope); err != nil {
+					t.Fatalf("seed attempt %d to %s: %v", attempt, session, err)
+				}
+				s.deliveries = append(s.deliveries, delivery{message: message, session: session, envelope: envelope, attempt: attempt})
+			}
+		}
+		return s
+	}
+	left, right := seed("W"), seed("B")
+	start := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	rWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)}
+	effects := func(win identifierTimeWindow, s seeded, rowEnvelopes, eventIDs []string) *identifierRequestEffectDelta {
+		t.Helper()
+		rows := make([]r4TableRow, 0, len(s.deliveries))
+		calls := make([]map[string]any, 0, len(s.deliveries))
+		for i, d := range s.deliveries {
+			rows = append(rows, r4TableRow{
+				Key: fmt.Sprintf("message_id=%s,attempt=%d", d.message, d.attempt),
+				Columns: map[string]any{"operation": "added", "after": map[string]any{
+					"message_id": d.message, "attempt": json.Number(strconv.Itoa(d.attempt)), "delivery": "btw",
+					"session_id": d.session, "state": "sent", "envelope_id": rowEnvelopes[i],
+				}},
+			})
+			data, err := json.Marshal(map[string]any{"event_id": eventIDs[i], "session_id": d.session, "body": "Envelope broadcast"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls = append(calls, map[string]any{
+				"stream": "S", "sequence": json.Number(strconv.Itoa(i + 1)), "subject": "notifications.agent." + d.session,
+				"headers": map[string]any{}, "data": identifierEffectPayload(data),
+			})
+		}
+		return &identifierRequestEffectDelta{
+			Tables: map[string][]r4TableRow{"message_deliveries": rows}, Probes: map[string]int64{},
+			Calls: map[string][]map[string]any{"nats": calls}, Window: win,
+		}
+	}
+	own := func(s seeded) []string {
+		out := make([]string, len(s.deliveries))
+		for i, d := range s.deliveries {
+			out[i] = d.envelope
+		}
+		return out
+	}
+	compare := func(rowEnvelopes, eventIDs []string) identifierComparisonResult {
+		t.Helper()
+		binder := newIdentifierIDBinder()
+		created := func(s seeded) httpAnswer {
+			return httpAnswer{status: http.StatusCreated, body: []byte(`{"id":"` + s.broadcast + `","recipients":[]}` + "\n")}
+		}
+		built := identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v2/broadcasts"}
+		fieldRowBindBroadcastAfterComparison(t, &built, left.stack, right.stack, created(left), created(right), binder)
+		answer := func(d *identifierRequestEffectDelta) identifierObservedAnswer {
+			return identifierObservedAnswer{Method: http.MethodPost, Status: http.StatusCreated, Header: http.Header{}, Body: []byte("{}"), Window: d.Window, RequestEffects: d}
+		}
+		return compareIdentifierAnswersUnrecorded(
+			answer(effects(lWin, left, own(left), own(left))),
+			answer(effects(rWin, right, rowEnvelopes, eventIDs)),
+			identifierComparisonConfig{Mode: compareWToB, IDBinder: binder},
+		)
+	}
+	replaced := func(at int, value string) []string {
+		out := own(right)
+		out[at] = value
+		return out
+	}
+
+	t.Run("each-delivery's-own-envelope-binds", func(t *testing.T) {
+		if res := compare(own(right), own(right)); !res.Equal {
+			t.Fatalf("the envelope of each side's own delivery must bind: %v", res.Differences)
+		}
+	})
+	t.Run("another-message's-envelope-fails", func(t *testing.T) {
+		res := compare(replaced(0, right.deliveries[2].envelope), own(right))
+		if res.Equal {
+			t.Fatal("a delivery row holding the envelope of another message's delivery passed")
+		}
+		t.Logf("rejected another message's envelope: %v", res.Differences)
+	})
+	t.Run("another-attempt's-envelope-fails", func(t *testing.T) {
+		res := compare(replaced(0, right.deliveries[1].envelope), own(right))
+		if res.Equal {
+			t.Fatal("a delivery row holding the envelope of the message's other attempt passed")
+		}
+		t.Logf("rejected another attempt's envelope: %v", res.Differences)
+	})
+	t.Run("an-event-id-no-delivery-holds-fails", func(t *testing.T) {
+		res := compare(own(right), replaced(0, fieldRowHashString("no delivery")[:32]))
+		if res.Equal {
+			t.Fatal("a notification whose event_id no delivery holds passed")
+		}
+		t.Logf("rejected an unheld event_id: %v", res.Differences)
+	})
 }
