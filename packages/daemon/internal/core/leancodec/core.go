@@ -20,11 +20,11 @@ func PutClose(w *Writer, c core.Close) {
 	w.String(c.Kind)
 	w.String(c.Subject)
 	w.Int64(c.Episode)
-	w.String(c.Outcome)
+	w.String(string(c.Outcome))
 }
 
 func GetClose(r *Reader) core.Close {
-	return core.Close{Kind: r.String(), Subject: r.String(), Episode: r.Int64(), Outcome: r.String()}
+	return core.Close{Kind: r.String(), Subject: r.String(), Episode: r.Int64(), Outcome: core.Outcome(r.String())}
 }
 
 func PutMoot(w *Writer, m core.Moot) {
@@ -46,7 +46,7 @@ func MarkOpen(p int64, o core.Open) core.Open {
 
 func MarkClose(p int64, c core.Close) core.Close {
 	return core.Close{Kind: MarkString(p+1, c.Kind), Subject: MarkString(p+2, c.Subject), Episode: MarkInt64(p+3, c.Episode),
-		Outcome: MarkString(p+4, c.Outcome)}
+		Outcome: core.Outcome(MarkString(p+4, string(c.Outcome)))}
 }
 
 func MarkMoot(p int64, m core.Moot) core.Moot {

@@ -61,7 +61,7 @@ func someOpen(r *rand.Rand) core.Open {
 }
 
 func someClose(r *rand.Rand) core.Close {
-	return core.Close{Kind: someString(r), Subject: someString(r), Episode: someInt64(r), Outcome: someString(r)}
+	return core.Close{Kind: someString(r), Subject: someString(r), Episode: someInt64(r), Outcome: core.Outcome(someString(r))}
 }
 
 func someMoot(r *rand.Rand) core.Moot {

@@ -9,7 +9,8 @@ Lean proves the core's theorems over the copy.
 
 - `lakefile.lean`: one library, `Cores`, whose modules are every file under `Cores/`, so a core adds files and no line here.
   The module facet `archive` writes `.lake/build/lib/<module>.a`, the static archive of one module and every module it imports.
-- `Cores/Core.lean`: the copy of `internal/core` (`Time`, `EffectID`, `Bound`, `Open`, `Close`, `Moot`).
+- `Cores/Core.lean`: the copy of `internal/core` (`Time`, `EffectID`, `Bound`, `Outcome`, `validOutcome`, `Withdrawal`, `Open`, `Close`, `Moot`).
+- `Cores/Core/OutcomeTests.lean`: the allowed and refused outcome matrix, including notice and unknown kinds.
 - `Cores/Codec.lean`: the byte encoding Go's `internal/core/leancodec` shares, the proof that its reader undoes its writer (`Codec.Wire`), and the marks of the round trip (`Codec.Mark`).
 - `Cores/Core/Link.lean`: the round trip of the leaf's types, which `leancodec`'s test runs.
 - `Cores/<Core>/`: one core's copy: its types, their `Wire` and `Mark` instances, its step, its `Link` module, its theorems and its planted faults.
