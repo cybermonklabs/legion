@@ -1080,6 +1080,7 @@ for (const outcome of ["refused", "stopped"] as const) {
     const first = render(keyedPage(before, open));
     try {
       const card = within(await screen.findByTestId("ask-ask-1"));
+      await waitFor(() => expect(before.isFetching()).toBe(0));
       const ship = await card.findByRole("radio", { name: "Ship" });
       await user.click(ship);
       await user.click(card.getByLabelText("Your answer"));
@@ -1395,6 +1396,7 @@ test("a question back from b the reader stopped past SEND_DEADLINE_MS holds Answ
   let faked = true;
   try {
     const card = within(await screen.findByTestId("ask-ask-1"));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
     const ship = await card.findByRole("radio", { name: "Ship" });
     await user.click(ship);
     await user.click(card.getByLabelText(ASK_FORM_WORDS.your_answer));
