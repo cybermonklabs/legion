@@ -17,8 +17,29 @@ PLUGIN = "packages/pi-legion/extensions/legion.ts"
 OVERLAY = tuple("packages/daemon/internal/daemon/" + name for name in (
     "w1_daemon_wait_live_test.go", "w1_core_evidence_live_test.go",
     "rig_live_test.go", "rig_runtime_live_test.go", "localruntime_live_test.go",
-    "w1_contact_proxy_live_test.go",
-))
+    "w1_contact_proxy_live_test.go", "rig_nats_live_test.go",
+)) + ("packages/daemon/internal/testenvoy/pinned.go",)
+FROZEN_PRODUCTION = (
+    "packages/pi-shared/src/daemon-client.ts",
+    "packages/pi-shared/src/legion-claim-core.ts",
+    "packages/pi-shared/src/claim-contact.ts",
+    "packages/pi-shared/src/daemon-wait.ts",
+    PLUGIN,
+    "packages/daemon/internal/daemon/daemon.go",
+    "packages/daemon/internal/daemon/supervisor.go",
+    "packages/daemon/internal/daemon/apihealth.go",
+    "packages/daemon/internal/api/claims.go",
+    "packages/daemon/internal/api/owed.go",
+    "packages/daemon/internal/api/requests.go",
+    "packages/daemon/internal/supervise/machine.go",
+    "packages/daemon/internal/supervise/table.go",
+    "packages/daemon/internal/supervise/rebuild.go",
+    "packages/daemon/internal/supervise/owed.go",
+    CONTACT,
+    HEALTH,
+    "packages/daemon/internal/runtime/runtime.go",
+    "packages/daemon/internal/runtime/spawnspec.go",
+)
 MUTATIONS = (
     "client-one-hour", "no-lease", "reready-resets-lease", "count-inside-episodes",
     "no-boot-lease", "capped-credit", "nonrenewing-read", "every-owed-renews",
@@ -358,6 +379,18 @@ def apply_overlay(source, destination, manifest):
     if git(destination, "rev-parse", "HEAD").decode().strip() != BASE:
         raise ValueError(f"overlay destination must be frozen base {BASE}")
     changes = overlay_changes(source)
+    base_paths = set(git(destination, "ls-tree", "-r", "--name-only", "-z", BASE,
+                         "--", *FROZEN_PRODUCTION).decode().split("\0"))
+    production = []
+    for file in FROZEN_PRODUCTION:
+        original = git(destination, "show", f"{BASE}:{file}") if file in base_paths else None
+        target = destination / file
+        final = target.read_bytes() if target.exists() else None
+        if original != final:
+            raise ValueError(f"frozen production input differs from {BASE}: {file}")
+        production.append({"path": file,
+                           "base_sha256": sha(original) if original is not None else None,
+                           "final_sha256": sha(final) if final is not None else None})
     files = []
     patches = []
     for file, text in changes.items():
@@ -377,7 +410,8 @@ def apply_overlay(source, destination, manifest):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding="utf-8")
     record(manifest, {"base_head": BASE, "source_head": git(source, "rev-parse", "HEAD").decode().strip(),
-                      "files": files, "unified_diff": "".join(patches)})
+                      "files": files, "unified_diff": "".join(patches),
+                      "production_identity": production})
 
 
 def main():

@@ -58,6 +58,12 @@ It compares both source inventories before running and writes `witness-source.js
 The mutation manifest also binds the witness root, head and working-tree digest.
 `LEGION_E2E_R1_WITNESS_ROOT` selects that unmutated profile for the reporters only.
 
-The frozen-base entry installs the base's own dependencies and overlays only six test files.
+The frozen-base entry installs the base's own dependencies and overlays eight test-only files from the current source checkout.
+These include the NATS rig and listener-pin helper, so both parts use the same listener, grants and matching bucket provisioner.
+Provisioning uses the rig's separate fixture-only NATS user before the listener starts.
+The base's retry, daemon, runtime, supervision, lease and contact production inputs remain frozen.
 It writes `overlay-manifest.json` and `base-error-matrix-control.json` before the physical control.
+The overlay manifest retains source/base/final hashes and the exact test-only diff.
+Its separate, bounded `production_identity` list compares critical production inputs with Git bytes from `49c6a355c8d3758573cd917e23fd7599fdb0198b`, including required absences.
+A mismatch fails before the overlay writes any file.
 The matrix uses the base's unchanged retry implementation, a real unanswered loopback fetch and four injected network-error codes.

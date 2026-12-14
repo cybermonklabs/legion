@@ -43,8 +43,19 @@ python3 scripts/e2e/lib/daemon-wait-mutate.py overlay "$PWD" "$BASE_CHECKOUT" "$
 ```
 
 The destination must name frozen base `49c6a355c8d3758573cd917e23fd7599fdb0198b` under the scratch root.
-The overlay contains only `w1_daemon_wait_live_test.go`, `w1_core_evidence_live_test.go`, `rig_live_test.go`, `rig_runtime_live_test.go`, `localruntime_live_test.go` and `w1_contact_proxy_live_test.go` under `packages/daemon/internal/daemon`.
+The overlay contains eight files: seven test files under `packages/daemon/internal/daemon` and `packages/daemon/internal/testenvoy/pinned.go`.
+The test files are `w1_daemon_wait_live_test.go`, `w1_core_evidence_live_test.go`, `rig_live_test.go`, `rig_runtime_live_test.go`, `localruntime_live_test.go`, `w1_contact_proxy_live_test.go` and `rig_nats_live_test.go`.
+All eight come from the source checkout's files, including its working-tree changes.
+The base uses the same listener pin, grants pin and matching bucket provisioner as the positive run, not its historical listener.
+The overlay retains `startRig`'s provisioning branch, `rigNATS.provisionBuckets`, its separate fixture-only NATS user and `testenvoy.PinnedFixtureBuckets`.
+The frozen base already supplies `testbuild.EnvoyBinary`, which the head-listener branch uses, so provisioning needs no further helper files.
 The test-only adaptations remove the rig's Claude-bound assignment, the runtime field and launch assignment, and its final idle-environment merge/import.
 They also remove the `appauth.RoleApps` parameter from the rig and local-runtime hooks and from the rig's forwarded call, because the base's runtime hook has no such parameter.
 No base production source, plugin source or contract fixture is overlaid.
-The manifest records source, base and final overlay SHA-256 values and the exact overlay diff.
+The manifest retains `source_head`, `base_head`, each file's source/base/final SHA-256 values (`source_sha256`, `base_sha256`, `overlay_sha256`) and the exact overlay diff.
+Its separate `production_identity` list compares the destination's critical production inputs with Git bytes from the frozen base.
+The bounded list covers the retry client, claim startup, periodic contact, plugin, daemon assembly, supervisor, contact-health assembly, claim API, owed API, request types, supervision machine, transition table, rebuild, owed decisions, contact leases, health accounting, runtime interface and spawn specification.
+Each entry records `base_sha256` and `final_sha256`.
+Files absent from the base, including its missing contact-lease and health-accounting implementations, must remain absent and record `null` hashes.
+A production mismatch fails before any overlay file is written.
+The `stage` source inventory, its sibling location and the `mutate` manifest schema are unchanged.

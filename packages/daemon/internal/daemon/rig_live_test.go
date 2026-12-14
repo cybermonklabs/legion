@@ -67,6 +67,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testenvoy"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -244,6 +245,15 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		r.cfg.EnvoyTokenFile = filepath.Join(t.TempDir(), "envoy-token")
 		writeProofFile(t, r.cfg.EnvoyTokenFile, r.listenerToken)
 	} else {
+		var fixtureBuckets string
+		if opts.headListener {
+			fixtureBuckets = testbuild.EnvoyBinary(t, "./internal/testnats/cmd/fixturebuckets")
+		} else {
+			fixtureBuckets = testenvoy.PinnedFixtureBuckets(t)
+		}
+		if fixtureBuckets != "" {
+			r.nats.provisionBuckets(fixtureBuckets, r.evidence)
+		}
 		sessionAge := opts.listenerSessionAge
 		if sessionAge == 0 {
 			sessionAge = rigSessionAge

@@ -42,8 +42,9 @@
 #                   Any grants.json an earlier run left in the evidence is removed before the
 #                   build, so the driver reads this run's own or none. Where LIVE_RIG_PREBUILT
 #                   names a directory a build Job filled at the same pins with the same commands
-#                   (envoy-listener, grants.json and driver), the run fetches and builds nothing
-#                   and takes the listener and the grants from it, held to the same pins.
+#                   (envoy-listener, grants.json and driver, plus fixturebuckets where that pinned
+#                   tree supplies it), the run fetches and builds nothing and takes the programs
+#                   and the grants from it, held to the same pins.
 #   driver          the daemon package's `-tags e2e` test binary, from root (build_daemon_driver),
 #                   or LIVE_RIG_PREBUILT's driver where that is set.
 #   proof           the driver with PATTERN as -test.run and LIVE_RIG_TEST_TIMEOUT (90m when unset)
@@ -231,7 +232,7 @@ live_rig_cleanup() {
 
 live_rig_proof() {
   local slug=$2 pattern=$3 expect=${5:-pass} wanted=${6:-either} test_name nats_bin choice
-  local base model_id key_from name repo listener_from grants_from build_info changed missing leftovers removed
+  local base model_id key_from name repo listener_from grants_from build_info changed missing leftovers removed fixture_buckets=''
   local line waited release revision image grants_release grants_revision ldflags live_rig_status=0 live_rig_proof_failed=''
   local -A pins=()
   proof_label=$1
@@ -323,6 +324,11 @@ live_rig_proof() {
     cp "$LIVE_RIG_PREBUILT/envoy-listener" "$work/envoy-listener" && chmod 0755 "$work/envoy-listener" ||
       fail "could not take the prebuilt listener from $LIVE_RIG_PREBUILT"
     listener_from="prebuilt in $LIVE_RIG_PREBUILT" grants_from="prebuilt in $LIVE_RIG_PREBUILT"
+    if [ -e "$LIVE_RIG_PREBUILT/fixturebuckets" ]; then
+      cp "$LIVE_RIG_PREBUILT/fixturebuckets" "$work/fixturebuckets" && chmod 0755 "$work/fixturebuckets" ||
+        fail "could not take the prebuilt fixturebuckets from $LIVE_RIG_PREBUILT"
+      fixture_buckets=$work/fixturebuckets
+    fi
   else
     repo=$work/pinned
     git init -q "$repo" >>"$evidence/listener-build.log" 2>&1 || fail "could not make the run's own git repository $repo"
@@ -346,6 +352,13 @@ live_rig_proof() {
       env -u GOWORK CGO_ENABLED=0 go build -ldflags "$ldflags" -o "$work/envoy-listener" ./cmd/listener) \
       >>"$evidence/listener-build.log" 2>&1 ||
       fail "the listener at $revision did not build; see $evidence/listener-build.log"
+    if [ -d "$work/listener-src/packages/envoy/internal/testnats/cmd/fixturebuckets" ]; then
+      (cd "$work/listener-src/packages/envoy" &&
+        env -u GOWORK CGO_ENABLED=0 go build -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets) \
+        >>"$evidence/listener-build.log" 2>&1 ||
+        fail "fixturebuckets at $revision did not build; see $evidence/listener-build.log"
+      fixture_buckets=$work/fixturebuckets
+    fi
   fi
   build_info=$(go version -m "$work/envoy-listener" |
     awk '$1 == "path" {printf "path=%s ", $2} $1 == "build" && $2 ~ /^vcs\.(revision|modified)=/ {printf "%s ", $2}') ||
@@ -367,6 +380,18 @@ live_rig_proof() {
   # is, rather than refused in proof by startRig.
   [[ " $build_info " == *" vcs.revision=$revision "* && " $build_info " == *" vcs.modified=false "* ]] ||
     fail "the listener built at $revision names $build_info, and testenvoy.CheckPinned takes only vcs.revision=$revision vcs.modified=false: Go reads vcs.modified from the tree's status, its untracked files among them"
+  if [ -n "$fixture_buckets" ]; then
+    go version -m "$fixture_buckets" >"$evidence/fixturebuckets-build-info.txt" ||
+      fail "could not read the build information of $fixture_buckets"
+    build_info=$(awk '$1 == "path" {printf "path=%s ", $2} $1 == "build" && $2 ~ /^vcs\.(revision|modified)=/ {printf "%s ", $2}' \
+      "$evidence/fixturebuckets-build-info.txt")
+    [[ " $build_info " == *" path=github.com/sjawhar/envoy/internal/testnats/cmd/fixturebuckets "* &&
+       " $build_info " == *" vcs.revision=$revision "* && " $build_info " == *" vcs.modified=false "* ]] ||
+      fail "fixturebuckets names $build_info; want the provisioner at $revision with vcs.modified=false"
+    note "the listener's buckets will be provisioned by $fixture_buckets at $revision"
+  else
+    note "no fixturebuckets supplied: the pinned listener must create its own buckets"
+  fi
   if [ "$live_rig_render_grants" = no ]; then
     note "the grants are left out: any $evidence/grants.json an earlier run left was removed before the build, none is written, and the driver is told that path all the same"
   elif [ -n "${LIVE_RIG_PREBUILT:-}" ]; then
@@ -426,6 +451,7 @@ EOF
     -u PI_CONFIG_DIR -u PI_CODING_AGENT_DIR -u PI_SHELL_PREFIX -u PI_TOOL_CALL_ID \
     LEGION_E2E_NATS_BIN="$nats_bin" \
     LEGION_E2E_ENVOY_LISTENER="$work/envoy-listener" \
+    LEGION_E2E_ENVOY_FIXTUREBUCKETS="$fixture_buckets" \
     LEGION_E2E_RIG_GRANTS="$evidence/grants.json" \
     LEGION_E2E_DAEMON_LOG="$evidence/daemon.log" \
     LEGION_E2E_RIG_MODEL="$choice" \
