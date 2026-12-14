@@ -760,6 +760,7 @@ go_test(
         "plan_roles_live_test.go",
         "plan_roles_test.go",
         "plan_second_group_test.go",
+        "plan_task_size_helpers_test.go",
         "plan_task_size_live_test.go",
         "plan_task_size_page_test.go",
         "plugin_test.go",

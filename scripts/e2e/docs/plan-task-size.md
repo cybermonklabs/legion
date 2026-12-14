@@ -162,10 +162,10 @@ The other control `c-size-document` names, which restores `main`'s two sentences
 - Put back the request for a size: add to `packages/daemon/internal/prompts/roles/architect.md` the request for a `size` that `6cece6d2631c`'s texts held, with its `size="2h"` example.
   This control is a read, not the driver: ``git grep -n -e 'size="' -e 'Use `size`' -e 'Give the block `size`' -e 'as its `size`' -- packages/daemon/internal/prompts/roles/architect.md packages/daemon/internal/prompts/roles/planner.md`` must find the request, where it finds nothing at the head.
 
-- Apply the bound of 1 to 10000 on read: let `heldMinutesValue` in `packages/envoy/internal/dispatch/pmdoc/schema.go` hold only 1 to `contracts.MinutesAttributeMax`.
+- Apply the bound of 1 to 10000 on read: let `heldMinutesValue` in `packages/envoy/internal/dispatch/pmdoc/schema_minutes.go` hold only 1 to `contracts.MinutesAttributeMax`.
   The read of `stored-zero.md`, which version 16 stored with `size="0m"`, must fail, and that of `stored-big.md` after it.
 
-- Write an unchanged stored size as the integer before the raise: let `encodeTypedAttribute` in the same file write a `minutes` value with no `m` where this build cannot create the attribute.
+- Write an unchanged stored size as the integer before the raise: let `encodeTypedAttribute` in `packages/envoy/internal/dispatch/pmdoc/schema.go` write a `minutes` value with no `m` where this build cannot create the attribute.
   The unrelated edit of `stored-plan.md`, which must keep `size="90m"`, must fail.
 
 - Write a size that a Yjs update brings as the integer before the raise: in `encodeTypedAttribute` in the same file, write a `minutes` value with no `m` where it is an `int64`, the type a Yjs update's integer reads as (lib0's tag 125), and keep the `m` for every other value.
@@ -175,7 +175,7 @@ The other control `c-size-document` names, which restores `main`'s two sentences
 - Decode value as a string in the daemon's plan read, as `main` did before the daemon's decoder: in `packages/daemon/internal/dispatch/wire.go`, make `versionBlockAnswer`'s attribute `Value` a `string`.
   The daemon's plan read of `stored-plan.md`'s version 1, which holds the stored size 90, must fail.
 
-- Refuse only a size that the held document lacks, as the store's own rule does: in `refuseSetMinutes` in `packages/envoy/internal/dispatch/pmdoc/schema.go`, the step of `refuseUncreatable` that judges each `minutes` value on its own block, pass every value this build cannot create, so only the element check refuses it, and only where the document the write starts from holds no `size` at all.
+- Refuse only a size that the held document lacks, as the store's own rule does: in `refuseSetMinutes` in `packages/envoy/internal/dispatch/pmdoc/schema_minutes.go`, the step of `refuseUncreatable` that judges each `minutes` value on its own block, pass every value this build cannot create, so only the element check refuses it, and only where the document the write starts from holds no `size` at all.
   The refusal of the whole-document upload changing `a`'s size to 45 must fail, and those of the other writes on `a` and `b` after it.
 
 - Judge the scratch copy of a whole-document upload against an empty document instead of the tree it writes: in `ReplaceText` in `packages/envoy/internal/dispatch/docs/mutation.go`, write the target into the scratch document with `pmdoc.Update(txn, scratchFragment, target)` in place of `writeJudged(txn, scratchFragment, target)`.

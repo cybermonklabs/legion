@@ -79,6 +79,7 @@ go_library(
         "run_spellings.go",
         "schema.go",
         "schema_generated.go",
+        "schema_minutes.go",
         "settle_derived.go",
         "source_lines.go",
         "splice.go",
