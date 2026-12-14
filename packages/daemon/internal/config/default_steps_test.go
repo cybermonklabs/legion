@@ -112,7 +112,7 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 		{name: "a step that reads a pull request before the implementer", value: "[reviewer, implementer]",
 			refusal: "projects.ACME.default_steps: step 1 of task default names reviewer, and no step before it names the role implementer, whose pull request reviewer reads; a role of this deployment that reports pass or fail needs none." + yet},
 		{name: "a cause of each check", value: "[checker, reviewer]",
-			refusal: "projects.ACME.default_steps: task default has no step implementer and needs no task, so its steps have no work to read." + yet +
+			refusal: "projects.ACME.default_steps: step 2 of task default names reviewer, whose step reads a pull request, and task default has no step implementer and needs no task, so it has no pull request to read." + yet +
 				" step 1 of task default names the role checker, which neither the deployment nor the plan defines."},
 		{name: "the key owner on a role but acceptance", value: "[implementer:owner, reviewer]",
 			refusal: "projects.ACME.default_steps: step 1 of task default names the key owner." + yet},
