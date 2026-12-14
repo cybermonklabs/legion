@@ -749,8 +749,8 @@ type populatedRows struct {
 // LEGION-200's tree ran and finished; LEGION-208's lifecycle lane runs the start that gives its
 // implementer entry 4's task, and the sweep's start of its architect behind its entry came due two
 // and a half minutes ago and waits behind it (record.Store.HeldRows); LEGION-208's architect's
-// catch-up waits on its row for the moment the wake pacing reserved (the outbox's start writes it
-// in place of a launch, workflow.Config.Reserve); a start of checker on LEGION-240 and a start of
+// catch-up is queued (the outbox's start writes it in place of a launch to an architect already
+// running); a start of checker on LEGION-240 and a start of
 // checker on LEGION-220, a role the deployment defined after each issue's pod was built, each
 // tried once and waiting on its backoff for that pod (the outbox's roleWaitsForItsPod,
 // record.Store.RetryOutbox), which the state names on both issues (`startWaitsForPod`).
@@ -765,7 +765,7 @@ func populatedOutbox(s *seeding) populatedRows {
 		Generation: 3, Phase: phase.Implementing, Entry: 4, Task: populatedTask}, at(22, 9, 14, 0))
 	lease := s.lease(running, at(22, 9, 14, 30), 10*time.Minute)
 	s.enqueue("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, Entry: 2}, at(22, 9, 15, 30))
-	s.enqueue("LEGION-208", record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, PacedAt: at(22, 9, 18, 3), PacedFrom: at(22, 9, 16, 58),
+	s.enqueue("LEGION-208", record.Notice{Kind: "catch-up", Role: claim.RoleArchitect,
 		Reason:  "the tree of LEGION-208 at generation 3 as the daemon records it now; start or resume it as your role says",
 		CatchUp: &record.CatchUp{Generation: 3, Launch: 4, Gates: []record.CatchUpGate{}, Issues: []record.CatchUpIssue{}}}, at(22, 9, 18, 3))
 	checker240 := s.enqueue("LEGION-240", record.SuperviseRequest{Op: "start", Tree: "LEGION-240", Role: populatedChecker,
@@ -1068,7 +1068,7 @@ func populatedIntake(s *seeding) {
 // finished before the pause (record.Store.FinishOutbox), so no lane holds a row of the project.
 // The rows the pause holds are the starts and notices due under it (record.Store.PauseHeldRows):
 // the sweep's start of LEGION-208's architect, which names its claim, and the catch-up of that
-// architect whose paced moment came three seconds into the pause, which names none, since a notice
+// architect that came due three seconds into the pause, which names none, since a notice
 // names no claim.
 func seedPaused(s *seeding) composition {
 	c, rows := seedPopulatedRecord(s)
