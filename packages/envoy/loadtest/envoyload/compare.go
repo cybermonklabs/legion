@@ -675,6 +675,8 @@ var ServedSeriesExemptions = map[string]string{
 	"envoy_known_session_chunks_collected_total": mainSeriesReason,
 	"envoy_known_session_refreshes_total":        mainSeriesReason,
 	"envoy_listener_wakes_without_project_total": mainSeriesReason,
+	"envoy_kv_buckets_missing":                   mainSeriesReason,
+	"envoy_dispatch_nats_stream_missing":         mainSeriesReason,
 }
 
 // ErrOutsideCountExemption is a row that claims no outside count where the one owned exemption does
@@ -1653,6 +1655,7 @@ var declaredLabels = func() map[string]map[string]labelDecl {
 		"envoy_listener_legacy_subjects_total":  {"kind": listedLabel("interest", "role", "role_read")},
 		"envoy_listener_start_time_seconds":     {"machine": labelKeptWhole},
 		"envoy_listener_oidc_issuer_discovered": {"issuer": listedLabel("cluster", "google")},
+		"envoy_kv_buckets_missing":              none,
 		"envoy_webhook_body_refused_total":      {"path": labelKeptWhole},
 		"envoy_listener_wakes_without_project_total": {"kind": listedLabel("role_message", "agent_message", "followed_topic"),
 			"cause": listedLabel("not_a_legion_role", "no_entry", "unread")},

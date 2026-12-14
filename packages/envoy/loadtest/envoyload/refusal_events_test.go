@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -437,16 +438,38 @@ func TestEachReloadMakerRefusesOnlyItsListenersSubjects(t *testing.T) {
 	}
 }
 
+// readyStartReplicas starts a generation as the run does: its start returns only once the
+// generation is ready, here once its gate has opened, or a second after the start where no
+// registration opens it, so a maker that registers only after the start sees the gate open.
+type readyStartReplicas struct {
+	fakeRefusalReplicas
+	open  <-chan struct{}
+	ready *atomic.Bool
+}
+
+func (r readyStartReplicas) StartReplacement(ctx context.Context, old ReplicaProcess, id string) (ReplicaProcess, error) {
+	select {
+	case <-r.open:
+	case <-time.After(time.Second):
+	}
+	r.ready.Store(true)
+	return r.fakeRefusalReplicas.StartReplacement(ctx, old, id)
+}
+
 func TestTheNotReadyMakerRegistersAtAStartingGeneration(t *testing.T) {
 	t.Parallel()
 	e, f := refusalFixture(t, "not_ready")
-	answers := 0
+	open, ready := make(chan struct{}), &atomic.Bool{}
+	e.ReplicaController = readyStartReplicas{fakeRefusalReplicas{f: f}, open, ready}
+	refused := 0
 	f.answer = func(*http.Request, []byte) (int, string) {
-		answers++
-		if answers <= 2 {
-			return http.StatusServiceUnavailable, `{"error":"service starting"}`
+		if ready.Load() || refused == 2 {
+			return http.StatusBadRequest, `{"error":"port is not supported"}`
 		}
-		return http.StatusBadRequest, `{"error":"port is not supported"}`
+		if refused++; refused == 2 {
+			close(open)
+		}
+		return http.StatusServiceUnavailable, `{"error":"service starting"}`
 	}
 	record, err := RunEvent(context.Background(), e, refusalEvent("not_ready", 2))
 	if err != nil {

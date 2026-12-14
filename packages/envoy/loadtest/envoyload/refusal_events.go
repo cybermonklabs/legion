@@ -50,6 +50,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dpopproof"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/loadtest/listenerclient"
 )
 
 // registrationRefusalEvent is the event of refusal_events.go, recorded under
@@ -152,15 +153,19 @@ func (s *workloadSessions) ListenerBuildTags(instance string) ([]string, error) 
 	return slices.Clone(results[i].Tags), nil
 }
 
-// ListenerRequest is RefusalActions' request on the load workload: the generation's own client,
-// as the workload's event closures read it, sent as a session's own client sends it
-// (sessionClient.ListenerRequest).
+// ListenerRequest is RefusalActions' request on the load workload, sent as a session's own client
+// sends it (sessionClient.ListenerRequest) to the generation's address in the run file, with the
+// run's bearer: not_ready sends while the generation starts, before the workload holds its client.
 func (s *workloadSessions) ListenerRequest(ctx context.Context, instance string, build func(listenerURL, bearer string) (*http.Request, error)) (RefusalAnswer, error) {
-	client := s.work.clients[instance]
-	if client == nil {
-		return RefusalAnswer{}, fmt.Errorf("registration_refusal: no listener generation %s has started", instance)
+	for _, program := range s.work.oc.Run.Run.Programs {
+		for _, generation := range program.Generations {
+			if program.Program == programListener && generation.InstanceID == instance {
+				client := &listenerclient.Client{URL: "http://" + generation.Address, Token: s.work.apiToken, HTTP: s.work.opts.HTTP}
+				return sessionClient{client}.ListenerRequest(ctx, instance, build)
+			}
+		}
 	}
-	return sessionClient{client}.ListenerRequest(ctx, instance, build)
+	return RefusalAnswer{}, fmt.Errorf("registration_refusal: the run has no listener generation %s", instance)
 }
 
 // ChangeBrokerStandIn is RefusalActions' stand-in change on the load workload's stand-in.
@@ -852,22 +857,36 @@ var refusalMakers = func() map[string]refusalMaker {
 
 // makeNotReady is the maker of not_ready: it starts the generation the event names (listener)
 // beside the live one of its machine (machine_id), registers there until its /v1 gate opens, then
-// stops it once it is ready. Its registration names a port, so the answer that follows the gate's
-// opening is a refusal too, never a session registered there. At least count answers must be the
-// closed gate's.
+// stops it once it is ready. The run's start returns only once the generation is ready, past its
+// gate's opening, so the registrations go on while the start runs. Its registration names a port,
+// so the answer that follows the gate's opening is a refusal too, never a session registered
+// there. At least count answers must be the closed gate's.
 func makeNotReady(ctx context.Context, r *refusalRun) error {
 	machine := eventString(r.params, "machine_id")
 	i := slices.IndexFunc(r.e.liveReplicas(), func(p ReplicaProcess) bool { return p.MachineID == machine })
 	if machine == "" || i < 0 || r.e.ReplicaController == nil {
 		return fmt.Errorf("registration_refusal not_ready: no live replica of machine %q to start %s beside", machine, r.listener)
 	}
-	started, err := r.e.ReplicaController.StartReplacement(ctx, r.e.liveReplicas()[i], r.listener)
-	if err != nil {
-		return err
+	type startResult struct {
+		started ReplicaProcess
+		err     error
 	}
-	r.e.evidence(r.record, "replica_start", started)
+	starting := make(chan startResult, 1)
+	go func(old ReplicaProcess) {
+		started, err := r.e.ReplicaController.StartReplacement(ctx, old, r.listener)
+		starting <- startResult{started, err}
+	}(r.e.liveReplicas()[i])
+	var start *startResult
 	closed, deadline := 0, r.e.now().Add(r.e.bound())
 	for {
+		select {
+		case s := <-starting:
+			if s.err != nil {
+				return s.err
+			}
+			start = &s
+		default:
+		}
 		session := r.session()
 		answer, err := r.send(ctx, refusalRequest{body: registration(session, func(b *listenerwire.SubscribeRequest) { b.Port = 1 }), credential: withBearer, session: session})
 		switch {
@@ -890,7 +909,20 @@ func makeNotReady(ctx context.Context, r *refusalRun) error {
 		}
 		break
 	}
-	err = r.e.ReplicaController.WaitReady(ctx, started)
+	if start == nil {
+		select {
+		case s := <-starting:
+			if s.err != nil {
+				return s.err
+			}
+			start = &s
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	started := start.started
+	r.e.evidence(r.record, "replica_start", started)
+	err := r.e.ReplicaController.WaitReady(ctx, started)
 	if err == nil {
 		err = r.e.ReplicaController.SIGTERM(ctx, started)
 	}

@@ -58,7 +58,9 @@ type catalogueSeries struct {
 	programs []string
 }
 
-// catalogueProgram is the program a cell of the table's Program column names.
+// catalogueProgram is the program a cell of the table's Program column names. envoy-infra's
+// topology and buckets commands serve the API bank too, but no run of the harness starts them, so
+// their cells name no program the comparison reads.
 var catalogueProgram = map[string]string{
 	"listener":                             cmdListener,
 	"Dispatch":                             cmdDispatch,
@@ -66,6 +68,8 @@ var catalogueProgram = map[string]string{
 	"envoy-mcp":                            cmdMCP,
 	"natstail":                             cmdNatstail,
 	"probe":                                cmdProbe,
+	"`envoy-infra topology`":               "",
+	"`envoy-infra buckets`":                "",
 }
 
 // deliveryAndTrafficCatalogue reads the table of docs/architecture.md's "Delivery and traffic
@@ -97,7 +101,7 @@ func deliveryAndTrafficCatalogue(t *testing.T) map[string]catalogueSeries {
 			if !known {
 				t.Fatalf("the catalogue's row of %s names the program %q", name, cell)
 			}
-			if !slices.Contains(programs, program) {
+			if program != "" && !slices.Contains(programs, program) {
 				programs = append(programs, program)
 			}
 		}
@@ -188,8 +192,11 @@ func TestEverySeriesTheHeadServesHasAComparatorRow(t *testing.T) {
 	if len(inventoryRowsOf(cmdListener, "envoy_role_kept_sweep_passes_total")) == 0 && ServedSeriesExemptions["envoy_role_kept_sweep_passes_total"] == "" {
 		t.Error("envoy_role_kept_sweep_passes_total, which the head serves from main, has neither a row nor an exemption with its reason")
 	}
+	// Dispatch's server mode has no committed served-series file (cmd/dispatch's is its
+	// redeliver-webhooks mode's), so its one exempt series is not read back from a capture.
+	dispatchServerExemptions := []string{"envoy_dispatch_nats_stream_missing"}
 	for name := range ServedSeriesExemptions {
-		if _, ok := served[cmdListener][name]; !ok {
+		if _, ok := served[cmdListener][name]; !ok && !slices.Contains(dispatchServerExemptions, name) {
 			t.Errorf("the exempt %s is no series the head listener serves", name)
 		}
 	}
