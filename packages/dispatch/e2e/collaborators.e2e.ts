@@ -25,7 +25,7 @@ import {
   mentionFieldGeometry,
   selectedPickerGeometry,
 } from "./mention-layout";
-import { highlightedRow, openRefPicker, pickerRows } from "./ref-picker";
+import { highlightedRow, openRefPicker, pickerChoices, pickerRows, refPicker } from "./ref-picker";
 import { expect, type Locator, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
@@ -249,7 +249,7 @@ test("the no-tooltip issue page keeps picker selection visible and fits the draf
       await expect(layoutForm.getByRole("textbox", { exact: true, name: "Comment" })).toHaveCount(
         1
       );
-      await expect(page.getByRole("listbox")).toHaveCount(1);
+      await expect(refPicker(page)).toHaveCount(1);
       await expect(layoutList).toHaveAttribute("id", /\S/u);
       await expect(layoutField).toHaveAttribute(
         "aria-controls",
@@ -259,7 +259,7 @@ test("the no-tooltip issue page keeps picker selection visible and fits the draf
       const secondId = `ref-picker-agent-${sessions[1]?.session_id}`;
       await expectPickerSelection(layoutField, layoutList, firstId, 0);
       // NoTooltips draws the session id and directory on screen, rather than in a title.
-      const first = layoutList.getByRole("option").nth(0);
+      const first = pickerChoices(layoutList).nth(0);
       await expect(first).not.toHaveAttribute("title");
       await expect(first.locator('[aria-hidden="true"][id]')).toHaveText(
         sessions[0]?.session_id ?? ""
@@ -407,7 +407,7 @@ test("an inline conversation reply keeps the active picker option visible as its
     await expect.poll(() => pickerRows(list)).toEqual(rows);
     const id = `ref-picker-agent-${session.session_id}`;
     await expectPickerSelection(field, list, id, 0);
-    const content = await list.getByRole("option").allTextContents();
+    const content = await pickerChoices(list).allTextContents();
     const minimum = await mentionFieldGeometry(field);
     const probe = await measureMentionLayout(field);
     try {
@@ -455,7 +455,7 @@ test("an inline conversation reply keeps the active picker option visible as its
         "field growth leaves the caret above the clipping edge"
       ).toBeLessThan(before.height);
       await expect.poll(() => pickerRows(list)).toEqual(rows);
-      expect(await list.getByRole("option").allTextContents()).toEqual(content);
+      expect(await pickerChoices(list).allTextContents()).toEqual(content);
       expect(after.height).toBe(before.height);
       expect(after.prefixHeight).toBe(before.prefixHeight);
       await expectPickerSelection(field, list, id, 0);

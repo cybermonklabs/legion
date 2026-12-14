@@ -5,6 +5,7 @@ import { drawer, seedAsk } from "./inbox-drawer";
 import { openInboxDrawer } from "./pick-writes";
 import { listedRequests, routeRows, waitForRouteSettled } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
+import { reviewWrites } from "./review-state-open";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 import { describeReads, INBOX, recordWireReads } from "./wire-reads";
@@ -31,6 +32,8 @@ for (const routes of routeRows(ROUTES_PER_ROW)) {
       await page.setViewportSize({ height: 800, width: 1280 });
       const reads = await recordWireReads(page);
       for (const route of routes) {
+        // The data an entry alone needs (`ReviewedRoute.prepare`), as the scan writes it.
+        await route.prepare?.(reviewWrites, seed);
         const opened = reads.mark();
         const path = route.path(seed);
         await page.goto(path);

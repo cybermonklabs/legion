@@ -21,14 +21,14 @@ declare global {
   }
 }
 
-/** Counts placement attempts at their first geometry read: an active option's `getClientRects`
+/** Counts placement attempts at their first geometry read: an active row's `getClientRects`
  *  in any list with this field's controlled id, including a remounted list. Every native read and
  *  write reaches the browser unchanged. The probe neither supplies geometry nor scrolls a row. */
 export async function measureMentionLayout(field: Locator) {
   await field.evaluate((element) => {
     if (!(element instanceof HTMLTextAreaElement)) throw new Error("Comment is not a textarea");
     const list = document.getElementById(element.getAttribute("aria-controls") ?? "");
-    if (list?.getAttribute("role") !== "listbox") throw new Error("Comment controls no picker");
+    if (list?.getAttribute("role") !== "grid") throw new Error("Comment controls no picker");
     const listId = list.id;
     if (window.__dispatchMentionLayout !== undefined)
       throw new Error("Layout probe already exists");
@@ -45,8 +45,8 @@ export async function measureMentionLayout(field: Locator) {
     };
     Element.prototype.getClientRects = function () {
       if (
-        this.parentElement?.id === listId &&
-        this.getAttribute("role") === "option" &&
+        this.closest('[role="grid"]')?.id === listId &&
+        this.getAttribute("role") === "row" &&
         this.getAttribute("aria-selected") === "true"
       ) {
         counts.optionLayouts++;
@@ -118,14 +118,14 @@ export async function measureMentionLayout(field: Locator) {
   };
 }
 
-/** The actual selected option, including its id, order and position inside its own scrollport.
- *  Geometry reads here bypass no runtime behavior and never move the option into view. */
+/** The actual selected row, including its id, order and position inside its own scrollport.
+ *  Geometry reads here bypass no runtime behavior and never move the row into view. */
 export function selectedPickerGeometry(list: Locator) {
   return list.evaluate((element) => {
-    const options = [...element.querySelectorAll<HTMLElement>('[role="option"]')];
+    const options = [...element.querySelectorAll<HTMLElement>('[role="row"][aria-selected]')];
     const selected = options.filter((option) => option.getAttribute("aria-selected") === "true");
     if (selected.length !== 1 || selected[0] === undefined) {
-      throw new Error(`Expected one selected option, found ${selected.length}`);
+      throw new Error(`Expected one selected row, found ${selected.length}`);
     }
     const row = selected[0];
     const box = element.getBoundingClientRect();
