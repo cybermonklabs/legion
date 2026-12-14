@@ -38,8 +38,10 @@ func (s *natsStore) DeleteBody(ctx context.Context, name string) error {
 	return s.bodies.Delete(ctx, name)
 }
 
+// Publish sends msg as Delivery.Message built it: its headers already name the stream it expects,
+// so the publish adds no header Message did not count against nats-server's header block.
 func (s *natsStore) Publish(ctx context.Context, msg *nats.Msg) (bool, error) {
-	ack, err := s.js.PublishMsg(msg, nats.Context(ctx), nats.ExpectStream(bus.IntakeDeliveriesStream))
+	ack, err := s.js.PublishMsg(msg, nats.Context(ctx))
 	if err != nil {
 		return false, storeError(err)
 	}

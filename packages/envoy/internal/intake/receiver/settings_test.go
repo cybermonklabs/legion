@@ -3,9 +3,9 @@ package receiver_test
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
+	"github.com/nats-io/nkeys"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
 	"github.com/stretchr/testify/require"
 )
@@ -72,22 +72,39 @@ func TestReceiverSecretFilesAreAuthoritative(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// The NATS dial reads its credential through Values.Lookup, and no other setting: neither webhook
-// secret, set directly or through its file, reaches the NATS client.
+// The NATS dial reads its credential through Values.Lookup, and no other setting: each credential
+// row, set alone, reads back as given, and no other row does, neither webhook secret included.
 func TestTheNATSDialSeesOnlyItsCredentialRows(t *testing.T) {
 	t.Parallel()
-	file := filepath.Join(t.TempDir(), "slack-secret")
-	require.NoError(t, os.WriteFile(file, []byte("slack-file\n"), 0o600))
-	values, err := receiver.ReadSettings(append(validEnvironment(), "ENVOY_SLACK_SIGNING_SECRET_FILE="+file, "NATS_SERVICE_GOOGLE_AUDIENCE=receiver-audience"))
+	dir := t.TempDir()
+	secretFile := filepath.Join(dir, "slack-secret")
+	require.NoError(t, os.WriteFile(secretFile, []byte("slack-file\n"), 0o600))
+	user, err := nkeys.CreateUser()
 	require.NoError(t, err)
-	audience, ok := values.Lookup("NATS_SERVICE_GOOGLE_AUDIENCE")
-	require.True(t, ok)
-	require.Equal(t, "receiver-audience", audience)
-	for _, row := range receiver.Settings() {
-		if strings.HasPrefix(row.Name, "NATS_") && row.Name != "NATS_URLS" {
-			continue
-		}
-		value, ok := values.Lookup(row.Name)
-		require.False(t, ok, "the dial reads %s as %q", row.Name, value)
+	seed, err := user.Seed()
+	require.NoError(t, err)
+	seedFile := filepath.Join(dir, "seed")
+	require.NoError(t, os.WriteFile(seedFile, seed, 0o600))
+	tokenFile := filepath.Join(dir, "token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte("service-token\n"), 0o600))
+	for name, value := range map[string]string{
+		"NATS_NKEY_SEED":               string(seed),
+		"NATS_NKEY_SEED_FILE":          seedFile,
+		"NATS_SERVICE_TOKEN_FILE":      tokenFile,
+		"NATS_SERVICE_GOOGLE_AUDIENCE": "receiver-audience",
+	} {
+		t.Run(name, func(t *testing.T) {
+			values, err := receiver.ReadSettings(append(validEnvironment(), "ENVOY_SLACK_SIGNING_SECRET_FILE="+secretFile, name+"="+value))
+			require.NoError(t, err)
+			for _, row := range receiver.Settings() {
+				got, ok := values.Lookup(row.Name)
+				if row.Name == name {
+					require.True(t, ok, "the dial does not read %s", name)
+					require.Equal(t, value, got)
+				} else {
+					require.False(t, ok, "the dial reads %s as %q", row.Name, got)
+				}
+			}
+		})
 	}
 }

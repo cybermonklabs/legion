@@ -294,27 +294,104 @@ func TestAPublishLostToAReconnectKeepsTheObjectOfTheStoredDelivery(t *testing.T)
 	require.Len(t, rig.Objects(t), 1, "the receiver deleted the object of a stored delivery")
 }
 
-// A body past its route's cap is answered 413 whether or not it declares its length. An undeclared
-// Slack body is read to the cap within Slack's share, and the byte past the cap refuses it.
-func TestABodyPastItsRouteCapGets413WithOrWithoutItsLength(t *testing.T) {
-	// Not parallel: GitHub's rows hold a 25 MiB body.
+// A body of unknown length past its route's cap is answered 413 on both routes, Slack's read to its
+// cap within Slack's share. provocations[TooLarge] covers a body that declares its length.
+func TestABodyOfUnknownLengthPastItsRouteCapGets413(t *testing.T) {
+	// Not parallel: GitHub's row holds a 25 MiB body.
 	for _, route := range receiver.Routes() {
-		for _, declared := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s declared %t", route.Route, declared), func(t *testing.T) {
-				served := newRouteRig(t, nil)
-				limit := 25 << 20
-				if route.Route == delivery.Slack {
-					limit = 1 << 20
-				}
-				request := signedRequest(t, route.Route, route.Path, bytes.Repeat([]byte(" "), limit+1))
-				if !declared {
-					request.ContentLength = -1
-				}
-				answer := served.serve(request)
-				require.Equal(t, http.StatusRequestEntityTooLarge, answer.Code, answer.Body.String())
-				require.Empty(t, served.store.Calls())
+		t.Run(string(route.Route), func(t *testing.T) {
+			served := newRouteRig(t, nil)
+			limit := 25 << 20
+			if route.Route == delivery.Slack {
+				limit = 1 << 20
+			}
+			request := signedRequest(t, route.Route, route.Path, bytes.Repeat([]byte(" "), limit+1))
+			request.ContentLength = -1
+			answer := served.serve(request)
+			require.Equal(t, http.StatusRequestEntityTooLarge, answer.Code, answer.Body.String())
+			require.Empty(t, served.store.Calls())
+		})
+	}
+}
+
+// A delivery nats-server itself refuses is not stored, so the receiver deletes its attempt's object
+// and answers store_error (R6). The delivery stream's largest message is cut below the delivery's
+// own headers, so the server answers the publish with a JetStream API error.
+func TestARefusalFromTheStreamDeletesTheObjectAndAnswersStoreError(t *testing.T) {
+	t.Parallel()
+	rig, served := realReceiver(t, nil)
+	info, err := rig.JS.StreamInfo(bus.IntakeDeliveriesStream)
+	require.NoError(t, err)
+	config := info.Config
+	config.MaxMsgSize = 64
+	_, err = rig.JS.UpdateStream(&config)
+	require.NoError(t, err)
+	answer := served.serve(signedRequest(t, delivery.GitHub, "/webhook/github", paddedBody(600<<10)))
+	require.Equal(t, http.StatusServiceUnavailable, answer.Code, answer.Body.String())
+	require.Contains(t, answer.Body.String(), string(receiver.StoreError))
+	require.Zero(t, rig.Stored(t))
+	require.Empty(t, rig.Objects(t), "the receiver kept the object of a delivery the stream refused")
+}
+
+// A Slack type near the cap of the header block nats-server stores is stored either way: with its
+// event where the whole published block fits, the stream's expectation included, and without it
+// past that. Each sweep sends one type length after another across the length where the event
+// stops fitting, inline and object-backed, to the real stream, which refuses a block past the cap.
+func TestASlackTypeAtTheHeaderBlockCapIsStoredWithOrWithoutItsEvent(t *testing.T) {
+	t.Parallel()
+	for _, sweep := range []struct {
+		name     string
+		from, to int
+		pad      int
+	}{
+		{name: "inline", from: 65_214, to: 65_254},
+		{name: "object", from: 65_064, to: 65_104, pad: delivery.InlineLimit - 64_000},
+	} {
+		t.Run(sweep.name, func(t *testing.T) {
+			t.Parallel()
+			rig, _ := realReceiver(t, nil, intaketest.BodiesLimit(32<<20))
+			store, err := receiver.NATSStore(rig.JS)
+			require.NoError(t, err)
+			bodies, err := rig.JS.ObjectStore(bus.IntakeBodiesBucket)
+			require.NoError(t, err)
+			var event string
+			var readErr error
+			served := newRouteRig(t, func(c *receiver.Config) {
+				c.Store = storeOps{Store: store, publish: func(ctx context.Context, msg *nats.Msg) (bool, error) {
+					duplicate, err := store.Publish(ctx, msg)
+					if err == nil {
+						var d delivery.Delivery
+						d, readErr = delivery.Read(ctx, msg, bodies)
+						event = d.Event
+					}
+					return duplicate, err
+				}}
 			})
-		}
+			kept, cleared := 0, 0
+			for n := sweep.from; n <= sweep.to; n++ {
+				kind := strings.Repeat("t", n)
+				body := fmt.Sprintf(`{"type":%q,"event_id":"EvBand%d"`, kind, n)
+				if sweep.pad > 0 {
+					body += `,"pad":"` + strings.Repeat("p", sweep.pad) + `"`
+				}
+				body += "}"
+				event, readErr = "unread", nil
+				answer := served.serve(intaketest.SlackRequest(t, "/webhook/slack", []byte(body), time.Now()))
+				require.Equal(t, http.StatusOK, answer.Code, "a type of %d bytes: %s", n, answer.Body.String())
+				require.NoError(t, readErr, "a type of %d bytes", n)
+				switch event {
+				case kind:
+					kept++
+				case "":
+					cleared++
+				default:
+					t.Fatalf("a type of %d bytes was stored with the event %.40q", n, event)
+				}
+			}
+			require.Positive(t, kept, "no type in the sweep fit the header block: move the sweep down")
+			require.Positive(t, cleared, "every type in the sweep fit the header block: move the sweep up")
+			require.Equal(t, uint64(sweep.to-sweep.from+1), rig.Stored(t))
+		})
 	}
 }
 
