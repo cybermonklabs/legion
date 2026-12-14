@@ -4455,8 +4455,8 @@ func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uin
 
 // keepCarried marks the pending task carried (StartAt.Carried) where an acknowledged prompt
 // carried the start command, whatever the fence then does with the acknowledgement and whatever
-// relaunch came between: the pending task is the one the prompt carried, under its id or the one a
-// take-back or a relaunch gave it, and every later send of it carries the command again. A task
+// relaunch came between: the pending task is the one the prompt carried, under the id it keeps
+// across a take-back or a relaunch, and every later send of it carries the command again. A task
 // that replaced it while its send was in flight is marked too, and carries the command a second
 // time, which moves nothing in a working copy already at the branch (workspace.StartAtBranch).
 // Where a turn already confirmed the task, the send still in flight, the issue's mark is raised
