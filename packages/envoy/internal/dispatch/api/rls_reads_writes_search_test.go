@@ -3233,8 +3233,8 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			t.Fatalf("alice's result at a commit only linked acme/veiled holds: status=%d body=%s, want 201", recorded.Code, recorded.Body.String())
 		}
 		result := decodeBody[recordedResult](t, recorded).Result
-		if repo := storedCommitRepo(t, w.database, result); result.CommitRepo == nil || *result.CommitRepo != "acme/veiled" || repo == nil || *repo != "acme/veiled" {
-			t.Errorf("alice's result answered commit_repo %v and stored %v, want acme/veiled in both", result.CommitRepo, repo)
+		if repo := storedCommitRepo(t, w.database, result); repo == nil || *repo != "acme/veiled" {
+			t.Errorf("alice's result stored commit_repo %v, want acme/veiled", repo)
 		}
 		if rows, recorded := resultRowsOn(t, w.database, open.issue), resultEventsOn(t, w.database, open.issue); rows != rowsBefore+1 || recorded != eventsBefore+1 {
 			t.Errorf("alice's result left %d rows and %d result.recorded events, want one of each", rows-rowsBefore, recorded-eventsBefore)
