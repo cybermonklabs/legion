@@ -184,7 +184,7 @@ func (s *Postgres) DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []strin
 		return nil, nil
 	}
 	rows, err := tx.Query(ctx, `select i.key, i.project, i.status, i.blockers, i.dispatch_seq, coalesce(c.claimed_by, ''), coalesce(c.claim_seq, 0), coalesce(i.parent, ''), i.labels, i.rank,
-			m.read_at, m.known, m.pull_requests, m.history_known, m.reopened_at,
+			m.read_at, m.known, m.pull_requests, m.history_known, m.reopened_at, m.seq,
 			(select jsonb_object_agg(a.blocker, a.generation) from blocker_acceptances a where a.dependent = i.key),
 			(select coalesce(jsonb_agg(jsonb_build_object('repo', p.repo, 'number', p.number, 'state', p.state, 'base', p.base,
 					'defaultBranch', case when lower(p.repo) in (lower(r.repo), lower(r.github_repo)) then r.default_branch
@@ -206,15 +206,16 @@ func (s *Postgres) DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []strin
 		var row DispatchIssueRow
 		var readAt, reopened, leftDone *time.Time
 		var known, historyKnown *bool
+		var seq *int64
 		var pulls, accepted, recorded []byte
 		if err := rows.Scan(&row.Key, &row.Project, &row.Status, &row.Blockers, &row.Seq, &row.ClaimedBy, &row.ClaimSeq, &row.Parent, &row.Labels, &row.Rank,
-			&readAt, &known, &pulls, &historyKnown, &reopened, &accepted, &recorded, &leftDone); err != nil {
+			&readAt, &known, &pulls, &historyKnown, &reopened, &seq, &accepted, &recorded, &leftDone); err != nil {
 			return nil, fmt.Errorf("read the Dispatch mirror of %v: %w", keys, err)
 		}
 		if recorded != nil {
 			row.Merge, err = recordedMerge(row.Key, recorded, leftDone)
 		} else {
-			row.Merge, err = scanBlockerMerge(row.Key, readAt, known, pulls, historyKnown, reopened)
+			row.Merge, err = scanBlockerMerge(row.Key, readAt, known, pulls, historyKnown, reopened, seq)
 		}
 		if err != nil {
 			return nil, err

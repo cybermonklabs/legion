@@ -123,19 +123,25 @@ func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 				return intake.Result{}, fmt.Errorf("mirror the turn's re-read of %s: %w", observed.Key, err)
 			}
 		}
-		if len(fact.Merges) > 0 {
-			read := make([]string, len(fact.Merges))
-			for i, merge := range fact.Merges {
-				read[i] = merge.Issue
-			}
-			if err := m.acceptStarted(ctx, tx, read); err != nil {
-				return intake.Result{}, err
-			}
+		if len(fact.Merges) == 0 {
+			break
+		}
+		read := make([]string, len(fact.Merges))
+		for i, merge := range fact.Merges {
+			read[i] = merge.Issue
+		}
+		if err := m.acceptStarted(ctx, tx, read); err != nil {
+			return intake.Result{}, err
 		}
 		for _, merge := range fact.Merges {
 			if err := m.store.PutBlockerMerge(ctx, tx, merge); err != nil {
 				return intake.Result{}, err
 			}
+		}
+		// A read that shows the work merged is accepted too: a blocker that merged and closed
+		// between two turns has no earlier read for the first acceptance to take.
+		if err := m.acceptStarted(ctx, tx, read); err != nil {
+			return intake.Result{}, err
 		}
 	}
 	return intake.Result{}, nil

@@ -527,3 +527,102 @@ func TestARecordedBlockersLinkedMergeCountsOnceItsDefaultBranchIsKept(t *testing
 		}
 	})
 }
+
+// seedDoneForeignBlocker records started, an issue holding a slot that waits on blocker, an issue
+// of another project the daemon does not record, which the mirror shows done at sequence 5 with no
+// merge read stored: it merged and closed between two turns.
+func seedDoneForeignBlocker(t *testing.T, tx pgx.Tx, records record.Store, started, blocker string, now time.Time) {
+	t.Helper()
+	ctx := context.Background()
+	seedMergeWaiter(t, tx, records, started, blocker, "done")
+	if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: blocker, Project: "OTHER", Seq: 5, Status: record.Carry("done")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := records.PutSlot(ctx, tx, record.Slot{Issue: started, Index: 0, AdmittedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// mergeReadsOf is the keys of the merges WaitedOn names.
+func mergeReadsOf(t *testing.T, tx pgx.Tx, records record.Store, now time.Time) []string {
+	t.Helper()
+	_, _, merges, err := WaitedOn(context.Background(), tx, records, testProject, nil, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	for _, merge := range merges {
+		keys = append(keys, merge.Issue)
+	}
+	return keys
+}
+
+// A blocker the daemon does not record can merge and reach done between two turns, so no merge of
+// it was ever stored. While a started issue lists it and holds no acceptance of it, the turn reads
+// its merge, and the mirror accepts that merge for the started issue as it writes the read: a later
+// reopen of the blocker from done takes no slot. Once accepted, the blocker is read no more.
+func TestADoneBlockerOfAStartedIssueIsReadForItsMerge(t *testing.T) {
+	pool := migratedPool(t)
+	ctx := context.Background()
+	records := record.NewStore()
+	mirror := NewMirror(records, testProject)
+	now := time.Date(2026, 12, 13, 14, 0, 0, 0, time.UTC)
+	const started, blocker = "LEGION-2", "OTHER-9"
+	inTx(t, pool, func(tx pgx.Tx) {
+		seedDoneForeignBlocker(t, tx, records, started, blocker, now)
+		if got := mergeReadsOf(t, tx, records, now); !slices.Equal(got, []string{blocker}) {
+			t.Fatalf("the turn reads the merges of %v, want %s: a started issue lists it done and has accepted no merge of it", got, blocker)
+		}
+		read := *readMerge(mergedPull(1))
+		read.ReadAt = now
+		if _, err := mirror.Apply(ctx, tx, intake.ControllerTick{Merges: []record.BlockerMerge{read}}); err != nil {
+			t.Fatal(err)
+		}
+		if got := mergeReadsOf(t, tx, records, now); len(got) != 0 {
+			t.Fatalf("after the read the turn reads the merges of %v, want none: the started issue accepted it", got)
+		}
+		if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: blocker, Project: "OTHER", Seq: 6, Status: record.Carry("in_progress")}); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := Load(ctx, tx, records, testProject, []string{started})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := waitsOf(rows, record.Issue{Key: started, Tree: started, Phase: phase.Implementing, Generation: 1}, record.LineFacts{}); len(got) != 0 {
+			t.Fatalf("after the merged blocker's reopen the started issue waits on %v, want nothing", got)
+		}
+	})
+}
+
+// A done blocker whose work never merged is read once for its merge and then no more, and its
+// reopen from done takes the started issue's slot, as R14 asks of a blocker that has not merged.
+func TestADoneBlockerThatNeverMergedIsReadOnceAndItsReopenTakesTheSlot(t *testing.T) {
+	pool := migratedPool(t)
+	ctx := context.Background()
+	records := record.NewStore()
+	mirror := NewMirror(records, testProject)
+	now := time.Date(2026, 12, 13, 14, 0, 0, 0, time.UTC)
+	const started, blocker = "LEGION-2", "OTHER-9"
+	inTx(t, pool, func(tx pgx.Tx) {
+		seedDoneForeignBlocker(t, tx, records, started, blocker, now)
+		closed := record.BlockerPullRequest{Repo: "other/repo", Number: 2, State: record.PullRequestClosed}
+		read := *readMerge(closed)
+		read.ReadAt, read.Seq = now, 5
+		if _, err := mirror.Apply(ctx, tx, intake.ControllerTick{Merges: []record.BlockerMerge{read}}); err != nil {
+			t.Fatal(err)
+		}
+		if got := mergeReadsOf(t, tx, records, now); len(got) != 0 {
+			t.Fatalf("after one read the turn reads the merges of %v, want none: the read covers the blocker as it stands", got)
+		}
+		if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: blocker, Project: "OTHER", Seq: 6, Status: record.Carry("in_progress")}); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := Load(ctx, tx, records, testProject, []string{started})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := waitsOf(rows, record.Issue{Key: started, Tree: started, Phase: phase.Implementing, Generation: 1}, record.LineFacts{}); !slices.Equal(got, []string{blocker}) {
+			t.Fatalf("after the unmerged blocker's reopen the started issue waits on %v, want %s", got, blocker)
+		}
+	})
+}

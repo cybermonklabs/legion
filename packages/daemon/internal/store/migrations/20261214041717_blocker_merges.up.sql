@@ -14,9 +14,9 @@
 -- the tick read it (a read older than the row changes nothing), known whether Dispatch's read named
 -- the issue's pull request and links, pull_requests each pull request recorded on the issue with
 -- its state, base, its repository's default branch and its merge time (record.BlockerPullRequest),
--- history_known whether the issue's event log was read, and reopened_at the last time that log
--- moved the issue from done to another status, null for never.
---
+-- history_known whether the issue's event log was read, reopened_at the last time that log
+-- moved the issue from done to another status, null for never, and seq the Dispatch sequence of the
+-- read of the issue the pull requests came from, 0 where Dispatch answered none.
 -- blocker_acceptances holds one row for each blocker whose merge a started issue accepted:
 -- dependent the started issue, blocker the issue it waits on, generation the dependent's
 -- generation when it accepted. A later pull request or reopen of the blocker takes no slot from
@@ -48,7 +48,8 @@ create table blocker_merges (
   known boolean not null,
   pull_requests jsonb not null check (jsonb_typeof(pull_requests) = 'array'),
   history_known boolean not null,
-  reopened_at timestamptz
+  reopened_at timestamptz,
+  seq bigint not null default 0
 );
 create table blocker_acceptances (
   dependent text not null,

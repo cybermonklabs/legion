@@ -41,6 +41,10 @@ type BlockerMerge struct {
 	// status, zero where it never did.
 	HistoryKnown bool
 	ReopenedAt   time.Time
+	// Seq is the Dispatch sequence of the read of the issue the merge read took its pull requests
+	// from, 0 where Dispatch answered none: a read at or past the mirror's sequence of the issue
+	// covers the issue as the mirror shows it (blockers.WaitedOn).
+	Seq int64
 	// Recorded says the merge was judged from the record of an issue the daemon holds
 	// (pull_requests, kept current by events) rather than from a read: no read refreshes it, and
 	// it is never stored.
@@ -60,14 +64,15 @@ func (s *Postgres) PutBlockerMerge(ctx context.Context, tx pgx.Tx, merge Blocker
 	if !merge.ReopenedAt.IsZero() {
 		reopened = &merge.ReopenedAt
 	}
-	tag, err := tx.Exec(ctx, `insert into blocker_merges as held (issue, read_at, known, pull_requests, history_known, reopened_at)
-		values ($1, $2, $3, $4, $5, $6)
+	tag, err := tx.Exec(ctx, `insert into blocker_merges as held (issue, read_at, known, pull_requests, history_known, reopened_at, seq)
+		values ($1, $2, $3, $4, $5, $6, $7)
 		on conflict (issue) do update set read_at = excluded.read_at, known = excluded.known,
-			pull_requests = excluded.pull_requests, history_known = excluded.history_known, reopened_at = excluded.reopened_at
+			pull_requests = excluded.pull_requests, history_known = excluded.history_known, reopened_at = excluded.reopened_at,
+			seq = excluded.seq
 		where held.read_at < excluded.read_at
-			and (held.known, held.pull_requests, held.history_known, held.reopened_at)
-				is distinct from (excluded.known, excluded.pull_requests, excluded.history_known, excluded.reopened_at)`,
-		merge.Issue, merge.ReadAt, merge.Known, encoded, merge.HistoryKnown, reopened)
+			and (held.known, held.pull_requests, held.history_known, held.reopened_at, held.seq)
+				is distinct from (excluded.known, excluded.pull_requests, excluded.history_known, excluded.reopened_at, excluded.seq)`,
+		merge.Issue, merge.ReadAt, merge.Known, encoded, merge.HistoryKnown, reopened, merge.Seq)
 	if err != nil {
 		return fmt.Errorf("put the merge read of %s: %w", merge.Issue, err)
 	}
@@ -106,11 +111,11 @@ func (s *Postgres) PutRepositoryDefaultBranch(ctx context.Context, tx pgx.Tx, re
 
 // scanBlockerMerge is the stored merge read of key from DispatchIssuesOf's columns, nil where the
 // row has none (readAt null).
-func scanBlockerMerge(key string, readAt *time.Time, known *bool, pulls []byte, historyKnown *bool, reopened *time.Time) (*BlockerMerge, error) {
+func scanBlockerMerge(key string, readAt *time.Time, known *bool, pulls []byte, historyKnown *bool, reopened *time.Time, seq *int64) (*BlockerMerge, error) {
 	if readAt == nil {
 		return nil, nil
 	}
-	merge := &BlockerMerge{Issue: key, ReadAt: readAt.UTC(), Known: *known, HistoryKnown: *historyKnown}
+	merge := &BlockerMerge{Issue: key, ReadAt: readAt.UTC(), Known: *known, HistoryKnown: *historyKnown, Seq: *seq}
 	if reopened != nil {
 		merge.ReopenedAt = reopened.UTC()
 	}

@@ -16,8 +16,8 @@ import (
 
 // readMerges is the turn's read of whether each blocker among stored, a blocker the daemon does not
 // record, has merged its work: the merges blockers.WaitedOn names, each with the read the store
-// holds of it. It reads no blocker the turn saw done (observed), which holds nothing whatever it
-// merged. Each other blocker is read whole
+// holds of it, a done one among them where a started issue lists it with nothing that says whether
+// it merged. Each blocker is read whole
 // (readMerge), from Dispatch's answer of it: the turn's own single read where it made one
 // (issues), else one read of the issue the turn saw in the project's listing, which names no pull
 // request. A blocker the turn neither read singly nor saw listed is one Dispatch does not serve
@@ -36,10 +36,7 @@ func (w *workflowRuntime) readMerges(ctx context.Context, stored []record.Blocke
 	}
 	merges := make([]record.BlockerMerge, 0, len(stored))
 	for _, held := range stored {
-		seen, listed := status[held.Issue]
-		if seen == "done" {
-			continue
-		}
+		_, listed := status[held.Issue]
 		issue, read := issues[held.Issue]
 		if !read && listed {
 			var err error
@@ -63,7 +60,7 @@ func (w *workflowRuntime) readMerges(ctx context.Context, stored []record.Blocke
 // none, or the zero Issue of a read that failed — holds the wait until the issue is done, so the
 // read asks GitHub nothing more.
 func (w *workflowRuntime) readMerge(ctx context.Context, held record.BlockerMerge, issue dispatch.Issue) record.BlockerMerge {
-	merge := record.BlockerMerge{Issue: held.Issue, ReadAt: w.clockNow()}
+	merge := record.BlockerMerge{Issue: held.Issue, ReadAt: w.clockNow(), Seq: issue.LastSeq}
 	if merge.Known = issue.PullRequestKnown && issue.LinksKnown; !merge.Known {
 		return merge
 	}

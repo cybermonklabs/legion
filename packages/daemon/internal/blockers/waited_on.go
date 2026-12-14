@@ -72,7 +72,7 @@ const ReadFanout = 25
 func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep,
 	now time.Time,
 ) (keys, parents []string, merges []record.BlockerMerge, err error) {
-	issues, rows, facts, line, err := waitedOnJudgement(ctx, tx, store, project, steps, now)
+	issues, rows, facts, line, started, err := waitedOnJudgement(ctx, tx, store, project, steps, now)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -90,19 +90,32 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 		}
 	}
 	merged := make(map[string]struct{})
+	read := func(blocker string, row Row) {
+		merged[blocker] = struct{}{}
+		add(blocker)
+		held := record.BlockerMerge{Issue: blocker}
+		if row.Merge != nil {
+			held = *row.Merge
+		}
+		merges = append(merges, held)
+	}
 	for _, dependent := range linksJudged(issues, line) {
 		for _, blocker := range rows[dependent].Blockers {
 			row, mirrored := rows[blocker]
 			if _, repeated := merged[blocker]; repeated || mirrored && (row.Status == doneStatus || row.Merge != nil && row.Merge.Recorded) {
 				continue
 			}
-			merged[blocker] = struct{}{}
-			add(blocker)
-			read := record.BlockerMerge{Issue: blocker}
-			if row.Merge != nil {
-				read = *row.Merge
+			read(blocker, row)
+		}
+	}
+	for _, issue := range issues {
+		if _, begun := started[issue.Key]; !begun {
+			continue
+		}
+		for _, blocker := range rows[issue.Key].Blockers {
+			if _, repeated := merged[blocker]; !repeated && doneUnread(rows, issue, blocker) {
+				read(blocker, rows[blocker])
 			}
-			merges = append(merges, read)
 		}
 	}
 	parents = slices.AppendSeq(record.StartedParents(issues, facts.Owed), maps.Keys(facts.RetroHolds))
@@ -136,30 +149,47 @@ func linksJudged(issues []record.Issue, line []record.LineEntry) []string {
 	return keys
 }
 
+// doneUnread says whether issue, which the daemon has started, lists blocker done with nothing that
+// says whether its work merged: a blocker the daemon does not record, which Dispatch shows done,
+// whose merge no start of issue's generation accepted, and whose merge read the store holds no read
+// of at or past the mirror's sequence of it. Such a blocker can have merged and closed between two
+// turns, so the turn reads its merge once, which the mirror accepts for the started issue where it
+// shows the work merged (acceptStarted); a later reopen of the blocker then takes no slot, while
+// one whose work never merged still does.
+func doneUnread(rows map[string]Row, issue record.Issue, blocker string) bool {
+	row, mirrored := rows[blocker]
+	if !mirrored || row.Status != doneStatus || row.Merge != nil && (row.Merge.Recorded || row.Merge.Seq >= row.Seq) {
+		return false
+	}
+	generation, accepted := rows[issue.Key].Accepted[blocker]
+	return !accepted || generation != issue.Generation
+}
+
 // waitedOnJudgement is the judgement WaitedOn reads its keys from: project's live records, read in
-// tx, and the mirror rows, the facts and the line JudgeLine answers over those records and the
-// project's own slots (record.OwnSlots).
+// tx, the mirror rows, the facts and the line JudgeLine answers over those records and the
+// project's own slots (record.OwnSlots), and the issues the daemon has started (startedIssues).
 func waitedOnJudgement(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep,
 	now time.Time,
-) ([]record.Issue, map[string]Row, record.LineFacts, []record.LineEntry, error) {
+) ([]record.Issue, map[string]Row, record.LineFacts, []record.LineEntry, map[string]struct{}, error) {
 	issues, err := store.LiveIssues(ctx, tx, project)
 	if err != nil {
-		return nil, nil, record.LineFacts{}, nil, fmt.Errorf("list the issues of %s: %w", project, err)
+		return nil, nil, record.LineFacts{}, nil, nil, fmt.Errorf("list the issues of %s: %w", project, err)
 	}
 	slots, err := store.Slots(ctx, tx)
 	if err != nil {
-		return nil, nil, record.LineFacts{}, nil, fmt.Errorf("list the admission slots: %w", err)
+		return nil, nil, record.LineFacts{}, nil, nil, fmt.Errorf("list the admission slots: %w", err)
 	}
 	facts, err := record.ReadLineFacts(ctx, tx, store, project, issues, steps)
 	if err != nil {
-		return nil, nil, record.LineFacts{}, nil, err
+		return nil, nil, record.LineFacts{}, nil, nil, err
 	}
 	// Judged through the one judgement admission itself promotes from (JudgeLine): the rows of
 	// every issue a blocker can hold come before the line, which leaves such an issue out and
 	// cannot judge that itself (record.LineFacts.Held); the issues the line names are read after
 	// it, since only the line says which they are.
-	rows, facts, line, _, err := JudgeLine(ctx, tx, store, project, issues, record.OwnSlots(issues, slots), facts, nil, now)
-	return issues, rows, facts, line, err
+	own := record.OwnSlots(issues, slots)
+	rows, facts, line, _, err := JudgeLine(ctx, tx, store, project, issues, own, facts, nil, now)
+	return issues, rows, facts, line, startedIssues(issues, own, facts), err
 }
 
 // ReadPlan is how a tick reads keys and the children of parents, as WaitedOn names them, for

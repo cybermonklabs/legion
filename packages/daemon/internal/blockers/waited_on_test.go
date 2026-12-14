@@ -46,7 +46,7 @@ func TestWaitedOnJudgesTheLineOverTheProjectsOwnSlots(t *testing.T) {
 		}
 	})
 	inTx(t, pool, func(tx pgx.Tx) {
-		_, _, facts, line, err := waitedOnJudgement(ctx, tx, records, testProject, nil, now)
+		_, _, facts, line, _, err := waitedOnJudgement(ctx, tx, records, testProject, nil, now)
 		if err != nil {
 			t.Fatalf("judge what %s waits on: %v", testProject, err)
 		}

@@ -31,11 +31,13 @@ import (
 // work has merged (workMerged).
 const doneStatus = "done"
 
-// Row is the mirror as the judgement reads it: one issue's Dispatch status and the keys it waits
-// on, in the order Dispatch lists them, its merge read as a blocker (nil where none is stored),
-// and, for each issue it waits on whose merge a start of it accepted, that start's generation.
+// Row is the mirror as the judgement reads it: one issue's Dispatch status, the sequence of the
+// newest reading of it, and the keys it waits on, in the order Dispatch lists them, its merge read as
+// a blocker (nil where none is stored), and, for each issue it waits on whose merge a start of it
+// accepted, that start's generation.
 type Row struct {
 	Status   string
+	Seq      int64
 	Blockers []string
 	Merge    *record.BlockerMerge
 	Accepted map[string]uint64
@@ -46,7 +48,7 @@ type Row struct {
 func Rows(mirrored []record.DispatchIssueRow) map[string]Row {
 	rows := make(map[string]Row, len(mirrored))
 	for _, row := range mirrored {
-		rows[row.Key] = Row{Status: row.Status, Blockers: row.Blockers, Merge: row.Merge, Accepted: row.Accepted}
+		rows[row.Key] = Row{Status: row.Status, Seq: row.Seq, Blockers: row.Blockers, Merge: row.Merge, Accepted: row.Accepted}
 	}
 	return rows
 }
