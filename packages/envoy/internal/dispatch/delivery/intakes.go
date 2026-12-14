@@ -168,7 +168,7 @@ func startIntakes(ctx context.Context, tuning *intakeTuning, connect func(name s
 			tuning.log.Info("dispatch delivery: no GitHub App key — the intakes are idle")
 			return func() {}, nil
 		}
-		return startRecordWatchOnly(ctx, tuning, connect, pool, leases, attributor)
+		return startRecordWatchOnly(ctx, tuning, connect, pool, leases)
 	}
 	intakeClient, err := connect(intakeConnectionName)
 	if err != nil {
@@ -199,7 +199,7 @@ func startIntakes(ctx context.Context, tuning *intakeTuning, connect func(name s
 // can change a state (markAll), under its own hold on leases' delivery reservation
 // (watchOnlyRecords), until ctx ends. Its stop waits for the watch to stop and release its hold
 // through the still-open pool, then closes the client.
-func startRecordWatchOnly(ctx context.Context, tuning *intakeTuning, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, attributor *Attributor) (stop func(), err error) {
+func startRecordWatchOnly(ctx context.Context, tuning *intakeTuning, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases) (stop func(), err error) {
 	client, err := connect(ciRecordWatchConnectionName)
 	if err != nil {
 		return nil, fmt.Errorf("connect the CI record watch: %w", err)

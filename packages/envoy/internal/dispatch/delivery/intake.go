@@ -10,10 +10,10 @@
 // handed back to NATS for a bounded number of redeliveries instead (ErrHeadNotStored,
 // Intake.deliver, headWriteMaxDeliveries), and so is the record of a merge group event of a
 // repository the merge-group cancel acts on (errMergeGroupNotRecorded), which is written before the
-// message is acknowledged and which nothing else would write, and a settlement of a pull request's
-// checks whose mark of the check states of the issues holding it did not land
-// (errCheckStatesNotMarked): no table stores a CI run, so nothing else marks them. The intake also
-// hands a push of a branch to the architecture importer (PushImports), so a component source's
+// message is acknowledged and which nothing else would write. A settlement whose mark did not land
+// is also handed back (errCheckStatesNotMarked); the CI record watch independently marks the
+// completed snapshot.
+// The intake also hands a push of a branch to the architecture importer (PushImports), so a component source's
 // branch is imported when it moves rather than at the importer's next five-minute pass; a hand-off
 // that fails is logged and the message acked too, and that five-minute pass is its catch-up.
 package delivery
@@ -571,8 +571,8 @@ func consumerGenerationMetadata() map[string]string {
 // the next holder's take-over to hand over.
 //
 // The other messages it does not acknowledge, for as many deliveries as the bound below allows,
-// are two whose write nothing else makes. One is a pull request's envelope whose head row could
-// not be stored at all (ErrHeadNotStored, handlePullRequestEnvelope): no reconcile pass catches
+// include a pull request's envelope whose head row could not be stored at all
+// (ErrHeadNotStored, handlePullRequestEnvelope): no reconcile pass catches
 // that up, because the passes read only the rows a write left unread (ListStalePullRequestHeads),
 // so an acknowledged envelope loses that pull request's head, or the move of it, until its next
 // event, and with it every `before_merge` result measured against it. The write claims the
@@ -580,11 +580,10 @@ func consumerGenerationMetadata() map[string]string {
 // effectPullRequestHead), so a redelivery of an envelope whose write had in fact landed writes
 // nothing, and one whose write did not land writes it whole. The other is a settlement of a pull
 // request's checks whose issues could not be marked owed (errCheckStatesNotMarked,
-// handleChecksEnvelope): no table stores a CI run, so no other write marks the issues when a run
-// concludes, and an acknowledged settlement leaves the state of a check CI proves as it was while
-// its run went on, until some other write of the issue marks it. A redelivery of a settlement
-// whose mark had in fact landed marks the issues a second time, which costs one settle that
-// publishes nothing. Each is handed back with a delay (intakeDelivery.handBackOwn), and handed
+// handleChecksEnvelope). The record watch also marks the completed snapshot, so a spent
+// settlement is not its only chance to be read. A redelivery whose mark had in fact landed marks
+// the issues a second time, which costs one settle that publishes nothing. Each is handed back
+// with a delay (intakeDelivery.handBackOwn), and handed
 // back now rather than at the stop: this message wants redelivering to this same process, which
 // still holds the durable's hold and still routes that key to the one goroutine it is on. The
 // delay is what keeps a failure that repeats from spinning: the write is the same write each time,
@@ -669,7 +668,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		return
 	case errors.Is(err, errCheckStatesNotMarked):
 		notStored = in.notStoredHandBack(msg, err,
-			"dispatch delivery: a settlement of a pull request's checks could not mark its issues in the deliveries allowed; acknowledging the envelope, whose issues' check states wait for their next mark",
+			"dispatch delivery: a settlement of a pull request's checks could not mark its issues in the deliveries allowed; acknowledging the envelope",
 			"dispatch delivery: a settlement of a pull request's checks marked no issue; handing the envelope back")
 		return
 	case err != nil:
@@ -783,17 +782,15 @@ func headWriteDeliveriesSpent(logger *slog.Logger, msg *natsgo.Msg, allowed uint
 }
 
 // errCheckStatesNotMarked marks a settlement of a pull request's checks whose issues could not be
-// marked owed (handleChecksEnvelope). No table stores a CI run, so a run that concluded changes no
-// row a trigger marks, and the settlement's mark is the only write that tells the check states
-// settler to read the record again: deliver hands such an envelope back for redelivery rather
-// than acknowledge it, as it hands back one whose head row was not stored.
+// marked owed (handleChecksEnvelope). The intake hands it back for redelivery; the record watch
+// also marks the completed snapshot independently.
 var errCheckStatesNotMarked = errors.New("the check states of the issues holding the settled pull request were not marked owed")
 
 // handleChecksEnvelope processes one `kind:"checks"` envelope: the settlement the listener's CI
 // summary loop publishes once every check run of a commit of a pull request has finished
-// (cistore). It marks the check states owed of every issue that holds the pull request open --
-// the issue its head row is attributed to, and each issue whose link names it --
-// (check_states_owe_pull_request), in a statement of its own, whose commit wakes the check states
+// (cistore). It marks the check states owed of the issue its head row is attributed to, and the
+// issues holding it through links as selected by check_states_owe_pull_request, in a statement
+// of its own, whose commit wakes the check states
 // settler, which reads the listener's record of each head again and publishes each state that
 // changed. The settlement's own fields decide nothing past the pull request it names, since any
 // caller of the listener's publish route can put an envelope here, and a mark only asks for a

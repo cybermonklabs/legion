@@ -316,8 +316,8 @@ func (r *recordWatchRig) startWatchOnly(pool *store.Pool, url string) *bus.Clien
 //   - With the App key (the keyed intake runs the watch, markAll false): a write that leaves a job
 //     running beside one that ended, an overflowed write and a write of a verification the
 //     listener gave up on this very snapshot mark the attributed and the linked holder of #70; the
-//     write that makes the record ready, the listener's claim of it, MarkVerified's write and a
-//     settled record's write mark nothing, since the settlement is the intake's to mark; a write of
+//     write that makes the record ready and the settled write mark without a settlement envelope;
+//     the listener's claim and MarkVerified's write mark nothing;
 //     a pull request no issue holds marks nothing; each put of the current head keeps its expiry;
 //     the watch's filter leaves the read and verify request keys out; and a write made after the
 //     watch started and before its mark is applied by the watch.
@@ -359,7 +359,7 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 			// r.row cleared B's processed mark before A's completion is written.
 			r.record(watchedPull, watchH1, "job-a", 901, "completed", "success")
 		})
-		r.row("job B ended, which makes the record ready", false, func() {
+		r.row("job B ended, which makes the record ready", true, func() {
 			r.record(watchedPull, watchH1, "job-b", 902, "completed", "success")
 		})
 		created, err := r.bucket().Get(testnats.Context(t), watchKey(watchedPull, watchH1))
@@ -390,13 +390,14 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 				t.Fatalf("mark the record verified: changed %t, %v", changed, err)
 			}
 		})
-		r.row("the settled record", false, func() { r.settle(watchedPull, watchH1, claimed) })
+		r.row("the settled record marks without a settlement envelope", true, func() { r.settle(watchedPull, watchH1, claimed) })
 		r.row("an overflowed write", true, func() { r.overflow(watchedPull, watchH2) })
 		r.row("a write of a verification the listener gave up", true, func() {
 			r.record(watchedPull, watchH3, "job-a", 931, "completed", "success")
-			if attributed, _ := r.holders(); attributed != 0 {
-				t.Fatalf("the ready write before the give-up marked ACME-1 %d times, want none", attributed)
+			if attributed, _ := r.holders(); attributed == 0 {
+				t.Fatal("the ready write before the give-up did not mark ACME-1")
 			}
+			clearMarks(t, r.ctx, r.pool)
 			// A consumer-boundary fixture, not a summary-loop run: no public Store/Writer
 			// operation writes VerifyStopped. Only stopVerify, after five summary timeouts, does.
 			// The API verification-exhaustion test drives that real producer path.
@@ -544,6 +545,64 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 			t.Fatalf("the watch took its hold %d times, want one across both attaches", takes)
 		}
 	})
+}
+
+// A failed record-watch mark must not lose the snapshot: after the database accepts marks
+// again, the watch reattaches and its open-head backfill marks both holders.
+func TestRecordWatchRecoversARejectedMarkOnReattach(t *testing.T) {
+	t.Parallel()
+	logs := captureIntakeLogs(t)
+	r := newRecordWatchRig(t, testnats.URL(t))
+	r.openBucket()
+	r.startKeyedIntake()
+	r.awaitAttaches(1)
+	clearMarks(t, r.ctx, r.pool)
+
+	// Refuse the same owed-row insert the watch uses, without breaking the hold's renewals
+	// or the connection used to observe and later repair the test database.
+	if _, err := r.pool.Exec(r.ctx, `
+		create function reject_watch_mark() returns trigger language plpgsql as $$
+		begin raise exception 'watch mark refusal'; end $$;
+		create trigger reject_watch_mark before insert on check_states_owed
+		for each row when (new.issue_key = 'ACME-1')
+		execute function reject_watch_mark()`); err != nil {
+		t.Fatalf("install the mark refusal: %v", err)
+	}
+	if _, err := r.pool.Exec(r.ctx, `select check_states_owe($1)`, marksIssue); err == nil || !strings.Contains(err.Error(), "watch mark refusal") {
+		t.Fatalf("control: marking %s returned %v, want the injected refusal", marksIssue, err)
+	}
+
+	r.record(watchedPull, watchH1, "job-a", 901, "completed", "success")
+	waitFor(t, func() bool {
+		for _, line := range logs() {
+			if line["msg"] == "dispatch delivery: the CI record watch is not attached; it tries again" &&
+				strings.Contains(fmt.Sprint(line["error"]), "watch mark refusal") {
+				return true
+			}
+		}
+		return false
+	}, func() string { return fmt.Sprintf("the watch did not report the rejected mark: %v", logs()) })
+	if marks := marksByIssue(t, r.ctx, r.pool); marks[marksIssue] != 0 || marks[marksLinked] != 0 {
+		t.Fatalf("the rejected mark left holder marks %v, want neither holder marked", marks)
+	}
+	if _, kept := r.expiresAt(watchedPull); kept {
+		t.Fatal("the rejected watch write left the head expiry, want the entire statement rolled back")
+	}
+	if _, err := r.pool.Exec(r.ctx, `drop trigger reject_watch_mark on check_states_owed`); err != nil {
+		t.Fatalf("let the database accept marks again: %v", err)
+	}
+	waitFor(t, func() bool {
+		attached := 0
+		for _, line := range logs() {
+			if line["msg"] == "dispatch delivery: the CI record watch attached and marked every issue with an open head" {
+				attached++
+			}
+		}
+		return attached >= 2
+	}, func() string { return fmt.Sprintf("the watch did not complete a second attach: %v", logs()) })
+	if marks := marksByIssue(t, r.ctx, r.pool); marks[marksIssue] == 0 || marks[marksLinked] == 0 {
+		t.Fatalf("reattaching after the refusal left holder marks %v, want both holders marked", marks)
+	}
 }
 
 // bucketConsumers is the filter subject of each consumer of the CI bucket's stream.

@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"math"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -131,6 +132,83 @@ func copyTuning(from *intakeTuning) *intakeTuning {
 	to.awaitingSettings.Store(from.awaitingSettings.Load())
 	to.settingsWaiting.Store(from.settingsWaiting.Load())
 	return to
+}
+
+// A subtest inherits every field of its parent's tuning. The field count makes an added
+// tuning field require both a copy and an assertion here.
+func TestACopiedTuningHoldsEveryFieldOfItsParent(t *testing.T) {
+	t.Parallel()
+	parent := tuningFor(t)
+	logger := slog.New(slog.DiscardHandler)
+	create := func(natsgo.JetStreamContext, *natsgo.ConsumerConfig, ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error) {
+		return nil, nil
+	}
+	stopArmed, beforeRelease, checked, awaitingSettings, recordWatchAttached := func() {}, func() {}, func() {}, func() {}, func() {}
+	attempted := func(*heldDurable) {}
+	retrying := func(*heldDurable, time.Duration) {}
+	settingsWaiting := func(bool) {}
+	fake, callClock := fakeIntakeClock(), fakeIntakeClock()
+	parent.messageTimeout = 7 * time.Second
+	parent.maxAckPending = 9
+	parent.ackLanding = 23 * time.Second
+	parent.stopBudget = 11 * time.Second
+	parent.clock = fake
+	parent.callClock = callClock
+	parent.headWriteMaxDeliveries = 13
+	parent.headWriteRedeliverAfter = 29 * time.Second
+	parent.createDurable = create
+	parent.log = logger
+	parent.callWait.Store(int64(17 * time.Millisecond))
+	parent.drainWait.Store(int64(19 * time.Millisecond))
+	parent.stopArmed.Store(&stopArmed)
+	parent.beforeRelease.Store(&beforeRelease)
+	parent.attempted.Store(&attempted)
+	parent.retrying.Store(&retrying)
+	parent.checked.Store(&checked)
+	parent.awaitingSettings.Store(&awaitingSettings)
+	parent.settingsWaiting.Store(&settingsWaiting)
+	parent.recordWatchAttached.Store(&recordWatchAttached)
+
+	holds := func(t *testing.T, got *intakeTuning) {
+		t.Helper()
+		fields := []struct {
+			name      string
+			got, want any
+		}{
+			{"messageTimeout", got.messageTimeout, 7 * time.Second},
+			{"maxAckPending", got.maxAckPending, 9},
+			{"ackLanding", got.ackLanding, 23 * time.Second},
+			{"stopBudget", got.stopBudget, 11 * time.Second},
+			{"clock", got.clock, fake},
+			{"callClock", got.callClock, callClock},
+			{"headWriteMaxDeliveries", got.headWriteMaxDeliveries, uint64(13)},
+			{"headWriteRedeliverAfter", got.headWriteRedeliverAfter, 29 * time.Second},
+			{"createDurable", reflect.ValueOf(got.createDurable).Pointer(), reflect.ValueOf(create).Pointer()},
+			{"log", got.log, logger},
+			{"callWait", time.Duration(got.callWait.Load()), 17 * time.Millisecond},
+			{"drainWait", time.Duration(got.drainWait.Load()), 19 * time.Millisecond},
+			{"stopArmed", got.stopArmed.Load(), &stopArmed},
+			{"beforeRelease", got.beforeRelease.Load(), &beforeRelease},
+			{"attempted", got.attempted.Load(), &attempted},
+			{"retrying", got.retrying.Load(), &retrying},
+			{"checked", got.checked.Load(), &checked},
+			{"awaitingSettings", got.awaitingSettings.Load(), &awaitingSettings},
+			{"settingsWaiting", got.settingsWaiting.Load(), &settingsWaiting},
+			{"recordWatchAttached", got.recordWatchAttached.Load(), &recordWatchAttached},
+		}
+		if all := reflect.TypeFor[intakeTuning]().NumField(); all != len(fields) {
+			t.Fatalf("intakeTuning has %d fields and the test covers %d: copy and test each new field", all, len(fields))
+		}
+		for _, field := range fields {
+			if field.got != field.want {
+				t.Errorf("%s = %v, want %v", field.name, field.got, field.want)
+			}
+		}
+	}
+	holds(t, copyTuning(parent))
+	t.Run("a subtest inherits its parent", func(t *testing.T) {
+		holds(t, tuningFor(t))
+	})
 }
 
 // TestMain sets the package's default -parallel, and removes the NATS server the package's tests

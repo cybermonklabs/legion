@@ -3,11 +3,9 @@ package delivery
 // The CI record watch: the marks of the check states that the listener's CI record owes the
 // issues holding a pull request. The record has no table, so no trigger marks for its writes, and
 // they mark through two paths. A settlement of a pull request's checks (pr.<n>.checks) marks in
-// the intake (handleChecksEnvelope). The writes that bring no settlement -- a job still running
-// beside one that ended, a suite that holds, an overflow, a verification the listener gave up --
-// mark here, from a watch of the record's keys in the CI bucket; and with no GitHub App key, where
-// no intake runs and so no settlement is read, every write that can change a state marks here
-// (markAll).
+// the intake (handleChecksEnvelope). The watch also marks record changes, including the ready
+// snapshot before publication, so an envelope whose mark fails on every delivery is not the
+// only chance to update its issues. It marks the settled record too when the intake runs.
 
 import (
 	"context"
@@ -57,7 +55,7 @@ type recordWatch struct {
 	nats *bus.Client
 	pool *store.Pool
 	// markAll says no intake reads the settlements of this process (no GitHub App key), so the
-	// watch marks a settlement-ready write too (recordOwesMark).
+	// watch omits settled bookkeeping writes rather than duplicating the intake's marks.
 	markAll bool
 	// tuning is the intake's: its logger and the test's hook at each attach.
 	tuning *intakeTuning
@@ -218,25 +216,22 @@ func (w *recordWatch) apply(ctx context.Context, entry jetstream.KeyValueEntry, 
 }
 
 // recordOwesMark reports whether a put of st marks the issues that hold its pull request. A
-// record the listener will not settle as it stands -- a job still running, a suite that holds, an
-// overflow, before or after a settlement (cistore.SettlementReady) -- brings no settlement, so it
-// marks. With markAll false, a settlement-ready record marks only where the listener gave up
-// verifying this very snapshot (VerifyStopped is its hash, not settled, no claim), which brings no
-// settlement either; every other ready write -- the write that makes it ready, the listener's
-// claim, MarkVerified and MarkSettled -- is the listener's settlement's to mark, through the
-// intake (handleChecksEnvelope). With markAll true no intake reads a settlement, so every ready
-// write that is not the listener's bookkeeping of the current generation marks: one not settled
-// whose claim is absent or of an older generation (a stale claim a rerun leaves, which rearm keeps
-// while it moves the generation on); a claim of the current generation, and a settled record, are
-// skipped.
+// record that cannot settle as it stands (cistore.SettlementReady) marks, as does a ready
+// record whose claim is absent or belongs to an older generation. The latter records the
+// completed snapshot even if the listener publishes but cannot record its settlement. A
+// verification given up on this snapshot marks after its claim is released. A current claim
+// and its verification stamp do not change the runs and do not mark.
+//
+// With an intake, a settled record also marks: the settlement's own mark may fail. Without
+// one, that bookkeeping write changes no runs and the preceding ready write already marked.
 func recordOwesMark(st cistore.State, markAll bool) bool {
 	if !cistore.SettlementReady(st) {
 		return true
 	}
-	if markAll {
-		return !st.SettledEmitted && (st.Claim == nil || st.Claim.Generation != st.Generation)
+	if st.SettledEmitted {
+		return !markAll
 	}
-	return st.VerifyStopped != "" && st.VerifyStopped == st.Hash() && !st.SettledEmitted && st.Claim == nil
+	return st.Claim == nil || st.Claim.Generation != st.Generation
 }
 
 // heldRecordWatch is the CI record watch of the delivery intake, which runs it while it holds the
