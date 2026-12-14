@@ -131,14 +131,15 @@ def SlotHoldersJustified (f : StepFn) : Prop :=
 
 /-! ## The sessions core's part of contract C5
 
-Each triggering event emits `Open` once: a `wait_declared` with `For > 0` of a known agent opens
-one obligation of kind `wait`, owned by the issue's architect (the issue's first owner, else the
-controller, else the operator; the controller's own wait: the operator), with no bound and its
-`Until` the declared end, under the next episode; the return to the workflow or the resume opens a
-withdrawn wait again under a new episode with the same `Until`. `Close` comes only at a work outcome
-of a stored wait (a new wait, `wait_ended` with its cause, the wake of a wanted agent at or after the
-work point), and `Moot` only at a withdrawing event: a move to backlog, a project pause, or the end
-of the wait's run. A work point never moots. -/
+Each triggering event emits `Open` once: a `wait_declared` with `For > 0` of a known agent, whose
+wait id holds no `/`, opens one obligation of kind `wait` and subject `<agent key>/<wait id>`, owned
+by the issue's architect (the issue's first owner, else the controller, else the operator; the
+controller's own wait: the operator), with no bound and its `Until` the declared end, under the next
+episode; the return to the workflow or the resume opens a withdrawn wait again under a new episode
+with the same `Until`. `Close` comes only at a work outcome of a stored wait (a new wait,
+`wait_ended` with its cause, the wake of a wanted agent at or after the work point), and `Moot` only
+at a withdrawing event, named by its `core.Withdrawal`: a move to backlog (`Backlog`), a project
+pause (`ProjectPause`), or the end of the wait's run (`RunEnd`). A work point never moots. -/
 
 def State.waitOwner (s : State) (k : String) : String :=
   match s.agent? k with
@@ -148,7 +149,7 @@ def State.waitOwner (s : State) (k : String) : String :=
 def opens (fx : List Effect) : List Effect := fx.filter (·.kind == EffectOpen)
 
 abbrev storedWait (s : State) (subject : String) (episode : Int64) : Prop :=
-  ∃ w ∈ s.waits, w.id = subject ∧ w.episode = episode
+  ∃ w ∈ s.waits, waitSubject w = subject ∧ w.episode = episode
 
 /-- The event that opens a withdrawn wait again: the return of an issue to the workflow, the resume. -/
 abbrev reopening (e : Event) : Prop :=
@@ -159,13 +160,14 @@ def C5Waits (f : StepFn) : Prop :=
     let r := f l s e
     (∀ x ∈ r.2, x.kind = EffectOpen →
       x.open.kind = KindWait ∧ x.open.workLimit = "" ∧
-      ((e.kind = EventWaitDeclared ∧ e.waitDeclared.for > 0 ∧ x.open.subject = e.waitDeclared.wait ∧
+      ((e.kind = EventWaitDeclared ∧ e.waitDeclared.for > 0 ∧ e.waitDeclared.wait.toList.contains '/' = false ∧
+          x.open.subject = e.waitDeclared.agent ++ "/" ++ e.waitDeclared.wait ∧
           x.open.episode = s.lastEpisode + 1 ∧ x.open.owner = r.1.waitOwner e.waitDeclared.agent ∧
           x.open.until = max s.now e.at + e.waitDeclared.for) ∨
-       (reopening e ∧ ∃ w ∈ s.waits, w.id = x.open.subject ∧ w.episode = 0 ∧ x.open.until = w.until ∧
+       (reopening e ∧ ∃ w ∈ s.waits, waitSubject w = x.open.subject ∧ w.episode = 0 ∧ x.open.until = w.until ∧
           x.open.owner = r.1.waitOwner w.agent))) ∧
-    (e.kind = EventWaitDeclared → e.waitDeclared.for > 0 → (s.agent? e.waitDeclared.agent).isSome →
-      (opens r.2).length = 1) ∧
+    (e.kind = EventWaitDeclared → e.waitDeclared.for > 0 → e.waitDeclared.wait.toList.contains '/' = false →
+      (s.agent? e.waitDeclared.agent).isSome → (opens r.2).length = 1) ∧
     (opens r.2).map (·.open.episode) = (List.range (opens r.2).length).map (fun n => s.lastEpisode + 1 + n.toInt64) ∧
     (∀ x ∈ r.2, x.kind = EffectClose → x.close.kind = KindWait ∧
       (storedWait s x.close.subject x.close.episode ∨
@@ -174,10 +176,70 @@ def C5Waits (f : StepFn) : Prop :=
        (e.kind = EventWaitEnded ∧ x.close.outcome = e.waitEnded.cause) ∨
        (x.close.outcome = "woken" ∧
          (e.kind = EventWorkPoint ∨ (e.kind = EventWaitEnded ∧ e.waitEnded.cause = WaitEndedFresh) ∨
-           ∃ w ∈ s.waits, w.id = x.close.subject ∧ w.due = true)))) ∧
+           ∃ w ∈ s.waits, waitSubject w = x.close.subject ∧ w.due = true)))) ∧
     (∀ x ∈ r.2, x.kind = EffectMoot → x.moot.kind = KindWait ∧ storedWait s x.moot.subject x.moot.episode ∧
-      ((e.kind = EventIssueFacts ∧ e.issueFacts.status = Backlog ∧ x.moot.by_ = "backlog") ∨
-       (e.kind = EventPauseSet ∧ e.paused = true ∧ x.moot.by_ = "project pause") ∨
-       (e.kind = EventWaitEnded ∧ e.waitEnded.cause = WaitEndedRunEnd ∧ x.moot.by_ = "run end")))
+      ((e.kind = EventIssueFacts ∧ e.issueFacts.status = Backlog ∧ x.moot.by_ = Core.Backlog) ∨
+       (e.kind = EventPauseSet ∧ e.paused = true ∧ x.moot.by_ = Core.ProjectPause) ∨
+       (e.kind = EventWaitEnded ∧ e.waitEnded.cause = WaitEndedRunEnd ∧ x.moot.by_ = Core.RunEnd)))
+
+/-! ## `kept_volume_kept` (B9)
+
+A fenced result may find no live pod but a volume of the issue's work (`Moved`, or the outcome
+`moved`, with `Live`). Until a good save of that volume covers its work, the volume may hold the only
+copy of the work, so a `release_pod` of a volume `V` (its `Target.Volume`) comes only after a good
+save of `V`, in the step of that good save, or in a step whose event is `release_kept` for the
+issue; a fenced result whose `Live` is the empty `Target` releases no volume. While the operation
+keeps a volume with work no good save of it covers, no `return_slot` gives back the operation's
+allocation, and a park's allocation stays the one it held, unless the issue's move to backlog
+replaced it.
+
+The state fields are the Go's: the issue's `PodUID` (a live pod has one) and `Volume`, and the
+operation's `Kind`, `Phase`, `Target` and `Effect`. Only a good save of the operation's `Target`
+moves it to stopping and on to releasing; otherwise only `release_kept` on the volume or a fenced
+result moves it to releasing. So the copy reads "a good save of `V` covers the work" as the
+operation past stopping with `V` its `Target.Volume`; before stopping no good save covers its work,
+as `recapture` reads it. A good save of one volume covers no other volume. -/
+
+/-- The operation of issue `i` has saved volume `v`: it is past stopping with `v` its target's. -/
+def savedVolume (i : Issue) (v : String) : Bool :=
+  i.op.kind != OpNone && !beforeStopping i.op.phase && i.op.target.volume == v
+
+/-- The event is a good save of the effect issue `k`'s operation awaits. -/
+abbrev goodSave (s : State) (e : Event) (k : String) : Prop :=
+  e.kind = EventSaved ∧ e.saved.ok = true ∧ e.saved.moved = false ∧ (s.issue? k).any (·.op.effect == e.saved.effect) = true
+
+/-- Why the step from `s` by `e` may release volume `v` of issue `k`. -/
+abbrev volumeReleasable (s : State) (e : Event) (k v : String) : Prop :=
+  (s.issue? k).any (savedVolume · v) = true ∨
+  (goodSave s e k ∧ (s.issue? k).any (·.op.target.volume == v) = true) ∨
+  (e.kind = EventReleaseKept ∧ e.releaseKept.issue = k)
+
+/-- The operation of issue `i` keeps the issue's volume, no live pod holding it, with work no good
+save of that volume covers. -/
+def keptUncovered (i : Issue) : Bool :=
+  i.op.kind != OpNone && i.podUID == "" && i.volume != "" && !savedVolume i i.volume
+
+/-- Each `release_pod` of a volume releases one the step may release. -/
+abbrev VolumeReleasesCovered (s : State) (e : Event) (r : State × List Effect) : Prop :=
+  ∀ x ∈ r.2, x.kind = EffectReleasePod → x.podWork.target.volume ≠ "" →
+    volumeReleasable s e x.podWork.issue x.podWork.target.volume
+
+/-- An operation that keeps a volume with uncovered work keeps its allocation. -/
+abbrev KeptSlotsHeld (s : State) (e : Event) (r : State × List Effect) : Prop :=
+  ∀ i ∈ r.1.issues, keptUncovered i = true →
+    (∀ x ∈ r.2, x.kind = EffectReturnSlot → x.returnSlot.issue = i.key →
+      x.returnSlot.admission ≠ i.op.admission ∨ (e.kind = EventAdmitted ∧ x.returnSlot = e.admitted)) ∧
+    (i.op.kind = OpPark → i.op.admission = ((s.issue? i.key).map (·.op.admission)).getD 0 ∨
+      (e.kind = EventIssueFacts ∧ e.issueFacts.issue = i.key ∧ e.issueFacts.status = Backlog))
+
+def KeptVolumeKeptStep (s : State) (e : Event) (r : State × List Effect) : Prop :=
+  VolumeReleasesCovered s e r ∧ KeptSlotsHeld s e r
+
+/-- Each clause's instance is found on its own: together they pass instance search's size bound. -/
+instance (s : State) (e : Event) (r : State × List Effect) : Decidable (KeptVolumeKeptStep s e r) :=
+  instDecidableAnd
+
+def KeptVolumeKept (f : StepFn) : Prop :=
+  ∀ l s e, Reach f l s → KeptVolumeKeptStep s e (f l s e)
 
 end Sessions
