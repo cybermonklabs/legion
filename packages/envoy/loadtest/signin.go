@@ -347,7 +347,7 @@ func signInSend(ctx context.Context, client *http.Client, method, target string,
 	if err != nil {
 		return signInAnswer{}, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	return signInAnswer{status: resp.StatusCode, header: resp.Header, body: b}, err
 }

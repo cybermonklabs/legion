@@ -185,7 +185,7 @@ func refuseHeaderIdentity(ctx context.Context, a *api) error {
 	if err != nil {
 		return fmt.Errorf("GET /auth/whoami with X-Dispatch-User %s and no cookie: %w", seedPerson, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusUnauthorized {
 		return fmt.Errorf("GET /auth/whoami with X-Dispatch-User %s and no cookie answered %d %s, want 401: the stack's Dispatch takes the identity header, so its people are not cookie-signed",

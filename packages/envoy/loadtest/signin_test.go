@@ -262,17 +262,6 @@ func (l *requestLog) all() []sentRequest {
 	return slices.Clone(l.reqs)
 }
 
-// on is the requests to path seen so far.
-func (l *requestLog) on(path string) []sentRequest {
-	var out []sentRequest
-	for _, r := range l.all() {
-		if r.path == path {
-			out = append(out, r)
-		}
-	}
-	return out
-}
-
 func sentOf(r *http.Request) sentRequest {
 	return sentRequest{method: r.Method, path: r.URL.Path, cookie: r.Header.Get("Cookie"), user: r.Header.Get("X-Dispatch-User"),
 		origin: r.Header.Get("Origin"), auth: r.Header.Get("Authorization"), accept: r.Header.Get("Accept")}
@@ -294,7 +283,7 @@ func recordingDispatch(t *testing.T, sent *requestLog) *httptest.Server {
 				sent.add(rec)
 				return
 			}
-			defer conn.Close()
+			defer func() { _ = conn.Close() }()
 			var sub struct {
 				Resume *struct {
 					Since string `json:"since"`
@@ -323,7 +312,7 @@ func recordingDispatch(t *testing.T, sent *requestLog) *httptest.Server {
 			if err != nil {
 				return
 			}
-			defer conn.Close()
+			defer func() { _ = conn.Close() }()
 			for {
 				if _, _, err := conn.ReadMessage(); err != nil {
 					return
