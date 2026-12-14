@@ -60,8 +60,13 @@ func TestAnIssueWithNoPlanRowsIsItsOneTask(t *testing.T) {
 	report := workflow.Report{Key: "handoff:LEGION-208:7:7:7:implementer:implementing::0:c2:", Claim: token, Role: "implementer",
 		Generation: 7, Serving: 7, Commit: "c2", Body: `{"head":"c2"}`, Write: workflow.WriteWritten, Record: "rec-implement",
 		Version: 1, Session: "ses-implementer"}
-	if tasks := r.load(workflow.NewReport(0, report)).Tasks; len(tasks) != 1 || tasks[0].ID != "" || len(tasks[0].Line) != len(phase.Order) {
-		t.Fatalf("the issue with no plan rows loads the tasks %+v, want its one task \"\" on today's line", tasks)
+	s := r.load(workflow.NewReport(0, report))
+	if len(s.Tasks) != 1 || s.Tasks[0].ID != "" || len(s.Tasks[0].Line) != len(phase.Order) || s.Tasks[0].At != 2 {
+		t.Fatalf("the issue with no plan rows loads the tasks %+v, want its one task \"\" on today's line at implementing, place 2", s.Tasks)
+	}
+	if want := (workflow.Run{Task: "", Place: 2, Role: "implementer", Claim: token}); len(s.Runs) != 1 || s.Runs[0].Task != want.Task ||
+		s.Runs[0].Place != want.Place || s.Runs[0].Role != want.Role || s.Runs[0].Claim != want.Claim {
+		t.Fatalf("the issue with no plan rows loads the runs %+v, want the implementer's open run at place 2 of task \"\"", s.Runs)
 	}
 	got := r.apply(report.Key, workflow.NewReport(0, report))
 	if answer := workflowcore.AnswerOf(got); answer != (workflowcore.Answer{}) || !got.Spent {

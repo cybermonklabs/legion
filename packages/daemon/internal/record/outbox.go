@@ -142,7 +142,7 @@ const (
 	OutboxKindPullRequestBranchRead OutboxKind = "pull_request_branch_read"
 	// OutboxKindCapPrompt is a kept prompt to one agent of a task (CapPrompt): the review round
 	// cap's prompt, or an attestation message to a task's agent (workflow's tellInputHead,
-	// clarifyAttestationFailure and deliverLateAttestationReport), which the outbox publishes with
+	// clarifyAttestationFailure, and the workflow core's late_review), which the outbox publishes with
 	// keep, as it publishes a hook prompt.
 	OutboxKindCapPrompt OutboxKind = "cap_prompt"
 )
@@ -3398,7 +3398,7 @@ func OwedMergeForward(pr PullRequest, issue Issue, runs []Run, at phase.Phase) (
 // silence repair or admission's owed-entry send starts (workflow's heldWorker, holdStartedWorker);
 // the owed route (api's owedBy), which tells a held role that it owes no completion; the idle
 // release's reminder hold and the backstop of a released or pause-stopped worker, through the idle
-// view (FillIdleClaims, PhaseOwed); and the completion fence of a merge forward (workflow's
+// view (FillIdleClaims, PhaseOwed); and the completion fence of a merge forward (the workflow core's
 // mergedForwardRefusal), which tells a held role that completes to wait for the landed message
 // rather than to complete at the head pr stands at.
 func MergeForwardHolds(pr *PullRequest, issue Issue, runs []Run, at phase.Phase, role claim.Role) bool {
