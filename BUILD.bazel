@@ -725,6 +725,8 @@ filegroup(
         "//packages/daemon/internal/controller:all_files",
         "//packages/daemon/internal/core:all_files",
         "//packages/daemon/internal/core/workflow:all_files",
+        "//packages/daemon/internal/corerun:all_files",
+        "//packages/daemon/internal/corerun/workflowcore:all_files",
         "//packages/daemon/internal/credential:all_files",
         "//packages/daemon/internal/daemon:all_files",
         "//packages/daemon/internal/dispatch:all_files",
