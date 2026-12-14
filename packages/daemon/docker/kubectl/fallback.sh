@@ -11,7 +11,10 @@ legion_kubectl_incluster() {
     if [ -e "$HOME/.kube" ] || [ -L "$HOME/.kube" ]; then
         [ -d "$HOME/.kube" ] && [ -x "$HOME/.kube" ] || return 1
     fi
+    # config and its pre-v1.28 migration name, both of which client-go loads (loader.go
+    # currentMigrationRules), and kuberc.
     [ ! -e "$HOME/.kube/config" ] && [ ! -L "$HOME/.kube/config" ] || return 1
+    [ ! -e "$HOME/.kube/.kubeconfig" ] && [ ! -L "$HOME/.kube/.kubeconfig" ] || return 1
     [ ! -e "$HOME/.kube/kuberc" ] && [ ! -L "$HOME/.kube/kuberc" ] || return 1
     [ -z "${KUBERC:-}" ] || [ "$KUBERC" = off ] || return 1
     [ -z "${KUBERNETES_MASTER:-}" ] || return 1
@@ -19,11 +22,19 @@ legion_kubectl_incluster() {
     [ -r "$serviceaccount/token" ] && [ -r "$serviceaccount/ca.crt" ] && [ -r "$fallback" ] || return 1
 
     # The only admitted client-configuration flag is request-timeout. The rest are operation,
-    # output, selection or verbosity flags. Any other flag bypasses the fallback.
-    # Kubectl permits plugins beneath create; admit only its built-in subcommands or file form.
+    # output, selection or verbosity flags. Any other flag, including an attached short-flag
+    # cluster that could hide -s (server), bypasses the fallback. Kubectl permits plugins beneath
+    # create; admit only its built-in subcommands or file form.
     for arg; do
+        # kubectl loads a kuberc preference file from any argument that contains the substring
+        # --kuberc= before a -- terminator (kuberc.go getExplicitKuberc), and that file can set the
+        # server while the pod token stays selected. Refuse the whole call.
+        case "$arg" in *--kuberc=*) return 1 ;; esac
         if [ -n "$value" ]; then
-            case "$arg" in -) [ "$value" = filename ] || return 1 ;; -*) return 1 ;; esac
+            case "$arg" in
+            -) [ "$value" = filename ] || return 1 ;;
+            -*) return 1 ;;
+            esac
             value=
         else
             case "$arg" in
@@ -37,9 +48,9 @@ legion_kubectl_incluster() {
                 value=filename
                 create_source=1
                 ;;
-            -f?* | --filename=* | -k?* | --kustomize=*) create_source=1 ;;
+            -f=* | --filename=* | -k=* | --kustomize=*) create_source=1 ;;
             --raw | -n | --namespace | -o | --output | -v | --v | -l | --selector | --field-selector | --sort-by | --chunk-size) value=1 ;;
-            --raw=* | -n?* | --namespace=* | -o?* | --output=* | -v?* | --v=* | -l?* | --selector=* | --field-selector=* | \
+            --raw=* | -n=* | --namespace=* | -o=* | --output=* | -v=* | --v=* | -l=* | --selector=* | --field-selector=* | \
                 --watch | --watch=* | --watch-only | --watch-only=* | --sort-by=* | \
                 --ignore-not-found | --ignore-not-found=* | --no-headers | --no-headers=* | \
                 --all | --all=* | -A | --all-namespaces | --all-namespaces=* | --chunk-size=*) ;;

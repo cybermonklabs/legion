@@ -22,6 +22,7 @@ func TestFallbackSelection(t *testing.T) {
 		config       *string
 		existing     bool
 		kuberc       bool
+		legacy       bool
 		inaccessible bool
 		env          []string
 		want         bool
@@ -50,6 +51,10 @@ func TestFallbackSelection(t *testing.T) {
 		{name: "plain", args: []string{"get", "--raw", "/version"}},
 		{name: "server and token", args: []string{"--request-timeout=5s", "--server=https://other", "--token=caller", "get", "pods"}},
 		{name: "server short", args: []string{"--request-timeout=5s", "-shttps://other", "get", "pods"}},
+		{name: "grouped server flag", args: []string{"--request-timeout=5s", "logs", "pod", "-fshttps://other"}},
+		{name: "attached output no equals", args: []string{"--request-timeout=5s", "get", "pods", "-ojson"}},
+		{name: "kuberc substring positional", args: []string{"--request-timeout=5s", "get", "configmaps", "x--kuberc=/evil"}},
+		{name: "kuberc substring value", args: []string{"--request-timeout=5s", "get", "pods", "-o", "x--kuberc=/evil"}},
 		{name: "token", args: []string{"--request-timeout=5s", "--token", "caller", "get", "pods"}},
 		{name: "context", args: []string{"--request-timeout=5s", "--context=other", "get", "pods"}},
 		{name: "kubeconfig", args: []string{"--request-timeout=5s", "--kubeconfig=/other", "get", "pods"}},
@@ -70,6 +75,7 @@ func TestFallbackSelection(t *testing.T) {
 		{name: "master env", args: []string{"--request-timeout=5s", "get", "pods"}, env: []string{"KUBERNETES_MASTER=https://other"}},
 		{name: "explicit empty config env", args: []string{"--request-timeout=5s", "get", "pods"}, config: new("")},
 		{name: "explicit config env", args: []string{"--request-timeout=5s", "get", "pods"}, config: new("/other")},
+		{name: "legacy kubeconfig", args: []string{"--request-timeout=5s", "get", "pods"}, legacy: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -115,6 +121,14 @@ func TestFallbackSelection(t *testing.T) {
 					t.Fatal(err)
 				}
 				if err := os.WriteFile(filepath.Join(home, ".kube", "kuberc"), []byte("fixture"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.legacy {
+				if err := os.MkdirAll(filepath.Join(home, ".kube"), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(home, ".kube", ".kubeconfig"), []byte("fixture"), 0600); err != nil {
 					t.Fatal(err)
 				}
 			}
