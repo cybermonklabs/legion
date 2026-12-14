@@ -264,5 +264,5 @@ export function editBlocks(
   body: string
 ): CarriedBlock[] | undefined {
   if (followed === undefined || followed.etag !== etag) return undefined;
-  return carriedBlocks(followed.spans, followed.value, body);
+  return carriedBlocks(followed.spans, followed.value, body.trim());
 }
