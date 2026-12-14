@@ -271,18 +271,25 @@ type Handoff struct {
 
 // Notice kinds.
 const (
+	NoticePhaseFinished      = "phase-finished"
 	NoticeTaskStopped        = "task-stopped"
 	NoticeLateReport         = "late-report"
 	NoticePullRequestAtOther = "pull-request-at-another-head"
 	NoticeReviewStuck        = "review-stuck"
 )
 
+// Notice is what a notice tells To. A phase-finished notice names the Role whose step a move ended,
+// the Phase it left, and that step's Summary and Verdict, as the engine's move notice does.
 type Notice struct {
-	To    string
-	Kind  string
-	Task  string
-	Place int64
-	Why   string
+	To      string
+	Kind    string
+	Task    string
+	Place   int64
+	Why     string
+	Role    string
+	Phase   Phase
+	Summary string
+	Verdict string
 }
 
 type Refusal struct {

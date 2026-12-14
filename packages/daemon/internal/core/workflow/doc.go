@@ -89,7 +89,9 @@
 //     carries no Report.
 //   - stop: a task stopped, or a report met its stop: Notice tells To (the Owner) of Kind
 //     "task-stopped" or "late-report" why, naming the Task and Place.
-//   - notice: Notice tells To of Kind "pull-request-at-another-head" or "review-stuck" why.
+//   - notice: Notice tells To of Kind "pull-request-at-another-head" or "review-stuck" why; or of
+//     Kind "phase-finished" that a move ended the step at Place of Task: the step's Role, the Phase
+//     the task left, and the step's Summary and Verdict (the engine's move notice).
 //   - open: Open tells the composed step a wait began: Kind "step" for an owed task, Subject
 //     "<issue>/<task>/<place>/<role>/<entry>" of the run it is for, Episode the owe effect's id,
 //     Owner the issue's Owner, WorkLimit core.DeliverBound; or Kind "notice" for the notice of a stop
@@ -186,16 +188,21 @@
 //     any other phase moves nothing.
 //
 // To move on: past the last place T is done; otherwise T stands at the next place, which is entered.
+// Either way, notice (phase-finished) tells Owner that T's step it left finished: its role, the phase
+// T stood in, and row's Summary and Verdict.
 // To return: to place ReturnTo, else to the first step place before T's whose step Implements; T
-// stands there, Pass rises by one, and the place is entered moved back. With no such place T is
-// stopped and StoppedReason says why; every task still owed for T is mooted as task stopped; stop
-// (task-stopped, T's place) tells Owner; and the stop's notice is opened.
+// stands there, Pass rises by one, the place is entered moved back, and notice (phase-finished)
+// tells Owner as a move on does. With no such place T is stopped and StoppedReason says why; every
+// task still owed for T is mooted as task stopped; stop (task-stopped, T's place) tells Owner; the
+// stop's notice is opened; and no phase-finished notice is sent.
 // To enter a place: its role's entry rises to one above the highest that role holds on any run of the
 // issue; a run of the place's role and claim at that entry, given, is kept; that role's row there
 // loses its completion (Commit, Verdict, Summary, Record, Version, Report, Session, Completed,
 // FailedTasks, Decision, DecisionHead, Rating, Reason); every task still owed for that place and role
 // is mooted as entry superseded; and owe_task owes the step's task, carrying the report row now
-// holds, with its open, and Owed keeps it.
+// holds, with its open, and Owed keeps it. An accepting place is the owner's acceptance: its entry
+// keeps a run of its role and claim with no entry, not given, and owes no task; the phase-finished
+// notice of the move hands the architect the acceptance.
 //
 // # Words
 //

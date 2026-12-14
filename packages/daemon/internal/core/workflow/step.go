@@ -187,31 +187,34 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	}
 	carried := Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
 		Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}
+	ending, _ := stepAt(t, t.At)
+	ended := Notice{To: s.Owner, Kind: NoticePhaseFinished, Task: t.ID, Place: t.At, Role: ending.Role, Phase: stands,
+		Summary: row.Summary, Verdict: row.Verdict}
 	pr := s.PullRequest
 	switch stands {
 	case Planning, Retro:
-		st.moveOn(ti, carried)
+		st.moveOn(ti, carried, ended)
 	case Implementing:
 		switch {
 		case r.GitHubUnread && pr.State == PullRequestOpen && pr.Head != r.Commit:
 			st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: s.Owner, Kind: NoticePullRequestAtOther, Task: t.ID, Place: t.At,
 				Why: pullRequestAtOtherWords(t.ID, s.Issue, r.Commit, pr.Head)}})
 		case pr.State == PullRequestOpen || pr.State == PullRequestMerged:
-			st.moveOn(ti, carried)
+			st.moveOn(ti, carried, ended)
 		}
 	case Testing, StepPhase:
 		switch r.Verdict {
 		case VerdictPass:
-			st.moveOn(ti, carried)
+			st.moveOn(ti, carried, ended)
 		case VerdictFail:
-			st.returnWork(ti, r.ReturnTo, carried)
+			st.returnWork(ti, r.ReturnTo, carried, ended)
 		}
 	case Reviewing:
 		switch {
 		case row.Decision == DecisionChangesRequested:
-			st.returnWork(ti, 0, carried)
+			st.returnWork(ti, 0, carried, ended)
 		case row.Decision == DecisionApproved && row.DecisionHead == pr.Head:
-			st.moveOn(ti, carried)
+			st.moveOn(ti, carried, ended)
 		default:
 			st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: s.Owner, Kind: NoticeReviewStuck, Task: t.ID, Place: t.At,
 				Why: reviewStuckWords(t.ID, s.Issue, row.Decision, row.DecisionHead, pr.Head)}})
@@ -221,22 +224,24 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 }
 
 // moveOn moves the task at index ti to its next place and enters it, or finishes the task past its
-// last place.
-func (st *stepping) moveOn(ti int, carried Handoff) {
+// last place, and tells the owner the step it left finished (ended).
+func (st *stepping) moveOn(ti int, carried Handoff, ended Notice) {
 	t := st.s.Tasks[ti]
 	if t.At+1 > int64(len(t.Line)) {
 		t.State = TaskDone
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
-		return
+	} else {
+		t.At++
+		st.s.Tasks = putTask(st.s.Tasks, ti, t)
+		st.enter(t, false, carried)
 	}
-	t.At++
-	st.s.Tasks = putTask(st.s.Tasks, ti, t)
-	st.enter(t, false, carried)
+	st.emit(Effect{Kind: EffectNotice, Notice: ended})
 }
 
 // returnWork sends the work of the task at index ti back to returnTo, or where it names none to the
-// first step before it that implements; with neither, the task stops and its owner is told.
-func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff) {
+// first step before it that implements, and tells the owner the step it left finished (ended); with
+// neither, the task stops and its owner is told that instead.
+func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, ended Notice) {
 	t := st.s.Tasks[ti]
 	target := returnTo
 	if target == 0 {
@@ -256,13 +261,19 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff) {
 	t.At, t.Pass = target, t.Pass+1
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.enter(t, true, carried)
+	st.emit(Effect{Kind: EffectNotice, Notice: ended})
 }
 
 // enter starts t's step at the place it stands at: a new entry of its role, given, its row's last
 // completion cleared, an older entry's task still owed there withdrawn, and its task owed with the
-// report it follows.
+// report it follows. The owner's acceptance raises no entry and is owed no task: its run is kept,
+// and the phase-finished notice of the move hands the architect the acceptance.
 func (st *stepping) enter(t Task, movedBack bool, carried Handoff) {
 	step := t.Line[t.At-1]
+	if step.Phase == Accepting {
+		st.s.Runs = putRun(st.s.Runs, Run{Task: t.ID, Place: t.At, Role: step.Role, Claim: step.Claim})
+		return
+	}
 	entry := highestEntry(st.s.Runs, step.Role) + 1
 	st.s.Runs = putRun(st.s.Runs, Run{Task: t.ID, Place: t.At, Role: step.Role, Claim: step.Claim, Entry: entry, MovedBack: movedBack, Given: true})
 	if row, ok := rowOf(st.s.Rows, t.ID, t.At, step.Role); ok {
