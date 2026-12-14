@@ -1,5 +1,5 @@
-// spec_results_actions_test.go holds POST /api/v1/projects/{key}/results to R5 of INFRA-6586's
-// spec for a result a CI job signs with its own GitHub Actions OIDC token. oidctest stands in for
+// spec_results_actions_test.go holds POST /api/v1/projects/{key}/results to its rules for a result
+// a CI job signs with its own GitHub Actions OIDC token. oidctest stands in for
 // GitHub's issuer, specGitHub for GitHub's API, and each token carries the claims GitHub minted for
 // the probe run 47761148249 of cybermonklabs/legion, a pull request's run (a job of its own file,
 // and a job of a file it called), or for the probe run 47834167184, a pull request review's run
@@ -56,8 +56,8 @@ const (
 	actionsCalledWorkflowPath = ".github/workflows/ci-job-envoy-go.yaml"
 	// The probe of a pull request review's run, #7753: its head, the head_sha of its check runs;
 	// the merge commit its run 47834167184 tested, refs/pull/7753/merge, its sha, workflow_sha and
-	// job_workflow_sha, whose two parents are the head of #7753's base legion/INFRA-6586-signin,
-	// which is no commit of main, and then that head; that first parent; and a commit of main.
+	// job_workflow_sha, whose two parents are the head of #7753's base branch, which is no commit
+	// of main, and then that head; that first parent; and a commit of main.
 	actionsReviewHead       = "0e20692077878cae84db1ebb00b43d5a269f7daa"
 	actionsReviewMerge      = "f78705c95cf078c4d3a57e57b9b884b22b3d27b5"
 	actionsReviewProbeBase  = "24cffaae3d08ff54029c8e26052216c1c2e41aa0"
@@ -820,9 +820,8 @@ func TestActionsTokenIsRefusedByEachCheck(t *testing.T) {
 }
 
 // TestActionsTokenBesideTheRoutesOtherCredentials: on a Dispatch that takes GitHub Actions tokens
-// and service-account tokens, a broker's results token still writes its run's result as it did,
-// and a verified service-account token is still refused the route, as every credential but a CI
-// job's is.
+// and service-account tokens, a broker's results token writes its run's result, and a verified
+// service-account token is refused the route, as every credential but a CI job's is.
 func TestActionsTokenBesideTheRoutesOtherCredentials(t *testing.T) {
 	t.Parallel()
 	rig := newActionsResultsRig(t)
@@ -849,17 +848,48 @@ func (r *actionsResultsRig) holds(t *testing.T, want int) {
 
 // TestActionsTokenIsHeldToTheResultsRoute: a GitHub Actions token Dispatch takes is results-only,
 // as a broker's results token is: every other route of /api/v1, a read of the results among them,
-// answers it 403 RESULTS_ONLY_TOKEN before its handler. /api/v2 serves no results route and
-// answers none of the token's codes, so there the token is a JWT bearer as it was before Dispatch
-// took it, which the service-token verifier refuses.
+// and GET /ws/live answer it 403 RESULTS_ONLY_TOKEN before its handler, with one message that names
+// the results route and, of the caller-introspection routes, only the public ones, which answer
+// the token's caller as they answer anyone. /api/v2 serves no results route and answers none of
+// the token's codes, so there the token is a JWT bearer, which the service-token verifier refuses.
 func TestActionsTokenIsHeldToTheResultsRoute(t *testing.T) {
 	t.Parallel()
 	rig := newActionsResultsRig(t)
 	token := rig.actionsToken(t, actionsProbeOwnClaims, workflowRefs(actionsCIWorkflowPath))
-	for _, path := range []string{"/api/v1/whoami", "/api/v1/projects/" + actionsProject + "/results?commit=" + actionsPullHead} {
+	var message string
+	for _, path := range []string{"/api/v1/whoami", "/api/v1/projects/" + actionsProject + "/results?commit=" + actionsPullHead, "/ws/live"} {
 		response := agentRequest(t, rig.handler, http.MethodGet, path, nil, token)
-		if refusal := decodeBody[refusalAnswer](t, response); response.Code != http.StatusForbidden || refusal.Code != "RESULTS_ONLY_TOKEN" {
+		refusal := decodeBody[refusalAnswer](t, response)
+		if response.Code != http.StatusForbidden || refusal.Code != "RESULTS_ONLY_TOKEN" {
 			t.Errorf("GET %s with a GitHub Actions token: status=%d body=%s, want 403 RESULTS_ONLY_TOKEN", path, response.Code, response.Body.String())
+		}
+		if message == "" {
+			message = refusal.Error
+		} else if refusal.Error != message {
+			t.Errorf("GET %s refusal message %q differs from GET /api/v1/whoami's %q", path, refusal.Error, message)
+		}
+	}
+	for _, route := range readOnlyTable() {
+		name := route.Method + " " + route.Pattern
+		if route.ResultsScope && !strings.Contains(message, name) {
+			t.Errorf("the refusal %q does not name %s, which the token may call", message, name)
+		}
+		if !route.CallerIntrospection {
+			continue
+		}
+		if route.Auth != authPublic {
+			if strings.Contains(message, name) {
+				t.Errorf("the refusal %q names %s, a caller-introspection route that reads a credential Dispatch never takes the token as", message, name)
+			}
+			continue
+		}
+		if !strings.Contains(message, name) {
+			t.Errorf("the refusal %q does not name %s, a public caller-introspection route", message, name)
+		}
+		if route.Method == http.MethodGet {
+			if read := agentRequest(t, rig.handler, http.MethodGet, route.Pattern, nil, token); read.Code != http.StatusOK {
+				t.Errorf("%s with a GitHub Actions token: status=%d body=%s, want 200, as the refusal says", name, read.Code, read.Body.String())
+			}
 		}
 	}
 	v2 := agentRequest(t, rig.handler, http.MethodGet, "/api/v2/me", nil, token)
@@ -868,6 +898,31 @@ func TestActionsTokenIsHeldToTheResultsRoute(t *testing.T) {
 	}
 	if written := rig.postBearer(t, actionsProject, token, actionsPassOf(actionsGoChecksCheck, actionsPullHead)); written.Code != http.StatusCreated {
 		t.Fatalf("the results route with the same token: status=%d body=%s, want 201", written.Code, written.Body.String())
+	}
+}
+
+// TestActionsTokenRefusalNamesNoRouteThatReadsTheToken: on a route table that also holds the
+// caller-introspection routes that read a credential (futureIntrospectionRoutes), the refusal a
+// GitHub Actions token gets names the results route and none of them, since Dispatch reads the
+// token only on /api/v1, while the broker results token's names them, since that token reaches them.
+func TestActionsTokenRefusalNamesNoRouteThatReadsTheToken(t *testing.T) {
+	t.Parallel()
+	future := futureIntrospectionRoutes()
+	routes := append(readOnlyTable(), future...)
+	actions, results := actionsTokenRefusal(routes), resultsOnlyRefusal(routes)
+	for _, route := range routes {
+		if name := route.Method + " " + route.Pattern; route.ResultsScope && !strings.Contains(actions, name) {
+			t.Errorf("the Actions token's refusal %q does not name %s, which the token may call", actions, name)
+		}
+	}
+	for _, route := range future {
+		name := route.Method + " " + route.Pattern
+		if strings.Contains(actions, name) {
+			t.Errorf("the Actions token's refusal %q names %s, which reads a credential Dispatch never takes the token as", actions, name)
+		}
+		if !strings.Contains(results, name) {
+			t.Errorf("the results token's refusal %q does not name %s, which that token may call", results, name)
+		}
 	}
 }
 

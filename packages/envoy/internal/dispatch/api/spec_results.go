@@ -3,11 +3,11 @@ package api
 // spec_results.go is the route a CI job writes the result of a check of the spec files with,
 // POST /api/v1/projects/{key}/results, and the read beside it (R12 of the spec). The job holds one
 // of two credentials: a results token the secrets broker minted for its run
-// (ciphertoken.Caller.ResultsOnly), or its own GitHub Actions OIDC token (actions_token.go, R5 of
-// INFRA-6586's spec). Either reaches the results write (routeDecl.ResultsScope), and a results
-// token also caller-introspection routes. Dispatch takes who wrote the result and what it is for
-// from that credential, from GitHub and from the spec files at the result's commit; the body says
-// only what the job observed. The recorder of a result is the run, and no person: the broker's
+// (ciphertoken.Caller.ResultsOnly), or its own GitHub Actions OIDC token (actions_token.go). Either
+// reaches the results write (routeDecl.ResultsScope), and a results token also the
+// caller-introspection routes. Dispatch takes who wrote the result and what it is for from that
+// credential, from GitHub and from the spec files at the result's commit; the body says only what
+// the job observed. The recorder of a result is the run, and no person: the broker's
 // result entry names a person, whom nobody authenticated for this write and who ran no test, so
 // that person stays inside the server. The reads of GitHub the route judges a result by, and the
 // one writer of its row, are package specresults', which every recorder of a result shares. Each
@@ -165,8 +165,9 @@ func (s *server) recordResultsTokenResult(w http.ResponseWriter, r *http.Request
 
 // actionsResultEvents are the events whose runs a GitHub Actions token writes the results of: a
 // pull request's, a merge queue's and a scheduled run of ci.yaml, and a pull request review's run
-// of large-pr-lanes.yaml, a caller of ci.yaml at a large pull request's approval, which this
-// repository no longer has.
+// of large-pr-lanes.yaml, a caller of ci.yaml at a large pull request's approval. No workflow of
+// this repository starts that last run, so its admission and the mapping of its check-run names
+// serve no caller.
 var actionsResultEvents = []string{"pull_request", "merge_group", "schedule", "pull_request_review"}
 
 // actionsResultWorkflow is the workflow file whose pull_request, merge_group and schedule runs a
@@ -180,7 +181,7 @@ const actionsResultWorkflow = ".github/workflows/ci.yaml"
 const actionsReviewWorkflow = ".github/workflows/large-pr-lanes.yaml"
 
 // recordActionsTokenResult judges and writes input, the result a CI job's own GitHub Actions token
-// of run wrote (R5 of INFRA-6586's spec). The checks run in this order, each refusal its own code:
+// of run wrote. The checks run in this order, each refusal its own code:
 //
 //   - the run is a pull_request, merge_group, schedule or pull_request_review run (403
 //     RUN_EVENT_REFUSED);
@@ -321,9 +322,9 @@ func (s *server) recordActionsTokenResult(w http.ResponseWriter, r *http.Request
 		return
 	}
 	// named is the check run's name as a run of ci.yaml names it: on pull_request_review, the name
-	// after the name of large-pr-lanes.yaml's job that calls ci.yaml.
+	// after the name of large-pr-lanes.yaml's job that calls ci.yaml. LegOf reads the leg from it
+	// below, so the route maps it with JobOf, not with JobOfCalled, which answers no name.
 	named := checkRun.Name
-	var job string
 	if review {
 		calling, readErr := s.specReads.CallerAt(ctx, reader, token.WorkflowSHA, caller)
 		if readErr != nil {
@@ -334,11 +335,10 @@ func (s *server) recordActionsTokenResult(w http.ResponseWriter, r *http.Request
 			return
 		}
 		named, err = checkrunjob.CalledName(checkRun.Name, calling)
-		if err == nil {
-			job, err = checkrunjob.JobOf(named, jobs)
-		}
-	} else {
-		job, err = checkrunjob.JobOf(checkRun.Name, jobs)
+	}
+	var job string
+	if err == nil {
+		job, err = checkrunjob.JobOf(named, jobs)
 	}
 	if err != nil {
 		code := apicode.CheckRunNoJob
@@ -373,10 +373,10 @@ func (s *server) recordActionsTokenResult(w http.ResponseWriter, r *http.Request
 		Run: run, Verdict: input.Verdict, Observed: specresults.CutObserved(input.Observed),
 		Test: model.SpecCheckTest{Runner: check.Runner, Selector: check.Selector, Job: check.Job},
 		// The session and the principal a results token of the job's workflow file writes under
-		// (the broker's ResultSession, oauthwire.ResultPrincipal), so a reader finds one writer of
-		// the workflow's results whichever credential its job held.
+		// (oauthwire.ResultSession, oauthwire.ResultPrincipal), so a reader finds one writer of the
+		// workflow's results whichever credential its job held.
 		Recorder: model.SpecCheckRecorder{
-			Session:   brokerResultsWriterPrefix + run.Repository + "/" + run.Workflow,
+			Session:   oauthwire.ResultSession(run.Repository, run.Workflow),
 			Principal: oauthwire.ResultPrincipal(run.Repository, run.Workflow),
 		},
 	})

@@ -1048,7 +1048,7 @@ In-process delivery replies and AskGate records name a minute of their own (`DIS
 At a deadline a write in the run wait throws `DispatchWriteUnsettledError` with `running` set, naming its key and saying it is still running on Dispatch, or may be after silence alone.
 The same request under that key collects the outcome once Dispatch's run ends.
 Callers post no replacement error reply over a reply that may still be running.
-`dispatch result --project` also sets `runWithinMs: 0`, preserving its final reserve (`ResultBound`).
+`dispatch result --project` also sets `runWithinMs: 0`, preserving its final reserve (`ResultBound`), and a silence of 22 s (`JOB_WRITE_SILENCE_MS`), past the slowest answer Dispatch gives before a handler runs, so that answer is read as a token it did not check.
 The credential gets the remaining budget less the request's reserve (`#credentialSignal`).
 Its trade still runs under its own 30 s bound for other requests that share it.
 The original retry and silence values come from 3,612 successful `dispatch` write commands timed whole between 2026-10-31 21:00Z and 2026-11-02 07:30Z (p50 1.8 s, p95 19.6 s, p99 45.5 s).
@@ -1254,9 +1254,10 @@ can follow an earlier commit of the write. Each is unsettled the same way, with 
 `key`, when
 its transport fails after it went out, its answer's body breaks off after the status came, the
 call's deadline ends it in flight or Dispatch answers its own 5xx (`#send`, which reads such a
-write's whole body inside the request), but for its `503 BROKER_UNAVAILABLE`, which it answers
-before any handler runs (`tokenNotChecked`); its message says to check whether it took effect
-before retrying it, with no words of a key. A body lost so names the request and the status
+write's whole body inside the request), but for its `503 BROKER_UNAVAILABLE` and
+`503 ACTIONS_ISSUER_UNAVAILABLE`, which it answers before any handler runs (`tokenNotChecked`); its
+message says to check whether it took effect before retrying it, with no words of a key. A body
+lost so names the request and the status
 ("lost the body of its <status> answer (<the failure's class>)"), as a keyed write's does. A
 gateway's 5xx to it stays a `DispatchGatewayError`, whose advice already says the write may or may
 not have reached Dispatch, and its caller's cancellation in flight and a transport failure that
@@ -1562,7 +1563,8 @@ the broker's words, unless an attempt of a keyed write may have landed: then tha
 on its pacing, and with no ask left it is `DispatchWriteUnsettledError`. `dispatch api`'s request,
 its GET or its write, goes through one `#send`: one resend after `401 BROKER_TOKEN_NOT_ACTIVE`, and
 never on a pacing. Its GET is never `DispatchWriteUnsettledError`. Its write is one, of one attempt
-and no key, where Dispatch answers it with its own 5xx, but for its `503 BROKER_UNAVAILABLE`, or
+and no key, where Dispatch answers it with its own 5xx, but for its `503 BROKER_UNAVAILABLE` and
+`503 ACTIONS_ISSUER_UNAVAILABLE`, or
 where it got no answer after it went out or its answer's body broke off after the status came,
 but for the caller's own stop in flight and a transport failure that reached no server, which are
 thrown as they are (`#send`, above). Dispatch's answer of no route does not repeat it, and the
@@ -2019,7 +2021,7 @@ command's deadline; and once more after Dispatch answers that the token it prese
 `Idempotency-Key`. A write may or may
 not have taken effect when it failed in transport after it went out, its answer's body broke off
 after the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx
-other than its `503 BROKER_UNAVAILABLE`: it
+other than its `503 BROKER_UNAVAILABLE` and `503 ACTIONS_ISSUER_UNAVAILABLE`: it
 exits 1 with the message of a `DispatchWriteUnsettledError` of one attempt and no key (`#send`),
 which says so and to check whether it took effect before retrying it. On a 2xx answer it exits 0
 and prints Dispatch's JSON, indented as every command prints it;

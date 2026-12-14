@@ -108,10 +108,11 @@ func actionsTokenVerifier(boot bootConfig, serverURL string) (*oidc.LazyVerifier
 	if len(audiences) == 0 {
 		return nil, nil
 	}
-	return oidc.NewLazyVerifierFor(oidc.GitHubActionsIssuer, audiences)
+	return oidc.NewLazyVerifierFor(oidc.GitHubActionsIssuer, audiences, oidcDiscoveryRetry(boot)...)
 }
 
-// oidcDiscoveryRetry is the discovery options both of boot's issuers take: the one wait
+// oidcDiscoveryRetry is the discovery options each issuer Dispatch discovers takes, the sign-in
+// issuer, the service-account issuer and GitHub Actions': the one wait
 // DISPATCH_TEST_OIDC_DISCOVERY_RETRY sets, as the spacing between failed attempts and as the
 // background loop's first wait, where it is set, and none of their own otherwise.
 func oidcDiscoveryRetry(boot bootConfig) []oidc.LazyOption {

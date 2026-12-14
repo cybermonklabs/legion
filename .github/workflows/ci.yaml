@@ -381,7 +381,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'pull_request' && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.step_models_chain == 'true') }}
     permissions: *bazel-cache
-    secrets: *cache-secrets
+    secrets: *go-test-secrets
     uses: ./.github/workflows/ci-job-plugin-pack.yaml
     with:
       job: step-models-chain

@@ -8,6 +8,8 @@ Missing groups, labels, terminal results or run/head identity refuse the proof; 
 The same artifact's `test-results.jsonl` records each BEP result's label, run, shard, attempt, status and `execution`: `executed`, `reused-local` (`cachedLocally`) or `reused-remote` (`executionInfo.cachedRemotely`).
 The retained `test.log` and `test.xml` of a reused result describe the earlier execution, not work done by this job.
 Only Go results executed in this invocation become test2json `*.jsonl` files under `$RUNNER_TEMP/go-test-events/`, beside `cpu/` in the CPU record jobs.
+A Go result is a `go_test`'s, or an `sh_test`'s tagged `wraps-go-test`: the `with_tools_test` that `bazel/go/defs.bzl` makes of a Go test that names tools, whose wrapped Go test binary writes that `sh_test`'s own `test.log`.
+Any other `sh_test`'s result gets no file.
 This is the execution stream, which the job's `go-test-events-<job id>` artifact carries where the job uploads one.
 The CPU record reads it where the job keeps one.
 A reused Go result is converted from its retained `test.log` in the same way, into a file of the same name under `$RUNNER_TEMP/go-test-reused/`, outside that stream and outside the artifact.

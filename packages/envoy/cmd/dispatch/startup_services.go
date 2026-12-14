@@ -96,7 +96,6 @@ func (startup *startupState) configureRuntime() {
 	appCfg, agentStream, agentPublisher := startup.appCfg, startup.agentStream, startup.agentPublisher
 	fileStore, serviceTokens := startup.fileStore, startup.serviceTokens
 	mergeWindow := startup.mergeWindow
-	// No audience means no Actions verifier, so other JWT routing remains unchanged.
 	actionsTokens, err := actionsTokenVerifier(boot, serverURL)
 	if err != nil {
 		slog.Error("dispatch: build the GitHub Actions token verifier", "error", err)

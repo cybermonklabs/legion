@@ -187,8 +187,6 @@ jobs:
         with:
           path: ${{ steps.fuzz-cache.outputs.path }}
           key: ${{ steps.fuzz-restore.outputs.cache-primary-key }}
-      # This job currently uploads its model report, which contains Go test events, without a
-      # Dispatch results step.
       # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
       - name: Upload the go test events
         if: always()

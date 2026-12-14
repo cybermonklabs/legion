@@ -338,6 +338,17 @@ jobs:
           path: ${{ runner.temp }}/step-models-evidence
           if-no-files-found: warn
 
+      # why: .github/actions/dispatch-results/README.md#how-a-job-calls-it
+      - name: Report the results of this job's spec checks
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          report: |
+            ${{ runner.temp }}/go-test-events/*.jsonl
+            ${{ runner.temp }}/go-test-reused/*.jsonl
+
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

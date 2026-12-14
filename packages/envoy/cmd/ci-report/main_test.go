@@ -283,7 +283,7 @@ Failing example: A read that waits for a lock that nobody holds.
 		const check = "a-read-of-one-claim-ends-in-time"
 		expectLines(t, got.stdout, []line{{
 			Check: check, Test: "example.com/acme/probe/slow TestTheQuickReadEnds", Outcome: "pass",
-			Exit: new(0), ResultID: "row-" + check,
+			Exit: new(0), ResultID: "row-" + check, Stored: new(true),
 		}})
 		expectCalls(t, stub, []call{{
 			args:  []string{"result", "--project", "ACME", "--check", check, "--verdict", "pass", "--commit", commit, "--observed-file", "-"},
@@ -319,7 +319,7 @@ func TestAnOutcomesFileWritesTheVerdictEachOutcomeGives(t *testing.T) {
 	// outcome, the call and the why of its listed outcome, then each listed id that is no check of
 	// the job, in the file's order.
 	const notListed = "the outcomes file lists no outcome of this check"
-	wantLines := p.lines(nil, nil, nil)
+	wantLines := p.lines(nil, nil, nil, nil)
 	for i, l := range wantLines {
 		wantLines[i].Outcome, wantLines[i].Why = "absent", notListed
 		switch l.Check {
@@ -335,7 +335,7 @@ func TestAnOutcomesFileWritesTheVerdictEachOutcomeGives(t *testing.T) {
 		default:
 			continue
 		}
-		wantLines[i].Exit, wantLines[i].ResultID = new(0), "row-"+l.Check
+		wantLines[i].Exit, wantLines[i].ResultID, wantLines[i].Stored = new(0), "row-"+l.Check, new(true)
 	}
 	wantLines = append(wantLines,
 		line{Check: "a-read-of-one-claim-ends-in-time", Test: "example.com/acme/probe/slow TestTheQuickReadEnds", Outcome: "absent",
@@ -394,7 +394,7 @@ func TestAnOutcomesFileWritesTheVerdictEachOutcomeGives(t *testing.T) {
 		refusedLines := slices.Clone(wantLines)
 		for i := range refusedLines {
 			if refusedLines[i].Exit != nil {
-				refusedLines[i].Exit = new(1)
+				refusedLines[i].Exit, refusedLines[i].Stored = new(1), new(false)
 				refusedLines[i].ResultID, refusedLines[i].Why = "", noPlaceholderLine
 			}
 		}
@@ -424,7 +424,8 @@ func TestAnOutcomesFileWritesTheVerdictEachOutcomeGives(t *testing.T) {
 
 // verdictOf classes a step's outcome by the one table of conclusions (R4): each outcome GitHub
 // gives a step keeps its verdict, and an outcome GitHub does not document, such as a typo in a
-// workflow's outcomes, is a fail, never a pass, and never could_not_run.
+// workflow's outcomes or the empty text of a step id that names no step, is a fail, never a pass,
+// and never could_not_run.
 func TestVerdictOfClassesAStepOutcomeByTheTableOfConclusions(t *testing.T) {
 	t.Parallel()
 	for outcome, want := range map[string]string{
@@ -432,7 +433,9 @@ func TestVerdictOfClassesAStepOutcomeByTheTableOfConclusions(t *testing.T) {
 		"failure":   "fail",
 		"cancelled": "could_not_run",
 		"skipped":   "could_not_run",
-		"":          "could_not_run",
+		"":          "fail",
+		"neutral":   "fail",
+		"pending":   "fail",
 		"sucess":    "fail",
 	} {
 		if got := verdictOf(outcome); got != want {
@@ -514,9 +517,9 @@ func TestEachAnswerOfTheDispatchCommand(t *testing.T) {
 		// and the client's own ANSWER_LOST for a 2xx whose body it could not read. The reporter
 		// reads each code as a stored result, Dispatch's or not.
 		{"a write that landed with its answer lost is a result: its line says so, with no id, and it is no failure (KEY_COMMITTED)",
-			"landed", 0, p.answered(0, landed(contracts.IdempotencyKeyCommitted)), "3 results written, 0 calls failed", 0},
+			"landed", 0, p.landedLines(landed(contracts.IdempotencyKeyCommitted)), "3 results written, 0 calls failed", 0},
 		{"a write that landed with its answer lost is a result: its line says so, with no id, and it is no failure (ANSWER_LOST)",
-			"answer-lost", 0, p.answered(0, landed(answerLost)), "3 results written, 0 calls failed", 0},
+			"answer-lost", 0, p.landedLines(landed(answerLost)), "3 results written, 0 calls failed", 0},
 		// The command prints {"write_outcome_unknown":"<code>"} and exits 1 when the write went
 		// out and no answer said whether it stored the result: a failure that names the code, and
 		// never a stored result, whatever the command's exit status.

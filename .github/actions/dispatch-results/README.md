@@ -3,10 +3,9 @@
 This composite action writes a CI job's results of the checks of `.dispatch/spec` to Dispatch.
 It is the one action that does so.
 It writes one result for each check whose `test.job` is the job that the job's check run maps to (`checkrunjob.JobOf`, R5 of the spec), with the job's own GitHub Actions OIDC token.
-Each Go test job of `ci.yaml` runs it near its end, except the three jobs below.
+Each Go test job of `ci.yaml` runs it near its end, except the two jobs below.
 `formal-models-legs` (`.github/workflows/ci-job-formal-models.yaml`) uploads the Go test events of its model report and has no results step.
 `envoy-go-race-forced-order` runs harness targets that run Go tests themselves, rather than Go test targets, and has no results step.
-`step-models-chain` has no results step: its test runs with `-test.v`, under which a test can print a line that reads as its own pass.
 
 This file uses semantic line breaks: one sentence per line, and a long sentence may break after a clause.
 A blank line separates list items.
@@ -18,12 +17,12 @@ Add a new item next to the item it belongs with, never at the end of a list unle
 The action asks GitHub for the job's token and reads the job's check run.
 It reads the workflow file at the token's `job_workflow_sha` and the spec files at the check run's `head_sha`, then lists the checks of the job with `packages/envoy/cmd/spec-check`.
 Dispatch accepts a result only for that mapped job and that check run's `head_sha`.
-On `pull_request_review`, the action reads the workflow file the run entered through too, `large-pr-lanes.yaml`, at the token's `workflow_sha`, and hands it to `spec-check` and `ci-report` as `--caller-workflow`, since that run's check runs are named `approval / <ci.yaml's job> / <called file's job>`; this repository no longer has that workflow, so none of its runs takes this path.
+On `pull_request_review`, the action reads the workflow file the run entered through too, `large-pr-lanes.yaml`, at the token's `workflow_sha`, and hands it to `spec-check` and `ci-report` as `--caller-workflow`, since that run's check runs are named `approval / <ci.yaml's job> / <called file's job>`; no workflow of this repository starts this path.
 For such a run whose token names no `base_ref`, as GitHub writes these tokens, Dispatch also checks the tested merge commit: it has exactly two parents, its first parent is on the default branch and its second parent is the check run's `head_sha`.
 This rejects a stale `refs/pull/<n>/merge` whose code tests an older head than its check runs name.
-The action then installs Bun and the workspace, tries to join the tailnet, and runs `packages/envoy/cmd/ci-report`, which writes one result for each check through the dispatch command.
+The action then installs Bun and the workspace, with `--ignore-scripts` as every install of CI, tries to join the tailnet, and runs `packages/envoy/cmd/ci-report`, which writes one result for each check through the dispatch command.
 If the Tailscale join fails, the action prints a notice naming that failure and still reports to the configured `url`, which the runner may already reach.
-It prints one JSON line for each check, and an error annotation for each write that Dispatch refused or that failed.
+It prints one JSON line for each check, and an error annotation, with the check and the line's `why`, for each line whose `stored` is `false`: a write that Dispatch refused, one that failed, or a call that printed no stored result.
 Once it has masked and read the token, it prints one notice that names the run the token names: its `event_name`, `ref`, `base_ref`, `sha`, `workflow_ref`, `job_workflow_ref`, `job_workflow_sha` and `check_run_id`, and never the token.
 
 It writes nothing, and succeeds, in these cases:
@@ -45,8 +44,13 @@ It writes nothing, and succeeds, in these cases:
   A job that wrote no go test report has no result to write.
   The action prints a warning that names the patterns, and stops before it asks for the token.
 
+- **The run did not enter through `ci.yaml`.**
+  Dispatch takes the results of a run whose token's `workflow_ref` is the repository's `.github/workflows/ci.yaml` at the run's `ref`, or on `pull_request_review` its `.github/workflows/large-pr-lanes.yaml`.
+  For a run of another workflow file that calls the job's file, the action prints a notice that names both, and stops before it builds anything, installs Bun or joins the tailnet.
+
 - **No check names the job.**
   The action prints a notice and stops before it installs Bun or joins the tailnet.
+  Where the check run's name maps to no job of its workflow file, as where two jobs of the file can make it, `spec-check` lists no check and says why, and the notice names that refusal rather than a job that no check names.
 
 A missing or empty field of `config` fails the step with an error that names the field, and writes nothing.
 
@@ -93,6 +97,7 @@ The action takes `report` or `outcomes`, exactly one.
 
 The step runs after the job's test steps, as the step just before its `Report ci-ok when this job decides a merge-group run` step, which stays the job's last step.
 `.github/actions/bazel-test` converts each Go test result's `test.log` to `go test -json` events on every leg that runs tests, whether or not the job keeps a CPU record.
+A Go test result is a `go_test`'s, or an `sh_test`'s tagged `wraps-go-test`: the `with_tools_test` that `bazel/go/defs.bzl` makes of a Go test that names tools, such as `internal/dispatch/api`'s `api_test`, whose wrapped Go test binary writes that `sh_test`'s own `test.log`.
 A result Bazel executed in this job goes to `$RUNNER_TEMP/go-test-events/`, the execution stream that the job's upload, the CPU record and the coverage list read.
 A result Bazel reused from its cache goes to `$RUNNER_TEMP/go-test-reused/`, which only this step reads, since a build tool's reuse of an unchanged run counts as a run of its test at the commit.
 Each result goes to only one directory, so no run is in both streams.

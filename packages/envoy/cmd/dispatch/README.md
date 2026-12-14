@@ -37,11 +37,12 @@ A JWT the verifier rejects is `401 OIDC_TOKEN_INVALID` naming the reason class; 
 A CI job's own GitHub Actions OIDC token is a bearer credential of the results route alone (`POST /api/v1/projects/{key}/results` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/), whose description gives every refusal of a result such a token writes).
 Its audience must be Dispatch's resolved canonical URL (`DISPATCH_SERVER_URL` or envoy.json's `dispatch.serverUrl`) or one of `DISPATCH_SERVED_ORIGINS`, never `DISPATCH_FORMER_ORIGINS`, `DISPATCH_PROOF_ORIGINS` alone or `DISPATCH_OIDC_AUDIENCE`.
 A job with `permissions: id-token: write` asks GitHub for its token under one of those audiences.
-A JWT-shaped bearer whose `iss`, read before anything is verified, is GitHub Actions' issuer `https://token.actions.githubusercontent.com` is sent to its verifier, before the service-account verifier above sees it, on every request but a `/api/v2` one; every other JWT-shaped bearer, and such a bearer under `/api/v2`, is answered as it was before.
+A JWT-shaped bearer whose `iss`, read before anything is verified, is GitHub Actions' issuer `https://token.actions.githubusercontent.com` is sent to its verifier, before the service-account verifier above sees it, on every request but a `/api/v2` one; every other JWT-shaped bearer, and such a bearer under `/api/v2`, goes to the service-account verifier where one is set, and is read as a personal token where none is.
 The verifier is `internal/oidc`'s (`oidc.GitHubActionsIssuer`, `actionsTokenVerifier`): it reads GitHub's discovery document and keys on the first such token, nothing at boot, and checks the token's signature once against those shared keys, its issuer, one configured audience and its expiry.
 The audience list comes only from the resolved configuration, never from a request's Host or a token.
 A token it takes is a results-only credential that names no person, no session and no project and carries the run its verified claims name (`model.Credential.Actions`): each claim set, `sha` and `job_workflow_sha` 40 lowercase hex digits, and `run_id`, `run_attempt` and `check_run_id` positive decimal numbers, read at any ref, `refs/pull/<n>/merge` as well as a branch.
-Every other route of the table, and `GET /ws/live`, answers it `403 RESULTS_ONLY_TOKEN`, as it answers a broker's results token (below), and the access log names its caller `actions-token` `ci-run:<repository>#<check run>`.
+Every other route under `/api/v1`, and `GET /ws/live`, answers it `403 RESULTS_ONLY_TOKEN`, and the access log names its caller `actions-token` `ci-run:<repository>#<check run>`.
+Its refusal's message names the results route and, of the caller-introspection routes, only the public ones, which read no credential: under `/api/v2` the token is read as any other JWT-shaped bearer (above), so the service-account verifier answers it `401 OIDC_TOKEN_INVALID`, and unlike a broker's results token (below) it reaches no caller-introspection route that takes a credential.
 Each refusal of the token is its own code and none repeats it: `401 ACTIONS_TOKEN_AUDIENCE` (minted for another audience), `401 ACTIONS_TOKEN_EXPIRED`, `401 ACTIONS_TOKEN_INVALID` (any other fault, a signature GitHub's keys do not verify named by its class, or a claim of the run not in its form named by the claim) and `503 ACTIONS_ISSUER_UNAVAILABLE` (GitHub's keys could not be read, so the token was never judged).
 With no canonical URL or served origin, Dispatch takes no such token, and the results route takes the secrets broker's results token alone.
 
@@ -222,7 +223,7 @@ The refusal's message names the routes of the results list and the caller-intros
 On a `/api/v2` results write, `gateResultsScope` checks the credential after the project check and before the body is read or an `Idempotency-Key` is looked up, claimed or replayed.
 A request with no credential is `401`, a project that does not exist is `404 PROJECT_NOT_FOUND`, and a credential that is no results token is `403 RESULTS_SCOPE_REQUIRED`; `/api/v1` keeps that check inside its handler.
 A service whose verifier does not set that switch, the Envoy listener among them, answers a results token `401`.
-A CI job's own GitHub Actions token (above) is results-only too, with its run in `model.Credential.Actions` in place of `model.Credential.CI`, and the same gate holds it to the same routes.
+A CI job's own GitHub Actions token (above) is results-only too, with its run in `model.Credential.Actions` in place of `model.Credential.CI`, and the same gate holds it to `POST /api/v1/projects/{key}/results`; it reaches neither that route's `/api/v2` successor nor a caller-introspection route that takes a credential, since Dispatch reads it only under `/api/v1`, and its refusal names only the public caller-introspection routes.
 
 An approve-only token is the token the secrets broker mints for a person's approve grant.
 Where the broker serves the approve capability, a box session trades its sign-in for a placeholder of that grant.
@@ -7112,11 +7113,11 @@ Each item below names a field of the line, then what it holds.
 
 - `caller_kind`
 
-  How the caller authenticated: `user` (a signed-in person), `session` (the session a bearer named in its `actor`, or the one a broker-issued token proved), `token` (a personal agent token with no session named), `service` (a verified service-account token), `broker-token` (an access token the secrets broker issued, on a line no session was named on), `shared-token` (`DISPATCH_AGENT_TOKEN` with no session named), or `anonymous` (a public route, a request whose credential was refused, an `unmatched` path, or a `refused` request).
+  How the caller authenticated: `user` (a signed-in person), `session` (the session a bearer named in its `actor`, or the one a broker-issued token proved), `token` (a personal agent token with no session named), `service` (a verified service-account token), `broker-token` (an access token the secrets broker issued, on a line no session was named on), `actions-token` (a CI job's own GitHub Actions OIDC token), `shared-token` (`DISPATCH_AGENT_TOKEN` with no session named), or `anonymous` (a public route, a request whose credential was refused, an `unmatched` path, or a `refused` request).
 
 - `caller`
 
-  Who that is: the person's lowercase email, the session id, the personal token's owner, the service-account subject, or the person a broker-issued token acts for.
+  Who that is: the person's lowercase email, the session id, the personal token's owner, the service-account subject, the person a broker-issued token acts for, or the check run of a GitHub Actions token's run (`ci-run:<repository>#<check run>`).
   `shared-token` and `anonymous` name nobody.
 
 - `host`

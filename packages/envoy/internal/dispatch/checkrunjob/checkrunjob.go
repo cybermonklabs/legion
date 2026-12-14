@@ -7,9 +7,11 @@
 // ci.yaml, large-pr-lanes.yaml's pull_request_review run: it first removes the name of the
 // caller's job that calls ci.yaml (ReadCaller). It is not the only reading of such a name: the
 // result of a broker results token is judged by specresults.Reads.JobOfCheckRun, a second
-// reading with rules of its own. JobOf maps a name only where exactly one job of the file can
-// make it and no other job shares that job's job name (JobOf's doc gives R5's one rule), so a
-// check of one job never takes the results of another. The package is also the one reader of a
+// reading with rules of its own. JobOf maps a name only where exactly one job of the file that it
+// counts can make it and no other job shares that job's job name (JobOf's doc gives R5's one
+// rule). It counts no matrix job whose name holds an expression outside the `<P> (…)` shape and no
+// job whose whole name is one expression (fileJob.makes), so a check run such a job makes under
+// the name of a job JobOf counts maps to that job. The package is also the one reader of a
 // workflow file's jobs: package specresults judges the check run of a results token by what
 // ReadJobs reads (specresults.Reads.JobOfCheckRun). It reads nothing of GitHub, of Postgres or of
 // the API, so spec-check and the reporter, which pick the checks of a check run's job by it, take
@@ -302,8 +304,11 @@ func (e *SharedJobNameError) Error() string {
 // A matrix value of a leg, and the name of a job in its file, can hold " / " too
 // (CalledJobSeparator), so the name does not say at which " / " <name> starts. Each " / " of the
 // name gives one candidate <name>, the text after it, and the whole name is one more; an empty
-// text is no candidate. Each job of the file has a job name or none (fileJobs), and can make a
-// candidate or not (fileJob.makes); a job named by one expression alone is counted nowhere.
+// text is no candidate. JobOf is not told whether jobs is the run's own file, so it splits the
+// name of a job of the run's own file at each " / " too: where a job of that file makes the text
+// after one, the name can map to the text before it, " / " and that job's job name. Each job of
+// the file has a job name or none (fileJobs), and can make a candidate or not (fileJob.makes); a
+// job named by one expression alone is counted nowhere.
 //
 // JobOf reads each candidate that a job of the file can make by the rule below, so each one gives
 // a job name or a refusal. Where they all give the same outcome, that outcome stands: the first

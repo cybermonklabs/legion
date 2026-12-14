@@ -71,7 +71,7 @@ func TestEachReportIsReadOnItsOwnAndJoined(t *testing.T) {
 		if got.code != 0 {
 			t.Fatalf("exit %d, want 0; stderr:\n%s", got.code, got.stderr)
 		}
-		want := p.lines(nil, nil, nil)
+		want := p.lines(nil, nil, nil, nil)
 		runs := map[string]int{
 			"a-read-of-many-claims-ends-in-time": 2,
 			"the-claim-has-one-name":             4,

@@ -3,8 +3,10 @@
 with_tools_test makes the test `name`, an sh_test that runs with-tools.sh: the script resolves the
 runfiles of the named tools (tool_attributes), then execs `test`, the wrapped test's executable,
 with this target's args. The Go test macros take tools = names and make the wrapper for the
-caller. Tool packages and the complete SDK are runfiles. Host runtime bytes are keyed by
-LEGION_RUNNER_TOOLS and the PostgreSQL repository's resolved-library manifest.
+caller, tagged wraps-go-test (bazel/go/defs.bzl), so .github/actions/bazel-test reads its result as
+a Go test's; a wrapper another caller makes has no such tag. Tool packages and the complete SDK are
+runfiles. Host runtime bytes are keyed by LEGION_RUNNER_TOOLS and the PostgreSQL repository's
+resolved-library manifest.
 bun_checkout also holds //:bun_install_inputs and its publisher, //bazel/tools:bun-checkout.sh,
 which with-tools.sh runs before the test and `bazel run //bazel/tools:publish_bun_checkout` runs
 from a workflow step. The go tool also holds //:go_work, the workspace and module files its go reads.

@@ -47,16 +47,19 @@ func loadOutcomes(path string) ([]listedOutcome, error) {
 }
 
 // verdictOf is the verdict R4 gives a check whose step ended with outcome, classed by the one
-// table of conclusions (cievidence.Conclusion.Class): success gives pass, failure and an outcome
-// GitHub does not document give fail, and cancelled and skipped give could_not_run.
+// table of conclusions (cievidence.Conclusion.Class): success gives pass, cancelled and skipped
+// give could_not_run, and failure and every outcome GitHub does not document for a step give
+// fail. GitHub documents four step outcomes, so neutral, pending, waiting and the empty text,
+// which the table classes otherwise, give fail here.
 func verdictOf(outcome string) string {
-	switch cievidence.Conclusion(outcome).Class() {
-	case cievidence.ClassPass:
+	conclusion := cievidence.Conclusion(outcome)
+	switch {
+	case conclusion.Class() == cievidence.ClassPass:
 		return "pass"
-	case cievidence.ClassFail:
-		return "fail"
-	default:
+	case conclusion.Class() == cievidence.ClassCancelled || conclusion.RanNothing():
 		return "could_not_run"
+	default:
+		return "fail"
 	}
 }
 

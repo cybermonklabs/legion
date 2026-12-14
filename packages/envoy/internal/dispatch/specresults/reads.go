@@ -34,7 +34,7 @@ var ReadOutcomes = []string{ReadRecorded, ReadRefused}
 
 // ReadSession is the session of every result Dispatch writes from its own read of a CI-results
 // run (model.SpecCheckRecorder). A results token's session is ci-results:<repository>/<path>
-// (exchange.ResultSession), so no result a token wrote carries this one.
+// (oauthwire.ResultSession), so no result a token wrote carries this one.
 const ReadSession = "dispatch:ci-results-read"
 
 // RunKey is one attempt of one run of a repository: the key a read of it is recorded once under.

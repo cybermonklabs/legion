@@ -158,6 +158,7 @@ export async function jobResultCommand(
     writeRetry: {
       ...DISPATCH_WRITE_RETRY,
       withinMs: Math.min(DISPATCH_WRITE_RETRY.withinMs, bound.totalMs - bound.reserveMs),
+      silenceMs: JOB_WRITE_SILENCE_MS,
       inFlightWithinMs: bound.totalMs - bound.reserveMs,
       // Preserve the job's final reserve: a running write gets no extra run window.
       runWithinMs: 0,
@@ -236,12 +237,13 @@ export async function jobResultCommand(
 /**
  * Why a call of `jobResultCommand` was turned away before anything was stored, so it may be sent
  * again, and how long to wait first; undefined for every other failure. One answer says so:
- * Dispatch's check of the run's token, which answered before any handler ran (`tokenNotChecked`:
- * its 429 of a spent bucket, its 503 for a broker that answered nothing). The airlock proxy puts
- * that token into a broker-proxied write, so concurrent jobs using that proxy share the bucket
- * of the broker pod's address. Jobs presenting their own GitHub Actions token post directly.
- * An answer of the write itself is never one: a
- * refusal is final, and a write that may have stored is `writeOutcomeUnknown`'s.
+ * Dispatch's check of the job's token, which answered before any handler ran (`tokenNotChecked`:
+ * for a broker's placeholder, its 429 of a spent bucket and its 503 for a broker that answered
+ * nothing; for the job's own GitHub Actions token, its 503 for an issuer whose discovery document
+ * or key set it could not read). The airlock proxy puts the run's token into a broker-proxied
+ * write, so concurrent jobs using that proxy share the bucket of the broker pod's address. Jobs
+ * presenting their own GitHub Actions token post directly. An answer of the write itself is never
+ * one: a refusal is final, and a write that may have stored is `writeOutcomeUnknown`'s.
  */
 function notNow(error: unknown): { readonly why: string; readonly waitMs: number } | undefined {
   if (tokenNotChecked(error)) {
@@ -264,17 +266,47 @@ const RESERVE_MARGIN_MS = 2_000;
  *  `503 BROKER_UNAVAILABLE`, with no handler run: `introspectTimeout`,
  *  packages/envoy/internal/ciphertoken/introspect.go, which a test holds this copy to. */
 export const DISPATCH_TOKEN_CHECK_WAIT_MS = 5_000;
+/** How long Dispatch's verifier of a GitHub Actions token waits for GitHub's discovery document
+ *  before it answers `503 ACTIONS_ISSUER_UNAVAILABLE`, with no handler run:
+ *  `discoveryAttemptTimeout`, packages/envoy/internal/oidc/discovery.go, which a test holds this
+ *  copy to. */
+export const DISPATCH_ACTIONS_DISCOVERY_WAIT_MS = 10_000;
+/** How long that verifier then waits for GitHub's key set before it answers the same:
+ *  `DefaultKeysFetchTimeout`, packages/envoy/internal/oidc/keys.go, which a test holds this copy
+ *  to. */
+export const DISPATCH_ACTIONS_KEYS_WAIT_MS = 10_000;
+/**
+ * The slowest answer Dispatch gives before any handler runs, an answer that judged no token
+ * (`tokenNotChecked`). For the job's own GitHub Actions token, one request can wait out the
+ * verifier's read of GitHub's discovery document and then its read of the key set
+ * (`LazyVerifier.VerifyClaims`, packages/envoy/internal/oidc/discovery.go, then `Keys.Key`,
+ * keys.go), since Dispatch puts no deadline of its own on either: 20 s. For a broker's
+ * placeholder, its check waits on the broker: 5 s.
+ */
+const SLOWEST_UNCHECKED_ANSWER_MS = Math.max(
+  DISPATCH_TOKEN_CHECK_WAIT_MS,
+  DISPATCH_ACTIONS_DISCOVERY_WAIT_MS + DISPATCH_ACTIONS_KEYS_WAIT_MS
+);
+/**
+ * How long an attempt of the job's write may go with no answer begun before the write client cuts
+ * it as silent, and counts it as one that may have reached a handler: past the slowest answer
+ * Dispatch gives before any handler runs, so that answer is read as the "not checked" it is, and
+ * never less than the client's own silence.
+ */
+export const JOB_WRITE_SILENCE_MS = Math.max(
+  DISPATCH_WRITE_RETRY.silenceMs,
+  SLOWEST_UNCHECKED_ANSWER_MS + RESERVE_MARGIN_MS
+);
 /**
  * `SPEC_CHECK_RESULT_BOUND_MS` (60 s) in all.
- * The reserve must be greater than the slowest answer Dispatch gives before any handler runs, its
- * check of the token waiting on the broker (`DISPATCH_TOKEN_CHECK_WAIT_MS`): a last ask sent at
- * the edge of a reserve no longer than that wait can be answered "not checked" only after the
- * bound, which then ends it as an attempt that may have reached a handler, though none ran. So it
- * is that wait and a margin, 7 s.
+ * The reserve must be greater than the slowest answer Dispatch gives before any handler runs
+ * (`SLOWEST_UNCHECKED_ANSWER_MS`): a last ask sent at the edge of a reserve no longer than that
+ * answer can be answered "not checked" only after the bound, which then ends it as an attempt
+ * that may have reached a handler, though none ran. So it is that answer and a margin, 22 s.
  */
 const RESULT_BOUND: ResultBound = {
   totalMs: SPEC_CHECK_RESULT_BOUND_MS,
-  reserveMs: DISPATCH_TOKEN_CHECK_WAIT_MS + RESERVE_MARGIN_MS,
+  reserveMs: SLOWEST_UNCHECKED_ANSWER_MS + RESERVE_MARGIN_MS,
 };
 
 /**

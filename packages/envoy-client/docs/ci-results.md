@@ -86,20 +86,26 @@ write may have reached Dispatch, a connection to Dispatch that broke after the w
 GRANT_NOT_LIVE`), carries `Cipher-Proxy-Forwarded: unknown` and its `Cipher-Proxy-Code`: the
 write may be stored, so it is asked again under its key within the bound, and ends
 `{"write_outcome_unknown":"<code>"}` when no answer settles it. A call that Dispatch's check of
-the run's token
-(`429 BROKER_TOKEN_RATE_LIMITED`, `503 BROKER_UNAVAILABLE`, `tokenNotChecked`) turns away before
-anything is stored is asked again after the answer's `Retry-After`, or a second.
+the job's token turns away before anything is stored (`tokenNotChecked`) is asked again after the
+answer's `Retry-After`, or a second: for a broker's placeholder, `429 BROKER_TOKEN_RATE_LIMITED`
+or `503 BROKER_UNAVAILABLE`; for the job's own GitHub Actions token, `503
+ACTIONS_ISSUER_UNAVAILABLE`, which says that Dispatch could not read GitHub's discovery document
+or key set.
 Broker-proxied CI writes reach Dispatch from a broker pod's address, so concurrent jobs using
 that proxy share the check's address bucket; jobs presenting their own GitHub Actions token
 post directly. The whole call has one bound, 60 s from its start
 (`SPEC_CHECK_RESULT_BOUND_MS` in `@legion/contracts`): one timeout, made where the call starts, is
 the signal every await of it runs under (`ResultBound`). The write
-client's deadline is that signal, its asks again under the key and the command's rounds start no
-later than 7 s before its end, a reserve greater than the 5 s Dispatch's check of a token waits on
-the broker, and a call turned away until then prints which turned it away with the last answer,
-its code named, and exits 1, with no `write_outcome_unknown`: only an attempt that may have
-reached a handler prints that line. An attempt the deadline ends before it is sent reached
-nothing.
+client's deadline is that signal, and its asks again under the key and the command's rounds start
+no later than 22 s before its end. That reserve is greater than the slowest answer Dispatch gives
+before a handler runs: for the job's own token, 20 s, while its verifier reads GitHub's discovery
+document and then its key set, each for up to 10 s; for a broker's placeholder, 5 s, while its
+check waits on the broker. For the same reason the write client cuts an attempt of this write as
+silent, and counts it as one that may have reached a handler, only after 22 s with no answer
+begun, not after the 20 s of other writes. A call turned away until then prints which turned it
+away with the last answer, its code named, and exits 1, with no `write_outcome_unknown`: only an
+attempt that may have reached a handler prints that line. An attempt the deadline ends before it
+is sent reached nothing.
 
 `dispatch results --project` prints its lines and `--json` by the same rule of a runner's
 log as the command's own output. The
@@ -135,13 +141,12 @@ print by the rule in JSON's escapes (`printableJson`).
 
 ## A run Dispatch reads
 
-This reader remains for repositories that use the older artifact-reporting workflow pair.
-This repository no longer holds that pair: its Go test jobs report through `.github/actions/dispatch-results` instead.
-
 Dispatch reads a CI-results run itself, with its own GitHub App, once the run completes: a push
-run of the legacy caller `ci-results-push.yaml`, whose one job calls main's `ci-results.yaml`,
-or a scheduled run of that reusable workflow at `main`, of a project's default repository.
-It takes each job's test report from the run's
+run of `ci-results-push.yaml`, whose one job calls main's `ci-results.yaml`, or a scheduled run
+of `ci-results.yaml` at `main`, of a project's default repository.
+No workflow of this repository makes such a run: its Go test jobs report through
+`.github/actions/dispatch-results` ("A job's own GitHub Actions token", below).
+Dispatch takes each job's test report from the run's
 artifact `spec-report--<job id>--<attempt>`, a zip of the one file `report.jsonl`, the job's
 `go test -json` output, kept 7 days. It hears of a run from GitHub's
 `workflow_run` event, and its CI reconcile pass reads each such run that no event brought: one
@@ -171,9 +176,9 @@ step, asks GitHub for the job's own OIDC token, for the audience Dispatch's resu
 `dispatch result --project` that `cmd/ci-report` runs as `DISPATCH_RESULTS_TOKEN`. The command
 presents it as `Bearer <token>`, and Dispatch's results route takes it for a `pull_request`, a
 `merge_group` or a `schedule` run of `ci.yaml`, or a `pull_request_review` run of
-`large-pr-lanes.yaml`, a caller of `ci.yaml` at a pull request's approval, which this repository no
-longer has: it holds the result to the token's check run, its `head_sha` the result's commit, and
-to the checks whose job that check run's name maps to.
+`large-pr-lanes.yaml`, a caller of `ci.yaml` at a pull request's approval, which no workflow of
+this repository starts: it holds the result to the token's check run, its `head_sha` the result's
+commit, and to the checks whose job that check run's name maps to.
 A failed Tailscale join prints a notice and still runs the reporter against the configured URL.
 The action's own description says what it reads and when it joins no network and writes nothing.
 
@@ -345,11 +350,10 @@ bun "$DRIVER_CHECKOUT/packages/envoy-client/test/actions-result-proof.ts" \
 ```
 
 The command passes no `--audience`.
-The token's audience is then the candidate's canonical `DISPATCH_SERVER_URL`, its loopback `http://127.0.0.1:<port>`, and the helper sets no audience setting on the candidate.
-A candidate that takes GitHub Actions tokens takes one minted for its `DISPATCH_SERVER_URL`.
-An explicit `--audience`, which must not be empty, reaches the candidate as `DISPATCH_RESULTS_OIDC_AUDIENCE`, for a candidate that reads that setting.
-When it is an `http` or `https` origin as Dispatch writes one, with no path, user, query or fragment, a lowercase scheme and host and no default port, the helper also passes it as `DISPATCH_SERVED_ORIGINS`, so a candidate that takes a token minted for a served address takes it too.
-One trailing slash is trimmed from such an origin, in the token's audience and in both settings.
+The token's audience is then the candidate's canonical `DISPATCH_SERVER_URL`, its loopback `http://127.0.0.1:<port>`, and the helper sets no `DISPATCH_SERVED_ORIGINS` on the candidate.
+A candidate takes a GitHub Actions token minted for its `DISPATCH_SERVER_URL` or for one of its `DISPATCH_SERVED_ORIGINS`, and for no other audience.
+So an explicit `--audience` must be an `http` or `https` origin as Dispatch writes one, with no path, user, query or fragment, a lowercase scheme and host and no default port: the helper refuses any other audience before it builds or starts anything, and passes the origin to the candidate as `DISPATCH_SERVED_ORIGINS`.
+One trailing slash is trimmed from it, in the token's audience and in that setting.
 Its host must not be `127.0.0.1`, the host of `DISPATCH_SERVER_URL`, since Dispatch refuses to start with a served address on that host.
 
 For `nonancestor`, `offdefault` and `checkrun-mismatch`, also pass:

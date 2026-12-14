@@ -1,13 +1,13 @@
 package api
 
 // actions_token.go is the credential of a CI job's own GitHub Actions OIDC token, the token a job
-// with `permissions: id-token: write` asks GitHub for (R5 of INFRA-6586's spec). Deps.ActionsTokens
-// checks it, GitHub's issuer and keys, Dispatch's audience and the token's expiry, in the one place
-// Dispatch checks an OIDC token (internal/oidc); what is here is the refusal of a token it does not
-// take and the reading of the run the token names. The credential is results-only
+// with `permissions: id-token: write` asks GitHub for. Deps.ActionsTokens checks it, GitHub's
+// issuer and keys, Dispatch's audience and the token's expiry, in the one place Dispatch checks an
+// OIDC token (internal/oidc); what is here is the refusal of a token it does not take and the
+// reading of the run the token names. The credential is results-only
 // (model.Credential.ResultsOnly), so the limited-token gate holds it to the routes that state
-// ResultsScope, as it holds a broker's results token (refuseLimitedToken), and the results route
-// holds a result it writes to the run (recordActionsTokenResult).
+// ResultsScope (refuseLimitedToken), and the results route holds a result it writes to the run
+// (recordActionsTokenResult).
 
 import (
 	"errors"
@@ -60,8 +60,8 @@ type actionsTokenClaims struct {
 //   - 503 ACTIONS_ISSUER_UNAVAILABLE: GitHub's discovery document or keys could not be read, so
 //     the token was never judged, for the reason OIDC_ISSUER_UNAVAILABLE is a 503.
 //
-// A token of another issuer never reaches here: credentialOf sends it to the service-token
-// verifier, or takes it for a personal token, as it did before this credential existed.
+// A token of another issuer, and any token of a /api/v2 request, never reaches here: credentialOf
+// sends it to the service-token verifier, or takes it for a personal token.
 func (s *server) actionsTokenActor(r *http.Request, token string) (model.Actor, bool, error) {
 	var claims actionsTokenClaims
 	_, err := s.deps.ActionsTokens.VerifyClaims(r.Context(), token, &claims)

@@ -24,23 +24,26 @@ description: >-
   GitHub for the job's token, for the audience `config` names, Dispatch's canonical URL or one
   of its currently served origins, masks it, prints one notice that names the run the token
   names (its event_name, ref, base_ref, sha, workflow_ref,
-  job_workflow_ref, job_workflow_sha and check_run_id, and never the token), reads the token's
-  check_run_id, job_workflow_ref and job_workflow_sha, and on pull_request_review its
-  workflow_ref and workflow_sha too,
+  job_workflow_ref, job_workflow_sha and check_run_id, and never the token), and reads the token's
+  check_run_id, job_workflow_ref, job_workflow_sha and workflow_ref, and on pull_request_review its
+  workflow_sha too. Where workflow_ref is not the repository's ci.yaml at the run's ref, or on
+  pull_request_review its large-pr-lanes.yaml, it prints why as a notice and stops. It
   reads that check run's name and head_sha from GitHub's API, reads the job's workflow file at
   job_workflow_sha, on pull_request_review the workflow file the run entered through
   (large-pr-lanes.yaml) at workflow_sha, and the spec files at head_sha through git, fetching a
   commit the checkout does not hold, and lists the checks of the check run's job with
   packages/envoy's spec-check, given that entry file as its --caller-workflow on
   pull_request_review. Where no
-  check names the job, it prints why as a notice and stops before it installs Bun or joins the
-  tailnet. Each of these stops writes nothing and succeeds. Otherwise it installs Bun and the
-  workspace and tries to join the tailnet as tag:dispatch-results, with the federated identity of
+  check names the job, or the check run's name maps to no job of its workflow file, it prints why
+  as a notice, spec-check's refusal in the second case, and stops before it installs Bun or joins
+  the tailnet. Each of these stops writes nothing and succeeds. Otherwise it installs Bun and the
+  workspace, with no lifecycle script, and tries to join the tailnet as tag:dispatch-results, with
+  the federated identity of
   the run's event. A failed join prints a notice and still runs ci-report against config's url,
   with the same --caller-workflow, whose dispatch command presents the token as its bearer. It writes one
   JSON line for each check of the job to $RUNNER_TEMP/dispatch-results.jsonl and to the log, prints
-  each write Dispatch refused, or that failed, as an error annotation that names the check and the
-  answer, and fails after every write was tried.
+  each check whose call stored no result, a write Dispatch refused or one that failed, as an error
+  annotation that names the check and why, and fails after every write was tried.
 
   The calling job checks out this repository and installs the Go that packages/envoy/go.mod names,
   since the action builds spec-check and ci-report with go. The job holds `id-token: write` and
@@ -86,17 +89,18 @@ runs:
     # Everything before Bun's install and the tailnet join, which need none of it: the event, the
     # job's token, the config, the report's files, its check run, the two commits, the workflow
     # file, on pull_request_review the file the run entered through, and the checks of the job. A
-    # run Dispatch takes no result of, a job that wrote no report and a job no check names stop
-    # here and succeed, so such a job pays neither. The inputs reach the script as environment
-    # variables and never as text of `run:`, so no input can become shell code; their names leave
-    # out the INPUT prefix, which this repository's Bun pin check reserves for an action's own
-    # inputs. The config's every string value, and then the token, is masked before anything can
-    # print one, and the runner's bearer and the job's token reach curl on its standard input,
-    # never its argument list. The check run's name and head_sha come from GITHUB_API_URL, the
-    # workflow file from job_workflow_sha, the entry file from workflow_sha and the spec files from
-    # head_sha, all through git and never from the working tree, since Dispatch reads the same
-    # files at the same commits; a pull request's checkout holds only the merge commit, so a commit
-    # it lacks is fetched. The runner (-eo pipefail) ends the step at the first command that fails.
+    # run Dispatch takes no result of, a run of another workflow file, a job that wrote no report
+    # and a job no check names stop here and succeed, so such a job pays neither. The inputs reach
+    # the script as environment variables and never as text of `run:`, so no input can become shell
+    # code; their names leave out the INPUT prefix, which this repository's Bun pin check reserves
+    # for an action's own inputs. The config's every string value, and then the token, is masked
+    # before anything can print one, and the runner's bearer and the job's token reach curl on its
+    # standard input, never its argument list. The check run's name and head_sha come from
+    # GITHUB_API_URL, the workflow file from job_workflow_sha, the entry file from workflow_sha and
+    # the spec files from head_sha, all through git and never from the working tree, since Dispatch
+    # reads the same files at the same commits; a pull request's checkout holds only the merge
+    # commit, so a commit it lacks is fetched. The runner (-eo pipefail) ends the step at the first
+    # command that fails.
     - id: plan
       name: Find the checks of this job's check run
       shell: bash
@@ -207,15 +211,24 @@ runs:
         [[ $check_run =~ ^[1-9][0-9]*$ ]] || fail "the job's token names no check run ($check_run)"
         [[ $job_workflow_sha =~ ^[0-9a-f]{40}$ ]] || fail "the job's token names no commit of its workflow file ($job_workflow_sha)"
         workflow_path=$(repo_file "$job_workflow_ref") || fail "the job's workflow file, $job_workflow_ref, is no file of $GITHUB_REPOSITORY"
-        # On pull_request_review the run entered through large-pr-lanes.yaml, whose job that calls
-        # ci.yaml starts the name of each of its check runs: spec-check and ci-report read that
-        # file, at the commit the token names for it, as --caller-workflow.
+        # Dispatch takes the results of a run that entered through ci.yaml at the run's own ref, or
+        # on pull_request_review through large-pr-lanes.yaml, ci.yaml's caller at a large pull
+        # request's approval (no workflow of this repository starts this path): a run of any other
+        # file that calls the job's file stops here, before any build, install or join.
+        ref=$(jq -r '.ref // empty' <<<"$claims")
+        workflow_ref=$(jq -r '.workflow_ref // empty' <<<"$claims")
+        entry_path=.github/workflows/ci.yaml
+        [ "$GITHUB_EVENT_NAME" != pull_request_review ] || entry_path=.github/workflows/large-pr-lanes.yaml
+        if [ "$workflow_ref" != "$GITHUB_REPOSITORY/$entry_path@$ref" ]; then
+          stop "this run entered through $workflow_ref, and Dispatch takes the results of a $GITHUB_EVENT_NAME run of $GITHUB_REPOSITORY/$entry_path@$ref alone, so nothing is written"
+        fi
+        # On pull_request_review the job that calls ci.yaml in the file the run entered through
+        # starts the name of each of its check runs: spec-check and ci-report read that file, at
+        # the commit the token names for it, as --caller-workflow.
         entry_sha=
         if [ "$GITHUB_EVENT_NAME" = pull_request_review ]; then
-          workflow_ref=$(jq -r '.workflow_ref // empty' <<<"$claims")
           entry_sha=$(jq -r '.workflow_sha // empty' <<<"$claims")
           [[ $entry_sha =~ ^[0-9a-f]{40}$ ]] || fail "the job's token names no commit of the workflow file its run entered through ($entry_sha)"
-          entry_path=$(repo_file "$workflow_ref") || fail "the workflow file the run entered through, $workflow_ref, is no file of $GITHUB_REPOSITORY"
         fi
         run=$(curl --silent --show-error --fail-with-body --max-time 30 --retry 2 --header @- \
           --header 'Accept: application/vnd.github+json' "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/check-runs/$check_run" \
@@ -233,13 +246,25 @@ runs:
           git show "$entry_sha:$entry_path" > "$work/caller.yaml" || fail "$entry_path cannot be read at $entry_sha"
           caller=(--caller-workflow "$work/caller.yaml")
         fi
+        has_spec=
         if git cat-file -e "$commit:.dispatch/spec" 2>/dev/null; then
           git archive "$commit" .dispatch/spec | tar -x -C "$work/spec-tree"
+          has_spec=true
         fi
         go build -o "$work/bin/spec-check" ./packages/envoy/cmd/spec-check
-        checks=$("$work/bin/spec-check" checks --dir "$work/spec-tree/.dispatch/spec" --check-run-name "$name" --workflow "$work/workflow.yaml" "${caller[@]}") ||
+        # spec-check prints [] with a line on stderr that says why where the check run's name maps
+        # to no job of the file (checkrunjob.JobOf's refusal), and where the commit holds no spec
+        # files, which has_spec tells apart. A refused name hides which job ran, and a check may
+        # name that job, so its notice gives the refusal rather than say no check names the job.
+        checks=$("$work/bin/spec-check" checks --dir "$work/spec-tree/.dispatch/spec" --check-run-name "$name" --workflow "$work/workflow.yaml" "${caller[@]}" 2>"$work/spec-check.stderr") || {
+          cat "$work/spec-check.stderr" >&2
           fail "spec-check could not list the checks of the check run $name at $commit"
+        }
+        cat "$work/spec-check.stderr" >&2
         if [ "$checks" = '[]' ]; then
+          if [ -n "$has_spec" ] && [ -s "$work/spec-check.stderr" ]; then
+            stop "spec-check maps the check run $name to no job of $workflow_path at $job_workflow_sha, so nothing is written: $(<"$work/spec-check.stderr")"
+          fi
           stop "no check of .dispatch/spec at $commit names the job of the check run $name, so nothing is written"
         fi
         go build -o "$work/bin/ci-report" ./packages/envoy/cmd/ci-report
@@ -250,6 +275,8 @@ runs:
     # Only a job some check names gets here, and only such a job pays for Bun: the step report
     # runs the dispatch command under Bun, which imports the workspace's packages. A second
     # install in a job that installed Bun already is the existing one (setup-bun's action.yml).
+    # --ignore-scripts, as every install of CI: a lifecycle script of a package would run in a job
+    # that can mint OIDC tokens, and the dispatch command needs none of their output.
     - id: bun
       name: Install Bun for the dispatch command
       if: steps.plan.outputs.join == 'true'
@@ -258,7 +285,7 @@ runs:
       name: Install the workspace for the dispatch command
       if: steps.plan.outputs.join == 'true'
       shell: bash
-      run: bun install --frozen-lockfile
+      run: bun install --frozen-lockfile --ignore-scripts
 
     # Try the tailnet, but still post to the configured URL if the join fails: the runner may
     # already reach Dispatch. The report step names the failed join in a notice.
@@ -279,10 +306,11 @@ runs:
     # step plan masked each value of the config already. ci-report gets each file of the report as
     # a --report of its own, and on pull_request_review the file the run entered through, which the
     # step plan read, as its --caller-workflow. Every line it prints goes to the log and to
-    # $RUNNER_TEMP/dispatch-results.jsonl; each line of a call that exited non-zero, a refused or
-    # a failed write, becomes one error annotation that names the check and the answer, and the
-    # step ends with ci-report's status once every check got its call: 1 for a failed call, 2 for
-    # an input it could not read, with one error that says so where no write was refused.
+    # $RUNNER_TEMP/dispatch-results.jsonl; each line whose stored is false, a call that stored no
+    # result (a refused or a failed write, or one that printed no stored result), becomes one error
+    # annotation that names the check and the line's why, and the step ends with ci-report's status
+    # once every check got its call: 1 for a failed call, 2 for an input it could not read, with
+    # one error that says so where no line says a call stored nothing.
     - id: report
       name: Write one result for each check of the job
       if: steps.plan.outputs.join == 'true'
@@ -324,13 +352,13 @@ runs:
         DISPATCH_RESULTS_TOKEN=$token "$work/bin/ci-report" --dir .dispatch/spec --check-run-name "$(cat "$work/check-run-name")" \
           --workflow "$work/workflow.yaml" --commit "$(cat "$work/commit")" "${given[@]}" --project "$project" \
           --dispatch-cli "bun packages/envoy-client/bin/dispatch.ts" | tee "$RUNNER_TEMP/dispatch-results.jsonl" || status=$?
-        refused=$(jq -r 'def text: gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A");
-          select(.exit != null and .exit != 0) | "::error title=Dispatch refused a result::check \(.check | text): \(.why | text)"' \
+        unstored=$(jq -r 'def text: gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A");
+          select(.stored == false) | "::error title=Dispatch write failed::check \(.check | text): \(.why | text)"' \
           "$RUNNER_TEMP/dispatch-results.jsonl")
-        if [ -n "$refused" ]; then
-          printf '%s\n' "$refused"
+        if [ -n "$unstored" ]; then
+          printf '%s\n' "$unstored"
         fi
         if [ "$status" -ne 0 ]; then
-          [ -n "$refused" ] || printf '::error title=Dispatch results not written::ci-report exited %s and no write was refused; its lines above say why\n' "$status"
+          [ -n "$unstored" ] || printf '::error title=Dispatch results not written::ci-report exited %s and no line says a call stored nothing; its lines above say why\n' "$status"
           exit "$status"
         fi

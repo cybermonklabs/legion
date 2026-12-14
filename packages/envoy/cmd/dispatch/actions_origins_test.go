@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
@@ -242,5 +244,57 @@ func TestActionsTokenVerifierWithoutCurrentOrigins(t *testing.T) {
 	verifier, err := actionsTokenVerifier(boot, "")
 	if err != nil || verifier != nil {
 		t.Fatalf("no canonical URL or served origin: verifier=%v err=%v, want neither", verifier, err)
+	}
+}
+
+// The Actions verifier takes DISPATCH_TEST_OIDC_DISCOVERY_RETRY as the service-token verifier does
+// (oidcDiscoveryRetry): once GitHub's discovery has failed, a token is judged again after that one
+// wait, not after the five seconds a deployment spaces its discovery attempts by. The issuer is a
+// local stand-in.
+func TestActionsTokenVerifierTakesTheDiscoveryRetry(t *testing.T) {
+	// Not parallel: serveHostsLocally replaces http.DefaultClient's transport for discovery.
+	const audience = "https://dispatch.example.test"
+	issuer := oidctest.New(t)
+	issuer.AdvertiseIssuer(oidc.GitHubActionsIssuer)
+	signing := issuer.PublishKey(t, "github-actions-key")
+	issuerURL, err := url.Parse(issuer.URL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	githubIssuerURL, err := url.Parse(oidc.GitHubActionsIssuer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serveHostsLocally(t, map[string]string{
+		githubIssuerURL.Host: issuer.URL(),
+		issuerURL.Host:       issuer.URL(),
+	})
+	claims := issuer.Claims("repo:example-org/example-repo:ref:refs/heads/main", audience)
+	claims["iss"] = oidc.GitHubActionsIssuer
+	token := issuer.Mint(t, signing, claims)
+	boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_OIDC_DISCOVERY_RETRY": "10ms"})
+	verifier, err := actionsTokenVerifier(boot, audience)
+	if err != nil {
+		t.Fatalf("build the production Actions verifier: %v", err)
+	}
+	issuer.FailDiscovery(http.StatusServiceUnavailable)
+	if _, err := verifier.Verify(t.Context(), token); !errors.Is(err, oidc.ErrIssuerUnavailable) {
+		t.Fatalf("a token while GitHub's discovery fails: %v, want ErrIssuerUnavailable", err)
+	}
+	issuer.FailDiscovery(0)
+	// Two seconds is far past the 10ms wait and short of a deployment's five-second spacing.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		_, err := verifier.Verify(t.Context(), token)
+		if err == nil {
+			return
+		}
+		if !errors.Is(err, oidc.ErrIssuerUnavailable) {
+			t.Fatalf("a token once GitHub's discovery answers again: %v, want it verified", err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("GitHub's discovery answers again, and the verifier still answers %v 2s later: it keeps a deployment's spacing, not DISPATCH_TEST_OIDC_DISCOVERY_RETRY's 10ms", err)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

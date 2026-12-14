@@ -186,7 +186,7 @@ type Deps struct {
 	// JWT-shaped bearer whose iss names its issuer, on any request but a /api/v2 one, is sent to it
 	// before the service-token verifier (credentialOf), and one it accepts is a results-only
 	// credential that carries the run (model.Credential.Actions). Nil is the deployment with no
-	// canonical URL or served origin, where such a bearer is answered as it always was.
+	// canonical URL or served origin, where such a bearer is read as any other JWT-shaped bearer.
 	ActionsTokens *oidc.LazyVerifier
 	// BrokerTokens decides a caller presenting an access token the secrets broker issued, under
 	// the DPoP scheme (brokerTokenActor); nil is a deployment with no broker, which has no such
@@ -1108,6 +1108,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	// The approve list was compiled into the rows as routes built them (applyApprovePolicy), which
 	// refused a table it does not map onto; the refusal's wording is read from those rows.
 	s.resultsRefusal = resultsOnlyRefusal(routes)
+	s.actionsRefusal = actionsTokenRefusal(routes)
 	s.approveRefusal = approveOnlyRefusalFor(routes)
 	for _, version := range []apiVersion{apiV1, apiV2} {
 		going, err := buildGoingCatalogue(routes, version)
@@ -1706,8 +1707,8 @@ const (
 	// credentialActionsToken is a bearer shaped as a JWT, on any request but a /api/v2 one, whose
 	// unverified iss names GitHub Actions' issuer, where Dispatch verifies a CI job's own GitHub
 	// Actions token (Deps.ActionsTokens). /api/v2 serves no results route, and the codes of the
-	// token's refusals are /api/v1's alone, so such a bearer of a /api/v2 request is answered as it
-	// always was, as a service token or a personal token.
+	// token's refusals are /api/v1's alone, so such a bearer of a /api/v2 request is read as any
+	// other JWT-shaped bearer, as a service token or a personal token.
 	credentialActionsToken
 	// credentialServiceToken is any other bearer shaped as a JWT, where Dispatch verifies
 	// service-account tokens (Deps.OIDC).
@@ -2094,8 +2095,9 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 // (refuseMissingScope): RFC 6750 Section 3.1 has the challenge name the scope a request needs,
 // and no scope makes such a route the token's to call. Their codes are the contract a client
 // reads, and the results and approve refusals' messages are the routes each list names, in words
-// (server.resultsRefusal, built by resultsOnlyRefusal, and server.approveRefusal, which names
-// both versions' routes), followed by the mounted caller-introspection routes.
+// (server.resultsRefusal, built by resultsOnlyRefusal, server.actionsRefusal, built by
+// actionsTokenRefusal, and server.approveRefusal, which names both versions' routes), followed by
+// the mounted caller-introspection routes, of which a GitHub Actions token's names the public ones.
 func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	read := route.Read.Writes == readWritesNothing
 	// The socket passes the zero route (liveSocketHandler); every row states a pattern.
@@ -2114,7 +2116,7 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 			return
 		}
 		if !route.ResultsScope && resultsOnlyRequest(r) {
-			writeError(w, r, apicode.ResultsOnlyToken, s.resultsRefusal)
+			writeError(w, r, apicode.ResultsOnlyToken, s.resultsRefusalOf(r))
 			return
 		}
 		if !route.ApproveOnly && approveOnlyRequest(r) {
@@ -2167,9 +2169,10 @@ func resultsOnlyRequest(r *http.Request) bool {
 	return credential != nil && credential.ResultsOnly
 }
 
-// resultsOnlyRefusal is the message of every 403 RESULTS_ONLY_TOKEN refuseLimitedToken answers:
-// the routes that state ResultsScope, in words, in the order routes() mounts them (by pattern and
-// then method), followed by the mounted caller-introspection routes (callerIntrospectionRefusalSuffix).
+// resultsOnlyRefusal is the message of every 403 RESULTS_ONLY_TOKEN refuseLimitedToken answers a
+// broker's results token: the routes that state ResultsScope, in words, in the order routes()
+// mounts them (by pattern and then method), followed by the mounted caller-introspection routes
+// (callerIntrospectionRefusalSuffix).
 // It is built once from the rows the server mounts (register), so it names every such route a
 // running Dispatch mounts, and no other. Only a route file states ResultsScope, so every route
 // of the results list is a /api/v1 route.
@@ -2184,9 +2187,46 @@ func resultsOnlyRefusal(routes []apiRoute) string {
 		strings.Join(listed, ", ") + ")" + callerIntrospectionRefusalSuffix(routes)
 }
 
-// callerIntrospectionRefusalSuffix is the end of both limited-token messages: the
-// caller-introspection routes the server mounts, which a results-only and an approve-only token
-// may also call. The same message names both sets of routes on every refusal, /api/v1 and
+// actionsTokenRefusal is resultsOnlyRefusal for a GitHub Actions token: the routes that state
+// ResultsScope, the one place Dispatch takes the token, and then only the caller-introspection
+// routes that are public. Dispatch reads the token only on /api/v1 (credentialOf), where no route
+// states CallerIntrospection, so its caller reaches such a route only where the route reads no
+// credential, as any caller does.
+func actionsTokenRefusal(routes []apiRoute) string {
+	var listed, public []string
+	for _, route := range routes {
+		name := route.Method + " " + route.Pattern
+		if route.ResultsScope {
+			listed = append(listed, name)
+		}
+		if route.CallerIntrospection && route.Auth == authPublic {
+			public = append(public, name)
+		}
+	}
+	refusal := "this request's credential is a GitHub Actions token, which Dispatch takes only on the routes its results list names (" +
+		strings.Join(listed, ", ") + ")"
+	switch {
+	case len(public) == 1:
+		refusal += "; " + public[0] + " is public, so any caller may call it"
+	case len(public) > 1:
+		refusal += "; " + strings.Join(public, ", ") + " are public, so any caller may call them"
+	}
+	return refusal + ": nothing ran"
+}
+
+// resultsRefusalOf is the 403 RESULTS_ONLY_TOKEN message of r's results-only caller
+// (resultsOnlyRequest): a GitHub Actions token's (model.Credential.Actions), or a broker's results
+// token's.
+func (s *server) resultsRefusalOf(r *http.Request) string {
+	if resolvedCredential(r.Context()).Actions != nil {
+		return s.actionsRefusal
+	}
+	return s.resultsRefusal
+}
+
+// callerIntrospectionRefusalSuffix is the end of the broker's two limited-token messages: the
+// caller-introspection routes the server mounts, which a broker's results-only and approve-only
+// token may also call. The same message names both sets of routes on every refusal, /api/v1 and
 // GET /ws/live included.
 func callerIntrospectionRefusalSuffix(routes []apiRoute) string {
 	var names []string
@@ -2222,8 +2262,8 @@ func cutText(cut time.Time) string {
 // token on a server that has a store; any other r is answered as it is. optionalActor answers a
 // later call with what this carried, so the token is looked up or verified once a request, as a
 // DPoP proof is presented once. A server with no store holds no personal token, so it resolves
-// none here, and a row that takes no credential answers as it did before the gate rather than
-// reach for a store it lacks.
+// none here, and a row that takes no credential answers without the gate resolving its caller,
+// rather than reach for a store it lacks.
 //
 // It resolves no other credential, though optionalActor would resolve any: none other can be
 // limited and undecided here, and resolving one would change the rows that take no credential

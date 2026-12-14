@@ -141,8 +141,8 @@ It does for a `DispatchWriteUnsettledError`, for a gateway's answer with `mayHav
 A transport failure after an attempt that may have reached Dispatch is wrapped in `DispatchWriteUnsettledError` as well.
 A connection that never opened reached nothing: the host refused it, its name did not resolve, or no route reached the host.
 So did a tunnel that a proxy refused to open, which Bun reports as `ERR_PROXY_TUNNEL`.
-A request that Dispatch's check of its broker token turned away before any handler ran reached nothing too.
-Those answers are `429 BROKER_TOKEN_RATE_LIMITED` and `503 BROKER_UNAVAILABLE` (`tokenNotChecked`).
+A request that Dispatch's check of its token turned away before any handler ran reached nothing too.
+Those answers are `429 BROKER_TOKEN_RATE_LIMITED` and `503 BROKER_UNAVAILABLE` of its check of a broker's token, and `503 ACTIONS_ISSUER_UNAVAILABLE` of its check of a GitHub Actions token whose issuer's discovery document or keys it could not read (`tokenNotChecked`).
 A refusal carries its `Retry-After` as `retryAfterMs`.
 
 ## A write that landed with its answer gone

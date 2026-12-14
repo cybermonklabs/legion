@@ -3,11 +3,13 @@ package api
 // serverRouteState holds route declarations and the catalogs derived from them at registration.
 type serverRouteState struct {
 	// resultsRefusal and approveRefusal are the messages of every 403 RESULTS_ONLY_TOKEN and 403
-	// APPROVE_ONLY_TOKEN the limited-token gate answers (resultsOnlyRefusal,
-	// approveOnlyRefusalFor), one text for each list on every route that gives it, built by register
-	// from the mounted rows, the approve stamps among them, before any route's handler is.
+	// APPROVE_ONLY_TOKEN the limited-token gate answers a broker-issued token (resultsOnlyRefusal,
+	// approveOnlyRefusalFor), and actionsRefusal the 403 RESULTS_ONLY_TOKEN it answers a GitHub
+	// Actions token (actionsTokenRefusal): one text for each on every route that gives it, built by
+	// register from the mounted rows, the approve stamps among them, before any route's handler is.
 	resultsRefusal string
 	approveRefusal string
+	actionsRefusal string
 	// routeIndex and routeIndexV2 are the routes GET /api/v1 and GET /api/v2 list: each version's
 	// own, rendered once at mount (register).
 	routeIndex   []routeIndexEntry

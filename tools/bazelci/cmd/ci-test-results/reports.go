@@ -465,8 +465,10 @@ func prepareReports(ctx context.Context, m *proofManifest, files *sourceFiles, s
 			if err != nil {
 				return nil, fmt.Errorf("report %s: %w", r.Name, err)
 			}
-			// A wrapper's Go test events are its own test.log, which this reader converts below; the
-			// producer (.github/actions/bazel-test) keeps go-json events for go_test results alone.
+			// A wrapper's Go test events are its own test.log, which this reader converts below. The
+			// producer (.github/actions/bazel-test) also keeps go-json events of an sh_test tagged
+			// wraps-go-test, but the sh_test kind alone proves no Go test, so this reader binds a
+			// wrapper's result only through the log the BEP names for it.
 			if wrapper && r.Format != "test-log" {
 				return nil, fmt.Errorf("report %s: an sh_test result binds only through its own test.log, with format test-log", r.Name)
 			}

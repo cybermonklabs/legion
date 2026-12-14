@@ -423,7 +423,7 @@ jobs:
 
       # why: .github/actions/dispatch-results/README.md#how-a-job-calls-it
       - name: Report the results of this job's spec checks
-        if: ${{ !cancelled() && (inputs.dispatch_two_builds_go == 'true') }}
+        if: ${{ !cancelled() }}
         continue-on-error: true
         uses: ./.github/actions/dispatch-results
         with:

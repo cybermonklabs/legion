@@ -69,3 +69,14 @@ go_test(
         "@org_golang_x_oauth2//:oauth2",
     ],
 )
+
+# envoy-client's dispatch-job-result.test.ts holds its copies of the verifier's two waits for an
+# issuer, discoveryAttemptTimeout and DefaultKeysFetchTimeout, to these sources.
+# keep
+exports_files(
+    [
+        "discovery.go",
+        "keys.go",
+    ],
+    visibility = ["//packages/envoy-client:__pkg__"],
+)

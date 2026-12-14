@@ -6,11 +6,13 @@ description: >-
   no workflow declaration or empty fallback supplies replacement targets.
   Existing service setup, runtime identity, BEP and test logs remain.
   Native evidence keeps file:// test-log paths so collection also works with the remote cache.
-  An executed Go result's events go to the execution stream, `$RUNNER_TEMP/go-test-events/`.
+  An executed Go test result's events go to the execution stream, `$RUNNER_TEMP/go-test-events/`.
   A reused one's go to `$RUNNER_TEMP/go-test-reused/`, which only the job's results step
   (.github/actions/dispatch-results) reads: Bazel's reuse of an unchanged run counts as a run of
   its test at the commit, but describes no work of this job, so no reused result enters the
-  execution stream, its CPU evidence or its coverage list.
+  execution stream, its CPU evidence or its coverage list. A Go test result is a go_test's, or an
+  sh_test's tagged wraps-go-test: the with_tools_test bazel/go/defs.bzl makes of a Go test that
+  names tools, whose wrapped Go test binary writes the sh_test's own test.log.
 inputs:
   job:
     description: The id of the job of .github/workflows/ci.yaml this unit belongs to.
@@ -154,10 +156,14 @@ runs:
           done
 
     # Read each result's own log, so shards and attempts stay distinct rather than borrowing
-    # another result's top-level test.log. A result executed in this invocation becomes current-run
-    # events in $RUNNER_TEMP/go-test-events/, and the leg's executed.jsonl, which go_cpu_record.py
-    # reads, records its file under the result's BEP id. A reused result (cachedLocally or
-    # executionInfo.cachedRemotely) describes an earlier run: it becomes events in
+    # another result's top-level test.log. A Go test target is one whose BEP TargetConfigured kind
+    # is `go_test rule`, or `sh_test rule` with the tag wraps-go-test, which bazel/go/defs.bzl gives
+    # the with_tools_test it makes of a Go test that names tools: with-tools.sh execs the wrapped Go
+    # test binary, so that binary writes the sh_test's own test.log. Any other sh_test may run
+    # anything, so its log is not read as a Go test's. A result executed in this invocation becomes
+    # current-run events in $RUNNER_TEMP/go-test-events/, and the leg's executed.jsonl, which
+    # go_cpu_record.py reads, records its file under the result's BEP id. A reused result
+    # (cachedLocally or executionInfo.cachedRemotely) describes an earlier run: it becomes events in
     # $RUNNER_TEMP/go-test-reused/, which the results step reads beside the execution stream, since
     # Bazel's reuse of an unchanged run counts as a run of its test, and nothing of it reaches the
     # execution stream, executed.jsonl or the CPU record. Each result is one or the other, so no run
@@ -175,12 +181,14 @@ runs:
       run: |
         set -euo pipefail
         [ -f "$OUT/bep.json" ] || exit 0
-        grep -qF 'go_test rule' "$OUT/bep.json" || exit 0
+        grep -qF -e 'go_test rule' -e 'wraps-go-test' "$OUT/bep.json" || exit 0
         events="$RUNNER_TEMP/go-test-events"
         reused="$RUNNER_TEMP/go-test-reused"
         mkdir -p "$events" "$reused"
         jq -rs '
-          [ .[] | select(.id.targetConfigured and .configured.targetKind == "go_test rule") |
+          [ .[] | select(.id.targetConfigured) |
+            select(.configured.targetKind == "go_test rule" or
+                   (.configured.targetKind == "sh_test rule" and any(.configured.tag[]?; . == "wraps-go-test"))) |
             .id.targetConfigured.label ] as $go |
           .[] | select(.id.testResult) |
           select(.id.testResult.label as $label | $go | index($label)) |

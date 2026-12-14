@@ -69,10 +69,11 @@
 //
 // It prints one JSON line on standard output for each check of the job, in the tree's order, and
 // then, for an outcomes file, one for each listed id that is no check of the job, in the file's:
-// {"check","test","outcome","exit","result_id","why"}. exit is the command's exit status, -1 when
-// it could not start or a signal ended it, and null for a check with no call. result_id is the id
-// of the stored result, the one part of a stored call's output that it reads and prints, since
-// Dispatch answers the row itself (`dispatch results --project`). A write that landed with its
+// {"check","test","outcome","exit","result_id","why"}, and "stored" on the line of a check that
+// got a call. exit is the command's exit status, -1 when it could not start or a signal ended it,
+// and null for a check with no call. stored says whether the call stored the result. result_id is
+// the id of the stored result, the one part of a stored call's output that it reads and prints,
+// since Dispatch answers the row itself (`dispatch results --project`). A write that landed with its
 // answer lost, which the command prints as {"landed_without_answer":"<code>"} with exit 0, is a
 // stored result whose id is unknown: its result_id is empty and why says so. why says why a check
 // got no call, and holds what the command printed on both streams when a call failed: the command
@@ -190,7 +191,9 @@ const prefix = "ci-report: "
 // commitSHA is the form of the commit a result is for, as Dispatch takes it: 40 lowercase hex.
 var commitSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-// checkLine is the JSON line printed for one check.
+// checkLine is the JSON line printed for one check. Stored is set on the line of each check that
+// got a call, so a reader tells a failed call that exited 0 from a write that landed with its id
+// unknown without reading Why.
 type checkLine struct {
 	Check    string `json:"check"`
 	Test     string `json:"test"`
@@ -198,6 +201,7 @@ type checkLine struct {
 	Exit     *int   `json:"exit"`
 	ResultID string `json:"result_id"`
 	Why      string `json:"why"`
+	Stored   *bool  `json:"stored,omitempty"`
 }
 
 func main() {
@@ -302,7 +306,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		l := checkLine{Check: p.Check, Test: p.Test, Outcome: p.Outcome, Why: p.Why}
 		if specreport.Recorded(p.Outcome) {
 			code, id, why, stored := calls.record(p)
-			l.Exit, l.ResultID = &code, id
+			l.Exit, l.ResultID, l.Stored = &code, id, &stored
 			if why != "" {
 				l.Why = why
 			}
