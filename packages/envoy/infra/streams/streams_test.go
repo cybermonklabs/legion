@@ -203,16 +203,16 @@ const (
 	operatorInbox = natsgrant.OperatorInbox
 )
 
-// requireFinding fails unless findings, a report's Failures or Changes, holds one of stream whose
-// text holds what.
-func requireFinding(t *testing.T, findings []streams.Finding, stream, what string) {
+// requireFinding fails unless findings, a report's Failures or Changes, holds one of stream and
+// consumer, empty for the stream's own finding, whose text holds what.
+func requireFinding(t *testing.T, findings []streams.Finding, stream, consumer, what string) {
 	t.Helper()
 	for _, finding := range findings {
-		if finding.Stream == stream && strings.Contains(finding.What, what) {
+		if finding.Stream == stream && finding.Consumer == consumer && strings.Contains(finding.What, what) {
 			return
 		}
 	}
-	t.Fatalf("no finding names %s %q: %v", stream, what, findings)
+	t.Fatalf("no finding names %s consumer %q %q: %v", stream, consumer, what, findings)
 }
 
 // check, run unattended as the measurement job's user under the answer the auth service gives it
@@ -249,8 +249,8 @@ func TestStreamsCheckChangesNothing(t *testing.T) {
 	report := streams.Check(t.Context(), conn, settings)
 	require.Empty(t, report.Unknown)
 	require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
-	requireFinding(t, report.Failures, "KV_"+bus.RoleClaimBucket, "missing")
-	requireFinding(t, report.Failures, streamset.MeasureStream, "max_bytes")
+	requireFinding(t, report.Failures, "KV_"+bus.RoleClaimBucket, "", "missing")
+	requireFinding(t, report.Failures, streamset.MeasureStream, "", "max_bytes")
 	require.Empty(t, h.writes.Take(t), "check asked for a stream write")
 
 	_, err = h.js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: natsgo.FileStorage, Replicas: 1})
@@ -258,7 +258,7 @@ func TestStreamsCheckChangesNothing(t *testing.T) {
 	h.awaitReadable(t, settings, h.cluster.Name(stopped))
 	h.writes.Take(t)
 	report = streams.Check(t.Context(), conn, settings)
-	requireFinding(t, report.Failures, "KV_"+bus.RoleClaimBucket, "num_replicas is 1, want 3")
+	requireFinding(t, report.Failures, "KV_"+bus.RoleClaimBucket, "", "num_replicas is 1, want 3")
 	require.Empty(t, h.writes.Take(t), "check asked for a stream write")
 	info, err := h.js.StreamInfo("KV_" + bus.RoleClaimBucket)
 	require.NoError(t, err)
@@ -403,8 +403,8 @@ func TestStreamsUpdateAppliesATableStreamsByteLimit(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
 	require.Equal(t, []string{"$JS.API.STREAM.UPDATE." + streamset.MeasureStream}, h.writes.Take(t))
-	requireFinding(t, report.Changes, streamset.MeasureStream, "set duplicate_window")
-	requireFinding(t, report.Failures, streamset.MeasureStream, "max_bytes")
+	requireFinding(t, report.Changes, streamset.MeasureStream, "", "set duplicate_window")
+	requireFinding(t, report.Failures, streamset.MeasureStream, "", "max_bytes")
 	var refusal *reconcile.Refusal
 	require.ErrorAs(t, report.Failures[0].Err, &refusal, "the stop holds no refusal of Apply's: %v", report.Lines())
 	info, err = h.js.StreamInfo(streamset.MeasureStream)
@@ -445,7 +445,7 @@ func TestStreamsUpdateAppliesATableStreamsSubjects(t *testing.T) {
 	report, err := streams.Update(ctx, conn, settings, phase(natsgrant.OperatorPhaseHeld))
 	require.NoError(t, err)
 	require.Equal(t, 0, report.ExitCode(), "%v", report.Lines())
-	requireFinding(t, report.Changes, topology.CIRevisionsStream, "set subjects")
+	requireFinding(t, report.Changes, topology.CIRevisionsStream, "", "set subjects")
 	require.Equal(t, []string{"$JS.API.STREAM.UPDATE." + topology.CIRevisionsStream}, h.writes.Take(t))
 	info, err := h.js.StreamInfo(topology.CIRevisionsStream)
 	require.NoError(t, err)
@@ -546,8 +546,8 @@ func TestStreamsUpdateChangesOnlyReplicas(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, report.Unknown)
 	require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
-	requireFinding(t, report.Failures, ciState, "subjects is")
-	requireFinding(t, report.Failures, "KV_"+bus.RoleClaimBucket, "envoy-infra buckets create")
+	requireFinding(t, report.Failures, ciState, "", "subjects is")
+	requireFinding(t, report.Failures, "KV_"+bus.RoleClaimBucket, "", "envoy-infra buckets create")
 	for _, bucket := range []string{bus.InterestBucket, bus.SessionBucket} {
 		info := testnats.AwaitStreamCopies(t, h.js, "KV_"+bucket, 3)
 		require.Equal(t, 3, info.Config.Replicas, "KV_%s", bucket)
@@ -592,7 +592,7 @@ func TestStreamsUpdateMakesNoCopiedBucket(t *testing.T) {
 	require.Empty(t, report.Unknown)
 	require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
 	for _, bucket := range bus.CopiedBuckets() {
-		requireFinding(t, report.Failures, "KV_"+bucket, "envoy-infra buckets create")
+		requireFinding(t, report.Failures, "KV_"+bucket, "", "envoy-infra buckets create")
 		_, err := h.js.StreamInfo("KV_" + bucket)
 		require.ErrorIs(t, err, natsgo.ErrStreamNotFound, "update made the copied bucket KV_%s", bucket)
 	}
@@ -614,9 +614,9 @@ func TestStreamsCheckAsksNoInfoOfAMissingStream(t *testing.T) {
 
 	report := streams.Check(t.Context(), h.connect(t, measureInbox, nil), streamset.Settings{})
 	require.Empty(t, report.Unknown)
-	requireFinding(t, report.Failures, "KV_"+bus.RoleClaimBucket, "missing")
-	requireFinding(t, report.Failures, "KV_"+bus.RoleClaimBucket, "envoy-infra buckets create")
-	requireFinding(t, report.Failures, "KV_"+bus.DPoPProofBucket, "missing")
+	requireFinding(t, report.Failures, "KV_"+bus.RoleClaimBucket, "", "missing")
+	requireFinding(t, report.Failures, "KV_"+bus.RoleClaimBucket, "", "envoy-infra buckets create")
+	requireFinding(t, report.Failures, "KV_"+bus.DPoPProofBucket, "", "missing")
 	for _, failure := range report.Failures {
 		if failure.Stream == "KV_"+bus.DPoPProofBucket {
 			require.NotContains(t, failure.What, "envoy-infra buckets", "a bucket that is not copied named the buckets command")

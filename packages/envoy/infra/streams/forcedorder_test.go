@@ -306,7 +306,7 @@ func TestForcedOrderCensusBarrier(t *testing.T) {
 		controlConsumer, recorded, report.Lines())
 	stillHeld(t, written, "control")
 	require.NotContains(t, recorded, controlConsumer, "control: the census with no barrier read the record whose apply the leader held")
-	requireConsumerFailure(t, report, bus.Stream, controlConsumer, "matches no declared consumer")
+	requireFinding(t, report.Failures, bus.Stream, controlConsumer, "matches no declared consumer")
 	require.NotContains(t, f.consumers(), controlConsumer, "control: the census with no barrier kept the recorded consumer")
 	hold.Release()
 	acknowledged(t, written, "control: the record's write")
