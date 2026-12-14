@@ -787,7 +787,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// copies the plan and would otherwise read no drift at all.
 		plan.recordedRepository = recordedRepositoryOf(workflow.recordedIssue)
 		// Supervision's outbox writes use the workflow's transaction and project scope.
-		plan.enqueue, plan.enqueueOnce = workflow.enqueueOutbox, workflow.enqueueOutboxOnce
+		plan.enqueue = workflow.enqueueOutbox
 		plan.ensureWorkspace = workflow.ensureWorkspace
 		plan.prepareReview, plan.reviewHead = workflow.ensureReviewObjects, workflow.reviewHead
 		plan.reviewCommits = workflow.reviewCommits
@@ -2021,8 +2021,6 @@ type plan struct {
 	// rows only that project's daemon runs, and each caller says so rather than report a row it
 	// did not write.
 	enqueue func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
-	// enqueueOnce also marks an event in processed_events, for adoption notices across restarts.
-	enqueueOnce func(ctx context.Context, issue, eventID string, notice record.Notice) (bool, error)
 	// holdOutbox, beforeStartTask, gateRegistrationRead, statusWriteRead, afterSignOffStatusWrite,
 	// beforeOutboxStatusWrite, dropConsumedEvent and failOutboxFinish are the overrides of those
 	// names; nil holds, runs, tells, drops and fails nothing.
@@ -2153,35 +2151,6 @@ func (p plan) writeOnIssue(ctx context.Context, issue string, post record.Messag
 		return false, fmt.Errorf("write on %s: this deployment has no workflow to write through", issue)
 	}
 	return p.enqueue(ctx, issue, post)
-}
-
-// adoptionBackgroundStalled queues an architect notice for a turn, send or running report holding
-// adoption. The holding claim need not own the phase or be owed a prompt.
-func (p plan) adoptionBackgroundStalled(ctx context.Context, waiting supervise.Claim, stall supervise.AdoptionBackgroundStall) (bool, error) {
-	if p.enqueueOnce == nil {
-		return false, nil
-	}
-	var id, reason string
-	if stall.Turn {
-		// A delivery gets one turn-hold notice, even if its holder changes or a daemon restart
-		// starts its in-memory wait clock again. Background notices keep their report identity.
-		id = fmt.Sprintf("adoption-turn:%s:%s", waiting.Token, stall.DeliveryID)
-		reason = fmt.Sprintf("Phase task %s for %s still cannot adopt after waiting %s. %s currently holds adoption with a turn or send in flight. The task still waits. Let that turn or send finish, or ask the controller to stop or retry the holding claim.",
-			stall.DeliveryID, waiting.Token, stall.Age.Round(time.Second), stall.Holder)
-	} else {
-		work := "background work"
-		if len(stall.Kinds) > 0 {
-			work += " (" + strings.Join(stall.Kinds, ", ") + ")"
-		}
-		id = fmt.Sprintf("adoption-background:%s:%d:%s:%s:%s", stall.Holder, stall.HolderGeneration,
-			stall.Since.UTC().Format(time.RFC3339Nano), waiting.Token, stall.DeliveryID)
-		reason = fmt.Sprintf("Phase task %s for %s cannot adopt. %s reported %s running %s ago. End the job in that session, or ask the controller to stop or retry the claim.",
-			stall.DeliveryID, waiting.Token, stall.Holder, work, stall.Age.Round(time.Second))
-	}
-	return p.enqueueOnce(ctx, waiting.Issue, id, record.Notice{
-		Kind: record.WorkerBackgroundStalledNotice, Role: waiting.Role, Phase: stall.Phase,
-		Reason: reason,
-	})
 }
 
 // prepare is every refusal that needs nothing but the configuration and the machine (readBoot's,
@@ -3286,47 +3255,43 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	// role's harness (roleBackends) read the plan through planRole alike.
 	backends := roleBackends(cfg.BackendFor, planRole)
 	sup.deps = supervise.Deps{
-		Runtime:                   rt,
-		Conns:                     listener,
-		Store:                     pruning(gateLaunch(tokens.Recording(st), p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
-		Specs:                     launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
-		Identity:                  adoptIdentity(p.identity, p.repository),
-		IssueInTurn:               sup.claimInTurn,
-		ReviewHead:                p.reviewHead,
-		IssueBackgroundWork:       sup.claimBackgroundWork,
-		AdoptionBackgroundLimit:   cfg.WorkerBackground,
-		AdoptionBackgroundStalled: p.adoptionBackgroundStalled,
-		Secrets:                   p.secretsEnroller,
-		Registrar:                 p.secretsRegistrar,
-		StepStands:                p.stepStands,
-		WaitHolds:                 p.waitHolds,
-		WaitTaskCurrent:           p.waitTaskCurrent,
-		LookHolds:                 p.lookHolds,
-		RetroWakeHolds:            p.retroWakeHolds,
-		RetroAfterCloseHolds:      p.retroAfterCloseHolds,
-		PhaseRole:                 p.phaseRole,
-		OwesWork:                  p.owesWork,
-		IssueRank:                 p.issueRank,
-		RootHears:                 p.rootHears,
-		RootTask:                  p.rootTask,
-		DesignNews:                p.designNews,
-		TaskText:                  p.taskText,
-		WorkingCopy:               p.workingCopy,
-		TreeClosable:              p.treeClosable,
-		ClaimActivity:             st.ClaimActivity,
-		TaskConfirmed:             p.taskConfirmed,
-		LaunchStarted:             p.launchStarted,
-		SessionLost:               p.sessionLost,
-		SessionStoreFault:         p.sessionStoreFault,
-		StartAtRefused:            p.startAtRefused,
-		BranchStarted:             p.branchStarted,
-		MarkBranchStarted:         p.markBranchStarted,
-		ProviderErrorRunReached:   p.providerErrorRunReached,
-		SessionGone:               cleanSessionStop(&sessionStops, cfg.EnvoyURL, p.listener, log),
-		RoleHolder:                roleHolderLookup(cfg.EnvoyURL, p.listener),
-		Clock:                     p.clock,
-		Log:                       log,
-		ClaimWriteRefused:         p.claimWriteRefused,
+		Runtime:                 rt,
+		Conns:                   listener,
+		Store:                   pruning(gateLaunch(tokens.Recording(st), p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
+		Specs:                   launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
+		Identity:                adoptIdentity(p.identity, p.repository),
+		ReviewHead:              p.reviewHead,
+		Secrets:                 p.secretsEnroller,
+		Registrar:               p.secretsRegistrar,
+		StepStands:              p.stepStands,
+		WaitHolds:               p.waitHolds,
+		WaitTaskCurrent:         p.waitTaskCurrent,
+		LookHolds:               p.lookHolds,
+		RetroWakeHolds:          p.retroWakeHolds,
+		RetroAfterCloseHolds:    p.retroAfterCloseHolds,
+		PhaseRole:               p.phaseRole,
+		OwesWork:                p.owesWork,
+		IssueRank:               p.issueRank,
+		RootHears:               p.rootHears,
+		RootTask:                p.rootTask,
+		DesignNews:              p.designNews,
+		TaskText:                p.taskText,
+		WorkingCopy:             p.workingCopy,
+		TreeClosable:            p.treeClosable,
+		ClaimActivity:           st.ClaimActivity,
+		TaskConfirmed:           p.taskConfirmed,
+		LaunchStarted:           p.launchStarted,
+		SessionLost:             p.sessionLost,
+		SessionStoreFault:       p.sessionStoreFault,
+		StartAtRefused:          p.startAtRefused,
+		BranchStarted:           p.branchStarted,
+		MarkBranchStarted:       p.markBranchStarted,
+		ProviderErrorRunReached: p.providerErrorRunReached,
+		SessionGone:             cleanSessionStop(&sessionStops, cfg.EnvoyURL, p.listener, log),
+		RoleHolder:              roleHolderLookup(cfg.EnvoyURL, p.listener),
+		Clock:                   p.clock,
+		Log:                     log,
+		ClaimWriteRefused:       p.claimWriteRefused,
 		// A timer that fires and a prompt's send each apply their decision on a goroutine of
 		// their own, beside the machine's feeding goroutine, so each takes a hold mark of its own.
 		Worker: store.ForConcurrentWorker,
