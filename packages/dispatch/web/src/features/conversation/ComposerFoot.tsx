@@ -10,6 +10,7 @@ export function ComposerFoot({
   held,
   hint,
   pills,
+  pillsHold,
   sendBusy,
   sendMark,
   submitReason,
@@ -23,6 +24,8 @@ export function ComposerFoot({
   /** The line under Send, whose id is `footId`, while Send refuses: why it does. */
   readonly hint: ReactNode;
   readonly pills: ComponentProps<typeof DraftPills>["pills"];
+  /** Filled by `DraftPills` while it is drawn: holds the pills through a press (`holdOn`). */
+  readonly pillsHold: ComponentProps<typeof DraftPills>["holdOn"];
   readonly sendBusy: string | undefined;
   /** The marks Send carries for a timed press (`RefusableButton.wordsMark`), else none. */
   readonly sendMark: ComponentProps<typeof RefusableButton>["wordsMark"];
@@ -31,7 +34,7 @@ export function ComposerFoot({
 }): ReactNode {
   return (
     <>
-      {compact ? null : <DraftPills pills={pills} />}
+      {compact ? null : <DraftPills holdOn={pillsHold} pills={pills} />}
       {children}
       <RefusableButton
         busy={sendBusy}
