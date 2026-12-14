@@ -298,7 +298,7 @@ func TestABootRoundIsNotEndedWhileTheRecordCannotBeRead(t *testing.T) {
 func TestTheStalePluginLaneRelaunchesAClaimInAPodOnAnOlderImage(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
-		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true, inPod: true, contract: api.DaemonAPIVersion() - 1},
+		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true, inPod: true, contract: api.PluginFloor() - 1},
 		readyWorker(claim.RoleTester),
 	)
 	rig.driftsBy(driftOf(runtime.DriftImage))
@@ -340,7 +340,7 @@ func TestTheStalePluginLaneRelaunchesAClaimInAPodOnAnOlderImage(t *testing.T) {
 func TestAClaudeCodeClaimOnAnotherContractKeepsItsPod(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
-		podUpdateRole{role: claim.RoleReviewer, state: supervise.StateReady, session: true, inPod: true, contract: api.DaemonAPIVersion() - 1},
+		podUpdateRole{role: claim.RoleReviewer, state: supervise.StateReady, session: true, inPod: true, contract: api.PluginFloor() - 1},
 	)
 	rig.s.cfg.WorkerBackends = map[claim.Role]runtime.Backend{claim.RoleReviewer: runtime.BackendClaude}
 	rig.driftsBy(driftOf(runtime.DriftImage))

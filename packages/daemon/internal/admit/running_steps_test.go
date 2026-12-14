@@ -191,7 +191,11 @@ func TestAPromotionStartsBothOwnersOfAMemberOfTwoRunningSteps(t *testing.T) {
 	}
 }
 
-func promoteMemberOfTasks(t *testing.T, pool *pgxpool.Pool, at phase.Phase, hold *record.Hold,
+// promoteMemberOfTasks seeds LEGION-306 as a member of the running rmRoot's tree standing at at
+// with hold, or, where stopped, with the one task of its plan stopped at the place of at
+// (seedStopped), after put writes its plan; gives each of roles a suspended claim; and promotes
+// the tree's members.
+func promoteMemberOfTasks(t *testing.T, pool *pgxpool.Pool, at phase.Phase, hold *record.Hold, stopped bool,
 	put func(*testing.T, *pgxpool.Pool, string), roles ...claim.Role,
 ) string {
 	t.Helper()
@@ -207,9 +211,14 @@ func promoteMemberOfTasks(t *testing.T, pool *pgxpool.Pool, at phase.Phase, hold
 		put(t, pool, member)
 	}
 	parent := rmRoot
-	putIssue(t, pool, record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
+	seeded := record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 		Title: member, Tree: rmRoot, Parent: &parent, Phase: at, Hold: hold, Generation: 1, Status: "in_progress",
-		DispatchStatus: "in_progress", Rank: "B6", LastDispatchSeq: 1})
+		DispatchStatus: "in_progress", Rank: "B6", LastDispatchSeq: 1}
+	if stopped {
+		seedStopped(t, pool, seeded, at)
+	} else {
+		putIssue(t, pool, seeded)
+	}
 	current := issue(t, pool, member)
 	tokens := make(map[claim.Role][]claim.Token)
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -306,7 +315,7 @@ func putCheckerBesideImplementer(t *testing.T, pool *pgxpool.Pool, key string) {
 func TestAPromotionStartsTheCheckerOfOneTaskBesideTheImplementerOfAnother(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	member := promoteMemberOfTasks(t, pool, phase.Implementing, nil, putCheckerBesideImplementer, claim.RoleImplementer, checker)
+	member := promoteMemberOfTasks(t, pool, phase.Implementing, nil, false, putCheckerBesideImplementer, claim.RoleImplementer, checker)
 	got, runs := enteredRoles(t, pool, member)
 	if want := []string{string(checker), string(claim.RoleImplementer)}; !slices.Equal(got, want) {
 		t.Fatalf("the promotion of %s raised the entries of %v (runs %+v, starts %+v), want %v: the checker of b's step beside a's implementer",

@@ -289,7 +289,7 @@ func TestADeliverysFailedSendsRoundTripAndItsConfirmationClearsThem(t *testing.T
 	failing := supervise.Delivery{
 		ID: "delivery-1", Task: "implement the plan", Phase: phase.Implementing, Generation: 4, QueuedAt: at(1),
 		SendFailures: 4, LastSendFailureAt: at(5),
-		LastSendError: "worker-stream: legion-LEGION-209-implementer refused adopt-working-copy: " +
+		LastSendError: "worker-stream: legion-LEGION-209-implementer refused workspace-work: " +
 			"the git lock /legion/workspaces/acme/widgets/legion-209/.git/index.lock was last written 31m ago",
 	}
 	if err := store.PutDelivery(ctx, c.Token, failing); err != nil {
@@ -328,7 +328,7 @@ func TestADeliverysFailedSendsRoundTripAndItsConfirmationClearsThem(t *testing.T
 // text fit: the NUL is stored as U+FFFD, and every other character as it was written.
 //
 // Pinned here against the real server. A write of this text once failed, and that failure
-// returned before the refused adoption was charged, so the send was re-sent with no bound
+// returned before the refused send was charged, so the send was re-sent with no bound
 // (INFRA-1480). The raw text is taken now and reads back whole, with U+FFFD where the NUL was, so
 // the diagnosis an operator reads survives a restart.
 func TestADeliverysSendErrorWithANULRoundTripsWithAReplacementCharacter(t *testing.T) {
@@ -339,8 +339,8 @@ func TestADeliverysSendErrorWithANULRoundTripsWithAReplacementCharacter(t *testi
 	if err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
-	const raw = "worker-stream: legion-LEGION-209-implementer refused adopt-working-copy: " +
-		"Command failed (exit 1): jj metaedit: the git lock " +
+	const raw = "worker-stream: legion-LEGION-209-implementer refused workspace-work: " +
+		"Command failed (exit 1): jj log: the git lock " +
 		"/legion/workspaces/acme/widgets/legion-209/.git/index.lock\x00 was last written 31m ago"
 	stored := strings.ReplaceAll(raw, "\x00", "\uFFFD")
 	d := supervise.Delivery{
@@ -422,12 +422,12 @@ func TestADeliveryCarriesTheFactThatItNamesItsReviewRound(t *testing.T) {
 	}
 }
 
-// Where a task of a next change written before the generation's start at the branch ran starts the
-// working copy (supervise.Delivery.StartAt) reaches the store with the delivery and comes back from
-// it: before the start, with what the start answered, and with the mark that the architect was told
-// of a refusal. A restart between the queue and the send reads the start back and makes it first. A
-// task that starts nothing reads back with none, also over a delivery that had one.
-func TestADeliveryKeepsItsStartAtBranchThroughARestart(t *testing.T) {
+// Where a task of a next change written before the generation's start at the branch was sent
+// starts the working copy (supervise.Delivery.StartAt) reaches the store with the delivery and
+// comes back from it, so a restart between the queue and the send reads the start back and the
+// send names it. A task that starts nothing reads back with none, also over a delivery that had
+// one.
+func TestADeliveryKeepsItsStartAtItsBranchThroughARestart(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := migratedStore(t)
@@ -435,21 +435,18 @@ func TestADeliveryKeepsItsStartAtBranchThroughARestart(t *testing.T) {
 	if err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
-	branch := runtime.StartAt{Bookmark: "legion/LEGION-213", Base: "main"}
-	started := runtime.StartedAt{Moved: true, From: strings.Repeat("a", 40), At: strings.Repeat("b", 40), BehindBase: true}
+	branch := runtime.StartAt{Bookmark: "legion/LEGION-213", Base: "main", MergedHead: strings.Repeat("a", 40)}
 	queued := at(1)
 	for _, put := range []supervise.Delivery{
 		{ID: "outbox:7", Task: "Implement the next change.", Phase: phase.Implementing, QueuedAt: queued, StartAt: supervise.StartAt{StartAt: branch}},
-		{ID: "outbox:7", Task: "Implement the next change.", Phase: phase.Implementing, QueuedAt: queued, StartAt: supervise.StartAt{StartAt: branch, Told: true}},
-		{ID: "outbox:7", Task: "Implement the next change.", Phase: phase.Implementing, QueuedAt: queued, StartAt: supervise.StartAt{StartAt: branch, Started: &started, Told: true}},
+		{ID: "outbox:9", Task: "Implement the next change.", Phase: phase.Implementing, QueuedAt: queued, StartAt: supervise.StartAt{StartAt: branch, Carried: true}},
 		{ID: "outbox:8", Task: "Continue. Phase: implementing.", Phase: phase.Implementing, QueuedAt: queued},
 	} {
 		if err := store.PutDelivery(ctx, c.Token, put); err != nil {
 			t.Fatalf("put the delivery %s: %v", put.ID, err)
 		}
 		got := onlyClaim(t, store).Pending
-		if got == nil || got.ID != put.ID || got.StartAt.StartAt != put.StartAt.StartAt || got.StartAt.Told != put.StartAt.Told ||
-			(got.StartAt.Started == nil) != (put.StartAt.Started == nil) || got.StartAt.Started != nil && *got.StartAt.Started != *put.StartAt.Started {
+		if got == nil || got.ID != put.ID || got.StartAt != put.StartAt {
 			t.Fatalf("the delivery read back = %+v, want %s with the start %+v", got, put.ID, put.StartAt)
 		}
 	}
@@ -494,10 +491,10 @@ func TestADeliveryCarriesTheLookIDItsTaskGives(t *testing.T) {
 }
 
 // The phase a task was queued for is what says the task is still the work to do, and it has to
-// survive the path that rewrites the delivery: a prompt refused or unanswered is re-put under a
-// new id, and a restart then reads the delivery back from this table. A phase lost on either side
-// of that round trip brings back the drop this column exists to make: the daemon would send a
-// finished phase's task to a worker that had moved on, silently, after every restart.
+// survive the path that rewrites the delivery: a prompt refused or unanswered is re-put under its
+// id, unconfirmed, and a restart then reads the delivery back from this table. A phase lost on
+// either side of that round trip brings back the drop this column exists to make: the daemon would
+// send a finished phase's task to a worker that had moved on, silently, after every restart.
 func TestARePutDeliveryKeepsThePhaseItWasQueuedFor(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -511,19 +508,61 @@ func TestARePutDeliveryKeepsThePhaseItWasQueuedFor(t *testing.T) {
 		t.Fatalf("put delivery: %v", err)
 	}
 
-	// What promptFailed does: the same task under a new id, unconfirmed.
-	rotated := queued
-	rotated.ID = "S4YXQ2F7TDNX"
-	if err := store.PutDelivery(ctx, c.Token, rotated); err != nil {
-		t.Fatalf("re-put the delivery under its new id: %v", err)
+	// What promptFailed does: the same task re-put under its id, unconfirmed and unread.
+	retaken := queued
+	retaken.Prompted = true
+	if err := store.PutDelivery(ctx, c.Token, retaken); err != nil {
+		t.Fatalf("re-put the delivery: %v", err)
 	}
 
 	read := onlyClaim(t, store)
 	if read.Pending == nil {
 		t.Fatal("the restarted daemon read no pending delivery")
 	}
-	if read.Pending.ID != rotated.ID || read.Pending.Phase != phase.Implementing {
-		t.Fatalf("delivery read back = %+v, want %s queued for %s", read.Pending, rotated.ID, phase.Implementing)
+	if read.Pending.ID != queued.ID || read.Pending.Phase != phase.Implementing {
+		t.Fatalf("delivery read back = %+v, want %s queued for %s", read.Pending, queued.ID, phase.Implementing)
+	}
+}
+
+// A delivery's row keeps what its last write knew of the shim's record of its id
+// (supervise.Delivery.ShimRecord): the record that stands with the news it carries, one whose news
+// may differ, and none, each as written. A row an older daemon wrote another delivery over without
+// naming the column holds a record of the earlier delivery's id, which reads as none.
+func TestADeliveryKeepsWhatItKnewOfTheShimsRecordOfItsID(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	c := tmuxClaim("legion-LEGION-213-reviewer")
+	if err := store.PutClaim(ctx, c); err != nil {
+		t.Fatalf("put claim: %v", err)
+	}
+	d := supervise.Delivery{ID: "outbox:43", Task: "Review it.", Phase: phase.Reviewing, QueuedAt: at(1), Prompted: true}
+	for _, record := range []supervise.ShimRecord{
+		{Generation: 3, News: []byte(`{"task":"Review it."}`), Known: true, Stands: true},
+		{Generation: 3},
+		{},
+	} {
+		d.ShimRecord = record
+		if err := store.PutDelivery(ctx, c.Token, d); err != nil {
+			t.Fatalf("put the delivery recording %+v: %v", record, err)
+		}
+		if read := onlyClaim(t, store).Pending; read == nil || read.ID != d.ID || !reflect.DeepEqual(read.ShimRecord, record) {
+			t.Fatalf("delivery read back = %+v, want %s recording %+v", read, d.ID, record)
+		}
+	}
+
+	d.ShimRecord = supervise.ShimRecord{Generation: 3, News: []byte(`{"task":"Review it."}`), Known: true, Stands: true}
+	if err := store.PutDelivery(ctx, c.Token, d); err != nil {
+		t.Fatalf("put the delivery: %v", err)
+	}
+	if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update pending_task_deliveries set delivery_id = 'outbox:44' where claim_token = $1`, string(c.Token))
+		return err
+	}); err != nil {
+		t.Fatalf("write another delivery over the row as an older daemon does: %v", err)
+	}
+	if read := onlyClaim(t, store).Pending; read == nil || read.ID != "outbox:44" || !reflect.DeepEqual(read.ShimRecord, supervise.ShimRecord{}) {
+		t.Fatalf("delivery read back = %+v, want outbox:44 recording no shim record", read)
 	}
 }
 
@@ -531,7 +570,7 @@ func TestARePutDeliveryKeepsThePhaseItWasQueuedFor(t *testing.T) {
 // which step the next send waits, and the sentence is what that send puts in front of the task
 // (dispatch://INFRA-956 R2). The claim's own run of such turns is beside them, because that is
 // what the provider-errors notice is counted from, and neither a restart nor a re-put of the
-// delivery under a new id may lose either.
+// delivery may lose either.
 func TestAProviderErrorsLadderAndItsRunRoundTrip(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1396,7 +1435,7 @@ func TestRetireDeliveryRefusesADeliveryTheClaimDoesNotHold(t *testing.T) {
 // on the claim rather than on the delivery, and the daemon answers them in opposite ways. The
 // row holds no delivery at all: the retirement this caller already committed, whose answer a
 // broken connection lost, which supervise reads as its own write made good. Or the row holds a
-// delivery under another id: a write that rotated the id committed after its answer was cut
+// delivery under another id: a write of another delivery committed after its answer was cut
 // off, which is no retirement of anything and fails the decision. Only the row can tell them
 // apart, so the store does, in the transaction the delete found nothing in, and the second
 // refusal names both ids — the one asked for and the one the row holds — since an operator
@@ -1418,11 +1457,11 @@ func TestRetireDeliveryTellsARetirementAlreadyMadeFromARetirementUnderAnotherId(
 		t.Fatalf("the refusal of a row holding nothing also reads as one holding another delivery: %v", err)
 	}
 
-	// The rotation committed after its answer was cut off: the row holds the new delivery while
-	// the caller is retiring the old one.
-	rotated := supervise.Delivery{ID: "delivery-rotated", Task: "review it again", QueuedAt: at(8)}
-	if err := store.PutDelivery(ctx, c.Token, rotated); err != nil {
-		t.Fatalf("put the rotated delivery: %v", err)
+	// The write of another delivery committed after its answer was cut off: the row holds that
+	// delivery while the caller is retiring the one it holds.
+	other := supervise.Delivery{ID: "delivery-other", Task: "review it again", QueuedAt: at(8)}
+	if err := store.PutDelivery(ctx, c.Token, other); err != nil {
+		t.Fatalf("put the other delivery: %v", err)
 	}
 
 	err = store.RetireDelivery(ctx, c, "delivery-old")
@@ -1432,7 +1471,7 @@ func TestRetireDeliveryTellsARetirementAlreadyMadeFromARetirementUnderAnotherId(
 	if errors.Is(err, supervise.ErrNoSuchDelivery) {
 		t.Fatalf("the refusal reads as a retirement already made, which would drop the delivery its caller holds: %v", err)
 	}
-	for _, want := range []string{"delivery-old", rotated.ID} {
+	for _, want := range []string{"delivery-old", other.ID} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the refusal does not name %q: %v", want, err)
 		}
@@ -1440,7 +1479,7 @@ func TestRetireDeliveryTellsARetirementAlreadyMadeFromARetirementUnderAnotherId(
 
 	// Neither refusal wrote anything: the claim it carried went back with the delete, and the
 	// delivery the row holds is where it was.
-	c.Pending = &rotated
+	c.Pending = &other
 	sameClaim(t, onlyClaim(t, store), c)
 }
 

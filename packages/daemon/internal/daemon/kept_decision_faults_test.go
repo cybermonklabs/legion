@@ -178,17 +178,17 @@ func (l *keptSpentLines) since(mark int, key string) bool {
 // call succeeds without waiting. Every row of one telling shares the row it copies, or its own id
 // where it copies none, and the telling's told mark is keyed by that row (record.KeptToldSource
 // under record.OutboxKey).
-func (s *keptForgetStore) DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([]int64, error) {
+func (s *keptForgetStore) DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) error {
 	if s.run != nil {
 		if delivering := s.run.delivering.Load(); delivering != 0 {
 			if err := record.LockCatchUps(ctx, tx, issue); err != nil {
-				return nil, err
+				return err
 			}
 			var telling int64
 			err := tx.QueryRow(ctx, `select coalesce((payload->>'resend_of')::bigint, id) from outbox
 				where id = $1 and lease_token <> ''`, delivering).Scan(&telling)
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return nil, err
+				return err
 			}
 			var stood bool
 			if err == nil {
@@ -199,7 +199,7 @@ func (s *keptForgetStore) DropCatchUps(ctx context.Context, tx pgx.Tx, issue str
 					and not exists (select 1 from processed_events where source = $5 and event_id = $6)`,
 					string(record.OutboxKindNotice), issue, delivering, telling, record.KeptToldSource,
 					record.OutboxKey(telling)).Scan(&stood); err != nil {
-					return nil, err
+					return err
 				}
 			}
 			if stood {
@@ -481,7 +481,7 @@ func (r *keptRun) reachesItsPublish(c keptSoughtCatchUp) (bool, int64) {
 	if r.runner.claimLaunchOf(architect).parked {
 		return false, 0
 	}
-	if earlier, _, _ := earlierNoticeFor(tree, architect, r.runner.holdsItsRole); earlier != 0 {
+	if earlier, _ := earlierNoticeFor(tree, architect, r.runner.holdsItsRole); earlier != 0 {
 		return false, earlier
 	}
 	return true, 0

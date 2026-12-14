@@ -922,14 +922,14 @@ const legionHeldOutboxRow = z.object({
  * holds a place and no moment of its own. A change to the queues or to the pace can move that
  * moment earlier or later, so two reads can name two moments: for example, a wake ahead of it in
  * its own queue that leaves moves it earlier, and a wake that joins and is let out ahead of it
- * moves it later. The kinds are the daemon's three paced lanes: `launch`, a role process it is
- * about to start, the relaunch a task or a registration raises for a claim on another plugin
- * contract among them, and `plugin-refresh`, the stale-plugin lane's relaunch of a process whose
- * plugin speaks another contract than the daemon's, raised for the daemon-managed controller at
- * once and for a claim in a turn at that turn's end (contract 73, entry 20261212205340), both
- * held in the claim's machine and lost with a restart, which raises the wave again through its own
- * paths; and `catch-up`, the notice a start writes to an architect already running in place of a
- * launch, whose outbox row stands held while its place waits in the queue. A launch the daemon
+ * moves it later. The kinds are the daemon's two paced lanes: `launch`, a role process it is
+ * about to start, the relaunch a task or a registration raises for a claim below the daemon's
+ * plugin floor among them, and `plugin-refresh`, the stale-plugin lane's relaunch of a process
+ * whose plugin speaks a contract the daemon no longer serves, raised for the daemon-managed
+ * controller at once out of a turn and for a claim in a turn, the controller's included, at that
+ * turn's end (contract 73, entries 20261212205340 and 20261214075104), both held in the claim's
+ * machine and lost with a restart, which raises the wave again through its own paths. A catch-up
+ * notice is never paced and is never one of these (entry 20261214075104). A launch the daemon
  * holds out of the pacing because its claim's launches failed `launch_failure_limit` times within
  * the hour takes no turn and is never one of these: only its claim view's `wake` names it, as
  * `launch-held` (entry 20261206051627). `kind` is an unconstrained
@@ -1285,11 +1285,13 @@ const legionIssue = z.object({
   repoChangePending: nonEmptyString.optional(),
   repoChangeReason: nonEmptyString.optional(),
   /** Why a held issue is held, when its hold has one: `escalated` once its architect sent it to
-   * the controller; and from contract 219 `task-stopped` once its owner stopped its task with
-   * stop_task, and `children` while a parent whose task's last step is not the owner's acceptance
-   * waits, before its retro, for the issues beneath it, the roots that rest on its approval or its
-   * open Dispatch children. A caller whose contract (the one it states, else its pod's
-   * lowest) is below 219 is served an issue held for either of those two with no `holdReason`
+   * the controller; and from contract 219 `children` while a parent whose task's last step is not
+   * the owner's acceptance waits, before its retro, for the issues beneath it, the roots that rest
+   * on its approval or its open Dispatch children. `task-stopped` came with contract 219 too, and
+   * no daemon serves it since entry 20261214085204 (stopped-task-holds-nothing), where a stopped
+   * task holds nothing; the enum keeps it so that an older daemon's body still parses. A caller
+   * whose contract (the one it states, else its pod's lowest) is below 219 is served an issue held
+   * for either of those two with no `holdReason`
    * (the daemon's value strip `withoutUnadmittedHoldReason`). `heldFrom` beside it is the phase
    * the hold took the issue out of, and is absent for an issue that is not held and for a hold
    * whose origin the record does not know: a hold an earlier release left with no phase, which
@@ -1513,8 +1515,8 @@ const legionIssue = z.object({
    * daemon's `withoutClaimLeft`), which is why a reader takes it as optional. */
   claimLeft: legionClaimLeft.optional(),
   /** `api.Issue.StartWaitsForPod`: each start that waits for the issue's pod, built before the
-   * deployment defined the role of its step or without the slot of its claim, or, for a start on a
-   * task's own branch, by a daemon whose shim cannot adopt that branch, which runs no process of
+   * deployment defined the role of its step or without the slot of its claim, or, for a start whose
+   * role runs `legion working-copy`, by a daemon below that command's entry, which runs no process of
    * the start's claim yet, by the role of its step and the token of the claim it acts on, one for
    * each role and claim (the start-wait token's contract entry). The role alone does not name a start,
    * since a second agent of the role, such as `implementer-2`, names its own claim, as a claim view's
@@ -1611,7 +1613,11 @@ const legionBlockedIssue = z.object({
  * served each such row as `children_first`. `close_waits` came with entry 20261203053525
  * (defect-calls); a caller below it is served each such row as `at_work`, the word a merged issue
  * whose close waits read before that entry gave the wait a held word of its own. Those are the
- * two words that strip stands another in for (`heldReasonStandIn`).
+ * two words that strip stands another in for (`heldReasonStandIn`). `tasks_stopped`, an issue
+ * whose tasks are each stopped, done or left, came with entry 20261214085204
+ * (stopped-task-holds-nothing); a caller below it is served each such row as `unclassified`. No
+ * daemon serves `task_stopped` since that entry; the list keeps it so that an older daemon's body
+ * still parses.
  * `at_work` names an issue in `accepting`, `retro` or `merging`, which keeps no admission slot;
  * `record.HeldAtWork` says which issues read it.
  */
@@ -1628,6 +1634,7 @@ export const LEGION_HELD_REASONS = [
   "accepted_ancestor",
   "children_before_retro",
   "task_stopped",
+  "tasks_stopped",
   "close_waits",
   "at_work",
   "unclassified",
@@ -2144,10 +2151,11 @@ const legionPaused = z.object({
  * learns nothing about which wakes wait; it is never a daemon older than this plugin, whom the
  * boot gate and `legion probe-image` refuse. `claimsToRefresh` is how many claims the stale-plugin
  * lane still has to relaunch onto the daemon's plugin, a number and never null, 0 when the lane has
- * nothing left (contract 73): the daemon-managed controller, and the claims on another contract in
- * a turn that began before the daemon started or that carries a confirmed task, each relaunched at
- * that turn's end. An idle or ready claim on another contract is not counted, since the daemon's
- * next task to it relaunches it, and its calls are served until then (entry 20261212205340). It is
+ * nothing left (contract 73): the daemon-managed controller, and the claims below the daemon's
+ * plugin floor in a turn that began before the daemon started or that carries a confirmed task,
+ * each relaunched at that turn's end. An idle or ready claim below the floor is not counted, since
+ * the daemon's next task to it relaunches it, and its calls are served until then (entries
+ * 20261212205340 and 20261214075104). It is
  * what `wakesWaiting` cannot say: a relaunch held for a turn's end holds no wake there, so the
  * waiting wakes are what the lane has raised and this is what it has left. It is optional for the
  * same reason `wakesWaiting` is and no other: the route strips it
@@ -3577,8 +3585,10 @@ export const LegionPhaseBackwardRequest = z.strictObject({
   returnTo: z.number().int().positive().optional(),
   /** The task of the issue's plan the move is of (entry 20261130093045, owner-acts-task): an
    * architect's move that names none is of the one task at `accepting`, and the daemon answers
-   * `409 TASK_REQUIRED` where two or more stand there and `409 TASK_NOT_AT_PHASE` for a named
-   * task that does not; a phase worker's move is of the task of its own step, and a task it names
+   * `409 TASK_REQUIRED` where two or more tasks that are not stopped stand there and
+   * `409 TASK_NOT_AT_PHASE` for a named task that does not, or for a stopped task, named or, where
+   * it alone stands there, unnamed (entry 20261214085204, stopped-task-holds-nothing); a phase
+   * worker's move is of the task of its own step, and a task it names
    * must be that one (`400 TASK_NOT_GRANTS`). On an issue with no plan rows, which holds no task,
    * either move that names a task is refused `409 TASK_NOT_AT_PHASE`. */
   task: nonEmptyString.optional(),
@@ -3658,7 +3668,9 @@ export const LegionStallStoppedRequest = z.strictObject({
  * children and the start it holds, before any of those (R11). `task` names the task of the
  * issue's plan it accepts (entry 20261130093045, owner-acts-task): a sign-off that names none is
  * of the one task at `accepting`, and the daemon answers `409 TASK_REQUIRED` where two or more
- * stand there and `409 TASK_NOT_AT_PHASE` for a named task that does not. A sign-off that accepts
+ * tasks that are not stopped stand there and `409 TASK_NOT_AT_PHASE` for a named task that does
+ * not, or for a stopped task, named or, where it alone stands there, unnamed (entry
+ * 20261214085204). A sign-off that accepts
  * the issue writes `retro` in Dispatch before the daemon records it, and the daemon records nothing
  * where that write is refused or not made: `409 SIGNOFF_CHILD_OPEN`, `409 ISSUE_CHANGED`,
  * `500 RECORD_UNAVAILABLE`, or a `502` that carries `DISPATCH_FAILED` or Dispatch's own code. The
@@ -3704,8 +3716,10 @@ export const LegionPlanRegisterRequest = z.strictObject({
 });
 
 /** `api.TaskStopRequest`, stop_task (contract 219): the owner of a recorded issue stops one task of
- * the plan Legion runs for it, so that a later version of the plan may change that task; the issue
- * is then held with `holdReason` `task-stopped`. On an issue whose first step has not run, the
+ * the plan Legion runs for it, so that a later version of the plan may change that task. Since
+ * entry 20261214085204 (stopped-task-holds-nothing) the stop holds nothing: the issue's other
+ * tasks go on, the issue stands where its tasks put it, and an issue whose tasks are each stopped,
+ * done or left keeps no admission slot. On an issue whose first step has not run, the
  * stop first settles the plan that step would walk, then stops its task: its current-generation
  * plan or, without one, the project's default steps (task `default`) for a next change and the
  * newest plan its owner gave or the default steps for any other run. A task the plan does not

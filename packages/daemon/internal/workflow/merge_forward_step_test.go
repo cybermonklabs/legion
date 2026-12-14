@@ -40,7 +40,7 @@ import (
 // prober's step asks the coder, the agent of the implementation step before it. The owner stops
 // the task and gives version 2, `builder coder implementer`, which gives the coder the type testing
 // and builder the type implementation; the version restarts the stopped task at the builder's
-// step (startAtFirstStep), whose entry withdraws the coder's ask (withdrawStaleAsk) and then drops
+// step, the earliest it alters (restartPlace), whose entry withdraws the coder's ask (withdrawStaleAsk) and then drops
 // the record's ask, since at the builder's own step the merge is the builder's work. The coder is
 // told that the merge is no longer its work, and the withdrawal is delivered (MergeForwardAt
 // gives no reason to end it) though the record holds no ask by then: the coder, which is not the

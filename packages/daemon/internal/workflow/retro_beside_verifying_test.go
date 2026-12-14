@@ -98,14 +98,15 @@ func TestANextChangeEndsTheOpenRetroBesideTheMergeOfTheRunBefore(t *testing.T) {
 }
 
 // A task of one run stopped by its owner at its merge while the retro beside the merge is open,
-// and started again at its first step by a later version of the plan (startAtFirstStep), leaves
-// merging for its steps as a move back out of merging does: the retro beside the merge ends
-// stopped, as a return (endRetroAtReturn), and nothing of it stays queued. LEGION-208 walks
-// version 1 (`implementer reviewer`) on the line of the retro beside the merge into merging, which
-// starts the merger and opens the retro; the owner's stop holds it from merging with its task
-// stopped at its merge and the retro still open; version 2 (`implementer tester`) starts task a
-// again in implementing. Its control: startAtFirstStep without its call of endRetroAtReturn, under
-// which the retro stays open after the restart.
+// and started again at a step by a later version of the plan (restartTask), leaves merging for its
+// steps as a move back out of merging does: the retro beside the merge ends stopped, as a return
+// (endRetroAtReturn), and nothing of it stays queued. LEGION-208 walks version 1 (`implementer
+// reviewer`) on the line of the retro beside the merge into merging, which starts the merger and
+// opens the retro; the owner's stop leaves it in merging with no hold, its task stopped at its merge
+// and the retro still open; version 2 (`implementer tester`) alters step 2, the earliest step it
+// alters before the merge, so it starts task a again there, in testing (restartPlace). Its control:
+// restartTask without its call of endRetroAtReturn, under which the retro stays open after the
+// restart.
 func TestALaterVersionRestartingATaskStoppedInMergingEndsItsRetroAsAReturn(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -128,17 +129,17 @@ func TestALaterVersionRestartingATaskStoppedInMergingEndsItsRetroAsAReturn(t *te
 	if result := apply("stop", ownersStop(t, root, "a")); result.Refusal != nil {
 		t.Fatalf("the owner's stop of task a at its merge was refused: %+v", result.Refusal)
 	}
-	if stopped := issueRecord(t, pool, key); stopped.Phase != phase.Held || stopped.Hold == nil || stopped.Hold.From != phase.Merging {
-		t.Fatalf("%s after the stop stands in %s with hold %+v, want held from merging", key, stopped.Phase, stopped.Hold)
+	if stopped := issueRecord(t, pool, key); stopped.Phase != phase.Merging || stopped.Hold != nil {
+		t.Fatalf("%s after the stop stands in %s with hold %+v, want merging, its stopped task's place, with no hold", key, stopped.Phase, stopped.Hold)
 	}
 	if row, _ := runRetroOf(t, pool, key, gen); !row.open() {
 		t.Fatalf("the run_retros row after the stop = %+v, want the retro still open: a stop at the merge moves no work back", row)
 	}
 
 	mustTake(t, "version 2", apply(planID(key, gen, 2), ownersPlan(t, key, gen, 2, givenTask(t, "Build the widget.", "implementer", "tester"))))
-	issueStandsIn(t, pool, key, phase.Implementing)
-	if task := taskOf(t, pool, engine, key); task.State != record.TaskRunning || task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
-		t.Fatalf("task a after version 2 = %+v, want it running at step 1", task)
+	issueStandsIn(t, pool, key, phase.Testing)
+	if task := taskOf(t, pool, engine, key); task.State != record.TaskRunning || task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) {
+		t.Fatalf("task a after version 2 = %+v, want it running at step 2, the step version 2 altered", task)
 	}
 	row, found := runRetroOf(t, pool, key, gen)
 	if !found || row.open() || row.outcome != record.RetroOutcomeStopped || row.endedBy != record.RetroEndReturn {

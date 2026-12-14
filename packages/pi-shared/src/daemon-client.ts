@@ -419,9 +419,9 @@ export interface LegionDaemonClient {
   readonly planRegister: (
     input: z.input<typeof LegionPlanRegisterRequest>
   ) => Promise<z.output<typeof LegionPlanRegisterResponse>>;
-  /** The owner's `stop_task` (contract 219): one task of the plan Legion runs for the issue stops,
-   * and the issue is held `task-stopped` until a later version of the plan changes that task or,
-   * on a root, a person sets the root `todo`. */
+  /** The owner's `stop_task` (contract 219): one task of the plan Legion runs for the issue stops
+   * where it stands. It holds no admission slot and stops no other task, and a later version of
+   * the plan that changes it starts it again at its place. */
   readonly taskStop: (
     input: z.input<typeof LegionTaskStopRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
@@ -477,16 +477,19 @@ function retiredClaimRefusal(error: unknown): boolean {
 
 /** Which of the two builds is behind, for the refusals of an answer this build cannot read (the
  * success `LegionDaemonContractError` names, and the non-success `LegionDaemonApiError` that is
- * not the daemon's refusal shape): this build's contract and the one the daemon stated. A process
- * whose contract differs from the daemon's, above it or below it, is replaced. The daemon
- * relaunches its managed Oh My Pi controller onto its own plugin at once. For other Oh My Pi
- * roles, a turn that began before this daemon started or carries a confirmed task is kept until
- * its end, when the role is relaunched. An idle role moves with its next task (`refreshPlugin`
- * and `sendPending` in the daemon's `internal/supervise/`). A Claude Code role in a pod installs
- * no plugin (`NoPluginInstall`): its plugin is its image's own claude-envoy, so a pod update
- * round or the next pod its issue is given replaces it. A process below the daemon waits for that
- * replacement. A process above it is told that the daemon is older and nothing of a cure: an
- * Oh My Pi process is relaunched onto the daemon's plugin even where it is older than this build. */
+ * not the daemon's refusal shape): this build's contract and the one the daemon stated. The daemon
+ * serves a process at or above its plugin floor and not above its own contract as it is, shaping
+ * each answer for the contract that process speaks, so an answer this build cannot read comes to a
+ * process outside that range, and such a process is replaced. The daemon relaunches its managed
+ * Oh My Pi controller onto its own plugin at once out of a turn and at the end of a turn it is in.
+ * For other Oh My Pi roles, a turn that began before this daemon started or carries a confirmed
+ * task is kept until its end, when the role is relaunched. An idle role moves with its next task
+ * (`refreshPlugin` and `sendPending` in the daemon's `internal/supervise/`). A Claude Code role in
+ * a pod installs no plugin (`NoPluginInstall`): its plugin is its image's own claude-envoy, so a
+ * pod update round or the next pod its issue is given replaces it. A process below the daemon waits
+ * for that replacement. A process above it is told that the daemon is older and nothing of a cure:
+ * an Oh My Pi process is relaunched onto the daemon's plugin even where it is older than this
+ * build. */
 function contractStanding(mine: number, daemon: number | undefined): string {
   if (daemon === undefined) {
     return `This build speaks daemon API contract ${mine}. The daemon stated no contract, so this build cannot say which side is behind.`;

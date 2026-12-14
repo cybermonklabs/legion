@@ -42,7 +42,7 @@ func TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds(t *testin
 	t.Run("idle, so its next task relaunches it", func(t *testing.T) {
 		h := updateHarness(t, PodUpdateContract-1)
 		h.reach(StateReady)
-		h.m.deps.PluginContract = PodUpdateContract
+		h.m.deps.PluginContract, h.m.deps.PluginFloor = PodUpdateContract, PodUpdateContract
 		h.m.deps.PluginRelaunchable = true
 		recorded := h.locator()
 
@@ -68,7 +68,7 @@ func TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds(t *testin
 		h.reach(StateReady)
 		h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 		h.must(StreamTurnStart{Claim: h.token})
-		h.m.deps.PluginContract = PodUpdateContract
+		h.m.deps.PluginContract, h.m.deps.PluginFloor = PodUpdateContract, PodUpdateContract
 
 		h.must(StalePlugin{Claim: h.token, Trigger: "boot"})
 
@@ -101,7 +101,7 @@ func TestAStalePluginBelowTheUpdateContractRetiresTheFinishedTaskBeforeItRelaunc
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 	h.must(StreamTurnStart{Claim: h.token})
 	sent := h.wantPrompts(1)
-	h.m.deps.PluginContract = PodUpdateContract
+	h.m.deps.PluginContract, h.m.deps.PluginFloor = PodUpdateContract, PodUpdateContract
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 
 	h.must(StreamTurnEnd{Claim: h.token})
@@ -123,7 +123,7 @@ func TestAStalePluginBelowTheUpdateContractDropsTheHeldRelaunchWithItsProcess(t 
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 	h.must(StreamTurnStart{Claim: h.token})
-	h.m.deps.PluginContract = PodUpdateContract
+	h.m.deps.PluginContract, h.m.deps.PluginFloor = PodUpdateContract, PodUpdateContract
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 	if h.m.staleRelaunch == nil {
 		t.Fatal("no relaunch is held for the turn")
@@ -154,7 +154,7 @@ func TestAStalePluginRelaunchThatDecidesNothingStillSendsTheWaitingTask(t *testi
 	h.wantState(StateWorking)
 	h.advance(time.Minute)
 	h.m.deps.Started = h.clock.Now()
-	h.m.deps.PluginContract = PodUpdateContract
+	h.m.deps.PluginContract, h.m.deps.PluginFloor = PodUpdateContract, PodUpdateContract
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 	if h.m.staleRelaunch == nil {
 		t.Fatal("no relaunch is held for the turn")
@@ -202,7 +202,7 @@ func TestAStaleRegistrationNoInstallCanMoveIsAcceptedAtAnyContract(t *testing.T)
 		t.Run(testCase.name, func(t *testing.T) {
 			h := updateHarness(t, testCase.declared)
 			h.reach(StateReady)
-			h.m.deps.PluginContract = PodUpdateContract + 2
+			h.m.deps.PluginContract, h.m.deps.PluginFloor = PodUpdateContract+2, PodUpdateContract+2
 			h.m.deps.PluginRelaunchable = true
 			h.m.deps.NoPluginInstall = func(context.Context, Claim) (bool, error) { return true, nil }
 			// The mark a relaunch of this claim already left, which is what turns the next
@@ -241,7 +241,7 @@ func TestAStaleRegistrationNoInstallCanMoveIsAcceptedAtAnyContract(t *testing.T)
 func TestAStaleRegistrationWhoseInstallReadFailsNamesTheReadAndDecidesNothing(t *testing.T) {
 	h := updateHarness(t, PodUpdateContract-1)
 	h.reach(StateReady)
-	h.m.deps.PluginContract = PodUpdateContract + 2
+	h.m.deps.PluginContract, h.m.deps.PluginFloor = PodUpdateContract+2, PodUpdateContract+2
 	h.m.deps.PluginRelaunchable = true
 	const cause = "the role prober of the plan of LEGION-209: connection refused"
 	var read context.Context

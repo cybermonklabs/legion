@@ -1,7 +1,7 @@
 package supervise
 
-// A claim whose recorded plugin contract differs from the daemon's — a post of the daemon's pass
-// reaching it out of a turn, or registering again still stale after its first relaunch — is
+// A claim whose recorded plugin contract is one the daemon does not serve (ServesPlugin) — a post
+// of the daemon's pass reaching it out of a turn, or registering again still stale after its first relaunch — is
 // relaunched onto the current plugin the way one holding a moved address is (repoint): these
 // tests pin that it is relaunched at once through the launch path a death uses, charged nothing
 // the first time, charged as any launch failure the next time the relaunch was already made for
@@ -20,7 +20,7 @@ import (
 )
 
 // A post that reaches a claim registered or later and out of a turn, on a plugin contract the
-// daemon does not speak — the controller's, or a claim whose turn ended after the pass posted it —
+// daemon does not serve — the controller's, or a claim whose turn ended after the pass posted it —
 // relaunches it at once, charged nothing: the process did nothing wrong, it simply predates this
 // daemon's plugin. The relaunch resumes the recorded session, since every one of these states has
 // already registered one, at the next generation. A claim in a turn is the one state this is not
@@ -32,7 +32,7 @@ func TestAStalePluginRelaunchesTheClaimChargingNothing(t *testing.T) {
 			h := newHarness(t)
 			h.reach(state)
 			stale := h.locator()
-			h.m.deps.PluginContract = 25
+			h.m.deps.PluginContract, h.m.deps.PluginFloor = 25, 25
 
 			if err := h.handle(StalePlugin{Claim: h.token}); err != nil {
 				t.Fatalf("StalePlugin while %s = %v, want nil", state, err)
@@ -70,14 +70,11 @@ func TestAStalePluginAlreadyCurrentDoesNothing(t *testing.T) {
 	h.wantCalls("Spawn", 1)
 }
 
-// The project controller's process found stale mid-turn is replaced mid-turn: that turn used
-// whatever plugin it was running, and the relaunch ends it. The task goes back to waiting first
-// (interrupted), charged nothing, and the agent resumes from its last saved turn once the
-// relaunch registers. A workflow role's turn is waited out instead, because what it would lose is
-// work it has not pushed; the controller works no checkout and has nothing to push, and a round
-// it could answer does not exist for it, so waiting would only leave it on a plugin whose
-// `legion` tool this daemon does not speak.
-func TestAStaleControllerPluginMidTurnInterruptsTheTaskChargingNothing(t *testing.T) {
+// The project controller found stale in a turn keeps that turn, as every working session does:
+// its relaunch waits for the turn's end and runs there, charged nothing. Its agent registered on
+// the harness's floor, on a daemon that can relaunch onto a plugin, and is served; then a release
+// raises the floor and the daemon's contract one above it, and the daemon's pass posts it.
+func TestAStaleControllerInATurnIsRelaunchedAtItsTurnsEnd(t *testing.T) {
 	h := newBareHarness(t)
 	c := controllerClaim()
 	h.token = c.Token
@@ -85,21 +82,82 @@ func TestAStaleControllerPluginMidTurnInterruptsTheTaskChargingNothing(t *testin
 		t.Fatal(err)
 	}
 	h.start(c)
-	h.reach(StateReady)
+	h.m.deps.PluginRelaunchable = true
+	h.launch()
+	h.connect()
+	registered := h.m.deps.PluginFloor
+	h.must(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
+		CapabilityHash: []byte("capability"), PluginContract: registered})
+	h.ready()
 	h.must(RequestDeliver{Claim: h.token, Task: "Legion controller start"})
 	h.must(StreamTurnStart{Claim: h.token})
 	sent := h.wantPrompts(1)[0].DeliveryID
-	h.m.deps.PluginContract = 25
-
-	if err := h.handle(StalePlugin{Claim: h.token}); err != nil {
-		t.Fatalf("StalePlugin mid-turn = %v, want nil", err)
+	h.m.deps.PluginContract, h.m.deps.PluginFloor = registered+1, registered+1
+	if err := h.handle(StalePlugin{Claim: h.token, Trigger: "sweep"}); err != nil {
+		t.Fatalf("StalePlugin in a turn = %v, want nil", err)
+	}
+	h.wantState(StateWorking)
+	h.wantCalls("Resume", 0)
+	if p := h.pending(); p.Interrupted || p.ID != sent || p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending while the turn runs = %+v, want the task the turn confirmed, untouched", p)
 	}
 
+	h.must(StreamTurnEnd{Claim: h.token})
 	h.wantState(StateLaunching)
 	h.wantBudgets(Budgets{})
-	if p := h.pending(); !p.Interrupted || p.ID == sent || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending after the stale-plugin relaunch = %+v, want the task taken back, unconfirmed and interrupted", p)
+	h.wantCalls("Resume", 1)
+	if lines := h.logs.lines("relaunching it onto the current plugin", "trigger=sweep"); len(lines) != 1 {
+		t.Fatalf("logged %v, want one relaunching line naming the sweep that found the controller", lines)
 	}
+}
+
+// A claim whose plugin speaks a contract below this daemon's own but at or above the floor is
+// served as it is: a post of the daemon's pass relaunches nothing, a task is sent to it, and its
+// registration is accepted. One below the floor is stale: its registration is relaunched and
+// refused, naming both contracts. The harness's floor is its own contract, 24; the daemon here
+// speaks 25, one entry later.
+func TestAPluginAtOrAboveTheFloorIsServedAndOneBelowItIsStale(t *testing.T) {
+	t.Run("at the floor", func(t *testing.T) {
+		h := newHarness(t)
+		h.reach(StateIdle)
+		h.m.deps.PluginContract = 25
+		h.m.deps.PluginRelaunchable = true
+
+		if err := h.handle(StalePlugin{Claim: h.token, Trigger: "sweep"}); err != nil {
+			t.Fatalf("StalePlugin at the floor = %v, want nil", err)
+		}
+		h.wantState(StateIdle)
+		h.wantCalls("Resume", 0)
+
+		h.must(RequestDeliver{Claim: h.token, Task: "review the pull request"})
+		h.wantPrompts(2)
+		h.wantCalls("Resume", 0)
+
+		h.must(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
+			CapabilityHash: []byte("capability"), PluginContract: 24})
+		h.wantCalls("Resume", 0)
+		h.wantBudgets(Budgets{})
+	})
+	t.Run("below the floor", func(t *testing.T) {
+		h := newHarness(t)
+		h.reach(StateIdle)
+		h.m.deps.PluginContract = 25
+		h.m.deps.PluginRelaunchable = true
+		generation := h.generation()
+
+		err := h.handle(RequestRegister{Claim: h.token, Generation: generation, Session: session, SessionFile: sessionFile,
+			CapabilityHash: []byte("capability"), PluginContract: 23})
+		var refusal claim.Refusal
+		if !errors.As(err, &refusal) || refusal != claim.StalePluginRegistration(23, 25) {
+			t.Fatalf("a registration below the floor = %v, want the stale-plugin refusal naming 23 and 25", err)
+		}
+		h.wantState(StateLaunching)
+		h.wantCalls("Resume", 1)
+		h.wantBudgets(Budgets{})
+		if c := h.claim(); c.Generation != generation+1 || c.PluginRelaunchFor != 25 {
+			t.Fatalf("claim after the registration below the floor = %+v, want relaunched at generation %d for contract 25", c, generation+1)
+		}
+	})
 }
 
 // A held suspension — the workflow asked to suspend a working claim, and the machine is waiting
@@ -119,7 +177,7 @@ func TestAStalePluginWithAHeldSuspensionSuspendsTheClaimAtItsTurnsEndChargingNot
 	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
 		t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
 	}
-	h.m.deps.PluginContract = 25
+	h.m.deps.PluginContract, h.m.deps.PluginFloor = 25, 25
 
 	if err := h.handle(StalePlugin{Claim: h.token}); err != nil {
 		t.Fatalf("StalePlugin while held = %v, want nil", err)

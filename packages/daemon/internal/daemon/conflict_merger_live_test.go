@@ -540,8 +540,8 @@ func (r *conflictMergerLive) noMergeForwardTo(role claim.Role) {
 // makes, once the move commits (workflow's arrive), naming the phase it left (`from`) and the
 // phase it entered (`to`). A parent held before its retro (holdBeforeRetro) is logged with its
 // retro as `to` while it stands held. No other write of an issue's phase logs the line: a failed
-// claim's hold (claimFailed) and its release (retryPhase); a stopped task's hold (stopTask), its
-// restart at its first step (startAtFirstStep) and its wait for that step again (waitForFirstStep); a
+// claim's hold (claimFailed) and its release (retryPhase); a task's stop (stopTask), its restart at
+// its place (restartTask) and its wait for its first step again (waitForFirstStep); a
 // held parent's start of its retro (StartHeldRetro); a lingering tree's member closed at its merge
 // (closeMerged); a leave that writes done (endTaskWithLeave) and a member an adoption parks at done
 // (moveIntoTree); a root's move into awaiting_person (enterAwaiting) and admission's move of it

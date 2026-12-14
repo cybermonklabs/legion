@@ -319,11 +319,6 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			_, err := s.RunningSteps(ctx, tx, Issue{Key: "LEGION-7"}, PhaseCopy{Phase: phase.Implementing})
 			return err
 		}),
-		// The step LEGION-8's stopped task a stands at is its reviewer's.
-		recordOne("internal/record Postgres.StoppedStep 1", agentTokens(1), func(ctx context.Context, tx pgx.Tx) error {
-			_, _, err := s.StoppedStep(ctx, tx, Issue{Key: "LEGION-8"}, "a")
-			return err
-		}),
 		// The one step that waits for its agent is LEGION-41's task b's, its implementer's.
 		recordOne("internal/record Postgres.AgentWaiters 1", agentTokens(1), func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.AgentWaiters(ctx, tx, "LEGION-41", 0)

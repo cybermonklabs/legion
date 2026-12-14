@@ -107,6 +107,7 @@ func TestAResumeRefusedForAnUnknownResumeDirectoryStartsOneFreshAgentAndNoLoop(t
 		r := newByIDRig(t, queuedClaim(), func(h *harness) { h.deps.PluginRelaunchable = true })
 		r.reach(StateIdle)
 		r.m.deps.PluginContract++ // the daemon now speaks a later contract than the claim's plugin
+		r.m.deps.PluginFloor = r.m.deps.PluginContract
 		keptOldPod(r.harness)
 		from := len(r.rt.Calls())
 

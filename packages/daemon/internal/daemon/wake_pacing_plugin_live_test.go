@@ -24,28 +24,23 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const wakePluginOldRootEnv = "LEGION_E2E_OLD_PLUGIN_ROOT"
 const wakePluginOldRevision = "f7705423a455c87742034d80b5b62f0f02a56b96"
-const wakePluginRestored = "wake: restored a held catch-up into the pacing"
 const wakePluginRan = "supervise: wake ran"
 const wakePluginCause = "it ran an older plugin and was started again on the current one"
 
 // The omitted rate, pause's refusal at an explicit rate of 0, eager stale-worker refresh,
-// stale-caller refusal, the stale registration's answer, split relaunch prompt and missing
-// restored-row log each fail at a different runtime boundary.
+// stale-caller refusal, the stale registration's answer and split relaunch prompt each fail at a
+// different runtime boundary.
 func TestWakePacingAndLoadedPluginCutoverLive(t *testing.T) {
 	t.Run("no-rate-wave-and-pause", wakePluginNoRate)
 	t.Run("explicit-rate-zero-pause", wakePluginRateZeroPause)
@@ -60,7 +55,6 @@ func TestWakePacingAndLoadedPluginCutoverLive(t *testing.T) {
 	t.Run("loaded-old-plugin-registration", func(t *testing.T) {
 		wakePluginCutover(t, wakePluginVariant{register: true})
 	})
-	t.Run("held-catch-up-restarts", wakePluginCatchUps)
 }
 
 // wakePluginVariant is one run of wakePluginCutover. register ends the run with a
@@ -276,8 +270,17 @@ func wakePluginCutover(t *testing.T, v wakePluginVariant) {
 	}
 	wakePluginCommand(r, oldRoot, "git", "diff", "--exit-code", "HEAD", "--", "packages", "scripts", "skills", "bun.lock", "package.json")
 	oldContract, err := strconv.Atoi(wakePluginCommand(r, oldRoot, "bash", "scripts/daemon-contract.sh"))
-	if err != nil || oldContract >= api.DaemonAPIVersion() {
-		r.fails("genuine-older-contract", "old tree contract %d (%v), daemon %d", oldContract, err, api.DaemonAPIVersion())
+	// The floor is read from the build's numbering, as lookIDOldContract reads its entry, so the
+	// guide's control on a main with no plugin-serving-floor entry still compiles; there the bound
+	// is the daemon's own contract, since that daemon judges staleness by equality.
+	floor := api.DaemonAPIVersion()
+	for _, entry := range api.NumberedEntries() {
+		if entry.Slug == "plugin-serving-floor" {
+			floor = entry.Number
+		}
+	}
+	if err != nil || oldContract >= floor {
+		r.fails("genuine-older-contract", "old tree contract %d (%v), want below the daemon's plugin floor %d (daemon %d)", oldContract, err, floor, api.DaemonAPIVersion())
 	}
 	work := t.TempDir()
 	oldHome, oldProfile := filepath.Join(work, "old-home"), "older-plugin"
@@ -818,7 +821,7 @@ func wakePluginStaleRegistration(r *rig, observer *wakePluginHTTP, token claim.T
 	// The sentence is spelled out rather than read from the claim package, so a build that answers
 	// with another sentence fails here.
 	want := fmt.Sprintf("pi-legion speaks daemon API contract %d; this daemon requires %d: the daemon relaunches this process onto the current plugin now; "+
-		"a session on another plugin contract that does not register again is served until the daemon's next task to it, which relaunches it", oldContract, api.DaemonAPIVersion())
+		"a session on a plugin contract below this daemon's floor that does not register again is served until the daemon's next task to it, which relaunches it", oldContract, api.DaemonAPIVersion())
 	if !strings.Contains(refused.Body, want) {
 		r.fails("registration-answer-names-the-relaunch", "409 answer %q, want it to carry %q", refused.Body, want)
 	}
@@ -842,157 +845,6 @@ func wakePluginStaleRegistration(r *rig, observer *wakePluginHTTP, token claim.T
 		"replacement":   map[string]any{"pid": replacement.pid, "generation": replacement.spec.Generation},
 		"calls":         observer.callsSince(boundary, session), "logs": wakePluginLogEvidence(r, mark)})
 	wakePluginReadBuild(r, token, model, api.DaemonAPIVersion(), "REGISTERED-CURRENT")
-}
-
-func wakePluginCatchUps(t *testing.T) {
-	for _, rate := range []int{8, 0} {
-		t.Run(fmt.Sprintf("restart-rate-%d", rate), func(t *testing.T) {
-			r := wakePluginRig(t, fmt.Sprintf("catch-ups-%d", rate))
-			model := newWakePluginModel(t, "wake-architect")
-			wakePluginProfiles(r, r.home, r.profile, model)
-			overlay := wakePluginOverlay(r, model)
-			r.rt.overlays = func(claim.Token) []string { return []string{overlay} }
-			key := r.cfg.Project + "-1"
-			token := r.token(key, claim.RoleArchitect)
-			r.seed(rigSeed{issue: key, phase: phase.Accepting, role: claim.RoleArchitect, task: "ARCHITECT-SEED"})
-			r.cfg.WorkerWakesPerMinute, r.cfg.WorkerWakeBurst = 8, 1
-			boot := func() {
-				r.bootWith(func(o *overrides) { o.outboxSweep = 50 * time.Millisecond })
-			}
-			boot()
-			wakePluginQuiet(r, token)
-			var held wakePluginHeldCatchUp
-			r.step("running-daemon-paces-and-holds-real-workflow-catch-up", func() {
-				mark := r.daemon.count()
-				warmStart := wakePluginArchitectStart(r, key)
-				wakePluginAwait(r, "first-real-catch-up-consumes-pacing-turn", time.Minute, func() bool {
-					for _, line := range wakePluginLines(r, mark, wakePluginRan) {
-						if line.Attrs["claim"] == string(token) && line.Attrs["kind"] == "catch-up" && line.Attrs["rate"] == float64(8) && line.Attrs["paced"] == true {
-							return true
-						}
-					}
-					return false
-				})
-				queued := time.Now()
-				start := wakePluginArchitectStart(r, key)
-				wakePluginAwait(r, "actual-held-row-and-live-pacing-place", time.Minute, func() bool {
-					var payload []byte
-					err := r.st.Pool().QueryRow(context.Background(), `select id, created_at, next_at, payload from outbox
-						where issue = $1 and id > $2 and kind = 'notice' and payload->>'kind' = 'catch-up'
-						and next_at = $3 order by id limit 1`, key, start, record.CatchUpHeldAt).Scan(&held.ID, &held.CreatedAt, &held.NextAt, &payload)
-					if errors.Is(err, pgx.ErrNoRows) {
-						return false
-					}
-					if err != nil {
-						r.fails("read-live-held-row", "%v", err)
-					}
-					if err := json.Unmarshal(payload, &held.Notice); err != nil {
-						r.fails("decode-live-held-row", "%v", err)
-					}
-					if !held.Notice.PacedAt.Equal(record.CatchUpHeldAt) || held.Notice.PacedFrom.IsZero() || held.Notice.PacedFrom.Before(queued) || held.Notice.PacedFrom.After(time.Now()) {
-						r.fails("genuine-workflow-hold-metadata", "untouched row %+v, queued at %s", held, queued)
-					}
-					held.Waiting = r.d.state().WakesWaiting
-					for _, wake := range held.Waiting {
-						if wake.Claim == token && wake.Issue == key && wake.Kind == "catch-up" {
-							held.StartRow, held.ObservedAt = start, time.Now()
-							return true
-						}
-					}
-					return false
-				})
-				held.Process, held.Generation, held.Session = r.rt.current(token), r.claim(token).Generation, r.claim(token).Session
-				wakePluginEvidence(r, "live-held-catch-up.json", map[string]any{"warmStart": warmStart, "start": held.StartRow, "row": held.ID,
-					"queued": queued, "observed": held.ObservedAt, "createdAt": held.CreatedAt, "nextAt": held.NextAt,
-					"payload": held.Notice, "liveWaiting": held.Waiting, "pid": held.Process.pid, "generation": held.Generation, "session": held.Session})
-				r.d.stop()
-				var stillHeld bool
-				if err := r.st.Pool().QueryRow(context.Background(), `select exists(select 1 from outbox where id = $1 and next_at = $2)`,
-					held.ID, record.CatchUpHeldAt).Scan(&stillHeld); err != nil || !stillHeld {
-					r.fails("same-actual-held-row-survives-stop", "row %d held=%t error=%v", held.ID, stillHeld, err)
-				}
-			})
-			if held.ID == 0 || held.Process == nil {
-				t.Fatal("restore prerequisite: no actual live held catch-up row and real architect process were captured")
-			}
-			r.step(fmt.Sprintf("restore-held-catch-up-rate-%d", rate), func() {
-				r.cfg.WorkerWakesPerMinute = rate
-				mark, boundary := r.daemon.count(), time.Now()
-				boot()
-				wakePluginAwait(r, "daemon-started-after-restore", time.Minute, func() bool { return len(wakePluginLines(r, mark, "legion daemon started")) > 0 })
-				restored, started := wakePluginLines(r, mark, wakePluginRestored), wakePluginLines(r, mark, "legion daemon started")
-				heldFrom, parseErr := time.Time{}, errors.New("no single restore line")
-				if len(restored) == 1 {
-					heldFrom, parseErr = time.Parse("2006-01-02 15:04:05.999999999 -0700 MST", fmt.Sprint(restored[0].Attrs["heldFrom"]))
-				}
-				if len(restored) != 1 || restored[0].Attrs["row"] != float64(held.ID) || restored[0].Attrs["issue"] != key || parseErr != nil || !heldFrom.Equal(held.Notice.PacedFrom) || restored[0].at.After(started[0].at) {
-					r.fails("startup-row-issue-heldFrom-before-started", "actual held row %d held from %s: restore %+v; started %+v", held.ID, held.Notice.PacedFrom, restored, started)
-				}
-				var ran loggedRecord
-				wakePluginAwait(r, "same-restored-row-wake-ran", time.Minute, func() bool {
-					for _, line := range wakePluginLines(r, mark, wakePluginRan) {
-						if line.Attrs["row"] == float64(held.ID) && line.Attrs["claim"] == string(token) && line.Attrs["kind"] == "catch-up" {
-							ran = line
-							return true
-						}
-					}
-					return false
-				})
-				if ran.Attrs["rate"] != float64(rate) || ran.Attrs["paced"] != (rate > 0) || (rate == 0 && ran.Attrs["waited"] != false) {
-					r.fails("restored-rate", "%+v, want rate %d", ran.Attrs, rate)
-				}
-				var notice rigNotice
-				var request wakePluginRequest
-				wakePluginAwait(r, "actual-catch-up-reaches-architect-model", time.Minute, func() bool {
-					for _, n := range r.noticesFor(held.Session, "catch-up") {
-						if !n.at.Before(boundary) && n.reason != "" {
-							if seen, ok := model.requestCarryingAfter(boundary, n.reason); ok {
-								notice, request = n, seen
-								return true
-							}
-						}
-					}
-					return false
-				})
-				c := r.claim(token)
-				if !held.Process.running() || r.rt.current(token) != held.Process || c.Generation != held.Generation || c.Session != held.Session {
-					r.fails("restored-notice-reaches-existing-real-architect", "architect changed process/session/generation: %+v", c)
-				}
-				wakePluginEvidence(r, "restored-catch-up.json", map[string]any{"row": held.ID, "heldFrom": held.Notice.PacedFrom,
-					"restore": restored[0].Attrs, "ran": ran.Attrs, "notice": json.RawMessage(notice.data), "modelRequest": json.RawMessage(request.body)})
-				wakePluginQuiet(r, token)
-			})
-		})
-	}
-}
-
-type wakePluginHeldCatchUp struct {
-	ID, StartRow                  int64
-	CreatedAt, NextAt, ObservedAt time.Time
-	Notice                        record.Notice
-	Waiting                       []api.WakeWaiting
-	Process                       *localPane
-	Generation                    uint64
-	Session                       string
-}
-
-func wakePluginArchitectStart(r *rig, key string) int64 {
-	r.t.Helper()
-	// Only the ordinary start input is queued here. The running daemon's outbox
-	// applies its paced ready; the workflow and pacer alone write the catch-up.
-	row, err := record.NewOutboxRow(key, record.SuperviseRequest{Op: "start", Tree: key, Role: claim.RoleArchitect, Generation: 1}, time.Now())
-	if err != nil {
-		r.fails("architect-start-row", "%v", err)
-	}
-	var id int64
-	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		id, err = r.records.EnqueueID(ctx, tx, row)
-		return err
-	}); err != nil {
-		r.fails("enqueue-architect-start", "%v", err)
-	}
-	return id
 }
 
 func wakePluginCurrentSources(r *rig) *config.PluginsConfig {

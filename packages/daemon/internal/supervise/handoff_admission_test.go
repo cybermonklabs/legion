@@ -3,11 +3,9 @@ package supervise
 import (
 	"context"
 	"fmt"
-	"slices"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -31,37 +29,36 @@ var unansweredPrompt = fmt.Errorf("worker-stream: prompt: %w: %w", runtime.ErrPr
 // task was confirmed by that unrelated turn and retired at the suspension, never having run.
 func TestASendWhoseAdoptionRunsOutUnderTheHandoffStaysOwedThroughAnotherTurnAndASuspension(t *testing.T) {
 	h := newHarness(t)
-	minting, minted := make(chan struct{}, 1), make(chan struct{})
-	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
+	reading, read := make(chan struct{}, 1), make(chan struct{})
+	h.deps.BranchStarted = func(context.Context, Claim, Delivery) (bool, error) {
 		select {
-		case minting <- struct{}{}:
+		case reading <- struct{}{}:
 		default:
 		}
-		<-minted
-		return runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}, nil
+		<-read
+		return false, errBoom
 	}
 	h.restart()
 	h.reach(StateReady)
-	h.rt.FailAdoptWorkingCopy(fmt.Errorf("worker-stream: adopt_working_copy: %w", runtime.ErrNoAnswer))
-	if err := h.m.Handle(h.ctx, RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing}); err != nil {
+	if err := h.m.Handle(h.ctx, nextChangeTask()); err != nil {
 		t.Fatal(err)
 	}
 	select {
-	case <-minting:
+	case <-reading:
 	case <-time.After(5 * time.Second):
-		t.Fatal("the send never began minting the role's identity")
+		t.Fatal("the send never began reading the issue's mark")
 	}
 	release := h.conn.HoldCompact()
 	compacted := make(chan error, 1)
 	go func() { compacted <- h.m.Compact(h.ctx, testCompactInstructions) }()
 	waitForCompacting(t, h)
 
-	close(minted) // the adoption runs out its wait, before any prompt is written
+	close(read) // the read fails, before any prompt is written
 	h.m.Wait()
 
 	owed := h.pending()
 	if !owed.ConfirmedAt.IsZero() {
-		t.Fatalf("after the adoption ran out the claim holds %+v, want the task unconfirmed", owed)
+		t.Fatalf("after the read failed the claim holds %+v, want the task unconfirmed", owed)
 	}
 	h.wantPrompts(0)
 
@@ -236,14 +233,15 @@ func TestAPromptHeldPastItsWaitWhoseTurnNeverStartsGoesAgainUncharged(t *testing
 }
 
 // heldPhasePrompt holds a phase task's send past its wait under the handoff and lets the
-// compaction end, so the task's prompt is held and the wait for its turn is armed. It answers the
-// harness, the gated connection and the delivery id the send carried.
-func heldPhasePrompt(t *testing.T) (*harness, *gatedConn, string) {
+// compaction end, so the task's prompt is held and the wait for its turn is armed. Its daemon
+// holds the task while *holds says so (Deps.WaitHolds), a hold that keeps a task from its send as
+// a declared wait does. It answers the harness, the gated connection, the delivery id the send
+// carried and the hold.
+func heldPhasePrompt(t *testing.T) (*harness, *gatedConn, string, *bool) {
 	t.Helper()
 	h := newHarness(t)
-	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
-		return runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}, nil
-	}
+	holds := new(bool)
+	h.deps.WaitHolds = func(context.Context, Claim, Delivery) (bool, error) { return *holds, nil }
 	h.restart()
 	gated, sent, release, compacted := takeCompactionWithDelivery(t, h,
 		RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 7},
@@ -254,63 +252,54 @@ func heldPhasePrompt(t *testing.T) (*harness, *gatedConn, string) {
 		t.Fatalf("compact: %v", err)
 	}
 	h.m.Wait()
-	h.wantCalls("AdoptWorkingCopy", 1)
-	return h, gated, sent
+	return h, gated, sent, holds
 }
 
-// A phase task's held prompt reached Oh My Pi, which is in its pre-turn work (streaming) when the
-// wait for its turn runs out. noTurn asks the agent, so the claim is recorded working for that
-// prompt's turn with the prompt still outstanding, nothing is adopted or prompted again, and the
-// onTurnTimer row allows StateWorking. The prompt's own agent_start confirms the task and its
-// result settles it.
-func TestAHeldPhasePromptWhoseAgentIsStreamingAtNoTurnKeepsItsTurnAndConfirms(t *testing.T) {
-	h, gated, sent := heldPhasePrompt(t)
+// A phase task's held prompt never arrived, and the wait for its turn runs out while a hold keeps
+// the task from its send. The held entry goes with the wait (noTurn), so a turn that starts while
+// the hold stands is not taken for the task's: no prompt of it is outstanding. Once nothing holds
+// it, the task goes again under its id, charged nothing, and its own turn confirms it.
+func TestAnUnrelatedTurnWhileAHeldPhasePromptsRetryIsHeldConfirmsNothing(t *testing.T) {
+	h, gated, sent, holds := heldPhasePrompt(t)
+	before := h.claim().Budgets
 
-	gated.SetStreaming(true)
+	*holds = true
 	h.advance(2 * testRPC)
-
-	if lines := h.logs.lines("supervise: timer"); len(lines) != 0 {
-		t.Fatalf("timer errors = %v, want none: onTurnTimer allows StateWorking", lines)
-	}
-	if lines := h.logs.lines(errOutsideRow.Error()); len(lines) != 0 {
-		t.Fatalf("outside-row errors = %v, want none", lines)
-	}
-	h.wantState(StateWorking)
-	h.wantCalls("AdoptWorkingCopy", 1)
-	if prompts := gated.Prompts(); len(prompts) != 1 {
-		t.Fatalf("prompts after streaming noTurn = %+v, want only the first send", prompts)
-	}
-	if lines := h.logs.lines("for an earlier prompt of this phase task"); len(lines) != 1 {
-		t.Fatalf("earlier-prompt turn lines = %v, want one", lines)
-	}
-	if got := h.outstanding(); !slices.Equal(got, []string{sent}) {
-		t.Fatalf("outstanding after noTurn = %v, want held prompt %s kept", got, sent)
+	h.wantState(StateReady)
+	if got := h.claim().Budgets; got != before {
+		t.Fatalf("budgets after the held prompt's wait ran out = %+v, want %+v: charged nothing", got, before)
 	}
 
 	h.must(StreamTurnStart{Claim: testToken})
-	if p := h.claim().Pending; p == nil || p.ID != sent || p.ConfirmedAt.IsZero() {
-		t.Fatalf("after its turn started the claim holds %+v, want %s confirmed", p, sent)
+	if p := h.claim().Pending; p == nil || p.ID != sent || !p.ConfirmedAt.IsZero() {
+		t.Fatalf("after an unrelated turn started during the hold the claim holds %+v, want %s unconfirmed", p, sent)
 	}
-	if run := h.claim().ServingRun(); run != 7 {
-		t.Fatalf("during the turn the claim serves run %d, want 7", run)
+	if got := h.outstanding(); len(got) != 0 {
+		t.Fatalf("outstanding during the hold = %v, want none: the held prompt never arrived", got)
 	}
-	begun := h.records.of(busyTurnBegunLine)
-	if len(begun) != 1 {
-		t.Fatalf("agent-reported turn start lines = %d, want one", len(begun))
-	}
-	if delivery, named := begun[0].attr("delivery"); !named || delivery.String() != sent {
-		t.Fatalf("begun line delivery = %v (named %v), want %s", delivery, named, sent)
+	h.mustQuiet(StreamTurnEnd{Claim: testToken})
+	if prompts := gated.Prompts(); len(prompts) != 1 {
+		t.Fatalf("prompts while the hold stands = %+v, want only the first send", prompts)
 	}
 
-	gated.SetStreaming(false)
+	gated.FailPrompt(nil)
+	*holds = false
+	h.observe(runtime.Alive)
+	prompts := gated.Prompts()
+	if len(prompts) != 2 || prompts[1].DeliveryID != sent {
+		t.Fatalf("prompts = %+v, want the task again under %s", prompts, sent)
+	}
+	if got := h.claim().Budgets; got != before {
+		t.Fatalf("budgets after the retry = %+v, want %+v: charged nothing", got, before)
+	}
+	h.must(StreamTurnStart{Claim: testToken})
+	if p := h.claim().Pending; p == nil || p.ID != sent || p.ConfirmedAt.IsZero() {
+		t.Fatalf("after its own turn started the claim holds %+v, want %s confirmed", p, sent)
+	}
 	h.mustQuiet(StreamTurnEnd{Claim: testToken})
 	h.must(StreamPromptResult{Claim: testToken, DeliveryID: sent, AgentInvoked: true})
 	if c := h.claim(); c.Pending != nil || c.ServingGeneration != 7 {
 		t.Fatalf("after the prompt's result: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
-	}
-	h.wantCalls("AdoptWorkingCopy", 1)
-	if prompts := gated.Prompts(); len(prompts) != 1 {
-		t.Fatalf("the task was prompted %d times, %+v, want once", len(prompts), prompts)
 	}
 }
 
@@ -578,7 +567,7 @@ func TestAnAcknowledgementAfterItsPromptsResultUnderTheCompactionIsDropped(t *te
 	}
 }
 
-// The send of a task is still adopting the working copy when the compaction is taken, and an
+// The send of a task is still in flight when the compaction is taken, and an
 // Envoy turn starts and ends while Oh My Pi writes the handoff. That turn is taken for the task's,
 // since the task's send is in flight (turnAnswers), so it confirms the task; but only the send's
 // outcome says whether the prompt went out at all, so neither the turn's end nor the

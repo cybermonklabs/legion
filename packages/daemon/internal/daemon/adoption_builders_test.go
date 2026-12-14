@@ -1,29 +1,7 @@
 package daemon
 
-// Every role of an issue works one jj workspace, and a task that adopts it snapshots that workspace
-// and then runs `jj metaedit --update-author` or `jj new` on its `@` under whichever role is
-// working there. So the daemon adopts the working copy only for a task that names a phase
-// (cybermonklabs/legion#2539). That rule is one predicate, supervise's adopts, and it reads one
-// field: the delivery's Phase. No builder of a task decides whether its task adopts. Each writes an
-// outbox row, and the outbox copies the row's Phase onto the delivery it hands the claim (the
-// outbox's start). Whether the rule holds for a kind of task is therefore whether that kind's
-// builder writes the phase it should and the outbox carries it on: a builder that stamped a phase on
-// a look or on an architect's start would adopt under a working role, and a phase task that lost its
-// phase on the way would let its commits land under whichever App adopted last
-// (dispatch://INFRA-2695).
-//
-// So each builder is pinned where it writes its row. In every case the daemon's own builder writes
-// the row, through the fact the daemon applies or the pass it runs, and the real outbox executes
-// that row against machines given the daemon's App identity per role (adoptingAsTheDaemonDoes). An
-// adoption is the fake runtime's record of it, attributed to the claim its locator names. The pod
-// update round's asks are pinned beside the fleet round
-// (TestPodUpdateTheRoundsAsksAdoptNothingWhileTheImplementerIsInATurn).
-
 import (
 	"context"
-	"fmt"
-	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -33,9 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -48,23 +24,13 @@ import (
 // runtime are keyed by the normalized token "legion" (claim.ProjectToken).
 const adoptionProject = "LEGION"
 
-// The issues the cases drive, one tree each. The production check's look runs under checkRoot's
-// closed root.
-const (
-	adoptionWaitingRoot   = "LEGION-2602"
-	adoptionLingeringRoot = "LEGION-2603"
-	adoptionMember        = "LEGION-2604"
-	adoptionTestingRoot   = "LEGION-2605"
-	adoptionPlanningRoot  = "LEGION-2606"
-)
-
 // adoptionRig is one daemon's workflow and supervision over a database of its own: the record
 // store, the workflow engine and admission as the handlers every fact is applied through, the
 // outbox runner, and a supervisor whose claim store is the daemon's own, so the workflow reads each
 // claim and its pending task from Postgres where a live daemon leaves them. The supervisor is wired
-// as daemon.go wires it: the App identity (adoptingAsTheDaemonDoes), the step check
-// (Deps.StepStands), the root architect's two answers (Deps.RootHears, Deps.RootTask), and the
-// ready and failure facts each claim's machine reports (workflowRuntime.terminal).
+// as daemon.go wires it: the step check (Deps.StepStands), the root architect's two answers
+// (Deps.RootHears, Deps.RootTask), and the ready and failure facts each claim's machine reports
+// (workflowRuntime.terminal).
 type adoptionRig struct {
 	t         *testing.T
 	ctx       context.Context
@@ -102,7 +68,6 @@ func newAdoptionRig(t *testing.T) *adoptionRig {
 	sup.deps.StepStands = answers.stepStands
 	sup.deps.RootHears = answers.rootHears
 	sup.deps.RootTask = answers.rootTask
-	adoptingAsTheDaemonDoes(sup)
 	sup.OnDurableState(answers.terminal)
 	return &adoptionRig{
 		t: t, ctx: ctx, pool: pool, records: records, st: st, engine: engine, admission: admission, sup: sup, rt: rt,
@@ -117,8 +82,6 @@ func newAdoptionRig(t *testing.T) *adoptionRig {
 		},
 	}
 }
-
-func (r *adoptionRig) dsn() string { return r.pool.Config().ConnString() }
 
 func (r *adoptionRig) token(issue string, role claim.Role) claim.Token {
 	r.t.Helper()
@@ -318,21 +281,7 @@ func (r *adoptionRig) delivered(issue string, role claim.Role) []string {
 	return ids
 }
 
-// wantSent holds issue's role to one prompt, of the task delivered as id, and to exactly the
-// adoptions named for its claim, by the App git name each was made as: none for a task that names
-// no phase, its own App once for a phase task.
-func (r *adoptionRig) wantSent(issue string, role claim.Role, id string, adopted ...string) {
-	r.t.Helper()
-	if got := r.delivered(issue, role); !slices.Equal(got, []string{id}) {
-		r.t.Errorf("%s's %s was prompted with %v, want its task %s once", issue, role, got, id)
-	}
-	if made := adoptionsOf(r.rt, r.token(issue, role)); !slices.Equal(made, adopted) {
-		r.t.Errorf("%s's %s had the working copy adopted as %v for its task %s, want %v", issue, role, made, id, adopted)
-	}
-}
-
-// wantNothingSent holds issue's role to nothing at all: no task held, no prompt, no adoption made
-// for its claim.
+// wantNothingSent holds issue's role to nothing at all: no task held and no prompt.
 func (r *adoptionRig) wantNothingSent(issue string, role claim.Role) {
 	r.t.Helper()
 	if held := r.claimOf(issue, role).Pending; held != nil {
@@ -340,215 +289,5 @@ func (r *adoptionRig) wantNothingSent(issue string, role claim.Role) {
 	}
 	if got := r.delivered(issue, role); len(got) != 0 {
 		r.t.Errorf("%s's %s was prompted with %v, want nothing sent", issue, role, got)
-	}
-	if made := adoptionsOf(r.rt, r.token(issue, role)); len(made) != 0 {
-		r.t.Errorf("%s's %s had the working copy adopted as %v, want no adoption", issue, role, made)
-	}
-}
-
-// heldTask is the task the claim of issue's role holds, which the start row the rig ran gave it.
-func (r *adoptionRig) heldTask(issue string, role claim.Role) supervise.Delivery {
-	r.t.Helper()
-	held := r.claimOf(issue, role).Pending
-	if held == nil {
-		r.t.Fatalf("%s's %s holds no task after the builder's start row ran", issue, role)
-	}
-	return *held
-}
-
-// TestOnlyThePhaseOwnersTaskAdoptsTheWorkingCopy pins adopts where each of five builders writes
-// its row (see the file's comment): a look and the root architect's start adopt nothing, and the
-// three phase tasks are adopted once each by the phase owner alone.
-func TestOnlyThePhaseOwnersTaskAdoptsTheWorkingCopy(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		run  func(r *adoptionRig)
-	}{
-		{"a production check's look reaches its role with no adoption", aLookAdoptsNothing},
-		{"the root architect's start from admission reaches the architect with no adoption", theArchitectsStartAdoptsNothing},
-		{"a mid-phase re-admission adopts for the phase owner alone", aReadmissionAdoptsForThePhaseOwnerAlone},
-		{"the resume task of a phase owner that comes back ready is adopted once", aReadyOwnersResumeTaskIsAdoptedOnce},
-		{"a transition's phase start is adopted once for the phase owner", aPhaseStartIsAdoptedOnce},
-	} {
-		t.Run(tc.name, func(t *testing.T) { tc.run(newAdoptionRig(t)) })
-	}
-}
-
-// aLookAdoptsNothing: a production check's look is a start with no phase (workflow's startLook),
-// fenced on the check and its look rather than on a phase, because it runs after the issue's close.
-// The checking role reads production with the working copy as the issue's last phase left it; it
-// commits nothing for a phase, so nothing adopts. The look here is the wake a pending report named,
-// coming due as the fact its check_wake row applies (the outbox's checkWake), under a closed root
-// whose linger suspended the implementer the check records: the look's start resumes it and its
-// ready sends the look.
-func aLookAdoptsNothing(r *adoptionRig) {
-	root := checkRoot()
-	check := openCheck(root, "a1b2c3d4")
-	check.LookOpen = false
-	r.put(root)
-	putProductionCheck(r.t, r.pool, r.records, check)
-	r.openTree(root.Key)
-	r.admitClaims(r.suspended(root.Key, root.Key, claim.RoleImplementer))
-	r.restoreClaims()
-
-	r.apply("check-wake", intake.CheckWakeDue{Issue: root.Key, Look: 1, OpenedAt: check.OpenedAt, Reason: "the deploy has not carried the merge"})
-	r.run()
-	r.boot(root.Key, claim.RoleImplementer)
-
-	look := r.heldTask(root.Key, claim.RoleImplementer)
-	if look.Phase != "" || look.CheckLook.Look != 2 || !strings.HasPrefix(look.Task, "Production check of ") {
-		r.t.Fatalf("the implementer holds %+v, want look 2 of the check, naming no phase", look)
-	}
-	r.wantSent(root.Key, claim.RoleImplementer, look.ID)
-}
-
-// theArchitectsStartAdoptsNothing: the start admission writes for a tree's root architect names no
-// phase, since an architect works no phase of its own. That start carries a task only when the root
-// keeps a decision nobody in its tree heard (ParkedDecisionTask), so a person answers an ask of the
-// root while it waits in `todo` for its slot; the controller's tick then admits it, the architect's
-// start launches the architect, and its ready sends the task naming that decision.
-func theArchitectsStartAdoptsNothing(r *adoptionRig) {
-	const ask = "ask-1"
-	r.put(record.Issue{Key: adoptionWaitingRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: adoptionProject, Tree: adoptionWaitingRoot, Title: "root", Phase: phase.Admitted, Generation: 1,
-		Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 5})
-	r.apply("ask-answered", intake.DispatchAskClosed{Key: adoptionWaitingRoot, Ask: ask, Kind: record.AskQuestion, State: "answered",
-		Actor: alice, Mark: record.EventMark{Seq: 11}})
-	r.apply("tick", intake.ControllerTick{})
-	r.run()
-	r.boot(adoptionWaitingRoot, claim.RoleArchitect)
-
-	start := r.heldTask(adoptionWaitingRoot, claim.RoleArchitect)
-	if ref := fmt.Sprintf("dispatch://%s/ask/%s", adoptionWaitingRoot, ask); start.Phase != "" || !strings.Contains(start.Task, ref) {
-		r.t.Fatalf("the architect holds %+v, want admission's start naming %s and no phase", start, ref)
-	}
-	r.wantSent(adoptionWaitingRoot, claim.RoleArchitect, start.ID)
-}
-
-// aReadmissionAdoptsForThePhaseOwnerAlone: a person sets a closed root back to `todo` inside its
-// linger, and the promotion that re-admits it brings back every role of its mid-phase child that
-// has run (admit's startMidPhaseMembers). The owner of the child's phase is given the task that
-// carries the phase on, on a start that names the phase, and adopts for it. Every other role comes
-// back on a start that names the phase too, but carries no task, so nothing is sent to it and
-// nothing adopted for it: such a role is brought back so that a person can talk to it, and the
-// commits of the phase are the owner's.
-func aReadmissionAdoptsForThePhaseOwnerAlone(r *adoptionRig) {
-	others := []claim.Role{claim.RolePlanner, claim.RoleTester}
-	until := time.Now().Add(time.Hour)
-	root := record.Issue{Key: adoptionLingeringRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: adoptionProject, Tree: adoptionLingeringRoot, Title: "Workflow", Phase: phase.Done, Generation: 3, Status: "done",
-		Rank: "U", LingerUntil: &until, LastDispatchSeq: 5, HandedOver: true}
-	parent := root.Key
-	r.put(root, record.Issue{Key: adoptionMember, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: adoptionProject, Tree: root.Key, Parent: &parent, Title: "Child", Phase: phase.Implementing, Generation: 1,
-		Status: "in_progress", Rank: "V"})
-	r.openTree(root.Key)
-	r.admitClaims(r.suspended(root.Key, root.Key, claim.RoleArchitect), r.suspended(root.Key, adoptionMember, claim.RoleImplementer))
-	for _, role := range others {
-		r.admitClaims(r.suspended(root.Key, adoptionMember, role))
-	}
-	r.restoreClaims()
-
-	r.apply("todo-again", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated",
-		Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true})
-	// The owner's start waits for the child's own admission slot (workflow.StartOrOwe), which the
-	// pass after the one that wrote it grants, as the controller's next tick does.
-	r.apply("tick-after-the-readmission", intake.ControllerTick{})
-	r.run()
-	r.boot(adoptionMember, claim.RoleImplementer)
-	for _, role := range others {
-		if resumed := len(resumesOf(r.rt, r.token(adoptionMember, role))); resumed != 1 {
-			r.t.Fatalf("the re-admission resumed the child's %s %d times, want its session brought back once by its own start", role, resumed)
-		}
-		r.boot(adoptionMember, role)
-	}
-
-	want := resumeTaskOf(r.t, r.pool, r.engine, adoptionMember)
-	resume := r.heldTask(adoptionMember, claim.RoleImplementer)
-	if resume.Task != want {
-		r.t.Fatalf("the child's implementer holds %+v, want its phase's resume task %q", resume, want)
-	}
-	r.wantSent(adoptionMember, claim.RoleImplementer, resume.ID, "legion-implementer[bot]")
-	for _, role := range others {
-		r.wantNothingSent(adoptionMember, role)
-	}
-	if made := r.rt.CallsOf("AdoptWorkingCopy"); len(made) != 1 {
-		r.t.Errorf("the re-admission adopted the working copy %d times, want once, for the phase owner's task", len(made))
-	}
-}
-
-// aReadyOwnersResumeTaskIsAdoptedOnce: a phase owner whose claim becomes ready with nothing pending
-// is given its phase's task again (workflow's readyWorkerTask), on a start that names the phase, so
-// that task adopts. The tester's process dies mid-testing and the machine relaunches its session;
-// the relaunched agent's ready is the claim becoming ready with nothing pending, which the daemon
-// applies as a fact (workflowRuntime.terminal) read against the claim the store holds. The
-// implementer, idle on the same issue, adopts nothing.
-func aReadyOwnersResumeTaskIsAdoptedOnce(r *adoptionRig) {
-	issue := record.Issue{Key: adoptionTestingRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: adoptionProject, Tree: adoptionTestingRoot, Title: "Workflow", Phase: phase.Testing, Generation: 1,
-		Status: "in_progress", Rank: "U", HandedOver: true}
-	seedWorkflowTree(r.t, r.dsn(), "legion", issue, r.live(issue.Key, issue.Key, claim.RoleImplementer),
-		r.live(issue.Key, issue.Key, claim.RoleTester))
-	r.restoreClaims()
-
-	tester := r.claimOf(issue.Key, claim.RoleTester)
-	r.handle(issue.Key, claim.RoleTester, supervise.RuntimeObservation{Observation: runtime.Observation{
-		Locator: *tester.Locator, Kind: runtime.Gone, At: time.Now()}})
-	r.boot(issue.Key, claim.RoleTester)
-	if resumed := len(resumesOf(r.rt, tester.Token)); resumed != 1 {
-		r.t.Fatalf("the tester's death relaunched its session %d times, want once", resumed)
-	}
-	start := theOneStartRow(r.t, r.pool, issue.Key)
-	if start.role != claim.RoleTester || start.stands != phase.Testing || start.task != resumeTaskOf(r.t, r.pool, r.engine, issue.Key) {
-		r.t.Fatalf("the ready wrote the start %+v, want the tester's testing resume task", start)
-	}
-	r.run()
-
-	resume := r.heldTask(issue.Key, claim.RoleTester)
-	if want := fmt.Sprintf("%s%d", outboxDeliveryPrefix, start.row.ID); resume.ID != want {
-		r.t.Fatalf("the tester holds %+v, want the task of the ready's start row, %s", resume, want)
-	}
-	r.wantSent(issue.Key, claim.RoleTester, resume.ID, "legion-tester[bot]")
-	r.wantNothingSent(issue.Key, claim.RoleImplementer)
-}
-
-// aPhaseStartIsAdoptedOnce: a transition starts its phase's worker on one row that carries the
-// task and names the phase (Engine.started, through workflow.StartOrOwe), so that task adopts. The
-// planner completes planning from inside its turn, as the handoff route applies that completion,
-// and the implementer the transition creates comes up and is adopted for once, as the
-// implementer's App; the planner is adopted for nothing.
-func aPhaseStartIsAdoptedOnce(r *adoptionRig) {
-	issue := record.Issue{Key: adoptionPlanningRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: adoptionProject, Tree: adoptionPlanningRoot, Title: "Workflow", Phase: phase.Planning, Generation: 1,
-		Status: "in_progress", Rank: "U", HandedOver: true}
-	planner := r.token(issue.Key, claim.RolePlanner)
-	seedWorkflowTree(r.t, r.dsn(), "legion", issue, r.live(issue.Key, issue.Key, claim.RolePlanner))
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RolePlanner, Claim: planner})
-	}); err != nil {
-		r.t.Fatalf("record the planner's phases row: %v", err)
-	}
-	r.restoreClaims()
-
-	// The planner is in the turn it completes planning from.
-	r.handle(issue.Key, claim.RolePlanner, supervise.StreamTurnStart{Claim: planner})
-	r.apply("plan-complete", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RolePlanner, Claim: planner,
-		Summary: "planned", HandoffRecord: "plan-1", HandoffVersion: 1})
-	start := theOneStartRow(r.t, r.pool, issue.Key)
-	if start.role != claim.RoleImplementer || start.stands != phase.Implementing || start.task == "" {
-		r.t.Fatalf("the planner's completion wrote the start %+v, want the implementer's, carrying its implementing task", start)
-	}
-	r.run()
-	r.boot(issue.Key, claim.RoleImplementer)
-
-	task := r.heldTask(issue.Key, claim.RoleImplementer)
-	if want := fmt.Sprintf("%s%d", outboxDeliveryPrefix, start.row.ID); task.ID != want {
-		r.t.Fatalf("the implementer holds %+v, want the task of the transition's start row, %s", task, want)
-	}
-	r.settle()
-	r.wantSent(issue.Key, claim.RoleImplementer, task.ID, "legion-implementer[bot]")
-	if made := adoptionsOf(r.rt, planner); len(made) != 0 {
-		r.t.Errorf("the planner had the working copy adopted as %v, want no adoption: it was sent no task", made)
 	}
 }

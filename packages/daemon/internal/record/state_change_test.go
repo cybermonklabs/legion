@@ -512,8 +512,8 @@ func TestAMoveFromOneDeploymentStepToAnotherQueuesTheStepRoleItMoved(t *testing.
 // role of the run the stop ended (record.Issue.ObservedStepRole, stepRoleSQL), which is the
 // value the issue's write recorded and the event compares (issues.observed_step_role). The
 // checker's step 2 of `implementer checker linter` runs, and the route names the checker; the stop
-// ends its run and holds the issue, task-stopped, from step, and the one transaction that writes it
-// queues a change of the phase alone, while the route still names the checker after it.
+// ends its run and leaves the issue at step with no hold, so the one transaction that writes it
+// queues no change, while the route still names the checker after it.
 func TestTheRouteAndTheEventNameOneStepRoleForATaskStoppedAtAStep(t *testing.T) {
 	r := newChangeRig(t)
 	issue := changeIssue("LEGION-51", phase.Step)
@@ -547,10 +547,9 @@ func TestTheRouteAndTheEventNameOneStepRoleForATaskStoppedAtAStep(t *testing.T) 
 			t.Fatalf("stop the task of %s: %v", issue.Key, err)
 		}
 		endStep(t, ctx, tx, open)
-		issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Step, Reason: record.HoldTaskStopped}
 		r.put(t, issue)(ctx, tx)
 	}
-	assertMoved(t, issue.Key, r.commit(t, issue.Key, stop), record.StateFieldPhase)
+	assertMoved(t, issue.Key, r.commit(t, issue.Key, stop))
 	if served := r.view(t, issue.Key)[stepRoleField]; served != `"checker"` {
 		t.Fatalf("after the stop the route serves %s's step role as %s, want \"checker\", the role the state events name", issue.Key, served)
 	}

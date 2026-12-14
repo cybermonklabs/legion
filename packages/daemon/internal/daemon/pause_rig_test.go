@@ -275,68 +275,6 @@ func TestADaemonWithNoPacingSettingLetsEveryWakeOutAndHoldsAPause(t *testing.T) 
 	}
 }
 
-// A restart writes the line of each held catch-up its boot restores, before the daemon says it
-// started, naming the row, and the catch-up's wake line names the same row once it publishes. The
-// rig boots at its pace of eight a minute, and stops with its architect's catch-up held, as a
-// daemon that stopped with the row waiting its turn leaves it. A daemon with no rate writes no
-// catch-up held, so the row is written while no daemon runs. The restart keeps the rate, or sets
-// none, whose boot makes the row due at once.
-func TestARestartLogsEachHeldCatchUpItRestoresAndItsWakeLineNamesTheRow(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		rate int
-	}{{"with the rate", 8}, {"with none", 0}} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			r := newPauseDaemonRig(t, nil)
-			issue := r.issue(1)
-			architect := r.running(issue, claim.RoleArchitect, supervise.StateIdle)
-			r.seed(r.root(issue, phase.Implementing), architect)
-			r.envoy.hold(architect.Token)
-			r.boot()
-
-			r.d.stop()
-			heldFrom := r.clock.Now().Add(-time.Minute)
-			id := pacedCatchUp(t, r.pool, r.records, issue, 1, heldFrom, record.CatchUpHeldAt)
-			r.cfg.WorkerWakesPerMinute = tc.rate
-			rebindHeldPorts(t, &r.cfg)
-			published, mark := len(r.envoy.publishedTo(architect.Token)), r.mark()
-			r.boot()
-
-			testwait.Eventually(t, "the restarted daemon to say it started", func() bool {
-				return len(r.linesAfter(mark, "legion daemon started")) == 1
-			})
-			restored := r.linesAfter(mark, restoredCatchUpLine)
-			if len(restored) != 1 || restored[0]["row"] != float64(id) || restored[0]["issue"] != issue ||
-				restored[0]["heldFrom"] != heldFrom.UTC().Format(time.RFC3339Nano) {
-				t.Fatalf("the restart's restore lines are %v, want one naming row %d of %s, held from %s", restored, id, issue, heldFrom)
-			}
-			since := r.logs.String()[mark:]
-			if strings.Index(since, `"msg":"`+restoredCatchUpLine+`"`) > strings.Index(since, `"msg":"legion daemon started"`) {
-				t.Fatal("the restore's line comes after `legion daemon started`, want it written by the boot before it")
-			}
-
-			testwait.Eventually(t, "the restored catch-up to publish", func() bool {
-				return len(r.envoy.publishedTo(architect.Token)) > published
-			})
-			var wakes []map[string]any
-			testwait.Eventually(t, "the catch-up's wake line", func() bool {
-				wakes = nil
-				for _, line := range r.linesAfter(mark, supervise.WakeRanMessage) {
-					if line["kind"] == string(supervise.WakeCatchUp) && line["claim"] == string(architect.Token) {
-						wakes = append(wakes, line)
-					}
-				}
-				return len(wakes) > 0
-			})
-			if len(wakes) != 1 || wakes[0]["row"] != float64(id) {
-				t.Fatalf("the catch-up's wake lines are %v, want one naming row %d", wakes, id)
-			}
-		})
-	}
-}
-
 // At a boot on a new plugin contract an idle session on an older plugin is relaunched by nothing
 // until the daemon hands it a task, and that task relaunches it: the relaunch's spawn spec installs
 // the daemon's plugin pair (specs.stalePluginInstall), the new process registers on the daemon's
@@ -365,7 +303,7 @@ func TestATaskRelaunchesAnIdleStaleSessionWithTheRecordAndTheTaskInOnePrompt(t *
 	idle.CapabilityHash = held[:]
 	r.seed(r.root(issue, phase.Implementing), idle)
 	registering := r.running(r.issue(2), claim.RoleImplementer, supervise.StateIdle)
-	registering.PluginContract = api.DaemonAPIVersion() - 1
+	registering.PluginContract = api.PluginFloor() - 1
 	r.seed(r.root(registering.Issue, phase.Implementing), registering)
 	const relaunched = "supervise: the process speaks another plugin contract; relaunching it onto the current plugin"
 

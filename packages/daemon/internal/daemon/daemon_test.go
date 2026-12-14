@@ -1168,8 +1168,8 @@ func TestTheStateNamesTheWakeThePacingHoldsUntilItRuns(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	// Thirty wakes a minute, one at a time: the wake behind the burst's waits one two-second
-	// interval and the part of one the daemon's jitter draws (openSupervision's rand.N), which is
-	// long enough to read the state while it waits and short enough that the test waits it out.
+	// interval, which is long enough to read the state while it waits and short enough that the
+	// test waits it out.
 	cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst = 30, 1
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
@@ -1278,69 +1278,6 @@ func TestTheStateNamesALaunchHeldForItsFailedLaunchesOnItsClaimAndNotAmongTheWak
 	}
 	if launches := rt.CallsOf("Spawn"); len(launches) != 0 {
 		t.Fatalf("the restart launched %+v, want nothing inside the hour", launches)
-	}
-}
-
-// The other lane of the same wave (api.State.WakesWaiting): a re-admission whose architect is
-// already running writes it a catch-up in place of a launch, and that wake waits on its outbox row
-// rather than in a machine (record.Notice.PacedAt). The row here is one a release before the
-// pacing's two queues wrote, which reserved a moment for it and which this release still finds in
-// an outbox it is upgraded over: the state names it like any other — the root architect's claim,
-// its issue, architect, kind `catch-up` and the row's own moment — and names it no longer once
-// that moment has passed, since the wake the pacing was holding is then out. Without this lane a
-// state read during a re-admission wave would show an empty queue while every architect of it
-// still waited. A row this release holds in its queue is named with the pacer's estimate for its
-// place instead (TestHeldCatchUpsRejoinInIDOrderAndADeletedRowGivesUpItsPlace).
-func TestTheStateNamesThePacedCatchUpWaitingOnItsOutboxRow(t *testing.T) {
-	t.Parallel()
-	cfg := testConfig(t)
-	issue := cfg.Project + "-6"
-	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.PostgresDSN)
-	if err != nil {
-		t.Fatalf("open the store: %v", err)
-	}
-	t.Cleanup(st.Close)
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	records := record.NewStore()
-	// Truncated to the microsecond the column keeps, so the moment the state serves is the moment
-	// written rather than that moment less a few hundred nanoseconds.
-	now := time.Now().UTC().Truncate(time.Microsecond)
-	due := now.Add(30 * time.Second)
-	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		_, err := seedIssueAt(ctx, tx, records, runningRoot(issue, phase.Implementing), phase.Implementing)
-		return err
-	}); err != nil {
-		t.Fatalf("record the running root: %v", err)
-	}
-	row := pacedCatchUp(t, st.Pool(), records, issue, 1, now, due)
-	project, err := claim.ProjectToken(cfg.Project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	architect, err := claim.NewToken(project, issue, claim.RoleArchitect)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// This daemon runs no outbox lane, so the row waits exactly where the start wrote it.
-	d := startDaemon(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))
-	waiting := d.state().WakesWaiting
-	if len(waiting) != 1 {
-		t.Fatalf("wakesWaiting while the catch-up waits its turn = %+v, want the one row the pacing holds", waiting)
-	}
-	got := waiting[0]
-	if got.Claim != architect || got.Issue != issue || got.Role != claim.RoleArchitect || got.Kind != "catch-up" || !got.DueAt.Equal(due) {
-		t.Fatalf("the wake waiting = %+v, want the catch-up of %s due at %s", got, architect, due)
-	}
-
-	if _, err := st.Pool().Exec(ctx, "update outbox set next_at = $2 where id = $1", row, now.Add(-time.Second)); err != nil {
-		t.Fatalf("bring the catch-up's moment forward: %v", err)
-	}
-	if waiting := d.state().WakesWaiting; len(waiting) != 0 {
-		t.Fatalf("wakesWaiting once the catch-up's moment has passed = %+v, want none: its wake is out", waiting)
 	}
 }
 
@@ -1649,7 +1586,7 @@ func (d *daemon) request(method, path string, body any, operator bool) (int, []b
 // reportActivity posts the activity a worker's plugin reports at the end of each turn. It
 // returns an error if encoding or transport fails or if the daemon answers with anything but
 // 204 or the retired-claim refusal the real client accepts. Posting before agent_end lets the
-// daemon use the report without holding a task that adopts the shared working copy.
+// daemon read the report as the turn ends.
 func (d *daemon) reportActivity(token claim.Token, session, secret string, background claim.BackgroundWork) error {
 	encoded, err := json.Marshal(claim.ActivityRequest{
 		ClaimToken: token,

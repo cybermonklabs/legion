@@ -1,0 +1,26 @@
+kind: Changed
+body: |-
+  A stopped task no longer holds its issue. The owner's `stop_task`, a failed step with no earlier
+  step of the type implementation to take its work back, and a step whose role the deployment no
+  longer defines each stop the task where it stands, and the owner is told once. The issue's other
+  tasks go on, the issue stands where its tasks put it, and an issue whose tasks are each stopped,
+  done or left keeps no admission slot; its row of `admission.held` reads the new word
+  `tasks_stopped`. A stopped task works at no step: no review, merge-state read or owner's call
+  moves it or reads a round of it. A retry, an escalation, a `sign_off` or a move back that names
+  it is refused `409 TASK_NOT_AT_PHASE`, and so is a `sign_off` or a move back that names no task
+  where a stopped task alone stands at accepting. It starts again only at a later version of the
+  plan that changes it: at the step where it stopped, matched by role, agent and type, or at the
+  earliest step that version added or altered before it; where the version removed the step it
+  stopped at, at the next step that stays. Never at its first step only because it stopped; a
+  person's todo starts it nothing. A conflict of its pull request that GitHub confirmed while it
+  was stopped is decided by no one then; its restart asks GitHub's merge state again, and that
+  read decides the conflict at the task's place. The daemon API entry
+  20261214085204 (stopped-task-holds-nothing) records the word, and a caller below it reads such a
+  row as `unclassified`.
+
+  Migration 20261214120600 takes away each hold an earlier release wrote for a stopped task: the
+  issue goes back to the phase the stop held it from. It carries no way back: an earlier release
+  writes the hold again from the stopped task on its next write of the issue.
+time: 2026-12-14T13:39:29Z
+custom:
+    Issue: stopped-task-holds-nothing

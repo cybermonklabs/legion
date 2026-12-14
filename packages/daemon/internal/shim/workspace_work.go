@@ -32,8 +32,8 @@ func (s *shim) workspaceWork(request shimwire.WorkspaceWork) {
 }
 
 // readWorkspaceWork runs the read (workspace.ReadWork) in the workspace the shim's environment
-// names in LEGION_WORKSPACE, with the jj of PATH and within the request's budget, as the adoption
-// does (openWorkspace). It first records the working copy of each task of the issue beside it
+// names in LEGION_WORKSPACE, with the jj of PATH and within the request's budget (openWorkspace).
+// It first records the working copy of each task of the issue beside it
 // (workspace.SnapshotTaskWorkingCopies), each command run in the working copy it names, so the
 // read, which counts the working copy of every workspace of the clone, counts an edit a task's
 // agent left there as well. The read leaves out the request's merged heads and their ancestors
@@ -42,7 +42,7 @@ func (s *shim) workspaceWork(request shimwire.WorkspaceWork) {
 // commit holds a change, and every work commit (workspace.WorkRevset less those heads), newest
 // first; the one thing it writes is jj's snapshot of each working copy.
 func (s *shim) readWorkspaceWork(request shimwire.WorkspaceWork) (head string, changed bool, work []string, err error) {
-	opened, done, err := s.openWorkspace("read", s.cfg.Env, time.Duration(request.TimeoutMs)*time.Millisecond)
+	opened, done, err := s.openWorkspace(time.Duration(request.TimeoutMs) * time.Millisecond)
 	if err != nil {
 		return "", false, nil, err
 	}

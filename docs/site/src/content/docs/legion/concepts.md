@@ -456,7 +456,7 @@ Every issue that is not working now carries
 also stands in `admission.waiting` or `admission.blocked`, a stranded claim names it, or its next
 change's start waits for the head of the merge that change starts from, the newest merge of the run in the issue's own repository: an
 answered root reads `waiting`, a next change whose record names no merged head reads `waiting`
-until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge the next change starts from) or its start at the branch has run, and an issue at work whose worker runs, one `held` and a root whose ask a person has
+until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge the next change starts from) or a task that names its start at the branch has reached a role, and an issue at work whose worker runs, one `held` and a root whose ask a person has
 not answered yet, which `waitingOn` answers for, read nothing. Neither does an issue the record
 does not hold in the workflow. So the daemon says why an issue stands where it does, and nobody has to
 work it out from the order.
@@ -707,9 +707,10 @@ Legion uses GitHub's own review mechanisms rather than labels:
   the first such completion, which moves nothing, unless that entry was raised before the issue's
   last wait for its children, and refuses a later one with `HANDOFF_NOT_CURRENT_PHASE`. An issue
   on the backlog, closed, at `admitted`, in `awaiting_children` or under any other hold refuses
-  even the first. Two holds are the exception: a parent held for its children and a stopped task
-  are read at the phase they stand at (`record.StandsAt`), and a stopped task with plan rows
-  refuses the report of the step its stop ended (`TASK_STOPPED`).
+  even the first. A parent held for its children is the exception: it is read at the phase it
+  stands at (`record.StandsAt`). A stopped task holds nothing: its issue stands where its tasks
+  put it, and a stopped task with plan rows refuses the report of the step its stop ended
+  (`TASK_STOPPED`).
   `HANDOFF_STALE_ENTRY` comes once the issue has handed that role the phase again, and only
   while the issue stands in that phase. A completion of another entry than the role's phases row
   names, from a role whose phase the issue is no longer in, is answered
@@ -1024,10 +1025,11 @@ To fix a refusal, let the daemon reach GitHub's GraphQL endpoint, and give the i
 
 Each other task of a next change takes a branch name that no earlier generation of the issue gave, so its branch starts at the head of its base now, and not where an earlier generation left a branch of that name.
 
-Each role's start of a next change starts the working copy at the issue's branch with the final head the last pull request merged, which the start reads from the record, or from GitHub where the record names none.
-Where neither gives that head, the start waits: Legion starts no role and queues no task, and the owning architect is told once, by a `next-change-workspace` notice, which head is missing.
-The start runs again on its backoff, logging `outbox row waits` at INFO on its first attempt and at DEBUG after, and starts the role at the branch once the issue's merge is recorded with its head or GitHub answers one.
-`legion state --json` shows the wait in the issue's `why`, as `waiting`, until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge snapshot) or the start at the branch has run.
+The first task of a next change that the daemon sends opens with a `legion working-copy` line, which its role runs before it changes a file: it starts the issue's working copy at the issue's branch with the final head the last pull request merged, which the daemon reads from the record, or from GitHub where the record names none.
+The delivery itself changes no working copy, and the command refuses to move a working copy that holds work.
+Where neither the record nor GitHub gives that head, the start waits: Legion starts no role and queues no task, and the owning architect is told once, by a `next-change-workspace` notice, which head is missing.
+The start runs again on its backoff, logging `outbox row waits` at INFO on its first attempt and at DEBUG after, and starts the role once the issue's merge is recorded with its head or GitHub answers one.
+`legion state --json` shows the wait in the issue's `why`, as `waiting`, until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge snapshot) or a task that names the start at the branch has reached a role.
 
 #### A next change without a pull request
 
@@ -1080,12 +1082,12 @@ Work that is owed after the merge and is no defect is a check of the Verificatio
 Legion keeps no second list.
 The owning architect's `done` on a child whose pull request merged is set back: such a child closes
 by its checks.
-A child held with its task stopped before its merge does not await its merge, so the merge moves it
+A child whose task was stopped before its merge does not await its merge, so the merge moves it
 nowhere, and its owning architect's `done` then stands it in `verifying` at that merge, where its
 checks decide its close.
 Where that cannot be done (a next change of it has merged no pull request of its own, another task
 of its plan is not done, a pull request of its set holds the close, or the daemon's boot has still
-to take the running issues' links), the child stays held and the set-back says why.
+to take the running issues' links), the child stays where it stands and the set-back says why.
 `close_root` is refused for a root whose own pull request merged, which closes by its checks.
 Where its architect judges the rest moot, it withdraws each defect with its reason and asks a
 person, whose `done` closes the root.

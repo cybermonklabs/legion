@@ -583,7 +583,7 @@ func (w *outsideWalk) step(name string, run func() error) {
 		}
 		w.cutSince = w.cutSince || cut
 	}
-	if p, q := pre.Pending, post.Pending; p != nil && q != nil && p.ID != q.ID && !p.ConfirmedAt.IsZero() && q.ConfirmedAt.IsZero() {
+	if p, q := pre.Pending, post.Pending; p != nil && q != nil && p.ID == q.ID && !p.ConfirmedAt.IsZero() && q.ConfirmedAt.IsZero() {
 		w.takenBack = q.ID
 	}
 	w.ending = false
@@ -725,19 +725,21 @@ func (w *outsideWalk) turnStart() {
 // of, which ran no turn to its end: drawn from results one time in two, the result of a turn that
 // ended in a provider error (providerErrored), and otherwise a result that says no turn ran for
 // it, the turn the task was taken for being another input's (promptFailed). Each takes the task
-// back unconfirmed under a new id (takeBackPending), to go again: the provider error's retry once
+// back unconfirmed under its id (takeBackPending), to go again: the provider error's retry once
 // its wait has passed, the other at the turn's end. It answers the pending task's id, after a
 // restart too, where the daemon no longer waits on that prompt. The take-back is no death's, so
 // the task it names is none a death took back (takenBack), and a task sent again keeps that mark
-// under its new id (EndedWork.SentAgain), which the walk follows.
+// on its id (EndedWork.SentAgain), which the walk follows.
 //
 // It is drawn at any point (beside), its pod read as ended or not. A result can reach the machine
 // after its pod's end is judged as well: the stream queues a prompt_result frame it has read with
-// no generation and no incarnation (stream's Conn.read, conn.go), and the connection's Closed only
-// behind it (Listener.serve, listener.go); the runtime's reading of the end reaches the same inbox
-// from another goroutine; and the fence reads nothing of a result but its delivery id
-// (Machine.fence). Where the end's take-back left the task its id, such a result takes the task
-// back and loses nothing: the relaunch sends it. Drawn after the pod is read as ended, the step
+// the launch its connection's hello named and no incarnation (stream's Conn.read, conn.go), and
+// the connection's Closed only behind it (Listener.serve, listener.go); the runtime's reading of
+// the end reaches the same inbox from another goroutine; and the fence reads nothing of a result
+// but its delivery id and that launch (Machine.fence). The walk's results name no launch, which
+// the fence reads as the claim's own, so they stand for a result read before the relaunch. Where
+// the end's take-back left the task its id, such a result takes the task back and loses
+// nothing: the relaunch sends it. Drawn after the pod is read as ended, the step
 // meets the walk's store faults and restarts as well: takeBackPending clears the task's
 // confirmation in memory before its write lands (delivery.go), and where the store does not take
 // that write, every later claim write carries the delivery with it until a write of both lands
@@ -1025,9 +1027,8 @@ func (w *outsideWalk) replay() {
 // relaunch is the close's relaunch: its turn, where it still waits for one, and its ready, at
 // which the task is sent once, and nothing to a claim that held none (invariant 4). A relaunch
 // charged no death waits in the second queue, where on the daemon that read the end the wake
-// queueAhead parked waits ahead of it, and that wake's turn's jitter puts the relaunch's turn
-// past the moment its view names: the clock moves on to that turn as the pacer gives it
-// (advanceToTurn).
+// queueAhead parked waits ahead of it: the clock moves on to the relaunch's turn as the pacer
+// gives it (advanceToTurn).
 func (w *outsideWalk) relaunch() {
 	h := w.h
 	if c := h.claim(); c.Generation == w.generation && c.State != StateSuspended {

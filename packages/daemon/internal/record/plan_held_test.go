@@ -69,9 +69,9 @@ type refusedWrite struct {
 // escalated it keeps its place and reads held with that reason, and its release writes it running
 // at the same place with no reason. A hold of a held task takes the new reason, as a failed claim
 // its owner then escalates does, a stop of a held task ends the hold with it, and a move of a held
-// task ends its hold's reason. A task that is not running or held, a hold for a stop's reason, a
-// release of a task that is not held and a move into held are refused before anything is written,
-// and the store itself refuses a hold reason on a task that is not held.
+// task ends its hold's reason. A task that is not running or held, a release of a task that is not
+// held and a move into held are refused before anything is written, and the store itself refuses a
+// hold reason on a task that is not held.
 //
 // The fault it catches is a hold or a release that moves the task (its control: a release that
 // writes the task at the first place of its line, which fails on the place).
@@ -83,9 +83,6 @@ func TestAHeldTaskKeepsItsPlaceAndItsReason(t *testing.T) {
 	refusedEach(t, st, []refusedWrite{
 		{name: "a hold of a waiting task", task: "b", write: func(tx pgx.Tx) error {
 			return NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "b").ID, HoldEscalated)
-		}},
-		{name: "a hold for the reason of a stop", task: "a", write: func(tx pgx.Tx) error {
-			return NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldTaskStopped)
 		}},
 		{name: "a hold of a task the plan does not hold", task: "z", write: func(tx pgx.Tx) error {
 			return NewStore().HoldTask(ctx, tx, removedTask(t, tx, planIssue, 1, "z"), "")

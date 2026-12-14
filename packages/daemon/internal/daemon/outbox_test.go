@@ -2664,7 +2664,7 @@ func TestOutboxSuperviseStartsResumesSuspendsStopsAndDeduplicatesDelivery(t *tes
 }
 
 // The stop of a task stops the process of the step it ran with the session kept (workflow's
-// stopTask holds the issue, then writes the op step_stop): the executor suspends the claim as a
+// stopTask stops the task, then writes the op step_stop): the executor suspends the claim as a
 // suspend row does, with the daemon as the source, so the session stays, the runtime's process is
 // suspended once, and an idle release that reaches the claim afterwards cannot take the
 // suspension over, since a release ranks below the daemon (supervise's suspendedAgain). The
@@ -2704,9 +2704,13 @@ func TestAStepStopSuspendsTheClaimAsTheDaemonAndKeepsItsSession(t *testing.T) {
 			if err := machine.Handle(ctx, supervise.RequestReady{Claim: token, Generation: 1, Session: "ses-test"}); err != nil {
 				t.Fatalf("ready the tester: %v", err)
 			}
-			// The stop holds the issue before it stops the step, in the fact's transaction.
-			issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}
-			putOutboxIssue(t, pool, records, issue)
+			// The stop marks its task stopped before it stops the step, in the fact's transaction.
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := seedStoppedAt(ctx, tx, records, issue, phase.Testing)
+				return err
+			}); err != nil {
+				t.Fatalf("stop the task of %s: %v", issue.Key, err)
+			}
 			stop := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: op, Tree: issue.Tree, Role: claim.RoleTester, Generation: issue.Generation,
 				Reason: "task a of LEGION-208 was stopped by its owner"}, time.Now())
 			stop.ID = 58
@@ -4434,6 +4438,7 @@ func newOutboxSupervisor(t *testing.T, project, stateDir string) (*supervisor, *
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: 24,
+		PluginFloor:    24,
 	}
 	t.Cleanup(sup.stop)
 	return sup, rt

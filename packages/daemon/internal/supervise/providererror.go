@@ -67,14 +67,15 @@ func promptRetryDelay(attempt int) time.Duration {
 }
 
 // providerErrored is a turn that ran and ended in a provider error. The task is kept whatever the
-// decision: it goes back unconfirmed under a new id, keeping its read mark, because the turn ran
-// and the agent read it. No prompt budget is charged — the policy waives OutcomeProviderError
-// (Charges), since chargePrompt retires and then fails a claim past Limits.PromptFailures, which
-// would fail every claim at once in a provider outage, and R2 forbids an attempt limit — so the
-// claim counts its own run of such turns instead, and a turn that ends with no error puts that run
-// back to zero (promptResulted).
+// decision: it goes back unconfirmed under its id, keeping its read mark, because the turn ran
+// and the agent read it. The error result ended the shim's record of the id (shimwire's Dedupe),
+// so the retry reaches Oh My Pi as a real prompt. No prompt budget is charged — the policy waives
+// OutcomeProviderError (Charges), since chargePrompt retires and then fails a claim past
+// Limits.PromptFailures, which would fail every claim at once in a provider outage, and R2 forbids
+// an attempt limit — so the claim counts its own run of such turns instead, and a turn that ends
+// with no error puts that run back to zero (promptResulted).
 //
-// What that turn's confirmation told goes back to untold with it (takeBackPending, moveTelling),
+// What that turn's confirmation told goes back to untold with it (takeBackPending, untellBy),
 // so the re-sent task carries the abandoned session's sentence, the record of the last let-go, or
 // both, again. A provider error is a model call that failed — often the turn's first, whose model
 // never read the prompt — so the sentence may have reached nobody, and where an earlier call of

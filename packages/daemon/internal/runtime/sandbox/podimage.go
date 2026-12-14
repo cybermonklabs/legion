@@ -16,14 +16,14 @@ var (
 	_ runtime.IssueVolumeReader = (*Runtime)(nil)
 )
 
-// PodLacksTaskBranch satisfies runtime.IssuePodTaskBranches: the uid of the issue's live pod
-// (IssuePodContract) whose record of its maker is below
-// the first contract whose shim adopts a task's own branch, or records no maker (an older daemon's
-// pod), and true (Contracts.BelowTaskBranch); "" and false where the issue has no Sandbox, no live
-// pod, or a pod recorded at or above that contract, whatever image it runs. It reads the informers'
-// stores and the runtime's clock alone, and makes no API call, as PodLacks does.
-func (r *Runtime) PodLacksTaskBranch(issue string) (string, bool) {
-	return r.livePodBelow(issue, Contracts.BelowTaskBranch)
+// PodLacksWorkingCopy satisfies runtime.IssuePodWorkingCopy: the uid of the issue's live pod
+// (IssuePodContract) whose record of its maker is below the first contract whose `legion` runs
+// `legion working-copy`, or records no maker (an older daemon's pod), and true
+// (Contracts.BelowWorkingCopy); "" and false where the issue has no Sandbox, no live pod, or a pod
+// recorded at or above that contract, whatever image it runs. It reads the informers' stores and
+// the runtime's clock alone, and makes no API call, as PodLacks does.
+func (r *Runtime) PodLacksWorkingCopy(issue string) (string, bool) {
+	return r.livePodBelow(issue, Contracts.BelowWorkingCopy)
 }
 
 // PodLacksMergedHeads satisfies runtime.IssuePodMergedHeads: the uid of the issue's live pod
@@ -38,9 +38,9 @@ func (r *Runtime) PodLacksMergedHeads(issue string) (string, bool) {
 }
 
 // livePodBelow is the uid of the issue's live pod and true where below, one of the rules that read
-// a pod's record of its maker against an entry (Contracts.BelowTaskBranch,
+// a pod's record of its maker against an entry (Contracts.BelowWorkingCopy,
 // Contracts.BelowMergedHeads), holds that pod below the entry under this runtime's contracts, and
-// "" and false otherwise: the one reading of PodLacksTaskBranch and PodLacksMergedHeads.
+// "" and false otherwise: the one reading of PodLacksWorkingCopy and PodLacksMergedHeads.
 func (r *Runtime) livePodBelow(issue string, below func(Contracts, PodContract) bool) (string, bool) {
 	pod, live := r.IssuePodContract(issue)
 	if !live || !below(r.contracts, pod) {
@@ -50,15 +50,16 @@ func (r *Runtime) livePodBelow(issue string, below func(Contracts, PodContract) 
 }
 
 var (
-	_ runtime.IssuePodTaskBranches = (*Runtime)(nil)
-	_ runtime.IssuePodMergedHeads  = (*Runtime)(nil)
+	_ runtime.IssuePodWorkingCopy = (*Runtime)(nil)
+	_ runtime.IssuePodMergedHeads = (*Runtime)(nil)
 )
 
 // IssuePodContract is the contract the live pod of issue's Sandbox records its maker at
 // (contractAnnotation, read from the stored Sandbox's pod template), with that pod's uid and
-// whether a live pod is there to read. PodLacksTaskBranch reads it against the first contract whose
-// shim adopts a task's own branch (Contracts.BelowTaskBranch), and PodLacksMergedHeads against the
-// first whose shim and launcher leave a workspace read's merged heads out (Contracts.BelowMergedHeads).
+// whether a live pod is there to read. PodLacksWorkingCopy reads it against the first contract whose
+// `legion` runs `legion working-copy` (Contracts.BelowWorkingCopy), and PodLacksMergedHeads against
+// the first whose shim and launcher leave a workspace read's merged heads out
+// (Contracts.BelowMergedHeads).
 // live is false where the Sandbox holds no pod a launch
 // would keep, by the one reading relaunch keeps a pod by (podLiveness): no Sandbox, a suspended
 // one, no pod of its own, a pod that ended, whose init

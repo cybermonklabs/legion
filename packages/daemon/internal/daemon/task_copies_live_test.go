@@ -4,8 +4,8 @@
 // gives Legion a plan of several tasks, and the whole daemon gives each task a working copy of its
 // own. Two tasks run at one time, each agent in its turn in a directory of its own; a task that
 // needs others starts from the join of their work; the first step of a task whose needs conflict
-// is told to repair that join on its join branch; and every launch and every adoption of a working
-// copy of an issue is in that issue's one pod. scripts/e2e/task-copies.sh builds this driver with
+// is told to repair that join on its join branch; and every launch of an agent of an issue is in
+// that issue's one pod. scripts/e2e/task-copies.sh builds this driver with
 // `-tags e2e` and owns the nats-server and the PostgreSQL it runs against.
 //
 // The run around the checks is tasks.sh's (liveTasksRun, tasks_live_test.go): the package's rig of
@@ -14,11 +14,12 @@
 // it, so register_plan reads each plan.md from Dispatch with the daemon's own client. GitHub is
 // the rig's fake API over a real git repository, so each task's branch, the join of its needs and
 // each pull request are ones git can read. Each issue's agents start in its one pod, a directory
-// of the driver's own, where each adoption of a task's branch makes that task's working copy
-// beside the issue's, from the branch as GitHub holds it, as the shim of an issue's pod makes it,
-// and each agent works where its task says: an implementer commits in the directory its task names
-// and pushes its task's branch, and the agent of a first step that is told to repair a join does
-// so in its working copy (tasksRig.repairJoin). A review is a person's on the run's broker. The
+// of the driver's own, where each agent whose task opens with `legion working-copy --branch <task
+// branch>` runs it, which makes that task's working copy beside the issue's, from the branch as
+// GitHub holds it, as that command does in an issue's pod, and each agent works where its task
+// says: an implementer commits in the directory its task names and pushes its task's branch, and
+// the agent of a first step that is told to repair a join does so in its working copy
+// (tasksRig.repairJoin). A review is a person's on the run's broker. The
 // walk plays each step the daemon gives an agent of the issue it walks, in the order given
 // (walkUntil), and never asks the daemon for a step in an order of its own.
 //
@@ -27,15 +28,12 @@
 package daemon
 
 import (
-	"context"
-	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
@@ -56,10 +54,10 @@ var taskCopiesControls = map[string]string{
 	// the example issue's plan rows deleted once its plan is given: two-tasks-two-copies reads no
 	// task and ends UNKNOWN, never ok.
 	"rows-deleted": "two-tasks-two-copies",
-	// every adoption reaches the pod's shim naming no branch, so it makes the issue's own working
-	// copy alone, as a shim did before each task had a working copy of its own: b's step is told a
-	// directory that no adoption made.
-	"adoption-drops-branch": "two-tasks-two-copies",
+	// every role runs `legion working-copy` naming no branch, so it makes the issue's own working
+	// copy alone, as a pod's `legion` did before each task had a working copy of its own: b's step
+	// is told a directory that no run of the command made.
+	"working-copy-drops-branch": "two-tasks-two-copies",
 	// c needs nothing, and e needs b and d: d starts from the join of a's work and c's alone,
 	// which lacks b's. c's needs taken out alone would leave b needed by no task, a second last
 	// task, which Legion refuses for the reason of one last task.
@@ -117,8 +115,8 @@ func TestTaskCopiesLive(t *testing.T) {
 // newTaskCopiesLive is the run around task-copies.sh's checks: the broker the script names (or a
 // skip naming the script), the control it names, and the run over two issues on a Dispatch the
 // script's checkout builds (testbuild.RootEnv; the checkout four directories up where it names
-// none, as a plain `go test -tags e2e` runs in the package's directory), booted over branchlessPod
-// for the control adoption-drops-branch.
+// none, as a plain `go test -tags e2e` runs in the package's directory), booted with each role's
+// `legion working-copy` naming no branch for the control working-copy-drops-branch.
 func newTaskCopiesLive(t *testing.T) *taskCopiesLive {
 	t.Helper()
 	fixtureenv.Live(t)
@@ -133,7 +131,7 @@ func newTaskCopiesLive(t *testing.T) *taskCopiesLive {
 		t.Fatal(err)
 	}
 	boot := (*tasksRig).boot
-	if control == "adoption-drops-branch" {
+	if control == "working-copy-drops-branch" {
 		boot = (*tasksRig).bootBranchless
 	}
 	run := newLiveTasksRun(t, proof, startHandoffDispatch(t, root).scratchDispatch, 2, boot)
@@ -144,8 +142,8 @@ func newTaskCopiesLive(t *testing.T) *taskCopiesLive {
 // twoTasksTwoCopies is the check two-tasks-two-copies, on the spec's example plan (examplePlan):
 // once the gate opens, a's and b's first steps are taken by two agents, each in a turn at one
 // time; a's task names the issue's own working copy, on legion/<KEY>, and b's the one of
-// legion/<KEY>.b, which the adoption of that branch made (inCopy): two directories. Each
-// implementer then commits in the directory its task names.
+// legion/<KEY>.b, which b's agent's `legion working-copy --branch legion/<KEY>.b` made (inCopy):
+// two directories. Each implementer then commits in the directory its task names.
 func (l *taskCopiesLive) twoTasksTwoCopies() {
 	l.t.Helper()
 	ref := l.blockRef
@@ -155,8 +153,8 @@ func (l *taskCopiesLive) twoTasksTwoCopies() {
 		l.deletePlanRows()
 		l.note("control rows-deleted: deleted %s's rows from plan_steps, plan_tasks and issue_plans", l.key)
 	}
-	if l.control == "adoption-drops-branch" {
-		l.note("control adoption-drops-branch: every adoption reaches the pod's shim naming no branch")
+	if l.control == "working-copy-drops-branch" {
+		l.note("control working-copy-drops-branch: every role runs `legion working-copy` naming no branch")
 	}
 	l.tasksNow("once its plan was given")
 	l.openGate(phase.Implementing)
@@ -180,7 +178,7 @@ func (l *taskCopiesLive) twoTasksTwoCopies() {
 	if a.dir == b.dir {
 		l.t.Fatalf("tasks a and b, in a turn at one time, both work in %s, want two working copies", a.dir)
 	}
-	l.note("a's agent %s is in its turn in %s, the issue's own working copy on %s, while b's agent %s is in its turn in %s, the working copy the adoption of %s made: two turns at one time in two directories",
+	l.note("a's agent %s is in its turn in %s, the issue's own working copy on %s, while b's agent %s is in its turn in %s, the working copy its `legion working-copy --branch %s` made: two turns at one time in two directories",
 		starts["a"].agent.token, a.dir, a.branch, starts["b"].agent.token, b.dir, b.branch)
 	for _, task := range []string{"a", "b"} {
 		step, _ := taskStepOf(starts[task].prompt)
@@ -192,7 +190,7 @@ func (l *taskCopiesLive) twoTasksTwoCopies() {
 
 // inCopy fails the check unless the directory told names, the working copy of task's first step,
 // is one in the issue's pod on told's branch: for the issue's own branch, the working copy the
-// pod's start made, and for a task's branch the one the adoption of that branch made.
+// pod's start made, and for a task's branch the one its agent's `legion working-copy` made.
 func (l *taskCopiesLive) inCopy(task string, told toldCopy) {
 	l.t.Helper()
 	if told.branch == claim.IssueBranch(l.key) {
@@ -205,10 +203,10 @@ func (l *taskCopiesLive) inCopy(task string, told toldCopy) {
 	}
 	made, ok := l.copyOf(told.branch)
 	if !ok {
-		l.t.Fatalf("task %s is told the working copy %s of %s, and no adoption made a working copy of %s", task, told.dir, told.branch, told.branch)
+		l.t.Fatalf("task %s is told the working copy %s of %s, and no `legion working-copy` made a working copy of %s", task, told.dir, told.branch, told.branch)
 	}
 	if made.dir != told.dir {
-		l.t.Fatalf("task %s is told the working copy %s of %s, and the adoption of %s made %s", task, told.dir, told.branch, told.branch, made.dir)
+		l.t.Fatalf("task %s is told the working copy %s of %s, and `legion working-copy --branch %s` made %s", task, told.dir, told.branch, told.branch, made.dir)
 	}
 }
 
@@ -325,10 +323,10 @@ func (l *taskCopiesLive) joinConflictRepaired() {
 }
 
 // onePod is the check one-pod, on each issue of the run: every launch of an agent of the issue went
-// into its one pod, every adoption of a working copy by a claim of the issue went to a process in
-// that pod, and each agent that took a step of the issue was launched once, and once more for each
-// time the daemon started it again as a reviewer at a new head in its session (reviewerRestart),
-// so every step it took, in every task, ran in that one session (onePodOf).
+// into its one pod, and each agent that took a step of the issue was launched once, and once more
+// for each time the daemon started it again as a reviewer at a new head in its session
+// (reviewerRestart), so every step it took, in every task, and every `legion working-copy` its
+// tasks named, ran in that one session in that pod (onePodOf).
 func (l *taskCopiesLive) onePod() {
 	l.t.Helper()
 	launches, creates := l.podLaunches()
@@ -374,33 +372,14 @@ func (l *taskCopiesLive) implementerGone(c *stepClaimant) (*stepClaimant, taskSt
 	return again, step
 }
 
-// branchlessPod is the rig's pod whose shim takes every adoption as one naming no branch, as a shim
-// did before each task had a working copy of its own: it makes no working copy beside the issue's,
-// whatever branch the daemon names (the control adoption-drops-branch).
-type branchlessPod struct{ *tasksPod }
-
-// AdoptWorkingCopy is the pod's adoption (tasksPod.AdoptWorkingCopy) of no branch.
-func (p branchlessPod) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, _ string) error {
-	return p.tasksPod.AdoptWorkingCopy(ctx, loc, id, "")
-}
-
-// bootBranchless is the rig's boot (tasksRig.boot) with the daemon's runtime the rig's pod as
-// branchlessPod takes each adoption.
+// bootBranchless is the rig's boot (tasksRig.boot) whose roles run `legion working-copy` naming no
+// branch, as a pod's `legion` did before each task had a working copy of its own: it makes no
+// working copy beside the issue's, whatever branch the task names (the control
+// working-copy-drops-branch).
 func (r *tasksRig) bootBranchless() {
 	r.t.Helper()
-	if r.logs == nil {
-		r.logs, r.readClock = &syncBuffer{}, newSwitchClock(supervise.RealClock{})
-	}
-	r.pod = &tasksPod{Runtime: fake.NewRuntime(), rig: r, pods: map[string]string{}, copies: map[string]podCopy{}}
-	r.pod.InPod = true
-	r.rt, r.built = r.pod.Runtime, &built{}
-	o := fakeRuntime(branchlessPod{r.pod}, r.built)
-	o.clock = nil
-	o.outboxSweep = time.Second
-	o.workflowTokens = &workflowTokenRecorder{}
-	o.githubAPI = r.githubURL
-	o.taskConfirmedApplied = r.confirmations.add
-	o.totalsClock = r.readClock
-	logger := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
-	r.d = startDaemonLogging(r.t, r.cfg, o, logger)
+	r.boot()
+	r.pod.mu.Lock()
+	r.pod.dropsBranch = true
+	r.pod.mu.Unlock()
 }

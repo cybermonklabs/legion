@@ -356,6 +356,13 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	if err != nil || !ok {
 		return intake.Result{}, err
 	}
+	// A stopped task's reviewer row is no round and its conflict is decided by no one
+	// (TaskScope.stopped): the read above keeps the conflict on the record, and a later version
+	// that starts the task again asks GitHub's merge state anew, which decides it at the task's
+	// place (restartTask, readConflictAgain).
+	if s.stopped() {
+		return intake.Result{}, nil
+	}
 	issue, w := &s.issue, s.walk
 	at, hold := s.standing()
 	var reviewer record.PhaseRow
@@ -820,12 +827,20 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 			return err
 		}
 	}
-	stopped, ok, err := e.store.StoppedStep(ctx, tx, issue, task)
-	if err != nil {
-		return err
+	// A stopped task's step is no running step, and its agent is told as it would be at that step:
+	// the task the settlement selected, else the first stopped task of an issue whose tasks are each
+	// stopped, done or left.
+	stoppedTask := task
+	if stoppedTask == "" && issue.TasksStopped && stored != nil {
+		for _, row := range stored.Tasks {
+			if row.State == record.TaskStopped {
+				stoppedTask = row.Task
+				break
+			}
+		}
 	}
-	if ok {
-		if err := tell(stopped.Task, stopped.Role); err != nil {
+	if role, ok := stored.StoppedRole(stoppedTask); ok {
+		if err := tell(stoppedTask, role); err != nil {
 			return err
 		}
 	}
@@ -1741,6 +1756,9 @@ func (e *Engine) implementationReady(ctx context.Context, tx pgx.Tx, s TaskScope
 // (intake.PullRequestOpened.ForCompletion), whose completion follows in the same request and
 // decides the issue.
 func (e *Engine) heldImplementationReady(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, tells bool) error {
+	if s.stopped() {
+		return nil
+	}
 	row, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleImplementer)
 	if err != nil || !row.Completed() {
 		return err
@@ -1770,6 +1788,9 @@ func (e *Engine) settleRound(ctx context.Context, tx pgx.Tx, s TaskScope, row re
 }
 
 func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pulls roundPulls, before round, by string, reviewerAnswered bool) (bool, error) {
+	if s.stopped() {
+		return false, nil
+	}
 	issue, at := s.issue, s.at()
 	r := e.reviewRound(at, row, pulls)
 	switch r.outcome {

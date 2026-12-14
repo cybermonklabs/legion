@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The probe of scripts/e2e/pack-memory-job.sh, run inside the worker image by a Kubernetes Job. It
 # measures the memory git and jj take in a large workspace under gVisor, for the checks
-# c-git-rows, c-jj-snapshot-memory, c-handoff-head-read-memory, c-shim-adoption-memory and
-# c-budget-under-gvisor of the measurement run, on a clone and a workspace made by the image's own
+# c-git-rows, c-jj-snapshot-memory, c-handoff-head-read-memory and c-budget-under-gvisor of the
+# measurement run, on a clone and a workspace made by the image's own
 # code, and reads the image for the Job's halves of c-pack-window-config and c-release-source:
 #
 #   1. GNU time 1.9 from Debian trixie's package, checked by its sha256, since the image has no
@@ -53,40 +53,27 @@
 #   7. On the original and the 0.45.1 copy, the same edits to the walk file and to a file of another
 #      directory, with JJ_TIMESTAMP and JJ_OP_TIMESTAMP fixed and JJ_RANDOMNESS_SEED fixed per
 #      command, then `jj diff`, `jj diff --name-only`, a commit made with `git commit` and pushed
-#      with `git push`, handoff-record.ts's STANDING read, the fetch of the source clone's heads, a
-#      commit, the shim's describedArgs, a second commit and the shim's adoptionArgs as
-#      packages/daemon/internal/shim/commands.go builds them: with the image's jj,
-#      JJ_PACK_MAPPED_LIMIT unset, on the original, with jj 0.45.1 on its copy. The fetch is one
-#      unmeasured `git fetch --no-tags <the source clone> +refs/heads/*:refs/remotes/source/*` into
-#      the copy's clone, by the setup git and outside every measured tree. The source clone's heads
-#      become remote-tracking refs the copy did not hold, so the fetch writes refs and no pack,
-#      which it prints; its setup verdict holds when it exits 0 and writes at least one ref the copy
-#      did not hold. Each commit, by the setup git too, appends one line to a file, the walk file
-#      before describedArgs and third_file, of a third top-level directory, before adoptionArgs, and
-#      commits it with `git add` and `git commit`, as the handoff commit is made, with the probe's
-#      identity and both of git's dates fixed; its setup verdict holds when HEAD moved to it, a
-#      child of the HEAD before. The two copies' commits before each command differ only in their
-#      parents, which a verdict checks: the commit before describedArgs is made on each copy's own
-#      handoff commit, and the one before adoptionArgs on that copy's commit before describedArgs.
-#      describedArgs, the next command, imports the new refs and the new HEAD at its start and
-#      snapshots against that HEAD's tree, and adoptionArgs, the command after the second commit,
-#      imports that one's HEAD the same way and reads the old tree of third_file's directory from
-#      the pack, as jj does in a workspace colocated with git. That import makes the new
-#      working-copy commit under the command's own identity, so the adopter is @'s author already
-#      when the measured adoptionArgs's metaedit runs, which then changes nothing. The author is
-#      shown on an unmeasured run instead, after the measured one and outside every measured tree:
-#      `jj new` as the probe, @'s author read with --ignore-working-copy, the same adoptionArgs
-#      argv as the adopter, @'s author read again, and `jj op log -n1`'s description.
-#      c-shim-adoption-memory's author verdict holds when @'s author was the probe's before that
-#      adoptionArgs and is the adopter's after it, and the operation is metaedit's,
-#      `edit commit metadata for commit <id>`.
+#      with `git push`, and handoff-record.ts's STANDING read: with the image's jj,
+#      JJ_PACK_MAPPED_LIMIT unset, on the original, with jj 0.45.1 on its copy.
 #   8. R3 to R5's verdicts.
 #   9. R10's role commands on each R10 copy, with its jj and budget, JJ_TIMESTAMP and
 #      JJ_OP_TIMESTAMP fixed, and a JJ_RANDOMNESS_SEED for each command, the same on every copy:
-#      `jj --ignore-working-copy file list -r @-`, the STANDING read, step 7's fetch of the source
-#      clone's heads and its two commits, describedArgs, adoptionArgs, `jj new`, `jj diff` after
-#      the same edits in two directories, and `jj --ignore-working-copy log -r '::@-' -- <walk
-#      file>`.
+#      `jj --ignore-working-copy file list -r @-`, the STANDING read, the fetch of the source
+#      clone's heads, a commit, describedArgs, a second commit, adoptionArgs, `jj new`, `jj diff`
+#      after the same edits in two directories, and `jj --ignore-working-copy log -r '::@-' --
+#      <walk file>`. The fetch is one unmeasured `git fetch --no-tags <the source clone>
+#      +refs/heads/*:refs/remotes/source/*` into the copy's clone, by the setup git and outside
+#      every measured tree. The source clone's heads become remote-tracking refs the copy did not
+#      hold, so the fetch writes refs and no pack, which it prints; its setup verdict holds when it
+#      exits 0 and writes at least one ref the copy did not hold. Each commit, by the setup git too,
+#      appends one line to a file, the walk file before describedArgs and third_file, of a third
+#      top-level directory, before adoptionArgs, and commits it with `git add` and `git commit`, as
+#      the handoff commit is made, with the probe's identity and both of git's dates fixed; its
+#      setup verdict holds when HEAD moved to it, a child of the HEAD before. describedArgs, the
+#      next command, imports the new refs and the new HEAD at its start and snapshots against that
+#      HEAD's tree, and adoptionArgs, the command after the second commit, imports that one's HEAD
+#      the same way and reads the old tree of third_file's directory from the pack, as jj does in a
+#      workspace colocated with git. The
 #      five copies' HEADs are one commit before the commits, so each commit is one id on all five,
 #      which a verdict checks, and each released row's stdout can equal its control's.
 #  10. R10's provisioning rows, for R10's control and for each budget, each on a fresh root: a
@@ -127,10 +114,10 @@
 # charge is under 2 GiB (2,097,152 KiB), and the push when it exits 0 and its own process tree's
 # largest sampled total is, since its receiving daemon shares the pod. Each row with git's
 # defaults forced is a control that must reach 2 GiB by its settings row's figure, or its line is
-# VOID. A row of the image's jj (c-jj-snapshot-memory, c-handoff-head-read-memory,
-# c-shim-adoption-memory) holds when it exits 0 and both GNU time's figure and the sampled total
-# are under 2 GiB; its jj 0.45.1 control must reach the size of the pack, read from that copy's
-# clone, by either figure, or its line is VOID.
+# VOID. A row of the image's jj (c-jj-snapshot-memory, c-handoff-head-read-memory) holds when it
+# exits 0 and both GNU time's figure and the sampled total are under 2 GiB; its jj 0.45.1 control
+# must reach the size of the pack, read from that copy's clone, by either figure, or its line is
+# VOID.
 #
 # R10's rows have two figures. The pack figure is the row's largest sampled pack Rss, read with
 # the tree stopped; the derived figure is GNU time's figure less its largest sampled anonymous
@@ -272,10 +259,6 @@ done
 for copy in "${copies[@]}"; do
   expected+=("setup $copy jj reads the copied store")
 done
-for copy in image control; do
-  expected+=("setup $copy fetch of the source clone's heads" "setup $copy commit before describedArgs" "setup $copy commit before adoptionArgs")
-done
-expected+=("setup image and control commits before describedArgs" "setup image and control commits before adoptionArgs")
 expected+=(
   "c-jj-snapshot-memory diff image"
   "c-jj-snapshot-memory diff control"
@@ -288,14 +271,6 @@ expected+=(
   "c-handoff-head-read-memory push control"
   "c-handoff-head-read-memory standing control"
   "c-handoff-head-read-memory standing control commit"
-  "c-shim-adoption-memory undescribed image"
-  "c-shim-adoption-memory described image"
-  "c-shim-adoption-memory adoption image"
-  "c-shim-adoption-memory author image"
-  "c-shim-adoption-memory undescribed control"
-  "c-shim-adoption-memory described control"
-  "c-shim-adoption-memory adoption control"
-  "c-shim-adoption-memory author control"
 )
 for copy in "${r10_copies[@]}"; do
   expected+=("setup $copy fetch of the source clone's heads" "setup $copy commit before describedArgs" "setup $copy commit before adoptionArgs")
@@ -1395,11 +1370,11 @@ fi
 # --------------------------------------------------------------------------------------------
 # 7. R3 to R5's jj rows, on the original and on the 0.45.1 copy.
 # --------------------------------------------------------------------------------------------
-# The role commands steps 7 and 9 both run, as the code builds them (the harness holds each to the
-# line that builds it): handoff-record.ts's STANDING read, which its pathJj runs as `jj -R
-# <workspace> <STANDING>`, in the workspace; and the shim's adoption, the two commands
-# packages/daemon/internal/shim/commands.go builds (describedArgs, then adoptionArgs), each ending
-# in `-R <workspace>`, which the shim runs under the incoming role's identity, in the workspace.
+# The role commands steps 7 and 9 run: handoff-record.ts's STANDING read, as the code builds it
+# (the harness holds it to the line that builds it), which its pathJj runs as `jj -R <workspace>
+# <STANDING>`, in the workspace; and R10's described and adoption commands, `jj log` of an
+# undescribed `@` (describedArgs) and `jj metaedit --update-author` of it (adoptionArgs), each
+# ending in `-R <workspace>` and run under a second identity, the adopter's, in the workspace.
 standing_args=(log -r @- --no-graph -T commit_id)
 described_args=(log -r '@ ~ description(exact:"")' --no-graph -T commit_id)
 adoption_args=(metaedit --update-author -r '@ & description(exact:"")')
@@ -1447,20 +1422,19 @@ fetch_source_heads() {
 }
 
 # commit_before <copy> <workspace> <command> <file>: the commit each copy's describedArgs, and then
-# its adoptionArgs, follows, so each of the shim's two commands is the first jj command after a
+# its adoptionArgs, follows, so each of the two commands is the first jj command after a
 # commit that moved HEAD. The setup git, outside every measured tree, appends one line to file and
 # commits it as the handoff commit is made, `git add` and then `git commit`, with the probe's
 # identity and both of git's dates fixed at jj_timestamp, so HEAD moves and the jj command after it
 # imports the new HEAD and snapshots against its tree. git writes the commit's own trees loose, so
 # the command reads from the pack only what the commit's diff reaches there: describedArgs reads
 # the commits of the fetch's new refs, and adoptionArgs the old tree of third_file's directory,
-# which no earlier commit of the copy changed (the walk file's tree is loose since the handoff
-# commit, so a second commit of it would read nothing from the pack). Each commit is
+# which no earlier commit of the copy changed (the walk file's tree is loose since the commit before
+# describedArgs, so a second commit of it would read nothing from the pack). Each commit is
 # one id on every copy whose HEAD was one commit before it. Its setup verdict holds when the commit
-# exits 0 and HEAD moved to a child of the HEAD before it; committed and commit_body keep its id and
-# its text without the parent line, by copy and command, for the verdicts that compare the copies'
-# commits.
-declare -A committed=() commit_body=()
+# exits 0 and HEAD moved to a child of the HEAD before it; committed keeps its id, by copy and
+# command, for the verdict that compares the R10 copies' commit ids.
+declare -A committed=()
 commit_before() {
   local copy=$1 dir=$2 command=$3 file=$4 before after parent status want
   want="exit 0, HEAD moved to a new commit whose parent is the HEAD before it"
@@ -1477,19 +1451,18 @@ commit_before() {
   echo "exit $status; HEAD $before before, $after after: $(setup_git -C "$dir" log -1 --format='tree %T, author %an <%ae> %aI, committer %cn <%ce> %cI' 2>&1)"
   if [ "$status" -eq 0 ] && [ "$after" != "$before" ] && [ "$parent" = "$before" ]; then
     committed[$copy/$command]=$after
-    commit_body[$copy/$command]=$(setup_git -C "$dir" cat-file commit HEAD | grep -v '^parent ')
     verdict "setup $copy commit before $command" pass "exit 0, HEAD moved from $before to $after, its child" "$want"
   else
     verdict "setup $copy commit before $command" fail "exit $status, HEAD $before before, $after after, whose parent is $parent" "$want"
   fi
 }
 
-# shim_rows <copy> <workspace> <jj> <clone> <seed> [sampler options…]: the shim's adoption on one
-# copy, as steps 7 and 9 both run it: the fetch of the source clone's heads, a commit,
-# describedArgs, a second commit and adoptionArgs, each of the shim's two commands measured as the
-# adopter, with the caller's sampler options first and JJ_RANDOMNESS_SEED <seed> for describedArgs
-# and <seed> + 1 for adoptionArgs.
-shim_rows() {
+# import_rows <copy> <workspace> <jj> <clone> <seed> [sampler options…]: R10's described and
+# adoption commands on one copy, as step 9 runs them: the fetch of the source clone's heads, a
+# commit, describedArgs, a second commit and adoptionArgs, each measured under the adopter's
+# identity, with the caller's sampler options first and JJ_RANDOMNESS_SEED <seed> for
+# describedArgs and <seed> + 1 for adoptionArgs.
+import_rows() {
   local copy=$1 dir=$2 jj=$3 shared=$4 seed=$5
   local -a adopter=(--env "JJ_USER=$adopter_name" --env "JJ_EMAIL=$adopter_email")
   shift 5
@@ -1502,11 +1475,10 @@ shim_rows() {
     -- "$jj" "${adoption_args[@]}" -R "$dir"
 }
 
-# pushed keeps the commit each copy pushed, and authored, by <copy>/before, <copy>/after and
-# <copy>/operation, what the unmeasured adoptionArgs after the measured one showed.
-declare -A pushed=() authored=()
+# pushed keeps the commit each copy pushed.
+declare -A pushed=()
 jj_rows() {
-  local copy=$1 dir=$2 jj=$3 shared=$4
+  local copy=$1 dir=$2 jj=$3
   echo
   say "== the jj rows on the $copy copy, with $jj ($("$jj" --version 2>&1))"
   cd "$dir" || {
@@ -1523,53 +1495,13 @@ jj_rows() {
   echo "pushed: ${pushed[$copy]}"
   # handoff-record.ts's STANDING read.
   measure "$copy-standing" --env JJ_RANDOMNESS_SEED=103 -- "$jj" -R "$dir" "${standing_args[@]}"
-  # The shim's adoption: the working copy is undescribed, so the shim runs adoptionArgs and not
-  # `jj new`. describedArgs runs right after the fetch and a commit, so it is the command that
-  # imports the fetch's refs and the commit's HEAD, and adoptionArgs right after a second commit,
-  # so it imports a new HEAD too: each of the two reads its tree from the pack.
-  shim_rows "$copy" "$dir" "$jj" "$shared" 104
-  # The author adoptionArgs sets, on an unmeasured run outside every measured tree: the measured
-  # adoptionArgs's import of the new HEAD made the working-copy commit under the adopter's
-  # identity, so its metaedit had nothing to change. `jj new` as the probe gives @ the probe's
-  # author, and the same adoptionArgs argv as the adopter must make it the adopter's, in an
-  # operation of metaedit's own.
-  echo "the author adoptionArgs sets, unmeasured: jj new as the probe, then adoptionArgs as the adopter:"
-  JJ_RANDOMNESS_SEED=106 "$jj" -R "$dir" new 2>&1
-  authored[$copy/before]=$(JJ_RANDOMNESS_SEED=107 "$jj" --ignore-working-copy -R "$dir" log -r @ --no-graph -T 'author.email()' 2>&1)
-  JJ_RANDOMNESS_SEED=108 JJ_USER=$adopter_name JJ_EMAIL=$adopter_email "$jj" "${adoption_args[@]}" -R "$dir" 2>&1
-  echo "adoptionArgs exited $?"
-  authored[$copy/after]=$(JJ_RANDOMNESS_SEED=109 "$jj" --ignore-working-copy -R "$dir" log -r @ --no-graph -T 'author.email()' 2>&1)
-  authored[$copy/operation]=$(JJ_RANDOMNESS_SEED=110 "$jj" --ignore-working-copy -R "$dir" op log -n1 --no-graph -T description 2>&1)
-  echo "@'s author ${authored[$copy/before]} before it and ${authored[$copy/after]} after it; the newest operation: ${authored[$copy/operation]}"
 }
 
 if going; then
-  jj_rows image "$ws" "$image_jj" "$clone"
+  jj_rows image "$ws" "$image_jj"
 fi
 if going; then
-  jj_rows control "$control_ws" "$control_jj" "$control_clone"
-fi
-
-# The image and control copies' commits before each shim command: the one before describedArgs is
-# made on its copy's own handoff commit, whose message names the copy and whose dates are the
-# clock's, and the one before adoptionArgs on that copy's commit before describedArgs, so their
-# ids differ, and everything else of them must be the same.
-if going; then
-  for command in describedArgs adoptionArgs; do
-    case $command in
-      describedArgs) want="one commit but for its parent, each copy's own handoff commit" ;;
-      adoptionArgs) want="one commit but for its parent, each copy's own commit before describedArgs" ;;
-    esac
-    image_commit=${committed[image/$command]:-}
-    control_commit=${committed[control/$command]:-}
-    if [ -z "$image_commit" ] || [ -z "$control_commit" ]; then
-      verdict "setup image and control commits before $command" fail "image ${image_commit:-none}, control ${control_commit:-none}" "$want" "a commit was not made"
-    elif [ "${commit_body[image/$command]}" = "${commit_body[control/$command]}" ]; then
-      verdict "setup image and control commits before $command" pass "image $image_commit and control $control_commit: the same tree, identity, dates and message" "$want"
-    else
-      verdict "setup image and control commits before $command" fail "image $image_commit, control $control_commit: they differ beyond their parents" "$want"
-    fi
-  done
+  jj_rows control "$control_ws" "$control_jj"
 fi
 
 if going; then
@@ -1596,23 +1528,9 @@ if going; then
     else
       verdict "c-handoff-head-read-memory standing $copy commit" fail "$standing" "the pushed commit's 40-character id" "no commit was pushed"
     fi
-    undescribed=$(cat "$out/$copy-described.out" 2> /dev/null)
-    same "c-shim-adoption-memory undescribed $copy" "describedArgs printed [$undescribed]" "describedArgs printed []"
-    got="@'s author ${authored[$copy/before]:-unread} before the unmeasured adoptionArgs and ${authored[$copy/after]:-unread} after it; the newest operation: ${authored[$copy/operation]:-unread}"
-    want="@'s author $JJ_EMAIL, the probe's, before the unmeasured adoptionArgs and $adopter_email after it; the newest operation: edit commit metadata for commit <id>, metaedit's"
-    if [ "${authored[$copy/before]:-}" = "$JJ_EMAIL" ] && [ "${authored[$copy/after]:-}" = "$adopter_email" ] &&
-      [[ ${authored[$copy/operation]:-} == "edit commit metadata for commit "* ]]; then
-      verdict "c-shim-adoption-memory author $copy" pass "$got" "$want"
-    else
-      verdict "c-shim-adoption-memory author $copy" fail "$got" "$want"
-    fi
   done
   under_bound "c-handoff-head-read-memory standing image" image-standing
   reaches_bound "c-handoff-head-read-memory standing control" control-standing "${control_pack_kib:-unread}" "the pack's size"
-  under_bound "c-shim-adoption-memory described image" image-described
-  under_bound "c-shim-adoption-memory adoption image" image-adoption
-  reaches_bound "c-shim-adoption-memory described control" control-described "${control_pack_kib:-unread}" "the pack's size"
-  reaches_bound "c-shim-adoption-memory adoption control" control-adoption "${control_pack_kib:-unread}" "the pack's size"
 fi
 
 # --------------------------------------------------------------------------------------------
@@ -1632,7 +1550,7 @@ r10_rows() { # r10_rows <copy>
   }
   measure "$copy-file-list" "${limit[@]}" --env JJ_RANDOMNESS_SEED=201 -- "$jj" --ignore-working-copy -R "$dir" file list -r @-
   measure "$copy-standing" "${limit[@]}" --env JJ_RANDOMNESS_SEED=202 -- "$jj" -R "$dir" "${standing_args[@]}"
-  shim_rows "$copy" "$dir" "$jj" "$(copy_clone "$copy")" 203 "${limit[@]}"
+  import_rows "$copy" "$dir" "$jj" "$(copy_clone "$copy")" 203 "${limit[@]}"
   measure "$copy-new" "${limit[@]}" --env JJ_RANDOMNESS_SEED=205 -- "$jj" -R "$dir" new
   edit_two_dirs "$dir"
   measure "$copy-diff" "${limit[@]}" --env JJ_RANDOMNESS_SEED=206 -- "$jj" -R "$dir" diff

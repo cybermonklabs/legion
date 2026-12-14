@@ -131,14 +131,14 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 	answeredRoot := treeRoot("LEGION-190", "in_progress", phase.AwaitingPerson)
 	answeredRoot.Awaiting = &record.Awaiting{Ask: "ask-q", AnsweredAt: &answeredAt, AnsweredBy: record.AnsweredByAsk,
 		Since: record.EventMark{Seq: 5}}
-	// A root held before its retro for its child at work, and a root whose task was stopped in
-	// its merge. The parent held for its child gives up its slot even with a binding. The
-	// stopped root keeps no slot because it has no live binding.
+	// A root held before its retro for its child at work, and a root whose one task was stopped
+	// in its merge. The parent held for its child gives up its slot even with a binding. The
+	// stopped root stands at its merge with no hold and keeps no slot, since its tasks are stopped.
 	heldParent := treeRoot("LEGION-195", "needs_review", phase.Held)
 	heldParent.Hold = &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
 	childAtWork := treeMember("LEGION-196", "LEGION-195", "LEGION-195", "in_progress", phase.Implementing)
-	stoppedTask := treeRoot("LEGION-197", "needs_review", phase.Held)
-	stoppedTask.Hold = &record.Hold{From: phase.Merging, Reason: record.HoldTaskStopped}
+	stoppedTask := treeRoot("LEGION-197", "needs_review", phase.Merging)
+	stoppedTask.TasksStopped = true
 	// A running tree under an open gate whose sub-parent held a phase start because a child of it
 	// is still open: it stands in awaiting_children, holding no slot, and its held-by is that open
 	// child, LEGION-187, which Dispatch shows at todo under it (record.LineFacts.StartedParentWaits).
@@ -204,7 +204,7 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 		{Issue: "LEGION-181", Reason: record.HeldChildrenFirst, HeldBy: []string{"LEGION-182"}},
 		{Issue: "LEGION-186", Reason: record.HeldAwaitingChildren, HeldBy: []string{"LEGION-187"}},
 		{Issue: "LEGION-195", Reason: record.HeldChildrenBeforeRetro, HeldBy: []string{"LEGION-196"}},
-		{Issue: "LEGION-197", Reason: record.HeldTaskStopped},
+		{Issue: "LEGION-197", Reason: record.HeldTasksStopped},
 	}
 	if !reflect.DeepEqual(got.Admission.Held, wantHeld) {
 		t.Fatalf("admission.held = %#v, want %#v", got.Admission.Held, wantHeld)
@@ -261,8 +261,8 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 			both, want)
 	}
 
-	// heldBy is absent where no issue holds the one that waits — a root whose label is off, a task
-	// that was stopped, an issue the pass names nowhere — which is a nil slice the wire form then
+	// heldBy is absent where no issue holds the one that waits — a root whose label is off, an
+	// issue whose tasks are stopped, an issue the pass names nowhere — which is a nil slice the wire form then
 	// omits, and not an empty array. at_work and close_waits are beside them: the accepted ancestor
 	// in merging reads at_work and nothing holds it (record.HeldAtWork), and the merged issue in
 	// verifying reads close_waits and nothing holds it either (record.HeldCloseWaits).
@@ -271,7 +271,7 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 		if err != nil {
 			t.Fatalf("marshal the held row of %s: %v", row.Issue, err)
 		}
-		holds := !slices.Contains([]record.HeldReason{record.HeldLabelOff, record.HeldTaskStopped, record.HeldAtWork, record.HeldCloseWaits, record.HeldUnclassified}, row.Reason)
+		holds := !slices.Contains([]record.HeldReason{record.HeldLabelOff, record.HeldTasksStopped, record.HeldAtWork, record.HeldCloseWaits, record.HeldUnclassified}, row.Reason)
 		if (row.HeldBy != nil) != holds || strings.Contains(string(wire), `"heldBy"`) != holds {
 			t.Errorf("the held row of %s reads %s, want heldBy carried %t under the word %s", row.Issue, wire, holds, row.Reason)
 		}

@@ -22,7 +22,7 @@ import (
 // admission slot and no role of it works, once no other task of it runs; another task's work goes
 // on beside the wait, under the admission it would have with no child open, and inherits nothing of
 // it. This file holds the one move every door takes — the transition's guard (Engine.transition),
-// the release of a hold (retryPhase), the restart of a stopped task (startAtFirstStep), the first
+// the release of a hold (retryPhase), the restart of a stopped task (restartTask), the first
 // step of a task that comes due while the run is under way (startReady, holdFirstStep) and the
 // admission pass (StopForChildren, HoldPromotedStart) — what the move says, and the return the
 // admission pass makes once no open child is left (ReturnFromChildren).
@@ -94,7 +94,7 @@ type childrenHold struct {
 	// Readmission is the person's re-admission the held start would have named, which the wait
 	// keeps (record.ChildrenWait.Readmission) and the return's start
 	// names (ReturnFromChildren, start), nil for none: a held root's
-	// release names its todo (retryPhase, startAtFirstStep, and a move of a review round the release
+	// release names its todo (retryPhase, and a move of a review round the release
 	// settled, holdForChildren, each reading withReadmission), a re-admitted tree's member brought
 	// back names the tree's (HoldPromotedStart), a task's first step names what its start would
 	// have (holdFirstStep), and the admission pass's stop names the one its queued start named
@@ -104,7 +104,7 @@ type childrenHold struct {
 
 // awaitChildren holds the start hold names of the task of s, its owner, on the issue's one wait on
 // its open children, and is the one move into that wait: the transition's guard, the release of a
-// hold, the restart of a stopped task at its first step (startAtFirstStep), the first step of a
+// hold, the restart of a stopped task at its place (restartTask), the first step of a
 // task that comes due (holdFirstStep) and the admission pass all write it here. s's walk is where
 // the caller holds its task, after any move of it (moveTask): each door has read it already, so
 // the move reads it no second time. In one transaction it
@@ -122,7 +122,7 @@ type childrenHold struct {
 //     (record.AcceptedStatus, retro), it first ends every step of another root that waits on the
 //     parent's approval request (endsAcceptedBases);
 //   - writes the issue once there (putScopeAt), the owner standing at the place of the held start:
-//     the transition's guard (holdForChildren), the restart of a stopped task (startAtFirstStep)
+//     the transition's guard (holdForChildren), the restart of a stopped task (restartTask)
 //     and the first step of a task that comes due (holdFirstStep) move the task there, and the
 //     release of a hold and the admission pass hold the start of the phase the task already stands
 //     at. The wait holds the start of its owner alone, so the return sends that one start
@@ -157,8 +157,8 @@ type childrenHold struct {
 //
 // A task that stands in awaiting_children already (from) is left as it stands and nothing is sent
 // again: its start is the one the wait holds. No door passes one — each moves a task standing in
-// planning through accepting, except startAtFirstStep, whose task stands in the phase its stopped
-// task's hold is from (its from), the retro or the merge among them, and holdFirstStep, whose task
+// planning through accepting, except restartTask, whose task stands in the phase its stop left it
+// at (its from), the retro or the merge among them, and holdFirstStep, whose task
 // waiting for its first step stands at admitted, and the admission pass's next look at a parent
 // that waits adds any child newly open under it to the wait's children (KeepWaitChildren) and moves
 // nothing — so that test is a defensive one. The issue keeps one wait, for one task: while it waits,
@@ -819,9 +819,8 @@ func undeliveredStart(issue record.Issue, at phase.Phase, role claim.Role, owed 
 //     then writes the issue once, as for every return, where its tasks put it with that task at
 //     step, and writes the status of that phase once. After that write, the task stops at step
 //     as stop_task stops it, naming the step and the role (stopLostRole), on its scope read again
-//     (scopeAgain). Where no other task of the issue runs, the stop holds the issue from step and
-//     keeps the status the return wrote; where another task runs, the issue stands where its tasks
-//     then put it, as after every stop_task. The task's owner is told once. Only a rebuilt return
+//     (scopeAgain). A stop holds nothing, so the issue stands where its tasks then put it, as
+//     after every stop_task, and keeps the status the return wrote. The task's owner is told once. Only a rebuilt return
 //     lands on such a step: a step that runs as a phase of its own is one of Legion's own roles,
 //     which every deployment defines, and a role of a deployment's own runs as step. Nothing below
 //     is made for that task (childrenBack.stopped): no task is built, no handoff cleared and no

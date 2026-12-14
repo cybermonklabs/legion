@@ -58,8 +58,9 @@ func putStandingPlan(t *testing.T, tx pgx.Tx, issue Issue, state TaskState, plac
 
 // oneTaskStanding is one row of the guard of an issue of one task: an issue standing in phase,
 // held by hold where it is held, its one task in state at place, and the running steps the issue
-// reads (want). A held issue's task is held for the hold's reason (TaskHeld), or stopped for a
-// stop, so the step a held task stands at reads as held (RunningStep.Held).
+// reads (want). A held issue's task is held for the hold's reason (TaskHeld), so the step a held
+// task stands at reads as held (RunningStep.Held). A stopped task stands at its place, held by
+// nothing.
 type oneTaskStanding struct {
 	name  string
 	phase phase.Phase
@@ -69,9 +70,9 @@ type oneTaskStanding struct {
 	want  []RunningStep
 }
 
-// oneTaskStandings is one row for each phase of phase.All, and one for each hold an issue of one
-// task takes: a failed claim's, an escalation's, the hold for its children before its retro and
-// its owner's stop of its task.
+// oneTaskStandings is one row for each phase of phase.All, one for each hold an issue of one task
+// takes: a failed claim's, an escalation's and the hold for its children before its retro, and one
+// for its owner's stop of its task.
 func oneTaskStandings() []oneTaskStanding {
 	step := func(position int) TaskPlace { return TaskPlace{Kind: PlaceStep, Position: position} }
 	retro, merge := TaskPlace{Kind: PlaceRetro}, TaskPlace{Kind: PlaceMerge}
@@ -110,7 +111,7 @@ func oneTaskStandings() []oneTaskStanding {
 			want: held(running(step(5), "checker", phase.Step, "checker"))},
 		{name: "held for its children", phase: phase.Held, hold: &Hold{From: phase.Retro, Reason: HoldForChildren}, state: TaskHeld, place: retro,
 			want: held(running(retro, claim.RoleImplementer, phase.Retro, "implementer"))},
-		{name: "held for its stopped task", phase: phase.Held, hold: &Hold{From: phase.Testing, Reason: HoldTaskStopped}, state: TaskStopped, place: step(3)},
+		{name: "its task stopped at its step", phase: phase.Testing, state: TaskStopped, place: step(3)},
 	}
 }
 
@@ -118,7 +119,7 @@ func oneTaskStandings() []oneTaskStanding {
 // of phase.All and in each hold it can take, reads with the issue exactly the step it stands at,
 // read from its plan rows: at step the step's role, a role the deployment defines. An issue that
 // stands at no step (admitted, awaiting_person, awaiting_children, verifying and done) reads none,
-// whatever place its task keeps, and so does one its stopped task holds, whose step is no running
+// whatever place its task keeps, and so does one whose task is stopped, whose step is no running
 // step. A held issue reads the step its held task keeps. Which of those steps take work is
 // workflow.OpenStepsOf's to say, and internal/workflow's
 // TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStepsRole holds it. Each
@@ -146,7 +147,11 @@ func TestAnIssueOfOneTaskReadsTheStepItStandsAtInEveryPhase(t *testing.T) {
 				issue.ChildrenWait = &ChildrenWait{Start: phase.Implementing, Task: "Finish the widget.", Reason: "a child of it is open", Since: since}
 			}
 			putStandingPlan(t, tx, issue, standing.state, standing.place, oneTaskPlan)
-			seedAt(t, tx, issue, standing.phase)
+			if standing.state == TaskStopped {
+				seedStopped(t, tx, issue, standing.phase)
+			} else {
+				seedAt(t, tx, issue, standing.phase)
+			}
 		}
 	})
 	for _, p := range phase.All {
@@ -377,64 +382,56 @@ func TestAnIssueReadsEachOfItsRunningSteps(t *testing.T) {
 	})
 }
 
-// The step a stop ended is no running step, and is read from the plan rows while the issue's stop
-// holds it (StoppedStep): the role, the phase and the agent of the step the stopped task stands
-// at, here checker's step 5, a role the deployment defines, whose role the phase step does not name,
-// read for the stopped task by its id and for the issue that names no task alike. An issue held
-// for an escalation with its task held has none, and so does an issue that is not held, and an
-// issue whose task was stopped before its first step.
+// The role of the act a stopped task stands at is read from its plan rows (StoredPlan.StoppedRole),
+// since a stopped task's step is no running step: here checker's step 5, a role the deployment
+// defines, whose role the phase step does not name. A task held for an escalation has none, and so
+// do a running task and a task stopped before its first step.
 //
-// The fault it catches is the step read from the issue's phase rather than its plan rows (its
-// control), which names no role at step.
-func TestTheStepAStopEndedIsReadFromThePlanRows(t *testing.T) {
+// The fault it catches is the role read from the issue's running steps rather than its plan rows
+// (its control), which names none for a stopped task.
+func TestTheRoleAStopEndedIsReadFromThePlanRows(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
 	stopped := issueFixture("LEGION-208")
-	stopped.Phase, stopped.Hold = phase.Held, &Hold{From: phase.Step, Reason: HoldTaskStopped}
 	escalated := issueFixture("LEGION-209")
-	escalated.Phase, escalated.Hold = phase.Held, &Hold{From: phase.Step, Reason: HoldEscalated}
+	escalated.Hold = &Hold{From: phase.Step, Reason: HoldEscalated}
 	working := issueFixture("LEGION-210")
-	working.Phase = phase.Step
 	early := issueFixture("LEGION-211")
-	early.Phase, early.Hold = phase.Held, &Hold{From: phase.Admitted, Reason: HoldTaskStopped}
 	atChecker := TaskPlace{Kind: PlaceStep, Position: 5}
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, standing := range []struct {
 			issue Issue
+			at    phase.Phase
 			state TaskState
 			place TaskPlace
 		}{
-			{stopped, TaskStopped, atChecker},
-			{escalated, TaskHeld, atChecker},
-			{working, TaskRunning, atChecker},
-			{early, TaskStopped, TaskPlace{}},
+			{stopped, phase.Step, TaskStopped, atChecker},
+			{escalated, phase.Held, TaskHeld, atChecker},
+			{working, phase.Step, TaskRunning, atChecker},
+			{early, phase.Admitted, TaskStopped, TaskPlace{}},
 		} {
 			putStandingPlan(t, tx, standing.issue, standing.state, standing.place, oneTaskPlan)
-			seedAt(t, tx, standing.issue, standing.issue.Phase)
+			if standing.state == TaskStopped {
+				seedStopped(t, tx, standing.issue, standing.at)
+			} else {
+				seedAt(t, tx, standing.issue, standing.at)
+			}
 		}
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		read, err := records.Issue(ctx, tx, stopped.Key)
 		must(t, err)
-		if len(read.Running) != 0 {
-			t.Errorf("%s, its task stopped, reads the running steps %+v, want none", stopped.Key, read.Running)
+		if len(read.Running) != 0 || read.Hold != nil {
+			t.Errorf("%s, its task stopped, reads the running steps %+v and the hold %+v, want neither", stopped.Key, read.Running, read.Hold)
 		}
-		want := RunningStep{Task: "a", Place: atChecker, Role: "checker", Phase: phase.Step, Agent: "checker", RunsAsAgent: "checker"}
-		for _, task := range []string{"", "a"} {
-			step, ok, err := records.StoppedStep(ctx, tx, *read, task)
+		for _, issue := range []Issue{stopped, escalated, working, early} {
+			key := issue.Key
+			stored, err := records.Plan(ctx, tx, key, issue.Generation)
 			must(t, err)
-			if !ok || step != want {
-				t.Errorf("StoppedStep of %s for task %q = %+v (%t), want %+v", stopped.Key, task, step, ok, want)
-			}
-		}
-		for _, key := range []string{escalated.Key, working.Key, early.Key} {
-			other, err := records.Issue(ctx, tx, key)
-			must(t, err)
-			for _, task := range []string{"", "a"} {
-				if step, ok, err := records.StoppedStep(ctx, tx, *other, task); err != nil || ok {
-					t.Errorf("StoppedStep of %s for task %q = %+v (%t, %v), want none: no stop of its task ended a step", key, task, step, ok, err)
-				}
+			role, ok := stored.StoppedRole("a")
+			if want := key == stopped.Key; ok != want || want && role != "checker" {
+				t.Errorf("StoppedRole of task a of %s = %q (%t), want checker only for %s, whose task stopped at checker's step", key, role, ok, stopped.Key)
 			}
 		}
 	})
@@ -462,8 +459,9 @@ func builtTask(issue string, generation uint64, state TaskState, place TaskPlace
 //
 // Every other issue whose task stands at its merge reads the merger's step there, whose agent is
 // the merger's own and not the plan step its row carries: one in merging, one held from merging
-// by a failed claim or for an escalation, a read of a held issue's pod, which holds no hold reason
-// (IssueStanding), and the step a stop ended (StoppedStep).
+// by a failed claim or for an escalation, and a read of a held issue's pod, which holds no hold
+// reason (IssueStanding). One whose task stopped at its merge reads none, and the role of its
+// stopped act is the merger's (StoredPlan.StoppedRole).
 //
 // The faults it catches are a read of the held parent's steps at the place its task keeps (its
 // control: RunningOf with no reading of the hold), which names the merger at its merge, and a
@@ -496,8 +494,7 @@ func TestAParentHeldForItsChildrenReadsTheStepAtItsMergeAsItsRetros(t *testing.T
 			state: TaskHeld, place: merge, want: heldAtMerge},
 		{name: "held from merging for an escalation", phase: phase.Held, hold: &Hold{From: phase.Merging, Reason: HoldEscalated},
 			state: TaskHeld, place: merge, want: heldAtMerge},
-		{name: "held from merging for its stopped task", phase: phase.Held, hold: &Hold{From: phase.Merging, Reason: HoldTaskStopped},
-			state: TaskStopped, place: merge},
+		{name: "its task stopped at its merge", phase: phase.Merging, state: TaskStopped, place: merge},
 	}
 	key := func(i int) string { return fmt.Sprintf("LEGION-%d", 500+i) }
 	inTx(t, st, func(tx pgx.Tx) {
@@ -505,7 +502,11 @@ func TestAParentHeldForItsChildrenReadsTheStepAtItsMergeAsItsRetros(t *testing.T
 			issue := issueFixture(key(i))
 			issue.Hold = standing.hold
 			putStandingPlan(t, tx, issue, standing.state, standing.place, builtTask)
-			seedAt(t, tx, issue, standing.phase)
+			if standing.state == TaskStopped {
+				seedStopped(t, tx, issue, standing.phase)
+			} else {
+				seedAt(t, tx, issue, standing.phase)
+			}
 		}
 	})
 	inTx(t, st, func(tx pgx.Tx) {
@@ -538,10 +539,10 @@ func TestAParentHeldForItsChildrenReadsTheStepAtItsMergeAsItsRetros(t *testing.T
 				held.Key, pod.Running, heldAtMerge)
 		}
 
-		stopped, err := records.Issue(ctx, tx, key(5))
+		stopped, err := records.Plan(ctx, tx, key(5), issueFixture(key(5)).Generation)
 		must(t, err)
-		if step, ok, err := records.StoppedStep(ctx, tx, *stopped, ""); err != nil || !ok || step != atMerge[0] {
-			t.Errorf("StoppedStep of %s = %+v (%t, %v), want the merger's step at its merge %+v", stopped.Key, step, ok, err, atMerge[0])
+		if role, ok := stopped.StoppedRole("a"); !ok || role != claim.RoleMerger {
+			t.Errorf("StoppedRole of task a of %s = %q (%t), want the merger's at its merge", key(5), role, ok)
 		}
 	})
 }

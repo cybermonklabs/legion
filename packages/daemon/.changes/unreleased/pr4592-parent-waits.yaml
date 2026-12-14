@@ -42,8 +42,8 @@ body: |-
   parent whose pull request merged during the wait comes back at the start it held, and one that
   held `accepting` comes back into `accepting` as a move into it does, a failed architect of its
   own started again and the accepting step's run opened. A stopped task that a later version of
-  the plan or a person's todo starts again at its first step under an open child waits in
-  `awaiting_children` too, holding that start. Each task the return starts names the children
+  the plan starts again at its place under an open child waits in `awaiting_children` too,
+  holding that start. Each task the return starts names the children
   that merged during the wait, with their pull requests, and asks for no merge of the default
   branch. Every testing task of a parent, an issue with a Dispatch child, waited or not, asks the
   tester to test the

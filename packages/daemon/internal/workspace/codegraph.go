@@ -202,7 +202,8 @@ func WarmCodegraphIndexNow(ctx context.Context, start procgroup.Starter, dir, re
 // its index was ready. start starts each codegraph the warm-up runs (procgroup.Starter, never
 // nil): a shim's is its own guard's (internal/shim's Config.WarmCodegraph), which holds the child
 // out of the reaper of the shim's orphans. The issue pod's guard (podGuard) is on: the shim's
-// warm-up is the issue pod's.
+// warm-up is the issue pod's, and so is the build `legion worker-shim host warm-codegraph-run`
+// runs for a task's copy on the issue volume that a role's `legion working-copy` made.
 func WarmCodegraphIndex(ctx context.Context, start procgroup.Starter, dir string, launched time.Time) {
 	warmCodegraphIndexOn(ctx, clock.Real(), start, true, dir, launched, "")
 }
@@ -254,9 +255,9 @@ func WarmCodegraphIndex(ctx context.Context, start procgroup.Starter, dir string
 //
 // podGuard is what an issue pod's warm-up adds around its build (INFRA-5717): R1's memory cap with
 // its parse-worker count and the build in a process group of its own (runCodegraph), and R2's
-// record of the last build, with the wait for a stop that reached the build first. The shim's
-// warm-up runs with it (WarmCodegraphIndex), the warm-up of a tmux host's workspace without it
-// (WarmCodegraphIndexNow), which is the warm-up as it was before the cap, but
+// record of the last build, with the wait for a stop that reached the build first. The issue
+// pod's warm-ups run with it (WarmCodegraphIndex), the warm-up of a tmux host's workspace without
+// it (WarmCodegraphIndexNow), which is the warm-up as it was before the cap, but
 // with CODEGRAPH_NO_WAL_DEFER=1 (codegraphEnvironment).
 //
 // repairer is WarmCodegraphIndexNow's: the daemon whose one repair of dir a build in a process

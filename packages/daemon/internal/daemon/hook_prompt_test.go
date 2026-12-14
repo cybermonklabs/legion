@@ -301,7 +301,7 @@ func TestARelaunchParkedOverALiveProcessHoldsNoRow(t *testing.T) {
 }
 
 // parkedOverItsProcess creates role's claim on issue, the root of its own tree, idle on the process
-// it records, which speaks the contract before the daemon's (liveClaim), under the stale-plugin
+// it records, which speaks a contract below the daemon's floor (liveClaim), under the stale-plugin
 // relaunch parked in the wake pacing over that process. The pacing lets the relaunch's place out
 // an hour ahead (parkedFor) and the machines' clock fires no timer the test does not fire
 // (heldClock), so the relaunch waits through the whole test. It is raised by a StalePlugin post
@@ -315,7 +315,7 @@ func parkedOverItsProcess(t *testing.T, sup *supervisor, issue string, role clai
 	sup.deps.Clock = &heldClock{}
 	sup.deps.WakePace = parkedFor(sup.deps.Clock, time.Hour)
 	token := mustClaimToken(t, issue, role)
-	live := liveClaim(1, token, sup.deps.PluginContract-1)
+	live := liveClaim(1, token, sup.deps.PluginFloor-1)
 	live.Token, live.Project, live.Tree, live.Issue, live.Role, live.State = token, "legion", issue, issue, role, supervise.StateIdle
 	machine, _, err := sup.Create(ctx, live, "")
 	if err != nil {

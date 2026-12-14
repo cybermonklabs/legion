@@ -130,3 +130,28 @@ func TestTheIdleViewReadsTheSlotOfEachStartThatWaitsForItsPod(t *testing.T) {
 		t.Errorf("the view's waiting starts = %+v, want %+v", view.WaitingStarts, want)
 	}
 }
+
+// The view reads whether each start that waits for the pod names a start of the issue's working
+// copy at its branch (record.SuperviseRequest.StartAt), whose role runs `legion working-copy` as a
+// start on a task's own branch does, so the release's notice can name that command for it. Such a
+// start and a start of the same role and slot that names none are two. The control is the reader
+// without `payload ? 'startAt'`: the two read as one start, with no StartAt.
+func TestTheIdleViewReadsAStartAtTheIssuesBranch(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	openRunningTree(t, st)
+	suspendedImplementer(t, st, supervise.SuspendedByOperator)
+	queueTriedStart(t, st, 41, claim.RoleImplementer, waitText(claim.RoleImplementer), true)
+	if _, err := st.Pool().Exec(context.Background(), `update outbox set payload = payload ||
+		jsonb_build_object('startAt', jsonb_build_object('bookmark', 'legion/' || issue, 'base', 'main')) where id = 41`); err != nil {
+		t.Fatal(err)
+	}
+	queueTriedStart(t, st, 42, claim.RoleImplementer, waitText(claim.RoleImplementer), true)
+
+	view := idleViewOf(t, st, rootIssue)
+	implementer := claim.Agent(claim.RoleImplementer)
+	want := []pods.PodWaitingStart{{Role: claim.RoleImplementer, Slot: implementer, StartAt: true}, {Role: claim.RoleImplementer, Slot: implementer}}
+	if !slices.Equal(view.WaitingStarts, want) {
+		t.Errorf("the view's waiting starts = %+v, want %+v", view.WaitingStarts, want)
+	}
+}

@@ -62,7 +62,7 @@ On the second issue, `a` and `c` each change the one line of `x.txt` that `main`
 | `two-tasks-two-copies` | separate copies: on the first issue, `a` and `b` work at one time in two directories, `a` in the issue's own working copy on `legion/<KEY>` and `b` in the copy of `legion/<KEY>.b` |
 | `d-starts-from-the-join` | joined inputs: `d` starts at a commit that holds the last commits of `a`, `b` and `c`, and `e` starts at a commit that holds the last commit of every other task |
 | `join-conflict-repaired` | conflict repair: GitHub refuses to join `c` into `legion/<KEY>.d.join`, `d`'s first step repairs the join, and then the join branch holds both lines of `x.txt` and no conflict marker |
-| `one-pod` | on each issue, every launch and every adoption of a working copy went into the issue's one pod, and each agent was launched once, plus once for each reviewer restart at a new head |
+| `one-pod` | on each issue, every launch went into the issue's one pod, so every `legion working-copy` an agent ran is in that pod, and each agent was launched once, plus once for each reviewer restart at a new head |
 
 ## Controls
 
@@ -74,7 +74,7 @@ It ends at the check that the control names.
 | `TASK_COPIES_CONTROL` | what the driver changes | the check, and how it ends |
 | :--- | :--- | :--- |
 | `rows-deleted` | it deletes the example issue's plan rows once the plan is given | `two-tasks-two-copies` reads no task, `UNKNOWN` |
-| `adoption-drops-branch` | every adoption reaches the pod's shim with no branch, so the shim makes only the issue's own working copy | `two-tasks-two-copies` fails on `b`'s step |
+| `working-copy-drops-branch` | every agent runs `legion working-copy` with no branch, so it makes only the issue's own working copy | `two-tasks-two-copies` fails on `b`'s step |
 | `no-needs` | `c` needs nothing, and `e` needs `b` and `d` | `d-starts-from-the-join` fails on `b`'s last commit |
 | `starts-unrecorded` | it forgets the commit where `d`'s working copy started | `d-starts-from-the-join` reads no start, `UNKNOWN` |
 | `no-repair` | the agent of `d`'s first step works with the repair taken out of its task | `join-conflict-repaired` fails on `c`'s last commit |
@@ -94,7 +94,7 @@ If that check passes, the run ends with `FAIL control TASK_COPIES_CONTROL=<contr
 | PostgreSQL, `nats-server`, `git` | real |
 | GitHub | a fake REST API over a real git repository, with a person's review sent as an envelope on the broker |
 | runtime | the Kubernetes runtime's fake: each issue's pod is a directory of the driver's own, and nothing calls a Kubernetes API |
-| working copies | the driver makes each copy as the shim's adoption does, with production's path helpers `sandbox.WorkspaceDir` and `workspace.TaskDir` |
+| working copies | each agent whose task opens with `legion working-copy --branch <task branch>` runs it: the driver makes the copy as that command does, with production's path helpers `sandbox.WorkspaceDir` and `workspace.TaskDir` |
 | agents and models | none run: the driver plays each agent in the directory that its task names |
 | the Apps' tokens, Envoy's listener | stand-ins of the driver's own |
 

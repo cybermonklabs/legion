@@ -2175,8 +2175,9 @@ func (f RestartPhase) namedIssue() (string, bool) { return f.Issue, true }
 // accepting) as the route read them (api's signOff), which the workflow judges again under the
 // fact lock (ArchitectRequest, EnteredRequest). Task is the task of the issue's plan it accepts,
 // "" for none named: a sign-off that names none is of the one task at accepting, refused
-// TASK_REQUIRED where two or more stand there, and one that names a task not at accepting is
-// refused TASK_NOT_AT_PHASE (workflow's actScope); of a run with no plan rows it is the issue's
+// TASK_REQUIRED where two or more tasks that are not stopped stand there, and one that names a
+// task not at accepting, or a stopped task, or names none where a stopped task alone stands there,
+// is refused TASK_NOT_AT_PHASE (workflow's actScope); of a run with no plan rows it is the issue's
 // sign-off as before, and one that names a task is refused TASK_NOT_AT_PHASE (TaskOfNoPlan).
 type SignOff struct {
 	Issue      string
@@ -2800,13 +2801,6 @@ type ClaimReady struct {
 	// stands for Role's own token (record.ClaimOrOwn).
 	Claim  claim.Token
 	Launch uint64
-	// Paced is the second source alone saying that the catch-up this ready writes stands in place
-	// of a launch, and so is a wake the daemon's pacing holds to its turn like the launch it
-	// replaces (workflow.Config.HoldCatchUp). The launch's own ready sets none: that launch took
-	// its turn at the machine's gate (supervise's reserveWake) and the catch-up it leads to is part
-	// of the same wake. A fact applies once for the row that wrote it (ApplyFact's id), so the row
-	// joins the pacing once per start row however often the row runs.
-	Paced bool
 	// Relaunch is the sentence that tells the claim's new process what the last let-go of its
 	// process ended (supervise.RelaunchSentence), while the claim's record of it is untold
 	// (supervise.EndedWork.Tells); "" otherwise. A record that still tells is one of the claim's
@@ -3406,6 +3400,15 @@ func TaskNotAtPhase(issue, task string, stands, at phase.Phase) *Refusal {
 		"task %s of %s stands at %s, not at %s.", task, issue, stands, at)}
 }
 
+// TaskStoppedAtPhase is the 409 TASK_NOT_AT_PHASE refusal of an owner's call on issue at the act
+// at that names task, which is stopped, or names no task where task, stopped, alone stands at at
+// (workflow's actScopeWith): a stopped task stands at its place but works at no act until a later
+// version of its plan changes it (workflow's restartTask). It changed nothing.
+func TaskStoppedAtPhase(issue, task string, at phase.Phase) *Refusal {
+	return &Refusal{Status: 409, Code: "TASK_NOT_AT_PHASE", Message: fmt.Sprintf(
+		"task %s of %s is stopped, so it works at no %s until a later version of its plan changes it. This call changed nothing.", task, issue, at)}
+}
+
 // TaskOfNoPlan is the 409 TASK_NOT_AT_PHASE refusal of a call on issue that names task where the
 // issue's run has no plan rows: such a run is the issue itself, which holds no task, so the task
 // stands at no act (workflow's actScope, backwardScope and heldScope, and api's phase worker move
@@ -3413,18 +3416,6 @@ func TaskNotAtPhase(issue, task string, stands, at phase.Phase) *Refusal {
 func TaskOfNoPlan(issue, task string) *Refusal {
 	return &Refusal{Status: 409, Code: "TASK_NOT_AT_PHASE", Message: fmt.Sprintf(
 		"%s has no plan of tasks in Legion's record, so it has no task %s; a call that names no task acts on %s itself. This call changed nothing.", issue, task, issue)}
-}
-
-// RetryOfStoppedTask is the 409 TASK_STOPPED refusal of a release of issue's hold — the
-// architect's retry or escalation, the operator's restart — where the issue is held because task
-// was stopped for reason, the stop reason the task stores (record.PlanTask.StoppedReason): by its
-// owner, or by a failed step with no step before it to take the work back (record.HoldTaskStopped).
-// Its first sentence is that reason (stoppedSentence). A later version of the plan starts the task
-// again, and so does a person's todo on a root (workflow's releaseHeldRoot), but no retry of the
-// hold does.
-func RetryOfStoppedTask(issue, task, reason string) *Refusal {
-	return &Refusal{Status: 409, Code: "TASK_STOPPED", Message: fmt.Sprintf(
-		"%s; a later version of the plan that changes the task starts it again at its first step (register_plan), and a task that never started waits for its gate and its line first. This retry changed nothing.", stoppedSentence(issue, task, reason))}
 }
 
 // stoppedSentence is the sentence that says why task of issue was stopped, from reason, the stop

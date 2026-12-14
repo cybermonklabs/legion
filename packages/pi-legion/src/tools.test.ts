@@ -4917,7 +4917,7 @@ test("read_state's summary counts the wakes the pacing holds and says when the e
         claim: "legion-infra-infra-100-architect",
         issue: "INFRA-100",
         role: "architect",
-        kind: "catch-up",
+        kind: "launch",
         dueAt: "2026-11-16T08:00:23Z",
       },
       {
@@ -4940,9 +4940,9 @@ test("read_state's summary counts the wakes the pacing holds and says when the e
   const waitingLine = "wakes waiting 3 next 2026-11-16T08:00:08Z";
   expect(wakesLines(waiting)).toEqual([waitingLine]);
 
-  // The daemon's own golden, read through the client: three wakes, the first of them the earliest.
+  // The daemon's own golden, read through the client: two wakes, the first of them the earliest.
   const golden = await summaryLinesOf(goldenDaemon({ "/legion/v1/state": "state.json" }).daemon);
-  expect(wakesLines(golden)).toEqual(["wakes waiting 3 next 2126-09-22T09:17:56Z"]);
+  expect(wakesLines(golden)).toEqual(["wakes waiting 2 next 2126-09-22T09:17:56Z"]);
 });
 
 // What the controller reads of the slots in `read_state` with no field: the slots line

@@ -183,10 +183,11 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // still running in it, wherever its turn stood, so the Suspended patch that replaces it names it on
 // the Sandbox in the same write (displacing, suspendAnnotating): evaluate then reports each of
 // those roles ended by the daemon's replacement (Displaced), which the supervisor resumes uncharged
-// (LEGION-729). A pod already ended, or never the Sandbox's, is named nothing displaced: its roles
-// ended with it. Nor is a pod that never started, where no role ran: the launch that waited the
-// pod's start bound on it (startBound) was charged, and the next one replaces it rather than
-// waiting on it again. Where the Sandbox still runs and its own pod ended with a reason
+// where the role's claim owes work (LEGION-729). A pod already ended, or never the Sandbox's, is
+// named nothing displaced: its roles ended with it. Nor is a pod that never started, where no role
+// ran: the launch that waited the pod's start bound on it (startBound) was charged, and the next
+// one replaces it rather than waiting on it again. Where the Sandbox still runs and its own pod
+// ended with a reason
 // (runtime.PodEnd), the Suspended patch that replaces that pod records the end on the Sandbox
 // instead, keyed by the pod's uid (suspendRecordingEnd): an eviction ends every role of the pod,
 // and a role whose next check comes after this launch has replaced the pod reads the eviction

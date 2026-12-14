@@ -99,7 +99,7 @@ func WakeQueue(c *Claim) wakepace.Queue {
 }
 
 // WakeReason is why a paced wake of a claim goes ahead in the pacing's first queue (wakeReason),
-// which the line of a wake the first queue lets out names (WakeRanFields); the empty WakeReason is
+// which the line of a wake the first queue lets out names (wakeRanFields); the empty WakeReason is
 // none.
 type WakeReason string
 
@@ -157,11 +157,11 @@ func (m *Machine) placeFor(ctx context.Context, carried *wakepace.Place, now tim
 		m.log.Warn("supervise: this launch reached the wake gate an interval or more after the pacing let out the place its caller took; it joins its queue afresh",
 			"letOut", let.At, "late", now.Sub(let.At), "queue", queue.String(), "due", place.Estimate())
 	}
-	m.boundPlace(place)
+	m.boundPlace(place, now)
 	return place
 }
 
-// issueRank is the rank admission reads of the claim's issue (Deps.IssueRank), read under the RPC
+// issueRank is the rank of the claim's issue (Deps.IssueRank), read under the RPC
 // timeout. A read that fails is logged and answers the zero Rank: the place waits after every
 // ranked place rather than not at all.
 func (m *Machine) issueRank(ctx context.Context) wakepace.Rank {
@@ -179,12 +179,12 @@ func (m *Machine) issueRank(ctx context.Context) wakepace.Rank {
 }
 
 // boundPlace lets place out startOwedBound after the start the claim is owed was raised
-// (Claim.OwedStartSince), outside the rate, if it still waits then (wakepace.Place.LetOutBy). A
-// bound that has come lets the place out at once, so it is set before the place is bound to
-// TimerWake (bindWake), whose release takes the machine's lock.
-func (m *Machine) boundPlace(place *wakepace.Place) {
+// (Claim.OwedStartSince), outside the rate, if it still waits then (wakepace.Place.LetOutBy), judged
+// at now, the caller's reading of the clock. A bound that has come lets the place out at once, so it
+// is set before the place is bound to TimerWake (bindWake), whose release takes the machine's lock.
+func (m *Machine) boundPlace(place *wakepace.Place, now time.Time) {
 	if owed := m.claim.OwedStartSince(); !owed.IsZero() {
-		place.LetOutBy(owed.Add(startOwedBound))
+		place.LetOutBy(owed.Add(startOwedBound), now)
 	}
 }
 
@@ -275,7 +275,7 @@ func (m *Machine) takeEarlierPlace(carried *wakepace.Place) bool {
 	m.log.Info("supervise: the relaunch a report of the recorded death parked takes the place the boot took for it",
 		"due", carried.Estimate(), "queue", carried.Queue().String())
 	w.place, w.dueAtJoin = carried, carried.Joined().Due
-	m.boundPlace(carried)
+	m.boundPlace(carried, m.deps.Clock.Now())
 	m.rebindWake(carried)
 	return true
 }

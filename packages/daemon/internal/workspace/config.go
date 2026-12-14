@@ -281,7 +281,7 @@ var transportEnvironment = []string{"GIT_ALLOW_PROTOCOL=https"}
 type execRunner struct {
 	// start starts each command (procgroup.Starter, never nil), which every caller names: the
 	// daemon's and `legion workspace-init`'s is procgroup.NoReaper, and a shim's is its own guard's
-	// (internal/shim's adoptionDir), which holds the child out of the reaper of the shim's orphans.
+	// (internal/shim's openWorkspace), which holds the child out of the reaper of the shim's orphans.
 	// This package names none itself, so the start that reaps nothing never flows into a shim's
 	// program (internal/startwalk, which is not told one caller of a function from another).
 	start   procgroup.Starter

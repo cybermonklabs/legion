@@ -416,12 +416,11 @@ func rootRestartSentence(issue record.Issue, restart ownerRestart) string {
 }
 
 // stoppedAtAcceptance is whether s's task, the task that stands where its issue stands
-// (standingScope), was stopped at its acceptance (stop_task): held for its stop from accepting
-// (TaskScope.heldFor, TaskScope.placedAt), which is how the architect above a child stops an owner
-// that fails at each start: a later failure of the owner's claim starts nothing.
+// (standingScope), was stopped at its acceptance (stop_task): stopped where its place is accepting
+// (TaskScope.placedAt), which is how the architect above a child stops an owner that fails at each
+// start: a later failure of the owner's claim starts nothing.
 func stoppedAtAcceptance(s TaskScope) bool {
-	at, hold := s.standing()
-	return record.HeldForOf(at, hold, record.HoldTaskStopped) && record.PlacedAtOf(at, hold) == phase.Accepting
+	return s.walk.Stored && s.walk.State == record.TaskStopped && s.placedAt() == phase.Accepting
 }
 
 // Each path of the repair at the boot names itself in its log line (ownersAcceptanceRepair).
