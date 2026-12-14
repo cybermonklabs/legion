@@ -340,7 +340,10 @@ interface EarlyThread {
    *  there: no section or mark is placed over it. */
   readonly holds: () => boolean;
   /** The thread stands alone still to open: not under its block, neither opened there nor its
-   *  read given up. The placement's clocks wait for it (`holdSection`). */
+   *  read given up. The placement's clocks wait for it (`holdSection`). Online every attempt of
+   *  the read ends within its deadline and retries, so it opens or gives up; while the browser is
+   *  offline the read is paused, and the column stays held until the reader acts or selects
+   *  another item. */
   readonly opening: () => boolean;
   /** The turn the early stage and then the placement hold in place. */
   readonly theirTurn: RefObject<TheirTurn | undefined>;

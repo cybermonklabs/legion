@@ -1134,7 +1134,9 @@ const SECTION_AT = MARK_AT + MARK_HEIGHT - COLUMN_HEIGHT;
  *  1. a thread opens once, the first time it stands alone with its read answered - before its
  *     document places it, fallen back, or over a block that holds no slot for it - at its first
  *     unread reply under Oldest first and where it stands under Newest first, a scroll made only
- *     while the column is held; a thread under its block is placed with its section instead;
+ *     while the column is held, so a thread that first stands alone once the placement's clocks
+ *     have ended, such as a placed thread whose document fails later, makes no opening scroll; a
+ *     thread under its block is placed with its section instead;
  *  2. no clock of the placement's ends the hold while the thread stands alone still to open, with
  *     its read neither answered there nor given up;
  *  3. a thread fallen back - its document failed, or drawn without its block - lets the column go
