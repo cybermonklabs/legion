@@ -226,7 +226,7 @@ func TestARoundOpenAtBootThatAStartWaitsOnGoesOn(t *testing.T) {
 	rig.startWaits(checkerRole, checkerWaits, true)
 	rig.sweepsSettled(2)
 
-	want := runtime.DriftReasons{image, {Kind: runtime.DriftRoles, Text: waitingStartReason(claim.Agent(checkerRole), checkerRole, runtime.PodLack{Role: true}, podUpdatePod)}}.String()
+	want := runtime.DriftReasons{image, {Kind: runtime.DriftRoles, Text: waitingStartReason(claim.Agent(checkerRole), checkerRole, checkerRole, runtime.PodLack{Role: true}, podUpdatePod)}}.String()
 	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound || c.UpdateReasons != want || runtime.Breaks(c.UpdateReasons) {
 		t.Errorf("the implementer records round %q for %q, want the open round %q kept, its reasons written again as %q, with no mark of a drift that breaks",
 			c.UpdateRound, c.UpdateReasons, podUpdateRound, want)
@@ -248,7 +248,7 @@ func TestARoundOpenAtBootThatAStartWaitsOnGoesOnByIssueAndAtALaunch(t *testing.T
 	t.Parallel()
 	const olderReasons = "image ghcr.io/cybermonklabs/legion-worker@sha256:old, now ghcr.io/cybermonklabs/legion-worker@sha256:new"
 	image := driftOf(runtime.DriftImage)
-	want := runtime.DriftReasons{image, {Kind: runtime.DriftRoles, Text: waitingStartReason(claim.Agent(checkerRole), checkerRole, runtime.PodLack{Role: true}, podUpdatePod)}}.String()
+	want := runtime.DriftReasons{image, {Kind: runtime.DriftRoles, Text: waitingStartReason(claim.Agent(checkerRole), checkerRole, checkerRole, runtime.PodLack{Role: true}, podUpdatePod)}}.String()
 	for _, tc := range []struct {
 		name   string
 		member podUpdateRole
@@ -498,8 +498,8 @@ func TestEveryWaitThatDatesAPodsRoundIsNamedWithWhatThePodLacks(t *testing.T) {
 			start := tc.start
 			start.Since = since
 			waiting := []record.WaitingStart{start}
-			dated := waitBegan(rt, podUpdateIssue, podUpdatePod, nil, waiting)
-			named := s.waitingRoles(podUpdateIssue, podUpdatePod, nil, waiting)
+			dated := waitBegan(rt, podUpdateIssue, podUpdatePod, nil, waiting, podPlanRoles{})
+			named := s.waitingRoles(podUpdateIssue, podUpdatePod, nil, waiting, podPlanRoles{})
 			if !tc.want.Any() {
 				if !dated.IsZero() || len(named) != 0 {
 					t.Errorf("waitBegan = %s and waitingRoles = %+v, want neither to read a wait: the pod lacks nothing of %+v", dated, named, start)
@@ -540,7 +540,7 @@ func TestABootReadingByIssueReadsThePlansSlotDriftAndAPersistedSlotWait(t *testi
 	rig.tick()
 	rig.awaitPosted(claim.RoleImplementer)
 	c := rig.claimOf(claim.RoleImplementer)
-	waitReason := waitingStartReason("implementer-2", claim.RoleImplementer, runtime.PodLack{Slot: true}, podUpdatePod)
+	waitReason := waitingStartReason("implementer-2", claim.RoleImplementer, claim.RoleImplementer, runtime.PodLack{Slot: true}, podUpdatePod)
 	for _, want := range []string{slot.Text, waitReason} {
 		if !strings.Contains(c.UpdateReasons, want) {
 			t.Errorf("the boot reading records reasons %q, want it to name %q", c.UpdateReasons, want)

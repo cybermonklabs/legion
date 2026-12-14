@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -59,6 +60,11 @@ const (
 	// observation turning the bucket's TTL old ends the episode.
 	verifyRetryMax = 8 * time.Minute
 
+	// verifyCurrentnessInterval bounds this process's named-pull reads of one request's own pull
+	// request while a suite holds its answer (judgeSuites). A replacement can read once at its first
+	// pass. Whole verify reads keep the suite hold's own retry (judgeSuites' readAgain).
+	verifyCurrentnessInterval = 30 * time.Minute
+
 	// verifyForget is how long the verify loop remembers a head it failed on after its last
 	// failure: an hour, past the ten minutes a listener of an earlier release asked for one
 	// episode, writing its request again every two minutes, so a request of an episode the loop
@@ -107,6 +113,24 @@ type verifyFailure struct {
 	suiteRuns map[string][]string
 }
 
+// verifyCurrentnessKey binds a currentness decision to one request, never just its SHA or episode.
+// A bucket created again may repeat its revisions, so its stream is part of the key.
+type verifyCurrentnessKey struct {
+	head     contracts.CIHead
+	revision uint64
+	episode  uint64
+	stream   int64
+}
+
+type verifyCurrentness struct {
+	readAt  time.Time
+	retired bool
+}
+
+func currentnessKey(request contracts.CIVerifyRequest) verifyCurrentnessKey {
+	return verifyCurrentnessKey{head: request.Head, revision: request.Revision, episode: request.Episode, stream: request.Stream}
+}
+
 // errWriteNotLanded is the failure of a verify read whose write of what GitHub answered did not
 // land: record logs the write's own error.
 var errWriteNotLanded = errors.New("the CI store did not take a write of what GitHub answered")
@@ -141,9 +165,11 @@ var errWriteNotLanded = errors.New("the CI store did not take a write of what Gi
 // answer only while one of its runs on the head has not, for actionsSuiteQuiet after its newest
 // change (the latest of its updated_at and its runs' completed_at) or while one of those times
 // does not parse, and while a read finds a run in it that the read before did not
-// (judgeSuites). An answered request is deleted only where the key still holds it at V0
-// (cistore.Writer.DoneVerifying), so a newer request written meanwhile stays for the next pass. A
-// successful answer marks no issue: the listener's settlement of the head does.
+// (judgeSuites). Only where a suite holds the answer, a fresh read of its own pull request may
+// prove the episode obsolete and stop it without answering (retireObsolete). An answered request,
+// or one whose retirement stopped or found the episode ended, is deleted only where the key still
+// holds it at V0 (cistore.Writer.DoneVerifying), so a newer request written meanwhile stays for
+// the next pass. A successful answer marks no issue: the listener's settlement of the head does.
 //
 // A read request (cistore's read requests): the listener holds the head on a run or a suite that
 // has not finished, quiet long enough that the webhook of its end may be lost. Where Dispatch's own
@@ -184,8 +210,8 @@ var errWriteNotLanded = errors.New("the CI store did not take a write of what Gi
 // than one the listener has not settled; a mark that fails leaves the request for the next pass.
 //
 // Verify touches nothing a reconcile pass takes up: it reads GitHub with the Reconciler's
-// collaborators alone, so it runs beside a pass. Only its own record of failed requests is kept
-// between its passes, and one Verify runs at a time.
+// collaborators alone, so it runs beside a pass. Only its records of failed requests and
+// currentness reads are kept between its passes, and one Verify runs at a time.
 func (r *Reconciler) Verify(ctx context.Context) time.Time {
 	next := time.Now().Add(VerifyInterval)
 	writer, err := r.Open()
@@ -211,6 +237,7 @@ func (r *Reconciler) Verify(ctx context.Context) time.Time {
 		}
 	}
 	r.forgetVerifyFailures()
+	r.forgetVerifyCurrentness(requests)
 	if len(requests) == 0 && len(reads) == 0 {
 		return next
 	}
@@ -231,6 +258,23 @@ func (r *Reconciler) forgetVerifyFailures() {
 			if failed.at.Before(cutoff) {
 				delete(failures, key)
 			}
+		}
+	}
+}
+
+// forgetVerifyCurrentness bounds the remembered decisions by the requests the watch still holds.
+// A successor's revision, episode or stream gets its own read, even at the same head.
+func (r *Reconciler) forgetVerifyCurrentness(requests []contracts.CIVerifyRequest) {
+	if len(r.verifyCurrentness) == 0 {
+		return
+	}
+	held := make(map[verifyCurrentnessKey]struct{}, len(requests))
+	for _, request := range requests {
+		held[currentnessKey(request)] = struct{}{}
+	}
+	for key := range r.verifyCurrentness {
+		if _, ok := held[key]; !ok {
+			delete(r.verifyCurrentness, key)
 		}
 	}
 }
@@ -430,7 +474,9 @@ func verifyHeadKey(head contracts.CIHead) string {
 // limit on one installation's budget costs that installation's heads alone, and a limit on the
 // App's ends the pass. moved says the head stopped being one to write while GitHub answered -- its
 // pull request closed or moved on, or the head became a former head of it (openHead) -- so nothing
-// was written, and former says it became a former head of the open pull request.
+// was written, and former says it became a former head of the open pull request. pull is the head
+// as a complete read reached it, with the token and scope of its installation, for a named-pull
+// read of its pull request (retireObsolete).
 type requestedRead struct {
 	what    string
 	err     error
@@ -438,6 +484,7 @@ type requestedRead struct {
 	goOn    bool
 	moved   bool
 	former  bool
+	pull    pullHead
 }
 
 // readRequested reads the head a request names from GitHub whole (readWhole) and records what it
@@ -511,7 +558,7 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 	if !landed {
 		return requestedRead{what: "a write of what GitHub answered did not land", err: errWriteNotLanded}
 	}
-	return requestedRead{}
+	return requestedRead{pull: pull}
 }
 
 // failure records one failed answer of a request at now in failures, keyed by key, and answers it
@@ -536,6 +583,12 @@ func failure(failures *map[string]verifyFailure, key string, failed verifyFailur
 // waits out its backoff, or of a head Dispatch's rows say is no longer current (openHead), is
 // answered without.
 func (r *Reconciler) verify(ctx context.Context, writer Writer, request contracts.CIVerifyRequest) (goOn, read bool) {
+	if r.verifyCurrentness[currentnessKey(request)].retired {
+		// The stop committed before an earlier delete failed. Re-check the stream and episode
+		// guards through RetireVerify before deleting only this exact revision.
+		r.finishRetirement(ctx, writer, request, retirementFields(request), nil)
+		return true, false
+	}
 	head, key := request.Head, verifyHeadKey(request.Head)
 	now := r.clock()
 	failed, held := r.verifyFailed[key]
@@ -640,7 +693,11 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 		remember(&r.verifyFailed, key, failed)
 		r.Logger.Info("ci verify held its answer: GitHub still runs a check suite of the head",
 			append(fields, "suite", judged.held, "reason", judged.reason, "retry_in", judged.readAgain.Sub(now).String())...)
-		return true, true
+		retired, goesOn := r.retireObsolete(ctx, writer, request, requested.pull, &c)
+		if retired {
+			delete(r.verifyFailed, key)
+		}
+		return goesOn, true
 	}
 	if unanswered != nil {
 		fail("the answer was not written", unanswered)
@@ -688,6 +745,176 @@ func (r *Reconciler) markGivenUp(ctx context.Context, request contracts.CIVerify
 		return false
 	}
 	return true
+}
+
+// namedPullRead is evidence from one unconditional read of a pull request by its own number.
+// A successful read has a matching number, an open or closed state and a nonempty head SHA.
+// readAt is set even for a failed attempt, but not when a limit or cancellation prevents it.
+type namedPullRead struct {
+	readAt time.Time
+	number int64
+	status int
+	state  string
+	sha    string
+}
+
+func (p namedPullRead) fields() []any {
+	return []any{"pull_read_at", p.readAt.UTC(), "pull_status", p.status, "pull_number", p.number,
+		"pull_state", p.state, "pull_head_sha", p.sha}
+}
+
+// readNamedPull reuses the whole read's installation token, scope, counter and pacing.
+// No ETag or SHA-wide pull-request listing can supply currentness evidence. Only a 200 with
+// every required field is usable; every refusal, missing field or mismatched number is an error.
+func (r *Reconciler) readNamedPull(ctx context.Context, pull pullHead, c *counts) (evidence namedPullRead, at *stop, err error) {
+	if err := ctx.Err(); err != nil {
+		return evidence, nil, err
+	}
+	r.pace(ctx, c)
+	if err := ctx.Err(); err != nil {
+		return evidence, nil, err
+	}
+	if at := r.limited(ctx, scopes(pull.scope)...); at != nil {
+		return evidence, at, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return evidence, nil, err
+	}
+	path := githubapp.RepoPath(pull.owner, pull.repo) + "/pulls/" + pull.number
+	c.restRequests++
+	body, status, header, err := r.GitHub.Read(ctx, pull.token, path)
+	evidence.readAt, evidence.status = r.clock(), status
+	if at := r.stopAt(err, pull.scope); at != nil {
+		return evidence, at, nil
+	}
+	if err != nil {
+		return evidence, nil, err
+	}
+	if err := githubapp.CheckRepositoryResponse(status, header, body, pull.repository(), path); err != nil {
+		if at := r.stopAt(err, pull.scope); at != nil {
+			return evidence, at, nil
+		}
+		return evidence, nil, err
+	}
+	if status != http.StatusOK {
+		return evidence, nil, fmt.Errorf("the named pull request read answered HTTP %d, not 200", status)
+	}
+	var payload struct {
+		Number int64  `json:"number"`
+		State  string `json:"state"`
+		Head   struct {
+			SHA string `json:"sha"`
+		} `json:"head"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return evidence, nil, fmt.Errorf("decode the named pull request: %w", githubapp.ShownErr(err))
+	}
+	evidence.number, evidence.state, evidence.sha = payload.Number, payload.State, payload.Head.SHA
+	number, err := strconv.ParseInt(pull.number, 10, 64)
+	if err != nil || number <= 0 || payload.Number != number ||
+		(payload.State != "open" && payload.State != "closed") || payload.Head.SHA == "" {
+		return evidence, nil, errors.New("the named pull request read lacks matching number, state or head.sha")
+	}
+	return evidence, nil, nil
+}
+
+// hasPullRow checks only that Dispatch can read a row for head's own pull request.
+// The row's state and SHA are never evidence for stopping an episode.
+func (r *Reconciler) hasPullRow(ctx context.Context, head contracts.CIHead) (bool, error) {
+	if r.Pool == nil {
+		return false, nil
+	}
+	number, err := strconv.ParseInt(head.Number, 10, 64)
+	if err != nil || number <= 0 {
+		return false, nil
+	}
+	var found bool
+	err = r.Pool.QueryRow(ctx, `
+		select exists (select 1 from pull_request_heads where lower(repo) = lower($1) and number = $2)
+	`, head.Owner+"/"+head.Repo, number).Scan(&found)
+	return found, err
+}
+
+// retireObsolete is reached only where a suite holds the answer (judgeSuites). It reads this
+// request's own pull request at most once each thirty minutes, including failed attempts, and
+// keeps the full verify reads unchanged. A missing or unreadable stored row, or a request with no
+// claim ID, keeps the hold.
+// Only a 200 proving the pull closed or open at another SHA permits RetireVerify. That guarded
+// stop authorizes no publication; only Stopped or Ended permits deleting this request's revision.
+func (r *Reconciler) retireObsolete(ctx context.Context, writer Writer, request contracts.CIVerifyRequest, pull pullHead, c *counts) (retired, goOn bool) {
+	if ctx.Err() != nil {
+		return false, false
+	}
+	if request.ClaimID == "" {
+		return false, true
+	}
+	key := currentnessKey(request)
+	held := r.verifyCurrentness[key]
+	if !held.readAt.IsZero() && r.clock().Before(held.readAt.Add(verifyCurrentnessInterval)) {
+		return false, true
+	}
+	head := request.Head
+	fields := retirementFields(request)
+	found, err := r.hasPullRow(ctx, head)
+	if err != nil {
+		if ctx.Err() == nil {
+			r.Logger.Warn("ci verify kept a running-suite hold: its pull request row could not be read", append(fields, "error", err)...)
+		}
+		return false, ctx.Err() == nil
+	}
+	if !found {
+		return false, true
+	}
+	evidence, at, err := r.readNamedPull(ctx, pull, c)
+	if !evidence.readAt.IsZero() {
+		held.readAt = evidence.readAt
+		remember(&r.verifyCurrentness, key, held)
+	}
+	if at != nil {
+		return false, at.scope != githubapp.AppScope
+	}
+	if ctx.Err() != nil {
+		return false, false
+	}
+	if err != nil {
+		r.Logger.Warn("ci verify kept a running-suite hold: its named pull request read was inconclusive",
+			append(append(fields, evidence.fields()...), "error", err)...)
+		return false, true
+	}
+	if evidence.state == "open" && evidence.sha == head.SHA {
+		return false, true
+	}
+	return r.finishRetirement(ctx, writer, request, fields, func(revision uint64) {
+		held.retired = true
+		remember(&r.verifyCurrentness, key, held)
+		r.Logger.Info("ci verify retired an obsolete episode",
+			append(append(fields, evidence.fields()...), "stop_revision", revision)...)
+	})
+}
+
+func retirementFields(request contracts.CIVerifyRequest) []any {
+	head := request.Head
+	return []any{"repository", head.Owner + "/" + head.Repo, "pr", head.Number, "sha", head.SHA,
+		"request", request.Revision, "episode", request.Episode, "stream", request.Stream}
+}
+
+// finishRetirement runs RetireVerify's stream and episode guards and deletes request only when the
+// stop commits or the episode already ended. Before deleting, recordStop records and logs a newly
+// proved retirement when supplied.
+func (r *Reconciler) finishRetirement(ctx context.Context, writer Writer, request contracts.CIVerifyRequest, fields []any, recordStop func(revision uint64)) (retired, goOn bool) {
+	outcome, revision, err := writer.RetireVerify(ctx, request)
+	if err != nil {
+		r.Logger.Warn("ci verify did not retire an obsolete episode", append(fields, "error", err)...)
+		return false, ctx.Err() == nil
+	}
+	if !retirementEndsEpisode(outcome) {
+		return false, true
+	}
+	if recordStop != nil {
+		recordStop(revision)
+	}
+	r.doneVerifying(ctx, writer, request)
+	return true, true
 }
 
 // read answers one read request (Verify), and reports whether the pass goes on to the next: false

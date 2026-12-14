@@ -334,11 +334,12 @@ func (h *harness) endBound() {
 // makes the bucket and watches it, and its real summary loop, both on ciClock at cmd/listener's
 // debounce and tick, and mounts the listener's real webhook handler over them: the pass's job is
 // to make this listener settle, and a record alone does not prove that.
-func (h *harness) startListener() {
+func (h *harness) startListener(options ...cistore.Option) {
 	h.t.Helper()
 	h.summary = &summaryWitness{records: map[string]scheduledRecord{}, ended: make(chan struct{})}
-	listener := listenertest.OpenCIStore(h.t, bustest.Fixture(h.bus.Conn), cistore.WithReplicas(1), cistore.WithTTL(time.Hour),
-		cistore.WithClock(clocktest.TimeoutsAtGiveUp(h.t, h.ciClock)), cistore.WithVerify(h.verify), cistore.WithSummaryObserver(h.summary), cistore.WithMergeWindowApp(h.mergeWindowApp))
+	options = append([]cistore.Option{cistore.WithReplicas(1), cistore.WithTTL(time.Hour),
+		cistore.WithClock(clocktest.TimeoutsAtGiveUp(h.t, h.ciClock)), cistore.WithVerify(h.verify), cistore.WithSummaryObserver(h.summary), cistore.WithMergeWindowApp(h.mergeWindowApp)}, options...)
+	listener := listenertest.OpenCIStore(h.t, bustest.Fixture(h.bus.Conn), options...)
 	// The bucket the listener has just made, which the test's own reads and writes go through (ci).
 	ci, err := bus.OpenKeyValue(h.giveUp, h.bus.Conn, h.bus.JS(), bus.CIStateBucket)
 	if err != nil {

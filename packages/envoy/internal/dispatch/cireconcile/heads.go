@@ -27,17 +27,19 @@ const maxPages = 100
 // CarriesHead is what the pass asks before it reads a head and after, and what checkExpired asks
 // of a stamped head: whether the head's records carry it on by itself, read under every case
 // spelling of the repository's name within one RecordWait. Its answer is the effective one
-// (cistore's Writer.CarriesHead), which can leave uncarried a head one record carries. ReadHead
-// reads the record under the one key the pass's writes go to, before them and after them, for the
-// repair log (noteRepair), and the start read's records (readStart), each judged alone (cistore's
-// HeadRecord); ReadMarks is what the pass asks as it begins, to tell the listener it runs
-// beside (Pass). HasRecord is whether the bucket holds a record of a head at all, and when its
-// newest key was put, and MaxAge how long after its latest put the bucket keeps a key: from the two
-// the pass keeps when a head's record expires (ci_record_expires_at, checkExpired), and a head
-// whose record is gone marks its issues (markHead). VerifyRequests, MarkVerified and DoneVerifying
-// are the verify loop's answer to a listener holding a settlement until a GitHub read, and
-// ReadRequests and DoneReading its answer to a listener holding a head on a run whose end may be
-// lost or a workflow run waiting for approval (Reconciler.Verify).
+// (cistore's Writer.CarriesHead), which can leave uncarried a head one record carries, and names
+// the stop of a stopped record under the asked key. ReadHead reads the record under the one key the
+// pass's writes go to, before them and after them, for the repair log (noteRepair), and the start
+// read's records (readStart), each judged alone (cistore's HeadRecord); ReadMarks is what the pass
+// asks as it begins, to tell the listener it runs beside (Pass). HasRecord is whether the bucket
+// holds a record of a head at all, and when its newest key was put, and MaxAge how long after its
+// latest put the bucket keeps a key: from the two the pass keeps when a head's record expires
+// (ci_record_expires_at, checkExpired), and a head whose record is gone marks its issues
+// (markHead). VerifyRequests, MarkVerified and DoneVerifying answer a listener holding a
+// settlement until a GitHub read. RetireVerify stops an obsolete request's episode without
+// answering it, and ClearVerifyStop restores a stopped head proved current after a whole read.
+// ReadRequests and DoneReading answer a listener holding a head on a run whose end may be lost or
+// a workflow run waiting for approval (Reconciler.Verify).
 type Writer interface {
 	RecordRuns(context.Context, []contracts.CIObservation) (bool, error)
 	RecordSuite(context.Context, contracts.CIObservation) (bool, error)
@@ -50,18 +52,30 @@ type Writer interface {
 	VerifyRequests(context.Context) ([]contracts.CIVerifyRequest, error)
 	MarkVerified(context.Context, contracts.CIHead, uint64, int64) (bool, error)
 	DoneVerifying(context.Context, contracts.CIHead, uint64) error
+	RetireVerify(context.Context, contracts.CIVerifyRequest) (cistore.Retirement, uint64, error)
+	ClearVerifyStop(context.Context, contracts.CIHead, cistore.VerifyStop, int64) (bool, error)
 	ReadRequests(context.Context) ([]contracts.CIReadRequest, error)
 	DoneReading(context.Context, contracts.CIHead, uint64) error
 }
 
-// headRecord and bucketMarks are what the Writer's ReadHead and ReadMarks answer (cistore's
-// HeadRecord and Marks). These boundary aliases keep cistore's package import in heads.go beside
-// Writer, so pass.go and start.go stay inside the boundary linter's allow list
-// (packages/envoy/.golangci-boundaries.yml) without widening it.
+// headRecord, bucketMarks and headCarriage are what the Writer's ReadHead, ReadMarks and
+// CarriesHead answer (cistore's HeadRecord, Marks and Carriage), and the two functions below read
+// cistore's retirement outcomes and stream refusal. These boundary helpers keep cistore's package
+// import in heads.go beside Writer, so pass.go, start.go and verify.go stay inside the boundary
+// linter's allow list (packages/envoy/.golangci-boundaries.yml) without widening it.
 type (
-	headRecord  = cistore.HeadRecord
-	bucketMarks = cistore.Marks
+	headRecord   = cistore.HeadRecord
+	bucketMarks  = cistore.Marks
+	headCarriage = cistore.Carriage
 )
+
+func retirementEndsEpisode(outcome cistore.Retirement) bool {
+	return outcome == cistore.RetirementStopped || outcome == cistore.RetirementEnded
+}
+
+func streamChanged(err error) bool {
+	return cistore.IsStreamChanged(err)
+}
 
 // object is one GitHub check run, check suite or commit status as its listing answers it, the
 // shape contracts.GithubCIObservation or contracts.GithubStatusObservation maps.
@@ -226,8 +240,7 @@ func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pul
 // the others, would leave a record of finished checks alone, and the listener would settle a head
 // whose CI GitHub is still running: a settlement that claims the head done. The record's own
 // ordering keeps such a write from taking a head back from what it holds: a queued or running run
-// never replaces the same run finished, nor a newer run of its name (cistore's applyCheckRun), so a
-// read re-arms a settled head only for a run GitHub holds unfinished as the newest of its name.
+// never replaces the same run finished, nor a newer run of its name (cistore's applyCheckRun).
 //
 // The runs are one write, so they land together or not at all: a write that fails never leaves
 // the record holding some of the head's runs without the rest -- a passed run without the failed

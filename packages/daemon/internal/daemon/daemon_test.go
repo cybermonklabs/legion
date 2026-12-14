@@ -380,13 +380,15 @@ type stopped struct{}
 func (stopped) Stop() bool { return true }
 
 // built is what the daemon handed the runtime it built: the connection directory, the address
-// every pane's shim dials, the workflow's App tokens and repository rule, the store it reads, and
-// the cache set, the repositories the Sandbox runtime keeps a repository cache of.
+// every pane's shim dials, the workflow's App tokens, the boot's reader of a claim's App, the
+// workflow's repository rule, the store it reads, and the cache set, the repositories the Sandbox
+// runtime keeps a repository cache of.
 type built struct {
 	mu         sync.Mutex
 	conns      runtime.Conns
 	address    string
 	apps       appauth.Source
+	roleApps   appauth.RoleApps
 	repository func(context.Context, string) (ghrepo.Repository, string, error)
 	store      *store.Store
 	cached     func() []ghrepo.Repository
@@ -405,11 +407,11 @@ func (b *built) connected(token claim.Token) bool {
 // real stream listener, store, and machines, with nothing launched for real.
 func fakeRuntime(rt runtime.Runtime, record *built) overrides {
 	return overrides{
-		runtime: func(_ context.Context, listener *stream.Listener, address string, apps appauth.Source,
+		runtime: func(_ context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
 			repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
 			record.mu.Lock()
 			defer record.mu.Unlock()
-			record.conns, record.address, record.apps, record.repository, record.store, record.cached = listener, address, apps, repository, st, cached
+			record.conns, record.address, record.apps, record.roleApps, record.repository, record.store, record.cached = listener, address, apps, roleApps, repository, st, cached
 			return rt, nil
 		},
 		clock:  stillClock{},
@@ -478,10 +480,10 @@ func runStoppedOnceItsStoreIsOpen(cfg config.Config) error {
 	defer cancel()
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	build := o.runtime
-	o.runtime = func(buildCtx context.Context, listener *stream.Listener, address string, apps appauth.Source,
+	o.runtime = func(buildCtx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, mapped func() []ghrepo.Repository) (runtime.Runtime, error) {
 		cancel()
-		return build(buildCtx, listener, address, apps, repository, st, mapped)
+		return build(buildCtx, listener, address, apps, roleApps, repository, st, mapped)
 	}
 	return run(ctx, cfg, quietLogger(), bootEnviron(cfg, o))
 }
@@ -511,11 +513,19 @@ func TestRunRefusesAnUnreachablePostgresByHostAndNotByPassword(t *testing.T) {
 		if want := fmt.Sprintf("within its retry budget (%d attempts): connect to Postgres at 127.0.0.1:1: ", storeOpenRetry.Attempts); !strings.Contains(err.Error(), want) {
 			t.Errorf("the refusal = %v, want it to hold %q", err, want)
 		}
+		if want := "[postgres/store_open: transient (network)]"; !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal = %v, want it to hold %q", err, want)
+		}
 		if strings.Contains(err.Error(), "hunter2") {
 			t.Errorf("the refusal leaks the DSN password: %v", err)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("run did not refuse an unreachable Postgres within 10s")
+	}
+	for _, field := range []string{`"msg":"daemon: could not open the store"`, `"boundary":"postgres"`, `"class":"transient"`, `"code":"network"`} {
+		if !strings.Contains(logs.String(), field) {
+			t.Errorf("the log does not hold %s:\n%s", field, logs.String())
+		}
 	}
 	waits := storeOpenWaits(t, logs.String())
 	if len(waits) != storeOpenRetry.Attempts-1 {
@@ -618,7 +628,7 @@ func TestRunOpensItsStoreOnTheThirdAttemptAfterTwoResets(t *testing.T) {
 	if len(bound) != 1 {
 		t.Fatalf("the start logged %d lines naming the bound of its attempts, want 1; the log holds:\n%s", len(bound), logs.String())
 	}
-	for key, want := range map[string]any{"attempts": float64(10), "attemptLimit": "10s", "firstWait": "1s", "longestWait": "16s", "longestTotal": "3m15s"} {
+	for key, want := range map[string]any{"attempts": float64(10), "attemptLimit": "10s", "firstWait": "1s", "longestWait": "1m4s", "longestTotal": "5m55s"} {
 		if bound[0][key] != want {
 			t.Errorf("the bound's %s = %v, want %v", key, bound[0][key], want)
 		}
@@ -648,6 +658,9 @@ func TestRunExitsAtOnceWhenPostgresRefusesThePassword(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), address) || !strings.Contains(err.Error(), "SQLSTATE 28P01") {
 			t.Errorf("the refusal = %v, want it to name %s and the server's 28P01", err, address)
+		}
+		if want := "[postgres/store_open: permanent (28P01)]"; !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal = %v, want it to hold %q", err, want)
 		}
 		if strings.Contains(err.Error(), "hunter2") {
 			t.Errorf("the refusal leaks the DSN password: %v", err)

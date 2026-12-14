@@ -110,4 +110,3 @@ No step runs `bun install`: `api_check_states_test` names the tools `bun` and `b
 A part runs only the tools it names, so the part names them itself.
 `//packages/contracts:fixtures/checks-settlement/listener-rules.json` is an explicit `data` entry with `# keep`.
 The part inherits `api_test`'s data and dependencies.
-

@@ -50,7 +50,7 @@ func TestAKeptPodWithoutTheEnrollmentTellsItsRoleOfNoBroker(t *testing.T) {
 	for _, name := range []string{"AGENT_SECRETS_URL", "AGENT_SECRETS_KEY_DIR"} {
 		if value, named := env[name]; named && value != "" {
 			t.Errorf("the role's generation is told %s=%q while its start enrols it with nothing and its pod mounts no %s; an agent reads those two to decide it holds a broker",
-				name, value, roleVolume(agentSecretsKeyVolume, claim.RoleTester))
+				name, value, roleVolume(claim.SlotVolumeAgentSecretsKey, claim.RoleTester))
 		}
 	}
 }
@@ -104,7 +104,7 @@ func TestAKeptPodWithoutTheEnrollmentRecordsNoBrokerForItsGeneration(t *testing.
 	}
 	if held := record.Addresses[i]; held.Name != "(unset)" || held.SHA256 != addressDigest("") {
 		t.Errorf("the record holds AGENT_SECRETS_URL %+v, want it unset: the generation it records was started with no broker and its pod mounts no %s",
-			held, roleVolume(agentSecretsKeyVolume, claim.RoleTester))
+			held, roleVolume(claim.SlotVolumeAgentSecretsKey, claim.RoleTester))
 	}
 }
 
